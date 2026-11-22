@@ -17,7 +17,7 @@ GateRook's **Azure** connector gives AI clients bounded access to Azure subscrip
 | `azure_keyvault_read` | [Names, versions and expiry](#key-vault-names-and-expiry) of a vault's secrets, keys and certificates, never values | Read only |
 | `logs_search`, `logs_tail` | KQL over the connection's Log Analytics workspaces and Application Insights components | Read only |
 
-The Azure Monitor Logs connector publishes the same log tools as `azure_logs_search` and `azure_logs_tail`.
+The Azure Monitor Logs connector publishes the same log tools as `azure_logs_search` and `azure_logs_tail`, and two more reads that default to Read only: `logs_fields` lists the tables with rows in a range and how many (`union withsource`), or with `table` that table's columns and types (`getschema`); `logs_field_values` counts the values of a column of a table, or of a key inside a dynamic column such as `customDimensions.Region`, with `summarize` over the range (by default the last hour, at most 24 hours). Both run KQL that GateRook writes through the same query API, token and workspaces or components as the search: table and column names are validated and bracket-quoted, and nothing else comes from the agent. The Azure connector offers only `logs_search` and `logs_tail`.
 
 ## How the API tools tell reads from changes
 
