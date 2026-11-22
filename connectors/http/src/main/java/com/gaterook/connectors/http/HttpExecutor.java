@@ -165,7 +165,7 @@ final class HttpExecutor {
       builder.addHeader(h.name(), h.value());
     }
     if (sign) {
-      url = sign(builder, url, s, r.method(), secrets, ctx);
+      url = sign(builder, r, s, guard, secrets, ctx);
     }
     builder.url(url);
     // One-shot: OkHttp would otherwise send it again by itself on a 503 with Retry-After: 0 (EgressClients.onceBody).
@@ -295,14 +295,17 @@ final class HttpExecutor {
    * Adds the connection's credentials after the agent's headers ({@code header()} replaces, never appends), and the
    * secret headers that apply to the method. Derived values (Basic) are tainted so an echo is masked.
    */
-  private static HttpUrl sign(Request.Builder builder, HttpUrl url, HttpSettings s, String method,
+  private static HttpUrl sign(Request.Builder builder, PlannedRequest request, HttpSettings s, GuardedEgress guard,
       SecretResolver secrets, ExecContext ctx) throws ConnectorException {
     HttpSettings.Auth auth = s.auth();
+    HttpUrl url = request.url();
+    String method = request.method();
     HttpUrl out = url;
     switch (auth.type()) {
       case NONE -> {
         // nothing to add
       }
+      case OAUTH_CLIENT, SIGV4 -> auth.credentials().apply(builder, request, guard, secrets, ctx);
       case BEARER -> {
         try (SecretResolver.Secret token = secrets.secret(auth.field())) {
           header(builder, "Authorization", "Bearer " + token.unsafeString(), "token");

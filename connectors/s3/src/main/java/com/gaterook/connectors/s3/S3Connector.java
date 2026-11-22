@@ -150,12 +150,15 @@ public final class S3Connector implements Connector {
         case S3Tools.READ_OBJECT -> {
           Args.bucket(a, "bucket", s);
           Reads.readableKey(a);
+          Reads.binaryFormat(a);
           Args.version(a, "versionId");
           return Classification.read();
         }
         case S3Tools.PUT_OBJECT, S3Tools.PUT_OBJECT_TAGS, S3Tools.COPY_OBJECT, S3Tools.DELETE_OBJECT -> {
           Change ch = Change.of(call.tool(), a, s, policy.limits() == null ? 0 : policy.limits().maxRequestBytes());
-          return Classification.mutation(ch.reason(), ch.facts());
+          var facts = ch.facts();
+          if (S3Tools.PUT_OBJECT.equals(call.tool()) && a.has("base64")) facts.put("requiresHumanApproval", true);
+          return Classification.mutation(ch.reason(), facts);
         }
         case S3Tools.DELETE_OBJECTS -> {
           BatchDelete b = BatchDelete.of(a, s, policy.limits() == null ? 0 : policy.limits().maxRequestBytes());
@@ -199,7 +202,7 @@ public final class S3Connector implements Connector {
     payload.set("arguments", args);
     String bucket = call.string("bucket");
     String reads = switch (call.tool()) {
-      case S3Tools.READ_OBJECT -> "Up to maxBytes of one object's text, no change";
+      case S3Tools.READ_OBJECT -> "Up to maxBytes of one object, no change";
       case S3Tools.GET_BUCKET -> "The bucket's settings, no change";
       case S3Tools.GET_OBJECT_TAGS -> "The object's tags, no change";
       default -> "Names and metadata, no change";
@@ -471,6 +474,9 @@ public final class S3Connector implements Connector {
    */
   private ToolResult change(S3Api.Call c, ToolCall call) throws ConnectorException, Refusal {
     ExecContext ctx = c.ctx();
+    if (S3Tools.PUT_OBJECT.equals(call.tool()) && call.arguments().has("base64") && ctx.approvalId().isEmpty()) {
+      throw ConnectorException.denied("A person must approve this binary upload.");
+    }
     if (!ctx.approved()) {
       throw ConnectorException.denied("Not approved: " + call.tool() + " changes data, so a person approves it "
           + "first.");
@@ -645,8 +651,8 @@ public final class S3Connector implements Connector {
     }
     out.put("reads", "s3_list_buckets, s3_get_bucket (region, versioning, default encryption, lifecycle and CORS "
         + "rules, object lock, public access block), s3_list_objects (prefix and delimiter), s3_list_object_versions, "
-        + "s3_head_object, s3_get_object_tags, and s3_read_object for up to 256 KB of a text object per call");
-    out.put("changes", "One s3_put_object (text), s3_put_object_tags (the whole tag set), s3_copy_object, "
+        + "s3_head_object, s3_get_object_tags, and s3_read_object for up to 256 KB of an object per call");
+    out.put("changes", "One s3_put_object (text or binary), s3_put_object_tags (the whole tag set), s3_copy_object, "
         + "s3_delete_object or s3_delete_objects (up to 100 keys of one bucket) per call, after approval");
     if (object != null && !object.isBlank()) {
       out.put("bucket", "Call s3_list_objects with bucket " + object + ".");

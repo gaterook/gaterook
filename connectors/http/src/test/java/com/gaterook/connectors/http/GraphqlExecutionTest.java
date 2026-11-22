@@ -96,6 +96,18 @@ class GraphqlExecutionTest {
   // ── Queries ──
 
   @Test
+  void checksGraphqlDataOnTheSameHttpResponse() throws Exception {
+    server.enqueue(json(200, GRAPHQL_JSON, "{\"data\":{\"orders\":[{\"id\":\"o1\"}]}}"));
+    var result = run("http_graphql", shop(""), """
+        {"path":"/graphql","query":"{ orders { id } }","expect":{"status":200,
+        "json":[{"path":"$.data.orders[0].id","equals":"o1"}]}}
+        """);
+    assertThat(result.structuredContent().path("checks").valueStream().map(n -> n.path("passed").asBoolean()))
+        .containsExactly(true, true);
+    assertThat(server.getRequestCount()).isOne();
+  }
+
+  @Test
   void aQueryGoesOutAsGraphqlOverHttpAndItsAnswerComesBack() throws Exception {
     server.enqueue(json(200, GRAPHQL_JSON, "{\"data\":{\"orders\":[{\"id\":\"o1\"},{\"id\":\"o2\"}]}}"));
 

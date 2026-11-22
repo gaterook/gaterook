@@ -112,7 +112,10 @@ public final class HttpConnector implements Connector {
   public Classification classify(ToolCall call, ConnectionConfig cfg, PolicyView policy) {
     HttpSettings s;
     try {
+      ResponseChecks.validate(call);
       s = HttpSettings.of(cfg);
+    } catch (Refusal refusal) {
+      return refusal.deny(policy);
     } catch (ConnectorException e) {
       return Classification.deny(policy.rule("invalid-config"), e.getMessage(), "A person fixes the connection "
           + cfg.name() + " in Connections.");
@@ -143,6 +146,7 @@ public final class HttpConnector implements Connector {
       return Classification.deny(policy.rule("graphql-over-get"), graphqlOverGet(r, cfg), "Use http_graphql for a "
           + "query; a mutation goes through http_graphql_mutation, which asks first.");
     }
+    if ((mutatingGet || !read) && protectedMutation(call, s)) facts.put("requiresHumanApproval", true);
     if (mutatingGet) {
       return Classification.mutation(r.method() + " " + r.url().encodedPath() + " changes state on " + cfg.name(),
           facts);
@@ -170,6 +174,7 @@ public final class HttpConnector implements Connector {
     }
     ObjectNode facts = GraphqlCall.facts(g);
     if (g.operation().type() == GraphqlDocument.Type.MUTATION) {
+      if (protectedMutation(call, s)) facts.put("requiresHumanApproval", true);
       return Classification.mutation("GraphQL " + g.operation().label() + " changes data on " + cfg.name(), facts);
     }
     return new Classification(Classification.Kind.READ, null, null, null, facts);
@@ -191,6 +196,25 @@ public final class HttpConnector implements Connector {
     return r.readMethod();
   }
 
+  private static boolean protectedMutation(ToolCall call, HttpSettings settings) {
+    return settings.auth().type() == HttpSettings.AuthType.OAUTH_CLIENT || settings.auth().type() == HttpSettings.AuthType.SIGV4
+        || call.template() == null && (call.arguments().has("base64") || call.arguments().has("multipart"));
+  }
+
+  private static ActionPreview markReviewed(ActionPreview preview, boolean mandatory) {
+    if (!mandatory) return preview;
+    var payload = (ObjectNode) preview.payload().deepCopy();
+    return preview.withPayload(payload.put("requiresHumanApproval", true));
+  }
+
+  private static void checkReviewed(ToolCall call, HttpSettings settings, ExecContext ctx, boolean mutation)
+      throws ConnectorException {
+    if (ctx.approvalId().isEmpty() && ((mutation && protectedMutation(call, settings))
+        || ctx.approvedPayload().map(p -> p.path("requiresHumanApproval").asBoolean(false)).orElse(false))) {
+      throw ConnectorException.denied("A person must approve this HTTP change.");
+    }
+  }
+
   @Override
   public ActionPreview describeAction(ToolCall call, ConnectionConfig cfg) {
     try {
@@ -198,11 +222,13 @@ public final class HttpConnector implements Connector {
       if (call.template() == null && HttpTools.graphql(call.tool())) {
         GraphqlCall.Planned g = GraphqlCall.plan(call, s, cfg, GraphqlDocument.MAX_BYTES);
         RequestPlanner.checkConnection(g.request(), s, cfg);
-        return GraphqlCall.preview(g, s, cfg, null);
+        return markReviewed(GraphqlCall.preview(g, s, cfg, null),
+            g.operation().type() == GraphqlDocument.Type.MUTATION && protectedMutation(call, s));
       }
       PlannedRequest r = RequestPlanner.plan(call, cfg, s);
       RequestPlanner.checkConnection(r, s, cfg);
-      return ActionText.of(r, s, cfg, null);
+      return markReviewed(ActionText.of(r, s, cfg, null),
+          (!declaredRead(call, r) || RequestPlanner.mutatingGet(r, s)) && protectedMutation(call, s));
     } catch (ConnectorException e) {
       throw new IllegalArgumentException(e.getMessage(), e);
     } catch (Refusal e) {
@@ -221,6 +247,7 @@ public final class HttpConnector implements Connector {
     PlannedRequest r;
     GraphqlCall.Planned g = null;
     try {
+      ResponseChecks.validate(call);
       if (call.template() == null && HttpTools.graphql(call.tool())) {
         g = GraphqlCall.plan(call, s, cfg, GraphqlCall.documentLimit(ctx.limits()));
         r = g.request();
@@ -236,8 +263,10 @@ public final class HttpConnector implements Connector {
       return PreparedAction.reject(missing);
     }
     Duration timeout = ctx.limits().toolTimeout();
-    return PreparedAction.approval(g != null ? GraphqlCall.preview(g, s, cfg, timeout)
-        : ActionText.of(r, s, cfg, timeout), null);
+    boolean mutation = g != null ? g.operation().type() == GraphqlDocument.Type.MUTATION
+        : !declaredRead(call, r) || RequestPlanner.mutatingGet(r, s);
+    var preview = g != null ? GraphqlCall.preview(g, s, cfg, timeout) : ActionText.of(r, s, cfg, timeout);
+    return PreparedAction.approval(markReviewed(preview, mutation && protectedMutation(call, s)), null);
   }
 
   /** Why the request can't be signed (a credential it needs isn't set), or {@code null}. */
@@ -245,6 +274,8 @@ public final class HttpConnector implements Connector {
       SecretResolver secrets) {
     if (s.auth().field() != null && !secrets.isSet(s.auth().field())) {
       return cfg.name() + " has no " + switch (s.auth().type()) {
+        case OAUTH_CLIENT -> "OAuth client secret";
+        case SIGV4 -> "AWS signing key";
         case BEARER -> "token";
         case BASIC -> "password";
         default -> "API key";
@@ -263,8 +294,14 @@ public final class HttpConnector implements Connector {
   public ToolResult execute(ToolCall call, ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx)
       throws ConnectorException {
     HttpSettings s = HttpSettings.of(cfg);
+    JsonNode checks;
+    try {
+      checks = ResponseChecks.validate(call);
+    } catch (Refusal invalid) {
+      throw invalid.toException();
+    }
     if (call.template() == null && HttpTools.graphql(call.tool())) {
-      return executeGraphql(call, cfg, s, secrets, ctx);
+      return executeGraphql(call, cfg, s, secrets, ctx, checks);
     }
     PlannedRequest r;
     boolean follow;
@@ -291,13 +328,16 @@ public final class HttpConnector implements Connector {
     } catch (Refusal e) {
       throw e.toException();
     }
+    checkReviewed(call, s, ctx, !declaredRead(call, r) || RequestPlanner.mutatingGet(r, s));
     checkBody(r, cfg, ctx);
     Semaphore slot = acquire(cfg, s, ctx);
     try {
       ResponseReader.Answer answer = HttpExecutor.send(r, s, secrets, ctx, follow);
       PlannedRequest last = answer.url() == null ? r : new PlannedRequest(r.method(), answer.url(), r.base(),
           r.headers(), r.body(), r.contentType(), r.operation());
-      return ResponseReader.read(r.method(), ActionText.shownUrl(last, s), answer, ctx.limits().maxResponseBytes());
+      ToolResult result = ResponseReader.read(r.method(), ActionText.shownUrl(last, s), answer,
+          ctx.limits().maxResponseBytes());
+      return ResponseChecks.apply(checks, result, ctx);
     } finally {
       slot.release();
     }
@@ -309,7 +349,7 @@ public final class HttpConnector implements Connector {
    * redirect followed, never retried: a mutation whose answer is lost is an unknown outcome.
    */
   private ToolResult executeGraphql(ToolCall call, ConnectionConfig cfg, HttpSettings s, SecretResolver secrets,
-      ExecContext ctx) throws ConnectorException {
+      ExecContext ctx, JsonNode checks) throws ConnectorException {
     long limit = GraphqlCall.documentLimit(ctx.limits());
     GraphqlCall.Planned g;
     try {
@@ -332,6 +372,7 @@ public final class HttpConnector implements Connector {
       throw e.toException();
     }
     PlannedRequest r = g.request();
+    checkReviewed(call, s, ctx, g.operation().type() == GraphqlDocument.Type.MUTATION);
     checkBody(r, cfg, ctx);
     Semaphore slot = acquire(cfg, s, ctx);
     try {
@@ -343,7 +384,7 @@ public final class HttpConnector implements Connector {
         return GraphqlSchema.read(shown, answer, ctx.limits(), variables == null ? null
             : variables.path("name").asString(null));
       }
-      return GraphqlAnswer.read(shown, answer, ctx.limits().maxResponseBytes(), g.operation());
+      return GraphqlAnswer.read(shown, answer, ctx.limits().maxResponseBytes(), g.operation(), checks, ctx);
     } finally {
       slot.release();
     }

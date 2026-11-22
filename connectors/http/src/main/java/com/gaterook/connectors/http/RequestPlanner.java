@@ -94,13 +94,18 @@ final class RequestPlanner {
     JsonNode json = args.get("json");
     JsonNode text = args.get("body");
     JsonNode form = args.get("form");
-    int bodies = (json != null ? 1 : 0) + (text != null && !text.isNull() ? 1 : 0)
+    JsonNode binary = args.get("base64");
+    JsonNode multipart = args.get("multipart");
+    int bodies = (binary != null ? 1 : 0) + (multipart != null ? 1 : 0) + (json != null ? 1 : 0) + (text != null && !text.isNull() ? 1 : 0)
         + (form != null && !form.isNull() ? 1 : 0);
     if (bodies > 1) {
-      throw Refusal.of("invalid-request", "Send one body: json, body or form.");
+      throw Refusal.of("invalid-request", "Send one request body.");
     }
     if (bodies == 1 && PlannedRequest.READ_METHODS.contains(method)) {
       throw Refusal.of("invalid-request", method + " requests can't carry a body.");
+    }
+    if (args.hasNonNull("contentType") && binary == null && (text == null || text.isNull())) {
+      throw Refusal.of("invalid-request", "contentType requires a text or binary body.");
     }
     if (json != null) {
       body = JsonText.pretty(json);
@@ -111,8 +116,10 @@ final class RequestPlanner {
     } else if (form != null && !form.isNull()) {
       body = form(form);
       contentType = "application/x-www-form-urlencoded";
-    } else if (args.hasNonNull("contentType")) {
-      throw Refusal.of("invalid-request", "contentType goes with a text body only.");
+    } else if (binary != null || multipart != null) {
+      UploadBody upload = binary != null ? UploadBody.binary(binary, args.get("contentType")) : UploadBody.multipart(multipart);
+      body = upload.bytes();
+      contentType = upload.contentType();
     }
     return new PlannedRequest(method, url, base, headers, body, contentType, null);
   }
@@ -269,6 +276,7 @@ final class RequestPlanner {
     if (!UrlRules.within(r.base(), r.url())) {
       throw Refusal.of("url-not-allowed", r.url() + " isn't under " + r.base() + ".");
     }
+    if (s.auth().type() == HttpSettings.AuthType.SIGV4) s.auth().credentials().validateAwsRequest(r);
     String path = r.relativePath();
     if (!allowedPath(r, s)) {
       throw Refusal.of("url-not-allowed", path + " is outside the allowed paths of " + cfg.name() + " under "
@@ -321,6 +329,12 @@ final class RequestPlanner {
       }
     }
     String env = policy.env().id();
+    HttpCredentials credentials = s.auth().credentials();
+    if (credentials != null && credentials.tokenUrl() != null
+        && allowed.stream().noneMatch(base -> UrlRules.within(base, credentials.tokenUrl()))) {
+      throw Refusal.of("url-not-allowed", "The OAuth token endpoint is outside the HTTP egress allowlist.");
+    }
+
     if (allowed.stream().noneMatch(a -> UrlRules.within(a, r.url()))) {
       throw new Refusal("url-not-allowed", r.url().newBuilder().query(null).build() + " isn't in the " + env
           + " allowlist of HTTP egress.", "A person adds the API's base URL under Policies › " + env

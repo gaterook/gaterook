@@ -40,7 +40,8 @@ record HttpSettings(List<HttpUrl> baseUrls, List<String> allowedPaths, List<Stri
 
   /** How the connection signs its requests. */
   enum AuthType {
-    NONE("none"), BEARER("bearer"), API_KEY_HEADER("apiKeyHeader"), API_KEY_QUERY("apiKeyQuery"), BASIC("basic");
+    NONE("none"), BEARER("bearer"), API_KEY_HEADER("apiKeyHeader"), API_KEY_QUERY("apiKeyQuery"), BASIC("basic"),
+    OAUTH_CLIENT("oauthClient"), SIGV4("sigv4");
 
     final String id;
 
@@ -62,12 +63,16 @@ record HttpSettings(List<HttpUrl> baseUrls, List<String> allowedPaths, List<Stri
    * @param field the secret's pointer ({@code /auth/token}), or {@code null} for {@code none}
    * @param name  the header ({@code apiKeyHeader}) or query parameter ({@code apiKeyQuery}) that carries the key
    */
-  record Auth(AuthType type, String field, String name, String username) {
+  record Auth(AuthType type, String field, String name, String username, HttpCredentials credentials) {
+    Auth(AuthType type, String field, String name, String username) {
+      this(type, field, name, username, null);
+    }
+
 
     /** The header the gateway sets itself, or {@code null}: agents may never send it. */
     String header() {
       return switch (type) {
-        case BEARER, BASIC -> "Authorization";
+        case BEARER, BASIC, SIGV4, OAUTH_CLIENT -> "Authorization";
         case API_KEY_HEADER -> name;
         case NONE, API_KEY_QUERY -> null;
       };
@@ -122,6 +127,8 @@ record HttpSettings(List<HttpUrl> baseUrls, List<String> allowedPaths, List<Stri
     JsonNode a = c.path("auth");
     AuthType type = AuthType.of(a.path("type").asString("bearer"));
     Auth auth = switch (type) {
+      case OAUTH_CLIENT -> new Auth(type, HttpCredentials.CLIENT_SECRET, null, null, HttpCredentials.of(a, bases, false));
+      case SIGV4 -> new Auth(type, HttpCredentials.SECRET_KEY, null, null, HttpCredentials.of(a, bases, true));
       case NONE -> new Auth(type, null, null, null);
       case BEARER -> new Auth(type, TOKEN, null, null);
       case API_KEY_HEADER -> new Auth(type, API_KEY, headerName(a.path("headerName").asString("X-API-Key")), null);
@@ -131,10 +138,12 @@ record HttpSettings(List<HttpUrl> baseUrls, List<String> allowedPaths, List<Stri
 
     List<SecretHeader> secretHeaders = new ArrayList<>();
     Set<String> seen = new LinkedHashSet<>();
+    if (type == AuthType.SIGV4) seen.addAll(HttpCredentials.SIGNATURE_HEADERS);
     int h = 0;
     for (JsonNode n : c.path("secretHeaders")) {
       String name = headerName(n.path("name").asString(""));
       if (!seen.add(name.toLowerCase(Locale.ROOT)) || Headers.isForbidden(name)
+          || type == AuthType.SIGV4 && name.toLowerCase(Locale.ROOT).startsWith("x-amz-")
           || name.equalsIgnoreCase(auth.header() == null ? "" : auth.header())) {
         throw ConnectorException.badInput("More secret headers: " + name + " can't be set this way.");
       }
@@ -207,6 +216,7 @@ record HttpSettings(List<HttpUrl> baseUrls, List<String> allowedPaths, List<Stri
   /** Every header name the gateway sets for this connection, lower case: agents may not send them. */
   Set<String> gatewayHeaders() {
     Set<String> out = new LinkedHashSet<>();
+    if (auth.type() == AuthType.SIGV4) out.addAll(HttpCredentials.SIGNATURE_HEADERS);
     if (auth.header() != null) {
       out.add(auth.header().toLowerCase(Locale.ROOT));
     }

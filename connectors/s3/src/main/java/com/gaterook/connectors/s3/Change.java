@@ -60,22 +60,36 @@ record Change(String tool, S3Request request, String bucket, String key, String 
     String bucket = Args.bucket(a, "bucket", s);
     String key = Args.key(a, "key", true);
     String content = Args.text(a, "content");
-    if (content == null) {
-      throw Refusal.badArgument("s3_put_object needs content: the object's text");
+    String encoded = Args.text(a, "base64");
+    boolean binary = encoded != null;
+    if (content == null && !binary || content != null && binary) {
+      throw Refusal.badArgument("s3_put_object requires exactly one of content or base64");
     }
-    if (!wellFormed(content)) {
-      throw Refusal.badArgument("The content isn't valid Unicode");
-    }
-    byte[] body = content.getBytes(StandardCharsets.UTF_8);
     long max = maxRequestBytes > 0 ? Math.min(maxRequestBytes, MAX_PUT_BYTES) : MAX_PUT_BYTES;
+    byte[] body;
+    if (binary) {
+      if (encoded.length() > 4 * ((max + 2) / 3)) throw Refusal.badArgument("The binary upload is too large");
+      try {
+        body = java.util.Base64.getDecoder().decode(encoded);
+      } catch (IllegalArgumentException e) {
+        throw Refusal.badArgument("Supply canonical base64 for the object bytes");
+      }
+      if (!java.util.Base64.getEncoder().encodeToString(body).equals(encoded)) {
+        throw Refusal.badArgument("Supply canonical base64 for the object bytes");
+      }
+      content = "Base64: " + encoded;
+    } else {
+      if (!wellFormed(content)) throw Refusal.badArgument("The content isn't valid Unicode");
+      body = content.getBytes(StandardCharsets.UTF_8);
+    }
     if (body.length > max) {
       throw new Refusal("too-large", "The content has " + String.format(Locale.US, "%,d", body.length)
           + " bytes; a request may have " + String.format(Locale.US, "%,d", max) + " on this endpoint.",
           "Write a smaller object.");
     }
     String type = Args.text(a, "contentType");
-    type = type == null || type.isBlank() ? DEFAULT_TYPE : type;
-    String problem = Names.contentTypeProblem(type);
+    type = type == null || type.isBlank() ? (binary ? "application/octet-stream" : DEFAULT_TYPE) : type;
+    String problem = binary ? (Names.mediaType(type) ? null : "Invalid content type") : Names.contentTypeProblem(type);
     if (problem != null) {
       throw Refusal.badArgument(problem);
     }
@@ -372,7 +386,7 @@ record Change(String tool, S3Request request, String bucket, String key, String 
     text.append("authorization: AWS4-HMAC-SHA256 ‹masked› (").append(s.identity()).append(")\n");
     if (bodyText != null) {
       text.append('\n');
-      text.append(bytes <= SHOWN_BODY ? bodyText : "‹" + String.format(Locale.US, "%,d", bytes) + " bytes of text, "
+      text.append(bytes <= SHOWN_BODY ? bodyText : "‹" + String.format(Locale.US, "%,d", bytes) + " bytes, "
           + "SHA-256 " + request.bodySha256() + ": longer than an approval shows›");
     }
     return text.toString();

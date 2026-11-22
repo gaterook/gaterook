@@ -39,6 +39,14 @@
       "type": "string",
       "maxLength": 1024,
       "description": "A version of the object. Default: the current one."
+    },
+    "format": {
+      "enum": [
+        "text",
+        "base64"
+      ],
+      "default": "text",
+      "description": "Base64 returns one complete object with a known size within the response limit."
     }
   }
 }

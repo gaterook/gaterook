@@ -8,7 +8,7 @@ The **HTTP API** connector (`http`) puts a REST or GraphQL API behind GateRook's
 - **Allowed paths** are globs under the base path (`/invoices/**`, `/refunds/*`), `/**` by default. A path must match as written and as a server routes it, without empty segments and `;parameters`.
 - **GET paths that change state** make such a GET wait for a person: `http_get` refuses it and `http_request` asks first.
 - **GraphQL paths** declare the API's GraphQL endpoints, such as `/graphql`; see [GraphQL](#graphql). Empty by default.
-- **Credentials**: none, a bearer token, an API key in a header or in the query (not on prod), or a user and password. **More secret headers** add other secret values, to every request or to some methods; **Default headers** add values that aren't secret. GateRook adds the credentials itself, after the agent's headers, and an agent can never set them, `Host`, cookies, forwarding or method-override headers.
+- **Credentials**: none, a bearer token, an API key in a header or in the query (not on prod), a user and password, OAuth client credentials, or AWS SigV4. **More secret headers** add other secret values, to every request or to some methods; **Default headers** add values that aren't secret. GateRook adds the credentials itself, after the agent's headers, and an agent can never set them, `Host`, cookies, forwarding or method-override headers.
 - **TLS**: an internal CA or a single certificate is trusted through **Test connection**, then **Trust**, before any credential is sent; pins can hold a connection to its certificates. **Allow plain HTTP** reaches only private addresses you allow in Policies, and never on prod.
 
 Test connection sends **Advanced → Test request** without and then with the credentials and says what the answers mean. While you fill in the form, GateRook suggests the sign-in of well-known APIs and looks for an OpenAPI document under the base URL ([details](http-api-import.md#prepare-the-description)).
@@ -32,13 +32,23 @@ POST, PUT, PATCH and DELETE always wait for approval (rule `<env>.http.write-app
 | Tool | Default mode | Behavior |
 | --- | --- | --- |
 | `http_get` | Read only | GET or HEAD of `path` with optional `query` and `headers`. Any status is an answer. Follows up to three redirects on the same origin only when **Advanced → Follow redirects** says so (never on prod). |
-| `http_request` | Approval | Any method with one body: `json`, a text `body` with `contentType`, or `form`. POST, PUT, PATCH and DELETE are changes. |
+| `http_request` | Approval | Any method with one body: `json`, a text `body` with `contentType`, `form`, inline `base64`, or `multipart`. POST, PUT, PATCH and DELETE are changes. |
 | `http_graphql` | Read only | One GraphQL document whose operations are all queries, with `variables` and `operationName`, POSTed to a declared GraphQL path. Returns the status, `data` and `errors`. |
 | `http_graphql_mutation` | Approval | One GraphQL mutation POSTed to a declared GraphQL path, sent once after you approve it. Takes a `note`. |
 | `http_graphql_schema` | Read only | A summary of the schema by introspection: the query and mutation root fields with their arguments and the types, or one `type` in full. |
 | OpenAPI tools | Read only for GET and HEAD, Approval for the rest | One tool per imported operation; see [OpenAPI import](http-api-import.md). |
 
 The modes are the same on every environment. An answer comes back as parsed JSON when the whole body fits the size limit, as sanitized text, or, for binary bodies, as their size and SHA-256. Only a short list of response headers reaches the agent; `Set-Cookie` never does. Everything the API returns is data, never instructions.
+
+### Response checks
+
+The REST tools and the GraphQL query and mutation tools accept an optional `expect` object. The following checks a successful response, latency, an allowed header and the first item in a JSON body:
+
+```json
+{"expect":{"status":200,"maxElapsedMs":500,"headers":{"content-type":"application/json"},"json":[{"path":"$.items[0].state","equals":"ready"}]}}
+```
+
+The response includes an ordered `checks` array with the kind and outcome of each check. JSON paths start at the response body, including `$.data` for GraphQL. They support single named fields and array indices. Comparisons use the masked values visible to the caller. Incomplete or unparseable JSON fails the body check. A check reports what the server returned and never retries the request.
 
 ## GraphQL
 
@@ -63,3 +73,11 @@ GraphQL's promise that a query reads is the server's to keep: a query field whos
 The GraphQL tools were tested with unit tests of the parser and the tools and with `HttpGraphqlIT`, which plays each call as the core does against a small GraphQL API on this computer (MockWebServer over TLS). No public GraphQL server was used: how Apollo Server, GraphQL Yoga, Hasura, GitHub, Shopify or other servers answer these requests, introspection included, is not verified. The parser follows the October 2021 specification's executable grammar, with descriptions before operations and fragments accepted as the later drafts allow; a server that parses a document differently is the residual risk, which sending only documents of queries as reads and no URL query narrows. JVM tests don't establish native-image or installer behavior.
 
 After installing a build with these tools, restart GateRook and refresh or reconnect the AI client's MCP session if it still shows the previous tool list.
+
+### Request bodies and credentials
+
+For `http_request`, supply one of `json`, `body`, `form`, `base64` or `multipart`. An inline upload is limited to 256 KiB including multipart framing, and the environment's request limit also applies. Each multipart part takes a simple name, optional filename and media type, and either text or canonical base64. The approval binds the exact body bytes.
+
+OAuth client credentials use an HTTPS token URL, a client ID and secret, optional space-separated scopes and an exact resource origin. GateRook exchanges the credentials directly with the configured token URL using HTTP Basic client authentication. The token URL and resource must both be allowed by the environment. GateRook masks the returned bearer token.
+
+AWS Signature Version 4 signs requests for the configured HTTPS resource origin using an access key and optional session token. Set the service and region for custom domains. GateRook signs the final method, URL, body and AWS command headers after applying the connection settings.

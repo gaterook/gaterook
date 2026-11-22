@@ -70,7 +70,9 @@
             "bearer",
             "apiKeyHeader",
             "apiKeyQuery",
-            "basic"
+            "basic",
+            "oauthClient",
+            "sigv4"
           ],
           "default": "bearer",
           "x-enumTitles": [
@@ -78,7 +80,9 @@
             "Bearer token",
             "API key in a header",
             "API key in the query (not on prod)",
-            "User and password"
+            "User and password",
+            "OAuth client credentials",
+            "AWS Signature Version 4"
           ],
           "x-forbidden-env-values": {
             "prod": [
@@ -89,7 +93,7 @@
         }
       },
       "patternProperties": {
-        "^(token|headerName|queryName|apiKey|username|password)$": {}
+        "^(token|headerName|queryName|apiKey|username|password|resourceOrigin|tokenUrl|clientId|clientSecret|scope|service|region|accessKeyId|secretAccessKey|sessionToken)$": {}
       },
       "allOf": [
         {
@@ -212,6 +216,111 @@
             },
             "required": [
               "password"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "oauthClient"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "resourceOrigin": {
+                "type": "string",
+                "title": "HTTPS resource origin",
+                "x-person-only": true,
+                "description": "The exact HTTPS origin allowed to receive these credentials, for example https://api.example.com."
+              },
+              "tokenUrl": {
+                "type": "string",
+                "title": "HTTPS token URL",
+                "x-person-only": true
+              },
+              "clientId": {
+                "type": "string",
+                "title": "Client ID",
+                "x-person-only": true,
+                "maxLength": 256
+              },
+              "clientSecret": {
+                "type": "string",
+                "title": "Client secret",
+                "writeOnly": true,
+                "x-gateway-secret": "value"
+              },
+              "scope": {
+                "type": "string",
+                "title": "OAuth scopes",
+                "x-person-only": true,
+                "maxLength": 1024
+              }
+            },
+            "required": [
+              "resourceOrigin",
+              "tokenUrl",
+              "clientId",
+              "clientSecret"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "sigv4"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "resourceOrigin": {
+                "type": "string",
+                "title": "HTTPS resource origin",
+                "x-person-only": true,
+                "description": "The exact HTTPS origin allowed to receive these credentials, for example https://api.example.com."
+              },
+              "service": {
+                "type": "string",
+                "title": "AWS signing service",
+                "x-person-only": true
+              },
+              "region": {
+                "type": "string",
+                "title": "AWS signing region",
+                "x-person-only": true
+              },
+              "accessKeyId": {
+                "type": "string",
+                "title": "AWS access key ID",
+                "x-person-only": true
+              },
+              "secretAccessKey": {
+                "type": "string",
+                "title": "AWS secret access key",
+                "writeOnly": true,
+                "x-gateway-secret": "value"
+              },
+              "sessionToken": {
+                "type": "string",
+                "title": "AWS session token (optional)",
+                "writeOnly": true,
+                "x-gateway-secret": "value"
+              }
+            },
+            "required": [
+              "resourceOrigin",
+              "accessKeyId",
+              "secretAccessKey"
             ]
           }
         }

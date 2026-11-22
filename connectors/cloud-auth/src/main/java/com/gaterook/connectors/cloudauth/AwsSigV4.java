@@ -97,19 +97,37 @@ public final class AwsSigV4 {
    */
   public static Map<String, String> sign(AwsCredentialsIdentity credentials, Target target, String method, URI url,
       byte[] body, Clock clock) {
+    return sign(credentials, target, method, url, body, clock, Map.of());
+  }
+
+  /** Signs the AWS command headers and exact content type the HTTP connector will send. */
+  public static Map<String, String> sign(AwsCredentialsIdentity credentials, Target target, String method, URI url,
+      byte[] body, Clock clock, Map<String, List<String>> commandHeaders) {
     Objects.requireNonNull(credentials, "credentials");
     Objects.requireNonNull(target, "target");
-    SdkHttpRequest request = SdkHttpRequest.builder()
+    boolean s3 = target.service().equals("s3");
+    var builder = SdkHttpRequest.builder()
         .method(SdkHttpMethod.fromValue(method))
         .uri(url)
-        .putHeader("Host", host(url))
-        .build();
+        .putHeader("Host", host(url));
+    commandHeaders.forEach(builder::putHeader);
+    if (s3) {
+      try {
+        builder.putHeader("x-amz-content-sha256", java.util.HexFormat.of().formatHex(
+            java.security.MessageDigest.getInstance("SHA-256").digest(body == null ? new byte[0] : body)));
+      } catch (java.security.NoSuchAlgorithmException e) {
+        throw new IllegalStateException(e);
+      }
+    }
+    SdkHttpRequest request = builder.build();
     SignedRequest signed = SIGNER.sign(r -> r
         .identity(credentials)
         .request(request)
         .payload(body == null || body.length == 0 ? null : ContentStreamProvider.fromByteArrayUnsafe(body))
         .putProperty(AwsV4HttpSigner.SERVICE_SIGNING_NAME, target.service())
         .putProperty(AwsV4HttpSigner.REGION_NAME, target.region())
+        .putProperty(AwsV4HttpSigner.DOUBLE_URL_ENCODE, !s3)
+        .putProperty(AwsV4HttpSigner.NORMALIZE_PATH, !s3)
         .putProperty(HttpSigner.SIGNING_CLOCK, clock));
     Map<String, String> headers = new LinkedHashMap<>();
     signed.request().forEachHeader((name, values) -> {

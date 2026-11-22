@@ -131,7 +131,14 @@ final class KvRead {
         return Answers.answer(c, "KV keys · " + Args.abbreviate(namespace.text()) + " · " + c.cfg().name(), s, notes);
       }
       default -> {
-        String id = KvNamespaces.id(c, namespace);
+        String id;
+        if (CloudflareApi.encode(key).equals(key)) {
+          id = KvNamespaces.id(c, namespace);
+        } else {
+          var resolved = KvNamespaces.resolve(c, namespace);
+          KvNamespaces.checkEncoding(resolved, key);
+          id = resolved.id();
+        }
         CloudflareApi.Raw raw = api.raw(c, api.uri("accounts", a, "storage", "kv", "namespaces", id, "values",
             key), MAX_VALUE, "Workers KV");
         ObjectNode item = Answers.F.objectNode();

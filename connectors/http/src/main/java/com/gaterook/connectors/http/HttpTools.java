@@ -9,6 +9,7 @@ import com.gaterook.connector.api.ToolDefinition.ResultShape;
 import com.gaterook.connector.api.ToolDefinition.Risk;
 import com.gaterook.connectors.support.SchemaResources;
 import java.util.List;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * The tools of HTTP API (report 10 §3, kit endpoint-detail). A GET can have side effects and every request opens a
@@ -34,13 +35,19 @@ final class HttpTools {
     return tool.equals(GRAPHQL) || tool.equals(GRAPHQL_MUTATION) || tool.equals(GRAPHQL_SCHEMA);
   }
 
+  private static ObjectNode withChecks(SchemaResources schemas, String resource) {
+    ObjectNode input = (ObjectNode) schemas.load(resource);
+    ((ObjectNode) input.get("properties")).set("expect", schemas.load("response-checks"));
+    return input;
+  }
+
   static List<ToolDefinition> definitions(SchemaResources schemas) {
     return List.of(
         ToolDefinition.builder(GET)
             .title("HTTP GET")
             .description("GET or HEAD on the allowed paths of the API. GraphQL to a GraphQL path the connection "
                 + "declares goes through http_graphql.")
-            .inputSchema(schemas.load("http_get.input"))
+            .inputSchema(withChecks(schemas, "http_get.input"))
             .outputSchema(schemas.load("http_get.output"))
             .annotations(new Annotations(true, false, true, true))
             .nature(Nature.READ)
@@ -52,7 +59,7 @@ final class HttpTools {
             .title("HTTP request (needs approval)")
             .description("POST, PUT, PATCH or DELETE on the allowed paths. You approve the exact request. On a "
                 + "GraphQL path the connection declares, http_graphql reads queries without approval.")
-            .inputSchema(schemas.load("http_request.input"))
+            .inputSchema(withChecks(schemas, "http_request.input"))
             .annotations(new Annotations(false, true, false, true))
             .nature(Nature.MIXED)
             .defaultMode(Mode.APPROVAL, Mode.APPROVAL)
@@ -64,7 +71,7 @@ final class HttpTools {
             .description("Runs one GraphQL query, introspection included, on a GraphQL path the connection declares, "
                 + "as a read without approval: the status, data and errors. Mutations go through "
                 + "http_graphql_mutation.")
-            .inputSchema(schemas.load("http_graphql.input"))
+            .inputSchema(withChecks(schemas, "http_graphql.input"))
             .outputSchema(schemas.load("http_graphql.output"))
             .annotations(new Annotations(true, false, true, true))
             .nature(Nature.READ)
@@ -76,7 +83,7 @@ final class HttpTools {
             .title("GraphQL mutation (needs approval)")
             .description("Runs one GraphQL mutation on a GraphQL path the connection declares. You approve the exact "
                 + "request: the operation, the document and the variables. Sent once, never retried.")
-            .inputSchema(schemas.load("http_graphql_mutation.input"))
+            .inputSchema(withChecks(schemas, "http_graphql_mutation.input"))
             .annotations(new Annotations(false, true, false, true))
             .nature(Nature.MUTATION)
             .defaultMode(Mode.APPROVAL, Mode.APPROVAL)

@@ -201,7 +201,7 @@ class KvChangeTest extends CloudflareTestBase {
     PreparedAction encoded = prepare(call(CloudflareTools.KV_CHANGE, "{\"action\":\"put\",\"namespace\":\"" + ZONE2
         + "\",\"key\":\"a/b\",\"value\":\"x\"}"), cfg(null));
     assertThat(encoded.outcome()).isEqualTo(PreparedAction.Outcome.REJECT);
-    assertThat(encoded.message()).contains("doesn't URL-decode the keys written on its URLs");
+    assertThat(encoded.message()).contains("doesn't URL-decode keys in its URLs");
     PreparedAction plain = prepare(call(CloudflareTools.KV_CHANGE, "{\"action\":\"put\",\"namespace\":\"" + ZONE2
         + "\",\"key\":\"plain-key_1.v2\",\"value\":\"x\"}"), cfg(null));
     assertThat(plain.outcome()).as(plain.message()).isEqualTo(PreparedAction.Outcome.APPROVAL);

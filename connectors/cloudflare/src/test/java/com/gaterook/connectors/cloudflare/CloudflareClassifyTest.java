@@ -199,6 +199,6 @@ class CloudflareClassifyTest extends CloudflareTestBase {
       }
       assertThat(t.inputSchema().path("properties").has("url")).as(t.name() + " takes no URL").isFalse();
     }
-    assertThat(connector.manifest().tools()).hasSize(16);
+    assertThat(connector.manifest().tools()).hasSize(21);
   }
 }

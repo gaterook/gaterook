@@ -12,6 +12,7 @@
   ],
   "properties": {
     "endpoint": {
+      "x-person-only": true,
       "type": "string",
       "title": "Endpoint",
       "maxLength": 2048,

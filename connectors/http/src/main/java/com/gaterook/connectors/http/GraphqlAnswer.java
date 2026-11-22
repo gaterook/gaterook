@@ -1,5 +1,6 @@
 package com.gaterook.connectors.http;
 
+import com.gaterook.connector.api.ExecContext;
 import com.gaterook.connector.api.ToolResult;
 import com.gaterook.connectors.http.GraphqlDocument.Operation;
 import com.gaterook.connectors.support.OutputSanitizer;
@@ -21,12 +22,17 @@ import tools.jackson.databind.node.ObjectNode;
 final class GraphqlAnswer {
 
   private static final List<String> REST = List.of("text", "binary", "bytes", "truncated", "truncatedReason",
-      "redirect", "redirects", "headersRemoved", "elapsedMs");
+      "redirect", "redirects", "headersRemoved", "elapsedMs", "checks");
 
   private GraphqlAnswer() {}
 
   static ToolResult read(String shownUrl, ResponseReader.Answer a, long maxBytes, Operation op) {
-    ToolResult base = ResponseReader.read("POST", shownUrl, a, maxBytes);
+    return read(shownUrl, a, maxBytes, op, null, null);
+  }
+
+  static ToolResult read(String shownUrl, ResponseReader.Answer a, long maxBytes, Operation op, JsonNode checks,
+      ExecContext ctx) {
+    ToolResult base = ResponseChecks.apply(checks, ResponseReader.read("POST", shownUrl, a, maxBytes), ctx);
     ObjectNode b = (ObjectNode) base.structuredContent();
     ObjectNode s = JsonNodeFactory.instance.objectNode();
     s.set("status", b.get("status"));

@@ -93,7 +93,11 @@ record PlannedRequest(String method, HttpUrl url, HttpUrl base, List<Header> hea
   }
 
   String bodyText() {
-    return body == null ? null : new String(body, StandardCharsets.UTF_8);
+    if (body == null) return null;
+    String text = new String(body, StandardCharsets.UTF_8);
+    if (java.util.Arrays.equals(text.getBytes(StandardCharsets.UTF_8), body)
+        && text.chars().noneMatch(c -> c < 32 && c != '\t' && c != '\n' && c != '\r' || c == 127)) return text;
+    return "Base64 of the exact request body (" + body.length + " bytes):\n" + Base64.getEncoder().encodeToString(body);
   }
 
   /** The canonical request kept with an approval: no secret, only what the gateway adds (by kind and name). */
@@ -126,6 +130,9 @@ record PlannedRequest(String method, HttpUrl url, HttpUrl base, List<Header> hea
     return switch (a.type()) {
       case NONE -> "none";
       case BEARER -> "bearer";
+      case OAUTH_CLIENT, SIGV4 -> a.type().id + ":" + a.credentials().origin() + ":" + a.credentials().clientId()
+          + ":" + (a.credentials().target() == null ? a.credentials().tokenUrl() + " " + a.credentials().scope()
+          : a.credentials().target().service() + " " + a.credentials().target().region());
       case BASIC -> "basic:" + a.username();
       case API_KEY_HEADER -> "apiKeyHeader:" + a.name();
       case API_KEY_QUERY -> "apiKeyQuery:" + a.name();
