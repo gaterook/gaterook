@@ -10,7 +10,6 @@ import com.gaterook.connector.api.PolicyView;
 import com.gaterook.connector.api.PreparedAction;
 import com.gaterook.connector.api.ToolCall;
 import com.gaterook.connector.api.ToolResult;
-import com.gaterook.connectors.support.Glob;
 import com.gaterook.connectors.support.OutputSanitizer;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;

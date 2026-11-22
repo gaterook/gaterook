@@ -2,7 +2,6 @@ package com.gaterook.connectors.ssh;
 
 import com.gaterook.connector.api.ConnectorException;
 import com.gaterook.connectors.support.OutputSanitizer;
-import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -485,12 +484,5 @@ final class RemoteFiles {
   /** Bytes for a message: {@code 1,234 bytes}. */
   static String bytes(long n) {
     return String.format(Locale.US, "%,d byte%s", n, n == 1 ? "" : "s");
-  }
-
-  /** Concatenates byte arrays (a test helper and the read of a whole file in pieces). */
-  static byte[] concat(List<byte[]> parts) {
-    ByteArrayOutputStream out = new ByteArrayOutputStream();
-    parts.forEach(out::writeBytes);
-    return out.toByteArray();
   }
 }
