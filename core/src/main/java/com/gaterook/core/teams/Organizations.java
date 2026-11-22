@@ -40,6 +40,7 @@ import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -1110,23 +1111,42 @@ public class Organizations {
     return invited;
   }
 
-  /** Whether an address is outside a company's own domains, as far as an address says. */
+  /** Whether to invite an address as external: see {@link #invitesAsExternal}. */
   private static boolean external(OrgState s, String address) {
-    if (!s.company()) {
-      return false;
-    }
+    return s.company() && invitesAsExternal(s.sources(), s.members().values(), s.allowExternal(), address);
+  }
+
+  /**
+   * Whether a company invites {@code address} as external: outside its own domains, as far as an address says. It is
+   * the company's own at one of its domains, or at the domain of a member who belongs to one of its sources by their
+   * certificate: the team service learnt that domain from their sign-in and admits an invitation there as the
+   * company's own. The rest is outside a company that has domains. A company bound only to Entra tenants can't tell
+   * from an address; the person's certificate says it when they accept. While it admits external members, it invites
+   * such an address as external, which the team service admits, and whoever accepts it from one of its tenants still
+   * joins as its own, since only an external member needs an external invitation. While it admits none, the
+   * invitation names the address its own, and the team service admits that only at a domain its tenants' people
+   * signed in with.
+   */
+  static boolean invitesAsExternal(List<OrgState.Source> sources, Collection<OrgState.Member> members,
+      boolean allowExternal, String address) {
     String domain = address.substring(address.lastIndexOf('@') + 1);
     boolean domains = false;
-    for (OrgState.Source src : s.sources()) {
-      if ("domain".equals(OrgOperation.sourceMember(src.provider()))) {
+    for (OrgState.Source src : sources) {
+      if (src.domain()) {
         domains = true;
         if (src.value().equalsIgnoreCase(domain)) {
           return false;
         }
       }
     }
-    // A company bound only to Entra tenants: an address doesn't say its tenant, the person's certificate will.
-    return domains;
+    for (OrgState.Member m : members) {
+      String theirs = DomainNames.ofAddress(m.address());
+      if (m.organization() != null && sources.contains(new OrgState.Source(m.account().provider(), m.organization()))
+          && domain.equalsIgnoreCase(theirs)) {
+        return false;
+      }
+    }
+    return domains || allowExternal;
   }
 
   /** Replaces only the team memberships an existing invitation grants at admission. */

@@ -48,7 +48,7 @@
         <header class="gw-card__header">
           <div class="gw-card__heading">
             <h3 class="gw-card__title"><span class="gw-icon-tile gw-icon-tile--sm gw-icon-tile--brand"><svg lucideIcon="building-2" class="gw-icon gw-icon--sm"></svg></span><a class="gw-truncate" [id]="'enterprise-company-' + card.org.id" [routerLink]="['/companies', card.org.id, 'people']">{{ card.org.name }}</a></h3>
-            <p class="gw-card__description gw-truncate">{{ card.identity }}</p>
+            <p class="gw-card__description gw-truncate" [attr.title]="card.tenants">{{ card.identity }}</p>
           </div>
           @if (card.waiting) {<button type="button" class="gw-badge gw-badge--warning" (click)="review.emit()" [attr.aria-label]="'Review ' + card.waiting + ' pending ' + (card.waiting === 1 ? 'decision' : 'decisions') + ' for ' + card.org.name"><svg lucideIcon="user-round-check" class="gw-icon gw-badge__icon"></svg>{{ card.waiting }} waiting</button>}
         </header>

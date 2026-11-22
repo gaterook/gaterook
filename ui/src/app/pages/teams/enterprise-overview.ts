@@ -1,8 +1,21 @@
 import { ChangeDetectionStrategy, Component, computed, effect, inject, input, output, signal } from '@angular/core';
 import { RouterLink } from '@angular/router';
-import { DirectoryShare, Org, ReceivedShare, Share, TeamInbox, TeamsApi } from '../../core/api/teams.api';
+import { DirectoryShare, Org, OrgSource, ReceivedShare, Share, TeamInbox, TeamsApi } from '../../core/api/teams.api';
 import { GwIcon } from '../../kit/icons';
+import { domainOf } from './address-tags';
 import { companyEndpoints } from './company-sharing';
+
+/**
+ * A company's domain or tenant as its card names it: a domain as people read it, and a Microsoft tenant by the domain
+ * its people sign in with, which says more than its id: the address of the admin whose own tenant it is, or of a
+ * member who belongs to it by their certificate. The tenant's id when nobody of it is known.
+ */
+export function sourceLabel(org: Org, src: OrgSource): string {
+  if (!src.tenant) return src.unicode ?? src.domain ?? '';
+  const ofTenant = [src.how !== 'trusted' ? src.by : null,
+    ...org.members.filter(m => m.person.provider === src.provider && m.person.organization === src.tenant).map(m => m.person.email)];
+  return ofTenant.map(domainOf).find(Boolean) ?? src.tenant;
+}
 
 @Component({
   selector: 'gw-enterprise-overview',
@@ -48,8 +61,10 @@ export class EnterpriseOverview {
       ...(box.roleRequests ?? [])].filter(r => r.org === org.id).length +
       [...box.requests.filter(r => !r.problem), ...box.windows, ...(box.offers ?? []).filter(r => !r.problem)].filter(r => shareIds.has(r.share)).length : 0;
     const admin = org.role === 'admin' || org.role === 'owner';
-    return { org, identity: [...org.sources.map(s => s.domain || s.tenant).filter(Boolean),
-        admin ? 'You’re an admin' : 'You’re a member'].join(' · '),
+    const named = org.sources.map(s => sourceLabel(org, s));
+    const tenants = org.sources.filter((s, i) => s.tenant && named[i] !== s.tenant).map(s => s.tenant);
+    return { org, identity: [...named.filter(Boolean), admin ? 'You’re an admin' : 'You’re a member'].join(' · '),
+      tenants: tenants.length ? `Microsoft ${tenants.length === 1 ? 'tenant' : 'tenants'} ${tenants.join(', ')}` : null,
       admin, waiting: pending, invites: org.invitations.length, shares: endpoints.length, hosts: hosts.size,
       complete: !admin || rows !== undefined };
   }));
