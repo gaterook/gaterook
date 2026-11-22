@@ -283,13 +283,15 @@ class GraphqlDocumentTest {
   @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
       "{                             | 1 | 2  | Expected Name, found <EOF>.",
       "{ }                           | 1 | 3  | Expected Name, found \"}\".",
-      "{ a }}                        | 1 | 6  | Expected an operation (query, mutation, subscription or {) or a fragment, found \"}\".",
+      "{ a }}                        | 1 | 6  | Expected an operation (query, mutation, subscription or {) or a "
+          + "fragment, found \"}\".",
       "query Q                       | 1 | 8  | Expected \"{\", found <EOF>.",
       "query Q ( ) { a }             | 1 | 11 | Expected \"$\", found \")\".",
       "query Q ($a) { a }            | 1 | 12 | Expected \":\", found \")\".",
       "query Q ($a: ) { a }          | 1 | 14 | Expected Name, found \")\".",
       "query Q ($a: [Int) { a }      | 1 | 18 | Expected \"]\", found \")\".",
-      "query Q ($a: Int = $b) { a }  | 1 | 20 | Unexpected variable in a constant value: a default value or a directive of a variable can't use one.",
+      "query Q ($a: Int = $b) { a }  | 1 | 20 | Unexpected variable in a constant value: a default value or a "
+          + "directive of a variable can't use one.",
       "{ a(b: ) }                    | 1 | 8  | Expected a value, found \")\".",
       "{ a() }                       | 1 | 5  | Expected Name, found \")\".",
       "{ a(: 1) }                    | 1 | 5  | Expected Name, found \":\".",
@@ -302,8 +304,10 @@ class GraphqlDocumentTest {
       "fragment on on T { a }        | 1 | 10 | Expected a fragment name (it can't be \"on\"), found Name \"on\".",
       "fragment F T { a }            | 1 | 12 | Expected \"on\" and the fragment's type, found Name \"T\".",
       "fragment F($v: Int) on T { a }| 1 | 11 | Expected \"on\" and the fragment's type, found \"(\".",
-      "Query { a }                   | 1 | 1  | Expected an operation (query, mutation, subscription or {) or a fragment, found Name \"Query\".",
-      "\"described\" { a }           | 1 | 13 | Expected query, mutation, subscription or fragment after a description, found \"{\".",
+      "Query { a }                   | 1 | 1  | Expected an operation (query, mutation, subscription or {) or a "
+          + "fragment, found Name \"Query\".",
+      "\"described\" { a }           | 1 | 13 | Expected query, mutation, subscription or fragment after a "
+          + "description, found \"{\".",
       "{ a(b: 01) }                  | 1 | 9  | Invalid number: a digit after a leading 0.",
       "{ a(b: 1.) }                  | 1 | 10 | Invalid number: expected a digit, found \")\".",
       "{ a(b: 1e) }                  | 1 | 10 | Invalid number: expected a digit, found \")\".",

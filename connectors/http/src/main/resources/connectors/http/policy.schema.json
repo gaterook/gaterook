@@ -11,7 +11,7 @@
       "default": true,
       "readOnly": true,
       "title": "POST, PUT, PATCH and DELETE wait for approval",
-      "description": "Always on (rule <env>.http.write-approval)."
+      "description": "Always on (rule <env>.http.write-approval). A GraphQL query that http_graphql POSTs to a GraphQL path its connection declares is a read; a mutation waits."
     },
     "allowedBaseUrls": {
       "type": "array",

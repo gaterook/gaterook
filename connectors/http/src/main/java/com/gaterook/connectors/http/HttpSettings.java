@@ -24,12 +24,15 @@ import tools.jackson.databind.JsonNode;
  * @param baseUrls         where requests may go, path included; a relative path goes under the first
  * @param allowedPaths     path globs under the base path ({@code /invoices/**}); {@code /**} by default
  * @param mutatingGetPaths GET paths that change state: {@code http_get} refuses them, the rest asks a person
+ * @param graphqlPaths     GraphQL endpoints a person declared ({@code /graphql}), globs like {@code allowedPaths} and
+ *                         only within them: the GraphQL tools send there, and a query is a read; empty by default
  * @param followSameOrigin follow redirects of reads on the same origin (never on prod: the schema locks it)
  * @param testPath         Test connection's path under the first base URL
  */
-record HttpSettings(List<HttpUrl> baseUrls, List<String> allowedPaths, List<String> mutatingGetPaths, Auth auth,
-    List<SecretHeader> secretHeaders, Map<String, String> defaultHeaders, EgressSpec.Tls tls, Duration connectTimeout,
-    boolean followSameOrigin, boolean allowPlainHttp, int maxConcurrentCalls, String testMethod, String testPath) {
+record HttpSettings(List<HttpUrl> baseUrls, List<String> allowedPaths, List<String> mutatingGetPaths,
+    List<String> graphqlPaths, Auth auth, List<SecretHeader> secretHeaders, Map<String, String> defaultHeaders,
+    EgressSpec.Tls tls, Duration connectTimeout, boolean followSameOrigin, boolean allowPlainHttp,
+    int maxConcurrentCalls, String testMethod, String testPath) {
 
   static final String TOKEN = "/auth/token";
   static final String API_KEY = "/auth/apiKey";
@@ -111,6 +114,10 @@ record HttpSettings(List<HttpUrl> baseUrls, List<String> allowedPaths, List<Stri
     for (String p : mutating) {
       requireGlob("GET paths that change state", p);
     }
+    List<String> graphql = strings(c.path("graphqlPaths"));
+    for (String p : graphql) {
+      requireGlob("GraphQL paths", p);
+    }
 
     JsonNode a = c.path("auth");
     AuthType type = AuthType.of(a.path("type").asString("bearer"));
@@ -191,10 +198,10 @@ record HttpSettings(List<HttpUrl> baseUrls, List<String> allowedPaths, List<Stri
       throw ConnectorException.badInput("Advanced: Test connection sends GET or HEAD.");
     }
     String testPath = adv.path("test").path("path").asString("/");
-    return new HttpSettings(List.copyOf(bases), List.copyOf(allowed), List.copyOf(mutating), auth,
-        List.copyOf(secretHeaders), java.util.Collections.unmodifiableMap(defaults), tls, Duration.ofSeconds(connect),
-        "same-origin".equals(adv.path("followRedirects").asString("off")), adv.path("allowPlainHttp").asBoolean(false),
-        concurrent, testMethod, testPath.isBlank() ? "/" : testPath);
+    return new HttpSettings(List.copyOf(bases), List.copyOf(allowed), List.copyOf(mutating), List.copyOf(graphql),
+        auth, List.copyOf(secretHeaders), java.util.Collections.unmodifiableMap(defaults), tls,
+        Duration.ofSeconds(connect), "same-origin".equals(adv.path("followRedirects").asString("off")),
+        adv.path("allowPlainHttp").asBoolean(false), concurrent, testMethod, testPath.isBlank() ? "/" : testPath);
   }
 
   /** Every header name the gateway sets for this connection, lower case: agents may not send them. */

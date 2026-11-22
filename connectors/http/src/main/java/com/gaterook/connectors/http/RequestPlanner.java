@@ -32,7 +32,10 @@ final class RequestPlanner {
 
   private RequestPlanner() {}
 
-  /** The request of a call: {@code http_get}, {@code http_request} or a tool compiled from an OpenAPI template. */
+  /**
+   * The request of a call: {@code http_get}, {@code http_request} or a tool compiled from an OpenAPI template. The
+   * GraphQL tools plan theirs in {@link GraphqlCall}.
+   */
   static PlannedRequest plan(ToolCall call, ConnectionConfig cfg, HttpSettings s) throws Refusal {
     if (call.template() != null) {
       return OpenApiCall.plan(call, cfg, s);
@@ -44,6 +47,36 @@ final class RequestPlanner {
     };
   }
 
+  /** Where a call's {@code path} goes and the base URL it lies under. */
+  record Target(HttpUrl url, HttpUrl base) {}
+
+  /**
+   * The URL of a call's {@code path}: under the first base URL, or a full URL that starts with one of them (the
+   * longest when several do). Its query is kept; nothing else is checked here.
+   */
+  static Target target(String path, HttpSettings s) throws Refusal {
+    if (path == null || path.isEmpty()) {
+      throw Refusal.of("invalid-request", "Give the path under the base URL, e.g. /v1/invoices.");
+    }
+    if (path.regionMatches(true, 0, "http://", 0, 7) || path.regionMatches(true, 0, "https://", 0, 8)) {
+      HttpUrl url;
+      try {
+        url = UrlRules.parse(path);
+      } catch (UrlRules.UrlRejectedException e) {
+        throw Refusal.of("url-not-allowed", e.getMessage() + ".");
+      }
+      HttpUrl base = s.baseOf(url).orElseThrow(() -> Refusal.of("url-not-allowed", url + " isn't under a base URL "
+          + "of the connection: " + bases(s) + "."));
+      return new Target(url, base);
+    }
+    HttpUrl base = s.baseUrls().getFirst();
+    try {
+      return new Target(UrlRules.resolve(base, path), base);
+    } catch (UrlRules.UrlRejectedException e) {
+      throw Refusal.of("url-not-allowed", e.getMessage() + ".");
+    }
+  }
+
   private static PlannedRequest forTool(ToolCall call, HttpSettings s, boolean anyMethod) throws Refusal {
     JsonNode args = call.arguments();
     String method = args.path("method").asString(anyMethod ? "" : "GET").toUpperCase(Locale.ROOT);
@@ -51,30 +84,9 @@ final class RequestPlanner {
       throw Refusal.of("invalid-request", call.tool() + " sends " + (anyMethod ? "GET, HEAD, POST, PUT, PATCH or "
           + "DELETE" : "GET or HEAD") + ", not " + (method.isEmpty() ? "nothing" : method) + ".");
     }
-    String path = call.string("path");
-    if (path == null || path.isEmpty()) {
-      throw Refusal.of("invalid-request", "Give the path under the base URL, e.g. /v1/invoices.");
-    }
-    HttpUrl url;
-    HttpUrl base;
-    if (path.regionMatches(true, 0, "http://", 0, 7) || path.regionMatches(true, 0, "https://", 0, 8)) {
-      try {
-        url = UrlRules.parse(path);
-      } catch (UrlRules.UrlRejectedException e) {
-        throw Refusal.of("url-not-allowed", e.getMessage() + ".");
-      }
-      HttpUrl target = url;
-      base = s.baseOf(url).orElseThrow(() -> Refusal.of("url-not-allowed", target + " isn't under a base URL of "
-          + "the connection: " + bases(s) + "."));
-    } else {
-      base = s.baseUrls().getFirst();
-      try {
-        url = UrlRules.resolve(base, path);
-      } catch (UrlRules.UrlRejectedException e) {
-        throw Refusal.of("url-not-allowed", e.getMessage() + ".");
-      }
-    }
-    url = withQuery(url, args.path("query"), s);
+    Target target = target(call.string("path"), s);
+    HttpUrl base = target.base();
+    HttpUrl url = withQuery(target.url(), args.path("query"), s);
     List<PlannedRequest.Header> headers = headers(args.path("headers"), s);
 
     byte[] body = null;
@@ -344,6 +356,28 @@ final class RequestPlanner {
       return false;
     }
     List<String> globs = s.mutatingGetPaths().stream().map(g -> g.toLowerCase(Locale.ROOT)).toList();
+    return matchesAny(globs, r.relativePath().toLowerCase(Locale.ROOT))
+        || matchesAny(globs, r.routedPath().toLowerCase(Locale.ROOT));
+  }
+
+  /**
+   * Whether the request goes to a GraphQL path the connection declares, as written and as a server routes it, in the
+   * case it is declared in: being there is what lets a POST be a read, so narrower is the safe side here.
+   */
+  static boolean graphqlPath(PlannedRequest r, HttpSettings s) {
+    return !s.graphqlPaths().isEmpty() && matchesAny(s.graphqlPaths(), r.relativePath())
+        && matchesAny(s.graphqlPaths(), r.routedPath());
+  }
+
+  /**
+   * Whether the request may reach a declared GraphQL path in any spelling a server routes there: as written or
+   * routed, in any case. Broader is the safe side for what this refuses ({@code http_get} with GraphQL parameters).
+   */
+  static boolean nearGraphqlPath(PlannedRequest r, HttpSettings s) {
+    if (s.graphqlPaths().isEmpty()) {
+      return false;
+    }
+    List<String> globs = s.graphqlPaths().stream().map(g -> g.toLowerCase(Locale.ROOT)).toList();
     return matchesAny(globs, r.relativePath().toLowerCase(Locale.ROOT))
         || matchesAny(globs, r.routedPath().toLowerCase(Locale.ROOT));
   }
