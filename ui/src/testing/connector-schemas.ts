@@ -5692,6 +5692,30 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
             }
           }
         ]
+      },
+      "advanced": {
+        "type": "object",
+        "title": "Advanced",
+        "x-collapsed": true,
+        "additionalProperties": false,
+        "description": "The Firestore emulator for development.",
+        "properties": {
+          "emulator": {
+            "type": "string",
+            "title": "Firestore emulator",
+            "maxLength": 32,
+            "pattern": "^https?://(?:localhost|127\\.0\\.0\\.1|\\[::1\\]):(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])/?$",
+            "examples": [
+              "http://localhost:8080"
+            ],
+            "x-forbidden-env": [
+              "stage",
+              "prod"
+            ],
+            "x-person-only": true,
+            "description": "Dev connections only: the Firestore emulator of the Firebase Local Emulator Suite on this computer, such as http://localhost:8080. Requests go there instead of Google, without Google credentials, with the emulators' admin token, so its security rules don't apply. Only you set it: an AI import can't."
+          }
+        }
       }
     }
   },
@@ -5717,7 +5741,7 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
           "https://acme-default-rtdb.firebaseio.com",
           "https://acme-eu.europe-west1.firebasedatabase.app"
         ],
-        "description": "As the Firebase console shows it: https://<database>.firebaseio.com or https://<database>.<region>.firebasedatabase.app."
+        "description": "As the Firebase console shows it: https://<database>.firebaseio.com or https://<database>.<region>.firebasedatabase.app. With the Realtime Database emulator, <database> is the emulator's namespace."
       },
       "paths": {
         "type": "array",
@@ -5809,6 +5833,30 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
             }
           }
         ]
+      },
+      "advanced": {
+        "type": "object",
+        "title": "Advanced",
+        "x-collapsed": true,
+        "additionalProperties": false,
+        "description": "The Realtime Database emulator for development.",
+        "properties": {
+          "emulator": {
+            "type": "string",
+            "title": "Realtime Database emulator",
+            "maxLength": 32,
+            "pattern": "^https?://(?:localhost|127\\.0\\.0\\.1|\\[::1\\]):(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])/?$",
+            "examples": [
+              "http://localhost:9000"
+            ],
+            "x-forbidden-env": [
+              "stage",
+              "prod"
+            ],
+            "x-person-only": true,
+            "description": "Dev connections only: the Realtime Database emulator of the Firebase Local Emulator Suite on this computer, such as http://localhost:9000. Requests go there instead of Google, to the namespace Database URL names (its first label), without Google credentials, with the emulators' admin token, so its security rules don't apply. Only you set it: an AI import can't."
+          }
+        }
       }
     }
   },
@@ -6696,6 +6744,546 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
             "default": 11000,
             "x-stricter": "min",
             "description": "The most points a range query may ask for per series: (end - start) / step + 1. Prometheus itself stops at 11,000."
+          },
+          "maxResponseMb": {
+            "type": "integer",
+            "title": "Server answer size",
+            "minimum": 1,
+            "maximum": 64,
+            "default": 16,
+            "x-unit": "MB",
+            "x-stricter": "min",
+            "description": "The most GateRook reads of one answer of the server. A larger answer is cut there and reported as cut."
+          }
+        }
+      }
+    },
+    "$defs": {
+      "sshTunnelCredentials": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "method"
+        ],
+        "properties": {
+          "method": true,
+          "vault": true,
+          "privateKey": true,
+          "privateKeyPath": true,
+          "passphrase": true,
+          "certificate": true,
+          "password": true
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "vaultSshCa"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "vault"
+              ],
+              "properties": {
+                "vault": {
+                  "type": "object",
+                  "title": "Vault SSH CA",
+                  "additionalProperties": false,
+                  "properties": {
+                    "store": {
+                      "type": "string",
+                      "title": "Vault store",
+                      "description": "A Vault from Secrets › External stores"
+                    },
+                    "mount": {
+                      "type": "string",
+                      "title": "SSH secrets engine mount",
+                      "default": "ssh-client-signer"
+                    },
+                    "role": {
+                      "type": "string",
+                      "title": "Vault role",
+                      "default": "gw-runbooks",
+                      "description": "The role must allow the permit-port-forwarding extension."
+                    },
+                    "ttl": {
+                      "title": "Certificate lifetime",
+                      "enum": [
+                        "1m",
+                        "2m",
+                        "5m",
+                        "10m"
+                      ],
+                      "default": "5m"
+                    },
+                    "principal": {
+                      "type": "string",
+                      "title": "Principal",
+                      "description": "Empty: the SSH user"
+                    }
+                  },
+                  "required": [
+                    "store"
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "privateKey"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "privateKey"
+              ],
+              "properties": {
+                "privateKey": {
+                  "type": "string",
+                  "title": "Private key",
+                  "writeOnly": true,
+                  "x-gateway-secret": "pem",
+                  "x-widget": "textarea",
+                  "maxLength": 20000,
+                  "description": "OpenSSH or PEM (PKCS#1, PKCS#8): ed25519, ECDSA or RSA ≥ 2048."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "privateKeyFile"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "privateKeyPath"
+              ],
+              "properties": {
+                "privateKeyPath": {
+                  "type": "string",
+                  "title": "Private key file",
+                  "x-file-picker": "ssh-private-key",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "An absolute path on this computer or ~/…; OpenSSH or PEM. The file is read locally and is never uploaded."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "enum": [
+                    "privateKey",
+                    "privateKeyFile"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "passphrase": {
+                  "type": "string",
+                  "title": "Key passphrase",
+                  "writeOnly": true,
+                  "x-gateway-secret": "value",
+                  "format": "password"
+                },
+                "certificate": {
+                  "type": "string",
+                  "title": "User certificate",
+                  "maxLength": 20000,
+                  "description": "Optional user certificate for this key (…-cert.pub)."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "method": {
+                  "const": "password"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "password"
+              ],
+              "properties": {
+                "password": {
+                  "type": "string",
+                  "title": "Password",
+                  "writeOnly": true,
+                  "x-gateway-secret": "value",
+                  "format": "password"
+                }
+              }
+            }
+          }
+        ],
+        "$comment": "As the SSH connector's credentialFields: each method declares its own fields in its then branch (the form shows them only for that method); the properties above name them with true, so additionalProperties still refuses other keys."
+      },
+      "sshTunnelDocker": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "mode": true,
+          "network": true,
+          "apiAddress": true
+        },
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "mode"
+              ],
+              "properties": {
+                "mode": {
+                  "enum": [
+                    "cli",
+                    "sudo",
+                    "api"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "network": {
+                  "type": "string",
+                  "title": "Docker network",
+                  "maxLength": 255,
+                  "pattern": "^([A-Za-z0-9][A-Za-z0-9_.-]{0,254})?$",
+                  "description": "The container's network as docker network ls names it on the SSH server. Compose names it <project>_<network>, such as shop_db. Once GateRook can sign in to the SSH server, it fills in the network where Host answers and lists the others; Test connection names it too."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "mode"
+              ],
+              "properties": {
+                "mode": {
+                  "const": "api"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "apiAddress"
+              ],
+              "properties": {
+                "apiAddress": {
+                  "type": "string",
+                  "title": "Docker API address",
+                  "maxLength": 64,
+                  "pattern": "^(localhost|127\\.0\\.0\\.1|\\[::1\\]):[0-9]{1,5}$",
+                  "description": "A read-only Docker API proxy on the SSH server's own loopback, such as 127.0.0.1:2375. GateRook asks it over plain HTTP, and only to read containers and networks."
+                }
+              }
+            }
+          }
+        ],
+        "$comment": "Docker mode (docs/ssh-tunnels.md, \"A server in Docker on the SSH server\"). One choice, mode, decides both branches; as in sshTunnelCredentials, each branch declares its fields and the properties above name them with true, so additionalProperties still refuses other keys."
+      }
+    }
+  },
+  "alertmanager": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "Alertmanager",
+    "type": "object",
+    "x-card": {
+      "description": "Alerts, alert groups, silences and status of Prometheus Alertmanager. Reads are read only; creating or expiring a silence waits for approval."
+    },
+    "additionalProperties": false,
+    "required": [
+      "url"
+    ],
+    "properties": {
+      "url": {
+        "type": "string",
+        "title": "Server URL",
+        "format": "uri",
+        "minLength": 8,
+        "maxLength": 2048,
+        "pattern": "^https?://[^/?#@\\s]+(/[^?#\\s]*)?$",
+        "examples": [
+          "https://alertmanager.example.com"
+        ],
+        "description": "Where Alertmanager answers, with any path before /api/v2: https://mimir.example.com/alertmanager for Grafana Mimir. Plain http:// only to this computer, or through an SSH tunnel to the SSH server's own computer."
+      },
+      "tenant": {
+        "type": "string",
+        "title": "Tenant (X-Scope-OrgID)",
+        "maxLength": 150,
+        "pattern": "^[A-Za-z0-9!._*'()-]*$",
+        "description": "For the Alertmanager of Grafana Mimir and Cortex, sent as X-Scope-OrgID. One tenant. Empty: no tenant header."
+      },
+      "auth": {
+        "type": "object",
+        "title": "Credentials",
+        "additionalProperties": false,
+        "properties": {
+          "mode": {
+            "title": "Authentication",
+            "enum": [
+              "none",
+              "basic",
+              "bearer"
+            ],
+            "default": "none",
+            "x-enumTitles": [
+              "No authentication",
+              "Username and password",
+              "Bearer token"
+            ]
+          }
+        },
+        "patternProperties": {
+          "^(username|secret)$": {}
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "mode": {
+                  "const": "basic"
+                }
+              },
+              "required": [
+                "mode"
+              ]
+            },
+            "then": {
+              "required": [
+                "username",
+                "secret"
+              ],
+              "properties": {
+                "username": {
+                  "type": "string",
+                  "title": "Username",
+                  "minLength": 1,
+                  "maxLength": 200,
+                  "pattern": "^[^:\\u0000-\\u001f\\u007f]*[^:\\s][^:\\u0000-\\u001f\\u007f]*$",
+                  "description": "The user a proxy in front of Alertmanager signs in."
+                },
+                "secret": {
+                  "type": "string",
+                  "title": "Password",
+                  "minLength": 1,
+                  "writeOnly": true,
+                  "x-gateway-secret": "value",
+                  "format": "password",
+                  "description": "Stored encrypted by GateRook."
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "mode": {
+                  "const": "bearer"
+                }
+              },
+              "required": [
+                "mode"
+              ]
+            },
+            "then": {
+              "required": [
+                "secret"
+              ],
+              "properties": {
+                "secret": {
+                  "type": "string",
+                  "title": "Bearer token",
+                  "minLength": 1,
+                  "writeOnly": true,
+                  "x-gateway-secret": "value",
+                  "format": "password",
+                  "description": "Stored encrypted by GateRook. Use a token that can read alerts and silences and manage silences, nothing more."
+                }
+              }
+            }
+          }
+        ]
+      },
+      "caCertificate": {
+        "type": "string",
+        "title": "CA certificate (PEM)",
+        "maxLength": 20000,
+        "x-widget": "textarea",
+        "description": "Only for a server whose certificate a private CA signed. GateRook then trusts this CA as well as the system's."
+      },
+      "sshTunnel": {
+        "type": "object",
+        "title": "SSH tunnel",
+        "x-collapsed": true,
+        "additionalProperties": false,
+        "description": "For a server that only an SSH server can reach: GateRook signs in to it and connects from there, so the server's address above is as the SSH server sees it. The SSH server needs AllowTcpForwarding; a Vault certificate gets permit-port-forwarding.",
+        "required": [
+          "host"
+        ],
+        "properties": {
+          "host": {
+            "type": "string",
+            "title": "SSH host",
+            "maxLength": 253,
+            "description": "The SSH server's host name or IP address, not a ~/.ssh/config alias. Empty: connect directly."
+          }
+        },
+        "patternProperties": {
+          "^(port|username|credentials|hostKeys|docker|legacyAlgorithms)$": {}
+        },
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "host"
+              ],
+              "properties": {
+                "host": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "username",
+                "credentials"
+              ],
+              "properties": {
+                "port": {
+                  "type": "integer",
+                  "title": "SSH port",
+                  "minimum": 1,
+                  "maximum": 65535,
+                  "default": 22
+                },
+                "username": {
+                  "type": "string",
+                  "title": "SSH user",
+                  "maxLength": 64,
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,63}$",
+                  "description": "A user that may forward ports. It needs no shell."
+                },
+                "credentials": {
+                  "$ref": "#/$defs/sshTunnelCredentials",
+                  "title": "SSH sign-in",
+                  "properties": {
+                    "method": {
+                      "title": "Authentication",
+                      "enum": [
+                        "privateKeyFile",
+                        "privateKey",
+                        "password",
+                        "vaultSshCa"
+                      ],
+                      "default": "privateKeyFile",
+                      "x-enumTitles": [
+                        "Private key file",
+                        "Private key",
+                        "Password",
+                        "Vault SSH CA: a fresh certificate per session"
+                      ]
+                    }
+                  }
+                },
+                "hostKeys": {
+                  "type": "object",
+                  "title": "SSH host key",
+                  "x-gateway-hostkey": true,
+                  "additionalProperties": false,
+                  "properties": {
+                    "pinned": {
+                      "type": "array",
+                      "title": "Trusted SSH host keys",
+                      "x-person-only": true,
+                      "maxItems": 8,
+                      "items": {
+                        "type": "string",
+                        "maxLength": 16000
+                      },
+                      "description": "Filled by Test connection after you confirm the SSH server's fingerprint."
+                    },
+                    "knownHosts": {
+                      "type": "string",
+                      "title": "Known hosts",
+                      "x-person-only": true,
+                      "x-widget": "textarea",
+                      "maxLength": 64000,
+                      "description": "Optional known_hosts lines for the SSH server, hashed lines too."
+                    }
+                  }
+                },
+                "docker": {
+                  "$ref": "#/$defs/sshTunnelDocker",
+                  "title": "Docker on the SSH server",
+                  "properties": {
+                    "mode": {
+                      "type": "string",
+                      "title": "Server runs in Docker there",
+                      "enum": [
+                        "off",
+                        "cli",
+                        "sudo",
+                        "api"
+                      ],
+                      "default": "off",
+                      "x-enumTitles": [
+                        "No",
+                        "Yes: ask Docker with docker system dial-stdio",
+                        "Yes: ask Docker with sudo -n docker system dial-stdio",
+                        "Yes: ask a Docker API address on the SSH server"
+                      ],
+                      "description": "For a container in Docker on the SSH server: Host above is then its name or Compose service in the network below, and Port its port inside that network. GateRook asks Docker for the container's address each time it connects, so no port needs to be published. The Docker CLI, with or without sudo, needs an SSH user that may use Docker, which is close to root; a read-only Docker API proxy on the SSH server's loopback needs no Docker access."
+                    }
+                  }
+                },
+                "legacyAlgorithms": {
+                  "type": "boolean",
+                  "title": "Allow legacy SSH algorithms",
+                  "default": false,
+                  "description": "Allow ssh-rsa (SHA-1), CBC ciphers and hmac-sha1 for an old SSH server."
+                }
+              }
+            }
+          }
+        ]
+      },
+      "advanced": {
+        "type": "object",
+        "title": "Advanced",
+        "x-collapsed": true,
+        "additionalProperties": false,
+        "description": "Limits of one call. Policies also cap rows, answer sizes and timeouts per environment.",
+        "properties": {
+          "maxAlerts": {
+            "type": "integer",
+            "title": "Alerts per answer",
+            "minimum": 1,
+            "maximum": 10000,
+            "default": 1000,
+            "x-stricter": "min",
+            "description": "The most alerts or silences one answer returns; the endpoint's row limit may be lower."
           },
           "maxResponseMb": {
             "type": "integer",
@@ -14753,7 +15341,7 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "type": "object",
     "x-card": {
-      "description": "Pods, logs, events, usage and rollout history; rollouts, scaling, apply and delete with approval."
+      "description": "Pods, logs, events, usage and rollout history; rollouts, scaling, apply, delete and commands in containers with approval."
     },
     "additionalProperties": false,
     "required": [
@@ -16075,6 +16663,17 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
         "description": "GET requests here change state: http_get refuses them, every other tool asks a person first. Globs like allowedPaths.",
         "x-agent-visible": true
       },
+      "graphqlPaths": {
+        "type": "array",
+        "title": "GraphQL paths",
+        "items": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "x-person-only": true,
+        "description": "GraphQL endpoints such as /graphql: a query that http_graphql POSTs here runs as a read without approval, a mutation asks a person first. Globs like allowedPaths, and within them. Only you set it: an AI import can't.",
+        "x-agent-visible": true
+      },
       "auth": {
         "type": "object",
         "title": "Credentials",
@@ -16474,7 +17073,7 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
         "properties": {
           "resources": {
             "type": "boolean",
-            "default": false,
+            "default": true,
             "title": "Its resources and resource templates"
           },
           "prompts": {
@@ -25459,7 +26058,8 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
   },
   "firestore": {
     "sections": [
-      "/credentials"
+      "/credentials",
+      "/advanced"
     ],
     "loose": [
       "/project",
@@ -25482,6 +26082,11 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         ],
         [
           "/credentials/quotaProject"
+        ]
+      ],
+      "/advanced": [
+        [
+          "/advanced/emulator"
         ]
       ]
     },
@@ -25634,6 +26239,38 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "prodForbidden": null,
         "optionsFrom": null,
         "confirm": null
+      },
+      {
+        "pointer": "/advanced",
+        "kind": "object",
+        "title": "Advanced",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/advanced/emulator",
+        "kind": "text",
+        "title": "Firestore emulator",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": "all but default",
+        "optionsFrom": null,
+        "confirm": null
       }
     ],
     "defaults": {
@@ -25641,19 +26278,22 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
       "credentials": {
         "source": "adc",
         "lifetimeSeconds": 900
-      }
+      },
+      "advanced": {}
     },
     "prodDefaults": {
       "database": "(default)",
       "credentials": {
         "source": "adc",
         "lifetimeSeconds": 900
-      }
+      },
+      "advanced": {}
     }
   },
   "firebase-rtdb": {
     "sections": [
-      "/credentials"
+      "/credentials",
+      "/advanced"
     ],
     "loose": [
       "/databaseUrl",
@@ -25672,6 +26312,11 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         ],
         [
           "/credentials/lifetimeSeconds"
+        ]
+      ],
+      "/advanced": [
+        [
+          "/advanced/emulator"
         ]
       ]
     },
@@ -25792,19 +26437,53 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "prodForbidden": null,
         "optionsFrom": null,
         "confirm": null
+      },
+      {
+        "pointer": "/advanced",
+        "kind": "object",
+        "title": "Advanced",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/advanced/emulator",
+        "kind": "text",
+        "title": "Realtime Database emulator",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": "all but default",
+        "optionsFrom": null,
+        "confirm": null
       }
     ],
     "defaults": {
       "credentials": {
         "source": "adc",
         "lifetimeSeconds": 900
-      }
+      },
+      "advanced": {}
     },
     "prodDefaults": {
       "credentials": {
         "source": "adc",
         "lifetimeSeconds": 900
-      }
+      },
+      "advanced": {}
     }
   },
   "cosmosdb": {
@@ -27558,6 +28237,802 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
       "advanced": {
         "maxSeries": 1000,
         "maxPoints": 11000,
+        "maxResponseMb": 16
+      }
+    }
+  },
+  "alertmanager": {
+    "sections": [
+      "/auth",
+      "/sshTunnel",
+      "/advanced"
+    ],
+    "loose": [
+      "/url",
+      "/tenant",
+      "/caCertificate"
+    ],
+    "rows": {
+      "/auth": [
+        [
+          "/auth/mode"
+        ],
+        [
+          "/auth/username"
+        ],
+        [
+          "/auth/secret"
+        ],
+        [
+          "/auth/secret"
+        ]
+      ],
+      "/sshTunnel": [
+        [
+          "/sshTunnel/host"
+        ],
+        [
+          "/sshTunnel/port"
+        ],
+        [
+          "/sshTunnel/username"
+        ],
+        [
+          "/sshTunnel/credentials"
+        ],
+        [
+          "/sshTunnel/hostKeys"
+        ],
+        [
+          "/sshTunnel/docker"
+        ],
+        [
+          "/sshTunnel/legacyAlgorithms"
+        ]
+      ],
+      "/sshTunnel/credentials": [
+        [
+          "/sshTunnel/credentials/method"
+        ],
+        [
+          "/sshTunnel/credentials/vault"
+        ],
+        [
+          "/sshTunnel/credentials/privateKey"
+        ],
+        [
+          "/sshTunnel/credentials/privateKeyPath"
+        ],
+        [
+          "/sshTunnel/credentials/passphrase"
+        ],
+        [
+          "/sshTunnel/credentials/certificate"
+        ],
+        [
+          "/sshTunnel/credentials/password"
+        ]
+      ],
+      "/sshTunnel/credentials/vault": [
+        [
+          "/sshTunnel/credentials/vault/store"
+        ],
+        [
+          "/sshTunnel/credentials/vault/mount"
+        ],
+        [
+          "/sshTunnel/credentials/vault/role"
+        ],
+        [
+          "/sshTunnel/credentials/vault/ttl"
+        ],
+        [
+          "/sshTunnel/credentials/vault/principal"
+        ]
+      ],
+      "/sshTunnel/hostKeys": [
+        [
+          "/sshTunnel/hostKeys/pinned"
+        ],
+        [
+          "/sshTunnel/hostKeys/knownHosts"
+        ]
+      ],
+      "/sshTunnel/docker": [
+        [
+          "/sshTunnel/docker/mode"
+        ],
+        [
+          "/sshTunnel/docker/network"
+        ],
+        [
+          "/sshTunnel/docker/apiAddress"
+        ]
+      ],
+      "/advanced": [
+        [
+          "/advanced/maxAlerts",
+          "/advanced/maxResponseMb"
+        ]
+      ]
+    },
+    "fields": [
+      {
+        "pointer": "/url",
+        "kind": "text",
+        "title": "Server URL",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/tenant",
+        "kind": "text",
+        "title": "Tenant (X-Scope-OrgID)",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/caCertificate",
+        "kind": "textarea",
+        "title": "CA certificate (PEM)",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/auth",
+        "kind": "object",
+        "title": "Credentials",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/auth/mode",
+        "kind": "select",
+        "title": "Authentication",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "none",
+          "basic",
+          "bearer"
+        ],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/auth/username",
+        "kind": "text",
+        "title": "Username",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "auth.mode in [\"basic\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/auth/secret",
+        "kind": "secret",
+        "title": "Password",
+        "required": true,
+        "secret": "value",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "auth.mode in [\"basic\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/auth/secret",
+        "kind": "secret",
+        "title": "Bearer token",
+        "required": true,
+        "secret": "value",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "auth.mode in [\"bearer\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel",
+        "kind": "object",
+        "title": "SSH tunnel",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/host",
+        "kind": "text",
+        "title": "SSH host",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/port",
+        "kind": "number",
+        "title": "SSH port",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/username",
+        "kind": "text",
+        "title": "SSH user",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials",
+        "kind": "object",
+        "title": "SSH sign-in",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/method",
+        "kind": "select",
+        "title": "Authentication",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "privateKeyFile",
+          "privateKey",
+          "password",
+          "vaultSshCa"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault",
+        "kind": "object",
+        "title": "Vault SSH CA",
+        "required": true,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/store",
+        "kind": "text",
+        "title": "Vault store",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/mount",
+        "kind": "text",
+        "title": "SSH secrets engine mount",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/role",
+        "kind": "text",
+        "title": "Vault role",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/ttl",
+        "kind": "select",
+        "title": "Certificate lifetime",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "1m",
+          "2m",
+          "5m",
+          "10m"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/vault/principal",
+        "kind": "text",
+        "title": "Principal",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"vaultSshCa\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/privateKey",
+        "kind": "secret",
+        "title": "Private key",
+        "required": true,
+        "secret": "pem",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\"]"
+        ],
+        "multiline": true,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/privateKeyPath",
+        "kind": "text",
+        "title": "Private key file",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/passphrase",
+        "kind": "secret",
+        "title": "Key passphrase",
+        "required": false,
+        "secret": "value",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\",\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/certificate",
+        "kind": "text",
+        "title": "User certificate",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"privateKey\",\"privateKeyFile\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/credentials/password",
+        "kind": "secret",
+        "title": "Password",
+        "required": true,
+        "secret": "value",
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.credentials.method in [\"password\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys",
+        "kind": "object",
+        "title": "SSH host key",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys/pinned",
+        "kind": "tags",
+        "title": "Trusted SSH host keys",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/hostKeys/knownHosts",
+        "kind": "textarea",
+        "title": "Known hosts",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker",
+        "kind": "object",
+        "title": "Docker on the SSH server",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/mode",
+        "kind": "select",
+        "title": "Server runs in Docker there",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "off",
+          "cli",
+          "sudo",
+          "api"
+        ],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/network",
+        "kind": "text",
+        "title": "Docker network",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.docker.mode in [\"cli\",\"sudo\",\"api\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/docker/apiAddress",
+        "kind": "text",
+        "title": "Docker API address",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1",
+          "sshTunnel.docker.mode in [\"api\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/sshTunnel/legacyAlgorithms",
+        "kind": "checkbox",
+        "title": "Allow legacy SSH algorithms",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [
+          "sshTunnel.host length >= 1"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/advanced",
+        "kind": "object",
+        "title": "Advanced",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/advanced/maxAlerts",
+        "kind": "number",
+        "title": "Alerts per answer",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/advanced/maxResponseMb",
+        "kind": "number",
+        "title": "Server answer size",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": "MB",
+        "options": [],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      }
+    ],
+    "defaults": {
+      "auth": {
+        "mode": "none"
+      },
+      "advanced": {
+        "maxAlerts": 1000,
+        "maxResponseMb": 16
+      }
+    },
+    "prodDefaults": {
+      "auth": {
+        "mode": "none"
+      },
+      "advanced": {
+        "maxAlerts": 1000,
         "maxResponseMb": 16
       }
     }
@@ -40844,6 +42319,7 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
       "/baseUrls",
       "/allowedPaths",
       "/mutatingGetPaths",
+      "/graphqlPaths",
       "/secretHeaders",
       "/defaultHeaders"
     ],
@@ -40948,6 +42424,22 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "pointer": "/mutatingGetPaths",
         "kind": "tags",
         "title": "GET paths that change state",
+        "required": false,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/graphqlPaths",
+        "kind": "tags",
+        "title": "GraphQL paths",
         "required": false,
         "secret": null,
         "mono": true,
@@ -42259,7 +43751,7 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
       "callTimeoutSeconds": 60,
       "maxInFlight": 4,
       "share": {
-        "resources": false,
+        "resources": true,
         "prompts": false
       },
       "command": [],
@@ -42273,7 +43765,7 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
       "callTimeoutSeconds": 30,
       "maxInFlight": 4,
       "share": {
-        "resources": false,
+        "resources": true,
         "prompts": false
       },
       "command": [],
