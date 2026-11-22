@@ -260,6 +260,14 @@ class AwsCallTest {
     ConnectionConfig cfg = Configs.stage();
     PolicyView policy = Configs.policy(Env.STAGE);
     Map<String, String> refused = new LinkedHashMap<>();
+    for (String type : List.of("AWS::S3::Bucket", "AWS::S3Express::DirectoryBucket", "AWS::S3Outposts::Bucket")) {
+      for (String op : List.of("CreateResource", "DeleteResource")) {
+        refused.put("change:{\"service\":\"cloudcontrol\",\"operation\":\"" + op + "\",\"parameters\":{\"TypeName\":\""
+            + type + "\"}}", "stage.cloud.scope_not_allowed");
+      }
+    }
+    refused.put("change:{\"service\":\"cloudcontrol\",\"operation\":\"DeleteResource\",\"parameters\":"
+        + "{\"TypeName\":\"AWS::DynamoDB::Table\"}}", "stage.cloud.scope_not_allowed");
     // A change through the read tool and a read through the change tool are each sent to the other.
     refused.put("change:{\"service\":\"ecs\",\"operation\":\"DescribeServices\",\"parameters\":"
         + "{\"services\":[\"api\"]}}", "stage.cloud.read_tool");
