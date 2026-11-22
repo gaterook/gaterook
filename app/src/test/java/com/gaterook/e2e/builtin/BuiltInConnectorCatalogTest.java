@@ -41,7 +41,7 @@ class BuiltInConnectorCatalogTest {
 
   /** Current built-in tool counts used by the runtime connector catalog. */
   private static final Map<String, Integer> TOOLS_PER_CONNECTOR = orderedMap(
-      "PostgreSQL", 4, "MySQL", 4, "Oracle Database", 4, "SQL Server", 4, "SQLite", 4, "MongoDB", 12, "Redis", 19, "Amazon DynamoDB", 7, "Google BigQuery", 7, "Google Cloud Spanner", 5, "Snowflake", 6, "Amazon Redshift", 5, "Databricks SQL", 6, "Trino / Presto", 6, "Amazon Athena", 6, "Cloud Firestore", 6, "Firebase Realtime Database", 2, "Azure Cosmos DB", 7, "Apache Cassandra", 4, "Neo4j", 3, "Prometheus", 9, "InfluxDB", 5, "Pinecone", 8, "Qdrant", 8, "Milvus", 8, "Weaviate", 8, "Chroma", 8, "Algolia", 9, "Meilisearch", 9, "Typesense", 9, "Azure AI Search", 9, "SSH", 2, "Logs", 5, "SSH log files", 3,
+      "PostgreSQL", 4, "MySQL", 4, "Oracle Database", 4, "SQL Server", 4, "SQLite", 4, "MongoDB", 12, "Redis", 19, "Amazon DynamoDB", 7, "Google BigQuery", 7, "Google Cloud Spanner", 5, "Snowflake", 6, "Amazon Redshift", 5, "Databricks SQL", 6, "Trino / Presto", 6, "Amazon Athena", 6, "Cloud Firestore", 6, "Firebase Realtime Database", 2, "Azure Cosmos DB", 7, "Apache Cassandra", 4, "Neo4j", 3, "Prometheus", 9, "InfluxDB", 5, "Pinecone", 8, "Qdrant", 8, "Milvus", 8, "Weaviate", 8, "Chroma", 8, "Algolia", 9, "Meilisearch", 9, "Typesense", 9, "Azure AI Search", 9, "SSH", 9, "Logs", 5, "SSH log files", 3,
       "Kubernetes", 9, "GCP", 7, "AWS", 4, "Azure", 11, "Cloudflare", 16, "S3 object storage", 12, "HTTP API", 2, "GCP Cloud Logging", 2, "AWS CloudWatch", 2,
       "Azure Monitor Logs", 2, "Loki", 2, "OpenSearch", 3, "Elasticsearch", 3);
 
@@ -74,7 +74,9 @@ class BuiltInConnectorCatalogTest {
           Map.entry("redis_lpop", Mode.APPROVAL), Map.entry("redis_rpop", Mode.APPROVAL),
           Map.entry("redis_incrby", Mode.APPROVAL), Map.entry("redis_publish", Mode.APPROVAL),
           Map.entry("redis_xadd", Mode.APPROVAL)),
-      "ssh", Map.of("ssh_run", Mode.READ_ONLY, "ssh_exec", Mode.APPROVAL),
+      "ssh", Map.of("ssh_run", Mode.READ_ONLY, "ssh_exec", Mode.APPROVAL, "ssh_docker_ps", Mode.READ_ONLY,
+          "ssh_docker_logs", Mode.READ_ONLY, "ssh_docker_inspect", Mode.READ_ONLY, "ssh_docker_action", Mode.APPROVAL,
+          "ssh_list_dir", Mode.READ_ONLY, "ssh_read_file", Mode.APPROVAL, "ssh_write_file", Mode.APPROVAL),
       "logs", Map.of("logs_search", Mode.READ_ONLY, "logs_tail", Mode.READ_ONLY),
       "kubernetes", Map.of("k8s_get", Mode.READ_ONLY, "k8s_logs", Mode.READ_ONLY, "k8s_top", Mode.READ_ONLY,
           "k8s_rollout_history", Mode.READ_ONLY, "k8s_rollout_restart", Mode.APPROVAL,
@@ -184,7 +186,7 @@ class BuiltInConnectorCatalogTest {
 
   @Test
   void devEndpointUsesTheCurrentDefaultModes() {
-    // The demo endpoint has 56 tools, 22 read only · 33 approval · 1 off. Defaults of its 8 connection types (none
+    // The demo endpoint has 63 tools, 26 read only · 36 approval · 1 off. Defaults of its 8 connection types (none
     // Off), then the Setup change of 10:40 (http_get on billing-api: Read only → Off), plus the core tools
     // list_connections and describe_connection, both Read only.
     Map<Mode, Integer> modes = new EnumMap<>(Mode.class);
@@ -207,7 +209,7 @@ class BuiltInConnectorCatalogTest {
     modes.merge(Mode.READ_ONLY, 2, Integer::sum);
 
     assertThat(modes).containsExactlyInAnyOrderEntriesOf(
-        Map.of(Mode.READ_ONLY, 22, Mode.APPROVAL, 33, Mode.OFF, 1));
+        Map.of(Mode.READ_ONLY, 26, Mode.APPROVAL, 36, Mode.OFF, 1));
   }
 
   @Test
@@ -228,10 +230,10 @@ class BuiltInConnectorCatalogTest {
         }
       }
     }
-    // 214 with every connector; the tools of a module-delivered one are its own (no shared family).
+    // 221 with every connector; the tools of a module-delivered one are its own (no shared family).
     int absent = ConnectorDelivery.inProcess() ? 0
         : MODULE_DELIVERED_NAMES.stream().mapToInt(TOOLS_PER_CONNECTOR::get).sum();
-    assertThat(seen).hasSize(214 - absent);
+    assertThat(seen).hasSize(221 - absent);
   }
 
   @Test

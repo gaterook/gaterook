@@ -289,8 +289,8 @@ export const FIELDS: Readonly<Record<string, FieldSpec>> = {
     words: { on: 'allowed', off: 'not allowed' },
     describe: (x) =>
       x.env === 'prod'
-        ? [t('Set on prod only, never inherited; on by default. Changing it asks you to confirm. Commands need approval unless ssh_exec uses Bypass.')]
-        : [t('A separate permission, on by default and never inherited. Commands need approval unless ssh_exec uses Bypass.')],
+        ? [t('Set on prod only, never inherited; on by default. Changing it asks you to confirm. It also covers '), c('ssh_docker_action'), t(' and '), c('ssh_write_file'), t('; their calls need approval unless their tool uses Bypass.')]
+        : [t('A separate permission, on by default and never inherited. It also covers '), c('ssh_docker_action'), t(' and '), c('ssh_write_file'), t('; their calls need approval unless their tool uses Bypass.')],
   },
   'ssh.commandTimeoutSeconds': { label: 'Command timeout', noun: 'command timeout', describe: () => [t('The session is closed after this.')] },
   'ssh.maxOutputKb': { label: 'Max output', noun: 'max output', describe: () => [t('Longer output is cut from the start.')] },

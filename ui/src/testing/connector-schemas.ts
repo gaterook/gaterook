@@ -10951,7 +10951,7 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "type": "object",
     "x-card": {
-      "description": "Runbooks with typed parameters, through an SSH CA or a key."
+      "description": "Runbooks with typed parameters, Docker containers and files, through an SSH CA or a key."
     },
     "additionalProperties": false,
     "required": [
@@ -11044,11 +11044,62 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
         "type": "boolean",
         "title": "Runbooks only",
         "default": false,
-        "x-env-default": {
-          "prod": true
-        },
-        "description": "Agents run only saved runbooks here: ssh_exec is refused whatever the policy allows.",
+        "description": "Agents run only saved runbooks here: ssh_exec, ssh_docker_action and ssh_write_file are refused whatever the policy allows. Reads of Docker and files stay available.",
         "x-badge": "Runbooks only"
+      },
+      "docker": {
+        "type": "object",
+        "title": "Docker",
+        "x-collapsed": true,
+        "additionalProperties": false,
+        "description": "How the Docker tools reach Docker on this host to list containers, read their logs, inspect them, and start, stop or restart one. They never run docker exec, rm or run.",
+        "properties": {
+          "access": {
+            "type": "string",
+            "title": "Docker access",
+            "enum": [
+              "cli",
+              "sudo",
+              "api"
+            ],
+            "default": "cli",
+            "x-enumTitles": [
+              "docker system dial-stdio",
+              "sudo -n docker system dial-stdio",
+              "A Docker API address on the host"
+            ],
+            "description": "The Docker CLI, with or without sudo, needs a user that may use Docker, which is close to root. A Docker API proxy on the host's loopback needs no Docker access: a read-only one allows the reads, not ssh_docker_action."
+          },
+          "apiAddress": true
+        },
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "access"
+              ],
+              "properties": {
+                "access": {
+                  "const": "api"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "apiAddress"
+              ],
+              "properties": {
+                "apiAddress": {
+                  "type": "string",
+                  "title": "Docker API address",
+                  "maxLength": 64,
+                  "pattern": "^(localhost|127\\.0\\.0\\.1|\\[::1\\]):[0-9]{1,5}$",
+                  "description": "A Docker API proxy on the host's own loopback, such as 127.0.0.1:2375. GateRook asks it over plain HTTP through the SSH session."
+                }
+              }
+            }
+          }
+        ]
       },
       "jump": {
         "type": "object",
@@ -33057,6 +33108,7 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
       "/connection",
       "/hostKeys",
       "/credentials",
+      "/docker",
       "/jump",
       "/advanced"
     ],
@@ -33121,6 +33173,14 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         ],
         [
           "/credentials/vault/principal"
+        ]
+      ],
+      "/docker": [
+        [
+          "/docker/access"
+        ],
+        [
+          "/docker/apiAddress"
         ]
       ],
       "/jump": [
@@ -33222,9 +33282,7 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "options": [],
         "when": [],
         "multiline": false,
-        "envDefault": {
-          "prod": true
-        },
+        "envDefault": {},
         "prodForbidden": null,
         "optionsFrom": null,
         "confirm": null
@@ -33574,6 +33632,60 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         "options": [],
         "when": [
           "credentials.method in [\"password\"]"
+        ],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/docker",
+        "kind": "object",
+        "title": "Docker",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/docker/access",
+        "kind": "select",
+        "title": "Docker access",
+        "required": false,
+        "secret": null,
+        "mono": false,
+        "unit": null,
+        "options": [
+          "cli",
+          "sudo",
+          "api"
+        ],
+        "when": [],
+        "multiline": false,
+        "envDefault": {},
+        "prodForbidden": null,
+        "optionsFrom": null,
+        "confirm": null
+      },
+      {
+        "pointer": "/docker/apiAddress",
+        "kind": "text",
+        "title": "Docker API address",
+        "required": true,
+        "secret": null,
+        "mono": true,
+        "unit": null,
+        "options": [],
+        "when": [
+          "docker.access in [\"api\"]"
         ],
         "multiline": false,
         "envDefault": {},
@@ -34102,6 +34214,9 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
         }
       },
       "runbooksOnly": false,
+      "docker": {
+        "access": "cli"
+      },
       "jump": {},
       "advanced": {
         "connectTimeoutSeconds": 10,
@@ -34126,7 +34241,10 @@ export const CONNECTOR_GOLDENS: Readonly<Record<string, FormGolden>> = {
           "ttl": "5m"
         }
       },
-      "runbooksOnly": true,
+      "runbooksOnly": false,
+      "docker": {
+        "access": "cli"
+      },
       "jump": {},
       "advanced": {
         "connectTimeoutSeconds": 10,

@@ -175,7 +175,7 @@ class DemoWorldIT {
     EndpointService.Summary dev = endpoints.get("dev");
     assertThat(dev.url()).endsWith("/mcp/dev");
     assertThat(dev.connections()).isEqualTo(8);
-    assertThat(dev.tools()).as("22 read only · 33 approval · 1 off").isEqualTo(new EndpointService.ToolCounts(22, 33,
+    assertThat(dev.tools()).as("26 read only · 36 approval · 1 off").isEqualTo(new EndpointService.ToolCounts(26, 36,
         1));
     assertThat(dev.tokensActive()).isEqualTo(2);
     Map<String, Mode> modes = snapshots.bySlug("dev").orElseThrow().pairs().stream()
@@ -204,6 +204,10 @@ class DemoWorldIT {
         Map.entry("cache-redis redis_rpop", Mode.APPROVAL), Map.entry("cache-redis redis_incrby", Mode.APPROVAL),
         Map.entry("cache-redis redis_publish", Mode.APPROVAL), Map.entry("cache-redis redis_xadd", Mode.APPROVAL),
         Map.entry("dev-vm ssh_run", Mode.READ_ONLY), Map.entry("dev-vm ssh_exec", Mode.APPROVAL),
+        Map.entry("dev-vm ssh_docker_ps", Mode.READ_ONLY), Map.entry("dev-vm ssh_docker_logs", Mode.READ_ONLY),
+        Map.entry("dev-vm ssh_docker_inspect", Mode.READ_ONLY), Map.entry("dev-vm ssh_docker_action", Mode.APPROVAL),
+        Map.entry("dev-vm ssh_list_dir", Mode.READ_ONLY), Map.entry("dev-vm ssh_read_file", Mode.APPROVAL),
+        Map.entry("dev-vm ssh_write_file", Mode.APPROVAL),
         Map.entry("app-logs logs_search", Mode.READ_ONLY), Map.entry("app-logs logs_tail", Mode.READ_ONLY),
         Map.entry("dev-cluster k8s_get", Mode.READ_ONLY), Map.entry("dev-cluster k8s_logs", Mode.READ_ONLY),
         Map.entry("dev-cluster k8s_rollout_restart", Mode.APPROVAL),
@@ -276,6 +280,11 @@ class DemoWorldIT {
     assertThat(mode(s, "sql_execute", "prod-replica")).isEqualTo(Mode.APPROVAL);
     assertThat(mode(s, "ssh_run", "prod-vm")).isEqualTo(Mode.READ_ONLY);
     assertThat(mode(s, "ssh_exec", "prod-vm")).isEqualTo(Mode.APPROVAL);
+    assertThat(mode(s, "ssh_docker_ps", "prod-vm")).isEqualTo(Mode.READ_ONLY);
+    assertThat(mode(s, "ssh_list_dir", "prod-vm")).isEqualTo(Mode.READ_ONLY);
+    assertThat(mode(s, "ssh_read_file", "prod-vm")).as("file contents wait for a person").isEqualTo(Mode.APPROVAL);
+    assertThat(mode(s, "ssh_docker_action", "prod-vm")).isEqualTo(Mode.APPROVAL);
+    assertThat(mode(s, "ssh_write_file", "prod-vm")).isEqualTo(Mode.APPROVAL);
     assertThat(wiring.preview("incident-prod", "dev-db").refusal()).isEqualTo("incident-prod accepts prod "
         + "connections only");
     assertThat(wiring.preview("dev", "prod-replica").refusal()).contains("goes only on a prod endpoint");
@@ -408,7 +417,7 @@ class DemoWorldIT {
     EndpointService.Summary dev = endpoints.get("dev");
     assertThat(dev.connections()).isEqualTo(7);
     assertThat(dev.tools()).as("dev-db's 3 read only and 1 approval are gone").isEqualTo(
-        new EndpointService.ToolCounts(19, 32, 1));
+        new EndpointService.ToolCounts(23, 35, 1));
     assertThat(endpoints.get("sql-mix").connections()).isEqualTo(1);
   }
 
