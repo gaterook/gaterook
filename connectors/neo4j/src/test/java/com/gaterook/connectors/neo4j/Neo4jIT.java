@@ -455,7 +455,10 @@ class Neo4jIT {
     return connector.execute(c, cfg, secrets(), ctx);
   }
 
-  /** What the IT can see of the graph and its schema: any of the writes the tests plan would change it. */
+  /**
+   * What the IT can see of the graph and its schema: any of the writes the tests plan would change it, a new label,
+   * relationship type or property key too (Neo4j makes those outside the statement's transaction).
+   */
   static String graph() {
     try (Session s = admin.session()) {
       Map<String, Object> seen = new LinkedHashMap<>();
@@ -463,6 +466,9 @@ class Neo4jIT {
           "MATCH ()-[r]->() RETURN count(r) AS relationships",
           "MATCH (n) UNWIND labels(n) AS l WITH l ORDER BY l RETURN collect(DISTINCT l) AS labels",
           "MATCH (p:Person) WHERE p.flagged IS NOT NULL OR p.name IS NULL RETURN count(p) AS touched",
+          "CALL db.labels() YIELD label RETURN count(label) AS labelTokens",
+          "CALL db.relationshipTypes() YIELD relationshipType RETURN count(relationshipType) AS typeTokens",
+          "CALL db.propertyKeys() YIELD propertyKey RETURN count(propertyKey) AS keyTokens",
           "SHOW INDEXES YIELD name ORDER BY name RETURN collect(name) AS indexes",
           "SHOW CONSTRAINTS YIELD name ORDER BY name RETURN collect(name) AS constraints")) {
         seen.putAll(s.run(q).single().asMap());
@@ -512,7 +518,8 @@ class Neo4jIT {
         "MATCH (p:Person) REMOVE p.name", "FOREACH (x IN [1, 2] | CREATE (:Disguised {x: x}))",
         "CALL () { CREATE (:Disguised) } RETURN 1 AS one", "CREATE INDEX it_explain_never FOR (n:Disguised) ON (n.x)",
         "DROP INDEX it_person_name", "DROP CONSTRAINT it_person_id",
-        "CREATE CONSTRAINT it_explain_never_c FOR (n:Disguised) REQUIRE n.x IS UNIQUE");
+        "CREATE CONSTRAINT it_explain_never_c FOR (n:Disguised) REQUIRE n.x IS UNIQUE",
+        "CREATE (:ExplainNewLabel {explainNewKey: 1})-[:EXPLAIN_NEW_TYPE]->(:Disguised)");
     String before = graph();
     try (Recording recording = new Recording(); Neo4jConnector connector = new Neo4jConnector(recording)) {
       for (String write : writes) {
