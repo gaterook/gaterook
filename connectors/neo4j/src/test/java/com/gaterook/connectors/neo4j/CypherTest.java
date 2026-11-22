@@ -126,7 +126,13 @@ class CypherTest {
         "MATCH (n) RETURN n; MATCH (m) DETACH DELETE m", "RETURN 1;");
     refused("query-options",
         "EXPLAIN MATCH (n) RETURN n", "PROFILE MATCH (n) RETURN n", "CYPHER 5 MATCH (n) RETURN n",
-        "cypher runtime=parallel MATCH (n) RETURN n", "// leading comment\nEXPLAIN MATCH (n) RETURN n");
+        "cypher runtime=parallel MATCH (n) RETURN n", "// leading comment\nEXPLAIN MATCH (n) RETURN n",
+        "explain CREATE (n)", "PROFILE MATCH (n) SET n.x = 1");
+    // GateRook plans the statement itself; neo4j_explain shows that plan, and profiles a read.
+    assertThat(read("explain MATCH (n) RETURN n").problem()).startsWith("EXPLAIN doesn't go in the statement");
+    assertThat(read("EXPLAIN MATCH (n) RETURN n").hint()).contains("neo4j_explain");
+    assertThat(read("PROFILE MATCH (n) RETURN n").hint()).contains("neo4j_explain", "profile set to true");
+    assertThat(read("CYPHER 5 MATCH (n) RETURN n").hint()).doesNotContain("neo4j_explain");
   }
 
   @Test
