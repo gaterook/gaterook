@@ -2302,7 +2302,7 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
     "title": "Google Cloud Spanner",
     "type": "object",
     "x-card": {
-      "description": "Tables and GoogleSQL or PostgreSQL queries in read-only transactions. Changes wait for approval."
+      "description": "Tables, query plans and GoogleSQL or PostgreSQL queries in read-only transactions. Changes wait for approval."
     },
     "additionalProperties": false,
     "required": [
@@ -3847,7 +3847,7 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
     "title": "Google BigQuery",
     "type": "object",
     "x-card": {
-      "description": "Datasets, tables and GoogleSQL queries with a cost limit. Changes wait for approval."
+      "description": "Datasets, tables, free row previews and dry runs, and GoogleSQL queries with a cost limit. Changes wait for approval."
     },
     "additionalProperties": false,
     "required": [
@@ -3998,7 +3998,7 @@ export const CONNECTOR_FORMS: Readonly<Record<string, JsonObject>> = {
     "title": "Snowflake",
     "type": "object",
     "x-card": {
-      "description": "Read queries, schemas and tables. Changes wait for approval."
+      "description": "Databases, schemas, tables, query plans and read queries. Changes wait for approval."
     },
     "additionalProperties": false,
     "required": [
