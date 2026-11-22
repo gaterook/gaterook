@@ -9,9 +9,10 @@ import com.gaterook.connectors.support.SchemaResources;
 import java.util.List;
 
 /**
- * The four tools all SQL dialects publish (report 04 §3, kit endpoint-detail). The connectors share names and
+ * The five tools all SQL dialects publish (report 04 §3, kit endpoint-detail). The connectors share names and
  * schemas on purpose: the core merges same-named tools of different types on one endpoint when the schemas are
- * equal up to the {@code connection} enum (ARCHITECTURE.md §5 step 4).
+ * equal up to the {@code connection} enum (ARCHITECTURE.md §5 step 4), and a dialect delivered as a module keeps the
+ * compiled-in definition (docs/connector-delivery.md), so no text here names one dialect's behavior alone.
  */
 final class SqlTools {
 
@@ -19,6 +20,7 @@ final class SqlTools {
   static final String DESCRIBE_TABLE = "sql_describe_table";
   static final String QUERY = "sql_query";
   static final String EXECUTE = "sql_execute";
+  static final String EXPLAIN = "sql_explain";
 
   private SqlTools() {}
 
@@ -62,6 +64,19 @@ final class SqlTools {
             .annotations(Annotations.write(true))
             .nature(Nature.MUTATION)
             .defaultMode(Mode.APPROVAL, Mode.APPROVAL)
+            .resultShape(ResultShape.JSON)
+            .build(),
+        ToolDefinition.builder(EXPLAIN)
+            .title("Explain a read query")
+            .description("Show the plan of one read query, checked as sql_query checks it: its operators, full table "
+                + "scans, indexes used, estimated rows and cost, then the database's own plan. analyze runs the "
+                + "query as sql_query would and rolls it back, adding actual rows and time; SQLite and Oracle plan "
+                + "without running it and refuse analyze.")
+            .inputSchema(schemas.load(EXPLAIN + ".input"))
+            .outputSchema(schemas.load(EXPLAIN + ".output"))
+            .annotations(Annotations.read())
+            .nature(Nature.READ)
+            .defaultMode(Mode.READ_ONLY, Mode.READ_ONLY)
             .resultShape(ResultShape.JSON)
             .build());
   }

@@ -89,6 +89,89 @@ public final class OracleDialect implements SqlDialect {
   }
 
   @Override public boolean explainNeedsWrite() { return false; }
+
+  @Override
+  public String analyzeRefusal() {
+    return "Oracle's plans come from EXPLAIN PLAN, which never runs the query, so there are no actual rows or times "
+        + "to measure.";
+  }
+
+  /** EXPLAIN PLAN inserts its rows: its transaction is read-write, and rolled back like every other. */
+  @Override public boolean planWrites() { return true; }
+
+  /** Oracle's own plan table, named so that no table of that name in the current schema takes the rows instead. */
+  static final String PLAN_TABLE = "SYS.PLAN_TABLE$";
+  private static final java.security.SecureRandom IDS = new java.security.SecureRandom();
+
+  /**
+   * {@code EXPLAIN PLAN SET STATEMENT_ID = '<generated>' INTO SYS.PLAN_TABLE$ FOR <statement>}, then the plan's rows
+   * and {@code DBMS_XPLAN.DISPLAY} of that id. EXPLAIN PLAN parses and optimizes the statement and never runs it; its
+   * rows go into Oracle's temporary plan table in a transaction that the call rolls back, so nothing of it stays.
+   */
+  @Override
+  public SqlPlans.Plan explain(Connection c, ServerInfo server, SqlPlans.Request r) throws SQLException {
+    if (r.analyze()) {
+      return SqlPlans.Plan.refused(analyzeRefusal());
+    }
+    String id = statementId();
+    try (Statement st = r.statement(c)) {
+      st.execute(explainPlan(id, r.sql()));
+    }
+    java.util.List<SqlPlans.OracleRow> rows = new java.util.ArrayList<>();
+    try (java.sql.PreparedStatement st = r.prepared(c, "SELECT ID, DEPTH, OPERATION, OPTIONS, OBJECT_OWNER, "
+        + "OBJECT_NAME, OBJECT_TYPE, CARDINALITY, COST FROM " + PLAN_TABLE + " WHERE STATEMENT_ID = ? ORDER BY ID")) {
+      st.setString(1, id);
+      st.setMaxRows(10_000);
+      try (ResultSet rs = st.executeQuery()) {
+        while (rs.next()) {
+          rows.add(new SqlPlans.OracleRow(rs.getInt(1), rs.getInt(2), rs.getString(3), rs.getString(4),
+              rs.getString(5), rs.getString(6), rs.getString(7), number(rs, 8), number(rs, 9)));
+        }
+      }
+    }
+    SqlBounds.Lines display;
+    try (java.sql.PreparedStatement st = r.prepared(c, "SELECT PLAN_TABLE_OUTPUT FROM TABLE(DBMS_XPLAN.DISPLAY('"
+        + PLAN_TABLE + "', ?, 'TYPICAL'))")) {
+      st.setString(1, id);
+      java.util.List<String> lines = new java.util.ArrayList<>();
+      boolean cut = false;
+      long chars = 0;
+      try (ResultSet rs = st.executeQuery()) {
+        while (rs.next()) {
+          String line = rs.getString(1);
+          chars += line == null ? 1 : line.length() + 1;
+          if (chars > r.maxChars() || lines.size() >= 40_000) {
+            cut = true;
+            break;
+          }
+          lines.add(line == null ? "" : line);
+        }
+      }
+      display = new SqlBounds.Lines(java.util.List.copyOf(lines), cut);
+    }
+    return SqlPlans.oracle("EXPLAIN PLAN INTO " + PLAN_TABLE, rows, display.lines(), display.truncated());
+  }
+
+  /** The exact statement sql_explain sends: the id is the connector's, the statement the admitted read. */
+  static String explainPlan(String id, String sql) {
+    if (!id.matches("GW[0-9A-F]{24}")) {
+      throw new IllegalArgumentException("Not a statement id of the connector");
+    }
+    return "EXPLAIN PLAN SET STATEMENT_ID = '" + id + "' INTO " + PLAN_TABLE + " FOR " + sql;
+  }
+
+  /** {@code GW} and 24 hexadecimal digits: unique per call, and nothing an agent wrote. */
+  static String statementId() {
+    byte[] bytes = new byte[12];
+    IDS.nextBytes(bytes);
+    return "GW" + java.util.HexFormat.of().withUpperCase().formatHex(bytes);
+  }
+
+  private static Double number(ResultSet rs, int column) throws SQLException {
+    double v = rs.getDouble(column);
+    return rs.wasNull() ? null : v;
+  }
+
   @Override public SqlCatalog catalog() { return catalog; }
   @Override public SqlProbe probe() { return probe; }
 

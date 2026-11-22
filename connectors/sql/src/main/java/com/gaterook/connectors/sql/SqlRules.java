@@ -107,6 +107,51 @@ final class SqlRules {
     return functions(a, p);
   }
 
+  // ── sql_explain ─────────────────────────────────────────────────────────────────────────────────────────────
+
+  /** The statements sql_explain explains: queries, as the analysis types them ({@code WITH … SELECT} is SELECT). */
+  static final Set<String> EXPLAINABLE = Set.of("SELECT", "VALUES", "TABLE");
+
+  /**
+   * {@code sql_explain}: the explained statement gets the rules of {@code sql_query} (one read, its tables on the
+   * allowlist and in the call's database, no denied functions, any other function that isn't built in a request), and
+   * it must be a query: an EXPLAIN, SHOW or DESCRIBE of its own is no statement to explain. {@code analyze} runs the
+   * query, so a dialect that never runs one for a plan refuses it.
+   *
+   * @param analyzeRefusal why the dialect can't analyze, or {@code null}
+   */
+  static Classification explain(Analysis a, SqlPolicy p, boolean analyze, String analyzeRefusal) {
+    Classification common = common(a, p, "sql_explain");
+    if (common != null) {
+      return common;
+    }
+    if (a.count() > 1) {
+      return Classification.deny(p.rule("multi-statement"), "sql_explain explains one statement at a time; this has "
+          + a.count() + ".", "Send them one by one.");
+    }
+    if (a.kind() == Kind.UNPARSED) {
+      return Classification.deny(p.rule("unparsed"), detail(a) + " The gateway couldn't analyze it, so it doesn't "
+          + "explain it.", "Rewrite it in plain SQL.");
+    }
+    String type = a.statements().getFirst().type();
+    if (a.kind() != Kind.READ) {
+      return Classification.deny(p.rule("explain-writes"), "sql_explain explains reads only; this is " + type + ".",
+          "A change goes to sql_execute: GateRook estimates its rows before a person approves it.");
+    }
+    if (!EXPLAINABLE.contains(type)) {
+      return Classification.deny(p.rule("explain-not-a-query"), "sql_explain explains one query (SELECT, WITH … "
+          + "SELECT, VALUES or TABLE); this is " + type + ".", "Send the query itself: sql_explain adds the EXPLAIN.");
+    }
+    if (analyze && analyzeRefusal != null) {
+      return Classification.deny(p.rule("explain-analyze"), analyzeRefusal, "Call sql_explain without analyze.");
+    }
+    Classification tables = tables(a, p);
+    if (tables != null) {
+      return tables;
+    }
+    return functions(a, p);
+  }
+
   // ── sql_execute ─────────────────────────────────────────────────────────────────────────────────────────────
 
   static Classification execute(Analysis a, SqlPolicy p) {

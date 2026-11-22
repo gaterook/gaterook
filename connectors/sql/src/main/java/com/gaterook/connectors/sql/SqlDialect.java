@@ -128,6 +128,30 @@ public sealed interface SqlDialect permits PostgresDialect, MySqlDialect, Oracle
   /** Whether {@link #estimateRows} needs a read-write transaction (MySQL refuses EXPLAIN UPDATE in READ ONLY). */
   boolean explainNeedsWrite();
 
+  /**
+   * The plan of one read that {@code sql_query} would admit ({@code sql_explain}), in the call's transaction, which
+   * ends with ROLLBACK ({@link SqlExecutor#plan}): EXPLAIN plans the statement without running it; with
+   * {@code analyze} the dialect runs it as {@code sql_query} would, under the same read-only protections and timeout.
+   * What this server can't do is {@link SqlPlans.Plan#refused}, in words for the agent.
+   */
+  SqlPlans.Plan explain(Connection c, ServerInfo server, SqlPlans.Request request) throws SQLException;
+
+  /**
+   * Why this dialect never runs a statement for {@code sql_explain}'s {@code analyze}, in words for the agent, or
+   * {@code null} when it can; no I/O, classification asks.
+   */
+  default String analyzeRefusal() {
+    return null;
+  }
+
+  /**
+   * Whether {@code sql_explain} needs a read-write transaction, rolled back like every other: Oracle's EXPLAIN PLAN
+   * writes its rows into a plan table, which a READ ONLY transaction refuses.
+   */
+  default boolean planWrites() {
+    return false;
+  }
+
   /** Schemas, tables and their structure. */
   SqlCatalog catalog();
 

@@ -222,6 +222,30 @@ public final class PostgresDialect implements SqlDialect {
     return false;
   }
 
+  /** {@code EXPLAIN (FORMAT JSON)}; with analyze {@code EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)}. */
+  static final String EXPLAIN = "EXPLAIN (FORMAT JSON)";
+  static final String EXPLAIN_ANALYZE = "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)";
+
+  /**
+   * PostgreSQL's JSON plan, in the call's READ ONLY transaction: EXPLAIN ANALYZE runs the query there, so a write it
+   * makes is refused as in {@code sql_query}. CockroachDB has neither FORMAT JSON nor BUFFERS: its text plan, from
+   * {@code EXPLAIN} or {@code EXPLAIN ANALYZE}, which it runs in the same read-only transaction.
+   */
+  @Override
+  public SqlPlans.Plan explain(Connection c, ServerInfo server, SqlPlans.Request r) throws SQLException {
+    if (server != null && server.cockroach()) {
+      String command = r.analyze() ? "EXPLAIN ANALYZE" : "EXPLAIN";
+      try (Statement st = r.statement(c)) {
+        SqlBounds.Lines lines = SqlPlans.column(st, command + " " + r.sql(), r.maxChars());
+        return SqlPlans.cockroach(command, lines.lines(), lines.truncated(), r.analyze());
+      }
+    }
+    String command = r.analyze() ? EXPLAIN_ANALYZE : EXPLAIN;
+    try (Statement st = r.statement(c)) {
+      return SqlPlans.postgres(command, SqlPlans.cell(st, command + " " + r.sql(), r.maxChars()), r.analyze());
+    }
+  }
+
   @Override
   public SqlCatalog catalog() {
     return catalog;

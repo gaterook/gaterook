@@ -91,6 +91,31 @@ final class SqlExecutor {
     return inTransaction(pool, s, ctx, connection, !dialect.explainNeedsWrite(), false, work);
   }
 
+  /**
+   * The plan of one admitted read ({@code sql_explain}): READ ONLY, as {@code sql_query} runs it, or read-write where
+   * the dialect's EXPLAIN writes its plan ({@link SqlDialect#planWrites}, Oracle's plan table); either way it ends
+   * with ROLLBACK.
+   */
+  <T> T plan(SqlPools.Pool pool, ConnectionSettings s, ExecContext ctx, String connection, Work<T> work)
+      throws ConnectorException {
+    return inTransaction(pool, s, ctx, connection, !dialect.planWrites(), false, work);
+  }
+
+  /** Statements of a plan: each with the call's timeout and cancellation, as {@link #statement} makes them. */
+  SqlPlans.Statements statements(ExecContext ctx, long timeoutMs) {
+    return new SqlPlans.Statements() {
+      @Override
+      public Statement plain(Connection c) throws SQLException {
+        return statement(c, ctx, timeoutMs, BoundSql.plain(""));
+      }
+
+      @Override
+      public PreparedStatement prepared(Connection c, String sql) throws SQLException {
+        return (PreparedStatement) statement(c, ctx, timeoutMs, BoundSql.template(sql, List.of()));
+      }
+    };
+  }
+
   private <T> T inTransaction(SqlPools.Pool pool, ConnectionSettings s, ExecContext ctx, String connection,
       boolean readOnly, boolean commit, Work<T> work) throws ConnectorException {
     long timeoutMs = timeoutMs(ctx, s);

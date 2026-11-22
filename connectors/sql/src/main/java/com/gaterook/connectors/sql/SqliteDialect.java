@@ -121,6 +121,41 @@ public final class SqliteDialect implements SqlDialect {
   }
 
   @Override public boolean explainNeedsWrite() { return false; }
+
+  @Override
+  public String analyzeRefusal() {
+    return "SQLite can't measure a plan: EXPLAIN QUERY PLAN describes it without running the query, and with no row "
+        + "counts.";
+  }
+
+  /** {@code EXPLAIN QUERY PLAN} through the read-only handle: SQLite plans the query and runs none of it. */
+  @Override
+  public SqlPlans.Plan explain(Connection c, ServerInfo server, SqlPlans.Request r) throws SQLException {
+    if (r.analyze()) {
+      return SqlPlans.Plan.refused(analyzeRefusal());
+    }
+    String command = "EXPLAIN QUERY PLAN";
+    java.util.List<SqlPlans.SqliteRow> rows = new java.util.ArrayList<>();
+    boolean cut = false;
+    try (Statement st = r.statement(c)) {
+      if (st.execute(command + " " + r.sql())) {
+        try (ResultSet rs = st.getResultSet()) {
+          long chars = 0;
+          while (rs.next()) {
+            String detail = rs.getString(4);
+            chars += detail == null ? 1 : detail.length() + 1;
+            if (chars > r.maxChars() || rows.size() >= 10_000) {
+              cut = true;
+              break;
+            }
+            rows.add(new SqlPlans.SqliteRow(rs.getInt(1), rs.getInt(2), detail == null ? "" : detail));
+          }
+        }
+      }
+    }
+    return SqlPlans.sqlite(command, rows, cut);
+  }
+
   @Override public SqlCatalog catalog() { return catalog; }
   @Override public SqlProbe probe() { return probe; }
 
