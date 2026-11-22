@@ -98,7 +98,7 @@ class ConnectorCatalogApiIT {
           "Databases, containers, SQL queries, items and batches. Changes wait for approval."),
       new KitCard("Databases", "cassandra", null, "Apache Cassandra", "database", "built-in", 4,
           "Keyspaces, tables and CQL reads on Cassandra and CQL-compatible services. Changes wait for approval."),
-      new KitCard("Databases", "neo4j", null, "Neo4j", "waypoints", "built-in", 3,
+      new KitCard("Databases", "neo4j", null, "Neo4j", "waypoints", "built-in", 4,
           "Cypher reads in read-only transactions, the graph's schema and its nodes and paths. Writes wait for approval."),
       new KitCard("Databases", "prometheus", null, "Prometheus", "activity", "built-in", 9,
           "PromQL queries, series, labels, targets, rules and alerts of Prometheus-compatible servers. Read only."),
