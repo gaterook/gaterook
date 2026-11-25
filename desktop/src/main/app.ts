@@ -36,6 +36,8 @@ import { applyLoginItem, launchedHidden } from './login.ts';
 import { createLogger, type Logger } from './log.ts';
 import { DesktopNotifications } from './notifications.ts';
 import { canBind, findFreePort } from './ports.ts';
+import { promotionInstallTime } from './promotion-age.ts';
+import { Promotions } from './promotions.ts';
 import { PeerTransportPump, type OpenTransportPage } from './peer-transport.ts';
 import { mayUnlock, proxyToCore } from './proxy.ts';
 import { ShutdownSequence } from './shutdown.ts';
@@ -138,6 +140,7 @@ export class Desktop {
   private readonly osFileKey: OsFileKey;
   private readonly events: CoreEventFeed;
   private readonly googleSignIn = new GoogleSignIn();
+  private readonly promotions: Promotions;
   /** The pump between the core and the hidden transport renderer of team sessions (docs/teams.md §10). */
   private peerTransport: PeerTransportPump | null = null;
   private openTransportPage: OpenTransportPage | null = null;
@@ -183,6 +186,8 @@ export class Desktop {
   constructor(layout: Layout, log: Logger) {
     this.layout = layout;
     this.log = log;
+    this.promotions = new Promotions({ platform: process.platform,
+      installedAt: process.platform === 'darwin' || process.platform === 'win32' ? promotionInstallTime(app.getPath('userData')) : null });
     this.endpointShares = new EndpointShares({
       home: layout.home, core: () => this.supervisor.endpoint(),
       saveDialog: (options) => this.window ? dialog.showSaveDialog(this.window.win, options) : dialog.showSaveDialog(options),
@@ -273,6 +278,7 @@ export class Desktop {
       // A new document in the window (a reload, a crash recovery): it subscribes again, and the proxy waits until it
       // has `ready` again. Not `did-start-loading`: that also fires for loads inside the page that keep the document.
       this.log(`page loaded: ${safeUrl(url)}`);
+      this.promotions.forgetWindow();
       this.rendererSubscribed = false;
       this.deepLinksSubscribed = false;
       this.endpointSharesSubscribed = false;
@@ -281,6 +287,7 @@ export class Desktop {
       this.relayEvents = false;
     });
     window.win.webContents.on('render-process-gone', (_event, details) => {
+      this.promotions.forgetWindow();
       this.log(`renderer gone (${details.reason}); reloading`);
       if (!this.quitting) setTimeout(() => window.win.loadURL(APP_URL), 1000).unref();
     });
@@ -808,6 +815,19 @@ export class Desktop {
     handle(IPC.importEndpointShare, (options) => this.endpointShares.import(options));
     handle(IPC.discardEndpointShare, (handle) => this.endpointShares.discard(handle));
     handle(IPC.updateState, () => this.updates?.current() ?? null);
+    handle(IPC.getPromotions, (...args) => {
+      if (args.length) throw new Error('Promotion selection does not accept arguments.');
+      return this.promotions.list();
+    });
+    handle(IPC.openPromotion, (...args) => {
+      if (args.length !== 1 || !this.window?.win.isFocused()) throw new Error('Choose a promotion in the GateRook window.');
+      return this.promotions.open(args[0], async url => {
+        if (this.resetting || this.quitting || this.fullBackupBusy || !this.window?.win.isFocused()) {
+          throw new Error('Choose a promotion in the GateRook window.');
+        }
+        await shell.openExternal(url);
+      });
+    });
     handle(IPC.openExternal, async (url) => {
       const allowed = allowedExternalUrl(url);
       if (!allowed) throw new Error('GateRook opens only https links to documentation.');

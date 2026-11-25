@@ -10,6 +10,7 @@ import { request as httpRequest, type IncomingMessage } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { signRequest } from '@gaterook/broker';
+import { readBody } from './bounded-body.ts';
 
 /** The core main started and that said ready: where it listens and the secrets of its launch. */
 export interface CoreEndpoint {
@@ -113,25 +114,6 @@ export async function proxyToCore(req: Request, target: string, core: CoreEndpoi
     statusText: res.statusMessage ?? '',
     headers: out,
   });
-}
-
-/** The request's body, at most `max` bytes (null when empty), or 'too-large' as soon as it passes that. */
-async function readBody(req: Request, max: number): Promise<Buffer | null | 'too-large'> {
-  if (!req.body) return null;
-  const reader = req.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > max) {
-      await reader.cancel().catch(() => undefined);
-      return 'too-large';
-    }
-    chunks.push(value);
-  }
-  return size > 0 ? Buffer.concat(chunks) : null;
 }
 
 function send(port: number, method: string, path: string, headers: Record<string, string>, body: Buffer | null,

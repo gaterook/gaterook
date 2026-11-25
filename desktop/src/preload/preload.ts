@@ -5,7 +5,7 @@
 // coerced to the types main expects; main checks them again,
 // and checks that the call comes from this window's top frame on app://gw/.
 import { contextBridge, ipcRenderer } from 'electron';
-import { IPC, type DesktopCoreState, type EndpointShareExport, type EndpointShareFile, type EndpointShareImport, type GeneralSettings, type RelayedEvent, type UpdateState } from '../shared/contract.ts';
+import { IPC, type DesktopCoreState, type EndpointShareExport, type EndpointShareFile, type EndpointShareImport, type GeneralSettings, type Promotion, type RelayedEvent, type UpdateState } from '../shared/contract.ts';
 
 type Off = () => void;
 
@@ -33,6 +33,13 @@ const gwDesktop = {
   windowsStore: platform === 'win32' && process.windowsStore === true,
   setNativeTheme(theme: 'system' | 'light' | 'dark'): void {
     ipcRenderer.send(IPC.setNativeTheme, String(theme));
+  },
+  getPromotions(): Promise<readonly Promotion[]> {
+    return ipcRenderer.invoke(IPC.getPromotions);
+  },
+  openPromotion(id: string): Promise<void> {
+    if (!navigator.userActivation?.isActive) return Promise.reject(new Error('Choose a promotion in the GateRook window.'));
+    return ipcRenderer.invoke(IPC.openPromotion, id);
   },
   openExternal(url: string): Promise<void> {
     return ipcRenderer.invoke(IPC.openExternal, String(url));

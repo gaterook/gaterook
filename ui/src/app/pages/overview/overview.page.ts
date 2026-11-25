@@ -36,6 +36,7 @@ import { activityQuery } from '../../kit/elements/client-card/client-view';
 import { activityLine, retestToast, RetestResult } from './overview-view';
 import { MapConnection, SharedHealth, endpointUnreachable, mapApps, mapConnections } from './overview-map-view';
 import { GwOverviewSetup } from './overview-setup';
+import { OverviewPromotions } from './overview-promotions';
 import { GwOverviewSummary } from './overview-summary';
 import { GwOverviewWires, OverviewWireTrace } from './overview-wires';
 import { OverviewRequestPath } from './overview-request-path';
@@ -74,6 +75,7 @@ export const VISIBLE_SERVICES = 6;
     GwSearchClear,
     GwOverviewSetup,
     GwOverviewSummary,
+    OverviewPromotions,
     GwOverviewWires,
     OverviewConnectionTools,
     OverviewRequestPath,
@@ -657,7 +659,7 @@ export class OverviewPage {
       { injector: this.injector },
     );
   }
-  private focusMap(): void {
+  protected focusMap(): void {
     afterNextRender(() => this.mapTitle()?.nativeElement.focus({ preventScroll: true }), {
       injector: this.injector,
     });

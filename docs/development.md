@@ -253,6 +253,10 @@ To update Java pins, download the chosen ZIP and package metadata from the [Azul
 
 The admin API exposes `GET /api/plugins/runtime` and `POST /api/plugins/runtime/prepare`. States are `missing`, `downloading`, `ready`, `error` and `unsupported`; only the POST starts or retries preparation. Normal admin authentication applies. The optional real-archive test accepts `-Dgateway.test.runtimeArchive=/absolute/path/to/the/pinned-platform.zip`; it serves that local archive, verifies extraction, launches Java and loads a real plugin in the host sandbox without downloading from the internet. `OptionalComponentsProcessIT` additionally checks the native admin API, a real publisher download and cache reuse after restarting with an unreachable proxy; opt in with `-Dgateway.test.optionalComponents=true -Dgateway.core.binary=/absolute/path/to/gaterook-core`.
 
+## Overview promotions
+
+On macOS and Windows, Overview requests scheduled messages from `https://gaterook.com/api/v1/promotions` while the page is visible. The request contains the operating system and the number of whole days since installation. GateRook records the start date in its local profile and uses existing profile timestamps when upgrading older installations. The feed request carries no installation ID, cookies or account information. The close button hides all promotions and stops feed requests for that profile.
+
 ## Update checks and installation identity
 
 On first launch, an installed app creates a cryptographically random 16-character ASCII letter/digit ID in `install-id` inside its Electron application data directory. Updates retain the file. The ID is independent of account information, hardware, gateway settings and credentials. It is not part of gateway backup archives; deleting the application data directory creates a new ID on the next launch. An invalid, unreadable or unwritable identity never blocks opening the app or checking for updates: the check omits the ID and is not counted, while any existing identity file remains untouched.

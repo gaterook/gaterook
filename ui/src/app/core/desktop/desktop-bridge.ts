@@ -123,6 +123,18 @@ function incoming(value: unknown): IncomingConnections | null {
   return { state, system: system === 'macos' || system === 'windows' ? system : 'other', ...named };
 }
 
+/** Display data only. The desktop keeps the external destination and rechecks it when opening the promotion. */
+export interface OverviewPromotion {
+  readonly id: string;
+  readonly title: string;
+  readonly description: string;
+  readonly actionLabel: string;
+  readonly icon: 'star' | 'messages-square' | 'book-open';
+  readonly illustration?: string;
+  readonly startsAt: string;
+  readonly endsAt: string;
+}
+
 /** What Electron's preload exposes as `window.gwDesktop` (§7.1): no secrets; paths only from explicit selection. */
 export interface GwDesktop {
   readonly multiTeamInvitations?: boolean;
@@ -132,6 +144,8 @@ export interface GwDesktop {
   readonly windowsStore?: boolean;
   setNativeTheme(theme: 'system' | 'light' | 'dark'): void;
   openExternal(url: string): Promise<void>;
+  getPromotions?(): Promise<readonly OverviewPromotion[]>;
+  openPromotion?(id: string): Promise<void>;
   openAiPrompt(client: 'claude' | 'codex' | 'cursor', prompt: string): Promise<void>;
   /** Shows a save dialog in main; resolves the one-time `saveToken` for the core, or null when cancelled. */
   saveFile(purpose: string): Promise<string | null>;
@@ -338,6 +352,7 @@ export class DesktopBridge {
   readonly databasePickerAvailable = typeof this.desktop?.chooseDatabaseFile === 'function';
   readonly repositoryPickerAvailable = typeof this.desktop?.chooseRepository === 'function';
   readonly vaultTokenPickerAvailable = typeof this.desktop?.chooseVaultTokenFile === 'function';
+  readonly promotionsAvailable = typeof this.desktop?.getPromotions === 'function' && typeof this.desktop?.openPromotion === 'function';
   readonly aiPromptAvailable = typeof this.desktop?.openAiPrompt === 'function';
   readonly googleSignInAvailable = typeof this.desktop?.signInToGoogle === 'function';
   readonly fullBackupAvailable = typeof this.desktop?.createFullBackup === 'function' && typeof this.desktop?.restoreFullBackup === 'function';
@@ -351,6 +366,15 @@ export class DesktopBridge {
 
   setNativeTheme(theme: 'system' | 'light' | 'dark'): void {
     this.desktop?.setNativeTheme(theme);
+  }
+
+  async getPromotions(): Promise<readonly OverviewPromotion[]> {
+    return await this.desktop?.getPromotions?.() ?? [];
+  }
+
+  async openPromotion(id: string): Promise<void> {
+    if (!this.desktop?.openPromotion) throw new Error('Promotions require the desktop app.');
+    await this.desktop.openPromotion(id);
   }
 
   async openExternal(url: string): Promise<void> {

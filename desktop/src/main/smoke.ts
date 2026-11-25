@@ -255,8 +255,8 @@ async function hardening(host: SmokeHost): Promise<void> {
       && page['Buffer'] === 'undefined' && page['ipc'] === 'undefined', page);
   expect('window.gwDesktop is the contract and nothing else', JSON.stringify(page['keys']) === JSON.stringify([
     'allowIncomingConnections', 'applyGeneral', 'checkForUpdates', 'chooseDatabaseFile', 'chooseEndpointShare', 'choosePrivateKeyFile', 'chooseRepository', 'chooseVaultTokenFile', 'createEndpointShare', 'createFullBackup', 'discardEndpointShare',
-    'findFreePort', 'importEndpointShare', 'incomingConnections', 'installUpdate', 'onCoreState', 'onDeepLink', 'onEndpointShareFile', 'onEvent', 'onIncomingChanged', 'onUpdateState', 'openAiPrompt', 'openClientConfig', 'openExternal', 'openFile', 'openMcpSignIn',
-    'openMcpb', 'openTeamSignIn', 'platform', 'previewEndpointShare', 'quit', 'resetApplication', 'restartCore', 'restoreFullBackup', 'revealInFolder', 'saveFile', 'setNativeTheme', 'signInToGoogle', 'teamAction', 'unlock',
+    'findFreePort', 'getPromotions', 'importEndpointShare', 'incomingConnections', 'installUpdate', 'multiTeamInvitations', 'onCoreState', 'onDeepLink', 'onEndpointShareFile', 'onEvent', 'onIncomingChanged', 'onUpdateState', 'openAiPrompt', 'openClientConfig', 'openExternal', 'openFile', 'openMcpSignIn',
+    'openMcpb', 'openPromotion', 'openTeamSignIn', 'platform', 'previewEndpointShare', 'quit', 'resetApplication', 'restartCore', 'restoreFullBackup', 'revealInFolder', 'saveFile', 'setNativeTheme', 'shareAudienceChanges', 'signInToGoogle', 'teamAction', 'unlock',
     'usePort', 'windowsStore']), page['keys']);
   expect('a script injected into the DOM is refused (Trusted Types)', /TypeError/.test(String(page['inject'])), page['inject']);
   expect('HTML injected into the DOM is refused (Trusted Types)', page['html'] === 'TypeError', page['html']);
@@ -494,12 +494,13 @@ async function fakeScenario(host: SmokeHost): Promise<void> {
     await attempt('configUnknown', () => window.gwDesktop.openClientConfig('/Users/x/.ssh/id_rsa'));
     await attempt('revealUnknown', () => window.gwDesktop.revealInFolder('..'));
     await attempt('external', () => window.gwDesktop.openExternal('file:///etc/passwd'));
+    await attempt('promotionUrl', () => window.gwDesktop.openPromotion('https://example.org/'));
     return out;`);
   expect('main refuses paths, unknown ids and the wrong kind of file dialog', (asks['mcpbOutside'] ?? '').includes('isn’t where')
     && asks['mcpbBadId'] === 'Unknown link' && /Unknown file purpose/.test(asks['saveUnknown'] ?? '')
     && /Unknown file purpose/.test(asks['saveRestore'] ?? '') && /Unknown file purpose/.test(asks['openBackup'] ?? '')
     && asks['configUnknown'] === 'Unknown client' && asks['revealUnknown'] === 'Unknown folder'
-    && /only https/.test(asks['external'] ?? ''), asks);
+    && /only https/.test(asks['external'] ?? '') && /promotion/i.test(asks['promotionUrl'] ?? ''), asks);
 
   // 7. The token broker answers bridges and asks the core (K1).
   const brokerAnswer = await brokerToken(home);
