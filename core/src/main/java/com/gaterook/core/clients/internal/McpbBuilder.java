@@ -63,7 +63,8 @@ public final class McpbBuilder {
     m.put("display_name", displayName(s.slug(), s.env()));
     m.put("version", semver(s.version()));
     m.put("description", "The tools of the GateRook endpoint " + s.slug() + (s.env() == Env.PROD ? " (prod)" : "")
-        + ". Every change waits for your approval in GateRook; no secret or token is stored in this extension.");
+        + ". Changes require approval by default. GateRook follows the rules you set for this endpoint."
+        + " No secret or token is stored in this extension.");
     m.putObject("author").put("name", "GateRook");
     ObjectNode server = m.putObject("server");
     server.put("type", "node");

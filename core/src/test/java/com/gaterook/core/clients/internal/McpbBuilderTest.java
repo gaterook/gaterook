@@ -41,6 +41,8 @@ class McpbBuilderTest {
     assertThat(m.path("manifest_version").asString()).isEqualTo("0.3");
     assertThat(m.path("name").asString()).isEqualTo("gaterook-incident-prod");
     assertThat(m.path("display_name").asString()).isEqualTo("GateRook · incident-prod (prod)");
+    assertThat(m.path("description").asString())
+        .contains("Changes require approval by default. GateRook follows the rules you set for this endpoint.");
     assertThat(m.path("version").asString()).isEqualTo("0.4.0-snapshot");
     assertThat(m.path("server").path("type").asString()).isEqualTo("node");
     assertThat(m.path("server").path("entry_point").asString()).isEqualTo("server/gw-bridge.mjs");
