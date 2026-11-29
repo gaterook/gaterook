@@ -29,6 +29,18 @@ This encryption protects secret values, not the entire SQLite database, all acti
 
 Masking reduces credential exposure in results, audit views, and notifications. It is not complete data-loss prevention: unknown secrets, sufficiently short values, or secrets transformed by an upstream service can escape recognition. Allowed query results still reach the chosen AI client and may reach its provider. The work of masking one value is bounded: text built to make the rules rescan themselves is masked around its credential keywords instead of being searched without limit, and a number with an extreme exponent is never written out in full. A quoted password value whose closing quote is missing, or lies beyond its rule's window, is masked to the end of that window. If masking a result still fails, the result is withheld: the call ends as an internal error with its audit row, and an approved or bypassed change is recorded as possibly applied.
 
+## Key sizes selected by GateRook
+
+| Purpose | Default and verification |
+| --- | --- |
+| Vault encryption | GateRook creates and rotates AES-256-GCM master keys and generates an AES-256-GCM data key for each secret version. The [vault test](../core/src/test/java/com/gaterook/core/secrets/internal/crypto/EnvelopeTest.java) inspects the parameters of all three generated keys. |
+| OS-protected vault file | The desktop generates a [32-byte file key](../desktop/src/main/file-key.ts) to encrypt the vault master keyset. The operating system protects the file key. |
+| Windows Hello | For Hello-bound vaults, the [native helper](../desktop/native/unlock-windows.cpp) asks Windows to create the application's credential. The [Windows API](https://learn.microsoft.com/en-us/uwp/api/windows.security.credentials.keycredentialmanager.requestcreateasync?view=winrt-28000) generates an RSA-2048 key. |
+| Desktop-to-core authentication | The [desktop launcher](../desktop/src/main/bootstrap.ts) generates a fresh 32-byte secret. The [core verifier](../core/src/main/java/com/gaterook/core/platform/LaunchSecret.java) rejects shorter HMAC-SHA-256 keys. |
+| Audit and record integrity | The [master key service](../core/src/main/java/com/gaterook/core/secrets/MasterKeyService.java) creates a random 32-byte root and derives a separate 32-byte HMAC key for each purpose using HKDF-SHA-256. |
+| Portable backups and endpoint shares | The [portable file format](../desktop/src/main/portable-envelope.ts) derives a 32-byte AES-GCM key using scrypt. The format fixes the key size and derivation parameters. |
+| Catalog signatures | The [signing tool](../catalog/sign-index.mjs) generates Ed25519 keys. The [core verifier](../core/src/main/java/com/gaterook/core/connectors/plugins/CatalogVerifier.java) requires a 32-byte Ed25519 public key and checks the signature algorithm. |
+
 ## Review the exact action before it runs
 
 For a change that requires approval, GateRook prepares and stores the canonical action, target, payload, and digest. The review shows the exact action, with connector-specific impact information where available. An agent's explanation is untrusted context; the stored action is what the decision authorizes.

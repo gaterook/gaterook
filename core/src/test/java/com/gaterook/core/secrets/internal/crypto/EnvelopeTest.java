@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.google.crypto.tink.KeysetHandle;
+import com.google.crypto.tink.TinkProtoKeysetFormat;
 import com.google.crypto.tink.aead.PredefinedAeadParameters;
 import com.google.crypto.tink.subtle.AesGcmJce;
 import java.nio.charset.StandardCharsets;
@@ -15,6 +16,19 @@ import org.junit.jupiter.api.Test;
 class EnvelopeTest {
 
   private static final byte[] VALUE = "s3cr3t-dev-db-password".getBytes(StandardCharsets.UTF_8);
+
+  @Test
+  void vaultCreationRotationAndSealingUseAes256Gcm() throws Exception {
+    KeysetHandle master = Keysets.generate();
+    KeysetHandle rotated = Keysets.withNewPrimary(master);
+    Envelope.Sealed sealed = Envelope.seal(rotated, "test-secret", 1, VALUE);
+    KeysetHandle dataKey = TinkProtoKeysetFormat.parseEncryptedKeyset(sealed.wrappedDek(),
+        Envelope.aead(rotated), Envelope.dekAd("test-secret", 1), Envelope.CFG);
+
+    assertThat(master.getPrimary().getKey().getParameters()).isEqualTo(PredefinedAeadParameters.AES256_GCM);
+    assertThat(rotated.getPrimary().getKey().getParameters()).isEqualTo(PredefinedAeadParameters.AES256_GCM);
+    assertThat(dataKey.getPrimary().getKey().getParameters()).isEqualTo(PredefinedAeadParameters.AES256_GCM);
+  }
 
   @Test
   void sealsAndOpensWithIdAndVersionBound() throws Exception {
