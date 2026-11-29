@@ -1572,6 +1572,27 @@ export class TeamsPage {
     return errors;
   });
   protected readonly shareValid = computed(() => Object.keys(this.shareErrors()).length === 0);
+  /**
+   * What the person has to do before the last step's Share button works, which its tooltip says: choose a host, choose
+   * a tool, or confirm the invitations it makes in the desktop app. Null on the first step and when none of these holds.
+   * The button is also unavailable, with no tooltip, while sharing or a confirmation is under way and while what a copy
+   * takes is read or couldn't be read, which the dialog shows on its own.
+   */
+  protected readonly shareBlocked = computed(() => {
+    if (this.shareStep() !== 2) return null;
+    const managed = this.managedShare();
+    if (managed && !this.hostCount()) {
+      return this.originalHostOnly()
+        ? `Choose Host for yourself in Share roles. ${this.shareProd() ? 'Only this computer can host a production endpoint.' : 'Company settings keep credentials on this computer.'}`
+        : 'Choose Host for at least one participant in Share roles.';
+    }
+    if (!this.offeredCount()) return this.shareErrors().tools ?? 'Choose at least one tool.';
+    const joining = this.shareJoins().invite;
+    if (!managed && joining.length > 0 && !this.canConfirm()) {
+      return `Inviting ${listOf(joining)} to ${this.shareIn()?.name ?? 'the organization'} is confirmed in the GateRook desktop app.`;
+    }
+    return null;
+  });
 
   constructor() {
     // What the copy takes follows the endpoint, the selected tools and whether the share gives a copy at all: read
