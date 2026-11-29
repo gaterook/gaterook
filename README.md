@@ -213,7 +213,13 @@ See the [development guide](docs/development.md), [IntelliJ IDEA setup](docs/dev
 | [Product decisions](docs/DECISIONS.md) / [Research](docs/research/README.md) | Accepted engineering decisions and curated technical investigations. |
 | [Repository layout](docs/repository-layout.md) / [Contributor rules](AGENTS.md) | Where code belongs and how to contribute. |
 
-Report bugs or request features in [GitHub Issues](https://github.com/gaterook/gaterook/issues), or contact [support@gaterook.com](mailto:support@gaterook.com). Contributions are welcome; read [AGENTS.md](AGENTS.md) before making changes. Repository content is English only, and internal AI scratch work belongs in the ignored root `ai/` directory.
+### Report a bug or request a feature
+
+Open a [GitHub issue](https://github.com/gaterook/gaterook/issues) or email [support@gaterook.com](mailto:support@gaterook.com). For a bug, include your GateRook version, operating system, steps to reproduce with fictional data, and the expected and observed behavior. For a feature request, describe the task you want to accomplish. Send suspected security vulnerabilities through [private vulnerability reporting](https://github.com/gaterook/gaterook/security/advisories/new). Keep credentials and production data out of reports.
+
+When triaging a report, acknowledge it in its original channel. The first response can ask for missing details, link an existing issue, or explain the next step. Keep the original report date and the date of the first maintainer reply so the project can measure response rates for bugs and feature requests separately. Report only aggregate counts from private correspondence.
+
+Contributions are welcome. Read [AGENTS.md](AGENTS.md) before making changes. Repository content is English only, and internal AI scratch work belongs in the ignored root `ai/` directory.
 
 ## Author
 

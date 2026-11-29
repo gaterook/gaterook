@@ -195,6 +195,8 @@ node --test 'catalog/*.test.mjs'
 mvn -B -ntp verify
 ```
 
+On Windows x64, run `npm run test:windows-asan -w desktop` from a Visual Studio x64 Developer Command Prompt with the C++ AddressSanitizer component and Windows 11 SDK installed. The test builds the native unlock helper in a temporary directory, checks that it loads AddressSanitizer, and exercises its 4,096-byte request limit and validation of account names and window handles. The [Windows memory check workflow](../.github/workflows/windows-unlock-asan.yml) runs it on pull requests and pushes to `main` and `develop`.
+
 Maven uses Surefire for unit tests and Failsafe for integration tests. Some default integration fixtures need local server binaries; heavy profiles may download pinned fixtures. The Redis ITs need no local Redis: they start the images of `test-services/.env` in Docker containers with Testcontainers. For a portable Docker-backed suite, follow [test services](../test-services/README.md):
 
 ```bash
