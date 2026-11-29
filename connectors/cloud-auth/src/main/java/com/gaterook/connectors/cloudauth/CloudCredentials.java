@@ -16,7 +16,6 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.security.interfaces.RSAKey;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -420,9 +419,6 @@ public final class CloudCredentials implements AutoCloseable {
       key = ServiceAccountCredentials.fromStream(new ByteArrayInputStream(json));
     } catch (IOException | RuntimeException e) {
       throw ConnectorException.unavailable(what + " isn't a valid service account key (JSON)", null);
-    }
-    if (!(key.getPrivateKey() instanceof RSAKey rsa) || rsa.getModulus().bitLength() < 2048) {
-      throw ConnectorException.badInput(what + " needs an RSA key of at least 2048 bits.");
     }
     requireGoogleUniverse(tree, key, what);
     URI tokenUri = key.getTokenServerUri();

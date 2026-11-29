@@ -5,7 +5,6 @@ import java.io.IOException;
 import java.net.SocketAddress;
 import java.security.GeneralSecurityException;
 import java.security.PublicKey;
-import java.security.interfaces.RSAKey;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -16,7 +15,6 @@ import org.apache.sshd.client.keyverifier.ServerKeyVerifier;
 import org.apache.sshd.client.session.ClientSession;
 import org.apache.sshd.common.AttributeRepository;
 import org.apache.sshd.common.config.keys.KeyUtils;
-import org.apache.sshd.common.config.keys.OpenSshCertificate;
 import org.apache.sshd.common.config.keys.PublicKeyEntry;
 import org.apache.sshd.common.config.keys.PublicKeyEntryResolver;
 
@@ -36,7 +34,7 @@ final class HostKeys {
   /** The one verifier of every client: what it accepts is decided per connect by its {@link Check}. */
   static final ServerKeyVerifier VERIFIER = HostKeys::verify;
 
-  enum Verdict { PENDING, PINNED, KNOWN_HOSTS, UNKNOWN, CHANGED, REVOKED, SHORT_RSA }
+  enum Verdict { PENDING, PINNED, KNOWN_HOSTS, UNKNOWN, CHANGED, REVOKED }
 
   /** The trust of one host for one connect, and what the host presented. */
   static final class Check {
@@ -157,11 +155,6 @@ final class HostKeys {
         return false;
       }
     }
-    if (shortRsa(key) || (key instanceof OpenSshCertificate cert
-        && (shortRsa(cert.getCertPubKey()) || shortRsa(cert.getCaPubKey())))) {
-      check.verdict = Verdict.SHORT_RSA;
-      return false;
-    }
     for (PublicKey p : check.pinned) {
       if (KeyUtils.compareKeys(p, key)) {
         check.verdict = Verdict.PINNED;
@@ -181,10 +174,6 @@ final class HostKeys {
     }
     check.verdict = anyForHost ? Verdict.CHANGED : Verdict.UNKNOWN;
     return false;
-  }
-
-  static boolean shortRsa(PublicKey key) {
-    return key instanceof RSAKey rsa && rsa.getModulus().bitLength() < 2048;
   }
 
   private static boolean matches(KnownHostEntry e, PublicKey key) {
