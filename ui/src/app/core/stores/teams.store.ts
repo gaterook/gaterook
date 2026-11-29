@@ -194,10 +194,21 @@ export class TeamsStore {
   private async readCompanies(account: string, read: number): Promise<void> {
     try {
       const orgs = await this.api.orgs();
-      if (read === this.directoryRead) this.rememberCompanies(account, orgs);
+      if (read === this.directoryRead) {
+        this.rememberCompanies(account, orgs);
+        this.verifiedByRead();
+      }
     } catch (error) {
       if (read === this.directoryRead && account === this.signedInAccount()) this.handleRevalidation(error);
     }
+  }
+
+  /**
+   * A read the Team Service answered while the page showed verification: the core passes such a read only once the
+   * identity provider vouched again, so the status is read now rather than at the next poll.
+   */
+  private verifiedByRead(): void {
+    if (this.verifyingSignIn()) void this.refresh();
   }
 
   /** Reads who is signed in. True when the core answered; a failed read keeps what was known and says why. */
@@ -248,7 +259,10 @@ export class TeamsStore {
     const read = ++this.inboxRead;
     try {
       const inbox = await this.api.inbox(fresh);
-      if (read === this.inboxRead && account === this.signedInAccount()) this.inbox.set(inbox);
+      if (read === this.inboxRead && account === this.signedInAccount()) {
+        this.inbox.set(inbox);
+        this.verifiedByRead();
+      }
     } catch (error) {
       if (read === this.inboxRead && account === this.signedInAccount()) this.handleRevalidation(error);
     }

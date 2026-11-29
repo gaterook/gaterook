@@ -51,6 +51,13 @@ public class TeamAccounts implements DisposableBean {
   private static final Duration TEST_CHECK_EVERY = Duration.ofSeconds(10);
   /** The first check after a start: a deadline that passed while the app was closed is met right away. */
   private static final Duration FIRST_CHECK = Duration.ofSeconds(15);
+  /**
+   * How many fresh identity proofs in a row the Team Service may refuse ({@code stale}, {@code replayed}) before a
+   * session that needs proof asks the person to sign in again. A provider can hand out a cached ID token once, so
+   * one more try is worth it; a second refusal won't be lifted by waiting, and retries would only keep the person
+   * looking at a spinner while sharing stays stopped.
+   */
+  static final int REFUSED_PROOFS = 2;
 
   /** The Team Service session as {@code /v1/auth/sessions} and {@code /v1/auth/tokens} return it. */
   public record Tokens(String accessToken, Instant accessExpiresAt, String refreshToken, Instant refreshExpiresAt,
@@ -111,6 +118,7 @@ public class TeamAccounts implements DisposableBean {
   private volatile boolean restricted;
   private Instant nextIdentityAttempt = Instant.EPOCH;
   private Duration identityBackoff = Duration.ofMinutes(1);
+  private int refusedProofs;
   private String accessToken;
   private Instant accessExpires = Instant.EPOCH;
   private String state = "signed-in";
@@ -548,14 +556,11 @@ public class TeamAccounts implements DisposableBean {
           "session-revoked", "session-expired").contains(e.code())) {
         endSession(generation);
         throw e;
-      } else {
+      } else if (e.code().equals("stale") || e.code().equals("replayed")) {
         // A valid provider refresh token can return a cached ID token. Only the service certifies freshness.
-        String reason = switch (e.code()) {
-          case "stale" -> "stale identity proof";
-          case "replayed" -> "previously used identity proof";
-          default -> "team service did not complete verification";
-        };
-        deferIdentityAttempt(generation, reason);
+        refusedProof(now, generation, e.code().equals("stale") ? "stale identity proof" : "previously used identity proof");
+      } else {
+        deferIdentityAttempt(generation, "team service did not complete verification");
       }
     }
     return false;
@@ -569,6 +574,25 @@ public class TeamAccounts implements DisposableBean {
       cancelRetry();
     } else {
       deferIdentityAttempt(generation, "no silent identity proof");
+    }
+  }
+
+  /**
+   * The Team Service refused the identity provider's fresh token itself. The next try waits as after any failure;
+   * once {@link #REFUSED_PROOFS} tokens in a row were refused and the session needs proof now (the service restricted
+   * it, or its deadline passed), only a sign-in in the browser helps, so the person is asked for one.
+   */
+  private synchronized void refusedProof(boolean required, long generation, String reason) {
+    if (generation != sessionGeneration) return;
+    refusedProofs++;
+    boolean due = required || restricted || row().map(TeamAccountEntity::revalidateBy)
+        .filter(by -> clock.instant().isBefore(by)).isEmpty();
+    if (refusedProofs >= REFUSED_PROOFS && due) {
+      state = "revalidation-failed";
+      log.info("Team sign-in verification requires browser sign-in: {} refused {} times in a row", reason, refusedProofs);
+      cancelRetry();
+    } else {
+      deferIdentityAttempt(generation, reason);
     }
   }
 
@@ -617,6 +641,7 @@ public class TeamAccounts implements DisposableBean {
     restricted = false;
     nextIdentityAttempt = Instant.EPOCH;
     identityBackoff = Duration.ofMinutes(1);
+    refusedProofs = 0;
   }
 
   private void endSession(long generation) {
