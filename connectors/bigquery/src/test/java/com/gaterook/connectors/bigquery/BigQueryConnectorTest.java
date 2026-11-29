@@ -211,6 +211,10 @@ class BigQueryConnectorTest {
     // Without a dataset the gateway can't tell what a change touches: refused while the list limits datasets.
     assertThat(classify("bigquery_execute", sql("DELETE FROM orders WHERE true"), "sales").kind())
         .isEqualTo(Classification.Kind.DENY);
+    assertThat(classify("bigquery_query", sql("SELECT * FROM `other-project.hr.INFORMATION_SCHEMA.TABLES`"), "sales")
+        .kind()).isEqualTo(Classification.Kind.DENY);
+    assertThat(classify("bigquery_query", sql("SELECT * FROM `region-eu`.INFORMATION_SCHEMA.JOBS_BY_PROJECT"), "sales")
+        .kind()).isEqualTo(Classification.Kind.DENY);
     // A domain-scoped project is read from the right.
     BigQuerySettings s = new BigQuerySettings(P, null, List.of("example.com:legacy.sales"), 1L << 30, null);
     assertThat(s.table("example.com:legacy.sales.orders")).containsExactly("example.com:legacy", "sales", "orders");
@@ -324,6 +328,11 @@ class BigQueryConnectorTest {
     google.on("POST /projects/" + P + "/jobs", dryRun("SELECT", 10, P + ".sales.orders", P + ".hr.salaries"));
     assertThatThrownBy(() -> bigquery.execute(call("bigquery_query", sql("SELECT * FROM sales.v")),
         config(Env.DEV, "sales"), secrets, TestCtx.of())).hasMessageContaining("outside the datasets of this connection");
+    // BigQuery's dry run leaves referencedTables empty on INFORMATION_SCHEMA views.
+    google.on("POST /projects/" + P + "/jobs", dryRun("SELECT", 10));
+    assertThatThrownBy(() -> bigquery.execute(call("bigquery_query",
+        sql("SELECT * FROM `other-project.hr.INFORMATION_SCHEMA.TABLES`")), config(Env.DEV, "sales"), secrets,
+        TestCtx.of())).isInstanceOf(ConnectorException.class);
     assertThat(google.to("POST /projects/" + P + "/queries")).isEmpty();
   }
 
