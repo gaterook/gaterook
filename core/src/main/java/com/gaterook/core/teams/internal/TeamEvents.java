@@ -78,6 +78,10 @@ public class TeamEvents implements DisposableBean {
   private volatile long lastHeard;
   /** A message arrived on the current channel. */
   private volatile boolean heard;
+  /** Until when the service asked this computer not to open the channel again, in epoch milliseconds. */
+  private volatile long notBefore;
+  /** Ends the pause between tries early: the session whose restriction kept the channel shut was verified. */
+  private final java.util.concurrent.Semaphore wake = new java.util.concurrent.Semaphore(0);
   private Thread loop;
 
   public TeamEvents(TeamAccounts accounts) {
@@ -146,6 +150,16 @@ public class TeamEvents implements DisposableBean {
     }
   }
 
+  /**
+   * The identity provider vouched again for a session the Team Service had restricted. Every try of the channel was
+   * refused meanwhile and its pause grew towards two minutes; the loop tries again at once, unless the service itself
+   * asked this computer to wait.
+   */
+  @EventListener
+  public void onSessionVerified(TeamSessionVerified e) {
+    wake.release();
+  }
+
   public synchronized void start() {
     if (running) {
       return;
@@ -185,6 +199,7 @@ public class TeamEvents implements DisposableBean {
   private void run(int mine) {
     long pause = FIRST_PAUSE;
     while (current(mine) && !Thread.currentThread().isInterrupted()) {
+      wake.drainPermits();
       CompletableFuture<Integer> closed = new CompletableFuture<>();
       WebSocket own = null;
       try {
@@ -234,7 +249,9 @@ public class TeamEvents implements DisposableBean {
         log.debug("The Team Service's realtime channel isn't up: {}", f.getMessage());
         if (!f.retryAfter().isZero()) {
           // The service is full or busy and said for how long: not before then.
-          pause = Math.max(pause, Math.min(f.retryAfter().toMillis(), LONGEST_ASKED_PAUSE));
+          long asked = Math.min(f.retryAfter().toMillis(), LONGEST_ASKED_PAUSE);
+          pause = Math.max(pause, asked);
+          notBefore = System.currentTimeMillis() + asked;
         }
       } catch (RuntimeException e) {
         log.debug("The Team Service's realtime channel failed: {}", e.toString());
@@ -245,8 +262,18 @@ public class TeamEvents implements DisposableBean {
         }
       }
       try {
-        // Spread over as long again: computers that lost the service together don't come back together.
-        Thread.sleep(pause + ThreadLocalRandom.current().nextLong(pause + 1));
+        // Spread over as long again: computers that lost the service together don't come back together. A session
+        // verified meanwhile ends the pause, but never one the service asked for.
+        long until = System.currentTimeMillis() + pause + ThreadLocalRandom.current().nextLong(pause + 1);
+        boolean woken = false;
+        long left;
+        while (!woken && (left = until - System.currentTimeMillis()) > 0) {
+          woken = wake.tryAcquire(left, TimeUnit.MILLISECONDS) && System.currentTimeMillis() >= notBefore;
+        }
+        if (woken) {
+          pause = FIRST_PAUSE;
+          continue;
+        }
       } catch (InterruptedException e) {
         return;
       }

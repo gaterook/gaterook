@@ -533,15 +533,20 @@ public class TeamAccounts implements DisposableBean {
         deferIdentityAttempt(generation, "unconfirmed session deadline");
         return false;
       }
+      boolean[] lifted = {false};
       synchronized (this) {
         row().filter(r -> generation == sessionGeneration).ifPresent(r -> {
           r.revalidateBy(seconds(by));
           save(r);
           validated++;
-          if (restricted) log.info("Team sign-in verification succeeded");
+          if (restricted) {
+            log.info("Team sign-in verification succeeded");
+            lifted[0] = true;
+          }
           resetBackoff();
         });
       }
+      if (lifted[0]) publisher.publishEvent(new TeamSessionVerified());
       return generation == sessionGeneration;
     } catch (IdpTokens.Refused e) {
       if (java.util.Set.of("invalid_grant", "interaction_required", "login_required", "consent_required").contains(e.error())) {
