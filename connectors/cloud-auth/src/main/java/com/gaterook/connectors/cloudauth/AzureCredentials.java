@@ -648,6 +648,9 @@ public final class AzureCredentials implements AutoCloseable {
       throw ConnectorException.badInput("The certificate's key must be RSA: Entra ID accepts RSA certificates for "
           + "service principals.");
     }
+    if (rsa.getModulus().bitLength() < 2048) {
+      throw ConnectorException.badInput("Use a service principal certificate with an RSA key of at least 2048 bits.");
+    }
     X509Certificate certificate = null;
     for (X509Certificate c : certificates) {
       if (c.getPublicKey() instanceof RSAPublicKey pub && pub.getModulus().equals(rsa.getModulus())) {

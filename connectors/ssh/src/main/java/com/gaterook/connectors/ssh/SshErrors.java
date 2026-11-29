@@ -73,6 +73,8 @@ final class SshErrors {
       case CHANGED -> ConnectorException.denied("The host key of " + t.address() + " changed. GateRook sent "
           + "nothing to it. Replace the pinned key only if you know why the host was rebuilt.");
       case REVOKED -> ConnectorException.denied("The host key of " + t.address() + " is revoked in known_hosts.");
+      case SHORT_RSA -> ConnectorException.denied("The SSH host identity at " + t.address()
+          + " uses an RSA key shorter than 2048 bits. Configure the server with Ed25519 or RSA of at least 2048 bits.");
       default -> null;
     };
   }

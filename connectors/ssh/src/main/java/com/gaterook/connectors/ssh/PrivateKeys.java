@@ -105,7 +105,7 @@ final class PrivateKeys {
             + "(PKCS#1, PKCS#8) with Ed25519, ECDSA or RSA.");
       }
       KeyPair pair = it.next();
-      if ("ssh-rsa".equals(KeyUtils.getKeyType(pair)) && KeyUtils.getKeySize(pair.getPublic()) < 2048) {
+      if (HostKeys.shortRsa(pair.getPublic())) {
         throw ConnectorException.badInput("The RSA key is shorter than 2048 bits. Use a longer key or Ed25519.");
       }
       return pair;

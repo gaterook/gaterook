@@ -207,6 +207,18 @@ class AzureCredentialsTest {
   }
 
   @Test
+  void refusesAnUndersizedServicePrincipalKeyBeforeSigningIn() throws Exception {
+    var issuer = new HeldCertificate.Builder().ecdsa256().build();
+    var held = new HeldCertificate.Builder().keyPair(FakeSecrets.undersizedRsaKey()).signedBy(issuer).build();
+    FakeSecrets secrets = new FakeSecrets().with("/credentials/certificate", held.privateKeyPkcs8Pem()
+        + held.certificatePem());
+
+    assertThatThrownBy(() -> cloud.azure().token(OWNER, spec(AzureSpec.Source.CLIENT_CERTIFICATE), Audience.ARM,
+        secrets, BUDGET)).hasMessageContaining("at least 2048 bits");
+    assertThat(requests).isEmpty();
+  }
+
+  @Test
   void aCertificateOfAnotherKeyIsRefusedBeforeAnythingIsSent() {
     HeldCertificate one = new HeldCertificate.Builder().rsa2048().build();
     HeldCertificate other = new HeldCertificate.Builder().rsa2048().build();

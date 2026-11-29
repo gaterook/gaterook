@@ -16,6 +16,7 @@ import java.nio.file.attribute.BasicFileAttributeView;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
 import java.security.KeyPairGenerator;
+import java.security.PrivateKey;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -244,6 +245,18 @@ class GcpCredentialsTest {
   }
 
   @Test
+  void refusesAnUndersizedServiceAccountKeyBeforeSigningIn() throws Exception {
+    cloud = new CloudCredentials(endpoints(dir.resolve("none.json")), Clock.systemUTC());
+    FakeSecrets secrets = new FakeSecrets().with("/k", serviceAccountKey("https://oauth2.googleapis.com/token",
+        FakeSecrets.undersizedRsaKey().getPrivate()));
+    GcpSpec spec = new GcpSpec(GcpSpec.Source.SERVICE_ACCOUNT_KEY, "/k", null, List.of(), 900, null);
+
+    assertThatThrownBy(() -> cloud.gcp(OWNER, spec, List.of(CloudCredentials.CLOUD_PLATFORM), secrets))
+        .isInstanceOf(ConnectorException.class).hasMessageContaining("at least 2048 bits");
+    assertThat(server.getRequestCount()).isZero();
+  }
+
+  @Test
   void refusesAKeyWhoseTokenRequestsGoElsewhere() throws Exception {
     cloud = new CloudCredentials(endpoints(dir.resolve("none.json")), Clock.systemUTC());
     FakeSecrets secrets = new FakeSecrets().with("/k", serviceAccountKey("https://evil.example/token"));
@@ -411,8 +424,12 @@ class GcpCredentialsTest {
   private static String serviceAccountKey(String tokenUri) throws Exception {
     var generator = KeyPairGenerator.getInstance("RSA");
     generator.initialize(2048);
+    return serviceAccountKey(tokenUri, generator.generateKeyPair().getPrivate());
+  }
+
+  private static String serviceAccountKey(String tokenUri, PrivateKey privateKey) {
     String pem = "-----BEGIN PRIVATE KEY-----\n"
-        + Base64.getMimeEncoder().encodeToString(generator.generateKeyPair().getPrivate().getEncoded())
+        + Base64.getMimeEncoder().encodeToString(privateKey.getEncoded())
         + "\n-----END PRIVATE KEY-----\n";
     ObjectNode key = JSON.createObjectNode();
     key.put("type", "service_account").put("project_id", "acme-stage").put("private_key_id", "abc123")
