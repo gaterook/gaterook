@@ -582,6 +582,219 @@ describe('gw-bridge.mjs and a client that keeps its first tool list', () => {
   });
 });
 
+describe('gw-bridge.mjs and a 2026-07-28 client that keeps its first tool list', () => {
+  const AGENT_MODE = 'local-agent-mode-GateRook · dev';
+  const REVISION = '2026-07-28';
+  const CHANGED = { jsonrpc: '2.0', method: 'notifications/tools/list_changed' };
+  // An example MCP server's tool before and after the server added an optional argument to it.
+  const FIRST = [{ name: 'update_item', inputSchema: { type: 'object', properties: { id: { type: 'integer' } },
+    required: ['id'] } }];
+  const NEXT = [{ name: 'update_item', inputSchema: { type: 'object', properties: { id: { type: 'integer' },
+    priority: { type: 'integer', minimum: 1, maximum: 2 } }, required: ['id'] } }];
+  let core;
+  let broker;
+  let home;
+  let tools;
+  let listens;
+  let listenAnswer;
+
+  /** What a 2026-07-28 client declares in the _meta of every request: there is no initialize. */
+  const meta = (name) => ({ 'io.modelcontextprotocol/protocolVersion': REVISION,
+    'io.modelcontextprotocol/clientCapabilities': { extensions: { 'io.modelcontextprotocol/ui': {} } },
+    'io.modelcontextprotocol/clientInfo': { name, version: '1.0.0' } });
+  const acknowledged = (msg) => ({ jsonrpc: '2.0', method: 'notifications/subscriptions/acknowledged',
+    params: { notifications: msg.params.notifications, _meta: { 'io.modelcontextprotocol/subscriptionId': msg.id } } });
+  /** The core's answer to a subscriptions/listen: its stream, acknowledged, kept open in `listens`. */
+  const subscription = (msg) => ({ status: 200, type: 'text/event-stream', stream: (res) => {
+    listens.push(res);
+    res.write(`data: ${JSON.stringify(acknowledged(msg))}\n\n`);
+  } });
+
+  before(async () => {
+    tools = FIRST;
+    listens = [];
+    listenAnswer = null;
+    let tokens = 0;
+    core = await fakeCore({
+      tokens: (r) => issued(core.port, r.endpoint, ++tokens),
+      mcp: async (entry) => {
+        // The core has no GET stream for 2026-07-28.
+        if (entry.method === 'GET') return { status: 405 };
+        const msg = entry.body;
+        if (msg.method === 'subscriptions/listen') return (listenAnswer ?? subscription)(msg);
+        if (msg.id === undefined) return { status: 202 };
+        const result = msg.method === 'tools/list' ? { tools, resultType: 'complete', ttlMs: 30_000 }
+          : { resultType: 'complete' };
+        return { status: 200, type: 'application/json', body: JSON.stringify({ jsonrpc: '2.0', id: msg.id, result }) };
+      },
+    });
+    home = tempHome('bridge-modern');
+    broker = await startBroker({ home, core: createCoreClient({ origin: core.origin, launchSecret: SECRET }) });
+  });
+
+  after(async () => {
+    await broker?.close();
+    await core?.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+
+  /** A bridge in this process for a 2026-07-28 client named `name`. */
+  function client(name) {
+    const written = [];
+    let stale = 0;
+    const bridge = createBridge({
+      endpoint: 'dev', grant: GRANT, client: 'claude-desktop', env: { GW_HOME: home }, listCheckMs: 20,
+      reconnectMs: 20, onStaleList: () => { stale++; }, write: (line) => written.push(JSON.parse(line)),
+    });
+    return {
+      bridge, written, stale: () => stale,
+      async start() {
+        await bridge.handle(JSON.stringify({ jsonrpc: '2.0', id: 0, method: 'server/discover',
+          params: { _meta: meta(name) } }));
+        await bridge.handle(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list',
+          params: { _meta: meta(name) } }));
+      },
+    };
+  }
+
+  const subscriptions = () => core.seen.filter((s) => s.body?.method === 'subscriptions/listen');
+  const checks = () => core.seen.filter((s) => s.body?.id === 'gw-bridge-list');
+  const gets = () => core.seen.filter((s) => s.method === 'GET');
+  const changeTools = () => {
+    tools = NEXT;
+    listens.at(-1).write(`data: ${JSON.stringify(CHANGED)}\n\n`);
+  };
+  const quietly = () => new Promise((resolve) => setTimeout(resolve, 200));
+
+  it('listens for the list itself, as the client declares itself, and ends once the list differs', async () => {
+    const c = client(AGENT_MODE);
+    const before = { subscriptions: subscriptions().length, checks: checks().length, gets: gets().length };
+    try {
+      await c.start();
+      await until(() => checks().length === before.checks + 1);
+      assert.equal(subscriptions().length, before.subscriptions + 1);
+      const listen = subscriptions().at(-1);
+      assert.equal(listen.method, 'POST');
+      assert.equal(listen.headers['mcp-protocol-version'], REVISION);
+      assert.equal(listen.headers['mcp-method'], 'subscriptions/listen');
+      assert.deepEqual(listen.body.params, { notifications: { toolsListChanged: true }, _meta: meta(AGENT_MODE) },
+        'only the tool list, for the client as it declares itself');
+      const own = core.seen.filter((s) => s.body?.id === 1 && s.body?.method === 'tools/list').at(-1);
+      const check = checks().at(-1);
+      assert.deepEqual(check.body.params, own.body.params, 'the acknowledgement is compared, listed as the client did');
+      assert.equal(check.headers['mcp-protocol-version'], REVISION);
+      assert.equal(check.headers['mcp-method'], 'tools/list');
+      await quietly();
+      assert.equal(c.stale(), 0, 'the list it got is still the endpoint\'s');
+      const closed = new Promise((resolve) => listens.at(-1).on('close', resolve));
+      changeTools();
+      await until(() => c.stale() === 1);
+      assert.equal(checks().length, before.checks + 2);
+      await closed;
+      await quietly();
+      assert.equal(c.stale(), 1, 'it reports once');
+      assert.deepEqual(c.written.map((m) => m.id), [0, 1], 'nothing of its own subscription reaches the client');
+      assert.equal(gets().length, before.gets, '2026-07-28 has no GET stream to open');
+    } finally {
+      c.bridge.close();
+      tools = FIRST;
+    }
+  });
+
+  it('finds a change made before its subscription opened, once the subscription is acknowledged', async () => {
+    const c = client(AGENT_MODE);
+    listenAnswer = (msg) => {
+      listenAnswer = null;
+      // The endpoint's list changes after the client listed it, before the subscription opens.
+      tools = NEXT;
+      return subscription(msg);
+    };
+    try {
+      await c.start();
+      await until(() => c.stale() === 1);
+    } finally {
+      c.bridge.close();
+      listenAnswer = null;
+      tools = FIRST;
+    }
+  });
+
+  it('opens its subscription again when the core ends it, and still hears of a change', async () => {
+    const c = client(AGENT_MODE);
+    const before = subscriptions().length;
+    listenAnswer = (msg) => {
+      listenAnswer = null;
+      // The core ends a subscription, as it does when the token it was opened with expires.
+      return { status: 200, type: 'text/event-stream', stream: (res) => {
+        res.end(`data: ${JSON.stringify(acknowledged(msg))}\n\n`);
+      } };
+    };
+    const opened = listens.length;
+    try {
+      await c.start();
+      await until(() => subscriptions().length === before + 2 && listens.length === opened + 1);
+      await quietly();
+      assert.equal(c.stale(), 0);
+      changeTools();
+      await until(() => c.stale() === 1);
+    } finally {
+      c.bridge.close();
+      listenAnswer = null;
+      tools = FIRST;
+    }
+  });
+
+  it('leaves a 2026-07-28 client that isn\'t agent mode alone: no subscription of its own, no comparison', async () => {
+    const c = client('claude-ai');
+    const before = { subscriptions: subscriptions().length, checks: checks().length };
+    try {
+      await c.start();
+      await quietly();
+      assert.equal(subscriptions().length, before.subscriptions);
+      assert.equal(checks().length, before.checks);
+      assert.deepEqual(c.written.map((m) => m.id), [0, 1]);
+    } finally {
+      c.bridge.close();
+    }
+  });
+
+  it('doesn\'t ask a core that turns its subscription away again', async () => {
+    const c = client(AGENT_MODE);
+    const before = { subscriptions: subscriptions().length, checks: checks().length };
+    listenAnswer = (msg) => ({ status: 200, type: 'application/json', body: JSON.stringify({ jsonrpc: '2.0',
+      id: msg.id, error: { code: -32601, message: 'Method not found: subscriptions/listen' } }) });
+    try {
+      await c.start();
+      await until(() => subscriptions().length === before.subscriptions + 1);
+      await quietly();
+      assert.equal(subscriptions().length, before.subscriptions + 1, 'ten times its reconnect delay later');
+      assert.equal(checks().length, before.checks);
+      assert.equal(c.stale(), 0);
+    } finally {
+      c.bridge.close();
+      listenAnswer = null;
+    }
+  });
+
+  it('exits once the list is stale, so that Claude Desktop connects again and lists the new definition', async () => {
+    const b = startBridge(home);
+    const opened = listens.length;
+    try {
+      await b.call({ jsonrpc: '2.0', id: 0, method: 'server/discover', params: { _meta: meta(AGENT_MODE) } });
+      const list = await b.call({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: { _meta: meta(AGENT_MODE) } });
+      assert.deepEqual(list.result.tools, FIRST);
+      await until(() => listens.length === opened + 1);
+      const exited = new Promise((resolve) => b.child.on('exit', resolve));
+      changeTools();
+      assert.equal(await exited, 0);
+      assert.match(b.stderr(), /keeps its first list: ending/);
+    } finally {
+      tools = FIRST;
+      if (b.child.exitCode === null) await b.stop();
+    }
+  });
+});
+
 describe('gw-bridge.mjs holds no more than it chose to', () => {
   let core;
   let broker;
