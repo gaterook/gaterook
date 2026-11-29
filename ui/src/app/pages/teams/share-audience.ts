@@ -46,10 +46,15 @@ export function audienceRoster(org: Org | null, creator: string | null, proxies:
   return [...people.values()];
 }
 
+/**
+ * The people an admin's share reaches, each in the role the dialog shows: the one the admin chose, else Host for the
+ * admin sharing, whose computer already holds the endpoint and its credentials, and for the organization's hosts, else
+ * Client. Where only the admin's own computer may host, everyone else is a client.
+ */
 export function shareParticipants(roster: readonly AudiencePerson[], audience: ShareAudience,
   choices: Readonly<Record<string, ShareParticipant['role']>>, originalHostOnly: boolean): (AudiencePerson & ShareParticipant)[] {
   const addresses = new Set(audience.addresses);
   return roster.filter((p) => p.self || audience.kind === 'organization'
     || (audience.kind === 'teams' ? audience.teams.some((id) => p.teams.has(id)) : addresses.has(p.address)))
-    .map((p) => ({ ...p, role: originalHostOnly && !p.self ? 'client' : choices[p.address] ?? (p.host ? 'host' : 'client') }));
+    .map((p) => ({ ...p, role: originalHostOnly && !p.self ? 'client' : choices[p.address] ?? (p.self || p.host ? 'host' : 'client') }));
 }

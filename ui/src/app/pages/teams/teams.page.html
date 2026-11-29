@@ -2197,7 +2197,7 @@
               </tbody>
             </table>
           </div>
-          @if (!hostCount()) {<p class="gw-field__hint" id="tm-share-host-needed" role="status">Choose a host to share this endpoint.</p>}
+          @if (!hostCount()) {<p class="gw-field__hint" role="status">Choose a host to share this endpoint.</p>}
           </section>
           @if (adminHostPolicy() && !sendsCopy() && hostCount()) {
             <div class="gw-switch">
@@ -2336,12 +2336,18 @@
     <footer class="gw-dialog__footer">
       @if (shareStep() === 1) {<button class="gw-btn" type="button" [disabled]="!!busy()" gwDialogClose>Cancel</button>}
         @if (shareStep() === 2) {<button type="button" class="gw-btn" [disabled]="!!busy()" (click)="goToShareStep(1)">Back</button>}
-      @let invitesFirst = !managedShare() && shareJoins().invite.length > 0;
-      <button class="gw-btn gw-btn--primary" type="submit" [attr.aria-busy]="busy() === 'share' || null"
-        [disabled]="!!busy() || prompting() || (shareStep() === 2 && ((!offeredCount() || (managedShare() && !hostCount())) || (invitesFirst && !canConfirm()) || (sharesCopy() && (transferLoading() || !!transferError()))))"
-        [attr.aria-describedby]="shareStep() !== 2 ? null : managedShare() && !hostCount() ? 'tm-share-host-needed' : !offeredCount() ? 'tm-share-tools-note' : invitesFirst && !canConfirm() ? 'tm-desktop-only' : null">
-        {{ shareStep() === 1 ? 'Continue' : managedShare() && (sendsCopy() || futureHosts()) ? 'Share and authorize hosts' : 'Share endpoint' }}
-      </button>
+      <!-- Blocked by something the person can do (shareBlocked): aria-disabled keeps the button focusable, so the tooltip
+           that says what to do shows on keyboard focus as on hover. The kit's guard cancels its click and submit, and
+           createShare refuses them too. -->
+      @let blocked = shareBlocked();
+      <span class="gw-tooltip gw-tooltip--end">
+        <button class="gw-btn gw-btn--primary" type="submit" [attr.aria-busy]="busy() === 'share' || null"
+          [disabled]="!!busy() || prompting() || (shareStep() === 2 && sharesCopy() && (transferLoading() || !!transferError()))"
+          [attr.aria-disabled]="blocked ? 'true' : null" [attr.aria-describedby]="blocked ? 'tm-share-blocked' : null">
+          {{ shareStep() === 1 ? 'Continue' : managedShare() && (sendsCopy() || futureHosts()) ? 'Share and authorize hosts' : 'Share endpoint' }}
+        </button>
+        @if (blocked) {<span class="gw-tooltip__bubble" role="tooltip" id="tm-share-blocked">{{ blocked }}</span>}
+      </span>
     </footer>
   </form>
 </dialog>

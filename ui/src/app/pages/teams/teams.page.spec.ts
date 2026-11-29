@@ -1009,8 +1009,12 @@ describe('TeamsPage', () => {
     const dialog = await sharing(el, 'dev', 'jules@outside.example');
     await reviewShare(dialog);
     const share = button(dialog, 'Share endpoint');
-    expect(share.disabled).toBe(true);
-    expect(share.getAttribute('aria-describedby')).toBe('tm-desktop-only');
+    expect(share.getAttribute('aria-disabled')).toBe('true');
+    expect(share.getAttribute('aria-describedby')).toBe('tm-share-blocked');
+    expect(dialog.querySelector('#tm-share-blocked')?.textContent).toBe('Inviting jules@outside.example to pbtest is confirmed in the GateRook desktop app.');
+    share.click();
+    await settle();
+    expect(created).toEqual([]);
     await finishShare(dialog);
     expect(actions).toEqual([]);
     expect(created).toEqual([]);
@@ -2008,18 +2012,35 @@ describe('share audience wizard', () => {
     await settle();
     expect(created).toEqual([]);
     expect(rows(dlg)).toHaveLength(4);
-    expect(role(dlg, me.email, 'client').checked).toBe(true);
+    // The admin sharing hosts from this computer unless they choose otherwise; the company's hosts host too.
+    expect(role(dlg, me.email, 'host').checked).toBe(true);
     expect(role(dlg, priya.email, 'host').checked).toBe(true);
     expect(row(dlg, 'waiting@acme.example').textContent).toContain('Invited');
     expect(row(dlg, 'expired@acme.example')).toBeUndefined();
     role(dlg, priya.email, 'client').click();
+    role(dlg, me.email, 'client').click();
     await settle();
-    expect(button(dlg, 'Share endpoint').disabled).toBe(true);
+    // Without a host, Share stays focusable and its tooltip says what makes it work.
+    const share = button(dlg, 'Share endpoint');
+    expect(share.disabled).toBe(false);
+    expect(share.getAttribute('aria-disabled')).toBe('true');
+    expect(share.getAttribute('aria-describedby')).toBe('tm-share-blocked');
+    const tip = dlg.querySelector<HTMLElement>('#tm-share-blocked')!;
+    expect(tip.getAttribute('role')).toBe('tooltip');
+    expect(tip.classList).toContain('gw-tooltip__bubble');
+    expect(tip.parentElement).toBe(share.parentElement);
+    expect(share.parentElement!.classList).toContain('gw-tooltip');
+    expect(tip.textContent).toBe('Choose Host for at least one participant in Share roles.');
+    share.click();
+    await settle();
     submit(dlg);
     await settle();
     expect(created).toEqual([]);
     role(dlg, me.email, 'host').click();
     await settle();
+    expect(share.getAttribute('aria-disabled')).toBeNull();
+    expect(share.getAttribute('aria-describedby')).toBeNull();
+    expect(dlg.querySelector('#tm-share-blocked')).toBeNull();
     button(dlg, 'Share endpoint').click();
     await settle();
     expect(created).toHaveLength(1);
@@ -2066,7 +2087,7 @@ describe('share audience wizard', () => {
     await settle();
     expect(created[0].audience).toEqual({ kind: 'teams', teams: [PLATFORM, other], addresses: [] });
     expect(created[0].team).toBeNull();
-    expect(created[0].participants?.filter((p) => p.role === 'host').map((p) => p.address)).toEqual([priya.email, sam.email]);
+    expect(created[0].participants?.filter((p) => p.role === 'host').map((p) => p.address)).toEqual([me.email, priya.email, sam.email]);
   });
 
   it('selects from the organization roster by search and allows only this computer to host production', async () => {
@@ -2092,6 +2113,11 @@ describe('share audience wizard', () => {
     expect(rows(dlg)).toHaveLength(3);
     expect(role(dlg, priya.email, 'host').disabled).toBe(true);
     expect(role(dlg, priya.email, 'client').checked).toBe(true);
+    expect(role(dlg, me.email, 'host').checked).toBe(true);
+    role(dlg, me.email, 'client').click();
+    await settle();
+    expect(button(dlg, 'Share endpoint').getAttribute('aria-disabled')).toBe('true');
+    expect(dlg.querySelector('#tm-share-blocked')?.textContent).toBe('Choose Host for yourself in Share roles. Only this computer can host a production endpoint.');
     role(dlg, me.email, 'host').click();
     await settle();
     button(dlg, 'Share endpoint').click();
@@ -2123,7 +2149,7 @@ describe('share audience wizard', () => {
     button(dlg, 'Share and authorize hosts').click();
     await settle();
     expect(created[0]).toMatchObject({ mode: 'remote', approvals: 'host', participants: [
-      { address: me.email, role: 'client' }, { address: jonas.email, role: 'host' },
+      { address: me.email, role: 'host' }, { address: jonas.email, role: 'host' },
     ] });
   });
 
@@ -2135,7 +2161,8 @@ describe('share audience wizard', () => {
     const dlg = await openWizard();
     button(dlg, 'Continue').click();
     await settle();
-    expect(button(dlg, 'Share and authorize hosts').disabled).toBe(true);
+    expect(button(dlg, 'Share and authorize hosts').getAttribute('aria-disabled')).toBe('true');
+    expect(dlg.querySelector('#tm-share-blocked')?.textContent).toBe('Choose at least one tool.');
     dlg.querySelector<HTMLInputElement>('input[name="tm-share-preset"][value="custom"]')!.click();
     await settle();
     const menuButton = dlg.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')!;
@@ -2160,8 +2187,12 @@ describe('share audience wizard', () => {
     await settle();
     expect(role(dlg, priya.email, 'host').disabled).toBe(true);
     expect(role(dlg, priya.email, 'client').checked).toBe(true);
+    expect(role(dlg, me.email, 'host').checked).toBe(true);
     expect(dlg.querySelector('#tm-share-exchange')).toBeNull();
     expect(dlg.textContent).toContain('Company settings keep credentials on this computer.');
+    role(dlg, me.email, 'client').click();
+    await settle();
+    expect(dlg.querySelector('#tm-share-blocked')?.textContent).toBe('Choose Host for yourself in Share roles. Company settings keep credentials on this computer.');
   });
 
   it('opens in the route company and selects the created share in the chosen destination', async () => {
@@ -2195,13 +2226,15 @@ describe('share audience wizard', () => {
     expect(created).toEqual([]);
   });
 
-  it('can create an organization share with just the source host and no self-invitation', async () => {
+  it('starts the sharing admin as the host, so a share with just the source host needs no choice and no self-invitation', async () => {
     const dlg = await openWizard();
     button(dlg, 'Continue').click();
     await settle();
     expect(rows(dlg)).toHaveLength(1);
-    role(dlg, me.email, 'host').click();
-    await settle();
+    expect(role(dlg, me.email, 'host').checked).toBe(true);
+    expect(dlg.textContent).not.toContain('Choose a host to share this endpoint.');
+    expect(button(dlg, 'Share endpoint').getAttribute('aria-disabled')).toBeNull();
+    expect(dlg.querySelector('#tm-share-blocked')).toBeNull();
     button(dlg, 'Share endpoint').click();
     await settle();
     expect(created[0].invitees).toEqual([]);
