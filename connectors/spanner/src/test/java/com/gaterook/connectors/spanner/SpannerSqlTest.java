@@ -105,4 +105,16 @@ class SpannerSqlTest {
     assertThat(SpannerSql.scan("SELECT 'it''s' ; SELECT 2").statements()).isEqualTo(2);
     assertThat(read("SELECT 'DELETE FROM t' AS x").kind()).isEqualTo(Kind.READ);
   }
+
+  @Test
+  void hintsWithBracesInQuotesAndRawOrTripleStringsCannotCrashOrHideVertexAi() {
+    assertThat(read("@{STATEMENT_TAG=\"tag}1\"} SELECT 1").kind()).isEqualTo(Kind.READ);
+    assertThat(read("@{STATEMENT_TAG=\"tag}1\"} SELECT * FROM ML.PREDICT(MODEL m, TABLE t) WHERE x = \"y\"").kind())
+        .isEqualTo(Kind.FORBIDDEN);
+    assertThat(read("SELECT r'a\\' FROM ML.PREDICT(MODEL m, TABLE t) -- '").kind())
+        .isIn(Kind.FORBIDDEN, Kind.UNREADABLE);
+    // A triple-quoted string isn't read: refused before its content could hide anything.
+    assertThat(read("SELECT '''a\nb''' FROM ML.PREDICT(MODEL m, TABLE t)").kind())
+        .isIn(Kind.FORBIDDEN, Kind.UNREADABLE);
+  }
 }

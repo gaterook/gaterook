@@ -105,7 +105,10 @@ class AzureClassifyTest {
       "/resourceGroups/rg/providers/Microsoft.ApiManagement/service/apim/gateways/g/generateToken",
       "/resourceGroups/rg/providers/Microsoft.Example/things/t/issueToken",
       "/resourceGroups/rg/providers/Microsoft.Example/things/t/createAccessToken",
-      "/resourceGroups/rg/providers/Microsoft.Example/things/t/acquireCredential"})
+      "/resourceGroups/rg/providers/Microsoft.Example/things/t/acquireCredential",
+      "/resourceGroups/rg/providers/Microsoft.MachineLearningServices/workspaces/ws/onlineEndpoints/ep/token",
+      "/resourceGroups/rg/providers/Microsoft.ContainerService/managedClusters/aks/issueToken",
+      "/resourceGroups/rg/providers/Microsoft.SignalRService/signalR/s/createSecret"})
   void secretActionsAreRefusedWhateverTheMethod(String suffix) {
     for (String tool : new String[] {CallRequest.READ, CallRequest.CHANGE}) {
       for (String method : tool.equals(CallRequest.READ) ? new String[] {"GET", "POST"} : new String[] {"POST"}) {

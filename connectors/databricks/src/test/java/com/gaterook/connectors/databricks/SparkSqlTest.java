@@ -231,4 +231,12 @@ class SparkSqlTest {
     assertThat(SparkSql.read("VACUUM t").dml()).isFalse();
     assertThat(SparkSql.read("CREATE TABLE t (id INT)").dml()).isFalse();
   }
+
+  @Test
+  void quotesInsideAnOptimizerHintCannotHideCodeAfterTheHintCloses() {
+    assertThat(SparkSql.read("SELECT /*+ \" */ secret('scope', 'key') FROM main.sales.orders -- \"").kind())
+        .isIn(Kind.FORBIDDEN, Kind.UNREADABLE);
+    assertThat(SparkSql.read("SELECT /*+ ' */ id FROM hr.salaries -- '").kind())
+        .isIn(Kind.FORBIDDEN, Kind.UNREADABLE);
+  }
 }

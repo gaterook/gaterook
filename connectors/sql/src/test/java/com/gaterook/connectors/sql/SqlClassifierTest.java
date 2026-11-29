@@ -119,6 +119,21 @@ class SqlClassifierTest {
   }
 
   @Test
+  void postgresQuotedCatalogCrossDatabaseAndMergeCteStayBounded() {
+    assertThat(classify(false, "sql_query", Env.DEV, "SELECT * FROM \"pg_roles\"", "allowlist=public.*").ruleId())
+        .isEqualTo("dev.sql.table-not-allowed");
+    assertThat(classify(false, "sql_query", Env.DEV, "SELECT * FROM other_db.public.orders",
+        "allowlist=public.orders").ruleId()).isEqualTo("dev.sql.table-not-allowed");
+    assertThat(classify(false, "sql_query", Env.DEV, "SELECT * FROM other_db.public.orders", "").ruleId())
+        .isEqualTo("dev.sql.table-not-allowed");
+    String mergeCte = "WITH m AS (MERGE INTO orders o USING staging s ON o.id = s.id "
+        + "WHEN MATCHED THEN DELETE RETURNING o.id) SELECT * FROM m";
+    assertThat(classify(false, "sql_query", Env.DEV, mergeCte, "").ruleId())
+        .isIn("dev.sql.query-writes", "dev.sql.unparsed");
+    assertThat(classify(false, "sql_execute", Env.DEV, mergeCte, "").kind()).isEqualTo(Classification.Kind.MUTATION);
+  }
+
+  @Test
   void tablesAndTargetsAreNamedForTheApproverAndTheAllowlist() {
     Analysis a = SqlClassifier.analyze("UPDATE orders o SET status = 'x' FROM customers c WHERE c.id = o.customer_id",
         false);

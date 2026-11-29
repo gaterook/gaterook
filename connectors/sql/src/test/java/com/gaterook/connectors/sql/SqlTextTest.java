@@ -77,6 +77,7 @@ class SqlTextTest {
         .isEqualTo(new TableRef("pg_catalog", "pg_authid"));
     // A quoted name with a capital letter is no catalog's: their names are all lower case.
     assertThat(IdentifierRules.table("\"pg_Notes\"", false, "public")).isEqualTo(new TableRef("public", "pg_Notes"));
+    assertThat(IdentifierRules.table("public.\"pg_x\"", false, "public")).isEqualTo(new TableRef("public", "pg_x"));
   }
 
   @Test

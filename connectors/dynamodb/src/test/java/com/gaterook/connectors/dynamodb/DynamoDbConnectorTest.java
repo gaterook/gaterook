@@ -349,6 +349,8 @@ class DynamoDbConnectorTest {
         .isEqualTo(Classification.Kind.READ);
     assertThat(classify("dynamodb_partiql", "{\"statement\": \"SELECT * FROM secrets\"}", "orders").kind())
         .isEqualTo(Classification.Kind.DENY);
+    assertThat(classify("dynamodb_partiql", "{\"statement\": \"SELECT TRIM(BOTH ' ' FROM orders) FROM secrets\"}",
+        "orders").kind()).isEqualTo(Classification.Kind.DENY);
     assertThat(classify("dynamodb_execute", "{\"statement\": \"DELETE FROM secrets WHERE id = 'x'\"}", "orders")
         .kind()).isEqualTo(Classification.Kind.DENY);
     for (String values : List.of("{\":id\": \"o-1\"}", "{\":id\": {\"S\": 1}}", "{\":id\": {\"N\": \"ten\"}}",

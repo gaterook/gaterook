@@ -195,11 +195,15 @@ class DatabricksConnectorTest {
         "SELECT main.hr.raise(1)", "SHOW CATALOGS", "SHOW SCHEMAS", "SHOW TABLES IN hr", "SHOW SCHEMAS IN other",
         "DESCRIBE TABLE main.hr.salaries", "DESCRIBE SCHEMA hr", "SELECT * FROM a.b.c.d",
         "DESCRIBE FUNCTION main.hr.raise", "DESCRIBE FUNCTION EXTENDED other.sales.discount",
-        "DESCRIBE VOLUME main.hr.payslips")) {
+        "DESCRIBE VOLUME main.hr.payslips", "SHOW TABLES IN CATALOG other", "SHOW TABLES IN SCHEMA other.sales",
+        "DESCRIBE FUNCTION main.hr.secret_fn", "DESCRIBE VOLUME other.sales.raw")) {
       Classification c = classify("databricks_query", sql(read), lists());
       assertThat(c.kind()).as(read).isEqualTo(Classification.Kind.DENY);
       assertThat(c.ruleId()).as(read).isEqualTo("dev.databricks.not-allowed");
     }
+    // A connection object of Unity Catalog names no catalog or schema: refused whatever the lists say.
+    assertThat(classify("databricks_query", sql("DESCRIBE CONNECTION ext_pg"), lists()).ruleId())
+        .isEqualTo("dev.databricks.forbidden");
     for (String change : List.of("INSERT INTO hr.t SELECT * FROM orders", "INSERT INTO orders SELECT * FROM hr.t",
         "ALTER TABLE sales.t RENAME TO hr.t", "CREATE TABLE sales.copy SHALLOW CLONE hr.salaries",
         "MERGE INTO sales.t USING hr.s ON t.id = s.id WHEN MATCHED THEN DELETE", "DROP SCHEMA hr",
