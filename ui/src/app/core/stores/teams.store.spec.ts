@@ -224,6 +224,28 @@ describe('TeamsStore', () => {
     expect(browser).not.toHaveBeenCalled();
   });
 
+  it('ends the verification as soon as a Team Service read is answered, without waiting for the next poll', async () => {
+    world.status = { ...world.status, providers: ['google', 'entra'],
+      account: { ...world.status.account!, provider: 'entra', verificationPending: true } };
+    const store = TestBed.inject(TeamsStore);
+    await settle();
+    expect(store.verifyingSignIn()).toBe(true);
+    const reads = world.reads;
+
+    // The core verified the account while serving a read: the status says so at once.
+    world.status = { ...world.status, account: { ...world.status.account!, verificationPending: false } };
+    await store.refreshInbox();
+    await settle();
+    expect(world.reads).toBe(reads + 1);
+    expect(store.verifyingSignIn()).toBe(false);
+    expect(store.signInRevision()).toBe(1);
+
+    // Signed in and verified, reads don't look at the status again.
+    await store.refreshInbox();
+    await settle();
+    expect(world.reads).toBe(reads + 1);
+  });
+
   it('keeps a newer refusal over an earlier status read and gives required sign-in priority over silent retries', async () => {
     const store = TestBed.inject(TeamsStore);
     const api = TestBed.inject(TeamsApi);

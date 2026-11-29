@@ -77,6 +77,63 @@ class TeamSessionRenewalIT {
   }
 
   @Test
+  void aSecondRefusedFreshProofAsksForABrowserSignInInsteadOfRetryingForever() throws Exception {
+    try (var world = new TeamWorld(); var core = world.start("renew-refused-proofs")) {
+      world.signIn(core, "alice");
+      var accounts = core.bean(TeamAccounts.class);
+      accounts.destroy();
+      var retryTimer = org.mockito.Mockito.mock(java.util.concurrent.ScheduledExecutorService.class);
+      ReflectionTestUtils.setField(accounts, "timer", retryTimer);
+      var attempts = new AtomicInteger();
+      var tap = new ReviewServiceTap(world);
+      // As the Team Service answered every Microsoft account until 2026-11-29, whose tokens Entra dates five minutes
+      // back: each fresh token is refused as not fresh.
+      tap.on(r -> {
+        if (!ReviewServiceTap.is(r, "POST", "/v1/auth/revalidations")) return null;
+        attempts.incrementAndGet();
+        return FakeOrgLogs.problem(400, "stale", "The ID token is not fresh");
+      });
+      world.revalidationRequired.set(true);
+
+      // The first refusal may be a provider's cached token: the session waits for one more try.
+      assertThatThrownBy(() -> accounts.call("GET", "/v1/me", null)).isInstanceOfSatisfying(
+          TeamServiceClient.Failure.class, f -> assertThat(f.code()).isEqualTo("revalidation-pending"));
+      assertThat(core.bean(Teams.class).status().account().verificationPending()).isTrue();
+      var retry = org.mockito.ArgumentCaptor.forClass(Runnable.class);
+      org.mockito.Mockito.verify(retryTimer).schedule(retry.capture(), org.mockito.ArgumentMatchers.eq(60_000L),
+          org.mockito.ArgumentMatchers.eq(TimeUnit.MILLISECONDS));
+
+      // A second refusal won't pass by waiting: the person is asked to sign in again, and nothing retries silently.
+      ReflectionTestUtils.setField(accounts, "clock", Clock.offset(Clock.systemUTC(), Duration.ofMinutes(2)));
+      retry.getValue().run();
+      assertThat(attempts.get()).isEqualTo(2);
+      var account = core.bean(Teams.class).status().account();
+      assertThat(account.state()).isEqualTo("revalidation-failed");
+      assertThat(account.verificationPending()).isFalse();
+      assertThat(accounts.mayServe()).isFalse();
+      org.mockito.Mockito.verify(retryTimer, org.mockito.Mockito.times(1)).schedule(
+          org.mockito.ArgumentMatchers.any(Runnable.class), org.mockito.ArgumentMatchers.anyLong(),
+          org.mockito.ArgumentMatchers.any(TimeUnit.class));
+      assertThatThrownBy(() -> accounts.call("GET", "/v1/me", null)).isInstanceOfSatisfying(
+          TeamServiceClient.Failure.class, f -> assertThat(f.code()).isEqualTo("revalidation-required"));
+      assertThat(attempts.get()).isEqualTo(2);
+
+      // Signing in again in the browser starts a new session, and the next refusal counts from one again.
+      ReflectionTestUtils.setField(accounts, "clock", Clock.systemUTC());
+      world.revalidationRequired.set(false);
+      assertThat(world.signIn(core, "alice").state()).isEqualTo("signed-in");
+      assertThat(accounts.current().orElseThrow().state()).isEqualTo("signed-in");
+      assertThat(accounts.call("GET", "/v1/me", null)).isNotNull();
+      assertThat(accounts.mayServe()).isTrue();
+      world.revalidationRequired.set(true);
+      assertThatThrownBy(() -> accounts.call("GET", "/v1/me", null)).isInstanceOfSatisfying(
+          TeamServiceClient.Failure.class, f -> assertThat(f.code()).isEqualTo("revalidation-pending"));
+      assertThat(accounts.current().orElseThrow().state()).isEqualTo("signed-in");
+      assertThat(attempts.get()).isEqualTo(3);
+    }
+  }
+
+  @Test
   void legacyNoContentReadsTheVerifiedDeadlineFromADeviceBoundRotation() throws Exception {
     try (var world = new TeamWorld(); var core = world.start("renew-legacy")) {
       world.signIn(core, "alice");
