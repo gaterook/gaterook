@@ -6,6 +6,8 @@ Let AI investigate incidents, query databases, search logs, and work with your s
 
 **Works with Claude Desktop · Codex · Cursor · Antigravity · VS Code**
 
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/17310/badge)](https://www.bestpractices.dev/en/projects/17310)
+
 [![Download for macOS (Apple Silicon)](https://img.shields.io/badge/Download_for_macOS-Apple_Silicon-6C56EE?style=for-the-badge)](https://github.com/gaterook/gaterook/releases/download/v2.0.0/GateRook-2.0.0-mac-arm64.dmg)
 [![Get GateRook for Windows from Microsoft Store](https://img.shields.io/badge/Windows-Microsoft_Store-6C56EE?style=for-the-badge)](https://apps.microsoft.com/detail/9ncv7wxz9wsv)
 
@@ -212,6 +214,8 @@ See the [development guide](docs/development.md), [IntelliJ IDEA setup](docs/dev
 | [AI connection import](docs/ai-connection-import.md) / [OpenAPI import](docs/http-api-import.md) | Reviewable setup flows for repositories and HTTP APIs. |
 | [Product decisions](docs/DECISIONS.md) / [Research](docs/research/README.md) | Accepted engineering decisions and curated technical investigations. |
 | [Repository layout](docs/repository-layout.md) / [Contributor rules](AGENTS.md) | Where code belongs and how to contribute. |
+| [Governance](GOVERNANCE.md) / [Code of conduct](CODE_OF_CONDUCT.md) | Who makes project decisions, how to participate, and where to raise conduct concerns. |
+| [Roadmap](docs/roadmap.md) | Priorities for team connection sharing, security review, and integrations. |
 
 Report bugs or request features in [GitHub Issues](https://github.com/gaterook/gaterook/issues), or contact [support@gaterook.com](mailto:support@gaterook.com). Contributions are welcome; read [AGENTS.md](AGENTS.md) before making changes. Repository content is English only, and internal AI scratch work belongs in the ignored root `ai/` directory.
 
