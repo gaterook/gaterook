@@ -27,6 +27,8 @@ const PROJECT_URLS: ReadonlySet<string> = new Set([
   'https://www.linkedin.com/in/dobroskok/',
   'https://provenbase.com/',
   'https://apps.microsoft.com/detail/9nht9rb2f4hd',
+  // GateRook's public record in the OpenSSF Best Practices program: the seal beside the logo on the Overview map.
+  'https://www.bestpractices.dev/projects/17310',
 ]);
 
 /** The URL to open in the browser, normalized, or null when it isn't allowed. */

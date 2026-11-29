@@ -336,12 +336,27 @@
       </section>
       <section class="gw-card gw-setup-map__network-hub" aria-labelledby="ov-gateway-title" data-map-hub>
         <div class="gw-setup-map__network-brand">
-          <h3 class="gw-logo gw-logo--lg" id="ov-gateway-title">
-            <img class="gw-logo__mark" src="assets/logo-mark.svg" alt="" /><span
-              class="gw-logo__name"
-              >GateRook</span
+          <!-- GateRook's name, then the seal of the OpenSSF Best Practices badge it holds, named by its tooltip. -->
+          <div class="gw-setup-map__network-identity">
+            <h3 class="gw-logo gw-logo--lg" id="ov-gateway-title">
+              <img class="gw-logo__mark" src="assets/logo-mark.svg" alt="" /><span
+                class="gw-logo__name"
+                >GateRook</span
+              >
+            </h3>
+            <span class="gw-tooltip gw-tooltip--bottom gw-tooltip--end"
+              ><a
+                class="gw-trust-badge gw-trust-badge--seal gw-trust-badge--raised"
+                href="https://www.bestpractices.dev/projects/17310"
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-labelledby="ov-trust-tip"
+                ><span class="gw-trust-badge__mark"><img src="assets/openssf/bestpracticesbadge.svg" width="64" height="64" alt="" /></span></a
+              ><span class="gw-tooltip__bubble" role="tooltip" id="ov-trust-tip"
+                >OpenSSF Best Practices: passing<span class="gw-sr-only"> (opens in your browser)</span></span
+              ></span
             >
-          </h3>
+          </div>
           <div class="gw-setup-map__network-step-text">
             <p class="gw-text-overline gw-fg-brand">Step 2 · Set the boundaries</p>
             <div class="gw-setup-map__network-step-title">

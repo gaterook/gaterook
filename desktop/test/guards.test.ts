@@ -197,7 +197,8 @@ describe('links opened outside the app', () => {
   it('only https on documentation hosts or exact project URLs', () => {
     assert.equal(allowedExternalUrl('https://modelcontextprotocol.io/docs'), 'https://modelcontextprotocol.io/docs');
     assert.equal(allowedExternalUrl('https://gaterook.com'), 'https://gaterook.com/');
-    for (const url of ['https://gaterook.com/', 'https://www.linkedin.com/in/dobroskok/', 'https://provenbase.com/']) {
+    for (const url of ['https://gaterook.com/', 'https://www.linkedin.com/in/dobroskok/', 'https://provenbase.com/',
+      'https://www.bestpractices.dev/projects/17310']) {
       assert.equal(allowedExternalUrl(url), url);
     }
     for (const bad of ['http://modelcontextprotocol.io/', 'file:///etc/passwd', 'https://evil.example/',
@@ -208,6 +209,9 @@ describe('links opened outside the app', () => {
       'http://provenbase.com/', 'https://user@provenbase.com/', 'https://provenbase.com:8443/',
       'https://gaterook.com/other', 'https://gaterook.com/?query=value', 'https://gaterook.com.evil.example/',
       'http://gaterook.com/', 'https://user@gaterook.com/', 'https://gaterook.com:8443/',
+      'https://www.bestpractices.dev/projects/1', 'https://www.bestpractices.dev/projects/17310/badge',
+      'https://www.bestpractices.dev/projects/17310?query=value', 'https://www.bestpractices.dev.evil.example/projects/17310',
+      'http://www.bestpractices.dev/projects/17310', 'https://bestpractices.dev/projects/17310',
       'smb://host/share', 'javascript:alert(1)', 'app://gw/', 42]) {
       assert.equal(allowedExternalUrl(bad), null, String(bad));
     }

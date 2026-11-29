@@ -273,6 +273,21 @@ describe('Overview last 30 days', () => {
 });
 
 describe('Overview connection map', () => {
+  it('shows the OpenSSF Best Practices seal beside the GateRook logo, named by its tooltip and opening the public record', async () => {
+    const { el } = await render();
+    const identity = el.querySelector('[data-map-hub] .gw-setup-map__network-identity')!;
+    expect(identity.querySelector('#ov-gateway-title')).not.toBeNull();
+    const seal = identity.querySelector<HTMLAnchorElement>('a.gw-trust-badge--seal')!;
+    expect(seal.getAttribute('href')).toBe('https://www.bestpractices.dev/projects/17310');
+    expect(seal.getAttribute('target')).toBe('_blank');
+    expect(seal.getAttribute('rel')).toBe('noopener noreferrer');
+    expect(seal.querySelector('img')?.getAttribute('src')).toBe('assets/openssf/bestpracticesbadge.svg');
+    expect(seal.querySelector('img')?.getAttribute('alt')).toBe('');
+    const tip = el.querySelector(`#${seal.getAttribute('aria-labelledby')}`)!;
+    expect(tip.getAttribute('role')).toBe('tooltip');
+    expect(text(tip)).toBe('OpenSSF Best Practices: passing (opens in your browser)');
+  });
+
   it.each([6, 5, 4])('lists %i connections and the MCP services in one list, six at first, each with its settings', async (nativeCount) => {
     savedConnections = [
       ...Array.from({ length: nativeCount }, (_, index) => row(`database-${index}`, 'dev', ['dev'])),

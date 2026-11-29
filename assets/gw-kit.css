@@ -4051,6 +4051,116 @@ table {
   margin-top: var(--gw-space-2);
 }
 
+.gw-trust-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gw-space-3);
+  max-width: 100%;
+  padding: var(--gw-space-2) var(--gw-space-3) var(--gw-space-2) var(--gw-space-2);
+  color: var(--gw-color-text-primary);
+  text-align: start;
+  text-decoration: none;
+  background: var(--gw-color-bg-surface);
+  border: var(--gw-border-width-default) solid var(--gw-color-border-default);
+  border-radius: var(--gw-radius-lg);
+  transition: border-color var(--gw-motion-duration-fast) var(--gw-motion-ease-standard);
+}
+.gw-trust-badge:focus {
+  outline: none;
+}
+.gw-trust-badge:focus-visible {
+  outline: var(--gw-focus-width) solid var(--gw-color-border-focus);
+  outline-offset: var(--gw-focus-offset);
+}
+.gw-trust-badge:hover {
+  border-color: var(--gw-color-border-strong);
+}
+.gw-trust-badge--raised {
+  box-shadow: var(--gw-shadow-sm);
+}
+.gw-trust-badge--seal {
+  gap: 0;
+  padding: var(--gw-space-0-5);
+}
+.gw-trust-badge__mark {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: var(--gw-size-control-lg);
+  height: var(--gw-size-control-lg);
+  padding: var(--gw-space-1);
+  background: var(--gw-color-bg-mark);
+  border-radius: var(--gw-radius-md);
+  box-shadow: inset 0 0 0 var(--gw-border-width-default) var(--gw-color-border-subtle);
+}
+.gw-trust-badge__mark > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.gw-trust-badge__text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.gw-trust-badge__name {
+  font-size: var(--gw-type-ui-size);
+  line-height: var(--gw-type-ui-line);
+  font-weight: var(--gw-type-ui-weight);
+  letter-spacing: var(--gw-type-ui-tracking);
+  font-weight: var(--gw-font-weight-semibold);
+}
+.gw-trust-badge__level {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gw-space-1);
+  font-size: var(--gw-type-caption-size);
+  line-height: var(--gw-type-caption-line);
+  font-weight: var(--gw-type-caption-weight);
+  letter-spacing: var(--gw-type-caption-tracking);
+  font-weight: var(--gw-font-weight-semibold);
+  color: var(--gw-color-success-fg);
+}
+.gw-trust-badge__level > .gw-icon {
+  flex: none;
+  width: var(--gw-size-icon-sm);
+  height: var(--gw-size-icon-sm);
+}
+.gw-trust-badge__description {
+  font-size: var(--gw-type-caption-size);
+  line-height: var(--gw-type-caption-line);
+  font-weight: var(--gw-type-caption-weight);
+  letter-spacing: var(--gw-type-caption-tracking);
+  color: var(--gw-color-text-secondary);
+}
+.gw-trust-badge__external {
+  flex: none;
+  margin-inline-start: auto;
+  color: var(--gw-color-text-muted);
+}
+.gw-trust-badge:hover > .gw-trust-badge__external {
+  color: var(--gw-color-text-secondary);
+}
+.gw-trust-badge--lg {
+  gap: var(--gw-space-4);
+  padding: var(--gw-space-3) var(--gw-space-4) var(--gw-space-3) var(--gw-space-3);
+}
+.gw-trust-badge--lg > .gw-trust-badge__mark {
+  width: var(--gw-space-16);
+  height: var(--gw-space-16);
+  padding: var(--gw-space-1-5);
+}
+.gw-trust-badge--lg .gw-trust-badge__name {
+  font-size: var(--gw-type-h3-size);
+  line-height: var(--gw-type-h3-line);
+  font-weight: var(--gw-type-h3-weight);
+  letter-spacing: var(--gw-type-h3-tracking);
+}
+.gw-trust-badge--lg .gw-trust-badge__text {
+  gap: var(--gw-space-0-5);
+}
+
 .gw-field {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -9282,6 +9392,13 @@ th[aria-sort=descending] .gw-table__sort .gw-table__sort-icon--desc {
 .gw-setup-map.gw-setup-map--network .gw-setup-map__network-brand > * {
   margin: 0;
 }
+.gw-setup-map.gw-setup-map--network .gw-setup-map__network-identity {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gw-space-3);
+  min-width: 0;
+}
 .gw-setup-map.gw-setup-map--network .gw-setup-map__network-endpoints {
   display: flex;
   flex-direction: column;
@@ -9668,6 +9785,9 @@ th[aria-sort=descending] .gw-table__sort .gw-table__sort-icon--desc {
   }
   .gw-setup-map.gw-setup-map--network.gw-setup-map--vertical .gw-setup-map__network-brand {
     grid-row: 1/span 2;
+  }
+  .gw-setup-map.gw-setup-map--network.gw-setup-map--vertical .gw-setup-map__network-identity {
+    align-self: stretch;
   }
   .gw-setup-map.gw-setup-map--network.gw-setup-map--vertical .gw-setup-map__network-endpoints,
   .gw-setup-map.gw-setup-map--network.gw-setup-map--vertical .gw-setup-map__network-address {
