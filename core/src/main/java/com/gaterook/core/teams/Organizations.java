@@ -2024,6 +2024,15 @@ public class Organizations {
       throw ProblemException.conflict("Creator signature needed", "The company creator must sign this deletion request.");
     }
     dryRun(s, c.op(), with(c.signatures(), OrgOperation.sign(OrgSigner.of(accounts.key()), c.op().payload())));
+    // Replay takes an added admin's entry on its signers' word: this computer verifies it as the proposing one did.
+    for (JsonNode added : c.op().payload().path("add")) {
+      if (added.has("account") && !attest(id, added.path("account").path("key").asString(""),
+          added.path("id").asString(""), EcKeys.fromJwk(added.get("jwk"))).rootEntry().equals(added)) {
+        throw ProblemException.conflict("Can't verify", "The computer this change makes an admin's isn't what its "
+            + "certificate says, or its person signed in on it again since. Nothing was signed; the admin who "
+            + "proposed it can propose it again.");
+      }
+    }
     return c;
   }
 
@@ -2157,8 +2166,11 @@ public class Organizations {
     }
     List<String> parts = new ArrayList<>();
     for (JsonNode added : p.payload().path("add")) {
-      parts.add(added.has("address") ? "make " + TeamActions.label(added.path("address").asString("")) + " an admin"
-          : "add a recovery code");
+      String member = memberId(added.path("account").path("key").asString(""));
+      String address = org.members().stream().filter(m -> m.person().id().equals(member))
+          .map(m -> m.person().email()).findFirst().orElse(null);
+      parts.add(!added.has("account") ? "add a recovery code" : address == null
+          ? "make somebody who isn't a member an admin" : "make " + TeamActions.label(address) + " an admin");
     }
     for (JsonNode removed : p.payload().path("remove")) {
       String id = removed.asString("");
@@ -2333,7 +2345,8 @@ public class Organizations {
   /**
    * Verifies the enrollment certificate of {@code device} with its identity provider's keys: it is that device's,
    * for {@code accountKey}, and the key is {@code key}. For another person's computer the certificates come from the
-   * list the Team Service gives the organization's admins.
+   * list the Team Service gives the organization's admins, and the certificate must vouch for the address the verified
+   * history holds for that member.
    *
    * @param org the organization whose member the device belongs to, or {@code null} for this computer
    */
@@ -2370,6 +2383,12 @@ public class Organizations {
     if (!who.deviceId().equals(device) || !who.identity().accountKey().equals(accountKey)
         || key != null && !EcKeys.thumbprint(who.key()).equals(EcKeys.thumbprint(key))) {
       throw ProblemException.conflict("Can't verify", "The certificate is another computer's or another person's.");
+    }
+    // The history holds a member's address on the admitting admin's word: their computer is theirs only by it.
+    OrgState.Member member = org == null ? null : logs.trusted(org).map(s -> s.members().get(accountKey)).orElse(null);
+    if (org != null && (member == null || !who.identity().vouchesFor(member.address()))) {
+      throw ProblemException.conflict("Can't verify", "Their identity provider doesn't vouch for the address the "
+          + "organization's history holds for them. If their address changed, remove them and invite the new one.");
     }
     return new Attested(device, who.key(), who.identity(), who.certificateHash());
   }
