@@ -43,10 +43,7 @@ class AssignedCopyPolicyIT {
       var shares = host.bean(ReceivedShares.class);
       TestCore.await(() -> shares.list().stream().anyMatch(r -> grant.id().equals(r.grant()) && r.copy() != null
           && (r.copy().endpoint() != null || "ready".equals(r.state()))), "the assigned copy");
-      if (copy(shares, grant.id()).endpoint() == null) {
-        var preview = shares.copyPreview(grant.id());
-        shares.addCopy(grant.id(), "local-reports", preview.path("version").asLong(), preview.path("hash").asString());
-      }
+      if (copy(shares, grant.id()).endpoint() == null) TeamFixtures.addHostCopy(host, grant.id(), "local-reports");
       String slug = copy(shares, grant.id()).endpoint();
       var local = query(host, slug);
       assertThat(TeamCopies.ceiling(local.config(), "sql_execute")).isEqualTo(Mode.APPROVAL);

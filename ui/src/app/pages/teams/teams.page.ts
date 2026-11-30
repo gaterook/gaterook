@@ -2719,6 +2719,19 @@ export class TeamsPage {
     const shown = this.copyPreview();
     if (!r || !shown || this.busy() || Object.keys(this.copyErrors()).length > 0) return;
     const slug = this.copySlug().trim();
+    if (r.assignment) {
+      // An admin's share gives this computer the copy as a host: added, it serves the share's people from here, which
+      // the desktop confirms.
+      await this.confirmInDialog(this.copyDialog(), 'copy', { kind: 'copy-host', grant: r.id,
+        copy: { endpoint: slug, version: shown.version, hash: shown.hash } }, async () => {
+        this.toasts.show({
+          tone: 'success', title: `“${r.title}” is on this computer as ${slug}`,
+          body: `It serves the share’s people from here, with ${this.hostOf(r)}’s credentials, which you can’t see.`,
+        });
+        await this.reloadReceived();
+      });
+      return;
+    }
     await this.inDialog(this.copyDialog(), 'copy', async () => {
       const added = await this.api.addCopy(r.id, slug, shown.version, shown.hash);
       this.toasts.show({

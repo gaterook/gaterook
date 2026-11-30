@@ -79,6 +79,19 @@ final class TeamFixtures {
     return shares.approve(share, request, r.device(), r.email());
   }
 
+  /** The desktop's confirmed {@code copy-host} of copy {@code grant}: the package {@code preview} shows, as {@code slug}. */
+  static TeamActions.Action copyHost(String grant, String slug, tools.jackson.databind.JsonNode preview) {
+    return new TeamActions.Action("copy-host", null, null, null, null, null, null, grant, null, null, null, null, null,
+        null, null, null, null, new TeamActions.Copy(slug, preview.path("version").asLong(), preview.path("hash").asString()));
+  }
+
+  /** Adds a copy an admin's share gives {@code core} as a host, as the desktop does once the person confirmed. */
+  static TeamCopy.Added addHostCopy(TestCore core, String grant, String slug) {
+    TeamActions actions = core.bean(TeamActions.class);
+    TeamActions.Action add = copyHost(grant, slug, core.bean(ReceivedShares.class).copyPreview(grant));
+    return (TeamCopy.Added) actions.run(add, actions.describe(add).confirmed());
+  }
+
   /** The one organization {@code core} follows: the default organization of the test's world. */
   static String org(TestCore core) {
     return core.bean(com.gaterook.core.teams.internal.OrgLogs.class).followed().getFirst().org();

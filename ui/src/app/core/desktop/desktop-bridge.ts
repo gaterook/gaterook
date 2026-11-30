@@ -239,7 +239,8 @@ const NOOP = (): void => undefined;
  * person typed for the action itself (a new organization's name, addresses to invite, a recovery code).
  * `approve-request` names a share and a request; `open-window` a grant and how long; `resume-share` a share;
  * `share-settings` a share and the settings to change; `share-new-tools` a share; `share-tools` a share and the
- * tools whose ceilings change, a change that widens access. In an organization: `org-create`
+ * tools whose ceilings change, a change that widens access; `copy-host` a copy an admin's share gives this computer
+ * as a host, which it then serves to the share's people. In an organization: `org-create`
  * makes one; `org-admit` invites addresses (with the role they take once they join, a host or an admin, which this
  * computer gives then) or puts another computer of a member in place of theirs; `org-host` makes a member's computer
  * a host or relay; `accept-host` takes that role on this computer; `org-root` changes who administers (make or
@@ -258,6 +259,7 @@ export type TeamAction =
   | { readonly kind: 'share-participant'; readonly share: string; readonly address: string; readonly role: 'host' | 'client'; readonly revision: number }
   | { readonly kind: 'share-audience'; readonly share: string; readonly revision: number; readonly audience: ShareAudience }
   | { readonly kind: 'share-create-hosts'; readonly org: string; readonly change: NewShare }
+  | { readonly kind: 'copy-host'; readonly grant: string; readonly copy: { readonly endpoint?: string; readonly version: number; readonly hash: string } }
   | { readonly kind: 'org-share-participant'; readonly org: string; readonly share: string; readonly address: string; readonly role: 'host' | 'client'; readonly revision: number }
   | { readonly kind: 'share-role-approve'; readonly org: string; readonly request: string }
   | { readonly kind: 'share-new-tools'; readonly share: string }

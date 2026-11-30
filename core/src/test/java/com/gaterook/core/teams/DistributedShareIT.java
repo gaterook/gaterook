@@ -3,8 +3,11 @@ package com.gaterook.core.teams;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.gaterook.core.admin.AdminMvc;
 import com.gaterook.core.endpoints.EndpointSnapshotService;
+import com.gaterook.core.platform.LocalListener;
 import com.gaterook.core.playground.PlaygroundService;
+import com.gaterook.core.teams.internal.AssignedHostRoutes;
 import com.gaterook.core.teams.internal.OrgLogs;
 import com.gaterook.core.teams.internal.ReceivedGrants;
 import com.gaterook.core.teams.internal.ShareStore;
@@ -13,6 +16,7 @@ import com.gaterook.teams.protocol.TeamsJson;
 import com.gaterook.testfixtures.TestCore;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpMethod;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -403,12 +407,26 @@ class DistributedShareIT {
       var grant = TeamFixtures.approve(alice, root.id(), request);
       var received = bob.bean(ReceivedShares.class);
       TestCore.await(() -> received.list().stream().anyMatch(r -> r.id().equals(grant.id())
-          && (r.copy() != null && r.copy().endpoint() != null || "ready".equals(r.state()))), "the copy to arrive");
-      var local = received.list().stream().filter(r -> r.id().equals(grant.id())).findFirst().orElseThrow();
-      if (local.copy().endpoint() == null) {
-        var preview = received.copyPreview(grant.id());
-        received.addCopy(grant.id(), "assigned-data", preview.path("version").asLong(), preview.path("hash").asString());
-      }
+          && r.copy() != null && "ready".equals(r.state())), "the copy to arrive");
+      // Added, the copy serves Alice's share to its people from Bob's computer: the page's route doesn't add it, and
+      // until the desktop's confirmation does, no route is published from here.
+      var preview = received.copyPreview(grant.id());
+      var page = new AdminMvc(bob.context(), bob.bean(LocalListener.class).port());
+      var refused = page.expect(422, HttpMethod.POST, "/api/teams/received/" + grant.id() + "/copy", TeamsJson.object()
+          .put("endpoint", "assigned-data").put("version", preview.path("version").asLong())
+          .put("hash", preview.path("hash").asString()).toString());
+      assertThat(refused.path("title").asString("")).isEqualTo("Confirm in the desktop app");
+      var routes = bob.bean(AssignedHostRoutes.class);
+      org.springframework.test.util.ReflectionTestUtils.invokeMethod(routes, "reconcile");
+      assertThat(bob.bean(Shares.class).list()).noneMatch(s -> root.id().equals(s.root()));
+      var actions = bob.bean(TeamActions.class);
+      var add = TeamFixtures.copyHost(grant.id(), "assigned-data", preview);
+      var asked = actions.describe(add);
+      assertThat(asked.text()).isEqualTo("serve “Development” (dev) from this computer as endpoint assigned-data: its 1 "
+          + "tool runs here for 2 people of “Acme”, from this computer's network; reads of 1 run without approval");
+      actions.run(add, asked.confirmed());
+      org.springframework.test.util.ReflectionTestUtils.invokeMethod(routes, "reconcile");
+      assertThat(bob.bean(Shares.class).list()).anyMatch(s -> root.id().equals(s.root()) && "remote".equals(s.mode()));
       var held = bob.bean(ShareStore.class).grant(grant.id()).orElseThrow();
       var plan = bob.bean(ReceivedGrants.class).distribution(held);
       String endpoint = received.list().stream().filter(r -> r.id().equals(grant.id())).findFirst().orElseThrow().copy().endpoint();
