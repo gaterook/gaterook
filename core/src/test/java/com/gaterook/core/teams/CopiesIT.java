@@ -152,6 +152,12 @@ class CopiesIT {
       assertThat(FakeConnectors.EXECUTIONS.get(before).connection()).isEqualTo(connection);
       assertThat(host.jdbc().queryForObject("select count(*) from tool_call where principal_kind = 'TEAM_PEER'",
           Integer.class)).isZero();
+      // Its settings are the source's: an agent that describes it learns neither them nor which credentials it holds.
+      PlaygroundService.CallResult described = bob.bean(PlaygroundService.class).call("alice-stage",
+          "describe_connection", TeamsJson.object().put("connection", connection), PlaygroundService.LEGACY);
+      assertThat(described.isError()).as(described.text()).isFalse();
+      assertThat(described.structured().has("settings")).isFalse();
+      assertThat(described.structured().has("credentials")).isFalse();
 
       // Shared objects: no duplicate, edit, delete, export, onward share or looser mode; a stricter one is fine.
       ConnectionService connections = bob.bean(ConnectionService.class);

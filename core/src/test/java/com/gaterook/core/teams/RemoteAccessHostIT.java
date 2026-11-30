@@ -5,6 +5,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.gaterook.connector.api.Env;
 import com.gaterook.connector.api.ToolDefinition.Mode;
+import com.gaterook.core.connections.ConnectionService;
+import com.gaterook.core.connections.SecretInput;
 import com.gaterook.core.endpoints.EndpointConnections;
 import com.gaterook.core.endpoints.EndpointService;
 import com.gaterook.core.endpoints.EndpointSnapshot;
@@ -298,6 +300,49 @@ class RemoteAccessHostIT {
       assertThat(rpc(again, "tools/call", call("open-db", "sql_execute", "update t set a = 2"), "recipient")
           .toString()).contains("pending");
       assertThat(FakeConnectors.EXECUTIONS).hasSize(before + 1);
+      assertThat(world.problems).isEmpty();
+    }
+  }
+
+  /**
+   * {@code describe_connection} signs in to a connection and reads it with nobody's approval: for a teammate only
+   * through a shared tool that is Read only, and it never shows a teammate the connection's settings (§7).
+   */
+  @Test
+  void describingASharedConnectionNeedsAReadOnlyToolAndShowsNoSettings() throws Exception {
+    try (TeamWorld world = new TeamWorld(); TestCore core = world.start("remote-describe")) {
+      world.signIn(core, "alice");
+      endpoint(core, "desc-share", "held-db");
+      ObjectNode config = TestCore.config("db.test");
+      ((ObjectNode) config.get("connection")).put("note", "orders replica 7");
+      core.bean(ConnectionService.class).create("read-db", "pgfake", Env.DEV, config, Map.of(
+          "/credentials/password", SecretInput.local("pw-read-db-0123".toCharArray())), "test");
+      core.bean(EndpointConnections.class).add("desc-share", "read-db", null);
+      // On the host every tool of held-db waits for a person; sql_query of read-db reads at once.
+      mode(core, "desc-share", "held-db", "sql_query", Mode.APPROVAL);
+      Shares shares = core.bean(Shares.class);
+      Shares.Share share = shares.create("desc-share", world.org, null, "Describe", "remote",
+          List.of(new Shares.Invitee("bob@acme.test", false)), List.of(
+              new Shares.Offered("held-db", "sql_query", "READ_ONLY"),
+              new Shares.Offered("read-db", "sql_query", "READ_ONLY")), "anytime", "confirm", "recipient", null);
+      DeviceKey bob = DeviceKey.generate(world.random);
+      world.request(share.id(), bob, "bob", "req_bob000000021");
+      Shares.Grant grant = approve(core, share.id(), "req_bob000000021");
+      String hostDevice = core.bean(Teams.class).status().device().id();
+      PeerSession peer = connect(core, world, grant.id(), bob, hostDevice, world.deviceKeys.get(hostDevice),
+          "ps_session00000000000021");
+
+      // The recipient's person approves each call of held-db's tool; nobody approves a description.
+      JsonNode held = rpc(peer, "tools/call", describe("held-db"), "recipient", false);
+      assertThat(held.path("response").path("result").path("isError").asBoolean()).as(held.toString()).isTrue();
+      assertThat(held.toString()).contains("waits for approval");
+      JsonNode read = rpc(peer, "tools/call", describe("read-db"), "recipient", false);
+      JsonNode described = read.path("response").path("result");
+      assertThat(described.path("isError").asBoolean(true)).as(read.toString()).isFalse();
+      assertThat(described.path("structuredContent").has("settings")).as("its settings").isFalse();
+      assertThat(described.path("structuredContent").has("credentials")).as("which credentials it holds")
+          .isFalse();
+      assertThat(read.toString()).doesNotContain("orders replica 7");
       assertThat(world.problems).isEmpty();
     }
   }
@@ -720,6 +765,11 @@ class RemoteAccessHostIT {
     ObjectNode params = TeamsJson.object().put("name", tool);
     params.set("arguments", TeamsJson.object().put("connection", connection).put("sql", sql));
     return params;
+  }
+
+  private static ObjectNode describe(String connection) {
+    return TeamsJson.object().put("name", "describe_connection").set("arguments",
+        TeamsJson.object().put("connection", connection));
   }
 
   private static JsonNode rpc(PeerSession peer, String method, ObjectNode params) {
