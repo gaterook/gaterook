@@ -181,8 +181,8 @@ public class Shares {
   private static final Set<String> UPDATES = Set.of("auto", "confirm");
   private static final Set<String> APPROVALS = Set.of("host", "recipient");
   private static final Duration ACCEPT_MAX_AGE = Duration.ofDays(7);
-  private static final Duration MAX_SHARE = Duration.ofDays(365);
-  private static final Duration MAX_PROD_SHARE = Duration.ofDays(90);
+  static final Duration MAX_SHARE = Duration.ofDays(365);
+  static final Duration MAX_PROD_SHARE = Duration.ofDays(90);
   private static final int MAX_INVITEES = 50;
   private static final String COPY_APPROVALS = "This endpoint holds a copy an admin gave this computer: its calls "
       + "that need approval wait for you, as its modes and ceilings say.";
@@ -2509,11 +2509,11 @@ public class Shares {
     List<ShareStore.Pair> offered = ShareStore.pairs(s.pairs()).stream().filter(x -> x.ceiling() != Mode.OFF)
         .toList();
     int tools = offered.size();
+    // By the ceilings, not today's modes: the host may set the endpoint's own mode to Bypass later, asking nobody.
     int bypass = (int) offered.stream().filter(x -> x.ceiling() == Mode.BYPASS).count();
     Optional<EndpointSnapshot> restricted = endpoint == null ? Optional.empty() : restrictedEndpoints.describe(endpoint, s);
     if (restricted.isPresent()) {
       tools = restricted.get().pairs().size();
-      bypass = (int) restricted.get().pairs().stream().filter(p -> p.mode() == Mode.BYPASS).count();
     }
     Optional<com.gaterook.teams.protocol.OrgState> history = logs.followed(s.orgId())
         .map(com.gaterook.core.teams.internal.OrgLogs.Followed::state);

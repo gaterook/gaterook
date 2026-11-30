@@ -209,6 +209,11 @@ class RemoteAccessHostIT {
               new Shares.Offered("dev-db", "sql_query", "BYPASS")), "anytime", "confirm", "host", null);
       assertThat(loose.toolAccess()).containsExactly(new Shares.ToolAccess("dev-db", "sql_query", Mode.APPROVAL));
       world.request(loose.id(), bob, "bob", "req_bob000000003");
+      // The prompt counts what may run without approval by the ceilings: the host may set its own mode to Bypass
+      // later, which asks nobody.
+      assertThat(core.bean(TeamActions.class).describe(new TeamActions.Action("approve-request", loose.id(),
+          "req_bob000000003", null, null, null, null, null, null)).text()).contains("1 tool of endpoint dev-share (dev) "
+              + "and the endpoint's own tools, 1 without approval");
       Shares.Grant second = approve(core, loose.id(), "req_bob000000003");
       PeerSession other = connect(core, world, second.id(), bob, hostDevice, world.deviceKeys.get(hostDevice),
           "ps_session00000000000004");
