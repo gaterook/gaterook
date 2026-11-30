@@ -139,6 +139,21 @@ test('a team action keeps only the members its kind has, in the core’s shapes'
   assert.equal(teamAction(null), null);
 });
 
+test('adding a copy this computer hosts reaches the core as its grant, the package looked at and an endpoint name', () => {
+  const GRANT = 'gr_' + 'C'.repeat(22);
+  const action = { kind: 'copy-host', grant: GRANT, copy: { endpoint: 'host-data', version: 3, hash: DIGEST } };
+  assert.deepEqual(teamAction({ ...action, title: 'Ignored', share: SHARE, copy: { ...action.copy, people: 9 } }), action);
+  assert.deepEqual(teamAction({ ...action, copy: { version: 0, hash: DIGEST, endpoint: null } }),
+    { kind: 'copy-host', grant: GRANT, copy: { version: 0, hash: DIGEST } });
+  for (const copy of [undefined, { ...action.copy, endpoint: 'Host Data' }, { ...action.copy, endpoint: 'host-' },
+    { ...action.copy, endpoint: 'x'.repeat(64) }, { ...action.copy, version: -1 }, { ...action.copy, version: 1.5 },
+    { ...action.copy, version: '3' }, { ...action.copy, hash: 'short' }, { ...action.copy, hash: undefined }]) {
+    assert.equal(teamAction({ ...action, copy }), null);
+  }
+  assert.equal(teamAction({ ...action, grant: 'gr_../x' }), null);
+  assert.equal(teamAction({ ...action, grant: SHARE }), null);
+});
+
 test('pending invitation memberships carry an exact team set and a signed directory version through IPC', () => {
   const data = 'tm_' + 'D'.repeat(22);
   const edit = { kind: 'org-widen', org: ORG, change: { what: 'invite-teams', invitation: DIGEST, teams: [TEAM, data], version: '34' } };

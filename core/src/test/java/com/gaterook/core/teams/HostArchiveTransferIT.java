@@ -200,10 +200,7 @@ class HostArchiveTransferIT {
     var received = home.bean(ReceivedShares.class);
     TestCore.await(() -> home.bean(CopyStore.class).copy(grant).isPresent(), "the host's encrypted package");
     var copy = received.list().stream().filter(r -> grant.equals(r.id())).findFirst().orElseThrow().copy();
-    if (copy.endpoint() == null) {
-      var preview = received.copyPreview(grant);
-      received.addCopy(grant, null, preview.path("version").asLong(), preview.path("hash").asString());
-    }
+    if (copy.endpoint() == null) TeamFixtures.addHostCopy(home, grant, null);
   }
 
   private static String data(TestCore home, String grant) {

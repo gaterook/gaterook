@@ -2436,6 +2436,21 @@ describe('copies', () => {
     expect(el.querySelector('#tm-copy-slug-hint')?.textContent).toContain('as a host you serve it to your clients by remote access. It can\'t be exported, backed up or published through the tunnel.');
   });
 
+  it('adding a copy an admin’s share gives this computer to host is the desktop’s confirmed action, named by ids', async () => {
+    const assignment = { root: 'sh_' + 'R'.repeat(22), revision: 1, audience: { kind: 'organization' as const, teams: [], addresses: [] },
+      participants: [{ address: 'me@acme.example', role: 'host' as const }] };
+    world.received = [receivedShare({ mode: 'copy', approvals: 'recipient', assignment, copy: { version: 1, hash: 'pkg-hash-1', applied: null, endpoint: null, suspended: false, leaseUntil: '2026-10-29T12:00:00Z', update: false, hosted: true } })];
+    const el = await render();
+    button(el.querySelector('#received article') as HTMLElement, 'Add to GateRook').click();
+    await settle();
+    const dialog = el.querySelector<HTMLDialogElement>('#tm-copy')!;
+    button(dialog, 'Add to GateRook').click();
+    await settle();
+    expect(actions).toEqual([{ kind: 'copy-host', grant: 'gr_stage00000000000000001', copy: { endpoint: 'stage-share', version: 1, hash: 'pkg-hash-1' } }]);
+    expect(calls).toEqual(['copy-preview gr_stage00000000000000001']);
+    expect(dialog.open).toBe(false);
+  });
+
   it('a share added to an endpoint is counted as its host counted it: its tools and its endpoint’s own', () => {
     expect(addedTitle({ tools: 6, endpointTools: 3, endpoint: 'carol-shop' }, 'bob-shop')).toBe('3 tools of “bob-shop” and its endpoint’s own are in carol-shop');
     expect(addedTitle({ tools: 4, endpointTools: 3, endpoint: 'stock' }, 'inventory')).toBe('1 tool of “inventory” and its endpoint’s own are in stock');

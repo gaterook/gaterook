@@ -2,6 +2,7 @@ package com.gaterook.core.teams;
 
 import com.gaterook.core.connections.ConnectionService;
 import com.gaterook.core.platform.ProblemException;
+import com.gaterook.core.teams.internal.AssignedAuthorities;
 import com.gaterook.core.teams.internal.CopyLeases;
 import com.gaterook.core.teams.internal.PeerConnections;
 import com.gaterook.core.teams.internal.ReceivedCopies;
@@ -28,6 +29,7 @@ import com.gaterook.teams.protocol.DeviceCertificates;
 import com.gaterook.teams.protocol.DeviceKey;
 import com.gaterook.teams.protocol.Hashes;
 import com.gaterook.teams.protocol.Jws;
+import com.gaterook.teams.protocol.OrgState;
 import com.gaterook.teams.protocol.ProtocolException;
 import com.gaterook.teams.protocol.SecurityCode;
 import com.gaterook.teams.protocol.Statements;
@@ -518,10 +520,61 @@ public class ReceivedShares {
 
   /**
    * Adds copy {@code grantId} to this computer: its endpoint, named {@code slug} (or as the package suggests), and its
-   * connections with their secrets, which only the copy changes and removes.
+   * connections with their secrets, which only the copy changes and removes. Not a copy an admin's share gives this
+   * computer as a host: added, it serves the share's people from here, which the desktop confirms
+   * ({@code copy-host}).
    */
   public TeamCopy.Added addCopy(String grantId, String slug, long version, String hash) {
+    if (store.grant(grantId).filter(ReceivedShares::hosted).isPresent()) {
+      throw ProblemException.unprocessable("Confirm in the desktop app", "Added, this copy serves the share's people "
+          + "from this computer and its network: confirm adding it in the GateRook desktop app.", null);
+    }
     return copies.add(grantId, slug, version, hash);
+  }
+
+  /** The confirmed {@code copy-host}: adds a copy that this computer then serves to the share's people. */
+  TeamCopy.Added addHostCopy(String grantId, String slug, long version, String hash) {
+    return copies.add(grantId, slug, version, hash);
+  }
+
+  /**
+   * What adding a copy that an admin's signed distribution gives this computer as a host does: this computer then
+   * serves the share to {@code people} of {@code company} (and to those who join its audience later, {@code later}).
+   */
+  record HostCopy(String title, String env, String company, int people, boolean later) {}
+
+  /**
+   * {@link HostCopy} of copy {@code grantId}, by the history this computer verified, counted as the route this
+   * computer publishes counts its clients; empty for any other copy, which serves nobody from here.
+   */
+  Optional<HostCopy> hostCopy(String grantId) {
+    TeamGrantEntity g = store.grant(grantId).filter(ReceivedShares::hosted).orElse(null);
+    if (g == null) {
+      return Optional.empty();
+    }
+    Distribution plan = ShareAssignments.grant(g);
+    OrgState state = logs.trusted(g.orgId()).orElseThrow(() -> ProblemException.conflict("Company unavailable",
+        "This computer needs the verified company history to host this share."));
+    Instant now = clock.instant();
+    JsonNode authority = ShareAssignments.payload(g.approvalJws()).path("terms").path("hostAuthority");
+    String creator;
+    try {
+      // A copy another host passed on names the share's creator in the original offer it carries.
+      creator = authority.isObject() ? AssignedAuthorities.anchor(state, authority.path("anchor").asString(""), now)
+          .address() : g.counterpartEmail();
+    } catch (ProtocolException e) {
+      throw ProblemException.conflict("Can't verify", "The company's assignment of this copy doesn't verify: "
+          + e.getMessage());
+    }
+    long people = plan.roster(state, creator, now).keySet().stream()
+        .filter(address -> !AssignedAuthorities.hostAddress(state, plan, address)).count();
+    return Optional.of(new HostCopy(g.title(), g.env(), state.name(), (int) people,
+        !"people".equals(plan.audience().kind())));
+  }
+
+  /** A copy an admin's signed distribution gives this computer: a host's, which serves the share's people. */
+  private static boolean hosted(TeamGrantEntity g) {
+    return "recipient".equals(g.role()) && "copy".equals(g.mode()) && ShareAssignments.grant(g) != null;
   }
 
   /**

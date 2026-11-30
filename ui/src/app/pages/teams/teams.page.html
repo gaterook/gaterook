@@ -2835,7 +2835,7 @@
       </div>
       <footer class="gw-dialog__footer">
         <button class="gw-btn" type="button" gwDialogClose>Cancel</button>
-        <button class="gw-btn gw-btn--primary" type="submit" [attr.aria-busy]="busy() === 'copy' ? 'true' : null" [attr.aria-disabled]="busy() || !copyPreview() ? 'true' : null">@if (busy() === 'copy') {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}Add to GateRook</button>
+        <button class="gw-btn gw-btn--primary" type="submit" [attr.aria-busy]="busy() === 'copy' ? 'true' : null" [attr.aria-disabled]="busy() || !copyPreview() || c.assignment && (prompting() || !canConfirm()) ? 'true' : null" [attr.aria-describedby]="c.assignment && !canConfirm() ? 'tm-desktop-only' : null">@if (busy() === 'copy') {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}Add to GateRook</button>
       </footer>
     </form>
   }

@@ -1,5 +1,6 @@
 package com.gaterook.core.teams;
 
+import com.gaterook.core.endpoints.EndpointService;
 import com.gaterook.core.platform.ProblemException;
 import com.gaterook.core.teams.internal.OrgPolicies;
 import com.gaterook.teams.protocol.Addresses;
@@ -22,7 +23,8 @@ import tools.jackson.databind.node.ObjectNode;
 /**
  * The team actions a person confirms to the operating system before they happen (docs/teams.md §6): everything that
  * gives someone access to this computer or widens it. Approving a teammate's request, opening access for one use of
- * an "ask me each time" share, resuming a paused share, loosening how a share runs, sharing more tools; and, in an
+ * an "ask me each time" share, resuming a paused share, loosening how a share runs, sharing more tools, adding a
+ * copy that this computer then serves to a share's people as its host; and, in an
  * organization, the operations that give or widen access (docs/teams.md §11): creating it, inviting
  * people, making someone's computer a host, accepting that role on the computer it names, everything about the
  * admins, recovering admin access, and what lets more people in or gives them more: turning external members on,
@@ -46,14 +48,23 @@ public class TeamActions {
    * ({@code share}), {@code share-settings} ({@code share} and the settings to change), {@code share-new-tools}
    * ({@code share}), {@code share-tools} ({@code share} and {@code tools}: the ceilings to set, a change that widens
    * access), {@code share-invite} ({@code share} and {@code invitees}: people added to a share without roles), {@code share-participant} and {@code org-share-participant} (participant, role and share revision),
-   * {@code share-role-approve} (the source approves an administrator's signed promotion request), and the
+   * {@code share-role-approve} (the source approves an administrator's signed promotion request), {@code copy-host}
+   * ({@code grant} and {@code copy}: adding a copy an admin's share gives this computer as a host), and the
    * organization's: {@code org-create}, {@code org-admit}, {@code org-host},
    * {@code accept-host}, {@code org-root}, {@code org-recovery} and {@code org-widen} ({@code org}, with
    * {@code change}).
    */
   public record Action(String kind, String share, String request, String org, String approvals, String access,
       String updates, String grant, String duration, OrgChange change, String address, String role, Long revision,
-      Shares.Create create, Distribution.Audience audience, List<Shares.Offered> tools, List<Shares.Invitee> invitees) {
+      Shares.Create create, Distribution.Audience audience, List<Shares.Offered> tools, List<Shares.Invitee> invitees,
+      Copy copy) {
+
+    public Action(String kind, String share, String request, String org, String approvals, String access,
+        String updates, String grant, String duration, OrgChange change, String address, String role, Long revision,
+        Shares.Create create, Distribution.Audience audience, List<Shares.Offered> tools, List<Shares.Invitee> invitees) {
+      this(kind, share, request, org, approvals, access, updates, grant, duration, change, address, role, revision, create,
+          audience, tools, invitees, null);
+    }
 
     public Action(String kind, String share, String request, String org, String approvals, String access,
         String updates, String grant, String duration, OrgChange change, String address, String role, Long revision,
@@ -91,6 +102,9 @@ public class TeamActions {
       this(kind, share, request, org, approvals, access, updates, grant, duration, null);
     }
   }
+
+  /** For {@code copy-host}: the package the person looked at, by version and hash, and the endpoint name they chose. */
+  public record Copy(String endpoint, Long version, String hash) {}
 
   /**
    * What an organization's action changes; each kind reads the members it needs.
@@ -166,7 +180,7 @@ public class TeamActions {
 
   private static final Set<String> KINDS = Set.of("approve-request", "open-window", "resume-share",
       "share-settings", "share-new-tools", "share-tools", "share-invite", "share-audience", "share-participant", "org-share-participant", "share-role-approve", "share-create-hosts",
-      "org-create", "org-admit", "org-host", "accept-host", "org-root", "org-recovery", "org-widen");
+      "copy-host", "org-create", "org-admit", "org-host", "accept-host", "org-root", "org-recovery", "org-widen");
   private static final Set<String> ORG_KINDS = Set.of("org-create", "org-admit", "org-host", "accept-host",
       "org-root", "org-recovery", "org-widen");
   private static final Set<String> WIDENINGS = Set.of("external", "admission", "source", "domain", "policy", "team",
@@ -185,13 +199,16 @@ public class TeamActions {
   private final Organizations orgs;
   private final ShareRoleRequests roles;
   private final HostCreation hostCreation;
+  private final ReceivedShares received;
 
   public TeamActions(Teams teams, Shares shares, Proxies proxies, Organizations orgs, ShareRoleRequests roles) {
-    this(teams, shares, proxies, orgs, roles, null);
+    this(teams, shares, proxies, orgs, roles, null, null);
   }
 
   @org.springframework.beans.factory.annotation.Autowired
-  public TeamActions(Teams teams, Shares shares, Proxies proxies, Organizations orgs, ShareRoleRequests roles, HostCreation hostCreation) {
+  public TeamActions(Teams teams, Shares shares, Proxies proxies, Organizations orgs, ShareRoleRequests roles, HostCreation hostCreation,
+      ReceivedShares received) {
+    this.received = received;
     this.hostCreation = hostCreation;
     this.teams = teams;
     this.shares = shares;
@@ -237,6 +254,7 @@ public class TeamActions {
       case "share-new-tools" -> shares.shareNewTools(a.share(), p.tools());
       case "share-tools" -> shares.setTools(a.share(), a.tools(), p.tools());
       case "share-invite" -> shares.invite(a.share(), a.invitees());
+      case "copy-host" -> received.addHostCopy(a.grant(), a.copy().endpoint(), a.copy().version(), a.copy().hash());
       case "accept-host" -> proxies.accept(a.org(), p.designation());
       default -> runOrg(a, p);
     };
@@ -476,6 +494,34 @@ public class TeamActions {
             + ": " + String.join(", ", added.subList(0, Math.min(3, added.size()))
                 .stream().map(TeamActions::label).toList()) + (added.size() > 3 ? " and others" : ""),
             null, null, null, null, added);
+      }
+      case "copy-host" -> {
+        // Added, a copy an admin's share gives this computer as a host serves the share's people from here, from this
+        // computer's network: whom, and what runs without approval, is the prompt's; the package looked at, the facts'.
+        JsonNode shown = received.copyPreview(a.grant());
+        ReceivedShares.HostCopy host = received.hostCopy(a.grant()).orElseThrow(() -> ProblemException.conflict(
+            "Nothing to confirm", "This copy serves nobody from this computer: add it from the page."));
+        if (shown.path("version").asLong() != a.copy().version()
+            || !a.copy().hash().equals(shown.path("hash").asString(""))) {
+          throw ProblemException.conflict("Changed meanwhile", "A newer version of " + quoted(host.title())
+              + " arrived while you were looking at it. Look at it again.");
+        }
+        List<String> modes = new ArrayList<>();
+        shown.path("connections").forEach(c -> c.path("tools").forEach(t -> modes.add(t.path("mode").asString(""))));
+        long tools = modes.stream().filter(m -> !"OFF".equals(m)).count();
+        long bypass = modes.stream().filter("BYPASS"::equals).count();
+        long reads = modes.stream().filter("READ_ONLY"::equals).count();
+        List<String> free = new ArrayList<>();
+        if (bypass > 0) free.add(bypass + (bypass == 1 ? " runs" : " run") + " without approval");
+        if (reads > 0) free.add("reads of " + reads + " run without approval");
+        String endpoint = a.copy().endpoint() != null ? a.copy().endpoint() : shown.path("suggestedSlug").asString("");
+        yield new Prepared("serve " + quoted(host.title()) + " (" + host.env() + ") from this computer as endpoint "
+            + label(endpoint) + ": its " + tools + (tools == 1 ? " tool runs" : " tools run") + " here for "
+            + host.people() + (host.people() == 1 ? " person" : " people") + " of " + quoted(host.company())
+            + (host.later() ? " and those who join it later" : "") + ", from this computer's network; "
+            + (free.isEmpty() ? "every call waits for your approval" : String.join(", and ", free)), null, null, null,
+            null, List.of(), TeamsJson.object().put("version", a.copy().version()).put("hash", a.copy().hash())
+                .put("endpoint", endpoint), null);
       }
       case "accept-host" -> {
         Proxies.Designation d = proxies.designation(a.org());
@@ -1007,13 +1053,20 @@ public class TeamActions {
     boolean approveRole = "share-role-approve".equals(a.kind());
     boolean remoteParticipant = "org-share-participant".equals(a.kind());
     boolean creation = "share-create-hosts".equals(a.kind());
+    boolean copyHost = "copy-host".equals(a.kind());
     if ((remoteParticipant || approveRole || creation) && (a.org() == null || a.org().isBlank())) {
       throw ProblemException.unprocessable("Organization needed", "Name the organization.", "/org");
     }
     if (approveRole && (a.request() == null || !a.request().matches("[A-Za-z0-9_-]{22}"))) {
       throw ProblemException.unprocessable("Request needed", "Name the signed role request.", "/request");
     }
-    boolean needsShare = !ORG_KINDS.contains(a.kind()) && !a.kind().equals("open-window") && !approveRole && !creation;
+    if (copyHost && (a.grant() == null || a.copy() == null || a.copy().version() == null || a.copy().hash() == null
+        || a.copy().endpoint() != null && !EndpointService.SLUG.matcher(a.copy().endpoint()).matches())) {
+      throw ProblemException.unprocessable("Copy needed", "Name the copy, the version you looked at and a lowercase "
+          + "endpoint name.", "/copy");
+    }
+    boolean needsShare = !ORG_KINDS.contains(a.kind()) && !a.kind().equals("open-window") && !approveRole && !creation
+        && !copyHost;
     if (needsShare && (a.share() == null || a.share().isBlank())) {
       throw ProblemException.unprocessable("Share needed", "Name the share.", "/share");
     }

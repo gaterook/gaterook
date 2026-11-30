@@ -3,8 +3,11 @@ package com.gaterook.core.teams;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.gaterook.core.admin.AdminMvc;
 import com.gaterook.core.endpoints.EndpointSnapshotService;
+import com.gaterook.core.platform.LocalListener;
 import com.gaterook.core.playground.PlaygroundService;
+import com.gaterook.core.teams.internal.AssignedHostRoutes;
 import com.gaterook.core.teams.internal.OrgLogs;
 import com.gaterook.core.teams.internal.ReceivedGrants;
 import com.gaterook.core.teams.internal.ShareStore;
@@ -13,6 +16,9 @@ import com.gaterook.teams.protocol.TeamsJson;
 import com.gaterook.testfixtures.TestCore;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpMethod;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class DistributedShareIT {
   @Test
@@ -161,6 +167,44 @@ class DistributedShareIT {
     }
   }
 
+  /**
+   * A person a managed share assigns isn't let in by itself where the company's policy asks to compare security codes
+   * (always, or for a device this computer hasn't seen): the request waits for a person, whose confirmed approval asks
+   * for the comparison first.
+   */
+  @ParameterizedTest
+  @ValueSource(strings = {"always", "new-devices"})
+  void aRequestWhoseCodeThePolicyComparesWaitsForAPerson(String comparison) throws Exception {
+    try (var world = new TeamWorld(); var alice = world.start("code-owner-" + comparison);
+        var bob = world.start("code-client-" + comparison)) {
+      world.signIn(alice, "alice");
+      world.signIn(bob, "bob");
+      var policy = TeamsJson.object().put("version", 2);
+      policy.putObject("policy").putObject("verification").putObject("code").put("dev", comparison);
+      world.logs.append(world.org, world.logs.sign(world.org, com.gaterook.teams.protocol.OrgOperation.Op.POLICY_SET,
+          policy, com.gaterook.teams.protocol.OrgSigner.of(world.rootKey)));
+      alice.bean(OrgLogs.class).sync(world.org);
+      TeamFixtures.endpoint(alice, "local-data", "dev-db");
+      var shares = alice.bean(Shares.class);
+      var root = shares.create("local-data", world.org, null, "Development", "remote", List.of(),
+          List.of(new Shares.Offered("dev-db", "sql_query", "READ_ONLY")), "anytime", "confirm", "host", null,
+          new Distribution.Audience("people", List.of(), List.of("bob@acme.test")),
+          List.of(new Distribution.Participant("alice@acme.test", "host"), new Distribution.Participant("bob@acme.test", "client")));
+      String request = TeamFixtures.accept(world, bob, "bob");
+      shares.approveAssigned();
+      assertThat(shares.grantFor(root.id(), request)).isEmpty();
+      var waiting = shares.requests(root.id()).stream().filter(r -> r.id().equals(request)).findFirst().orElseThrow();
+      assertThat(waiting.problem()).isNull();
+      assertThat(waiting.newDevice()).isTrue();
+      var actions = alice.bean(TeamActions.class);
+      var approve = new TeamActions.Action("approve-request", root.id(), request, null, null, null, null, null, null);
+      var described = actions.describe(approve);
+      assertThat(described.comparison()).contains(waiting.securityCode());
+      actions.run(approve, described.confirmed());
+      assertThat(shares.grantFor(root.id(), request)).isPresent();
+    }
+  }
+
   private static TeamActions.Action audienceChange(String id, long revision, Distribution.Audience audience) {
     return new TeamActions.Action("share-audience", id, null, null, null, null, null, null, null, null, null,
         null, revision, null, audience);
@@ -215,8 +259,46 @@ class DistributedShareIT {
       TestCore.await(() -> bob.bean(ReceivedShares.class).offers().stream().anyMatch(o -> o.share().equals(root.id())),
           "the share to be offered to Bob again");
       String again = TeamFixtures.accept(world, bob, "bob");
-      var regranted = TeamFixtures.approve(alice, root.id(), again);
+      shares.approveAssigned();
+      TestCore.await(() -> shares.grantFor(root.id(), again).isPresent(), "Bob to be let in again by himself");
+      var regranted = shares.grantFor(root.id(), again).orElseThrow();
       TestCore.await(() -> bob.bean(ReceivedGrants.class).usable(regranted.id()).isPresent(), "Bob's new grant");
+    }
+  }
+
+  /**
+   * A person whose grant the administrator revoked on a company share is let in again only by a person: their next
+   * request waits, and approve-request approves it.
+   */
+  @Test
+  void aPersonWhoseGrantTheAdministratorRevokedWaitsForAPersonWhenAskingAgain() throws Exception {
+    try (var world = new TeamWorld(); var alice = world.start("revoked-owner"); var bob = world.start("revoked-client")) {
+      world.signIn(alice, "alice");
+      world.signIn(bob, "bob");
+      var logs = alice.bean(OrgLogs.class);
+      logs.sync(world.org);
+      TeamFixtures.endpoint(alice, "local-data", "dev-db");
+      var shares = alice.bean(Shares.class);
+      var roster = logs.trusted(world.org).orElseThrow().members().values().stream()
+          .map(m -> new Distribution.Participant(m.address(), m.address().equals("alice@acme.test") ? "host" : "client")).toList();
+      var root = shares.create("local-data", world.org, null, "Development", "remote", List.of(),
+          List.of(new Shares.Offered("dev-db", "sql_query", "READ_ONLY")), "anytime", "confirm", "host", null,
+          new Distribution.Audience("organization", List.of(), List.of()), roster);
+      var grant = TeamFixtures.approve(alice, root.id(), TeamFixtures.accept(world, bob, "bob"));
+      TestCore.await(() -> bob.bean(ReceivedGrants.class).usable(grant.id()).isPresent(), "Bob's grant to arrive");
+      shares.revokeGrant(grant.id());
+      TestCore.await(() -> bob.bean(ShareStore.class).grant(grant.id()).filter(g -> !"live".equals(g.state())).isPresent(),
+          "Bob's computer to end the revoked grant");
+      TestCore.await(() -> bob.bean(ReceivedShares.class).offers().stream().anyMatch(o -> o.share().equals(root.id())),
+          "the share to be offered to Bob again");
+      String again = TeamFixtures.accept(world, bob, "bob");
+      shares.approveAssigned();
+      assertThat(shares.grantFor(root.id(), again)).isEmpty();
+      assertThat(shares.requests(root.id())).extracting(Shares.Request::id).contains(again);
+      var actions = alice.bean(TeamActions.class);
+      var approve = new TeamActions.Action("approve-request", root.id(), again, null, null, null, null, null, null);
+      actions.run(approve, actions.describe(approve).confirmed());
+      assertThat(shares.grantFor(root.id(), again)).isPresent();
     }
   }
 
@@ -363,12 +445,26 @@ class DistributedShareIT {
       var grant = TeamFixtures.approve(alice, root.id(), request);
       var received = bob.bean(ReceivedShares.class);
       TestCore.await(() -> received.list().stream().anyMatch(r -> r.id().equals(grant.id())
-          && (r.copy() != null && r.copy().endpoint() != null || "ready".equals(r.state()))), "the copy to arrive");
-      var local = received.list().stream().filter(r -> r.id().equals(grant.id())).findFirst().orElseThrow();
-      if (local.copy().endpoint() == null) {
-        var preview = received.copyPreview(grant.id());
-        received.addCopy(grant.id(), "assigned-data", preview.path("version").asLong(), preview.path("hash").asString());
-      }
+          && r.copy() != null && "ready".equals(r.state())), "the copy to arrive");
+      // Added, the copy serves Alice's share to its people from Bob's computer: the page's route doesn't add it, and
+      // until the desktop's confirmation does, no route is published from here.
+      var preview = received.copyPreview(grant.id());
+      var page = new AdminMvc(bob.context(), bob.bean(LocalListener.class).port());
+      var refused = page.expect(422, HttpMethod.POST, "/api/teams/received/" + grant.id() + "/copy", TeamsJson.object()
+          .put("endpoint", "assigned-data").put("version", preview.path("version").asLong())
+          .put("hash", preview.path("hash").asString()).toString());
+      assertThat(refused.path("title").asString("")).isEqualTo("Confirm in the desktop app");
+      var routes = bob.bean(AssignedHostRoutes.class);
+      org.springframework.test.util.ReflectionTestUtils.invokeMethod(routes, "reconcile");
+      assertThat(bob.bean(Shares.class).list()).noneMatch(s -> root.id().equals(s.root()));
+      var actions = bob.bean(TeamActions.class);
+      var add = TeamFixtures.copyHost(grant.id(), "assigned-data", preview);
+      var asked = actions.describe(add);
+      assertThat(asked.text()).isEqualTo("serve “Development” (dev) from this computer as endpoint assigned-data: its 1 "
+          + "tool runs here for 2 people of “Acme”, from this computer's network; reads of 1 run without approval");
+      actions.run(add, asked.confirmed());
+      org.springframework.test.util.ReflectionTestUtils.invokeMethod(routes, "reconcile");
+      assertThat(bob.bean(Shares.class).list()).anyMatch(s -> root.id().equals(s.root()) && "remote".equals(s.mode()));
       var held = bob.bean(ShareStore.class).grant(grant.id()).orElseThrow();
       var plan = bob.bean(ReceivedGrants.class).distribution(held);
       String endpoint = received.list().stream().filter(r -> r.id().equals(grant.id())).findFirst().orElseThrow().copy().endpoint();

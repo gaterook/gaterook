@@ -220,7 +220,7 @@ export interface PolicySettings {
 /** A team action as the core takes it (`TeamActions.Action`): ids and settings, never words of the page's own. */
 export interface TeamAction {
   readonly kind: 'approve-request' | 'open-window' | 'resume-share' | 'share-settings' | 'share-new-tools' | 'share-tools' | 'share-invite' | 'share-participant' | 'share-audience'
-    | 'org-share-participant' | 'share-role-approve' | 'share-create-hosts' | 'org-create' | 'org-admit' | 'org-host' | 'accept-host'
+    | 'org-share-participant' | 'share-role-approve' | 'share-create-hosts' | 'copy-host' | 'org-create' | 'org-admit' | 'org-host' | 'accept-host'
     | 'org-root' | 'org-recovery' | 'org-widen';
   readonly share?: string;
   readonly audience?: { kind: 'organization' | 'teams' | 'people'; teams: string[]; addresses: string[] };
@@ -240,6 +240,8 @@ export interface TeamAction {
   readonly tools?: readonly ShareToolChange[];
   /** For `share-invite`: the people added to a share without roles, each with the share's word on being external. */
   readonly invitees?: readonly { readonly address: string; readonly external: boolean }[];
+  /** For `copy-host`: the package the person looked at, and the endpoint name they chose (absent: the suggested one). */
+  readonly copy?: { readonly endpoint?: string; readonly version: number; readonly hash: string };
 }
 
 /** One tool of a share to change: `OFF` stops sharing it; the others are the modes a shared tool runs in. */
@@ -357,6 +359,9 @@ export function policyOf(raw: unknown): PolicySettings | null {
 
 const WINDOWS: ReadonlySet<string> = new Set(['1h', '8h', 'forever']);
 
+/** An endpoint name as the core takes one (`EndpointService.SLUG`). */
+const ENDPOINT = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
 const SETTINGS: ReadonlyArray<readonly ['approvals' | 'access' | 'updates', ReadonlySet<string>]> = [
   ['approvals', new Set(['host', 'recipient'])],
   ['access', new Set(['anytime', 'ask'])],
@@ -432,6 +437,18 @@ export function teamAction(raw: unknown): TeamAction | null {
       const share = shareId(r['share']);
       const request = requestId(r['request']);
       return share && request ? { kind: 'approve-request', share, request } : null;
+    }
+    case 'copy-host': {
+      // A copy an admin's distribution gives this computer as a host, by its grant: the package's version and hash as
+      // the person looked at it, and the endpoint name they chose.
+      const grant = grantId(r['grant']);
+      const c = record(r['copy']);
+      const version = c?.['version'];
+      const hash = digestId(c?.['hash']);
+      const endpoint = optional(c?.['endpoint'], (v) => typeof v === 'string' && ENDPOINT.test(v) ? v : null);
+      if (!grant || typeof version !== 'number' || !Number.isSafeInteger(version) || version < 0 || !hash
+        || endpoint === null) return null;
+      return { kind: 'copy-host', grant, copy: { ...(endpoint ? { endpoint } : {}), version, hash } };
     }
     case 'open-window': {
       const grant = grantId(r['grant']);

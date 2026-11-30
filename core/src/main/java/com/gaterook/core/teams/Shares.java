@@ -1028,7 +1028,9 @@ public class Shares {
    * decision of 2026-11-20): the admin chose who uses the share, in a confirmed action, when they made it, so a person
    * it assigns gets access once they accept, without another prompt here. A host's computer does the same for the
    * routes it serves for an admin. What isn't settled keeps waiting for a person: a request that doesn't verify,
-   * comes from somebody the share doesn't assign, or would add a person to the organization or one of its teams.
+   * comes from somebody the share doesn't assign, would add a person to the organization or one of its teams, comes
+   * from a device whose security code the organization's policy asks the person to compare, or comes from somebody
+   * whose grant of the share was revoked here ({@link #revokeGrant}).
    *
    * @return how many requests this approved
    */
@@ -1042,14 +1044,15 @@ public class Shares {
       if (!"active".equals(s.state()) || !now.isBefore(s.expiresAt()) || ShareAssignments.offer(s) == null) {
         continue;
       }
-      List<Distribution.Participant> assigned;
+      Share shown;
       List<JsonNode> pending;
       try {
-        assigned = view(s).participants();
+        shown = view(s);
         pending = fetchRequests(s);
       } catch (RuntimeException unavailable) {
         continue;
       }
+      List<Distribution.Participant> assigned = shown.participants();
       if (assigned == null || assigned.isEmpty()) {
         continue;
       }
@@ -1060,6 +1063,10 @@ public class Shares {
           continue;
         }
         try {
+          // Only a person compares a security code: approve-request asks them to, before it approves. And somebody
+          // whose grant was revoked here comes back only by a person's approval, as the revocation told them.
+          if (compareCode(shown, q) || store.grantsOf(s.id()).stream().anyMatch(g ->
+              "source-revoked".equals(g.endReason()) && Addresses.same(g.counterpartEmail(), q.email()))) continue;
           approve(s.id(), q.id(), q.device(), q.email());
           approved++;
         } catch (RuntimeException failed) {
@@ -1325,12 +1332,16 @@ public class Shares {
     changeable(share);
   }
 
-  /** Revokes one grant of a share: it ends here at once, then the Team Service is told. */
+  /**
+   * Revokes one grant of a share: it ends here at once, then the Team Service is told. The grant keeps why, so the
+   * person's next request to the share waits for a person ({@link #approveAssigned}).
+   */
   public void revokeGrant(String grantId) {
     TeamGrantEntity g = store.grant(grantId).filter(x -> "source".equals(x.role())).orElseThrow(() ->
         ProblemException.notFound("No such grant", "This grant isn't known here."));
     TeamShareEntity s = changeable(g.shareId());
-    revocations.ending(s, g.id(), "source-revoked", () -> ends.end(s, g, "Access to “" + s.title() + "” was revoked"));
+    revocations.ending(s, g.id(), "source-revoked", () ->
+        ends.end(s, g, "Access to “" + s.title() + "” was revoked", "source-revoked"));
   }
 
   /**
