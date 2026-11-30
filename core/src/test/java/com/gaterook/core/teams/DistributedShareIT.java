@@ -13,6 +13,8 @@ import com.gaterook.teams.protocol.TeamsJson;
 import com.gaterook.testfixtures.TestCore;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class DistributedShareIT {
   @Test
@@ -120,6 +122,44 @@ class DistributedShareIT {
       assertThatThrownBy(() -> actions.run(change, ask.confirmed())).hasMessageContaining("latest share revision");
       var onlyOwner = audienceChange(root.id(), 2, new Distribution.Audience("people", List.of(), List.of(owner.address())));
       assertThat(((Shares.Share) actions.run(onlyOwner, actions.describe(onlyOwner).confirmed())).participants()).containsExactly(owner);
+    }
+  }
+
+  /**
+   * A person a managed share assigns isn't let in by itself where the company's policy asks to compare security codes
+   * (always, or for a device this computer hasn't seen): the request waits for a person, whose confirmed approval asks
+   * for the comparison first.
+   */
+  @ParameterizedTest
+  @ValueSource(strings = {"always", "new-devices"})
+  void aRequestWhoseCodeThePolicyComparesWaitsForAPerson(String comparison) throws Exception {
+    try (var world = new TeamWorld(); var alice = world.start("code-owner-" + comparison);
+        var bob = world.start("code-client-" + comparison)) {
+      world.signIn(alice, "alice");
+      world.signIn(bob, "bob");
+      var policy = TeamsJson.object().put("version", 2);
+      policy.putObject("policy").putObject("verification").putObject("code").put("dev", comparison);
+      world.logs.append(world.org, world.logs.sign(world.org, com.gaterook.teams.protocol.OrgOperation.Op.POLICY_SET,
+          policy, com.gaterook.teams.protocol.OrgSigner.of(world.rootKey)));
+      alice.bean(OrgLogs.class).sync(world.org);
+      TeamFixtures.endpoint(alice, "local-data", "dev-db");
+      var shares = alice.bean(Shares.class);
+      var root = shares.create("local-data", world.org, null, "Development", "remote", List.of(),
+          List.of(new Shares.Offered("dev-db", "sql_query", "READ_ONLY")), "anytime", "confirm", "host", null,
+          new Distribution.Audience("people", List.of(), List.of("bob@acme.test")),
+          List.of(new Distribution.Participant("alice@acme.test", "host"), new Distribution.Participant("bob@acme.test", "client")));
+      String request = TeamFixtures.accept(world, bob, "bob");
+      shares.approveAssigned();
+      assertThat(shares.grantFor(root.id(), request)).isEmpty();
+      var waiting = shares.requests(root.id()).stream().filter(r -> r.id().equals(request)).findFirst().orElseThrow();
+      assertThat(waiting.problem()).isNull();
+      assertThat(waiting.newDevice()).isTrue();
+      var actions = alice.bean(TeamActions.class);
+      var approve = new TeamActions.Action("approve-request", root.id(), request, null, null, null, null, null, null);
+      var described = actions.describe(approve);
+      assertThat(described.comparison()).contains(waiting.securityCode());
+      actions.run(approve, described.confirmed());
+      assertThat(shares.grantFor(root.id(), request)).isPresent();
     }
   }
 

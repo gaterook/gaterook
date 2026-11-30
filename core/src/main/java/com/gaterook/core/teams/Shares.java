@@ -1025,7 +1025,8 @@ public class Shares {
    * decision of 2026-11-20): the admin chose who uses the share, in a confirmed action, when they made it, so a person
    * it assigns gets access once they accept, without another prompt here. A host's computer does the same for the
    * routes it serves for an admin. What isn't settled keeps waiting for a person: a request that doesn't verify,
-   * comes from somebody the share doesn't assign, or would add a person to the organization or one of its teams.
+   * comes from somebody the share doesn't assign, would add a person to the organization or one of its teams, or
+   * comes from a device whose security code the organization's policy asks the person to compare.
    *
    * @return how many requests this approved
    */
@@ -1039,14 +1040,15 @@ public class Shares {
       if (!"active".equals(s.state()) || !now.isBefore(s.expiresAt()) || ShareAssignments.offer(s) == null) {
         continue;
       }
-      List<Distribution.Participant> assigned;
+      Share shown;
       List<JsonNode> pending;
       try {
-        assigned = view(s).participants();
+        shown = view(s);
         pending = fetchRequests(s);
       } catch (RuntimeException unavailable) {
         continue;
       }
+      List<Distribution.Participant> assigned = shown.participants();
       if (assigned == null || assigned.isEmpty()) {
         continue;
       }
@@ -1057,6 +1059,8 @@ public class Shares {
           continue;
         }
         try {
+          // Only a person compares a security code: approve-request asks them to, before it approves.
+          if (compareCode(shown, q)) continue;
           approve(s.id(), q.id(), q.device(), q.email());
           approved++;
         } catch (RuntimeException failed) {
