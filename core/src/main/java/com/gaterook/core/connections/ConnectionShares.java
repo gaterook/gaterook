@@ -351,6 +351,8 @@ public class ConnectionShares {
     portable.trust().forEach(kind -> missing.add((kind.isEmpty() ? "Settings" : kind) + ": Not imported. Confirm "
         + "this trust setting on this computer with Test connection, or set it yourself."));
     validate(reviewed, includeSecrets);
+    // A package with such a connection is refused when it arrives; one kept before that is refused here.
+    if (copy) signsInHere(entry).ifPresent(why -> { throw notPortable(why + "."); });
     Map<String, SecretInput> values = inputs(reviewed.path("secrets"), includeSecrets);
     try {
       String name = uniqueName(entry.path("name").asString(), reservedNames);
@@ -362,6 +364,20 @@ public class ConnectionShares {
       values.values().forEach(SecretInput::clear);
       throw e;
     }
+  }
+
+  /**
+   * Why a teammate's copy can't make {@code entry} on this computer: it would sign in as this computer (Google's
+   * application default credentials, the Azure CLI's or a browser's sign-in, Vault SSH certificates of a store here),
+   * not with anything its source sent; a source keeps such a connection out of its copies for the same reason.
+   */
+  public Optional<String> signsInHere(JsonNode entry) {
+    String type = entry.path("type").asString("");
+    if (!supported(type)) return Optional.empty();
+    List<String> signIns = new ArrayList<>();
+    com.gaterook.core.connections.internal.LocalBindings.commandSignIns(entry.path("config"),
+        registry.manifest(type).orElseThrow().configSchema(), signIns);
+    return signIns.stream().findFirst().map(why -> entry.path("name").asString("") + " can't come with a copy: " + why);
   }
 
   /** Resource checks happen before the batch transaction; incomplete entries never contact a resource. */

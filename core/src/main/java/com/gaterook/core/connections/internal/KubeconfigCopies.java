@@ -39,7 +39,7 @@ import tools.jackson.databind.node.ObjectNode;
  * the kubeconfig lies in the home folder itself. YAML is read without aliases, duplicate keys, custom tags or
  * environment substitution. No message quotes the file's text.
  */
-final class KubeconfigCopies {
+public final class KubeconfigCopies {
 
   static final int MAX_BYTES = 1 << 20;
   static final int MAX_TOKEN_BYTES = 16 << 10;
@@ -114,6 +114,24 @@ final class KubeconfigCopies {
   /** A pasted kubeconfig (a stored secret): it names no file. */
   static Context pasted(String text, String context) throws Refused {
     return new KubeconfigCopies(parse(text, "its pasted kubeconfig"), null, null).resolve(context);
+  }
+
+  /**
+   * The cluster entry that context {@code context} (or the current context) of a pasted kubeconfig names, as written:
+   * where the connector goes ({@code server}, {@code proxy-url}) and how it checks the server
+   * ({@code certificate-authority-data}, {@code tls-server-name}, {@code insecure-skip-tls-verify}); {@code null} when
+   * the text names none the connector could use.
+   */
+  public static JsonNode cluster(String text, String context) {
+    try {
+      KubeconfigCopies k = new KubeconfigCopies(parse(text, "its pasted kubeconfig"), null, null);
+      String name = context != null && !context.isBlank() ? context : k.current;
+      JsonNode ctx = name == null ? null : k.contexts.get(name);
+      JsonNode cluster = ctx == null ? null : k.clusters.get(ctx.path("cluster").asString(""));
+      return cluster != null && cluster.isObject() ? cluster : null;
+    } catch (Refused e) {
+      return null;
+    }
   }
 
   static Path expand(String path, Path home) throws Refused {
