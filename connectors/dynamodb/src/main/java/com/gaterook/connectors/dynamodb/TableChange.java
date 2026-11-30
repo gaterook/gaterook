@@ -69,7 +69,7 @@ record TableChange(String tool, String operation, String table, ObjectNode reque
 
   private String tableId(DynamoApi api, DynamoApi.Call call) throws ConnectorException {
     JsonNode described = api.call(call, "DescribeTable", F.objectNode().put("TableName", table),
-        call.settings().actionPolicy("DescribeTable", table), false).path("Table");
+        call.settings().readPolicy(), false).path("Table");
     String id = described.path("TableId").asString("");
     if (!table.equals(described.path("TableName").asString("")) || id.isBlank()
         || !"ACTIVE".equals(described.path("TableStatus").asString(""))) {
