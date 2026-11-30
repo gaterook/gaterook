@@ -1925,6 +1925,8 @@ describe('share audience wizard', () => {
   const rows = (dlg: HTMLElement) => [...dlg.querySelectorAll<HTMLTableRowElement>('[aria-labelledby="tm-share-participants-title"] tbody tr')];
   const row = (dlg: HTMLElement, address: string) => rows(dlg).find((r) => r.textContent?.includes(address))!;
   const role = (dlg: HTMLElement, address: string, value: string) => row(dlg, address).querySelector<HTMLInputElement>('input[value="' + value + '"]')!;
+  /** The shares the wizard made: each one an admin manages is the desktop's confirmed `share-create-hosts`. */
+  const made = (): NewShare[] => actions.flatMap((a) => (a.kind === 'share-create-hosts' ? [a.change] : []));
 
   it('uses the two-step audience wizard for an administrator of a group', async () => {
     world.orgs = [org({ kind: 'group', name: 'Working group' })];
@@ -1976,15 +1978,11 @@ describe('share audience wizard', () => {
     }
     button(dlg, allow ? 'Share and authorize hosts' : 'Share endpoint').click();
     await settle();
-    if (allow) {
-      expect(actions.at(-1)).toMatchObject({ kind: 'share-create-hosts', org: ACME,
-        change: { org: ACME, endpoint: 'dev', hostExchange: true, approvals: 'host' } });
-      expect(created).toHaveLength(0);
-    } else {
-      expect(actions).not.toContainEqual(expect.objectContaining({ kind: 'share-create-hosts' }));
-      expect(created).toHaveLength(1);
-      expect(created[0].hostExchange).toBeUndefined();
-    }
+    // Either way the desktop confirms the share; only the opt-in lets hosts appointed later receive credentials.
+    expect(actions.at(-1)).toMatchObject({ kind: 'share-create-hosts', org: ACME,
+      change: { org: ACME, endpoint: 'dev', approvals: 'host' } });
+    expect(made().at(-1)?.hostExchange).toBe(allow ? true : undefined);
+    expect(created).toHaveLength(0);
     expect(dlg.open).toBe(false);
   });
 
@@ -2003,6 +2001,30 @@ describe('share audience wizard', () => {
     expect(created).toHaveLength(0);
   });
 
+  it.each([true, false])('makes a share it manages only through the desktop’s confirmation, whoever approves hosts (desktop: %s)', async withDesktop => {
+    rolesWorld();
+    if (!withDesktop) desktop = { ...desktop, teamActionResult: undefined, confirmsTeamActions: false };
+    const dlg = await openWizard();
+    button(dlg, 'Continue').click();
+    await settle();
+    // Only this computer hosts, so nothing leaves it; the people it lets in by themselves are what the person confirms.
+    role(dlg, priya.email, 'client').click();
+    await settle();
+    confirm = async () => ({ done: true, answer: { share: SHARE } });
+    button(dlg, 'Share endpoint').click();
+    await settle();
+    expect(created).toEqual([]);
+    if (withDesktop) {
+      expect(actions).toEqual([expect.objectContaining({ kind: 'share-create-hosts', org: ACME, change: expect.objectContaining({
+        audience: { kind: 'organization', teams: [], addresses: [] }, participants: expect.arrayContaining([{ address: me.email, role: 'host' }]) }) })]);
+      expect(dlg.open).toBe(false);
+    } else {
+      expect(actions).toEqual([]);
+      expect(dlg.open).toBe(true);
+      expect(dlg.querySelector('[role="alert"]')?.textContent).toContain('in the GateRook desktop app');
+    }
+  });
+
   it('reviews the full organization before creating, includes current invites and keeps the source out of invitees', async () => {
     rolesWorld();
     world.orgs = [{ ...world.orgs[0], invitations: [invitation('waiting@acme.example', null), invitation('expired@acme.example', null, '2025-12-01T00:00:00Z')] }];
@@ -2010,7 +2032,7 @@ describe('share audience wizard', () => {
     expect(dlg.textContent).toContain('join this company later receive the share as clients');
     button(dlg, 'Continue').click();
     await settle();
-    expect(created).toEqual([]);
+    expect(made()).toEqual([]);
     expect(rows(dlg)).toHaveLength(4);
     // The admin sharing hosts from this computer unless they choose otherwise; the company's hosts host too.
     expect(role(dlg, me.email, 'host').checked).toBe(true);
@@ -2035,7 +2057,7 @@ describe('share audience wizard', () => {
     await settle();
     submit(dlg);
     await settle();
-    expect(created).toEqual([]);
+    expect(made()).toEqual([]);
     role(dlg, me.email, 'host').click();
     await settle();
     expect(share.getAttribute('aria-disabled')).toBeNull();
@@ -2043,15 +2065,15 @@ describe('share audience wizard', () => {
     expect(dlg.querySelector('#tm-share-blocked')).toBeNull();
     button(dlg, 'Share endpoint').click();
     await settle();
-    expect(created).toHaveLength(1);
-    expect(created[0]).toMatchObject({
+    expect(made()).toHaveLength(1);
+    expect(made()[0]).toMatchObject({
       mode: 'remote', team: null, audience: { kind: 'organization', teams: [], addresses: [] },
       participants: [
         { address: me.email, role: 'host' }, { address: priya.email, role: 'client' }, { address: jonas.email, role: 'client' },
         { address: 'waiting@acme.example', role: 'client' },
       ],
     });
-    expect(created[0].invitees.map((i) => i.address)).toEqual([priya.email, jonas.email, 'waiting@acme.example']);
+    expect(made()[0].invitees.map((i) => i.address)).toEqual([priya.email, jonas.email, 'waiting@acme.example']);
   });
 
   it('combines selected teams, scoped invitations and the creator once each and retains role changes when going back', async () => {
@@ -2085,9 +2107,9 @@ describe('share audience wizard', () => {
     expect(role(dlg, sam.email, 'host').checked).toBe(true);
     button(dlg, 'Share and authorize hosts').click();
     await settle();
-    expect(created[0].audience).toEqual({ kind: 'teams', teams: [PLATFORM, other], addresses: [] });
-    expect(created[0].team).toBeNull();
-    expect(created[0].participants?.filter((p) => p.role === 'host').map((p) => p.address)).toEqual([me.email, priya.email, sam.email]);
+    expect(made()[0].audience).toEqual({ kind: 'teams', teams: [PLATFORM, other], addresses: [] });
+    expect(made()[0].team).toBeNull();
+    expect(made()[0].participants?.filter((p) => p.role === 'host').map((p) => p.address)).toEqual([me.email, priya.email, sam.email]);
   });
 
   it('selects from the organization roster by search and allows only this computer to host production', async () => {
@@ -2122,8 +2144,8 @@ describe('share audience wizard', () => {
     await settle();
     button(dlg, 'Share endpoint').click();
     await settle();
-    expect(created[0].audience).toEqual({ kind: 'people', teams: [], addresses: ['waiting@acme.example', priya.email] });
-    expect(created[0].participants?.map((p) => p.address)).toEqual([me.email, priya.email, 'waiting@acme.example']);
+    expect(made()[0].audience).toEqual({ kind: 'people', teams: [], addresses: ['waiting@acme.example', priya.email] });
+    expect(made()[0].participants?.map((p) => p.address)).toEqual([me.email, priya.email, 'waiting@acme.example']);
   });
 
   it('switches review to the serving host when a selected client becomes a host on the second step', async () => {
@@ -2148,7 +2170,7 @@ describe('share audience wizard', () => {
     expect(approvals('recipient').disabled).toBe(true);
     button(dlg, 'Share and authorize hosts').click();
     await settle();
-    expect(created[0]).toMatchObject({ mode: 'remote', approvals: 'host', participants: [
+    expect(made()[0]).toMatchObject({ mode: 'remote', approvals: 'host', participants: [
       { address: me.email, role: 'host' }, { address: jonas.email, role: 'host' },
     ] });
   });
@@ -2175,7 +2197,7 @@ describe('share audience wizard', () => {
     await settle();
     button(dlg, 'Share and authorize hosts').click();
     await settle();
-    expect(created[0].tools).toEqual([{ connection: 'dev-db', tool: 'sql_execute', ceiling: 'APPROVAL' }]);
+    expect(made()[0].tools).toEqual([{ connection: 'dev-db', tool: 'sql_execute', ceiling: 'APPROVAL' }]);
   });
 
   it('applies a restrictive company copy policy to default hosts and future host authorization', async () => {
@@ -2210,9 +2232,10 @@ describe('share audience wizard', () => {
     role(dlg, me.email, 'host').click();
     await settle();
     const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+    confirm = async () => ({ done: true, answer: { share: SHARE } });
     button(dlg, 'Share endpoint').click();
     await settle();
-    expect(created[0].org).toBe(ACME);
+    expect(made()[0].org).toBe(ACME);
     expect(navigate).toHaveBeenCalledWith(['/companies', ACME, 'shares'], { queryParams: { selected: SHARE } });
   });
 
@@ -2223,7 +2246,7 @@ describe('share audience wizard', () => {
     button(dlg, 'Continue').click();
     await settle();
     expect(dlg.querySelector('#tm-share-endpoint-err')?.textContent).toContain('Choose the endpoint');
-    expect(created).toEqual([]);
+    expect(made()).toEqual([]);
   });
 
   it('starts the sharing admin as the host, so a share with just the source host needs no choice and no self-invitation', async () => {
@@ -2237,8 +2260,8 @@ describe('share audience wizard', () => {
     expect(dlg.querySelector('#tm-share-blocked')).toBeNull();
     button(dlg, 'Share endpoint').click();
     await settle();
-    expect(created[0].invitees).toEqual([]);
-    expect(created[0].participants).toEqual([{ address: me.email, role: 'host' }]);
+    expect(made()[0].invitees).toEqual([]);
+    expect(made()[0].participants).toEqual([{ address: me.email, role: 'host' }]);
   });
 
   // An admin's share invites each person as Acme's history marks them (Distribution.resolve), so the audience decides
@@ -2331,7 +2354,7 @@ describe('share audience wizard', () => {
     await settle();
     expect(flat(dlg.querySelector('#tm-share-people-err'))).toBe('This endpoint is restricted to internal members. Choose an audience without Jonas Weber.');
     expect(dlg.querySelector('#tm-share-external')).toBeNull();
-    expect(created).toEqual([]);
+    expect(made()).toEqual([]);
 
     // Acme's policy keeps people outside it out of dev shares: the same, and turning external members on wouldn't help.
     fixture.destroy();

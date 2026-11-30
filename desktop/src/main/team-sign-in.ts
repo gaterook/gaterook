@@ -363,10 +363,14 @@ const SETTINGS: ReadonlyArray<readonly ['approvals' | 'access' | 'updates', Read
   ['updates', new Set(['auto', 'confirm'])],
 ];
 
-/** Copies the wizard input, validating only the fields needed for native credential-sharing consent. */
+/**
+ * Copies the wizard input of a share an administrator manages, validating only the fields its confirmation binds.
+ * Who approves is the core's to judge: a copy and production need the hosts' approvals.
+ */
 function hostCreation(org: string, raw: unknown): Record<string, unknown> | null {
   const change = record(raw);
-  if (!change || change['org'] !== org || change['mode'] !== 'remote' || change['approvals'] !== 'host') return null;
+  const approvals = change?.['approvals'];
+  if (!change || change['org'] !== org || change['mode'] !== 'remote' || (approvals !== 'host' && approvals !== 'recipient')) return null;
   const strings = <T>(value: unknown, limit: number, clean: (item: unknown) => T | null): T[] | null => {
     if (!Array.isArray(value) || value.length > limit) return null;
     const items: T[] = [];
@@ -410,7 +414,7 @@ function hostCreation(org: string, raw: unknown): Record<string, unknown> | null
       || (access !== 'ask' && access !== 'anytime') || (updates !== 'auto' && updates !== 'confirm')
       || (expiresAt != null && (typeof expiresAt !== 'string' || expiresAt.length > 64 || !Number.isFinite(Date.parse(expiresAt))))
       || (change['hostExchange'] != null && typeof change['hostExchange'] !== 'boolean')) return null;
-  return { endpoint, org, team, title, mode: 'remote', invitees, tools, access, updates, approvals: 'host',
+  return { endpoint, org, team, title, mode: 'remote', invitees, tools, access, updates, approvals,
     expiresAt: expiresAt ?? null, audience: { kind, teams, addresses }, participants, hostExchange: change['hostExchange'] === true };
 }
 
@@ -650,12 +654,20 @@ export function promptText(raw: unknown): string | null {
 }
 
 /**
+ * The actions whose description may carry a `detail`, which main shows in its own dialog before the prompt: what a
+ * managed share lets in, and the whole list when the prompt names only the first few people, tools or settings.
+ */
+export type DetailedKind = 'share-audience' | 'share-create-hosts' | 'share-invite' | 'share-tools' | 'org-admit' | 'org-widen';
+const DETAILED: ReadonlySet<TeamAction['kind']> = new Set<DetailedKind>(['share-audience', 'share-create-hosts',
+  'share-invite', 'share-tools', 'org-admit', 'org-widen']);
+
+/**
  * Runs team action `raw` after `verify` succeeded on the core's own description of it. The description comes with a
  * digest of what it stands for; the core runs the action only while that still holds, so what the person confirmed is
  * what happens. Resolves `'cancelled'` when the person said no in the prompt, and nothing ran.
  */
 export async function runTeamAction(core: CoreEndpoint | null, verify: UserVerification, raw: unknown,
-    timeoutMs = TEAM_ACTION_TIMEOUT_MS, reviewDetails?: (text: string, kind: 'share-audience' | 'share-create-hosts') => Promise<boolean>): Promise<TeamActionOutcome> {
+    timeoutMs = TEAM_ACTION_TIMEOUT_MS, reviewDetails?: (text: string, kind: DetailedKind) => Promise<boolean>): Promise<TeamActionOutcome> {
   const action = teamAction(raw);
   if (!action) throw new Error('Unknown action');
   if (!core) throw new Error('The core isn’t running. Wait for it to start, then try again.');
@@ -673,12 +685,12 @@ export async function runTeamAction(core: CoreEndpoint | null, verify: UserVerif
   }
   if (described?.detail != null || action.kind === 'share-audience') {
     const detail = described?.detail;
-    if ((action.kind !== 'share-create-hosts' && action.kind !== 'share-audience') || typeof detail !== 'string'
+    if (!DETAILED.has(action.kind) || typeof detail !== 'string'
         || !detail.trim() || detail.length > 1024 * 1024
         || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(detail) || !reviewDetails) {
       throw new Error('GateRook could not display the access change for this share.');
     }
-    if (!(await reviewDetails(detail, action.kind))) return 'cancelled';
+    if (!(await reviewDetails(detail, action.kind as DetailedKind))) return 'cancelled';
   }
   if (described?.comparison != null) {
     const comparison = promptText(described.comparison);

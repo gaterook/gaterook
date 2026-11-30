@@ -3194,9 +3194,10 @@ export class TeamsPage {
         ...(transfers ? { transfers } : {}),
       };
       let selected: string | null = null;
-      if (this.adminHostPolicy() && (this.sendsCopy() || this.futureHosts())) {
+      // A share the admin manages lets its people in by itself, and gives its other hosts a copy: always confirmed.
+      if (managed) {
         if (!this.canConfirm()) {
-          this.dialogError.set('Confirm credential delivery to assigned hosts in the GateRook desktop app.');
+          this.dialogError.set('Confirm who this share lets in, and its hosts, in the GateRook desktop app.');
           return;
         }
         const result = await this.prompt({ kind: 'share-create-hosts', org: share.org, change: share });

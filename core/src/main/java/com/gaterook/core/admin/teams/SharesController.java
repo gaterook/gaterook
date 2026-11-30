@@ -62,7 +62,10 @@ class SharesController {
     return shares.list();
   }
 
-  /** Offers an endpoint: nobody gets access before the person approves their request (through main). */
+  /**
+   * Offers an endpoint: nobody gets access before the person approves their request (through main). A share an
+   * administrator manages lets its people in by itself, so making one is main's ({@code share-create-hosts}).
+   */
   @PostMapping("/api/teams/shares")
   ResponseEntity<Shares.Share> create(@RequestBody Shares.Create r) {
     if (r == null) {

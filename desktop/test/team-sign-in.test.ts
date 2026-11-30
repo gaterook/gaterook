@@ -62,6 +62,13 @@ test('host creation binds only the selected services and roles, including explic
   assert.equal(teamAction({ ...action, change: { ...change, org: 'another' } }), null);
   assert.equal(teamAction({ ...action, change: { ...change, hostExchange: 'yes' } }), null);
   assert.equal(teamAction({ ...action, change: { ...change, tools: [{ connection: 'db', tool: 'query', ceiling: 'ALL' }] } }), null);
+  // Every share an administrator manages is made here, one that leaves approvals to its people too: the core refuses
+  // that for a copy and in production.
+  const self = { ...change, approvals: 'recipient', hostExchange: false, participants: [{ address: 'lee@company.example', role: 'host' }] };
+  assert.deepEqual(teamAction({ ...action, change: self }), { kind: 'share-create-hosts', org: ORG, create: self });
+  for (const approvals of ['nobody', undefined]) {
+    assert.equal(teamAction({ ...action, change: { ...change, approvals } }), null, String(approvals));
+  }
 });
 
 test('host creation returns only the created share ID for navigation', () => {
@@ -376,6 +383,23 @@ test('editing the audience requires a review of the affected participants before
     return false;
   }), 'cancelled');
   assert.deepEqual(calls.map(c => c.path), ['/internal/teams/actions/description']);
+});
+
+test('what a prompt names only in part is shown whole before it, and only for the actions that widen by a list', async t => {
+  const detail = 'Everyone it invites: a@acme.example, b@acme.example, c@acme.example, d@acme.example.';
+  const { core, calls } = await fakeCore(t, { detail });
+  const lists = [{ kind: 'share-invite', share: SHARE, invitees: [{ address: 'a@acme.example', external: false }] },
+    { kind: 'share-tools', share: SHARE, tools: [{ connection: 'db', tool: 'query', ceiling: 'BYPASS' }] },
+    { kind: 'org-admit', org: ORG, change: { what: 'invite', addresses: ['a@acme.example'] } },
+    { kind: 'org-widen', org: ORG, change: { what: 'policy', policy: { sharing: { enabled: true } } } }];
+  for (const action of lists) {
+    const shown: string[] = [];
+    assert.equal(await runTeamAction(core, async () => assert.fail('Nothing is verified before the list was seen'), action,
+      1000, async (text, kind) => { shown.push(`${kind}: ${text}`); return false; }), 'cancelled');
+    assert.deepEqual(shown, [`${action.kind}: ${detail}`]);
+  }
+  assert.deepEqual(calls.map(c => c.path), lists.map(() => '/internal/teams/actions/description'));
+  await assert.rejects(runTeamAction(core, async () => true, approve, 1000, async () => true), /could not display/);
 });
 
 test('a required device comparison must be confirmed before the grant is approved', async (t) => {

@@ -181,8 +181,8 @@ public class Shares {
   private static final Set<String> UPDATES = Set.of("auto", "confirm");
   private static final Set<String> APPROVALS = Set.of("host", "recipient");
   private static final Duration ACCEPT_MAX_AGE = Duration.ofDays(7);
-  private static final Duration MAX_SHARE = Duration.ofDays(365);
-  private static final Duration MAX_PROD_SHARE = Duration.ofDays(90);
+  static final Duration MAX_SHARE = Duration.ofDays(365);
+  static final Duration MAX_PROD_SHARE = Duration.ofDays(90);
   private static final int MAX_INVITEES = 50;
   private static final String COPY_APPROVALS = "This endpoint holds a copy an admin gave this computer: its calls "
       + "that need approval wait for you, as its modes and ceilings say.";
@@ -261,7 +261,7 @@ public class Shares {
    * @param approvals {@code host} (the default) or {@code recipient}; a copy's calls are always approved on the
    *                  recipient's computer
    */
-  /** The renderer can invite people, but enabling credential exchange requires a native confirmation. */
+  /** The page's share: people it invites ask and are approved; a share an administrator manages is the desktop's. */
   public Share createFromRenderer(Create r, Instant expiry) {
     return create(r.endpoint(), r.org(), r.team(), r.title(), r.mode(), r.invitees(), r.tools(), r.access(),
         r.updates(), r.approvals(), expiry, r.audience(), r.participants(), r.hostExchange(), false, r.transfers());
@@ -343,7 +343,11 @@ public class Shares {
       List<Offered> offered, String access, String updates, String approvals, Instant expiry,
       Distribution.Audience audience, List<Distribution.Participant> participants, boolean hostExchange, boolean verifiedByDesktop,
       String transfers) {
-    if (!verifiedByDesktop && hostExchange) throw invalidRoster("Confirm host credential exchange in GateRook Desktop");
+    // Whom a managed share lets in by itself, and who gets its copy, is what the person confirms (share-create-hosts).
+    if (!verifiedByDesktop && (hostExchange || audience != null || participants != null)) {
+      throw ProblemException.unprocessable("Confirm in the desktop app", "Sharing with a company audience and its "
+          + "hosts needs your confirmation in the GateRook desktop app.", "/participants");
+    }
     if (audience == null && participants == null) {
       if (hostExchange) throw invalidRoster("Choose a signed audience before authorizing host exchange");
       return create(endpointSlug, org, team, title, mode, invitees, offered, access, updates, approvals, expiry,
@@ -361,7 +365,6 @@ public class Shares {
         var roster = plan.resolve(state, owner.accountKey(), clock.instant());
         String creator = state.members().get(owner.accountKey()).address();
         boolean copy = otherHosts(plan, creator);
-        if (copy && !verifiedByDesktop && state.adminsApproveHosts()) throw invalidRoster("Confirm host credential exchange in GateRook Desktop");
         if (copy && !"host".equals(plan.approvals())) {
           throw invalidRoster("A host running a sealed copy must approve calls that its tools hold for approval");
         }
@@ -2506,11 +2509,11 @@ public class Shares {
     List<ShareStore.Pair> offered = ShareStore.pairs(s.pairs()).stream().filter(x -> x.ceiling() != Mode.OFF)
         .toList();
     int tools = offered.size();
+    // By the ceilings, not today's modes: the host may set the endpoint's own mode to Bypass later, asking nobody.
     int bypass = (int) offered.stream().filter(x -> x.ceiling() == Mode.BYPASS).count();
     Optional<EndpointSnapshot> restricted = endpoint == null ? Optional.empty() : restrictedEndpoints.describe(endpoint, s);
     if (restricted.isPresent()) {
       tools = restricted.get().pairs().size();
-      bypass = (int) restricted.get().pairs().stream().filter(p -> p.mode() == Mode.BYPASS).count();
     }
     Optional<com.gaterook.teams.protocol.OrgState> history = logs.followed(s.orgId())
         .map(com.gaterook.core.teams.internal.OrgLogs.Followed::state);

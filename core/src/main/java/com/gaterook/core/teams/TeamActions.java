@@ -366,11 +366,7 @@ public class TeamActions {
       }
       case "share-audience" -> {
         var change = shares.previewAudience(a.share(), a.audience(), a.revision());
-        String scope = switch (a.audience().kind()) {
-          case "organization" -> "everyone in " + quoted(change.scope().getFirst()) + ", including future members";
-          case "teams" -> "current and future members of " + String.join(", ", change.scope().stream().map(TeamActions::quoted).toList());
-          default -> String.join(", ", change.scope().stream().map(TeamActions::label).toList());
-        };
+        String scope = audience(a.audience().kind(), change.scope());
         String before = String.join(", ", change.before());
         String after = String.join(", ", change.plan().participants().stream().map(p -> p.address() + " (" + p.role() + ")").toList());
         String detail = "Audience: " + scope + ". Current people: " + before + ". People after this change: " + after
@@ -437,6 +433,7 @@ public class TeamActions {
           who.add(i.address() + (i.external() ? " (outside your organization)" : ""));
           list.addObject().put("address", i.address()).put("external", i.external());
         }
+        if (who.size() > 5) facts.put("detail", "Everyone it invites: " + String.join(", ", who) + ".");
         yield new Prepared("invite " + String.join(", ", who.subList(0, Math.min(5, who.size())))
             + (who.size() > 5 ? " and " + (who.size() - 5) + " more" : "") + " to " + quoted(s.title())
             + ": each asks from their own GateRook, and you approve them before they get any access", null, null, null,
@@ -457,6 +454,9 @@ public class TeamActions {
         a.tools().forEach(t -> list.addObject().put("connection", t.connection()).put("tool", t.tool())
             .put("ceiling", t.ceiling()));
         change.narrowed().forEach(facts.putArray("narrowed")::add);
+        if (change.widened().size() > 3) {
+          facts.put("detail", "Everything it widens: " + String.join("; ", change.widened()) + ".");
+        }
         String more = String.join("; ", change.widened().subList(0, Math.min(3, change.widened().size())))
             + (change.widened().size() > 3 ? " and " + (change.widened().size() - 3) + " more" : "");
         yield new Prepared("let " + (people == 0 ? "the people of " : people + (people == 1 ? " person of " : " people of "))
@@ -577,9 +577,11 @@ public class TeamActions {
             : " as " + (several ? "admins" : "an admin") + ": the computer " + (several ? "each joins" : "they join")
                 + " from signs for " + name + " as an admin's" + (org.key().threshold() > 1 ? ", once the other "
                 + "admins sign too" : "");
+        ObjectNode facts = who.size() <= 3 ? null : TeamsJson.object().put("detail", "Everyone it invites: "
+            + String.join(", ", who.stream().map(TeamActions::label).toList()) + ".");
         yield new Prepared("invite " + String.join(", ", who.subList(0, Math.min(3, who.size())).stream()
             .map(TeamActions::label).toList()) + (who.size() > 3 ? " and " + (who.size() - 3) + " more" : "")
-            + " to " + (team == null ? name : team + " in " + name) + as, null, null, null, null, who);
+            + " to " + (team == null ? name : team + " in " + name) + as, null, null, null, null, who, facts, null);
       }
       case "org-host" -> {
         Organizations.Member m = member(org, c.member());
@@ -720,6 +722,10 @@ public class TeamActions {
         ObjectNode facts = TeamsJson.object().put("team", p.team()).put("version", p.version())
             .put("policy", B64.encode(Hashes.sha256(Jcs.bytes(p.policy()))));
         p.loosened().forEach(l -> facts.withArray("loosened").add(l.path()));
+        // The prompt names the first few settings (OrgPolicies.words); when it leaves any out, main shows them all.
+        String all = String.join("; ", p.loosened().stream().map(l -> l.words() != null ? l.words()
+            : label(l.path()) + ", which GateRook can't name").toList());
+        if (!all.equals(OrgPolicies.words(p.loosened()))) facts.put("detail", "Every setting it loosens: " + all + ".");
         yield new Prepared("loosen the policy of " + (p.team() == null ? name : "the team " + quoted(p.teamName())
             + " in " + name) + ": " + OrgPolicies.words(p.loosened()), null, null,
             null, null, List.of(), facts, p);
@@ -844,8 +850,8 @@ public class TeamActions {
   }
 
   /**
-   * A share's terms as the prompt says them: how many tools of which endpoint, how many run without approval, when
-   * people connect, and whether tools added later join.
+   * A share's terms as the prompt says them: how many tools of which endpoint, how many may run without approval,
+   * when people connect, and whether tools added later join.
    */
   private static String terms(Shares.Share s) {
     return terms(s, 0);
@@ -869,21 +875,43 @@ public class TeamActions {
       }
       return t.toString();
     }
+    return terms(s.endpoint(), s.env(), s.tools(), s.bypass(), s.approvals(), s.access(), s.updates());
+  }
+
+  /**
+   * A remote share's terms in words; {@code bypass}: how many tools have the ceiling Bypass, which may run without
+   * anyone's approval.
+   */
+  static String terms(String endpoint, String env, int tools, int bypass, String approvals, String access,
+      String updates) {
     // The endpoint's own tools (listing its connections, asking about an approval) travel with the share's: named
     // here as the recipient's GateRook names them when it adds the share.
-    t.append(s.tools()).append(s.tools() == 1 ? " tool" : " tools").append(" of endpoint ")
-        .append(s.endpoint() == null ? "(deleted)" : label(s.endpoint())).append(" (").append(s.env())
+    StringBuilder t = new StringBuilder();
+    t.append(tools).append(tools == 1 ? " tool" : " tools").append(" of endpoint ")
+        .append(endpoint == null ? "(deleted)" : label(endpoint)).append(" (").append(env)
         .append(") and the endpoint's own tools");
-    if ("recipient".equals(s.approvals())) {
+    if ("recipient".equals(approvals)) {
       t.append(", all without your approval");
-    } else if (s.bypass() > 0) {
-      t.append(", ").append(s.bypass()).append(" without approval");
+    } else if (bypass > 0) {
+      t.append(", ").append(bypass).append(" without approval");
     }
-    t.append("anytime".equals(s.access()) ? "; they connect at any time" : "; they ask before each use");
-    if ("auto".equals(s.updates())) {
+    t.append("anytime".equals(access) ? "; they connect at any time" : "; they ask before each use");
+    if ("auto".equals(updates)) {
       t.append("; tools added later are shared automatically");
     }
     return t.toString();
+  }
+
+  /**
+   * Whom an audience lets in, in the prompt's words; {@code names}: the organization's name, the teams' names or the
+   * people's addresses.
+   */
+  static String audience(String kind, List<String> names) {
+    return switch (kind) {
+      case "organization" -> "everyone in " + quoted(names.getFirst()) + ", including future members";
+      case "teams" -> "current and future members of " + String.join(", ", names.stream().map(TeamActions::quoted).toList());
+      default -> String.join(", ", names.stream().map(TeamActions::label).toList());
+    };
   }
 
   private static long live(Shares.Share s) {
@@ -934,7 +962,7 @@ public class TeamActions {
         .orElseThrow(() -> ProblemException.notFound("No such grant", "This grant isn't known here."));
   }
 
-  private static String quoted(String name) {
+  static String quoted(String name) {
     return "“" + label(name) + "”";
   }
 
