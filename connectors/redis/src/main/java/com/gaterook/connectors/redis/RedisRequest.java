@@ -118,7 +118,7 @@ sealed interface RedisRequest permits RedisRequest.Get, RedisRequest.Scan, Redis
     int limit = bounded(a, "limit", 100);
     String cursor = cursor(a);
     if (cursor != null) {
-      java.util.Optional<String> why = Cursors.peekGet(cursor, s.cursorScope(cfg.id()), k.bytes());
+      java.util.Optional<String> why = Cursors.peekGet(cursor);
       if (why.isPresent()) {
         throw new Refusal("bad-cursor", why.get(), null);
       }
@@ -191,7 +191,7 @@ sealed interface RedisRequest permits RedisRequest.Get, RedisRequest.Scan, Redis
     int count = bounded(a, "count", 100);
     String cursor = cursor(a);
     if (cursor != null) {
-      java.util.Optional<String> why = Cursors.peekScan(cursor, s.cursorScope(cfg.id()), pattern, type);
+      java.util.Optional<String> why = Cursors.peekScan(cursor);
       if (why.isPresent()) {
         throw new Refusal("bad-cursor", why.get(), null);
       }
