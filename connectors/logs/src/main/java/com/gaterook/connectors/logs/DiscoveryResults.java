@@ -11,6 +11,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
@@ -65,7 +68,7 @@ final class DiscoveryResults {
     String match = d.match() == null ? null : d.match().toLowerCase(Locale.ROOT);
     for (Discovered.Item item : r.items()) {
       if (match == null || item.name().toLowerCase(Locale.ROOT).contains(match)) {
-        found.add(clean(item, maxChars));
+        found.add(clean(values ? masked(item, d.field(), ctx) : item, maxChars));
       }
     }
     long budget = Results.budget(ctx.limits());
@@ -152,6 +155,33 @@ final class DiscoveryResults {
       case "opensearch", "elasticsearch" -> cfg.type() + "_query";
       default -> LogsTools.searchName(cfg.type());
     };
+  }
+
+  private static final Pattern PATH_SEGMENT = Pattern.compile("\"([^\"]*)\"|[^.\"]+");
+
+  /** A value as the core masks it at the field's own path: key-based and "always mask" rules apply to it. */
+  private static Discovered.Item masked(Discovered.Item item, String field, ExecContext ctx) {
+    List<String> names = new ArrayList<>();
+    // A path is dotted; a segment that is not a plain identifier is quoted: labels."k8s-pod/app".
+    Matcher segments = PATH_SEGMENT.matcher(field);
+    while (segments.find()) {
+      names.add(segments.group(1) != null ? segments.group(1) : segments.group());
+    }
+    if (names.isEmpty()) {
+      return item;
+    }
+    ObjectNode doc = F.objectNode();
+    ObjectNode at = doc;
+    for (String name : names.subList(0, names.size() - 1)) {
+      at = at.putObject(name);
+    }
+    at.put(names.getLast(), item.name());
+    JsonNode shown = ctx.masked(doc);
+    for (String name : names) {
+      shown = shown == null || !shown.isObject() ? null : shown.get(name);
+    }
+    String text = shown == null || !shown.isString() ? "‹masked›" : shown.asString();
+    return new Discovered.Item(text, item.kind(), item.type(), item.percent(), item.count(), item.aggregatable());
   }
 
   private static Discovered.Item clean(Discovered.Item item, int maxChars) {

@@ -15,6 +15,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.BiPredicate;
@@ -142,6 +143,26 @@ final class TestCtx implements ExecContext {
     return egress != null ? egress : (request, maxBytes) -> {
       throw ConnectorException.denied("The Logs connector uses its own clients");
     };
+  }
+
+  /** Stands in for the core's key-based masking: the value of a key that names a password. */
+  @Override
+  public JsonNode masked(JsonNode tree) {
+    JsonNode copy = tree.deepCopy();
+    mask(copy);
+    return copy;
+  }
+
+  private static void mask(JsonNode node) {
+    if (node instanceof ObjectNode o) {
+      for (String key : List.copyOf(o.propertyNames())) {
+        if (key.toLowerCase(Locale.ROOT).contains("password") && o.get(key).isString()) {
+          o.put(key, "‹masked›");
+        } else {
+          mask(o.get(key));
+        }
+      }
+    }
   }
 
   @Override
