@@ -2994,7 +2994,8 @@ describe('company workspace', () => {
     const sessions = el.querySelector<HTMLDetailsElement>('#tm-session-rules')!;
     expect(sessions.open).toBe(false);
     sessions.querySelector('summary')!.click();
-    expect(sessions.textContent).toContain('60 calls per minute, 4 concurrent calls, 64 MiB per hour');
+    // The policy allows 4 at once; a host admits 3 of a teammate's calls at once.
+    expect(sessions.textContent).toContain('60 calls per minute, 3 concurrent calls, 64 MiB per hour');
     expect(sessions.textContent).toContain('Verify on a new device');
     const table = el.querySelector<HTMLElement>('[aria-labelledby="tm-environments-title"] table')!;
     const rows = Array.from(table.querySelectorAll('tbody tr')).map(r => Array.from(r.children).slice(0, 5).map(c => c.textContent?.trim()));

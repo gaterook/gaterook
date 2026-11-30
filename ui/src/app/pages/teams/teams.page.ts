@@ -681,8 +681,9 @@ export class TeamsPage {
     const calls = valueAt(policy, 'remote.limits.callsPerMinute');
     const concurrent = valueAt(policy, 'remote.limits.concurrent');
     const bytes = valueAt(policy, 'remote.limits.bytesPerHour');
+    // A host admits at most 3 of a teammate's calls at once, whatever the policy allows (PeerIngress.CONCURRENT_CALLS).
     const limits = typeof calls === 'number' && typeof concurrent === 'number' && typeof bytes === 'number'
-      ? `${calls} calls per minute, ${concurrent} concurrent calls, ${bytes % 1_048_576 === 0 ? (bytes / 1_048_576) + ' MiB' : bytes + ' bytes'} per hour`
+      ? `${calls} calls per minute, ${Math.min(concurrent, 3)} concurrent calls, ${bytes % 1_048_576 === 0 ? (bytes / 1_048_576) + ' MiB' : bytes + ' bytes'} per hour`
       : 'Unavailable';
     return [
       { key: 'Connection method', value: option('transport.relay', { auto: 'Direct or relay', 'relay-only': 'Relay only', 'direct-only': 'Direct only' }) },
