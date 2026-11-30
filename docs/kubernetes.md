@@ -46,7 +46,7 @@ Lists of the environment, the connection, the endpoint and a tool override merge
 
 With a label selector, `k8s_logs` requires both the `logs` and `list` policy verbs and access to pods in the requested namespace. `podLimit` is one to five, within the policy's limit for lists. Selected logs are grouped by pod name, with the line and byte budgets divided among the pods. The result reports when more pods match or when a deadline or size limit cuts a log.
 
-The default modes are the same on every environment. Each tool checks the namespace and the resources it touches: `k8s_top` those of pods or nodes, `k8s_exec` those of pods, `k8s_rollout_history` the workload's and its revisions' (`replicasets` or `controllerrevisions`). Answers never show `managedFields` or the `kubectl.kubernetes.io/last-applied-configuration` annotation; Secret values and containers' environment values are masked, in a revision's pod template too. A cluster without metrics-server answers `k8s_top` with "metrics-server is not installed or not ready".
+The default modes are the same on every environment. Each tool checks the namespace and the resources it touches: `k8s_top` those of pods or nodes, `k8s_exec` those of pods, `k8s_rollout_history` the workload's and its revisions' (`replicasets` or `controllerrevisions`). Answers never show `managedFields` or the `kubectl.kubernetes.io/last-applied-configuration` annotation; Secret values (also those of a Secret embedded in another object, such as a ManifestWork) and containers' environment values are masked, in a revision's pod template too. A cluster without metrics-server answers `k8s_top` with "metrics-server is not installed or not ready".
 
 ## What an approval shows
 

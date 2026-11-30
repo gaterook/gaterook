@@ -57,7 +57,9 @@ class RegexBudgetTest {
 
   @ParameterizedTest
   @ValueSource(strings = {"(a{1000}){1000}", "((a{1000}){1000}){1000}", "(((a{100}){100}){100}){100}",
-      "(?:(?:(?:(?:a{10}){10}){10}){10}){10}", "(\\pL{1000}){1000}", "(x{1000}y{1000}){1000}"})
+      "(?:(?:(?:(?:a{10}){10}){10}){10}){10}", "(\\pL{1000}){1000}", "(x{1000}y{1000}){1000}",
+      // An empty group still costs an instruction per copy in RE2/J.
+      "(?:(?:(?:){1000}){1000}){1000}", "(?:(?:(?i){1000}){1000}){1000}", "(?:(?:\\Q\\E{1000}){1000}){1000}"})
   void countsInsideCountsAreRefusedBeforeRe2SeesThem(String value) throws Exception {
     assertThat(RegexBudget.fits("^(?:" + value + ")$")).as(value).isFalse();
     JsonMapper json = JsonMapper.builder().build();

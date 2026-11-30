@@ -217,7 +217,7 @@ final class SqliteCatalog implements SqlCatalog {
 
   /** {@code BEFORE INSERT}, {@code AFTER UPDATE OF total}, {@code INSTEAD OF DELETE}, read from a trigger's code. */
   private static final Pattern TRIGGER_TIMING = Pattern.compile("(?i)\\b(BEFORE|AFTER|INSTEAD\\s+OF)?\\s*"
-      + "(INSERT|DELETE|UPDATE(?:\\s+OF\\s+[^\\s(]+(?:\\s*,\\s*[^\\s(]+)*)?)\\s+ON\\b");
+      + "(INSERT|DELETE|UPDATE(?:\\s+OF\\s+[^\\s(,]+(?:\\s*,\\s*[^\\s(,]+)*)?)\\s+ON\\b");
 
   static String triggerTiming(String sql) {
     if (sql == null) {
