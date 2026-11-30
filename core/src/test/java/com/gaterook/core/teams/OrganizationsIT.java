@@ -190,13 +190,16 @@ class OrganizationsIT {
           new OrgOperation.Account("test", "test:mallory"), "carol@acme.test", "acme.test",
           real.get("certificate").stringValue());
       Organizations bobs = core.bean(Organizations.class);
-      List<Boolean> vouched = new ArrayList<>();
+      List<Organizations.FirstContact.Admin> shown = new ArrayList<>();
       for (List<ObjectNode> roots : List.of(List.of(forged, real), List.of(real.deepCopy().put("organization",
           "acme.test")))) {
-        vouched.add(bobs.firstContact(group(world, mallorys, roots)).admins().getFirst().verified());
+        shown.add(bobs.firstContact(group(world, mallorys, roots)).admins().getFirst());
       }
-      assertThat(vouched).as("a forged entry beside a real one; a real one naming Bob's domain")
-          .containsExactly(false, false);
+      assertThat(shown.getFirst()).as("a forged entry beside a real one: the real one's words, vouched for")
+          .extracting(Organizations.FirstContact.Admin::address, Organizations.FirstContact.Admin::organization,
+              Organizations.FirstContact.Admin::verified)
+          .containsExactly(real.get("address").stringValue(), real.get("organization").stringValue(), true);
+      assertThat(shown.get(1).verified()).as("a real entry naming Bob's domain").isFalse();
     }
   }
 
