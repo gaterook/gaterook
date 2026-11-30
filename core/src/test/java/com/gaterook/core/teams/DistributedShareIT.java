@@ -217,8 +217,46 @@ class DistributedShareIT {
       TestCore.await(() -> bob.bean(ReceivedShares.class).offers().stream().anyMatch(o -> o.share().equals(root.id())),
           "the share to be offered to Bob again");
       String again = TeamFixtures.accept(world, bob, "bob");
-      var regranted = TeamFixtures.approve(alice, root.id(), again);
+      shares.approveAssigned();
+      TestCore.await(() -> shares.grantFor(root.id(), again).isPresent(), "Bob to be let in again by himself");
+      var regranted = shares.grantFor(root.id(), again).orElseThrow();
       TestCore.await(() -> bob.bean(ReceivedGrants.class).usable(regranted.id()).isPresent(), "Bob's new grant");
+    }
+  }
+
+  /**
+   * A person whose grant the administrator revoked on a company share is let in again only by a person: their next
+   * request waits, and approve-request approves it.
+   */
+  @Test
+  void aPersonWhoseGrantTheAdministratorRevokedWaitsForAPersonWhenAskingAgain() throws Exception {
+    try (var world = new TeamWorld(); var alice = world.start("revoked-owner"); var bob = world.start("revoked-client")) {
+      world.signIn(alice, "alice");
+      world.signIn(bob, "bob");
+      var logs = alice.bean(OrgLogs.class);
+      logs.sync(world.org);
+      TeamFixtures.endpoint(alice, "local-data", "dev-db");
+      var shares = alice.bean(Shares.class);
+      var roster = logs.trusted(world.org).orElseThrow().members().values().stream()
+          .map(m -> new Distribution.Participant(m.address(), m.address().equals("alice@acme.test") ? "host" : "client")).toList();
+      var root = shares.create("local-data", world.org, null, "Development", "remote", List.of(),
+          List.of(new Shares.Offered("dev-db", "sql_query", "READ_ONLY")), "anytime", "confirm", "host", null,
+          new Distribution.Audience("organization", List.of(), List.of()), roster);
+      var grant = TeamFixtures.approve(alice, root.id(), TeamFixtures.accept(world, bob, "bob"));
+      TestCore.await(() -> bob.bean(ReceivedGrants.class).usable(grant.id()).isPresent(), "Bob's grant to arrive");
+      shares.revokeGrant(grant.id());
+      TestCore.await(() -> bob.bean(ShareStore.class).grant(grant.id()).filter(g -> !"live".equals(g.state())).isPresent(),
+          "Bob's computer to end the revoked grant");
+      TestCore.await(() -> bob.bean(ReceivedShares.class).offers().stream().anyMatch(o -> o.share().equals(root.id())),
+          "the share to be offered to Bob again");
+      String again = TeamFixtures.accept(world, bob, "bob");
+      shares.approveAssigned();
+      assertThat(shares.grantFor(root.id(), again)).isEmpty();
+      assertThat(shares.requests(root.id())).extracting(Shares.Request::id).contains(again);
+      var actions = alice.bean(TeamActions.class);
+      var approve = new TeamActions.Action("approve-request", root.id(), again, null, null, null, null, null, null);
+      actions.run(approve, actions.describe(approve).confirmed());
+      assertThat(shares.grantFor(root.id(), again)).isPresent();
     }
   }
 

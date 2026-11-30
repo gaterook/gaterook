@@ -72,6 +72,14 @@ public class GrantEnds {
 
   /** Ends one grant of {@code share}; returns how many waiting approvals were rejected. */
   public int end(TeamShareEntity share, TeamGrantEntity grant, String reason) {
+    return end(share, grant, reason, null);
+  }
+
+  /**
+   * {@link #end(TeamShareEntity, TeamGrantEntity, String)} that keeps why it ended on the grant's row, as a code
+   * ({@code source-revoked}), or nothing for {@code null}.
+   */
+  public int end(TeamShareEntity share, TeamGrantEntity grant, String reason, String code) {
     String slug = share.endpointId() == null ? null : snapshots.get(share.endpointId()).map(EndpointSnapshot::slug)
         .orElse(null);
     String who = label(grant);
@@ -79,7 +87,7 @@ public class GrantEnds {
       int n = 0;
       TeamGrantEntity g = store.grant(grant.id()).orElse(grant);
       if (!"revoked".equals(g.state())) {
-        g.revoked(clock.instant().truncatedTo(ChronoUnit.SECONDS));
+        g.revoked(clock.instant().truncatedTo(ChronoUnit.SECONDS), code);
         store.save(g);
       }
       if (share.endpointId() != null) {
