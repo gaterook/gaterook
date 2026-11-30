@@ -181,8 +181,8 @@ public class Shares {
   private static final Set<String> UPDATES = Set.of("auto", "confirm");
   private static final Set<String> APPROVALS = Set.of("host", "recipient");
   private static final Duration ACCEPT_MAX_AGE = Duration.ofDays(7);
-  private static final Duration MAX_SHARE = Duration.ofDays(365);
-  private static final Duration MAX_PROD_SHARE = Duration.ofDays(90);
+  static final Duration MAX_SHARE = Duration.ofDays(365);
+  static final Duration MAX_PROD_SHARE = Duration.ofDays(90);
   private static final int MAX_INVITEES = 50;
   private static final String COPY_APPROVALS = "This endpoint holds a copy an admin gave this computer: its calls "
       + "that need approval wait for you, as its modes and ceilings say.";
@@ -261,7 +261,7 @@ public class Shares {
    * @param approvals {@code host} (the default) or {@code recipient}; a copy's calls are always approved on the
    *                  recipient's computer
    */
-  /** The renderer can invite people, but enabling credential exchange requires a native confirmation. */
+  /** The page's share: people it invites ask and are approved; a share an administrator manages is the desktop's. */
   public Share createFromRenderer(Create r, Instant expiry) {
     return create(r.endpoint(), r.org(), r.team(), r.title(), r.mode(), r.invitees(), r.tools(), r.access(),
         r.updates(), r.approvals(), expiry, r.audience(), r.participants(), r.hostExchange(), false, r.transfers());
@@ -343,7 +343,11 @@ public class Shares {
       List<Offered> offered, String access, String updates, String approvals, Instant expiry,
       Distribution.Audience audience, List<Distribution.Participant> participants, boolean hostExchange, boolean verifiedByDesktop,
       String transfers) {
-    if (!verifiedByDesktop && hostExchange) throw invalidRoster("Confirm host credential exchange in GateRook Desktop");
+    // Whom a managed share lets in by itself, and who gets its copy, is what the person confirms (share-create-hosts).
+    if (!verifiedByDesktop && (hostExchange || audience != null || participants != null)) {
+      throw ProblemException.unprocessable("Confirm in the desktop app", "Sharing with a company audience and its "
+          + "hosts needs your confirmation in the GateRook desktop app.", "/participants");
+    }
     if (audience == null && participants == null) {
       if (hostExchange) throw invalidRoster("Choose a signed audience before authorizing host exchange");
       return create(endpointSlug, org, team, title, mode, invitees, offered, access, updates, approvals, expiry,
@@ -361,7 +365,6 @@ public class Shares {
         var roster = plan.resolve(state, owner.accountKey(), clock.instant());
         String creator = state.members().get(owner.accountKey()).address();
         boolean copy = otherHosts(plan, creator);
-        if (copy && !verifiedByDesktop && state.adminsApproveHosts()) throw invalidRoster("Confirm host credential exchange in GateRook Desktop");
         if (copy && !"host".equals(plan.approvals())) {
           throw invalidRoster("A host running a sealed copy must approve calls that its tools hold for approval");
         }
@@ -1025,7 +1028,9 @@ public class Shares {
    * decision of 2026-11-20): the admin chose who uses the share, in a confirmed action, when they made it, so a person
    * it assigns gets access once they accept, without another prompt here. A host's computer does the same for the
    * routes it serves for an admin. What isn't settled keeps waiting for a person: a request that doesn't verify,
-   * comes from somebody the share doesn't assign, or would add a person to the organization or one of its teams.
+   * comes from somebody the share doesn't assign, would add a person to the organization or one of its teams, comes
+   * from a device whose security code the organization's policy asks the person to compare, or comes from somebody
+   * whose grant of the share was revoked here ({@link #revokeGrant}).
    *
    * @return how many requests this approved
    */
@@ -1039,14 +1044,15 @@ public class Shares {
       if (!"active".equals(s.state()) || !now.isBefore(s.expiresAt()) || ShareAssignments.offer(s) == null) {
         continue;
       }
-      List<Distribution.Participant> assigned;
+      Share shown;
       List<JsonNode> pending;
       try {
-        assigned = view(s).participants();
+        shown = view(s);
         pending = fetchRequests(s);
       } catch (RuntimeException unavailable) {
         continue;
       }
+      List<Distribution.Participant> assigned = shown.participants();
       if (assigned == null || assigned.isEmpty()) {
         continue;
       }
@@ -1057,6 +1063,10 @@ public class Shares {
           continue;
         }
         try {
+          // Only a person compares a security code: approve-request asks them to, before it approves. And somebody
+          // whose grant was revoked here comes back only by a person's approval, as the revocation told them.
+          if (compareCode(shown, q) || store.grantsOf(s.id()).stream().anyMatch(g ->
+              "source-revoked".equals(g.endReason()) && Addresses.same(g.counterpartEmail(), q.email()))) continue;
           approve(s.id(), q.id(), q.device(), q.email());
           approved++;
         } catch (RuntimeException failed) {
@@ -1322,12 +1332,16 @@ public class Shares {
     changeable(share);
   }
 
-  /** Revokes one grant of a share: it ends here at once, then the Team Service is told. */
+  /**
+   * Revokes one grant of a share: it ends here at once, then the Team Service is told. The grant keeps why, so the
+   * person's next request to the share waits for a person ({@link #approveAssigned}).
+   */
   public void revokeGrant(String grantId) {
     TeamGrantEntity g = store.grant(grantId).filter(x -> "source".equals(x.role())).orElseThrow(() ->
         ProblemException.notFound("No such grant", "This grant isn't known here."));
     TeamShareEntity s = changeable(g.shareId());
-    revocations.ending(s, g.id(), "source-revoked", () -> ends.end(s, g, "Access to “" + s.title() + "” was revoked"));
+    revocations.ending(s, g.id(), "source-revoked", () ->
+        ends.end(s, g, "Access to “" + s.title() + "” was revoked", "source-revoked"));
   }
 
   /**
@@ -2506,11 +2520,11 @@ public class Shares {
     List<ShareStore.Pair> offered = ShareStore.pairs(s.pairs()).stream().filter(x -> x.ceiling() != Mode.OFF)
         .toList();
     int tools = offered.size();
+    // By the ceilings, not today's modes: the host may set the endpoint's own mode to Bypass later, asking nobody.
     int bypass = (int) offered.stream().filter(x -> x.ceiling() == Mode.BYPASS).count();
     Optional<EndpointSnapshot> restricted = endpoint == null ? Optional.empty() : restrictedEndpoints.describe(endpoint, s);
     if (restricted.isPresent()) {
       tools = restricted.get().pairs().size();
-      bypass = (int) restricted.get().pairs().stream().filter(p -> p.mode() == Mode.BYPASS).count();
     }
     Optional<com.gaterook.teams.protocol.OrgState> history = logs.followed(s.orgId())
         .map(com.gaterook.core.teams.internal.OrgLogs.Followed::state);

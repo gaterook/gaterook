@@ -225,6 +225,24 @@ class HttpExecutionTest {
     assertThat(server.getRequestCount()).isZero();
   }
 
+  @Test
+  void signedQueryProtocolGetsWithAnActionAskAPersonAndHttpGetRefusesThem() throws Exception {
+    var baseConfig = advancedAuth("\"type\":\"sigv4\",\"region\":\"eu-west-1\",\"service\":\"iam\","
+        + "\"accessKeyId\":\"AKIAIOSFODNN7EXAMPLE\"");
+    var fields = (ObjectNode) baseConfig.config().deepCopy();
+    fields.putArray("baseUrls").add(fields.at("/auth/resourceOrigin").asString());
+    var config = cfg("aws", Env.DEV, fields.toString());
+    var policy = Fixtures.policy(Env.DEV, HttpSettings.of(config).baseUrls().getFirst().toString());
+    for (String query : List.of("Action=DeleteUser&UserName=x", "action=DeleteUser", "ACTION=GetFederationToken")) {
+      assertThat(connector.classify(call("http_get", "{\"path\":\"/?" + query + "\"}"), config, policy).kind())
+          .as(query).isEqualTo(Classification.Kind.DENY);
+      assertThat(connector.classify(call("http_request", "{\"method\":\"GET\",\"path\":\"/?" + query + "\"}"), config,
+          policy).kind()).as(query).isEqualTo(Classification.Kind.MUTATION);
+    }
+    assertThat(connector.classify(call("http_get", "{\"path\":\"/?Version=2010-05-08\"}"), config, policy).kind())
+        .isEqualTo(Classification.Kind.READ);
+  }
+
   private static String jsonTarget(String target) {
     return "{\"method\":\"POST\",\"path\":\"/\",\"headers\":{\"X-Amz-Target\":\"" + target + "\"},\"json\":{}}";
   }

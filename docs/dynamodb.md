@@ -79,7 +79,7 @@ can create or delete those names only when its ordinary Tables filter also permi
 `DescribeTable` to confirm the physical table identity at approval and execution. It respects deletion protection.
 TTL changes also recheck table identity. Enabling TTL lets DynamoDB delete expired items asynchronously.
 
-Stream records use `DescribeTable` to locate the current stream. Omit `shard` to list its shards, then pass one
+Stream records use `DescribeTable`, under the same read session policy as every other read (so a table name the agent invents never costs a new session), to locate the current stream. Omit `shard` to list its shards, then pass one
 shard to read from its oldest retained event. Pass `nextCursor` with the same table and shard to continue.
 An empty page can have a continuation. AWS shard iterators expire after 15 minutes. The role needs
 `DescribeStream`, `GetShardIterator` and `GetRecords` on that stream. Each generated session policy grants

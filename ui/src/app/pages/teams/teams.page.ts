@@ -681,8 +681,9 @@ export class TeamsPage {
     const calls = valueAt(policy, 'remote.limits.callsPerMinute');
     const concurrent = valueAt(policy, 'remote.limits.concurrent');
     const bytes = valueAt(policy, 'remote.limits.bytesPerHour');
+    // A host admits at most 3 of a teammate's calls at once, whatever the policy allows (PeerIngress.CONCURRENT_CALLS).
     const limits = typeof calls === 'number' && typeof concurrent === 'number' && typeof bytes === 'number'
-      ? `${calls} calls per minute, ${concurrent} concurrent calls, ${bytes % 1_048_576 === 0 ? (bytes / 1_048_576) + ' MiB' : bytes + ' bytes'} per hour`
+      ? `${calls} calls per minute, ${Math.min(concurrent, 3)} concurrent calls, ${bytes % 1_048_576 === 0 ? (bytes / 1_048_576) + ' MiB' : bytes + ' bytes'} per hour`
       : 'Unavailable';
     return [
       { key: 'Connection method', value: option('transport.relay', { auto: 'Direct or relay', 'relay-only': 'Relay only', 'direct-only': 'Direct only' }) },
@@ -2719,6 +2720,19 @@ export class TeamsPage {
     const shown = this.copyPreview();
     if (!r || !shown || this.busy() || Object.keys(this.copyErrors()).length > 0) return;
     const slug = this.copySlug().trim();
+    if (r.assignment) {
+      // An admin's share gives this computer the copy as a host: added, it serves the share's people from here, which
+      // the desktop confirms.
+      await this.confirmInDialog(this.copyDialog(), 'copy', { kind: 'copy-host', grant: r.id,
+        copy: { endpoint: slug, version: shown.version, hash: shown.hash } }, async () => {
+        this.toasts.show({
+          tone: 'success', title: `“${r.title}” is on this computer as ${slug}`,
+          body: `It serves the share’s people from here, with ${this.hostOf(r)}’s credentials, which you can’t see.`,
+        });
+        await this.reloadReceived();
+      });
+      return;
+    }
     await this.inDialog(this.copyDialog(), 'copy', async () => {
       const added = await this.api.addCopy(r.id, slug, shown.version, shown.hash);
       this.toasts.show({
@@ -3194,9 +3208,10 @@ export class TeamsPage {
         ...(transfers ? { transfers } : {}),
       };
       let selected: string | null = null;
-      if (this.adminHostPolicy() && (this.sendsCopy() || this.futureHosts())) {
+      // A share the admin manages lets its people in by itself, and gives its other hosts a copy: always confirmed.
+      if (managed) {
         if (!this.canConfirm()) {
-          this.dialogError.set('Confirm credential delivery to assigned hosts in the GateRook desktop app.');
+          this.dialogError.set('Confirm who this share lets in, and its hosts, in the GateRook desktop app.');
           return;
         }
         const result = await this.prompt({ kind: 'share-create-hosts', org: share.org, change: share });

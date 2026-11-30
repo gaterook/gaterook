@@ -140,7 +140,7 @@ public interface ExecContext {
    */
   default void clientLog(String level, String logger, JsonNode data) {}
 
-  /** HMAC-signed opaque handles (cursors of logs_tail, redis_scan): the agent can't forge them. */
+  /** Opaque handles (cursors of logs_tail, redis_scan), sealed with AES-256-GCM: the agent can't read or forge them. */
   interface HandleCodec {
     String seal(String purpose, JsonNode payload, Duration ttl);
 

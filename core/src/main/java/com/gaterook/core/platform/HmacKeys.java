@@ -26,7 +26,7 @@ public interface HmacKeys {
     ROW_MAC("row-mac/v1"),
     /** {@code requestState} of MRTR approval rounds (§5 step 11). */
     REQUEST_STATE("request-state/v1"),
-    /** Opaque cursors handed to agents ({@code ExecContext.handles()}). */
+    /** The AES-256-GCM key that seals the opaque cursors handed to agents ({@code ExecContext.handles()}). */
     HANDLES("handles/v1"),
     /** Unlinkable connector namespaces for work owned by an authenticated caller on a particular connection. */
     CONNECTOR_CALLER("connector-caller/v1"),

@@ -27,7 +27,7 @@ import { OsFileKey } from './os-file-key.ts';
 import { chooseDatabaseFile, chooseFile, choosePrivateKeyFile, chooseRepository, chooseVaultTokenFile, openClientConfig, openMcpb, reveal, type FilesOptions } from './files.ts';
 import { databaseKind } from './database-file-picker.ts';
 import { mcpSignInPage, signInEnded } from './mcp-sign-in.ts';
-import { VerificationGate, runTeamAction, teamSignInUrl } from './team-sign-in.ts';
+import { VerificationGate, runTeamAction, teamSignInUrl, type DetailedKind } from './team-sign-in.ts';
 import { isTrustedSender } from './ipc-guard.ts';
 import { IncomingConnections } from './incoming-connections.ts';
 import { GoogleSignIn } from './google-sign-in.ts';
@@ -59,6 +59,16 @@ const DEV_BUILD = typeof __GW_DEV_BUILD__ === 'boolean' ? __GW_DEV_BUILD__ : fal
 
 /** The Windows AppUserModelID: electron-builder's appId, so notifications belong to the installed app. */
 export const APP_ID = 'ai.msrv.gaterook.desktop';
+
+/** The title and message of main's dialog that shows a team action's detail before its prompt. */
+const REVIEWS: Readonly<Record<DetailedKind, readonly [string, string]>> = {
+  'share-audience': ['Change endpoint access', 'Review the affected participants'],
+  'share-create-hosts': ['Share an endpoint', 'Review who gets access and the hosts'],
+  'share-invite': ['Add people to a share', 'Review everyone it adds'],
+  'share-tools': ['Share more tools', 'Review everything it widens'],
+  'org-admit': ['Invite people', 'Review everyone it invites'],
+  'org-widen': ['Loosen a policy', 'Review every setting it loosens'],
+};
 
 export function main(): Desktop | null {
   const layout = resolveLayout({ devBuild: DEV_BUILD, packaged: app.isPackaged, appPath: app.getAppPath(),
@@ -863,10 +873,8 @@ export class Desktop {
     handle(IPC.teamAction, (action) =>
       runTeamAction(this.supervisor.endpoint(), (reason) => this.verification.verify(reason), action, undefined,
         async (detail, kind) => {
-          const audience = kind === 'share-audience';
-          const options = { type: 'question' as const, title: audience ? 'Change endpoint access' : 'Share credentials with hosts',
-            message: audience ? 'Review the affected participants' : 'Review the services and hosts',
-            detail, buttons: ['Cancel', 'Continue'], defaultId: 0, cancelId: 0 };
+          const [title, message] = REVIEWS[kind];
+          const options = { type: 'question' as const, title, message, detail, buttons: ['Cancel', 'Continue'], defaultId: 0, cancelId: 0 };
           const answer = this.window ? await dialog.showMessageBox(this.window.win, options) : await dialog.showMessageBox(options);
           return answer.response === 1;
         }));

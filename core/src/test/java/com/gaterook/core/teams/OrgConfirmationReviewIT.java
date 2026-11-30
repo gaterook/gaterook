@@ -9,10 +9,12 @@ import com.gaterook.teams.protocol.DeviceKey;
 import com.gaterook.teams.protocol.OrgEntry;
 import com.gaterook.teams.protocol.OrgLog;
 import com.gaterook.teams.protocol.OrgOperation;
+import com.gaterook.teams.protocol.OrgSigner;
 import com.gaterook.teams.protocol.OrgState;
 import com.gaterook.teams.protocol.TeamsJson;
 import com.gaterook.testfixtures.TestCore;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.node.ArrayNode;
@@ -20,9 +22,9 @@ import tools.jackson.databind.node.ObjectNode;
 
 /**
  * Review of the organization log's confirmed actions (spec §9.5, docs/teams.md §6 "Confirmed actions"): what the person
- * confirms in the desktop's prompt is what the core then signs. Each test plays a Team Service that doesn't follow
- * the protocol in one answer, and checks what the core signs after the person confirmed the core's own words. A core
- * that refuses the action instead passes.
+ * confirms in the desktop's prompt is what the core then signs. Each test plays a Team Service, or another admin's
+ * computer, that doesn't follow the protocol in one answer, and checks what the core signs after the person confirmed
+ * the core's own words. A core that refuses the action instead passes.
  */
 class OrgConfirmationReviewIT {
 
@@ -146,6 +148,66 @@ class OrgConfirmationReviewIT {
           .isEqualTo(OrgOperation.Op.ROOT_CHANGE);
       assertThat(signed == null ? lower.payload() : signed.payload()).isEqualTo(lower.payload());
     }
+  }
+
+  /**
+   * Finding: the computer asked to co-sign a change to the admins checked the signatures and the replay, and the
+   * added entry was the proposer's word. Another admin proposes a key of its own under Bob's account with a
+   * colleague's address: the co-signer names the person by the address the history holds for that account, verifies
+   * the added computer's certificate itself, as the proposing computer does, and signs nothing unless the certificate
+   * says every word of the entry. The entry of Bob's own computer it signs.
+   */
+  @Test
+  void coSigningAddsOnlyTheComputerWhoseCertificateSaysItsEntry() throws Exception {
+    try (TeamWorld world = new TeamWorld(); TestCore core = world.start("rv-root-add")) {
+      world.signIn(core, "alice");
+      String org = world.org;
+      DeviceKey bobs = DeviceKey.generate(world.random);
+      world.enroll(bobs, "bob");
+      // Two admins' computers sign a change of the admins: the test's admin and Alice's.
+      OrgSigner other = OrgSigner.of(world.rootKey);
+      world.logs.append(org, world.logs.sign(org, OrgOperation.Op.ROOT_CHANGE, rootChange(null), other));
+
+      DeviceKey own = DeviceKey.generate(world.random);
+      String forged = "pr_" + "f".repeat(22);
+      world.logs.org(org).proposals.put(forged, new CopyOnWriteArrayList<>(world.logs.sign(org,
+          OrgOperation.Op.ROOT_CHANGE, rootChange(OrgOperation.deviceSigner(own.publicKey(),
+              new OrgOperation.Account("test", "test:bob"), "carol@acme.test", "acme.test",
+              world.enrollHash(bobs.id()))), other)));
+      core.bean(OrgLogs.class).sync(org);
+      TeamActions actions = core.bean(TeamActions.class);
+      try {
+        run(actions, action("org-root", org, null, root("sign", null, null, forged)));
+      } catch (ProblemException refused) {
+        // Refusing to sign is what the rules ask.
+      }
+      assertThat(world.logs.state(org).roots()).doesNotContainKey(own.id());
+      assertThat(world.logs.org(org).proposals.get(forged)).as("signed by its proposer alone").hasSize(1);
+      Organizations alices = core.bean(Organizations.class);
+      assertThat(alices.proposals(org)).singleElement().satisfies(p -> assertThat(Organizations.words(alices.get(org),
+          p)).isEqualTo("make bob@acme.test an admin"));
+
+      String fair = "pr_" + "h".repeat(22);
+      world.logs.org(org).proposals.put(fair, new CopyOnWriteArrayList<>(world.logs.sign(org,
+          OrgOperation.Op.ROOT_CHANGE, rootChange(world.logs.rootEntry("bob", bobs.id())), other)));
+      TeamActions.Action signing = action("org-root", org, null, root("sign", null, null, fair));
+      TeamActions.Described prompt = actions.describe(signing);
+      assertThat(prompt.text()).isEqualTo("sign a change of “Acme” that another admin proposed: make bob@acme.test "
+          + "an admin");
+      actions.run(signing, prompt.confirmed());
+      assertThat(world.logs.state(org).roots()).containsKey(bobs.id());
+    }
+  }
+
+  /** A change to the admins that two of them sign: it adds {@code added}, or only sets that threshold. */
+  private static ObjectNode rootChange(ObjectNode added) {
+    ObjectNode change = TeamsJson.object().put("k", 2);
+    ArrayNode add = change.putArray("add");
+    if (added != null) {
+      add.add(added);
+    }
+    change.putArray("remove");
+    return change;
   }
 
   /**

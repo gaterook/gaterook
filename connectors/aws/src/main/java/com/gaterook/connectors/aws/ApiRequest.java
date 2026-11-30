@@ -65,19 +65,6 @@ record ApiRequest(String tool, String region, ApiModel model, ApiModel.Operation
     if (denial != null) {
       throw new Refusal(denial.rule(), denial.reason(), denial.hint());
     }
-    if (model.name.equals("cloudcontrol")) {
-      String type = args.path("parameters").path("TypeName").asString("");
-      boolean create = op.name().equals("CreateResource");
-      boolean delete = op.name().equals("DeleteResource");
-      if ((create || delete) && (type.equals("AWS::S3::Bucket") || type.equals("AWS::S3Express::DirectoryBucket")
-          || type.equals("AWS::S3Outposts::Bucket"))) {
-        throw new Refusal("scope_not_allowed", "Bucket creation and deletion are unavailable.", null);
-      }
-      if (delete && (type.equals("AWS::DynamoDB::Table") || type.equals("AWS::DynamoDB::GlobalTable"))) {
-        throw new Refusal("scope_not_allowed", "Table deletion requires a dev connection's selected test table.",
-            "Use dynamodb_delete_table.");
-      }
-    }
     ApiRules.Access access = ApiRules.access(model.name, op);
     if (tool.equals(READ) && access == ApiRules.Access.CHANGE) {
       throw new Refusal("change_tool", model.name + " " + op.name() + " changes something, so aws_api_read doesn't "
@@ -92,6 +79,20 @@ record ApiRequest(String tool, String region, ApiModel model, ApiModel.Operation
     }
     model.endpoint(op, region);
     ApiParams.Checked checked = ApiParams.check(model, op, args.get("parameters"), callId);
+    // Judged on the checked parameters: a member spelled in another case is renamed to the model's there.
+    if (model.name.equals("cloudcontrol")) {
+      String type = checked.parameters().path("TypeName").asString("");
+      boolean create = op.name().equals("CreateResource");
+      boolean delete = op.name().equals("DeleteResource");
+      if ((create || delete) && (type.equals("AWS::S3::Bucket") || type.equals("AWS::S3Express::DirectoryBucket")
+          || type.equals("AWS::S3Outposts::Bucket"))) {
+        throw new Refusal("scope_not_allowed", "Bucket creation and deletion are unavailable.", null);
+      }
+      if (delete && (type.equals("AWS::DynamoDB::Table") || type.equals("AWS::DynamoDB::GlobalTable"))) {
+        throw new Refusal("scope_not_allowed", "Table deletion requires a dev connection's selected test table.",
+            "Use dynamodb_delete_table.");
+      }
+    }
     for (String arn : checked.arns()) {
       String account = Settings.accountOf(arn);
       if (account != null && s.account() != null && !account.equals(s.account())) {

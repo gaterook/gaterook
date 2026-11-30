@@ -31,6 +31,7 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 @RegisterReflectionForBinding({Shares.Share.class, Shares.Grant.class, Shares.Request.class, Shares.Invitee.class,
     Shares.Offered.class, Shares.ToolAccess.class, Shares.WindowRequest.class, TeamActions.Action.class, TeamActions.OrgChange.class,
+    TeamActions.Copy.class,
     Distribution.Audience.class, Distribution.Participant.class, Shares.Create.class, Shares.Left.class,
     Shares.TransferPlan.class, Shares.TransferItem.class, SharesController.Planned.class,
     SharesController.Confirmed.class,
@@ -62,7 +63,10 @@ class SharesController {
     return shares.list();
   }
 
-  /** Offers an endpoint: nobody gets access before the person approves their request (through main). */
+  /**
+   * Offers an endpoint: nobody gets access before the person approves their request (through main). A share an
+   * administrator manages lets its people in by itself, so making one is main's ({@code share-create-hosts}).
+   */
   @PostMapping("/api/teams/shares")
   ResponseEntity<Shares.Share> create(@RequestBody Shares.Create r) {
     if (r == null) {

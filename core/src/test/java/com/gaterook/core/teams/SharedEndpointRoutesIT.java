@@ -72,10 +72,7 @@ class SharedEndpointRoutesIT {
       TestCore.await(() -> copies.list().stream().anyMatch(r -> copy.id().equals(r.id())
           && (r.copy() != null && r.copy().endpoint() != null || "ready".equals(r.state()))), "the assigned host's copy");
       var incoming = copies.list().stream().filter(r -> copy.id().equals(r.id())).findFirst().orElseThrow();
-      if (incoming.copy().endpoint() == null) {
-        var preview = copies.copyPreview(copy.id());
-        copies.addCopy(copy.id(), "host-data", preview.path("version").asLong(), preview.path("hash").asString());
-      }
+      if (incoming.copy().endpoint() == null) TeamFixtures.addHostCopy(bob, copy.id(), "host-data");
       var held = bob.bean(ShareStore.class).grant(copy.id()).orElseThrow();
       var hostEndpoint = copies.list().stream().filter(r -> copy.id().equals(r.id())).findFirst().orElseThrow().copy().endpoint();
       var child = bob.bean(Shares.class).publishAssignedRoute(hostEndpoint, world.org, root.id(), copy.id(),

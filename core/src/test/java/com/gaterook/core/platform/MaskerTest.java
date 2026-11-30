@@ -150,6 +150,21 @@ class MaskerTest {
   }
 
   @Test
+  void sealedHandlesStayIntactWhereverTheyAppear() {
+    SealedHandles handles = new SealedHandles(new RowMacTest.TestKeys("k"), JSON, java.time.Clock.systemUTC());
+    for (String payload : List.of("{\"v\":1}", "{\"v\":1,\"s\":\"" + "Zx8Qp3Lr7Vt2".repeat(40) + "\"}")) {
+      String sealed = handles.seal("logs.tail", JSON.readTree(payload), null);
+      for (String prefix : List.of("lc1.", "rgc.", "rsc.", "k8c.", "gc1.", "ac1.")) {
+        String handle = prefix + sealed;
+        String text = "{\"nextCursor\":\"" + handle + "\"} next: " + handle;
+        assertThat(masker.text(text, new Taint(), MaskPolicy.SECRETS_ONLY).text()).as(handle).isEqualTo(text);
+        JsonNode tree = JSON.createObjectNode().put("next", handle).put("nextCursor", handle);
+        assertThat(masker.tree(tree, new Taint(), MaskPolicy.SECRETS_ONLY).tree()).as(handle).isEqualTo(tree);
+      }
+    }
+  }
+
+  @Test
   void propertyNamesResourceLinksColumnsAndNumbersAreValuesToo() {
     String stored = "cnry-stored-Zx81QwPl";
     Taint taint = new Taint();

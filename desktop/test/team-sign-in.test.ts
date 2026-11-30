@@ -62,6 +62,13 @@ test('host creation binds only the selected services and roles, including explic
   assert.equal(teamAction({ ...action, change: { ...change, org: 'another' } }), null);
   assert.equal(teamAction({ ...action, change: { ...change, hostExchange: 'yes' } }), null);
   assert.equal(teamAction({ ...action, change: { ...change, tools: [{ connection: 'db', tool: 'query', ceiling: 'ALL' }] } }), null);
+  // Every share an administrator manages is made here, one that leaves approvals to its people too: the core refuses
+  // that for a copy and in production.
+  const self = { ...change, approvals: 'recipient', hostExchange: false, participants: [{ address: 'lee@company.example', role: 'host' }] };
+  assert.deepEqual(teamAction({ ...action, change: self }), { kind: 'share-create-hosts', org: ORG, create: self });
+  for (const approvals of ['nobody', undefined]) {
+    assert.equal(teamAction({ ...action, change: { ...change, approvals } }), null, String(approvals));
+  }
 });
 
 test('host creation returns only the created share ID for navigation', () => {
@@ -130,6 +137,21 @@ test('a team action keeps only the members its kind has, in the core’s shapes'
   assert.equal(teamAction('approve-request'), null);
   assert.equal(teamAction([{ kind: 'share-new-tools', share: SHARE }]), null);
   assert.equal(teamAction(null), null);
+});
+
+test('adding a copy this computer hosts reaches the core as its grant, the package looked at and an endpoint name', () => {
+  const GRANT = 'gr_' + 'C'.repeat(22);
+  const action = { kind: 'copy-host', grant: GRANT, copy: { endpoint: 'host-data', version: 3, hash: DIGEST } };
+  assert.deepEqual(teamAction({ ...action, title: 'Ignored', share: SHARE, copy: { ...action.copy, people: 9 } }), action);
+  assert.deepEqual(teamAction({ ...action, copy: { version: 0, hash: DIGEST, endpoint: null } }),
+    { kind: 'copy-host', grant: GRANT, copy: { version: 0, hash: DIGEST } });
+  for (const copy of [undefined, { ...action.copy, endpoint: 'Host Data' }, { ...action.copy, endpoint: 'host-' },
+    { ...action.copy, endpoint: 'x'.repeat(64) }, { ...action.copy, version: -1 }, { ...action.copy, version: 1.5 },
+    { ...action.copy, version: '3' }, { ...action.copy, hash: 'short' }, { ...action.copy, hash: undefined }]) {
+    assert.equal(teamAction({ ...action, copy }), null);
+  }
+  assert.equal(teamAction({ ...action, grant: 'gr_../x' }), null);
+  assert.equal(teamAction({ ...action, grant: SHARE }), null);
 });
 
 test('pending invitation memberships carry an exact team set and a signed directory version through IPC', () => {
@@ -376,6 +398,23 @@ test('editing the audience requires a review of the affected participants before
     return false;
   }), 'cancelled');
   assert.deepEqual(calls.map(c => c.path), ['/internal/teams/actions/description']);
+});
+
+test('what a prompt names only in part is shown whole before it, and only for the actions that widen by a list', async t => {
+  const detail = 'Everyone it invites: a@acme.example, b@acme.example, c@acme.example, d@acme.example.';
+  const { core, calls } = await fakeCore(t, { detail });
+  const lists = [{ kind: 'share-invite', share: SHARE, invitees: [{ address: 'a@acme.example', external: false }] },
+    { kind: 'share-tools', share: SHARE, tools: [{ connection: 'db', tool: 'query', ceiling: 'BYPASS' }] },
+    { kind: 'org-admit', org: ORG, change: { what: 'invite', addresses: ['a@acme.example'] } },
+    { kind: 'org-widen', org: ORG, change: { what: 'policy', policy: { sharing: { enabled: true } } } }];
+  for (const action of lists) {
+    const shown: string[] = [];
+    assert.equal(await runTeamAction(core, async () => assert.fail('Nothing is verified before the list was seen'), action,
+      1000, async (text, kind) => { shown.push(`${kind}: ${text}`); return false; }), 'cancelled');
+    assert.deepEqual(shown, [`${action.kind}: ${detail}`]);
+  }
+  assert.deepEqual(calls.map(c => c.path), lists.map(() => '/internal/teams/actions/description'));
+  await assert.rejects(runTeamAction(core, async () => true, approve, 1000, async () => true), /could not display/);
 });
 
 test('a required device comparison must be confirmed before the grant is approved', async (t) => {

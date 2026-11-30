@@ -285,9 +285,10 @@ public final class LocalBindings {
 
   /**
    * Credentials a connection gets from this computer as it runs: the Vault SSH CA with this computer's Vault token,
-   * Google's application default credentials, the Azure CLI's sign-in, a device sign-in in the browser.
+   * Google's application default credentials, the Azure CLI's sign-in, a device sign-in in the browser. The recipient
+   * of a copy asks the same of each connection it receives: there, it would sign in as the recipient's computer.
    */
-  private static void commandSignIns(JsonNode config, JsonNode schema, List<String> skips) {
+  public static void commandSignIns(JsonNode config, JsonNode schema, List<String> skips) {
     for (SchemaPointers.Located located : SchemaPointers.collect(schema, s -> s.path("enum").isArray())) {
       List<String> values = new ArrayList<>();
       located.schema().path("enum").forEach(v -> values.add(v.asString("")));

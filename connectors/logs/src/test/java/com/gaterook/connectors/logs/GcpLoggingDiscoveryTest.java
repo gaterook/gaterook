@@ -197,6 +197,29 @@ class GcpLoggingDiscoveryTest {
   }
 
   @Test
+  void valuesOfAFieldThatNamesASecretAreMaskedLikeSearchResults() throws Exception {
+    logging.put("/v2/entries:list", """
+        {"entries":[
+          {"insertId":"b1","logName":"projects/acme-prod/logs/stdout","timestamp":"2026-11-22T11:59:00Z",
+           "resource":{"type":"k8s_container","labels":{}},"jsonPayload":{"password":"hunter2-clear","level":"info"}},
+          {"insertId":"b2","logName":"projects/acme-prod/logs/stdout","timestamp":"2026-11-22T11:58:00Z",
+           "resource":{"type":"k8s_container","labels":{}},"jsonPayload":{"password":"swordfish-clear","level":"warn"}}
+        ]}""");
+    String window = "\"source\":\"projects/acme-prod\",\"from\":\"2026-11-22T11:00:00Z\","
+        + "\"to\":\"2026-11-22T12:00:00Z\"";
+
+    ToolResult all = OutputSchema.values(run(Configs.gcp(), "logs_field_values",
+        "{\"field\":\"jsonPayload.password\"," + window + "}", TestCtx.of()));
+    ToolResult level = OutputSchema.values(run(Configs.gcp(), "logs_field_values",
+        "{\"field\":\"jsonPayload.level\"," + window + "}", TestCtx.of()));
+
+    assertThat(all.structuredContent().toString() + all.content().getFirst().text()).doesNotContain("hunter2", "swordfish");
+    assertThat(all.structuredContent().path("values").toString()).contains("‹masked›");
+    assertThat(level.structuredContent().path("values").toString()).isEqualTo("[{\"value\":\"info\",\"count\":1},"
+        + "{\"value\":\"warn\",\"count\":1}]");
+  }
+
+  @Test
   void aFieldEveryEntryHasNeedsNoPresenceTestAndValuesAreSanitized() throws Exception {
     logging.put("/v2/entries:list", ENTRIES);
 

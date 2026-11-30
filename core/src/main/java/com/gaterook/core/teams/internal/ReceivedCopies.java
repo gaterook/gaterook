@@ -194,7 +194,7 @@ public class ReceivedCopies implements DisposableBean, com.gaterook.core.connect
     Map<String, Boolean> setup = new LinkedHashMap<>();
     com.gaterook.core.connections.ConnectionShares shares = connectionShares.getObject();
     content.path("connections").forEach(c -> {
-      reach.put(c.path("id").asString(""), reach(c.path("config")));
+      reach.put(c.path("id").asString(""), reach(settings(c)));
       // What only this computer's person can set (a trust decision, an omitted credential, a local file): the copy
       // makes the connection off with Setup required, and this version can't complete it for a copy.
       boolean local = false;
@@ -1003,14 +1003,14 @@ public class ReceivedCopies implements DisposableBean, com.gaterook.core.connect
 
   /**
    * The SHA-256 of what a package says about a connection apart from its credentials and its tools' modes: its type,
-   * environment, settings and templates, in a canonical form (keys sorted).
+   * environment, settings ({@link #settings}) and templates, in a canonical form (keys sorted).
    */
   static String settingsHash(JsonNode entry) {
     ObjectNode facts = JsonNodeFactory.instance.objectNode();
     if (entry != null) {
       facts.set("type", entry.path("type").deepCopy());
       facts.set("env", entry.path("env").deepCopy());
-      facts.set("config", entry.path("config").deepCopy());
+      facts.set("config", settings(entry).deepCopy());
       facts.set("templates", entry.path("templates").deepCopy());
       facts.set("omitted", entry.path("omittedSecretFields").deepCopy());
     }
@@ -1035,9 +1035,25 @@ public class ReceivedCopies implements DisposableBean, com.gaterook.core.connect
   }
 
   /**
-   * How far a connection reaches, as its settings name it: {@code this-computer} (loopback), {@code private-network}
-   * (a private, link-local or unqualified address), {@code ssh-tunnel} (through an SSH host), or {@code internet}. A
-   * copy runs from this computer's network, so the person sees where before adding it.
+   * A connection's settings as a copy reads them for its review and its versions: its config and, for a pasted
+   * kubeconfig, the cluster its context names, whose server, proxy and TLS checks the Kubernetes connector takes from
+   * that secret.
+   */
+  static JsonNode settings(JsonNode entry) {
+    JsonNode kubeconfig = entry.path("secrets").path("/kubeconfig");
+    JsonNode cluster = kubeconfig.isString() ? com.gaterook.core.connections.ConnectionAddresses.kubeconfigCluster(
+        kubeconfig.asString(), entry.path("config").path("context").asString(null)) : null;
+    if (cluster == null || !(entry.path("config") instanceof ObjectNode config)) {
+      return entry.path("config");
+    }
+    // Under the secret's pointer, which no setting of a connector is named like.
+    return config.deepCopy().set("/kubeconfig", cluster.deepCopy());
+  }
+
+  /**
+   * How far a connection reaches, as its {@link #settings} name it: {@code this-computer} (loopback),
+   * {@code private-network} (a private, link-local or unqualified address), {@code ssh-tunnel} (through an SSH host),
+   * or {@code internet}. A copy runs from this computer's network, so the person sees where before adding it.
    */
   static String reach(JsonNode config) {
     String reach = "internet";

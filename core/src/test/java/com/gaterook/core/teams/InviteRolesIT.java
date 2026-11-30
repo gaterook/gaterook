@@ -8,10 +8,16 @@ import com.gaterook.core.platform.IntegrityAlerts;
 import com.gaterook.core.platform.ProblemException;
 import com.gaterook.core.platform.SettingStore;
 import com.gaterook.core.teams.internal.InviteRoleStore;
+import com.gaterook.core.teams.internal.OrgLogs;
+import com.gaterook.teams.protocol.DeviceKey;
+import com.gaterook.teams.protocol.OrgOperation;
+import com.gaterook.teams.protocol.OrgSigner;
 import com.gaterook.teams.protocol.OrgState;
+import com.gaterook.teams.protocol.TeamsJson;
 import com.gaterook.testfixtures.TestCore;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * A role named with an invitation (docs/teams.md §6): the invitation's prompt says it, the inviting admin's computer
@@ -120,6 +126,41 @@ class InviteRolesIT {
       assertThat(alicesOrgs.history(org)).extracting(Organizations.HistoryEntry::op)
           .contains("member.invite", "member.add", "host.designate", "host.accept", "root.change");
       assertThat(world.problems).isEmpty();
+    }
+  }
+
+  /**
+   * The role goes to the person the invitation named. Another admin's computer may admit somebody else under the
+   * invited address, which the history takes on its signer's word: the inviting computer then finds a member admitted
+   * through its invitation, and gives the role only when the certificate of the computer they joined from vouches for
+   * that address.
+   */
+  @Test
+  void aRoleIsGivenOnlyToAComputerWhoseCertificateVouchesForTheInvitedAddress() throws Exception {
+    try (TeamWorld world = new TeamWorld(); TestCore core = world.start("invite-role-vouch")) {
+      // Alice administers the test's company beside the test's admin.
+      world.signIn(core, "alice");
+      world.joinOnSignIn = false;
+      String org = world.org;
+      run(core.bean(TeamActions.class), invite(org, "carol@acme.test", null, "admin"));
+      String invitation = world.logs.state(org).invitations().values().stream()
+          .filter(i -> i.address().equals("carol@acme.test")).findFirst().orElseThrow().id();
+
+      // The test's admin admits Mallory's computer, of the company's own domain, under Carol's address.
+      DeviceKey mallory = DeviceKey.generate(world.random);
+      world.enroll(mallory, "mallory");
+      ObjectNode add = TeamsJson.object().put("address", "carol@acme.test").put("external", false)
+          .put("organization", "acme.test").put("certificate", world.enrollHash(mallory.id()))
+          .put("invite", invitation);
+      add.set("account", OrgOperation.account("test", "test:mallory"));
+      add.set("device", OrgOperation.device(mallory.publicKey()));
+      world.logs.append(org, world.logs.sign(org, OrgOperation.Op.MEMBER_ADD, add, OrgSigner.of(world.rootKey)));
+
+      core.bean(OrgLogs.class).sync(org);
+      core.bean(InviteRoles.class).give(org);
+      Thread.sleep(1_000);
+      assertThat(world.logs.state(org).admin("test:mallory")).isFalse();
+      assertThat(world.logs.state(org).roots()).doesNotContainKey(mallory.id());
     }
   }
 

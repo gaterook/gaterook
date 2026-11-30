@@ -19,14 +19,15 @@ public final class ConnectionAddresses {
 
   /** Keys whose value names where a connection goes: one address, or a list of them. */
   private static final Set<String> ADDRESS_KEYS = Set.of("host", "hostname", "server", "address", "endpoint", "hosts",
-      "servers", "nodes", "brokers", "contactpoints", "bootstrapservers", "urls", "uris", "endpoints", "addresses");
+      "servers", "nodes", "brokers", "contactpoints", "bootstrapservers", "urls", "uris", "endpoints", "addresses",
+      "proxy");
 
   private ConnectionAddresses() {}
 
   /**
    * Whether a setting (its key in lower case, without {@code _} and {@code -}) names where a connection goes: a URL
-   * ({@code url}, {@code serverUrl}), a list of them ({@code baseUrls}), a host beside its port, an address or a
-   * connection string. An SSH {@code knownHosts} list holds the keys of hosts, not where it goes.
+   * ({@code url}, {@code serverUrl}), a list of them ({@code baseUrls}), a host beside its port, an address, a proxy
+   * it goes through or a connection string. An SSH {@code knownHosts} list holds the keys of hosts, not where it goes.
    */
   public static boolean addressKey(String key) {
     if (key.equals("knownhosts")) {
@@ -36,6 +37,14 @@ public final class ConnectionAddresses {
     return ADDRESS_KEYS.contains(key) || one.endsWith("url") || one.endsWith("uri") || one.endsWith("host")
         || key.endsWith("address") || key.endsWith("addresses") || key.endsWith("connectionstring")
         || key.equals("dsn");
+  }
+
+  /**
+   * The cluster that a pasted kubeconfig, a secret, names for context {@code context} (or its current one): where
+   * the Kubernetes connector goes and how it checks the server, as written; {@code null} when it names none.
+   */
+  public static JsonNode kubeconfigCluster(String kubeconfig, String context) {
+    return com.gaterook.core.connections.internal.KubeconfigCopies.cluster(kubeconfig, context);
   }
 
   /** Every address {@code config} names, at most 64, as written. */

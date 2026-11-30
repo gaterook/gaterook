@@ -172,18 +172,20 @@ class RedisConnectorTest {
   }
 
   @Test
-  void aCursorOfAnotherKeyOrConnectionIsDeniedBeforeItIsOpened() {
-    String cursor = Cursors.sealGet(TestCtx.of(), "c-cache/database/0", "cache:a".getBytes(java.nio.charset.StandardCharsets.UTF_8),
-        new Cursors.GetState("hash", "17"));
+  void classifyTakesASealedCursorOfItsToolAndExecuteChecksWhatItBelongsTo() {
+    byte[] key = "cache:a".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    String cursor = Cursors.sealGet(TestCtx.of(), "c-cache/database/0", key, new Cursors.GetState("hash", "17"));
     assertThat(connector.classify(Configs.call("redis_get", "{\"key\":\"cache:a\",\"cursor\":\"" + cursor + "\"}"),
         cfg(), Configs.policy(Env.DEV)).kind()).isEqualTo(Classification.Kind.READ);
-    Classification other = connector.classify(Configs.call("redis_get", "{\"key\":\"cache:b\",\"cursor\":\"" + cursor
-        + "\"}"), cfg(), Configs.policy(Env.DEV));
-    assertThat(other.ruleId()).isEqualTo("dev.redis.bad-cursor");
-    assertThat(other.reason()).isEqualTo(Cursors.OTHER_KEY);
-    ConnectionConfig elsewhere = Configs.redis("cache.dev.internal", 6379).id("c-other").build();
-    assertThat(connector.classify(Configs.call("redis_get", "{\"key\":\"cache:a\",\"cursor\":\"" + cursor + "\"}"),
-        elsewhere, Configs.policy(Env.DEV)).ruleId()).isEqualTo("dev.redis.bad-cursor");
+    assertThat(connector.classify(Configs.call("redis_scan", "{\"cursor\":\"" + cursor + "\"}"), cfg(),
+        Configs.policy(Env.DEV)).ruleId()).isEqualTo("dev.redis.bad-cursor");
+    // What a cursor belongs to is sealed: classify can't read it, execute opens it and refuses another key.
+    assertThat(connector.classify(Configs.call("redis_get", "{\"key\":\"cache:b\",\"cursor\":\"" + cursor + "\"}"),
+        cfg(), Configs.policy(Env.DEV)).kind()).isEqualTo(Classification.Kind.READ);
+    assertThatThrownBy(() -> Cursors.openGet(TestCtx.of(), cursor, "c-cache/database/0",
+        "cache:b".getBytes(java.nio.charset.StandardCharsets.UTF_8))).hasMessage(Cursors.OTHER_KEY);
+    assertThatThrownBy(() -> Cursors.openGet(TestCtx.of(), cursor, "c-other/database/0", key))
+        .hasMessage(Cursors.OTHER_KEY);
   }
 
   @Test

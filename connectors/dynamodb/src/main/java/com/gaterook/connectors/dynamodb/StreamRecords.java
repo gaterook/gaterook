@@ -21,7 +21,7 @@ final class StreamRecords {
       throw ConnectorException.badInput("Choose a shard from this table's stream.");
     }
     JsonNode description = api.call(c, "DescribeTable", F.objectNode().put("TableName", table),
-        c.settings().actionPolicy("DescribeTable", table), false).path("Table");
+        c.settings().readPolicy(), false).path("Table");
     String arn = description.path("LatestStreamArn").asString("");
     if (!table.equals(description.path("TableName").asString("")) || !c.settings().streamOf(arn, table)
         || !description.path("StreamSpecification").path("StreamEnabled").asBoolean(false)) {

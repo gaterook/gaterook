@@ -347,7 +347,7 @@ public interface ExecContext {
   default void progress(double progress, Double total, String message) {}
   default String clientLogLevel() { return null; }   // debug … emergency (RFC 5424), or null for none
   default void clientLog(String level, String logger, JsonNode data) {}
-  /** HMAC-signed opaque handles (cursors of logs_tail, redis_scan): the agent can't forge them. */
+  /** Opaque handles (cursors of logs_tail, redis_scan), sealed with AES-256-GCM: the agent can't read or forge them. */
   interface HandleCodec { String seal(String purpose, JsonNode payload, Duration ttl); Optional<JsonNode> open(String purpose, String handle); }
   /** Neutral types: the core implements it on EgressClients (OkHttp, connect-time address check), the host on EgressHttpClient. */
   interface Egress { EgressResponse send(EgressRequest request, long maxBytes) throws ConnectorException; }

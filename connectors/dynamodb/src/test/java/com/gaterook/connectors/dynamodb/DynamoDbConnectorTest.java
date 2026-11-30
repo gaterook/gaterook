@@ -243,6 +243,28 @@ class DynamoDbConnectorTest {
   }
 
   @Test
+  void describingATableBeforeAStreamReadOrAChangeSharesOneSessionPolicy() throws Exception {
+    // A policy that names the table would cost one AssumeRole and one STS client per table name an agent invents.
+    String arn = "arn:aws:dynamodb:eu-central-1:412398765012:table/orders/stream/2026-01-01T00:00:00.000";
+    handlers.put("DescribeTable", r -> json(200, "{\"Table\":{\"TableName\":\"orders\",\"TableStatus\":\"ACTIVE\","
+        + "\"TableId\":\"id\",\"LatestStreamArn\":\"" + arn + "\",\"StreamSpecification\":{\"StreamEnabled\":true}}}"));
+    handlers.put("GetShardIterator", r -> json(200, "{\"ShardIterator\":\"iterator\"}"));
+    handlers.put("GetRecords", r -> json(200, "{\"Records\":[]}"));
+    handlers.put("UpdateTimeToLive", r -> json(200, "{}"));
+    ConnectionConfig cfg = config(Env.DEV, true, "orders");
+    dynamo.execute(call(DynamoTools.STREAMS, "{\"table\":\"orders\",\"shard\":\"shard-1\"}"), cfg, secrets,
+        TestCtx.of());
+    dynamo.prepare(call(DynamoTools.TTL, "{\"table\":\"orders\",\"attribute\":\"expiresAt\",\"enabled\":true}"), cfg,
+        secrets, TestCtx.of());
+
+    // One AssumeRole, under the read policy: the second describe reuses the first one's session.
+    List<String> policies = to("AssumeRole").stream().map(DynamoDbConnectorTest::policyOf)
+        .filter(p -> p.contains("dynamodb:DescribeTable")).toList();
+    assertThat(policies).hasSize(1);
+    assertThat(policies.getFirst()).contains("dynamodb:DescribeTable", "dynamodb:Query", "dynamodb:ListTables");
+  }
+
+  @Test
   void streamDiscoveryAndReadingUseTheVisibleTablesCurrentStream() throws Exception {
     String arn = "arn:aws:dynamodb:eu-central-1:412398765012:table/orders/stream/2026-01-01T00:00:00.000";
     String describe = "{\"Table\":{\"TableName\":\"orders\",\"LatestStreamArn\":\"%s\",\"StreamSpecification\":{\"StreamEnabled\":true}}}";

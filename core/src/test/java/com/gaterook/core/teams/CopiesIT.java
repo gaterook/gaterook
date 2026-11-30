@@ -3,10 +3,13 @@ package com.gaterook.core.teams;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.gaterook.connector.api.Env;
 import com.gaterook.connector.api.ToolDefinition.Mode;
 import com.gaterook.core.connections.ConnectionConfigs;
 import com.gaterook.core.connections.ConnectionService;
+import com.gaterook.core.connections.SecretInput;
 import com.gaterook.core.connectors.TeamCopies;
+import com.gaterook.core.endpoints.EndpointConnections;
 import com.gaterook.core.endpoints.EndpointService;
 import com.gaterook.core.endpoints.EndpointShareService;
 import com.gaterook.core.platform.ProblemException;
@@ -30,6 +33,7 @@ import java.security.SecureRandom;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
@@ -152,6 +156,12 @@ class CopiesIT {
       assertThat(FakeConnectors.EXECUTIONS.get(before).connection()).isEqualTo(connection);
       assertThat(host.jdbc().queryForObject("select count(*) from tool_call where principal_kind = 'TEAM_PEER'",
           Integer.class)).isZero();
+      // Its settings are the source's: an agent that describes it learns neither them nor which credentials it holds.
+      PlaygroundService.CallResult described = bob.bean(PlaygroundService.class).call("alice-stage",
+          "describe_connection", TeamsJson.object().put("connection", connection), PlaygroundService.LEGACY);
+      assertThat(described.isError()).as(described.text()).isFalse();
+      assertThat(described.structured().has("settings")).isFalse();
+      assertThat(described.structured().has("credentials")).isFalse();
 
       // Shared objects: no duplicate, edit, delete, export, onward share or looser mode; a stricter one is fine.
       ConnectionService connections = bob.bean(ConnectionService.class);
@@ -366,6 +376,64 @@ class CopiesIT {
   }
 
   @Test
+  void theClusterAPastedKubeconfigNamesIsASettingOfTheCopy() throws Exception {
+    FakeDesktop.Air air = new FakeDesktop.Air();
+    try (TeamWorld world = new TeamWorld(); TestCore host = world.start("kube-host");
+        TestCore bob = world.start("kube-bob"); FakeDesktop hostDesktop = new FakeDesktop(host, air, 'A');
+        FakeDesktop bobDesktop = new FakeDesktop(bob, air, 'B')) {
+      hostDesktop.attached(host);
+      bobDesktop.attached(bob);
+      world.signIn(host, "alice");
+      // A cluster whose API server the pasted kubeconfig names on the computer that runs it.
+      host.bean(ConnectionService.class).create("dev-k8s", "kubefake", Env.DEV, TeamsJson.object()
+          .put("auth", "kubeconfig"), Map.of("/kubeconfig", SecretInput.local(kubeconfig("https://127.0.0.1:6443",
+              false, "token-1").toCharArray())), "test");
+      host.bean(EndpointService.class).create("kube-share", null, EndpointService.StartFrom.EMPTY, null);
+      host.bean(EndpointConnections.class).add("kube-share", "dev-k8s", null);
+      Shares.Share share = host.bean(Shares.class).create("kube-share", world.org, null, "Dev cluster", "copy",
+          List.of(new Shares.Invitee("bob@acme.test", false)), List.of(
+              new Shares.Offered("dev-k8s", "kube_get", "READ_ONLY")), null, "confirm", null, null);
+      world.signIn(bob, "bob");
+      TestCore.await(() -> host.bean(TeamEvents.class).connected() && bob.bean(TeamEvents.class).connected(),
+          "both realtime channels");
+      String request = TeamFixtures.accept(world, bob, "bob");
+      TeamFixtures.host(world, host, bob, "bob");
+      Shares.Grant grant = TeamFixtures.approve(host, share.id(), request);
+      ReceivedShares received = bob.bean(ReceivedShares.class);
+      TestCore.await(() -> received.list().stream().anyMatch(r -> r.id().equals(grant.id())
+          && "ready".equals(r.state())), "the package to arrive");
+
+      // The review reads how far it reaches from the kubeconfig: to the recipient's own computer.
+      assertThat(received.copyPreview(grant.id()).path("connections")).singleElement()
+          .satisfies(c -> assertThat(c.path("reach").asString()).isEqualTo("this-computer"));
+      String connection = add(received, grant.id(), "kube-copy").connections().getFirst();
+
+      // Another API server waits for review, as any other address does.
+      String secretId = host.bean(ConnectionConfigs.class).byName("dev-k8s").orElseThrow().secretIds()
+          .get("/kubeconfig");
+      SecretService hostSecrets = host.bean(SecretService.class);
+      hostSecrets.replace(secretId, kubeconfig("https://k8s.example.com:6443", false, "token-1").toCharArray(),
+          false, "move");
+      TestCore.await(() -> copy(received, grant).update(), "another server to wait for review");
+      assertThat(secret(bob, bob.bean(ConnectionConfigs.class).byName(connection).orElseThrow(), "/kubeconfig"))
+          .as("nothing applied by itself").contains("127.0.0.1");
+      update(received, grant);
+
+      // Certificate checks turned off wait too; a rotated token is taken at once.
+      hostSecrets.replace(secretId, kubeconfig("https://k8s.example.com:6443", true, "token-1").toCharArray(),
+          false, "insecure");
+      TestCore.await(() -> copy(received, grant).update(), "certificate checks turned off to wait for review");
+      String rotated = update(received, grant);
+      hostSecrets.replace(secretId, kubeconfig("https://k8s.example.com:6443", true, "token-2").toCharArray(),
+          false, "rotate");
+      TestCore.await(() -> String.valueOf(secret(bob, bob.bean(ConnectionConfigs.class).byName(rotated)
+          .orElseThrow(), "/kubeconfig")).contains("token-2"), "the rotated token to reach the copy");
+      assertThat(copy(received, grant).update()).as("nothing waits for review").isFalse();
+      assertThat(world.problems).isEmpty();
+    }
+  }
+
+  @Test
   void productionIsNeverCopied() throws Exception {
     try (TeamWorld world = new TeamWorld(); TestCore host = world.start("copy-prod")) {
       world.signIn(host, "alice");
@@ -388,10 +456,43 @@ class CopiesIT {
         .put("grant", grant).put("seq", seq).put("until", until.getEpochSecond()), iat, new SecureRandom()).jws();
   }
 
+  /** Applies the version of the copy of {@code grant} that waits for review, as the person does: its connection. */
+  private static String update(ReceivedShares received, Shares.Grant grant) {
+    TeamCopy.State waiting = copy(received, grant);
+    return received.updateCopy(grant.id(), waiting.version(), waiting.hash()).connections().getFirst();
+  }
+
+  /** The state of the copy of {@code grant} on the recipient's computer. */
+  private static TeamCopy.State copy(ReceivedShares received, Shares.Grant grant) {
+    return received.list().stream().filter(r -> r.id().equals(grant.id())).findFirst().orElseThrow().copy();
+  }
+
+  /** A pasted kubeconfig whose one context, dev, signs in to the API server {@code server} with {@code token}. */
+  private static String kubeconfig(String server, boolean insecure, String token) {
+    return """
+        apiVersion: v1
+        kind: Config
+        current-context: dev
+        clusters:
+        - name: dev
+          cluster: {server: "%s"%s}
+        contexts:
+        - name: dev
+          context: {cluster: dev, user: dev}
+        users:
+        - name: dev
+          user: {token: %s}
+        """.formatted(server, insecure ? ", insecure-skip-tls-verify: true" : "", token);
+  }
+
   private static String secret(TestCore core, ConnectionConfigs.Stored stored) {
+    return secret(core, stored, "/credentials/password");
+  }
+
+  private static String secret(TestCore core, ConnectionConfigs.Stored stored, String field) {
     Taint taint = new Taint();
     try (var resolver = core.bean(SecretService.class).resolver(SecretOwner.connection(stored.id()),
-        stored.secretIds().keySet(), taint); var s = resolver.secret("/credentials/password")) {
+        stored.secretIds().keySet(), taint); var s = resolver.secret(field)) {
       return s.unsafeString();
     } catch (Exception e) {
       return null;

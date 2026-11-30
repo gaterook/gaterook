@@ -134,6 +134,21 @@ public class FakeConnectors {
         .build(), false);
   }
 
+  /** Google Cloud as its connectors sign in: the Google sign-in of this computer (ADC) or a service account key. */
+  @Bean
+  Connector fakeGoogle() {
+    return new Fake(ConnectorManifest.builder("gcpfake", "1.0.0", ConnectorManifest.Kind.BUILT_IN).name("FakeGoogle")
+        .group("Cloud").description("Google Cloud for tests.").configSchema(read("""
+            {"type":"object","additionalProperties":false,"required":["credentials"],"properties":{
+             "credentials":{"type":"object","additionalProperties":false,"required":["source"],"properties":{
+               "source":{"enum":["adc","serviceAccountKey"]},
+               "serviceAccountKey":{"type":"string","writeOnly":true,"x-gateway-secret":"value"}}}}}"""))
+        .tools(List.of(ToolDefinition.builder("gcp_read").title("Read").description("Reads a resource.")
+            .inputSchema(input("name")).annotations(Annotations.read()).nature(Nature.READ)
+            .defaultMode(Mode.READ_ONLY, Mode.READ_ONLY).resultShape(ResultShape.TEXT).build()))
+        .build(), false);
+  }
+
   @Bean
   Connector fakeSsh() {
     return new Fake(ConnectorManifest.builder("sshfake", "1.0.0", ConnectorManifest.Kind.BUILT_IN).name("FakeSSH")
