@@ -87,31 +87,33 @@ class RedisDatabaseSelectionTest {
         .isInstanceOf(RedisSettings.InvalidSettingsException.class);
   }
 
+  /** The scope execute opens a cursor with: the connection and the call's database (RedisConnector.execute). */
   @Test
   void aPageCannotBeReusedInAnotherSelectedDatabase() throws Exception {
     ConnectionConfig cfg = Configs.redis("127.0.0.1", 1).databases(0, 2).build();
     RedisSettings settings = RedisSettings.parse(cfg);
-    String cursor = Cursors.sealGet(TestCtx.of(), settings.withDatabase(0).cursorScope(cfg.id()),
-        "a".getBytes(StandardCharsets.UTF_8), new Cursors.GetState("list", "1"));
+    byte[] key = "a".getBytes(StandardCharsets.UTF_8);
+    String cursor = Cursors.sealGet(TestCtx.of(), settings.withDatabase(0).cursorScope(cfg.id()), key,
+        new Cursors.GetState("list", "1"));
     try (RedisConnector connector = new RedisConnector()) {
-      assertThat(connector.classify(Configs.call("redis_get", "{\"key\":\"a\",\"database\":2,\"cursor\":\""
-          + cursor + "\"}"), cfg, Configs.policy(Env.DEV)).ruleId()).isEqualTo("dev.redis.bad-cursor");
       assertThat(connector.classify(Configs.call("redis_get", "{\"key\":\"a\",\"database\":0,\"cursor\":\""
           + cursor + "\"}"), cfg, Configs.policy(Env.DEV)).kind()).isEqualTo(Classification.Kind.READ);
     }
+    assertThatThrownBy(() -> Cursors.openGet(TestCtx.of(), cursor, settings.withDatabase(2).cursorScope(cfg.id()),
+        key)).hasMessage(Cursors.OTHER_KEY);
+    assertThat(Cursors.openGet(TestCtx.of(), cursor, settings.withDatabase(0).cursorScope(cfg.id()), key).position())
+        .isEqualTo("1");
   }
 
   @Test
   void legacyDatabaseChangesAlsoInvalidatePages() throws Exception {
     ConnectionConfig before = Configs.redis("127.0.0.1", 1).id("same-connection").database(0).build();
     ConnectionConfig after = Configs.redis("127.0.0.1", 1).id("same-connection").database(2).version(2).build();
-    RedisSettings settings = RedisSettings.parse(before);
-    String cursor = Cursors.sealGet(TestCtx.of(), settings.cursorScope(before.id()),
-        "a".getBytes(StandardCharsets.UTF_8), new Cursors.GetState("list", "1"));
-    try (RedisConnector connector = new RedisConnector()) {
-      assertThat(connector.classify(Configs.call("redis_get", "{\"key\":\"a\",\"cursor\":\"" + cursor + "\"}"),
-          after, Configs.policy(Env.DEV)).ruleId()).isEqualTo("dev.redis.bad-cursor");
-    }
+    byte[] key = "a".getBytes(StandardCharsets.UTF_8);
+    String cursor = Cursors.sealGet(TestCtx.of(), RedisSettings.parse(before).cursorScope(before.id()), key,
+        new Cursors.GetState("list", "1"));
+    assertThatThrownBy(() -> Cursors.openGet(TestCtx.of(), cursor, RedisSettings.parse(after).cursorScope(after.id()),
+        key)).hasMessage(Cursors.OTHER_KEY);
   }
 
   @Test

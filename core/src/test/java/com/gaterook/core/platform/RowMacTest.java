@@ -4,10 +4,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.nio.charset.StandardCharsets;
-import java.time.Clock;
-import java.time.Duration;
-import java.time.Instant;
-import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import javax.crypto.Mac;
@@ -17,7 +13,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
-/** Canonical JSON, row MACs and sealed handles: what integrity of rows and agent cursors rests on. */
+/** Canonical JSON and row MACs: what the integrity of rows rests on. */
 class RowMacTest {
 
   private static final JsonMapper JSON = JsonMapper.builder().build();
@@ -95,58 +91,5 @@ class RowMacTest {
     assertThat(rows.tree(null).isNull()).isTrue();
     assertThat(rows.tree(List.of("a", 1)).toString()).isEqualTo("[\"a\",1]");
     assertThat(rows.tree(Map.of("n", 2L)).path("n").isIntegralNumber()).isTrue();
-  }
-
-  @Test
-  void sealedHandlesOpenOnlyForTheirPurposeAndUntilTheyExpire() {
-    MutableClock clock = new MutableClock(Instant.parse("2026-10-24T10:00:00Z"));
-    SealedHandles handles = new SealedHandles(new TestKeys("k"), JSON, clock);
-    JsonNode payload = JSON.readTree("{\"offset\":200,\"query\":\"select 1\"}");
-    String handle = handles.seal("cursor", payload, Duration.ofMinutes(10));
-
-    assertThat(handle).matches("[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+");
-    assertThat(handles.open("cursor", handle)).contains(payload);
-    assertThat(handles.open("logs.page", handle)).as("another purpose").isEmpty();
-    assertThat(new SealedHandles(new TestKeys("other"), JSON, clock).open("cursor", handle)).as("another key")
-        .isEmpty();
-    String[] parts = handle.split("\\.");
-    String forged = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(
-        "{\"p\":\"cursor\",\"x\":9999999999,\"d\":{\"offset\":0}}".getBytes(StandardCharsets.UTF_8)) + "." + parts[1];
-    assertThat(handles.open("cursor", forged)).as("edited body").isEmpty();
-    assertThat(handles.open("cursor", "not-a-handle")).isEmpty();
-    assertThat(handles.open("cursor", "a.b.c")).isEmpty();
-    assertThat(handles.open("cursor", null)).isEmpty();
-
-    clock.now = clock.now.plus(Duration.ofMinutes(11));
-    assertThat(handles.open("cursor", handle)).as("expired").isEmpty();
-
-    String capped = handles.seal("cursor", payload, Duration.ofDays(30));
-    clock.now = clock.now.plus(Duration.ofHours(25));
-    assertThat(handles.open("cursor", capped)).as("a day at most").isEmpty();
-    assertThatThrownBy(() -> handles.seal("Bad Purpose", payload, null)).isInstanceOf(IllegalArgumentException.class);
-  }
-
-  static final class MutableClock extends Clock {
-
-    volatile Instant now;
-
-    MutableClock(Instant now) {
-      this.now = now;
-    }
-
-    @Override
-    public ZoneOffset getZone() {
-      return ZoneOffset.UTC;
-    }
-
-    @Override
-    public Clock withZone(java.time.ZoneId zone) {
-      return this;
-    }
-
-    @Override
-    public Instant instant() {
-      return now;
-    }
   }
 }

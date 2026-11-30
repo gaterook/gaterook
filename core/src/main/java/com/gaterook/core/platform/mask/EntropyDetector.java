@@ -59,10 +59,11 @@ public final class EntropyDetector {
   }
 
   /**
-   * The end of a gateway handle whose payload starts at {@code start}, or {@code -1}. A handle is one of
-   * {@link #HANDLE_PREFIXES} at a token boundary, a base64url JSON payload ({@code eyJ…}, so {@code -} and {@code _}
-   * belong to it) and optionally a dot and a base64url MAC. Masking it would break paging, and it carries no secret;
-   * a token that merely looks alike (a standard-Base64 {@code +}, {@code /} or {@code =} right after it) is not one.
+   * The end of a gateway handle whose header starts at {@code start}, or {@code -1}. A handle is one of
+   * {@link #HANDLE_PREFIXES} at a token boundary, a base64url JSON header ({@code eyJ…}, so {@code -} and {@code _}
+   * belong to it) and optionally a dot and the base64url sealed payload. Masking it would break paging, and nothing in
+   * it can be read; a token that merely looks alike (a standard-Base64 {@code +}, {@code /} or {@code =} right after
+   * it) is not one.
    */
   static int handleEnd(CharSequence text, int start) {
     if (start < 4 || !startsWith(text, start, "eyJ") || !handlePrefix(text, start - 4)) {

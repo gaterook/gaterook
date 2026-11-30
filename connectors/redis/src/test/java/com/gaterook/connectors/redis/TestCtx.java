@@ -4,10 +4,11 @@ import com.gaterook.connector.api.ConnectorException;
 import com.gaterook.connector.api.Env;
 import com.gaterook.connector.api.ExecContext;
 import com.gaterook.connector.api.Limits;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.security.GeneralSecurityException;
-import java.security.MessageDigest;
+import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -15,7 +16,8 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
-import javax.crypto.Mac;
+import javax.crypto.Cipher;
+import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -111,9 +113,14 @@ final class TestCtx implements ExecContext {
     };
   }
 
-  /** {@code base64url(JSON{p,x,d}).base64url(HMAC)} like the core's {@code SealedHandles}, under a test key. */
+  /**
+   * {@code base64url(JSON{p,x}).base64url(nonce, AES-GCM of the payload)} like the core's {@code SealedHandles}, under
+   * a test key: the header is the associated data, and nothing of the payload can be read without the key.
+   */
   static final class Handles implements HandleCodec {
-    private static final byte[] KEY = "redis-test-handle-key-0123456789".getBytes(StandardCharsets.UTF_8);
+    private static final SecretKeySpec KEY = new SecretKeySpec(
+        "redis-test-handle-key-0123456789".getBytes(StandardCharsets.UTF_8), "AES");
+    private static final SecureRandom RANDOM = new SecureRandom();
     private final Clock clock;
 
     Handles(Clock clock) {
@@ -122,13 +129,23 @@ final class TestCtx implements ExecContext {
 
     @Override
     public String seal(String purpose, JsonNode payload, Duration ttl) {
-      ObjectNode body = JsonNodeFactory.instance.objectNode();
-      body.put("p", purpose);
-      body.put("x", clock.instant().plus(ttl).getEpochSecond());
-      body.set("d", payload);
-      byte[] text = JSON.writeValueAsBytes(body);
-      return Base64.getUrlEncoder().withoutPadding().encodeToString(text) + "."
-          + Base64.getUrlEncoder().withoutPadding().encodeToString(mac(text));
+      ObjectNode header = JsonNodeFactory.instance.objectNode();
+      header.put("p", purpose);
+      header.put("x", clock.instant().plus(ttl).getEpochSecond());
+      byte[] head = JSON.writeValueAsBytes(header);
+      byte[] nonce = new byte[12];
+      RANDOM.nextBytes(nonce);
+      try {
+        Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+        c.init(Cipher.ENCRYPT_MODE, KEY, new GCMParameterSpec(128, nonce));
+        c.updateAAD(head);
+        byte[] ciphertext = c.doFinal(JSON.writeValueAsBytes(payload));
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(head) + "." + Base64.getUrlEncoder()
+            .withoutPadding().encodeToString(ByteBuffer.allocate(12 + ciphertext.length).put(nonce).put(ciphertext)
+                .array());
+      } catch (GeneralSecurityException e) {
+        throw new IllegalStateException(e);
+      }
     }
 
     @Override
@@ -138,28 +155,20 @@ final class TestCtx implements ExecContext {
         return Optional.empty();
       }
       try {
-        byte[] text = Base64.getUrlDecoder().decode(handle.substring(0, dot));
-        byte[] mac = Base64.getUrlDecoder().decode(handle.substring(dot + 1));
-        if (!MessageDigest.isEqual(mac, mac(text))) {
+        byte[] head = Base64.getUrlDecoder().decode(handle.substring(0, dot));
+        byte[] sealed = Base64.getUrlDecoder().decode(handle.substring(dot + 1));
+        Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+        c.init(Cipher.DECRYPT_MODE, KEY, new GCMParameterSpec(128, sealed, 0, 12));
+        c.updateAAD(head);
+        JsonNode payload = JSON.readTree(c.doFinal(sealed, 12, sealed.length - 12));
+        JsonNode header = JSON.readTree(head);
+        if (!purpose.equals(header.path("p").asString())
+            || header.path("x").asLong() < clock.instant().getEpochSecond()) {
           return Optional.empty();
         }
-        JsonNode body = JSON.readTree(text);
-        if (!purpose.equals(body.path("p").asString()) || body.path("x").asLong() < clock.instant().getEpochSecond()) {
-          return Optional.empty();
-        }
-        return Optional.of(body.path("d"));
-      } catch (IllegalArgumentException e) {
+        return Optional.of(payload);
+      } catch (IllegalArgumentException | GeneralSecurityException e) {
         return Optional.empty();
-      }
-    }
-
-    private static byte[] mac(byte[] text) {
-      try {
-        Mac m = Mac.getInstance("HmacSHA256");
-        m.init(new SecretKeySpec(KEY, "HmacSHA256"));
-        return m.doFinal(text);
-      } catch (GeneralSecurityException e) {
-        throw new IllegalStateException(e);
       }
     }
   }

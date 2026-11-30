@@ -17,7 +17,7 @@ import tools.jackson.databind.node.ObjectNode;
  * hosts. Secrets go through the {@link SecretCallbackRegistry}; handles through the core's {@link SealedHandles}; log
  * lines and stderr are masked by the {@link PluginLog}.
  *
- * <p>A plugin's handles are its own (review 2026-10-27): the core's HMAC key also seals the built-in connectors'
+ * <p>A plugin's handles are its own (review 2026-10-27): the core's handle key also seals the built-in connectors'
  * cursors ({@code redis.get}, {@code k8s-list}, {@code logs.tail} …), so a plugin naming the purpose itself could mint
  * a cursor a built-in tool would take as its own, or open one an agent passed it. A plugin's handle is sealed under
  * one purpose of its own ({@value #PURPOSE}) with the plugin, the call's connection and the plugin's purpose inside,

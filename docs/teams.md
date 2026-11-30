@@ -57,7 +57,7 @@ GateRook is a native public client of Google and Microsoft (RFC 8252): the syste
 
 ## 4. Device keys, certificates and pins
 
-Each home has one P-256 **device key**; its id is the RFC 7638 thumbprint. Its private half is sealed with AES-256-GCM under the master key's `team-seal` purpose key, bound to its table, row and column, and the row carries a row MAC. The device key, the identity provider's refresh token and the Team Service tokens are never part of a backup or an export: a restored home is a new device.
+Each home has one P-256 **device key**; its id is the RFC 7638 thumbprint. Its private half is sealed with AES-256-GCM under the master key's `team-seal` purpose key, bound to its table, row and column, and the row carries a row MAC. The device key, the identity provider's refresh token and the Team Service tokens are never part of a backup or an export: a restored home is a new device. Nor are the connections teammates shared with this home, a remote share's and a copy's (with its templates and secrets), or their places on endpoints; an approval asked on one of them keeps its record and the connection's name but no longer refers to it, so the backup passes the restore's reference check.
 
 A **device certificate** binds a key to a person:
 
