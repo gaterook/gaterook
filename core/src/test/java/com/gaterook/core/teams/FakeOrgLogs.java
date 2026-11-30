@@ -156,8 +156,13 @@ final class FakeOrgLogs {
     f.putArray("roots").add(rootEntry(sub, root.id()));
     f.putArray("sources").add(OrgOperation.source("test", "acme.test"));
     f.putObject("policy");
+    return found(root, f);
+  }
+
+  /** An organization whose genesis the computer of {@code creator} signs with {@code f}, its root entries as written. */
+  String found(DeviceKey creator, ObjectNode f) {
     ObjectNode payload = OrgOperation.payload(OrgOperation.Op.ORG_CREATE, null, -1, now(), f, random);
-    String genesis = OrgOperation.sign(OrgSigner.of(root), payload);
+    String genesis = OrgOperation.sign(OrgSigner.of(creator), payload);
     Org o = new Org(OrgIds.orgId(com.gaterook.teams.protocol.Jcs.bytes(payload)));
     OrgEntry entry = OrgEntry.next(null, now(), List.of(genesis));
     o.state = OrgLog.apply(null, entry).state();

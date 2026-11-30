@@ -204,8 +204,9 @@ public class Organizations {
    * from its root entries, and the company code.
    *
    * @param genesis  what {@link #follow} pins
-   * @param verified whether the admin's enrollment certificate verified with their identity provider's keys now;
-   *                 otherwise the address is what the organization's own signers wrote
+   * @param verified whether the enrollment certificate of every computer of the admin's in the root set verified now
+   *                 with their identity provider's keys and says the address and organization its entry states;
+   *                 otherwise both are what the organization's own signers wrote
    */
   public record FirstContact(String org, String kind, String name, String companyCode, String genesis,
       List<Admin> admins, int threshold, boolean recovery) {
@@ -618,11 +619,9 @@ public class Organizations {
     List<FirstContact.Admin> admins = new ArrayList<>();
     byAccount.forEach((key, devices) -> {
       OrgState.Signer first = devices.getFirst();
-      boolean verified = false;
-      for (OrgState.Signer d : devices) {
-        JsonNode cert = seen.certificates().get(d.certificate());
-        verified |= pins.vouchesForRoot(cert, d);
-      }
+      // Every entry of the account: one real computer's certificate mustn't vouch for another entry's words.
+      boolean verified = devices.stream().allMatch(d -> pins.vouchesForRoot(seen.certificates().get(d.certificate()),
+          d));
       admins.add(new FirstContact.Admin(first.address(), first.organization(), devices.size(), verified));
     });
     return new FirstContact(id, roots.kind(), roots.name(), roots.companyCode(), roots.genesis(), admins, roots.k(),

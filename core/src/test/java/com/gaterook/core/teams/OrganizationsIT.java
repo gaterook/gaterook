@@ -6,12 +6,20 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.gaterook.core.admin.AdminMvc;
 import com.gaterook.core.platform.LocalListener;
 import com.gaterook.core.platform.ProblemException;
+import com.gaterook.teams.protocol.DeviceKey;
+import com.gaterook.teams.protocol.OrgOperation;
 import com.gaterook.teams.protocol.OrgRecovery;
+import com.gaterook.teams.protocol.OrgSigner;
 import com.gaterook.teams.protocol.OrgState;
 import com.gaterook.teams.protocol.TeamsJson;
 import com.gaterook.testfixtures.TestCore;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * Organizations administered from the app (docs/teams.md §6, §11): every change is an operation this computer signs,
@@ -162,6 +170,48 @@ class OrganizationsIT {
       bobs.leave(org.id());
       assertThat(world.logs.state(org.id()).members()).containsOnlyKeys("test:alice");
     }
+  }
+
+  /**
+   * First contact marks an admin as vouched for by their identity provider only when the certificate of every computer
+   * of theirs in the root set says the address and the Workspace domain or tenant its entry states. Whoever makes an
+   * organization writes its first root entries: a first one with a colleague's address and Bob's own domain beside a
+   * real computer of theirs, or a real computer's entry with Bob's domain in place of its own.
+   */
+  @Test
+  void firstContactVouchesForAnAdminOnlyWhenEveryEntryOfTheirsVerifies() throws Exception {
+    try (TeamWorld world = new TeamWorld(); TestCore core = world.start("orgs-first-contact")) {
+      world.joinOnSignIn = false;
+      world.signIn(core, "bob");
+      DeviceKey mallorys = DeviceKey.generate(world.random);
+      world.enroll(mallorys, "mallory", "elsewhere.test");
+      ObjectNode real = world.logs.rootEntry("mallory", mallorys.id());
+      ObjectNode forged = OrgOperation.deviceSigner(DeviceKey.generate(world.random).publicKey(),
+          new OrgOperation.Account("test", "test:mallory"), "carol@acme.test", "acme.test",
+          real.get("certificate").stringValue());
+      Organizations bobs = core.bean(Organizations.class);
+      List<Boolean> vouched = new ArrayList<>();
+      for (List<ObjectNode> roots : List.of(List.of(forged, real), List.of(real.deepCopy().put("organization",
+          "acme.test")))) {
+        vouched.add(bobs.firstContact(group(world, mallorys, roots)).admins().getFirst().verified());
+      }
+      assertThat(vouched).as("a forged entry beside a real one; a real one naming Bob's domain")
+          .containsExactly(false, false);
+    }
+  }
+
+  /** A group whose genesis {@code creator}'s computer signs with {@code roots}, and that invites Bob. */
+  private static String group(TeamWorld world, DeviceKey creator, List<ObjectNode> roots) {
+    ObjectNode f = TeamsJson.object().put("kind", "group").put("name", "Acme").put("k", 1);
+    ArrayNode entries = f.putArray("roots");
+    roots.forEach(entries::add);
+    f.putArray("sources");
+    f.putObject("policy");
+    String org = world.logs.found(creator, f);
+    world.logs.append(org, world.logs.sign(org, OrgOperation.Op.MEMBER_INVITE, TeamsJson.object()
+        .put("address", "bob@acme.test").put("external", false)
+        .put("until", Instant.now().plus(Duration.ofDays(7)).getEpochSecond()), OrgSigner.of(creator)));
+    return org;
   }
 
   @Test
