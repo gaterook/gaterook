@@ -75,14 +75,18 @@ public class TeamPins {
     return verify(certificate, expected, false);
   }
 
-  /** Whether the enrollment certificate binds this exact signed root entry to the provider's account. */
+  /**
+   * Whether the enrollment certificate binds this exact signed root entry to the provider's account: its device,
+   * certificate, account, address and Workspace domain or Entra tenant.
+   */
   public boolean vouchesForRoot(tools.jackson.databind.JsonNode certificate, com.gaterook.teams.protocol.OrgState.Signer root) {
     if (certificate == null) return false;
     try {
       Pinned p = check(DeviceCertificates.Certificate.fromJson(certificate),
           DeviceCertificates.Expectation.of(com.gaterook.teams.protocol.Cic.Purpose.ENROLL));
       return p.deviceId().equals(root.id()) && p.certificateHash().equals(root.certificate())
-          && p.identity().accountKey().equals(root.account().key()) && p.identity().vouchesFor(root.address());
+          && p.identity().accountKey().equals(root.account().key()) && p.identity().vouchesFor(root.address())
+          && java.util.Objects.equals(root.organization(), p.identity().ownOrganization());
     } catch (RuntimeException e) {
       return false;
     }
