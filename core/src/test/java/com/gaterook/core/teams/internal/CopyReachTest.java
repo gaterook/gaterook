@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.gaterook.testfixtures.TestCore;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 /** How far a copy's connection reaches from the recipient's computer, read from its settings (docs/teams.md §8). */
 class CopyReachTest {
@@ -90,5 +92,34 @@ class CopyReachTest {
         + "\"keyspaces\":[\"local\",\"internal\"]}"))).isEqualTo("internet");
     assertThat(ReceivedCopies.reach(TestCore.json("{\"connection\":{\"host\":\"db.example.com\"},"
         + "\"sshTunnel\":{\"host\":\"bastion.example.com\"}}"))).isEqualTo("ssh-tunnel");
+  }
+
+  @Test
+  void theClusterThatAPastedKubeconfigNamesAndAProxy() {
+    assertThat(ReceivedCopies.reach(ReceivedCopies.settings(kube("https://127.0.0.1:6443", null))))
+        .isEqualTo("this-computer");
+    assertThat(ReceivedCopies.reach(ReceivedCopies.settings(kube("https://k8s.example.com:6443",
+        "http://10.0.0.8:3128")))).isEqualTo("private-network");
+    assertThat(ReceivedCopies.reach(ReceivedCopies.settings(kube("https://k8s.example.com:6443", null))))
+        .isEqualTo("internet");
+    assertThat(ReceivedCopies.reach(TestCore.json("{\"auth\":\"token\",\"server\":\"https://k8s.example.com\","
+        + "\"proxy\":\"http://127.0.0.1:3128\"}"))).isEqualTo("this-computer");
+  }
+
+  /** A Kubernetes connection whose pasted kubeconfig names a cluster at {@code server}. */
+  private static JsonNode kube(String server, String proxy) {
+    ObjectNode kubeconfig = TestCore.JSON.createObjectNode().put("current-context", "dev");
+    ObjectNode cluster = kubeconfig.putArray("clusters").addObject().put("name", "dev").putObject("cluster")
+        .put("server", server);
+    if (proxy != null) {
+      cluster.put("proxy-url", proxy);
+    }
+    kubeconfig.putArray("contexts").addObject().put("name", "dev").putObject("context").put("cluster", "dev")
+        .put("user", "dev");
+    kubeconfig.putArray("users").addObject().put("name", "dev").putObject("user").put("token", "token-7f3a");
+    ObjectNode entry = TestCore.JSON.createObjectNode();
+    entry.putObject("config").put("auth", "kubeconfig");
+    entry.putObject("secrets").put("/kubeconfig", kubeconfig.toString());
+    return entry;
   }
 }
