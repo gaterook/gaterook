@@ -156,8 +156,10 @@ class ConnectionsIT {
     assertThat(registry.types()).extracting(t -> t.id()).doesNotContain("impostorfake", "corenamefake");
     assertThat(registry.type("impostorfake")).isEmpty();
     assertThat(rows).extracting(r -> r.get("id")).doesNotContain("impostorfake", "corenamefake");
-    // The built-in fakes' tool families: SQL, SSH, HTTP, and the key-file and kubeconfig fakes of copies' transfers.
-    assertThat(registry.reservedPrefixes()).containsExactlyInAnyOrder("sql_", "ssh_", "http_", "key_", "kube_");
+    // The built-in fakes' tool families: SQL, SSH, HTTP, and the key-file, kubeconfig and Google sign-in fakes of
+    // copies' transfers.
+    assertThat(registry.reservedPrefixes()).containsExactlyInAnyOrder("sql_", "ssh_", "http_", "key_", "kube_",
+        "gcp_");
     assertThat(registry.isReserved("sql_drop_all")).isTrue();
     assertThat(registry.isReserved("http_post")).isTrue();
     assertThat(registry.isReserved("describe_connection")).isTrue();
