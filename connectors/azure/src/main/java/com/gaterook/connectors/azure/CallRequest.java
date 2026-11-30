@@ -139,7 +139,7 @@ record CallRequest(String tool, String method, ResourceIds.Parsed path, String r
     if (secret != null) {
       throw new Refusal("azure_secret_action", "The action " + secret + " returns keys, secrets or credentials, "
           + "which GateRook never hands to agents.", "Read the resource's properties with GET instead; a person "
-          + "uses the Azure portal for its keys.");
+          + "uses the Azure portal for its keys. App Configuration key-values go through azure_appconfig_read.");
     }
     checkPolicy(path, p);
     Kind kind = switch (method) {
@@ -199,10 +199,15 @@ record CallRequest(String tool, String method, ResourceIds.Parsed path, String r
     return null;
   }
 
-  /** {@code config/appsettings} and the other value-bearing App Service configuration a path ends at, or {@code null}. */
+  /** {@code config/appsettings} and the other value-bearing App Service configuration a path ends at, or an App Configuration {@code keyValues} path, or {@code null}. */
   static String valueConfig(ResourceIds.Parsed path) {
     List<String> segments = path.segments();
     int n = segments.size();
+    // Resource Manager answers key-values with properties.value in clear; azure_appconfig_read masks secrets.
+    if (path.namespaces().contains("microsoft.appconfiguration")
+        && segments.stream().anyMatch(sg -> sg.equalsIgnoreCase("keyValues"))) {
+      return "keyValues";
+    }
     if (n < 2 || !path.namespaces().contains("microsoft.web") || !segments.get(n - 2).equalsIgnoreCase("config")) {
       return null;
     }
