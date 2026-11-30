@@ -35,6 +35,24 @@ class ObjectsAndDiffTest {
   }
 
   @Test
+  void aSecretEmbeddedInACustomResourceIsMaskedToo() {
+    ObjectNode work = json("""
+        {"apiVersion":"work.open-cluster-management.io/v1","kind":"ManifestWork","metadata":{"name":"w"},
+         "spec":{"workload":{"manifests":[
+           {"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"c"},"data":{"k":"plain-value"}},
+           {"apiVersion":"v1","kind":"Secret","metadata":{"name":"db"},
+            "data":{"password":"Y25yeS1wbGFpbg=="},"stringData":{"token":"cnry-token"}}]}}}
+        """);
+
+    for (ObjectNode seen : List.of(ObjectNormalizer.forAgent(work), ObjectNormalizer.forDiff(work))) {
+      assertThat(seen.toString()).doesNotContain("cnry-", "Y25ye");
+      assertThat(seen.at("/spec/workload/manifests/1/data/password").asString()).isEqualTo("‹masked›");
+      assertThat(seen.at("/spec/workload/manifests/1/stringData/token").asString()).isEqualTo("‹masked›");
+      assertThat(seen.at("/spec/workload/manifests/0/data/k").asString()).isEqualTo("plain-value");
+    }
+  }
+
+  @Test
   void lastAppliedIsRemovedFromEveryKind() {
     ObjectNode cm = json("""
         {"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"c","annotations":{

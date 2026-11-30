@@ -46,10 +46,7 @@ final class ObjectNormalizer {
   static ObjectNode forDiff(JsonNode object) {
     ObjectNode o = ((ObjectNode) object).deepCopy();
     stripMetadata(o);
-    if (isSecret(o)) {
-      maskValues(o, "data");
-      maskValues(o, "stringData");
-    }
+    maskSecrets(o);
     return o;
   }
 
@@ -102,6 +99,19 @@ final class ObjectNormalizer {
       }
     } else if (node instanceof ArrayNode a) {
       a.forEach(ObjectNormalizer::maskEnv);
+    }
+  }
+
+  /** Masks the values of every Secret in the tree: a custom resource may embed whole manifests (ManifestWork). */
+  private static void maskSecrets(JsonNode node) {
+    if (node instanceof ObjectNode o) {
+      if (isSecret(o)) {
+        maskValues(o, "data");
+        maskValues(o, "stringData");
+      }
+      o.forEach(ObjectNormalizer::maskSecrets);
+    } else if (node instanceof ArrayNode a) {
+      a.forEach(ObjectNormalizer::maskSecrets);
     }
   }
 
