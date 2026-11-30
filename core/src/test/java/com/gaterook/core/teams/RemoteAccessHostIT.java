@@ -347,6 +347,50 @@ class RemoteAccessHostIT {
     }
   }
 
+  /**
+   * A teammate reads only what the share offers (§7): a tool its connector words for every SSH connection of the
+   * endpoint names the shared one alone, and server/discover carries nothing the host wrote for its own agents.
+   */
+  @Test
+  void aTeammateReadsNothingOfWhatTheShareLeavesOut() throws Exception {
+    try (TeamWorld world = new TeamWorld(); TestCore core = world.start("remote-own-words")) {
+      world.signIn(core, "alice");
+      core.connection("ssh-shared", "sshfake", Env.DEV, "shared.test");
+      core.connection("ssh-other", "sshfake", Env.DEV, "other.test");
+      EndpointService endpoints = core.bean(EndpointService.class);
+      endpoints.create("ops-share", null, EndpointService.StartFrom.EMPTY, null);
+      core.bean(EndpointConnections.class).add("ops-share", "ssh-shared", null);
+      core.bean(EndpointConnections.class).add("ops-share", "ssh-other", null);
+      endpoints.updateSettings("ops-share", new EndpointService.SettingsUpdate(null, null,
+          "Restart billing on ssh-other with its restart runbook.", null, null, null, null),
+          endpoints.get("ops-share").version(), "test");
+      EndpointSnapshot own = core.bean(EndpointSnapshotService.class).bySlug("ops-share").orElseThrow();
+      assertThat(own.pairs()).as("the host's own agents read ssh_run of ssh-shared worded for both")
+          .anySatisfy(p -> assertThat(p.connectionName() + " " + p.tool().name() + " " + p.tool().description())
+              .startsWith("ssh-shared ssh_run ").contains("ssh-other"));
+      Shares.Share share = core.bean(Shares.class).create("ops-share", world.org, null, "Ops", "remote",
+          List.of(new Shares.Invitee("bob@acme.test", false)), List.of(new Shares.Offered("ssh-shared", "ssh_run",
+              "READ_ONLY")), "anytime", "confirm", "host", null);
+      DeviceKey bob = DeviceKey.generate(world.random);
+      world.request(share.id(), bob, "bob", "req_bob000000022");
+      Shares.Grant grant = approve(core, share.id(), "req_bob000000022");
+      String hostDevice = core.bean(Teams.class).status().device().id();
+      PeerSession peer = connect(core, world, grant.id(), bob, hostDevice, world.deviceKeys.get(hostDevice),
+          "ps_session00000000000022");
+
+      JsonNode catalog = peer.request(TeamsJson.object().put("t", "catalog.get"), Duration.ofSeconds(10));
+      String listed = new String(B64.decode(catalog.get("body").asString(), 8 * 1024 * 1024, "body"),
+          java.nio.charset.StandardCharsets.UTF_8);
+      assertThat(listed).contains("ssh_run", "ssh-shared").doesNotContain("ssh-other");
+      assertThat(rpc(peer, "tools/list", TeamsJson.object()).toString()).contains("ssh_run")
+          .doesNotContain("ssh-other");
+      JsonNode discover = rpc(peer, "server/discover", TeamsJson.object());
+      assertThat(discover.path("response").path("result").path("instructions").asString()).as(discover.toString())
+          .contains("ops-share").doesNotContain("Restart billing");
+      assertThat(world.problems).isEmpty();
+    }
+  }
+
   @Test
   void onlyWhatThePersonConfirmedRuns() throws Exception {
     try (TeamWorld world = new TeamWorld(); TestCore core = world.start("remote-confirmed")) {
