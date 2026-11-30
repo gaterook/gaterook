@@ -2,6 +2,7 @@ package com.gaterook.connectors.sql;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
@@ -27,6 +28,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
@@ -353,6 +355,18 @@ class SqlObjectsTest {
         + "END")).isEqualTo("AFTER UPDATE OF total, note FOR EACH ROW");
     assertThat(SqliteCatalog.triggerTiming("CREATE TRIGGER t /* BEFORE */ delete ON o BEGIN SELECT 1; END"))
         .isEqualTo("BEFORE DELETE FOR EACH ROW");
+  }
+
+  @Test
+  void aLongUpdateOfListWithoutSpacesIsReadAtOnce() {
+    // The quoted name becomes a space in the scanned code, so the list never reaches ON; a run that accepts commas
+    // would backtrack through every way to split the names.
+    String names = String.join(",", IntStream.range(0, 40).mapToObj(i -> "c" + i).toList());
+    assertTimeoutPreemptively(Duration.ofSeconds(5), () ->
+        assertThat(SqliteCatalog.triggerTiming("CREATE TRIGGER t AFTER UPDATE OF " + names + " , \"q\" ON o BEGIN "
+            + "SELECT 1; END")).isNull());
+    assertThat(SqliteCatalog.triggerTiming("CREATE TRIGGER t AFTER UPDATE OF a,b , c ON o BEGIN SELECT 1; END"))
+        .isEqualTo("AFTER UPDATE OF a,b , c FOR EACH ROW");
   }
 
   @Test
