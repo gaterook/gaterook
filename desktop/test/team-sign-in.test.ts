@@ -62,6 +62,13 @@ test('host creation binds only the selected services and roles, including explic
   assert.equal(teamAction({ ...action, change: { ...change, org: 'another' } }), null);
   assert.equal(teamAction({ ...action, change: { ...change, hostExchange: 'yes' } }), null);
   assert.equal(teamAction({ ...action, change: { ...change, tools: [{ connection: 'db', tool: 'query', ceiling: 'ALL' }] } }), null);
+  // Every share an administrator manages is made here, one that leaves approvals to its people too: the core refuses
+  // that for a copy and in production.
+  const self = { ...change, approvals: 'recipient', hostExchange: false, participants: [{ address: 'lee@company.example', role: 'host' }] };
+  assert.deepEqual(teamAction({ ...action, change: self }), { kind: 'share-create-hosts', org: ORG, create: self });
+  for (const approvals of ['nobody', undefined]) {
+    assert.equal(teamAction({ ...action, change: { ...change, approvals } }), null, String(approvals));
+  }
 });
 
 test('host creation returns only the created share ID for navigation', () => {

@@ -261,7 +261,7 @@ public class Shares {
    * @param approvals {@code host} (the default) or {@code recipient}; a copy's calls are always approved on the
    *                  recipient's computer
    */
-  /** The renderer can invite people, but enabling credential exchange requires a native confirmation. */
+  /** The page's share: people it invites ask and are approved; a share an administrator manages is the desktop's. */
   public Share createFromRenderer(Create r, Instant expiry) {
     return create(r.endpoint(), r.org(), r.team(), r.title(), r.mode(), r.invitees(), r.tools(), r.access(),
         r.updates(), r.approvals(), expiry, r.audience(), r.participants(), r.hostExchange(), false, r.transfers());
@@ -343,7 +343,11 @@ public class Shares {
       List<Offered> offered, String access, String updates, String approvals, Instant expiry,
       Distribution.Audience audience, List<Distribution.Participant> participants, boolean hostExchange, boolean verifiedByDesktop,
       String transfers) {
-    if (!verifiedByDesktop && hostExchange) throw invalidRoster("Confirm host credential exchange in GateRook Desktop");
+    // Whom a managed share lets in by itself, and who gets its copy, is what the person confirms (share-create-hosts).
+    if (!verifiedByDesktop && (hostExchange || audience != null || participants != null)) {
+      throw ProblemException.unprocessable("Confirm in the desktop app", "Sharing with a company audience and its "
+          + "hosts needs your confirmation in the GateRook desktop app.", "/participants");
+    }
     if (audience == null && participants == null) {
       if (hostExchange) throw invalidRoster("Choose a signed audience before authorizing host exchange");
       return create(endpointSlug, org, team, title, mode, invitees, offered, access, updates, approvals, expiry,
@@ -361,7 +365,6 @@ public class Shares {
         var roster = plan.resolve(state, owner.accountKey(), clock.instant());
         String creator = state.members().get(owner.accountKey()).address();
         boolean copy = otherHosts(plan, creator);
-        if (copy && !verifiedByDesktop && state.adminsApproveHosts()) throw invalidRoster("Confirm host credential exchange in GateRook Desktop");
         if (copy && !"host".equals(plan.approvals())) {
           throw invalidRoster("A host running a sealed copy must approve calls that its tools hold for approval");
         }

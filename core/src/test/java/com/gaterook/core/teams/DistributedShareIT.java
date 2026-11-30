@@ -33,10 +33,10 @@ class DistributedShareIT {
       var tools = List.of(new Shares.Offered("dev-db", "sql_query", "READ_ONLY"));
       var unconfirmed = new Shares.Create("local-data", world.org, null, "Development", "remote", List.of(), tools,
           "anytime", "confirm", "host", null, people, roles, true);
-      assertThatThrownBy(() -> shares.createFromRenderer(unconfirmed, null)).hasMessageContaining("Desktop");
+      assertThatThrownBy(() -> shares.createFromRenderer(unconfirmed, null)).hasMessageContaining("desktop app");
       assertThatThrownBy(() -> shares.createFromRenderer(new Shares.Create("local-data", world.org, null, "Development", "remote",
           List.of(), tools, "anytime", "confirm", "host", null, people,
-          List.of(roles.getFirst(), new Distribution.Participant("bob@acme.test", "host")), false), null)).hasMessageContaining("Desktop");
+          List.of(roles.getFirst(), new Distribution.Participant("bob@acme.test", "host")), false), null)).hasMessageContaining("desktop app");
       var old = shares.create("local-data", world.org, null, "Development", "remote", List.of(), tools,
           "anytime", "confirm", "host", null, people, roles);
       var admin = bob.bean(ShareRoleRequests.class);
@@ -79,6 +79,36 @@ class DistributedShareIT {
         return "copy".equals(row.mode()) && body.has("hostAuthority") && !body.path("hostAuthority").has("donorGrant")
             && consent.id().equals(body.path("distribution").path("root").asString(""));
       });
+    }
+  }
+
+  @Test
+  void underTheDefaultPolicyOnlyTheDesktopsConfirmationMakesAManagedShare() throws Exception {
+    try (var world = new TeamWorld(); var alice = world.start("managed-owner"); var bob = world.start("managed-member")) {
+      world.signIn(alice, "alice");
+      world.signIn(bob, "bob");
+      alice.bean(OrgLogs.class).sync(world.org);
+      TeamFixtures.endpoint(alice, "local-data", "dev-db");
+      var shares = alice.bean(Shares.class);
+      var actions = alice.bean(TeamActions.class);
+      var people = new Distribution.Audience("people", List.of(), List.of("bob@acme.test"));
+      var tools = List.of(new Shares.Offered("dev-db", "sql_query", "READ_ONLY"));
+      var alone = List.of(new Distribution.Participant("alice@acme.test", "host"), new Distribution.Participant("bob@acme.test", "client"));
+      var hosted = List.of(new Distribution.Participant("alice@acme.test", "host"), new Distribution.Participant("bob@acme.test", "host"));
+      for (var roles : List.of(alone, hosted)) {
+        var create = new Shares.Create("local-data", world.org, null, "Development", "remote", List.of(), tools,
+            "anytime", "confirm", "host", null, people, roles, false);
+        // The page's route lets nobody in by itself and sends no copy: the people the share lets in, and its hosts,
+        // are the desktop's confirmed action, whoever the company lets approve new hosts.
+        int before = shares.list().size();
+        assertThatThrownBy(() -> shares.createFromRenderer(create, null)).hasMessageContaining("desktop app");
+        assertThat(shares.list()).hasSize(before);
+        var confirm = new TeamActions.Action("share-create-hosts", null, null, world.org, null, null, null, null,
+            null, null, null, null, null, create);
+        var made = (Shares.Share) actions.run(confirm, actions.describe(confirm).confirmed());
+        assertThat(made.audience()).isEqualTo(people);
+        assertThat(made.mode()).isEqualTo(roles == alone ? "remote" : "copy");
+      }
     }
   }
 
