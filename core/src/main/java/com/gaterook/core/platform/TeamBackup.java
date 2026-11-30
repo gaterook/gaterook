@@ -92,6 +92,9 @@ public final class TeamBackup {
       try (Statement sql = working.createStatement()) {
         sql.execute("PRAGMA trusted_schema=OFF");
         sql.execute("PRAGMA secure_delete=ON");
+        // Off on a bare connection: the deletes must also clear what refers to a removed connection (an approval's
+        // connection_id), or the restore's foreign_key_check refuses the backup.
+        sql.execute("PRAGMA foreign_keys=ON");
         working.setAutoCommit(false);
         removeTeamDevice(working);
         working.commit();
