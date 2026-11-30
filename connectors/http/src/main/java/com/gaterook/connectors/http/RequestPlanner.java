@@ -363,10 +363,19 @@ final class RequestPlanner {
   /**
    * Whether a GET or HEAD goes to a path the connection marked as changing state, in any spelling a server routes
    * there: as written, without empty segments and {@code ;parameters}, and in any case (some servers match paths
-   * without it). Broader is the safe side here: such a GET asks a person first.
+   * without it). Broader is the safe side here: such a GET asks a person first. On a SigV4 connection a GET with an
+   * {@code Action} query parameter, in any case, counts too.
    */
   static boolean mutatingGet(PlannedRequest r, HttpSettings s) {
-    if (!r.readMethod() || s.mutatingGetPaths().isEmpty()) {
+    if (!r.readMethod()) {
+      return false;
+    }
+    // AWS Query-protocol services run any operation sent as a GET with Action in the query, so a person decides.
+    if (s.auth().type() == HttpSettings.AuthType.SIGV4
+        && r.url().queryParameterNames().stream().anyMatch(n -> n.equalsIgnoreCase("Action"))) {
+      return true;
+    }
+    if (s.mutatingGetPaths().isEmpty()) {
       return false;
     }
     List<String> globs = s.mutatingGetPaths().stream().map(g -> g.toLowerCase(Locale.ROOT)).toList();

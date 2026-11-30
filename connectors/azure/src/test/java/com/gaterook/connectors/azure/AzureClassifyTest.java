@@ -119,6 +119,20 @@ class AzureClassifyTest {
     }
   }
 
+  @ParameterizedTest
+  @CsvSource({
+      "/resourceGroups/rg/providers/Microsoft.AppConfiguration/configurationStores/cs/keyValues",
+      "/resourceGroups/rg/providers/Microsoft.AppConfiguration/configurationStores/cs/keyValues/dbpassword",
+      "/resourceGroups/rg/providers/microsoft.appconfiguration/configurationStores/cs/KEYVALUES/k"})
+  void appConfigurationKeyValuesAreNotReadThroughResourceManager(String suffix) {
+    Classification c = call(CallRequest.READ, "GET", "/subscriptions/" + SUB + suffix, "");
+    assertThat(c.kind()).isEqualTo(Classification.Kind.DENY);
+    assertThat(c.ruleId()).isEqualTo("stage.cloud.azure_secret_action");
+    assertThat(call(CallRequest.READ, "GET", "/subscriptions/" + SUB
+        + "/resourceGroups/rg/providers/Microsoft.AppConfiguration/configurationStores/cs", "").kind())
+        .isEqualTo(Classification.Kind.READ);
+  }
+
   @Test
   void eachApiToolRefusesTheOthersRequests() {
     Classification restart = call(CallRequest.READ, "POST", SITE + "/restart", "");
