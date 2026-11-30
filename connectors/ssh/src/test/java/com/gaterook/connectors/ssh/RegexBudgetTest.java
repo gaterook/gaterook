@@ -75,7 +75,11 @@ class RegexBudgetTest {
       "((x{100}){100}){100}",
       "(?:(?:x{30}){30}){30}",
       "(x{1000})(x{1000})(x{1000})(x{1000})(x{1000})(x{1000})(x{1000})(x{1000})(x{1000})(x{1000})(x{1000})",
-      "((((((((((x{1000}){1000}){1000}){1000}){1000}){1000}){1000}){1000}){1000}){1000})"})
+      "((((((((((x{1000}){1000}){1000}){1000}){1000}){1000}){1000}){1000}){1000}){1000})",
+      // An empty group still costs an instruction per copy in RE2/J.
+      "(?:(?:(?:){1000}){1000}){1000}",
+      "(?:(?:(?i){1000}){1000}){1000}",
+      "(?:(?:\\Q\\E{1000}){1000}){1000}"})
   void countsInsideCountsAreRefusedBeforeTheyAreExpanded(String expression) {
     assertThatThrownBy(() -> RegexBudget.check(expression)).as(expression).isInstanceOf(ConnectorException.class)
         .hasMessageContaining("too large once its repetitions are expanded");

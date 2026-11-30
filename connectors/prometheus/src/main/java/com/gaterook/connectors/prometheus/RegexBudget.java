@@ -124,13 +124,15 @@ final class RegexBudget {
             i = repeat[2];
             int min = repeat[0];
             int max = repeat[1];
+            // An empty group repeated still costs an instruction per copy in RE2/J.
+            long unit = Math.max(last, 1);
             long grown;
             if (max < 0) {
               // x{n,}: n copies, the last one repeated.
-              grown = add(multiply(last, Math.max(min, 1)), 1);
+              grown = add(multiply(unit, Math.max(min, 1)), 1);
             } else {
               // x{n,m}: m copies, m - n of them optional.
-              grown = add(multiply(last, max), max - min);
+              grown = add(multiply(unit, max), max - min);
             }
             sum = add(sum - last, grown);
             last = grown;
