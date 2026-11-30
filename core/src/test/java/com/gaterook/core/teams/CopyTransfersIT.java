@@ -18,15 +18,25 @@ import com.gaterook.core.platform.Taint;
 import com.gaterook.core.secrets.SecretOwner;
 import com.gaterook.core.secrets.SecretService;
 import com.gaterook.core.teams.internal.CopyPackages;
+import com.gaterook.core.teams.internal.CopyStore;
+import com.gaterook.core.teams.internal.OrgLogs;
 import com.gaterook.core.teams.internal.RestrictedEndpoints;
 import com.gaterook.core.teams.internal.ShareStore;
+import com.gaterook.core.teams.internal.TeamAccounts;
 import com.gaterook.core.teams.internal.TeamEvents;
+import com.gaterook.teams.protocol.B64;
+import com.gaterook.teams.protocol.Distribution;
+import com.gaterook.teams.protocol.Hashes;
 import com.gaterook.teams.protocol.ProtocolException;
+import com.gaterook.teams.protocol.Statements;
 import com.gaterook.teams.protocol.TeamsJson;
 import com.gaterook.testfixtures.TestCore;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.SecureRandom;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -40,8 +50,9 @@ import tools.jackson.databind.node.ObjectNode;
  * only with the plan they saw. The key arrives working, kept in the recipient's GateRook as a stored secret with the
  * sharer's host-key pin; the program's connection never goes, and stays out of the share whatever changes later. The
  * key's text is nowhere but in the sealed package: not in what the pages, the prompt, the Team Service, the
- * transport, the recipient's review or the logs see; and a package that was tampered with, or that names a file of the
- * recipient's computer, is refused.
+ * transport, the recipient's review or the logs see; and a package that was tampered with, that names a file of the
+ * recipient's computer or that signs in as that computer, is refused. A host added after sharing gets no connection
+ * that signs in as the sharer's computer.
  */
 class CopyTransfersIT {
 
@@ -204,6 +215,30 @@ class CopyTransfersIT {
       assertThatThrownBy(() -> bob.bean(EndpointShareService.class).previewCopy(content))
           .isInstanceOf(ProblemException.class).hasMessageContaining("local files");
 
+      // A connection that would sign in as the computer that takes it is refused before the package is kept, though
+      // the source's device signed it: Vault SSH certificates of a store there, the Google sign-in of that computer.
+      ObjectNode vault = (ObjectNode) CopyPackages.content(built.bytes()).deepCopy();
+      ObjectNode vaultSsh = (ObjectNode) vault.path("connections").get(0);
+      ((ObjectNode) vaultSsh.path("config").path("credentials")).removeAll().put("method", "vaultSshCa");
+      ((ObjectNode) vaultSsh.path("secrets")).removeAll();
+      var vaultPackage = signed(host, built, vault);
+      assertThatThrownBy(() -> bob.bean(CopyPackages.class).verify(bobGrant, vaultPackage.getKey(),
+          vaultPackage.getValue())).isInstanceOf(ProtocolException.class)
+          .hasMessageContaining("SSH certificates that Vault issues to this computer");
+      ObjectNode google = (ObjectNode) CopyPackages.content(built.bytes()).deepCopy();
+      ObjectNode adc = (ObjectNode) google.path("connections").get(0);
+      adc.put("id", "gcp-dev").put("name", "gcp-dev").put("type", "gcpfake");
+      adc.putObject("config").putObject("credentials").put("source", "adc");
+      ((ObjectNode) adc.path("secrets")).removeAll();
+      var googlePackage = signed(host, built, google);
+      assertThatThrownBy(() -> bob.bean(CopyPackages.class).verify(bobGrant, googlePackage.getKey(),
+          googlePackage.getValue())).isInstanceOf(ProtocolException.class)
+          .hasMessageContaining("the Google sign-in of this computer");
+      // One kept from before is refused when it is added; a share file with it is reviewed as before.
+      assertThatThrownBy(() -> bob.bean(EndpointShareService.class).importCopy(google, List.of("gcp-dev"), "gcp-copy",
+          "test")).isInstanceOf(ProblemException.class).hasMessageContaining("the Google sign-in of this computer");
+      assertThat(bob.bean(EndpointShareService.class).preview(google).path("connections")).hasSize(1);
+
       // Left out stays left out: no tool of it can be shared, even once it could go as it is now.
       assertThatThrownBy(() -> shares.toolChange(share.id(), List.of(new Shares.Offered("gke-dev", "kube_get",
           "READ_ONLY")))).isInstanceOf(ProblemException.class).hasMessageContaining("was left out of");
@@ -235,6 +270,63 @@ class CopyTransfersIT {
     } finally {
       root.detachAppender(logs);
     }
+  }
+
+  @Test
+  void aHostAddedAfterSharingGetsNoConnectionThatSignsInAsTheSharersComputer() throws Exception {
+    FakeDesktop.Air air = new FakeDesktop.Air();
+    try (TeamWorld world = new TeamWorld(); TestCore alice = world.start("later-owner");
+        TestCore bob = world.start("later-host"); FakeDesktop a = new FakeDesktop(alice, air, 'A');
+        FakeDesktop b = new FakeDesktop(bob, air, 'B')) {
+      a.attached(alice);
+      b.attached(bob);
+      world.signIn(alice, "alice");
+      world.signIn(bob, "bob");
+      world.makeClient("bob");
+      for (TestCore home : List.of(alice, bob)) {
+        home.bean(OrgLogs.class).sync(world.org);
+      }
+      // A database, and Google Cloud on the Google sign-in of Alice's computer.
+      TeamFixtures.endpoint(alice, "local-data", "dev-db");
+      ObjectNode google = TeamsJson.object();
+      google.putObject("credentials").put("source", "adc");
+      alice.bean(ConnectionService.class).create("dev-gcp", "gcpfake", Env.DEV, google, Map.of(), "test");
+      alice.bean(EndpointConnections.class).add("local-data", "dev-gcp", null);
+      Shares shares = alice.bean(Shares.class);
+      Shares.Share root = shares.create("local-data", world.org, null, "Development", "remote", List.of(),
+          List.of(new Shares.Offered("dev-db", "sql_query", "READ_ONLY"),
+              new Shares.Offered("dev-gcp", "gcp_read", "READ_ONLY")), "anytime", "confirm", "host", null,
+          new Distribution.Audience("people", List.of(), List.of("bob@acme.test")),
+          List.of(new Distribution.Participant("alice@acme.test", "host"),
+              new Distribution.Participant("bob@acme.test", "client")));
+
+      // Bob becomes a host later: the share moves its connections now, by no plan anybody confirmed.
+      Shares.Share promoted = shares.participant(root.id(), "bob@acme.test", "host", root.revision());
+      assertThat(promoted.mode()).isEqualTo("copy");
+      assertThat(promoted.leftOut()).containsExactly(new Shares.Left("dev-gcp",
+          "it uses the Google sign-in of this computer (gcloud auth application-default login)"));
+      Shares.Grant grant = TeamFixtures.approve(alice, root.id(), TeamFixtures.accept(world, bob, "bob"));
+      CopyStore copies = bob.bean(CopyStore.class);
+      TestCore.await(() -> copies.copy(grant.id()).isPresent(), "the host's package");
+      assertThat(CopyPackages.content(copies.open(copies.copy(grant.id()).orElseThrow())).path("connections"))
+          .extracting(c -> c.path("name").asString()).containsExactly("dev-db");
+    }
+  }
+
+  /** {@code built} with {@code content} in its place, signed again by the device of {@code source}. */
+  private static Map.Entry<Statements.Statement, byte[]> signed(TestCore source, CopyPackages.Built built,
+      JsonNode content) {
+    ObjectNode wrapper = (ObjectNode) TeamsJson.MAPPER.readTree(built.bytes());
+    wrapper.set("content", content);
+    byte[] bytes = TeamsJson.MAPPER.writeValueAsBytes(wrapper);
+    ObjectNode body = TeamsJson.object();
+    for (String member : List.of("share", "grant", "version")) {
+      body.set(member, built.statement().payload().get(member));
+    }
+    body.put("hash", B64.encode(Hashes.sha256(bytes))).put("size", bytes.length);
+    return Map.entry(Statements.sign(source.bean(TeamAccounts.class).key(), Statements.Type.PACKAGE,
+        built.statement().org(), built.statement().team(), body, Instant.now().truncatedTo(ChronoUnit.SECONDS),
+        new SecureRandom()), bytes);
   }
 
   private static String secret(TestCore core, ConnectionConfigs.Stored stored, String field) {

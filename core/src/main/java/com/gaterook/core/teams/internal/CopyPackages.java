@@ -251,13 +251,29 @@ public class CopyPackages {
     }
     // Only what an import can make on another computer: an external MCP server, whose setup is that computer's
     // own, isn't copied (its tools stay with remote access).
-    List<String> names = restricted.connections().stream().filter(w -> connectionShares.getObject()
-        .supported(w.config().type())).map(w -> w.config().name()).toList();
-    if (names.isEmpty()) {
+    List<EndpointSnapshot.Wired> copied = restricted.connections().stream().filter(w -> connectionShares.getObject()
+        .supported(w.config().type())).toList();
+    if (copied.isEmpty()) {
       throw new IllegalStateException("None of the shared connections can be copied");
     }
-    if (assigned && names.size() != restricted.connections().size()) {
+    if (assigned && copied.size() != restricted.connections().size()) {
       throw new IllegalStateException("A selected service cannot be run on another computer");
+    }
+    // Nor one that can't go at all, such as one on a sign-in of this computer: a share made before what goes was
+    // confirmed, or that took a host later, leaves it out as a confirmed one does.
+    Map<String, String> left = new java.util.LinkedHashMap<>();
+    List<String> names = new java.util.ArrayList<>();
+    for (EndpointSnapshot.Wired w : copied) {
+      String skip = portability.getObject().assess(w.config().id()).skip();
+      if (skip == null) {
+        names.add(w.config().name());
+      } else {
+        left.put(w.config().name(), skip);
+      }
+    }
+    leftOut.put(share.id(), java.util.Collections.unmodifiableMap(left));
+    if (names.isEmpty()) {
+      throw new IllegalStateException("None of the shared connections can go with the copy now");
     }
     ObjectNode content = assigned ? shareService.getObject().forAssignedHost(endpoint.slug(), names)
         : shareService.getObject().export(endpoint.slug(), names, true, false);
@@ -340,6 +356,11 @@ public class CopyPackages {
     for (JsonNode entry : content.path("connections")) {
       if (!grant.env().equals(entry.path("env").asString(""))) {
         throw new ProtocolException("wrong-context", "A connection of the package is of another environment");
+      }
+      // A copy runs with what its source sent, never with a sign-in of the computer that holds it.
+      String signIn = connectionShares.getObject().signsInHere(entry).orElse(null);
+      if (signIn != null) {
+        throw new ProtocolException("local-sign-in", signIn);
       }
     }
     return new Verified(p.path("version").asLong(), hash, bytes.length, statement, content);
