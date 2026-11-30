@@ -35,8 +35,12 @@ import tools.jackson.databind.node.ObjectNode;
 @Component
 public class PeerIngress {
 
-  /** Default parallelism for a receiving connector. The host enforces its signed concurrency limit separately. */
-  static final int CONCURRENT_CALLS = 4;
+  /**
+   * The calls one teammate runs here at once at most, whatever the signed policy allows, and so what a receiving
+   * connector sends at once: one fewer than the places a connection has by default ({@code Connector.maxConcurrency()},
+   * shared with the host's own agents), so one of them stays free.
+   */
+  static final int CONCURRENT_CALLS = 3;
   /** Messages of any kind a minute per grant: listing tools and fetching the catalog cost the host work too. */
   static final int MESSAGES_PER_MINUTE = 240;
 
@@ -217,7 +221,7 @@ public class PeerIngress {
       return error(id, "over-limit", "The hourly data allowance is exhausted. Nothing ran.");
     }
     int calls = open.policy().get("remote.limits.callsPerMinute").asInt();
-    int concurrent = open.policy().get("remote.limits.concurrent").asInt();
+    int concurrent = Math.min(open.policy().get("remote.limits.concurrent").asInt(), CONCURRENT_CALLS);
     if (call && !budgets.begin(subject, calls, concurrent)) {
       return error(id, "over-limit", "Over the limit the person who shared it set: " + calls
           + " calls a minute, " + concurrent + " at once.");

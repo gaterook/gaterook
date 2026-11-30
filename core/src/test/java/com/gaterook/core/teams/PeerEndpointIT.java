@@ -511,7 +511,7 @@ class PeerEndpointIT {
       for (Thread t : agents) {
         t.join(30_000);
       }
-      // Four run at once as the host allows; the others wait their turn instead of hearing that four are running.
+      // Three run at once as the host allows; the others wait their turn instead of hearing that three are running.
       assertThat(results).hasSize(12).allSatisfy(r -> assertThat(r.isError()).as(r.text()).isFalse());
       assertThat(FakeConnectors.EXECUTIONS).hasSize(before + 12);
     }

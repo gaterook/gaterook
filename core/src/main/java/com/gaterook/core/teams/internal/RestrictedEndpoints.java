@@ -1,6 +1,7 @@
 package com.gaterook.core.teams.internal;
 
 import com.gaterook.connector.api.ConnectionConfig;
+import com.gaterook.connector.api.ToolDefinition;
 import com.gaterook.connector.api.ToolDefinition.Mode;
 import com.gaterook.core.connectors.PeerEndpoints;
 import com.gaterook.core.endpoints.CoreTools;
@@ -20,9 +21,9 @@ import java.util.function.BiPredicate;
 import org.springframework.stereotype.Component;
 
 /**
- * The shared endpoint as a teammate's call sees it (docs/teams.md §7): only the pairs the host shares, only their
- * connections, and of the gateway's own tools only discovery. It is never published, never reachable through the
- * tunnel or OAuth.
+ * The shared endpoint as a teammate's call sees it (docs/teams.md §7): only the pairs the host shares, each worded for
+ * the connections it is shared on, only their connections, of the gateway's own tools only discovery, and none of the
+ * instructions the host wrote for its own agents. It is never published, never reachable through the tunnel or OAuth.
  *
  * <p>While the host approves ({@code approvals = host}), each pair runs in the stricter of the endpoint's own mode
  * and the share's ceiling (Bypass never in production), so the share widens nothing: a pair the endpoint turned Off
@@ -85,14 +86,15 @@ public class RestrictedEndpoints {
     if (assignment != null && assignment.parentGrant() == null && !share.id().equals(assignment.root())) {
       var root = shares.share(assignment.root()).filter(r -> "active".equals(r.state())
           && share.endpointId().equals(r.endpointId()) && assignment.equals(ShareAssignments.offer(r)));
-      return root.flatMap(r -> restrict(source, r, servesCopy)).flatMap(s -> restrict(s, share, servesCopy));
+      return root.flatMap(r -> restrict(source, r, servesCopy)).flatMap(s -> restrict(s, share, servesCopy))
+          .map(s -> worded(source, s));
     }
-    if (!cacheForCalls) return restrict(source, share, servesCopy);
+    if (!cacheForCalls) return restrict(source, share, servesCopy).map(s -> worded(source, s));
     Cached c = cache.get(share.id());
     if (c != null && c.source() == source && c.shareVersion() == share.version()) {
       return Optional.of(c.restricted());
     }
-    Optional<EndpointSnapshot> restricted = restrict(source, share, servesCopy);
+    Optional<EndpointSnapshot> restricted = restrict(source, share, servesCopy).map(s -> worded(source, s));
     // An endpoint that holds a copy is served on only while its host role stands: its view is never kept.
     if (restricted.isPresent() && !source.holdsCopies()) {
       cache.put(share.id(), new Cached(source, share.version(), restricted.get()));
@@ -237,16 +239,49 @@ public class RestrictedEndpoints {
       if (mode == Mode.OFF) {
         continue;
       }
-      pairs.add(mode == p.mode() && p.bypassUntil() == null ? p : withMode(p, mode));
+      pairs.add(mode == p.mode() && p.bypassUntil() == null ? p : withMode(p, mode, p.tool()));
       connections.add(p.config().id());
     }
     List<EndpointSnapshot.Wired> wired = s.connections().stream()
         .filter(w -> connections.contains(w.config().id())).toList();
     List<EndpointSnapshot.CorePair> core = s.coreTools().stream()
         .filter(c -> CoreTools.FOR_TEAM_PEERS.contains(c.tool())).toList();
+    // What the host wrote for its own agents stays theirs: a teammate gets the instructions of what is shared.
     return Optional.of(new EndpointSnapshot(s.id(), s.slug(), s.description(), s.env(), s.readOnly(), s.enabled(),
-        s.instructions(), s.settings(), false, false, s.riskDismissed(), s.version(), wired, List.copyOf(pairs), core,
+        null, s.settings(), false, false, s.riskDismissed(), s.version(), wired, List.copyOf(pairs), core,
         s.blockedReason()));
+  }
+
+  /**
+   * {@code restricted} with each tool worded for the connections the share offers it on: a connector words a tool for
+   * every connection of its type on the endpoint (their names, regions, accounts, runbooks). A tool offered on every
+   * connection of its type on {@code source} keeps its definition; a pair whose definition can't be worded so is left
+   * out.
+   */
+  private EndpointSnapshot worded(EndpointSnapshot source, EndpointSnapshot restricted) {
+    Map<String, Set<String>> offeredOn = new java.util.HashMap<>();
+    for (EndpointSnapshot.Pair p : restricted.pairs()) {
+      offeredOn.computeIfAbsent(p.toolKey(), k -> new HashSet<>()).add(p.config().id());
+    }
+    Map<Set<String>, Map<String, Map<String, ToolDefinition>>> definitions = new java.util.HashMap<>();
+    List<EndpointSnapshot.Pair> pairs = new ArrayList<>();
+    for (EndpointSnapshot.Pair p : restricted.pairs()) {
+      Set<String> on = offeredOn.get(p.toolKey());
+      if (source.connections().stream().noneMatch(w -> !on.contains(w.config().id())
+          && w.config().type().equals(p.config().type()))) {
+        pairs.add(p);
+        continue;
+      }
+      ToolDefinition tool = definitions.computeIfAbsent(on, ids -> snapshots.definitions(restricted, ids))
+          .getOrDefault(p.config().id(), Map.of()).get(p.toolKey());
+      if (tool != null) {
+        pairs.add(withMode(p, p.mode(), tool));
+      }
+    }
+    return new EndpointSnapshot(restricted.id(), restricted.slug(), restricted.description(), restricted.env(),
+        restricted.readOnly(), restricted.enabled(), restricted.instructions(), restricted.settings(),
+        restricted.published(), restricted.oauthEnabled(), restricted.riskDismissed(), restricted.version(),
+        restricted.connections(), List.copyOf(pairs), restricted.coreTools(), restricted.blockedReason());
   }
 
   /**
@@ -257,13 +292,16 @@ public class RestrictedEndpoints {
     return p.tool().readOnlyModeAllowed() && (p.declaredBy() == null || p.readOnlyConfirmed());
   }
 
-  /** The pair in a stricter mode: the policy view carries the same mode, and a temporary Bypass doesn't carry over. */
-  private static EndpointSnapshot.Pair withMode(EndpointSnapshot.Pair p, Mode mode) {
+  /**
+   * The pair in a stricter mode, or with a definition worded for fewer connections: the policy view carries the same
+   * mode and definition, and a temporary Bypass doesn't carry over.
+   */
+  private static EndpointSnapshot.Pair withMode(EndpointSnapshot.Pair p, Mode mode, ToolDefinition tool) {
     PairView v = p.view();
     PairView view = v == null ? null : new PairView(v.endpointId(), v.endpointSlug(), v.endpointEnv(),
-        v.endpointReadOnly(), v.connectionId(), v.connectionName(), v.connectionEnv(), v.manifest(), v.tool(),
+        v.endpointReadOnly(), v.connectionId(), v.connectionName(), v.connectionEnv(), v.manifest(), tool,
         v.toolKey(), mode, v.endpointLimits(), v.overrides());
-    return new EndpointSnapshot.Pair(p.rowId(), p.rowVersion(), p.toolKey(), p.tool(), p.manifest(), p.config(), mode,
+    return new EndpointSnapshot.Pair(p.rowId(), p.rowVersion(), p.toolKey(), tool, p.manifest(), p.config(), mode,
         p.storedMode(), p.overrides(), p.declaredBy(), p.readOnlyConfirmed(), p.provenanceVersion(), p.template(),
         view, p.contributions(), null, p.held());
   }

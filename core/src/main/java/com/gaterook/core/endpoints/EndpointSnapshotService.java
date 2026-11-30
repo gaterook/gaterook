@@ -2,6 +2,7 @@ package com.gaterook.core.endpoints;
 
 import com.gaterook.connector.api.ConnectorManifest;
 import com.gaterook.connector.api.ToolCall;
+import com.gaterook.connector.api.ToolDefinition;
 import com.gaterook.connector.api.ToolDefinition.Mode;
 import com.gaterook.core.connections.ConnectionChanged;
 import com.gaterook.core.connections.ConnectionConfigs;
@@ -35,6 +36,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.event.EventListener;
@@ -166,6 +168,20 @@ public class EndpointSnapshotService {
    */
   public Optional<EndpointSnapshot> uncached(String endpointId) {
     return readTx.execute(s -> endpoints.findById(endpointId).map(this::build));
+  }
+
+  /**
+   * The definitions the tools of {@code connections}, connections of {@code s}, have on an endpoint that holds only
+   * them: a connector words a tool for every connection of its type there ({@link #build}), by connection id, then
+   * tool key.
+   */
+  public Map<String, Map<String, ToolDefinition>> definitions(EndpointSnapshot s, Set<String> connections) {
+    List<ToolPairs.Member> members = s.connections().stream().filter(w -> connections.contains(w.config().id()))
+        .map(w -> new ToolPairs.Member(w.config(), w.manifest(), w.usable())).toList();
+    Map<String, Map<String, ToolDefinition>> out = new HashMap<>();
+    pairs.offered(members, s.slug(), s.env()).forEach((id, offered) -> offered.forEach(o -> out
+        .computeIfAbsent(id, k -> new HashMap<>()).put(o.toolKey(), o.definition())));
+    return out;
   }
 
   public Optional<EndpointSnapshot> bySlug(String slug) {
