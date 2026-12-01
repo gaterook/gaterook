@@ -4,6 +4,7 @@ import com.gaterook.connector.api.ToolDefinition.Mode;
 import com.gaterook.connector.api.ToolResult;
 import com.gaterook.core.audit.AuditUnavailableException;
 import com.gaterook.core.audit.AuditWriter;
+import com.gaterook.core.connectors.PeerEndpoints;
 import com.gaterook.core.endpoints.CoreTools;
 import com.gaterook.core.endpoints.EndpointSnapshot;
 import com.gaterook.core.endpoints.ToolCatalog;
@@ -140,7 +141,8 @@ public class ToolFinder {
       boolean readOnly = ToolSearch.readOnly(t);
       String approval = approval(t);
       TreeSet<String> on = new TreeSet<>();
-      t.pairs().forEach(p -> on.add(p.connectionName()));
+      // A teammate's tool takes the sharer's connection (host_connection): this computer's name for the share isn't one.
+      t.pairs().stream().filter(p -> !PeerEndpoints.tool(p.tool())).forEach(p -> on.add(p.connectionName()));
       boolean listed = catalog.listed(t.name());
       ObjectNode entry = tools.addObject();
       entry.put("name", t.name());
@@ -160,7 +162,7 @@ public class ToolFinder {
         text.append(" (").append(t.title()).append(')');
       }
       text.append(" · ").append(readOnly ? "reads" : "can change data").append(" · ").append(waits(t, approval))
-          .append(" · ").append(String.join(", ", on)).append(listed ? " · listed: call it directly" : "")
+          .append(on.isEmpty() ? "" : " · " + String.join(", ", on)).append(listed ? " · listed: call it directly" : "")
           .append("\n   ").append(description.replace("\n", "\n   "));
       if (schema) {
         text.append("\n   inputSchema: ").append(t.clientInputSchema());
@@ -184,6 +186,10 @@ public class ToolFinder {
   }
 
   private static String waits(ToolCatalog.PublishedTool t, String approval) {
+    if (t.pairs().stream().anyMatch(p -> PeerEndpoints.forwarded(p.tool(), p.mode()))) {
+      // Its Bypass here only forwards: the sharer's computer applies its own rules, approvals included.
+      return "runs on a teammate's computer, whose rules decide what waits for approval";
+    }
     List<String> bypass = t.pairs().stream().filter(p -> p.mode() == Mode.BYPASS)
         .map(EndpointSnapshot.Pair::connectionName).sorted().toList();
     String out = switch (approval) {

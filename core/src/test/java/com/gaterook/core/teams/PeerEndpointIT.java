@@ -10,6 +10,7 @@ import com.gaterook.core.connections.ConnectionService;
 import com.gaterook.core.endpoints.EndpointService;
 import com.gaterook.core.endpoints.EndpointShareService;
 import com.gaterook.core.endpoints.EndpointSnapshot;
+import com.gaterook.core.endpoints.ToolCatalog;
 import com.gaterook.core.endpoints.EndpointSnapshotService;
 import com.gaterook.core.endpoints.EndpointTools;
 import com.gaterook.core.platform.ProblemException;
@@ -619,6 +620,35 @@ class PeerEndpointIT {
   // ── Helpers ────────────────────────────────────────────────────────────────────────────────────────────────
 
   /** Alice shares stage-share with bob, bob accepts, alice approves, bob takes the grant; returns its id. */
+  /**
+   * What an agent reads of a teammate's tool names the sharer's connection, which host_connection takes, and never
+   * this computer's connection for the share, which no call of that tool takes.
+   */
+  @Test
+  void anAgentReadsTheSharersConnectionNameOnly() throws Exception {
+    try (TeamWorld world = new TeamWorld(); TestCore host = world.start("peer-words-host");
+        TestCore bob = world.start("peer-words-bob")) {
+      String grant = shared(world, host, bob, "host");
+      TeamFixtures.emptyEndpoint(bob, "my-dev");
+      String local = bob.bean(ReceivedShares.class).use(grant, "my-dev", null).connection();
+      EndpointSnapshot endpoint = bob.bean(EndpointSnapshotService.class).bySlug("my-dev").orElseThrow();
+      ToolCatalog.PublishedTool tool = bob.bean(ToolCatalog.class).forEndpoint(endpoint).tool("stage_sql_query")
+          .orElseThrow();
+      assertThat(tool.description()).contains("Connections: stage-db (").doesNotContain(local);
+      assertThat(tool.clientInputSchema().path("properties").path("host_connection").path("description")
+          .asString()).contains("never a connection name of this computer");
+      EndpointService endpoints = bob.bean(EndpointService.class);
+      endpoints.updateSettings("my-dev", new EndpointService.SettingsUpdate(null, null, null, null, null, null, null,
+          TeamsJson.object().put("mode", "search")), endpoints.get("my-dev").version(), "test");
+      PlaygroundService.CallResult found = bob.bean(PlaygroundService.class).call("my-dev", "find_tools",
+          TeamsJson.object().set("names", TeamsJson.MAPPER.createArrayNode().add("stage_sql_query")),
+          PlaygroundService.LEGACY);
+      assertThat(found.text()).as(found.text()).contains("stage-db", "runs on a teammate's computer")
+          .doesNotContain(local);
+      assertThat(call(bob, "my-dev", "stage_sql_query", "stage-db", "select 1").isError()).isFalse();
+    }
+  }
+
   static String shared(TeamWorld world, TestCore host, TestCore bob, String approvals) throws Exception {
     world.signIn(host, "alice");
     TeamFixtures.endpoint(host, "stage-share", "stage-db");

@@ -455,8 +455,8 @@ final class PeerEndpointConnector implements Connector {
     if (schema.path("properties") instanceof ObjectNode properties && properties.has("connection")) {
       JsonNode own = properties.remove("connection");
       if (own instanceof ObjectNode o) {
-        o.put("description", "A connection of the endpoint this tool is shared from, named in this tool's "
-            + "description.");
+        o.put("description", "A connection on the computer that shares this tool, by the name this tool's "
+            + "description gives it; never a connection name of this computer.");
       }
       properties.set(HOST_CONNECTION, own);
       renamed = true;

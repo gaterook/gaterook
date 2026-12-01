@@ -603,16 +603,22 @@ public class ToolCatalog {
       EndpointSnapshot.Pair p = pairs.get(0);
       out.append(" Runs on ").append(p.connectionName()).append(" (").append(p.config().env().id()).append(").");
     } else {
-      out.append(" Connections: ");
       List<String> labels = new ArrayList<>();
       for (EndpointSnapshot.Pair p : pairs) {
+        if (PeerEndpoints.tool(p.tool())) {
+          // A teammate's tool names the sharer's connections itself, and its host_connection takes those: this
+          // computer's name for the share would send an agent to the wrong one.
+          continue;
+        }
         String version = p.config().metadata() == null ? "" : p.config().metadata().path("serverVersion").asString("");
         String kind = version.isBlank() ? p.manifest().name() : version;
         labels.add(p.connectionName() + " (" + kind + ", " + p.config().env().id() + ")");
       }
-      // By name, like the connection enum: the text (and the list hash) must not depend on wiring order.
-      labels.sort(null);
-      out.append(String.join(", ", labels)).append('.');
+      if (!labels.isEmpty()) {
+        // By name, like the connection enum: the text (and the list hash) must not depend on wiring order.
+        labels.sort(null);
+        out.append(" Connections: ").append(String.join(", ", labels)).append('.');
+      }
     }
     Optional<Limits> strictest = strictest(pairs);
     NumberFormat numbers = NumberFormat.getIntegerInstance(Locale.US);
@@ -629,11 +635,8 @@ public class ToolCatalog {
     }
     out.append(ModeNotice.of(pairs).text());
     // A teammate's tool in Forward: what runs and what waits is decided on their computer, not here.
-    List<String> forwarded = pairs.stream().filter(p -> PeerEndpoints.forwarded(p.tool(), p.mode()))
-        .map(EndpointSnapshot.Pair::connectionName).sorted().toList();
-    if (!forwarded.isEmpty()) {
-      out.append(" Forwarded on ").append(String.join(", ", forwarded))
-          .append(": runs on a teammate's computer, whose rules decide what waits for approval.");
+    if (pairs.stream().anyMatch(p -> PeerEndpoints.forwarded(p.tool(), p.mode()))) {
+      out.append(" It runs on a teammate's computer, whose rules decide what waits for approval.");
     }
     return out.toString();
   }
