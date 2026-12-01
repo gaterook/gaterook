@@ -155,6 +155,23 @@ public abstract sealed class ClientAdapter {
     public Entry entry(ClientEnvironment env, LinkMethod method, String name, EntryValues v) {
       throw new IllegalArgumentException("Use VS Code's MCP installation dialog");
     }
+
+    /** The user-level {@code mcp.json} of the default profile and of every other one; never a workspace's. */
+    public static List<Path> userConfigs(ClientEnvironment env) {
+      Path user = switch (env.os()) {
+        case MAC -> env.userHome().resolve("Library/Application Support/Code/User");
+        case WINDOWS -> env.appData().resolve("Code/User");
+        case LINUX -> env.variable("XDG_CONFIG_HOME").map(Path::of).orElse(env.userHome().resolve(".config"))
+            .resolve("Code/User");
+      };
+      List<Path> files = new ArrayList<>(List.of(user.resolve("mcp.json")));
+      try (DirectoryStream<Path> profiles = Files.newDirectoryStream(user.resolve("profiles"))) {
+        profiles.forEach(p -> files.add(p.resolve("mcp.json")));
+      } catch (IOException | java.nio.file.DirectoryIteratorException e) {
+        // No other profiles, or none readable: an endpoint's deletion never waits on them.
+      }
+      return files;
+    }
   }
 
   /** Consumer Copilot from Microsoft Store has no documented custom MCP installation flow. */

@@ -1446,8 +1446,9 @@ public class ClientService {
    * The endpoint goes, and every client connected to it is disconnected as Disconnect does it: GateRook's entry leaves
    * the client's config by a reverse edit, backed up first so that what the person changed since stays, and the
    * extension GateRook built is deleted; Claude Desktop keeps an installed extension until the person removes it there.
-   * An entry changed outside GateRook stays, and a file that can't be edited is named: neither stops the deletion,
-   * whose revocations end the access anyway.
+   * What Cursor's and VS Code's install links added for a browser sign-in goes too. An entry changed outside GateRook
+   * stays, and a file that can't be edited is named: neither stops the deletion, whose revocations end the access
+   * anyway.
    *
    * <p>Runs in the deletion's transaction before the endpoint's tokens go, so the copies of a config that still hold
    * one of them are deleted first (§7.2). The links end here too (the database would cascade them; Hibernate's context
@@ -1502,6 +1503,7 @@ public class ClientService {
       clients.add(m.name());
       notes.add("Remove the MCP configuration for " + slug + " in " + m.name() + ": its token is revoked.");
     }
+    removeInstalledEntries(slug, envOf, reason, active, clients, notes);
     afterCommit(() -> {
       active.forEach(l -> publishRemoved(l, slug));
       manual.forEach(m -> publishManual(m.id(), slug, "removed"));
@@ -1529,6 +1531,60 @@ public class ClientService {
     String after = remove(l, snapshot.content());
     writer.write(snapshot, after, l.getClient().id(), ConfigFileWriter.holdsToken(after));
     return true;
+  }
+
+  /**
+   * Cursor and VS Code install a browser sign-in themselves, by their install links, so no link records it: the entry
+   * {@code gaterook-<slug>} of this computer's URL leaves their user-level configs too, while it is exactly what the
+   * link installed. One changed since stays and is named, as is a file GateRook can't edit; a Cursor entry that a link
+   * manages was handled with its link.
+   */
+  private void removeInstalledEntries(String slug, Env envOf, String reason, List<ClientLinkEntity> linked,
+      Set<String> clients, List<String> notes) {
+    String name = "gaterook-" + slug;
+    String url = listener.origin() + "/mcp/" + slug;
+    record Installed(ClientKind client, Path file, String rootKey, ObjectNode entry) {}
+    List<Installed> places = new ArrayList<>();
+    if (linked.stream().noneMatch(l -> l.getClient() == ClientKind.CURSOR)) {
+      places.add(new Installed(ClientKind.CURSOR, ClientAdapter.of(ClientKind.CURSOR).configPath(env), "mcpServers",
+          JSON.createObjectNode().put("url", url)));
+    }
+    for (Path file : ClientAdapter.VsCode.userConfigs(env)) {
+      places.add(new Installed(ClientKind.VSCODE, file, "servers",
+          JSON.createObjectNode().put("type", "http").put("url", url)));
+    }
+    for (Installed p : places) {
+      String app = ClientAdapter.of(p.client()).displayName();
+      try {
+        Snapshot snapshot = ConfigFileWriter.read(p.file());
+        if (!snapshot.exists() || !snapshot.content().contains(url)) {
+          continue;
+        }
+        Optional<JsonNode> entry = JsonEntryEditor.entry(snapshot.content(), p.rootKey(), name);
+        if (entry.isEmpty() || !url.equals(entry.get().path("url").asString(null))) {
+          continue;
+        }
+        if (!entry.get().equals(p.entry())) {
+          notes.add("The entry " + name + " in " + env.display(p.file()) + " was changed outside GateRook, so it "
+              + "stays: remove it in " + app + " if you don't need it.");
+          continue;
+        }
+        storePolicy.snapshot(snapshot);
+        writer.write(snapshot, JsonEntryEditor.remove(snapshot.content(), p.rootKey(), name), p.client().id(), false);
+        clients.add(app);
+        ObjectNode details = JsonNodeFactory.instance.objectNode();
+        details.put("method", KebabCase.of(LinkMethod.OAUTH));
+        details.put("entryRemoved", true);
+        setupChanges.record(new SetupChange(SetupChangeRecorder.What.CLIENT, app + " → " + slug, "Connected",
+            "Disconnected", reason, envOf, slug, null, details));
+      } catch (IOException | RuntimeException e) {
+        // Only file work is in here: the file stays as it is, the deletion goes on.
+        log.warn("Endpoint {} deleted: couldn't take {}'s entry out of {}: {}", slug, p.client().id(),
+            env.display(p.file()), e.getMessage());
+        notes.add("GateRook couldn't edit " + env.display(p.file()) + ": remove the entry " + name + " in " + app
+            + " by hand.");
+      }
+    }
   }
 
   /** Runs {@code action} once the current transaction commits, or now outside one. */

@@ -21,12 +21,19 @@ import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.MethodOrderer;
+import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestMethodOrder;
 import org.springframework.http.HttpMethod;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
-/** Browser installation enables OAuth without taking ownership of Cursor's configuration or access. */
+/**
+ * Browser installation enables OAuth without taking ownership of Cursor's configuration or access; once the endpoint
+ * is deleted, the entry the app's install link added goes with it.
+ */
+@TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class BrowserSignInIT {
 
   private static TestCore core;
@@ -157,6 +164,68 @@ class BrowserSignInIT {
     assertThat(core.bean(ClientService.class).clients().clients().stream()
         .filter(c -> c.client().equals("vscode")).findFirst().orElseThrow().methods())
         .singleElement().satisfies(m -> assertThat(m.prodAllowed()).isTrue());
+  }
+
+  /** Last: the deletion writes backups beside files that the other tests here check stay untouched. */
+  @Test
+  @Order(Integer.MAX_VALUE)
+  void deletingTheEndpointTakesOutWhatTheInstallLinksAdded() throws IOException {
+    endpoints.create("browser-gone", null, EndpointService.StartFrom.EMPTY, null);
+    api.expect(200, HttpMethod.POST, "/api/clients/vscode/browser-sign-in", "{\"endpoint\":\"browser-gone\"}");
+    String url = "http://127.0.0.1:" + port + "/mcp/browser-gone";
+    Path user = core.bean(ClientService.class).environment().userHome().resolve(".config/Code/User");
+    // What the apps wrote for their links, beside entries that aren't GateRook's, were changed, or are another core's.
+    Path vsCode = write(user.resolve("mcp.json"), """
+        {
+        \t"servers": {
+        \t\t"gaterook-browser-gone": {
+        \t\t\t"type": "http",
+        \t\t\t"url": "%s"
+        \t\t},
+        \t\t"other": {
+        \t\t\t"command": "npx"
+        \t\t}
+        \t},
+        \t"inputs": []
+        }
+        """.formatted(url));
+    String changed = "{\"servers\": {\"gaterook-browser-gone\": {\"type\": \"http\", \"url\": \"" + url
+        + "\", \"headers\": {\"X-Team\": \"a\"}}}}\n";
+    Path work = write(user.resolve("profiles/work/mcp.json"), changed);
+    String anotherCore = "{\"servers\": {\"gaterook-browser-gone\": {\"type\": \"http\", \"url\": "
+        + "\"http://127.0.0.1:" + (port + 1) + "/mcp/browser-gone\"}}}\n";
+    Path home = write(user.resolve("profiles/home/mcp.json"), anotherCore);
+    write(config, "{\n  \"mcpServers\": {\n    \"gaterook-browser-gone\": {\n      \"url\": \"" + url
+        + "\"\n    }\n  }\n}\n");
+
+    EndpointService.DeleteSummary summary = endpoints.delete("browser-gone", "browser-gone",
+        "“gone” is no longer shared with you");
+
+    assertThat(Files.readString(vsCode)).isEqualTo("""
+        {
+        \t"servers": {
+        \t\t"other": {
+        \t\t\t"command": "npx"
+        \t\t}
+        \t},
+        \t"inputs": []
+        }
+        """);
+    assertThat(Files.readString(config)).isEqualTo("{\n  \"mcpServers\": {}\n}\n");
+    assertThat(Files.readString(work)).isEqualTo(changed);
+    assertThat(Files.readString(home)).isEqualTo(anotherCore);
+    assertThat(summary.clients()).containsExactlyInAnyOrder("VS Code", "Cursor");
+    assertThat(summary.notes()).singleElement().asString()
+        .contains("gaterook-browser-gone", "profiles/work/mcp.json", "changed outside GateRook");
+    assertThat(core.jdbc().queryForList("select subject from setup_change where endpoint_slug = 'browser-gone' "
+        + "and change_to = 'Disconnected'", String.class))
+        .containsExactlyInAnyOrder("VS Code → browser-gone", "Cursor → browser-gone");
+    assertThat(core.bean(ClientService.class).backups("vscode")).hasSize(1);
+  }
+
+  private static Path write(Path file, String text) throws IOException {
+    Files.createDirectories(file.getParent());
+    return Files.writeString(file, text);
   }
 
   private static void assertLink(String link, String slug) {
