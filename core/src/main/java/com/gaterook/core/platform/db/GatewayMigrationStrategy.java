@@ -24,8 +24,8 @@ import org.springframework.boot.flyway.autoconfigure.FlywayMigrationStrategy;
 
 /**
  * Runs Flyway at start (ARCHITECTURE.md §4): reports the {@code db-migrations} step, and before any change to an
- * existing schema takes {@code VACUUM INTO backups/pre-migration-<version>.db} (0600, never rotated by the daily
- * backup), so a failed or unwanted upgrade can be undone.
+ * existing schema takes {@code VACUUM INTO backups/pre-migration-<version>.db} (0600; the weekly backup keeps the
+ * newest three), so a failed or unwanted upgrade can be undone.
  */
 final class GatewayMigrationStrategy implements FlywayMigrationStrategy {
 
