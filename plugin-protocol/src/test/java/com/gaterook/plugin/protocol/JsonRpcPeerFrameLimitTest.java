@@ -176,6 +176,34 @@ class JsonRpcPeerFrameLimitTest {
   }
 
   @Test
+  void aFrameOfTinyValuesWithinTheBytesButOverTheTokensIsNotBuiltIntoATree() {
+    // About 3 bytes a value: well under the 8 MB of a frame, but each value is a node of its own on the heap.
+    String many = "[" + "{},".repeat((int) (GppJson.MAX_TOKENS / 2)) + "{}]";
+    assertThatThrownBy(() -> GppJson.MAPPER.readTree(many))
+        .isInstanceOf(tools.jackson.core.exc.StreamConstraintsException.class);
+    String fewer = "[" + "{},".repeat(1_000) + "{}]";
+    assertThat(GppJson.MAPPER.readTree(fewer).size()).isEqualTo(1_001);
+  }
+
+  @Test
+  void anAnswerOverTheTokensFailsItsCallAtOnceAndTheConversationGoesOn() throws Exception {
+    MemoryPipe toCore = new MemoryPipe();
+    MemoryPipe fromCore = new MemoryPipe();
+    core = new JsonRpcPeer(toCore.in(), fromCore.out(), (m, p, c) -> null,
+        JsonRpcPeer.Options.defaults().name("core")).start();
+    JsonRpcPeer.Call<JsonNode> call = core.request("big", null);
+    // Small values about 2 bytes each: within the 8 MB of a frame, over its tokens.
+    String values = "1,".repeat((int) GppJson.MAX_TOKENS) + "1";
+    String frame = "{\"jsonrpc\":\"2.0\",\"id\":" + call.id() + ",\"result\":[" + values + "]}\n";
+    toCore.out().write(frame.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    toCore.out().flush();
+
+    assertThatThrownBy(() -> call.get(Duration.ofSeconds(10)))
+        .isInstanceOfSatisfying(RpcException.class, e -> assertThat(e.getMessage()).contains("more values"));
+    assertThat(core.closed()).isNotDone();
+  }
+
+  @Test
   void aFrameOfExactlyTheLimitIsSentAndOneByteMoreIsNot() {
     JsonNode params = obj("text", "x".repeat(500));
     byte[] whole = written(Gpp.MAX_FRAME_BYTES, params);

@@ -28,6 +28,7 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.core.JsonGenerator;
 import tools.jackson.core.JsonParser;
 import tools.jackson.core.JsonToken;
+import tools.jackson.core.exc.StreamConstraintsException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.NullNode;
@@ -549,6 +550,10 @@ public final class JsonRpcPeer implements AutoCloseable {
       }
     } catch (IOException | RuntimeException e) {
       cause = e;
+    } catch (Error e) {
+      // Out of memory or a stack overflow here too: the waiting calls end now rather than at their deadlines.
+      finish(e);
+      throw e;
     }
     finish(cause);
   }
@@ -614,6 +619,16 @@ public final class JsonRpcPeer implements AutoCloseable {
         Pending waiting = pending.get(key(id));
         result = waiting == null ? null : readResult(buffer, length, waiting.decoder());
       }
+    } catch (StreamConstraintsException e) {
+      // More values than a frame may hold: the call this answers fails now, not at its deadline.
+      Pending waiting = id == null || method != null ? null : pending.remove(key(id));
+      if (waiting != null) {
+        waiting.future().completeExceptionally(new RpcException(Gpp.INTERNAL_ERROR, "The answer holds more values "
+            + "than one message may (" + GppJson.MAX_TOKENS + ")."));
+      } else {
+        stray(buffer, length);
+      }
+      return;
     } catch (JacksonException | IllegalArgumentException e) {
       stray(buffer, length);
       return;
