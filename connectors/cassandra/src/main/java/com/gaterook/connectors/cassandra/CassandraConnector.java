@@ -35,6 +35,7 @@ import com.gaterook.connectors.support.BuiltIn;
 import com.gaterook.connectors.support.LocalPorts;
 import com.gaterook.connectors.support.OutputSanitizer;
 import com.gaterook.connectors.support.SchemaResources;
+import com.gaterook.connectors.support.SealedCursors;
 import java.nio.ByteBuffer;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -70,6 +71,12 @@ import tools.jackson.databind.node.ObjectNode;
 public final class CassandraConnector implements Connector {
 
   static final String TYPE = "cassandra";
+  /**
+   * Cursors of {@code cassandra_query}, bound to the statement, values, the session's keyspace and the consistency:
+   * the driver's paging state of the page the next row is in (none for the first page) and how many rows of that
+   * page an earlier answer already showed.
+   */
+  static final SealedCursors CURSORS = new SealedCursors("cs1.", "cassandra", Duration.ofHours(24));
   static final int DEFAULT_LIMIT = 100;
   /** Rows of one page fetch: an answer cut at the response size resumes in the same page. */
   static final int MAX_FETCH = 20_000;
@@ -493,11 +500,11 @@ public final class CassandraConnector implements Connector {
     request.set("values", values == null ? F.nullNode() : values);
     request.put("keyspace", s.keyspace());
     if (trace) request.put("trace", true);
-    String hash = Cursors.hash(request);
+    String hash = SealedCursors.hash(request);
     ByteBuffer state = null;
     int skip = 0;
     if (args.path("cursor").isString()) {
-      JsonNode at = Cursors.open(ctx, CassandraTools.QUERY, args.get("cursor").asString(), cfg.id(), hash);
+      JsonNode at = CURSORS.open(ctx, CassandraTools.QUERY, args.get("cursor").asString(), cfg.id(), hash);
       if (at.path("s").isString()) {
         try {
           state = ByteBuffer.wrap(Base64.getDecoder().decode(at.get("s").asString()));
@@ -550,12 +557,12 @@ public final class CassandraConnector implements Connector {
     if (cut) {
       ObjectNode at = F.objectNode().put("k", skip + rows.size());
       at.put("s", state == null ? null : Base64.getEncoder().encodeToString(bytes(state)));
-      next = Cursors.seal(ctx, CassandraTools.QUERY, cfg.id(), hash, at);
+      next = CURSORS.seal(ctx, CassandraTools.QUERY, cfg.id(), hash, at);
     } else if (rs.hasMorePages() && rs.getExecutionInfo().getPagingState() != null) {
       // The next page; rows still to skip (a page shorter than the skip) carry over into it.
       ObjectNode at = F.objectNode().put("k", Math.max(0, skip - seen));
       at.put("s", Base64.getEncoder().encodeToString(bytes(rs.getExecutionInfo().getPagingState())));
-      next = Cursors.seal(ctx, CassandraTools.QUERY, cfg.id(), hash, at);
+      next = CURSORS.seal(ctx, CassandraTools.QUERY, cfg.id(), hash, at);
     }
     ObjectNode facts = F.objectNode().put("consistency", s.readConsistency()).put("rows", rows.size());
     if (trace) facts.set("trace", CassandraDiagnostics.trace(session, rs.getExecutionInfo(), ctx));

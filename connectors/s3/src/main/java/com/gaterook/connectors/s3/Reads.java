@@ -4,6 +4,7 @@ import com.gaterook.connector.api.ConnectorException;
 import com.gaterook.connector.api.ExecContext;
 import com.gaterook.connector.api.ToolResult;
 import com.gaterook.connectors.support.OutputSanitizer;
+import com.gaterook.connectors.support.SealedCursors;
 import java.io.IOException;
 import java.net.URLDecoder;
 import java.nio.ByteBuffer;
@@ -40,6 +41,11 @@ import tools.jackson.databind.node.ObjectNode;
  */
 final class Reads {
 
+  /**
+   * Cursors of the S3 listings, bound to the connection, bucket and prefix: S3's continuation token and the last
+   * name shown.
+   */
+  static final SealedCursors CURSORS = new SealedCursors("s31.", "s3", Duration.ofHours(24));
   /** Most of a listing's XML read: 1,000 keys of 1,024 bytes with their details. */
   static final long MAX_LIST = 8L * 1024 * 1024;
   static final int MAX_READ = 256 * 1024;
@@ -71,12 +77,12 @@ final class Reads {
     ExecContext ctx = c.ctx();
     String prefix = bucketPrefix(args);
     int limit = (int) Args.number(args, "limit", 100, 1, 1000);
-    String hash = Cursors.hash(F.objectNode().put("prefix", prefix));
+    String hash = SealedCursors.hash(F.objectNode().put("prefix", prefix));
     String token = null;
     String after = null;
     String cursor = Args.text(args, "cursor");
     if (cursor != null) {
-      JsonNode p = Cursors.open(ctx, S3Tools.LIST_BUCKETS, cursor, c.cfg().id(), hash);
+      JsonNode p = CURSORS.open(ctx, S3Tools.LIST_BUCKETS, cursor, c.cfg().id(), hash);
       token = p.path("t").asString(null);
       after = p.path("a").asString(null);
     }
@@ -158,7 +164,7 @@ final class Reads {
     }
     out.put("count", shown.size());
     if (next != null) {
-      out.put("nextCursor", Cursors.seal(ctx, S3Tools.LIST_BUCKETS, c.cfg().id(), hash, next));
+      out.put("nextCursor", CURSORS.seal(ctx, S3Tools.LIST_BUCKETS, c.cfg().id(), hash, next));
     }
     List<String> names = new ArrayList<>();
     shown.forEach(b -> names.add(b.name()));
@@ -194,12 +200,12 @@ final class Reads {
     int limit = (int) Math.min(Args.number(args, "limit", 100, 1, 1000), Math.max(1, ctx.limits().maxRows()));
     ObjectNode asked = F.objectNode().put("bucket", bucket).put("prefix", prefix).put("delimiter", delimiter)
         .put("startAfter", startAfter).put("limit", limit);
-    String hash = Cursors.hash(asked);
+    String hash = SealedCursors.hash(asked);
     String token = null;
     int skip = 0;
     String cursor = Args.text(args, "cursor");
     if (cursor != null) {
-      JsonNode p = Cursors.open(ctx, S3Tools.LIST_OBJECTS, cursor, c.cfg().id(), hash);
+      JsonNode p = CURSORS.open(ctx, S3Tools.LIST_OBJECTS, cursor, c.cfg().id(), hash);
       token = p.path("t").asString(null);
       skip = p.path("s").asInt(0);
     }
@@ -284,7 +290,7 @@ final class Reads {
     out.set("objects", objects);
     out.put("count", added);
     if (next != null) {
-      out.put("nextCursor", Cursors.seal(ctx, S3Tools.LIST_OBJECTS, c.cfg().id(), hash, next));
+      out.put("nextCursor", CURSORS.seal(ctx, S3Tools.LIST_OBJECTS, c.cfg().id(), hash, next));
     }
     StringBuilder text = new StringBuilder(bucket);
     if (!prefix.isEmpty()) {
@@ -323,13 +329,13 @@ final class Reads {
     String bucket = Args.bucket(args, "bucket", s);
     String prefix = listText(args, "prefix");
     int limit = (int) Math.min(Args.number(args, "limit", 100, 1, 1000), Math.max(1, ctx.limits().maxRows()));
-    String hash = Cursors.hash(F.objectNode().put("bucket", bucket).put("prefix", prefix).put("limit", limit));
+    String hash = SealedCursors.hash(F.objectNode().put("bucket", bucket).put("prefix", prefix).put("limit", limit));
     String keyMarker = null;
     String versionMarker = null;
     int skip = 0;
     String cursor = Args.text(args, "cursor");
     if (cursor != null) {
-      JsonNode p = Cursors.open(ctx, S3Tools.LIST_OBJECT_VERSIONS, cursor, c.cfg().id(), hash);
+      JsonNode p = CURSORS.open(ctx, S3Tools.LIST_OBJECT_VERSIONS, cursor, c.cfg().id(), hash);
       keyMarker = p.path("k").asString(null);
       versionMarker = p.path("v").asString(null);
       skip = p.path("s").asInt(0);
@@ -422,7 +428,7 @@ final class Reads {
     out.set("versions", versions);
     out.put("count", added);
     if (next != null) {
-      out.put("nextCursor", Cursors.seal(ctx, S3Tools.LIST_OBJECT_VERSIONS, c.cfg().id(), hash, next));
+      out.put("nextCursor", CURSORS.seal(ctx, S3Tools.LIST_OBJECT_VERSIONS, c.cfg().id(), hash, next));
     }
     StringBuilder text = new StringBuilder(bucket);
     if (!prefix.isEmpty()) {

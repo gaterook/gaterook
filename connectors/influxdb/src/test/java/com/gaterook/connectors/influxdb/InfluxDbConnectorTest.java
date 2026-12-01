@@ -682,7 +682,7 @@ class InfluxDbConnectorTest {
         .isInstanceOf(ConnectorException.class).hasMessageContaining("another connection or request");
     assertThatThrownBy(() -> run("2", "influxdb_list_measurements", args("database", "metrics", "cursor",
         "ifx1.forged"))).isInstanceOf(ConnectorException.class);
-    assertThat(Cursors.purpose(InfluxTools.LIST_MEASUREMENTS)).matches("[a-z][a-z0-9.-]{0,47}");
+    assertThat(InfluxDbConnector.CURSORS.purpose(InfluxTools.LIST_MEASUREMENTS)).matches("[a-z][a-z0-9.-]{0,47}");
 
     influx.on("POST /api/v3/query_sql", 200, "{\"table_name\":\"cpu\"}\n");
     assertThat(run("3", "influxdb_list_measurements", args("database", "metrics")).structuredContent()

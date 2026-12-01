@@ -22,6 +22,7 @@ import com.gaterook.connector.api.ToolResult;
 import com.gaterook.connectors.cloudauth.CloudCredentials;
 import com.gaterook.connectors.cloudauth.CloudLocal;
 import com.gaterook.connectors.cloudauth.GcpSpec;
+import com.gaterook.connectors.support.SealedCursors;
 import com.gaterook.connectors.support.WarehouseJobs;
 import com.gaterook.connectors.support.BuiltIn;
 import com.gaterook.connectors.support.OutputSanitizer;
@@ -59,6 +60,8 @@ import tools.jackson.databind.node.ObjectNode;
 public final class BigQueryConnector implements Connector {
 
   static final String TYPE = "bigquery";
+  /** Cursors of the BigQuery reads: a query job and the page token of its results, or the page token of a listing. */
+  static final SealedCursors CURSORS = new SealedCursors("bq1.", "bigquery", Duration.ofHours(24));
   static final int DEFAULT_LIMIT = 100;
   static final int MAX_PARAMETERS = 100;
   private static final JsonNodeFactory F = JsonNodeFactory.instance;
@@ -476,8 +479,8 @@ public final class BigQueryConnector implements Connector {
   private ToolResult listDatasets(BigQueryApi.Call c, JsonNode args) throws ConnectorException {
     BigQuerySettings s = c.settings();
     int limit = Math.max(1, Math.min(args.path("limit").asInt(100), 1_000));
-    String hash = Cursors.hash(F.objectNode().put("list", "datasets"));
-    String token = args.path("cursor").isString() ? Cursors.open(c.ctx(), BigQueryTools.LIST_DATASETS,
+    String hash = SealedCursors.hash(F.objectNode().put("list", "datasets"));
+    String token = args.path("cursor").isString() ? CURSORS.open(c.ctx(), BigQueryTools.LIST_DATASETS,
         args.get("cursor").asString(), c.cfg().id(), hash).asString(null) : null;
     JsonNode r = api.get(c, BigQueryApi.path("projects", s.project(), "datasets") + BigQueryApi.query("maxResults",
         Integer.toString(limit), "pageToken", token), "BigQuery datasets.list");
@@ -497,7 +500,7 @@ public final class BigQueryConnector implements Connector {
     }
     String next = r.path("nextPageToken").asString(null);
     if (next != null) {
-      out.put("nextCursor", Cursors.seal(c.ctx(), BigQueryTools.LIST_DATASETS, c.cfg().id(), hash,
+      out.put("nextCursor", CURSORS.seal(c.ctx(), BigQueryTools.LIST_DATASETS, c.cfg().id(), hash,
           F.stringNode(next)));
     }
     return ToolResult.json(out, names.isEmpty() ? "No datasets you may use in " + s.project() + "."
@@ -524,9 +527,9 @@ public final class BigQueryConnector implements Connector {
     String reference = kind + "Reference";
     String type = kind + "Type";
     String fields = "nextPageToken," + collection + "(" + reference + "," + type + (routines ? ",language)" : ")");
-    String hash = Cursors.hash(F.objectNode().put("project", dataset[0]).put("dataset", dataset[1])
+    String hash = SealedCursors.hash(F.objectNode().put("project", dataset[0]).put("dataset", dataset[1])
         .put("version", c.cfg().version()));
-    String page = args.path("cursor").isString() ? Cursors.open(c.ctx(), tool, args.get("cursor").asString(),
+    String page = args.path("cursor").isString() ? CURSORS.open(c.ctx(), tool, args.get("cursor").asString(),
         c.cfg().id(), hash).asString(null) : null;
     int limit = Math.clamp(args.path("limit").asInt(100), 1, Math.max(1, Math.min(1000, c.ctx().limits().maxRows())));
     JsonNode answer = api.get(c, BigQueryApi.path("projects", dataset[0], "datasets", dataset[1], collection)
@@ -551,7 +554,7 @@ public final class BigQueryConnector implements Connector {
     }
     String next = answer.path("nextPageToken").asString(null);
     if (next != null && !next.isBlank()) {
-      out.put("nextCursor", Cursors.seal(c.ctx(), tool, c.cfg().id(), hash, F.stringNode(next)));
+      out.put("nextCursor", CURSORS.seal(c.ctx(), tool, c.cfg().id(), hash, F.stringNode(next)));
     }
     return ToolResult.json(out, rows.size() + " " + collection + " in " + dataset[1] + ".");
   }
@@ -559,8 +562,8 @@ public final class BigQueryConnector implements Connector {
   private ToolResult listTables(BigQueryApi.Call c, JsonNode args) throws ConnectorException {
     String[] d = listedDataset(c.settings(), args);
     int limit = Math.max(1, Math.min(args.path("limit").asInt(100), 1_000));
-    String hash = Cursors.hash(F.objectNode().put("dataset", d[0] + "." + d[1]));
-    String token = args.path("cursor").isString() ? Cursors.open(c.ctx(), BigQueryTools.LIST_TABLES,
+    String hash = SealedCursors.hash(F.objectNode().put("dataset", d[0] + "." + d[1]));
+    String token = args.path("cursor").isString() ? CURSORS.open(c.ctx(), BigQueryTools.LIST_TABLES,
         args.get("cursor").asString(), c.cfg().id(), hash).asString(null) : null;
     JsonNode r = api.get(c, BigQueryApi.path("projects", d[0], "datasets", d[1], "tables")
         + BigQueryApi.query("maxResults", Integer.toString(limit), "pageToken", token), "BigQuery tables.list");
@@ -575,7 +578,7 @@ public final class BigQueryConnector implements Connector {
     }
     String next = r.path("nextPageToken").asString(null);
     if (next != null) {
-      out.put("nextCursor", Cursors.seal(c.ctx(), BigQueryTools.LIST_TABLES, c.cfg().id(), hash, F.stringNode(next)));
+      out.put("nextCursor", CURSORS.seal(c.ctx(), BigQueryTools.LIST_TABLES, c.cfg().id(), hash, F.stringNode(next)));
     }
     return ToolResult.json(out, names.isEmpty() ? "No tables in " + d[1] + "." : d[1] + ": " + String.join(", ", names)
         + (next == null ? "" : "\nMore tables: pass nextCursor."));
@@ -730,11 +733,11 @@ public final class BigQueryConnector implements Connector {
     }
     ObjectNode request = F.objectNode().put("table", name);
     names.forEach(request.putArray("fields")::add);
-    String hash = Cursors.hash(request);
+    String hash = SealedCursors.hash(request);
     String token = null;
     long skip = 0;
     if (args.path("cursor").isString()) {
-      JsonNode at = Cursors.open(ctx, BigQueryTools.PREVIEW_ROWS, args.get("cursor").asString(), c.cfg().id(), hash);
+      JsonNode at = CURSORS.open(ctx, BigQueryTools.PREVIEW_ROWS, args.get("cursor").asString(), c.cfg().id(), hash);
       token = at.path("t").isString() ? at.get("t").asString() : null;
       skip = Math.max(0, at.path("s").asLong(0));
     }
@@ -778,9 +781,9 @@ public final class BigQueryConnector implements Connector {
       } else {
         at.put("t", token);
       }
-      next = Cursors.seal(ctx, BigQueryTools.PREVIEW_ROWS, c.cfg().id(), hash, at);
+      next = CURSORS.seal(ctx, BigQueryTools.PREVIEW_ROWS, c.cfg().id(), hash, at);
     } else if (!following.isEmpty()) {
-      next = Cursors.seal(ctx, BigQueryTools.PREVIEW_ROWS, c.cfg().id(), hash, F.objectNode().put("t", following)
+      next = CURSORS.seal(ctx, BigQueryTools.PREVIEW_ROWS, c.cfg().id(), hash, F.objectNode().put("t", following)
           .put("s", Math.max(0, skip - rows.size())));
     }
     ObjectNode facts = F.objectNode().put("table", name).put("kind", kind(type))
@@ -1070,13 +1073,13 @@ public final class BigQueryConnector implements Connector {
     int limit = Math.max(1, Math.min(args.path("limit").asInt(DEFAULT_LIMIT), ctx.limits().maxRows()));
     ObjectNode request = F.objectNode().put("sql", sql);
     request.set("parameters", args.path("parameters").isArray() ? args.get("parameters") : F.arrayNode());
-    String hash = Cursors.hash(request);
+    String hash = SealedCursors.hash(request);
     JsonNode page;
     String jobId;
     String location;
     long start = 0;
     if (args.path("cursor").isString()) {
-      JsonNode at = Cursors.open(ctx, BigQueryTools.QUERY, args.get("cursor").asString(), c.cfg().id(), hash);
+      JsonNode at = CURSORS.open(ctx, BigQueryTools.QUERY, args.get("cursor").asString(), c.cfg().id(), hash);
       jobId = at.path("job").asString("");
       location = at.path("location").asString(null);
       start = Math.max(0, at.path("index").asLong(0));
@@ -1179,7 +1182,7 @@ public final class BigQueryConnector implements Connector {
       if (location != null) {
         at.put("location", location);
       }
-      next = Cursors.seal(ctx, BigQueryTools.QUERY, c.cfg().id(), hash, at);
+      next = CURSORS.seal(ctx, BigQueryTools.QUERY, c.cfg().id(), hash, at);
     }
     ToolResult result = ToolResult.table(new ToolResult.Table(List.copyOf(columns), rows, next), facts);
     return truncated == null ? result : result.truncated(truncated);

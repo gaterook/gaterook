@@ -5,6 +5,7 @@ import com.gaterook.connector.api.ConnectionConfig;
 import com.gaterook.connector.api.ConnectorException;
 import com.gaterook.connector.api.PreparedAction;
 import com.gaterook.connector.api.ToolResult;
+import com.gaterook.connectors.support.SealedCursors;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
@@ -112,7 +113,7 @@ final class ContainerOperations {
     CosmosTarget t = target(CosmosTools.FEED, args, c.settings());
     String range = args.path("range").asString(null);
     boolean list = range == null;
-    String hash = Cursors.hash(F.arrayNode().add(c.cfg().version()).add(t.link()).add(range));
+    String hash = SealedCursors.hash(F.arrayNode().add(c.cfg().version()).add(t.link()).add(range));
     String cursor = args.path("cursor").asString(null);
     String token = cursor == null ? null : Cursors.open(c.ctx(), CosmosTools.FEED, cursor, c.cfg().id(), hash);
     int limit = Math.clamp(args.path("limit").asInt(25), 1, Math.max(1, Math.min(100, c.ctx().limits().maxRows())));

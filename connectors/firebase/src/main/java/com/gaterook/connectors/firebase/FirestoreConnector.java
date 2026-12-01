@@ -23,6 +23,7 @@ import com.gaterook.connectors.cloudauth.CloudCredentials;
 import com.gaterook.connectors.cloudauth.CloudLocal;
 import com.gaterook.connectors.support.BuiltIn;
 import com.gaterook.connectors.support.SchemaResources;
+import com.gaterook.connectors.support.SealedCursors;
 import com.google.auth.oauth2.GoogleCredentials;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -56,6 +57,13 @@ import tools.jackson.databind.node.ObjectNode;
 public final class FirestoreConnector implements Connector {
 
   static final String TYPE = "firestore";
+  /**
+   * Cursors of the Firestore reads: a listing's {@code nextPageToken}, or the order values and the name of the
+   * last document a query returned.
+   */
+  static final SealedCursors CURSORS = new SealedCursors("fs1.", "firestore", Duration.ofHours(24));
+  /** The longest cursor the tools' input schemas take. */
+  static final int MAX_CURSOR_LENGTH = 8_192;
   static final int DEFAULT_LIMIT = 25;
   static final int DEFAULT_LIST = 100;
   /** Pages one listing reads at most to fill its limit, as the connection's list may keep few IDs of each. */
@@ -506,10 +514,10 @@ public final class FirestoreConnector implements Connector {
     ExecContext ctx = c.ctx();
     FirestorePath parent = parent(args);
     int limit = limit(args, DEFAULT_LIST, 1_000);
-    String hash = Cursors.hash(bound(F.objectNode().put("parent", parent.text()), s));
+    String hash = SealedCursors.hash(bound(F.objectNode().put("parent", parent.text()), s));
     String token = null;
     if (args.path("cursor").isString()) {
-      token = Cursors.open(ctx, FirestoreTools.LIST_COLLECTIONS, args.get("cursor").asString(), c.cfg().id(), hash)
+      token = CURSORS.open(ctx, FirestoreTools.LIST_COLLECTIONS, args.get("cursor").asString(), c.cfg().id(), hash)
           .asString(null);
     }
     URI uri = api.uri(s, parent, "listCollectionIds");
@@ -538,7 +546,7 @@ public final class FirestoreConnector implements Connector {
     ArrayNode list = out.putArray("collections");
     ids.forEach(list::add);
     if (next != null) {
-      out.put("nextCursor", Cursors.seal(ctx, FirestoreTools.LIST_COLLECTIONS, c.cfg().id(), hash,
+      out.put("nextCursor", CURSORS.seal(ctx, FirestoreTools.LIST_COLLECTIONS, c.cfg().id(), hash,
           F.stringNode(next)));
     }
     String where = parent.root() ? "at the root of " + s.place() : "under " + parent.text()
@@ -630,10 +638,10 @@ public final class FirestoreConnector implements Connector {
     int limit = limit(args, DEFAULT_LIMIT, ctx.limits().maxRows());
     ObjectNode request = F.objectNode().put("parent", q.parent());
     request.set("query", q.structuredQuery());
-    String hash = Cursors.hash(bound(request, s));
+    String hash = SealedCursors.hash(bound(request, s));
     ObjectNode sq = q.structuredQuery().deepCopy();
     if (args.path("cursor").isString()) {
-      JsonNode position = Cursors.open(ctx, FirestoreTools.QUERY, args.get("cursor").asString(), c.cfg().id(), hash);
+      JsonNode position = CURSORS.open(ctx, FirestoreTools.QUERY, args.get("cursor").asString(), c.cfg().id(), hash);
       if (!position.isArray() || position.size() != q.order().size()) {
         throw ConnectorException.badInput("The cursor doesn't fit this query. Send the request unchanged with its "
             + "cursor, or leave cursor out.");
@@ -708,8 +716,8 @@ public final class FirestoreConnector implements Connector {
       if (position == null) {
         note = "The last document lacks a field of the ordering, so no page can start after it.";
       } else {
-        String sealed = Cursors.seal(ctx, FirestoreTools.QUERY, c.cfg().id(), hash, position);
-        if (sealed.length() > Cursors.MAX_LENGTH) {
+        String sealed = CURSORS.seal(ctx, FirestoreTools.QUERY, c.cfg().id(), hash, position);
+        if (sealed.length() > MAX_CURSOR_LENGTH) {
           note = "The last document's values of the ordering are too long for a cursor: narrow the query.";
         } else {
           nextCursor = sealed;

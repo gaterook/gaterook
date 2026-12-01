@@ -4,6 +4,7 @@ import com.gaterook.connector.api.ActionPreview;
 import com.gaterook.connector.api.ConnectionConfig;
 import com.gaterook.connector.api.ConnectorException;
 import com.gaterook.connector.api.ToolResult;
+import com.gaterook.connectors.support.SealedCursors;
 import java.net.URI;
 import java.util.HashSet;
 import java.util.List;
@@ -95,9 +96,10 @@ record FirestoreIndexes(String group, String id, ObjectNode definition) {
     }
     int limit = Math.clamp(args.path("limit").asInt(25), 1, Math.max(1, Math.min(100, c.ctx().limits().maxRows())));
     url += "?pageSize=" + limit;
-    String hash = Cursors.hash(F.arrayNode().add(c.cfg().version()).add(parent));
+    String hash = SealedCursors.hash(F.arrayNode().add(c.cfg().version()).add(parent));
     if (args.has("cursor")) {
-      String token = Cursors.open(c.ctx(), tool, args.path("cursor").asString(""), c.cfg().id(), hash).asString("");
+      String token = FirestoreConnector.CURSORS.open(c.ctx(), tool, args.path("cursor").asString(""), c.cfg().id(),
+          hash).asString("");
       url += "&pageToken=" + Names.encode(token);
     }
     JsonNode page = api.get(c, URI.create(url));
@@ -120,7 +122,7 @@ record FirestoreIndexes(String group, String id, ObjectNode definition) {
     }
     String next = page.path("nextPageToken").asString("");
     if (!next.isEmpty() && next.length() <= 4096) {
-      out.put("nextCursor", Cursors.seal(c.ctx(), tool, c.cfg().id(), hash, F.stringNode(next)));
+      out.put("nextCursor", FirestoreConnector.CURSORS.seal(c.ctx(), tool, c.cfg().id(), hash, F.stringNode(next)));
     }
     return ToolResult.json(out, indexes.size() + " composite indexes.");
   }

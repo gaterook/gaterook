@@ -23,6 +23,7 @@ import com.gaterook.connectors.athena.AthenaApi.Call;
 import com.gaterook.connectors.cloudauth.CloudCredentials;
 import com.gaterook.connectors.cloudauth.CloudLocal;
 import com.gaterook.connectors.support.IoPlan;
+import com.gaterook.connectors.support.SealedCursors;
 import com.gaterook.connectors.support.TrinoRuntimeHistory;
 import com.gaterook.connectors.support.TrinoSql;
 import com.gaterook.connectors.support.TrinoSql.Kind;
@@ -69,6 +70,12 @@ import tools.jackson.databind.node.ObjectNode;
 public final class AthenaConnector implements Connector {
 
   static final String TYPE = "athena";
+  /**
+   * Cursors of the Athena reads, by kind ({@code query}, {@code list-tables}): the query execution, the
+   * {@code NextToken} of its results page and the rows of that page already shown, or the {@code NextToken} of a
+   * listing.
+   */
+  static final SealedCursors CURSORS = new SealedCursors("at1.", "athena", Duration.ofHours(24));
   static final int DEFAULT_LIMIT = 100;
   static final int LIST_LIMIT = 100;
   /** Time kept back from the deadline to stop the query and answer. */
@@ -811,8 +818,8 @@ public final class AthenaConnector implements Connector {
       throw ConnectorException.denied(catalog + " isn't a catalog of this connection.");
     }
     int limit = limit(args, LIST_LIMIT, 500);
-    String hash = Cursors.hash(F.objectNode().put("databases", catalog.toLowerCase(Locale.ROOT)));
-    String token = args.path("cursor").isString() ? Cursors.open(c.ctx(), "list-databases",
+    String hash = SealedCursors.hash(F.objectNode().put("databases", catalog.toLowerCase(Locale.ROOT)));
+    String token = args.path("cursor").isString() ? CURSORS.open(c.ctx(), "list-databases",
         AthenaTools.LIST_DATABASES, args.get("cursor").asString(), c.cfg().id(), hash).asString(null) : null;
     ObjectNode out = F.objectNode().put("catalog", catalog);
     ArrayNode databases = out.putArray("databases");
@@ -841,7 +848,7 @@ public final class AthenaConnector implements Connector {
       }
     }
     if (token != null) {
-      out.put("nextCursor", Cursors.seal(c.ctx(), "list-databases", c.cfg().id(), hash, F.stringNode(token)));
+      out.put("nextCursor", CURSORS.seal(c.ctx(), "list-databases", c.cfg().id(), hash, F.stringNode(token)));
     }
     return ToolResult.json(out, names.isEmpty() ? "No databases you may use in " + catalog + "." : catalog + ": "
         + String.join(", ", names) + (token == null ? "" : "\nMore databases: pass nextCursor."));
@@ -859,8 +866,8 @@ public final class AthenaConnector implements Connector {
       throw ConnectorException.denied(catalog + "." + database + " isn't a database of this connection.");
     }
     int limit = limit(args, LIST_LIMIT, 500);
-    String hash = Cursors.hash(F.objectNode().put("tables", (catalog + "." + database).toLowerCase(Locale.ROOT)));
-    String token = args.path("cursor").isString() ? Cursors.open(c.ctx(), "list-tables", AthenaTools.LIST_TABLES,
+    String hash = SealedCursors.hash(F.objectNode().put("tables", (catalog + "." + database).toLowerCase(Locale.ROOT)));
+    String token = args.path("cursor").isString() ? CURSORS.open(c.ctx(), "list-tables", AthenaTools.LIST_TABLES,
         args.get("cursor").asString(), c.cfg().id(), hash).asString(null) : null;
     ObjectNode out = F.objectNode().put("catalog", catalog).put("database", database);
     ArrayNode tables = out.putArray("tables");
@@ -885,7 +892,7 @@ public final class AthenaConnector implements Connector {
       }
     }
     if (token != null) {
-      out.put("nextCursor", Cursors.seal(c.ctx(), "list-tables", c.cfg().id(), hash, F.stringNode(token)));
+      out.put("nextCursor", CURSORS.seal(c.ctx(), "list-tables", c.cfg().id(), hash, F.stringNode(token)));
     }
     return ToolResult.json(out, names.isEmpty() ? "No tables in " + database + "." : database + ": "
         + String.join(", ", names) + (token == null ? "" : "\nMore tables: pass nextCursor."));
@@ -960,7 +967,7 @@ public final class AthenaConnector implements Connector {
       throw ConnectorException.denied(problem);
     }
     int limit = limit(args, DEFAULT_LIMIT, ctx.limits().maxRows());
-    String hash = Cursors.hash(F.objectNode().put("sql", sql));
+    String hash = SealedCursors.hash(F.objectNode().put("sql", sql));
     String policy = readPolicy(c);
     ObjectNode facts = F.objectNode();
     String id;
@@ -968,7 +975,7 @@ public final class AthenaConnector implements Connector {
     int skip = 0;
     boolean dml;
     if (args.path("cursor").isString()) {
-      JsonNode at = Cursors.open(ctx, "query", AthenaTools.QUERY, args.get("cursor").asString(), c.cfg().id(), hash);
+      JsonNode at = CURSORS.open(ctx, "query", AthenaTools.QUERY, args.get("cursor").asString(), c.cfg().id(), hash);
       id = at.path("q").asString("");
       token = at.path("t").asString(null);
       skip = Math.max(0, at.path("s").asInt(0));
@@ -1073,7 +1080,7 @@ public final class AthenaConnector implements Connector {
       pageToken = after;
       skipRows = 0;
     }
-    String cursor = next == null ? null : Cursors.seal(ctx, "query", c.cfg().id(), hash, next);
+    String cursor = next == null ? null : CURSORS.seal(ctx, "query", c.cfg().id(), hash, next);
     ToolResult.Table table = new ToolResult.Table(Cells.columns(columns == null ? F.arrayNode() : columns), rows,
         cursor);
     String scanned = facts.path("dataScannedBytes").canConvertToLong()

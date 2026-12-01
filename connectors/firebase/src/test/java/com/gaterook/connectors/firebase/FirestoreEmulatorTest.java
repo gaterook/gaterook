@@ -224,7 +224,7 @@ class FirestoreEmulatorTest {
     TestCtx ctx = TestCtx.of();
     ToolResult first = firestore.execute(call("firestore_query", query), cfg, secrets, ctx);
     String cursor = first.structuredContent().path("nextCursor").asString();
-    assertThat(cursor).startsWith(Cursors.PREFIX);
+    assertThat(cursor).startsWith("fs1.");
     ObjectNode next = (ObjectNode) TestCtx.JSON.readTree(query);
     next.put("cursor", cursor);
     ToolResult second = firestore.execute(call("firestore_query", next.toString()), cfg, secrets, ctx.next());

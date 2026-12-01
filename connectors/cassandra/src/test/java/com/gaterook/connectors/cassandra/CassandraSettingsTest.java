@@ -10,6 +10,7 @@ import com.gaterook.connector.api.TestResult;
 import com.gaterook.connector.api.TestResult.Hint;
 import com.gaterook.connector.api.TestResult.Level;
 import com.gaterook.connector.api.TestResult.Severity;
+import com.gaterook.connectors.support.SealedCursors;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -146,22 +147,23 @@ class CassandraSettingsTest {
   @Test
   void cursorsBelongToTheirConnectionAndRequest() throws Exception {
     TestCtx ctx = TestCtx.of();
-    String hash = Cursors.hash(JsonNodeFactory.instance.objectNode().put("statement", "SELECT * FROM shop.t"));
-    String cursor = Cursors.seal(ctx, CassandraTools.QUERY, "conn-1", hash, JsonNodeFactory.instance.objectNode()
+    SealedCursors cursors = CassandraConnector.CURSORS;
+    String hash = SealedCursors.hash(JsonNodeFactory.instance.objectNode().put("statement", "SELECT * FROM shop.t"));
+    String cursor = cursors.seal(ctx, CassandraTools.QUERY, "conn-1", hash, JsonNodeFactory.instance.objectNode()
         .put("k", 2));
-    assertThat(cursor).startsWith(Cursors.PREFIX);
-    assertThat(Cursors.purpose(CassandraTools.QUERY)).isEqualTo("cassandra.cassandra-query").matches(
+    assertThat(cursor).startsWith("cs1.");
+    assertThat(cursors.purpose(CassandraTools.QUERY)).isEqualTo("cassandra.cassandra-query").matches(
         "[a-z][a-z0-9.-]{0,47}");
-    assertThat(Cursors.open(ctx.next(), CassandraTools.QUERY, cursor, "conn-1", hash).path("k").asInt())
+    assertThat(cursors.open(ctx.next(), CassandraTools.QUERY, cursor, "conn-1", hash).path("k").asInt())
         .isEqualTo(2);
-    assertThatThrownBy(() -> Cursors.open(ctx, CassandraTools.QUERY, cursor, "conn-2", hash))
+    assertThatThrownBy(() -> cursors.open(ctx, CassandraTools.QUERY, cursor, "conn-2", hash))
         .hasMessageContaining("another connection or request");
-    assertThatThrownBy(() -> Cursors.open(ctx, CassandraTools.QUERY, cursor, "conn-1", "other"))
+    assertThatThrownBy(() -> cursors.open(ctx, CassandraTools.QUERY, cursor, "conn-1", "other"))
         .hasMessageContaining("another connection or request");
-    assertThatThrownBy(() -> Cursors.open(ctx, CassandraTools.QUERY, "dd1.x", "conn-1", hash))
+    assertThatThrownBy(() -> cursors.open(ctx, CassandraTools.QUERY, "dd1.x", "conn-1", hash))
         .hasMessageContaining("doesn't come from");
-    assertThatThrownBy(() -> Cursors.open(ctx, CassandraTools.QUERY, Cursors.PREFIX + "x.y", "conn-1", hash))
-        .hasMessageContaining("invalid");
+    assertThatThrownBy(() -> cursors.open(ctx, CassandraTools.QUERY, "cs1.x.y", "conn-1", hash))
+        .hasMessageContaining("invalid or older than 24 hours");
   }
 
   // ── Test connection's reading of grants ─────────────────────────────────────────────────────────────────────
