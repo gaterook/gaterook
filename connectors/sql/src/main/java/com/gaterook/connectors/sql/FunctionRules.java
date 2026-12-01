@@ -67,7 +67,9 @@ final class FunctionRules {
       "query_to_xml*", "ts_stat", "ts_rewrite", "crosstab", "crosstab2", "crosstab3", "crosstab4", "connectby",
       "xpath_table",
       // Index maintenance writes the index in a READ ONLY transaction too, and ROLLBACK doesn't undo it (PG 16).
-      "brin_summarize_*", "brin_desummarize_range", "gin_clean_pending_list");
+      "brin_summarize_*", "brin_desummarize_range", "gin_clean_pending_list",
+      // PostgreSQL 18 writes planner statistics with these; they need only MAINTAIN on the table, not a write.
+      "pg_restore_*_stats", "pg_clear_*_stats");
 
   static final List<String> MYSQL_DENIED = List.of(
       "get_lock", "release_lock", "release_all_locks", "load_file", "benchmark", "sys_exec", "sys_eval",
