@@ -706,9 +706,10 @@ public class MasterKeyService implements HmacKeys, InitializingBean, DisposableB
    * doesn't hold it, and new purpose keys would leave every signed row unverified.
    */
   public RestoreResult restore(Path source, char[] passphrase, String reason) {
-    requireLocked();
     writes.lock();
     try {
+      // Under the lock: a Create waiting behind a Restore must find the key open and refuse, not destroy it.
+      requireLocked();
       byte[] bytes;
       try {
         if (Files.size(source) > MAX_BACKUP_BYTES) {
@@ -773,9 +774,10 @@ public class MasterKeyService implements HmacKeys, InitializingBean, DisposableB
    * value again (references and short-lived credentials keep working).
    */
   public CreateResult create(String reason) {
-    requireLocked();
     writes.lock();
     try {
+      // Under the lock: a Create waiting behind a Restore must find the key open and refuse, not destroy it.
+      requireLocked();
       KeysetHandle fresh = generate();
       byte[] root = newRoot();
       Envelope.Sealed sealedRoot = sealRoot(fresh, root);
