@@ -186,7 +186,7 @@ async function main() {
   if (demo && !flag('--keep')) {
     // The demo world is a gateway in the middle of its setup, but its home was empty at this start,
     // so the ready line says firstRun and the app would open on Welcome. Mark onboarding skipped, as "Skip setup"
-    // does: every page opens as in the kit; /onboarding stays reachable.
+    // does: every page opens as in the kit.
     await api(corePort, secret, 'POST', '/api/onboarding/skip').catch((e) => console.warn(`[dev] ${e.message}`));
   }
 
