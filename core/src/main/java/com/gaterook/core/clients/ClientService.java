@@ -285,7 +285,7 @@ public class ClientService {
       case CLAUDE_DESKTOP -> "mcpb".equals(method) ? "Install the extension in Claude Desktop"
           : "Quit Claude Desktop from the tray icon, then open it again";
       case CODEX -> "Restart Codex: Settings › MCP servers › Restart";
-      case CURSOR -> "Turn the server on in Cursor: Settings › MCP";
+      case CURSOR -> "Turn the server on: Settings › MCP, or Customize › MCPs in Grok Build";
       case ANTIGRAVITY -> "Refresh in Antigravity: Installed MCP Servers";
       case VSCODE -> "Install the server in VS Code, start it and complete browser sign-in";
       case MICROSOFT_COPILOT -> "Custom MCP connections are unavailable in Microsoft Copilot";
@@ -609,6 +609,11 @@ public class ClientService {
       }
       case TOKEN -> notes.add(restartHint(client, "token"));
       default -> { }
+    }
+    if (client == ClientKind.CURSOR) {
+      // Grok Build (Cursor 3.32) can run a chat on its own servers, which never reach 127.0.0.1 on this computer.
+      notes.add("A chat in the Cloud can't reach GateRook on this computer: in Grok Build, pick this computer under "
+          + "Run on.");
     }
     return notes;
   }

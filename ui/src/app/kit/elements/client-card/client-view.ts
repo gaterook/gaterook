@@ -241,7 +241,10 @@ export function restartAlert(card: ClientCard): { readonly title: string; readon
         ? { title: 'Install the extension in Claude Desktop', body: 'Claude Desktop opened its install dialog: click Install. Nothing was written to its config.' }
         : { title: 'Restart Claude Desktop to load the server', body: 'The config is written. Quit Claude Desktop from the tray icon, then open it again.' };
     case 'cursor':
-      return { title: 'Turn the server on in Cursor', body: 'The config is written. Cursor lists it in Settings › MCP; turn it on there.' };
+      return {
+        title: 'Turn the server on in Cursor',
+        body: "The config is written. Cursor lists it in Settings › MCP, Grok Build in Customize › MCPs; turn it on there. A chat in the Cloud can't reach GateRook on this computer: in Grok Build, pick this computer under Run on.",
+      };
     case 'antigravity':
       return { title: 'Refresh Antigravity to load the server', body: 'The config is written. Refresh it in Antigravity: Installed MCP Servers.' };
     default:
