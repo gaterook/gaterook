@@ -74,7 +74,9 @@ public final class SecretRules {
       TextRule.of("kv-password",
           "(?i)(?<![a-z0-9_.-])[a-z0-9_.-]{0,40}?(password|passwd|pwd|_pass|passphrase|secret|client_secret"
               + "|api[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|private[_-]?key)"
-              + "([\"']?\\s*[=:]\\s*)([\"']?)" + NOT_MASKED + "(" + QUOTED_VALUE + "|[^\\s\"',;&}<>]{3,})", 4, 48, 4200,
+              // A backslash may escape the quotes: a JSON body logged inside a JSON line ({\"password\":\"…\"}).
+              + "(\\\\?[\"']?\\s*[=:]\\s*)(\\\\?[\"']?)" + NOT_MASKED + "(" + QUOTED_VALUE
+              + "|[^\\s\"',;&}<>]{3,})", 4, 48, 4200,
           "pass", "pwd", "secret", "api_key", "apikey", "api-key", "token", "private"),
       // The tag may carry attributes (<wsse:Password Type="…">), so its name ends at '>' or at white space. A name
       // followed by white space is also a word of prose ("the secret of"): only a '<' starts a match.

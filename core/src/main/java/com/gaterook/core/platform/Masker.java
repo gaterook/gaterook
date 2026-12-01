@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -76,7 +77,7 @@ public final class Masker {
       "connectionstring", "authstring");
   /** Suffixes that make a key sensitive ({@code dbPassword}, {@code webhook_secret}, {@code githubToken}). */
   private static final List<String> SENSITIVE_SUFFIXES = List.of("password", "passwd", "passphrase", "secret",
-      "apikey", "privatekey", "accesstoken", "refreshtoken", "secretkey", "token");
+      "apikey", "privatekey", "accesstoken", "refreshtoken", "secretkey", "token", "pwd");
   /** Cursors, not credentials: pagination of GCP, AWS and others must keep working. */
   private static final List<String> CURSOR_SUFFIXES = List.of("pagetoken", "nexttoken", "continuationtoken",
       "synctoken", "resumetoken", "cursortoken");
@@ -263,6 +264,11 @@ public final class Masker {
 
   /** Whether {@code key} names a secret value. */
   static boolean sensitiveKey(String key) {
+    // DB_PASS, smtp-pass: "pass" as a separate last word, as the kv-password text rule reads it ("compass" isn't one).
+    String lower = key.toLowerCase(Locale.ROOT);
+    if (lower.endsWith("_pass") || lower.endsWith("-pass")) {
+      return true;
+    }
     String k = normalize(key);
     if (SENSITIVE_KEYS.contains(k)) {
       return true;
