@@ -1,4 +1,4 @@
-package com.gaterook.connectors.athena;
+package com.gaterook.connectors.support;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -8,29 +8,29 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Athena's answer to {@code EXPLAIN (TYPE IO, FORMAT JSON) <statement>}, written by its Trino engine (version 3): the
+ * Trino's answer to {@code EXPLAIN (TYPE IO, FORMAT JSON) <statement>}, Athena's too (its Trino engine writes it): the
  * tables the statement reads ({@code inputTableColumnInfos}) and the table it writes ({@code outputTable}), each as
  * catalog, schema (Athena's database) and table. Views count as the tables read through them. A data definition
  * statement isn't planned: the answer is the statement's own text, which is {@link #planned()} {@code false}. GateRook
- * asks only for the plan of queries (a change's read of what it reads included), never of a write, so a plan that
- * names a table written is refused. Copied from the Trino connector (connectors don't share internals).
+ * asks only for the plan of reads (a change's read of what it reads included) and of data definition statements, never
+ * of a write, so a plan that names a table written is refused ({@link TrinoSql}).
  *
  * @param inputs  the tables read, in the plan's order
  * @param output  the table written, or {@code null}
  * @param planned whether the statement was planned (a JSON IO plan) rather than echoed as a data definition statement
  */
-record IoPlan(List<Table> inputs, Table output, boolean planned) {
+public record IoPlan(List<Table> inputs, Table output, boolean planned) {
 
   private static final JsonMapper JSON = JsonMapper.builder().build();
 
   /** A table of the plan, lower case as Trino names it. */
-  record Table(String catalog, String schema, String table) {
-    String text() {
+  public record Table(String catalog, String schema, String table) {
+    public String text() {
       return catalog + "." + schema + "." + table;
     }
   }
 
-  IoPlan {
+  public IoPlan {
     inputs = List.copyOf(inputs);
   }
 
@@ -38,7 +38,7 @@ record IoPlan(List<Table> inputs, Table output, boolean planned) {
    * Reads the one cell of the {@code EXPLAIN} answer. A JSON object without {@code inputTableColumnInfos} or with a
    * table that lacks its catalog, schema or name is no plan GateRook can read: {@code null}, and the call refuses it.
    */
-  static IoPlan parse(String text) {
+  public static IoPlan parse(String text) {
     if (text == null) {
       return null;
     }
@@ -87,7 +87,7 @@ record IoPlan(List<Table> inputs, Table output, boolean planned) {
   }
 
   /** The tables read, as {@code catalog.schema.table}, each once. */
-  List<String> inputNames() {
+  public List<String> inputNames() {
     return inputs.stream().map(Table::text).distinct().toList();
   }
 }

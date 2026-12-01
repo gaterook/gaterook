@@ -17,6 +17,8 @@ import com.gaterook.connector.api.PreparedAction;
 import com.gaterook.connector.api.TestResult;
 import com.gaterook.connector.api.ToolCall;
 import com.gaterook.connector.api.ToolResult;
+import com.gaterook.connectors.support.IoPlan;
+import com.gaterook.connectors.support.TrinoSql;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -243,10 +245,10 @@ class TrinoIT {
       assertThat(exists(plan)).isFalse();
       // A data definition statement is echoed by Trino, not run: the table it drops is still there.
       direct("CREATE TABLE memory.default." + plan + " (id bigint, name varchar)");
-      connector.definition(c, TrinoSql.read("DROP TABLE memory.default." + plan));
+      connector.definition(c, TrinoSql.TRINO.read("DROP TABLE memory.default." + plan));
       assertThat(exists(plan)).isTrue();
       // The plan of a write's read writes nothing and names what the write reads.
-      IoPlan io = connector.plan(c, TrinoSql.read("INSERT INTO memory.default." + plan + " SELECT nationkey, name "
+      IoPlan io = connector.plan(c, TrinoSql.TRINO.read("INSERT INTO memory.default." + plan + " SELECT nationkey, name "
           + "FROM tpch.tiny.nation").planned());
       assertThat(io.planned()).isTrue();
       assertThat(io.output()).isNull();

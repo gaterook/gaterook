@@ -19,6 +19,7 @@ import com.gaterook.connector.api.ToolDefinition;
 import com.gaterook.connector.api.ToolResult;
 import com.gaterook.connectors.athena.FakeAthena.Script;
 import com.gaterook.connectors.cloudauth.AwsSessionPolicy;
+import com.gaterook.connectors.support.IoPlan;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;

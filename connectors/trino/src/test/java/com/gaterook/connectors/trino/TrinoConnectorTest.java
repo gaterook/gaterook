@@ -20,6 +20,8 @@ import com.gaterook.connector.api.TestResult;
 import com.gaterook.connector.api.ToolCall;
 import com.gaterook.connector.api.ToolDefinition;
 import com.gaterook.connector.api.ToolResult;
+import com.gaterook.connectors.support.IoPlan;
+import com.gaterook.connectors.support.TrinoSql;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Base64;
@@ -550,7 +552,7 @@ class TrinoConnectorTest {
         "DELETE FROM memory.default.t", "MERGE INTO t USING u ON t.id = u.id WHEN MATCHED THEN DELETE")) {
       assertThatThrownBy(() -> connector.plan(c, write)).as(write).isInstanceOfSatisfying(ConnectorException.class,
           e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
-      assertThatThrownBy(() -> connector.definition(c, TrinoSql.read(write))).as(write)
+      assertThatThrownBy(() -> connector.definition(c, TrinoSql.TRINO.read(write))).as(write)
           .isInstanceOf(ConnectorException.class);
     }
     assertThat(trino.statements).isEmpty();

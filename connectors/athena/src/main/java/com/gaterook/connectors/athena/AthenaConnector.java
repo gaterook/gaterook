@@ -20,12 +20,14 @@ import com.gaterook.connector.api.TestResult.Severity;
 import com.gaterook.connector.api.ToolCall;
 import com.gaterook.connector.api.ToolResult;
 import com.gaterook.connectors.athena.AthenaApi.Call;
-import com.gaterook.connectors.athena.AthenaSql.Kind;
-import com.gaterook.connectors.athena.AthenaSql.Ref;
-import com.gaterook.connectors.athena.AthenaSql.Role;
 import com.gaterook.connectors.cloudauth.CloudCredentials;
 import com.gaterook.connectors.cloudauth.CloudLocal;
+import com.gaterook.connectors.support.IoPlan;
 import com.gaterook.connectors.support.TrinoRuntimeHistory;
+import com.gaterook.connectors.support.TrinoSql;
+import com.gaterook.connectors.support.TrinoSql.Kind;
+import com.gaterook.connectors.support.TrinoSql.Ref;
+import com.gaterook.connectors.support.TrinoSql.Role;
 import com.gaterook.connectors.support.WarehouseJobs;
 import com.gaterook.connectors.support.BuiltIn;
 import com.gaterook.connectors.support.OutputSanitizer;
@@ -53,7 +55,7 @@ import tools.jackson.databind.node.ObjectNode;
  * Amazon Athena (docs/athena.md): data catalogs, databases, tables and SQL reads in one workgroup;
  * {@code athena_execute} runs one statement a person approved.
  *
- * <p>Athena has no read-only session. {@link #classify} reads the text by Athena's tokens ({@link AthenaSql}) and picks
+ * <p>Athena has no read-only session. {@link #classify} reads the text by Athena's tokens ({@link TrinoSql}) and picks
  * the route without I/O. Before a query runs, Athena plans it: {@code EXPLAIN (TYPE IO, FORMAT JSON)}, which scans
  * nothing and costs nothing, must name no table it writes and only tables of the connection's databases
  * ({@link IoPlan}). {@code SHOW} and {@code DESCRIBE} run in Athena's Hive engine, which no plan covers: the names they
@@ -160,7 +162,7 @@ public final class AthenaConnector implements Connector {
         return s.allows(t[0], t[1]) ? Classification.read() : notAllowed(t[0] + "." + t[1], env, policy);
       }
       case AthenaTools.QUERY, AthenaTools.EXECUTE -> {
-        AthenaSql.Statement st = AthenaSql.read(call.string("sql"));
+        TrinoSql.Statement st = TrinoSql.ATHENA.read(call.string("sql"));
         boolean read = AthenaTools.QUERY.equals(call.tool());
         return switch (st.kind()) {
           case UNREADABLE -> Classification.deny(policy.rule("unparsed"), st.problem() + " The gateway doesn't run "
@@ -207,7 +209,7 @@ public final class AthenaConnector implements Connector {
    * Why the statement's names leave the connection's databases, or {@code null}: its target, what a {@code SHOW} or
    * {@code DESCRIBE} names, the catalogs of qualified functions, and a listing of every database.
    */
-  static String refs(AthenaSql.Statement st, AthenaSettings s, String env) {
+  static String refs(TrinoSql.Statement st, AthenaSettings s, String env) {
     List<Ref> all = new ArrayList<>(st.refs());
     if (st.target() != null) {
       all.add(st.target());
@@ -250,7 +252,7 @@ public final class AthenaConnector implements Connector {
 
   /** {@code [catalog, database, table]} of a table name an agent gave, with the defaults; or {@code null}. */
   static String[] table(String written, AthenaSettings s) {
-    AthenaSql.Name name = AthenaSql.qualified(written);
+    TrinoSql.Name name = TrinoSql.ATHENA.qualified(written);
     if (name == null) {
       return null;
     }
@@ -279,7 +281,7 @@ public final class AthenaConnector implements Connector {
         + (cfg.string("/database") == null ? "" : " · " + Objects.requireNonNullElse(cfg.string("/catalog"),
             AthenaSettings.DEFAULT_CATALOG) + "." + cfg.string("/database"));
     if (AthenaTools.EXECUTE.equals(call.tool())) {
-      AthenaSql.Statement st = AthenaSql.read(call.string("sql"));
+      TrinoSql.Statement st = TrinoSql.ATHENA.read(call.string("sql"));
       String sql = st.sql() != null ? st.sql() : Objects.requireNonNullElse(call.string("sql"), "");
       String target = st.target() == null ? null : st.target().name().text();
       List<String> warnings = new ArrayList<>();
@@ -314,7 +316,7 @@ public final class AthenaConnector implements Connector {
 
   /**
    * Athena's plan before a person is asked. A change Athena runs with Trino is never planned itself: Trino would begin
-   * the write in its catalog while planning it. GateRook plans the read of what the change reads ({@link AthenaSql})
+   * the write in its catalog while planning it. GateRook plans the read of what the change reads ({@link TrinoSql})
    * and shows the tables it reads and the table the statement's own name says it writes. A statement whose read Athena
    * refuses, a read sent as a change, or one that reaches past the connection's databases is never put to a person.
    */
@@ -332,7 +334,7 @@ public final class AthenaConnector implements Connector {
     }
     AthenaSettings s = AthenaSettings.of(cfg);
     Call c = new Call(cfg, s, secrets, ctx);
-    AthenaSql.Statement st = AthenaSql.read(call.string("sql"));
+    TrinoSql.Statement st = TrinoSql.ATHENA.read(call.string("sql"));
     String problem = refs(st, s, ctx.env() == null ? "this environment" : ctx.env().id());
     if (problem != null) {
       return PreparedAction.reject(problem);
@@ -616,7 +618,7 @@ public final class AthenaConnector implements Connector {
    * through its catalog's write hooks.
    */
   IoPlan plan(Call c, String read, String policy) throws ConnectorException {
-    AthenaSql.Statement st = AthenaSql.read(read);
+    TrinoSql.Statement st = TrinoSql.ATHENA.read(read);
     if (!st.read() || st.hive()) {
       throw ConnectorException.denied("GateRook asks Athena to plan queries only.");
     }
@@ -949,7 +951,7 @@ public final class AthenaConnector implements Connector {
     ExecContext ctx = c.ctx();
     AthenaSettings s = c.settings();
     String sql = args.path("sql").asString("");
-    AthenaSql.Statement st = AthenaSql.read(sql);
+    TrinoSql.Statement st = TrinoSql.ATHENA.read(sql);
     if (st.kind() != Kind.READ) {
       throw ConnectorException.denied("athena_query only runs one statement the gateway reads as a read.");
     }
@@ -1096,7 +1098,7 @@ public final class AthenaConnector implements Connector {
     }
     JsonNode payload = ctx.approvedPayload().orElseThrow(() -> ConnectorException.denied("The approved action "
         + "carries no statement."));
-    AthenaSql.Statement st = AthenaSql.read(payload.path("sql").asString(""));
+    TrinoSql.Statement st = TrinoSql.ATHENA.read(payload.path("sql").asString(""));
     if (st.kind() != Kind.CHANGE) {
       throw ConnectorException.denied("athena_execute runs one analyzed change.");
     }

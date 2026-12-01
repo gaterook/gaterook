@@ -1,6 +1,5 @@
-package com.gaterook.connectors.athena;
+package com.gaterook.connectors.support;
 
-import com.gaterook.connectors.support.TrinoRuntimeHistory;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -9,54 +8,69 @@ import java.util.Locale;
 import java.util.Set;
 
 /**
- * What one Athena statement is, without I/O: the gate before Athena's own answer. Athena engine version 3 runs queries
- * and DML with Trino and most DDL with Hive, so this reads both: Trino's tokens ({@code '…'} strings with {@code ''},
- * {@code "…"} names with {@code ""}, {@code --} and block comments that don't nest) and Hive's backquoted names
- * ({@code `…`} with {@code ``}). Where the two engines read a text differently, the statement is refused rather than
- * guessed at: a statement Athena hands to Hive may hold no backslash in a string or a name (an escape to Hive, a
- * character to Trino) and no block comment. Whatever can't be read with certainty is {@link Kind#UNREADABLE} or
- * {@link Kind#FORBIDDEN}, and a call refuses it.
+ * What one statement is, without I/O: the gate before the engine's own answer, for Trino ({@link #TRINO}) and for
+ * Athena engine version 3 ({@link #ATHENA}), which runs queries and DML with Trino and most DDL with Hive. The text is
+ * read by Trino's tokens — {@code '…'} strings with {@code ''}, {@code "…"} names with {@code ""}, {@code --} line
+ * comments that end at a line break, block comments that don't nest — so a semicolon or a keyword inside a string or a
+ * comment is neither. Athena also reads Hive's backquoted names ({@code `…`} with {@code ``}); where its two engines
+ * read a text differently, the statement is refused rather than guessed at: a statement Athena hands to Hive may hold
+ * no backslash in a string or a name (an escape to Hive, a character to Trino) and no block comment. Whatever this
+ * can't read with certainty (an open quote or comment, a comment opened inside a comment or closed outside one, a
+ * backquoted name on Trino, a control character, a character outside ASCII in the code, more than one statement) is
+ * {@link Kind#UNREADABLE} or {@link Kind#FORBIDDEN}, and a call refuses it.
  *
- * <p>This only picks the route; Athena's own plan ({@code EXPLAIN (TYPE IO, FORMAT JSON)}) decides a query before it
- * runs. {@code UNLOAD}, which writes query results to Amazon S3, external functions ({@code USING EXTERNAL FUNCTION},
- * which call Lambda or SageMaker), prepared statements, sessions and access control are never run through GateRook,
- * nor table functions other than Trino's built-in {@code sequence} and {@code exclude_columns} (a federated catalog's
- * pass-through query runs any SQL in its source).
+ * <p>This only picks the route. A read runs only after the engine's own IO plan of it names no table it writes
+ * ({@link IoPlan}); Athena's {@code SHOW} and {@code DESCRIBE} run in Hive, which no plan covers. Sessions, roles,
+ * grants, transactions, prepared statements, procedures and catalogs are never run through GateRook, nor Athena's
+ * {@code UNLOAD} (which writes query results to Amazon S3) and external functions ({@code USING EXTERNAL FUNCTION},
+ * which call Lambda or SageMaker); table functions other than Trino's built-in {@code sequence} and
+ * {@code exclude_columns} are refused, as a pass-through query of a JDBC or federated catalog can change data that no
+ * plan shows.
  *
- * <p>Trino plans a write through its catalog's write hooks, which begin the write while it is only being planned (a
- * Trino memory catalog creates the table of a {@code CREATE TABLE AS} even for an {@code EXPLAIN}). So a change Athena
- * plans with Trino ({@code INSERT}, {@code CREATE TABLE AS}, {@code DELETE}, {@code UPDATE}, {@code MERGE}) is never
- * planned before a person approves it: it carries a read-only query of what it reads instead
- * ({@link Statement#planned}), built from its own tokens, and one whose read can't be built with certainty is
- * {@link Kind#UNREADABLE}.
- *
- * <p>Copied from the Trino connector's reader (connectors don't share internals) and adapted to Athena.
+ * <p>Trino plans a write through its catalog's write hooks: planning {@code CREATE TABLE AS}, {@code INSERT},
+ * {@code DELETE}, {@code UPDATE}, {@code MERGE}, {@code ANALYZE}, {@code REFRESH MATERIALIZED VIEW} or
+ * {@code ALTER … EXECUTE} begins the write in the catalog, and a memory catalog creates the table of a
+ * {@code CREATE TABLE AS} at that point, even for an {@code EXPLAIN}. So a change planned as a write is never planned
+ * before a person approves it: it carries a read-only query of what it reads instead ({@link Statement#planned}),
+ * built from its own tokens, and a change whose read can't be built with certainty is {@link Kind#UNREADABLE}. Trino
+ * doesn't plan a data definition statement: it answers its {@code EXPLAIN} with the statement's own text without
+ * running it.
  */
-final class AthenaSql {
+public final class TrinoSql {
+
+  /** Trino's SQL. */
+  public static final TrinoSql TRINO = new TrinoSql("Trino", "trino_query", false);
+
+  /** Athena's: Trino's queries and DML, Hive's DDL, {@code SHOW} and {@code DESCRIBE}. */
+  public static final TrinoSql ATHENA = new TrinoSql("Athena", "athena_query", true);
 
   /** The route of a statement. */
-  enum Kind { READ, CHANGE, FORBIDDEN, UNREADABLE }
+  public enum Kind { READ, CHANGE, FORBIDDEN, UNREADABLE }
 
-  /** What a name in a statement stands for: which of its parts are the catalog and the database. */
-  enum Role { CATALOG, DATABASE, TABLE, COLUMN, FUNCTION, HISTORY_CANDIDATE }
+  /** What a name in a statement stands for: which of its parts are the catalog and the schema (Athena's database). */
+  public enum Role { CATALOG, SCHEMA, TABLE, COLUMN, FUNCTION, HISTORY_CANDIDATE }
 
-  /** A name as written: its parts, quoted ones without their quotes. */
-  record Name(List<String> parts) {
+  /**
+   * A name as written: its parts, quoted ones without their quotes.
+   *
+   * @param parts at least one part
+   */
+  public record Name(List<String> parts) {
 
-    Name {
+    public Name {
       parts = List.copyOf(parts);
     }
 
-    /** The name as Athena resolves it: case-insensitive, so lower case. */
-    String text() {
+    /** The name as the engine resolves it: case-insensitive, so lower case. */
+    public String text() {
       return String.join(".", parts).toLowerCase(Locale.ROOT);
     }
 
-    /** The catalog this name names, or {@code null} when it is the session's. */
-    String catalog(Role role) {
+    /** The catalog this name is in, for its role, or {@code null} when it is the session's (unqualified). */
+    public String catalog(Role role) {
       int qualified = switch (role) {
         case CATALOG -> 1;
-        case DATABASE -> 2;
+        case SCHEMA -> 2;
         case TABLE, FUNCTION, HISTORY_CANDIDATE -> 3;
         case COLUMN -> 4;
       };
@@ -64,13 +78,13 @@ final class AthenaSql {
     }
 
     /**
-     * The database this name names, or {@code null} when it is the session's: the last part of a database, the one
-     * before a table's (or a function's) name, the one before a column's table.
+     * The schema (Athena's database) this name is in, for its role, or {@code null} when it is the session's: the last
+     * part of a schema, the one before a table's (or a function's) name, the one before a column's table.
      */
-    String database(Role role) {
+    public String schema(Role role) {
       int fromEnd = switch (role) {
         case CATALOG -> 0;
-        case DATABASE -> 1;
+        case SCHEMA -> 1;
         case TABLE, FUNCTION, HISTORY_CANDIDATE -> 2;
         case COLUMN -> 3;
       };
@@ -80,60 +94,79 @@ final class AthenaSql {
   }
 
   /** A name the statement uses, and what it stands for. */
-  record Ref(Name name, Role role) {}
+  public record Ref(Name name, Role role) {}
 
   /**
    * One call's text.
    *
-   * @param type     what it is, upper case: {@code SELECT}, {@code SHOW TABLES}, {@code INSERT}, {@code CREATE TABLE AS}
-   * @param sql      the text that is sent: the statement without a final semicolon
-   * @param planned  the query whose IO plan decides it, which is always a read: for a read Athena plans with Trino, its
-   *                 own text or the query an {@code EXPLAIN} explains; for a change Athena plans with Trino as a write,
-   *                 the read-only query of what it reads (the query of an {@code INSERT}, {@code SELECT 1 FROM t WHERE
-   *                 c} of a {@code DELETE}, …), never the write itself; {@code null} for a read Hive runs
-   *                 ({@code SHOW}, {@code DESCRIBE}), which no plan covers, and for any other change
-   * @param target   for a change, the object it changes; else {@code null}
-   * @param targetAt the token where {@link #target}'s name starts, or {@code -1}
-   * @param refs     names whose database the connection checks
-   * @param hive     whether Athena runs it with Hive (DDL, {@code SHOW}, {@code DESCRIBE}) rather than Trino
-   * @param problem  why it is FORBIDDEN or UNREADABLE, for the agent; {@code null} otherwise
+   * @param type      what it is, upper case: {@code SELECT}, {@code SHOW TABLES}, {@code INSERT}, {@code CREATE TABLE AS}
+   * @param sql       the text that is sent: the statement without a final semicolon
+   * @param planned   the query whose IO plan decides it, which is always a read: for a read, its own text or the query
+   *                  an {@code EXPLAIN} explains; for a change planned as a write, the read-only query of what it
+   *                  reads (the query of an {@code INSERT}, {@code SELECT 1 FROM t WHERE c} of a {@code DELETE}, …),
+   *                  as Trino would begin the write while planning the change itself; {@code null} for a data
+   *                  definition statement, which Trino doesn't plan, and for a read Athena runs with Hive
+   *                  ({@code SHOW}, {@code DESCRIBE}), which no plan covers
+   * @param target    for a change, the object it changes; else {@code null}
+   * @param targetAt  the token where {@link #target}'s name starts, or {@code -1}
+   * @param refs      names whose catalog or schema the connection checks (show and describe objects, qualified
+   *                  functions)
+   * @param planless  on Trino, a read whose IO plan names no table, so only {@link #refs} tell what it reads
+   * @param catalogs  Trino's {@code SHOW CATALOGS}: every catalog's name
+   * @param hive      whether Athena runs it with Hive (DDL, {@code SHOW}, {@code DESCRIBE}) rather than Trino
+   * @param problem   why it is FORBIDDEN or UNREADABLE, for the agent; {@code null} otherwise
    */
-  record Statement(Kind kind, String type, String sql, String planned, Ref target, int targetAt, List<Ref> refs,
-      boolean hive, String problem) {
+  public record Statement(Kind kind, String type, String sql, String planned, Ref target, int targetAt, List<Ref> refs,
+      boolean planless, boolean catalogs, boolean hive, String problem) {
 
     static Statement refused(Kind kind, String type, String problem) {
-      return new Statement(kind, type, null, null, null, -1, List.of(), false, problem);
+      return new Statement(kind, type, null, null, null, -1, List.of(), false, false, false, problem);
     }
 
     Statement withRefs(List<Ref> more) {
-      return new Statement(kind, type, sql, planned, target, targetAt, List.copyOf(more), hive, problem);
+      return new Statement(kind, type, sql, planned, target, targetAt, List.copyOf(more), planless, catalogs, hive,
+          problem);
     }
 
     /** This change, planned by {@code read}: the read-only query of what it reads. */
     Statement plannedBy(String read) {
-      return new Statement(kind, type, sql, read, target, targetAt, refs, hive, problem);
+      return new Statement(kind, type, sql, read, target, targetAt, refs, planless, catalogs, hive, problem);
     }
 
-    boolean read() {
+    public boolean read() {
       return kind == Kind.READ;
     }
 
-    boolean change() {
+    public boolean change() {
       return kind == Kind.CHANGE;
     }
   }
 
-  static final int MAX_LENGTH = 100_000;
+  private static final int MAX_LENGTH = 100_000;
 
+  /** Table functions of Trino's own: they read what their arguments name and nothing else. */
   private static final Set<String> SAFE_TABLE_FUNCTIONS = Set.of("sequence", "exclude_columns");
   private static final Set<String> QUERIES = Set.of("SELECT", "WITH", "VALUES");
+  /** Changes planned as a write, besides Trino's {@code ALTER TABLE … EXECUTE} and its materialized view form. */
+  private static final Set<String> PLANNED_WRITES = Set.of("INSERT", "CREATE TABLE AS", "DELETE", "UPDATE", "MERGE",
+      "ANALYZE", "REFRESH MATERIALIZED VIEW");
   /** Statements Athena runs with Trino; the rest of its DDL runs with Hive. */
-  private static final Set<String> TRINO = Set.of("SELECT", "WITH", "VALUES", "EXPLAIN", "INSERT", "UPDATE", "DELETE",
-      "MERGE", "CREATE TABLE AS", "CREATE VIEW", "CREATE OR REPLACE VIEW", "DROP VIEW", "OPTIMIZE", "VACUUM");
-  /** Changes Athena plans with Trino as a write. */
-  private static final Set<String> PLANNED_WRITES = Set.of("INSERT", "CREATE TABLE AS", "DELETE", "UPDATE", "MERGE");
+  private static final Set<String> ATHENA_TRINO = Set.of("SELECT", "WITH", "VALUES", "EXPLAIN", "INSERT", "UPDATE",
+      "DELETE", "MERGE", "CREATE TABLE AS", "CREATE VIEW", "CREATE OR REPLACE VIEW", "DROP VIEW", "OPTIMIZE", "VACUUM");
+  private static final String SESSIONS = "sessions belong to the gateway, which sets them for each call";
 
-  private AthenaSql() {}
+  /** The engine as messages name it. */
+  private final String engine;
+  /** The read tool whose {@code EXPLAIN} explains a query. */
+  private final String queryTool;
+  /** Athena's reading: backquoted names, Hive's DDL and where Hive could read a text differently from Trino. */
+  private final boolean athena;
+
+  private TrinoSql(String engine, String queryTool, boolean athena) {
+    this.engine = engine;
+    this.queryTool = queryTool;
+    this.athena = athena;
+  }
 
   // ── Tokens ──────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -165,7 +198,11 @@ final class AthenaSql {
   /** The tokens of a text, where the text to send ends, whether it has a block comment, or why it can't be read. */
   record Scan(List<Token> tokens, int end, boolean blockComment, String problem) {}
 
-  static Scan scan(String sql) {
+  /**
+   * Reads {@code sql} by Trino's tokens, and on Athena Hive's backquoted names too: comments and whitespace dropped, a
+   * final semicolon cut off.
+   */
+  private Scan scan(String sql) {
     List<Token> out = new ArrayList<>();
     int n = sql.length();
     boolean block = false;
@@ -207,7 +244,7 @@ final class AthenaSql {
       if (c == '*' && i + 1 < n && sql.charAt(i + 1) == '/') {
         return new Scan(out, n, block, "A comment closes that never opened, which GateRook doesn't analyze.");
       }
-      if (c == '\'' || c == '"' || c == '`') {
+      if (c == '\'' || c == '"' || (c == '`' && athena)) {
         int j = i + 1;
         StringBuilder value = new StringBuilder();
         boolean closed = false;
@@ -243,9 +280,12 @@ final class AthenaSql {
         i = j + 1;
         continue;
       }
+      if (c == '`') {
+        return new Scan(out, n, block, "Backquoted names aren't Trino SQL: quote names with double quotes.");
+      }
       if (c > 0x7F) {
-        return new Scan(out, n, block, "The code has a character outside ASCII: Athena reads such names only in "
-            + "double quotes.");
+        return new Scan(out, n, block, "The code has a character outside ASCII: " + engine + " reads such names only "
+            + "in double quotes.");
       }
       if (Character.isLetter(c) || c == '_') {
         int j = i;
@@ -270,6 +310,7 @@ final class AthenaSql {
       out.add(new Token(T.PUNCT, String.valueOf(c), i, i + 1, false));
       i++;
     }
+    // One final semicolon is cut off: Trino refuses it. Any other ends a statement before another.
     int end = n;
     for (int k = 0; k < out.size(); k++) {
       if (out.get(k).punct(';')) {
@@ -294,7 +335,8 @@ final class AthenaSql {
 
   // ── Statements ──────────────────────────────────────────────────────────────────────────────────────────────
 
-  static Statement read(String sql) {
+  /** What {@code sql} is, as this engine reads it. */
+  public Statement read(String sql) {
     if (sql == null || sql.isBlank()) {
       return Statement.refused(Kind.UNREADABLE, "statement", "The statement is empty.");
     }
@@ -302,28 +344,28 @@ final class AthenaSql {
       return Statement.refused(Kind.UNREADABLE, "statement", "The statement is longer than " + MAX_LENGTH
           + " characters.");
     }
-    Scan first = scan(sql);
-    if (first.problem() != null) {
-      return Statement.refused(first.problem().startsWith("One statement") ? Kind.FORBIDDEN : Kind.UNREADABLE,
-          "statement", first.problem());
+    Scan scan = scan(sql);
+    if (scan.problem() != null) {
+      return Statement.refused(scan.problem().startsWith("One statement") ? Kind.FORBIDDEN : Kind.UNREADABLE,
+          "statement", scan.problem());
     }
-    if (first.tokens().isEmpty()) {
+    if (scan.tokens().isEmpty()) {
       return Statement.refused(Kind.UNREADABLE, "statement", "The statement has no keyword.");
     }
-    String text = sql.substring(0, first.end()).strip();
+    String text = sql.substring(0, scan.end()).strip();
     // The tokens of the text that is sent, so that where they start and end is where they are in it.
-    Scan scan = scan(text);
-    if (scan.problem() != null || scan.tokens().size() != first.tokens().size()) {
+    Scan sent = scan(text);
+    if (sent.problem() != null || sent.tokens().size() != scan.tokens().size()) {
       return Statement.refused(Kind.UNREADABLE, "statement", "The statement can't be read with certainty.");
     }
-    List<Token> t = scan.tokens();
+    List<Token> t = sent.tokens();
     Statement st = statement(t, text);
     if (st.kind() != Kind.READ && st.kind() != Kind.CHANGE) {
       return st;
     }
     if (st.hive()) {
       // Hive reads a backslash as an escape and may not read block comments: the two readings could part.
-      if (scan.blockComment()) {
+      if (sent.blockComment()) {
         return Statement.refused(Kind.UNREADABLE, st.type(), "Athena runs " + st.type() + " with Hive, which reads "
             + "/* */ comments differently: use -- comments.");
       }
@@ -331,7 +373,7 @@ final class AthenaSql {
         return Statement.refused(Kind.UNREADABLE, st.type(), "Athena runs " + st.type() + " with Hive, which reads "
             + "a backslash in a string or a name as an escape: GateRook doesn't analyze it.");
       }
-    } else if (t.stream().anyMatch(tok -> tok.type() == T.QUOTED && tok.backslash())) {
+    } else if (athena && t.stream().anyMatch(tok -> tok.type() == T.QUOTED && tok.backslash())) {
       return Statement.refused(Kind.UNREADABLE, st.type(), "A backslash in a quoted name isn't analyzed.");
     }
     Functions f = functions(t, st);
@@ -342,7 +384,8 @@ final class AthenaSql {
     return st.change() ? reads(t, text, st) : st;
   }
 
-  private static Statement statement(List<Token> t, String text) {
+  /** The statements both engines know; the rest are each engine's own. */
+  private Statement statement(List<Token> t, String text) {
     int i = 0;
     while (i < t.size() && t.get(i).punct('(')) {
       i++;
@@ -357,23 +400,58 @@ final class AthenaSql {
     return switch (first) {
       case "SELECT", "VALUES" -> query(first, text, text);
       case "WITH" -> word(t, i + 1, "SESSION")
-          ? Statement.refused(Kind.FORBIDDEN, "WITH SESSION", "WITH SESSION sets session properties: GateRook runs "
-              + "each query in the workgroup's own session.")
+          ? Statement.refused(Kind.FORBIDDEN, "WITH SESSION", athena ? "WITH SESSION sets session properties: "
+              + "GateRook runs each query in the workgroup's own session." : "WITH SESSION sets session properties "
+              + "for the query: " + SESSIONS + ".")
           : query("SELECT", text, text);
-      case "SHOW" -> show(t, i, text);
-      case "DESCRIBE", "DESC" -> describe(t, i, text);
+      case "SHOW" -> athena ? athenaShow(t, i, text) : trinoShow(t, i, text);
+      case "DESCRIBE" -> describe(t, i, text);
       case "EXPLAIN" -> explain(t, i, text);
       case "INSERT" -> change(t, i, text, "INSERT", "INTO", Role.TABLE);
       case "DELETE" -> change(t, i, text, "DELETE", "FROM", Role.TABLE);
       case "MERGE" -> change(t, i, text, "MERGE", "INTO", Role.TABLE);
       case "UPDATE" -> change(t, i, text, "UPDATE", null, Role.TABLE);
+      case "CREATE" -> create(t, i, text);
+      case "ALTER" -> alter(t, i, text);
+      case "DROP" -> drop(t, i, text);
+      case "START", "COMMIT", "ROLLBACK" -> Statement.refused(Kind.FORBIDDEN, first, "Transactions aren't run "
+          + "through GateRook: each call is one statement.");
+      case "PREPARE", "EXECUTE", "DEALLOCATE" -> Statement.refused(Kind.FORBIDDEN, first, "Prepared statements "
+          + "aren't run through GateRook: send the statement itself.");
+      case "CALL" -> Statement.refused(Kind.FORBIDDEN, "CALL", "Procedures reach past what " + engine + "'s plan "
+          + "shows: GateRook doesn't run CALL.");
+      default -> athena ? athenaStatement(t, i, first, text) : trinoStatement(t, i, first, text);
+    };
+  }
+
+  /** Trino's own statements. */
+  private Statement trinoStatement(List<Token> t, int i, String first, String text) {
+    return switch (first) {
+      case "TRUNCATE" -> change(t, i, text, "TRUNCATE TABLE", "TABLE", Role.TABLE);
+      case "ANALYZE" -> change(t, i, text, "ANALYZE", null, Role.TABLE);
+      case "COMMENT" -> comment(t, i, text);
+      case "REFRESH" -> word(t, i + 1, "MATERIALIZED") && word(t, i + 2, "VIEW")
+          ? changeAt(t, i + 3, text, "REFRESH MATERIALIZED VIEW", Role.TABLE)
+          : unknown(first);
+      case "GRANT", "REVOKE", "DENY" -> Statement.refused(Kind.FORBIDDEN, first, "Access control stays with "
+          + "people: GateRook doesn't run GRANT, REVOKE or DENY.");
+      case "SET", "RESET" -> Statement.refused(Kind.FORBIDDEN, first + " " + wordAt(t, i + 1), first + " "
+          + wordAt(t, i + 1) + " changes the session: " + SESSIONS + ". Roles and the session user stay with "
+          + "people.");
+      case "USE" -> Statement.refused(Kind.FORBIDDEN, "USE", "USE changes the session's catalog: the connection "
+          + "sets the catalog and schema. Name tables as catalog.schema.table.");
+      default -> unknown(first);
+    };
+  }
+
+  /** Athena's own statements: Hive's and what Athena adds to Trino's. */
+  private Statement athenaStatement(List<Token> t, int i, String first, String text) {
+    return switch (first) {
+      case "DESC" -> describe(t, i, text);
       case "OPTIMIZE" -> change(t, i, text, "OPTIMIZE", null, Role.TABLE);
       case "VACUUM" -> change(t, i, text, "VACUUM", null, Role.TABLE);
       case "MSCK" -> word(t, i + 1, "REPAIR") && word(t, i + 2, "TABLE")
           ? changeAt(t, i + 3, text, "MSCK REPAIR TABLE", Role.TABLE) : unknown(first);
-      case "CREATE" -> create(t, i, text);
-      case "ALTER" -> alter(t, i, text);
-      case "DROP" -> drop(t, i, text);
       case "UNLOAD" -> Statement.refused(Kind.FORBIDDEN, "UNLOAD", "UNLOAD writes query results to files in Amazon "
           + "S3: GateRook doesn't run it. Read the rows with athena_query.");
       case "USING" -> Statement.refused(Kind.FORBIDDEN, "USING EXTERNAL FUNCTION", "External functions call Lambda "
@@ -382,41 +460,42 @@ final class AthenaSql {
           + "GateRook doesn't run GRANT or REVOKE.");
       case "SET", "RESET", "USE" -> Statement.refused(Kind.FORBIDDEN, first, first + " changes the session: the "
           + "connection sets the catalog and database. Name tables as database.table.");
-      case "START", "COMMIT", "ROLLBACK" -> Statement.refused(Kind.FORBIDDEN, first, "Transactions aren't run "
-          + "through GateRook: each call is one statement.");
-      case "PREPARE", "EXECUTE", "DEALLOCATE" -> Statement.refused(Kind.FORBIDDEN, first, "Prepared statements "
-          + "aren't run through GateRook: send the statement itself.");
-      case "CALL" -> Statement.refused(Kind.FORBIDDEN, "CALL", "Procedures reach past what Athena's plan shows: "
-          + "GateRook doesn't run CALL.");
       default -> unknown(first);
     };
   }
 
-  private static Statement unknown(String first) {
-    return Statement.refused(Kind.UNREADABLE, first, first + " isn't a statement GateRook runs on Athena.");
+  private Statement unknown(String first) {
+    return Statement.refused(Kind.UNREADABLE, first, first + " isn't a statement GateRook runs on " + engine + ".");
   }
 
   private static Statement query(String type, String text, String planned) {
-    return new Statement(Kind.READ, type, text, planned, null, -1, List.of(), false, null);
+    return new Statement(Kind.READ, type, text, planned, null, -1, List.of(), false, false, false, null);
+  }
+
+  /** A read Trino plans by its own text. */
+  private static Statement trinoRead(String type, String text, List<Ref> refs, boolean planless, boolean catalogs) {
+    return new Statement(Kind.READ, type, text, text, null, -1, List.copyOf(refs), planless, catalogs, false, null);
   }
 
   /** A read Athena runs with Hive: no plan, only its names tell what it reads. */
   private static Statement hiveRead(String type, String text, List<Ref> refs) {
-    return new Statement(Kind.READ, type, text, null, null, -1, List.copyOf(refs), true, null);
+    return new Statement(Kind.READ, type, text, null, null, -1, List.copyOf(refs), false, false, true, null);
   }
 
-  private static Statement explain(List<Token> t, int i, String text) {
+  /** {@code EXPLAIN [(options)] query}; the query's IO plan decides it. {@code EXPLAIN ANALYZE} runs the query. */
+  private Statement explain(List<Token> t, int i, String text) {
     int j = i + 1;
     if (word(t, j, "ANALYZE")) {
-      return Statement.refused(Kind.FORBIDDEN, "EXPLAIN ANALYZE", "EXPLAIN ANALYZE runs the statement it explains, "
-          + "and Athena charges for the data it scans: GateRook doesn't run it. Use EXPLAIN without ANALYZE.");
+      return Statement.refused(Kind.FORBIDDEN, "EXPLAIN ANALYZE", "EXPLAIN ANALYZE runs the statement it explains"
+          + (athena ? ", and Athena charges for the data it scans" : "") + ": GateRook doesn't run it. Use EXPLAIN "
+          + "without ANALYZE.");
     }
     if (j < t.size() && t.get(j).punct('(')) {
       int close = closing(t, j);
-      if (close < 0) {
+      if (close < 0 && athena) {
         return Statement.refused(Kind.UNREADABLE, "EXPLAIN", "The options of EXPLAIN aren't closed.");
       }
-      j = close + 1;
+      j = close < 0 ? t.size() : close + 1;
     }
     int inner = j;
     while (inner < t.size() && t.get(inner).punct('(')) {
@@ -424,31 +503,159 @@ final class AthenaSql {
     }
     if (inner >= t.size() || !QUERIES.contains(t.get(inner).text())
         || (t.get(inner).is("WITH") && word(t, inner + 1, "SESSION"))) {
-      return Statement.refused(Kind.FORBIDDEN, "EXPLAIN", "athena_query explains a query (SELECT, WITH or VALUES) "
+      return Statement.refused(Kind.FORBIDDEN, "EXPLAIN", queryTool + " explains a query (SELECT, WITH or VALUES) "
           + "only.");
     }
     return query("EXPLAIN", text, text.substring(t.get(j).start()));
   }
 
-  /** {@code DESCRIBE [EXTENDED | FORMATTED] [db.]table [PARTITION (…)] [column]}, {@code DESCRIBE VIEW v}. */
-  private static Statement describe(List<Token> t, int i, String text) {
+  /**
+   * {@code DESCRIBE table}; on Athena Hive's {@code DESCRIBE [EXTENDED | FORMATTED] [db.]table [PARTITION (…)]
+   * [column]} and {@code DESCRIBE VIEW v}.
+   */
+  private Statement describe(List<Token> t, int i, String text) {
     int j = i + 1;
     if (word(t, j, "INPUT") || word(t, j, "OUTPUT")) {
       return Statement.refused(Kind.FORBIDDEN, "DESCRIBE " + wordAt(t, j), "DESCRIBE INPUT and OUTPUT describe "
           + "prepared statements, which GateRook doesn't keep.");
     }
-    while (word(t, j, "EXTENDED") || word(t, j, "FORMATTED") || word(t, j, "VIEW")) {
+    while (athena && (word(t, j, "EXTENDED") || word(t, j, "FORMATTED") || word(t, j, "VIEW"))) {
       j++;
     }
     Name name = name(t, j);
     if (name == null) {
       return Statement.refused(Kind.UNREADABLE, "DESCRIBE", "Name the table to describe.");
     }
-    return hiveRead("DESCRIBE", text, List.of(new Ref(name, Role.TABLE)));
+    List<Ref> refs = List.of(new Ref(name, Role.TABLE));
+    return athena ? hiveRead("DESCRIBE", text, refs) : trinoRead("DESCRIBE", text, refs, false, false);
+  }
+
+  /** The {@code SHOW} forms of Trino GateRook knows, each with the name whose catalog it shows. */
+  private static Statement trinoShow(List<Token> t, int i, String text) {
+    String what = wordAt(t, i + 1);
+    List<Ref> refs = new ArrayList<>();
+    switch (what) {
+      case "CATALOGS" -> {
+        return trinoRead("SHOW CATALOGS", text, refs, false, true);
+      }
+      case "SCHEMAS" -> {
+        from(t, i + 2, Role.CATALOG, refs);
+        return trinoRead("SHOW SCHEMAS", text, refs, false, false);
+      }
+      case "TABLES" -> {
+        from(t, i + 2, Role.SCHEMA, refs);
+        return trinoRead("SHOW TABLES", text, refs, false, false);
+      }
+      case "COLUMNS" -> {
+        if (!from(t, i + 2, Role.TABLE, refs)) {
+          return Statement.refused(Kind.UNREADABLE, "SHOW COLUMNS", "Name the table: SHOW COLUMNS FROM table.");
+        }
+        return trinoRead("SHOW COLUMNS", text, refs, false, false);
+      }
+      case "FUNCTIONS" -> {
+        from(t, i + 2, Role.SCHEMA, refs);
+        return trinoRead("SHOW FUNCTIONS", text, refs, true, false);
+      }
+      case "ROLES", "CURRENT", "ROLE" -> {
+        int j = i + 2;
+        while (word(t, j, "ROLES") || word(t, j, "GRANTS")) {
+          j++;
+        }
+        from(t, j, Role.CATALOG, refs);
+        return trinoRead("SHOW " + what, text, refs, true, false);
+      }
+      case "GRANTS" -> {
+        int j = i + 2;
+        if (word(t, j, "ON")) {
+          j += word(t, j + 1, "TABLE") ? 2 : 1;
+          Name name = name(t, j);
+          if (name == null) {
+            return Statement.refused(Kind.UNREADABLE, "SHOW GRANTS", "Name the table: SHOW GRANTS ON table.");
+          }
+          refs.add(new Ref(name, Role.TABLE));
+        }
+        return trinoRead("SHOW GRANTS", text, refs, false, false);
+      }
+      case "CREATE" -> {
+        int j = i + 2;
+        Role role = Role.TABLE;
+        String object = wordAt(t, j);
+        if (object.equals("MATERIALIZED") && word(t, j + 1, "VIEW")) {
+          j++;
+        } else if (object.equals("SCHEMA")) {
+          role = Role.SCHEMA;
+        } else if (object.equals("FUNCTION")) {
+          role = Role.FUNCTION;
+        } else if (!object.equals("TABLE") && !object.equals("VIEW")) {
+          return Statement.refused(Kind.UNREADABLE, "SHOW CREATE", "SHOW CREATE " + object + " isn't a form "
+              + "GateRook knows.");
+        }
+        Name name = name(t, j + 1);
+        if (name == null) {
+          return Statement.refused(Kind.UNREADABLE, "SHOW CREATE", "Name what to show.");
+        }
+        refs.add(new Ref(name, role));
+        return trinoRead("SHOW CREATE " + object, text, refs, true, false);
+      }
+      case "STATS" -> {
+        if (!word(t, i + 2, "FOR")) {
+          return Statement.refused(Kind.UNREADABLE, "SHOW STATS", "Write SHOW STATS FOR table.");
+        }
+        if (i + 3 < t.size() && t.get(i + 3).punct('(')) {
+          // The statistics of a query: the plan of SHOW STATS names no table, so the query's own plan decides.
+          int close = closing(t, i + 3);
+          if (close < 0 || close != t.size() - 1 || i + 4 >= close || !QUERIES.contains(wordAt(t, i + 4))) {
+            return Statement.refused(Kind.UNREADABLE, "SHOW STATS", "Write SHOW STATS FOR table or SHOW STATS FOR "
+                + "(SELECT …).");
+          }
+          return query("SHOW STATS", text, text.substring(t.get(i + 4).start(), t.get(close).start()));
+        }
+        Name name = name(t, i + 3);
+        if (name == null) {
+          return Statement.refused(Kind.UNREADABLE, "SHOW STATS", "Write SHOW STATS FOR table.");
+        }
+        refs.add(new Ref(name, Role.TABLE));
+        return trinoRead("SHOW STATS", text, refs, true, false);
+      }
+      case "BRANCHES" -> {
+        int j = i + 2;
+        if (word(t, j, "FROM") || word(t, j, "IN")) {
+          j++;
+        }
+        if (word(t, j, "TABLE")) {
+          j++;
+        }
+        Name name = name(t, j);
+        if (name == null) {
+          return Statement.refused(Kind.UNREADABLE, "SHOW BRANCHES", "Name the table.");
+        }
+        refs.add(new Ref(name, Role.TABLE));
+        return trinoRead("SHOW BRANCHES", text, refs, true, false);
+      }
+      case "SESSION" -> {
+        return Statement.refused(Kind.FORBIDDEN, "SHOW SESSION", "SHOW SESSION shows GateRook's session of this one "
+            + "call: " + SESSIONS + ".");
+      }
+      default -> {
+        return Statement.refused(Kind.UNREADABLE, "SHOW", "SHOW " + what + " isn't a form GateRook knows.");
+      }
+    }
+  }
+
+  /** {@code FROM name} or {@code IN name} at {@code j}: its ref, whether there was one. */
+  private static boolean from(List<Token> t, int j, Role role, List<Ref> refs) {
+    if (word(t, j, "FROM") || word(t, j, "IN")) {
+      Name name = name(t, j + 1);
+      if (name != null) {
+        refs.add(new Ref(name, role));
+        return true;
+      }
+    }
+    return false;
   }
 
   /** The {@code SHOW} forms of Athena, each with the database or table it shows. */
-  private static Statement show(List<Token> t, int i, String text) {
+  private static Statement athenaShow(List<Token> t, int i, String text) {
     String what = wordAt(t, i + 1);
     List<Ref> refs = new ArrayList<>();
     switch (what) {
@@ -463,7 +670,7 @@ final class AthenaSql {
           if (db == null) {
             return Statement.refused(Kind.UNREADABLE, "SHOW " + what, "Name the database: SHOW " + what + " IN db.");
           }
-          refs.add(new Ref(db, Role.DATABASE));
+          refs.add(new Ref(db, Role.SCHEMA));
         }
         return hiveRead("SHOW " + what, text, refs);
       }
@@ -517,21 +724,21 @@ final class AthenaSql {
     }
   }
 
-  private static Statement create(List<Token> t, int i, String text) {
+  private Statement create(List<Token> t, int i, String text) {
     int j = i + 1;
-    boolean replace = false;
-    if (word(t, j, "OR") && word(t, j + 1, "REPLACE")) {
+    boolean replace = word(t, j, "OR") && word(t, j + 1, "REPLACE");
+    if (replace) {
       j += 2;
-      replace = true;
     }
-    boolean external = word(t, j, "EXTERNAL");
+    boolean external = athena && word(t, j, "EXTERNAL");
     if (external) {
       j++;
     }
     String object = wordAt(t, j);
     switch (object) {
       case "ROLE" -> {
-        return Statement.refused(Kind.FORBIDDEN, "CREATE ROLE", "Roles stay with people.");
+        return Statement.refused(Kind.FORBIDDEN, "CREATE ROLE", athena ? "Roles stay with people."
+            : "Roles stay with people: GateRook doesn't run CREATE ROLE.");
       }
       case "TABLE" -> {
         int at = skipIf(t, j + 1);
@@ -539,55 +746,87 @@ final class AthenaSql {
         if (name == null) {
           return Statement.refused(Kind.UNREADABLE, "CREATE TABLE", "Name the table to create.");
         }
-        // An external table is Hive's, whose STORED AS names a file format: only Trino's AS takes a query.
-        boolean as = false;
-        int depth = 0;
         int after = at + tokens(name);
+        boolean as = false;
+        List<Ref> refs = new ArrayList<>();
+        int depth = 0;
+        // An external table is Hive's, whose STORED AS names a file format: only Trino's AS takes a query.
         for (int k = after; k < t.size() && !external; k++) {
           Token tok = t.get(k);
           if (tok.punct('(')) {
             depth++;
           } else if (tok.punct(')')) {
             depth--;
-          } else if (depth == 0 && tok.is("AS") && !(k > after && t.get(k - 1).is("STORED"))) {
+          } else if (depth == 0 && tok.is("AS") && !(athena && k > after && t.get(k - 1).is("STORED"))) {
             as = true;
             break;
+          } else if (!athena && depth == 1 && tok.is("LIKE")) {
+            Name like = name(t, k + 1);
+            if (like != null) {
+              refs.add(new Ref(like, Role.TABLE));
+            }
           }
         }
-        return changed(as ? "CREATE TABLE AS" : "CREATE TABLE", text, new Ref(name, Role.TABLE), at, List.of());
+        return changed(as ? "CREATE TABLE AS" : "CREATE TABLE", text, new Ref(name, Role.TABLE), at, refs);
       }
       case "VIEW" -> {
-        return changeAt(t, j + 1, text, replace ? "CREATE OR REPLACE VIEW" : "CREATE VIEW", Role.TABLE);
+        return changeAt(t, j + 1, text, athena && replace ? "CREATE OR REPLACE VIEW" : "CREATE VIEW", Role.TABLE);
       }
-      case "DATABASE", "SCHEMA" -> {
-        return changeAt(t, skipIf(t, j + 1), text, "CREATE " + object, Role.DATABASE);
+      case "SCHEMA" -> {
+        if (!athena && anyWord(t, j, "AUTHORIZATION")) {
+          return Statement.refused(Kind.FORBIDDEN, "CREATE SCHEMA", "A schema's owner (AUTHORIZATION) stays with "
+              + "people: create it without one.");
+        }
+        return changeAt(t, skipIf(t, j + 1), text, "CREATE SCHEMA", Role.SCHEMA);
+      }
+      case "DATABASE" -> {
+        return athena ? changeAt(t, skipIf(t, j + 1), text, "CREATE DATABASE", Role.SCHEMA) : unknown("CREATE "
+            + object);
+      }
+      case "CATALOG" -> {
+        return athena ? unknown("CREATE " + object) : Statement.refused(Kind.FORBIDDEN, "CREATE CATALOG", "Catalogs "
+            + "connect Trino to other systems with their own credentials: they stay with people.");
+      }
+      case "MATERIALIZED" -> {
+        return !athena && word(t, j + 1, "VIEW")
+            ? changeAt(t, skipIf(t, j + 2), text, "CREATE MATERIALIZED VIEW", Role.TABLE) : unknown("CREATE " + object);
+      }
+      case "FUNCTION" -> {
+        return athena ? unknown("CREATE " + object) : changeAt(t, j + 1, text, "CREATE FUNCTION", Role.FUNCTION);
       }
       default -> {
-        return Statement.refused(Kind.UNREADABLE, "CREATE " + object, "CREATE " + object + " isn't a statement "
-            + "GateRook runs on Athena.");
+        return unknown("CREATE " + object);
       }
     }
   }
 
-  private static Statement alter(List<Token> t, int i, String text) {
+  private Statement alter(List<Token> t, int i, String text) {
+    if (!athena && anyWord(t, i, "AUTHORIZATION")) {
+      return Statement.refused(Kind.FORBIDDEN, "ALTER", "Changing an owner (SET AUTHORIZATION) stays with people.");
+    }
     int j = i + 1;
     String object = wordAt(t, j);
     Role role = switch (object) {
       case "TABLE", "VIEW" -> Role.TABLE;
-      case "DATABASE", "SCHEMA" -> Role.DATABASE;
+      case "SCHEMA" -> Role.SCHEMA;
+      case "DATABASE" -> athena ? Role.SCHEMA : null;
+      case "MATERIALIZED" -> !athena && word(t, j + 1, "VIEW") ? Role.TABLE : null;
       default -> null;
     };
     if (role == null) {
-      return Statement.refused(Kind.UNREADABLE, "ALTER " + object, "ALTER " + object + " isn't a statement GateRook "
-          + "runs on Athena.");
+      return unknown("ALTER " + object);
     }
-    int at = skipIf(t, j + 1);
-    Name name = name(t, at);
+    if (object.equals("MATERIALIZED")) {
+      j++;
+      object = "MATERIALIZED VIEW";
+    }
+    j = skipIf(t, j + 1);
+    Name name = name(t, j);
     if (name == null) {
       return Statement.refused(Kind.UNREADABLE, "ALTER " + object, "Name what to alter.");
     }
     List<Ref> refs = new ArrayList<>();
-    for (int k = at + tokens(name); k + 1 < t.size(); k++) {
+    for (int k = j + tokens(name); k + 1 < t.size(); k++) {
       if (t.get(k).is("RENAME") && word(t, k + 1, "TO")) {
         Name to = name(t, k + 2);
         if (to != null) {
@@ -595,33 +834,54 @@ final class AthenaSql {
         }
       }
     }
-    return changed("ALTER " + object, text, new Ref(name, role), at, refs);
+    return changed("ALTER " + object, text, new Ref(name, role), j, refs);
   }
 
-  private static Statement drop(List<Token> t, int i, String text) {
-    String object = wordAt(t, i + 1);
+  private Statement drop(List<Token> t, int i, String text) {
+    int j = i + 1;
+    String object = wordAt(t, j);
     return switch (object) {
-      case "ROLE" -> Statement.refused(Kind.FORBIDDEN, "DROP ROLE", "Roles stay with people.");
-      case "TABLE" -> changeAt(t, skipIf(t, i + 2), text, "DROP TABLE", Role.TABLE);
-      case "VIEW" -> changeAt(t, skipIf(t, i + 2), text, "DROP VIEW", Role.TABLE);
-      case "DATABASE", "SCHEMA" -> changeAt(t, skipIf(t, i + 2), text, "DROP " + object, Role.DATABASE);
-      default -> Statement.refused(Kind.UNREADABLE, "DROP " + object, "DROP " + object + " isn't a statement GateRook "
-          + "runs on Athena.");
+      case "ROLE" -> Statement.refused(Kind.FORBIDDEN, "DROP ROLE", athena ? "Roles stay with people."
+          : "Roles stay with people: GateRook doesn't run DROP ROLE.");
+      case "TABLE", "VIEW" -> changeAt(t, skipIf(t, j + 1), text, "DROP " + object, Role.TABLE);
+      case "SCHEMA" -> changeAt(t, skipIf(t, j + 1), text, "DROP SCHEMA", Role.SCHEMA);
+      case "DATABASE" -> athena ? changeAt(t, skipIf(t, j + 1), text, "DROP DATABASE", Role.SCHEMA)
+          : unknown("DROP " + object);
+      case "CATALOG" -> athena ? unknown("DROP " + object) : Statement.refused(Kind.FORBIDDEN, "DROP CATALOG",
+          "Catalogs stay with people: GateRook doesn't run DROP CATALOG.");
+      case "MATERIALIZED" -> !athena && word(t, j + 1, "VIEW")
+          ? changeAt(t, skipIf(t, j + 2), text, "DROP MATERIALIZED VIEW", Role.TABLE) : unknown("DROP " + object);
+      case "FUNCTION" -> athena ? unknown("DROP " + object)
+          : changeAt(t, skipIf(t, j + 1), text, "DROP FUNCTION", Role.FUNCTION);
+      default -> unknown("DROP " + object);
     };
   }
 
-  private static Statement change(List<Token> t, int i, String text, String type, String expect, Role role) {
+  private Statement comment(List<Token> t, int i, String text) {
+    if (!word(t, i + 1, "ON")) {
+      return unknown("COMMENT");
+    }
+    String object = wordAt(t, i + 2);
+    return switch (object) {
+      case "TABLE", "VIEW" -> changeAt(t, i + 3, text, "COMMENT ON " + object, Role.TABLE);
+      case "COLUMN" -> changeAt(t, i + 3, text, "COMMENT ON COLUMN", Role.COLUMN);
+      default -> unknown("COMMENT ON " + object);
+    };
+  }
+
+  /** A change whose keyword is followed by {@code expect} (or nothing) and then the name it changes. */
+  private Statement change(List<Token> t, int i, String text, String type, String expect, Role role) {
     int j = i + 1;
     if (expect != null) {
       if (!word(t, j, expect)) {
-        return Statement.refused(Kind.UNREADABLE, type, "Write " + type + " " + expect + " table.");
+        return Statement.refused(Kind.UNREADABLE, type, "Write " + type.split(" ")[0] + " " + expect + " table.");
       }
       j++;
     }
     return changeAt(t, j, text, type, role);
   }
 
-  private static Statement changeAt(List<Token> t, int j, String text, String type, Role role) {
+  private Statement changeAt(List<Token> t, int j, String text, String type, Role role) {
     Name name = name(t, j);
     if (name == null) {
       return Statement.refused(Kind.UNREADABLE, type, "Name what " + type + " changes.");
@@ -629,10 +889,12 @@ final class AthenaSql {
     return changed(type, text, new Ref(name, role), j, List.of());
   }
 
-  private static Statement changed(String type, String text, Ref target, int at, List<Ref> refs) {
-    return new Statement(Kind.CHANGE, type, text, null, target, at, List.copyOf(refs), !TRINO.contains(type), null);
+  private Statement changed(String type, String text, Ref target, int at, List<Ref> refs) {
+    return new Statement(Kind.CHANGE, type, text, null, target, at, List.copyOf(refs), false, false,
+        athena && !ATHENA_TRINO.contains(type), null);
   }
 
+  /** {@code IF EXISTS} or {@code IF NOT EXISTS} at {@code j}: where the name starts. */
   private static int skipIf(List<Token> t, int j) {
     if (word(t, j, "IF")) {
       j++;
@@ -646,6 +908,7 @@ final class AthenaSql {
     return j;
   }
 
+  /** The token that closes the parenthesis opened at {@code open}, or {@code -1}. */
   private static int closing(List<Token> t, int open) {
     int depth = 0;
     for (int k = open; k < t.size(); k++) {
@@ -673,13 +936,16 @@ final class AthenaSql {
   }
 
   /**
-   * A change Athena plans with Trino as a write, planned by the read-only query of what it reads; any other change as
-   * it is; or the change refused when that query can't be built with certainty. The query is cut from the statement's
-   * own text at its tokens, so a string, a quoted name or a comment stays whole and no comment hides what follows it;
-   * GateRook reads the query once more, and it must be a query (SELECT, WITH or VALUES) that Athena plans with Trino.
+   * A change planned as a write, planned by the read-only query of what it reads; any other change as it is; or the
+   * change refused when that query can't be built with certainty. The query is cut from the statement's own text at
+   * its tokens, so a string, a quoted name or a comment stays whole and no comment hides what follows it; GateRook
+   * reads the query once more, and it must be a query (SELECT, WITH or VALUES) that GateRook reads as a read the
+   * engine plans (on Athena, with Trino).
    */
-  private static Statement reads(List<Token> t, String text, Statement st) {
-    if (!PLANNED_WRITES.contains(st.type())) {
+  private Statement reads(List<Token> t, String text, Statement st) {
+    boolean execute = !athena && (st.type().equals("ALTER TABLE") || st.type().equals("ALTER MATERIALIZED VIEW"))
+        && word(t, after(st), "EXECUTE");
+    if (!execute && !PLANNED_WRITES.contains(st.type())) {
       return st;
     }
     int[] depth = nesting(t);
@@ -687,12 +953,15 @@ final class AthenaSql {
       return Statement.refused(Kind.UNREADABLE, st.type(), "The parentheses, brackets or CASE … END of " + st.type()
           + " don't pair up, so GateRook can't tell what it reads.");
     }
-    Read derived = switch (st.type()) {
+    Read derived = execute ? execute(t, text, st, depth) : switch (st.type()) {
       case "INSERT" -> insert(t, text, st);
       case "CREATE TABLE AS" -> createAs(t, text, st, depth);
       case "DELETE" -> delete(t, text, st);
       case "UPDATE" -> update(t, text, st, depth);
       case "MERGE" -> merge(t, text, st, depth);
+      case "ANALYZE" -> analyze(t, text, st);
+      case "REFRESH MATERIALIZED VIEW" -> after(st) == t.size() ? Read.of("SELECT 1 FROM " + target(t, text, st))
+          : Read.refused("Write REFRESH MATERIALIZED VIEW name.");
       default -> Read.refused(st.type() + " isn't a change GateRook plans.");
     };
     if (derived.problem() != null) {
@@ -708,9 +977,12 @@ final class AthenaSql {
     return st.plannedBy(derived.query());
   }
 
-  /** {@code INSERT INTO t [(column, …)] query}: the query. */
-  private static Read insert(List<Token> t, String text, Statement st) {
-    int j = after(st);
+  /** {@code INSERT INTO t [@ branch] [(column, …)] query}: the query. */
+  private Read insert(List<Token> t, String text, Statement st) {
+    int j = branch(t, after(st));
+    if (j < 0) {
+      return Read.refused("Write INSERT INTO table [@ branch] [(columns)] SELECT ….");
+    }
     if (punct(t, j, '(') && !startsQuery(t, j + 1)) {
       int close = closing(t, j);
       if (close < 0 || !names(t, j + 1, close)) {
@@ -730,7 +1002,7 @@ final class AthenaSql {
     return Read.of(query(t, text, j, t.size() - 1));
   }
 
-  /** {@code CREATE TABLE t [WITH (…)] AS query [WITH [NO] DATA]}: the query. */
+  /** {@code CREATE TABLE t [(column, …)] [COMMENT …] [WITH (…)] AS query [WITH [NO] DATA]}: the query. */
   private static Read createAs(List<Token> t, String text, Statement st, int[] depth) {
     int as = -1;
     for (int k = after(st); k < t.size(); k++) {
@@ -752,23 +1024,26 @@ final class AthenaSql {
     return Read.of(query(t, text, as + 1, end));
   }
 
-  /** {@code DELETE FROM t [WHERE condition]}: {@code SELECT 1 FROM t [WHERE condition]}. */
-  private static Read delete(List<Token> t, String text, Statement st) {
-    int j = after(st);
+  /** {@code DELETE FROM t [@ branch] [WHERE condition]}: {@code SELECT 1 FROM t [WHERE condition]}. */
+  private Read delete(List<Token> t, String text, Statement st) {
+    int j = branch(t, after(st));
     String from = "SELECT 1 FROM " + target(t, text, st);
     if (j == t.size()) {
       return Read.of(from);
     }
-    if (!word(t, j, "WHERE") || j + 1 >= t.size()) {
+    if (j < 0 || !word(t, j, "WHERE") || j + 1 >= t.size()) {
       return Read.refused("Write DELETE FROM table [WHERE condition]: GateRook plans it by the rows it reads.");
     }
     return Read.of(from + " " + slice(t, text, j, t.size() - 1));
   }
 
-  /** {@code UPDATE t SET a = v1, b = v2 [WHERE condition]}: {@code SELECT v1, v2 FROM t [WHERE condition]}. */
-  private static Read update(List<Token> t, String text, Statement st, int[] depth) {
-    int j = after(st);
-    if (!word(t, j, "SET")) {
+  /**
+   * {@code UPDATE t [@ branch] SET a = v1, b = v2 [WHERE condition]}:
+   * {@code SELECT v1, v2 FROM t [WHERE condition]}.
+   */
+  private Read update(List<Token> t, String text, Statement st, int[] depth) {
+    int j = branch(t, after(st));
+    if (j < 0 || !word(t, j, "SET")) {
       return Read.refused("Write UPDATE table SET column = value, … [WHERE condition]: GateRook plans it by the "
           + "values it reads.");
     }
@@ -786,14 +1061,17 @@ final class AthenaSql {
   }
 
   /**
-   * {@code MERGE INTO t [[AS] a] USING s [[AS] b] ON c WHEN …}: {@code SELECT <each WHEN … AND condition, each UPDATE
-   * SET value and each INSERT value, or 1> FROM t [a] FULL JOIN s [b] ON c}. A source that is itself a join is
-   * refused: its own ON can't be told from the MERGE's.
+   * {@code MERGE INTO t [@ branch] [[AS] a] USING s [[AS] b] ON c WHEN …}: {@code SELECT <each WHEN … AND condition,
+   * each UPDATE SET value and each INSERT value, or 1> FROM t [a] FULL JOIN s [b] ON c}. A source that is itself a join
+   * is refused: its own ON can't be told from the MERGE's.
    */
-  private static Read merge(List<Token> t, String text, Statement st, int[] depth) {
+  private Read merge(List<Token> t, String text, Statement st, int[] depth) {
     String shape = "Write MERGE INTO table [alias] USING source [alias] ON condition WHEN …: GateRook plans it by what "
         + "it reads.";
-    int j = after(st);
+    int j = branch(t, after(st));
+    if (j < 0) {
+      return Read.refused(shape);
+    }
     String alias = null;
     if (word(t, j, "AS")) {
       if (j + 1 >= t.size() || !t.get(j + 1).name()) {
@@ -883,6 +1161,43 @@ final class AthenaSql {
         + slice(t, text, on + 1, when - 1));
   }
 
+  /** {@code ANALYZE t [WITH (property = value, …)]}: {@code SELECT 1 FROM t}; the properties are constants. */
+  private static Read analyze(List<Token> t, String text, Statement st) {
+    int j = after(st);
+    if (j != t.size() && !(word(t, j, "WITH") && punct(t, j + 1, '(') && closing(t, j + 1) == t.size() - 1)) {
+      return Read.refused("Write ANALYZE table [WITH (property = value, …)].");
+    }
+    return Read.of("SELECT 1 FROM " + target(t, text, st));
+  }
+
+  /**
+   * {@code ALTER TABLE t EXECUTE procedure[(argument, …)] [WHERE condition]}, and the same of a materialized view:
+   * {@code SELECT 1 FROM t [WHERE condition]}; the arguments are constants.
+   */
+  private static Read execute(List<Token> t, String text, Statement st, int[] depth) {
+    int j = after(st) + 1;
+    String shape = "Write " + st.type() + " name EXECUTE procedure[(arguments)] [WHERE condition].";
+    if (j >= t.size() || !t.get(j).name()) {
+      return Read.refused(shape);
+    }
+    j++;
+    if (punct(t, j, '(')) {
+      int close = closing(t, j);
+      if (close < 0) {
+        return Read.refused(shape);
+      }
+      j = close + 1;
+    }
+    String from = "SELECT 1 FROM " + target(t, text, st);
+    if (j == t.size()) {
+      return Read.of(from);
+    }
+    if (!word(t, j, "WHERE") || depth[j] != 0 || j + 1 >= t.size()) {
+      return Read.refused(shape);
+    }
+    return Read.of(from + " " + slice(t, text, j, t.size() - 1));
+  }
+
   /**
    * {@code column = value, …} from {@code from} up to {@code to} (exclusive) at the statement's top level: each value
    * into {@code values}; {@code false} when it isn't such a list.
@@ -939,7 +1254,7 @@ final class AthenaSql {
    * How deep each token is in parentheses, brackets, braces and {@code CASE … END}, a closing one as deep as its
    * opening one; {@code null} when they don't pair up.
    */
-  static int[] nesting(List<Token> t) {
+  private static int[] nesting(List<Token> t) {
     int[] depth = new int[t.size()];
     Deque<String> open = new ArrayDeque<>();
     for (int k = 0; k < t.size(); k++) {
@@ -972,6 +1287,17 @@ final class AthenaSql {
   /** The target's name as written. */
   private static String target(List<Token> t, String text, Statement st) {
     return slice(t, text, st.targetAt(), after(st) - 1);
+  }
+
+  /**
+   * After Trino's optional {@code @ branch} at {@code j}; {@code -1} when {@code @} names no branch. Athena has no
+   * branches: there {@code @} stays where it is, and the change's shape refuses it.
+   */
+  private int branch(List<Token> t, int j) {
+    if (athena || !punct(t, j, '@')) {
+      return j;
+    }
+    return j + 1 < t.size() && t.get(j + 1).name() ? j + 2 : -1;
   }
 
   /** Whether a query starts at {@code j}: {@code SELECT}, {@code WITH}, {@code VALUES}, {@code TABLE} or {@code (}. */
@@ -1013,14 +1339,16 @@ final class AthenaSql {
 
   // ── Functions ───────────────────────────────────────────────────────────────────────────────────────────────
 
+  /** What {@link #functions} found: why the statement is refused, or the refs it adds to the statement's own. */
   private record Functions(String problem, List<Ref> refs) {}
 
   /**
-   * Table functions and qualified functions of the statement: a table function other than Trino's built-in ones and
-   * an AI function ({@code ai_…}) are refused; a function of a catalog becomes a ref the connection checks. The
-   * statement's own target, with a column list or partition spec right after it, isn't a call.
+   * Table functions and qualified functions of the statement: a table function other than Trino's own built-in ones
+   * and an AI function ({@code ai_…}, which calls a model provider) are refused; a function of a catalog becomes a
+   * ref the connection checks. The statement's own target, with an {@code INSERT}'s column list, a partition spec or
+   * a function's parameters right after it, isn't a call.
    */
-  private static Functions functions(List<Token> t, Statement st) {
+  private Functions functions(List<Token> t, Statement st) {
     List<Ref> refs = new ArrayList<>(st.refs());
     int skipFrom = st.targetAt();
     int skipTo = st.target() == null ? -1 : st.targetAt() + tokens(st.target().name());
@@ -1036,9 +1364,10 @@ final class AthenaSql {
           boolean safe = SAFE_TABLE_FUNCTIONS.contains(p.getLast()) && (p.size() == 1 || p.size() == 3
               && p.get(0).equals("system") && p.get(1).equals("builtin"));
           if (!safe) {
-            return new Functions("The table function " + fn.text() + " reaches past what Athena's plan shows (a "
-                + "federated catalog's pass-through query runs any SQL in its source): GateRook runs no table "
-                + "function but sequence and exclude_columns.", refs);
+            return new Functions("The table function " + fn.text() + " reaches past what " + engine + "'s plan shows ("
+                + (athena ? "a federated catalog's pass-through query runs any SQL in its source"
+                    : "a pass-through query of a JDBC catalog runs any SQL there")
+                + "): GateRook runs no table function but sequence and exclude_columns.", refs);
           }
         }
       }
@@ -1057,11 +1386,13 @@ final class AthenaSql {
       }
       String last = fn.parts().getLast().toLowerCase(Locale.ROOT);
       if (last.startsWith("ai_")) {
-        return new Functions("AI functions (" + fn.text() + ") send data to a model provider: GateRook doesn't run "
-            + "them.", refs);
+        return new Functions("AI functions (" + fn.text() + ") send data to a model provider" + (athena
+            ? ": GateRook doesn't run them." : " from Trino: GateRook doesn't run them, as no plan shows what they "
+            + "send or cost."), refs);
       }
       if (fn.parts().size() > 3) {
-        return new Functions(fn.text() + " has more parts than a function name.", refs);
+        return new Functions(fn.text() + " has more parts than a " + (athena ? "" : "Trino ") + "function name.",
+            refs);
       }
       if (fn.parts().size() == 3 && !(fn.parts().get(0).equalsIgnoreCase("system")
           && fn.parts().get(1).equalsIgnoreCase("builtin"))) {
@@ -1074,8 +1405,12 @@ final class AthenaSql {
 
   // ── Names ───────────────────────────────────────────────────────────────────────────────────────────────────
 
-  /** A name an agent gave as a tool argument: one dotted name of at most three parts and nothing else, or null. */
-  static Name qualified(String written) {
+  /**
+   * A name an agent gave as a tool argument ({@code catalog.schema.table}, {@code "My Table"}, on Athena also
+   * {@code `My Table`}), read by the same tokens: one dotted name of at most three parts and nothing else, or
+   * {@code null}. On Athena a name with a backslash is {@code null}: Hive would read it as an escape.
+   */
+  public Name qualified(String written) {
     if (written == null || written.isBlank() || written.length() > 1_000) {
       return null;
     }
@@ -1086,7 +1421,7 @@ final class AthenaSql {
         if (c == quote) {
           quote = 0;
         }
-      } else if (c == '"' || c == '`') {
+      } else if (c == '"' || (c == '`' && athena)) {
         quote = c;
       } else if ((c == '-' && written.charAt(i + 1) == '-') || (c == '/' && written.charAt(i + 1) == '*')) {
         return null;
@@ -1094,7 +1429,7 @@ final class AthenaSql {
     }
     Scan scan = scan(written);
     if (scan.problem() != null || scan.end() != written.length()
-        || scan.tokens().stream().anyMatch(Token::backslash)) {
+        || (athena && scan.tokens().stream().anyMatch(Token::backslash))) {
       return null;
     }
     Name name = name(scan.tokens(), 0);
@@ -1104,7 +1439,8 @@ final class AthenaSql {
     return name;
   }
 
-  static Name name(List<Token> t, int j) {
+  /** The dotted name starting at {@code j}, or {@code null}. */
+  private static Name name(List<Token> t, int j) {
     if (j >= t.size() || !t.get(j).name()) {
       return null;
     }
@@ -1118,7 +1454,8 @@ final class AthenaSql {
     return new Name(parts);
   }
 
-  static int tokens(Name name) {
+  /** How many tokens {@code name} took: its parts and the dots between them. */
+  private static int tokens(Name name) {
     return name.parts().size() * 2 - 1;
   }
 
@@ -1132,5 +1469,14 @@ final class AthenaSql {
 
   private static String wordAt(List<Token> t, int j) {
     return j < t.size() && t.get(j).type() == T.WORD ? t.get(j).text() : "";
+  }
+
+  private static boolean anyWord(List<Token> t, int from, String word) {
+    for (int k = from; k < t.size(); k++) {
+      if (t.get(k).is(word)) {
+        return true;
+      }
+    }
+    return false;
   }
 }
