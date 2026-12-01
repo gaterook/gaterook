@@ -406,7 +406,7 @@ final class ModuleConnector implements Connector, com.gaterook.core.connectors.P
             remaining(ctx).toMillis(), ctx.limits(), ctx.traceId(), ctx.traceparent(), egressGrant(cfg));
         JsonRpcPeer.Call<JsonNode> pending = host.request(Gpp.CONNECTOR_PREPARE, params.write());
         try {
-          JsonNode answer = RemoteConnector.answer(permit, pending, remaining(ctx));
+          JsonNode answer = RemoteConnector.answer(permit, pending, remaining(ctx), ctx);
           requireMaskable(token);
           PreparedAction prepared = WireCodec.prepared(answer);
           // What a person approves of code nobody reviewed is the call itself; the state stays the connector's.
@@ -542,7 +542,7 @@ final class ModuleConnector implements Connector, com.gaterook.core.connectors.P
             ctx.wantsProgress(), ctx.clientLogLevel());
         JsonRpcPeer.Call<JsonNode> pending = host.request(Gpp.CONNECTOR_EXECUTE, params.write());
         try {
-          JsonNode answer = RemoteConnector.answer(permit, pending, remaining(ctx));
+          JsonNode answer = RemoteConnector.answer(permit, pending, remaining(ctx), ctx);
           requireMaskable(token);
           return WireCodec.result(answer);
         } catch (TimeoutException e) {
