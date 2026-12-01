@@ -1,5 +1,6 @@
 package com.gaterook.connectors.gcp;
 
+import com.gaterook.connectors.support.SecretKeyNames;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -27,7 +28,7 @@ import tools.jackson.databind.node.ObjectNode;
  *   <li>the data of a Kubernetes Secret;</li>
  *   <li>everywhere, a text value whose key names a secret
  *       ({@code password, passwd, secret, token, private_key, client_key, credential, connection_string, user_data,
- *       auth_string}).</li>
+ *       auth_string}, or a key name of {@link SecretKeyNames}).</li>
  * </ul>
  * References to secrets ({@code valueSource.secretKeyRef}, {@code secretEnvironmentVariables}) carry names only and
  * stay readable, except where the key itself says "secret".
@@ -102,7 +103,7 @@ final class Redactor {
   }
 
   static boolean sensitiveKey(String key) {
-    return SENSITIVE_KEY.matcher(key).matches() && !NOT_A_VALUE.matcher(key).matches();
+    return (SENSITIVE_KEY.matcher(key).matches() || SecretKeyNames.matches(key)) && !NOT_A_VALUE.matcher(key).matches();
   }
 
   /** {@code [{key|name, value}]}: every {@code value} that is text goes. */

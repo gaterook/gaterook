@@ -2,6 +2,7 @@ package com.gaterook.core.platform;
 
 import com.gaterook.connector.api.ToolResult;
 import com.gaterook.connectors.support.JsonNumbers;
+import com.gaterook.connectors.support.SecretKeyNames;
 import com.gaterook.core.platform.mask.EntropyDetector;
 import com.gaterook.core.platform.mask.MaskCounter;
 import com.gaterook.core.platform.mask.PiiRules;
@@ -11,7 +12,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -34,8 +34,8 @@ import tools.jackson.databind.node.ObjectNode;
  *       and the start of one that a connector's cut left before its marker;</li>
  *   <li>the {@link SecretFingerprints} of the process: every secret any call has been handed since start-up, so one
  *       connection's password is masked in another connection's data;</li>
- *   <li>sensitive keys of JSON objects ({@code password}, {@code client_secret}, {@code authorization}, …) and the
- *       policy's "Always mask these fields";</li>
+ *   <li>sensitive keys of JSON objects ({@code password}, {@code client_secret}, {@code authorization}, …: the
+ *       {@link SecretKeyNames} the cloud connectors' redactors use too) and the policy's "Always mask these fields";</li>
  *   <li>the 18 secret rules, each behind a literal prefilter;</li>
  *   <li>entropy: long random-looking tokens nobody declared;</li>
  *   <li>personal data of the policy (email, phone, card, IBAN).</li>
@@ -70,17 +70,6 @@ public final class Masker {
     this.fingerprints = fingerprints;
   }
 
-  /** Exact sensitive key names, normalized (lower case, no {@code -} or {@code _}). */
-  private static final Set<String> SENSITIVE_KEYS = Set.of("password", "passwd", "pwd", "passphrase", "secret",
-      "clientsecret", "token", "accesstoken", "refreshtoken", "idtoken", "sessiontoken", "apikey", "xapikey",
-      "privatekey", "authorization", "proxyauthorization", "cookie", "setcookie", "secretstring", "secretaccesskey",
-      "connectionstring", "authstring");
-  /** Suffixes that make a key sensitive ({@code dbPassword}, {@code webhook_secret}, {@code githubToken}). */
-  private static final List<String> SENSITIVE_SUFFIXES = List.of("password", "passwd", "passphrase", "secret",
-      "apikey", "privatekey", "accesstoken", "refreshtoken", "secretkey", "token", "pwd");
-  /** Cursors, not credentials: pagination of GCP, AWS and others must keep working. */
-  private static final List<String> CURSOR_SUFFIXES = List.of("pagetoken", "nexttoken", "continuationtoken",
-      "synctoken", "resumetoken", "cursortoken");
   /** Keys whose values are cursors or handles: random by design, so the entropy detector leaves them alone. */
   private static final List<String> OPAQUE_SUFFIXES = List.of("cursor", "pagetoken", "nexttoken", "continuationtoken",
       "synctoken", "resumetoken", "handle", "requeststate", "etag", "digest", "sha256", "checksum");
@@ -256,30 +245,6 @@ public final class Masker {
     String k = normalize(key);
     for (String suffix : OPAQUE_SUFFIXES) {
       if (k.endsWith(suffix)) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  /** Whether {@code key} names a secret value. */
-  static boolean sensitiveKey(String key) {
-    // DB_PASS, smtp-pass: "pass" as a separate last word, as the kv-password text rule reads it ("compass" isn't one).
-    String lower = key.toLowerCase(Locale.ROOT);
-    if (lower.endsWith("_pass") || lower.endsWith("-pass")) {
-      return true;
-    }
-    String k = normalize(key);
-    if (SENSITIVE_KEYS.contains(k)) {
-      return true;
-    }
-    for (String cursor : CURSOR_SUFFIXES) {
-      if (k.endsWith(cursor)) {
-        return false;
-      }
-    }
-    for (String suffix : SENSITIVE_SUFFIXES) {
-      if (k.endsWith(suffix) && k.length() > suffix.length()) {
         return true;
       }
     }
@@ -489,7 +454,9 @@ public final class Masker {
         for (Map.Entry<String, JsonNode> e : node.properties()) {
           // Decisions use the name as the connector wrote it; only the output carries the masked one.
           path.add(e.getKey());
-          boolean force = forced || sensitiveKey(e.getKey()) || fieldMatches(path);
+          boolean named = e.getValue().isContainer() ? SecretKeyNames.matchesAll(e.getKey())
+              : SecretKeyNames.matches(e.getKey());
+          boolean force = forced || named || fieldMatches(path);
           out.set(unique(out, name(e.getKey())), node(e.getValue(), path, force));
           path.removeLast();
         }
@@ -615,7 +582,7 @@ public final class Masker {
      */
     private boolean forcedColumn(ToolResult.Column c) {
       String name = c.name() == null ? "" : c.name();
-      if (sensitiveKey(name) || fieldMatches(List.of(name))) {
+      if (SecretKeyNames.matches(name) || fieldMatches(List.of(name))) {
         return true;
       }
       boolean known = !blank(c.sourceColumn());
@@ -628,7 +595,7 @@ public final class Masker {
         origin.add(c.sourceTable());
       }
       origin.add(column);
-      return (known && sensitiveKey(column)) || fieldMatches(origin);
+      return (known && SecretKeyNames.matches(column)) || fieldMatches(origin);
     }
 
     private static boolean blank(String s) {
