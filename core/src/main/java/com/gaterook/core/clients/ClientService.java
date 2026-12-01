@@ -612,8 +612,8 @@ public class ClientService {
     }
     if (client == ClientKind.CURSOR) {
       // Grok Build (Cursor 3.32) can run a chat on its own servers, which never reach 127.0.0.1 on this computer.
-      notes.add("A chat in the Cloud can't reach GateRook on this computer: in Grok Build, pick this computer under "
-          + "Run on.");
+      notes.add("A chat in the Cloud can't reach GateRook on this computer: in Grok Build, choose a folder on this "
+          + "computer for the chat, then pick this computer under Run on.");
     }
     return notes;
   }
