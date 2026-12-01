@@ -84,7 +84,9 @@ public final class TeamBackup {
       if (file.isEmpty()) {
         working.deserialize("main", source.unwrap(org.sqlite.SQLiteConnection.class).serialize("main"));
       } else {
-        int result = working.getDatabase().restore("main", file, null);
+        // All pages in one step under one read transaction: a step of 100 pages starts over whenever a call writes
+        // between steps, so a large, busy database never finished. WAL lets writers go on meanwhile.
+        int result = working.getDatabase().restore("main", file, null, 100, 3, -1);
         if (result != org.sqlite.SQLiteErrorCode.SQLITE_OK.code) {
           throw org.sqlite.core.DB.newSQLException(result, "Cannot snapshot the live database");
         }
