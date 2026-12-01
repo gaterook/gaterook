@@ -81,11 +81,10 @@ public final class Bootstrap {
   }
 
   /**
-   * Decodes the OS-protection file key. Electron sends the same key to the bootstrap line and to
-   * {@code POST /internal/keyset/protect}, and both must read it alike, or a key switched on at runtime would not open
-   * the file at the next start (ARCHITECTURE.md §6, §7.1). The documented form is base64url without padding, like
-   * {@code launchSecret}; standard Base64 with or without padding ({@code Buffer.toString('base64')}) is accepted as
-   * well, since about three keys in four contain a character that differs between the two alphabets.
+   * Decodes the OS-protection file key of the bootstrap line, the only way it reaches the core (ARCHITECTURE.md §6,
+   * §7.1). The documented form is base64url without padding, like {@code launchSecret}; standard Base64 with or
+   * without padding ({@code Buffer.toString('base64')}) is accepted as well, since about three keys in four contain a
+   * character that differs between the two alphabets.
    *
    * @return the 32-byte key; the caller zeroes it
    * @throws IllegalArgumentException when it isn't 32 bytes of either alphabet; the message never quotes the value

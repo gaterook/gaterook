@@ -472,14 +472,13 @@ class CoreProcessIT {
   }
 
   /**
-   * Electron sends one {@code safeStorage} key to the bootstrap line and to {@code /internal/keyset/protect}; both read
-   * it alike in either Base64 alphabet. Bytes {@code FB FF BF} encode to {@code -_-_} in base64url and {@code +/+/} in
-   * standard Base64: the characters where the alphabets differ, which about three random keys in four contain.
+   * Electron sends the {@code safeStorage} key in the bootstrap line, read alike in either Base64 alphabet. Bytes
+   * {@code FB FF BF} encode to {@code -_-_} in base64url and {@code +/+/} in standard Base64: the characters where the
+   * alphabets differ, which about three random keys in four contain.
    */
   @Test
   void theOsProtectedKeyFileOpensWithTheSameKeyInEitherAlphabet() throws Exception {
     byte[] first = fileKey((byte) 0xfb, (byte) 0xff, (byte) 0xbf);
-    byte[] second = fileKey((byte) 0xfb, (byte) 0xef, (byte) 0xbe, (byte) 0xff, (byte) 0xff, (byte) 0xff);
     String firstUrl = Base64.getUrlEncoder().withoutPadding().encodeToString(first);
     assertThat(firstUrl).contains("-").contains("_");
     Path home = CoreProcess.newHome("os-protected");
@@ -497,32 +496,16 @@ class CoreProcessIT {
     }
     byte[] encrypted = Files.readAllBytes(keyFile);
 
-    // The same key in the other alphabet opens the file, and protect accepts that alphabet too.
-    int port = CoreProcess.freePort();
-    try (CoreProcess core = CoreProcess.start(home, port, List.of())
+    // The same key in the other alphabet opens the file.
+    try (CoreProcess core = CoreProcess.start(home, CoreProcess.freePort(), List.of())
         .bootstrap(Base64.getEncoder().encodeToString(first), "gnome_libsecret")) {
       JsonNode ready = core.untilReady(READY).getLast();
       assertThat(ready.get("ready").asBoolean()).as(core.stderr()).isTrue();
       assertThat(ready.get("locked").isNull()).as(core.coreLog()).isTrue();
-      String secondStandard = Base64.getEncoder().encodeToString(second);
-      assertThat(secondStandard).contains("+").contains("/");
-      Answer protect = post(core, port, "/internal/keyset/protect", "{\"fileKey\":\"" + secondStandard + "\"}");
-      assertThat(protect.status()).as(protect.body()).isEqualTo(204);
-      assertThat(Files.readAllBytes(keyFile)).isNotEqualTo(encrypted);
       core.closeStdin();
       assertThat(core.exited(Duration.ofSeconds(15))).isTrue();
     }
-    encrypted = Files.readAllBytes(keyFile);
-
-    // The key switched on at runtime opens the file at the next start, in the bootstrap's own alphabet.
-    try (CoreProcess core = CoreProcess.start(home, CoreProcess.freePort(), List.of())
-        .bootstrap(Base64.getUrlEncoder().withoutPadding().encodeToString(second), "gnome_libsecret")) {
-      JsonNode ready = core.untilReady(READY).getLast();
-      assertThat(ready.get("ready").asBoolean()).as(core.stderr()).isTrue();
-      assertThat(ready.get("locked").isNull()).as(core.coreLog()).isTrue();
-      core.closeStdin();
-      assertThat(core.exited(Duration.ofSeconds(15))).isTrue();
-    }
+    assertThat(Files.readAllBytes(keyFile)).isEqualTo(encrypted);
 
     // Without the key the file is unreadable: locked, and the file stays as it is.
     try (CoreProcess core = CoreProcess.start(home, CoreProcess.freePort(), List.of()).bootstrap()) {

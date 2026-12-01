@@ -815,31 +815,6 @@ public class MasterKeyService implements HmacKeys, InitializingBean, DisposableB
     }
   }
 
-  /**
-   * {@code POST /internal/keyset/protect}: OS protection switched on ({@code fileKey} from Electron's
-   * {@code safeStorage}) or off ({@code null}); the key file is rewritten in the new form.
-   */
-  public void protect(byte[] fileKey) {
-    requireUnlocked();
-    writes.lock();
-    try {
-      try {
-        loader.fileKey(fileKey);
-      } catch (GeneralSecurityException e) {
-        throw new MasterKeyException(MasterKeyException.Problem.IO, "The file key isn't a 32-byte AES key", e);
-      } finally {
-        if (fileKey != null) {
-          Arrays.fill(fileKey, (byte) 0);
-        }
-      }
-      writeFile(current());
-      announce(MasterKeyChanged.Kind.PROTECTION_CHANGED);
-      log.info("Master key file rewritten {}", loader.fileKey() != null ? "with OS protection" : "without OS protection");
-    } finally {
-      writes.unlock();
-    }
-  }
-
   // ── Status ──────────────────────────────────────────────────────────────────────────────────────────────────
 
   public MasterKeyStatus status() {

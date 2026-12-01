@@ -10,12 +10,14 @@ import org.springframework.core.env.Environment;
 /**
  * The bootstrap of a core started without Electron: {@code mvn spring-boot:run}, the IDE, {@code ng serve} in front of
  * it, and the tests (ARCHITECTURE.md §2.4). Only with {@code gateway.dev=true} and never in a release build; the launch
- * secret comes from {@code GW_DEV_INTERNAL_SECRET} (or the property {@code gateway.dev.launch-secret}, for tests).
+ * secret comes from {@code GW_DEV_INTERNAL_SECRET} (or the property {@code gateway.dev.launch-secret}, for tests). A
+ * test that needs an OS-protected keyset gives its file key as {@code gateway.dev.file-key}, as the bootstrap line would.
  */
 final class DevBootstrap {
 
   static final String SECRET_ENV = "GW_DEV_INTERNAL_SECRET";
   static final String SECRET_PROPERTY = "gateway.dev.launch-secret";
+  static final String FILE_KEY_PROPERTY = "gateway.dev.file-key";
 
   private DevBootstrap() {}
 
@@ -41,7 +43,18 @@ final class DevBootstrap {
     }
     int port = environment.getProperty("server.port", Integer.class, 7465);
     int publicPort = environment.getProperty("gateway.public-port", Integer.class, 7466);
-    return new Bootstrap(launchSecret, randomNonce(), null, "off", port, publicPort, true);
+    String encodedKey = environment.getProperty(FILE_KEY_PROPERTY);
+    byte[] fileKey = null;
+    try {
+      fileKey = encodedKey == null ? null : Bootstrap.decodeFileKey(encodedKey.toCharArray());
+      return new Bootstrap(launchSecret, randomNonce(), fileKey, "off", port, publicPort, true);
+    } catch (IllegalArgumentException e) {
+      throw new GatewayStartupException(StartupReason.BOOTSTRAP_INVALID, FILE_KEY_PROPERTY + ": " + e.getMessage());
+    } finally {
+      if (fileKey != null) {
+        java.util.Arrays.fill(fileKey, (byte) 0);
+      }
+    }
   }
 
   private static String randomNonce() {

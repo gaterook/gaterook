@@ -58,7 +58,6 @@ import tools.jackson.databind.node.ObjectNode;
  * canary form in what leaves the core: the masked result and error (what the invoker hands to MCP), the {@code /api/**}
  * responses, the events, the log file (with SQL binds and Spring MVC at debug level), every byte under the gateway
  * home ({@code gateway.db}, {@code -wal}, the keyset) and the {@code toString()}/Jackson views of the secret objects.
- * The file key Electron sends to {@code /internal/keyset/protect} is a canary too.
  *
  * <p>The invocation step here is the test's own: {@code ConnectorInvoker} and the {@code tool_call} audit arrive with
  * M1.4/M1.5 and extend this test to the MCP path.
@@ -153,15 +152,6 @@ class CanaryLeakIT {
         "{\"value\":" + JSON.writeValueAsString(REPLACED) + "}");
     assertThat(unknown.statusCode()).isEqualTo(404);
     responses.add(unknown.body());
-    // The key that decrypts master.keyset, as Electron sends it when OS protection is switched on (and off again).
-    byte[] fileKeyBytes = new byte[32];
-    new SecureRandom().nextBytes(fileKeyBytes);
-    String fileKey = Base64.getUrlEncoder().withoutPadding().encodeToString(fileKeyBytes);
-    for (String body : List.of("{\"fileKey\":\"" + fileKey + "\"}", "{\"fileKey\":null}")) {
-      HttpResponse<String> protect = http.signed("POST", "/internal/keyset/protect", body);
-      assertThat(protect.statusCode()).as(body).isEqualTo(204);
-      responses.add(protect.body());
-    }
     for (String target : List.of("/api/secrets", "/api/secrets/short-lived", "/api/master-key")) {
       HttpResponse<String> response = http.signedGet(target);
       assertThat(response.statusCode()).as(target).isEqualTo(200);
@@ -207,10 +197,8 @@ class CanaryLeakIT {
     LoggerFactory.getLogger("com.gaterook.connectors.fake").info("connecting to postgres://{}:{}@db.internal/app",
         USERNAME, URLEncoder.encode(PASSWORD, StandardCharsets.UTF_8));
 
-    List<String> forms = forms(PASSWORD, TOKEN, REPLACED, derived, PIN, fileKey);
+    List<String> forms = forms(PASSWORD, TOKEN, REPLACED, derived, PIN);
     forms.add(Base64.getEncoder().encodeToString((USERNAME + ":" + PASSWORD).getBytes(StandardCharsets.UTF_8)));
-    forms.add(Base64.getEncoder().withoutPadding().encodeToString(fileKeyBytes));
-    forms.add(HexFormat.of().formatHex(fileKeyBytes));
     assertThat(mcpResult).contains(Masker.MASK);
     assertNoCanary("MCP result", mcpResult, forms);
     assertThat(mcpError).contains(Masker.MASK);
@@ -228,8 +216,7 @@ class CanaryLeakIT {
     stop();
     String logText = Files.readString(home.resolve("logs/tap.log"));
     assertThat(logText).as("the log has SQL binds, Spring MVC's bodies and the invoker's lines")
-        .contains("tool_call tc_canary").contains("binding parameter").contains("postgres://" + USERNAME + ":")
-        .contains("Protect[fileKey=‹redacted›]");
+        .contains("tool_call tc_canary").contains("binding parameter").contains("postgres://" + USERNAME + ":");
     try (Stream<Path> files = Files.walk(home)) {
       List<Path> all = files.filter(Files::isRegularFile).toList();
       assertThat(all).extracting(p -> p.getFileName().toString()).contains("gateway.db", "master.keyset", "tap.log");

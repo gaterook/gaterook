@@ -384,12 +384,14 @@ class FullBackupIT {
 
   @Test
   void restoreRewrapsThePortableKeyForTheDestinationProtectionKey() throws Exception {
-    try (TestCore core = TestCore.start("full-backup-protection")) {
+    byte[] fileKey = new byte[32];
+    new java.security.SecureRandom().nextBytes(fileKey);
+    // The destination's keyset is OS-protected: its file key came in the bootstrap, as from Electron.
+    try (TestCore core = TestCore.start("full-backup-protection", "--gateway.dev.file-key="
+        + java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(fileKey))) {
+      assertThat(Files.readString(core.home().resolve("master.keyset"))).contains("encryptedKeyset");
       Path staged = stage(core, "protect1");
       byte[] portable = core.bean(FullBackupService.class).snapshot(staged.toString());
-      byte[] fileKey = new byte[32];
-      new java.security.SecureRandom().nextBytes(fileKey);
-      core.bean(MasterKeyService.class).protect(fileKey.clone());
       byte[] result = core.bean(FullBackupService.class).validate(staged.toString(), portable);
       try {
         Files.write(staged.resolve("master.keyset"), result);

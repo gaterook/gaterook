@@ -7,8 +7,7 @@ package com.gaterook.core.platform;
  * resumed at start may finish earlier: its event waits).
  *
  * <p>What a listener does depends on {@link Kind}. The keys derived from the master key ({@link HmacKeys}) stay the
- * same across {@link Kind#ROTATED}, {@link Kind#RESTORED} and {@link Kind#PROTECTION_CHANGED}: nothing MAC'd before
- * needs attention. {@link Kind#CREATED} and {@link Kind#REPLACED_LOST} mean new derived keys: handles and request
+ * same across {@link Kind#ROTATED} and {@link Kind#RESTORED}: nothing MAC'd before needs attention. {@link Kind#CREATED} and {@link Kind#REPLACED_LOST} mean new derived keys: handles and request
  * states made before stop verifying (they expire anyway), and no stored {@code mac} verifies any more. A new key can't
  * vouch for rows written while it didn't exist — a process of the same OS account may have deleted the key file and
  * edited {@code gateway.db} (§9) — so {@code RowMac} never re-signs rows on these kinds: every MAC-protected row reads
@@ -31,8 +30,6 @@ public record MasterKeyChanged(Kind kind) {
     /** The key came back from a backup; derived keys as before. */
     RESTORED,
     /** A rotation finished: every data key is wrapped by the new primary; derived keys as before. */
-    ROTATED,
-    /** The key file was rewritten with or without OS protection; nothing else changed. */
-    PROTECTION_CHANGED
+    ROTATED
   }
 }
