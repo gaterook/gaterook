@@ -10,6 +10,7 @@ import com.gaterook.core.platform.LocalListener;
 import com.gaterook.core.platform.MaskPolicy;
 import com.gaterook.core.platform.Masker;
 import com.gaterook.core.platform.Taint;
+import com.gaterook.core.policy.PolicyEngine;
 import com.gaterook.core.policy.PolicyService;
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -59,23 +60,42 @@ public class ApprovalAnswers {
   private final Masker masker;
   private final PolicyService policies;
   private final EndpointSnapshotService snapshots;
+  private final PolicyEngine engine;
 
   public ApprovalAnswers(LocalListener listener, Masker masker, PolicyService policies,
-      EndpointSnapshotService snapshots) {
+      EndpointSnapshotService snapshots, PolicyEngine engine) {
     this.listener = listener;
     this.masker = masker;
     this.policies = policies;
     this.snapshots = snapshots;
+    this.engine = engine;
+  }
+
+  /**
+   * The masking of a request as its call had it: the environment's narrowed by the endpoint and the tool, so what the
+   * endpoint added to masking also holds in notices and in what the agent sees. Only the environment's when the
+   * endpoint or the pair is gone (never less than that).
+   */
+  public MaskPolicy mask(ApprovalView a) {
+    String connectionId = a.call() == null ? null : a.call().path("connection").path("id").asString(null);
+    if (a.endpointId() != null && connectionId != null) {
+      var pair = snapshots.get(a.endpointId()).flatMap(s -> s.pairs().stream()
+          .filter(p -> p.config().id().equals(connectionId) && p.toolKey().equals(a.toolKey())).findFirst());
+      if (pair.isPresent()) {
+        return engine.maskPolicy(pair.get().view(), pair.get().config());
+      }
+    }
+    return policies.maskPolicy(a.env());
   }
 
   /**
    * What the agent may see of the action (§5 step 11): the exact text only when it is what the agent itself sent — SQL,
    * a command or an HTTP request of a built-in tool — and otherwise its own arguments in canonical JSON; either way
-   * through the masker with the environment's policy (§9: the masker runs before anything is serialized for the
+   * through the masker with the call's policy (§9: the masker runs before anything is serialized for the
    * agent). A diff, a runbook's command line, a template's statement or a plugin's text stays with the approver.
    */
   public AgentAction agentAction(ApprovalView a) {
-    MaskPolicy mask = policies.maskPolicy(a.env());
+    MaskPolicy mask = mask(a);
     // Built-in tools only: a template's, a plugin's or an MCP server's tool key names its source ("tpl:…", "mcp:…").
     if (OWN_TEXT.contains(a.action().kind()) && a.toolKey() != null && a.toolKey().indexOf(':') < 0) {
       return new AgentAction(language(a), masker.text(a.action().text(), new Taint(), mask).text());

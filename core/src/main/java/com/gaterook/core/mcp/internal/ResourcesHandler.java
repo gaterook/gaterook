@@ -220,7 +220,8 @@ public class ResourcesHandler {
     String callId = Ids.next("tc_");
     ObjectNode args = JsonNodeFactory.instance.objectNode().put("uri", uri);
     ToolDefinition read = ToolDefinition.builder("resources_read").build();
-    AuditWriter.Call call = calls.call(r, callId, TOOL, "resource:" + uri, cfg.name(), cfg.env(), read, args, null);
+    AuditWriter.Call call = calls.call(r, callId, TOOL, "resource:" + uri, cfg.name(), cfg.env(), read, args, null,
+        decision.mask());
     if (decision.outcome() != Decision.Outcome.ALLOW) {
       // Only a policy that didn't verify or the prod line refuses a READ of a Read only pair: say which rule.
       received(call, AuditWriter.Received.of(AuditWriter.Verdict.DENIED, Classification.Kind.READ,

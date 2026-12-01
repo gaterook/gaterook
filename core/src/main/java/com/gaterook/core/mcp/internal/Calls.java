@@ -50,16 +50,24 @@ public class Calls {
    */
   public AuditWriter.Call call(McpRequest r, String callId, String tool, String toolKey, String connection, Env env,
       ToolDefinition definition, JsonNode arguments, ObjectNode extraFacets) {
-    Env maskEnv = env == null ? r.snapshot().env() : env;
-    JsonNode masked = arguments == null ? null
-        : masker.tree(arguments, new Taint(), policies.maskPolicy(maskEnv)).tree();
+    return call(r, callId, tool, toolKey, connection, env, definition, arguments, extraFacets,
+        policies.maskPolicy(env == null ? r.snapshot().env() : env));
+  }
+
+  /**
+   * @param mask the call's masking ({@code Decision.mask()}: the environment's narrowed by the endpoint and the pair),
+   *             so what an endpoint adds to masking holds in the audit too
+   */
+  public AuditWriter.Call call(McpRequest r, String callId, String tool, String toolKey, String connection, Env env,
+      ToolDefinition definition, JsonNode arguments, ObjectNode extraFacets, MaskPolicy mask) {
+    JsonNode masked = arguments == null ? null : masker.tree(arguments, new Taint(), mask).tree();
     ObjectNode facets = JsonNodeFactory.instance.objectNode();
     if (definition != null) {
       facets.put("nature", definition.nature().name().toLowerCase(Locale.ROOT));
     }
     JsonNode task = r.env().meta().path(META_TASK);
     if (task.isString() && !task.asString().isBlank()) {
-      facets.put("task", cut(masker.text(task.asString(), new Taint(), policies.maskPolicy(maskEnv)).text(),
+      facets.put("task", cut(masker.text(task.asString(), new Taint(), mask).text(),
           MAX_TASK));
     }
     if (extraFacets != null) {

@@ -34,7 +34,7 @@ public class ConnectionImportTools {
   }
 
   public ObjectNode call(McpRequest request, String name, ObjectNode arguments) {
-    PolicyEngine.Rates rates = engine.rates(request.snapshot().env());
+    PolicyEngine.Rates rates = engine.rates(request.snapshot().env(), request.snapshot().settings().path("limits"));
     ToolGuard.Admission admission = guard.admit(request.caller().principalId(), name, rates.perToken(), rates.perTool());
     if (!admission.allowed()) return ResultWriter.toolError(request.env(), "Too many discovery calls. Retry later.", null);
     if (engine.unverified(request.snapshot().env(), null) != null) {

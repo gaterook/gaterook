@@ -122,7 +122,8 @@ public class ToolGuard implements DisposableBean {
    * anything else runs). The limits come from the environment's policy and may change between calls.
    */
   public Admission admit(String principalId, String tool, int perPrincipal, int perTool) {
-    Admission p = take("p\0" + principalId, perPrincipal, "principal");
+    // One limiter per limit: a call under another limit (a tool's override) never resets this one's budget.
+    Admission p = take("p\0" + principalId + "\0" + Math.max(1, perPrincipal), perPrincipal, "principal");
     if (!p.allowed()) {
       return p;
     }
@@ -152,7 +153,8 @@ public class ToolGuard implements DisposableBean {
   /** A principal was revoked: its limiters go, so the registry doesn't grow forever. */
   public void forgetPrincipal(String principalId) {
     // Exactly this principal's: tok_a must not take tok_ab's limiters with it.
-    limiters.keySet().removeIf(k -> k.equals("p\0" + principalId) || k.startsWith("t\0" + principalId + "\0"));
+    limiters.keySet().removeIf(k -> k.startsWith("p\0" + principalId + "\0")
+        || k.startsWith("t\0" + principalId + "\0"));
   }
 
   // ── Calls ───────────────────────────────────────────────────────────────────────────────────────────────────

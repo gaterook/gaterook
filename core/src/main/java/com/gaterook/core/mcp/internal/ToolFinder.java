@@ -54,7 +54,7 @@ public class ToolFinder {
 
   public ObjectNode call(McpRequest r, ObjectNode args) {
     EndpointSnapshot s = r.snapshot();
-    PolicyEngine.Rates rates = engine.rates(s.env());
+    PolicyEngine.Rates rates = engine.rates(s.env(), s.settings().path("limits"));
     ToolGuard.Admission admission = guard.admit(r.caller().principalId(), CoreTools.FIND_TOOLS, rates.perToken(),
         rates.perTool());
     if (!admission.allowed()) {

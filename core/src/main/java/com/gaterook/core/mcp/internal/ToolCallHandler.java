@@ -157,7 +157,7 @@ public class ToolCallHandler {
       return ResultWriter.toolError(env, invalid(violations), null);
     }
     if (CoreTools.APPROVAL_CARD.equals(name) || CoreTools.APPROVAL_CARD_ACTION.equals(name)) {
-      PolicyEngine.Rates rates = engine.rates(r.snapshot().env());
+      PolicyEngine.Rates rates = engine.rates(r.snapshot().env(), r.snapshot().settings().path("limits"));
       ToolGuard.Admission admission = guard.admit(r.caller().principalId(), name, rates.perToken(), rates.perTool());
       if (!admission.allowed()) {
         return rateLimited(r, name, admission, "tool".equals(admission.scope()) ? rates.perTool() : rates.perToken());
@@ -241,7 +241,7 @@ public class ToolCallHandler {
     ObjectNode facets = facets(pair, args);
     facets.set("policy", calls.policyFacet(cfg.env(), pair.mode(), classification, decision, rates, admission));
     AuditWriter.Call auditCall = calls.call(r, callId, name, pair.toolKey(), cfg.name(), cfg.env(), pair.tool(), args,
-        facets);
+        facets, decision.mask());
     switch (decision.outcome()) {
       case UNKNOWN_TOOL -> throw McpException.invalidParams("Unknown tool: " + name);
       case DENY -> {
@@ -492,7 +492,7 @@ public class ToolCallHandler {
     if (!violations.isEmpty()) {
       return ResultWriter.toolError(r.env(), invalid(violations), null);
     }
-    PolicyEngine.Rates rates = engine.rates(r.snapshot().env());
+    PolicyEngine.Rates rates = engine.rates(r.snapshot().env(), r.snapshot().settings().path("limits"));
     // It counts against the principal's limit, not against a tool's: polling is what the agent was told to do.
     ToolGuard.Admission admission = guard.admit(r.caller().principalId(), "\0" + CoreTools.APPROVAL_STATUS,
         rates.perToken(), Integer.MAX_VALUE);
