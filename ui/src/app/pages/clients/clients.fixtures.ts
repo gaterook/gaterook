@@ -101,7 +101,7 @@ export function kitTokens(): TokenRow[] {
 
 /** The core's notes for Cursor (ClientService): where to turn the server on, and what a Cloud chat can't reach. */
 const CURSOR_HINT = 'Turn the server on: Settings › MCP, or Customize › MCPs in Grok Build';
-const CURSOR_CLOUD = "A chat in the Cloud can't reach GateRook on this computer: in Grok Build, pick this computer under Run on.";
+const CURSOR_CLOUD = "A chat in the Cloud can't reach GateRook on this computer: in Grok Build, choose a folder on this computer for the chat, then pick this computer under Run on.";
 
 /** What the core prepares for a Connect of `client`, as the demo core answers it. */
 export function previewFor(client: ClientCard['client'], request: ConnectRequest): ConnectPreview {

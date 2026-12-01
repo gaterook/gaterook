@@ -175,9 +175,9 @@ class ClientsIT {
     assertThat(preview.path("notes").toString()).contains("cursor-laptop").contains("plain text")
         .contains("expires in 184 days");
     // Cursor 3.32 calls itself Grok Build: it lists the server in Customize › MCPs, and a chat it runs in the Cloud
-    // can't reach 127.0.0.1 here, so the note sends the person to its Run on menu.
+    // can't reach 127.0.0.1 here, so the note sends the person to a folder on this computer and its Run on menu.
     assertThat(preview.path("notes").toString()).contains("Settings › MCP").contains("Customize › MCPs")
-        .contains("Cloud").contains("Run on");
+        .contains("Cloud").contains("a folder on this computer").contains("Run on");
     assertThat(preview.path("repair").asBoolean()).isFalse();
 
     JsonNode connected = api.expect(200, HttpMethod.POST, "/api/clients/cursor/connect",

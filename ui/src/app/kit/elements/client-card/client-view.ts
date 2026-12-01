@@ -243,7 +243,7 @@ export function restartAlert(card: ClientCard): { readonly title: string; readon
     case 'cursor':
       return {
         title: 'Turn the server on in Cursor',
-        body: "The config is written. Cursor lists it in Settings › MCP, Grok Build in Customize › MCPs; turn it on there. A chat in the Cloud can't reach GateRook on this computer: in Grok Build, pick this computer under Run on.",
+        body: "The config is written. Cursor lists it in Settings › MCP, Grok Build in Customize › MCPs; turn it on there. A chat in the Cloud can't reach GateRook on this computer: in Grok Build, choose a folder on this computer for the chat, then pick this computer under Run on.",
       };
     case 'antigravity':
       return { title: 'Refresh Antigravity to load the server', body: 'The config is written. Refresh it in Antigravity: Installed MCP Servers.' };
