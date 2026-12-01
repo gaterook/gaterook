@@ -742,6 +742,7 @@ async function resetScenario(host: SmokeHost): Promise<void> {
   await until('confirmed reset to become enabled', () => inPage<boolean>(host, `
     const confirm = [...document.querySelectorAll('#st-reset-dlg button')].find((button) => button.textContent.trim() === 'Delete all local data');
     return confirm?.getAttribute('aria-disabled') !== 'true';`));
+  host.answerResetConfirmation(true);
   app.once('will-quit', () => {
     expect('reset: cleanup stops the core and removes the pending marker before exit', host.supervisor.endpoint() === null
       && !existsSync(join(host.layout.home, '.reset-pending')));
