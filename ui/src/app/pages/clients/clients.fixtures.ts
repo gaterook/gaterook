@@ -99,6 +99,10 @@ export function kitTokens(): TokenRow[] {
   ];
 }
 
+/** The core's notes for Cursor (ClientService): where to turn the server on, and what a Cloud chat can't reach. */
+const CURSOR_HINT = 'Turn the server on: Settings › MCP, or Customize › MCPs in Grok Build';
+const CURSOR_CLOUD = "A chat in the Cloud can't reach GateRook on this computer: in Grok Build, pick this computer under Run on.";
+
 /** What the core prepares for a Connect of `client`, as the demo core answers it. */
 export function previewFor(client: ClientCard['client'], request: ConnectRequest): ConnectPreview {
   const base = { ...DEMO_PREVIEW_CURSOR, client, endpoint: request.endpoint, env: DEMO_CLIENT_ENDPOINTS.find((e) => e.slug === request.endpoint)?.env ?? 'dev', method: request.method };
@@ -107,13 +111,13 @@ export function previewFor(client: ClientCard['client'], request: ConnectRequest
       return {
         ...base,
         previewId: `pv_${client}_${request.endpoint}_token`,
-        notes: [`Token ${request.token?.name} · expires in ${request.token?.ttlDays} days · written in plain text to ~/.cursor/mcp.json · Revoke it on the Tokens tab of the endpoint`, 'Turn the server on in Cursor: Settings › MCP'],
+        notes: [`Token ${request.token?.name} · expires in ${request.token?.ttlDays} days · written in plain text to ~/.cursor/mcp.json · Revoke it on the Tokens tab of the endpoint`, CURSOR_HINT, CURSOR_CLOUD],
       };
     case 'oauth':
       return {
         ...base,
         previewId: `pv_${client}_${request.endpoint}_oauth`,
-        notes: ['Cursor opens your browser and you allow it in this app. No token in the file.', `Turns on OAuth sign-in for endpoint ${request.endpoint}.`],
+        notes: ['Cursor opens your browser and you allow it in this app. No token in the file.', `Turns on OAuth sign-in for endpoint ${request.endpoint}.`, CURSOR_CLOUD],
         link: 'cursor://anysphere.cursor-deeplink/mcp/install?name=gaterook-dev&config=eyJ1cmwiOiJodHRwOi8vMTI3LjAuMC4xOjc0NjUvbWNwL2RldiJ9',
       };
     case 'mcpb':
@@ -127,7 +131,7 @@ export function previewFor(client: ClientCard['client'], request: ConnectRequest
       return {
         ...base,
         previewId: `pv_${client}_${request.endpoint}_${request.method}`,
-        notes: ['No token is written: the bridge gets a 15-minute token from this app.', 'Turn the server on in Cursor: Settings › MCP'],
+        notes: ['No token is written: the bridge gets a 15-minute token from this app.', CURSOR_HINT, CURSOR_CLOUD],
         warnings: request.endpoint === 'incident-prod' ? ['Endpoint incident-prod reaches prod. Connect it only to the app you use for incidents; its first token in each session waits until you allow it here.'] : [],
       };
   }

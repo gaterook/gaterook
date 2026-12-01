@@ -174,6 +174,10 @@ class ClientsIT {
         + "gaterook-dev&config=");
     assertThat(preview.path("notes").toString()).contains("cursor-laptop").contains("plain text")
         .contains("expires in 184 days");
+    // Cursor 3.32 calls itself Grok Build: it lists the server in Customize › MCPs, and a chat it runs in the Cloud
+    // can't reach 127.0.0.1 here, so the note sends the person to its Run on menu.
+    assertThat(preview.path("notes").toString()).contains("Settings › MCP").contains("Customize › MCPs")
+        .contains("Cloud").contains("Run on");
     assertThat(preview.path("repair").asBoolean()).isFalse();
 
     JsonNode connected = api.expect(200, HttpMethod.POST, "/api/clients/cursor/connect",
@@ -314,6 +318,8 @@ class ClientsIT {
     assertThat(diff.path("removed").asInt()).isZero();
     assertThat(preview.toString()).contains("http_headers_helper").contains("default_tools_approval_mode")
         .doesNotContain("gwb_").doesNotContain("gwt_");
+    // The Cloud note is Cursor's alone.
+    assertThat(preview.path("notes").toString()).doesNotContain("Run on");
     JsonNode connected = api.expect(200, HttpMethod.POST, "/api/clients/codex/connect",
         "{\"previewId\":\"" + preview.path("previewId").asString() + "\",\"reason\":\"laptop\"}");
     codexLink = connected.path("link").path("id").asString();

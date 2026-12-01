@@ -215,6 +215,11 @@ describe('client-card view', () => {
 
   it('names the restart a client needs', () => {
     expect(restartAlert(DEMO_CLIENTS.codexRestart)).toEqual({ title: 'Restart Codex to load the server', body: 'The config is written. Codex reads it only when it starts.' });
+    // Cursor 3.32 calls itself Grok Build and keeps the same ~/.cursor/mcp.json; its Cloud chats can't reach this computer.
+    expect(restartAlert(DEMO_CLIENTS.cursor)).toEqual({
+      title: 'Turn the server on in Cursor',
+      body: "The config is written. Cursor lists it in Settings › MCP, Grok Build in Customize › MCPs; turn it on there. A chat in the Cloud can't reach GateRook on this computer: in Grok Build, pick this computer under Run on.",
+    });
   });
 
   it('says which extension runs an older bridge, and only an extension', () => {
