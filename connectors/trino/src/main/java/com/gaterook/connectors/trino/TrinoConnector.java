@@ -20,15 +20,17 @@ import com.gaterook.connector.api.TestResult.Severity;
 import com.gaterook.connector.api.ToolCall;
 import com.gaterook.connector.api.ToolResult;
 import com.gaterook.connectors.ssh.SshTunnels;
+import com.gaterook.connectors.support.IoPlan;
 import com.gaterook.connectors.support.TrinoRuntimeHistory;
+import com.gaterook.connectors.support.TrinoSql;
+import com.gaterook.connectors.support.TrinoSql.Kind;
+import com.gaterook.connectors.support.TrinoSql.Ref;
+import com.gaterook.connectors.support.TrinoSql.Role;
 import com.gaterook.connectors.support.WarehouseJobs;
 import com.gaterook.connectors.support.BuiltIn;
 import com.gaterook.connectors.support.SchemaResources;
 import com.gaterook.connectors.trino.TrinoHttp.Call;
 import com.gaterook.connectors.trino.TrinoHttp.Purpose;
-import com.gaterook.connectors.trino.TrinoSql.Kind;
-import com.gaterook.connectors.trino.TrinoSql.Ref;
-import com.gaterook.connectors.trino.TrinoSql.Role;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -133,7 +135,7 @@ public final class TrinoConnector implements Connector {
         return s.allows(t[0]) ? Classification.read() : notAllowed(t[0], env, policy);
       }
       case TrinoTools.QUERY, TrinoTools.EXECUTE -> {
-        TrinoSql.Statement st = TrinoSql.read(call.string("sql"));
+        TrinoSql.Statement st = TrinoSql.TRINO.read(call.string("sql"));
         boolean read = TrinoTools.QUERY.equals(call.tool());
         return switch (st.kind()) {
           case UNREADABLE -> Classification.deny(policy.rule("unparsed"), st.problem() + " The gateway doesn't run "
@@ -216,7 +218,7 @@ public final class TrinoConnector implements Connector {
 
   /** {@code [catalog, schema, table]} of a table name an agent gave, with the connection's defaults; or {@code null}. */
   static String[] table(String written, TrinoSettings s) {
-    TrinoSql.Name name = TrinoSql.qualified(written);
+    TrinoSql.Name name = TrinoSql.TRINO.qualified(written);
     if (name == null) {
       return null;
     }
@@ -259,7 +261,7 @@ public final class TrinoConnector implements Connector {
     }
     String where = cfg.name() + " · " + where(cfg);
     if (TrinoTools.EXECUTE.equals(call.tool())) {
-      TrinoSql.Statement st = TrinoSql.read(call.string("sql"));
+      TrinoSql.Statement st = TrinoSql.TRINO.read(call.string("sql"));
       // What runs: the statement without a final semicolon, which Trino refuses.
       String sql = st.sql() != null ? st.sql() : Objects.requireNonNullElse(call.string("sql"), "");
       String target = st.target() == null ? null : st.target().name().text();
@@ -323,7 +325,7 @@ public final class TrinoConnector implements Connector {
     }
     TrinoSettings s = TrinoSettings.of(cfg);
     Call c = new Call(cfg, s, secrets, ctx, route(cfg, secrets, ctx));
-    TrinoSql.Statement st = TrinoSql.read(call.string("sql"));
+    TrinoSql.Statement st = TrinoSql.TRINO.read(call.string("sql"));
     String problem = refs(st, s, ctx.env() == null ? "this environment" : ctx.env().id());
     if (problem != null) {
       return PreparedAction.reject(problem);
@@ -378,7 +380,7 @@ public final class TrinoConnector implements Connector {
    * write hooks.
    */
   IoPlan plan(Call c, String read) throws ConnectorException {
-    if (!TrinoSql.read(read).read()) {
+    if (!TrinoSql.TRINO.read(read).read()) {
       throw ConnectorException.denied("GateRook asks Trino to plan reads only.");
     }
     return explain(c, read);
@@ -716,7 +718,7 @@ public final class TrinoConnector implements Connector {
   private ToolResult query(Call c, JsonNode args) throws ConnectorException {
     ExecContext ctx = c.ctx();
     TrinoSettings s = c.settings();
-    TrinoSql.Statement st = TrinoSql.read(args.path("sql").asString(""));
+    TrinoSql.Statement st = TrinoSql.TRINO.read(args.path("sql").asString(""));
     if (st.kind() != Kind.READ) {
       throw ConnectorException.denied("trino_query only runs one statement the gateway reads as a read.");
     }
@@ -769,7 +771,7 @@ public final class TrinoConnector implements Connector {
     }
     JsonNode payload = ctx.approvedPayload().orElseThrow(() -> ConnectorException.denied("The approved action "
         + "carries no statement."));
-    TrinoSql.Statement st = TrinoSql.read(payload.path("sql").asString(""));
+    TrinoSql.Statement st = TrinoSql.TRINO.read(payload.path("sql").asString(""));
     if (st.kind() != Kind.CHANGE) {
       throw ConnectorException.denied("trino_execute runs one analyzed change.");
     }

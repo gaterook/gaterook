@@ -111,7 +111,8 @@ record PrometheusSettings(URI base, String tenant, Auth auth, String username, S
    * The URL a person typed, checked by the egress guard's URL rules (no credentials, query or fragment, a canonical
    * host, no dot segments): https anywhere, plain http only to this computer, never an IP literal of a cloud metadata
    * or reserved address. Its path is kept (Mimir answers under {@code /prometheus}); {@code /api/v1} is GateRook's to
-   * add. What a name resolves to and the gateway's own ports are judged before each request ({@link Addresses}).
+   * add. What a name resolves to and the gateway's own ports are judged before each request
+   * ({@code ServiceAddresses}).
    */
   static URI base(String url) throws ConnectorException {
     return base(url, false);

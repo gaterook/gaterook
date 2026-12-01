@@ -941,34 +941,6 @@ class SecretsIT {
         .isEqualTo("value-2-unfinished");
   }
 
-  @Test
-  void osProtectionRewritesTheFileOnTheFly() throws Exception {
-    Path home = TestGateway.newHome("secrets-protect");
-    ConfigurableApplicationContext core = start(home);
-    SecretService secrets = core.getBean(SecretService.class);
-    secrets.createLocal(SecretOwner.connection("dev-db"), "/credentials/password", "dev-db/password",
-        "pw-protected-1".toCharArray());
-    TestHttp http = http(core);
-    String key = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(new byte[32]);
-
-    assertThat(http.signed("POST", "/internal/keyset/protect", "{\"fileKey\":\"" + key + "\"}").statusCode())
-        .isEqualTo(204);
-    assertThat(Files.readString(home.resolve("master.keyset"))).contains("encryptedKeyset");
-    assertThat(resolve(secrets, "dev-db", "/credentials/password")).isEqualTo("pw-protected-1");
-
-    // The bootstrap line reads the key in either Base64 alphabet, and so does protect (FB FF FF → "+///").
-    byte[] slashes = new byte[32];
-    java.util.Arrays.fill(slashes, (byte) 0xff);
-    slashes[0] = (byte) 0xfb;
-    assertThat(http.signed("POST", "/internal/keyset/protect", "{\"fileKey\":\""
-        + java.util.Base64.getEncoder().encodeToString(slashes) + "\"}").statusCode()).isEqualTo(204);
-    assertThat(resolve(secrets, "dev-db", "/credentials/password")).isEqualTo("pw-protected-1");
-
-    assertThat(http.signed("POST", "/internal/keyset/protect", "{\"fileKey\":null}").statusCode()).isEqualTo(204);
-    assertThat(Files.readString(home.resolve("master.keyset"))).doesNotContain("encryptedKeyset");
-    assertThat(http.signed("POST", "/internal/keyset/protect", "{\"fileKey\":\"short\"}").statusCode()).isEqualTo(422);
-  }
-
   /**
    * Modules consume these events with {@code @TransactionalEventListener(AFTER_COMMIT)} (ARCHITECTURE.md §2.2), which
    * hears nothing published outside a transaction: every change must reach such a listener after it committed, with
@@ -995,12 +967,7 @@ class SecretsIT {
     masterKey.rotate(null);
     await(masterKey, "done");
     awaitHeard(core, "ROTATED");
-    TestHttp http = http(core);
-    assertThat(http.signed("POST", "/internal/keyset/protect", "{\"fileKey\":\""
-        + java.util.Base64.getEncoder().encodeToString(new byte[32]) + "\"}").statusCode()).isEqualTo(204);
-    assertThat(http.signed("POST", "/internal/keyset/protect", "{\"fileKey\":null}").statusCode()).isEqualTo(204);
-    assertThat(heard.heard).containsExactly("dev-db v2", "dev-db v3", "ROTATED", "PROTECTION_CHANGED",
-        "PROTECTION_CHANGED");
+    assertThat(heard.heard).containsExactly("dev-db v2", "dev-db v3", "ROTATED");
     Path backup = home.getParent().resolve(home.getFileName() + "-backup.json");
     masterKey.backup(backup, null);
     stop(core);

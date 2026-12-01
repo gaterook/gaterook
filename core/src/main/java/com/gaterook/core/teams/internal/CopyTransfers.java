@@ -392,23 +392,24 @@ public class CopyTransfers implements DisposableBean {
    * recipient's transfer sessions that didn't finish their handshake in half a minute, or their package in five.
    */
   private void sweep() {
-    for (PeerSession s : List.copyOf(receiving.values())) {
-      if (!s.open() && s.age().compareTo(Duration.ofSeconds(30)) > 0) {
-        s.close("The transfer wasn't set up in time");
-      } else if (s.age().compareTo(RECEIVING) > 0) {
-        s.close("The transfer took too long");
-      }
-    }
-    // A package stops travelling when its grant ends, is paused or the source signs out, and after five minutes.
-    sending.forEach((grantId, s) -> {
-      boolean served = accounts.mayServe() && store.grant(grantId).filter(store::usable).isPresent();
-      if (!served) {
-        s.close("This share has ended");
-      } else if (s.age().compareTo(SENDING) > 0) {
-        s.close("The transfer took too long");
-      }
-    });
+    // One failure (a database timeout) must not escape: the scheduler would cancel every later sweep.
     try {
+      for (PeerSession s : List.copyOf(receiving.values())) {
+        if (!s.open() && s.age().compareTo(Duration.ofSeconds(30)) > 0) {
+          s.close("The transfer wasn't set up in time");
+        } else if (s.age().compareTo(RECEIVING) > 0) {
+          s.close("The transfer took too long");
+        }
+      }
+      // A package stops travelling when its grant ends, is paused or the source signs out, and after five minutes.
+      sending.forEach((grantId, s) -> {
+        boolean served = accounts.mayServe() && store.grant(grantId).filter(store::usable).isPresent();
+        if (!served) {
+          s.close("This share has ended");
+        } else if (s.age().compareTo(SENDING) > 0) {
+          s.close("The transfer took too long");
+        }
+      });
       if (!accounts.active()) {
         return;
       }
@@ -427,7 +428,7 @@ public class CopyTransfers implements DisposableBean {
         }
       }
     } catch (RuntimeException e) {
-      log.debug("Deliveries weren't looked after: {}", e.toString());
+      log.debug("Transfers weren't looked after: {}", e.toString());
     }
   }
 

@@ -28,6 +28,7 @@ import com.gaterook.connectors.ssh.SshTunnels;
 import com.gaterook.connectors.support.BuiltIn;
 import com.gaterook.connectors.support.LocalPorts;
 import com.gaterook.connectors.support.SchemaResources;
+import com.gaterook.connectors.support.SealedCursors;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -60,6 +61,8 @@ import tools.jackson.databind.node.ObjectNode;
 public final class InfluxDbConnector implements Connector {
 
   static final String TYPE = "influxdb";
+  /** Cursors of the InfluxDB listings: where the listing goes on. */
+  static final SealedCursors CURSORS = new SealedCursors("ifx1.", "influxdb", Duration.ofHours(24));
   static final int DEFAULT_LIMIT = 100;
   static final int MAX_PARAMETERS = 50;
   static final int MAX_DATABASES = 1_000;
@@ -725,10 +728,10 @@ public final class InfluxDbConnector implements Connector {
     InfluxSettings s = c.settings();
     String db = checked(args.path("database").asString(null), s);
     int limit = Math.max(1, Math.min(args.path("limit").asInt(200), 1_000));
-    String hash = Cursors.hash(F.objectNode().put("database", db));
+    String hash = SealedCursors.hash(F.objectNode().put("database", db));
     long offset = 0;
     if (args.path("cursor").isString()) {
-      offset = Math.max(0, Cursors.open(c.ctx(), InfluxTools.LIST_MEASUREMENTS, args.get("cursor").asString(),
+      offset = Math.max(0, CURSORS.open(c.ctx(), InfluxTools.LIST_MEASUREMENTS, args.get("cursor").asString(),
           c.cfg().id(), hash).asLong(0));
     }
     Results.Rows rows;
@@ -757,7 +760,7 @@ public final class InfluxDbConnector implements Connector {
     ArrayNode list = out.putArray("measurements");
     names.forEach(list::add);
     if (more && !names.isEmpty()) {
-      out.put("nextCursor", Cursors.seal(c.ctx(), InfluxTools.LIST_MEASUREMENTS, c.cfg().id(), hash,
+      out.put("nextCursor", CURSORS.seal(c.ctx(), InfluxTools.LIST_MEASUREMENTS, c.cfg().id(), hash,
           F.numberNode(offset + names.size())));
     }
     return ToolResult.json(out, names.isEmpty() ? "No measurements in " + db + "."

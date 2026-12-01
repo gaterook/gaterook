@@ -24,6 +24,7 @@ import com.gaterook.connectors.cloudauth.GcpSpec;
 import com.gaterook.connectors.support.BuiltIn;
 import com.gaterook.connectors.support.OutputSanitizer;
 import com.gaterook.connectors.support.SchemaResources;
+import com.gaterook.connectors.support.SealedCursors;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -58,6 +59,11 @@ import tools.jackson.databind.node.ObjectNode;
 public final class SpannerConnector implements Connector {
 
   static final String TYPE = "spanner";
+  /**
+   * Cursors of the Spanner reads: the read timestamp of the first page and the index of its next row. They live as
+   * long as Spanner keeps old versions by default (version_retention_period): a page reads that snapshot.
+   */
+  static final SealedCursors CURSORS = new SealedCursors("sp1.", "spanner", Duration.ofHours(1));
   static final int DEFAULT_LIMIT = 100;
   /** The most rows a cursor may skip to reach its page: farther pages are a query of their own. */
   static final long MAX_SKIP = 100_000;
@@ -590,11 +596,11 @@ public final class SpannerConnector implements Connector {
     int limit = Math.max(1, Math.min(args.path("limit").asInt(DEFAULT_LIMIT), ctx.limits().maxRows()));
     ObjectNode request = F.objectNode().put("sql", sql);
     request.set("parameters", args.path("parameters").isArray() ? args.get("parameters") : F.arrayNode());
-    String hash = Cursors.hash(request);
+    String hash = SealedCursors.hash(request);
     String snapshot = null;
     long skip = 0;
     if (args.path("cursor").isString()) {
-      JsonNode at = Cursors.open(ctx, SpannerTools.QUERY, args.get("cursor").asString(), c.cfg().id(), hash);
+      JsonNode at = CURSORS.open(ctx, SpannerTools.QUERY, args.get("cursor").asString(), c.cfg().id(), hash);
       snapshot = at.path("ts").asString(null);
       skip = Math.max(0, at.path("index").asLong(0));
       if (snapshot == null || skip > MAX_SKIP) {
@@ -635,7 +641,7 @@ public final class SpannerConnector implements Connector {
       long shown = skip + page.rows.size();
       String next = null;
       if ((page.more || page.cut) && readTimestamp != null) {
-        next = Cursors.seal(ctx, SpannerTools.QUERY, c.cfg().id(), hash, F.objectNode().put("ts", readTimestamp)
+        next = CURSORS.seal(ctx, SpannerTools.QUERY, c.cfg().id(), hash, F.objectNode().put("ts", readTimestamp)
             .put("index", shown));
       }
       ObjectNode facts = F.objectNode();

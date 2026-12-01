@@ -4,6 +4,7 @@ import com.gaterook.connector.api.ConnectorException;
 import com.gaterook.connector.api.ExecContext;
 import com.gaterook.connectors.ssh.SshTunnels;
 import com.gaterook.connectors.support.egress.EgressDenial;
+import com.gaterook.connectors.support.egress.ServiceAddresses;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -49,12 +50,35 @@ import org.apache.hc.core5.util.Timeout;
  * Shared OpenSearch and Elasticsearch REST transport with no retries, redirects, implicit authentication or
  * method/body rewriting. A request
  * may be an approved operation even when its method is GET, and a lost response must never trigger another request.
- * Names resolve only through {@link BackendAddresses#dns()}: HttpClient connects to exactly the addresses it judged,
- * so an agent's request path never reaches cloud metadata or the core's own listener.
+ * Names resolve only through {@link #judgedNames}: HttpClient connects to exactly the addresses it judged, so an
+ * agent's request path never reaches cloud metadata or the core's own listener.
  */
 final class OpenSearchHttp {
 
   private OpenSearchHttp() {}
+
+  /**
+   * Name resolution of the HttpClient transport: every address judged at the request's port ({@code -1}: any), so
+   * the client connects only to addresses the rules allow. Refusals are {@code HostDeniedException}s.
+   */
+  private static DnsResolver judgedNames(ServiceAddresses addresses) {
+    return new DnsResolver() {
+      @Override
+      public InetAddress[] resolve(String host) throws UnknownHostException {
+        return addresses.judged(host, -1).toArray(InetAddress[]::new);
+      }
+
+      @Override
+      public List<InetSocketAddress> resolve(String host, int port) throws UnknownHostException {
+        return addresses.judged(host, port).stream().map(a -> new InetSocketAddress(a, port)).toList();
+      }
+
+      @Override
+      public String resolveCanonicalHostname(String host) {
+        return host;
+      }
+    };
+  }
 
   record BoundedResponse(int status, String body, String contentType, boolean truncated) {}
 
@@ -118,7 +142,7 @@ final class OpenSearchHttp {
       PoolingHttpClientConnectionManagerBuilder connections = tunnel == null
           ? PoolingHttpClientConnectionManagerBuilder.create() : new Tunneled(tunnel, signedRequest.uri());
       manager = connections.setTlsSocketStrategy(tls)
-          .setDnsResolver(tunnel == null ? BackendAddresses.of(ctx).dns() : Tunneled.NAMES).setMaxConnTotal(1)
+          .setDnsResolver(tunnel == null ? judgedNames(ServiceAddresses.of(ctx)) : Tunneled.NAMES).setMaxConnTotal(1)
           .setMaxConnPerRoute(1)
           .setDefaultConnectionConfig(ConnectionConfig.custom().setConnectTimeout(timeout).setSocketTimeout(timeout)
               .build()).build();

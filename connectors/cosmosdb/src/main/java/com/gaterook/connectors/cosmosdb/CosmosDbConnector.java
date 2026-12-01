@@ -23,6 +23,7 @@ import com.gaterook.connectors.cloudauth.CloudLocal;
 import com.gaterook.connectors.support.BuiltIn;
 import com.gaterook.connectors.support.OutputSanitizer;
 import com.gaterook.connectors.support.SchemaResources;
+import com.gaterook.connectors.support.SealedCursors;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -476,7 +477,7 @@ public final class CosmosDbConnector implements Connector {
     ExecContext ctx = c.ctx();
     CosmosSettings s = c.settings();
     int limit = limit(args, DEFAULT_LIST, 1_000);
-    String hash = Cursors.hash(F.objectNode().put("feed", "dbs"));
+    String hash = SealedCursors.hash(F.objectNode().put("feed", "dbs"));
     String token = args.path("cursor").isString()
         ? Cursors.open(ctx, CosmosTools.LIST_DATABASES, args.get("cursor").asString(), c.cfg().id(), hash) : null;
     List<String> ids = new ArrayList<>();
@@ -566,7 +567,7 @@ public final class CosmosDbConnector implements Connector {
     CosmosSettings s = c.settings();
     String db = CosmosTarget.database(args, s);
     int limit = limit(args, DEFAULT_LIST, 1_000);
-    String hash = Cursors.hash(F.objectNode().put("feed", "colls").put("database", db));
+    String hash = SealedCursors.hash(F.objectNode().put("feed", "colls").put("database", db));
     String token = args.path("cursor").isString()
         ? Cursors.open(ctx, CosmosTools.LIST_CONTAINERS, args.get("cursor").asString(), c.cfg().id(), hash) : null;
     ArrayNode containers = F.arrayNode();
@@ -822,7 +823,7 @@ public final class CosmosDbConnector implements Connector {
     request.set("body", body);
     request.put("partitionKey", q.partitionKey() == null ? null : q.partitionKey().shown());
     request.put("consistency", s.readConsistency());
-    String hash = Cursors.hash(request);
+    String hash = SealedCursors.hash(request);
     String token = args.path("cursor").isString()
         ? Cursors.open(ctx, CosmosTools.QUERY, args.get("cursor").asString(), c.cfg().id(), hash) : null;
     Map<String, String> headers = new LinkedHashMap<>();

@@ -4,6 +4,7 @@ import com.gaterook.connector.api.ConnectionConfig;
 import com.gaterook.connector.api.ConnectorException;
 import com.gaterook.connector.api.Env;
 import com.gaterook.connectors.support.Glob;
+import com.gaterook.connectors.support.TrinoSql;
 import com.gaterook.connectors.support.egress.AddressPolicy;
 import com.gaterook.connectors.support.egress.UrlRules;
 import java.net.InetAddress;

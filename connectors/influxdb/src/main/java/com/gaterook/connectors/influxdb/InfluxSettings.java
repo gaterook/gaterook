@@ -124,7 +124,7 @@ record InfluxSettings(URI base, Family family, AuthMethod auth, String username,
    * The base URL a person typed: http(s), a canonical host, no credentials, query or fragment, no dot segments, and no
    * literal of a cloud metadata or reserved address (UrlRules, AddressPolicy). Plain http only to this computer: the
    * token would travel unencrypted. What a name resolves to, and GateRook's own ports, are judged before each request
-   * ({@link Addresses}).
+   * ({@code ServiceAddresses}).
    */
   static URI baseUrl(String url) throws ConnectorException {
     return baseUrl(url, false);

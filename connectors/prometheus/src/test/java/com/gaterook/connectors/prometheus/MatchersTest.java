@@ -5,6 +5,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.JsonNodeFactory;
@@ -175,5 +177,26 @@ class MatchersTest {
     Matchers.selective(List.of(eq("alertname", "HighLatency")));
     Matchers.selective(List.of(re("alertname", "Kube.*"), new Matchers.Matcher("namespace", "kube-system", false,
         false), new Matchers.Matcher("team", ".+", true, false), new Matchers.Matcher("x", "", false, false)));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"(a{1000}){1000}", "((a{1000}){1000}){1000}", "(((a{100}){100}){100}){100}",
+      "(?:(?:(?:(?:a{10}){10}){10}){10}){10}", "(\\pL{1000}){1000}", "(x{1000}y{1000}){1000}",
+      // An empty group still costs an instruction per copy in RE2/J.
+      "(?:(?:(?:){1000}){1000}){1000}", "(?:(?:(?i){1000}){1000}){1000}", "(?:(?:\\Q\\E{1000}){1000}){1000}"})
+  void countsInsideCountsAreRefusedBeforeRe2SeesThem(String value) throws Exception {
+    ObjectNode matcher = JsonNodeFactory.instance.objectNode().put("name", "alertname").put("value", value)
+        .put("isRegex", true);
+    ObjectNode silence = JsonNodeFactory.instance.objectNode();
+    silence.putArray("matchers").add(matcher);
+    assertThatThrownBy(() -> Matchers.silence(silence)).as(value).isInstanceOfSatisfying(Plan.Refusal.class,
+        r -> assertThat(r.getMessage()).contains("too large a regular expression"));
+    ObjectNode filter = JsonNodeFactory.instance.objectNode();
+    filter.putArray("filter").add("alertname=~" + Matchers.quote(value));
+    assertThatThrownBy(() -> Matchers.filters(filter, "filter")).as(value).isInstanceOf(Plan.Refusal.class);
+    for (String tool : List.of(AlertmanagerTools.ALERTS, AlertmanagerTools.GROUPS)) {
+      assertThatThrownBy(() -> AlertmanagerRead.of(tool, JSON.readTree("{\"receiver\": " + JSON.writeValueAsString(
+          value) + "}"))).as(tool + " " + value).isInstanceOf(Plan.Refusal.class);
+    }
   }
 }

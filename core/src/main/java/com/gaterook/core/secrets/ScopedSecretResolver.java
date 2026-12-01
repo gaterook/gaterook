@@ -96,8 +96,14 @@ public final class ScopedSecretResolver implements SecretResolver, AutoCloseable
     SecretService.DraftReference draft = scope.drafts().get(field);
     if (draft != null && draft.dynamic()) {
       StoreResolution.DraftLease lease = service.draftLogin(field, draft, taint);
+      boolean kept;
       synchronized (draftLeases) {
-        draftLeases.add(lease);
+        kept = !closed && draftLeases.add(lease);
+      }
+      if (!kept) {
+        // Vault answered after the test gave up: close() revoked the others already, so this one goes now.
+        service.revokeDraft(lease);
+        throw ended();
       }
       LocalSecretValue password = new LocalSecretValue(lease.password().clone(), "draft");
       Login login = new Login(lease.username(), password, "draft", lease.notAfter());
@@ -223,7 +229,7 @@ public final class ScopedSecretResolver implements SecretResolver, AutoCloseable
   public SshCertificate sshCertificate(String field, PublicKey key, SshCertRequest request)
       throws SecretUnavailableException {
     if (closed) {
-      throw new SecretUnavailableException("The call ended: its secrets are gone", null);
+      throw ended();
     }
     JsonNode at = scope.config() == null || field == null ? null : scope.config().at(field);
     if (at == null || at.isMissingNode()) {
@@ -260,7 +266,7 @@ public final class ScopedSecretResolver implements SecretResolver, AutoCloseable
 
   private void check(String field) throws SecretUnavailableException {
     if (closed) {
-      throw new SecretUnavailableException("The call ended: its secrets are gone", null);
+      throw ended();
     }
     if (!fields.contains(field)) {
       // Not a secret field of this connection: a connector can't reach other connections' secrets.
@@ -326,10 +332,24 @@ public final class ScopedSecretResolver implements SecretResolver, AutoCloseable
     return login;
   }
 
-  private void remember(AutoCloseable value) {
+  /** Keeps {@code value} for {@link #close()} to zero; one read while the call ended is zeroed now, not handed out. */
+  private void remember(AutoCloseable value) throws SecretUnavailableException {
     synchronized (handedOut) {
-      handedOut.add(value);
+      if (!closed) {
+        handedOut.add(value);
+        return;
+      }
     }
+    try {
+      value.close();
+    } catch (Exception ignored) {
+      // Zeroing never fails.
+    }
+    throw ended();
+  }
+
+  private static SecretUnavailableException ended() {
+    return new SecretUnavailableException("The call ended: its secrets are gone", null);
   }
 
   private static SecretUnavailableException notALogin(SecretService.Resolved resolved) {

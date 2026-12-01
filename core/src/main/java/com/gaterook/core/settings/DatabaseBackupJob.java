@@ -44,8 +44,8 @@ import tools.jackson.databind.node.ObjectNode;
  * newest copy is at least seven days old (or there is none), it writes
  * {@code backups/gateway-YYYY-MM-DD.db} with {@code VACUUM INTO}; "Back up now" writes
  * {@code gateway-YYYY-MM-DD-HHmm.db} there or to a file the person chose. After every copy the folder keeps the newest
- * seven {@code gateway-*.db}: the copies before migrations ({@code pre-migration-*.db}) and the clients' config
- * backups in subfolders are never touched.
+ * seven {@code gateway-*.db} and the newest three copies made before migrations ({@code pre-migration-*.db}); the
+ * clients' config backups in subfolders are never touched.
  *
  * <p>The copies hold secrets only encrypted and never the master key (kept apart, §9). One copy runs at a time; the
  * schedule lives on one parked virtual thread.
@@ -66,6 +66,12 @@ public class DatabaseBackupJob implements ApplicationListener<ApplicationReadyEv
 
   /** Copies this job writes and prunes: automatic ({@code gateway-2026-10-25.db}) and Back up now ({@code …-1430.db}). */
   static final Pattern COPY = Pattern.compile("gateway-\\d{4}-\\d{2}-\\d{2}(-\\d{4,6})?(-\\d+)?\\.db");
+
+  /** Copies before migrations the folder keeps: each holds the whole database, so only the last few upgrades. */
+  public static final int KEEP_PRE_MIGRATION = 3;
+
+  /** The copies a start writes before it migrates ({@code pre-migration-108.db}, {@code …-108-1767225600000.db}). */
+  static final Pattern PRE_MIGRATION = Pattern.compile("pre-migration-[0-9A-Za-z._]+(-\\d+)?\\.db");
 
   private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("yyyy-MM-dd");
   private static final DateTimeFormatter MINUTE = DateTimeFormatter.ofPattern("yyyy-MM-dd-HHmm");
@@ -161,6 +167,8 @@ public class DatabaseBackupJob implements ApplicationListener<ApplicationReadyEv
 
   private void catchUpQuietly() {
     try {
+      // A start may just have written a copy before migrating: kept to the newest few even with the weekly copy off.
+      removeBeyond(copies(PRE_MIGRATION), KEEP_PRE_MIGRATION, new ArrayList<>());
       catchUp();
     } catch (RuntimeException e) {
       log.warn("Catch-up backup of the database failed: {}", e.getMessage());
@@ -245,11 +253,19 @@ public class DatabaseBackupJob implements ApplicationListener<ApplicationReadyEv
     }
   }
 
-  /** Keeps the newest {@link #KEEP} copies of this job; nothing else in the folder is touched. */
+  /**
+   * Keeps the newest {@link #KEEP} copies of this job and the newest {@link #KEEP_PRE_MIGRATION} copies made before
+   * migrations; nothing else in the folder is touched.
+   */
   public List<Path> prune() {
-    List<Path> copies = copies();
     List<Path> removed = new ArrayList<>();
-    for (Path old : copies.subList(Math.min(KEEP, copies.size()), copies.size())) {
+    removeBeyond(copies(COPY), KEEP, removed);
+    removeBeyond(copies(PRE_MIGRATION), KEEP_PRE_MIGRATION, removed);
+    return removed;
+  }
+
+  private static void removeBeyond(List<Path> copies, int keep, List<Path> removed) {
+    for (Path old : copies.subList(Math.min(keep, copies.size()), copies.size())) {
       try {
         Files.deleteIfExists(old);
         removed.add(old);
@@ -257,11 +273,14 @@ public class DatabaseBackupJob implements ApplicationListener<ApplicationReadyEv
         log.warn("Can't remove the old database copy {}: {}", old, e.getMessage());
       }
     }
-    return removed;
   }
 
   /** This job's copies in the folder, newest first (by time written, then name). */
   List<Path> copies() {
+    return copies(COPY);
+  }
+
+  private List<Path> copies(Pattern names) {
     if (!Files.isDirectory(folder)) {
       return List.of();
     }
@@ -269,7 +288,7 @@ public class DatabaseBackupJob implements ApplicationListener<ApplicationReadyEv
     try (DirectoryStream<Path> entries = Files.newDirectoryStream(folder)) {
       for (Path p : entries) {
         if (Files.isRegularFile(p, java.nio.file.LinkOption.NOFOLLOW_LINKS)
-            && COPY.matcher(p.getFileName().toString()).matches()) {
+            && names.matcher(p.getFileName().toString()).matches()) {
           out.add(p);
         }
       }

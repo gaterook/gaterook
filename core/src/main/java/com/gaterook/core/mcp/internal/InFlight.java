@@ -1,6 +1,8 @@
 package com.gaterook.core.mcp.internal;
 
+import java.util.List;
 import java.util.Map;
+import java.util.stream.Stream;
 import java.util.concurrent.ConcurrentHashMap;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
@@ -10,7 +12,8 @@ import tools.jackson.databind.JsonNode;
  * {@code notifications/cancelled} stops its own call and nobody else's: the principal, the client of a bridge that
  * several clients share ({@code X-Gateway-Bridge-Client}), the id. A cancel stops the call as its deadline would (the
  * connector's {@code onCancel}: an MCP server hears its own {@code notifications/cancelled}); it never touches an
- * approval, whose request a person decides.
+ * approval, whose request a person decides. Agents that share a token both number their requests from 1, so two calls
+ * can run under one key: a cancel can't say whose call it means, so it stops neither, and each call removes only itself.
  */
 @Component
 public class InFlight {
@@ -31,24 +34,37 @@ public class InFlight {
     }
   }
 
-  private final Map<Key, Runnable> calls = new ConcurrentHashMap<>();
+  private final Map<Key, List<Runnable>> calls = new ConcurrentHashMap<>();
 
-  /** {@code cancel} stops the call of {@code key} until {@link #done}. */
+  /** {@code cancel} stops this call of {@code key} until {@link #done}. */
   void started(Key key, Runnable cancel) {
-    calls.put(key, cancel);
+    calls.merge(key, List.of(cancel), (running, added) -> Stream.concat(running.stream(), added.stream()).toList());
   }
 
-  void done(Key key) {
-    calls.remove(key);
+  /** The call that started with {@code cancel} ended ({@code null}: it never started); others of its key stay. */
+  void done(Key key, Runnable cancel) {
+    if (cancel != null) {
+      calls.computeIfPresent(key, (k, running) -> {
+        List<Runnable> rest = running.stream().filter(c -> c != cancel).toList();
+        return rest.isEmpty() ? null : rest;
+      });
+    }
   }
 
-  /** @return whether a call of {@code key} ran and was told to stop */
+  /** @return whether the one call of {@code key} ran and was told to stop */
   boolean cancel(Key key) {
-    Runnable cancel = calls.remove(key);
-    if (cancel == null) {
+    Runnable[] only = new Runnable[1];
+    calls.computeIfPresent(key, (k, running) -> {
+      if (running.size() != 1) {
+        return running;
+      }
+      only[0] = running.getFirst();
+      return null;
+    });
+    if (only[0] == null) {
       return false;
     }
-    cancel.run();
+    only[0].run();
     return true;
   }
 }

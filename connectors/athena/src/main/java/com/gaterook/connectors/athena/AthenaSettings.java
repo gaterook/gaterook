@@ -5,6 +5,7 @@ import com.gaterook.connector.api.ConnectorException;
 import com.gaterook.connectors.cloudauth.AwsSessionPolicy;
 import com.gaterook.connectors.cloudauth.AwsSpec;
 import com.gaterook.connectors.support.Glob;
+import com.gaterook.connectors.support.TrinoSql;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -124,14 +125,14 @@ record AthenaSettings(String region, String workgroup, String catalog, String da
   }
 
   /** The catalog of a name: its own, or the session's. */
-  String catalogOf(AthenaSql.Ref ref) {
+  String catalogOf(TrinoSql.Ref ref) {
     String own = ref.name().catalog(ref.role());
     return own != null ? own : catalog.toLowerCase(Locale.ROOT);
   }
 
   /** The database of a name: its own, or the session's; {@code null} when it names none and there is none. */
-  String databaseOf(AthenaSql.Ref ref) {
-    String own = ref.name().database(ref.role());
+  String databaseOf(TrinoSql.Ref ref) {
+    String own = ref.name().schema(ref.role());
     return own != null ? own : database == null ? null : database.toLowerCase(Locale.ROOT);
   }
 

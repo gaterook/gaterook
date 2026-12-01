@@ -184,7 +184,7 @@ class FirestoreEmulatorIT {
     List<String> ids = new ArrayList<>();
     page.structuredContent().path("documents").forEach(d -> ids.add(d.path("id").asString()));
     String cursor = page.structuredContent().path("nextCursor").asString();
-    assertThat(cursor).startsWith(Cursors.PREFIX);
+    assertThat(cursor).startsWith("fs1.");
     ObjectNode next = (ObjectNode) TestCtx.JSON.readTree(query);
     next.put("cursor", cursor);
     ToolResult rest = firestore.execute(call("firestore_query", next.toString()), cfg, secrets, ctx.next());

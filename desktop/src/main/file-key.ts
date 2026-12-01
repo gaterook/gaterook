@@ -6,9 +6,9 @@
 //
 // A cleartext keyset written before protection existed (or while it was off) is switched over at the next start:
 // main makes a key, keeps it in safeStorage, and hands it to the core in the bootstrap — the core, given a file key
-// and a cleartext file, rewrites the file encrypted while it loads (secrets.MasterKeyService). Not at runtime through
-// `POST /internal/keyset/protect`: an answer lost after the core rewrote the file would leave main unsure whether to
-// keep the key, and dropping it would lose the keyset.
+// and a cleartext file, rewrites the file encrypted while it loads (secrets.MasterKeyService). The core has no runtime
+// route for it: an answer lost after the core rewrote the file would leave main unsure whether to keep the key, and
+// dropping it would lose the keyset.
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, renameSync } from 'node:fs';
 import { basename, join } from 'node:path';

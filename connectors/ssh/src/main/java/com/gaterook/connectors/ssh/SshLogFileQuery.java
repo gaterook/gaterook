@@ -1,6 +1,7 @@
 package com.gaterook.connectors.ssh;
 
 import com.gaterook.connector.api.ConnectorException;
+import com.gaterook.connectors.support.RegexBudget;
 import com.google.re2j.Pattern;
 import com.google.re2j.PatternSyntaxException;
 import java.util.Locale;

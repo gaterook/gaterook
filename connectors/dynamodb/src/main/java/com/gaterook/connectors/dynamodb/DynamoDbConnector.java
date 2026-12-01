@@ -23,6 +23,7 @@ import com.gaterook.connectors.cloudauth.CloudCredentials;
 import com.gaterook.connectors.cloudauth.CloudLocal;
 import com.gaterook.connectors.support.BuiltIn;
 import com.gaterook.connectors.support.SchemaResources;
+import com.gaterook.connectors.support.SealedCursors;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -56,6 +57,11 @@ import tools.jackson.databind.node.ObjectNode;
 public final class DynamoDbConnector implements Connector {
 
   static final String TYPE = "dynamodb";
+  /**
+   * Cursors of the DynamoDB reads: a Query's or Scan's {@code LastEvaluatedKey}, PartiQL's {@code NextToken}, or
+   * the last table of a listing.
+   */
+  static final SealedCursors CURSORS = new SealedCursors("dd1.", "dynamodb", Duration.ofHours(24));
   static final int DEFAULT_LIMIT = 25;
   /** Pages one call reads at most to fill its limit, as a filter may keep few items of each. */
   static final int MAX_PAGES = 5;
@@ -425,10 +431,10 @@ public final class DynamoDbConnector implements Connector {
     ExecContext ctx = c.ctx();
     String prefix = args.path("prefix").asString("");
     int limit = Math.max(1, Math.min(args.path("limit").asInt(100), 1_000));
-    String hash = Cursors.hash(F.objectNode().put("prefix", prefix));
+    String hash = SealedCursors.hash(F.objectNode().put("prefix", prefix));
     String start = null;
     if (args.path("cursor").isString()) {
-      start = Cursors.open(ctx, DynamoTools.LIST_TABLES, args.get("cursor").asString(), c.cfg().id(), hash)
+      start = CURSORS.open(ctx, DynamoTools.LIST_TABLES, args.get("cursor").asString(), c.cfg().id(), hash)
           .asString(null);
     }
     List<String> tables = new ArrayList<>();
@@ -467,7 +473,7 @@ public final class DynamoDbConnector implements Connector {
     ArrayNode names = out.putArray("tables");
     tables.forEach(names::add);
     if (next != null) {
-      out.put("nextCursor", Cursors.seal(ctx, DynamoTools.LIST_TABLES, c.cfg().id(), hash, F.stringNode(next)));
+      out.put("nextCursor", CURSORS.seal(ctx, DynamoTools.LIST_TABLES, c.cfg().id(), hash, F.stringNode(next)));
     }
     String text = tables.isEmpty() ? "No tables you may use in " + c.settings().region() + "."
         : tables.size() + (tables.size() == 1 ? " table: " : " tables: ") + String.join(", ", tables)
@@ -588,9 +594,9 @@ public final class DynamoDbConnector implements Connector {
       req.put("ConsistentRead", true);
     }
     req.put("ReturnConsumedCapacity", "TOTAL");
-    String hash = Cursors.hash(req);
+    String hash = SealedCursors.hash(req);
     if (args.path("cursor").isString()) {
-      req.set("ExclusiveStartKey", Cursors.open(ctx, tool, args.get("cursor").asString(), c.cfg().id(), hash));
+      req.set("ExclusiveStartKey", CURSORS.open(ctx, tool, args.get("cursor").asString(), c.cfg().id(), hash));
     }
     return pages(c, tool, keyed ? "Query" : "Scan", req, hash, limit(args, ctx, DEFAULT_LIMIT), "ExclusiveStartKey",
         "LastEvaluatedKey", table);
@@ -615,9 +621,9 @@ public final class DynamoDbConnector implements Connector {
       req.put("ConsistentRead", true);
     }
     req.put("ReturnConsumedCapacity", "TOTAL");
-    String hash = Cursors.hash(req);
+    String hash = SealedCursors.hash(req);
     if (args.path("cursor").isString()) {
-      req.set("NextToken", Cursors.open(c.ctx(), DynamoTools.PARTIQL, args.get("cursor").asString(), c.cfg().id(),
+      req.set("NextToken", CURSORS.open(c.ctx(), DynamoTools.PARTIQL, args.get("cursor").asString(), c.cfg().id(),
           hash));
     }
     return pages(c, DynamoTools.PARTIQL, "ExecuteStatement", req, hash, limit(args, c.ctx(), DEFAULT_LIMIT),
@@ -672,7 +678,7 @@ public final class DynamoDbConnector implements Connector {
     }
     out.put("consumedCapacity", capacity);
     if (next != null) {
-      out.put("nextCursor", Cursors.seal(ctx, tool, c.cfg().id(), hash, next));
+      out.put("nextCursor", CURSORS.seal(ctx, tool, c.cfg().id(), hash, next));
     }
     StringBuilder text = new StringBuilder();
     text.append(items.size()).append(items.size() == 1 ? " item" : " items").append(" from ").append(table);

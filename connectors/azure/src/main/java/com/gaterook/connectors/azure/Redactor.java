@@ -1,5 +1,6 @@
 package com.gaterook.connectors.azure;
 
+import com.gaterook.connectors.support.SecretKeyNames;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -21,8 +22,9 @@ import tools.jackson.databind.node.ObjectNode;
  *       Container Apps {@code secrets[*].value};</li>
  *   <li>a text value whose key names a secret ({@code password}, {@code secret}, {@code primaryKey},
  *       {@code accountKey}, {@code connectionString}, {@code sasToken}, {@code customData}, {@code userData},
- *       {@code privateKey}, {@code credential}, {@code key1}/{@code key2}, …), not a count, a name or a reference
- *       ({@code secretName}, {@code keyVaultUrl}, {@code passwordProfile} settings stay);</li>
+ *       {@code privateKey}, {@code credential}, {@code key1}/{@code key2}, a key name of {@link SecretKeyNames}, …),
+ *       not a count, a name or a reference ({@code secretName}, {@code keyVaultUrl}, {@code passwordProfile} settings
+ *       stay);</li>
  *   <li>anywhere, a text that is a storage or Service Bus connection string ({@code AccountKey=},
  *       {@code SharedAccessKey=}) or a URL with a SAS signature ({@code sig=}).</li>
  * </ul>
@@ -95,7 +97,7 @@ final class Redactor {
   }
 
   static boolean sensitiveKey(String key) {
-    return SENSITIVE_KEY.matcher(key).matches() && !NOT_A_VALUE.matcher(key).matches();
+    return (SENSITIVE_KEY.matcher(key).matches() || SecretKeyNames.matches(key)) && !NOT_A_VALUE.matcher(key).matches();
   }
 
   /** A connection string with a key or password, or a URL that carries a SAS signature. */

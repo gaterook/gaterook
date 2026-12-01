@@ -19,6 +19,7 @@ import com.gaterook.connector.api.TestResult.Hint;
 import com.gaterook.connector.api.TestResult.Severity;
 import com.gaterook.connector.api.ToolCall;
 import com.gaterook.connector.api.ToolResult;
+import com.gaterook.connectors.support.SealedCursors;
 import com.gaterook.connectors.support.WarehouseJobs;
 import com.gaterook.connectors.support.BuiltIn;
 import com.gaterook.connectors.support.OutputSanitizer;
@@ -55,6 +56,12 @@ import tools.jackson.databind.node.ObjectNode;
 public final class DatabricksConnector implements Connector {
 
   static final String TYPE = "databricks";
+  /**
+   * Cursors of the Databricks reads: a statement, the chunk of its result the next row is in and the row's place
+   * in that chunk, or the page token of a listing. Databricks keeps a statement's result for an hour, and so long a
+   * cursor lives.
+   */
+  static final SealedCursors CURSORS = new SealedCursors("dbx1.", "databricks", Duration.ofHours(1));
   static final int DEFAULT_LIMIT = 100;
   static final int MAX_PARAMETERS = 50;
   /** The most bytes a read's result may hold ({@code byte_limit}); INLINE results end at 25 MiB. */
@@ -619,8 +626,8 @@ public final class DatabricksConnector implements Connector {
   private ToolResult listing(DatabricksApi.Call c, String tool, String path, String array, ObjectNode out,
       String field, JsonNode args, ObjectNode request, Lister lister, String empty) throws ConnectorException {
     int limit = limit(args, 50, 50);
-    String hash = Cursors.hash(request);
-    String token = args.path("cursor").isString() ? Cursors.open(c.ctx(), tool, args.get("cursor").asString(),
+    String hash = SealedCursors.hash(request);
+    String token = args.path("cursor").isString() ? CURSORS.open(c.ctx(), tool, args.get("cursor").asString(),
         c.cfg().id(), hash).asString(null) : null;
     ArrayNode entries = out.putArray(field);
     List<String> names = new ArrayList<>();
@@ -641,7 +648,7 @@ public final class DatabricksConnector implements Connector {
       token = next;
     }
     if (next != null) {
-      out.put("nextCursor", Cursors.seal(c.ctx(), tool, c.cfg().id(), hash, F.stringNode(next)));
+      out.put("nextCursor", CURSORS.seal(c.ctx(), tool, c.cfg().id(), hash, F.stringNode(next)));
     }
     return ToolResult.json(out, names.isEmpty() ? empty : names.size() + " " + field + ": " + String.join(", ", names)
         + (next == null ? "" : "\nMore " + field + ": pass nextCursor."));
@@ -884,12 +891,12 @@ public final class DatabricksConnector implements Connector {
     int limit = limit(args, ctx.limits().maxRows(), DEFAULT_LIMIT);
     ObjectNode request = F.objectNode().put("sql", sql);
     request.set("parameters", parameterList(args.path("parameters")));
-    String hash = Cursors.hash(request);
+    String hash = SealedCursors.hash(request);
     JsonNode r;
     int chunk = 0;
     int offset = 0;
     if (args.path("cursor").isString()) {
-      JsonNode at = Cursors.open(ctx, DatabricksTools.QUERY, args.get("cursor").asString(), c.cfg().id(), hash);
+      JsonNode at = CURSORS.open(ctx, DatabricksTools.QUERY, args.get("cursor").asString(), c.cfg().id(), hash);
       String id = at.path("s").asString("");
       if (!STATEMENT_ID.matcher(id).matches()) {
         throw ConnectorException.badInput("The cursor names no statement. Start again without cursor.");
@@ -976,7 +983,7 @@ public final class DatabricksConnector implements Connector {
       skip = 0;
       current = chunk(c, id, chunk);
     }
-    String nextCursor = position == null ? null : Cursors.seal(ctx, DatabricksTools.QUERY, c.cfg().id(), hash,
+    String nextCursor = position == null ? null : CURSORS.seal(ctx, DatabricksTools.QUERY, c.cfg().id(), hash,
         position);
     ToolResult result = ToolResult.table(new ToolResult.Table(Cells.columns(manifest), rows, nextCursor), facts);
     return truncated == null ? result : result.truncated(truncated);

@@ -11,10 +11,12 @@ import com.gaterook.connectors.support.BuiltIn;
 import com.gaterook.connectors.support.OutputSanitizer;
 import com.gaterook.connectors.support.Pem;
 import com.gaterook.connectors.support.TrustStores;
+import com.gaterook.connectors.support.egress.ServiceAddresses;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.ConnectException;
+import java.net.InetAddress;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
@@ -41,7 +43,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 /**
  * InfluxDB's HTTP APIs on {@code java.net.http}. Every request goes to the connection's base URL with one of the APIs'
- * fixed paths and encoded parameters, after {@link Addresses} judged where the name leads; redirects are never
+ * fixed paths and encoded parameters, after {@link ServiceAddresses} judged where the name leads; redirects are never
  * followed (a token must not travel to another host), TLS is verified with the platform's CAs or the connection's
  * private CA, nothing is retried. Each request runs against the call's deadline, at most {@link #MAX_REQUEST}, and an
  * answer is read up to a cap. The token or password goes to the call's taint and never into a URL or an error.
@@ -216,7 +218,12 @@ final class InfluxHttp implements AutoCloseable {
     URI uri = uri(c.settings(), r.path(), r.query());
     // Through an SSH tunnel the SSH server resolves and reaches the host; this computer's answer for it means nothing.
     if (c.tunnel() == null) {
-      Addresses.of(c.ctx()).check(uri);
+      for (InetAddress address : ServiceAddresses.of(c.ctx()).check(uri)) {
+        if ("http".equalsIgnoreCase(uri.getScheme()) && !address.isLoopbackAddress()) {
+          throw ConnectorException.denied(uri.getHost() + " resolves to " + address.getHostAddress() + ", which isn't "
+              + "this computer: plain http:// goes only to this computer. Use https://.");
+        }
+      }
     }
     Duration left = c.ctx().remaining().minus(MARGIN);
     if (left.isNegative() || left.isZero()) {

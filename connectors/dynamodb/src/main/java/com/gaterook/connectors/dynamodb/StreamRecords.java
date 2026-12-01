@@ -2,6 +2,7 @@ package com.gaterook.connectors.dynamodb;
 
 import com.gaterook.connector.api.ConnectorException;
 import com.gaterook.connector.api.ToolResult;
+import com.gaterook.connectors.support.SealedCursors;
 import java.nio.charset.StandardCharsets;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
@@ -27,10 +28,10 @@ final class StreamRecords {
         || !description.path("StreamSpecification").path("StreamEnabled").asBoolean(false)) {
       throw ConnectorException.denied("DynamoDB did not confirm an enabled stream for this table.");
     }
-    String hash = Cursors.hash(F.arrayNode().add(c.cfg().version()).add(arn).add(shard));
+    String hash = SealedCursors.hash(F.arrayNode().add(c.cfg().version()).add(arn).add(shard));
     String cursor = args.path("cursor").asString(null);
     JsonNode position = cursor == null ? F.objectNode()
-        : Cursors.open(c.ctx(), DynamoTools.STREAMS, cursor, c.cfg().id(), hash);
+        : DynamoDbConnector.CURSORS.open(c.ctx(), DynamoTools.STREAMS, cursor, c.cfg().id(), hash);
     int limit = Math.clamp(args.path("limit").asInt(25), 1, Math.max(1, Math.min(100, c.ctx().limits().maxRows())));
     ObjectNode out = F.objectNode().put("table", table);
     if (shard.isEmpty()) {
@@ -54,7 +55,7 @@ final class StreamRecords {
       }
       String next = stream.path("LastEvaluatedShardId").asString("");
       if (!next.isBlank()) {
-        out.put("nextCursor", Cursors.seal(c.ctx(), DynamoTools.STREAMS, c.cfg().id(), hash,
+        out.put("nextCursor", DynamoDbConnector.CURSORS.seal(c.ctx(), DynamoTools.STREAMS, c.cfg().id(), hash,
             F.objectNode().put("afterShard", next)));
       }
       return ToolResult.json(out, shards.size() + " stream shards.");
@@ -97,7 +98,8 @@ final class StreamRecords {
     String next = page.path("NextShardIterator").asString("");
     if (cut || !next.isBlank()) {
       ObjectNode continuation = cut ? F.objectNode().put("sequence", sequence) : F.objectNode().put("iterator", next);
-      out.put("nextCursor", Cursors.seal(c.ctx(), DynamoTools.STREAMS, c.cfg().id(), hash, continuation));
+      out.put("nextCursor", DynamoDbConnector.CURSORS.seal(c.ctx(), DynamoTools.STREAMS, c.cfg().id(), hash,
+          continuation));
     }
     return ToolResult.json(out, records.size() + " stream records.");
   }

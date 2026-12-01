@@ -5,6 +5,7 @@ import com.gaterook.connector.api.ConnectorException;
 import com.gaterook.connector.api.ExecContext;
 import com.gaterook.connector.api.SecretResolver;
 import com.gaterook.connectors.support.OutputSanitizer;
+import com.gaterook.connectors.support.egress.ServiceAddresses;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -32,7 +33,7 @@ import tools.jackson.databind.node.ObjectNode;
  * API 2.1, the SQL warehouses API and the workspace's OAuth token endpoint. Every URL is the connection's workspace
  * ({@link DatabricksSettings#base}, https only) and a fixed path built from checked parts, each encoded. TLS is
  * verified, redirects are never followed, nothing is retried, every address the host resolves to is judged first
- * ({@link WorkspaceAddresses}); each request runs against the call's deadline and an answer is read up to
+ * ({@link ServiceAddresses}); each request runs against the call's deadline and an answer is read up to
  * {@link #MAX_BODY}.
  */
 final class DatabricksApi {
@@ -105,7 +106,7 @@ final class DatabricksApi {
   private JsonNode send(Call call, String pathAndQuery, String body, String what, boolean change)
       throws ConnectorException {
     URI uri = call.settings().base().resolve(pathAndQuery);
-    WorkspaceAddresses.of(call.ctx()).check(uri);
+    ServiceAddresses.of(call.ctx()).check(uri);
     String token = auth.token(call);
     HttpRequest.Builder request = HttpRequest.newBuilder(uri)
         .header("Authorization", "Bearer " + token)
@@ -128,7 +129,7 @@ final class DatabricksApi {
 
   /** The workspace's OAuth token endpoint: a form with the client's credentials in {@code Authorization}. */
   JsonNode signIn(Call call, URI uri, String authorization, String form) throws ConnectorException {
-    WorkspaceAddresses.of(call.ctx()).check(uri);
+    ServiceAddresses.of(call.ctx()).check(uri);
     HttpRequest.Builder request = HttpRequest.newBuilder(uri)
         .header("Authorization", authorization)
         .header("Accept", "application/json")

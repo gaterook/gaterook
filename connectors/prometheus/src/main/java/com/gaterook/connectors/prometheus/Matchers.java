@@ -1,6 +1,7 @@
 package com.gaterook.connectors.prometheus;
 
 import com.gaterook.connectors.support.OutputSanitizer;
+import com.gaterook.connectors.support.RegexBudget;
 import com.google.re2j.Pattern;
 import com.google.re2j.PatternSyntaxException;
 import java.util.ArrayList;
