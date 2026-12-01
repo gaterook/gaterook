@@ -1,4 +1,4 @@
-package com.gaterook.connectors.ssh;
+package com.gaterook.connectors.support;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -13,8 +13,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * The size an RE2 expression compiles to, estimated before RE2/J expands its counted repetitions: never below what
- * RE2/J really compiles, realistic log searches far inside the budget, and counts nested inside counts refused before
- * they cost memory.
+ * RE2/J really compiles, realistic log searches and alert matchers (anchored as Alertmanager anchors them) far inside
+ * the budget, and counts nested inside counts refused before they cost memory.
  */
 class RegexBudgetTest {
 
@@ -51,9 +51,19 @@ class RegexBudgetTest {
       "[[:alpha:]_]{1,20}",
       "\\p{Greek}+\\x{263a}{2}\\pL",
       "a{,3}b{x}c{01}",
-      "(?s:.{100})(?m:^$)"})
-  void theEstimateIsNeverBelowWhatRe2Compiles(String expression) throws ReflectiveOperationException {
+      "(?s:.{100})(?m:^$)",
+      "^(?:HighLatency|HighErrorRate)$",
+      "^(?:Kube.*)$",
+      "^(?:api-[0-9]{1,3})$",
+      "^(?:(?i)watchdog)$",
+      "^(?:db-[0-9]+:9100)$",
+      "^(?:(?:[0-9]{1,3}\\.){3}[0-9]{1,3}:\\d{2,5})$",
+      "^(?:eu-(west|central)-[12])$",
+      "^(?:(?P<team>team-[a-z]+)|(?<zone>[a-c]))$"})
+  void theEstimateIsNeverBelowWhatRe2CompilesAndRealExpressionsFit(String expression)
+      throws ReflectiveOperationException {
     assertThat(RegexBudget.instructions(expression)).as(expression).isGreaterThanOrEqualTo(compiled(expression));
+    assertThat(RegexBudget.fits(expression)).as(expression).isTrue();
   }
 
   @ParameterizedTest
@@ -79,8 +89,12 @@ class RegexBudgetTest {
       // An empty group still costs an instruction per copy in RE2/J.
       "(?:(?:(?:){1000}){1000}){1000}",
       "(?:(?:(?i){1000}){1000}){1000}",
-      "(?:(?:\\Q\\E{1000}){1000}){1000}"})
+      "(?:(?:\\Q\\E{1000}){1000}){1000}",
+      "(\\pL{1000}){1000}",
+      "(x{1000}y{1000}){1000}",
+      "(?:(?:(?:(?:a{10}){10}){10}){10}){10}"})
   void countsInsideCountsAreRefusedBeforeTheyAreExpanded(String expression) {
+    assertThat(RegexBudget.fits(expression)).as(expression).isFalse();
     assertThatThrownBy(() -> RegexBudget.check(expression)).as(expression).isInstanceOf(ConnectorException.class)
         .hasMessageContaining("too large once its repetitions are expanded");
   }

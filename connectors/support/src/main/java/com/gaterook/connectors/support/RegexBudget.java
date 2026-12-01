@@ -1,4 +1,4 @@
-package com.gaterook.connectors.ssh;
+package com.gaterook.connectors.support;
 
 import com.gaterook.connector.api.ConnectorException;
 import java.util.ArrayDeque;
@@ -10,24 +10,31 @@ import java.util.Deque;
  * {@code xxx}) and limits each count to 1,000 without limiting counts inside counts, so a short expression could ask
  * for millions of instructions: more memory than the core has, spent while classifying the call, before its audit
  * row. The estimate follows that expansion (a count multiplies everything it repeats) and errs on the large side; it
- * never decides what an expression means, RE2/J still parses and refuses it.
+ * never decides what an expression means, RE2/J still parses and refuses it. SSH log searches and Alertmanager
+ * matchers use it.
  */
-final class RegexBudget {
+public final class RegexBudget {
 
   /**
    * Instructions an expression may compile to: far beyond realistic log searches (a timestamp, an address, a long list
-   * of words, {@code \w{1,1000}}) and far below what costs the core noticeable memory or matching time per character.
+   * of words, {@code \w{1,1000}}) and matchers that name alerts ({@code api-[0-9]{1,3}}), and far below what costs the
+   * core noticeable memory or matching time per character.
    */
-  static final long MAX_INSTRUCTIONS = 10_000;
+  public static final long MAX_INSTRUCTIONS = 10_000;
 
   /** Where a saturating count stops: beyond every limit, far below overflow. */
   private static final long CAP = 1L << 40;
 
   private RegexBudget() {}
 
+  /** Whether {@code expression} compiles to at most {@link #MAX_INSTRUCTIONS}. */
+  public static boolean fits(String expression) {
+    return instructions(expression) <= MAX_INSTRUCTIONS;
+  }
+
   /** Refuses an expression that would compile to more than {@link #MAX_INSTRUCTIONS}. */
-  static void check(String expression) throws ConnectorException {
-    if (instructions(expression) > MAX_INSTRUCTIONS) {
+  public static void check(String expression) throws ConnectorException {
+    if (!fits(expression)) {
       throw ConnectorException.badInput("The regular expression is too large once its repetitions are expanded "
           + "(over " + MAX_INSTRUCTIONS + " steps). Use smaller counts in {n,m}, especially inside other repetitions, "
           + "or a literal search.");

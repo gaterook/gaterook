@@ -58,6 +58,12 @@
       <artifactId>mockwebserver3</artifactId>
       <scope>test</scope>
     </dependency>
+    <!-- RegexBudgetTest compares its estimate with what RE2/J really compiles. -->
+    <dependency>
+      <groupId>com.google.re2j</groupId>
+      <artifactId>re2j</artifactId>
+      <scope>test</scope>
+    </dependency>
   </dependencies>
 
   <build>
