@@ -392,6 +392,17 @@ class RemoteAccessHostIT {
       JsonNode discover = rpc(peer, "server/discover", TeamsJson.object());
       assertThat(discover.path("response").path("result").path("instructions").asString()).as(discover.toString())
           .contains("ops-share").doesNotContain("Restart billing");
+      // A teammate who names the connection the share left out reaches none of it: not its tool, not its description.
+      int ran = FakeConnectors.EXECUTIONS.size();
+      ObjectNode run = TeamsJson.object().put("name", "ssh_run");
+      run.set("arguments", TeamsJson.object().put("connection", "ssh-other").put("runbook", "restart"));
+      JsonNode refused = rpc(peer, "tools/call", run);
+      assertThat(refused.path("response").path("result").path("isError").asBoolean()).as(refused.toString()).isTrue();
+      assertThat(refused.toString()).contains("Available: ssh-shared.").doesNotContain("other.test");
+      JsonNode described = rpc(peer, "tools/call", describe("ssh-other"));
+      assertThat(described.toString()).as(described.toString()).doesNotContain("other.test")
+          .doesNotContain("\"isError\":false");
+      assertThat(FakeConnectors.EXECUTIONS).hasSize(ran);
       assertThat(world.problems).isEmpty();
     }
   }
