@@ -1137,6 +1137,7 @@ public class ModuleService implements ConnectorRegistry.MissingTypes, Disposable
   public Status rollback(String moduleId, String reason) {
     PluginEntity row = store.find(moduleId).filter(PluginEntity::isModule).orElseThrow(() ->
         ProblemException.notFound("No such connector", "There is no connector module " + moduleId + "."));
+    requireNoRun(moduleId, moduleId);
     String previous = row.getPreviousVersion();
     Path jar = previous == null ? null : paths.jar(moduleId, previous);
     if (jar == null || !Files.isRegularFile(jar)) {
@@ -1288,6 +1289,18 @@ public class ModuleService implements ConnectorRegistry.MissingTypes, Disposable
     }
   }
 
+  /**
+   * Refuses while an installation or update of the module still runs: removed meanwhile, its end would write the row
+   * and the files back; rolled back meanwhile, it would overwrite the version rolled back to.
+   */
+  private void requireNoRun(String moduleId, String name) {
+    Run run = runs.get(moduleId);
+    if (run != null && !run.done.isDone()) {
+      throw ProblemException.conflict("Being installed", name + " is being installed. Try again when it has "
+          + "finished.");
+    }
+  }
+
   // ── Uninstall ───────────────────────────────────────────────────────────────────────────────────────────────
 
   /** Removes an installed module, its types and its files. Refused while connections use one of its types. */
@@ -1295,6 +1308,7 @@ public class ModuleService implements ConnectorRegistry.MissingTypes, Disposable
     PluginEntity row = store.find(moduleId).filter(PluginEntity::isModule).orElseThrow(() ->
         ProblemException.notFound("No such connector", "There is no connector module " + moduleId + "."));
     PluginManifest module = store.moduleManifest(row);
+    requireNoRun(moduleId, module.name());
     Path dir = paths.pluginDir(moduleId);
     Path data = paths.dataDir(moduleId);
     source.removeModule(moduleId);
@@ -1318,7 +1332,8 @@ public class ModuleService implements ConnectorRegistry.MissingTypes, Disposable
       registry.synchronize();
       throw ProblemException.conflict("In use", "Connections still use " + module.name() + ". Remove them first.");
     }
-    runs.remove(moduleId);
+    // Only a finished run's report goes: a run still going would install the module again and must stay known.
+    runs.computeIfPresent(moduleId, (id, run) -> run.done.isDone() ? null : run);
     deleteDir(dir);
     deleteDir(data);
     registry.synchronize();
