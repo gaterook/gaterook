@@ -17,6 +17,7 @@ import com.gaterook.core.approvals.ApprovalService;
 import com.gaterook.core.approvals.ApprovalView;
 import com.gaterook.core.endpoints.EndpointSnapshot;
 import com.gaterook.core.endpoints.EndpointSnapshotService;
+import com.gaterook.core.policy.PolicyEngine;
 import com.gaterook.core.platform.Caller;
 import com.gaterook.core.platform.Ingress;
 import com.gaterook.core.platform.LocalListener;
@@ -46,7 +47,7 @@ class ApprovalDeliveryTest {
   final RequestStateCodecTest.MutableClock clock = new RequestStateCodecTest.MutableClock(T0);
   final ApprovalService approvals = mock(ApprovalService.class);
   final ApprovalAnswers answers = new ApprovalAnswers(new LocalListener(() -> 7465), Masker.standard(),
-      policies(), mock(EndpointSnapshotService.class));
+      policies(), mock(EndpointSnapshotService.class), mock(PolicyEngine.class));
   final RequestStateCodec codec = new RequestStateCodec(RequestStateCodecTest.keys("k"), JsonMapper.builder().build(),
       clock);
   final ApprovalDelivery delivery = new ApprovalDelivery(approvals, answers, codec, clock);

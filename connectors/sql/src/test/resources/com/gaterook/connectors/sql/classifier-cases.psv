@@ -111,6 +111,8 @@ pg | execute | dev | UPDATE orders SET a = 1 // x | MUTATION
 # ── PostgreSQL: functions ─────────────────────────────────────────────────────────────────────────────────
 pg | query | dev | SELECT set_config('statement_timeout', '0', false) | DENY function-denied
 pg | query | dev | SELECT pg_terminate_backend(123) | DENY function-denied
+pg | query | dev | SELECT pg_clear_relation_stats('public', 'orders') | DENY function-denied
+pg | query | dev | SELECT pg_restore_attribute_stats('schemaname', 'public') | DENY function-denied
 pg | query | dev | SELECT pg_cancel_backend(123) | DENY function-denied
 pg | query | dev | SELECT pg_advisory_lock(1) | DENY function-denied
 pg | query | dev | SELECT pg_try_advisory_xact_lock(1) | DENY function-denied

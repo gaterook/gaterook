@@ -1,8 +1,8 @@
 package com.gaterook.core.notifications.internal;
 
 import com.gaterook.connector.api.ActionPreview;
-import com.gaterook.connector.api.Env;
 import com.gaterook.core.approvals.ActionInspector;
+import com.gaterook.core.approvals.ApprovalAnswers;
 import com.gaterook.core.approvals.ApprovalService;
 import com.gaterook.core.approvals.ApprovalView;
 import com.gaterook.core.notifications.ApprovalNotice;
@@ -11,7 +11,6 @@ import com.gaterook.core.platform.CanonicalJson;
 import com.gaterook.core.platform.MaskPolicy;
 import com.gaterook.core.platform.Masker;
 import com.gaterook.core.platform.Taint;
-import com.gaterook.core.policy.PolicyService;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -30,12 +29,12 @@ import tools.jackson.databind.node.ObjectNode;
 public class Notices {
 
   private final ApprovalService approvals;
-  private final PolicyService policies;
+  private final ApprovalAnswers answers;
   private final Masker masker;
 
-  Notices(ApprovalService approvals, PolicyService policies, Masker masker) {
+  Notices(ApprovalService approvals, ApprovalAnswers answers, Masker masker) {
     this.approvals = approvals;
-    this.policies = policies;
+    this.answers = answers;
     this.masker = masker;
   }
 
@@ -44,7 +43,7 @@ public class Notices {
   }
 
   public ApprovalNotice of(ApprovalView a) {
-    MaskPolicy mask = policies.maskPolicy(a.env());
+    MaskPolicy mask = answers.mask(a);
     String toolKey = a.toolKey() == null ? "" : a.toolKey();
     boolean plugin = toolKey.startsWith("plugin:");
     boolean external = plugin || toolKey.startsWith("mcp:");
@@ -99,9 +98,9 @@ public class Notices {
         details.add(detail("Warning", warning, mask));
       }
     }
-    return new ApprovalNotice(a.id(), mask(a.tool(), a.env()), toolKey, mask(a.connectionName(), a.env()), a.env(),
-        mask(a.endpointSlug(), a.env()), client, mask(a.clientLabel(), a.env()), action,
-        summary == null ? null : visible(mask(cut(summary, 120), a.env())), a.ruleId(), a.commentPolicy(),
+    return new ApprovalNotice(a.id(), mask(a.tool(), mask), toolKey, mask(a.connectionName(), mask), a.env(),
+        mask(a.endpointSlug(), mask), client, mask(a.clientLabel(), mask), action,
+        summary == null ? null : visible(mask(cut(summary, 120), mask)), a.ruleId(), a.commentPolicy(),
         a.createdAt(), a.expiresAt(), a.digest(), plugin, details);
   }
 
@@ -130,12 +129,16 @@ public class Notices {
     return out.toString();
   }
 
-  /** {@code text} as a channel may show it on {@code env}: through the masker with that environment's policy. */
-  public String mask(String text, Env env) {
+  /** {@code text} about request {@code a} as a channel may show it: through the masker with its call's policy. */
+  public String mask(String text, ApprovalView a) {
+    return mask(text, answers.mask(a));
+  }
+
+  private String mask(String text, MaskPolicy mask) {
     if (text == null || text.isEmpty()) {
       return text;
     }
-    return masker.text(text, new Taint(), policies.maskPolicy(env)).text();
+    return masker.text(text, new Taint(), mask).text();
   }
 
   /** The first line of the action, ≤ {@code max} characters, "…" when cut: what a desktop notification has room for. */

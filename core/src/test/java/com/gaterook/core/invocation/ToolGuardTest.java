@@ -102,6 +102,15 @@ class ToolGuardTest {
   }
 
   @Test
+  void aCallUnderALooserLimitNeverLiftsAStricterOne() {
+    // An endpoint's limit of 2 per token, and a core tool (approval_status polls) under the environment's 120.
+    assertThat(guard.admit("tok_a", "sql_execute", 2, 100).allowed()).isTrue();
+    assertThat(guard.admit("tok_a", "sql_execute", 2, 100).allowed()).isTrue();
+    assertThat(guard.admit("tok_a", "\0approval_status", 120, 120).allowed()).isTrue();
+    assertThat(guard.admit("tok_a", "sql_query", 2, 100).allowed()).as("the endpoint's 2 are used").isFalse();
+  }
+
+  @Test
   void aCallPastItsDeadlineIsCancelled() {
     CallContext ctx = ctx();
     AtomicBoolean interrupted = new AtomicBoolean();

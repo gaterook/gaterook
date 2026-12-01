@@ -111,7 +111,7 @@ public class PromptsHandler {
     ObjectNode args = JsonNodeFactory.instance.objectNode().put("name", name);
     args.set("arguments", arguments.isObject() ? arguments.deepCopy() : JsonNodeFactory.instance.objectNode());
     AuditWriter.Call call = calls.call(r, callId, TOOL, "prompt:" + name, s.name(), s.config().env(),
-        ToolDefinition.builder("prompts_get").build(), args, null);
+        ToolDefinition.builder("prompts_get").build(), args, null, decision.mask());
     if (decision.outcome() != Decision.Outcome.ALLOW) {
       received(call, AuditWriter.Received.of(AuditWriter.Verdict.DENIED, Classification.Kind.READ,
           decision.ruleId()));

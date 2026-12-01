@@ -76,9 +76,13 @@ public class PolicyEngine {
         LimitsOf.ratePerTool(sections, pair.connectionEnv()));
   }
 
-  /** The rate limits of an environment (core tools that have no pair, like {@code approval_status}). */
-  public Rates rates(Env env) {
-    ObjectNode sections = policies.effective(env);
+  /**
+   * The rate limits of an endpoint's core tools that have no pair, like {@code approval_status}: its environment's,
+   * narrowed by the endpoint's limits as its pairs are, so polling never lifts a stricter endpoint limit.
+   */
+  public Rates rates(Env env, JsonNode endpointLimits) {
+    ObjectNode sections = policies.effective(env).deepCopy();
+    narrow(policies.schemas(), sections, endpointLimits);
     return new Rates(LimitsOf.ratePerToken(sections, env), LimitsOf.ratePerTool(sections, env));
   }
 

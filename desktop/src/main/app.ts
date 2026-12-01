@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import type { Broker } from '@gaterook/broker';
 import { IPC, type DesktopCoreState, type GeneralSettings } from '../shared/contract.ts';
 import { routeAppUrl, serveUi } from './app-protocol.ts';
-import { finishApplicationReset, hasPendingReset, requestApplicationReset, type ResetPaths } from './application-reset.ts';
+import { checkResetConfirmation, finishApplicationReset, hasPendingReset, requestApplicationReset, type ResetPaths } from './application-reset.ts';
 import { startTokenBroker } from './broker.ts';
 import { prepareBridgeLibraries } from './bridge-libraries.ts';
 import { callCore } from './core-client.ts';
@@ -192,6 +192,8 @@ export class Desktop {
   /** A development smoke run (smoke.ts): no focus stealing, no notifications on screen. */
   private readonly smoke: boolean;
   private readonly smokeConsole: string[] = [];
+  /** Set only by the development smoke: its answer to main's reset question, which it can't click. */
+  private smokeResetAnswer: boolean | null = null;
 
   constructor(layout: Layout, log: Logger) {
     this.layout = layout;
@@ -899,7 +901,12 @@ export class Desktop {
     });
     handle(IPC.createFullBackup, (passphrase) => this.fullBackup(false, passphrase));
     handle(IPC.restoreFullBackup, (passphrase, confirmation) => this.fullBackup(true, passphrase, confirmation));
-    handle(IPC.resetApplication, (confirmation) => {
+    handle(IPC.resetApplication, async (confirmation) => {
+      if (this.quitting) throw new Error('GateRook is closing.');
+      checkResetConfirmation(confirmation);
+      // The page's typed RESET is not enough for deleting the vault, its keys and backups for good: main asks the
+      // person itself, at GateRook's own window, as a full restore does.
+      if (!(this.smokeResetAnswer ?? await this.confirmReset())) throw new Error('Reset cancelled. Nothing was deleted.');
       if (this.quitting) throw new Error('GateRook is closing.');
       if (this.endpointShares.isBusy()) throw new Error('Wait for the endpoint share operation to finish.');
       this.endpointShares.discard();
@@ -962,6 +969,18 @@ export class Desktop {
       sessionKey: () => this.fileKeyUnlock.unlocked(),
       signal,
     });
+  }
+
+  /** Main's own question before a reset; only the development smoke answers it instead (smokeHost). */
+  private async confirmReset(): Promise<boolean> {
+    if (!this.window?.win.isFocused()) throw new Error('Choose this from the GateRook window.');
+    const answer = await dialog.showMessageBox(this.window.win, {
+      type: 'warning', title: 'Reset GateRook', message: 'Delete all GateRook data on this computer?',
+      detail: 'Connections, stored credentials, the master key, settings, history and local backups are deleted. '
+        + 'This cannot be undone.',
+      buttons: ['Cancel', 'Delete all local data'], defaultId: 0, cancelId: 0,
+    });
+    return answer.response === 1;
   }
 
   private async fullBackup(restore: boolean, passphrase: unknown, confirmation?: unknown): Promise<{ cancelled: boolean; fileName?: string }> {
@@ -1140,6 +1159,7 @@ export class Desktop {
       config: () => this.config,
       consents: () => [...this.consents],
       console: () => [...this.smokeConsole],
+      answerResetConfirmation: (yes: boolean) => { this.smokeResetAnswer = yes; },
     };
   }
 }

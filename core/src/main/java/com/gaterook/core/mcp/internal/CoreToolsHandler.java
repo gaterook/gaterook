@@ -72,7 +72,7 @@ public class CoreToolsHandler {
 
   public ObjectNode call(McpRequest r, ToolCatalog.PublishedTool tool, ObjectNode args) {
     EndpointSnapshot s = r.snapshot();
-    PolicyEngine.Rates rates = engine.rates(s.env());
+    PolicyEngine.Rates rates = engine.rates(s.env(), s.settings().path("limits"));
     ToolGuard.Admission admission = guard.admit(r.caller().principalId(), tool.name(), rates.perToken(),
         rates.perTool());
     if (!admission.allowed()) {

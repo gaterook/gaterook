@@ -580,7 +580,7 @@ public class TelegramChannel implements ChatChannel, DisposableBean {
     ApprovalNotice n = notices.of(a);
     Outcomes.Outcome outcome = Outcomes.of(a, durationMs, zone);
     Eligibility.Verdict v = verdict(n, false);
-    TgText text = TelegramMessages.request(n, v, zone, notices.mask(outcome.text(), a.env()));
+    TgText text = TelegramMessages.request(n, v, zone, notices.mask(outcome.text(), a));
     for (DeliveryStore.Delivery d : sent) {
       String ref = d.externalRef();
       int colon = ref == null ? -1 : ref.indexOf(':');

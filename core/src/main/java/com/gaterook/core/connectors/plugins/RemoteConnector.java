@@ -31,6 +31,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.TimeoutException;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
@@ -356,7 +357,7 @@ final class RemoteConnector implements Connector, PluginBuild {
             ctx.approvedPayload().orElse(null), ctx.limits(), ctx.traceId(), ctx.traceparent(), egressGrant(cfg));
         JsonRpcPeer.Call<JsonNode> pending = host.request(Gpp.CONNECTOR_EXECUTE, params.write());
         try {
-          JsonNode answer = answer(permit, pending, remaining(ctx));
+          JsonNode answer = answer(permit, pending, remaining(ctx), ctx);
           if (token.taintOverLimit()) {
             // A value the plugin meant to mask may not be: the answer goes nowhere.
             throw ConnectorException.resourceError(manifest.name() + " sent more values to mask than a call may: "
@@ -537,7 +538,7 @@ final class RemoteConnector implements Connector, PluginBuild {
    * so calls that fail inside the plugin don't restart its host.
    */
   static JsonNode answer(PluginSupervisor.Permit permit, JsonRpcPeer.Call<JsonNode> call, Duration timeout)
-      throws RpcException, TimeoutException, InterruptedException {
+      throws RpcException, TimeoutException, InterruptedException, ConnectorException {
     try {
       JsonNode result = call.get(timeout);
       permit.returned();
@@ -545,7 +546,25 @@ final class RemoteConnector implements Connector, PluginBuild {
     } catch (RpcException e) {
       permit.returned();
       throw e;
+    } catch (InterruptedException e) {
+      // Stopped on this side: the host is told. Still unanswered, so it counts toward a stuck host as before.
+      permit.host().cancel(call, "cancelled");
+      throw e;
+    } catch (CancellationException e) {
+      // Cancelled by the client ($/cancel sent): the host isn't stuck.
+      permit.returned();
+      throw ConnectorException.timeout("The call was cancelled.");
     }
+  }
+
+  /**
+   * {@link #answer} of a call the client may cancel: a cancel (MCP {@code notifications/cancelled}) reaches the host as
+   * {@code $/cancel}, so the query stops and its slots come back now rather than at the deadline.
+   */
+  static JsonNode answer(PluginSupervisor.Permit permit, JsonRpcPeer.Call<JsonNode> call, Duration timeout,
+      ExecContext ctx) throws RpcException, TimeoutException, InterruptedException, ConnectorException {
+    ctx.onCancel(() -> permit.host().cancel(call, "cancelled"));
+    return answer(permit, call, timeout);
   }
 
   private static Duration remaining(ExecContext ctx) {

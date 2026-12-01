@@ -51,6 +51,8 @@ class MaskerTest {
       "kv-password       | export PGPASSWORD='hunter2-prod-db'                   | export PGPASSWORD='‹masked›'",
       "kv-password       | DB_PASS=hunter2-prod-db                               | DB_PASS=‹masked›",
       "kv-password       | db_pass: hunter2-prod-db                              | db_pass: ‹masked›",
+      "kv-password       | body={\\\"db_pass\\\":\\\"hunter2-prod\\\"}       | body={\\\"db_pass\\\":\\\"‹masked›\"}",
+      "kv-password       | {\\\"password\\\": \\\"hunter2-prod\\\"}         | {\\\"password\\\": \\\"‹masked›\"}",
       "kv-password       | SPRING_DATASOURCE_PASSWORD=hunter2-prod-db            | SPRING_DATASOURCE_PASSWORD=‹masked›",
       "kv-password       | ssh key passphrase=tr0ub4dor-horse                    | ssh key passphrase=‹masked›",
       "kv-password       | KEY_PASSPHRASE: hunter2-prod-db                       | KEY_PASSPHRASE: ‹masked›",
@@ -382,7 +384,8 @@ class MaskerTest {
   @Test
   void treesMaskSensitiveKeysPolicyFieldsAndCountFields() {
     JsonNode tree = JSON.readTree("""
-        {"user":"bob","password":"hunter2","nested":{"client_secret":12345,"dbPassword":"x1","enabled":true,
+        {"user":"bob","password":"hunter2","DB_PASS":"hunter2-prod-db","db_pwd":"x9","tests_pass":true,
+         "compass":"north","nested":{"client_secret":12345,"dbPassword":"x1","enabled":true,
          "secretName":"app-tls","nextPageToken":"CgwIxZ3Lr7Vt2Wn9Ks4Jd6Hf1Bg5Mc0Ya8UeQ2"},
          "orders":[{"customer_email":"a@b.example","id":1},{"customer_email":"c@d.example","id":2}],
          "headers":{"Authorization":"Bearer abcdefghij0123456789KLMNOP","x-request-id":"7f3k"},
@@ -394,6 +397,10 @@ class MaskerTest {
     JsonNode out = masked.tree();
     assertThat(out.path("user").asString()).isEqualTo("bob");
     assertThat(out.path("password").asString()).isEqualTo(MASK);
+    assertThat(out.path("DB_PASS").asString()).isEqualTo(MASK);
+    assertThat(out.path("db_pwd").asString()).isEqualTo(MASK);
+    assertThat(out.path("tests_pass").asBoolean()).isTrue();
+    assertThat(out.path("compass").asString()).isEqualTo("north");
     assertThat(out.path("nested").path("client_secret").asString()).isEqualTo(MASK);
     assertThat(out.path("nested").path("dbPassword").asString()).isEqualTo(MASK);
     assertThat(out.path("nested").path("enabled").asBoolean()).isTrue();
@@ -403,7 +410,7 @@ class MaskerTest {
     assertThat(out.path("orders").get(1).path("id").asInt()).isEqualTo(2);
     assertThat(out.path("headers").path("Authorization").asString()).isEqualTo(MASK);
     assertThat(out.path("note").asString()).isEqualTo("see postgres://app:" + MASK + "@db/app");
-    assertThat(masked.outcome().fields()).isEqualTo(7);
+    assertThat(masked.outcome().fields()).isEqualTo(9);
     assertThat(tree.path("password").asString()).as("the input is not changed").isEqualTo("hunter2");
   }
 

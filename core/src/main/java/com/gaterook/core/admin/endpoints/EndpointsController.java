@@ -515,7 +515,7 @@ class EndpointsController {
   private Settings settings(EndpointSnapshot s) {
     Instant now = clock.instant();
     ToolCatalog.Catalog published = catalog.forEndpoint(s);
-    PolicyEngine.Rates rates = engine.rates(s.env());
+    PolicyEngine.Rates rates = engine.rates(s.env(), s.settings().path("limits"));
     List<Revision> revisions = new ArrayList<>();
     List<AuditQueries.Revision> used = audit.revisions(s.slug(), now.minus(Duration.ofDays(7)));
     JsonNode served = s.settings().path("protocol").path("revisions");
