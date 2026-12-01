@@ -321,6 +321,24 @@ class DatabaseBackupJobTest {
         "pre-migration-unknown.db", "pre-migration-notes.txt");
   }
 
+  @Test
+  void aStartKeepsTheThreeNewestCopiesFromBeforeMigrationsEvenWithTheWeeklyCopyOff() throws Exception {
+    enabled.set(false);
+    for (int version = 101; version <= 105; version++) {
+      old("pre-migration-" + version + ".db", NOW.minus(Duration.ofDays(110 - version)));
+    }
+
+    job.onApplicationEvent(null);
+
+    long deadline = System.nanoTime() + 10_000_000_000L;
+    while (names().size() > DatabaseBackupJob.KEEP_PRE_MIGRATION) {
+      assertThat(System.nanoTime()).as("the pruning after the start").isLessThan(deadline);
+      Thread.sleep(20);
+    }
+    assertThat(names()).containsExactlyInAnyOrder("pre-migration-103.db", "pre-migration-104.db",
+        "pre-migration-105.db");
+  }
+
   // ── Helpers ─────────────────────────────────────────────────────────────────────────────────────────────────
 
   private void old(String name, Instant modified) throws IOException {

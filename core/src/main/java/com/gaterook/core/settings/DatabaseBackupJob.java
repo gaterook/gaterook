@@ -167,6 +167,8 @@ public class DatabaseBackupJob implements ApplicationListener<ApplicationReadyEv
 
   private void catchUpQuietly() {
     try {
+      // A start may just have written a copy before migrating: kept to the newest few even with the weekly copy off.
+      removeBeyond(copies(PRE_MIGRATION), KEEP_PRE_MIGRATION, new ArrayList<>());
       catchUp();
     } catch (RuntimeException e) {
       log.warn("Catch-up backup of the database failed: {}", e.getMessage());
