@@ -301,12 +301,13 @@ public class ToolCallHandler {
     }
     long started = System.nanoTime();
     InFlight.Key key = InFlight.Key.of(r);
+    Runnable[] registered = new Runnable[1];
     ConnectorInvoker.Outcome outcome;
     try {
-      outcome = bypass == null ? invoker.execute(request, listener(r, key))
+      outcome = bypass == null ? invoker.execute(request, listener(r, key, registered))
           : invoker.executeBypass(request, bypass);
     } finally {
-      inFlight.done(key);
+      inFlight.done(key, registered[0]);
     }
     long durationMs = (System.nanoTime() - started) / 1_000_000;
     completed(auditCall, outcome, durationMs, outcome.ok() ? AuditWriter.Verdict.ALLOWED : AuditWriter.Verdict.ERROR,
@@ -328,7 +329,7 @@ public class ToolCallHandler {
    * What the client hears of a call that runs while it waits: progress for its {@code progressToken}, the resource's
    * log messages at its level (both masked by the call's context), and its {@code notifications/cancelled}.
    */
-  private CallListener listener(McpRequest r, InFlight.Key key) {
+  private CallListener listener(McpRequest r, InFlight.Key key, Runnable[] registered) {
     JsonNode token = r.progressToken();
     String level = r.logLevel();
     McpGateway.Stream stream = r.stream();
@@ -372,6 +373,8 @@ public class ToolCallHandler {
 
       @Override
       public void started(Runnable cancel) {
+        // On this thread, before the call runs: the finally above removes exactly this registration.
+        registered[0] = cancel;
         inFlight.started(key, cancel);
         stream.onClose(cancel);
       }
