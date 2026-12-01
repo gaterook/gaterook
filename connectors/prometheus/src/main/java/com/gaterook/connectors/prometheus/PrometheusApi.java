@@ -8,10 +8,12 @@ import com.gaterook.connectors.ssh.SshTunnels;
 import com.gaterook.connectors.support.OutputSanitizer;
 import com.gaterook.connectors.support.Pem;
 import com.gaterook.connectors.support.TrustStores;
+import com.gaterook.connectors.support.egress.ServiceAddresses;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.ConnectException;
+import java.net.InetAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpConnectTimeoutException;
@@ -149,7 +151,12 @@ final class PrometheusApi implements AutoCloseable {
     // Where the request goes is judged before any credential is resolved for it; through an SSH tunnel the SSH
     // server resolves and reaches the host, so this computer's answer for it means nothing.
     if (call.tunnel() == null) {
-      Addresses.of(ctx).check(uri);
+      for (InetAddress address : ServiceAddresses.of(ctx).check(uri)) {
+        if ("http".equalsIgnoreCase(uri.getScheme()) && !address.isLoopbackAddress()) {
+          throw ConnectorException.denied(uri.getHost() + " resolves to " + address.getHostAddress() + ", not to "
+              + "this computer: GateRook sends plain http only to this computer. Use https://.");
+        }
+      }
     }
     HttpRequest.Builder request = HttpRequest.newBuilder(uri).header("Accept", "application/json")
         .timeout(left.compareTo(MAX_REQUEST) > 0 ? MAX_REQUEST : left);

@@ -5,6 +5,7 @@ import com.gaterook.connector.api.ExecContext;
 import com.gaterook.connector.api.Suggestions;
 import com.gaterook.connectors.support.LocalPorts;
 import com.gaterook.connectors.support.egress.AddressPolicy;
+import com.gaterook.connectors.support.egress.ServiceAddresses;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetAddress;
@@ -24,7 +25,7 @@ import javax.net.ssl.SSLContext;
 /**
  * The setup helpers' look at a server on this computer (Loki, OpenSearch or Elasticsearch in Docker, say): a TCP
  * connection, a TLS hello and one GET without credentials to a loopback address. No credential is sent, no other host
- * is reached, the core's own listeners are never asked ({@link BackendAddresses}), and every step has a short timeout
+ * is reached, the core's own listeners are never asked ({@link ServiceAddresses}), and every step has a short timeout
  * so the form doesn't wait.
  */
 final class Loopback {
@@ -85,7 +86,7 @@ final class Loopback {
     int port = base.getPort() >= 0 ? base.getPort() : https ? 443 : 80;
     String other = (https ? "http" : "https") + base.toString().substring(base.getScheme().length());
     try {
-      BackendAddresses.of(ctx).check(base);
+      ServiceAddresses.of(ctx).check(base);
     } catch (ConnectorException e) {
       out.note(e.getMessage());
       return null;
@@ -153,7 +154,7 @@ final class Loopback {
   /** One GET without credentials, within {@link #TIMEOUT}; redirects are not followed. */
   private static Answer get(URI uri, Map<String, String> headers, SSLContext ssl, ExecContext ctx)
       throws ConnectorException {
-    BackendAddresses.of(ctx).check(uri);
+    ServiceAddresses.of(ctx).check(uri);
     Duration left = ctx.remaining().minus(Http.MARGIN);
     Duration timeout = left.compareTo(TIMEOUT) < 0 ? left : TIMEOUT;
     if (timeout.isNegative() || timeout.isZero()) {

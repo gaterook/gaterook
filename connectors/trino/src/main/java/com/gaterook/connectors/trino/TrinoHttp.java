@@ -1,5 +1,6 @@
 package com.gaterook.connectors.trino;
 
+import com.gaterook.connectors.support.egress.ServiceAddresses;
 import java.util.function.Consumer;
 import com.gaterook.connector.api.ConnectionConfig;
 import com.gaterook.connector.api.ConnectorException;
@@ -291,7 +292,7 @@ final class TrinoHttp implements AutoCloseable {
     }
     try {
       if (c.tunnel() == null) {
-        TrinoAddresses.of(c.ctx()).check(next);
+        ServiceAddresses.of(c.ctx()).check(next);
       }
       long left = c.ctx().remaining().toMillis();
       Duration timeout = Duration.ofMillis(Math.max(500, Math.min(2_000, left)));
@@ -407,7 +408,7 @@ final class TrinoHttp implements AutoCloseable {
     HttpRequest built = request.timeout(left.compareTo(MAX_REQUEST) > 0 ? MAX_REQUEST : left).build();
     // Through an SSH tunnel the SSH server resolves and reaches the host; this computer's answer for it means nothing.
     if (c.tunnel() == null) {
-      TrinoAddresses.of(ctx).check(built.uri());
+      ServiceAddresses.of(ctx).check(built.uri());
     }
     boolean unknown = purpose == Purpose.CHANGE;
     int status;

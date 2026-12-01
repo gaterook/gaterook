@@ -9,6 +9,7 @@ import com.gaterook.connector.api.Suggestions.Option;
 import com.gaterook.connectors.support.LocalPorts;
 import com.gaterook.connectors.support.OutputSanitizer;
 import com.gaterook.connectors.support.egress.AddressPolicy;
+import com.gaterook.connectors.support.egress.ServiceAddresses;
 import com.gaterook.connectors.support.egress.UrlRules;
 import java.io.IOException;
 import java.io.InputStream;
@@ -141,7 +142,7 @@ final class TrinoSuggestions {
   private static JsonNode localInfo(URI base, ExecContext ctx) {
     URI uri = base.resolve("/v1/info");
     try {
-      TrinoAddresses.of(ctx).check(uri);
+      ServiceAddresses.of(ctx).check(uri);
     } catch (ConnectorException e) {
       return null;
     }
