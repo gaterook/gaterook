@@ -85,6 +85,8 @@ public class PeerEndpointType implements Connector {
   @Override
   public ToolResult execute(ToolCall call, ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx)
       throws ConnectorException {
-    throw ConnectorException.denied(cfg.name() + " shares no tools right now, so " + call.tool() + " can't run.");
+    // A call classified while the catalog was live can reach this fallback after the share ends.
+    throw ConnectorException.unavailable(cfg.name() + " shares no tools right now, so " + call.tool() + " can't run.",
+        null);
   }
 }
