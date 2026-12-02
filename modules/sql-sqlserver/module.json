@@ -7,7 +7,7 @@
   "description": "Microsoft SQL Server: schemas, tables, views, routines, queries and their plans. Writes wait for approval.",
   "moduleClass": "com.gaterook.connectors.sql.sqlserver.module.SqlServerModule",
   "requires": {
-    "gateway": ">=2.0.0 & <3.0.0",
+    "gateway": ">=2.1.0 & <3.0.0",
     "connectorApi": ">=2.1.0 & <3.0.0"
   },
   "access": {

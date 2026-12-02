@@ -7,7 +7,7 @@
   "description": "Cypher reads in read-only transactions, query plans, the graph's schema and its nodes and paths. Writes wait for approval.",
   "moduleClass": "com.gaterook.connectors.neo4j.module.Neo4jModule",
   "requires": {
-    "gateway": ">=2.0.0 & <3.0.0",
+    "gateway": ">=2.1.0 & <3.0.0",
     "connectorApi": ">=2.0.0 & <3.0.0"
   },
   "access": {

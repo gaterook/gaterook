@@ -1,6 +1,6 @@
 {
   "name": "gaterook",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "private": true,
   "description": "GateRook: a desktop MCP Firewall for AI access to production, with encrypted credentials, action approvals, and tamper-evident audit logs.",
   "packageManager": "npm@11.19.1",
