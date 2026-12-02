@@ -79,12 +79,16 @@ class LocalBindingsTest {
     return LocalBindings.assess(JSON.readTree(config), schema, Map.of(), ctx(Map.of(), null));
   }
 
+  private static String quotedPath(Path path) {
+    return JSON.writeValueAsString(path.toString());
+  }
+
   @Test
   void anSshKeyFileGoesSealedAsAStoredKeyAndNamesItsFile() throws Exception {
     Path key = Files.writeString(dir.resolve("id_ed25519"), KEY);
     ObjectNode config = (ObjectNode) JSON.readTree("""
-        {"connection":{"host":"ssh.example.test"},"credentials":{"method":"privateKeyFile","privateKeyPath":"%s"},
-         "hostKeys":{"pinned":["SHA256:pin"]}}""".formatted(key));
+        {"connection":{"host":"ssh.example.test"},"credentials":{"method":"privateKeyFile","privateKeyPath":%s},
+         "hostKeys":{"pinned":["SHA256:pin"]}}""".formatted(quotedPath(key)));
     LocalBindings.Assessment a = LocalBindings.assess(config, SSH, Map.of(), ctx(Map.of(), null));
     assertThat(a.skip()).isNull();
     assertThat(a.sends()).singleElement().satisfies(s -> {
@@ -109,8 +113,8 @@ class LocalBindingsTest {
     Path key = Files.writeString(dir.resolve("tunnel"), KEY);
     LocalBindings.Assessment a = assess(SSH, """
         {"connection":{"host":"localhost"},"sshTunnel":{"host":"bastion.example.test",
-         "credentials":{"method":"privateKeyFile","privateKeyPath":"%s"}},
-         "jump":{"host":"","credentials":{"method":"password"}}}""".formatted(key));
+         "credentials":{"method":"privateKeyFile","privateKeyPath":%s}},
+         "jump":{"host":"","credentials":{"method":"password"}}}""".formatted(quotedPath(key)));
     assertThat(a.skip()).isNull();
     assertThat(a.sends()).extracting(LocalBindings.Send::words).containsExactly("the SSH key of its tunnel from " + key);
   }
@@ -119,18 +123,18 @@ class LocalBindingsTest {
   void aKeyThatIsntOneOrThatAHardwareKeyHoldsStaysHere() throws Exception {
     Path notes = Files.writeString(dir.resolve("notes.txt"), "not a key");
     assertThat(assess(SSH, """
-        {"credentials":{"method":"privateKeyFile","privateKeyPath":"%s"}}""".formatted(notes)).skip())
+        {"credentials":{"method":"privateKeyFile","privateKeyPath":%s}}""".formatted(quotedPath(notes))).skip())
         .isEqualTo("the SSH key " + notes + " isn't an OpenSSH or PEM private key");
     assertThat(assess(SSH, """
-        {"credentials":{"method":"privateKeyFile","privateKeyPath":"%s"}}""".formatted(dir.resolve("missing"))).skip())
+        {"credentials":{"method":"privateKeyFile","privateKeyPath":%s}}""".formatted(quotedPath(dir.resolve("missing")))).skip())
         .endsWith("isn't a file on this computer");
     Path big = Files.writeString(dir.resolve("big"), "-----BEGIN PRIVATE KEY-----\n" + "A".repeat(20_001));
     assertThat(assess(SSH, """
-        {"credentials":{"method":"privateKeyFile","privateKeyPath":"%s"}}""".formatted(big)).skip())
+        {"credentials":{"method":"privateKeyFile","privateKeyPath":%s}}""".formatted(quotedPath(big))).skip())
         .endsWith("is larger than 20,000 bytes");
     Path sk = Files.writeString(dir.resolve("id_sk"), securityKey());
     assertThat(assess(SSH, """
-        {"credentials":{"method":"privateKeyFile","privateKeyPath":"%s"}}""".formatted(sk)).skip())
+        {"credentials":{"method":"privateKeyFile","privateKeyPath":%s}}""".formatted(quotedPath(sk))).skip())
         .endsWith("belongs to a hardware security key, which stays with this computer");
   }
 
@@ -189,8 +193,8 @@ class LocalBindingsTest {
         - {name: gke, user: {exec: {command: /usr/local/bin/gke-gcloud-auth-plugin}}}
         """);
     ObjectNode settings = (ObjectNode) JSON.readTree("""
-        {"auth":"kubeconfig-file","kubeconfigPath":"%s","context":"dev","pinnedCluster":{"serverUrl":"x"}}"""
-        .formatted(config));
+        {"auth":"kubeconfig-file","kubeconfigPath":%s,"context":"dev","pinnedCluster":{"serverUrl":"x"}}"""
+        .formatted(quotedPath(config)));
     LocalBindings.Assessment a = LocalBindings.assess(settings, KUBE, Map.of(), ctx(Map.of(), null));
     assertThat(a.sends()).singleElement().satisfies(s ->
         assertThat(s.words()).isEqualTo("the kubeconfig " + config + " (context dev) with ca.crt, token"));
@@ -205,7 +209,7 @@ class LocalBindingsTest {
     assertThat(flat.toString()).doesNotContain(folder.toString());
 
     assertThat(assess(KUBE, """
-        {"auth":"kubeconfig-file","kubeconfigPath":"%s","context":"gke"}""".formatted(config)).skip())
+        {"auth":"kubeconfig-file","kubeconfigPath":%s,"context":"gke"}""".formatted(quotedPath(config))).skip())
         .isEqualTo("its kubeconfig signs in with gke-gcloud-auth-plugin, a program on this computer");
     // A pasted kubeconfig that runs a program can't go either.
     assertThat(LocalBindings.assess(JSON.readTree("{\"auth\":\"kubeconfig\",\"context\":\"gke\"}"), KUBE, Map.of(),
@@ -224,10 +228,10 @@ class LocalBindingsTest {
           kind: Config
           clusters: [{name: c, cluster: {server: "https://k8s.example.test"}}]
           contexts: [{name: c, context: {cluster: c, user: u}}]
-          users: [{name: u, user: {tokenFile: "%s"}}]
-          """.formatted(outside));
+          users: [{name: u, user: {tokenFile: %s}}]
+          """.formatted(quotedPath(outside)));
       assertThat(assess(KUBE, """
-          {"auth":"kubeconfig-file","kubeconfigPath":"%s","context":"c"}""".formatted(config)).skip())
+          {"auth":"kubeconfig-file","kubeconfigPath":%s,"context":"c"}""".formatted(quotedPath(config))).skip())
           .contains("outside the folders the connector reads");
     } finally {
       Files.deleteIfExists(outside);
@@ -237,7 +241,7 @@ class LocalBindingsTest {
         clusters: [*x]
         """);
     assertThat(assess(KUBE, """
-        {"auth":"kubeconfig-file","kubeconfigPath":"%s"}""".formatted(aliases)).skip()).contains("aliases");
+        {"auth":"kubeconfig-file","kubeconfigPath":%s}""".formatted(quotedPath(aliases))).skip()).contains("aliases");
   }
 
   @Test
@@ -273,7 +277,7 @@ class LocalBindingsTest {
     Path key = Files.writeString(dir.resolve("id"), KEY);
     Path other = Files.writeString(dir.resolve("other"), KEY);
     ObjectNode config = (ObjectNode) JSON.readTree("""
-        {"credentials":{"method":"privateKeyFile","privateKeyPath":"%s"}}""".formatted(other));
+        {"credentials":{"method":"privateKeyFile","privateKeyPath":%s}}""".formatted(quotedPath(other)));
     var confirmed = new LocalBindings.Send("ssh-key-file", "/credentials/privateKeyPath", key.toString(), "the SSH key");
     ObjectNode values = JSON.createObjectNode();
     assertThatThrownBy(() -> LocalBindings.apply(confirmed, config, SSH, values, ctx(Map.of(), null)))
