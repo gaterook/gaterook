@@ -48,6 +48,7 @@ final class TrinoHttp implements AutoCloseable {
 
   static final long MAX_BODY = 16L * 1024 * 1024;
   static final Duration MAX_REQUEST = Duration.ofSeconds(30);
+  private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(5);
   /** Time kept back from the deadline to cancel the query and answer. */
   static final Duration CANCEL_RESERVE = Duration.ofMillis(1_000);
   static final String SOURCE = "gaterook";
@@ -106,7 +107,7 @@ final class TrinoHttp implements AutoCloseable {
         .version(HttpClient.Version.HTTP_1_1)
         .followRedirects(HttpClient.Redirect.NEVER)
         .proxy(HttpClient.Builder.NO_PROXY)
-        .connectTimeout(Duration.ofSeconds(5));
+        .connectTimeout(CONNECT_TIMEOUT);
     if (!ca.isEmpty()) {
       b.sslContext(sslContext(ca));
     }
@@ -420,12 +421,7 @@ final class TrinoHttp implements AutoCloseable {
         body = read(in);
       }
     } catch (HttpConnectTimeoutException e) {
-      // Nothing was sent: the connection never opened.
-      if (!first && unknown) {
-        throw lost(c, queryId, e);
-      }
-      throw ConnectorException.unavailable("Can't connect to " + c.settings().address() + " (timed out). Check the "
-          + "URL and that this computer can reach it.", e);
+      throw connectTimeout(c, purpose, first, queryId, left, e);
     } catch (HttpTimeoutException e) {
       if (unknown) {
         throw lost(c, queryId, e);
@@ -588,6 +584,20 @@ final class TrinoHttp implements AutoCloseable {
     };
   }
 
+  static ConnectorException connectTimeout(Call c, Purpose purpose, boolean first, String queryId,
+      Duration requestBudget, HttpConnectTimeoutException cause) {
+    // A statement was already accepted when a page request fails to connect.
+    if (!first && purpose == Purpose.CHANGE) {
+      return lost(c, queryId, cause);
+    }
+    if (!first && requestBudget.compareTo(CONNECT_TIMEOUT) <= 0) {
+      // The call budget limited this poll, even if it expired during connection setup.
+      return deadline(c, purpose, queryId);
+    }
+    return ConnectorException.unavailable("Can't connect to " + c.settings().address() + " (timed out). Check the "
+        + "URL and that this computer can reach it.", cause);
+  }
+
   private static ConnectorException deadline(Call c, Purpose purpose, String queryId) {
     if (purpose == Purpose.CHANGE) {
       return ConnectorException.outcomeUnknown(title(c) + " didn't finish the change within the call's time; "
@@ -618,17 +628,25 @@ final class TrinoHttp implements AutoCloseable {
     }
   }
 
-  private static byte[] read(InputStream in) throws IOException {
+  static byte[] read(InputStream in) throws IOException {
     ByteArrayOutputStream out = new ByteArrayOutputStream(8192);
     byte[] buf = new byte[16384];
     long total = 0;
-    int n;
-    while ((n = in.read(buf)) > 0) {
-      total += n;
-      if (total > MAX_BODY) {
-        throw new TooLarge();
+    try {
+      int n;
+      while ((n = in.read(buf)) > 0) {
+        total += n;
+        if (total > MAX_BODY) {
+          throw new TooLarge();
+        }
+        out.write(buf, 0, n);
       }
-      out.write(buf, 0, n);
+    } catch (IOException e) {
+      // The JDK closes an already-open response body with the request timeout as the cause.
+      if (e.getCause() instanceof HttpTimeoutException timeout) {
+        throw timeout;
+      }
+      throw e;
     }
     return out.toByteArray();
   }

@@ -22,6 +22,10 @@ import com.gaterook.connector.api.ToolDefinition;
 import com.gaterook.connector.api.ToolResult;
 import com.gaterook.connectors.support.IoPlan;
 import com.gaterook.connectors.support.TrinoSql;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.http.HttpConnectTimeoutException;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Base64;
@@ -310,6 +314,36 @@ class TrinoConnectorTest {
     assertThat(r.table().nextCursor()).isNull();
     assertThat(r.content().getFirst().text()).contains("can't resume a query", "narrow it");
     assertThat(trino.cancels).hasSize(1);
+  }
+
+  @Test
+  void aConnectionTimeoutUsesTheTimeBudgetAndWhetherTrinoAcceptedTheStatement() throws Exception {
+    ConnectionConfig cfg = config(Env.DEV);
+    TrinoHttp.Call call = new TrinoHttp.Call(cfg, TrinoSettings.of(cfg), secrets, TestCtx.of());
+    HttpConnectTimeoutException cause = new HttpConnectTimeoutException("timed out");
+    Duration shortBudget = Duration.ofMillis(1);
+
+    ConnectorException poll = TrinoHttp.connectTimeout(call, TrinoHttp.Purpose.READ, false, "q1", shortBudget, cause);
+    assertThat(poll.kind()).isEqualTo(ConnectorException.Kind.TIMEOUT);
+    assertThat(poll.getMessage()).contains("cancelled", "q1");
+    assertThat(TrinoHttp.connectTimeout(call, TrinoHttp.Purpose.READ, false, "q1", Duration.ofSeconds(30), cause)
+        .kind()).isEqualTo(ConnectorException.Kind.RESOURCE_UNAVAILABLE);
+    assertThat(TrinoHttp.connectTimeout(call, TrinoHttp.Purpose.CHANGE, true, null, shortBudget, cause)
+        .kind()).isEqualTo(ConnectorException.Kind.RESOURCE_UNAVAILABLE);
+    assertThat(TrinoHttp.connectTimeout(call, TrinoHttp.Purpose.CHANGE, false, "q2", shortBudget, cause)
+        .kind()).isEqualTo(ConnectorException.Kind.OUTCOME_UNKNOWN);
+  }
+
+  @Test
+  void aRequestTimeoutWhileReadingAnOpenResponseBodyReachesTheQueryDeadlineHandler() {
+    HttpTimeoutException deadline = new HttpTimeoutException("request timed out");
+    InputStream body = new InputStream() {
+      @Override
+      public int read() throws IOException {
+        throw new IOException("closed", deadline);
+      }
+    };
+    assertThatThrownBy(() -> TrinoHttp.read(body)).isSameAs(deadline);
   }
 
   @Test
