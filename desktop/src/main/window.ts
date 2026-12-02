@@ -77,6 +77,7 @@ export function createAppWindow(o: AppWindowOptions): AppWindow {
   const gate = new ActivationGate();
   let route = APP_URL;
   let protectedNow = false;
+  let shownBefore = false;
   const decisionScreen = (): boolean => isDecisionRoute(route) || o.consentPending();
   const refreshProtection = (): void => {
     const want = decisionScreen();
@@ -152,6 +153,12 @@ export function createAppWindow(o: AppWindowOptions): AppWindow {
       if (win.isMinimized()) win.restore();
       // A Review click, a deep link, "Open in app" in a chat: the person asked for the window, bring it forward.
       if (process.platform === 'darwin') app.focus({ steal: true });
+      // The first show fills the screen's work area (maximized, not macOS full screen), before it appears so the window
+      // doesn't jump; later shows keep the size the person chose.
+      if (!shownBefore) {
+        shownBefore = true;
+        win.maximize();
+      }
       win.show();
       win.focus();
     },
