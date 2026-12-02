@@ -381,15 +381,41 @@ class ClientsIT {
   @Test
   @Order(22)
   void programsSharingAGrantKeepTheirTokensAndOneTooManyIsRefused() throws Exception {
-    String grant = core.bean(ClientGrants.class).create(null, "cursor", "dev", "many-windows", null).id();
-    // Long-running processes of this computer stand in for the windows of a client that share one grant.
     int programs = Math.max(5, ClientGrants.MAX_LIVE_TOKENS);
-    List<Long> running = ProcessHandle.allProcesses().filter(ProcessHandle::isAlive)
-        .filter(p -> p.info().startInstant().map(t -> t.isBefore(Instant.now().minusSeconds(60))).orElse(false))
-        .map(ProcessHandle::pid).limit(programs + 1L).toList();
-    assertThat(running).hasSize(programs + 1);
+    String java = ProcessHandle.current().info().command().orElseThrow();
+    Path classes = Path.of(GrantOwner.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+    ProcessBuilder owner = new ProcessBuilder(java, "-Xms8m", "-Xmx16m", "-XX:+UseSerialGC", "-cp",
+        classes.toString(), GrantOwner.class.getName());
+    List<Process> children = new ArrayList<>();
+    try {
+      for (int i = 0; i <= programs; i++) {
+        children.add(owner.start());
+      }
+      for (Process child : children) {
+        assertThat(child.getInputStream().read()).as("grant owner is ready").isEqualTo(1);
+      }
+      assertSharedGrantSlots(children.stream().map(Process::pid).toList());
+    } finally {
+      children.forEach(Process::destroyForcibly);
+      for (Process child : children) {
+        child.waitFor();
+      }
+    }
+  }
+
+  /** A grant owner stays alive until its parent closes the test. */
+  public static class GrantOwner {
+    public static void main(String[] args) throws IOException {
+      System.out.write(1);
+      System.out.flush();
+      System.in.read();
+    }
+  }
+
+  private void assertSharedGrantSlots(List<Long> running) throws Exception {
+    String grant = core.bean(ClientGrants.class).create(null, "cursor", "dev", "many-windows", null).id();
     List<String> issued = new ArrayList<>();
-    for (int i = 0; i < programs; i++) {
+    for (int i = 0; i < running.size() - 1; i++) {
       JsonNode answer = bridgeToken("cursor", "dev", grant, running.get(i));
       assertThat(answer.path("ok").asBoolean()).as("program %d", i).isTrue();
       issued.add(answer.path("token").asString());
