@@ -18,13 +18,17 @@ import com.gaterook.core.audit.AuditWriter;
 import com.gaterook.core.connectors.CallListener;
 import com.gaterook.core.connectors.ConnectorRegistry;
 import com.gaterook.core.endpoints.CoreTools;
+import com.gaterook.core.endpoints.DepartedTools;
 import com.gaterook.core.endpoints.EndpointSnapshot;
 import com.gaterook.core.endpoints.EndpointSnapshotService;
 import com.gaterook.core.endpoints.ToolCatalog;
 import com.gaterook.core.invocation.ConnectorInvoker;
 import com.gaterook.core.invocation.ToolGuard;
 import com.gaterook.core.mcp.McpGateway;
+import com.gaterook.core.platform.ConnectorCaller;
+import com.gaterook.core.platform.Caller;
 import com.gaterook.core.platform.Ids;
+import com.gaterook.core.platform.PrincipalStatus;
 import com.gaterook.core.platform.SchemaValidator;
 import com.gaterook.core.policy.Decision;
 import com.gaterook.core.policy.PolicyEngine;
@@ -74,13 +78,17 @@ public class ToolCallHandler {
   private final InFlight inFlight;
   private final ConnectionImportTools connectionImports;
   private final ToolFinder finder;
+  private final List<PrincipalStatus> principals;
+  private final DepartedTools departed;
 
   public ToolCallHandler(ToolCatalog catalogs, SchemaValidator validator, ConnectorRegistry registry,
       PolicyEngine engine, ToolGuard guard, AuditWriter audit, ConnectorInvoker invoker,
       ApprovalService approvals, ApprovalAnswers answers, ApprovalStatusTool statusTool, ApprovalDelivery delivery,
       RequestStateCodec states, CoreToolsHandler coreTools, Calls calls, ApprovalCards approvalCards,
       EndpointSnapshotService snapshots, InFlight inFlight, ConnectionImportTools connectionImports,
-      ToolFinder finder) {
+      ToolFinder finder, List<PrincipalStatus> principals, DepartedTools departed) {
+    this.principals = List.copyOf(principals);
+    this.departed = departed;
     this.catalogs = catalogs;
     this.validator = validator;
     this.registry = registry;
@@ -123,8 +131,25 @@ public class ToolCallHandler {
     if (CoreTools.APPROVAL_STATUS.equals(name)) {
       return approvalStatus(r, args);
     }
-    ToolCatalog.PublishedTool published = r.catalog().tool(name)
-        .orElseThrow(() -> McpException.invalidParams("Unknown tool: " + name));
+    Optional<ToolCatalog.PublishedTool> listed = r.catalog().tool(name);
+    if (listed.isEmpty()) {
+      // A tool that a share's ending took away says so: it isn't a name that never existed.
+      Optional<String> gone = departed(r, name, null);
+      if (gone.isPresent()) {
+        return ResultWriter.toolError(env, gone.get(), null);
+      }
+      if (r.caller().kind() == Caller.Kind.TEAM_PEER
+          && PrincipalStatus.offered(principals, r.caller().kind(), r.caller().principalId(), name)) {
+        return ResultWriter.toolError(env, "This shared tool is no longer available. Nothing ran.", null);
+      }
+      throw McpException.invalidParams("Unknown tool: " + name);
+    }
+    ToolCatalog.PublishedTool published = listed.get();
+    if (r.caller().kind() == Caller.Kind.TEAM_PEER && published.core()
+        && !CoreTools.FOR_TEAM_PEERS.contains(name)) {
+      // A teammate gets discovery and the share's tools, never the gateway's import or card tools.
+      throw McpException.invalidParams("Unknown tool: " + name);
+    }
     // First the schema the client got: a connection added since its list passes, and is looked up below.
     List<SchemaValidator.Violation> violations = validator.validateBounded(published.clientInputSchema(), args,
         SchemaValidator.BUDGET);
@@ -132,7 +157,7 @@ public class ToolCallHandler {
       return ResultWriter.toolError(env, invalid(violations), null);
     }
     if (CoreTools.APPROVAL_CARD.equals(name) || CoreTools.APPROVAL_CARD_ACTION.equals(name)) {
-      PolicyEngine.Rates rates = engine.rates(r.snapshot().env());
+      PolicyEngine.Rates rates = engine.rates(r.snapshot().env(), r.snapshot().settings().path("limits"));
       ToolGuard.Admission admission = guard.admit(r.caller().principalId(), name, rates.perToken(), rates.perTool());
       if (!admission.allowed()) {
         return rateLimited(r, name, admission, "tool".equals(admission.scope()) ? rates.perTool() : rates.perToken());
@@ -158,6 +183,10 @@ public class ToolCallHandler {
     String connection = args.path("connection").isString() ? args.get("connection").asString() : null;
     Optional<EndpointSnapshot.Pair> found = catalogs.resolve(r.catalog(), name, connection);
     if (found.isEmpty()) {
+      Optional<String> gone = departed(r, null, connection);
+      if (gone.isPresent()) {
+        return ResultWriter.toolError(env, gone.get(), null);
+      }
       TreeSet<String> available = new TreeSet<>();
       published.pairs().forEach(p -> available.add(p.connectionName()));
       return ResultWriter.toolError(env, "Connection " + connection + " is not available on " + r.snapshot().slug()
@@ -212,7 +241,7 @@ public class ToolCallHandler {
     ObjectNode facets = facets(pair, args);
     facets.set("policy", calls.policyFacet(cfg.env(), pair.mode(), classification, decision, rates, admission));
     AuditWriter.Call auditCall = calls.call(r, callId, name, pair.toolKey(), cfg.name(), cfg.env(), pair.tool(), args,
-        facets);
+        facets, decision.mask());
     switch (decision.outcome()) {
       case UNKNOWN_TOOL -> throw McpException.invalidParams("Unknown tool: " + name);
       case DENY -> {
@@ -238,6 +267,23 @@ public class ToolCallHandler {
     }
   }
 
+  /**
+   * Why {@code tool}, or {@code connection}, left the endpoint when a share's ending took it away
+   * ({@link DepartedTools}). A teammate, whose view of this endpoint is its share's, hears it only of a tool its share
+   * offered, such as one of a copy this computer serves.
+   */
+  Optional<String> departed(McpRequest r, String tool, String connection) {
+    if (r.snapshot().id() == null) {
+      return Optional.empty();
+    }
+    if (r.caller().kind() == Caller.Kind.TEAM_PEER) {
+      return tool != null && PrincipalStatus.offered(principals, r.caller().kind(), r.caller().principalId(), tool)
+          ? departed.tool(r.snapshot().id(), tool) : Optional.empty();
+    }
+    return tool != null ? departed.tool(r.snapshot().id(), tool)
+        : connection == null ? Optional.empty() : departed.connection(r.snapshot().id(), connection);
+  }
+
   /** Runs an allowed call and writes its {@code completed} row before the result leaves. */
   ObjectNode run(McpRequest r, AuditWriter.Call auditCall, ConnectorInvoker.Request request, ObjectNode extraMeta) {
     return run(r, auditCall, request, extraMeta, null);
@@ -255,12 +301,13 @@ public class ToolCallHandler {
     }
     long started = System.nanoTime();
     InFlight.Key key = InFlight.Key.of(r);
+    Runnable[] registered = new Runnable[1];
     ConnectorInvoker.Outcome outcome;
     try {
-      outcome = bypass == null ? invoker.execute(request, listener(r, key))
+      outcome = bypass == null ? invoker.execute(request, listener(r, key, registered))
           : invoker.executeBypass(request, bypass);
     } finally {
-      inFlight.done(key);
+      inFlight.done(key, registered[0]);
     }
     long durationMs = (System.nanoTime() - started) / 1_000_000;
     completed(auditCall, outcome, durationMs, outcome.ok() ? AuditWriter.Verdict.ALLOWED : AuditWriter.Verdict.ERROR,
@@ -269,7 +316,12 @@ public class ToolCallHandler {
       r.span().error(outcome.errorKind().name());
     }
     ToolResult result = answers.withTemporaryBypassNotice(outcome.result(), r.snapshot().id(),
-        auditCall.toolKey(), request.cfg().id());
+        auditCall.toolKey(), request.cfg().id(), r.caller().kind());
+    if (!outcome.ok() && outcome.errorKind() == ConnectorException.Kind.RESOURCE_UNAVAILABLE
+        && com.gaterook.core.connectors.PeerEndpoints.is(request.cfg().type())) {
+      var gone = departed(r, r.env().params().path("name").asString(), null);
+      if (gone.isPresent()) result = ToolResult.error(gone.get());
+    }
     return ResultWriter.callToolResult(r.env(), result, request.callId(), r.span().traceId(), extraMeta);
   }
 
@@ -277,7 +329,7 @@ public class ToolCallHandler {
    * What the client hears of a call that runs while it waits: progress for its {@code progressToken}, the resource's
    * log messages at its level (both masked by the call's context), and its {@code notifications/cancelled}.
    */
-  private CallListener listener(McpRequest r, InFlight.Key key) {
+  private CallListener listener(McpRequest r, InFlight.Key key, Runnable[] registered) {
     JsonNode token = r.progressToken();
     String level = r.logLevel();
     McpGateway.Stream stream = r.stream();
@@ -321,6 +373,8 @@ public class ToolCallHandler {
 
       @Override
       public void started(Runnable cancel) {
+        // On this thread, before the call runs: the finally above removes exactly this registration.
+        registered[0] = cancel;
         inFlight.started(key, cancel);
         stream.onClose(cancel);
       }
@@ -367,7 +421,8 @@ public class ToolCallHandler {
       completed(auditCall, new ConnectorInvoker.Outcome(unchanged, null, null, 0, 0, why.length(), null, why, false), 0,
           AuditWriter.Verdict.ALLOWED, null);
       // "Unchanged" is no output of the tool: a tool with an outputSchema can only say it as an error.
-      unchanged = answers.withTemporaryBypassNotice(unchanged, r.snapshot().id(), pair.toolKey(), cfg.id());
+      unchanged = answers.withTemporaryBypassNotice(unchanged, r.snapshot().id(), pair.toolKey(), cfg.id(),
+          r.caller().kind());
       return ResultWriter.callToolResult(env, outputSchema == null ? unchanged : ApprovalAnswers.asError(unchanged),
           call.callId(), r.span().traceId(), null);
     }
@@ -416,8 +471,10 @@ public class ToolCallHandler {
       Decision decision, Classification classification) {
     return new ConnectorInvoker.Request(call.callId(), pair.config(), call, decision.limits(),
         decision.mask(), r.span().traceId(), r.span().traceparent(),
-        () -> snapshots.requireAvailable(r.snapshot().id(), pair.connectionName())
-            && (pair.bypassUntil() == null || temporaryBypassStillAllowed(r, pair, decision, classification)));
+        () -> {
+          return snapshots.requirePair(r.snapshot().id(), r.caller().kind(), r.caller().principalId(), pair)
+              && (pair.bypassUntil() == null || temporaryBypassStillAllowed(r, pair, decision, classification));
+        }, new ConnectorCaller(r.caller().kind(), r.caller().principalId(), r.snapshot().id()));
   }
 
   private boolean temporaryBypassStillAllowed(McpRequest r, EndpointSnapshot.Pair original, Decision decision,
@@ -438,7 +495,7 @@ public class ToolCallHandler {
     if (!violations.isEmpty()) {
       return ResultWriter.toolError(r.env(), invalid(violations), null);
     }
-    PolicyEngine.Rates rates = engine.rates(r.snapshot().env());
+    PolicyEngine.Rates rates = engine.rates(r.snapshot().env(), r.snapshot().settings().path("limits"));
     // It counts against the principal's limit, not against a tool's: polling is what the agent was told to do.
     ToolGuard.Admission admission = guard.admit(r.caller().principalId(), "\0" + CoreTools.APPROVAL_STATUS,
         rates.perToken(), Integer.MAX_VALUE);

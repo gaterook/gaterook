@@ -4,6 +4,7 @@ import com.gaterook.connector.api.ConnectorException;
 import com.gaterook.connector.api.ExecContext;
 import com.gaterook.connector.api.Limits;
 import com.gaterook.connector.api.ToolCall;
+import com.gaterook.connectors.support.RegexBudget;
 import com.gaterook.connectors.support.TimeArg;
 import com.google.re2j.Pattern;
 import com.google.re2j.PatternSyntaxException;

@@ -122,6 +122,25 @@ class CockroachIT {
   }
 
   @Test
+  void indexReadCountsBelongOnlyToTheSelectedTable() throws Exception {
+    try (Connection c = admin(DATABASE); Statement st = c.createStatement()) {
+      st.execute("CREATE TABLE public.single_index_p2 (id INT PRIMARY KEY)");
+      try {
+        var cfg = config("gaterook", Env.DEV, null);
+        var call = Fixtures.call("sql_describe_table", Fixtures.object().put("table", "public.single_index_p2")
+            .put("indexHealth", true));
+        var health = CONNECTOR.execute(call, cfg, secrets("gaterook"), ctx()).structuredContent().path("indexHealth");
+        assertThat(health.path("usageMetric").asString()).isEqualTo("recorded_index_reads");
+        assertThat(health.path("indexUsage").size()).isOne();
+        assertThat(health.at("/indexUsage/0/indexId").asString()).isEqualTo("1");
+        assertThat(health.at("/indexUsage/0/observedReads").asString()).isEqualTo("0");
+      } finally {
+        st.execute("DROP TABLE public.single_index_p2");
+      }
+    }
+  }
+
+  @Test
   void testConnectionVerifiesTlsAndReadsTheReadersPermissions() {
     TestResult t = CONNECTOR.test(config(READER, Env.PROD, null), secrets(READER), Fixtures.Context.of(Env.PROD,
         WORK));
@@ -192,6 +211,79 @@ class CockroachIT {
           assertThat(e.getMessage()).startsWith("Statement timeout (1 s on dev) exceeded.");
         });
     assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(8));
+  }
+
+  private static JsonNode output(String tool) {
+    return CONNECTOR.manifest().tools().stream().filter(t -> t.name().equals(tool)).findFirst().orElseThrow()
+        .outputSchema();
+  }
+
+  private static ToolResult run(ConnectionConfig cfg, ToolCall call) throws Exception {
+    Classification c = CONNECTOR.classify(call, cfg, Fixtures.policy(cfg.env(), null));
+    assertThat(c.kind()).as(String.valueOf(c.reason())).isEqualTo(Classification.Kind.READ);
+    return CONNECTOR.execute(call, cfg, secrets(cfg.string("/credentials/user")), ctx());
+  }
+
+  @Test
+  void explainUsesCockroachsTextPlansAndAnalyzeRunsInTheReadOnlyTransaction() throws Exception {
+    ConnectionConfig cfg = config(READER, Env.DEV, null);
+    ToolResult plan = run(cfg, Fixtures.call(SqlTools.EXPLAIN, Fixtures.object().put("sql",
+        "SELECT id FROM orders WHERE amount > 10")));
+
+    JsonNode s = plan.structuredContent();
+    assertThat(PostgresIT.validate(output(SqlTools.EXPLAIN), s)).isEmpty();
+    assertThat(s.path("explain").asString()).isEqualTo("EXPLAIN");
+    assertThat(s.path("format").asString()).isEqualTo("text");
+    assertThat(s.at("/summary/fullScans").toString()).contains("orders");
+    assertThat(s.at("/summary/operators").findValuesAsString("operator")).contains("scan");
+    assertThat(plan.content().getFirst().text()).startsWith("CockroachDB 26.3 plan · EXPLAIN: ");
+
+    ToolResult analyzed = run(cfg, Fixtures.call(SqlTools.EXPLAIN, Fixtures.object().put("sql",
+        "SELECT id FROM orders WHERE customer = 'ada'").put("analyze", true)));
+
+    JsonNode a = analyzed.structuredContent();
+    assertThat(PostgresIT.validate(output(SqlTools.EXPLAIN), a)).isEmpty();
+    assertThat(a.path("explain").asString()).isEqualTo("EXPLAIN ANALYZE");
+    assertThat(a.at("/summary/actualTimeMs").isNumber()).isTrue();
+    assertThat(a.at("/summary/indexes").toString()).contains("orders_customer");
+    assertThat(a.at("/summary/actualRows").asLong()).isEqualTo(1);
+
+    // A write the read-only transaction refuses, though the user may write: nextval runs under analyze.
+    ConnectionConfig admin = config("gaterook", Env.DEV, null);
+    long before = count("SELECT last_value FROM ticket_seq");
+    assertThatThrownBy(() -> run(admin, Fixtures.call(SqlTools.EXPLAIN, Fixtures.object().put("sql",
+        "SELECT nextval('ticket_seq')").put("analyze", true)))).isInstanceOf(ConnectorException.class);
+    assertThat(count("SELECT last_value FROM ticket_seq")).isEqualTo(before);
+  }
+
+  @Test
+  void listsAndDescribesViewsSequencesAndRoutines() throws Exception {
+    try (Connection c = admin(DATABASE); Statement st = c.createStatement()) {
+      st.execute("CREATE OR REPLACE FUNCTION f_double(x INT8) RETURNS INT8 LANGUAGE SQL AS 'SELECT x * 2'");
+      st.execute("CREATE TYPE IF NOT EXISTS tier AS ENUM ('gold', 'silver')");
+    }
+    ConnectionConfig cfg = config("gaterook", Env.DEV, null);
+    ToolResult listed = run(cfg, Fixtures.call(SqlTools.LIST_OBJECTS, Fixtures.object()));
+
+    JsonNode s = listed.structuredContent();
+    assertThat(PostgresIT.validate(output(SqlTools.LIST_OBJECTS), s)).isEmpty();
+    assertThat(s.path("objects").findValuesAsString("name")).contains("order_names", "ticket_seq", "f_double",
+        "tier").doesNotContain("orders");
+
+    JsonNode view = run(cfg, Fixtures.call(SqlTools.DESCRIBE_OBJECT, Fixtures.object().put("object",
+        "order_names"))).structuredContent();
+    assertThat(PostgresIT.validate(output(SqlTools.DESCRIBE_OBJECT), view)).isEmpty();
+    assertThat(view.at("/objects/0/definition").asString()).contains("SELECT id, customer FROM");
+    JsonNode function = run(cfg, Fixtures.call(SqlTools.DESCRIBE_OBJECT, Fixtures.object().put("object",
+        "f_double"))).structuredContent().at("/objects/0");
+    assertThat(function.path("signature").asString()).isEqualTo("f_double(x int8)");
+    assertThat(function.path("definition").asString()).contains("CREATE FUNCTION public.f_double(x INT8)");
+    JsonNode sequence = run(cfg, Fixtures.call(SqlTools.DESCRIBE_OBJECT, Fixtures.object().put("object",
+        "ticket_seq"))).structuredContent().at("/objects/0");
+    assertThat(sequence.at("/parameters/increment").asLong()).isEqualTo(1);
+    JsonNode tier = run(cfg, Fixtures.call(SqlTools.DESCRIBE_OBJECT, Fixtures.object().put("object", "tier")))
+        .structuredContent().at("/objects/0");
+    assertThat(tier.path("definition").asString()).isEqualTo("CREATE TYPE public.tier AS ENUM ('gold', 'silver')");
   }
 
   @Test

@@ -40,6 +40,25 @@ const ERROR_TITLES: Record<string, (address: string | null) => string> = {
   // A pinned SSH host key no longer matches (C4): never trusted from here, the person checks the host first.
   'ssh.host-key-changed': (a) => (a ? `The host key of ${a} changed` : 'The host key changed'),
   'ssh.host-key-revoked': (a) => (a ? `The host key of ${a} is revoked` : 'The host key is revoked'),
+  // The connection's SSH tunnel (docs/ssh-tunnels.md): the SSH server, not the database, said no.
+  'ssh-tunnel.config': () => 'Check the SSH tunnel settings',
+  'ssh-tunnel.unreachable': () => "Can't reach the SSH server",
+  'ssh-tunnel.timeout': () => 'The SSH server did not answer',
+  'ssh-tunnel.auth': () => 'The SSH server refused the login',
+  'ssh-tunnel.denied': () => 'The SSH server refused the tunnel',
+  'ssh-tunnel.error': () => "The SSH tunnel didn't open",
+  'ssh-tunnel.forwarding': () => 'The SSH server refused to forward the connection',
+  'ssh-tunnel.target': (a) => (a ? `The SSH server can't reach ${a}` : "The SSH server can't reach the server"),
+  'ssh-tunnel.blocked': (a) => (a ? `GateRook doesn't connect to ${a}` : "GateRook doesn't connect there"),
+  'ssh-tunnel.busy': () => 'The SSH server has no channel left',
+  'ssh-tunnel.closed': () => 'The SSH tunnel closed',
+  // Docker mode of the tunnel: the SSH server's Docker didn't say where the server's container is.
+  'ssh-tunnel.docker-access': () => "GateRook couldn't ask Docker on the SSH server",
+  'ssh-tunnel.docker-network': () => 'Check the Docker network',
+  'ssh-tunnel.docker-name': () => 'No running container answers to that name',
+  'ssh-tunnel.docker-ambiguous': () => 'Several containers answer to that name',
+  'ssh-tunnel.docker-address': () => 'The container has no address in that network',
+  'ssh-tunnel.docker-api': () => "Docker's answer couldn't be read",
 };
 
 /** What a confirmation the test stopped for asks the person to check (needsConfirmation.kind). */

@@ -26,7 +26,9 @@ import tools.jackson.databind.JsonNode;
  * projects of a pasted service account key, gcloud and the service account to impersonate, never filled in; and a note
  * while there is neither a Google sign-in nor a key. Signed in: the project's databases from the Firebase Realtime
  * Database Management API ({@code instances.list}, read-only, with the {@code firebase.readonly} scope) for Database
- * URL, and the database's top-level keys for Paths, read as Test connection reads them ({@code shallow=true}).
+ * URL, and the database's top-level keys for Paths, read as Test connection reads them ({@code shallow=true}). With a
+ * Realtime Database emulator, which needs no sign-in, the URLs and then the top-level keys of the emulator's namespace
+ * alone: the management API is Google's, and Google is asked nothing.
  */
 final class RtdbSuggestions {
 
@@ -45,7 +47,9 @@ final class RtdbSuggestions {
   static Suggestions suggest(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx, Suggestions.Scope scope,
       GoogleHttp http, RtdbApi api, CloudCredentials cloud, CloudLocal local) {
     Suggestions.Builder out = Suggestions.builder();
-    GoogleLocal.Projects projects = GoogleLocal.projects(cfg, secrets, local, out);
+    // An emulator needs no Google sign-in: the note that this computer has none would only mislead.
+    boolean emulated = Emulator.orNull(cfg, Emulator.Kind.REALTIME_DATABASE) != null;
+    GoogleLocal.Projects projects = GoogleLocal.projects(cfg, secrets, local, emulated ? Suggestions.builder() : out);
     List<Option> defaults = projects.options().stream().map(o -> new Option("https://" + o.value()
         + "-default-rtdb.firebaseio.com", null, "default database of " + o.value() + ", if it has one")).toList();
     out.options("/databaseUrl", projects.source(), defaults);
@@ -68,14 +72,18 @@ final class RtdbSuggestions {
     ConnectionConfig own = new ConnectionConfig("suggest-" + UUID.randomUUID(), cfg.name(), cfg.type(), cfg.env(), 0,
         cfg.config(), cfg.secretFields(), cfg.metadata());
     try {
-      try {
-        databases(http, cloud, new GoogleHttp.Caller(own, s.credentials(), List.of(FIREBASE_READONLY), secrets, ctx),
-            s, projects, out);
-      } catch (ConnectorException e) {
-        // The database itself may still answer: its paths don't need the management API.
-        GoogleLocal.failed(out, e);
+      // The management API is Google's: an emulator's connection never asks it.
+      if (s.emulator() == null) {
+        try {
+          databases(http, cloud, new GoogleHttp.Caller(own, s.credentials(), List.of(FIREBASE_READONLY), secrets, ctx,
+              null), s, projects, out);
+        } catch (ConnectorException e) {
+          // The database itself may still answer: its paths don't need the management API.
+          GoogleLocal.failed(out, e);
+        }
       }
-      paths(http, api, new GoogleHttp.Caller(own, s.credentials(), RtdbApi.SCOPES, secrets, ctx), s, out);
+      paths(http, api, new GoogleHttp.Caller(own, s.credentials(), RtdbApi.SCOPES, secrets, ctx, s.emulator()), s,
+          out);
     } catch (ConnectorException e) {
       GoogleLocal.failed(out, e);
     } finally {
@@ -156,12 +164,13 @@ final class RtdbSuggestions {
   /** The database's top-level keys, for Paths: what Test connection reads, within the same bound. */
   private static void paths(GoogleHttp http, RtdbApi api, GoogleHttp.Caller c, RtdbSettings s,
       Suggestions.Builder out) throws ConnectorException {
-    boolean personal = GoogleIdentity.personal(http.credentials(c));
+    boolean personal = c.emulator() == null && GoogleIdentity.personal(http.credentials(c));
     JsonNode root;
     try {
       root = api.get(c, api.uri(s, RtdbPath.ROOT, "shallow=true"), RtdbConnector.PROBE_BYTES, 256, personal);
     } catch (BoundedJson.TooLarge e) {
-      out.note(s.host() + " has more top-level paths than a suggestion reads: type the ones agents may use.");
+      out.note(capitalized(s.place()) + " has more top-level paths than a suggestion reads: type the ones agents may "
+          + "use.");
       return;
     }
     List<Option> options = new ArrayList<>();
@@ -173,15 +182,21 @@ final class RtdbSuggestions {
         }
       }
     }
+    String place = capitalized(s.place());
     if (options.isEmpty()) {
-      out.note(root == null || root.isNull() ? s.host() + " is empty." : s.host() + " has no top-level path to "
-          + "choose.");
+      out.note(root == null || root.isNull() ? place + " is empty." : place + " has no top-level path to choose.");
       return;
     }
     boolean complete = options.size() <= Suggestions.MAX_OPTIONS;
-    out.field("/paths", new Suggestions.Field(options, null, "the database", complete));
+    out.field("/paths", new Suggestions.Field(options, null, s.emulator() == null ? "the database"
+        : s.emulator().what(), complete));
     out.note(Math.min(options.size(), Suggestions.MAX_OPTIONS) + (complete ? "" : "+") + (options.size() == 1
-        ? " top-level path" : " top-level paths") + " in " + s.host() + ": choose the ones agents may use, or leave "
+        ? " top-level path" : " top-level paths") + " in " + s.place() + ": choose the ones agents may use, or leave "
         + "Paths empty for the whole database.");
+  }
+
+  /** {@code text} with its first letter capitalized, to start a sentence: a host stays as it is. */
+  private static String capitalized(String text) {
+    return text.startsWith("namespace ") ? "N" + text.substring(1) : text;
   }
 }

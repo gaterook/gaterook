@@ -41,6 +41,26 @@ class RunbookCompilerTest {
     assertThat(rb.freeText()).isFalse();
   }
 
+  /**
+   * A parameter's pattern is its author's and backtracks; the value is an agent's. A counted repetition of a group
+   * that can match in many ways (the engine remembers nothing between its rounds) would hold the thread that checks
+   * the call for hours on a short value: the check has a deadline.
+   */
+  @Test
+  void aPatternThatBacktracksWithoutEndStopsAtItsDeadline() throws Exception {
+    Runbook rb = compile(TestConfigs.runbook("tag", "echo {text}", true,
+        "[{\"name\":\"text\",\"type\":\"string\",\"pattern\":\"(.*a){14}\",\"required\":true}]"));
+    assertThat(rb.render(rb.values(params("{\"text\":\"" + "a".repeat(14) + "\"}")), false, 0))
+        .isEqualTo("echo '" + "a".repeat(14) + "'");
+
+    long started = System.nanoTime();
+    assertThatThrownBy(() -> rb.values(params("{\"text\":\"" + "a".repeat(60) + "b\"}")))
+        .isInstanceOf(Runbook.InvalidParams.class)
+        .hasMessageContaining("couldn't be checked against (.*a){14} in time");
+    assertThat(java.time.Duration.ofNanos(System.nanoTime() - started))
+        .isLessThan(Runbook.PATTERN_BUDGET.plusSeconds(5));
+  }
+
   @Test
   void anAbsentOptionalTakesItsSpaceAlong() throws Exception {
     Runbook rb = compile(TestConfigs.runbook("compose-ps", "docker compose ps {service}", true,

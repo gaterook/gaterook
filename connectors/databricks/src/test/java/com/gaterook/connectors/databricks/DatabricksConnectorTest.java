@@ -121,8 +121,9 @@ class DatabricksConnectorTest {
     assertThat(databricks.manifest().icon()).isEqualTo("database");
     assertThat(databricks.manifest().tools()).extracting(ToolDefinition::name).containsExactly(
         "databricks_list_catalogs", "databricks_list_schemas", "databricks_list_tables", "databricks_describe_table",
-        "databricks_query", "databricks_execute");
-    ToolDefinition execute = databricks.manifest().tools().getLast();
+        "databricks_query", "databricks_execute",
+        "databricks_warehouse_action", "databricks_job_history", "databricks_job_status", "databricks_job_cancel");
+    ToolDefinition execute = databricks.manifest().tools().stream().filter(t -> t.name().equals("databricks_execute")).findFirst().orElseThrow();
     assertThat(execute.mutating()).isTrue();
     assertThat(execute.readOnlyModeAllowed()).isFalse();
     assertThat(execute.defaultMode()).isEqualTo(ToolDefinition.Mode.APPROVAL);
@@ -132,6 +133,31 @@ class DatabricksConnectorTest {
       assertThat(t.nature()).isEqualTo(ToolDefinition.Nature.READ);
       assertThat(t.defaultMode()).isEqualTo(ToolDefinition.Mode.READ_ONLY);
     });
+  }
+
+  @Test
+  void warehouseStateAndConnectionAreCheckedBeforeSendingTheApprovedAction() throws Exception {
+    String warehouse = "GET /api/2.0/sql/warehouses/" + WAREHOUSE;
+    String start = "POST /api/2.0/sql/warehouses/" + WAREHOUSE + "/start";
+    ToolCall call = call("databricks_warehouse_action", "{\"action\":\"start\"}");
+    ConnectionConfig cfg = config(Env.DEV);
+    dbx.on(warehouse, "{\"id\":\"" + WAREHOUSE + "\",\"state\":\"STOPPED\"}").on(start, "{}");
+    var approved = databricks.prepare(call, cfg, secrets, TestCtx.of()).preview();
+    assertThat(approved.text()).contains(WAREHOUSE, "/start");
+    assertThatThrownBy(() -> databricks.execute(call, cfg, secrets, TestCtx.of()))
+        .isInstanceOf(ConnectorException.class);
+    assertThatThrownBy(() -> databricks.execute(call, cfg, secrets, TestCtx.of().bypassed(approved.payload())))
+        .isInstanceOf(ConnectorException.class);
+    TestCtx ctx = TestCtx.of().approved(approved.payload());
+    dbx.on(warehouse, "{\"id\":\"" + WAREHOUSE + "\",\"state\":\"RUNNING\"}");
+    assertThatThrownBy(() -> databricks.execute(call, cfg, secrets, ctx)).isInstanceOf(ConnectorException.class);
+    dbx.on(warehouse, "{\"id\":\"other\",\"state\":\"STOPPED\"}");
+    assertThatThrownBy(() -> databricks.execute(call, cfg, secrets, ctx)).isInstanceOf(ConnectorException.class);
+    assertThat(dbx.to(start)).isEmpty();
+    dbx.on(warehouse, "{\"id\":\"" + WAREHOUSE + "\",\"state\":\"STOPPED\"}");
+    databricks.execute(call("databricks_warehouse_action", "{\"action\":\"stop\"}"), cfg, secrets, ctx);
+    assertThat(dbx.to(start)).hasSize(1);
+    assertThat(dbx.to("POST /api/2.0/sql/warehouses/" + WAREHOUSE + "/stop")).isEmpty();
   }
 
   @Test
@@ -157,7 +183,8 @@ class DatabricksConnectorTest {
     for (String read : List.of("SELECT * FROM orders", "SELECT * FROM main.sales.orders",
         "SELECT * FROM crm.customers", "SELECT * FROM audit_eu.trail.events", "WITH x AS (SELECT 1) SELECT * FROM x",
         "SELECT o.id FROM orders o JOIN main.crm.customers c ON o.c = c.id", "SHOW TABLES",
-        "DESCRIBE TABLE main.sales.orders", "SELECT main.sales.discount(price) FROM orders")) {
+        "DESCRIBE TABLE main.sales.orders", "SELECT main.sales.discount(price) FROM orders",
+        "DESCRIBE FUNCTION main.sales.discount", "DESCRIBE FUNCTION upper", "DESCRIBE VOLUME main.sales.exports")) {
       assertThat(classify("databricks_query", sql(read), lists()).kind()).as(read)
           .isEqualTo(Classification.Kind.READ);
     }
@@ -166,11 +193,17 @@ class DatabricksConnectorTest {
         "SELECT * FROM orders o JOIN main.crm.c x ON o.id = x.id, hr.salaries s",
         "SELECT * FROM orders, hr.salaries", "SELECT * FROM orders WHERE id IN (SELECT id FROM other.x.y)",
         "SELECT main.hr.raise(1)", "SHOW CATALOGS", "SHOW SCHEMAS", "SHOW TABLES IN hr", "SHOW SCHEMAS IN other",
-        "DESCRIBE TABLE main.hr.salaries", "DESCRIBE SCHEMA hr", "SELECT * FROM a.b.c.d")) {
+        "DESCRIBE TABLE main.hr.salaries", "DESCRIBE SCHEMA hr", "SELECT * FROM a.b.c.d",
+        "DESCRIBE FUNCTION main.hr.raise", "DESCRIBE FUNCTION EXTENDED other.sales.discount",
+        "DESCRIBE VOLUME main.hr.payslips", "SHOW TABLES IN CATALOG other", "SHOW TABLES IN SCHEMA other.sales",
+        "DESCRIBE FUNCTION main.hr.secret_fn", "DESCRIBE VOLUME other.sales.raw")) {
       Classification c = classify("databricks_query", sql(read), lists());
       assertThat(c.kind()).as(read).isEqualTo(Classification.Kind.DENY);
       assertThat(c.ruleId()).as(read).isEqualTo("dev.databricks.not-allowed");
     }
+    // A connection object of Unity Catalog names no catalog or schema: refused whatever the lists say.
+    assertThat(classify("databricks_query", sql("DESCRIBE CONNECTION ext_pg"), lists()).ruleId())
+        .isEqualTo("dev.databricks.forbidden");
     for (String change : List.of("INSERT INTO hr.t SELECT * FROM orders", "INSERT INTO orders SELECT * FROM hr.t",
         "ALTER TABLE sales.t RENAME TO hr.t", "CREATE TABLE sales.copy SHALLOW CLONE hr.salaries",
         "MERGE INTO sales.t USING hr.s ON t.id = s.id WHEN MATCHED THEN DELETE", "DROP SCHEMA hr",
@@ -625,4 +658,31 @@ class DatabricksConnectorTest {
         .endsWith("…‹300 bytes›");
     assertThat(Cells.cell(JSON.readTree("null"), "STRING", 100).isNull()).isTrue();
   }
+  @Test
+  void providerJobHistoryIsReservedForClientScopedTools() throws Exception {
+    String history = "SELECT * FROM `system`.`query`.`history`";
+    assertThat(classify("databricks_query", sql(history)).kind()).isEqualTo(Classification.Kind.DENY);
+    assertThat(classify("databricks_execute", sql("INSERT INTO audit " + history)).kind())
+        .isEqualTo(Classification.Kind.DENY);
+    assertThat(classify("databricks_query", sql("EXPLAIN " + history)).kind()).isEqualTo(Classification.Kind.DENY);
+    assertThat(classify("databricks_query", sql("SELECT * FROM main.query.history")).kind())
+        .isEqualTo(Classification.Kind.READ);
+    assertThat(classify("databricks_query", sql("SELECT * FROM system.information_schema.tables")).kind())
+        .isEqualTo(Classification.Kind.READ);
+    ConnectionConfig cfg = config(Env.DEV);
+    assertThat(classify("databricks_query", sql("TABLE history"), c -> c.put("catalog", "system")
+        .put("schema", "query")).kind()).isEqualTo(Classification.Kind.DENY);
+
+    ToolCall readCall = call("databricks_query", sql(history));
+    ToolCall writeCall = call("databricks_execute", sql("INSERT INTO audit " + history));
+    assertThatThrownBy(() -> databricks.execute(readCall, cfg, secrets, TestCtx.of()))
+        .isInstanceOfSatisfying(ConnectorException.class,
+            e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
+    TestCtx reviewed = TestCtx.of().approved(databricks.describeAction(writeCall, cfg).payload());
+    assertThatThrownBy(() -> databricks.execute(writeCall, cfg, secrets, reviewed))
+        .isInstanceOfSatisfying(ConnectorException.class,
+            e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
+    assertThat(dbx.requests).isEmpty();
+  }
+
 }

@@ -1,5 +1,6 @@
 package com.gaterook.connectors.s3;
 
+import com.gaterook.connectors.support.OutputSanitizer;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.regex.Pattern;
@@ -7,9 +8,10 @@ import software.amazon.awssdk.utils.http.SdkHttpUtils;
 
 /**
  * The names an agent gives the S3 tools, checked before anything is built: bucket names, object keys, prefixes,
- * version ids, user metadata and content types. Nothing an agent sends becomes a URL, a host or a header name of its
- * own: a bucket is a DNS-safe name (or one path segment), a key is percent-encoded byte by byte into the path, every
- * other value goes into the query string or a header the connector names.
+ * version ids, user metadata, object tags and content types. Nothing an agent sends becomes a URL, a host or a header
+ * name of its own: a bucket is a DNS-safe name (or one path segment), a key is percent-encoded byte by byte into the
+ * path or escaped into the XML of a request body, every other value goes into the query string or a header the
+ * connector names.
  *
  * <p>Keys whose path segments are {@code .} or {@code ..} (also before a {@code ;}) are refused, never normalized: a
  * server, a proxy or the HTTP client could resolve them to another object, and S3 itself signs the path as sent.
@@ -54,6 +56,19 @@ final class Names {
       + "|xml|md|markdown|rst|adoc|sql|ini|cfg|conf|toml|properties|html?|css|js|mjs|cjs|ts|tsx|jsx|py|java|kt|go|rb"
       + "|rs|c|h|cpp|hpp|cs|php|sh|bash|zsh|ps1|gradle|tf|hcl|graphql|proto|svg|srt|vtt|diff|patch)$");
   private static final Pattern CHARSET = Pattern.compile("(?i);\\s*charset=\"?([a-z0-9._:-]+)\"?");
+  /** User metadata and object tags whose name says they hold a secret: their values are masked. */
+  private static final Pattern SECRET_NAME = Pattern.compile("(?i)(secret|passw|pwd|token|credential|auth"
+      + "|signature|private|api[-_]?key|access[-_]?key|session|cookie|bearer)");
+  /**
+   * The characters of object tags that every AWS service takes: letters, digits, spaces and {@code + - = . _ : / @}.
+   * Only the plain space: other spaces look like it in an approval.
+   */
+  private static final Pattern TAG_TEXT = Pattern.compile("^[\\p{L}\\p{N} _.:/=+@-]*$");
+
+  /** S3's limits for the tags of one object; it counts UTF-16 code units, as {@link String#length()} does. */
+  static final int MAX_TAGS = 10;
+  static final int MAX_TAG_KEY = 128;
+  static final int MAX_TAG_VALUE = 256;
 
   private Names() {}
 
@@ -218,6 +233,64 @@ final class Names {
   /** Whether an object of this key holds keys, credentials, {@code .env} settings or Terraform state, by its name. */
   static boolean sensitive(String key) {
     return SENSITIVE_NAME.matcher(key).find();
+  }
+
+  /** Whether user metadata or a tag of this name holds a secret, such as {@code api-token} or {@code db-password}. */
+  static boolean secretName(String name) {
+    return SECRET_NAME.matcher(name).find();
+  }
+
+  /**
+   * Why {@code key} can't name a tag S3 keeps, or {@code null}: 1 to 128 characters of letters, digits, spaces and
+   * {@code + - = . _ : / @}, not starting with {@code aws:} (AWS's own) and without a space at either end.
+   */
+  static String tagKeyProblem(String key) {
+    if (key.isEmpty()) {
+      return "A tag key can't be empty";
+    }
+    if (key.length() > MAX_TAG_KEY) {
+      return "The tag key " + brief(key) + " is longer than " + MAX_TAG_KEY + " characters";
+    }
+    if (!TAG_TEXT.matcher(key).matches()) {
+      return "Tag keys are letters, digits, spaces and + - = . _ : / @; " + brief(key) + " isn't one";
+    }
+    if (key.regionMatches(true, 0, "aws:", 0, 4)) {
+      return "Tag keys that start with aws: belong to AWS";
+    }
+    if (!key.equals(key.strip())) {
+      return "The tag key " + brief(key) + " starts or ends with a space";
+    }
+    return null;
+  }
+
+  /** Why {@code value} can't be the value of the tag {@code key}, or {@code null}: up to 256 such characters. */
+  static String tagValueProblem(String key, String value) {
+    if (value.length() > MAX_TAG_VALUE) {
+      return "The value of the tag " + brief(key) + " is longer than " + MAX_TAG_VALUE + " characters";
+    }
+    if (!TAG_TEXT.matcher(value).matches()) {
+      return "Tag values are letters, digits, spaces and + - = . _ : / @; the value of " + brief(key) + " isn't";
+    }
+    if (!value.equals(value.strip())) {
+      return "The value of the tag " + brief(key) + " starts or ends with a space";
+    }
+    return null;
+  }
+
+  /**
+   * Why {@code key} can't be written into the XML of a request body, or {@code null}: XML 1.0 has no U+FFFE and U+FFFF
+   * (control characters and lone surrogates {@link #keyProblem} refuses already).
+   */
+  static String xmlProblem(String key) {
+    return key.indexOf(0xFFFE) >= 0 || key.indexOf(0xFFFF) >= 0 ? "The key has U+FFFE or U+FFFF, which XML can't "
+        + "carry: delete it with s3_delete_object" : null;
+  }
+
+  /** A name an agent or a server sent, for a message: cut to 40 characters, invisible ones made visible. */
+  static String brief(String name) {
+    String shown = name.codePointCount(0, name.length()) <= 40 ? name
+        : name.substring(0, name.offsetByCodePoints(0, 39)) + "…";
+    return OutputSanitizer.sanitize(shown);
   }
 
   /** A key as a URL path: every byte but unreserved characters and {@code /} percent-encoded, once. */

@@ -27,6 +27,9 @@ import java.util.List;
  * <p>A <b>change</b> runs in a read-write transaction with the same prelude and ends with COMMIT; any error before it
  * rolls back. A connection lost during COMMIT leaves the outcome unknown, and the call says so; it is never retried.
  *
+ * <p>A <b>plan</b> of {@code sql_explain} runs as a read, except where the dialect's EXPLAIN writes its plan (Oracle's
+ * plan table): then its transaction is read-write, and it too always ends with ROLLBACK.
+ *
  * <p>SQLite reads use connections that open the file read-only, changes connections of their own (the pool picks
  * them); its prelude turns {@code query_only} on for reads and starts the statement deadline that the driver's query
  * timeout doesn't enforce.
@@ -47,9 +50,14 @@ final class SqlExecutor {
     this.dialect = dialect;
   }
 
+  <T> T batch(SqlPools.Pool pool, ConnectionSettings settings, ExecContext ctx, String connection, boolean commit,
+      Work<T> work) throws ConnectorException {
+    return inTransaction(pool, settings, ctx, connection, false, commit, work);
+  }
+
   /** Work on a connection inside the call's transaction. */
   interface Work<T> {
-    T run(Connection c, ServerInfo server, long timeoutMs) throws SQLException;
+    T run(Connection c, ServerInfo server, long timeoutMs) throws SQLException, ConnectorException;
   }
 
   /**
@@ -89,6 +97,31 @@ final class SqlExecutor {
   <T> T explain(SqlPools.Pool pool, ConnectionSettings s, ExecContext ctx, String connection, Work<T> work)
       throws ConnectorException {
     return inTransaction(pool, s, ctx, connection, !dialect.explainNeedsWrite(), false, work);
+  }
+
+  /**
+   * The plan of one admitted read ({@code sql_explain}): READ ONLY, as {@code sql_query} runs it, or read-write where
+   * the dialect's EXPLAIN writes its plan ({@link SqlDialect#planWrites}, Oracle's plan table); either way it ends
+   * with ROLLBACK.
+   */
+  <T> T plan(SqlPools.Pool pool, ConnectionSettings s, ExecContext ctx, String connection, Work<T> work)
+      throws ConnectorException {
+    return inTransaction(pool, s, ctx, connection, !dialect.planWrites(), false, work);
+  }
+
+  /** Statements of a plan: each with the call's timeout and cancellation, as {@link #statement} makes them. */
+  SqlPlans.Statements statements(ExecContext ctx, long timeoutMs) {
+    return new SqlPlans.Statements() {
+      @Override
+      public Statement plain(Connection c) throws SQLException {
+        return statement(c, ctx, timeoutMs, BoundSql.plain(""));
+      }
+
+      @Override
+      public PreparedStatement prepared(Connection c, String sql) throws SQLException {
+        return (PreparedStatement) statement(c, ctx, timeoutMs, BoundSql.template(sql, List.of()));
+      }
+    };
   }
 
   private <T> T inTransaction(SqlPools.Pool pool, ConnectionSettings s, ExecContext ctx, String connection,
@@ -222,9 +255,26 @@ final class SqlExecutor {
   }
 
   /** Runs a read and reads its rows within the call's limits. */
-  ResultReader.Read query(Connection c, ExecContext ctx, long timeoutMs, BoundSql bound, int limit)
-      throws SQLException {
-    try (Statement st = statement(c, ctx, timeoutMs, bound)) {
+  ResultReader.Read query(Connection c, ExecContext ctx, long timeoutMs, BoundSql bound, int limit,
+      SqlActivity activity, SqlActivity.Owner owner) throws SQLException {
+    Runnable cancelSqlite = owner != null && dialect.syntax() == SqlSyntax.SQLITE
+        ? SqliteDialect.trackRead(c, Math.min(timeoutMs, ctx.remaining().toMillis())) : null;
+    try (Statement st = statement(c, ctx, timeoutMs, bound);
+         var tracked = activity.start(owner, ctx.callId(), owner == null ? null : SqlActivity.session(c, dialect.syntax()), () -> {
+           if (cancelSqlite != null) {
+             cancelSqlite.run();
+             st.cancel();
+             return;
+           }
+           try {
+             // PostgreSQL targets the backend using its private cancellation key. MySQL KILL addresses a reusable
+             // session number; disconnect the exact borrowed socket instead. A disconnect can take time to reach SQL.
+             if (!dialect.mysql()) st.cancel();
+           } finally {
+             // A request before execute() starts must prevent the read as well. The socket cannot return to the pool.
+             c.abort(Runnable::run);
+           }
+         })) {
       st.setMaxRows(limit + 1);
       // PostgreSQL: a cursor (autoCommit is off) of batches small enough for its result buffer
       // (PostgresDialect.RESULT_BUFFER); MySQL: rows streamed one by one, not buffered whole.

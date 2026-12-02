@@ -510,7 +510,7 @@ public class SlackChannel implements ChatChannel, DisposableBean {
     ApprovalNotice n = notices.of(a);
     Outcomes.Outcome outcome = Outcomes.of(a, durationMs, zone);
     Eligibility.Verdict verdict = rules.verdict(Eligibility.Channel.SLACK, n, fits(n), false, false);
-    String text = notices.mask(outcome.text(), a.env());
+    String text = notices.mask(outcome.text(), a);
     for (DeliveryStore.Delivery d : sent) {
       if (d.externalRef() == null) {
         continue;

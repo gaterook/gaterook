@@ -75,6 +75,17 @@ public final class HostExecContext implements ExecContext {
   }
 
   @Override
+  public Optional<String> callerScope() {
+    if (!spec.coreServices()) {
+      return Optional.empty();
+    }
+    ObjectNode params = GppJson.object().put("callToken", spec.callToken());
+    JsonNode result = await(peer.request(Gpp.CALLER_SCOPE, params));
+    JsonNode scope = result == null ? null : result.get("scope");
+    return scope != null && scope.isString() ? Optional.of(scope.asString()) : Optional.empty();
+  }
+
+  @Override
   public String traceId() {
     return spec.traceId();
   }
@@ -259,11 +270,31 @@ public final class HostExecContext implements ExecContext {
     };
   }
 
+  /**
+   * The most characters of a value to mask that are sent: as many as fit one frame whatever they are (six bytes each
+   * at most). The core masks no value nearly as long (a derived credential is short).
+   */
+  static final int MAX_TAINT_CHARS = Gpp.MAX_FRAME_BYTES / 8;
+
   /** Tells the core about a credential the plugin derived itself; ordered before the call's answer. */
   @Override
   public void taint(CharSequence value) {
     if (value != null && value.length() > 0) {
-      peer.notify(Gpp.TAINT_ADD, Messages.taint(spec.callToken(), value.toString()));
+      peer.notify(Gpp.TAINT_ADD, Messages.taint(spec.callToken(), sendable(value)));
     }
+  }
+
+  /**
+   * A value to mask as it crosses. A frame over the limit isn't sent, and the core would then return the call's
+   * answer without ever hearing of the value. So of a value that may not fit a frame the start is sent: that is
+   * over what the core masks too, and the core withholds the answer, as it does for the whole value.
+   */
+  private static String sendable(CharSequence value) {
+    if (value.length() <= MAX_TAINT_CHARS) {
+      return value.toString();
+    }
+    // Never half of a surrogate pair: the frame couldn't be written.
+    int end = Character.isHighSurrogate(value.charAt(MAX_TAINT_CHARS - 1)) ? MAX_TAINT_CHARS - 1 : MAX_TAINT_CHARS;
+    return value.subSequence(0, end).toString();
   }
 }

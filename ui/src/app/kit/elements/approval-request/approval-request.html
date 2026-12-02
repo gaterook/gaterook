@@ -54,9 +54,18 @@
         </div>
       </div>
     }
+    @if (repeatedKeys(); as k) {
+      <div class="gw-alert gw-alert--warning gw-alert--compact" [id]="uid + '-keys'">
+        <svg lucideIcon="triangle-alert" class="gw-icon gw-alert__icon"></svg>
+        <div class="gw-alert__content">
+          <p class="gw-alert__title">{{ k.title }}</p>
+          <p class="gw-alert__body">@for (p of k.body; track $index) {@if (p.mono) {<span class="gw-mono">{{ p.text }}</span>} @else {{{ p.text }}}}</p>
+        </div>
+      </div>
+    }
     @if (action(); as a) {
       @if (a.diff; as d) {
-        <gw-diff [diff]="d" [segments]="a.segments" [filename]="filename()" [summary]="diffSummary()" [regionLabel]="regionLabel()" [describedBy]="hidden() ? uid + '-warning' : null" wrap />
+        <gw-diff [diff]="d" [segments]="a.segments" [filename]="filename()" [summary]="diffSummary()" [regionLabel]="regionLabel()" [describedBy]="actionWarnings()" wrap />
       } @else {
         <gw-code-block
           wrap
@@ -69,7 +78,7 @@
           [filename]="filename()"
           [copyLabel]="noun().toLowerCase() + ' for ' + target()"
           [regionLabel]="regionLabel()"
-          [describedBy]="hidden() ? uid + '-warning' : null"
+          [describedBy]="actionWarnings()"
           [id]="uid + '-code'"
         />
       }

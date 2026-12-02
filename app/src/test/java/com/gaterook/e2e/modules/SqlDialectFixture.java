@@ -1,7 +1,10 @@
 package com.gaterook.e2e.modules;
 
+import static org.assertj.core.api.Assertions.assertThat;
+
 import com.gaterook.e2e.TestServices;
 import com.gaterook.e2e.platform.CoreProcess;
+import java.util.Map;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
@@ -26,6 +29,36 @@ record SqlDialectFixture(String moduleId, String type, String typeName, String s
   static SqlDialectFixture sqlServer() {
     return new SqlDialectFixture("sql-sqlserver", "sqlserver", "SQL Server", "SELECT 41 + 1 AS n",
         "SELECT 41 + :n AS n", "id INT PRIMARY KEY, owner NVARCHAR(40)");
+  }
+
+  int toolCount(BuiltModule module) throws Exception {
+    if (module.atLeast("2.0.2")) {
+      return 10;
+    }
+    return module.locallyDeclares(type, "sql_explain") ? 7 : 4;
+  }
+
+  static void assertToolModes(Map<String, String> modes, int count) {
+    assertThat(modes).containsEntry("sql_query", "READ_ONLY").containsEntry("sql_execute", "APPROVAL")
+        .containsEntry("sql_list_schemas", "READ_ONLY").containsEntry("sql_describe_table", "READ_ONLY").hasSize(count);
+    if (count >= 7) {
+      assertThat(modes).containsEntry("sql_explain", "READ_ONLY").containsEntry("sql_list_objects", "READ_ONLY")
+          .containsEntry("sql_describe_object", "READ_ONLY");
+    }
+    if (count == 10) {
+      assertThat(modes).containsEntry("sql_activity", "READ_ONLY").containsEntry("sql_top_queries", "READ_ONLY")
+          .containsEntry("sql_cancel_query", "APPROVAL");
+    }
+  }
+
+  static void assertActivity(CoreClient api) throws Exception {
+    var sharedToken = api.call(20, "sql_activity", "{\"connection\":\"db-dev\"}");
+    assertThat(sharedToken.at("/result/isError").asBoolean()).as(sharedToken.toString()).isTrue();
+    assertThat(sharedToken.at("/result/content/0/text").asString()).contains("no verified client scope");
+    var playground = api.json(api.admin("POST", "/api/playground/call", """
+        {"endpoint":"db","tool":"sql_activity","arguments":{"connection":"db-dev"}}"""), 200);
+    assertThat(playground.path("isError").asBoolean(true)).as(playground.toString()).isFalse();
+    assertThat(playground.at("/structured/queries").isArray()).isTrue();
   }
 
   /** The statement that makes the table {@code name}. */

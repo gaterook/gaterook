@@ -5,10 +5,12 @@ import com.gaterook.connectors.support.TrustStores;
 import com.gaterook.connectors.support.egress.HostResolver;
 import com.gaterook.core.secrets.store.SecretJson;
 import com.gaterook.core.secrets.store.StoreAddress;
+import com.gaterook.core.secrets.store.StoreBody;
 import com.gaterook.core.secrets.store.StoreCall;
 import com.gaterook.core.secrets.store.StoreException;
 import java.io.IOException;
 import java.net.ConnectException;
+import java.net.Proxy;
 import java.net.ProxySelector;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -31,10 +33,17 @@ import tools.jackson.databind.JsonNode;
  * The HTTP side of a Vault/OpenBao store (report 12 §6, §7.5): {@code java.net.http}, no redirects (a 307 from a
  * standby would carry the token to another host), no proxy unless the store says so, the store's own CA, the headers
  * {@code X-Vault-Request} and {@code X-Vault-Namespace}. Before each request, what the store's name resolves to is
- * judged ({@link StoreAddress#checkResolved}). Bodies are byte arrays the caller zeroes; error texts come from Vault's
- * {@code errors} list, which names paths, never values.
+ * judged ({@link StoreAddress#checkResolved}), and a name without an answer is refused unless the store's proxy
+ * carries the request. Bodies are byte arrays the caller zeroes, read up to {@link #MAX_BODY}; error texts come from
+ * Vault's {@code errors} list, which names paths, never values.
  */
 final class VaultHttp implements AutoCloseable {
+
+  /**
+   * The most of an answer read: four times what Vault's integrated storage keeps in one entry by default (1 MiB;
+   * Consul keeps 512 KiB), and far more than the lists, logins and certificates GateRook asks for.
+   */
+  static final int MAX_BODY = 4 << 20;
 
   /** One answer; {@link #close()} zeroes the body. */
   record Response(int status, byte[] body) implements AutoCloseable {
@@ -63,6 +72,8 @@ final class VaultHttp implements AutoCloseable {
   private final VaultSettings settings;
   private final Set<Integer> corePorts;
   private final HostResolver resolver;
+  /** The system's proxies when the store uses them; {@code null} when the client always connects by itself. */
+  private final ProxySelector proxies;
   private final HttpClient client;
 
   /**
@@ -70,14 +81,20 @@ final class VaultHttp implements AutoCloseable {
    * @param resolver  resolves the store's name for that check; tests substitute it
    */
   VaultHttp(VaultSettings settings, Set<Integer> corePorts, HostResolver resolver) {
+    this(settings, corePorts, resolver, ProxySelector.getDefault());
+  }
+
+  /** @param systemProxies the system's proxies, asked only when the store's settings say so; tests substitute them */
+  VaultHttp(VaultSettings settings, Set<Integer> corePorts, HostResolver resolver, ProxySelector systemProxies) {
     this.settings = settings;
     this.corePorts = Set.copyOf(corePorts);
     this.resolver = resolver;
+    this.proxies = settings.useSystemProxy() ? systemProxies : null;
     HttpClient.Builder b = HttpClient.newBuilder()
         .followRedirects(HttpClient.Redirect.NEVER)
         .version(HttpClient.Version.HTTP_1_1)
         .connectTimeout(Duration.ofSeconds(5))
-        .proxy(settings.useSystemProxy() ? ProxySelector.getDefault() : HttpClient.Builder.NO_PROXY);
+        .proxy(proxies != null ? proxies : HttpClient.Builder.NO_PROXY);
     if (settings.caCert() != null) {
       try {
         b.sslContext(TrustStores.sslContext(TrustStores.of(Pem.certificates(settings.caCert()), false)));
@@ -93,12 +110,13 @@ final class VaultHttp implements AutoCloseable {
    * long as the request).
    *
    * @param body JSON or {@code null}; the caller zeroes it
-   * @throws StoreException {@code UNAVAILABLE} when Vault can't be reached or answers from a standby node,
-   *                        {@code INVALID} when the store's name resolves to an address the core never reaches
+   * @throws StoreException {@code UNAVAILABLE} when Vault can't be reached, its name doesn't resolve, it answers from
+   *                        a standby node or with more than {@link #MAX_BODY}, {@code INVALID} when the store's name
+   *                        resolves to an address the core never reaches
    */
   Response send(String method, String path, byte[] body, char[] token, StoreCall call) {
-    StoreAddress.checkResolved(settings.address(), corePorts, resolver);
     URI uri = URI.create(settings.address() + "/v1/" + path);
+    StoreAddress.checkResolved(settings.address(), corePorts, resolver, viaProxy(uri));
     HttpRequest.Builder r = HttpRequest.newBuilder(uri).timeout(call.requestTimeout())
         .header("X-Vault-Request", "true")
         .header("Accept", "application/json");
@@ -116,7 +134,7 @@ final class VaultHttp implements AutoCloseable {
     }
     HttpResponse<byte[]> response;
     try {
-      var pending = client.sendAsync(r.build(), HttpResponse.BodyHandlers.ofByteArray());
+      var pending = client.sendAsync(r.build(), StoreBody.upTo(MAX_BODY));
       try {
         // HttpRequest's timer ends when headers arrive; bound receipt of the complete body as well.
         response = pending.get(call.requestTimeout().toNanos(), TimeUnit.NANOSECONDS);
@@ -142,6 +160,10 @@ final class VaultHttp implements AutoCloseable {
       throw StoreException.unavailable("The TLS handshake with Vault at " + settings.address() + " failed: "
           + e.getMessage() + ". Add the CA certificate of Vault to the store.", e);
     } catch (IOException e) {
+      if (StoreBody.tooLarge(e)) {
+        throw StoreException.unavailable("Vault at " + settings.address() + " answered with more than "
+            + MAX_BODY / (1 << 20) + " MB.", e);
+      }
       throw StoreException.unavailable("Vault at " + settings.address() + " can't be reached: " + e.getMessage(), e);
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
@@ -154,6 +176,18 @@ final class VaultHttp implements AutoCloseable {
           + "balancer.", null);
     }
     return new Response(status, response.body() == null ? new byte[0] : response.body());
+  }
+
+  /**
+   * Whether the client hands {@code uri} to a proxy, by the client's own rule: the first proxy the system names, when
+   * it is an HTTP proxy. The proxy then resolves the store's name; otherwise the client asks this computer's resolver.
+   */
+  private boolean viaProxy(URI uri) {
+    if (proxies == null) {
+      return false;
+    }
+    List<Proxy> chosen = proxies.select(uri);
+    return chosen != null && !chosen.isEmpty() && chosen.getFirst().type() == Proxy.Type.HTTP;
   }
 
   @Override

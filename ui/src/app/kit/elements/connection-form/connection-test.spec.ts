@@ -2,7 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import { TestOutcome } from '../../../core/api/connections.api';
 import { DesktopBridge } from '../../../core/desktop/desktop-bridge';
 import { provideKitIcons } from '../../icons';
-import { GwConnectionTest, usesGoogleAdc } from './connection-test';
+import { GwConnectionTest, testFailureTitle, usesGoogleAdc } from './connection-test';
 
 const FAILED: TestOutcome = {
   ok: false, latencyMs: 1, serverVersion: null, identity: null, permissions: null,
@@ -202,5 +202,18 @@ describe('connection test: write warning', () => {
       field: '/credentials/user', text: 'This user can write. Fine for dev: every write still waits for approval.', snippet: null }] });
     expect(w.title).toBe('This user can write');
     expect(w.action).toBe('Change user rw');
+  });
+});
+
+describe('connection test: SSH tunnel to a server in Docker', () => {
+  const failed = (code: string): TestOutcome => ({ ...FAILED, error: { code, message: 'm', technical: null } });
+
+  it('names what Docker on the SSH server said instead of the generic failure', () => {
+    expect(testFailureTitle(failed('ssh-tunnel.docker-access'), null)).toBe("GateRook couldn't ask Docker on the SSH server");
+    expect(testFailureTitle(failed('ssh-tunnel.docker-network'), null)).toBe('Check the Docker network');
+    expect(testFailureTitle(failed('ssh-tunnel.docker-name'), 'db:5432')).toBe('No running container answers to that name');
+    expect(testFailureTitle(failed('ssh-tunnel.docker-ambiguous'), null)).toBe('Several containers answer to that name');
+    expect(testFailureTitle(failed('ssh-tunnel.docker-address'), null)).toBe('The container has no address in that network');
+    expect(testFailureTitle(failed('ssh-tunnel.docker-api'), null)).toBe("Docker's answer couldn't be read");
   });
 });

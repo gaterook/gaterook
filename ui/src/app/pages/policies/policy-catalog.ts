@@ -154,8 +154,13 @@ const K8S_VERBS: Readonly<Record<string, string>> = {
   list: 'list',
   describe: 'describe',
   logs: 'logs',
+  top: 'top',
   'rollout-restart': 'rollout restart',
+  'rollout-undo': 'rollout undo',
+  scale: 'scale',
   apply: 'apply',
+  delete: 'delete',
+  exec: 'exec',
 };
 
 /** The verbs of the Kubernetes section as the kit writes them: `rollout-restart` → "rollout restart". */
@@ -163,7 +168,7 @@ export function verbLabel(v: JsonValue): string {
   return typeof v === 'string' ? (K8S_VERBS[v] ?? v) : String(v);
 }
 
-export const MUTATING_VERBS: readonly string[] = ['rollout-restart', 'apply'];
+export const MUTATING_VERBS: readonly string[] = ['rollout-restart', 'rollout-undo', 'scale', 'apply', 'delete', 'exec'];
 
 function k8sVerb(text: string, ks: KeySchema): { value: JsonValue } | { error: string } {
   const v = text.trim().toLowerCase().replace(/\s+/g, '-');
@@ -190,12 +195,13 @@ export const CONNECTOR_SECTIONS: Readonly<Record<string, SectionSpec>> = {
   k8s: { types: ['kubernetes'], icon: 'ship-wheel', noun: 'Kubernetes' },
   cloud: { types: ['aws', 'gcp', 'azure'], icon: 'cloud', noun: 'cloud' },
   http: { types: ['http'], icon: 'globe', noun: 'HTTP' },
+  alertmanager: { types: ['alertmanager'], icon: 'bell-ring', noun: 'Alertmanager' },
   logs: { types: ['gcp-logging', 'cloudwatch', 'azure-monitor', 'loki', 'logs', 'ssh-logs', 'gcp'], icon: 'scroll-text', noun: 'logs' },
 };
 export const CORE_SECTIONS: readonly string[] = ['masking', 'limits', 'approvals'];
 
 /** The connector type order of the catalog (Databases, Remote access, Logs, Kubernetes, Cloud, HTTP and MCP). */
-const TYPE_ORDER = ['postgres', 'mysql', 'oracle', 'sqlserver', 'sqlite', 'spanner', 'mongodb', 'redis', 'dynamodb', 'bigquery', 'snowflake', 'redshift', 'databricks', 'trino', 'athena', 'firestore', 'firebase-rtdb', 'cosmosdb', 'cassandra', 'neo4j', 'prometheus', 'influxdb', 'pinecone', 'qdrant', 'milvus', 'weaviate', 'chroma', 'opensearch', 'elasticsearch', 'algolia', 'meilisearch', 'typesense', 'azure-ai-search', 'ssh', 'ssh-logs', 'gcp-logging', 'cloudwatch', 'azure-monitor', 'loki', 'logs', 'kubernetes', 'gcp', 'aws', 'azure', 'cloudflare', 's3', 'http', 'mcp-server'];
+const TYPE_ORDER = ['postgres', 'mysql', 'oracle', 'sqlserver', 'sqlite', 'spanner', 'mongodb', 'redis', 'dynamodb', 'bigquery', 'snowflake', 'redshift', 'databricks', 'trino', 'athena', 'firestore', 'firebase-rtdb', 'cosmosdb', 'cassandra', 'neo4j', 'prometheus', 'alertmanager', 'influxdb', 'pinecone', 'qdrant', 'milvus', 'weaviate', 'chroma', 'opensearch', 'elasticsearch', 'algolia', 'meilisearch', 'typesense', 'azure-ai-search', 'ssh', 'ssh-logs', 'gcp-logging', 'cloudwatch', 'azure-monitor', 'loki', 'logs', 'kubernetes', 'gcp', 'aws', 'azure', 'cloudflare', 's3', 'http', 'mcp-server'];
 
 export function typeRank(type: string): number {
   const i = TYPE_ORDER.indexOf(type);
@@ -285,8 +291,8 @@ export const FIELDS: Readonly<Record<string, FieldSpec>> = {
     words: { on: 'allowed', off: 'not allowed' },
     describe: (x) =>
       x.env === 'prod'
-        ? [t('Set on prod only, never inherited; on by default. Changing it asks you to confirm. Commands need approval unless ssh_exec uses Bypass.')]
-        : [t('A separate permission, on by default and never inherited. Commands need approval unless ssh_exec uses Bypass.')],
+        ? [t('Set on prod only, never inherited; on by default. Changing it asks you to confirm. It also covers '), c('ssh_docker_action'), t(' and '), c('ssh_write_file'), t('; their calls need approval unless their tool uses Bypass.')]
+        : [t('A separate permission, on by default and never inherited. It also covers '), c('ssh_docker_action'), t(' and '), c('ssh_write_file'), t('; their calls need approval unless their tool uses Bypass.')],
   },
   'ssh.commandTimeoutSeconds': { label: 'Command timeout', noun: 'command timeout', describe: () => [t('The session is closed after this.')] },
   'ssh.maxOutputKb': { label: 'Max output', noun: 'max output', describe: () => [t('Longer output is cut from the start.')] },
@@ -301,13 +307,13 @@ export const FIELDS: Readonly<Record<string, FieldSpec>> = {
   'k8s.verbs': {
     label: 'Allowed verbs',
     noun: 'allowed verbs',
-    describe: () => [c('rollout restart'), t(' and '), c('apply'), t(' change the cluster and need approval unless their tool uses Bypass. '), c('delete'), t(', '), c('scale'), t(' and '), c('exec'), t(' are denied.')],
+    describe: () => [c('rollout restart'), t(', '), c('rollout undo'), t(', '), c('scale'), t(', '), c('apply'), t(' and '), c('delete'), t(' change the cluster. '), c('exec'), t(' runs a command in a container and can read its mounted Secrets. Each call needs approval unless its tool uses Bypass.')],
     tags: {
       list: (env) => `Allowed verbs on ${env}`,
       remove: (v, env) => `Remove verb ${v} on ${env}`,
       add: (env) => `Add verb on ${env}`,
       placeholder: () => 'Add a verb, for example describe',
-      empty: () => [t('None: no verb is left out. '), c('delete'), t(', '), c('scale'), t(' and '), c('exec'), t(' stay denied.')],
+      empty: () => [t('None: no verb is left out.')],
       parse: k8sVerb,
       label: verbLabel,
       approval: (v) => typeof v === 'string' && MUTATING_VERBS.includes(v),

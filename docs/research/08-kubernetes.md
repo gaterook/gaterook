@@ -95,7 +95,7 @@ The connector marks objects/events/logs as private and untrusted data. Apply is 
 
 Support explicit server/token, encrypted pasted kubeconfig, or an explicitly selected kubeconfig file. Treat the whole pasted kubeconfig as secret because it can contain keys, bearer values, and refresh tokens. Extract only safe context metadata for selection.
 
-File mode can resolve certificate/key paths relative to that file. Pasted mode must require inline data instead of reading arbitrary referenced paths. Pin the selected server and CA fingerprint during Test connection; a changed file must not silently move a dev connection to a different cluster.
+File mode can resolve certificate/key paths relative to that file. Nothing shows or pins those paths to the person, and a kubeconfig file can come from anywhere, so file mode reads only regular files in the kubeconfig's own folder or, for certificates and keys, under the person's home folder (where minikube keeps them), judged by their real path so that neither `..` nor a symbolic link leads elsewhere. A token file is sent to the API server: it must sit with the kubeconfig and hold one bearer token (one line of token characters, at most 16 KB), and a kubeconfig that lies in the home folder itself, where every file of the person is with it, names none. Pasted mode must require inline data instead of reading arbitrary referenced paths. Pin the selected server and CA fingerprint during Test connection; a changed file must not silently move a dev connection to a different cluster.
 
 Map the chosen context into `ConfigBuilder(Config.empty())`. Do not use a merge helper that executes credential plugins during parsing. Reject unsupported auth providers and choose RSA/EC key handling explicitly, including PKCS#8 detection.
 

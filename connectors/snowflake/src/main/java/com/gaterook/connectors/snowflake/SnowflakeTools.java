@@ -14,8 +14,10 @@ import java.util.List;
  */
 final class SnowflakeTools {
 
+  static final String LIST_DATABASES = "snowflake_list_databases";
   static final String LIST_SCHEMAS = "snowflake_list_schemas";
   static final String DESCRIBE_TABLE = "snowflake_describe_table";
+  static final String EXPLAIN = "snowflake_explain";
   static final String QUERY = "snowflake_query";
   static final String EXECUTE = "snowflake_execute";
 
@@ -23,12 +25,20 @@ final class SnowflakeTools {
 
   static List<ToolDefinition> definitions(SchemaResources schemas) {
     return List.of(
+        read(schemas, LIST_DATABASES, "List Snowflake databases",
+            "Databases the role sees, with their kind, owner and retention, and optionally the warehouses it may use "
+                + "with their state and size. SHOW only: needs no running warehouse. With a table list, only the "
+                + "databases it names.", ResultShape.JSON),
         read(schemas, LIST_SCHEMAS, "List Snowflake schemas and tables",
             "Schemas and tables agents may use in one database, with row counts and sizes, from its "
                 + "INFORMATION_SCHEMA.", ResultShape.JSON),
         read(schemas, DESCRIBE_TABLE, "Describe a Snowflake table",
             "Columns, types, nullability, defaults and comments of one table or view, with its row count and size.",
             ResultShape.JSON),
+        read(schemas, EXPLAIN, "Explain a Snowflake query",
+            "Snowflake's plan of one SELECT (EXPLAIN USING JSON): operations, tables, partitions total and assigned "
+                + "and bytes assigned, as a summary with the plan itself. Compiled, not run: no warehouse time. The "
+                + "same checks as snowflake_query.", ResultShape.JSON),
         read(schemas, QUERY, "Run a read-only Snowflake query",
             "One SELECT, WITH … SELECT, SHOW or DESCRIBE. Snowflake plans a SELECT first, and one whose plan changes "
                 + "data is refused. Rows are capped by the endpoint.", ResultShape.TABLE),

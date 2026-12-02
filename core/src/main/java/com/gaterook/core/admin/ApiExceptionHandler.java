@@ -57,7 +57,7 @@ class ApiExceptionHandler {
         : new ApiProblem("about:blank", e.title(), e.getMessage(), e.field(), e.errors().stream()
             .map(error -> new ApiProblem.FieldError(error.field(), error.message())).toList());
     return ResponseEntity.status(status).contentType(PROBLEM)
-        .body(e.confirm() == null ? body : body.withConfirm(e.confirm()));
+        .body(new ApiProblem(e.type(), body.title(), body.detail(), body.field(), body.errors(), e.confirm()));
   }
 
   @ExceptionHandler(ApiRequestException.class)

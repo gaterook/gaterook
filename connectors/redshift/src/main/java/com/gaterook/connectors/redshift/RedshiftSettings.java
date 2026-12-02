@@ -176,6 +176,19 @@ record RedshiftSettings(String region, Kind kind, String cluster, String workgro
   static final List<String> STATEMENT_ACTIONS = List.of("redshift-data:DescribeStatement",
       "redshift-data:GetStatementResult", "redshift-data:CancelStatement", "redshift-data:ListStatements");
 
+  /** Assume only the action needed on statements owned by these credentials. */
+  String jobPolicy(String action) {
+    if (!generatedPolicy) {
+      return null;
+    }
+    ObjectNode policy = JsonNodeFactory.instance.objectNode().put("Version", "2012-10-17");
+    ObjectNode owned = statement(List.of(action), List.of("*"));
+    owned.putObject("Condition").putObject("StringEquals").put("redshift-data:statement-owner-iam-userid",
+        "${aws:userid}");
+    policy.putArray("Statement").add(owned);
+    return json(policy);
+  }
+
   /** The session policy of reads (metadata, read batches and plans), or {@code null} without one. */
   String readPolicy() {
     return generatedPolicy ? policy(READ_ACTIONS) : null;

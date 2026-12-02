@@ -81,11 +81,6 @@ public final class KeysetLoader implements BeforeMigrations {
     return fileKey;
   }
 
-  /** Switches OS protection on ({@code key} 32 bytes) or off ({@code null}); the caller rewrites the file. */
-  public void fileKey(byte[] key) throws GeneralSecurityException {
-    this.fileKey = key == null ? null : new AesGcmJce(key);
-  }
-
   /**
    * {@code keychain}, {@code dpapi}, {@code libsecret}, {@code kwallet}, {@code off} or {@code unavailable}: what
    * protects the key file on this system (report 12 §6, Electron {@code getSelectedStorageBackend}).

@@ -238,10 +238,69 @@ record Runbook(String name, String description, boolean readOnly, String command
         if (!p.allowLeadingDash() && s.startsWith("-")) {
           throw new InvalidParams(p.name() + " can't start with -: it would reach the command as an option");
         }
-        if (!p.pattern().matcher(s).matches()) {
+        boolean matches;
+        try {
+          matches = p.pattern().matcher(new Timed(s, System.nanoTime() + PATTERN_BUDGET.toNanos())).matches();
+        } catch (PatternTooSlow e) {
+          throw new InvalidParams(p.name() + " couldn't be checked against " + p.pattern().pattern() + " in time: "
+              + "the pattern tries too many ways to match. Its author gives the runbook a simpler one.");
+        }
+        if (!matches) {
           throw new InvalidParams(p.name() + " must match " + p.pattern().pattern());
         }
       }
+    }
+  }
+
+  /**
+   * How long one value may take against its parameter's pattern. The pattern is its author's and backtracks
+   * ({@code java.util.regex}); the value is an agent's, at most 256 characters, which is enough for a pattern that
+   * repeats a group with many ways to match ({@code (.*a){14}}) to run for hours on the thread that classifies the
+   * call.
+   */
+  static final java.time.Duration PATTERN_BUDGET = java.time.Duration.ofMillis(200);
+
+  /** A value's pattern ran past {@link #PATTERN_BUDGET}. */
+  private static final class PatternTooSlow extends RuntimeException {
+    private static final long serialVersionUID = 1L;
+
+    PatternTooSlow() {
+      super(null, null, false, false);
+    }
+  }
+
+  /** The value as the matcher reads it: every few hundred characters read, the deadline is looked at. */
+  private static final class Timed implements CharSequence {
+    private final CharSequence text;
+    private final long deadline;
+    private int reads;
+
+    Timed(CharSequence text, long deadline) {
+      this.text = text;
+      this.deadline = deadline;
+    }
+
+    @Override
+    public char charAt(int index) {
+      if ((++reads & 0x3FF) == 0 && System.nanoTime() > deadline) {
+        throw new PatternTooSlow();
+      }
+      return text.charAt(index);
+    }
+
+    @Override
+    public int length() {
+      return text.length();
+    }
+
+    @Override
+    public CharSequence subSequence(int start, int end) {
+      return new Timed(text.subSequence(start, end), deadline);
+    }
+
+    @Override
+    public String toString() {
+      return text.toString();
     }
   }
 

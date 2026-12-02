@@ -1,5 +1,5 @@
 import { DEMO_POLICY_SECTIONS, DEMO_TOOL_GROUPS, DEMO_TOOL_GROUPS_EXTERNAL } from '../../../dev/fixtures-tools';
-import { bulkHints, inherited, limitFields, matches, modeCounts, modeNote, overrideCount, overridden, toolCount, unattended, withUnit } from './tool-policy-view';
+import { bulkHints, inherited, limitFields, matches, modeCounts, modeNote, overrideCount, overridden, sharedNote, shownMode, toolCount, unattended, withUnit } from './tool-policy-view';
 
 const tools = DEMO_TOOL_GROUPS.flatMap((g) => g.group.tools);
 const tool = (name: string) => tools.find((t) => t.name === name)!;
@@ -112,5 +112,37 @@ describe('tool-policy-list view', () => {
     expect(inherited(httpSize, { ...sections, limits: { maxResponseKb: 2048 } })).toBe(1024);
     expect(inherited(httpSize, { limits: { maxResponseKb: 512 } })).toBe(512);
     expect(inherited(limitFields('opensearch')[1], sections)).toBe(256);
+  });
+});
+
+describe('a teammate\'s tools in the tool-policy-list view', () => {
+  const mine = tool('sql_query');
+  const theirs = (mode: 'OFF' | 'READ_ONLY' | 'APPROVAL' | 'BYPASS', forward: 'READ_ONLY' | 'BYPASS' | null = 'BYPASS') =>
+    ({ ...mine, declaredBy: 'priya-stage', shared: true, mode, storedMode: mode, forward });
+
+  it('shows Forward for whichever mode stores it, and a tool\'s own mode otherwise', () => {
+    expect(shownMode(theirs('READ_ONLY', 'READ_ONLY'))).toBe('FORWARD');
+    expect(shownMode(theirs('BYPASS'))).toBe('FORWARD');
+    expect(shownMode(theirs('APPROVAL'))).toBe('APPROVAL');
+    expect(shownMode(theirs('OFF'))).toBe('OFF');
+    expect(shownMode({ ...mine, mode: 'BYPASS' })).toBe('BYPASS');
+    expect(shownMode({ ...mine, mode: 'READ_ONLY' })).toBe('READ_ONLY');
+  });
+
+  it('counts forwarded tools on their own, neither as read only nor as bypass', () => {
+    expect(modeCounts([theirs('READ_ONLY', 'READ_ONLY'), theirs('BYPASS'), theirs('APPROVAL', null), { ...mine, mode: 'BYPASS' as const }]).map((c) => c.text))
+      .toEqual(['1 approval', '1 bypass', '2 forwarded']);
+    expect(matches(theirs('BYPASS'), null, '', 'FORWARD')).toBe(true);
+    expect(matches(theirs('BYPASS'), null, '', 'BYPASS')).toBe(false);
+    expect(matches(theirs('READ_ONLY', 'READ_ONLY'), null, '', 'READ_ONLY')).toBe(false);
+    expect(matches({ ...mine, mode: 'BYPASS' as const }, null, '', 'FORWARD')).toBe(false);
+  });
+
+  it('says who decides, and why Forward is missing', () => {
+    expect(sharedNote(theirs('BYPASS')).text).toContain('their rules decide what waits for approval');
+    expect(sharedNote(theirs('APPROVAL', null))).toEqual(expect.objectContaining({ icon: 'lock', text: expect.stringContaining('left approving this tool to you') }));
+    expect(sharedNote(theirs('OFF')).text).toContain('never here');
+    // A read-only endpoint locks nothing of a teammate's: the tool doesn't run here.
+    expect(modeNote(theirs('BYPASS'), { slug: 'dev', readOnly: true })?.locked).toBe(false);
   });
 });

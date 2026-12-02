@@ -2,6 +2,7 @@ package com.gaterook.connectors.mongodb;
 
 import com.gaterook.connector.api.ConnectorException;
 import com.gaterook.connector.api.TestResult;
+import com.mongodb.MongoBulkWriteException;
 import com.mongodb.MongoClientException;
 import com.mongodb.MongoConfigurationException;
 import com.mongodb.MongoException;
@@ -39,11 +40,11 @@ import javax.net.ssl.SSLException;
  * {@code RESOURCE_UNAVAILABLE} (they count for the circuit breaker), a query the server refused is
  * {@code RESOURCE_ERROR} with the server's own words, {@code maxTimeMS} is {@code TIMEOUT}.
  *
- * <p>An update is different once it may have reached the server ({@link #update}): a lost connection, a missing
+ * <p>A change is different once it may have reached the server ({@link #change}): a lost connection, a missing
  * answer, an interrupted wait, a failover or a write concern error then leave it possibly applied, so the call is
- * {@code OUTCOME_UNKNOWN} and says to check the documents. The core never runs such a request again, and the agent
- * is not told that the server was merely unreachable. Only failures that provably happen before the request leaves
- * the client stay ordinary errors.
+ * {@code OUTCOME_UNKNOWN} and says what to check. The core never runs such a request again, and the agent is not told
+ * that the server was merely unreachable. Only failures that provably happen before the request leaves the client,
+ * and refusals the server answered before changing anything, stay ordinary errors.
  */
 final class MongoErrors {
 
@@ -52,6 +53,56 @@ final class MongoErrors {
    * {@code MaxTimeMSExpired}): an update stopped by one may have changed documents before.
    */
   private static final Set<Integer> STOPPED_WHILE_RUNNING = Set.of(11601, 262, 50);
+
+  /**
+   * A change, in the words its outcome is told in: what it is ({@code noun}), what it was doing ({@code doing}),
+   * whether it changes several documents one after the other ({@code many}, with what stays changed after an error
+   * part-way), what it may have done, and what to check before trying again.
+   */
+  enum Change {
+    UPDATE("update", "updating", false, null, "It may have changed documents; read them before retrying.",
+        "An update may have applied changes before the timeout; check the documents before retrying."),
+    UPDATE_MANY("update", "updating", true, "Documents it changed before the error stay changed.",
+        "It may have changed documents; read them before retrying.",
+        "An update may have applied changes before the timeout; check the documents before retrying."),
+    INSERT("insert", "inserting", true, "Documents it inserted before the error stay inserted.",
+        "It may have inserted documents; read them before retrying.",
+        "The insert may have inserted documents before the timeout; read them before retrying."),
+    DELETE("delete", "deleting", false, null, "It may have deleted a document; look for it before retrying.",
+        "The delete may have deleted a document before the timeout; look for it before retrying."),
+    DELETE_MANY("delete", "deleting", true, "Documents it deleted before the error stay deleted.",
+        "It may have deleted documents; look for them before retrying.",
+        "The delete may have deleted documents before the timeout; look for them before retrying."),
+    CREATE_INDEX("index build", "building the index", false, null, "It may have built the index; list the "
+        + "collection's indexes with describe_connection before retrying.", "MongoDB may have built the index "
+        + "before the timeout; list the collection's indexes with describe_connection before retrying."),
+    DROP_INDEX("index drop", "dropping the index", false, null, "It may have dropped the index; list the "
+        + "collection's indexes with describe_connection before retrying.", "MongoDB may have dropped the index "
+        + "before the timeout; list the collection's indexes with describe_connection before retrying."),
+    CREATE_COLLECTION("creation", "creating the collection", false, null, "Check the collection before retrying.",
+        "Creation timed out. Check whether the collection exists before retrying."),
+    RENAME_COLLECTION("rename", "renaming the collection", false, null, "Check both names before retrying.",
+        "The rename timed out. Check both collection names before retrying."),
+    DROP_COLLECTION("drop", "dropping the collection", false, null, "It may have dropped the collection; list "
+        + "the collections with describe_connection before retrying.", "MongoDB may have dropped the collection "
+        + "before the timeout; list the collections with describe_connection before retrying.");
+
+    final String noun;
+    final String doing;
+    final boolean many;
+    final String partial;
+    final String effect;
+    final String timeout;
+
+    Change(String noun, String doing, boolean many, String partial, String effect, String timeout) {
+      this.noun = noun;
+      this.doing = doing;
+      this.many = many;
+      this.partial = partial;
+      this.effect = effect;
+      this.timeout = timeout;
+    }
+  }
 
   private MongoErrors() {}
 
@@ -148,60 +199,92 @@ final class MongoErrors {
    */
   static ConnectorException update(MongoException e, String connection, MongoSettings s, MongoClient client,
       boolean many) {
-    String what = mayHaveApplied(e, many, connection);
-    if (what == null) {
-      return call(e, connection, s, client);
-    }
-    return ConnectorException.outcomeUnknown("Outcome unknown: " + what
-        + " It may have changed documents; read them before retrying.", e);
+    return change(e, connection, s, client, many ? Change.UPDATE_MANY : Change.UPDATE);
   }
 
   /**
-   * How an update on {@code connection} that failed may still have changed documents, or {@code null} when it can't
-   * have: it never left the client, or the server refused it before changing anything.
+   * A failed change of the {@code kind}: one that may have been applied is {@code OUTCOME_UNKNOWN}, the call's own
+   * deadline a {@code TIMEOUT} that says what to check, any other failure what {@link #call} says.
    */
-  static String mayHaveApplied(MongoException e, boolean many, String connection) {
+  static ConnectorException change(MongoException e, String connection, MongoSettings s, MongoClient client,
+      Change kind) {
     if (e instanceof MongoOperationTimeoutException) {
-      // The call's own deadline: call() reports a TIMEOUT whose text says the update may have applied, and the core
-      // treats a timed-out approved call as one whose outcome is unknown.
+      // The call's own deadline: the core treats a timed-out approved call as one whose outcome is unknown.
+      return ConnectorException.timeout("The operation exceeded its time limit on " + connection + ". "
+          + kind.timeout);
+    }
+    String what = mayHaveApplied(e, kind, connection);
+    if (what == null) {
+      return call(e, connection, s, client);
+    }
+    return unknown(what, kind, e);
+  }
+
+  /** {@code OUTCOME_UNKNOWN}: what happened, then what the change may have done and what to check. */
+  static ConnectorException unknown(String what, Change kind, Throwable cause) {
+    return ConnectorException.outcomeUnknown("Outcome unknown: " + what + " " + kind.effect, cause);
+  }
+
+  /** A change the server applied and answered with a write concern error: done, but it may not last. */
+  static String unconfirmed(Change kind, String connection, String detail) {
+    return "MongoDB applied the " + kind.noun + " on " + connection + " but couldn't confirm it with its replicas ("
+        + firstLine(detail) + "), so it may not last.";
+  }
+
+  /**
+   * How a change on {@code connection} that failed may still have been applied, or {@code null} when it can't have:
+   * it never left the client, or the server refused it before changing anything.
+   */
+  static String mayHaveApplied(MongoException e, Change kind, String connection) {
+    if (e instanceof MongoOperationTimeoutException) {
+      // The call's own deadline: change() reports a TIMEOUT whose text says what may have applied.
       return null;
     }
     if (neverSent(e)) {
       return null;
     }
     if (e instanceof MongoWriteConcernException wc) {
-      return "MongoDB applied the update on " + connection + " but couldn't confirm it with its replicas ("
-          + firstLine(wc.getWriteConcernError() == null ? wc.getMessage() : wc.getWriteConcernError().getMessage())
-          + "), so it may not last.";
+      return unconfirmed(kind, connection, wc.getWriteConcernError() == null ? wc.getMessage()
+          : wc.getWriteConcernError().getMessage());
+    }
+    if (e instanceof MongoBulkWriteException bulk) {
+      // insertMany: a write concern error means what was written may not last; write errors alone are the known
+      // outcome the insert reports itself, and reach here only when it didn't.
+      if (bulk.getWriteConcernError() != null) {
+        return unconfirmed(kind, connection, bulk.getWriteConcernError().getMessage());
+      }
+      return kind.many && !bulk.getWriteErrors().isEmpty() ? "MongoDB stopped " + kind.doing + " on " + connection
+          + " at an error: " + firstLine(bulk.getWriteErrors().getFirst().getMessage()) + " (code "
+          + bulk.getWriteErrors().getFirst().getCode() + "). " + kind.partial : null;
     }
     if (e instanceof MongoNotPrimaryException || e instanceof MongoNodeIsRecoveringException) {
-      return "the server of " + connection + " stopped being the primary or shut down during the update ("
+      return "the server of " + connection + " stopped being the primary or shut down during the " + kind.noun + " ("
           + errorMessage((MongoServerException) e) + ").";
     }
     if (e instanceof MongoWriteException w) {
-      // One document changes atomically or not at all; updateMany changes them one after the other and stops at the
-      // first error, keeping what it changed before.
-      return many ? "MongoDB stopped updating on " + connection + " at an error: "
-          + firstLine(w.getError().getMessage()) + " (code " + w.getError().getCode() + "). Documents it changed "
-          + "before the error stay changed." : null;
+      // One document changes atomically or not at all; updateMany and deleteMany change them one after the other
+      // and stop at the first error, keeping what they changed before.
+      return kind.many ? "MongoDB stopped " + kind.doing + " on " + connection + " at an error: "
+          + firstLine(w.getError().getMessage()) + " (code " + w.getError().getCode() + "). " + kind.partial : null;
     }
     if (e instanceof MongoServerException server) {
-      return STOPPED_WHILE_RUNNING.contains(server.getCode()) ? "MongoDB stopped the update on " + connection
-          + " while it ran (" + errorMessage(server) + ")." : null;
+      return STOPPED_WHILE_RUNNING.contains(server.getCode()) ? "MongoDB stopped the " + kind.noun + " on "
+          + connection + " while it ran (" + errorMessage(server) + ")." : null;
     }
     if (e instanceof MongoExecutionTimeoutException) {
-      return "MongoDB stopped the update on " + connection + " at its time limit while it ran.";
+      return "MongoDB stopped the " + kind.noun + " on " + connection + " at its time limit while it ran.";
     }
     if (e instanceof MongoInterruptedException) {
-      return "the call was stopped while the update on " + connection + " was running.";
+      return "the call was stopped while the " + kind.noun + " on " + connection + " was running.";
     }
     if (e instanceof MongoSocketReadTimeoutException) {
-      return connection + " didn't answer the update in time.";
+      return connection + " didn't answer the " + kind.noun + " in time.";
     }
     if (e instanceof MongoSocketException) {
-      return "the connection to " + connection + " was lost after the update was sent, before MongoDB answered.";
+      return "the connection to " + connection + " was lost after the " + kind.noun + " was sent, before MongoDB "
+          + "answered.";
     }
-    return "the update on " + connection + " failed after it was sent: " + firstLine(e.getMessage());
+    return "the " + kind.noun + " on " + connection + " failed after it was sent: " + firstLine(e.getMessage());
   }
 
   /**

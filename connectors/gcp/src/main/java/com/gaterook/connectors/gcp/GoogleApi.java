@@ -197,6 +197,57 @@ final class GoogleApi {
     return send(b, uri, what, true, true, change);
   }
 
+  int invokeWorkload(URI audience, String body) throws ConnectorException {
+    if (cloud.endpoints().gcpTokenUri() != null || cloud.endpoints().gcpIamEndpoint() != null) {
+      throw ConnectorException.denied("A development sign-in endpoint cannot issue credentials for a deployed workload.");
+    }
+    GoogleCredentials credentials = cloud.gcp(owner, settings.credentials(), List.of(CloudCredentials.CLOUD_PLATFORM), secrets);
+    if (!(credentials instanceof com.google.auth.oauth2.ServiceAccountCredentials
+        || credentials instanceof com.google.auth.oauth2.ImpersonatedCredentials)) {
+      throw ConnectorException.denied("Use a Google service account or impersonated service account for an audience-bound workload identity.");
+    }
+    String token;
+    try {
+      var id = ((com.google.auth.oauth2.IdTokenProvider) credentials).idTokenWithAudience(audience.toString(),
+          List.of(com.google.auth.oauth2.IdTokenProvider.Option.INCLUDE_EMAIL));
+      token = id.getTokenValue();
+      ctx.taint(token);
+      String[] parts = token.split("\\.", -1);
+      if (parts.length != 3 || id.getExpirationTime() == null || !id.getExpirationTime().toInstant().isAfter(java.time.Instant.now())
+          || !audience.toString().equals(JSON.readTree(java.util.Base64.getUrlDecoder().decode(parts[1])).path("aud").asString(""))) {
+        throw ConnectorException.denied("Google did not issue a current ID token for the verified workload audience.");
+      }
+    } catch (IOException | IllegalArgumentException | JacksonException e) {
+      throw ConnectorException.denied("Google could not issue an ID token for this workload. Check the connection's service account.");
+    }
+    return sendWorkload(http, audience, token, body, ctx.remaining().minus(MARGIN));
+  }
+
+  static int sendWorkload(HttpClient http, URI audience, String token, String body, Duration left) throws ConnectorException {
+    if (left.isNegative() || left.isZero()) {
+      throw ConnectorException.timeout("The workload invocation deadline expired.");
+    }
+    HttpRequest request = HttpRequest.newBuilder(audience).timeout(left.compareTo(MAX_REQUEST) > 0 ? MAX_REQUEST : left)
+        .header("Authorization", "Bearer " + token).header("Content-Type", "text/plain; charset=utf-8")
+        .POST(HttpRequest.BodyPublishers.ofString(body)).build();
+    try {
+      HttpResponse<InputStream> response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
+      try (InputStream ignored = response.body()) {
+        return response.statusCode();
+      }
+    } catch (IOException e) {
+      throw ConnectorException.outcomeUnknown("The workload response was interrupted. Check the workload before retrying.", e);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw ConnectorException.outcomeUnknown("The workload invocation was interrupted. Check the workload before retrying.", e);
+    }
+  }
+
+  void uploadText(URI uri, byte[] bytes) throws ConnectorException {
+    send(HttpRequest.newBuilder(uri).header("Content-Type", "text/plain; charset=utf-8")
+        .POST(HttpRequest.BodyPublishers.ofByteArray(bytes)), uri, "Cloud Storage", true, true, true);
+  }
+
   /**
    * {@code POST <resource>:testIamPermissions}: which of {@code permissions} the caller holds on the resource. The
    * only POST: the path must end in {@code :testIamPermissions}.

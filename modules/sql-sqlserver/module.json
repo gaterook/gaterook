@@ -1,14 +1,14 @@
 {
   "id": "sql-sqlserver",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "name": "SQL Server",
   "provider": "GateRook",
   "license": "Apache-2.0",
-  "description": "Microsoft SQL Server: schemas, tables and queries. Writes wait for approval.",
+  "description": "Microsoft SQL Server: schemas, tables, views, routines, queries and their plans. Writes wait for approval.",
   "moduleClass": "com.gaterook.connectors.sql.sqlserver.module.SqlServerModule",
   "requires": {
     "gateway": ">=2.0.0 & <3.0.0",
-    "connectorApi": ">=2.0.0 & <3.0.0"
+    "connectorApi": ">=2.1.0 & <3.0.0"
   },
   "access": {
     "hosts": [],

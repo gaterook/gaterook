@@ -60,6 +60,52 @@ final class GoogleSql {
 
   private GoogleSql() {}
 
+  private static final Pattern JOB_METADATA = Pattern.compile(
+      "(?i)(?<![A-Za-z0-9_])INFORMATION_SCHEMA\\s*\\.\\s*(?:JOBS|SESSIONS)(?:_[A-Z0-9_]+)?(?![A-Z0-9_])");
+  private static final Pattern METADATA = Pattern.compile("(?i)(?<![A-Za-z0-9_])INFORMATION_SCHEMA(?![A-Za-z0-9_])");
+  /** {@code dataset.} or {@code project.dataset.} right before INFORMATION_SCHEMA, and no longer path in front. */
+  private static final Pattern METADATA_OF = Pattern.compile(
+      "(?<![A-Za-z0-9_.:-])(?:([A-Za-z0-9-]+)\\.)?([A-Za-z0-9_]+)\\.$");
+
+  /**
+   * The datasets whose INFORMATION_SCHEMA a statement reads.
+   *
+   * @param datasets each as {@code [project or null, dataset]}
+   * @param problem  why a use of INFORMATION_SCHEMA names no single dataset, or {@code null}
+   */
+  record Metadata(List<String[]> datasets, String problem) {}
+
+  static boolean historyTable(String dataset, String table) {
+    return JOB_METADATA.matcher(dataset + "." + table).find();
+  }
+
+  /**
+   * Where the statement reads INFORMATION_SCHEMA. BigQuery's dry run names the tables a statement reads, but not
+   * these views, so a connection limited to some datasets finds out here whose metadata is asked for: a view
+   * written as {@code dataset.INFORMATION_SCHEMA.…} or {@code project.dataset.INFORMATION_SCHEMA.…}. A region's
+   * ({@code region-us.INFORMATION_SCHEMA.…}), a bare one and anything else name more than one dataset (every
+   * dataset's tables, the project's jobs with their query texts): a problem.
+   */
+  static Metadata informationSchema(String sql) {
+    Scan scan = scan(sql == null ? "" : sql);
+    if (scan.problem() != null) {
+      return new Metadata(List.of(), scan.problem());
+    }
+    // Names without their backticks and with nothing around their dots: `p`.ds . INFORMATION_SCHEMA is one path.
+    String code = scan.code().replace("`", "").replaceAll("\\s*\\.\\s*", ".");
+    List<String[]> datasets = new ArrayList<>();
+    java.util.regex.Matcher use = METADATA.matcher(code);
+    while (use.find()) {
+      java.util.regex.Matcher of = METADATA_OF.matcher(code.substring(0, use.start()));
+      if (!of.find() || of.group(2).toLowerCase(Locale.ROOT).startsWith("region")) {
+        return new Metadata(List.of(), "INFORMATION_SCHEMA is read here for more than one dataset (a region's or "
+            + "the project's views list every dataset, and jobs with their query texts).");
+      }
+      datasets.add(new String[] {of.group(1), of.group(2)});
+    }
+    return new Metadata(List.copyOf(datasets), null);
+  }
+
   /** Code (literals and comments as spaces, names kept as written) and the count of top-level statements. */
   record Scan(String code, int statements, String problem) {}
 
@@ -84,7 +130,11 @@ final class GoogleSql {
       return new Statement(Kind.UNREADABLE, "statement", "The statement has no keyword.");
     }
     String first = words.getFirst().toUpperCase(Locale.ROOT);
-    java.util.regex.Matcher call = OTHER_SERVICES.matcher(scan.code().replace("`", ""));
+    String names = scan.code().replace("`", "");
+    if (JOB_METADATA.matcher(names).find()) {
+      return new Statement(Kind.FORBIDDEN, first, "Use bigquery_job_history for jobs submitted by this client.");
+    }
+    java.util.regex.Matcher call = OTHER_SERVICES.matcher(names);
     if (call.find()) {
       String name = call.group().replaceAll("[\\s(]", "").toUpperCase(Locale.ROOT);
       return new Statement(Kind.FORBIDDEN, first, name + " calls another service or database from BigQuery: "

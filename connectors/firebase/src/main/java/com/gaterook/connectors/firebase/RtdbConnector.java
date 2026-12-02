@@ -36,14 +36,17 @@ import tools.jackson.databind.node.ObjectNode;
 
 /**
  * The Firebase Realtime Database (docs/firebase-rtdb.md): {@code rtdb_get} reads one path; {@code rtdb_write} runs one
- * set, update or delete that a person approved.
+ * set, push, update or delete that a person approved.
  *
  * <p>{@link #classify} reads paths, keys and query values strictly and keeps every path to the connection's
  * top-level paths, without I/O; {@link #execute} checks the same again and runs only the approved write. The database's
  * URL is one of the hosts Google runs for it, and the connection's Google token goes nowhere else
  * ({@code CloudCredentials.sendsGoogleTokensToRealtimeDatabase}). With an OAuth token the database applies the
  * identity's IAM roles, not its security rules: those roles are the boundary behind the gateway's checks. An answer is
- * read within the call's response size and refused, with advice to narrow it, when it is larger.
+ * read within the call's response size and refused, with advice to narrow it, when it is larger. A dev connection may
+ * name the Realtime Database emulator on this computer instead ({@link Emulator}): then every request goes there, in
+ * the database's namespace, with the emulators' admin token and no Google credentials, nothing goes to Google, and
+ * every target, approval and message names the emulator.
  */
 public final class RtdbConnector implements Connector {
 
@@ -76,9 +79,10 @@ public final class RtdbConnector implements Connector {
         .description("Paths, shallow reads and queries on a Firebase Realtime Database. Changes wait for approval.")
         .configSchema(schemas.load("config"))
         .tools(RtdbTools.definitions(schemas))
+        // The loopback names: a dev connection's Realtime Database emulator on this computer, and nothing else there.
         .access(new ConnectorManifest.RequiredAccess(List.of("*.firebaseio.com", "*.firebasedatabase.app",
-            "oauth2.googleapis.com", "iamcredentials.googleapis.com"), List.of(), List.of(
-            "~/.config/gcloud/application_default_credentials.json")))
+            "oauth2.googleapis.com", "iamcredentials.googleapis.com", "localhost", "127.0.0.1", "[::1]"), List.of(),
+            List.of("~/.config/gcloud/application_default_credentials.json")))
         .build();
   }
 
@@ -99,6 +103,10 @@ public final class RtdbConnector implements Connector {
     }
     try {
       return switch (call.tool()) {
+        case RtdbTools.RULES -> {
+          requireRulesScope(s);
+          yield Classification.read();
+        }
         case RtdbTools.GET -> {
           RtdbRead.of(call.arguments(), s, Integer.MAX_VALUE);
           yield Classification.read();
@@ -135,11 +143,30 @@ public final class RtdbConnector implements Connector {
     ObjectNode args = call.arguments().deepCopy();
     ObjectNode payload = F.objectNode().put("tool", call.tool());
     payload.set("arguments", args);
-    return ActionPreview.of(ActionPreview.Kind.JSON, "json", args.toString(), cfg.name() + " · "
-            + cfg.string("/databaseUrl"), FirestoreConnector.shorten(call.tool() + " on " + cfg.name(), 120))
+    RtdbSettings s = settingsOrNull(cfg);
+    boolean emulated = s != null && s.emulator() != null;
+    ActionPreview read = ActionPreview.of(ActionPreview.Kind.JSON, "json", args.toString(), cfg.name() + " · "
+            + (emulated ? s.target() : cfg.string("/databaseUrl")), FirestoreConnector.shorten(call.tool() + " on "
+            + cfg.name() + (emulated ? " (Realtime Database emulator)" : ""), 120))
         .withPayload(payload)
         .withFacets(Map.of("tool", call.tool()))
         .withImpact(List.of(new Field("Reads", "Data at one path, no change")));
+    return emulated ? read.withFields(List.of(emulatorField(s))) : read;
+  }
+
+  /** The connection's settings, or {@code null} when they are incomplete: {@link #classify} denied such a call. */
+  private static RtdbSettings settingsOrNull(ConnectionConfig cfg) {
+    try {
+      return RtdbSettings.of(cfg);
+    } catch (ConnectorException e) {
+      return null;
+    }
+  }
+
+  /** The field of an approval that says where it runs: the emulator on this computer and the namespace, not Google. */
+  private static Field emulatorField(RtdbSettings s) {
+    return new Field("Emulator", s.emulator().subject() + " on this computer, namespace " + s.namespace()
+        + ", not Google: the emulator's data");
   }
 
   private static ActionPreview notRunnable(ConnectionConfig cfg, String why) {
@@ -148,11 +175,15 @@ public final class RtdbConnector implements Connector {
         .withPayload(F.objectNode());
   }
 
-  /** The request exactly as it goes out: method, URL, headers (the token masked) and body. */
+  /**
+   * The request exactly as it goes out: method, URL, headers (the token masked) and body. To an emulator the URL is the
+   * emulator's with the namespace, and the header the emulators' admin token, a constant shown as it is sent.
+   */
   static String requestText(RtdbSettings s, RtdbWrite w) {
     StringBuilder text = new StringBuilder();
-    text.append(w.method()).append(' ').append(s.database()).append(w.path().url()).append("?print=silent\n")
-        .append("Authorization: Bearer ‹masked›\n");
+    text.append(w.method()).append(' ').append(RtdbApi.url(s.origin(), s, w.path(), w.query())).append('\n')
+        .append(s.emulator() == null ? "Authorization: Bearer ‹masked›\n"
+            : "Authorization: Bearer " + Emulator.ADMIN_TOKEN + "\n");
     byte[] body = w.body();
     if (body != null) {
       text.append("Content-Type: application/json; charset=utf-8\n\n")
@@ -165,12 +196,20 @@ public final class RtdbConnector implements Connector {
     String path = w.path().text();
     List<Field> fields = new ArrayList<>();
     List<String> warnings = new ArrayList<>();
+    if (s.emulator() != null) {
+      fields.add(emulatorField(s));
+    }
     String data;
     switch (w.operation()) {
       case "set" -> {
         fields.add(new Field("Operation", "Set: replace the data at " + path + " with the value"));
         data = "Everything at " + path + ", replaced";
         warnings.add("Whatever is at " + path + " now, everything under it included, is replaced.");
+      }
+      case "push" -> {
+        fields.add(new Field("Operation", "Push: add the value as a new child of " + path + ", under a new key the "
+            + "database chooses"));
+        data = "One new child under " + path + "; the others stay";
       }
       case "update" -> {
         List<String> children = new ArrayList<>(w.value().propertyNames());
@@ -186,9 +225,9 @@ public final class RtdbConnector implements Connector {
       }
     }
     fields.add(new Field("Path", path));
-    return ActionPreview.of(ActionPreview.Kind.HTTP, "http", requestText(s, w), cfg.name() + " · " + s.host()
-            + " · " + path, FirestoreConnector.shorten(RtdbTools.WRITE + " on " + cfg.name() + ": " + w.operation()
-            + " " + path, 120))
+    return ActionPreview.of(ActionPreview.Kind.HTTP, "http", requestText(s, w), cfg.name() + " · " + s.target()
+            + " · " + path, FirestoreConnector.shorten(RtdbTools.WRITE + " on " + cfg.name() + (s.emulator() == null
+            ? "" : " (Realtime Database emulator)") + ": " + w.operation() + " " + path, 120))
         .withFields(fields)
         .withImpact(List.of(new Field("Data", data),
             new Field("Retried", "No: a request whose answer is lost is reported as unknown")))
@@ -203,10 +242,14 @@ public final class RtdbConnector implements Connector {
   public ToolResult execute(ToolCall call, ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx)
       throws ConnectorException {
     RtdbSettings s = RtdbSettings.of(cfg);
-    GoogleHttp.Caller c = new GoogleHttp.Caller(cfg, s.credentials(), RtdbApi.SCOPES, secrets, ctx);
+    GoogleHttp.Caller c = caller(cfg, s, secrets, ctx);
     try {
       return switch (call.tool()) {
         case RtdbTools.GET -> get(c, s, arguments(call, ctx));
+        case RtdbTools.RULES -> {
+          requireRulesScope(s);
+          yield ToolResult.json(api.rules(c, s), "Deployed rules of " + s.place() + ".");
+        }
         case RtdbTools.WRITE -> write(c, s, ctx);
         default -> throw ConnectorException.badInput(manifest.name() + " has no tool " + call.tool() + ".");
       };
@@ -227,11 +270,27 @@ public final class RtdbConnector implements Connector {
     return call.arguments();
   }
 
+  /** One call's way to the database: Google with the connection's credentials, or the connection's emulator. */
+  private static GoogleHttp.Caller caller(ConnectionConfig cfg, RtdbSettings s, SecretResolver secrets,
+      ExecContext ctx) {
+    return new GoogleHttp.Caller(cfg, s.credentials(), RtdbApi.SCOPES, secrets, ctx, s.emulator());
+  }
+
+  /** Whether the caller signs in as a person, for the advice of a refusal; never for an emulator, which takes none. */
   private boolean personal(GoogleHttp.Caller c) {
+    if (c.emulator() != null) {
+      return false;
+    }
     try {
       return GoogleIdentity.personal(http.credentials(c));
     } catch (ConnectorException e) {
       return false;
+    }
+  }
+
+  private static void requireRulesScope(RtdbSettings s) throws Refusal {
+    if (s.restricted()) {
+      throw new Refusal(Refusal.NOT_ALLOWED_PATH, "Reading database-wide rules needs access to every top-level path.", null);
     }
   }
 
@@ -295,9 +354,19 @@ public final class RtdbConnector implements Connector {
       throw ConnectorException.denied("The value is larger than the " + GoogleHttp.size(max) + " a request may be on "
           + "this endpoint.");
     }
-    api.write(c, w.method(), api.uri(s, w.path(), "print=silent"), body, personal(c));
     String path = w.path().text();
     ObjectNode out = F.objectNode().put("written", true).put("operation", w.operation()).put("path", path);
+    if (w.operation().equals("push")) {
+      String key = api.push(c, api.uri(s, w.path(), w.query()), body, personal(c));
+      if (key == null) {
+        return ToolResult.json(out, "Pushed a new child under " + path + ", but the database's answer didn't name its "
+            + "key: read " + path + " to find it.");
+      }
+      String child = w.path().resolve(new RtdbPath(List.of(key))).text();
+      out.put("key", key).put("child", child);
+      return ToolResult.json(out, "Pushed " + child + ".");
+    }
+    api.write(c, w.method(), api.uri(s, w.path(), w.query()), body, personal(c));
     String text = switch (w.operation()) {
       case "set" -> "Set " + path + ".";
       case "update" -> {
@@ -319,7 +388,10 @@ public final class RtdbConnector implements Connector {
     } catch (ConnectorException e) {
       return TestResult.failure("rtdb.settings", e.getMessage(), null);
     }
-    GoogleHttp.Caller c = new GoogleHttp.Caller(cfg, s.credentials(), RtdbApi.SCOPES, secrets, ctx);
+    GoogleHttp.Caller c = caller(cfg, s, secrets, ctx);
+    if (s.emulator() != null) {
+      return emulatorTest(cfg, s, c);
+    }
     List<TestResult.Check> checks = new ArrayList<>();
     URI probe = api.uri(s, RtdbPath.ROOT, "shallow=true");
     long started = System.nanoTime();
@@ -352,24 +424,8 @@ public final class RtdbConnector implements Connector {
       return TestResult.failure(code, e.getMessage(), null).withChecks(checks);
     }
     long latency = FirestoreConnector.ms(read);
-    List<String> visible = new ArrayList<>();
-    if (root != null && root.isObject()) {
-      for (String key : root.propertyNames()) {
-        if (s.allows(key)) {
-          visible.add(key);
-        }
-      }
-    }
-    List<String> first = new ArrayList<>(visible.subList(0, Math.min(5, visible.size())));
-    if (visible.size() > 5) {
-      first.add("…");
-    }
-    String detail = many ? "More top-level paths than Test connection reads"
-        : root == null || root.isNull() ? "The database is empty"
-        : !root.isObject() ? "The root holds a single value"
-        : (visible.isEmpty() ? "No top-level path" : visible.size() + (visible.size() == 1 ? " top-level path"
-            : " top-level paths")) + " agents may use" + (first.isEmpty() ? "" : ": " + String.join(", ", first));
-    checks.add(new TestResult.Check("data", true, latency, detail));
+    List<String> visible = visible(root, s);
+    checks.add(new TestResult.Check("data", true, latency, dataDetail(root, many, visible)));
     TestResult.Permissions permissions = new TestResult.Permissions(TestResult.Level.UNKNOWN,
         s.restricted() ? "Data under the connection's paths" : "The whole database", "Only writes a person approved",
         List.of(), null);
@@ -383,6 +439,73 @@ public final class RtdbConnector implements Connector {
     return result;
   }
 
+  /** The top-level keys of the root's shallow read that agents may use. */
+  private static List<String> visible(JsonNode root, RtdbSettings s) {
+    List<String> visible = new ArrayList<>();
+    if (root != null && root.isObject()) {
+      for (String key : root.propertyNames()) {
+        if (s.allows(key)) {
+          visible.add(key);
+        }
+      }
+    }
+    return visible;
+  }
+
+  /** What the check of the data says: the top-level paths agents may use, the first five by name. */
+  private static String dataDetail(JsonNode root, boolean many, List<String> visible) {
+    List<String> first = new ArrayList<>(visible.subList(0, Math.min(5, visible.size())));
+    if (visible.size() > 5) {
+      first.add("…");
+    }
+    return many ? "More top-level paths than Test connection reads"
+        : root == null || root.isNull() ? "The database is empty"
+        : !root.isObject() ? "The root holds a single value"
+        : (visible.isEmpty() ? "No top-level path" : visible.size() + (visible.size() == 1 ? " top-level path"
+            : " top-level paths")) + " agents may use" + (first.isEmpty() ? "" : ": " + String.join(", ", first));
+  }
+
+  /**
+   * Test connection of a connection to the emulator: one shallow read of the root in the database's namespace, which
+   * shows that the emulator answers and what agents may use there. Google is asked nothing, so there is no identity
+   * to name.
+   */
+  private TestResult emulatorTest(ConnectionConfig cfg, RtdbSettings s, GoogleHttp.Caller c) {
+    Emulator emulator = s.emulator();
+    long read = System.nanoTime();
+    JsonNode root;
+    boolean many = false;
+    try {
+      root = api.get(c, api.uri(s, RtdbPath.ROOT, "shallow=true"), PROBE_BYTES, 256, false);
+    } catch (BoundedJson.TooLarge e) {
+      root = null;
+      many = true;
+    } catch (ConnectorException e) {
+      String code = e.kind() == ConnectorException.Kind.RESOURCE_UNAVAILABLE
+          || e.kind() == ConnectorException.Kind.TIMEOUT ? "rtdb.unreachable" : "rtdb.refused";
+      return TestResult.failure(code, e.getMessage(), null).withChecks(List.of(new TestResult.Check("emulator",
+          false, FirestoreConnector.ms(read), e.getMessage())));
+    }
+    long latency = FirestoreConnector.ms(read);
+    List<String> visible = visible(root, s);
+    List<TestResult.Check> checks = List.of(new TestResult.Check("emulator", true, latency, emulator.subject()
+        + " answered for namespace " + s.namespace() + ": no Google sign-in, nothing goes to Google"),
+        new TestResult.Check("data", true, latency, dataDetail(root, many, visible)));
+    TestResult.Permissions permissions = new TestResult.Permissions(TestResult.Level.UNKNOWN,
+        (s.restricted() ? "Data under the connection's paths" : "The whole namespace") + " in " + emulator.what(),
+        "Only writes a person approved", List.of(),
+        F.objectNode().put("securityRules", "not applied: GateRook sends the emulators' admin token"));
+    TestResult result = TestResult.success(latency, "Realtime Database emulator · " + emulator.address() + " · "
+            + s.namespace(), null, permissions)
+        .withChecks(checks)
+        .withMetadata(F.objectNode().put("serverVersion", "Realtime Database emulator · " + emulator.address())
+            .put("database", s.host()).put("namespace", s.namespace()).put("endpoint", "emulator"));
+    for (Hint h : hints(cfg.env(), s, false, !many && root != null && root.isObject() && visible.isEmpty())) {
+      result = result.withHint(h);
+    }
+    return result;
+  }
+
   /** A project's default database URL from this computer; signed in, the project's databases and top-level paths. */
   @Override
   public Suggestions suggest(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx, Suggestions.Scope scope) {
@@ -391,7 +514,12 @@ public final class RtdbConnector implements Connector {
 
   static List<Hint> hints(Env env, RtdbSettings s, boolean personal, boolean nothingVisible) {
     List<Hint> out = new ArrayList<>();
-    if (s.credentials().impersonate() == null) {
+    if (s.emulator() != null) {
+      out.add(new Hint(Severity.INFO, "rtdb.emulator", Emulator.POINTER, "Requests go to " + s.place() + " on this "
+          + "computer, not to Google: no Google sign-in or token is used. GateRook sends the emulators' admin token "
+          + "(Authorization: Bearer owner), so the emulator's security rules don't apply. Agents see the emulator's "
+          + "data, never production's."));
+    } else if (s.credentials().impersonate() == null) {
       if (env == Env.PROD) {
         out.add(GoogleIdentity.longLived("rtdb.long-lived-credentials", s.credentials(), personal,
             "roles/firebasedatabase.viewer, or roles/firebasedatabase.admin for approved changes"));
@@ -401,8 +529,8 @@ public final class RtdbConnector implements Connector {
       }
     }
     if (nothingVisible && s.restricted()) {
-      out.add(new Hint(Severity.WARNING, "rtdb.no-paths", "/paths", "No top-level path of the database is on the "
-          + "connection's list."));
+      out.add(new Hint(Severity.WARNING, "rtdb.no-paths", "/paths", "No top-level path of the "
+          + (s.emulator() == null ? "database" : "emulator's namespace") + " is on the connection's list."));
     }
     return out;
   }
@@ -411,7 +539,7 @@ public final class RtdbConnector implements Connector {
   public HealthResult health(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx) {
     try {
       RtdbSettings s = RtdbSettings.of(cfg);
-      GoogleHttp.Caller c = new GoogleHttp.Caller(cfg, s.credentials(), RtdbApi.SCOPES, secrets, ctx);
+      GoogleHttp.Caller c = caller(cfg, s, secrets, ctx);
       long started = System.nanoTime();
       try {
         api.get(c, api.uri(s, RtdbPath.ROOT, "shallow=true"), PROBE_BYTES, 256, false);
@@ -428,6 +556,11 @@ public final class RtdbConnector implements Connector {
   public Optional<JsonNode> describe(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx, String object) {
     ObjectNode out = F.objectNode();
     out.put("database", cfg.string("/databaseUrl"));
+    RtdbSettings s = settingsOrNull(cfg);
+    if (s != null && s.emulator() != null) {
+      out.put("emulator", s.emulator().subject() + " on this computer, namespace " + s.namespace() + ", not Google: "
+          + "test data, and its security rules don't apply to these calls");
+    }
     List<String> paths = cfg.strings("/paths");
     if (paths.isEmpty()) {
       out.put("paths", "The whole database");
@@ -436,7 +569,8 @@ public final class RtdbConnector implements Connector {
     }
     out.put("reads", "rtdb_get: one path; shallow=true for its keys (the root's default); orderBy $key, $value, "
         + "$priority or a child, with limitToFirst, limitToLast, startAt, endAt or equalTo");
-    out.put("changes", "One set (PUT), update (PATCH) or delete (DELETE) at one path per rtdb_write, after approval");
+    out.put("changes", "One set (PUT), push (POST, a new child under a new key), update (PATCH) or delete (DELETE) at "
+        + "one path per rtdb_write, after approval");
     if (object != null && !object.isBlank()) {
       out.put("path", "Call rtdb_get with path " + object + ".");
     }

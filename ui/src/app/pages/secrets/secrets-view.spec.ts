@@ -115,6 +115,7 @@ describe('stored secrets: cells', () => {
     expect(sourceCell(local('a/b', 'a', 3, null, { state: 'testing' }))).toMatchObject({ label: 'Encrypted here · new value failed its test', tone: 'warning' });
     expect(sourceCell(local('a/b', 'a', 3, null, { state: 'unconfirmed' }))).toMatchObject({ label: 'Encrypted here · rotation unconfirmed', tone: 'warning' });
     expect(sourceCell(reference('a/b', 'a', 'vault', 'vault://kv/a', { state: 'changed-outside' }))).toMatchObject({ label: 'Vault · changed outside GateRook', tone: 'warning' });
+    expect(sourceCell(local('a/b', 'a', 3, null, { state: 'changed-outside' }))).toMatchObject({ label: 'Encrypted here · changed outside GateRook', icon: null, tone: 'warning' });
   });
 
   it('Version: v3 here, the store’s version of a reference, Unknown or None', () => {
@@ -172,6 +173,12 @@ describe('row dialogs', () => {
     expect(subjectOf(row('vault/approle-secret-id'), ctx).usedBy).toBe('vault.acme.internal');
     expect(replaceHint(subjectOf(local('a/b', 'a', null, null), ctx))).toBe('Saving creates a new version and puts it in use.');
     expect(subjectOf(local('t/x', 'tunnel', 1, null, { ownerKind: 'tunnel' }), ctx).testable).toBe(false);
+    // Changed outside GateRook: the core refuses a test before the Replace, and the hint says what saving settles.
+    const changed = subjectOf(local('dev-db/password', 'dev-db', 3, null, { state: 'changed-outside' }), ctx);
+    expect(changed).toMatchObject({ testable: false, changedOutside: true });
+    expect(replaceHint(changed)).toBe('This secret was changed outside GateRook, so no call gets its stored value. Saving puts the new value in use for dev-db.');
+    // A reference changed outside is kept or replaced with its store, not here.
+    expect(subjectOf(reference('a/b', 'a', 'vault', 'vault://kv/a', { state: 'changed-outside' }), ctx).changedOutside).toBeUndefined();
   });
 
   it('says what a Replace did, and why a failed test kept the old version', () => {

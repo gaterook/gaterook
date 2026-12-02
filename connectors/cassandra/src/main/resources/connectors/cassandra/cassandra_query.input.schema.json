@@ -36,6 +36,16 @@
       "type": "string",
       "maxLength": 8192,
       "description": "nextCursor of the previous answer, with the same statement and values; leave it out for the first page."
+    },
+    "trace": {
+      "type": "boolean",
+      "default": false,
+      "description": "Ask a person to approve tracing a plain SELECT with no bound values, predicates, comments or literal projections. Returns timing for the current request."
+    },
+    "note": {
+      "type": "string",
+      "maxLength": 500,
+      "description": "Why you need this query or trace. Shown to the approver as unverified."
     }
   }
 }

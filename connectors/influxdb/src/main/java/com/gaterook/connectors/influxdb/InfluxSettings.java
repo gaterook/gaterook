@@ -3,6 +3,7 @@ package com.gaterook.connectors.influxdb;
 import com.gaterook.connector.api.ConnectionConfig;
 import com.gaterook.connector.api.ConnectorException;
 import com.gaterook.connector.api.Env;
+import com.gaterook.connectors.ssh.SshTunnels;
 import com.gaterook.connectors.support.Glob;
 import com.gaterook.connectors.support.egress.AddressPolicy;
 import com.gaterook.connectors.support.egress.UrlRules;
@@ -57,7 +58,7 @@ record InfluxSettings(URI base, Family family, AuthMethod auth, String username,
   private static final Pattern USERNAME = Pattern.compile("[^\\x00-\\x1F\\x7F:]{1,256}");
 
   static InfluxSettings of(ConnectionConfig cfg) throws ConnectorException {
-    URI base = baseUrl(cfg.string("/url"));
+    URI base = baseUrl(cfg.string("/url"), SshTunnels.configured(cfg), SshTunnels.docker(cfg));
     String version = cfg.string("/version");
     Family family = switch (version == null ? "3" : version) {
       case "3" -> Family.V3;
@@ -123,9 +124,23 @@ record InfluxSettings(URI base, Family family, AuthMethod auth, String username,
    * The base URL a person typed: http(s), a canonical host, no credentials, query or fragment, no dot segments, and no
    * literal of a cloud metadata or reserved address (UrlRules, AddressPolicy). Plain http only to this computer: the
    * token would travel unencrypted. What a name resolves to, and GateRook's own ports, are judged before each request
-   * ({@link Addresses}).
+   * ({@code ServiceAddresses}).
    */
   static URI baseUrl(String url) throws ConnectorException {
+    return baseUrl(url, false);
+  }
+
+  static URI baseUrl(String url, boolean tunneled) throws ConnectorException {
+    return baseUrl(url, tunneled, false);
+  }
+
+  /**
+   * @param tunneled the connection goes through an SSH tunnel: "this computer" is then the SSH server's, whose own
+   *                 loopback a token reaches inside the tunnel without crossing a network (docs/ssh-tunnels.md)
+   * @param docker   Docker mode: the host is a container's name in a Docker network on the SSH server's own computer,
+   *                 which plain http reaches without crossing a network either
+   */
+  static URI baseUrl(String url, boolean tunneled, boolean docker) throws ConnectorException {
     if (url == null || url.isBlank()) {
       throw ConnectorException.badInput("Enter the server's URL, such as https://influxdb.example.com:8181.");
     }
@@ -148,9 +163,11 @@ record InfluxSettings(URI base, Family family, AuthMethod auth, String username,
         throw ConnectorException.badInput(v.text());
       }
     }
-    if ("http".equals(parsed.scheme()) && !loopback(host, literal)) {
-      throw ConnectorException.badInput("Plain http:// goes only to this computer (localhost, 127.0.0.1 or ::1): "
-          + "use https:// for " + host + ".");
+    if ("http".equals(parsed.scheme()) && !docker && !loopback(host, literal)) {
+      throw ConnectorException.badInput(tunneled
+          ? "Through an SSH tunnel plain http:// goes only to the SSH server's own computer (localhost, 127.0.0.1 or "
+              + "::1): use https:// for " + host + "."
+          : "Plain http:// goes only to this computer (localhost, 127.0.0.1 or ::1): use https:// for " + host + ".");
     }
     String text = parsed.toString();
     return URI.create(text.endsWith("/") ? text.substring(0, text.length() - 1) : text);

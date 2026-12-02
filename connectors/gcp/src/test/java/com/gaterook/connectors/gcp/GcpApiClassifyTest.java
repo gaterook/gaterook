@@ -32,6 +32,11 @@ class GcpApiClassifyTest {
     cloud.close();
   }
 
+  @org.junit.jupiter.api.Test
+  void legacyFunctionInvocationPointsToTheReviewedGoogleWorkloadTool() {
+    assertThat(ApiRules.denied("cloudfunctions", "projects.locations.functions.call")).contains("gcp_invoke");
+  }
+
   @ParameterizedTest(name = "{0} {1} {2} → {3}")
   @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
       gcp_api_read   | {"service":"run","method":"projects.locations.services.list","params":{"parent":"projects/acme-dev/locations/-"}} | {} | READ
@@ -43,6 +48,12 @@ class GcpApiClassifyTest {
       gcp_api_read   | {"service":"run","method":"projects.locations.list","params":{}}                       | {} | no_scope
       gcp_api_read   | {"service":"cloudbilling","method":"billingAccounts.get","params":{"name":"billingAccounts/0X0X0X-0X0X0X-0X0X0X"}} | {} | scope_not_allowed
       gcp_api_read   | {"service":"cloudresourcemanager","version":"v3","method":"folders.get","params":{"name":"folders/42"}} | {} | scope_not_allowed
+      gcp_api_read   | {"service":"bigquery","method":"jobs.list","params":{"projectId":"acme-dev"}} | {} | method_not_allowed
+      gcp_api_change | {"service":"bigquery","method":"jobs.cancel","params":{"projectId":"acme-dev","jobId":"fixture"}} | {} | method_not_allowed
+      gcp_api_change | {"service":"cloudfunctions","method":"projects.locations.functions.call","params":{"name":"projects/acme-dev/locations/us-east1/functions/target"}} | {} | method_not_allowed
+      gcp_api_change | {"service":"firestore","method":"projects.databases.collectionGroups.indexes.create","params":{"parent":"projects/acme-dev/databases/(default)/collectionGroups/orders"}} | {} | method_not_allowed
+      gcp_api_change | {"service":"firestore","method":"projects.databases.collectionGroups.indexes.delete","params":{"name":"projects/acme-dev/databases/(default)/collectionGroups/orders/indexes/A"}} | {} | method_not_allowed
+      gcp_api_change | {"service":"firebaserules","method":"projects.test","params":{"name":"projects/acme-dev"},"body":{"testSuite":{}}} | {} | method_not_allowed
       gcp_api_read   | {"service":"secretmanager","method":"projects.secrets.versions.access","params":{"name":"projects/acme-dev/secrets/db/versions/1"}} | {"allowedServices":["secretmanager"]} | method_not_allowed
       gcp_api_read   | {"service":"secretmanager","method":"projects.secrets.list","params":{"parent":"projects/acme-dev"}} | {} | sensitive_type
       gcp_api_read   | {"service":"secretmanager","method":"projects.secrets.list","params":{"parent":"projects/acme-dev"}} | {"allowedServices":["secretmanager"]} | READ

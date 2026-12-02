@@ -144,7 +144,8 @@ final class Actions {
             "operation", op.name(), "access", r.access() == ApiRules.Access.READ ? "read" : "change"));
   }
 
-  private static String target(Settings s, String region) {
+  /** {@code eu-central-1 · 412398765012 acme-stage}: the region and account of one call, for previews. */
+  static String target(Settings s, String region) {
     String account = s.account();
     StringBuilder t = new StringBuilder(region);
     if (account != null || s.accountAlias() != null) {

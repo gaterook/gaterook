@@ -34,7 +34,7 @@ pg | query | dev | SELECT count(*) FILTER (WHERE status = 'paid') FROM orders | 
 pg | query | dev | SELECT CASE WHEN total > 100 THEN 'big' ELSE 'small' END FROM orders | READ
 pg | query | dev | SELECT * FROM orders ORDER BY id DESC LIMIT 5 OFFSET 10 | READ
 pg | query | dev | SHOW search_path | READ
-pg | query | dev | SELECT * FROM pg_stat_activity | READ
+pg | query | dev | SELECT * FROM pg_stat_activity | DENY forbidden
 pg | query | dev | SELECT * FROM orders; -- trailing comment | READ
 pg | query | dev | SELECT * FROM оrders | READ
 pg | query | prod | SELECT id, status FROM orders | READ
@@ -47,6 +47,7 @@ pg | query | dev | SELECT * FROM (SELECT * FROM orders FOR UPDATE) t | DENY quer
 pg | query | dev | WITH d AS (DELETE FROM orders WHERE id = 1 RETURNING *) SELECT * FROM d | DENY query-writes
 pg | query | dev | WITH u AS (UPDATE orders SET status = 'x' RETURNING id) SELECT count(*) FROM u | DENY query-writes
 pg | query | dev | WITH i AS (INSERT INTO orders (id) VALUES (1) RETURNING id) SELECT * FROM i | DENY query-writes
+pg | query | dev | WITH m AS (MERGE INTO orders o USING staging s ON o.id = s.id WHEN MATCHED THEN UPDATE SET status = s.status RETURNING o.id) SELECT * FROM m | DENY unparsed
 pg | query | dev | SELECT * INTO new_orders FROM orders | DENY query-writes
 pg | query | dev | UPDATE orders SET status = 'x' | DENY query-writes
 pg | query | dev | DELETE FROM orders | DENY query-writes
@@ -110,6 +111,8 @@ pg | execute | dev | UPDATE orders SET a = 1 // x | MUTATION
 # ── PostgreSQL: functions ─────────────────────────────────────────────────────────────────────────────────
 pg | query | dev | SELECT set_config('statement_timeout', '0', false) | DENY function-denied
 pg | query | dev | SELECT pg_terminate_backend(123) | DENY function-denied
+pg | query | dev | SELECT pg_clear_relation_stats('public', 'orders') | DENY function-denied
+pg | query | dev | SELECT pg_restore_attribute_stats('schemaname', 'public') | DENY function-denied
 pg | query | dev | SELECT pg_cancel_backend(123) | DENY function-denied
 pg | query | dev | SELECT pg_advisory_lock(1) | DENY function-denied
 pg | query | dev | SELECT pg_try_advisory_xact_lock(1) | DENY function-denied
@@ -345,7 +348,7 @@ my | execute | dev | UPDATE orders SET status = 'x' WHERE id = 1 | MUTATION
 my | execute | dev | INSERT INTO orders (id, status) VALUES (1, 'new') | MUTATION
 my | execute | dev | REPLACE INTO orders (id) VALUES (1) | MUTATION
 my | execute | dev | DELETE FROM orders WHERE id = 1 | MUTATION
-my | execute | dev | UPDATE orders SET a = 1; UPDATE order_items SET b = 2 | DENY multi-statement
+my | execute | dev | UPDATE orders SET a = 1; UPDATE order_items SET b = 2 | MUTATION
 my | execute | dev | CREATE TABLE t (id int) | MUTATION
 my | execute | prod | DROP TABLE orders | DENY block_ddl | ddl=deny
 my | execute | prod | DROP TABLE orders | MUTATION

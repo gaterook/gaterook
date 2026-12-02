@@ -3,11 +3,14 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { after, before, describe, it } from 'node:test';
 
 import { createCoreClient, startBroker } from '../index.mjs';
-import { clientHeader, createBridge, headerName, parseArgs, sseData } from '../gw-bridge.mjs';
+import {
+  clientHeader, createBridge, headerName, leadingId, MAX_IN_FLIGHT, MAX_LINE, parseArgs, readMessages, sseData,
+} from '../gw-bridge.mjs';
 import { fakeCore, issued, SECRET, tempHome } from './helpers.mjs';
 
 const BRIDGE = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'gw-bridge.mjs');
@@ -575,6 +578,162 @@ describe('gw-bridge.mjs and a client that keeps its first tool list', () => {
       slowCall = undefined;
       tools = FIRST;
       if (b.child.exitCode === null) await b.stop();
+    }
+  });
+});
+
+describe('gw-bridge.mjs holds no more than it chose to', () => {
+  let core;
+  let broker;
+  let home;
+  let active;
+  let most;
+  let hold;
+
+  before(async () => {
+    active = 0;
+    most = 0;
+    core = await fakeCore({
+      tokens: (r) => issued(core.port, r.endpoint, 1),
+      mcp: async (entry) => {
+        active++;
+        most = Math.max(most, active);
+        await hold;
+        active--;
+        return { status: 200, type: 'application/json',
+          body: JSON.stringify({ jsonrpc: '2.0', id: entry.body.id, result: { ok: true } }) };
+      },
+    });
+    home = tempHome('bridge-limits');
+    broker = await startBroker({ home, core: createCoreClient({ origin: core.origin, launchSecret: SECRET }) });
+  });
+
+  after(async () => {
+    await broker?.close();
+    await core?.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+
+  it('tells the id of a message from its start only when it is whole there', () => {
+    assert.equal(leadingId('{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"a":"xxxx'), 7);
+    assert.equal(leadingId('{"id":"req-1","params":[1,2,'), 'req-1');
+    assert.equal(leadingId(' {"method":"m","params":{"id":1,"x":[{"id":2}],"s":"}\\""},"id":3,"more":"'), 3,
+      'the message\'s own id, not one inside it');
+    // Not there yet, cut in the middle, not a request's id, or not the start of a message.
+    for (const start of ['{"jsonrpc":"2.0","method":"m","params":{"id":5,"text":"xxxx', '{"jsonrpc":"2.0","id":12',
+      '{"jsonrpc":"2.0","id":"req', '{"id":null,"method":"m"', '{"id":{"a":1},"method":"m"', '[{"id":1}]', '{"a":"\\',
+      '']) {
+      assert.equal(leadingId(start), undefined, start);
+    }
+  });
+
+  it('reads a line up to its limit, skips the rest of it, and keeps the lines apart as readline did', async () => {
+    const input = new PassThrough();
+    const lines = [];
+    const tooLong = [];
+    let ended = false;
+    readMessages(input, { maxLine: 10, onLine: async (line) => { lines.push(line); },
+      onTooLong: (start) => tooLong.push(start), onEnd: () => { ended = true; } });
+    // \n, \r\n and \r end a line, also across two chunks; the input's end ends the last one.
+    input.write('one\r');
+    input.write('\ntwo\rthree\n\n0123456789abc');
+    input.write('def\nnext\ncafé\nlast');
+    input.end();
+    await until(() => ended && lines.length === 6);
+    assert.deepEqual(lines, ['one', 'two', 'three', 'next', 'café', 'last']);
+    assert.deepEqual(tooLong, ['0123456789']);
+  });
+
+  it('holds 1 MiB of a line that never ends, whatever is sent', async () => {
+    const input = new PassThrough();
+    const tooLong = [];
+    const lines = [];
+    readMessages(input, { onLine: async (line) => { lines.push(line); }, onTooLong: (start) => tooLong.push(start) });
+    const chunk = Buffer.alloc(64 * 1024, 0x78);
+    const before = process.memoryUsage().arrayBuffers;
+    for (let sent = 0; sent < 32 * MAX_LINE; sent += chunk.length) {
+      if (!input.write(chunk)) await new Promise((resolve) => input.once('drain', resolve));
+    }
+    assert.ok(process.memoryUsage().arrayBuffers - before < 8 * MAX_LINE, 'the 32 MiB that were sent are not held');
+    input.write('\n{"after":1}\n');
+    await until(() => lines.length === 1);
+    assert.equal(tooLong.length, 1);
+    assert.equal(tooLong[0].length, MAX_LINE);
+    assert.deepEqual(lines, ['{"after":1}']);
+  });
+
+  it('handles a bounded number of lines at once and pauses the input meanwhile', async () => {
+    const input = new PassThrough();
+    const release = [];
+    const started = [];
+    let running = 0;
+    let highest = 0;
+    let idle = 0;
+    const messages = readMessages(input, {
+      maxInFlight: 2,
+      onLine: (line) => new Promise((resolve) => {
+        started.push(line);
+        highest = Math.max(highest, ++running);
+        release.push(() => { running--; resolve(); });
+      }),
+      onIdle: () => { idle++; },
+    });
+    input.write('a\nb\nc\nd\ne\n');
+    await until(() => started.length === 2);
+    assert.equal(input.isPaused(), true, 'nothing more is read while lines wait');
+    assert.equal(messages.idle(), false);
+    for (let done = 0; done < 5; done++) {
+      await until(() => release.length > done);
+      release[done]();
+    }
+    await until(() => idle === 1);
+    assert.deepEqual(started, ['a', 'b', 'c', 'd', 'e']);
+    assert.equal(highest, 2);
+    assert.equal(input.isPaused(), false, 'and reads again once none waits');
+    assert.equal(messages.idle(), true);
+  });
+
+  it('answers a line longer than the core takes when its id is known, and never sends it', async () => {
+    const b = startBridge(home);
+    try {
+      const text = 'x'.repeat(MAX_LINE);
+      const refused = await b.call({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { text } });
+      assert.deepEqual(refused, { jsonrpc: '2.0', id: 7,
+        error: { code: -32600, message: 'The message is larger than 1 MiB, the most GateRook takes.' } });
+      // Its id comes after what was read: nobody can be answered.
+      b.send({ jsonrpc: '2.0', method: 'tools/call', params: { text }, id: 8 });
+      assert.deepEqual(await b.call({ jsonrpc: '2.0', id: 2, method: 'tools/list' }),
+        { jsonrpc: '2.0', id: 2, result: { ok: true } });
+      await until(() => b.stderr().includes('dropped a message longer than 1 MiB'));
+      assert.deepEqual(core.seen.filter((s) => s.url === '/mcp/dev').map((s) => s.body.id), [2]);
+      assert.equal(b.child.exitCode, null, 'still running');
+    } finally {
+      await b.stop();
+    }
+  });
+
+  it('has at most 64 messages in flight, and answers the others once those are answered', async () => {
+    const b = startBridge(home);
+    let release;
+    hold = new Promise((resolve) => { release = resolve; });
+    try {
+      const messages = 3 * MAX_IN_FLIGHT;
+      let stdin = '';
+      for (let id = 1; id <= messages; id++) stdin += JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/list' }) + '\n';
+      most = 0;
+      b.child.stdin.write(stdin);
+      await until(() => active === MAX_IN_FLIGHT);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      assert.equal(most, MAX_IN_FLIGHT, 'all of stdin is there to read, and no more is under way');
+      release();
+      const answered = new Set();
+      for (let i = 0; i < messages; i++) answered.add((await b.next()).id);
+      assert.equal(answered.size, messages);
+      assert.equal(most, MAX_IN_FLIGHT);
+    } finally {
+      release();
+      hold = undefined;
+      await b.stop();
     }
   });
 });

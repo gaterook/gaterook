@@ -73,6 +73,7 @@ public final class Gpp {
    */
   public static final String QUOTA_ACQUIRE = "quota/acquire";
   /** {@code ExecContext.masked} of a module's call: the tree as the core will mask the answer. */
+  public static final String CALLER_SCOPE = "context/callerScope";
   public static final String MASK_PREVIEW = "mask/preview";
   /** Notification: {@code ExecContext.progress} of a call, for the client that asked to hear it. */
   public static final String PROGRESS = "call/progress";
@@ -81,6 +82,8 @@ public final class Gpp {
 
   // ── Error codes (report 16 §4.3) ────────────────────────────────────────────────────────────────────────────
 
+  /** A request that can't be taken: its id is the id of a request that still runs. */
+  public static final int INVALID_REQUEST = -32600;
   public static final int METHOD_NOT_FOUND = -32601;
   public static final int INVALID_PARAMS = -32602;
   public static final int INTERNAL_ERROR = -32603;

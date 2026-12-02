@@ -9,7 +9,8 @@
 // after a ready:false line. Behaviour per start comes from <home>/fake-core.json (read at every start):
 //   { "stepDelayMs": 20, "locked": null | "MASTER_KEY_MISSING", "failReason": null | "DB_LOCKED",
 //     "hang": false, "crashAfterReadyMs": null, "exitCodeOnCrash": 137, "pendingApprovals": 0,
-//     "firstRun": false, "stderr": ["…"] }
+//     "firstRun": false, "stderr": ["…"], "fullBackupValidate": null | "hang" }
+// `fullBackupValidate: "hang"` never answers POST /internal/full-backup/validate: a restore validator that hangs.
 // The local API port is really bound: a taken port gives PORT_IN_USE, as the real core does. Every start appends
 // what it got (ports, protection, whether a file key came — never the key) to <home>/fake-core-runs.jsonl, every
 // signed request to <home>/fake-core-requests.jsonl. A locked core is unlocked by POST /api/master-key/restore or
@@ -241,6 +242,16 @@ async function handle(req, res) {
     }
     return json(res, 200, { id: p.split('/')[3], status: 'rejected' });
   }
+  // The transport of team sessions: main reads its commands from a stream. The fake has none to give.
+  if (p === '/internal/peer/transport' && req.method === 'GET') {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' });
+    res.write(': stream open\n\n');
+    const beat = setInterval(() => res.write(': hb\n\n'), 15_000);
+    res.on('close', () => clearInterval(beat));
+    return undefined;
+  }
+  if (p === '/internal/peer/transport' && req.method === 'POST') return json(res, 204);
+  if (p === '/internal/full-backup/validate' && req.method === 'POST' && control.fullBackupValidate === 'hang') return undefined;
   if (p === '/internal/notifications/desktop' && req.method === 'POST') return json(res, 204);
   if (p === '/internal/keyset/protect' && req.method === 'POST') return json(res, 204);
   if (p === '/internal/files/grant' && req.method === 'POST') return json(res, 200, { token: 'ft_fake', expiresInSeconds: 300 });

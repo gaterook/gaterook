@@ -29,6 +29,11 @@
       <groupId>com.gaterook</groupId>
       <artifactId>connectors-support</artifactId>
     </dependency>
+    <!-- SSH tunnels (docs/ssh-tunnels.md): the SSH connector's client, host keys and sign-in. -->
+    <dependency>
+      <groupId>com.gaterook</groupId>
+      <artifactId>connectors-ssh</artifactId>
+    </dependency>
     <dependency>
       <groupId>tools.jackson.core</groupId>
       <artifactId>jackson-databind</artifactId>
@@ -41,6 +46,14 @@
       <optional>true</optional>
     </dependency>
 
+    <!-- The in-process SSH server of the tunnel tests (testing.TunnelSshd). -->
+    <dependency>
+      <groupId>com.gaterook</groupId>
+      <artifactId>connectors-ssh</artifactId>
+      <version>${project.version}</version>
+      <type>test-jar</type>
+      <scope>test</scope>
+    </dependency>
     <dependency>
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-starter-test</artifactId>

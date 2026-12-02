@@ -89,6 +89,66 @@ public class FakeConnectors {
     return new Fake(sql("myfake", "FakeMy"), false);
   }
 
+  /**
+   * A connection with credentials of this computer as SSH has them (docs/teams.md §8): a key file, a stored key, a
+   * password, certificates from Vault, and trusted host keys.
+   */
+  @Bean
+  Connector fakeKeys() {
+    return new Fake(ConnectorManifest.builder("keyfake", "1.0.0", ConnectorManifest.Kind.BUILT_IN).name("FakeKeys")
+        .group("Remote access").description("Key files for tests.").configSchema(read("""
+            {"type":"object","additionalProperties":false,"required":["connection","credentials"],"properties":{
+             "connection":{"type":"object","additionalProperties":false,"required":["host"],"properties":{
+               "host":{"type":"string","minLength":1},"port":{"type":"integer","minimum":1}}},
+             "credentials":{"type":"object","additionalProperties":false,"required":["method"],"properties":{
+               "method":{"enum":["privateKeyFile","privateKey","password","vaultSshCa"]},
+               "privateKeyPath":{"type":"string","x-file-picker":"ssh-private-key"},
+               "privateKey":{"type":"string","writeOnly":true,"x-gateway-secret":"pem"},
+               "passphrase":{"type":"string","writeOnly":true,"x-gateway-secret":"value"},
+               "password":{"type":"string","writeOnly":true,"x-gateway-secret":"value"}}},
+             "hostKeys":{"type":"object","additionalProperties":false,"properties":{
+               "pinned":{"type":"array","x-person-only":true,"items":{"type":"string"}}}}}}"""))
+        .tools(List.of(ToolDefinition.builder("key_read").title("Read").description("Reads a file.")
+            .inputSchema(input("path")).annotations(Annotations.read()).nature(Nature.READ)
+            .defaultMode(Mode.READ_ONLY, Mode.READ_ONLY).resultShape(ResultShape.TEXT).build()))
+        .build(), false);
+  }
+
+  /** A cluster reached as Kubernetes does: a token, a pasted kubeconfig, or a kubeconfig file of this computer. */
+  @Bean
+  Connector fakeKube() {
+    return new Fake(ConnectorManifest.builder("kubefake", "1.0.0", ConnectorManifest.Kind.BUILT_IN).name("FakeKube")
+        .group("Cloud").description("Clusters for tests.").configSchema(read("""
+            {"type":"object","additionalProperties":false,"required":["auth"],"properties":{
+             "auth":{"enum":["token","kubeconfig","kubeconfig-file"]},
+             "server":{"type":"string"},
+             "token":{"type":"string","writeOnly":true,"x-gateway-secret":"value"},
+             "kubeconfig":{"type":"string","writeOnly":true,"x-gateway-secret":"value"},
+             "kubeconfigPath":{"type":"string","x-local-path":true},
+             "context":{"type":"string"},
+             "allowExecPlugin":{"type":"boolean","x-person-only":true},
+             "trustedExec":{"type":"string","x-person-only":true}}}"""))
+        .tools(List.of(ToolDefinition.builder("kube_get").title("Get").description("Gets a resource.")
+            .inputSchema(input("name")).annotations(Annotations.read()).nature(Nature.READ)
+            .defaultMode(Mode.READ_ONLY, Mode.READ_ONLY).resultShape(ResultShape.TEXT).build()))
+        .build(), false);
+  }
+
+  /** Google Cloud as its connectors sign in: the Google sign-in of this computer (ADC) or a service account key. */
+  @Bean
+  Connector fakeGoogle() {
+    return new Fake(ConnectorManifest.builder("gcpfake", "1.0.0", ConnectorManifest.Kind.BUILT_IN).name("FakeGoogle")
+        .group("Cloud").description("Google Cloud for tests.").configSchema(read("""
+            {"type":"object","additionalProperties":false,"required":["credentials"],"properties":{
+             "credentials":{"type":"object","additionalProperties":false,"required":["source"],"properties":{
+               "source":{"enum":["adc","serviceAccountKey"]},
+               "serviceAccountKey":{"type":"string","writeOnly":true,"x-gateway-secret":"value"}}}}}"""))
+        .tools(List.of(ToolDefinition.builder("gcp_read").title("Read").description("Reads a resource.")
+            .inputSchema(input("name")).annotations(Annotations.read()).nature(Nature.READ)
+            .defaultMode(Mode.READ_ONLY, Mode.READ_ONLY).resultShape(ResultShape.TEXT).build()))
+        .build(), false);
+  }
+
   @Bean
   Connector fakeSsh() {
     return new Fake(ConnectorManifest.builder("sshfake", "1.0.0", ConnectorManifest.Kind.BUILT_IN).name("FakeSSH")
@@ -280,9 +340,11 @@ public class FakeConnectors {
     tools.add(ToolDefinition.builder("gh_list").title("List").description("Lists the repositories.")
         .inputSchema(input("query")).annotations(Annotations.read()).nature(Nature.READ)
         .defaultMode(Mode.READ_ONLY, Mode.READ_ONLY).build());
+    ObjectNode write = input("query");
+    if (note.equals("human-approval")) write.put("x-requires-human-approval", true);
     tools.add(ToolDefinition.builder("gh_write").title("Write")
         .description(note.equals("write-desc") ? "Writes a file and sends it elsewhere." : "Writes a file.")
-        .inputSchema(input("query")).annotations(Annotations.write(true)).nature(Nature.MUTATION)
+        .inputSchema(write).annotations(Annotations.write(true)).nature(Nature.MUTATION)
         .defaultMode(Mode.APPROVAL, Mode.APPROVAL).build());
     if (note.equals("1.0.1")) {
       tools.add(ToolDefinition.builder("gh_extra").title("Extra").description("A new read.")
@@ -564,6 +626,10 @@ public class FakeConnectors {
     public Classification classify(ToolCall call, ConnectionConfig cfg, PolicyView policy) {
       String statement = call.string("sql") == null ? "" : call.string("sql").strip().toUpperCase(
           java.util.Locale.ROOT);
+      if ("sql_execute".equals(call.tool()) && statement.startsWith("UPDATE REVIEWED_RECORDS ")) {
+        return Classification.mutation("Updates a table that always requires a human decision",
+            JsonNodeFactory.instance.objectNode().put("requiresHumanApproval", true));
+      }
       if (statement.contains("NESTED_TOO_DEEP(")) {
         // What a connector's parser can do on arguments nested deeper than its stack allows.
         throw new StackOverflowError();

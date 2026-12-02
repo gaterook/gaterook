@@ -64,7 +64,7 @@ const NO_ANSWER = 'The core didn’t answer. Try again.';
  *
  * - The header counts the endpoints and says whether they run; Create endpoint is the page's one primary.
  * - A card: the slug (a link to its page) and description; Running / Disabled and the
- *   menu (Duplicate, Export, Disable or Enable, Delete endpoint); the URL to copy; connections by environment; connection
+ *   menu (Duplicate, Share with team, Export, Disable or Enable, Delete endpoint); the URL to copy; connections by environment; connection
  *   health that names what is slow or unreachable; tools by mode; the clients; tokens (active, expired, one expiring
  *   soon); the approvals waiting; the compact risk callout with Review; View activity, Open in Playground, Configure.
  *   An endpoint changed outside GateRook says so and can be kept after review.

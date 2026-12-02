@@ -39,6 +39,14 @@ abstract class SearchBackend extends StoreBackend {
     return "indexes";
   }
 
+  boolean hasTaskStatus() {
+    return false;
+  }
+
+  ObjectNode task(Call c, String index, long id) throws ConnectorException {
+    throw ConnectorException.badInput(name() + " has no index task status operation.");
+  }
+
   /** What a field name in a filter, a facet, a sort or a field list may be here. */
   abstract Pattern fieldPattern();
 
@@ -81,6 +89,159 @@ abstract class SearchBackend extends StoreBackend {
   abstract Documents documents(Call c, String index, List<JsonNode> ids, List<String> fields)
       throws ConnectorException;
 
+  // ── Indexes ─────────────────────────────────────────────────────────────────────────────────────────────────
+
+  /** The id field of a new index when the call names none: {@code id}; Algolia's {@code objectID}. */
+  String defaultPrimaryKey() {
+    return "id";
+  }
+
+  /** What a field of a new index may be called here: as in a filter, unless the engine says otherwise. */
+  Pattern newFieldPattern() {
+    return fieldPattern();
+  }
+
+  /** The words of {@link #newFieldPattern} for an agent. */
+  String newFieldRule() {
+    return fieldRule();
+  }
+
+  /**
+   * Why a new index can't be made here as asked, without I/O: an id field the engine can't take, fields it needs and
+   * lacks (Typesense) or can't honour (a type, a flag, any field on Meilisearch); {@code null} when it can.
+   */
+  abstract String createProblem(String primaryKey, List<IndexFields.Field> fields);
+
+  /** What the approver of a new index reads besides the request (Algolia's way of making one), or {@code null}. */
+  String createNote() {
+    return null;
+  }
+
+  /** Whether an index of that name exists now: one cheap read. */
+  abstract boolean exists(Call c, String index) throws ConnectorException;
+
+  /**
+   * What an index to delete holds, read before the approval.
+   *
+   * @param documents its document count, {@code null} where the engine doesn't say
+   * @param warnings  what else the approver should know (Algolia's replicas)
+   * @param refusal   why it can't be deleted as it is (an Algolia replica), or {@code null}
+   * @param resolved  what the request needs (Azure AI Search's ETag)
+   */
+  record Dropping(Long documents, List<String> warnings, String refusal, ObjectNode resolved) {}
+
+  /** {@link Dropping} of an index; one that doesn't exist is refused as bad input that names it. */
+  abstract Dropping dropping(Call c, String index) throws ConnectorException;
+
+  /** The refusal of a deletion of an index that doesn't exist. */
+  static ConnectorException missing(ConnectionConfig cfg, String index) {
+    return ConnectorException.badInput(index + " doesn't exist on " + cfg.name() + ": there is nothing to delete. "
+        + "Call " + SearchTools.LIST + " to see the indexes.");
+  }
+
+  // ── Settings ────────────────────────────────────────────────────────────────────────────────────────────────
+
+  /** The most a settings change may be, as JSON. */
+  static final int MAX_SETTINGS_BYTES = 64 * 1024;
+
+  /**
+   * Why {@code settings} can't be sent here, without I/O: a key outside the engine's allowlist, one that sets a key or
+   * a credential, a field the engine can't take; {@code null} when it can.
+   */
+  abstract String settingsProblem(JsonNode settings);
+
+  /** The settings or schema a change is compared with, read before the approval; a missing index is refused. */
+  abstract JsonNode currentSettings(Call c, String index) throws ConnectorException;
+
+  /**
+   * What a settings change does to {@code current}, one line each, bounded; empty when it changes nothing. A change the
+   * current settings refuse (a field that exists already) is thrown as bad input.
+   */
+  abstract List<String> settingsDiff(Change change, JsonNode current) throws ConnectorException;
+
+  /** What the request of a settings change needs of {@code current} (Azure AI Search's whole definition and ETag). */
+  ObjectNode resolveSettings(Change change, JsonNode current) {
+    return F.objectNode();
+  }
+
+  /** How a settings change is undone, for the approver. */
+  String settingsUndo() {
+    return "Write the earlier values back: each is shown above";
+  }
+
+  /** What one line of {@link #settingsDiff} is about: a setting, or a field of a schema. */
+  String settingsNoun() {
+    return "setting";
+  }
+
+  /** Drops what the backend remembers of an index once a change of it ran, or may have: its schema or its key. */
+  void forgetIndex(ConnectionConfig cfg, String index) {}
+
+  /** The primary key of a creation. */
+  static String primaryKeyOf(Change change) {
+    return change.spec().path("primaryKey").asString("id");
+  }
+
+  /** The fields of a creation or a schema change, read again. */
+  static List<IndexFields.Field> fieldsOf(JsonNode list) throws ConnectorException {
+    try {
+      return IndexFields.of(list);
+    } catch (Args.Refused r) {
+      throw ConnectorException.badInput(r.getMessage());
+    }
+  }
+
+  /** The settings of a settings change. */
+  static JsonNode settingsOf(Change change) {
+    return change.spec().path("settings");
+  }
+
+  /**
+   * Each key of {@code settings} against {@code current}: {@code key: before → after} where it changes. With
+   * {@code merged} (Meilisearch), an object is compared key by key, as the engine merges it into the current one.
+   */
+  static List<String> keyDiff(JsonNode current, JsonNode settings, boolean merged) {
+    List<String> out = new ArrayList<>();
+    for (var e : settings.properties()) {
+      JsonNode before = current.get(e.getKey());
+      JsonNode after = e.getValue();
+      if (merged ? covered(before, after) : same(before, after)) {
+        continue;
+      }
+      out.add(e.getKey() + ": " + (before == null ? "(not set)" : shorten(before.toString(), 240)) + " → "
+          + (after.isNull() ? "null (the default)" : shorten(after.toString(), 240)) + (merged && after.isObject()
+          && before != null && before.isObject() ? " (keys left out keep their values)" : ""));
+    }
+    return out;
+  }
+
+  private static boolean same(JsonNode before, JsonNode after) {
+    return before == null ? after.isNull() : before.equals(after);
+  }
+
+  /** Whether {@code after}, merged into {@code before}, leaves it as it is. */
+  private static boolean covered(JsonNode before, JsonNode after) {
+    if (after.isObject() && before != null && before.isObject()) {
+      for (var e : after.properties()) {
+        if (!covered(before.get(e.getKey()), e.getValue())) {
+          return false;
+        }
+      }
+      return true;
+    }
+    return same(before, after);
+  }
+
+  /** At most {@code max} lines, and how many more there are. */
+  static List<String> bounded(List<String> lines, int max) {
+    if (lines.size() <= max) {
+      return lines;
+    }
+    List<String> out = new ArrayList<>(lines.subList(0, max));
+    out.add("…and " + (lines.size() - max) + " more");
+    return out;
+  }
+
   /** What a write needs looked up first, with I/O: the id field ({@code idField}) when it isn't fixed. */
   ObjectNode resolve(Call c, Change change) throws ConnectorException {
     return F.objectNode().put("idField", fixedIdField());
@@ -102,7 +263,8 @@ abstract class SearchBackend extends StoreBackend {
 
   /**
    * What the engine answered to a sent change, after waiting a few seconds for an engine that applies it later
-   * (Algolia's and Meilisearch's tasks): {@code {"indexed"|"deleted": n, "applied": true|false, …}}.
+   * (Algolia's and Meilisearch's tasks): {@code {"indexed"|"deleted": n, "applied": true|false, …}}, and for an index
+   * itself {@code {"created"|"deleted": true, …}} or {@code {"updated": [keys], …}}.
    */
   abstract ObjectNode changed(Call c, Change change, ServiceHttp.Response r) throws ConnectorException;
 

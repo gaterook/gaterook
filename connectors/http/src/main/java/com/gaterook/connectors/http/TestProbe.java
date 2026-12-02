@@ -447,6 +447,8 @@ final class TestProbe {
 
   private static String credentialWord(HttpSettings s) {
     return switch (s.auth().type()) {
+      case OAUTH_CLIENT -> "OAuth client secret";
+      case SIGV4 -> "AWS signing key";
       case BEARER -> "token";
       case API_KEY_HEADER, API_KEY_QUERY -> "API key";
       case BASIC -> "password";

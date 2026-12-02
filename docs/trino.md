@@ -12,11 +12,19 @@ The built-in **Trino / Presto** connector (`trino`) speaks Trino's client protoc
 - the **user** statements run as, and optionally a **default catalog** and **default schema** for names without one;
 - the **catalogs** agents may use, with `*` matching any characters. Empty, every catalog the user may read.
 
-A default schema needs a default catalog, so the form requires one with it.
+A default schema needs a default catalog, so the form requires one with it. A server that only a bastion host can reach is connected [through an SSH tunnel](ssh-tunnels.md). Through it, plain `http://` goes only to the SSH server's own computer, and the coordinator's `nextUri` must keep naming the address you entered.
 
 While you fill in the form, GateRook offers a coordinator that answers on Trino's usual port 8080 of this computer, and for a coordinator on this computer it reads the engine from `/v1/info`, without credentials. Once the form can sign in, it fills in the engine from the coordinator's version: Presto releases are numbered 0.x, and PrestoSQL up to 350 used the Presto headers too. It then offers the catalogs for the default catalog and the list, fills in the only data catalog as the default, and offers the schemas of the default catalog.
 
 Trino has no read-only session, so the user's access control in Trino stays part of the boundary: give it read access only wherever you can. **Test connection** reads the coordinator's version, runs `SELECT current_user` to show who the statements run as, and lists the catalogs agents may use.
+
+## Manage your recent jobs
+
+`trino_job_history` lists the jobs this authenticated client submitted through the current connection revision, with their start times and opaque handles. GateRook keeps up to 2,048 submissions for this connector in memory for 24 hours. When the provider returns the same job identifier and location to two clients on the same connection revision, both lose access to that job. The identifier remains unavailable for 24 hours after its last ambiguous submission. Restarting GateRook or changing the connection clears access to earlier submissions. The history contains no SQL or results.
+
+GateRook reserves the `system.runtime` queries, tasks and transactions tables for scoped diagnostics. The SQL tools check the named objects and the input tables in Trino’s IO plan, including reads used by a proposed change. Node and schema metadata remain available under the connection’s catalog policy. Use connector and database grants to control views or routines that expose execution records indirectly. [Trino system tables](https://trino.io/docs/current/connector/system.html)
+
+`trino_job_status` checks a handle against Trino. `trino_job_cancel` requires a person to approve cancellation of each queued or running job. GateRook checks the owner, connection and provider job again when an approved cancellation runs. Check status afterwards to see the outcome.
 
 ## Bound reads and review exact changes
 

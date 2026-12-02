@@ -20,6 +20,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -32,7 +33,9 @@ import org.springframework.stereotype.Component;
  * <ul>
  *   <li>rate limits per principal (120/min, prod 60) and per principal × tool (30/min, prod 20), from the policy;</li>
  *   <li>a semaphore bulkhead per connection ({@code Connector.maxConcurrency()}, wait ≤ 200 ms) — fine on virtual
- *       threads;</li>
+ *       threads; a connection whose calls queue ({@link #queueWait}: a teammate's share, whose first calls wait for
+ *       the session between the two computers) gives its places in the order the calls came, each call waiting up to
+ *       its own queue time;</li>
  *   <li>a circuit breaker per connection that counts only {@code RESOURCE_UNAVAILABLE} and {@code TIMEOUT}: a SQL
  *       syntax error says nothing about the database's health, and is <em>ignored</em>, not counted as a success
  *       (Resilience4j records an exception it doesn't count as a success unless told to ignore it);</li>
@@ -65,10 +68,27 @@ public class ToolGuard implements DisposableBean {
   }
 
   static final Duration BULKHEAD_WAIT = Duration.ofMillis(200);
+  /** The longest a queued call waits for a place, and what it leaves of its own time for saying it is busy. */
+  static final Duration QUEUE_MOST = Duration.ofSeconds(15);
+  static final Duration QUEUE_MARGIN = Duration.ofSeconds(2);
+
+  /** The places of a connection whose calls queue: as many as its limit, given in the order calls came. */
+  private record Places(int limit, Semaphore semaphore) {}
+
+  /** A queued call found no place in its time: it never reached the resource. */
+  private static final class NoPlace extends Exception {
+    private static final long serialVersionUID = 1L;
+
+    NoPlace() {
+      super(null, null, false, false);
+    }
+  }
 
   private final CircuitBreakerConfig breakerConfig;
   private final Map<String, CircuitBreaker> breakers = new ConcurrentHashMap<>();
   private final Map<String, Bulkhead> bulkheads = new ConcurrentHashMap<>();
+  private final Map<String, Bulkhead> queryControl = new ConcurrentHashMap<>();
+  private final Map<String, Places> queues = new ConcurrentHashMap<>();
   private final Map<String, RateLimiter> limiters = new ConcurrentHashMap<>();
   private final ExecutorService calls = Executors.newThreadPerTaskExecutor(
       Thread.ofVirtual().name("tool-call-", 0).factory());
@@ -102,7 +122,8 @@ public class ToolGuard implements DisposableBean {
    * anything else runs). The limits come from the environment's policy and may change between calls.
    */
   public Admission admit(String principalId, String tool, int perPrincipal, int perTool) {
-    Admission p = take("p\0" + principalId, perPrincipal, "principal");
+    // One limiter per limit: a call under another limit (a tool's override) never resets this one's budget.
+    Admission p = take("p\0" + principalId + "\0" + Math.max(1, perPrincipal), perPrincipal, "principal");
     if (!p.allowed()) {
       return p;
     }
@@ -132,7 +153,8 @@ public class ToolGuard implements DisposableBean {
   /** A principal was revoked: its limiters go, so the registry doesn't grow forever. */
   public void forgetPrincipal(String principalId) {
     // Exactly this principal's: tok_a must not take tok_ab's limiters with it.
-    limiters.keySet().removeIf(k -> k.equals("p\0" + principalId) || k.startsWith("t\0" + principalId + "\0"));
+    limiters.keySet().removeIf(k -> k.startsWith("p\0" + principalId + "\0")
+        || k.startsWith("t\0" + principalId + "\0"));
   }
 
   // ── Calls ───────────────────────────────────────────────────────────────────────────────────────────────────
@@ -152,8 +174,33 @@ public class ToolGuard implements DisposableBean {
    */
   public <T> T run(String connectionId, String connectionName, int maxConcurrency, Duration timeout, CallContext ctx,
       ConnectorCall<T> call) throws ConnectorException {
+    return run(connectionId, connectionName, maxConcurrency, timeout, null, ctx, call);
+  }
+
+  /**
+   * How long a call of {@code timeout} waits for a place on a connection whose calls queue: at most
+   * {@link #QUEUE_MOST}, and {@link #QUEUE_MARGIN} less than its own time, so that it is told it is busy before its
+   * deadline would end it. Never less than an ordinary call waits.
+   */
+  public static Duration queueWait(Duration timeout) {
+    Duration left = timeout.minus(QUEUE_MARGIN);
+    Duration wait = left.compareTo(QUEUE_MOST) < 0 ? left : QUEUE_MOST;
+    return wait.compareTo(BULKHEAD_WAIT) < 0 ? BULKHEAD_WAIT : wait;
+  }
+
+  /**
+   * {@link #run(String, String, int, Duration, CallContext, ConnectorCall)} where a call that finds every place taken
+   * waits its turn for up to {@code queueWait} ({@code null}: the ordinary 200 ms), in the order calls came.
+   */
+  public <T> T run(String connectionId, String connectionName, int maxConcurrency, Duration timeout,
+      Duration queueWait, CallContext ctx, ConnectorCall<T> call) throws ConnectorException {
+    return run(connectionId, connectionName, maxConcurrency, timeout, queueWait, false, ctx, call);
+  }
+
+  /** A local SQL connection has one bounded control request in addition to ordinary JDBC calls. */
+  <T> T run(String connectionId, String connectionName, int maxConcurrency, Duration timeout, Duration queueWait,
+      boolean control, CallContext ctx, ConnectorCall<T> call) throws ConnectorException {
     CircuitBreaker breaker = breakers.computeIfAbsent(connectionId, id -> CircuitBreaker.of(id, breakerConfig));
-    Bulkhead bulkhead = bulkhead(connectionId, maxConcurrency);
     long timeoutNanos = Math.max(1, timeout.toMillis()) * 1_000_000L;
     long submitted = System.nanoTime();
     Settlement settlement = new Settlement();
@@ -183,7 +230,27 @@ public class ToolGuard implements DisposableBean {
         throw t;
       }
     };
-    Future<T> future = calls.submit(Bulkhead.decorateCallable(bulkhead, recorded));
+    Callable<T> placed;
+    if (queueWait == null) {
+      Bulkhead capacity = control ? queryControl.computeIfAbsent(connectionId, id -> Bulkhead.of(id + "-query-control",
+          BulkheadConfig.custom().maxConcurrentCalls(1).maxWaitDuration(BULKHEAD_WAIT).build()))
+          : bulkhead(connectionId, maxConcurrency);
+      placed = Bulkhead.decorateCallable(capacity, recorded);
+    } else {
+      Semaphore places = places(connectionId, maxConcurrency);
+      long waitNanos = queueWait.toNanos();
+      placed = () -> {
+        if (!places.tryAcquire(waitNanos, TimeUnit.NANOSECONDS)) {
+          throw new NoPlace();
+        }
+        try {
+          return recorded.call();
+        } finally {
+          places.release();
+        }
+      };
+    }
+    Future<T> future = calls.submit(placed);
     try {
       return future.get(Math.max(1, timeout.toMillis()), TimeUnit.MILLISECONDS);
     } catch (TimeoutException e) {
@@ -211,7 +278,7 @@ public class ToolGuard implements DisposableBean {
       if (cause instanceof ConnectorException ce) {
         throw ce;
       }
-      if (cause instanceof BulkheadFullException) {
+      if (cause instanceof BulkheadFullException || cause instanceof NoPlace) {
         throw ConnectorException.unavailable(connectionName + " is busy: " + maxConcurrency + " calls are running. "
             + "Try again in a moment.", null);
       }
@@ -271,6 +338,13 @@ public class ToolGuard implements DisposableBean {
     return b;
   }
 
+  /** The places of a connection whose calls queue; a new limit starts new places. */
+  private Semaphore places(String connectionId, int maxConcurrency) {
+    int limit = Math.max(1, maxConcurrency);
+    return queues.compute(connectionId, (id, p) -> p != null && p.limit() == limit ? p
+        : new Places(limit, new Semaphore(limit, true))).semaphore();
+  }
+
   /** The breaker's state of a connection ("calls paused"), {@code CLOSED} for one never called. */
   public CircuitBreaker.State state(String connectionId) {
     CircuitBreaker b = breakers.get(connectionId);
@@ -287,6 +361,8 @@ public class ToolGuard implements DisposableBean {
   public void forget(String connectionId) {
     breakers.remove(connectionId);
     bulkheads.remove(connectionId);
+    queryControl.remove(connectionId);
+    queues.remove(connectionId);
   }
 
   private static String seconds(Duration d) {

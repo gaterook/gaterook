@@ -47,11 +47,17 @@ class JdbcSqlConnectorTest {
   }
 
   @Test
-  void allDialectsPublishTheSameFourTools() {
+  void allSupportedDialectsPublishClientScopedActivity() {
     assertThat(postgres.manifest().tools()).extracting(ToolDefinition::name)
-        .containsExactly("sql_list_schemas", "sql_describe_table", "sql_query", "sql_execute");
+        .containsExactly("sql_list_schemas", "sql_describe_table", "sql_query", "sql_execute", "sql_explain",
+            "sql_list_objects", "sql_describe_object", "sql_activity", "sql_top_queries", "sql_cancel_query");
     // Same schemas, so one endpoint with PostgreSQL and MySQL merges them (ARCHITECTURE.md §5 step 4).
     assertThat(mysql.manifest().tools()).isEqualTo(postgres.manifest().tools());
+    try (JdbcSqlConnector oracle = new JdbcSqlConnector(new OracleDialect());
+         JdbcSqlConnector sqlite = new JdbcSqlConnector(new SqliteDialect())) {
+      assertThat(oracle.manifest().tools()).isEqualTo(postgres.manifest().tools());
+      assertThat(sqlite.manifest().tools()).isEqualTo(oracle.manifest().tools());
+    }
     try (JdbcSqlConnector sqlServer = new JdbcSqlConnector(new SqlServerDialect())) {
       assertThat(sqlServer.manifest().tools()).isEqualTo(postgres.manifest().tools());
       assertThat(sqlServer.manifest().configSchema().at("/properties/connection/properties/port/default").asInt())
@@ -66,10 +72,33 @@ class JdbcSqlConnectorTest {
   }
 
   @Test
-  void onlySqlExecuteMutatesAndItWaitsForApproval() {
+  void everyToolFollowsTheContractOfTheFamily() {
+    for (ToolDefinition t : postgres.manifest().tools()) {
+      assertThat(t.name()).matches("^sql_[a-z0-9_]{1,60}$");
+      assertThat(t.title()).as(t.name()).isNotBlank().isNotEqualTo(t.name());
+      assertThat(t.description()).as(t.name()).isNotBlank();
+      JsonNode in = t.inputSchema();
+      assertThat(in.path("type").asString()).as(t.name()).isEqualTo("object");
+      assertThat(in.path("additionalProperties").asBoolean(true)).as(t.name()).isFalse();
+      assertThat(in.at("/properties/connection").toString()).as(t.name()).isEqualTo("{\"type\":\"string\"}");
+      assertThat(in.has("oneOf") || in.has("anyOf") || in.has("allOf")).as(t.name()).isFalse();
+      assertThat(in.at("/properties/database")).as(t.name())
+          .isEqualTo(postgres.manifest().tools().get(2).inputSchema().at("/properties/database"));
+      assertThat(t.defaultMode()).as(t.name()).isNotIn(Mode.OFF, Mode.BYPASS);
+      assertThat(t.prodDefaultMode()).as(t.name()).isNotIn(Mode.OFF, Mode.BYPASS);
+      if (t.nature() == Nature.READ) {
+        assertThat(t.annotations()).as(t.name()).isEqualTo(ToolDefinition.Annotations.read());
+        assertThat(t.defaultMode()).as(t.name()).isEqualTo(Mode.READ_ONLY);
+        assertThat(t.prodDefaultMode()).as(t.name()).isEqualTo(Mode.READ_ONLY);
+      }
+    }
+  }
+
+  @Test
+  void changesAndCancellationWaitForApproval() {
     for (ToolDefinition t : postgres.manifest().tools()) {
       assertThat(t.inputSchema().at("/required").toString()).as(t.name()).contains("\"connection\"");
-      if (t.name().equals("sql_execute")) {
+      if (t.name().equals("sql_execute") || t.name().equals("sql_cancel_query")) {
         assertThat(t.nature()).isEqualTo(Nature.MUTATION);
         assertThat(t.defaultMode()).isEqualTo(Mode.APPROVAL);
         assertThat(t.readOnlyModeAllowed()).isFalse();
@@ -179,6 +208,10 @@ class JdbcSqlConnectorTest {
     assertThat(d.path("database").asString()).isEqualTo("app");
     assertThat(d.path("defaultSchema").asString()).isEqualTo("public");
     assertThat(d.path("table").asString()).isEqualTo("Call sql_describe_table with table orders.");
+    assertThat(d.path("object").asString()).isEqualTo("For a view, routine, trigger or sequence, call "
+        + "sql_describe_object with object orders.");
+    assertThat(d.path("plans").asString()).contains("sql_explain", "analyze");
+    assertThat(d.path("objects").asString()).contains("sql_list_objects", "sql_describe_object");
   }
 
   @Test

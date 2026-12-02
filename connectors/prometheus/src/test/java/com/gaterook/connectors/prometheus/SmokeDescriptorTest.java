@@ -47,4 +47,36 @@ class SmokeDescriptorTest {
     }
     assertThat(checked).isEqualTo(1);
   }
+
+  @Test
+  void alertmanagersTouchesGiveTheirExpectedAnswersUnderItsOwnPolicySection() throws Exception {
+    JsonNode smoke;
+    try (InputStream in = getClass().getClassLoader().getResourceAsStream(
+        "META-INF/mcp-gateway/smoke/alertmanager.json")) {
+      assertThat(in).isNotNull();
+      smoke = JsonMapper.builder().build().readTree(in);
+    }
+    assertThat(smoke.path("area").asString()).isEqualTo("alertmanager");
+    assertThat(smoke.path("module").asString()).isEqualTo("connectors/prometheus");
+    int checked = 0;
+    try (AlertmanagerConnector connector = new AlertmanagerConnector(Clock.systemUTC())) {
+      // The core names a type's rules after the policy section its schema declares.
+      String section = connector.manifest().policySchema().path("x-policy-section").asString();
+      for (JsonNode touch : smoke.path("touches")) {
+        JsonNode c = touch.path("connection");
+        Env env = Env.of(c.path("env").asString());
+        ConnectionConfig cfg = new ConnectionConfig("smoke-" + touch.path("name").asString(), "dev-am",
+            c.path("type").asString(), env, 1, c.path("config"), Set.of(), null);
+        ToolCall call = new ToolCall("tc_smoke", touch.at("/call/tool").asString(), "dev-am",
+            (ObjectNode) touch.at("/call/arguments"), null);
+        Classification cl = connector.classify(call, cfg, new PolicyView(env, env.id() + "." + section,
+            JsonNodeFactory.instance.objectNode(), TestCtx.dev()));
+        assertThat(cl.kind()).isEqualTo(Classification.Kind.DENY);
+        assertThat("Denied by policy " + cl.ruleId() + ": " + cl.reason())
+            .startsWith(touch.at("/expect/textStartsWith").asString());
+        checked++;
+      }
+    }
+    assertThat(checked).isEqualTo(1);
+  }
 }

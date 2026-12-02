@@ -63,11 +63,14 @@ class ElasticsearchConnectorTest {
     assertThat(manifest.group()).isEqualTo("Databases");
     assertThat(manifest.policySchema()).isNull();
     assertThat(manifest.tools()).extracting(ToolDefinition::name)
-        .containsExactly("elasticsearch_indices", "elasticsearch_query", "elasticsearch_request");
+        .containsExactly("elasticsearch_indices", "elasticsearch_query", "elasticsearch_request",
+            "elasticsearch_fields", "elasticsearch_field_values");
     assertThat(manifest.tools()).extracting(ToolDefinition::defaultMode)
-        .containsExactly(ToolDefinition.Mode.READ_ONLY, ToolDefinition.Mode.READ_ONLY, ToolDefinition.Mode.APPROVAL);
+        .containsExactly(ToolDefinition.Mode.READ_ONLY, ToolDefinition.Mode.READ_ONLY, ToolDefinition.Mode.APPROVAL,
+            ToolDefinition.Mode.READ_ONLY, ToolDefinition.Mode.READ_ONLY);
     assertThat(manifest.tools()).extracting(ToolDefinition::prodDefaultMode)
-        .containsExactly(ToolDefinition.Mode.READ_ONLY, ToolDefinition.Mode.READ_ONLY, ToolDefinition.Mode.APPROVAL);
+        .containsExactly(ToolDefinition.Mode.READ_ONLY, ToolDefinition.Mode.READ_ONLY, ToolDefinition.Mode.APPROVAL,
+            ToolDefinition.Mode.READ_ONLY, ToolDefinition.Mode.READ_ONLY);
     for (var tool : manifest.tools()) {
       assertThat(tool.description()).contains("Elasticsearch").doesNotContain("OpenSearch", "PPL", "opensearch_");
       assertThat(tool.inputSchema().toString()).doesNotContain("OpenSearch", "logs_search", "logs_tail");

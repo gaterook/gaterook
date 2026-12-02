@@ -25,6 +25,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.TimeZone;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -42,6 +43,62 @@ abstract class MysqlFamilyIT {
   static final Path WORK = Path.of("target", "mysql-work").toAbsolutePath();
 
   abstract LocalMysql server();
+
+  @Test
+  void reportsStructuralIndexHealthForTheSelectedTable() throws Exception {
+    var cfg = cfg("rw", Env.DEV);
+    var call = Fixtures.call("sql_describe_table", Fixtures.object().put("table", "app.orders").put("indexHealth", true));
+    var health = CONNECTOR.execute(call, cfg, secrets("rw"), ctx()).structuredContent().path("indexHealth");
+    assertThat(health.path("hasPrimaryKey").asBoolean()).isTrue();
+    assertThat(health.path("declaredIndexes").asInt()).isPositive();
+    assertThat(health.path("checkedIndexStatus").asBoolean()).isTrue();
+    assertThat(health.has("indexUsage")).isFalse();
+    var privileged = CONNECTOR.execute(call, cfg("admin", Env.DEV), secrets("admin"), ctx())
+        .structuredContent().path("indexHealth");
+    try (Connection c = server().root(); Statement st = c.createStatement(); ResultSet rs = st.executeQuery(
+        "SELECT COUNT(*) FROM performance_schema.setup_instruments WHERE NAME='wait/io/table/sql/handler' AND ENABLED='YES'")) {
+      assertThat(rs.next()).isTrue();
+      if (rs.getInt(1) == 0) {
+        assertThat(privileged.has("indexUsage")).isFalse();
+      } else {
+        assertThat(privileged.path("usageMetric").asString()).isEqualTo("recorded_fetches");
+        assertThat(privileged.path("indexUsage").isArray()).isTrue();
+      }
+    }
+  }
+
+  @Test
+  void mysqlBatchRequiresTransactionalStorageAndRollsBackOnFailure() throws Exception {
+    try (Connection c = server().root(); Statement st = c.createStatement()) {
+      st.execute("CREATE TABLE app.batch_p2(id INT PRIMARY KEY) ENGINE=InnoDB");
+      st.execute("CREATE TABLE app.batch_unlogged(id INT PRIMARY KEY) ENGINE=MyISAM");
+      try {
+        String sql = "INSERT INTO app.batch_p2 VALUES (1); INSERT INTO app.batch_p2 VALUES (2)";
+        var cfg = cfg("admin", Env.DEV);
+        var call = Fixtures.sql("sql_execute", sql);
+        var payload = CONNECTOR.describeAction(call, cfg).payload();
+        assertThatThrownBy(() -> CONNECTOR.execute(call, cfg("rw", Env.DEV), secrets("rw"), ctx().approved(payload)))
+            .hasMessageContaining("verify transactional");
+        assertThat(CONNECTOR.execute(call, cfg, secrets("admin"), ctx().approved(payload))
+            .structuredContent().path("rowsAffected").asInt()).isEqualTo(2);
+        for (String failure : List.of("INSERT INTO app.batch_p2 VALUES (1)",
+            "INSERT INTO app.batch_unlogged VALUES (1)")) {
+          var rejected = Fixtures.sql("sql_execute", "INSERT INTO app.batch_p2 VALUES (3); " + failure);
+          assertThatThrownBy(() -> CONNECTOR.execute(rejected, cfg, secrets("admin"),
+              ctx().approved(CONNECTOR.describeAction(rejected, cfg).payload()))).isInstanceOf(ConnectorException.class);
+          assertThat(count("SELECT count(*) FROM app.batch_p2")).isEqualTo(2);
+          assertThat(count("SELECT count(*) FROM app.batch_unlogged")).isZero();
+        }
+      } finally {
+        st.execute("DROP TABLE app.batch_unlogged, app.batch_p2");
+      }
+    }
+  }
+
+  @Test
+  void cancelsOnlyTheCallingClientsLiveRead() throws Exception {
+    SqlActivityDriverChecks.verify(CONNECTOR, cfg("rw", Env.DEV), secrets("rw"), WORK, "SELECT SLEEP(8)");
+  }
 
   /** A read that runs longer than half a second unless the server stops it. */
   abstract String slowQuery();
@@ -335,6 +392,158 @@ abstract class MysqlFamilyIT {
     assertThatThrownBy(() -> CONNECTOR.execute(Fixtures.call("sql_describe_table", Fixtures.object()
         .put("table", "secret_stuff.keys")), cfg("ro", Env.DEV), secrets("ro"), ctx()))
         .hasMessage("Table secret_stuff.keys not found on dev-db. Call sql_list_schemas to see the tables.");
+  }
+
+  // ── Plans and objects ───────────────────────────────────────────────────────────────────────────────────
+
+  private JsonNode output(String tool) {
+    return CONNECTOR.manifest().tools().stream().filter(t -> t.name().equals(tool)).findFirst().orElseThrow()
+        .outputSchema();
+  }
+
+  /** A call classified as the core would, then run: the classification must be a read. */
+  private ToolResult run(String user, ToolCall call, ObjectNode policy) throws ConnectorException {
+    Classification c = CONNECTOR.classify(call, cfg(user, Env.DEV), Fixtures.policy(Env.DEV, policy));
+    assertThat(c.kind()).as(String.valueOf(c.reason())).isEqualTo(Classification.Kind.READ);
+    return CONNECTOR.execute(call, cfg(user, Env.DEV), secrets(user), ctx());
+  }
+
+  private static ToolCall explain(String sql, boolean analyze) {
+    return Fixtures.call("sql_explain", Fixtures.object().put("sql", sql).put("analyze", analyze));
+  }
+
+  boolean mariaDb() {
+    return server().flavor() == LocalMysql.Flavor.MARIADB;
+  }
+
+  @Test
+  void explainShowsTheJsonPlanAndAnalyzeRunsTheQueryReadOnly() throws Exception {
+    ToolResult plan = run("ro", explain("SELECT o.id, i.sku FROM orders o JOIN order_items i ON i.order_id = o.id "
+        + "WHERE i.qty > 1", false), null);
+
+    JsonNode s = plan.structuredContent();
+    assertThat(PostgresIT.validate(output("sql_explain"), s)).isEmpty();
+    assertThat(s.path("explain").asString()).isEqualTo("EXPLAIN FORMAT=JSON");
+    assertThat(s.path("format").asString()).isEqualTo("json");
+    assertThat(s.at("/summary/operators").findValuesAsString("object")).contains("o", "i");
+    assertThat(s.at("/summary/estimatedCost").isNumber()).isTrue();
+    assertThat(plan.content().getFirst().text()).startsWith((mariaDb() ? "MariaDB 11.4" : "MySQL 8.4")
+        + " plan · EXPLAIN FORMAT=JSON: ");
+
+    ToolResult analyzed = run("ro", explain("SELECT COUNT(*) FROM order_items WHERE qty > 1", true), null);
+
+    JsonNode a = analyzed.structuredContent();
+    assertThat(PostgresIT.validate(output("sql_explain"), a)).isEmpty();
+    assertThat(a.path("analyzed").asBoolean()).isTrue();
+    assertThat(a.at("/summary/fullScans").toString()).contains("order_items");
+    if (mariaDb()) {
+      assertThat(a.path("explain").asString()).isEqualTo("ANALYZE FORMAT=JSON");
+      assertThat(a.path("format").asString()).isEqualTo("json");
+      assertThat(a.at("/summary/actualTimeMs").isNumber()).isTrue();
+    } else {
+      assertThat(a.path("explain").asString()).isEqualTo("EXPLAIN ANALYZE");
+      assertThat(a.path("format").asString()).isEqualTo("text");
+      assertThat(a.at("/summary/actualRows").asLong()).isEqualTo(1);
+      assertThat(a.path("plan").get(0).asString()).startsWith("-> ");
+    }
+  }
+
+  @Test
+  void explainWaitsForAPersonForAWritingFunctionAndItsAnalyzeStillCantWrite() throws Exception {
+    long before = count("SELECT COUNT(*) FROM app.audit_log");
+    ConnectionConfig cfg = cfg("rw", Env.DEV);
+    ToolCall call = explain("SELECT app.f_write()", true);
+    assertThat(CONNECTOR.classify(call, cfg, Fixtures.policy(Env.DEV, null)).kind())
+        .isEqualTo(Classification.Kind.MUTATION);
+    assertThatThrownBy(() -> CONNECTOR.execute(call, cfg, secrets("rw"), ctx()))
+        .isInstanceOfSatisfying(ConnectorException.class,
+            e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
+
+    ActionPreview preview = CONNECTOR.describeAction(call, cfg);
+    assertThatThrownBy(() -> CONNECTOR.execute(call, cfg, secrets("rw"), ctx().approved(preview.payload())))
+        .hasMessageContaining("read-only transaction refused it");
+    assertThat(count("SELECT COUNT(*) FROM app.audit_log")).isEqualTo(before);
+    for (String sql : List.of("DELETE FROM order_items", "EXPLAIN ANALYZE DELETE FROM order_items")) {
+      assertThat(CONNECTOR.classify(explain(sql, true), cfg, Fixtures.policy(Env.DEV, null)).ruleId())
+          .isEqualTo("dev.sql.explain-writes");
+    }
+  }
+
+  @Test
+  void listAndDescribeViewsRoutinesTriggersAndSequences() throws Exception {
+    server().exec("CREATE OR REPLACE VIEW app.pending_orders AS SELECT id, total FROM app.orders "
+            + "WHERE status = 'pending'",
+        "DROP PROCEDURE IF EXISTS app.p_touch",
+        "CREATE PROCEDURE app.p_touch(IN n INT, OUT m INT) COMMENT 'Adds one' BEGIN SET m = n + 1; END",
+        "DROP TRIGGER IF EXISTS app.orders_note",
+        "CREATE TRIGGER app.orders_note BEFORE UPDATE ON app.orders FOR EACH ROW SET NEW.note = NEW.note");
+
+    ToolResult listed = run("admin", Fixtures.call("sql_list_objects", Fixtures.object().put("schema", "app")), null);
+
+    JsonNode s = listed.structuredContent();
+    assertThat(PostgresIT.validate(output("sql_list_objects"), s)).isEmpty();
+    assertThat(s.path("objects").findValuesAsString("name")).contains("pending_orders", "f_write", "p_touch",
+        "orders_note");
+    assertThat(s.path("skipped").findValuesAsString("kind")).contains("materialized_view", "type");
+    if (mariaDb()) {
+      assertThat(s.path("objects").findValuesAsString("name")).contains("ticket_seq");
+    } else {
+      assertThat(s.path("skipped").findValuesAsString("kind")).contains("sequence");
+    }
+    JsonNode touch = null;
+    JsonNode note = null;
+    for (JsonNode o : s.path("objects")) {
+      if (o.path("name").asString().equals("p_touch")) {
+        touch = o;
+      } else if (o.path("name").asString().equals("orders_note")) {
+        note = o;
+      }
+    }
+    assertThat(touch.path("kind").asString()).isEqualTo("procedure");
+    // MariaDB writes the display width: int(11).
+    assertThat(touch.path("signature").asString()).matches("p_touch\\(IN n int(\\(11\\))?, OUT m int(\\(11\\))?\\)");
+    assertThat(touch.path("comment").asString()).isEqualTo("Adds one");
+    assertThat(note.path("table").asString()).isEqualTo("app.orders");
+    assertThat(note.path("timing").asString()).isEqualTo("BEFORE UPDATE FOR EACH ROW");
+
+    JsonNode view = run("admin", Fixtures.call("sql_describe_object", Fixtures.object().put("object",
+        "pending_orders")), null).structuredContent();
+    assertThat(PostgresIT.validate(output("sql_describe_object"), view)).isEmpty();
+    assertThat(view.at("/objects/0/kind").asString()).isEqualTo("view");
+    assertThat(view.at("/objects/0/definition").asString()).containsIgnoringCase("where")
+        .contains("pending");
+
+    JsonNode function = run("admin", Fixtures.call("sql_describe_object", Fixtures.object().put("object",
+        "app.f_write").put("kind", "function")), null).structuredContent().at("/objects/0");
+    assertThat(function.path("signature").asString()).isEqualTo("f_write()");
+    assertThat(function.path("returns").asString()).matches("int(\\(11\\))?");
+    assertThat(function.path("definition").asString()).startsWith("CREATE FUNCTION app.f_write() RETURNS int")
+        .contains("INSERT INTO app.audit_log");
+    assertThat(function.at("/parameters/dataAccess").asString()).isEqualTo("MODIFIES SQL DATA");
+
+    JsonNode trigger = run("admin", Fixtures.call("sql_describe_object", Fixtures.object().put("object",
+        "orders_note")), null).structuredContent().at("/objects/0");
+    assertThat(trigger.path("definition").asString()).startsWith("CREATE TRIGGER app.orders_note BEFORE UPDATE ON "
+        + "app.orders FOR EACH ROW\n");
+
+    if (mariaDb()) {
+      JsonNode sequence = run("admin", Fixtures.call("sql_describe_object", Fixtures.object().put("object",
+          "ticket_seq")), null).structuredContent().at("/objects/0");
+      assertThat(sequence.path("kind").asString()).isEqualTo("sequence");
+      assertThat(sequence.at("/parameters/increment").asLong()).isEqualTo(1);
+      assertThat(sequence.at("/parameters/cycle").asBoolean()).isFalse();
+    }
+
+    // A database the connection's selection doesn't name, and an object off the allowlist.
+    ObjectNode policy = Fixtures.object();
+    policy.putArray("allowlist").add("app.customers");
+    JsonNode narrowed = run("admin", Fixtures.call("sql_list_objects", Fixtures.object()), policy)
+        .structuredContent();
+    assertThat(narrowed.path("objects").findValuesAsString("name")).contains("f_write", "p_touch")
+        .doesNotContain("pending_orders", "orders_note");
+    assertThat(CONNECTOR.classify(Fixtures.call("sql_describe_object", Fixtures.object().put("object",
+        "secret_stuff.v")), cfg("admin", Env.DEV), Fixtures.policy(Env.DEV, policy)).ruleId())
+        .isEqualTo("dev.sql.object-not-allowed");
   }
 
   // ── Test connection, health, rotation ───────────────────────────────────────────────────────────────────

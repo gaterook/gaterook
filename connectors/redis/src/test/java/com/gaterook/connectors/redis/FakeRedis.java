@@ -12,8 +12,11 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocket;
 import okhttp3.tls.HandshakeCertificates;
@@ -24,12 +27,16 @@ import okhttp3.tls.HeldCertificate;
  * {@code localhost} and {@code 127.0.0.1} from {@code okhttp-tls}). It speaks enough RESP2 for a connection to sign in
  * ({@code HELLO 2 AUTH}, {@code CLIENT}, {@code SELECT}) and for the first reads of Test connection, and it reads a TLS
  * ClientHello on its plain port the way redis-server does: as an inline command whose line end it never finds before
- * the hello's first NUL byte, so it waits, silently.
+ * the hello's first NUL byte, so it waits, silently. A test scripts the replies of other commands ({@link #reply}),
+ * or has a command close the connection unanswered ({@link #DROP}).
  */
 final class FakeRedis implements AutoCloseable {
 
   /** How the server behaves: Redis, a web server, or a Redis in protected mode that refuses every client. */
   enum Mode { REDIS, HTTP, DENIED }
+
+  /** A scripted reply that closes the connection instead: the command arrived, its reply never does. */
+  static final String DROP = "\u0000drop";
 
   final HeldCertificate certificate;
   final int port;
@@ -42,6 +49,8 @@ final class FakeRedis implements AutoCloseable {
   private final String password;
   private final Mode mode;
   private final long delayMs;
+  /** Replies by command name (upper case), from the command's words: RESP text, or {@link #DROP}. */
+  private final Map<String, Function<List<String>, String>> scripted = new ConcurrentHashMap<>();
   private volatile String keyspace = "# Keyspace\r\ndb0:keys=3,expires=0,avg_ttl=0\r\n"
       + "db2:keys=12,expires=1,avg_ttl=9\r\n";
 
@@ -81,6 +90,22 @@ final class FakeRedis implements AutoCloseable {
   FakeRedis keyspace(String info) {
     this.keyspace = info;
     return this;
+  }
+
+  /** {@code command} answers {@code resp} (RESP text, or {@link #DROP}) from now on, once signed in. */
+  FakeRedis reply(String command, String resp) {
+    return reply(command, words -> resp);
+  }
+
+  /** {@code command} answers what {@code resp} makes of its words (the name first). */
+  FakeRedis reply(String command, Function<List<String>, String> resp) {
+    scripted.put(command.toUpperCase(Locale.ROOT), resp);
+    return this;
+  }
+
+  /** The commands received named {@code name}, each as its words joined by spaces. */
+  List<String> received(String name) {
+    return commands.stream().filter(c -> c.split(" ", 2)[0].equalsIgnoreCase(name)).toList();
   }
 
   String caPem() {
@@ -159,6 +184,11 @@ final class FakeRedis implements AutoCloseable {
           }
         } else if (!signedIn) {
           reply = "-NOAUTH Authentication required.\r\n";
+        } else if (scripted.containsKey(name)) {
+          reply = scripted.get(name).apply(command);
+          if (reply.equals(DROP)) {
+            return;
+          }
         } else {
           reply = switch (name) {
             case "PING" -> "+PONG\r\n";
@@ -229,7 +259,7 @@ final class FakeRedis implements AutoCloseable {
     return b.toString(StandardCharsets.ISO_8859_1);
   }
 
-  private static String bulk(String text) {
+  static String bulk(String text) {
     byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
     return "$" + bytes.length + "\r\n" + text + "\r\n";
   }

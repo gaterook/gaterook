@@ -8,6 +8,7 @@ import com.gaterook.connector.api.ToolDefinition.Mode;
 import com.gaterook.connector.api.ToolResult;
 import com.gaterook.core.audit.AuditUnavailableException;
 import com.gaterook.core.audit.AuditWriter;
+import com.gaterook.core.connectors.TeamCopies;
 import com.gaterook.core.endpoints.CoreTools;
 import com.gaterook.core.endpoints.EndpointSnapshot;
 import com.gaterook.core.endpoints.EndpointSnapshotService;
@@ -15,6 +16,7 @@ import com.gaterook.core.endpoints.ToolCatalog;
 import com.gaterook.core.invocation.ConnectorInvoker;
 import com.gaterook.core.invocation.ResultLimiter;
 import com.gaterook.core.invocation.ToolGuard;
+import com.gaterook.core.platform.Caller;
 import com.gaterook.core.platform.Ids;
 import com.gaterook.core.platform.MaskPolicy;
 import com.gaterook.core.platform.Masker;
@@ -34,7 +36,8 @@ import tools.jackson.databind.node.ObjectNode;
  * The core's own tools {@code list_connections} and {@code describe_connection} (ARCHITECTURE.md §3, report 01 §3.5):
  * READ, no connector {@code execute}; audited like any call. What they show is what an agent may know — names,
  * types, environments, modes, limits, the config fields the connector marks {@code x-agent-visible}, whether a secret
- * is stored — never a host's credentials or a secret reference. {@code describe_connection} adds the connector's own
+ * is stored (these two neither to a teammate nor of a teammate's copy) — never a host's credentials or a secret
+ * reference. {@code describe_connection} adds the connector's own
  * {@code describe} (schemas, collections, log groups; ≤ 2 s) through the invoker, masked like every result. The
  * whole answer then goes through the {@link Masker} with the environment's policy (§9: before anything is serialized
  * for the agent), so the masking policy's own fields and personal data rules reach the visible settings and the
@@ -69,7 +72,7 @@ public class CoreToolsHandler {
 
   public ObjectNode call(McpRequest r, ToolCatalog.PublishedTool tool, ObjectNode args) {
     EndpointSnapshot s = r.snapshot();
-    PolicyEngine.Rates rates = engine.rates(s.env());
+    PolicyEngine.Rates rates = engine.rates(s.env(), s.settings().path("limits"));
     ToolGuard.Admission admission = guard.admit(r.caller().principalId(), tool.name(), rates.perToken(),
         rates.perTool());
     if (!admission.allowed()) {
@@ -91,6 +94,17 @@ public class CoreToolsHandler {
           + ", and the gateway's own tools don't wait for a person. Ask the user to set it to Read only."), callId,
           r.span().traceId(), null);
     }
+    // Describing a connection signs in to it and reads it without a person, as reading one of its resources does
+    // (ResourcesHandler): only while one of its tools on this endpoint runs at once. A connection whose tools are all
+    // Off or wait for approval is not read behind them.
+    EndpointSnapshot.Pair read = wired == null ? null : readPair(s, wired, r.caller().kind());
+    if (CoreTools.DESCRIBE_CONNECTION.equals(tool.name()) && wired != null && read == null) {
+      received(call, AuditWriter.Received.of(AuditWriter.Verdict.DENIED, null, s.env().id() + ".core.no-read-tool"));
+      r.span().error("denied");
+      return ResultWriter.callToolResult(r.env(), ToolResult.error(tool.name() + " reads " + connection
+          + " without a person, and every tool of " + connection + " on " + s.slug() + " is Off or waits for "
+          + "approval. Ask the user to set one of its tools to Read only."), callId, r.span().traceId(), null);
+    }
     // The same first gate as every connector call (§5 step 7): without a verified policy there are no trusted masking
     // rules or limits, and describe_connection would hand the connection's secrets to its connector on defaults.
     Env unverified = engine.unverified(s.env(), wired == null ? null : wired.config().env());
@@ -110,9 +124,11 @@ public class CoreToolsHandler {
       if (wired == null) {
         result = ToolResult.error("Connection " + connection + " is not available on " + s.slug() + ".");
       } else {
-        ConnectorInvoker.Outcome described = describe(r, s, wired, args.path("object").asString(null), callId);
+        ConnectorInvoker.Outcome described = describe(r, s, wired, read, args.path("object").asString(null), callId);
         resourceMs = described.resourceMs();
-        result = describeResult(s, wired, described, describeMask(s, wired));
+        // A teammate and a copy's holder never see a connection's settings as such (docs/teams.md §7, §8).
+        result = describeResult(s, wired, read, described, engine.maskPolicy(read.view(), wired.config()),
+            r.caller().kind() != Caller.Kind.TEAM_PEER && !TeamCopies.is(wired.config()));
       }
     }
     Limits limits = policies.limits(s.env());
@@ -182,24 +198,31 @@ public class CoreToolsHandler {
     return ToolResult.json(out, text.toString().strip());
   }
 
+  /**
+   * A pair of the connection that runs at once on this endpoint, or {@code null}: Read only, a permanent Bypass, or a
+   * temporary bypass of a tool that is Read only without it. The rule {@code resources/list} offers a connection's
+   * resources by. For a teammate only Read only: a shared pair runs in Bypass when the recipient's person approves
+   * each of its calls (docs/teams.md §7), and nobody approves a description.
+   */
+  private static EndpointSnapshot.Pair readPair(EndpointSnapshot s, EndpointSnapshot.Wired w, Caller.Kind caller) {
+    return s.pairs().stream().filter(p -> p.config().id().equals(w.config().id()) && (p.mode() == Mode.READ_ONLY
+        || (caller != Caller.Kind.TEAM_PEER && p.mode() == Mode.BYPASS
+            && (p.bypassUntil() == null || p.storedMode() == Mode.READ_ONLY))))
+        .findFirst().orElse(null);
+  }
+
+  /** Through the limits and the masking of {@code read}, the pair that lets the connection be read here. */
   private ConnectorInvoker.Outcome describe(McpRequest r, EndpointSnapshot s, EndpointSnapshot.Wired w,
-      String object, String callId) {
-    EndpointSnapshot.Pair any = s.pairs().stream().filter(p -> p.config().id().equals(w.config().id())).findFirst()
-        .orElse(null);
-    Limits limits = any == null ? policies.limits(w.config().env(), w.config().type())
-        : engine.view(any.view(), w.config()).limits();
+      EndpointSnapshot.Pair read, String object, String callId) {
+    Limits limits = engine.view(read.view(), w.config()).limits();
     ToolCall call = new ToolCall(callId, CoreTools.DESCRIBE_CONNECTION, w.config().name(),
         JsonNodeFactory.instance.objectNode(), null);
     return invoker.describe(new ConnectorInvoker.Request(callId, w.config(), call, limits,
-        describeMask(s, w), r.span().traceId(), r.span().traceparent(),
-        () -> snapshots.requireAvailable(s.id(), w.config().name())), object);
-  }
-
-  /** The masking of describe_connection: the one its limits come from, a pair of the connection on the endpoint. */
-  private MaskPolicy describeMask(EndpointSnapshot s, EndpointSnapshot.Wired w) {
-    EndpointSnapshot.Pair any = s.pairs().stream().filter(p -> p.config().id().equals(w.config().id())).findFirst()
-        .orElse(null);
-    return any == null ? policies.maskPolicy(w.config().env()) : engine.maskPolicy(any.view(), w.config());
+        engine.maskPolicy(read.view(), w.config()), r.span().traceId(), r.span().traceparent(),
+        () -> {
+          // Describing a connection reads its resource, so a teammate's grant is asked here as for any call.
+          return snapshots.requirePair(s.id(), r.caller().kind(), r.caller().principalId(), read);
+        }), object);
   }
 
   /**
@@ -213,8 +236,9 @@ public class CoreToolsHandler {
         r.resultBytes());
   }
 
-  private ToolResult describeResult(EndpointSnapshot s, EndpointSnapshot.Wired w, ConnectorInvoker.Outcome d,
-      MaskPolicy policy) {
+  /** {@code settings}: whether the answer shows the connection's visible settings and which credentials it stores. */
+  private ToolResult describeResult(EndpointSnapshot s, EndpointSnapshot.Wired w, EndpointSnapshot.Pair read,
+      ConnectorInvoker.Outcome d, MaskPolicy policy, boolean settings) {
     ConnectionConfig cfg = w.config();
     ObjectNode out = JsonNodeFactory.instance.objectNode();
     out.put("name", cfg.name());
@@ -222,13 +246,13 @@ public class CoreToolsHandler {
     out.put("typeName", w.manifest().name());
     out.put("env", cfg.env().id());
     out.put("description", w.manifest().description());
-    ObjectNode visible = out.putObject("settings");
-    if (w.manifest().configSchema() != null) {
-      collectVisible(w.manifest().configSchema(), "", cfg, visible);
+    if (settings) {
+      ObjectNode visible = out.putObject("settings");
+      if (w.manifest().configSchema() != null) {
+        collectVisible(w.manifest().configSchema(), "", cfg, visible);
+      }
     }
-    EndpointSnapshot.Pair any = s.pairs().stream().filter(p -> p.config().id().equals(cfg.id())).findFirst()
-        .orElse(null);
-    Limits l = any == null ? policies.limits(cfg.env(), cfg.type()) : engine.view(any.view(), cfg).limits();
+    Limits l = engine.view(read.view(), cfg).limits();
     ObjectNode limits = out.putObject("limits");
     limits.put("maxRows", l.maxRows());
     limits.put("maxLines", l.maxLines());
@@ -250,11 +274,13 @@ public class CoreToolsHandler {
         + " rows, " + l.toolTimeout().toSeconds() + " s per call. Credentials are stored in GateRook and never "
         + "shown.";
     ToolResult masked = mask(ToolResult.json(out, text), policy, d.maskedCount());
-    // The core's own constant: every key names a secret field, so a masking pass would hide that it is stored.
-    ObjectNode structured = (ObjectNode) masked.structuredContent();
-    ObjectNode secrets = structured.putObject("credentials");
-    for (String field : cfg.secretFields()) {
-      secrets.put(field, "stored");
+    if (settings) {
+      // The core's own constant: every key names a secret field, so a masking pass would hide that it is stored.
+      ObjectNode structured = (ObjectNode) masked.structuredContent();
+      ObjectNode secrets = structured.putObject("credentials");
+      for (String field : cfg.secretFields()) {
+        secrets.put(field, "stored");
+      }
     }
     return masked;
   }

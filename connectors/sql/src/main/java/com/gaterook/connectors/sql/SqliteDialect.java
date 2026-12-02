@@ -44,7 +44,8 @@ public final class SqliteDialect implements SqlDialect {
 
   @Override
   public String description() {
-    return "Tables and queries of a SQLite database file on this computer. Writes wait for approval.";
+    return "Tables, views, triggers, queries and their plans of a SQLite database file on this computer. Writes wait "
+        + "for approval.";
   }
 
   @Override public String configSchemaName() { return "sqlite.config"; }
@@ -121,6 +122,41 @@ public final class SqliteDialect implements SqlDialect {
   }
 
   @Override public boolean explainNeedsWrite() { return false; }
+
+  @Override
+  public String analyzeRefusal() {
+    return "SQLite can't measure a plan: EXPLAIN QUERY PLAN describes it without running the query, and with no row "
+        + "counts.";
+  }
+
+  /** {@code EXPLAIN QUERY PLAN} through the read-only handle: SQLite plans the query and runs none of it. */
+  @Override
+  public SqlPlans.Plan explain(Connection c, ServerInfo server, SqlPlans.Request r) throws SQLException {
+    if (r.analyze()) {
+      return SqlPlans.Plan.refused(analyzeRefusal());
+    }
+    String command = "EXPLAIN QUERY PLAN";
+    java.util.List<SqlPlans.SqliteRow> rows = new java.util.ArrayList<>();
+    boolean cut = false;
+    try (Statement st = r.statement(c)) {
+      if (st.execute(command + " " + r.sql())) {
+        try (ResultSet rs = st.getResultSet()) {
+          long chars = 0;
+          while (rs.next()) {
+            String detail = rs.getString(4);
+            chars += detail == null ? 1 : detail.length() + 1;
+            if (chars > r.maxChars() || rows.size() >= 10_000) {
+              cut = true;
+              break;
+            }
+            rows.add(new SqlPlans.SqliteRow(rs.getInt(1), rs.getInt(2), detail == null ? "" : detail));
+          }
+        }
+      }
+    }
+    return SqlPlans.sqlite(command, rows, cut);
+  }
+
   @Override public SqlCatalog catalog() { return catalog; }
   @Override public SqlProbe probe() { return probe; }
 
@@ -129,9 +165,17 @@ public final class SqliteDialect implements SqlDialect {
     throw new SQLFeatureNotSupportedException("A SQLite file has no users or passwords.");
   }
 
-  /** Interrupts the statement of a call at its deadline: SQLite then answers SQLITE_INTERRUPT. */
+  /** The progress callback also catches a cancellation accepted just before sqlite3_step starts. */
+  static Runnable trackRead(Connection c, long timeoutMs) throws SQLException {
+    var deadline = new Deadline(System.nanoTime() + Math.max(1, timeoutMs) * 1_000_000L);
+    ProgressHandler.setHandler(c.unwrap(SQLiteConnection.class), PROGRESS_STEPS, deadline);
+    return () -> deadline.cancelled = true;
+  }
+
+  /** Interrupts the statement of a call at its deadline or on a scoped cancellation. */
   static final class Deadline extends ProgressHandler {
     private final long deadlineNanos;
+    private volatile boolean cancelled;
 
     Deadline(long deadlineNanos) {
       this.deadlineNanos = deadlineNanos;
@@ -139,7 +183,7 @@ public final class SqliteDialect implements SqlDialect {
 
     @Override
     protected int progress() {
-      return System.nanoTime() - deadlineNanos > 0 ? 1 : 0;
+      return cancelled || System.nanoTime() - deadlineNanos > 0 ? 1 : 0;
     }
   }
 

@@ -95,6 +95,15 @@ class ApprovalCleanup implements ConnectionRemovalParticipant, EndpointRemovalPa
     return new EndpointRemovalParticipant.Removal(List.of(), rejected);
   }
 
+  /** A teammate's share was paused or ended: what they wait for is rejected in the ending's own words. */
+  @Override
+  public EndpointRemovalParticipant.Removal onPrincipalStopped(String endpointId, String slug, String principalId,
+      String label, String message) {
+    int rejected = reject(approvals.findByEndpointIdAndPrincipalIdAndStatus(endpointId, principalId,
+        ApprovalStatus.PENDING), message + ". Not executed.");
+    return new EndpointRemovalParticipant.Removal(List.of(), rejected);
+  }
+
   /**
    * An update of a plugin rejects what still waits for the tools of its connections (report 16 §8: «Plugin updated to
    * 1.3.0, ask again»), in the transaction of the switch: a call approved later would run on the new code. The

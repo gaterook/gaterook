@@ -17,6 +17,7 @@ import com.gaterook.connector.api.ToolDefinition;
 import com.gaterook.connector.api.ToolResult;
 import com.gaterook.connectors.cloudauth.CloudCredentials;
 import com.gaterook.connectors.cloudauth.CloudLocal;
+import com.gaterook.connectors.ssh.SshTunnels;
 import com.gaterook.connectors.support.SchemaResources;
 import java.time.Clock;
 import java.util.LinkedHashSet;
@@ -59,12 +60,18 @@ public final class BackendConnector implements Connector {
       default -> "Loki";
     };
     String description = switch (type) {
-      case "gcp-logging" -> "Search Google Cloud logs with native Logs Explorer filters and scoped credentials.";
-      case "cloudwatch" -> "Search AWS CloudWatch log groups with Logs Insights or filter patterns.";
-      case "opensearch" -> "Query OpenSearch indices and use its REST API. Administrative requests require approval by default.";
-      case "elasticsearch" -> "Query Elasticsearch indices and use its REST API. Administrative requests require approval by default.";
-      case "azure-monitor" -> "Search Log Analytics workspaces and Application Insights with KQL and Entra ID sign-in.";
-      default -> "Search and tail Loki logs with LogQL and scoped credentials.";
+      case "gcp-logging" -> "Search Google Cloud logs with native Logs Explorer filters and scoped credentials, and "
+          + "list their log names, labels and values.";
+      case "cloudwatch" -> "Search AWS CloudWatch log groups with Logs Insights or filter patterns, and list their "
+          + "fields and values.";
+      case "opensearch" -> "Query OpenSearch indices, list their fields and values, and use its REST API. "
+          + "Administrative requests require approval by default.";
+      case "elasticsearch" -> "Query Elasticsearch indices, list their fields and values, and use its REST API. "
+          + "Administrative requests require approval by default.";
+      case "azure-monitor" -> "Search Log Analytics workspaces and Application Insights with KQL and Entra ID "
+          + "sign-in, and list their tables, columns and values.";
+      default -> "Search and tail Loki logs with LogQL and scoped credentials, and list their label names and "
+          + "values.";
     };
     List<String> files = switch (type) {
       case "gcp-logging" -> List.of("~/.config/gcloud/application_default_credentials.json");
@@ -75,7 +82,8 @@ public final class BackendConnector implements Connector {
     this.manifest = ConnectorManifest.builder(type, shared.version(), shared.kind()).name(name)
         .icon(isSearch(type) ? "database" : "scroll-text")
         .group(isSearch(type) ? "Databases" : "Logs").description(description)
-        .configSchema(configurationSchema(shared.configSchema(), type))
+        .configSchema(tunneled(type) ? SshTunnels.withTunnel(configurationSchema(shared.configSchema(), type))
+            : configurationSchema(shared.configSchema(), type))
         .policySchema(isSearch(type) ? null : shared.policySchema())
         .tools(LogsTools.forBackend(shared.tools(), type, false))
         .access(new ConnectorManifest.RequiredAccess(List.of(), List.of(), files)).build();
@@ -165,10 +173,16 @@ public final class BackendConnector implements Connector {
   public Optional<JsonNode> describe(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx, String object)
       throws ConnectorException {
     Optional<JsonNode> result = delegate.describe(configuration(cfg), secrets, ctx, object);
-    if (isSearch(type) && result.orElse(null) instanceof ObjectNode details) {
-      details.put("scope", "Server credentials and permissions control all REST targets, including body-level indices.");
-      details.remove("tailWaitsUpToSeconds");
-      details.remove("sources");
+    if (result.orElse(null) instanceof ObjectNode details) {
+      String before = details.path("discovery").asString("");
+      details.put("discovery", (before.isEmpty() ? "" : before + " ") + DiscoveryTools.fieldsName(type) + " lists "
+          + "the names a query can use; " + DiscoveryTools.valuesName(type) + " lists the values of one.");
+      if (isSearch(type)) {
+        details.put("scope", "Server credentials and permissions control all REST targets, including body-level "
+            + "indices.");
+        details.remove("tailWaitsUpToSeconds");
+        details.remove("sources");
+      }
     }
     return result;
   }
@@ -184,9 +198,14 @@ public final class BackendConnector implements Connector {
     return new ToolCall(call.callId(), internalTool(call.tool()), call.connection(), call.arguments(), call.template());
   }
 
+  /** The Logs connector's operation behind one of this type's names; a name of another type isn't in its manifest. */
   private String internalTool(String tool) {
     if (tool.equals(LogsTools.searchName(type))) return "logs_search";
+    if (tool.equals(LogsTools.patternsName(type))) return LogsRequest.Tool.PATTERNS.id;
+    if (tool.equals(LogsTools.contextName(type))) return LogsRequest.Tool.CONTEXT.id;
     if (tool.equals(LogsTools.tailName(type))) return "logs_tail";
+    if (tool.equals(DiscoveryTools.fieldsName(type))) return Discovery.Tool.FIELDS.id;
+    if (tool.equals(DiscoveryTools.valuesName(type))) return Discovery.Tool.VALUES.id;
     return tool;
   }
 
@@ -241,6 +260,11 @@ public final class BackendConnector implements Connector {
       for (String reference : references) definitions.set(reference, shared.path("$defs").path(reference).deepCopy());
     }
     return schema;
+  }
+
+  /** A service a person runs themselves, reached at its URL: it may sit behind an SSH server (docs/ssh-tunnels.md). */
+  private static boolean tunneled(String type) {
+    return type.equals("loki") || isSearch(type);
   }
 
   private static boolean isSearch(String type) {

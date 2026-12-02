@@ -17,7 +17,7 @@ import tools.jackson.databind.JsonNode;
  * @param runbooksOnly {@code ssh_exec} is refused on this connection whatever the policy says ("Runbooks only")
  */
 record SshSettings(Target target, Credentials credentials, HostKeyConfig hostKeys, Jump jump, Advanced advanced,
-    boolean runbooksOnly) {
+    boolean runbooksOnly, List<String> restartableUnits) {
 
   /** {@code gw@10.20.0.14:22}. */
   record Target(String host, int port, String username) {
@@ -111,7 +111,8 @@ record SshSettings(Target target, Credentials credentials, HostKeyConfig hostKey
         a.path("probeSudo").asBoolean(true));
     // An unset switch is off on every environment: ssh_exec stays available, each command behind an approval.
     boolean runbooksOnly = c.path("runbooksOnly").asBoolean(false);
-    return new SshSettings(target, credentials, hostKeys, jump, advanced, runbooksOnly);
+    return new SshSettings(target, credentials, hostKeys, jump, advanced, runbooksOnly,
+        List.copyOf(cfg.strings("/restartableUnits")));
   }
 
   /** {@code gw@10.20.0.14:22}, with the bastion when there is one: what approvers read as the target. */
@@ -135,7 +136,8 @@ record SshSettings(Target target, Credentials credentials, HostKeyConfig hostKey
     return new Target(host.toLowerCase(Locale.ROOT), port, user);
   }
 
-  private static Credentials credentials(JsonNode n, String pointer) throws ConnectorException {
+  /** The sign-in at {@code pointer}: the connection's, the bastion's, or a database's SSH tunnel ({@link SshTunnels}). */
+  static Credentials credentials(JsonNode n, String pointer) throws ConnectorException {
     String methodId = n.path("method").asString("vaultSshCa");
     Path privateKeyPath = "privateKeyFile".equals(methodId)
         ? PrivateKeys.path(n.path("privateKeyPath").asString(null)) : null;
@@ -161,7 +163,7 @@ record SshSettings(Target target, Credentials credentials, HostKeyConfig hostKey
     return new Credentials(pointer, method, vault, certificate.isEmpty() ? null : certificate, privateKeyPath);
   }
 
-  private static HostKeyConfig hostKeys(JsonNode n, String pointer) {
+  static HostKeyConfig hostKeys(JsonNode n, String pointer) {
     List<String> pinned = new ArrayList<>();
     for (JsonNode p : n.path("pinned")) {
       if (p.isString() && !p.asString().isBlank()) {

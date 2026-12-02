@@ -38,6 +38,51 @@ class SecretFieldsTest {
   }
 
   @Test
+  void aStoreFillsATextFieldButNeverATargetALocalFileOrWhatOnlyThePersonSets() {
+    JsonNode schema = j("""
+        {"type":"object","properties":{
+          "host":{"type":"string"},"proxy":{"type":"string"},"namespace":{"type":"string"},
+          "mode":{"type":"string","enum":["a","b"]},
+          "kubeconfigPath":{"type":"string","x-local-path":true},
+          "trustedExec":{"type":"string","x-person-only":true},
+          "pinned":{"type":"object","x-person-only":true,"properties":{"serverUrl":{"type":"string"},
+            "caSha256":{"type":"string"}}},
+          "tags":{"type":"array","items":{"type":"string"}},
+          "credentials":{"type":"object","properties":{"user":{"type":"string"},
+            "password":{"type":"string","writeOnly":true},
+            "privateKeyPath":{"type":"string","x-file-picker":{"kind":"private-key"}}}},
+          "source":{"oneOf":[{"properties":{"file":{"type":"string","x-file-picker":true,"x-person-only":true}}},
+            {"properties":{"database":{"type":"string"}}}]}}}""");
+
+    assertThat(SecretFields.textTemplates(schema)).containsExactly("/namespace", "/credentials/user",
+        "/source/database");
+  }
+
+  @Test
+  void aFieldThatIsALocalFileInOneBranchIsNeverReadFromAStore() {
+    JsonNode schema = j("""
+        {"type":"object","oneOf":[
+          {"properties":{"path":{"type":"string","x-local-path":true}}},
+          {"properties":{"path":{"type":"string"},"label":{"type":"string"}}}]}""");
+
+    assertThat(SecretFields.textTemplates(schema)).containsExactly("/label");
+  }
+
+  @Test
+  void theDefinitionsOfATextFieldComeFromEveryBranchThatHasIt() {
+    JsonNode schema = j("""
+        {"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{
+            "user":{"type":"string","maxLength":8}}}}},
+         "oneOf":[{"properties":{"region":{"type":"string","pattern":"^[a-z]{2}-[a-z]+-[0-9]$"}}},
+           {"properties":{"region":{"type":"string","pattern":"^[a-z0-9-]{1,20}$"}}}]}""");
+
+    assertThat(SecretFields.textDefinitions(schema, "/region")).extracting(d -> d.path("pattern").asString())
+        .containsExactly("^[a-z]{2}-[a-z]+-[0-9]$", "^[a-z0-9-]{1,20}$");
+    assertThat(SecretFields.textDefinitions(schema, "/items/3/user")).hasSize(1);
+    assertThat(SecretFields.textDefinitions(schema, "/missing")).isEmpty();
+  }
+
+  @Test
   void writeOnlyFieldsAreFoundThroughObjectsArraysAndBranches() {
     JsonNode schema = j("""
         {"type":"object","properties":{

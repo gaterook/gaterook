@@ -35,6 +35,75 @@ class ActionInspectorTest {
         + "the action before you approve it.");
   }
 
+  private static String shown(ActionInspector.Inspection i) {
+    StringBuilder out = new StringBuilder();
+    i.segments().forEach(s -> out.append(s.v()));
+    return out.toString();
+  }
+
+  /**
+   * JSON, an HTTP body and YAML can write a character as an escape, which the receiving service turns into the
+   * character: the escape is judged as that character and stays in the text as it is written.
+   */
+  @Test
+  void anEscapedHiddenCharacterInJsonIsNamedAndTheTextStaysAsWritten() {
+    String body = "{\"note\":\"ok\\u202e; cancel all\\u2066\"}";
+    ActionInspector.Inspection i = ActionInspector.inspect(body, "json");
+    assertThat(i.hiddenChars()).isEqualTo(2);
+    assertThat(i.confusables()).isZero();
+    assertThat(i.segments()).containsExactly(
+        new ActionInspector.Segment("text", "{\"note\":\"ok"),
+        new ActionInspector.Segment("invisible", "\\u202e"),
+        new ActionInspector.Segment("text", "; cancel all"),
+        new ActionInspector.Segment("invisible", "\\u2066"),
+        new ActionInspector.Segment("text", "\"}"));
+    assertThat(shown(i)).isEqualTo(body);
+    // The body of an HTTP request and a YAML document are read the same way.
+    assertThat(ActionInspector.inspect("POST /orders\n\n" + body, "http").hiddenChars()).isEqualTo(2);
+    assertThat(ActionInspector.inspect("note: \"ok\\u200b\"", "yaml").hiddenChars()).isEqualTo(1);
+  }
+
+  @Test
+  void anEscapedLookAlikeLetterIsAConfusableAndOtherEscapedLettersAreData() {
+    // A Cyrillic a written as an escape inside a host of ASCII letters.
+    ActionInspector.Inspection host = ActionInspector.inspect("{\"host\":\"p\\u0430ypal.example\"}", "json");
+    assertThat(host.confusables()).isEqualTo(1);
+    assertThat(host.segments()).contains(new ActionInspector.Segment("confusable", "\\u0430"));
+    assertThat(shown(host)).isEqualTo("{\"host\":\"p\\u0430ypal.example\"}");
+    // What a serializer that escapes everything outside ASCII writes: ordinary data, as the letters themselves are.
+    String name = "{\"name\":\"\\u0401\\u0436\\u0438\\u043a\",\"city\":\"caf\\u00e9\"}";
+    ActionInspector.Inspection data = ActionInspector.inspect(name, "json");
+    assertThat(data.clean()).isTrue();
+    assertThat(data.segments()).containsExactly(new ActionInspector.Segment("text", name));
+  }
+
+  @Test
+  void anEscapeOfAnAsciiCharacterAnEscapedBackslashAndOtherLanguagesStayText() {
+    // \u0022 is a quote for the reader of the JSON, yet where the literal ends is read from the text as written.
+    assertThat(ActionInspector.inspect("{\"a\":\"x\\u0022y\"}", "json").clean()).isTrue();
+    // An escaped backslash, then the letters u202e: no escape at all.
+    String literal = "{\"a\":\"x\\\\u202e\"}";
+    ActionInspector.Inspection kept = ActionInspector.inspect(literal, "json");
+    assertThat(kept.clean()).isTrue();
+    assertThat(shown(kept)).isEqualTo(literal);
+    // SQL and the shell have no such escape between plain quotes.
+    assertThat(ActionInspector.inspect("SELECT 'x\\u202e'", "sql").clean()).isTrue();
+    assertThat(ActionInspector.inspect("echo 'x\\u202e'", "sh").clean()).isTrue();
+  }
+
+  @Test
+  void aCharacterEscapedAsTwoSurrogatesAndYamlsLongerEscapesAreJudgedToo() {
+    // U+E0001, a tag character, as the pair of escapes JSON writes it with.
+    ActionInspector.Inspection tag = ActionInspector.inspect("{\"a\":\"x\\udb40\\udc01\"}", "json");
+    assertThat(tag.hiddenChars()).isEqualTo(1);
+    assertThat(tag.segments()).contains(new ActionInspector.Segment("invisible", "\\udb40\\udc01"));
+    // Half a pair stands for no character.
+    assertThat(ActionInspector.inspect("{\"a\":\"x\\ud800\"}", "json").hiddenChars()).isEqualTo(1);
+    // YAML's \x and \U escapes; JSON has neither.
+    assertThat(ActionInspector.inspect("a: \"x\\xad\\U000E0001\"", "yaml").hiddenChars()).isEqualTo(2);
+    assertThat(ActionInspector.inspect("{\"a\":\"x\\xad\"}", "json").clean()).isTrue();
+  }
+
   @Test
   void aCyrillicLetterInAKeywordIsAConfusable() {
     String sql = "DELЕTE FROM orders WHERE id = 1;";

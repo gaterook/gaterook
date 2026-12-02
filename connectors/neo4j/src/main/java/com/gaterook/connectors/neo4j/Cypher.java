@@ -21,9 +21,9 @@ import java.util.Set;
  * administration and security commands, {@code SHOW} commands, {@code LOAD CSV}, procedures off the read-only schema
  * list, functions that run Cypher text, read files or URLs, or come from an unknown plugin, {@code USE},
  * {@code CALL { … } IN TRANSACTIONS}, more than one statement, and {@code EXPLAIN}, {@code PROFILE} and {@code CYPHER}
- * options (GateRook plans the statement itself). The rest is a {@link Kind#READ}, a {@link Kind#WRITE} (a write clause
- * appears) or a {@link Kind#SCHEMA} command. The server has the last word: reads run in READ transactions after its
- * {@code EXPLAIN} calls them read only.
+ * options (GateRook plans the statement itself; {@code neo4j_explain} shows the plan and a read's profile). The rest is
+ * a {@link Kind#READ}, a {@link Kind#WRITE} (a write clause appears) or a {@link Kind#SCHEMA} command. The server has
+ * the last word: reads run in READ transactions after its {@code EXPLAIN} calls them read only.
  */
 final class Cypher {
 
@@ -342,9 +342,18 @@ final class Cypher {
     Token first = t.getFirst();
     if (first.type() == T.WORD) {
       String w = first.upper();
-      if (w.equals("EXPLAIN") || w.equals("PROFILE") || w.equals("CYPHER")) {
-        return forbidden("query-options", w + " options don't run here: GateRook plans the statement with EXPLAIN "
-            + "itself.", "Send the statement without " + w + ".");
+      if (w.equals("EXPLAIN")) {
+        return forbidden("query-options", "EXPLAIN doesn't go in the statement: GateRook adds EXPLAIN or PROFILE "
+            + "itself.", "Send the statement without EXPLAIN: neo4j_explain shows Neo4j's plan of it.");
+      }
+      if (w.equals("PROFILE")) {
+        return forbidden("query-options", "PROFILE doesn't go in the statement: GateRook adds EXPLAIN or PROFILE "
+            + "itself.", "Send the statement without PROFILE: neo4j_explain with profile set to true runs a read "
+            + "and shows what each operator cost.");
+      }
+      if (w.equals("CYPHER")) {
+        return forbidden("query-options", "CYPHER options don't run here: GateRook plans the statement with EXPLAIN "
+            + "itself.", "Send the statement without CYPHER.");
       }
       if (w.equals("SHOW")) {
         return forbidden("admin", "SHOW commands don't run here.", "neo4j_schema lists labels, relationship types, "

@@ -17,6 +17,7 @@ public class ProblemException extends RuntimeException {
   /** The HTTP meaning: 404, 409, 422. */
   public enum Kind { NOT_FOUND, CONFLICT, UNPROCESSABLE }
 
+  private final String type;
   private final Kind kind;
   private final String title;
   private final String field;
@@ -31,7 +32,13 @@ public class ProblemException extends RuntimeException {
   }
 
   public ProblemException(Kind kind, String title, String detail, String field, String confirm, List<FieldError> errors) {
+    this(kind, title, detail, field, confirm, errors, "about:blank");
+  }
+
+  private ProblemException(Kind kind, String title, String detail, String field, String confirm, List<FieldError> errors,
+      String type) {
     super(detail);
+    this.type = Objects.requireNonNull(type);
     this.kind = Objects.requireNonNull(kind, "kind");
     this.title = Objects.requireNonNull(title, "title");
     this.field = field;
@@ -58,6 +65,14 @@ public class ProblemException extends RuntimeException {
   /** 422; {@code field} is the JSON Pointer of the request field at fault, or {@code null}. */
   public static ProblemException unprocessable(String title, String detail, String field) {
     return new ProblemException(Kind.UNPROCESSABLE, title, detail, field, null);
+  }
+
+  public static ProblemException typedConflict(String type, String title, String detail) {
+    return new ProblemException(Kind.CONFLICT, title, detail, null, null, List.of(), type);
+  }
+
+  public String type() {
+    return type;
   }
 
   public Kind kind() {

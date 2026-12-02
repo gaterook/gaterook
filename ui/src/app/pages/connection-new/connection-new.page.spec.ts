@@ -863,6 +863,95 @@ describe('Add connection: MCP servers', () => {
   });
 });
 
+describe('Add connection: the list of what to connect', () => {
+  type Opened = Awaited<ReturnType<typeof open>>;
+  const titles = (p: Opened) => Array.from(p.el.querySelectorAll('#type-picker .gw-connector-card__group-title')).map((h) => text(h));
+  const show = async (p: Opened, kind: 'all' | 'connectors' | 'mcp') => {
+    p.q<HTMLInputElement>(`#step-1 .gw-segmented input[value="${kind}"]`)!.click();
+    await p.settle();
+  };
+  const pick = async (p: Opened, value: string) => {
+    p.q<HTMLInputElement>(`#type-picker input[value="${value}"]`)!.click();
+    await p.settle();
+  };
+
+  it('stands the wizard’s progress on a compact stage, its steps raised off the tint', async () => {
+    const p = await open();
+    const stepper = p.q('#add-steps')!;
+    expect(stepper.classList).toContain('gw-stepper--raised');
+    expect([...stepper.parentElement!.classList]).toEqual(['gw-stage', 'gw-stage--compact']);
+  });
+
+  it('keeps the search, the Show switch and Jump to pinned above the list, with the hint under them', async () => {
+    const p = await open();
+    const browse = p.q('#step-1 .gw-connector-card__browse')!;
+    const search = browse.firstElementChild!;
+    expect(search.tagName.toLowerCase()).toBe('search');
+    expect(search.classList).toContain('gw-connector-card__search--sticky');
+    expect(search.querySelector('#type-search')).not.toBeNull();
+    expect(search.querySelector('.gw-segmented')).not.toBeNull();
+    expect(search.nextElementSibling?.id).toBe('type-search-hint');
+    expect(browse.querySelector(':scope > #type-picker')).not.toBeNull();
+    const jump = search.querySelector<HTMLButtonElement>('.gw-menu-host > button[aria-haspopup="menu"]')!;
+    expect(text(document.getElementById(jump.getAttribute('aria-labelledby')!))).toBe('Jump to a category');
+    expect(jump.getAttribute('aria-controls')).toBe('type-jump');
+    expect(jump.getAttribute('aria-expanded')).toBe('false');
+    // Every category of the list, in its order: the connector categories, then the MCP servers.
+    const menu = p.q('#type-jump')!;
+    expect(menu.getAttribute('role')).toBe('menu');
+    expect(Array.from(menu.querySelectorAll('[role="menuitem"]')).map((item) => text(item))).toEqual(titles(p));
+    expect(Array.from(menu.querySelectorAll('.gw-menu__note')).map((note) => text(note))).toEqual(['Connectors', 'MCP servers']);
+  });
+
+  it('jumps to a category, showing it again first when the search or Show hides it', async () => {
+    const scrolled: string[] = [];
+    Object.defineProperty(Element.prototype, 'scrollIntoView', {
+      configurable: true,
+      value(this: Element, options?: ScrollIntoViewOptions) { scrolled.push(`${text(this)} ${options?.block}`); },
+    });
+    try {
+      const p = await open();
+      const announce = vi.spyOn(TestBed.inject(Announcer), 'announce');
+      const all = titles(p);
+      await p.type('type-search', 'postgres');
+      await show(p, 'connectors');
+      expect(titles(p)).not.toContain('Popular MCP servers');
+      const jump = p.q<HTMLButtonElement>('#step-1 .gw-menu-host > button[aria-haspopup="menu"]')!;
+      jump.click();
+      await p.settle();
+      expect(jump.getAttribute('aria-expanded')).toBe('true');
+      Array.from(p.q('#type-jump')!.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'))
+        .find((item) => text(item) === 'Popular MCP servers')!.click();
+      await p.settle();
+      expect(p.q<HTMLInputElement>('#type-search')!.value).toBe('');
+      expect(p.q<HTMLInputElement>('#step-1 .gw-segmented input[value="all"]')!.checked).toBe(true);
+      expect(titles(p)).toEqual(all);
+      expect(scrolled).toEqual(['Popular MCP servers start']);
+      expect(announce).toHaveBeenCalledWith('Showing Popular MCP servers');
+      expect(jump.getAttribute('aria-expanded')).toBe('false');
+    } finally {
+      Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
+    }
+  });
+
+  it('repeats the chosen card’s mark and name beside Continue, and nothing while nothing is chosen', async () => {
+    const p = await open('/connections/new?show=mcp');
+    expect(p.q('#type-chosen')).toBeNull();
+    await pick(p, 'mcp-server');
+    const chosen = p.q('#type-chosen')!;
+    expect(chosen.closest('.gw-form__actions')?.firstElementChild).toBe(chosen);
+    expect(text(chosen)).toBe('Chosen External MCP server');
+    expect(chosen.querySelector('[aria-hidden="true"] .gw-icon-tile--sm.gw-icon-tile--mark img')?.getAttribute('src')).toBe('assets/integrations/mcp.svg');
+    await show(p, 'all');
+    await pick(p, 'postgres');
+    expect(text(p.q('#type-chosen'))).toBe('Chosen PostgreSQL');
+    expect(p.q('#type-chosen img')?.getAttribute('src')).toBe('assets/integrations/postgresql.svg');
+    // A choice the Show switch hides is no longer chosen.
+    await show(p, 'mcp');
+    expect(p.q('#type-chosen')).toBeNull();
+  });
+});
+
 describe('Redis production connections', () => {
   it('tests and saves Without TLS with a warning and no confirmation', async () => {
     core.spec = { ...structuredClone(SPEC), type: 'redis', name: 'Redis', schema: CONNECTOR_FORMS['redis'] };
@@ -936,6 +1025,33 @@ describe('connection-specific tool preview', () => {
     expect(text(p.q('#pv-rows'))).toContain('gcp_logging_tail');
     expect(text(p.q('#step-4'))).not.toMatch(/sql_execute|opensearch_|Loki|CloudWatch/);
     expect(text(p.q('#pv-rows .gw-card__description'))).toBe('2 tools · 2 read only');
+  });
+
+  /** A type that a connector module adds: the person's own, installed from a file, unless GateRook's list pins it. */
+  function ordersModule(signed: boolean): void {
+    const module = { id: 'shop', version: '1.2.0', state: 'ready', step: null, sizeBytes: 2_700_000, installed: true, message: null, signed, listedVersion: null };
+    core.catalog = { groups: [{ name: 'Databases', cards: [{ ...structuredClone(CATALOG.groups[0].cards[0]),
+      type: 'orders', name: 'Orders', kind: 'built-in', version: '1.0.0', connections: 0, module,
+    }] }], installed: [] };
+    core.spec = { ...structuredClone(SPEC), type: 'orders', name: 'Orders' };
+  }
+
+  const previewModes = (p: Awaited<ReturnType<typeof open>>) => Array.from(p.el.querySelectorAll('#pv-rows .gw-tool-policy-list__row'))
+    .map((r) => [text(r.querySelector('code')), text(r.querySelector('.gw-mode'))]);
+
+  it('previews the tools of the person’s own module as the core starts them: every one in Approval, not by the modes it declares', async () => {
+    ordersModule(false);
+    const p = await open('/connections/new#step-4');
+    expect(core.toolRequests.at(-1)).toMatchObject({ type: 'orders' });
+    expect(text(p.q('#pv-rows .gw-card__description'))).toBe('3 tools · 3 approval');
+    expect(previewModes(p)).toEqual([['sql_list_schemas', 'Approval'], ['sql_query', 'Approval'], ['sql_execute', 'Approval']]);
+  });
+
+  it('previews the reads of one of GateRook’s own modules in Read only, as a built-in type', async () => {
+    ordersModule(true);
+    const p = await open('/connections/new#step-4');
+    expect(text(p.q('#pv-rows .gw-card__description'))).toBe('3 tools · 2 read only · 1 approval');
+    expect(previewModes(p)).toEqual([['sql_list_schemas', 'Read only'], ['sql_query', 'Read only'], ['sql_execute', 'Approval']]);
   });
 
   it('does not substitute a category tool list when discovery fails and allows retry', async () => {
@@ -1197,6 +1313,39 @@ describe('Add connection: wizard', () => {
     await p.settle();
     expect(core.created).toHaveLength(1);
     expect(core.created[0]).toMatchObject({ env: 'prod', config: { connection: { databases: ['app'] } } });
+  });
+
+  it('trusts the SSH tunnel host key that loading databases stopped for, then loads them through the tunnel', async () => {
+    mongoDb();
+    const fingerprint = 'SHA256:' + 'B'.repeat(43);
+    const pinned = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+    core.nextDiscovery = outcome({ ok: false, confirmationId: 'cf-tunnel', needsConfirmation: { kind: 'host-key',
+      text: 'First connection to the SSH server bastion.example.test:22 of this tunnel.',
+      data: { kind: 'host-key', host: 'bastion.example.test', port: 22, tunnel: true, keyType: 'ssh-ed25519', fingerprint } } });
+    core.pendingConfirm = Promise.resolve({ kind: 'host-key', config: { sshTunnel: { hostKeys: { pinned: [pinned] } } },
+      retest: null });
+    const p = await open('/connections/new#step-2');
+    await p.type('cf-name', 'tunneled-mongo');
+    await p.type('cf-connection-host', 'mongo.internal');
+    await p.type('cf-credentials-user', 'reader');
+    await p.type('cf-credentials-password', 'local-password');
+    await p.type('cf-sshTunnel-host', 'bastion.example.test');
+    await p.type('cf-sshTunnel-username', 'tunnel');
+    await p.type('cf-sshTunnel-credentials-privateKeyPath', '/keys/id_ed25519');
+    p.button('Load databases').click();
+    await p.settle();
+    expect(text(p.q('#cf-form'))).toContain('Check the host key of bastion.example.test:22');
+    expect(text(p.q('#cf-form'))).toContain(fingerprint);
+
+    core.nextDiscovery = outcome({ ok: true, details: { databases: ['app'] } });
+    p.button('Trust host key and load databases').click();
+    await p.settle();
+    expect(TestBed.inject(ConnectionsApi).confirmDraft).toHaveBeenCalledExactlyOnceWith('cf-tunnel');
+    expect(core.discoveries).toHaveLength(2);
+    expect(core.discoveries[0].config['sshTunnel']).toMatchObject({ host: 'bastion.example.test', username: 'tunnel' });
+    expect(core.discoveries[1].config['sshTunnel']).toMatchObject({ host: 'bastion.example.test',
+      hostKeys: { pinned: [pinned] } });
+    expect(p.q<HTMLInputElement>('#cf-database-0')).not.toBeNull();
   });
 
   // Auto, the default, becomes TLS on prod; a transport the person chose (Without TLS) stays as chosen.
@@ -1522,6 +1671,163 @@ describe('Add connection: wizard', () => {
     expect(p.q('#module-download')).toBeNull();
     expect(text(p.q('#step-2-title'))).toBe('Configure Cassandra');
     expect(document.getElementById('cf-connection-host')).not.toBeNull();
+  });
+
+  describe('a connector module that arrives after another card was chosen', () => {
+    /** PostgreSQL, built in, beside Cassandra, whose module downloads when it is chosen. */
+    function postgresAndCassandra(): void {
+      const module = { id: 'cassandra', version: '1.0.0', state: 'available', step: null, sizeBytes: 9_871_234, installed: false, message: null };
+      core.catalog = { groups: [{ name: 'Databases', cards: [
+        structuredClone(CATALOG.groups[0].cards[0]),
+        { ...structuredClone(CATALOG.groups[0].cards[0]), type: 'cassandra', name: 'Cassandra', kind: 'built-in', version: '1.0.0', tools: 3, connections: 0, module },
+      ] }], installed: [] };
+    }
+
+    const cassandraForm = (): ConnectionFormSpec => ({ ...structuredClone(SPEC), type: 'cassandra', name: 'Cassandra' });
+    const value = (id: string) => (document.getElementById(id) as HTMLInputElement | null)?.value;
+
+    /** Cassandra chosen: Configure waits for its module. Returns what lets the download end, well or not. */
+    async function waitingForCassandra(p: Awaited<ReturnType<typeof open>>) {
+      p.q<HTMLInputElement>('#step-1 input[value="cassandra"]')!.click();
+      await p.settle();
+      p.button('Continue').click();
+      await p.settle();
+      expect(text(p.q('#module-download'))).toContain('Downloading Cassandra');
+    }
+
+    /** PostgreSQL instead: its form is here at once, and the person starts to fill it in. */
+    async function fillPostgres(p: Awaited<ReturnType<typeof open>>) {
+      core.pendingForm = null;
+      p.q<HTMLInputElement>('#step-1 input[value="postgres"]')!.click();
+      await p.settle();
+      p.button('Continue').click();
+      await p.settle();
+      expect(p.q('#module-download')).toBeNull();
+      expect(text(p.q('#step-2-title'))).toBe('Configure PostgreSQL');
+      await p.type('cf-name', 'orders-db');
+      await p.type('cf-connection-host', 'db.dev.internal');
+    }
+
+    const stillPostgres = (p: Awaited<ReturnType<typeof open>>) => {
+      expect(p.visible()).toEqual(['step-2']);
+      expect(text(p.q('#step-2-title'))).toBe('Configure PostgreSQL');
+      expect(value('cf-name')).toBe('orders-db');
+      expect(value('cf-connection-host')).toBe('db.dev.internal');
+      expect(p.q('#module-download')).toBeNull();
+      expect(p.q('#step-2 .gw-alert--danger')).toBeNull();
+    };
+
+    it('keeps the form the person is filling in when the download ends', async () => {
+      postgresAndCassandra();
+      let arrive!: (spec: ConnectionFormSpec) => void;
+      core.pendingForm = new Promise((done) => { arrive = done; });
+      const p = await open();
+      await waitingForCassandra(p);
+
+      p.page().go(1);
+      await p.settle();
+      await fillPostgres(p);
+
+      arrive(cassandraForm());
+      await p.settle();
+      stillPostgres(p);
+    });
+
+    it('keeps it when the download fails', async () => {
+      postgresAndCassandra();
+      let fail!: (error: unknown) => void;
+      core.pendingForm = new Promise((_, refuse) => { fail = refuse; });
+      const p = await open();
+      await waitingForCassandra(p);
+
+      p.page().go(1);
+      await p.settle();
+      await fillPostgres(p);
+
+      fail(new ApiError('not-found', 404, { title: 'Connector not found', detail: 'There is no connector type cassandra.' }));
+      await p.settle();
+      stillPostgres(p);
+    });
+
+    it('keeps the form of a wizard opened again by a link', async () => {
+      postgresAndCassandra();
+      let arrive!: (spec: ConnectionFormSpec) => void;
+      core.pendingForm = new Promise((done) => { arrive = done; });
+      const p = await open();
+      await waitingForCassandra(p);
+
+      // A link to Add connection for PostgreSQL: the same page starts over.
+      core.pendingForm = null;
+      await p.harness.navigateByUrl('/connections/new?type=postgres');
+      await p.settle();
+      expect(p.visible()).toEqual(['step-1']);
+      await fillPostgres(p);
+
+      arrive(cassandraForm());
+      await p.settle();
+      stillPostgres(p);
+    });
+
+    it('shows the form already here at once when the person returns to its card, without the other card’s download', async () => {
+      postgresAndCassandra();
+      const p = await open();
+      p.button('Continue').click();
+      await p.settle();
+      await p.type('cf-name', 'orders-db');
+      await p.type('cf-connection-host', 'db.dev.internal');
+
+      // Back to Cassandra, whose module starts to download; then back again to PostgreSQL before it is here.
+      let arrive!: (spec: ConnectionFormSpec) => void;
+      core.pendingForm = new Promise((done) => { arrive = done; });
+      p.page().go(1);
+      await p.settle();
+      await waitingForCassandra(p);
+      p.page().go(1);
+      await p.settle();
+      core.pendingForm = null;
+      p.q<HTMLInputElement>('#step-1 input[value="postgres"]')!.click();
+      await p.settle();
+      p.button('Continue').click();
+      await p.settle();
+      expect(text(p.q('#step-2-title'))).toBe('Configure PostgreSQL');
+      expect(p.q('#module-download')).toBeNull();
+      expect(document.getElementById('cf-connection-host')).not.toBeNull();
+
+      arrive(cassandraForm());
+      await p.settle();
+      expect(text(p.q('#step-2-title'))).toBe('Configure PostgreSQL');
+      expect(document.getElementById('cf-connection-host')).not.toBeNull();
+      expect(p.q('#module-download')).toBeNull();
+    });
+  });
+
+  it('drops the read that follows a save when the page has opened another connection by then', async () => {
+    const p = await open('/connections/dev-db');
+    const value = (id: string) => (document.getElementById(id) as HTMLInputElement | null)?.value;
+    expect(value('cf-connection-host')).toBe('db.dev.internal');
+    // The read of the saved connection is slow.
+    let answer!: (detail: ConnectionDetail) => void;
+    vi.mocked(TestBed.inject(ConnectionsApi).get).mockImplementationOnce(() => new Promise((done) => { answer = done; }));
+    p.button('Save changes').click();
+    await p.settle();
+    expect(core.updates).toHaveLength(1);
+    expect(core.updates[0]).toMatchObject({ version: 3 });
+
+    // Meanwhile a link opens another connection on the same page.
+    core.detail = { ...structuredClone(DETAIL), name: 'reports-db', version: 7,
+      config: { connection: { host: 'reports.dev.internal', port: 5432, database: 'reports', sslMode: 'verify-full' }, credentials: { user: 'report_ro' } } } as ConnectionDetail;
+    await p.harness.navigateByUrl('/connections/reports-db');
+    await p.settle();
+    expect(value('cf-connection-host')).toBe('reports.dev.internal');
+
+    answer({ ...structuredClone(DETAIL), version: 4 });
+    await p.settle();
+    expect(value('cf-connection-host')).toBe('reports.dev.internal');
+    // What reports-db saves next is its own settings with its own version, not those dev-db has now.
+    p.button('Save changes').click();
+    await p.settle();
+    expect(core.updates).toHaveLength(2);
+    expect(core.updates[1]).toMatchObject({ version: 7, config: { connection: { host: 'reports.dev.internal' } } });
   });
 
   it('shows the types of GateRook’s modules as soon as the core has their list, while the page is open', async () => {

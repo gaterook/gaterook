@@ -17,12 +17,18 @@ import tools.jackson.databind.node.ObjectNode;
  * MAC covers kind, owner, field and current version, signed as version 0 (remote checks move the row's version and
  * decide nothing). References and dynamic credentials have theirs in {@code StoreIntegrity}.
  *
+ * <p>A row that doesn't verify is reported ({@link IntegrityAlerts}) and its value handed to no call. Its review is a
+ * new value: the person replaces it, the row is signed again as it is then, and the report ends. No review keeps the
+ * stored value, which may be another owner's.
+ *
  * <p>Local secrets an older version stored are signed once by the upgrade (V86) as {@link LegacyRows}.
  */
 @Component
 public class SecretRows implements LegacyRows {
 
   public static final String TABLE = "secret";
+  /** The kind of the integrity alert of a local secret whose row doesn't verify; its id is the secret's. */
+  private static final String ALERT = "secret";
 
   private final RowMac rowMac;
   private final IntegrityAlerts alerts;
@@ -34,20 +40,31 @@ public class SecretRows implements LegacyRows {
     this.secrets = secrets;
   }
 
-  /** Signs a local secret as it is now; in the transaction that wrote it. */
+  /** Signs a local secret as it is now; in the transaction that wrote it. A report about the row ends with it. */
   public void sign(SecretEntity row) {
     if (row.getKind() == SecretKind.LOCAL) {
       row.setMac(rowMac.sign(TABLE, row.getId(), 0, fields(row)));
+      alerts.resolve(ALERT, row.getId());
     }
   }
 
   /** Whether a local secret is as the core wrote it; one that isn't is reported once. */
   public boolean verify(SecretEntity row) {
-    boolean ok = rowMac.verify(TABLE, row.getId(), 0, fields(row), row.getMac());
+    boolean ok = intact(row);
     if (!ok) {
-      alerts.report("secret", row.getId(), row.getName(), "secret row");
+      alerts.report(ALERT, row.getId(), row.getName(), "secret row");
     }
     return ok;
+  }
+
+  /** {@link #verify} without the report: for the write that settles the row and signs it right after. */
+  public boolean intact(SecretEntity row) {
+    return rowMac.verify(TABLE, row.getId(), 0, fields(row), row.getMac());
+  }
+
+  /** The secret is deleted: a report about its row goes with it. */
+  public void forget(SecretEntity row) {
+    alerts.resolve(ALERT, row.getId());
   }
 
   @Override

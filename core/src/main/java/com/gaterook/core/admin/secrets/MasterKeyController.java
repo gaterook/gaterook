@@ -4,7 +4,6 @@ import com.gaterook.connector.api.ConnectorManifest;
 import com.gaterook.core.admin.ApiRequestException;
 import com.gaterook.core.connections.ConnectionConfigs;
 import com.gaterook.core.connectors.ConnectorRegistry;
-import com.gaterook.core.platform.Bootstrap;
 import com.gaterook.core.platform.FileGrants;
 import com.gaterook.core.secrets.MasterKeyException;
 import com.gaterook.core.secrets.MasterKeyService;
@@ -29,8 +28,8 @@ import org.springframework.web.bind.annotation.RestController;
 
 /**
  * The master key card of Secrets, onboarding step 1 and the locked screen of core-starting (ARCHITECTURE.md §6,
- * §7.1): status, rotation, backup, fix permissions, restore and create; plus Electron's
- * {@code /internal/keyset/protect}. Files come only as one-time tokens of {@link FileGrants}.
+ * §7.1): status, rotation, backup, fix permissions, restore and create. Files come only as one-time tokens of
+ * {@link FileGrants}; the OS protection key reaches the core only in the bootstrap line.
  */
 @RestController
 @RegisterReflectionForBinding({MasterKeyStatus.class, MasterKeyStatus.Key.class, MasterKeyStatus.Rotation.class,
@@ -78,18 +77,6 @@ class MasterKeyController {
       MasterKeyStatus.Rotation rotation, Instant createdAt, Instant rotatedAt, List<ProtectedBy> protectsBy,
       References references) {}
 
-  /**
-   * {@code fileKey}: 32 bytes from {@code safeStorage} in the bootstrap line's encoding ({@link
-   * Bootstrap#decodeFileKey}), or {@code null} to switch protection off. The key decrypts {@code master.keyset}: it is
-   * bound as {@code char[]} to be zeroed, and {@code toString()} doesn't print it (Spring MVC logs the bound body at
-   * DEBUG).
-   */
-  record Protect(char[] fileKey) {
-    @Override
-    public String toString() {
-      return "Protect[fileKey=" + (fileKey == null ? "null" : "‹redacted›") + "]";
-    }
-  }
 
   private final MasterKeyService masterKey;
   private final SecretService secrets;
@@ -144,7 +131,8 @@ class MasterKeyController {
   private String kind(SecretOwner owner) {
     return switch (owner.kind()) {
       case CONNECTION -> connections.peek(owner.id()).flatMap(c -> registry.manifest(c.type()))
-          .map(m -> m.kind() == ConnectorManifest.Kind.MCP_SERVER ? "mcp-server" : "connection")
+          .map(m -> m.kind() == ConnectorManifest.Kind.MCP_SERVER
+              && !com.gaterook.core.connectors.PeerEndpoints.is(m) ? "mcp-server" : "connection")
           .orElse("connection");
       case STORE -> "store";
       case MCP_SERVER -> "mcp-server";
@@ -200,29 +188,6 @@ class MasterKeyController {
           "Creating a new key destroys the secrets encrypted with the lost one: confirm with \"danger\"");
     }
     return new Created(masterKey.create(request.reason()).needValue());
-  }
-
-  @PostMapping("/internal/keyset/protect")
-  ResponseEntity<Void> protect(@RequestBody Protect request) {
-    byte[] key = null;
-    if (request.fileKey() != null) {
-      try {
-        key = decodeFileKey(request.fileKey());
-      } finally {
-        zero(request.fileKey());
-      }
-    }
-    masterKey.protect(key);
-    return ResponseEntity.noContent().build();
-  }
-
-  /** The same decoding as the bootstrap line, without a {@code String} copy of the key. */
-  private static byte[] decodeFileKey(char[] encoded) {
-    try {
-      return Bootstrap.decodeFileKey(encoded);
-    } catch (IllegalArgumentException e) {
-      throw ApiRequestException.unprocessable("Bad file key", e.getMessage(), "/fileKey");
-    }
   }
 
   private Path take(String token, FileGrants.Purpose purpose, String field) {

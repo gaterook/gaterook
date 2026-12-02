@@ -11,6 +11,7 @@ import com.gaterook.connector.api.Env;
 import com.gaterook.connector.api.ExecContext;
 import com.gaterook.connector.api.HealthResult;
 import com.gaterook.connector.api.PolicyView;
+import com.gaterook.connector.api.PreparedAction;
 import com.gaterook.connector.api.SecretResolver;
 import com.gaterook.connector.api.Suggestions;
 import com.gaterook.connector.api.TestResult;
@@ -22,6 +23,7 @@ import com.gaterook.connectors.cloudauth.CloudCredentials;
 import com.gaterook.connectors.cloudauth.CloudLocal;
 import com.gaterook.connectors.support.BuiltIn;
 import com.gaterook.connectors.support.SchemaResources;
+import com.gaterook.connectors.support.SealedCursors;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -40,18 +42,26 @@ import tools.jackson.databind.node.ObjectNode;
 /**
  * Amazon DynamoDB (docs/dynamodb.md): {@code dynamodb_list_tables}, {@code dynamodb_describe_table},
  * {@code dynamodb_query}, {@code dynamodb_scan} and {@code dynamodb_partiql} read; {@code dynamodb_execute} runs one
- * PartiQL INSERT, UPDATE or DELETE that a person approved.
+ * PartiQL INSERT, UPDATE or DELETE and {@code dynamodb_batch_write} one BatchWriteItem or TransactWriteItems of puts
+ * and deletes ({@link BatchWrite}) that a person approved.
  *
  * <p>The route of a call comes from {@link #classify} without I/O: the tables of the connection's list, typed values
  * that are values, and a PartiQL statement read by its own tokens ({@link PartiQl}). A read calls only read APIs, and
  * PartiQL only with a SELECT. With an IAM role, AWS enforces the same: each call assumes the role with a session policy
- * that allows the read actions on the listed tables, or for an approved change the PartiQL writes on that one table
- * ({@link DynamoSettings#readPolicy}, {@link DynamoSettings#writePolicy}). Without a role, the key's own permissions
- * are the boundary.
+ * that allows the read actions on the listed tables, or for an approved change exactly the writes it makes on that one
+ * table ({@link DynamoSettings#readPolicy}, {@link DynamoSettings#writePolicy}, {@link DynamoSettings#batchWritePolicy},
+ * {@link DynamoSettings#transactionPolicy}). Without a role, the key's own permissions are the boundary. A dev
+ * connection may send its requests to a local endpoint on this computer instead (DynamoDB Local, LocalStack): then
+ * nothing goes to AWS, STS included.
  */
 public final class DynamoDbConnector implements Connector {
 
   static final String TYPE = "dynamodb";
+  /**
+   * Cursors of the DynamoDB reads: a Query's or Scan's {@code LastEvaluatedKey}, PartiQL's {@code NextToken}, or
+   * the last table of a listing.
+   */
+  static final SealedCursors CURSORS = new SealedCursors("dd1.", "dynamodb", Duration.ofHours(24));
   static final int DEFAULT_LIMIT = 25;
   /** Pages one call reads at most to fill its limit, as a filter may keep few items of each. */
   static final int MAX_PAGES = 5;
@@ -79,11 +89,13 @@ public final class DynamoDbConnector implements Connector {
         .name("Amazon DynamoDB")
         .icon("database")
         .group("Databases")
-        .description("Tables, Query, Scan and PartiQL on Amazon DynamoDB. Changes wait for approval.")
+        .description("Tables, Query, Scan, PartiQL and batch writes on Amazon DynamoDB. Changes wait for approval.")
         .configSchema(schemas.load("config"))
         .tools(DynamoTools.definitions(schemas))
-        .access(new ConnectorManifest.RequiredAccess(List.of("dynamodb.*.amazonaws.com", "sts.*.amazonaws.com"),
-            List.of(), List.of("~/.aws/config", "~/.aws/credentials")))
+        // The loopback names are the dev-only local endpoint's (DynamoSettings.LOOPBACK), as Firestore lists its
+        // emulator's.
+        .access(new ConnectorManifest.RequiredAccess(List.of("dynamodb.*.amazonaws.com", "streams.dynamodb.*.amazonaws.com", "sts.*.amazonaws.com",
+            "localhost", "127.0.0.1", "[::1]"), List.of(), List.of("~/.aws/config", "~/.aws/credentials")))
         .build();
   }
 
@@ -103,10 +115,19 @@ public final class DynamoDbConnector implements Connector {
       return Classification.deny(policy.rule("bad-config"), e.getMessage(), "Complete the connection's settings.");
     }
     String tool = call.tool();
+    if (TableChange.handles(tool)) {
+      try {
+        TableChange change = TableChange.parse(tool, call.arguments(), cfg, s);
+        return Classification.mutation(change.impact(), F.objectNode().put("table", change.table()));
+      } catch (ConnectorException e) {
+        return Classification.deny(policy.rule("table-change"), e.getMessage(), null);
+      }
+    }
     if (DynamoTools.LIST_TABLES.equals(tool)) {
       return Classification.read();
     }
-    if (DynamoTools.DESCRIBE_TABLE.equals(tool) || DynamoTools.QUERY.equals(tool) || DynamoTools.SCAN.equals(tool)) {
+    if (DynamoTools.DESCRIBE_TABLE.equals(tool) || DynamoTools.QUERY.equals(tool) || DynamoTools.SCAN.equals(tool)
+        || DynamoTools.STREAMS.equals(tool)) {
       String table = call.string("table");
       Classification t = table(table, s, policy);
       if (t != null) {
@@ -144,6 +165,19 @@ public final class DynamoDbConnector implements Connector {
       }
       ObjectNode facts = F.objectNode().put("statement", st.kind().name()).put("table", st.table());
       return Classification.mutation(st.kind() + " on " + st.table() + " changes data", facts);
+    }
+    if (DynamoTools.BATCH_WRITE.equals(tool)) {
+      Classification t = table(call.string("table"), s, policy);
+      if (t != null) {
+        return t;
+      }
+      try {
+        BatchWrite w = BatchWrite.of(call.arguments(), s, policy.limits() == null ? 0
+            : policy.limits().maxRequestBytes());
+        return Classification.mutation(w.reason(), w.facts());
+      } catch (BatchWrite.Refused r) {
+        return Classification.deny(policy.rule(r.rule), r.getMessage(), r.hint);
+      }
     }
     return Classification.deny(policy.rule("unknown-tool"), manifest.name() + " has no tool " + tool + ".", null);
   }
@@ -200,6 +234,25 @@ public final class DynamoDbConnector implements Connector {
   @Override
   public ActionPreview describeAction(ToolCall call, ConnectionConfig cfg) {
     String region = cfg.string("/region");
+    DynamoSettings settings = settingsOrNull(cfg);
+    if (TableChange.handles(call.tool())) {
+      try {
+        return TableChange.parse(call.tool(), call.arguments(), cfg, DynamoSettings.of(cfg))
+            .preview(cfg, call.arguments(), null);
+      } catch (ConnectorException e) {
+        return notRunnable(cfg, e.getMessage());
+      }
+    }
+    if (DynamoTools.BATCH_WRITE.equals(call.tool())) {
+      if (settings == null) {
+        return notRunnable(cfg, "the connection's settings are incomplete.");
+      }
+      try {
+        return BatchWrite.of(call.arguments(), settings, 0).preview(cfg, settings, null, null);
+      } catch (BatchWrite.Refused r) {
+        return notRunnable(cfg, r.getMessage());
+      }
+    }
     if (DynamoTools.EXECUTE.equals(call.tool())) {
       String statement = Objects.requireNonNullElse(call.string("statement"), "");
       PartiQl.Statement st = PartiQl.read(statement);
@@ -212,13 +265,18 @@ public final class DynamoDbConnector implements Connector {
       if (parameters.isArray() && !parameters.isEmpty()) {
         fields.add(new Field("Parameters", shorten(parameters.toString(), 2_000)));
       }
+      boolean local = settings != null && settings.local();
+      if (local) {
+        fields.add(new Field("Endpoint", settings.shownEndpoint() + " on this computer, not AWS"));
+      }
       List<String> warnings = new ArrayList<>();
-      if (cfg.string("/credentials/roleArn") == null || "none".equals(cfg.string("/credentials/sessionPolicy"))) {
+      if (!local && (cfg.string("/credentials/roleArn") == null
+          || "none".equals(cfg.string("/credentials/sessionPolicy")))) {
         warnings.add("AWS doesn't limit this change to " + (st.table() == null ? "its table" : st.table())
             + ": the credentials' own permissions apply.");
       }
-      return ActionPreview.of(ActionPreview.Kind.SQL, "sql", statement, cfg.name() + " · " + region + " · "
-              + (st.table() == null ? "?" : st.table()),
+      return ActionPreview.of(ActionPreview.Kind.SQL, "sql", statement, cfg.name() + " · "
+              + (local ? settings.shownEndpoint() : region) + " · " + (st.table() == null ? "?" : st.table()),
               shorten(DynamoTools.EXECUTE + " on " + cfg.name() + ": " + st.kind() + " " + Objects.requireNonNullElse(
                   st.table(), ""), 120))
           .withFields(fields)
@@ -245,6 +303,80 @@ public final class DynamoDbConnector implements Connector {
     return s.length() <= max ? s : s.substring(0, max - 1) + "…";
   }
 
+  /** The connection's settings, or {@code null} when they are incomplete: {@link #classify} denied such a call. */
+  private static DynamoSettings settingsOrNull(ConnectionConfig cfg) {
+    try {
+      return DynamoSettings.of(cfg);
+    } catch (ConnectorException e) {
+      return null;
+    }
+  }
+
+  /** {@code dev-ddb · eu-central-1 · orders}, or with a local endpoint {@code dev-ddb · http://localhost:8000 · …}. */
+  static String target(ConnectionConfig cfg, DynamoSettings s, String table) {
+    return cfg.name() + " · " + (s.local() ? s.shownEndpoint() : s.region()) + " · " + table;
+  }
+
+  private static ActionPreview notRunnable(ConnectionConfig cfg, String why) {
+    return ActionPreview.of(ActionPreview.Kind.TEXT, "text", "Not runnable: " + why, cfg.name(),
+        shorten(DynamoTools.BATCH_WRITE + " on " + cfg.name() + ": not runnable", 120)).withPayload(F.objectNode());
+  }
+
+  /**
+   * Before the approval exists, a batch write reads the table's key schema once ({@code DescribeTable}, under the read
+   * session), so that an item without its key, or one that appears twice, is refused now rather than after a person
+   * approved it. Credentials that may not describe the table skip the check, with a warning: DynamoDB refuses an item
+   * that appears twice itself.
+   */
+  @Override
+  public PreparedAction prepare(ToolCall call, ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx)
+      throws ConnectorException {
+    if (TableChange.handles(call.tool())) {
+      DynamoSettings s = DynamoSettings.of(cfg);
+      return TableChange.parse(call.tool(), call.arguments(), cfg, s)
+          .prepare(api, new DynamoApi.Call(cfg, s, secrets, ctx), call.arguments());
+    }
+    if (!DynamoTools.BATCH_WRITE.equals(call.tool())) {
+      return PreparedAction.approval(describeAction(call, cfg), null);
+    }
+    DynamoSettings s = DynamoSettings.of(cfg);
+    BatchWrite w;
+    try {
+      w = BatchWrite.of(call.arguments(), s, ctx.limits().maxRequestBytes());
+    } catch (BatchWrite.Refused r) {
+      return PreparedAction.reject(r.text());
+    }
+    BatchWrite.KeySchema key = null;
+    String keyNote = null;
+    try {
+      JsonNode described = api.call(new DynamoApi.Call(cfg, s, secrets, ctx), "DescribeTable",
+          F.objectNode().put("TableName", w.table()), s.readPolicy(), false);
+      key = BatchWrite.KeySchema.of(described);
+      if (key == null) {
+        keyNote = "DynamoDB's description of " + w.table() + " names no key GateRook reads, so only deletes and "
+            + "identical items were compared: DynamoDB itself refuses an item that appears twice.";
+      }
+    } catch (ConnectorException e) {
+      if (e.kind() == ConnectorException.Kind.BAD_INPUT) {
+        return PreparedAction.reject(e.getMessage());
+      }
+      if (e.kind() != ConnectorException.Kind.RESOURCE_ERROR) {
+        throw e;
+      }
+      keyNote = "GateRook couldn't read the key schema of " + w.table() + " (" + shorten(e.getMessage(), 300)
+          + "), so only deletes and identical items were compared: DynamoDB itself refuses an item that appears "
+          + "twice.";
+    }
+    if (key != null) {
+      try {
+        w.checkKeys(key);
+      } catch (BatchWrite.Refused r) {
+        return PreparedAction.reject(r.text());
+      }
+    }
+    return PreparedAction.approval(w.preview(cfg, s, key, keyNote), null);
+  }
+
   // ── Execution ───────────────────────────────────────────────────────────────────────────────────────────────
 
   @Override
@@ -257,9 +389,12 @@ public final class DynamoDbConnector implements Connector {
       case DynamoTools.LIST_TABLES -> listTables(c, args);
       case DynamoTools.DESCRIBE_TABLE -> describeTable(c, checkedTable(args.path("table").asString(null), s));
       case DynamoTools.QUERY -> read(c, call.tool(), args, true);
+      case DynamoTools.STREAMS -> StreamRecords.read(api, c, checkedTable(args.path("table").asString(null), s), args);
       case DynamoTools.SCAN -> read(c, call.tool(), args, false);
       case DynamoTools.PARTIQL -> partiql(c, args);
       case DynamoTools.EXECUTE -> change(c, ctx);
+      case DynamoTools.BATCH_WRITE -> batchWrite(c, ctx);
+      case DynamoTools.CREATE, DynamoTools.DELETE, DynamoTools.TTL -> TableChange.execute(call.tool(), api, c);
       default -> throw ConnectorException.badInput(manifest.name() + " has no tool " + call.tool() + ".");
     };
   }
@@ -296,10 +431,10 @@ public final class DynamoDbConnector implements Connector {
     ExecContext ctx = c.ctx();
     String prefix = args.path("prefix").asString("");
     int limit = Math.max(1, Math.min(args.path("limit").asInt(100), 1_000));
-    String hash = Cursors.hash(F.objectNode().put("prefix", prefix));
+    String hash = SealedCursors.hash(F.objectNode().put("prefix", prefix));
     String start = null;
     if (args.path("cursor").isString()) {
-      start = Cursors.open(ctx, DynamoTools.LIST_TABLES, args.get("cursor").asString(), c.cfg().id(), hash)
+      start = CURSORS.open(ctx, DynamoTools.LIST_TABLES, args.get("cursor").asString(), c.cfg().id(), hash)
           .asString(null);
     }
     List<String> tables = new ArrayList<>();
@@ -338,7 +473,7 @@ public final class DynamoDbConnector implements Connector {
     ArrayNode names = out.putArray("tables");
     tables.forEach(names::add);
     if (next != null) {
-      out.put("nextCursor", Cursors.seal(ctx, DynamoTools.LIST_TABLES, c.cfg().id(), hash, F.stringNode(next)));
+      out.put("nextCursor", CURSORS.seal(ctx, DynamoTools.LIST_TABLES, c.cfg().id(), hash, F.stringNode(next)));
     }
     String text = tables.isEmpty() ? "No tables you may use in " + c.settings().region() + "."
         : tables.size() + (tables.size() == 1 ? " table: " : " tables: ") + String.join(", ", tables)
@@ -459,9 +594,9 @@ public final class DynamoDbConnector implements Connector {
       req.put("ConsistentRead", true);
     }
     req.put("ReturnConsumedCapacity", "TOTAL");
-    String hash = Cursors.hash(req);
+    String hash = SealedCursors.hash(req);
     if (args.path("cursor").isString()) {
-      req.set("ExclusiveStartKey", Cursors.open(ctx, tool, args.get("cursor").asString(), c.cfg().id(), hash));
+      req.set("ExclusiveStartKey", CURSORS.open(ctx, tool, args.get("cursor").asString(), c.cfg().id(), hash));
     }
     return pages(c, tool, keyed ? "Query" : "Scan", req, hash, limit(args, ctx, DEFAULT_LIMIT), "ExclusiveStartKey",
         "LastEvaluatedKey", table);
@@ -486,9 +621,9 @@ public final class DynamoDbConnector implements Connector {
       req.put("ConsistentRead", true);
     }
     req.put("ReturnConsumedCapacity", "TOTAL");
-    String hash = Cursors.hash(req);
+    String hash = SealedCursors.hash(req);
     if (args.path("cursor").isString()) {
-      req.set("NextToken", Cursors.open(c.ctx(), DynamoTools.PARTIQL, args.get("cursor").asString(), c.cfg().id(),
+      req.set("NextToken", CURSORS.open(c.ctx(), DynamoTools.PARTIQL, args.get("cursor").asString(), c.cfg().id(),
           hash));
     }
     return pages(c, DynamoTools.PARTIQL, "ExecuteStatement", req, hash, limit(args, c.ctx(), DEFAULT_LIMIT),
@@ -543,7 +678,7 @@ public final class DynamoDbConnector implements Connector {
     }
     out.put("consumedCapacity", capacity);
     if (next != null) {
-      out.put("nextCursor", Cursors.seal(ctx, tool, c.cfg().id(), hash, next));
+      out.put("nextCursor", CURSORS.seal(ctx, tool, c.cfg().id(), hash, next));
     }
     StringBuilder text = new StringBuilder();
     text.append(items.size()).append(items.size() == 1 ? " item" : " items").append(" from ").append(table);
@@ -605,6 +740,67 @@ public final class DynamoDbConnector implements Connector {
     return ToolResult.json(out, "1 item " + verb + " " + st.table() + ".");
   }
 
+  /**
+   * The approved batch write, read back and checked again, sent once as it was shown. A transaction is all or
+   * nothing; a batch reports what DynamoDB left unprocessed as not written and never sends it again.
+   */
+  private ToolResult batchWrite(DynamoApi.Call c, ExecContext ctx) throws ConnectorException {
+    if (!ctx.approved()) {
+      throw ConnectorException.denied("Not approved: dynamodb_batch_write changes data, so a person approves it "
+          + "first.");
+    }
+    JsonNode payload = ctx.approvedPayload().orElseThrow(() -> ConnectorException.denied("The approved action "
+        + "carries no request."));
+    BatchWrite w;
+    try {
+      w = BatchWrite.approved(payload, c.settings(), ctx.limits().maxRequestBytes()).write();
+    } catch (BatchWrite.Refused r) {
+      throw ConnectorException.denied(r.text());
+    }
+    checkedTable(w.table(), c.settings());
+    JsonNode r = api.call(c, w.mode().operation, w.text(), w.sessionPolicy(c.settings()), true);
+    double capacity = BatchWrite.capacity(r);
+    ObjectNode out = F.objectNode().put("mode", w.mode().id).put("table", w.table()).put("puts", w.puts())
+        .put("deletes", w.deletes());
+    String units = String.format(Locale.US, " · %.1f write capacity units", capacity);
+    if (w.mode() == BatchWrite.Mode.TRANSACTION) {
+      out.put("committed", true).put("written", w.entries().size()).put("consumedCapacity", capacity);
+      return ToolResult.json(out, "Transaction committed on " + w.table() + ": " + w.counts() + units + ".");
+    }
+    BatchWrite.Unprocessed u = w.unprocessed(r);
+    int written = w.entries().size() - u.entries().size() - u.unmatched();
+    out.put("complete", u.entries().isEmpty() && u.unmatched() == 0).put("written", written);
+    ArrayNode left = out.putArray("notWritten");
+    List<String> shown = new ArrayList<>();
+    for (int n : u.entries()) {
+      String kind = w.entries().get(n - 1).word();
+      left.addObject().put("entry", n).put("operation", kind);
+      shown.add(n + " (" + kind + ")");
+    }
+    if (u.unmatched() > 0) {
+      out.put("unmatchedUnprocessed", u.unmatched());
+    }
+    out.put("consumedCapacity", capacity);
+    if (shown.isEmpty() && u.unmatched() == 0) {
+      return ToolResult.json(out, w.entries().size() + (w.entries().size() == 1 ? " entry" : " entries")
+          + " written to " + w.table() + ": " + w.counts() + units + ".");
+    }
+    StringBuilder text = new StringBuilder().append(written).append(" of ").append(w.entries().size())
+        .append(" entries written to ").append(w.table()).append(units).append('.');
+    if (!shown.isEmpty()) {
+      text.append("\nNot written, left unprocessed by DynamoDB: ").append(shown.size() == 1 ? "entry " : "entries ")
+          .append(String.join(", ", shown)).append('.');
+    }
+    if (u.unmatched() > 0) {
+      text.append("\nDynamoDB returned ").append(u.unmatched()).append(u.unmatched() == 1 ? " unprocessed request"
+          : " unprocessed requests").append(" GateRook couldn't match to an entry: check the items before proposing "
+          + "them again.");
+    }
+    text.append("\nGateRook doesn't send unprocessed entries again: propose them in a new call if they are still "
+        + "needed.");
+    return ToolResult.json(out, text.toString());
+  }
+
   // ── Test connection, health, describe ───────────────────────────────────────────────────────────────────────
 
   @Override
@@ -617,18 +813,24 @@ public final class DynamoDbConnector implements Connector {
       return TestResult.failure("dynamodb.settings", e.getMessage(), null);
     }
     List<TestResult.Check> checks = new ArrayList<>();
-    CloudCredentials.CallerIdentity identity;
-    try {
-      AwsCredentialsProvider provider = CloudCredentials.tainting(cloud.aws(new CloudCredentials.Owner(cfg.id(),
-          cfg.version(), cfg.name()), s.credentials(), s.readPolicy(), secrets), ctx::taint);
-      identity = cloud.callerIdentity(provider, s.region());
-    } catch (ConnectorException e) {
-      return TestResult.failure("dynamodb.credentials", e.getMessage(), null);
-    } catch (SdkException e) {
-      return TestResult.failure("dynamodb.credentials", "The AWS credentials couldn't be loaded: "
-          + DynamoApi.firstLine(e.getMessage()) + ".", null);
+    CloudCredentials.CallerIdentity identity = null;
+    if (s.local()) {
+      // DynamoDB Local and LocalStack have no AWS identity to report, and STS is AWS: it isn't asked.
+      checks.add(new TestResult.Check("endpoint", true, 0, "Local endpoint " + s.shownEndpoint() + " on this "
+          + "computer: no AWS identity, STS isn't asked"));
+    } else {
+      try {
+        AwsCredentialsProvider provider = CloudCredentials.tainting(cloud.aws(new CloudCredentials.Owner(cfg.id(),
+            cfg.version(), cfg.name()), s.credentials(), s.readPolicy(), secrets), ctx::taint);
+        identity = cloud.callerIdentity(provider, s.region());
+      } catch (ConnectorException e) {
+        return TestResult.failure("dynamodb.credentials", e.getMessage(), null);
+      } catch (SdkException e) {
+        return TestResult.failure("dynamodb.credentials", "The AWS credentials couldn't be loaded: "
+            + DynamoApi.firstLine(e.getMessage()) + ".", null);
+      }
+      checks.add(new TestResult.Check("identity", true, ms(started), identity.arn()));
     }
-    checks.add(new TestResult.Check("identity", true, ms(started), identity.arn()));
     long listed = System.nanoTime();
     int visible;
     List<String> first = new ArrayList<>();
@@ -656,11 +858,19 @@ public final class DynamoDbConnector implements Connector {
         + " agents may use" + (first.isEmpty() ? "" : ": " + String.join(", ", first))));
     TestResult.Permissions permissions = new TestResult.Permissions(TestResult.Level.UNKNOWN,
         "Query, Scan and PartiQL SELECT", null, List.of(), F.objectNode().put("sessionPolicy",
-        s.readPolicy() == null ? "none" : "generated per call"));
-    TestResult result = TestResult.success(latency, "Amazon DynamoDB · " + s.region(), identity.arn(), permissions)
-        .withChecks(checks)
-        .withMetadata(F.objectNode().put("serverVersion", "DynamoDB " + s.region()).put("account",
-            identity.account()).put("region", s.region()));
+        s.local() ? "none: the local endpoint isn't AWS" : s.readPolicy() == null ? "none" : "generated per call"));
+    TestResult result;
+    if (s.local()) {
+      result = TestResult.success(latency, "DynamoDB-compatible endpoint · " + s.shownEndpoint(), null, permissions)
+          .withChecks(checks)
+          .withMetadata(F.objectNode().put("serverVersion", "Local endpoint " + s.shownEndpoint())
+              .put("region", s.region()).put("endpoint", "local"));
+    } else {
+      result = TestResult.success(latency, "Amazon DynamoDB · " + s.region(), identity.arn(), permissions)
+          .withChecks(checks)
+          .withMetadata(F.objectNode().put("serverVersion", "DynamoDB " + s.region()).put("account",
+              identity.account()).put("region", s.region()));
+    }
     for (Hint h : hints(cfg.env(), s, visible)) {
       result = result.withHint(h);
     }
@@ -669,7 +879,12 @@ public final class DynamoDbConnector implements Connector {
 
   static List<Hint> hints(Env env, DynamoSettings s, int visible) {
     List<Hint> out = new ArrayList<>();
-    if (s.credentials().roleArn() == null) {
+    if (s.local()) {
+      out.add(new Hint(Severity.INFO, "dynamodb.local-endpoint", DynamoSettings.ENDPOINT, "Requests go to "
+          + s.shownEndpoint() + " on this computer, not to AWS, signed with this connection's credentials. DynamoDB "
+          + "Local and LocalStack take any key: use a test key here, not one of AWS. There is no AWS identity, role "
+          + "or session policy."));
+    } else if (s.credentials().roleArn() == null) {
       boolean dev = env == Env.DEV;
       out.add(new Hint(dev ? Severity.INFO : Severity.WARNING, "dynamodb.no-role", "/credentials/roleArn",
           "Without a role, each call has every permission of the credentials. With a role, GateRook limits each call "
@@ -680,7 +895,8 @@ public final class DynamoDbConnector implements Connector {
     }
     if (visible == 0) {
       out.add(new Hint(Severity.WARNING, "dynamodb.no-tables", "/tables", s.tables().isEmpty()
-          ? "The credentials see no table in " + s.region() + "."
+          ? (s.local() ? "The local endpoint has no table in " + s.region() + " for these credentials."
+              : "The credentials see no table in " + s.region() + ".")
           : "No table in " + s.region() + " matches the connection's list."));
     }
     return out;
@@ -711,6 +927,11 @@ public final class DynamoDbConnector implements Connector {
   public Optional<JsonNode> describe(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx, String object) {
     ObjectNode out = F.objectNode();
     out.put("region", cfg.string("/region"));
+    DynamoSettings s = settingsOrNull(cfg);
+    if (s != null && s.local()) {
+      out.put("endpoint", "Local endpoint " + s.shownEndpoint() + " on this computer (DynamoDB Local or LocalStack), "
+          + "not AWS");
+    }
     List<String> tables = cfg.strings("/tables");
     if (tables.isEmpty()) {
       out.put("tables", "Every table the credentials may read");
@@ -720,7 +941,8 @@ public final class DynamoDbConnector implements Connector {
     }
     out.put("reads", "dynamodb_query and dynamodb_scan with DynamoDB expressions, dynamodb_partiql with one SELECT; "
         + "values are DynamoDB typed values such as {\"S\": \"text\"}");
-    out.put("changes", "One PartiQL INSERT, UPDATE or DELETE per dynamodb_execute, after approval");
+    out.put("changes", "One PartiQL INSERT, UPDATE or DELETE per dynamodb_execute; puts and deletes of one table per "
+        + "dynamodb_batch_write, up to 25 as one BatchWriteItem or 100 as one TransactWriteItems; each after approval");
     if (object != null && !object.isBlank()) {
       out.put("table", "Call dynamodb_describe_table with table " + object + ".");
     }

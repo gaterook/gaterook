@@ -26,6 +26,7 @@ import { GwSearchClearButton } from '../../search';
 import { connectorIcon } from '../shared/connector-icons';
 import { MODES } from '../shared/dictionaries';
 import {
+  FORWARD_FILTER,
   LimitField,
   MODE_FILTERS,
   MODE_VALUE,
@@ -41,6 +42,7 @@ import {
   overrideCount,
   overridden,
   policyEnv,
+  shownMode,
   toolCount,
   unattended,
   withUnit,
@@ -102,8 +104,11 @@ interface GroupView {
   readonly external: boolean;
   /** The core's own tools (no connection): no limits and no "Set all to…" (kit endpoint-detail "Built-in tools"). */
   readonly builtIn: boolean;
+  /** A teammate's tools (docs/teams.md §7): Off, Forward and Approval; they run on the teammate's computer. */
+  readonly shared: boolean;
   readonly hints: { readonly off: string; readonly read: string; readonly approval: string; readonly bypass: string };
   readonly total: number;
+  readonly hasBypassChoice: boolean;
 }
 
 /**
@@ -114,6 +119,8 @@ interface GroupView {
  * tool that changes data offers Approval, Bypass or Off, and its Read only stays NATIVELY
  * disabled: safety must not depend on a script. Tools of external MCP servers and plugins say who
  * declared their annotations; plugin reads need individual confirmation, while eligible MCP reads do not.
+ * A teammate's tools (`ToolRow.shared`) run on the teammate's computer: their picker is Off · Forward · Approval, and
+ * Forward is natively disabled for a tool whose approval the teammate left to this computer's person.
  *
  * `variant="picker"` is Playground's tool picker: the same groups, the mode as a `gw-mode` chip, rows link to the tool
  * (`picked` says which row, so the page knows the connection too); the search also matches connection names, and
@@ -180,9 +187,12 @@ export class GwToolPolicyList {
   readonly picked = output<{ readonly tool: string; readonly connection: string | null }>();
 
   protected readonly uid = `tpl-${++nextId}`;
-  protected readonly filters = MODE_FILTERS;
+  /** The mode filters; Forward only where the endpoint has a teammate's tools. */
+  protected readonly filters = computed(() =>
+    this.groups().some((g) => g.group.tools.some((t) => t.shared)) ? [...MODE_FILTERS, FORWARD_FILTER] : [...MODE_FILTERS]);
   protected readonly modes = MODES;
   protected readonly modeValue = MODE_VALUE;
+  protected readonly shownMode = shownMode;
   protected readonly absoluteTime = absoluteTime;
   /** Modes picked here and not yet answered by new groups from the page. */
   private readonly localModes = signal<Readonly<Record<string, ToolMode>>>({});
@@ -207,7 +217,7 @@ export class GwToolPolicyList {
   }
 
   protected readonly picker = computed(() => this.variant() === 'picker');
-  protected readonly filterLabel = computed(() => MODE_FILTERS.find((f) => f.value === this.modeFilter())?.label ?? 'All');
+  protected readonly filterLabel = computed(() => this.filters().find((f) => f.value === this.modeFilter())?.label ?? 'All');
 
   private readonly all = computed<GroupView[]>(() =>
     this.groups().map((g) => {
@@ -217,13 +227,17 @@ export class GwToolPolicyList {
       const rows: RowView[] = g.group.tools.map((t) => {
         const key = `${connection ?? 'core'}/${t.toolKey}`;
         // Plugin reads require confirmation before onMode picks Read only; eligible MCP reads need no confirmation.
-        const tool = local[key] ? { ...t, mode: local[key], readOnlyConfirmed: t.readOnlyConfirmed || local[key] === 'READ_ONLY' } : t;
+        const picked = local[key];
+        const tool = picked ? {
+          ...t, mode: picked, storedMode: t.shared ? picked : t.storedMode,
+          readOnlyConfirmed: t.readOnlyConfirmed || picked === 'READ_ONLY',
+        } : t;
         const fields = limitFields(g.type);
         return {
           tool,
           key,
           id: `${this.uid}-${(connection ?? 'core').replace(/[^A-Za-z0-9_-]/g, '_')}-${t.toolKey.replace(/[^A-Za-z0-9_-]/g, '_')}`,
-          description: this.descriptions()[t.name] ?? null,
+          description: t.description ?? this.descriptions()[t.name] ?? null,
           note: modeNote(tool, { slug: this.slug(), readOnly: this.readOnly() }),
           fields,
           env,
@@ -232,6 +246,7 @@ export class GwToolPolicyList {
       });
       const external = rows.length > 0 && rows.every((r) => !!r.tool.declaredBy);
       const builtIn = connection === null;
+      const shared = rows.length > 0 && rows.every((r) => !!r.tool.shared);
       return {
         source: g,
         id: `${this.uid}-g-${(connection ?? 'core').replace(/[^A-Za-z0-9_-]/g, '_')}`,
@@ -242,8 +257,10 @@ export class GwToolPolicyList {
         rows,
         external,
         builtIn,
+        shared,
         hints: bulkHints(connection ?? g.group.group, rows.map((r) => r.tool), { readOnly: this.readOnly() }),
         total: rows.length,
+        hasBypassChoice: rows.some((r) => !r.tool.requiresHumanApproval),
       };
     }),
   );
@@ -319,8 +336,16 @@ export class GwToolPolicyList {
 
   /** `picked`: the radio of an option that may first ask for a confirmation (Read only). */
   protected onMode(g: GroupView, r: RowView, value: string, picked?: HTMLInputElement): void {
+    if (r.tool.shared) {
+      // A teammate's tool: Forward is whichever mode stores it for this tool; nothing else but Off and Approval.
+      const wanted = value === 'forward' ? (r.tool.forward ?? null) : value === 'off' ? 'OFF' : value === 'approval' ? 'APPROVAL' : null;
+      if (!wanted || (wanted === r.tool.mode && wanted === r.tool.storedMode)) return;
+      this.localModes.update((m) => ({ ...m, [r.key]: wanted }));
+      this.modeChange.emit({ toolKey: r.tool.toolKey, connection: g.connection, mode: wanted, definitionHash: r.tool.definitionHash, version: r.tool.version });
+      return;
+    }
     const mode = (Object.keys(MODE_VALUE) as ToolMode[]).find((m) => MODE_VALUE[m] === value);
-    if (!mode || mode === r.tool.mode || r.note?.locked || (mode === 'BYPASS' && this.readOnly())) return;
+    if (!mode || mode === r.tool.mode || r.note?.locked || (mode === 'BYPASS' && (this.readOnly() || r.tool.requiresHumanApproval))) return;
     if (mode === 'READ_ONLY' && r.note?.needsConfirmation) {
       // The current mode keeps the check until "Allow read only"; closing the dialog returns the keyboard here.
       const current = picked?.closest('fieldset')?.querySelector<HTMLInputElement>(`input[value="${MODE_VALUE[r.tool.mode]}"]`);
@@ -334,7 +359,7 @@ export class GwToolPolicyList {
 
   protected canManageTemporaryBypass(g: GroupView, r: RowView): boolean {
     return !!g.connection && this.endpointEnv() !== 'prod' && (g.source.group.env === 'dev' || g.source.group.env === 'stage')
-      && !this.readOnly() && (!!r.tool.temporaryBypassAllowed || !!r.tool.bypassUntil);
+      && !this.readOnly() && !r.tool.requiresHumanApproval && (!!r.tool.temporaryBypassAllowed || !!r.tool.bypassUntil);
   }
 
   protected openTemporaryBypass(g: GroupView, r: RowView, opener: HTMLElement): void {
@@ -349,13 +374,16 @@ export class GwToolPolicyList {
    */
   protected onBulk(g: GroupView, pick: MenuPick): void {
     const mode = pick.value as ToolMode | 'DEFAULT';
-    if (mode === 'BYPASS' && this.readOnly()) return;
+    if (mode === 'BYPASS' && (this.readOnly() || !g.hasBypassChoice)) return;
+    // A teammate's tools take Off, Approval, or their defaults (Forward where the teammate lets them through).
+    if (g.shared && mode !== 'OFF' && mode !== 'APPROVAL' && mode !== 'DEFAULT') return;
+    const eligible = mode === 'BYPASS' ? g.rows.filter((r) => !r.tool.requiresHumanApproval) : g.rows;
     const change: ToolBulkChange = {
       connection: g.connection,
       mode,
-      tools: g.rows.map((r) => ({ toolKey: r.tool.toolKey, definitionHash: r.tool.definitionHash })),
+      tools: eligible.map((r) => ({ toolKey: r.tool.toolKey, definitionHash: r.tool.definitionHash })),
     };
-    const count = unattended(g.rows.map((r) => r.tool), mode, g.external);
+    const count = unattended(eligible.map((r) => r.tool), mode, g.external);
     if (count > 1) {
       const trigger = pick.item.closest('.gw-menu-host')?.querySelector<HTMLElement>('button[aria-haspopup="menu"]') ?? null;
       this.bulkConfirm.set({ change, title: g.title, count, external: g.external });

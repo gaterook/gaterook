@@ -5,6 +5,7 @@ import com.gaterook.connector.api.ConnectorException;
 import com.gaterook.connectors.cloudauth.AwsSessionPolicy;
 import com.gaterook.connectors.cloudauth.AwsSpec;
 import com.gaterook.connectors.support.Glob;
+import com.gaterook.connectors.support.TrinoSql;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -124,14 +125,14 @@ record AthenaSettings(String region, String workgroup, String catalog, String da
   }
 
   /** The catalog of a name: its own, or the session's. */
-  String catalogOf(AthenaSql.Ref ref) {
+  String catalogOf(TrinoSql.Ref ref) {
     String own = ref.name().catalog(ref.role());
     return own != null ? own : catalog.toLowerCase(Locale.ROOT);
   }
 
   /** The database of a name: its own, or the session's; {@code null} when it names none and there is none. */
-  String databaseOf(AthenaSql.Ref ref) {
-    String own = ref.name().database(ref.role());
+  String databaseOf(TrinoSql.Ref ref) {
+    String own = ref.name().schema(ref.role());
     return own != null ? own : database == null ? null : database.toLowerCase(Locale.ROOT);
   }
 
@@ -217,6 +218,11 @@ record AthenaSettings(String region, String workgroup, String catalog, String da
     }
     String prefix = m.group(2) == null ? "/" : m.group(2);
     return "arn:" + partition() + ":s3:::" + m.group(1) + prefix + (prefix.endsWith("*") ? "" : "*");
+  }
+
+  /** Narrow job status or cancellation credentials to one action on this connection's workgroup. */
+  String jobPolicy(String action) {
+    return generatedPolicy ? AwsSessionPolicy.builder().allow(List.of(action), List.of(workgroupArn())).toJson() : null;
   }
 
   /**

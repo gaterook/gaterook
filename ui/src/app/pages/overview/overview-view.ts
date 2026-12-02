@@ -404,6 +404,8 @@ export function checkPrompt(type: string | null, name: string | null): string {
       return `Show me the latest errors in ${name}`;
     case 'prometheus':
       return `Show me the targets Prometheus scrapes in ${name}`;
+    case 'alertmanager':
+      return `Show me the alerts firing in ${name}`;
     case 'influxdb':
       return `Show me the measurements in ${name}`;
     case 'redshift':

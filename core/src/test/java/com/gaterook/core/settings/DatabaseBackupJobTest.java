@@ -276,7 +276,7 @@ class DatabaseBackupJobTest {
       old("gateway-2026-10-" + day + ".db", written.minus(Duration.ofDays(24 - day)));
     }
     old("gateway-2026-10-20-1105.db", written.minus(Duration.ofDays(4)).plus(Duration.ofHours(8)));
-    // Not this job's: kept whatever their age.
+    // Not this job's, or the only copy from before a migration: kept whatever their age.
     old("pre-migration-3.db", written.minus(Duration.ofDays(60)));
     old("gateway.db.txt", written.minus(Duration.ofDays(60)));
     old("notes.txt", written.minus(Duration.ofDays(60)));
@@ -304,6 +304,39 @@ class DatabaseBackupJobTest {
 
     old("gateway-2026-10-14.db", NOW.minus(Duration.ofDays(10)));
     assertThat(job.prune()).extracting(p -> p.getFileName().toString()).containsExactly("gateway-2026-10-14.db");
+  }
+
+  @Test
+  void onlyTheThreeNewestCopiesFromBeforeMigrationsAreKept() throws Exception {
+    old("pre-migration-101.db", NOW.minus(Duration.ofDays(90)));
+    old("pre-migration-104.db", NOW.minus(Duration.ofDays(60)));
+    old("pre-migration-106.db", NOW.minus(Duration.ofDays(30)));
+    old("pre-migration-106-1767225600000.db", NOW.minus(Duration.ofDays(20)));
+    old("pre-migration-unknown.db", NOW.minus(Duration.ofDays(2)));
+    old("pre-migration-notes.txt", NOW.minus(Duration.ofDays(400)));
+
+    assertThat(job.prune()).extracting(p -> p.getFileName().toString())
+        .containsExactlyInAnyOrder("pre-migration-101.db", "pre-migration-104.db");
+    assertThat(names()).containsExactlyInAnyOrder("pre-migration-106.db", "pre-migration-106-1767225600000.db",
+        "pre-migration-unknown.db", "pre-migration-notes.txt");
+  }
+
+  @Test
+  void aStartKeepsTheThreeNewestCopiesFromBeforeMigrationsEvenWithTheWeeklyCopyOff() throws Exception {
+    enabled.set(false);
+    for (int version = 101; version <= 105; version++) {
+      old("pre-migration-" + version + ".db", NOW.minus(Duration.ofDays(110 - version)));
+    }
+
+    job.onApplicationEvent(null);
+
+    long deadline = System.nanoTime() + 10_000_000_000L;
+    while (names().size() > DatabaseBackupJob.KEEP_PRE_MIGRATION) {
+      assertThat(System.nanoTime()).as("the pruning after the start").isLessThan(deadline);
+      Thread.sleep(20);
+    }
+    assertThat(names()).containsExactlyInAnyOrder("pre-migration-103.db", "pre-migration-104.db",
+        "pre-migration-105.db");
   }
 
   // ── Helpers ─────────────────────────────────────────────────────────────────────────────────────────────────

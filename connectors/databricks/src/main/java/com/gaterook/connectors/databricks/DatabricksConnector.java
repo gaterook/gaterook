@@ -11,6 +11,7 @@ import com.gaterook.connector.api.Env;
 import com.gaterook.connector.api.ExecContext;
 import com.gaterook.connector.api.HealthResult;
 import com.gaterook.connector.api.PolicyView;
+import com.gaterook.connector.api.PreparedAction;
 import com.gaterook.connector.api.SecretResolver;
 import com.gaterook.connector.api.Suggestions;
 import com.gaterook.connector.api.TestResult;
@@ -18,6 +19,8 @@ import com.gaterook.connector.api.TestResult.Hint;
 import com.gaterook.connector.api.TestResult.Severity;
 import com.gaterook.connector.api.ToolCall;
 import com.gaterook.connector.api.ToolResult;
+import com.gaterook.connectors.support.SealedCursors;
+import com.gaterook.connectors.support.WarehouseJobs;
 import com.gaterook.connectors.support.BuiltIn;
 import com.gaterook.connectors.support.OutputSanitizer;
 import com.gaterook.connectors.support.SchemaResources;
@@ -53,6 +56,12 @@ import tools.jackson.databind.node.ObjectNode;
 public final class DatabricksConnector implements Connector {
 
   static final String TYPE = "databricks";
+  /**
+   * Cursors of the Databricks reads: a statement, the chunk of its result the next row is in and the row's place
+   * in that chunk, or the page token of a listing. Databricks keeps a statement's result for an hour, and so long a
+   * cursor lives.
+   */
+  static final SealedCursors CURSORS = new SealedCursors("dbx1.", "databricks", Duration.ofHours(1));
   static final int DEFAULT_LIMIT = 100;
   static final int MAX_PARAMETERS = 50;
   /** The most bytes a read's result may hold ({@code byte_limit}); INLINE results end at 25 MiB. */
@@ -72,6 +81,7 @@ public final class DatabricksConnector implements Connector {
   private static final Pattern PART = Pattern.compile("[A-Za-z0-9_-]{1,255}");
   private static final Set<String> TERMINAL = Set.of("SUCCEEDED", "FAILED", "CANCELED", "CLOSED");
 
+  private final WarehouseJobs jobs = new WarehouseJobs(TYPE);
   private final DatabricksApi api;
   private final ConnectorManifest manifest;
   private volatile DatabricksSuggestions.Machine machine = DatabricksSuggestions.Machine.system();
@@ -91,7 +101,7 @@ public final class DatabricksConnector implements Connector {
         .description("Unity Catalog tables and Databricks SQL queries on a SQL warehouse. Changes wait for "
             + "approval.")
         .configSchema(schemas.load("config"))
-        .tools(DatabricksTools.definitions(schemas))
+        .tools(jobs.appendTo(DatabricksTools.definitions(schemas)))
         .access(new ConnectorManifest.RequiredAccess(List.of("*.cloud.databricks.com", "*.azuredatabricks.net",
             "*.gcp.databricks.com"), List.of(), List.of()))
         .build();
@@ -114,6 +124,9 @@ public final class DatabricksConnector implements Connector {
 
   @Override
   public Classification classify(ToolCall call, ConnectionConfig cfg, PolicyView policy) {
+    if (jobs.handles(call.tool())) {
+      return jobs.classify(call);
+    }
     DatabricksSettings s;
     try {
       s = DatabricksSettings.of(cfg);
@@ -122,6 +135,12 @@ public final class DatabricksConnector implements Connector {
     }
     String env = policy.env() == null ? "this environment" : policy.env().id();
     switch (call.tool()) {
+      case DatabricksTools.WAREHOUSE_ACTION -> {
+        String action = call.string("action");
+        return validWarehouseAction(action) ? Classification.mutation("Requests a SQL warehouse " + action,
+            F.objectNode().put("warehouse", s.warehouse()).put("action", action))
+            : Classification.deny(policy.rule("bad-argument"), "Choose start or stop.", null);
+      }
       case DatabricksTools.LIST_CATALOGS -> {
         return Classification.read();
       }
@@ -216,6 +235,12 @@ public final class DatabricksConnector implements Connector {
    * listing of every catalog or schema (SHOW CATALOGS, SHOW SCHEMAS) would show names off the lists.
    */
   static String outsideLists(SparkSql.Statement st, DatabricksSettings s, String env) {
+    for (SparkSql.Name name : st.names()) {
+      if ((name.ref() == SparkSql.Ref.TABLE || name.ref() == SparkSql.Ref.HISTORY_CANDIDATE)
+          && SparkSql.historyTable(name.parts(), s.catalog(), s.defaultSchema())) {
+        return "Use databricks_job_history for jobs submitted by this client.";
+      }
+    }
     if (!s.limited()) {
       return null;
     }
@@ -228,6 +253,9 @@ public final class DatabricksConnector implements Connector {
           + "the ones agents may use.";
     }
     for (SparkSql.Name n : st.names()) {
+      if (n.ref() == SparkSql.Ref.HISTORY_CANDIDATE) {
+        continue;
+      }
       List<String> p = n.parts();
       String catalog;
       String schema;
@@ -403,6 +431,20 @@ public final class DatabricksConnector implements Connector {
 
   @Override
   public ActionPreview describeAction(ToolCall call, ConnectionConfig cfg) {
+    if (DatabricksTools.WAREHOUSE_ACTION.equals(call.tool())) {
+      String action = call.string("action");
+      String host = cfg.string("/host");
+      String warehouse = cfg.string("/warehouseId");
+      return ActionPreview.of(ActionPreview.Kind.HTTP, "http", "POST /api/2.0/sql/warehouses/" + warehouse + "/"
+              + action, cfg.name() + " · " + host, "Request warehouse " + action)
+          .withImpact(List.of(new Field("Impact", "start".equals(action) ? "Starting compute can incur charges"
+              : "Stopping compute can interrupt other users and their queries")))
+          .withPayload(F.objectNode().put("action", action).put("warehouse", warehouse).put("version", cfg.version())
+              .put("connection", cfg.id()));
+    }
+    if (jobs.handles(call.tool())) {
+      return jobs.preview(call, cfg);
+    }
     String where = cfg.name() + " · " + hostOf(cfg) + " · warehouse "
         + Objects.requireNonNullElse(cfg.string("/warehouseId"), "?");
     JsonNode parameters = call.arguments().path("parameters");
@@ -463,11 +505,32 @@ public final class DatabricksConnector implements Connector {
   // ── Execution ───────────────────────────────────────────────────────────────────────────────────────────────
 
   @Override
+  public PreparedAction prepare(ToolCall call, ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx)
+      throws ConnectorException {
+    if (jobs.handles(call.tool())) {
+      var c = new DatabricksApi.Call(cfg, DatabricksSettings.of(cfg), secrets, ctx);
+      return jobs.prepare(call, cfg, ctx, jobRemote(c));
+    }
+    if (DatabricksTools.WAREHOUSE_ACTION.equals(call.tool())) {
+      var c = new DatabricksApi.Call(cfg, DatabricksSettings.of(cfg), secrets, ctx);
+      String state = checkWarehouseAction(c, call.string("action"));
+      ActionPreview preview = describeAction(call, cfg);
+      return PreparedAction.approval(preview.withFields(List.of(new Field("State", state),
+          new Field("Warehouse", c.settings().warehouse()), new Field("Workspace", c.settings().host()))), null);
+    }
+    return Connector.super.prepare(call, cfg, secrets, ctx);
+  }
+
+  @Override
   public ToolResult execute(ToolCall call, ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx)
       throws ConnectorException {
     DatabricksSettings s = DatabricksSettings.of(cfg);
     DatabricksApi.Call c = new DatabricksApi.Call(cfg, s, secrets, ctx);
+    if (jobs.handles(call.tool())) {
+      return jobs.execute(call, cfg, ctx, jobRemote(c));
+    }
     return switch (call.tool()) {
+      case DatabricksTools.WAREHOUSE_ACTION -> warehouseAction(c);
       case DatabricksTools.LIST_CATALOGS -> listCatalogs(c, arguments(call, ctx));
       case DatabricksTools.LIST_SCHEMAS -> listSchemas(c, arguments(call, ctx));
       case DatabricksTools.LIST_TABLES -> listTables(c, arguments(call, ctx));
@@ -479,6 +542,67 @@ public final class DatabricksConnector implements Connector {
   }
 
   /** The arguments that run: the approved request's, or the call's. */
+  private static boolean validWarehouseAction(String action) {
+    return "start".equals(action) || "stop".equals(action);
+  }
+
+  private String checkWarehouseAction(DatabricksApi.Call c, String action) throws ConnectorException {
+    if (!validWarehouseAction(action)) {
+      throw ConnectorException.badInput("Choose start or stop.");
+    }
+    String warehouse = c.settings().warehouse();
+    JsonNode current = api.get(c, DatabricksApi.path("api", "2.0", "sql", "warehouses", warehouse),
+        "Databricks SQL warehouse");
+    String required = "start".equals(action) ? "STOPPED" : "RUNNING";
+    if (!warehouse.equals(current.path("id").asString("")) || !required.equals(current.path("state").asString(""))) {
+      throw ConnectorException.denied("Databricks must confirm that the configured warehouse is " + required
+          + " before it can " + action + ".");
+    }
+    return required;
+  }
+
+  private ToolResult warehouseAction(DatabricksApi.Call c) throws ConnectorException {
+    JsonNode payload = c.ctx().approvedPayload().orElse(null);
+    if (!c.ctx().approved() || c.ctx().approvalId().isEmpty() || payload == null || c.cfg().version() != payload.path("version").asLong(-1)
+        || !c.cfg().id().equals(payload.path("connection").asString(""))
+        || !c.settings().warehouse().equals(payload.path("warehouse").asString(""))) {
+      throw ConnectorException.denied("This warehouse action needs approval on the current connection.");
+    }
+    String action = payload.path("action").asString("");
+    checkWarehouseAction(c, action);
+    api.post(c, DatabricksApi.path("api", "2.0", "sql", "warehouses", c.settings().warehouse(), action),
+        F.objectNode(), "Request warehouse " + action, true);
+    return ToolResult.json(F.objectNode().put("warehouse", c.settings().warehouse()).put("requested", action),
+        "Databricks accepted the warehouse " + action + " request.");
+  }
+
+  private WarehouseJobs.Remote jobRemote(DatabricksApi.Call c) {
+    return new WarehouseJobs.Remote() {
+      @Override
+      public WarehouseJobs.State status(WarehouseJobs.Resource job) throws ConnectorException {
+        JsonNode response = api.get(c, DatabricksApi.path("api", "2.0", "sql", "statements", job.id()),
+            "Databricks statement status");
+        if (!job.id().equals(statementId(response)) || !job.location().equals(c.settings().warehouse())) {
+          throw ConnectorException.denied("Databricks could not confirm this statement.");
+        }
+        return switch (response.at("/status/state").asString("")) {
+          case "PENDING" -> WarehouseJobs.State.QUEUED;
+          case "RUNNING" -> WarehouseJobs.State.RUNNING;
+          case "SUCCEEDED" -> WarehouseJobs.State.SUCCEEDED;
+          case "CANCELED" -> WarehouseJobs.State.CANCELLED;
+          case "FAILED" -> WarehouseJobs.State.FAILED;
+          default -> WarehouseJobs.State.UNKNOWN;
+        };
+      }
+
+      @Override
+      public void cancel(WarehouseJobs.Resource job) throws ConnectorException {
+        api.post(c, DatabricksApi.path("api", "2.0", "sql", "statements", job.id(), "cancel"), F.objectNode(),
+            "Cancel Databricks statement", true);
+      }
+    };
+  }
+
   private static JsonNode arguments(ToolCall call, ExecContext ctx) {
     if (ctx.approved() && ctx.approvedPayload().isPresent() && ctx.approvedPayload().get().has("arguments")) {
       return ctx.approvedPayload().get().get("arguments");
@@ -502,8 +626,8 @@ public final class DatabricksConnector implements Connector {
   private ToolResult listing(DatabricksApi.Call c, String tool, String path, String array, ObjectNode out,
       String field, JsonNode args, ObjectNode request, Lister lister, String empty) throws ConnectorException {
     int limit = limit(args, 50, 50);
-    String hash = Cursors.hash(request);
-    String token = args.path("cursor").isString() ? Cursors.open(c.ctx(), tool, args.get("cursor").asString(),
+    String hash = SealedCursors.hash(request);
+    String token = args.path("cursor").isString() ? CURSORS.open(c.ctx(), tool, args.get("cursor").asString(),
         c.cfg().id(), hash).asString(null) : null;
     ArrayNode entries = out.putArray(field);
     List<String> names = new ArrayList<>();
@@ -524,7 +648,7 @@ public final class DatabricksConnector implements Connector {
       token = next;
     }
     if (next != null) {
-      out.put("nextCursor", Cursors.seal(c.ctx(), tool, c.cfg().id(), hash, F.stringNode(next)));
+      out.put("nextCursor", CURSORS.seal(c.ctx(), tool, c.cfg().id(), hash, F.stringNode(next)));
     }
     return ToolResult.json(out, names.isEmpty() ? empty : names.size() + " " + field + ": " + String.join(", ", names)
         + (next == null ? "" : "\nMore " + field + ": pass nextCursor."));
@@ -767,12 +891,12 @@ public final class DatabricksConnector implements Connector {
     int limit = limit(args, ctx.limits().maxRows(), DEFAULT_LIMIT);
     ObjectNode request = F.objectNode().put("sql", sql);
     request.set("parameters", parameterList(args.path("parameters")));
-    String hash = Cursors.hash(request);
+    String hash = SealedCursors.hash(request);
     JsonNode r;
     int chunk = 0;
     int offset = 0;
     if (args.path("cursor").isString()) {
-      JsonNode at = Cursors.open(ctx, DatabricksTools.QUERY, args.get("cursor").asString(), c.cfg().id(), hash);
+      JsonNode at = CURSORS.open(ctx, DatabricksTools.QUERY, args.get("cursor").asString(), c.cfg().id(), hash);
       String id = at.path("s").asString("");
       if (!STATEMENT_ID.matcher(id).matches()) {
         throw ConnectorException.badInput("The cursor names no statement. Start again without cursor.");
@@ -781,7 +905,10 @@ public final class DatabricksConnector implements Connector {
       offset = Math.max(0, at.path("o").asInt(0));
       r = api.get(c, DatabricksApi.path("api", "2.0", "sql", "statements", id), "Databricks SQL");
     } else {
-      r = await(c, submit(c, sql, parameterList(args.path("parameters")), true), true);
+      JsonNode submitted = submit(c, sql, parameterList(args.path("parameters")), true);
+      jobs.submitted(c.cfg(), c.ctx(), new WarehouseJobs.Resource(statementId(submitted), c.settings().warehouse()),
+          "query");
+      r = await(c, submitted, true);
     }
     String id = statementId(r);
     if (!"SUCCEEDED".equals(r.path("status").path("state").asString(""))) {
@@ -856,7 +983,7 @@ public final class DatabricksConnector implements Connector {
       skip = 0;
       current = chunk(c, id, chunk);
     }
-    String nextCursor = position == null ? null : Cursors.seal(ctx, DatabricksTools.QUERY, c.cfg().id(), hash,
+    String nextCursor = position == null ? null : CURSORS.seal(ctx, DatabricksTools.QUERY, c.cfg().id(), hash,
         position);
     ToolResult result = ToolResult.table(new ToolResult.Table(Cells.columns(manifest), rows, nextCursor), facts);
     return truncated == null ? result : result.truncated(truncated);
@@ -891,6 +1018,7 @@ public final class DatabricksConnector implements Connector {
     JsonNode submitted = submit(c, sql, payload.path("parameters").isArray() ? (ArrayNode) payload.get("parameters")
         .deepCopy() : F.arrayNode(), false);
     String id = statementId(submitted);
+    jobs.submitted(c.cfg(), ctx, new WarehouseJobs.Resource(id, c.settings().warehouse()), "change");
     JsonNode r;
     try {
       r = await(c, submitted, false);
@@ -1117,11 +1245,13 @@ public final class DatabricksConnector implements Connector {
 
   @Override
   public void onConnectionChanged(String connectionId) {
+    jobs.forget(connectionId);
     api.auth.evict(connectionId);
   }
 
   @Override
   public void onConnectionRemoved(String connectionId) {
+    jobs.forget(connectionId);
     api.auth.evict(connectionId);
   }
 

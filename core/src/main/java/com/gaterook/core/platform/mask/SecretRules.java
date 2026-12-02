@@ -1,5 +1,6 @@
 package com.gaterook.core.platform.mask;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -11,6 +12,17 @@ public final class SecretRules {
 
   /** Never re-mask a mask: rules run one after another over the same text. */
   private static final String NOT_MASKED = "(?!‹masked›)";
+
+  /**
+   * What stands between the quote that opened a value and the same quote closing it on that line, three characters or
+   * more: the spaces, commas and brackets that end an unquoted value belong to it, and a backslash takes the next
+   * character with it. The quotes stay outside. Read in runs and possessively, like the quoted value of
+   * {@code sql-password}, so the work is one pass over the value: a value whose closing quote is missing on its line
+   * is no match, and the unquoted reading then masks its first word.
+   */
+  private static final String QUOTED_VALUE =
+      "(?<=\")(?=(?:[^\"\\\\\\r\\n]|\\\\[^\\r\\n]){3})(?:[^\"\\\\\\r\\n]++|\\\\[^\\r\\n])*+(?=\")"
+          + "|(?<=')(?=(?:[^'\\\\\\r\\n]|\\\\[^\\r\\n]){3})(?:[^'\\\\\\r\\n]++|\\\\[^\\r\\n])*+(?=')";
 
   public static final List<TextRule> ALL = List.of(
       TextRule.of("pem-private-key",
@@ -57,16 +69,22 @@ public final class SecretRules {
           "([A-Za-z][A-Za-z0-9+.-]{1,30}://[^\\s/:@?#'\"]{1,256}:)" + NOT_MASKED + "([^\\s/@?#'\"]{1,256})(@)", 2, 31, 560,
           "://"),
       // The name may be the end of a longer one (PGPASSWORD, DB_PASS, SPRING_DATASOURCE_PASSWORD); PASS alone only
-      // after an underscore, so that "pass: true" of a test report stays.
+      // after an underscore, so that "pass: true" of a test report stays. A value in quotes runs to its closing quote
+      // (QUOTED_VALUE); any other ends at the first space, comma or bracket.
       TextRule.of("kv-password",
-          "(?i)(?<![a-z0-9_.-])[a-z0-9_.-]{0,40}?(password|passwd|pwd|_pass|secret|client_secret|api[_-]?key"
-              + "|access[_-]?token|auth[_-]?token|refresh[_-]?token|private[_-]?key)([\"']?\\s*[=:]\\s*)([\"']?)"
-              + NOT_MASKED + "([^\\s\"',;&}<>]{3,})", 4, 48, 4200,
+          "(?i)(?<![a-z0-9_.-])[a-z0-9_.-]{0,40}?(password|passwd|pwd|_pass|passphrase|secret|client_secret"
+              + "|api[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|private[_-]?key)"
+              // A backslash may escape the quotes: a JSON body logged inside a JSON line ({\"password\":\"…\"}).
+              + "(\\\\?[\"']?\\s*[=:]\\s*)(\\\\?[\"']?)" + NOT_MASKED + "(" + QUOTED_VALUE
+              + "|[^\\s\"',;&}<>]{3,})", 4, 48, 4200,
           "pass", "pwd", "secret", "api_key", "apikey", "api-key", "token", "private"),
+      // The tag may carry attributes (<wsse:Password Type="…">), so its name ends at '>' or at white space. A name
+      // followed by white space is also a word of prose ("the secret of"): only a '<' starts a match.
       TextRule.of("xml-password",
-          "(?i)<([a-z0-9_.:-]*(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token"
-              + "|refresh[_-]?token|private[_-]?key|token))>\\s*" + NOT_MASKED + "([^<\\s][^<]{2,}?)\\s*</\\1>", 2, 48, 4200,
-          "password>", "passwd>", "pwd>", "secret>", "key>", "token>"),
+          "(?i)<([a-z0-9_.:-]*(?:password|passwd|pwd|passphrase|secret|api[_-]?key|access[_-]?token"
+              + "|auth[_-]?token|refresh[_-]?token|private[_-]?key|token))(?:\\s[^<>]{0,512}+)?>\\s*" + NOT_MASKED
+              + "([^<\\s][^<]{2,}?)\\s*</\\1>", 2, 48, 4200,
+          tagNameEnds("password", "passwd", "pwd", "passphrase", "secret", "key", "token")).startingWith('<'),
       // Passwords on a command line: redis-cli -a, mysql -p (attached), sshpass -p, and --password with a space.
       // Short options are case-sensitive: -P is MySQL's port and sshpass's prompt.
       TextRule.of("cli-password",
@@ -84,6 +102,21 @@ public final class SecretRules {
   private static final Literals LITERALS = new Literals(ALL.stream().map(TextRule::literals).toList());
 
   private SecretRules() {}
+
+  /**
+   * The prefilter literals of a tag whose name ends in one of {@code names}: the name followed by {@code >}, or by
+   * the white space before the tag's attributes. A closing tag has the first kind too, but it lies after the value,
+   * beyond the reach of a match that starts at the opening tag.
+   */
+  private static String[] tagNameEnds(String... names) {
+    List<String> literals = new ArrayList<>();
+    for (String name : names) {
+      for (String end : List.of(">", " ", "\t", "\n", "\r")) {
+        literals.add(name + end);
+      }
+    }
+    return literals.toArray(String[]::new);
+  }
 
   /**
    * {@code text} with every secret found by the rules replaced by {@code mask}. All rules look at the same text and

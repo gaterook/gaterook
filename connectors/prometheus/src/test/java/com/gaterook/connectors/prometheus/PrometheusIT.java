@@ -111,6 +111,18 @@ class PrometheusIT {
   }
 
   @Test
+  void cardinalityBuildRuntimeAndExemplarsUseThePublicReadApi() throws Exception {
+    assertThat(run("prometheus_tsdb_status", "{\"limit\":5}").structuredContent().at("/headStats/numSeries")
+        .asLong()).isPositive();
+    assertThat(run("prometheus_status", "{}").structuredContent().path("fields").findValuesAsString("name"))
+        .contains("version");
+    assertThat(run("prometheus_status", "{\"section\":\"runtime\"}").structuredContent()
+        .path("fields").findValuesAsString("name")).contains("startTime");
+    assertThat(run("prometheus_exemplars", "{\"query\":\"up\",\"start\":\"-1m\"}").structuredContent()
+        .path("exemplars").isArray()).isTrue();
+  }
+
+  @Test
   void testConnectionAndHealthSeeTheRealServer() {
     TestResult t = connector.test(cfg, NO_SECRETS, TestCtx.of());
     assertThat(t.ok()).as(String.valueOf(t.error())).isTrue();

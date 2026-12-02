@@ -1,5 +1,5 @@
 import { ActionSegment } from '../core/api/approvals.api';
-import { confusableTitle, invisibleTitle } from './unicode';
+import { confusableTitle, invisibleTitle, writtenEscape } from './unicode';
 import { HighlightState, TokenClass, highlightLine, highlightState } from './highlight';
 import { SqlDialect } from './sql-lexer';
 
@@ -76,6 +76,10 @@ export function toLines(segments: readonly ActionSegment[], language: string | n
   });
 }
 
+/**
+ * A text as one segment, exactly as it is: nothing in it is inspected. Text shown to a person goes through
+ * `escapeHidden` or `inspectPlain` (unicode.ts) instead, as `<gw-code-block [text]>` does.
+ */
 export function textSegments(text: string): ActionSegment[] {
   return text ? [{ t: 'text', v: text }] : [];
 }
@@ -84,8 +88,12 @@ function tokClass(cls: TokenClass | null): string | null {
   return cls ? `gw-tok-${cls}` : null;
 }
 
-/** `‹U+202E›` → the character it escapes (as ActionInspector writes it); U+FFFD when it isn't one. */
+/**
+ * `‹U+202E›` → the character it escapes (as ActionInspector writes it); an escape the action wrote itself (`\u202e`)
+ * is the action's own text and stays; U+FFFD when it is neither.
+ */
 function decodeEscape(escape: string): string {
+  if (writtenEscape(escape) !== null) return escape;
   const m = /^‹U\+([0-9A-F]{4,6})›$/.exec(escape);
   const cp = m ? parseInt(m[1], 16) : NaN;
   return Number.isInteger(cp) && cp <= 0x10ffff ? String.fromCodePoint(cp) : '�';

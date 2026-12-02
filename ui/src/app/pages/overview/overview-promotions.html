@@ -1,0 +1,30 @@
+@if (current(); as promotion) {
+  @if (promotions().length > 1) {
+    <div class="gw-card__carousel-controls gw-paginator__controls" role="group" aria-label="Message controls">
+      <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm" type="button" aria-label="Previous message" title="Previous message" (click)="browse(-1)">
+        <svg class="gw-icon gw-icon--sm" lucideIcon="chevron-left"></svg>
+      </button>
+      <span class="gw-paginator__info gw-text-caption">{{ index() + 1 }} / {{ promotions().length }}</span>
+      <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm" type="button" aria-label="Next message" title="Next message" (click)="browse(1)">
+        <svg class="gw-icon gw-icon--sm" lucideIcon="chevron-right"></svg>
+      </button>
+    </div>
+  }
+  <div class="gw-card__carousel-slide gw-getting-started__step" role="group" [attr.aria-roledescription]="promotions().length > 1 ? 'slide' : null" aria-labelledby="ov-promo-title">
+    @if (illustration(); as src) {
+      <span class="gw-getting-started__icon gw-icon-tile gw-icon-tile--lg gw-icon-tile--mark" aria-hidden="true">
+        <img [src]="src" alt="" (error)="failedIllustration.set(src)">
+      </span>
+    } @else {
+      <span class="gw-getting-started__icon gw-icon-tile gw-icon-tile--brand" aria-hidden="true"><svg class="gw-icon" [lucideIcon]="promotion.icon"></svg></span>
+    }
+    <h2 class="gw-getting-started__title gw-text-h3" id="ov-promo-title">{{ promotion.title }}</h2>
+    <p class="gw-getting-started__why gw-text-small gw-fg-secondary">{{ promotion.description }}</p>
+    <button class="gw-getting-started__action gw-btn gw-btn--sm" type="button" (click)="open(promotion)">
+      {{ promotion.actionLabel }}<svg class="gw-icon gw-icon--sm" lucideIcon="arrow-up-right"></svg><span class="gw-sr-only"> (opens in your browser)</span>
+    </button>
+  </div>
+  <button class="gw-card__carousel-close gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm" type="button" aria-label="Hide promotions" title="Hide promotions" (click)="dismiss()">
+    <svg class="gw-icon gw-icon--sm" lucideIcon="x"></svg>
+  </button>
+}

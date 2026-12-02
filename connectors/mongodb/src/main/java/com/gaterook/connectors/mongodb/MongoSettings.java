@@ -2,6 +2,7 @@ package com.gaterook.connectors.mongodb;
 
 import com.gaterook.connector.api.ConnectionConfig;
 import com.gaterook.connector.api.Env;
+import com.gaterook.connectors.ssh.SshTunnels;
 import com.gaterook.connectors.support.Pem;
 import java.net.InetAddress;
 import java.util.ArrayList;
@@ -148,6 +149,10 @@ record MongoSettings(Env env, String uri, MongoUri parsed, boolean tls, boolean 
       } else if (autoTls && "false".equalsIgnoreCase(uriTls)) {
         tls = false;
         autoTls = false;
+      }
+      if (SshTunnels.configured(cfg) && (parsed.option("proxyHost") != null || parsed.option("proxyPort") != null)) {
+        problems.add(new Problem("/connection/uri", "The SSH tunnel is the way to the server: remove proxyHost and "
+            + "proxyPort from the connection string."));
       }
       if (autoTls && (parsed.option("proxyHost") != null || parsed.option("proxyPort") != null)) {
         problems.add(new Problem("/connection/tls", "Auto detection isn't available through a proxy. Choose"

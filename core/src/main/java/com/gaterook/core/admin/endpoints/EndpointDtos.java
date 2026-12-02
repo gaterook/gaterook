@@ -11,10 +11,17 @@ import tools.jackson.databind.JsonNode;
 /** The endpoint DTOs of the admin API (ARCHITECTURE.md §6 endpoints, endpoint-detail), shared with Overview. */
 public final class EndpointDtos {
 
-  /** {@code read}: Read only pairs; tools are counted per tool × connection, core tools included. */
-  public record ToolCounts(int read, int approval, int off, int bypass) {
+  /**
+   * {@code read}: Read only pairs; tools are counted per tool × connection, core tools included. {@code forward}: a
+   * teammate's tools that are forwarded to their computer; they count in no other number.
+   */
+  public record ToolCounts(int read, int approval, int off, int bypass, int forward) {
     public ToolCounts(int read, int approval, int off) {
-      this(read, approval, off, 0);
+      this(read, approval, off, 0, 0);
+    }
+
+    public ToolCounts(int read, int approval, int off, int bypass) {
+      this(read, approval, off, bypass, 0);
     }
   }
 
@@ -47,7 +54,8 @@ public final class EndpointDtos {
    */
   public record Summary(String slug, String description, String url, String env, String access, String status,
       ToolCounts tools, ConnectionCounts connections, Map<String, Integer> health, long approvalsWaiting,
-      List<String> clients, TokenCounts tokens, boolean published, Risk risk, String blockedReason, long version) {}
+      List<String> clients, TokenCounts tokens, boolean published, Risk risk, String blockedReason, long version,
+      boolean holdsShared) {}
 
   private EndpointDtos() {}
 
@@ -57,10 +65,11 @@ public final class EndpointDtos {
       byEnv.put(e.id(), s.connectionsByEnv().getOrDefault(e, 0));
     }
     return new Summary(s.slug(), s.description(), s.url(), s.env().id(), s.access(), s.status(),
-        new ToolCounts(s.tools().read(), s.tools().approval(), s.tools().off(), s.tools().bypass()),
+        new ToolCounts(s.tools().read(), s.tools().approval(), s.tools().off(), s.tools().bypass(),
+            s.tools().forward()),
         new ConnectionCounts(s.connections(), byEnv), s.health(), approvalsWaiting, clients,
         new TokenCounts(s.tokensActive(), s.tokensExpiringSoon()), s.published(), risk(s.risk()), s.blockedReason(),
-        s.version());
+        s.version(), s.holdsShared());
   }
 
   public static Risk risk(RiskAnalyzer.Report r) {

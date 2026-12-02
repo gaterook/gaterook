@@ -268,6 +268,48 @@ class CosmosEmulatorIT {
   }
 
   @Test
+  void aTransactionalBatchCommitsEveryOperationOrNone() throws Exception {
+    ObjectNode batch = (ObjectNode) TestCtx.JSON.readTree(in("\"partitionKey\": \"c-8\", \"operations\": ["
+        + "{\"operation\": \"create\", \"item\": {\"id\": \"it-b1\", \"customerId\": \"c-8\", \"orderNo\": 801, "
+        + "\"status\": \"open\"}}, {\"operation\": \"create\", \"item\": {\"id\": \"it-b2\", \"customerId\": \"c-8\", "
+        + "\"orderNo\": 802}}, {\"operation\": \"patch\", \"id\": \"it-b1\", \"operations\": [{\"op\": \"set\", \"path\": "
+        + "\"/status\", \"value\": \"paid\"}]}, {\"operation\": \"delete\", \"id\": \"it-b2\"}]"));
+    JsonNode done = runBatch(batch).structuredContent();
+    assertThat(done.path("committed").asBoolean()).isTrue();
+    List<Integer> statuses = new java.util.ArrayList<>();
+    done.path("operations").forEach(o -> statuses.add(o.path("status").asInt()));
+    assertThat(statuses).containsExactly(201, 201, 200, 204);
+    assertThat(readItem("it-b1", "c-8").at("/item/status").asString()).isEqualTo("paid");
+    assertThat(readItem("it-b2", "c-8").path("found").asBoolean()).isFalse();
+
+    // The second operation fails (the id exists), so the first one is rolled back with it.
+    ObjectNode failing = (ObjectNode) TestCtx.JSON.readTree(in("\"partitionKey\": \"c-8\", \"operations\": ["
+        + "{\"operation\": \"create\", \"item\": {\"id\": \"it-b3\", \"customerId\": \"c-8\", \"orderNo\": 803}}, "
+        + "{\"operation\": \"create\", \"item\": {\"id\": \"it-b1\", \"customerId\": \"c-8\", \"orderNo\": 804}}]"));
+    assertThatThrownBy(() -> runBatch(failing)).isInstanceOfSatisfying(ConnectorException.class, e -> {
+      assertThat(e.kind()).isEqualTo(ConnectorException.Kind.RESOURCE_ERROR);
+      assertThat(e.getMessage()).startsWith("Cosmos DB rolled back the batch, so nothing changed. Operation 2 "
+          + "(create it-b1) failed with 409");
+    });
+    assertThat(readItem("it-b3", "c-8").path("found").asBoolean()).isFalse();
+  }
+
+  private static JsonNode readItem(String id, String partitionKey) throws Exception {
+    ObjectNode read = (ObjectNode) TestCtx.JSON.readTree(in("\"partitionKey\": \"" + partitionKey + "\""));
+    read.put("id", id);
+    return cosmos.execute(call("cosmosdb_read_item", read.toString()), cfg, secrets, TestCtx.of()).structuredContent();
+  }
+
+  /** Classifies, prepares and describes the batch as the core does, then runs the approved payload. */
+  private static ToolResult runBatch(ObjectNode args) throws Exception {
+    ToolCall c = call("cosmosdb_batch", args.toString());
+    assertThat(cosmos.classify(c, cfg, policy()).kind()).isEqualTo(Classification.Kind.MUTATION);
+    PreparedAction prepared = cosmos.prepare(c, cfg, secrets, TestCtx.of());
+    assertThat(prepared.outcome()).as(String.valueOf(prepared.message())).isEqualTo(PreparedAction.Outcome.APPROVAL);
+    return cosmos.execute(c, cfg, secrets, TestCtx.of().approved(prepared.preview().payload()));
+  }
+
+  @Test
   void prepareReadsThePartitionKeyOfTheContainer() throws Exception {
     PreparedAction wrong = cosmos.prepare(call("cosmosdb_execute", in("\"operation\": \"create\", \"partitionKey\": "
         + "\"c-1\", \"item\": {\"id\": \"it-x\", \"customerId\": \"c-2\"}")), cfg, secrets, TestCtx.of());

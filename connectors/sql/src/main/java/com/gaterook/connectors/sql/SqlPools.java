@@ -2,6 +2,7 @@ package com.gaterook.connectors.sql;
 
 import com.gaterook.connector.api.ConnectionConfig;
 import com.gaterook.connectors.sql.SqlDialect.ServerInfo;
+import com.gaterook.connectors.ssh.SshTunnels;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import java.io.IOException;
@@ -52,6 +53,8 @@ final class SqlPools implements AutoCloseable {
 
   /** One connection's pool. */
   final class Pool {
+    final java.util.concurrent.atomic.AtomicBoolean sampling = new java.util.concurrent.atomic.AtomicBoolean();
+    final java.util.UUID activityId = java.util.UUID.randomUUID();
     final String connectionId;
     final PoolKey key;
     final long configVersion;
@@ -113,6 +116,15 @@ final class SqlPools implements AutoCloseable {
    */
   Pool pool(ConnectionConfig cfg, ConnectionSettings s, Credentials login, Path certificates, boolean write)
       throws IOException {
+    return pool(cfg, s, login, certificates, write, null);
+  }
+
+  /**
+   * The same through an SSH tunnel's {@code dialer} ({@code null}: directly). A pool belongs to one version of its
+   * connection, and so does its tunnel's route, so the dialer a pool was made with stays its own.
+   */
+  Pool pool(ConnectionConfig cfg, ConnectionSettings s, Credentials login, Path certificates, boolean write,
+      SshTunnels.Dialer tunnel) throws IOException {
     boolean writes = write && dialect.separateWriteConnections();
     List<Pool> stale = new ArrayList<>();
     Pool result;
@@ -137,7 +149,7 @@ final class SqlPools implements AutoCloseable {
         current.lastUsedNanos = System.nanoTime();
         return current;
       }
-      result = create(cfg, s, login, certificates, writes);
+      result = create(cfg, s, login, certificates, writes, tunnel);
       Pool replaced = pools.put(key, result);
       if (replaced != null) stale.add(replaced);
     }
@@ -145,12 +157,13 @@ final class SqlPools implements AutoCloseable {
     return result;
   }
 
-  private Pool create(ConnectionConfig cfg, ConnectionSettings s, Credentials login, Path certificates, boolean write)
-      throws IOException {
+  private Pool create(ConnectionConfig cfg, ConnectionSettings s, Credentials login, Path certificates, boolean write,
+      SshTunnels.Dialer tunnel) throws IOException {
     CredentialAwareDataSource source;
     try {
       source = new CredentialAwareDataSource(dialect.driver(), dialect.url(s),
-          dialect.poolTransport(s, certificates, SOCKET_TIMEOUT_MS, write), login);
+          dialect.poolTransport(s, certificates, SOCKET_TIMEOUT_MS, write), login, tunnel,
+          tunnel == null ? null : dialect);
     } catch (IOException | RuntimeException e) {
       login.close();
       throw e;

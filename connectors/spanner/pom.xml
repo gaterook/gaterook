@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  Google Cloud Spanner (docs/spanner.md): tables and one GoogleSQL or PostgreSQL-dialect read per call, in a read-only
-  transaction in which Spanner refuses every change; one approved DML or DDL statement per change. Spanner's REST API v1
-  over java.net.http with a token from connectors/cloud-auth (ADC, a service account key, impersonation). No Google
-  client library. Spring only in the .boot subpackage.
+  Google Cloud Spanner (docs/spanner.md): tables, query plans and one GoogleSQL or PostgreSQL-dialect read per call,
+  in a read-only transaction in which Spanner refuses every change; one approved DML or DDL statement per change.
+  Spanner's REST API v1 over java.net.http with a token from connectors/cloud-auth (ADC, a service account key,
+  impersonation). No Google client library. Spring only in the .boot subpackage.
 -->
 <project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">

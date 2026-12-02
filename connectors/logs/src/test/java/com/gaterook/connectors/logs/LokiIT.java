@@ -52,6 +52,8 @@ class LokiIT {
   private static Instant t0;
   private static final CloudCredentials CLOUD = new CloudCredentials(CloudEndpoints.PRODUCTION, Clock.systemUTC());
   private static final LogsConnector CONNECTOR = new LogsConnector(CLOUD, Clock.systemUTC());
+  /** The Loki connector type, whose discovery tools are loki_labels and loki_label_values. */
+  private static final BackendConnector LOKI = new BackendConnector("loki", CLOUD, Clock.systemUTC());
   private static final TestSecrets NO_SECRETS = new TestSecrets();
 
   /** Tenants of this run: a Loki of the Compose services keeps what earlier runs pushed, so they get a suffix. */
@@ -155,6 +157,7 @@ class LokiIT {
   @AfterAll
   static void stopLoki() throws Exception {
     CONNECTOR.close();
+    LOKI.close();
     CLOUD.close();
     Fixtures.stop(loki);
   }
@@ -198,6 +201,20 @@ class LokiIT {
     assertThat(first.path("message").asString()).contains("api-2 request 59");
     assertThat(first.path("severity").asString()).as("Loki's detected_level").isEqualTo("WARNING");
     assertThat(first.at("/labels/pod").asString()).isEqualTo("api-2");
+  }
+
+  @Test
+  void contextReturnsNearestEntriesForTheSelectedStream() throws Exception {
+    var args = tools.jackson.databind.node.JsonNodeFactory.instance.objectNode().put("query", "{app=\"api\",pod=\"api-1\"}")
+        .put("timestamp", t0.plusSeconds(20).toString()).put("windowSeconds", 3).put("limit", 5);
+    ToolResult result = OutputSchema.valid(CONNECTOR.execute(Configs.call("logs_context", args.toString()),
+        cfg("acme"), NO_SECRETS, TestCtx.of()));
+    List<JsonNode> nearby = entries(result.structuredContent());
+    assertThat(nearby).hasSize(5).allSatisfy(e ->
+        assertThat(e.at("/labels/pod").asString()).isEqualTo("api-1"));
+    assertThat(Fixtures.instants(nearby)).isSorted().allMatch(t ->
+        !t.isBefore(t0.plusSeconds(17)) && !t.isAfter(t0.plusSeconds(23)));
+    assertThat(result.truncated()).isTrue();
   }
 
   @Test
@@ -325,6 +342,55 @@ class LokiIT {
     assertThat(labels.toString()).contains("\"app\"").contains("\"pod\"");
     JsonNode pods = CONNECTOR.describe(cfg("acme"), NO_SECRETS, TestCtx.of(), "pod").orElseThrow();
     assertThat(pods.toString()).contains("api-1").contains("api-2");
+  }
+
+  @Test
+  void listsTheTenantsLabelsAndValuesAndNothingOfAnotherTenant() throws Exception {
+    String range = "\"from\":\"" + t0.minusSeconds(60) + "\",\"to\":\"" + t0.plusSeconds(120) + "\"";
+    JsonNode names = discover("loki_labels", "{" + range + "}", "acme").structuredContent();
+    assertThat(names.path("names").findValuesAsString("name")).contains("app", "pod");
+    assertThat(names.path("names").findValuesAsString("kind")).containsOnly("label");
+
+    JsonNode apps = discover("loki_label_values", "{\"field\":\"app\"," + range + "}", "acme").structuredContent();
+    assertThat(apps.path("values").findValuesAsString("value")).containsExactly("api", "web");
+    assertThat(apps.path("counted").asBoolean()).isFalse();
+
+    // Loki answers label APIs from its index, so its range is approximate: the tail test's stream pushed now may
+    // count as in range. A selector narrows the streams whatever the order of the tests.
+    JsonNode narrowed = discover("loki_label_values", "{\"field\":\"app\",\"query\":\"{pod=\\\"api-1\\\"}\","
+        + range + "}", "acme").structuredContent();
+    assertThat(narrowed.path("values").findValuesAsString("value")).as("web has no pod").containsExactly("api");
+    JsonNode pods = discover("loki_label_values", "{\"field\":\"pod\"," + range + "}", "acme").structuredContent();
+    assertThat(pods.path("values").findValuesAsString("value")).contains("api-1", "api-2");
+
+    JsonNode other = discover("loki_label_values", "{\"field\":\"app\"," + range + "}", "other-team")
+        .structuredContent();
+    assertThat(other.path("values").findValuesAsString("value")).as("another tenant's streams stay apart")
+        .containsExactly("api");
+
+    // A saved legacy Logs connection keeps the Logs connector's names for the same requests.
+    JsonNode legacy = OutputSchema.values(CONNECTOR.execute(Configs.call("logs_field_values", "{\"field\":\"app\","
+        + range + "}"), cfg("acme"), NO_SECRETS, TestCtx.of())).structuredContent();
+    assertThat(legacy.path("values")).isEqualTo(apps.path("values"));
+  }
+
+  @Test
+  void lokiRefusesABadSelectorInItsOwnWords() {
+    assertThatThrownBy(() -> discover("loki_labels", "{\"query\":\"{app=api}\"}", "acme"))
+        .isInstanceOfSatisfying(ConnectorException.class, e -> {
+          assertThat(e.kind()).isEqualTo(ConnectorException.Kind.BAD_INPUT);
+          assertThat(e.getMessage()).startsWith("Loki refused reading label names: ");
+        });
+  }
+
+  /** One discovery call of the Loki connector type, its answer checked against the schema it publishes. */
+  private static ToolResult discover(String tool, String arguments, String tenant) throws ConnectorException {
+    ConnectionConfig cfg = Configs.of("app-logs", Env.DEV, """
+        {"backend":"loki","url":"%s","tenant":"%s","auth":{"mode":"none"}}""".formatted(base, tenant + RUN));
+    ConnectionConfig typed = new ConnectionConfig(cfg.id(), cfg.name(), "loki", cfg.env(), cfg.version(),
+        cfg.config(), cfg.secretFields(), cfg.metadata());
+    return OutputSchema.of(LOKI.manifest(), tool, LOKI.execute(Configs.call(tool, arguments), typed, NO_SECRETS,
+        TestCtx.of()));
   }
 
   /** The native smoke's fixture touch ({@code smoke/logs.json}, fixture {@code loki}) holds against this Loki. */

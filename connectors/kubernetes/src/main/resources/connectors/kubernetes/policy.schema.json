@@ -15,8 +15,15 @@
           "list",
           "describe",
           "logs",
+          "top",
           "rollout-restart",
-          "apply"
+          "rollout-undo",
+          "scale",
+          "apply",
+          "delete",
+          "exec",
+          "patch",
+          "create-job"
         ]
       },
       "default": [
@@ -24,8 +31,15 @@
         "list",
         "describe",
         "logs",
+        "top",
         "rollout-restart",
-        "apply"
+        "rollout-undo",
+        "scale",
+        "apply",
+        "delete",
+        "exec",
+        "patch",
+        "create-job"
       ],
       "x-stricter": "intersect",
       "x-empty": "all"

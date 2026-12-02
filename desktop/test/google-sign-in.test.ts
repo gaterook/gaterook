@@ -30,10 +30,30 @@ describe('Google sign-in executable and environment', () => {
     assert.ok(paths.every((path) => path.startsWith('/')));
     assert.ok(paths.includes('/opt/homebrew/share/google-cloud-sdk/bin'));
     assert.ok(paths.includes('/Users/example/google-cloud-sdk/bin'));
-    assert.ok(paths.includes('/Users/example/Downloads/google-cloud-sdk/bin'));
     const windows = gcloudPaths('win32', 'C:\\Users\\Example', { Path: 'C:\\tools;.;relative',
       LOCALAPPDATA: 'C:\\Users\\Example\\AppData\\Local' });
     assert.deepEqual(windows, ['C:\\tools', 'C:\\Users\\Example\\AppData\\Local\\Google\\Cloud SDK\\google-cloud-sdk\\bin']);
+  });
+
+  it('searches the system folders before the per-user SDK folders, and never a downloads folder', () => {
+    for (const platform of ['darwin', 'linux'] as const) {
+      // The PATH of a GUI app started from Finder, the Dock or a desktop launcher.
+      const paths = gcloudPaths(platform, '/Users/example', { PATH: '/usr/bin:/bin:/usr/sbin:/sbin' });
+      assert.deepEqual(paths, ['/usr/bin', '/bin', '/usr/sbin', '/sbin', '/opt/homebrew/bin', '/usr/local/bin', '/snap/bin',
+        '/opt/homebrew/share/google-cloud-sdk/bin', '/usr/local/share/google-cloud-sdk/bin',
+        '/Users/example/google-cloud-sdk/bin', '/Users/example/.local/google-cloud-sdk/bin'], platform);
+      assert.ok(paths.every((path) => !path.includes('Downloads')), platform);
+    }
+  });
+
+  it('keeps the entries inherited from PATH in their place', () => {
+    const paths = gcloudPaths('darwin', '/Users/example',
+      { PATH: '/Users/example/google-cloud-sdk/bin:/Users/example/Downloads/google-cloud-sdk/bin:/usr/bin' });
+    // What the person put on PATH themselves stays where they put it; the defaults only follow.
+    assert.deepEqual(paths.slice(0, 4), ['/Users/example/google-cloud-sdk/bin',
+      '/Users/example/Downloads/google-cloud-sdk/bin', '/usr/bin', '/opt/homebrew/bin']);
+    assert.equal(paths.filter((path) => path === '/Users/example/google-cloud-sdk/bin').length, 1);
+    assert.equal(paths.at(-1), '/Users/example/.local/google-cloud-sdk/bin');
   });
 
   it('writes ADC where the core reads it and strips credential and runtime overrides', () => {
@@ -47,6 +67,9 @@ describe('Google sign-in executable and environment', () => {
     }
     assert.equal(actual['DISPLAY'], ':0');
     assert.equal(actual['HTTPS_PROXY'], source.HTTPS_PROXY);
+    // gcloud finds its own helpers (python) along the same list as it was found on.
+    assert.equal(actual['PATH'], gcloudPaths('linux', home, source).join(':'));
+    assert.ok(!actual['PATH']!.includes('Downloads'));
     assert.equal(googleSignInEnv('win32', 'C:\\Users\\Example', { APPDATA: 'C:\\Users\\Example\\AppData\\Roaming' })['CLOUDSDK_CONFIG'],
       'C:\\Users\\Example\\AppData\\Roaming\\gcloud');
   });
@@ -87,6 +110,31 @@ describe('Google sign-in lifecycle', () => {
     const login = new GoogleSignIn({ platform: 'linux', home, env, executable: async () => false,
       spawn: () => { throw new Error('must not spawn'); } });
     await assert.rejects(login.signIn(), /Google Cloud CLI was not found/);
+  });
+
+  it('runs the system gcloud rather than a per-user copy, and never a file from a downloads folder', async () => {
+    // Started from Finder or the Dock: the bare PATH names no SDK folder, so the default folders decide.
+    const bare = { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', HOME: home };
+    const system = '/usr/local/bin/gcloud';
+    const perUser = `${home}/google-cloud-sdk/bin/gcloud`;
+    const downloaded = `${home}/Downloads/google-cloud-sdk/bin/gcloud`;
+    const run = async (present: string[]): Promise<string[]> => {
+      const launched: string[] = [];
+      const login = new GoogleSignIn({ platform: 'darwin', home, env: bare, timeoutMs: 5_000,
+        executable: async (path) => present.includes(path),
+        spawn: (file) => {
+          const child = new ChildProcess();
+          launched.push(file);
+          setImmediate(() => child.emit('exit', 0, null));
+          return child;
+        },
+        terminate: () => undefined });
+      await login.signIn();
+      return launched;
+    };
+    assert.deepEqual(await run([downloaded, perUser, system]), [system]);
+    assert.deepEqual(await run([downloaded, perUser]), [perUser]);
+    await assert.rejects(run([downloaded]), /Google Cloud CLI was not found/);
   });
 
   it('keeps process errors private and allows a retry after failure', async () => {

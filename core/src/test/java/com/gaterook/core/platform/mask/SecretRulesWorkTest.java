@@ -35,6 +35,10 @@ class SecretRulesWorkTest {
     return Stream.of(
         Arguments.of("kv-password", "password=abcdefg", 4200),
         Arguments.of("kv-password, name with a suffix", "x_secret:abcdefg", 4200),
+        Arguments.of("kv-password, a quoted value that runs into the next keyword", "x_secret=\"abc defg ", 4200),
+        Arguments.of("kv-password, quoted values with escapes and no closing quote", "x_pwd='ab\\'cd efg ", 4200),
+        Arguments.of("xml-password, opening tags with attributes and no closing tag", "<password a=\"b\">abcdefg ",
+            4200),
         Arguments.of("bearer-token", "token=abcdefghijklmnopqrstuvwxyz-", 8192),
         Arguments.of("pem-private-key without an end", "-----BEGIN PRIVATE KEY-----", 16384));
   }
@@ -182,6 +186,81 @@ class SecretRulesWorkTest {
     // About a fifth of it; the chains above need more than twice the whole.
     assertThat(work.used()).as("units used of " + budget).isLessThan(budget / 2);
     assertThat(out).doesNotContain("hunter2-prod-db").contains("compass bypass token_count");
+  }
+
+  /**
+   * Prose about credentials: its words are keywords of the rules, and none of it is a secret. A tag's name may end
+   * before its attributes, so {@code secret} and a space is a keyword of {@code xml-password} too, but that rule
+   * starts a match only at a {@code <} and makes no attempt anywhere else.
+   */
+  @Test
+  void proseFullOfCredentialWordsStaysInsideItsBudgetAndIsLeftAlone() {
+    String prose = repeat("The secret of a good password is a token gesture, not the api key. ", 1 << 20);
+    Work work = Work.forValue(prose);
+
+    String out = SecretRules.apply(prose, MASK, new MaskCounter(), work);
+
+    long budget = Work.BASE + Work.PER_CHAR * prose.length();
+    assertThat(work.spent()).isFalse();
+    // A quarter of it; attempts of xml-password at every start before these words would add an eighth.
+    assertThat(work.used()).as("units used of " + budget).isLessThan(budget * 3 / 10);
+    assertThat(out).isEqualTo(prose);
+  }
+
+  /** A rule that says what its matches start with tries only those starts, and finds what it found without that. */
+  @Test
+  void aRuleThatKnowsItsFirstCharacterMakesNoAttemptElsewhere() {
+    TextRule plain = TextRule.of("tag", "<name [a-z]{3,}>", 0, 48, 64, "name ");
+    TextRule told = plain.startingWith('<');
+    String prose = repeat("the name of the game is the name of the rose. ", 1 << 16);
+    String tagged = prose + "<name rose> and <<name game>, not < name x> " + prose;
+
+    for (TextRule rule : new TextRule[] {plain, told}) {
+      LongList found = new LongList();
+      rule.collect(Work.counting(tagged), starts(tagged, "name "), count(tagged, "name "), found, new MaskCounter(),
+          MASK);
+      assertThat(found.sorted()).as(rule == told ? "told" : "plain").containsExactly(
+          range(tagged, "<name rose>"), range(tagged, "<name game>"));
+    }
+    Work unguided = Work.counting(prose);
+    plain.collect(unguided, starts(prose, "name "), count(prose, "name "), new LongList(), new MaskCounter(), MASK);
+    Work guided = Work.counting(prose);
+    told.collect(guided, starts(prose, "name "), count(prose, "name "), new LongList(), new MaskCounter(), MASK);
+    assertThat(unguided.used()).isGreaterThan(prose.length());
+    assertThat(guided.used()).isZero();
+  }
+
+  /**
+   * With the budget spent, a rule withholds the windows of its keywords. One that knows what its matches start with
+   * has nothing to withhold where no match could start: a word of prose stays, a tag near it is covered.
+   */
+  @Test
+  void aSpentBudgetWithholdsNothingWhereTheRuleCouldNotStart() {
+    String prose = "The secret of a good key is a token gesture. ";
+    String filler = "Nothing else here is worth a second look, so nothing else is said. ";
+    String text = prose + filler + "<wsse:Password Type=\"text\">hunter2-xml-pw</wsse:Password> "
+        + repeat("x_pwd:abcdefg", 1 << 18);
+    Work work = new Work(text, 100_000);
+    MaskCounter counter = new MaskCounter();
+
+    String out = SecretRules.apply(text, MASK, counter, work);
+
+    assertThat(work.spent()).isTrue();
+    assertThat(out).startsWith(prose).doesNotContain("hunter2-xml-pw").doesNotContain("abcdefg");
+    assertThat(counter.byRule()).containsKey("work-limit");
+  }
+
+  private static int[] starts(String text, String literal) {
+    return java.util.stream.IntStream.range(0, text.length()).filter(i -> text.startsWith(literal, i)).toArray();
+  }
+
+  private static int count(String text, String literal) {
+    return starts(text, literal).length;
+  }
+
+  private static long range(String text, String part) {
+    int start = text.indexOf(part);
+    return ((long) start << 32) | (start + part.length());
   }
 
   @Test

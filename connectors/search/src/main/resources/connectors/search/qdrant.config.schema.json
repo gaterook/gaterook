@@ -3,7 +3,7 @@
   "title": "Qdrant",
   "type": "object",
   "x-card": {
-    "description": "Collections and points of Qdrant and Qdrant Cloud: filtered pages, nearest-neighbour search by vector or point. Upserts and deletes wait for approval."
+    "description": "Collections and points of Qdrant and Qdrant Cloud: filtered pages, nearest-neighbour search by vector or point. Upserts, deletes and collection changes wait for approval."
   },
   "additionalProperties": false,
   "required": [
@@ -21,7 +21,7 @@
       "examples": [
         "https://xyz.us-east4-0.gcp.cloud.qdrant.io:6333"
       ],
-      "description": "Qdrant's REST address with https:// and its port (6333 by default), optionally with a path prefix. Plain http:// only to this computer."
+      "description": "Qdrant's REST address with https:// and its port (6333 by default), optionally with a path prefix. Plain http:// only to this computer, or through an SSH tunnel to the SSH server's own computer."
     },
     "collections": {
       "type": "array",

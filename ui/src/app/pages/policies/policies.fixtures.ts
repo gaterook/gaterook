@@ -201,9 +201,9 @@ const SCHEMA = {
           title: 'Allowed verbs',
           uniqueItems: true,
           items: {
-            enum: ['get', 'list', 'describe', 'logs', 'rollout-restart', 'apply'],
+            enum: ['get', 'list', 'describe', 'logs', 'top', 'rollout-restart', 'rollout-undo', 'scale', 'apply', 'delete', 'exec'],
           },
-          default: ['get', 'list', 'describe', 'logs', 'rollout-restart', 'apply'],
+          default: ['get', 'list', 'describe', 'logs', 'top', 'rollout-restart', 'rollout-undo', 'scale', 'apply', 'delete', 'exec'],
           'x-stricter': 'intersect',
           'x-env-default': {
             prod: ['get', 'list', 'describe', 'logs'],
@@ -684,7 +684,7 @@ const POLICIES = {
         maxRequestKb: 256,
       },
       k8s: {
-        verbs: ['get', 'list', 'describe', 'logs', 'rollout-restart', 'apply'],
+        verbs: ['get', 'list', 'describe', 'logs', 'top', 'rollout-restart', 'rollout-undo', 'scale', 'apply', 'delete', 'exec'],
         resources: ['deployments', 'pods', 'services', 'configmaps', 'events', 'jobs'],
         namespaces: ['app-dev'],
         applyMaxObjects: 20,
@@ -854,7 +854,7 @@ const POLICIES = {
         maxRequestKb: 256,
       },
       k8s: {
-        verbs: ['get', 'list', 'describe', 'logs', 'rollout-restart', 'apply'],
+        verbs: ['get', 'list', 'describe', 'logs', 'top', 'rollout-restart', 'rollout-undo', 'scale', 'apply', 'delete', 'exec'],
         resources: ['deployments', 'pods', 'services', 'configmaps', 'events', 'jobs'],
         namespaces: [],
         applyMaxObjects: 20,

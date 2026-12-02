@@ -21,6 +21,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.sshd.common.channel.Channel;
 import org.apache.sshd.common.config.keys.KeyUtils;
 import org.apache.sshd.common.keyprovider.KeyPairProvider;
@@ -67,7 +68,11 @@ class SshCoreProcessIT {
   private static SshServer sshd;
   private static KeyPair hostKey;
   private static Path bin;
+  /** What a session is asked before a line with a quoted value may run on it: which shell reads the line. */
+  private static final String SHELL_QUESTION = "echo gaterook-shell=$SHELL";
+  /** The commands the host ran, without the shell question. */
   private static final List<String> COMMANDS = new CopyOnWriteArrayList<>();
+  private static final AtomicInteger SHELL_QUESTIONS = new AtomicInteger();
   private static final List<String> SIGNALS = new CopyOnWriteArrayList<>();
   private static CoreProcess core;
   private static String token;
@@ -135,8 +140,9 @@ class SshCoreProcessIT {
     assertThat(second.path("ok").asBoolean()).as(second.toString()).isTrue();
     assertThat(second.path("serverVersion").asString()).startsWith("APACHE-SSHD-");
     assertThat(second.path("checks").toString()).contains("\"host key\"", "\"auth\"", "\"probe\"");
-    // The test's one read-only probe: who the user is and which commands it has.
-    assertThat(COMMANDS).containsExactly(ENVIRONMENT_PROBE);
+    // The environment probe finds the fixture's docker executable, so the connector also asks for the engine version.
+    assertThat(COMMANDS).containsExactly(ENVIRONMENT_PROBE, "docker system dial-stdio");
+    assertThat(SHELL_QUESTIONS).hasValue(1);
     COMMANDS.clear();
 
     json(admin("POST", "/api/connections", """
@@ -144,7 +150,7 @@ class SshCoreProcessIT {
          "secrets":{"/credentials/password":{"source":"local","value":"%s"}}}""".formatted(pinned, PASSWORD)), 201);
 
     // Saving a connection starts health and fact discovery. Wait for its completed metadata write before
-    // isolating the runbook command ledger; only this exact read-only probe may run during setup.
+    // isolating the runbook command ledger. Setup runs the same two discovery commands.
     JsonNode stored = null;
     long deadline = System.nanoTime() + Duration.ofSeconds(15).toNanos();
     while (System.nanoTime() < deadline) {
@@ -157,7 +163,7 @@ class SshCoreProcessIT {
     assertThat(stored).isNotNull();
     assertThat(stored.path("serverVersion").asString()).as("automatic SSH fact discovery completes")
         .isEqualTo(second.path("serverVersion").asString());
-    assertThat(COMMANDS).as("only the environment probe runs after saving").containsExactly(ENVIRONMENT_PROBE);
+    assertThat(COMMANDS).as("only discovery runs after saving").containsExactly(ENVIRONMENT_PROBE, "docker system dial-stdio");
     COMMANDS.clear();
   }
 
@@ -411,10 +417,16 @@ class SshCoreProcessIT {
 
     @Override
     public void start(ChannelSession channel, Environment env) throws IOException {
-      COMMANDS.add(command);
+      if (SHELL_QUESTION.equals(command)) {
+        SHELL_QUESTIONS.incrementAndGet();
+      } else {
+        COMMANDS.add(command);
+      }
       env.addSignalListener(this);
       ProcessBuilder pb = new ProcessBuilder("/bin/sh", "-c", command);
       pb.environment().put("PATH", bin + ":" + System.getenv().getOrDefault("PATH", "/usr/bin:/bin"));
+      // The account's login shell, as sshd sets it: the shell that runs the lines here.
+      pb.environment().put("SHELL", "/bin/sh");
       pb.environment().put("LC_ALL", "C.UTF-8");
       process = pb.start();
       List<Thread> pumps = new ArrayList<>();

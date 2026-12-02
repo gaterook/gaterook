@@ -38,7 +38,9 @@ import tools.jackson.databind.node.JsonNodeFactory;
  * nothing retried. Each request runs against the call's deadline, every answer is read up to a cap, and the token goes
  * to the call's taint. A request whose URL may not carry a Google token is refused before a token exists
  * ({@link CloudCredentials#sendsGoogleTokensTo} for Firestore, {@link CloudCredentials#sendsGoogleTokensToRealtimeDatabase}
- * for a database), and every URL is the connector's own: a fixed base and segments it encoded itself.
+ * for a database), and every URL is the connector's own: a fixed base and segments it encoded itself. A dev connection
+ * that names an {@link Emulator} gets no Google credentials at all: its requests go to the emulator alone, with the
+ * emulators' admin token, and messages name the emulator.
  */
 final class GoogleHttp implements AutoCloseable {
 
@@ -60,8 +62,12 @@ final class GoogleHttp implements AutoCloseable {
     this.cloud = cloud;
   }
 
-  /** One call's way to Google: the connection, its credentials and the token's scopes, the call's secrets and context. */
-  record Caller(ConnectionConfig cfg, GcpSpec spec, List<String> scopes, SecretResolver secrets, ExecContext ctx) {
+  /**
+   * One call's way to Google: the connection, its credentials and the token's scopes, the call's secrets and context;
+   * or, with {@code emulator}, its way to that emulator on this computer, which takes none of the credentials.
+   */
+  record Caller(ConnectionConfig cfg, GcpSpec spec, List<String> scopes, SecretResolver secrets, ExecContext ctx,
+      Emulator emulator) {
     CloudCredentials.Owner owner() {
       return new CloudCredentials.Owner(cfg.id(), cfg.version(), cfg.name());
     }
@@ -71,17 +77,30 @@ final class GoogleHttp implements AutoCloseable {
     return cloud;
   }
 
-  /** The caller's Google credentials, cached by connectors/cloud-auth per connection, version and scopes. */
+  /**
+   * The caller's Google credentials, cached by connectors/cloud-auth per connection, version and scopes. A caller of an
+   * emulator gets none: nothing of it may reach Google, not even the sign-in.
+   */
   GoogleCredentials credentials(Caller c) throws ConnectorException {
+    noGoogle(c);
     return cloud.gcp(c.owner(), c.spec(), c.scopes(), c.secrets());
+  }
+
+  /** Refuses Google's credentials to the caller of an emulator (defence in depth: no path of an emulator asks). */
+  private static void noGoogle(Caller c) throws ConnectorException {
+    if (c.emulator() != null) {
+      throw ConnectorException.denied("A connection to " + c.emulator().what() + " gets no Google token: GateRook "
+          + "sends its requests to the emulator alone.");
+    }
   }
 
   /**
    * The headers of a request to {@code uri}: google-auth's ({@code Authorization}, {@code x-goog-user-project}), or
    * {@code Authorization} alone. Refused, before any token is fetched, when {@code sendsTo} says {@code uri} may get
-   * none.
+   * none, and always for the caller of an emulator.
    */
   Map<String, List<String>> token(Caller c, URI uri, Predicate<URI> sendsTo, boolean all) throws ConnectorException {
+    noGoogle(c);
     if (!sendsTo.test(uri)) {
       throw ConnectorException.denied("GateRook sends this connection's Google token only to Google's own hosts, not "
           + "to " + host(uri) + ".");
@@ -107,6 +126,17 @@ final class GoogleHttp implements AutoCloseable {
    */
   Answer send(ExecContext ctx, String method, URI uri, Map<String, List<String>> headers, byte[] body, String what,
       boolean change) throws ConnectorException {
+    return send(ctx, method, uri, headers, body, what, change, null);
+  }
+
+  /**
+   * As {@link #send(ExecContext, String, URI, Map, byte[], String, boolean)}; with {@code emulator}, {@code uri} is
+   * that emulator's, and a failure to reach it names the emulator and says how to start it.
+   */
+  Answer send(ExecContext ctx, String method, URI uri, Map<String, List<String>> headers, byte[] body, String what,
+      boolean change, Emulator emulator) throws ConnectorException {
+    String where = emulator == null ? host(uri) : emulator.what();
+    String reach = emulator == null ? "" : " " + emulator.reach();
     requirePlainPath(uri);
     Duration left = ctx.remaining().minus(MARGIN);
     if (left.isNegative() || left.isZero()) {
@@ -131,8 +161,8 @@ final class GoogleHttp implements AutoCloseable {
     try {
       response = client().send(request.build(), HttpResponse.BodyHandlers.ofInputStream());
     } catch (HttpConnectTimeoutException e) {
-      throw ConnectorException.unavailable("Can't connect to " + host(uri) + " (timed out). Check that this computer "
-          + "can reach Google.", e);
+      throw ConnectorException.unavailable("Can't connect to " + where + " (timed out)." + (emulator == null
+          ? " Check that this computer can reach Google." : reach), e);
     } catch (HttpTimeoutException e) {
       if (change) {
         throw ConnectorException.outcomeUnknown(what + " didn't answer the change in time, so whether it ran is not "
@@ -140,12 +170,14 @@ final class GoogleHttp implements AutoCloseable {
       }
       throw ConnectorException.timeout(what + " didn't answer in time.");
     } catch (ConnectException e) {
-      throw ConnectorException.unavailable("Can't connect to " + host(uri) + ": " + reason(e) + ".", e);
+      throw ConnectorException.unavailable("Can't connect to " + where + ": " + reason(e) + "." + reach, e);
     } catch (SSLException e) {
-      throw ConnectorException.unavailable("The TLS handshake with " + host(uri) + " failed: " + reason(e) + ".", e);
+      throw ConnectorException.unavailable("The TLS handshake with " + where + " failed: " + reason(e) + "."
+          + (emulator == null ? "" : " The emulators speak plain HTTP: enter " + emulator.kind().title + " with "
+              + "http://, unless yours serves HTTPS with a certificate this computer trusts."), e);
     } catch (IOException e) {
       if (change) {
-        throw ConnectorException.outcomeUnknown("The connection to " + host(uri) + " failed during the change, so "
+        throw ConnectorException.outcomeUnknown("The connection to " + where + " failed during the change, so "
             + "whether it ran is not known. Check the data before retrying.", e);
       }
       throw ConnectorException.unavailable(what + " failed: " + reason(e) + ".", e);

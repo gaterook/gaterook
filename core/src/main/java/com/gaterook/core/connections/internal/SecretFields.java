@@ -70,18 +70,43 @@ public final class SecretFields {
    * Pointer templates of every text field: a {@code string} property that isn't secret, isn't a choice of values
    * ({@code enum}, {@code const}) and isn't an item of a list. Its value is typed, or read from a store at call time
    * with a reference ({@code vault://kv/prod/db#username}); a value read from a store lives in the secrets module behind
-   * a placeholder, like a secret field's reference. Not the fields that say where the credentials go ({@code host},
-   * {@code url}, {@link ConnectionTargets}): whoever can write such a value in the store could send them elsewhere.
+   * a placeholder, like a secret field's reference. Not the fields whose value decides more than a text does, since
+   * whoever can write such a value in the store would decide it: where the credentials go ({@code host}, {@code url},
+   * {@code proxy}, {@link ConnectionTargets}), a file of this computer ({@code x-file-picker}, {@code x-local-path}: a
+   * key file, a kubeconfig, a database file), and what only the person sets ({@code x-person-only}: a trusted host key,
+   * an allowed credential command, a pinned account).
    */
   public static List<String> textTemplates(JsonNode schema) {
+    List<String> personOnly = PersonOnlyFields.templates(schema);
+    Set<String> localFiles = Set.copyOf(collect(schema, SecretFields::localFile));
     List<String> out = new ArrayList<>();
     for (String template : collect(schema, SecretFields::text)) {
       String key = unescape(template.substring(template.lastIndexOf('/') + 1));
-      if (!"*".equals(key) && !ConnectionTargets.isTargetKey(key)) {
+      if (!"*".equals(key) && !ConnectionTargets.isTargetKey(key) && !localFiles.contains(template)
+          && personOnly.stream().noneMatch(marked -> template.equals(marked) || template.startsWith(marked + "/"))) {
         out.add(template);
       }
     }
     return List.copyOf(out);
+  }
+
+  /**
+   * The definitions of the text field at a concrete pointer ({@code /credentials/user}): one for each branch of the
+   * schema that has the field. A value read from a store is held to them as a typed one is.
+   */
+  public static List<JsonNode> textDefinitions(JsonNode schema, String pointer) {
+    List<JsonNode> out = new ArrayList<>();
+    for (SchemaPointers.Located located : SchemaPointers.collect(schema, SecretFields::text)) {
+      if (match(located.template(), pointer)) {
+        out.add(located.schema());
+      }
+    }
+    return List.copyOf(out);
+  }
+
+  /** A property that names a file of this computer: the form gives it a file picker or takes a local path. */
+  private static boolean localFile(JsonNode schema) {
+    return schema.has("x-file-picker") || schema.path("x-local-path").asBoolean(false);
   }
 
   private static boolean text(JsonNode schema) {

@@ -56,9 +56,15 @@ final class MongoDescribe {
     out.put("readPreference", s.readPreference());
     ArrayNode allow = out.putArray("namespaceAllowlist");
     s.namespaceAllowlist().forEach(allow::add);
-    out.put("readsOnly", "mongo_find and mongo_aggregate read; $out, $merge and server-side JavaScript are refused.");
+    out.put("readsOnly", "mongo_find, mongo_aggregate, mongo_count and mongo_explain read; mongo_explain plans a "
+        + "find or an aggregation, and runs it only with verbosity executionStats. $out, $merge and server-side "
+        + "JavaScript are refused.");
     out.put("updates", "mongo_update changes one matching document; mongo_update_many changes all matching "
         + "documents. Both require approval by default and database write privileges.");
+    out.put("changes", "mongo_insert inserts documents; mongo_delete deletes one matching document and "
+        + "mongo_delete_many every matching one; mongo_create_index and mongo_drop_index manage a collection's "
+        + "indexes; mongo_drop_collection drops a collection with its documents and indexes. Each requires approval "
+        + "by default and the matching privileges.");
     boolean truncated = false;
     if (object != null && !object.isBlank()) {
       // database.collection when the first part is the default or a database the user sees; otherwise a

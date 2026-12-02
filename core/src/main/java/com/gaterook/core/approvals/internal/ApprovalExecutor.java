@@ -19,6 +19,7 @@ import com.gaterook.core.connectors.ConnectorRegistry;
 import com.gaterook.core.endpoints.EndpointSnapshot;
 import com.gaterook.core.endpoints.EndpointSnapshotService;
 import com.gaterook.core.invocation.ConnectorInvoker;
+import com.gaterook.core.platform.ConnectorCaller;
 import com.gaterook.core.platform.CallTracing;
 import com.gaterook.core.platform.IntegrityAlerts;
 import com.gaterook.core.platform.PrincipalStatus;
@@ -105,6 +106,13 @@ public class ApprovalExecutor implements DisposableBean {
       Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name("approved-call-", 0).factory());
   /** Requests this process runs or is about to run: a {@code running} row outside this set was left by a stop. */
   private final Set<String> inFlight = ConcurrentHashMap.newKeySet();
+  /**
+   * When the code behind a connector type last changed in this run (a plugin or a connector module updated), by type
+   * id. A request made before that was shown an action the earlier version described. The update rejects what still
+   * waits ({@code ApprovalCleanup}); a request approved a moment before it is already running by then, and is
+   * refused here before anything is sent.
+   */
+  private final Map<String, Instant> generationSwitched = new ConcurrentHashMap<>();
 
   /** How long a stop waits for approved calls in flight: the longest tool timeout, under the launcher's 20 s halt. */
   static final Duration STOP_WAIT = Duration.ofSeconds(15);
@@ -269,6 +277,12 @@ public class ApprovalExecutor implements DisposableBean {
     }
   }
 
+  /** In the transaction of the switch, like the rejection of what waits: the type's code is another from now on. */
+  @EventListener
+  void onPluginUpdated(com.gaterook.core.connectors.PluginGenerationSwitched switched) {
+    generationSwitched.put(switched.pluginId(), clock.instant());
+  }
+
   void run(String id) {
     ApprovalEntity a = readTx.execute(s -> approvals.findById(id).orElse(null));
     if (a == null || a.getStatus() != ApprovalStatus.RUNNING) {
@@ -290,7 +304,8 @@ public class ApprovalExecutor implements DisposableBean {
     }
     ActionPreview action = rows.view(a).action();
     JsonNode prepared = a.getPreparedState() == null ? null : json.readTree(a.getPreparedState());
-    ConnectionConfig cfg = check.pair().config();
+    EndpointSnapshot.Pair pair = check.pair();
+    ConnectionConfig cfg = pair.config();
     Map<String, String> tags = new LinkedHashMap<>();
     tags.put("gen_ai.tool.name", a.getTool());
     tags.put("mcp.approval.id", id);
@@ -299,7 +314,10 @@ public class ApprovalExecutor implements DisposableBean {
     try (CallTracing.Started span = tracing.child("execute " + a.getTool(), a.getTraceContext(), tags)) {
       outcome = invoker.executeApproved(new ConnectorInvoker.Request(a.getCallId(), cfg, check.call(),
           check.decision().limits(), check.decision().mask(), span.traceId(), span.traceparent(),
-              () -> snapshots.requireAvailable(a.getEndpointId(), cfg.name())),
+              () -> {
+                // The re-check above ran a moment ago; a teammate's grant is asked again right before the resource.
+                return snapshots.requirePair(a.getEndpointId(), a.getPrincipalKind(), a.getPrincipalId(), pair);
+              }, new ConnectorCaller(a.getPrincipalKind(), a.getPrincipalId(), a.getEndpointId())),
           new ConnectorInvoker.Approval(id, prepared, action.payload()));
       if (!outcome.ok()) {
         span.error(outcome.errorKind().name());
@@ -321,7 +339,7 @@ public class ApprovalExecutor implements DisposableBean {
     if (a.getEndpointId() == null) {
       return Check.refused("Endpoint " + a.getEndpointSlug() + " was deleted. Not executed.");
     }
-    Optional<EndpointSnapshot> snapshot = snapshots.get(a.getEndpointId());
+    Optional<EndpointSnapshot> snapshot = snapshots.forCaller(a.getEndpointId(), a.getPrincipalKind(), a.getPrincipalId());
     if (snapshot.isEmpty()) {
       return Check.refused("Endpoint " + a.getEndpointSlug() + " was deleted. Not executed.");
     }
@@ -347,6 +365,11 @@ public class ApprovalExecutor implements DisposableBean {
     }
     if (pair.config().version() != canonical.path("connection").path("version").asLong()) {
       return Check.refused(a.getConnectionName() + " changed after approval. Not executed.");
+    }
+    Instant switched = generationSwitched.get(pair.config().type());
+    if (switched != null && !a.getCreatedAt().isAfter(switched)) {
+      return Check.refused(pair.manifest().name() + " was updated after this request was made, ask again. Not "
+          + "executed.");
     }
     JsonNode template = canonical.path("template");
     if (template.isObject() != (pair.template() != null) || (pair.template() != null

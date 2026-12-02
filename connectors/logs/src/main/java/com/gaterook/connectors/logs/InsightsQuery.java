@@ -44,8 +44,26 @@ final class InsightsQuery {
   private static final Pattern COMMAND = Pattern.compile("(?i)(?<![\\w@.$])(source|lookup)(?![\\w@.$])");
   private static final Pattern UNMASK = Pattern.compile("(?i)(?<![\\w@.$])unmask(?![\\w@.$])");
   private static final Pattern COMMENT = Pattern.compile("#[^\\r\\n]*");
+  /** Longest field name {@link #field} takes. */
+  static final int MAX_FIELD = 512;
 
   private InsightsQuery() {}
+
+  /**
+   * A field of a log group in a query the gateway writes, in backticks, as the language takes any field name:
+   * {@code `level`}, {@code `@logStream`}, {@code `kubernetes.pod_name`}. Nothing ends a backtick name but a backtick,
+   * so a name holding one, a line break or another character that draws as nothing is refused rather than escaped.
+   *
+   * @throws IllegalArgumentException with what a field name may hold
+   */
+  static String field(String name) {
+    if (name == null || name.isEmpty() || name.length() > MAX_FIELD || name.indexOf('`') >= 0
+        || name.codePoints().anyMatch(InsightsQuery::invisible)) {
+      throw new IllegalArgumentException("A CloudWatch Logs field name is 1 to " + MAX_FIELD + " characters without "
+          + "a backtick, a line break or another invisible character, like level or @logStream.");
+    }
+    return "`" + name + "`";
+  }
 
   /** The first way {@code query} reaches outside its log groups, or empty. */
   static Optional<Reach> outside(String query) {

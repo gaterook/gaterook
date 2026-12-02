@@ -53,7 +53,8 @@ class ConnectionImportFilesTest {
   void fileReferencesAreInertUntilThePersonConfirmsAndCanSelectAJsonKey() throws Exception {
     try (GatewayPaths paths = GatewayPaths.open(temporary.resolve("home"))) {
       ConnectionImportFiles files = new ConnectionImportFiles(paths, JSON);
-      Path credentials = temporary.resolve("credentials.json");
+      // By its real path: the system's temporary folder is behind a link on macOS.
+      Path credentials = temporary.toRealPath().resolve("credentials.json");
       ObjectNode source = JsonNodeFactory.instance.objectNode().put("source", "file")
           .put("path", credentials.toString()).put("jsonPointer", "/database/password");
       Path file = Path.of(files.create(ID));
@@ -69,6 +70,96 @@ class ConnectionImportFilesTest {
         secret.clear();
         assertThat(prepared.manifest().toString()).doesNotContain("file-import-test-password");
       }
+    }
+  }
+
+  @Test
+  @EnabledOnOs({OS.LINUX, OS.MAC})
+  void theReviewShowsWhereACredentialFileReallyIsAndTheReadChecksItAgain() throws Exception {
+    try (GatewayPaths paths = GatewayPaths.open(temporary.resolve("home"))) {
+      ConnectionImportFiles files = new ConnectionImportFiles(paths, JSON);
+      Path real = temporary.toRealPath();
+      Path elsewhere = Files.createDirectory(real.resolve("elsewhere"));
+      Files.writeString(elsewhere.resolve("key.txt"), "linked-import-test-value");
+      Path repository = Files.createDirectory(real.resolve("repository"));
+      Files.createSymbolicLink(repository.resolve("config"), elsewhere);
+      ObjectNode source = JsonNodeFactory.instance.objectNode().put("source", "file")
+          .put("path", repository.resolve("config").resolve("key.txt").toString());
+      Files.writeString(Path.of(files.create(ID)), manifest(source.toString()).toString());
+
+      try (var prepared = files.read(ID)) {
+        // The folder in the repository is a link: the person reads the file's own place, not the repository's.
+        assertThat(prepared.manifest().at("/connections/0/secretSources/0/path").asText())
+            .isEqualTo(elsewhere.resolve("key.txt").toString());
+        var secret = prepared.resolve("database").get("/credentials/password");
+        assertThat(new String(secret.value())).isEqualTo("linked-import-test-value");
+        secret.clear();
+
+        // The shown folder becomes a link after the review: the file behind it is another one, and isn't read.
+        Path moved = Files.move(elsewhere, real.resolve("moved"));
+        Files.writeString(Files.createDirectory(real.resolve("other")).resolve("key.txt"), "never-read-this-value");
+        Files.createSymbolicLink(elsewhere, real.resolve("other"));
+        assertThatThrownBy(() -> prepared.resolve("database")).isInstanceOf(ProblemException.class)
+            .hasMessageContaining("symbolic link").hasMessageNotContaining("never-read-this-value");
+        assertThat(Files.readString(moved.resolve("key.txt"))).isEqualTo("linked-import-test-value");
+      }
+    }
+  }
+
+  @Test
+  @EnabledOnOs({OS.LINUX, OS.MAC})
+  void aFileThatAppearsBehindALinkAfterTheReviewIsNotRead() throws Exception {
+    try (GatewayPaths paths = GatewayPaths.open(temporary.resolve("home"))) {
+      ConnectionImportFiles files = new ConnectionImportFiles(paths, JSON);
+      Path real = temporary.toRealPath();
+      Path repository = Files.createDirectory(real.resolve("repository"));
+      Path named = repository.resolve("config").resolve("key.txt");
+      ObjectNode source = JsonNodeFactory.instance.objectNode().put("source", "file").put("path", named.toString());
+      Files.writeString(Path.of(files.create(ID)), manifest(source.toString()).toString());
+
+      try (var prepared = files.read(ID)) {
+        // Nothing there yet: the review shows the path as it was named.
+        assertThat(prepared.manifest().at("/connections/0/secretSources/0/path").asText()).isEqualTo(named.toString());
+        Path elsewhere = Files.createDirectory(real.resolve("elsewhere"));
+        Files.writeString(elsewhere.resolve("key.txt"), "never-read-this-value");
+        Files.createSymbolicLink(repository.resolve("config"), elsewhere);
+        assertThatThrownBy(() -> prepared.resolve("database")).isInstanceOf(ProblemException.class)
+            .hasMessageContaining("symbolic link").hasMessageNotContaining("never-read-this-value");
+      }
+    }
+  }
+
+  @Test
+  void nothingInGateRooksOwnHomeIsACredentialSource() throws Exception {
+    try (GatewayPaths paths = GatewayPaths.open(temporary.resolve("home"))) {
+      ConnectionImportFiles files = new ConnectionImportFiles(paths, JSON);
+      Path keyset = paths.home().resolve("master.keyset");
+      Files.writeString(keyset, "{\"key\":[{\"keyData\":{\"value\":\"home-file-test-value\"}}]}");
+      for (Path named : new Path[] {keyset, paths.home().resolve("missing.json"),
+          paths.home().resolve("logs").resolve("..").resolve("master.keyset")}) {
+        ObjectNode source = JsonNodeFactory.instance.objectNode().put("source", "file").put("path", named.toString())
+            .put("jsonPointer", "/key/0/keyData/value");
+        Files.writeString(Path.of(files.create(ID)), manifest(source.toString()).toString());
+        assertThatThrownBy(() -> files.read(ID)).isInstanceOf(ProblemException.class)
+            .hasMessageContaining("GateRook's own files").hasMessageNotContaining("home-file-test-value");
+        files.delete(ID);
+      }
+    }
+  }
+
+  @Test
+  @EnabledOnOs({OS.LINUX, OS.MAC})
+  void aLinkIntoGateRooksHomeIsNotACredentialSourceEither() throws Exception {
+    try (GatewayPaths paths = GatewayPaths.open(temporary.resolve("home"))) {
+      ConnectionImportFiles files = new ConnectionImportFiles(paths, JSON);
+      Files.writeString(paths.home().resolve("master.keyset"), "{\"value\":\"home-file-test-value\"}");
+      Path repository = Files.createDirectory(temporary.toRealPath().resolve("repository"));
+      Files.createSymbolicLink(repository.resolve("config"), paths.home());
+      ObjectNode source = JsonNodeFactory.instance.objectNode().put("source", "file")
+          .put("path", repository.resolve("config").resolve("master.keyset").toString()).put("jsonPointer", "/value");
+      Files.writeString(Path.of(files.create(ID)), manifest(source.toString()).toString());
+      assertThatThrownBy(() -> files.read(ID)).isInstanceOf(ProblemException.class)
+          .hasMessageContaining("GateRook's own files").hasMessageNotContaining("home-file-test-value");
     }
   }
 

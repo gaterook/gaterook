@@ -1,6 +1,7 @@
 import { ActionSegment, ApprovalDetail, ApprovalItem, ApprovalStatus, ApprovalTimelineEntry, Diff } from '../../../core/api/approvals.api';
 import { JsonValue } from '../../../core/api/types';
 import { duration, elapsed } from '../../../core/time/time-format';
+import { RepeatedKey } from '../../../code/pretty-json';
 import { confusableTitle, inspectPlain, invisibleTitle } from '../../../code/unicode';
 import { clientName } from '../shared/client-mark';
 import { Look } from '../shared/dictionaries';
@@ -161,6 +162,42 @@ export function hiddenWarning(segments: readonly ActionSegment[]): { readonly ti
   if (!d) return null;
   d.text(`. ${d.many ? 'All are' : 'It is'} shown boxed below. Deny unless you expected ${d.many ? 'them' : 'it'}.`);
   return { title: `Contains ${d.counts.join(' and ')}`, body: d.done() };
+}
+
+/** How many repeated keys the warning names before it only counts the rest, and how much of a long one it shows. */
+const REPEATED_KEYS_NAMED = 3;
+const REPEATED_KEY_LENGTH = 48;
+
+/**
+ * The warning above a JSON action (or an HTTP request with a JSON body) that holds a key more than once inside one
+ * object: the person reads one value, the service that receives the text may take another. Each key is named as the
+ * text writes it, every spelling of it when they differ (`"id"` and `"\u0069d"` are one key to a parser).
+ */
+export function repeatedKeysWarning(keys: readonly RepeatedKey[]): { readonly title: string; readonly body: MonoPart[] } | null {
+  if (!keys.length) return null;
+  const body: MonoPart[] = [];
+  const text = (t: string): void => void body.push({ text: t, mono: false });
+  const mono = (t: string): void => {
+    const chars = Array.from(t);
+    body.push({ text: chars.length > REPEATED_KEY_LENGTH ? `${chars.slice(0, REPEATED_KEY_LENGTH).join('')}…` : t, mono: true });
+  };
+  keys.slice(0, REPEATED_KEYS_NAMED).forEach((k, i) => {
+    if (i > 0) text('; ');
+    // A key written in many ways is named by its first spellings; the rest are counted.
+    const spellings = k.spellings.slice(0, REPEATED_KEYS_NAMED);
+    const unnamed = k.spellings.length - spellings.length;
+    spellings.forEach((s, j) => {
+      if (j > 0) text(j === spellings.length - 1 && !unnamed ? ' and ' : ', ');
+      mono(s);
+    });
+    if (unnamed) text(` and ${unnamed} more ${unnamed === 1 ? 'spelling' : 'spellings'}`);
+    text(k.spellings.length > 1 ? ' are the same key in one object' : ` appears ${k.times} times in one object`);
+  });
+  const more = keys.length - REPEATED_KEYS_NAMED;
+  if (more > 0) text(`; ${more} more ${more === 1 ? 'key is' : 'keys are'} repeated too`);
+  const many = keys.length > 1;
+  text(`. The service that receives ${many ? 'them' : 'it'} may use another value than the one you read: some take the first, some the last. Deny unless you expected ${many ? 'them' : 'it'}.`);
+  return { title: `Contains ${keys.length} repeated ${many ? 'keys' : 'key'}`, body };
 }
 
 /**

@@ -3,7 +3,7 @@
   "title": "Algolia",
   "type": "object",
   "x-card": {
-    "description": "Indices and records of Algolia: search with filters and facets, records by objectID. Record writes and deletes wait for approval."
+    "description": "Indices and records of Algolia: search with filters and facets, records by objectID. Writes and deletes of records, indices and settings wait for approval."
   },
   "additionalProperties": false,
   "required": [

@@ -15,7 +15,7 @@ import com.gaterook.core.connectors.EnvironmentPolicies;
 import com.gaterook.core.mcpservers.internal.oauth.AppBinding;
 import com.gaterook.core.mcpservers.internal.oauth.Discovery;
 import com.gaterook.core.mcpservers.internal.oauth.GateRookApps;
-import com.gaterook.core.mcpservers.internal.oauth.LoopbackCallback;
+import com.gaterook.core.platform.LoopbackCallback;
 import com.gaterook.core.mcpservers.internal.oauth.MicrosoftIdentityPlatform;
 import com.gaterook.core.mcpservers.internal.oauth.OAuthClient;
 import com.gaterook.core.mcpservers.internal.oauth.OAuthHttp;
@@ -782,7 +782,7 @@ public class McpServerSignIns {
     synchronized LoopbackCallback.Page handle(Map<String, String> query) {
       if (!phase.equals("waiting")) {
         return new LoopbackCallback.Page(400, "Sign-in over", "This sign-in has ended already. Go back to GateRook.",
-            true);
+            true, LoopbackCallback.Tone.ATTENTION);
       }
       String given = query.get("state");
       if (given == null || !MessageDigest.isEqual(given.getBytes(StandardCharsets.UTF_8),

@@ -166,6 +166,10 @@ A dialect of the SQL connector that comes as a module has the same `sql_*` tools
 
 The family has one definition, the compiled-in one. A module's tool of the same name is registered and published as the core defines it, as long as everything a call depends on is the same: the arguments, the output, the annotations, the nature, the modes and the risk. Titles, descriptions and examples may differ. A module whose tool differs in more than wording isn't registered, and the start goes on without its types.
 
+The signed Oracle and SQL Server 2.0.1 packages predate the optional `indexHealth` field of `sql_describe_table` and `rehearse` field of `sql_execute`. The core recognizes the exact package digest and verifies all remaining parts of the shared contract. It validates each call and its approved payload against the selected module's own schema before the module receives them. A client can use the ordinary tools of those connections alongside a newer SQL connection on the same endpoint. Requests that supply either new field to a 2.0.1 connection receive an error.
+
+The core also checks SQL sent to an Oracle, SQL Server, H2, DuckDB or ClickHouse module for server-wide query history. This includes the original and compiled statements in a SQL template and SQL retained for approved execution. ClickHouse modules before 2.0.2 cannot serve the server-wide process list through `clickhouse_running_queries`.
+
 #### The steps
 
 An installation takes these steps: the Java runtime (downloaded once when the application doesn't carry one), the package, its checks (the pinned bytes, the manifest, the versions it needs, the connector types the index promised), a first load in a fresh host, and a signed row. One installation runs per module; whoever asks meanwhile joins it. Each step is published as a `module.state` event.
@@ -177,7 +181,7 @@ An installation takes these steps: the Java runtime (downloaded once when the ap
 An installed module follows the list. When the list has a higher version that the build can run, the module updates by itself: soon after the start, every six hours, and whenever the list is checked again. Nobody is asked. `gateway.modules.auto-update=false` turns the checks off.
 
 - The new version's host starts beside the old one and takes over; the old one finishes the calls it has and stops.
-- What waits for approval on the module's connections is rejected with "Connector updated to 1.0.1, ask again": it was prepared and described by the old code.
+- What waits for approval on the module's connections is rejected with "Connector updated to 1.0.1, ask again": it was prepared and described by the old code. A request that was approved a moment before the update is already running by then; it is refused before anything is sent, for the same reason.
 - The version before is kept for a week. `POST /api/modules/{id}/rollback` returns to it, and an update then installs only a version past the one that was rolled back from.
 - A package the list revokes is switched off: its host stops and its connector types leave the endpoints. The best listed version that isn't revoked replaces it, at once.
 - An update that fails leaves the installed version as it is and is tried again after six hours.

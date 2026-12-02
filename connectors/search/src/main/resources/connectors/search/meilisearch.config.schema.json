@@ -3,7 +3,7 @@
   "title": "Meilisearch",
   "type": "object",
   "x-card": {
-    "description": "Indexes and documents of Meilisearch and Meilisearch Cloud: full-text search with filters, facets and sorting. Document writes and deletes wait for approval."
+    "description": "Indexes and documents of Meilisearch and Meilisearch Cloud: full-text search with filters, facets and sorting. Writes and deletes of documents, indexes and settings wait for approval."
   },
   "additionalProperties": false,
   "required": [
@@ -21,7 +21,7 @@
       "examples": [
         "https://ms-0123456789ab-1234.lon.meilisearch.io"
       ],
-      "description": "Meilisearch's address with https:// (and its port, 7700 for a server of your own), optionally with a path prefix. Plain http:// only to this computer."
+      "description": "Meilisearch's address with https:// (and its port, 7700 for a server of your own), optionally with a path prefix. Plain http:// only to this computer, or through an SSH tunnel to the SSH server's own computer."
     },
     "indexes": {
       "type": "array",

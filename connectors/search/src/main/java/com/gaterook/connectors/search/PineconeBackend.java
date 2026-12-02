@@ -25,6 +25,10 @@ import tools.jackson.databind.node.ObjectNode;
  *
  * <p>Indexes with integrated embedding search and take records by text ({@code /records/namespaces/…}); the others by
  * vector or by a stored record's id.
+ *
+ * <p>The control plane also creates serverless indexes ({@code POST /indexes}, a cloud and a region) and deletes them,
+ * refused before the approval when Pinecone protects the index from deletion. A delete by filter goes to the index's
+ * host; Pinecone counts the records a filter matches only on pod-based indexes.
  */
 final class PineconeBackend extends VectorBackend implements VectorConnector.Recorded {
 
@@ -79,7 +83,7 @@ final class PineconeBackend extends VectorBackend implements VectorConnector.Rec
   @Override
   String description() {
     return "Indexes and records of Pinecone: metadata-filtered fetches, nearest-neighbour search by vector, record "
-        + "or text with integrated embedding. Upserts and deletes wait for approval.";
+        + "or text with integrated embedding. Upserts, deletes and index changes wait for approval.";
   }
 
   @Override
@@ -485,10 +489,82 @@ final class PineconeBackend extends VectorBackend implements VectorConnector.Rec
     return out;
   }
 
+  // ── Indexes ─────────────────────────────────────────────────────────────────────────────────────────────────
+
+  @Override
+  String createProblem(NewCollection n) {
+    if (n.dimension() == null) {
+      return "Pinecone needs the dimension of the new index's vectors.";
+    }
+    if (n.cloud() == null || n.region() == null) {
+      return "A serverless Pinecone index needs a cloud (aws, gcp or azure) and a region, such as us-east-1.";
+    }
+    return null;
+  }
+
+  @Override
+  String metricName(String metric) {
+    return metric.equals("dot") ? "dotproduct" : metric;
+  }
+
+  private ServiceHttp.Request description(ConnectionConfig cfg, String name) {
+    return ServiceHttp.Request.get(endpoint(cfg).uri("/indexes/" + ServiceHttp.seg(name)), null,
+        "Pinecone's description of index " + name);
+  }
+
+  @Override
+  boolean exists(Call c, String collection) throws ConnectorException {
+    ServiceHttp.Request r = description(c.cfg(), collection);
+    ServiceHttp.Response response = send(c, r, 1 << 20);
+    if (response.status() == 404) {
+      return false;
+    }
+    if (!response.ok()) {
+      throw failure(c.cfg(), r, response);
+    }
+    return true;
+  }
+
+  /** Deletion protection, read anew: the person turns it on and off in Pinecone. */
+  @Override
+  String dropProblem(Call c, String collection) throws ConnectorException {
+    indexes.remove(key(c.cfg(), collection));
+    Index index = index(c, collection);
+    return "enabled".equals(index.description().path("deletion_protection").asString("")) ? "Pinecone protects "
+        + collection + " from deletion: turn its deletion protection off in Pinecone first, then try again." : null;
+  }
+
+  /**
+   * Pinecone counts the records a filter matches only on a pod-based index (describe_index_stats with the filter);
+   * a serverless index takes no filter there.
+   */
+  @Override
+  Matching matching(Call c, Change change) throws ConnectorException {
+    Index index = index(c, change.target());
+    if (!index.description().path("spec").has("pod")) {
+      return Matching.uncounted("Pinecone's serverless indexes don't count records by a filter.");
+    }
+    ObjectNode body = F.objectNode();
+    body.set("filter", mongo(filterOf(change)));
+    JsonNode stats = dataJson(c, index.host(), dataPost(c.cfg(), index.host(), "/describe_index_stats", body,
+        "Pinecone's count of records of " + change.target(), false));
+    JsonNode n = stats.path("namespaces").path(ns(change.namespace())).path("vectorCount");
+    return Matching.exactly(n.isNumber() ? n.asLong() : 0);
+  }
+
+  @Override
+  void forgetCollection(ConnectionConfig cfg, String collection) {
+    indexes.remove(key(cfg, collection));
+  }
+
   // ── Changes ─────────────────────────────────────────────────────────────────────────────────────────────────
 
   @Override
   ObjectNode resolve(Call c, Change change) throws ConnectorException {
+    if (change.ofTarget()) {
+      // The control plane names an index by its name: nothing to look up.
+      return F.objectNode();
+    }
     Index index = index(c, change.target());
     ObjectNode out = F.objectNode().put("host", index.host());
     String field = textField(index.description());
@@ -500,6 +576,9 @@ final class PineconeBackend extends VectorBackend implements VectorConnector.Rec
 
   @Override
   ObjectNode resolvedWithoutIo(ConnectionConfig cfg, Change change) {
+    if (change.ofTarget()) {
+      return F.objectNode();
+    }
     Index known = indexes.get(key(cfg, change.target()));
     ObjectNode out = F.objectNode().put("host", known == null ? change.target() + "-<project>.svc.<region>.pinecone.io"
         : known.host());
@@ -514,14 +593,45 @@ final class PineconeBackend extends VectorBackend implements VectorConnector.Rec
     return checkedHost(cfg, change.resolved().path("host").asString(""));
   }
 
+  /** A change of an index itself goes to the control plane; a change of records to the index's own host. */
   @Override
   ServiceHttp.Endpoint changeEndpoint(ConnectionConfig cfg, Change change) throws ConnectorException {
-    return data(cfg, resolvedHost(cfg, change));
+    return change.ofTarget() ? endpoint(cfg) : data(cfg, resolvedHost(cfg, change));
   }
 
   @Override
   ServiceHttp.Request request(ConnectionConfig cfg, Change change) throws ConnectorException {
+    if (Change.CREATE.equals(change.op())) {
+      NewCollection n = newCollectionOf(change);
+      String problem = createProblem(n);
+      if (problem != null) {
+        throw ConnectorException.badInput(problem);
+      }
+      ObjectNode body = F.objectNode().put("name", change.target()).put("dimension", n.dimension())
+          .put("metric", metricName(n.metric()));
+      body.putObject("spec").putObject("serverless").put("cloud", n.cloud()).put("region", n.region());
+      return ServiceHttp.Request.json("POST", endpoint(cfg).uri("/indexes"), null, body, "Pinecone's creation of "
+          + "index " + change.target(), true);
+    }
+    if (Change.DROP.equals(change.op())) {
+      return new ServiceHttp.Request("DELETE", endpoint(cfg).uri("/indexes/" + ServiceHttp.seg(change.target())),
+          null, null, "Pinecone's deletion of index " + change.target(), true);
+    }
     String host = resolvedHost(cfg, change);
+    if (Change.METADATA.equals(change.op())) {
+      JsonNode record = change.records().get(0);
+      ObjectNode body = F.objectNode().put("namespace", ns(change.namespace()));
+      body.set("id", record.get("id"));
+      body.set("setMetadata", record.get("metadata"));
+      return dataPost(cfg, host, "/vectors/update", body, "Update Pinecone record metadata", true);
+    }
+    if (Change.DELETE_WHERE.equals(change.op())) {
+      ObjectNode body = F.objectNode();
+      body.set("filter", mongo(filterOf(change)));
+      body.put("namespace", ns(change.namespace()));
+      return dataPost(cfg, host, "/vectors/delete", body, "Pinecone's delete of records from " + change.target(),
+          true);
+    }
     if ("delete".equals(change.op())) {
       ObjectNode body = F.objectNode();
       body.set("ids", change.ids());
@@ -592,8 +702,44 @@ final class PineconeBackend extends VectorBackend implements VectorConnector.Rec
   }
 
   @Override
+  boolean updatesMetadata() {
+    return true;
+  }
+
+  @Override
   ObjectNode changed(Change change, ServiceHttp.Response r) throws ConnectorException {
     ObjectNode out = F.objectNode();
+    switch (change.op()) {
+      case Change.METADATA -> {
+        return out.put("accepted", true);
+      }
+      case Change.CREATE -> {
+        // 201 with the index as Pinecone describes it: a serverless index is ready a moment later.
+        JsonNode d = r.body().length == 0 ? F.objectNode() : ServiceHttp.json(r, "Pinecone's answer");
+        boolean ready = d.path("status").path("ready").asBoolean(false);
+        out.put("created", true).put("ready", ready);
+        if (d.path("status").path("state").isString()) {
+          out.put("state", d.path("status").path("state").asString());
+        }
+        if (!ready) {
+          out.put("note", "Pinecone makes the index ready in a moment: vector_list_collections says when.");
+        }
+        return out;
+      }
+      case Change.DROP -> {
+        // 202: Pinecone deletes the index in the background.
+        out.put("deleted", true);
+        out.put("note", "Pinecone accepted the deletion and finishes it in the background.");
+        return out;
+      }
+      case Change.DELETE_WHERE -> {
+        out.put("note", "Pinecone deleted the records that matched without saying how many.");
+        return out;
+      }
+      default -> {
+        // Records, below.
+      }
+    }
     if ("delete".equals(change.op())) {
       out.put("deleted", change.count());
       out.put("note", "Pinecone deletes ids that exist and ignores the others.");

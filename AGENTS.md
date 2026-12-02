@@ -1,5 +1,11 @@
 # Working on GateRook
 
+## Security in every implementation
+
+Prioritize security in every feature, fix, migration and operational change. Identify which actor is authorized to perform each sensitive action and enforce that decision where the action runs. Preserve least privilege, credential confidentiality and the integrity of persisted or transferred data. Treat network messages, stored identifiers and renderer input as untrusted.
+
+For credential transfers, authenticate both devices, verify the original issuer's signature over the exact contents, and check the current recipient, scope, version, expiry and revocation before releasing or using a package. Keep secrets out of logs, notifications, the renderer and coordination services. When authority or freshness cannot be verified, stop the sensitive operation and report an actionable error. Include tests for unauthorized access, tampering, stale data and revocation when changing those boundaries.
+
 ## Language
 
 All documentation and AI-authored repository content must be English only, including comments, docstrings, configuration explanations, commit messages, and pull request text. Translate imported prose without changing identifiers, technical meaning, or behavior. Preserve intentional Unicode test data. Do not edit existing Flyway migrations solely to translate comments: their exact bytes are part of the schema-history checksum contract. Chat replies may follow the user's language.
@@ -41,7 +47,7 @@ Preserve runtime behavior, dependency relationships, resources, and third-party 
 
 ## Design and documentation
 
-Read `ui/README.md` and the UI architecture before changing the interface. Reuse existing Angular components, semantic CSS variables, and bundled runtime assets. Preserve keyboard behavior, accessible names, focus handling, and all four themes. Treat the compiled styles and bundled assets in `assets/` as a read-only distribution; do not introduce a second editable styling system.
+Read `ui/README.md` and the UI architecture before changing the interface. Reuse existing Angular components, semantic CSS variables, and bundled runtime assets. Preserve keyboard behavior, accessible names, focus handling, and all four themes. Treat the compiled styles and bundled assets in `assets/` as a read-only distribution, and the browser-page stylesheet and SVG in `core/src/main/resources/com/gaterook/core/platform/browser-page/` too; do not introduce a second editable styling system.
 
 Website page templates, marketing compositions, website guide content, and static-site generators are outside this application repository.
 

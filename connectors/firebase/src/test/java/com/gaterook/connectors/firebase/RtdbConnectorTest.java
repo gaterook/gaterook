@@ -88,6 +88,18 @@ class RtdbConnectorTest {
   // ── Tools, settings and routes ──────────────────────────────────────────────────────────────────────────────
 
   @Test
+  void rulesReadRequiresWholeDatabaseScopeAndUsesOnlyTheRulesEndpoint() throws Exception {
+    google.on("/.settings/rules.json", r -> FakeGoogle.json(200, "{\"rules\":{\".read\":false}}"));
+    ToolCall read = call(RtdbTools.RULES, "{}");
+    assertThatThrownBy(() -> rtdb.execute(read, config(Env.DEV, "users"), secrets, TestCtx.of()))
+        .hasMessageContaining("every top-level path");
+    assertThat(google.api()).isEmpty();
+    assertThat(rtdb.execute(read, config(Env.DEV), secrets, TestCtx.of()).structuredContent().at("/rules/.read").asBoolean(true))
+        .isFalse();
+    assertThat(google.to("/.settings/rules.json").getFirst().getMethod()).isEqualTo("GET");
+  }
+
+  @Test
   void publishesAReadAndAWriteThatWaitsForApproval() {
     var m = rtdb.manifest();
     assertThat(m.id()).isEqualTo("firebase-rtdb");
@@ -97,7 +109,7 @@ class RtdbConnectorTest {
     assertThat(m.description()).endsWith(".");
     assertThat(m.configSchema().at("/x-card/description").asString())
         .isEqualTo("Paths, shallow reads and queries. Changes wait for approval.");
-    assertThat(m.tools()).extracting(ToolDefinition::name).containsExactly("rtdb_get", "rtdb_write");
+    assertThat(m.tools()).extracting(ToolDefinition::name).containsExactly("rtdb_get", "rtdb_read_rules", "rtdb_write");
     for (ToolDefinition t : m.tools()) {
       assertThat(t.inputSchema().path("additionalProperties").asBoolean(true)).as(t.name()).isFalse();
       assertThat(t.inputSchema().at("/properties/connection")).as(t.name())
@@ -333,6 +345,142 @@ class RtdbConnectorTest {
     assertThat(sent.getMethod()).isEqualTo("DELETE");
     assertThat(sent.getBodySize()).isZero();
     assertThat(deleted.content().getFirst().text()).isEqualTo("Deleted /users/bob.");
+  }
+
+  @Test
+  void aPushPostsTheValueAndAnswersTheNewKey() throws Exception {
+    String key = "-NqXyZ0aBcDeFgHiJkLm";
+    google.on("/messages", r -> FakeGoogle.pushed(r, key));
+    ConnectionConfig cfg = config(Env.DEV, "messages");
+    ToolCall push = call("rtdb_write", "{\"operation\": \"push\", \"path\": \"/messages\", \"value\": {\"text\": "
+        + "\"Hi\", \"at\": {\".sv\": \"timestamp\"}}, \"note\": \"Seed a message\"}");
+    Classification c = rtdb.classify(push, cfg, policy(Env.DEV));
+    assertThat(c.kind()).isEqualTo(Classification.Kind.MUTATION);
+    assertThat(c.facts().toString()).isEqualTo("{\"operation\":\"push\",\"path\":\"/messages\"}");
+    ActionPreview preview = rtdb.describeAction(push, cfg);
+    assertThat(preview.kind()).isEqualTo(ActionPreview.Kind.HTTP);
+    assertThat(preview.text()).as("no print=silent: the answer names the key")
+        .isEqualTo("POST " + URL + "/messages.json\nAuthorization: Bearer ‹masked›\nContent-Type: application/json; "
+            + "charset=utf-8\n\n{\n  \"text\" : \"Hi\",\n  \"at\" : {\n    \".sv\" : \"timestamp\"\n  }\n}");
+    assertThat(preview.payload().toString()).isEqualTo("{\"operation\":\"push\",\"path\":\"/messages\",\"value\":"
+        + "{\"text\":\"Hi\",\"at\":{\".sv\":\"timestamp\"}}}");
+    assertThat(preview.fields()).contains(new ActionPreview.Field("Operation", "Push: add the value as a new child "
+        + "of /messages, under a new key the database chooses"));
+    assertThat(preview.warnings()).isEmpty();
+    assertThat(preview.summary()).isEqualTo("rtdb_write on dev-rtdb: push /messages");
+
+    assertThatThrownBy(() -> rtdb.execute(push, cfg, secrets, TestCtx.of()))
+        .isInstanceOfSatisfying(ConnectorException.class,
+            e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
+    assertThat(google.api()).isEmpty();
+
+    // The call's own arguments say something else: what runs is the approved request.
+    ToolCall other = call("rtdb_write", "{\"operation\": \"delete\", \"path\": \"/messages\"}");
+    TestCtx ctx = TestCtx.of().approved(preview.payload());
+    ToolResult done = rtdb.execute(other, cfg, secrets, ctx);
+    RecordedRequest sent = google.api().getLast();
+    assertThat(sent.getMethod()).isEqualTo("POST");
+    assertThat(sent.getTarget()).isEqualTo("/messages.json");
+    assertThat(sent.getHeaders().get("Authorization")).isEqualTo("Bearer " + google.userToken);
+    assertThat(sent.getBody().utf8()).isEqualTo(preview.text().substring(preview.text().indexOf("\n\n") + 2));
+    assertThat(ctx.taints).contains(google.userToken);
+    assertThat(done.structuredContent().toString()).isEqualTo("{\"written\":true,\"operation\":\"push\",\"path\":"
+        + "\"/messages\",\"key\":\"" + key + "\",\"child\":\"/messages/" + key + "\"}");
+    assertThat(done.content().getFirst().text()).isEqualTo("Pushed /messages/" + key + ".");
+
+    // A push under a deeper path, and answers that name no key: pushed all the same, and said so.
+    google.on("/messages/room-1", r -> FakeGoogle.pushed(r, "-Nq2"));
+    ToolResult deeper = rtdb.execute(other, cfg, secrets, TestCtx.of().approved(rtdb.describeAction(call("rtdb_write",
+        "{\"operation\": \"push\", \"path\": \"/messages/room-1\", \"value\": 7}"), cfg).payload()));
+    assertThat(google.api().getLast().getTarget()).isEqualTo("/messages/room-1.json");
+    assertThat(deeper.structuredContent().path("child").asString()).isEqualTo("/messages/room-1/-Nq2");
+    for (String answer : List.of("{\"name\": \"a/b\"}", "{\"name\": 5}", "{}", "\"-Nq3\"", "{\"name\": ",
+        "{\"name\": \"" + "x".repeat(5_000) + "\"}")) {
+      google.on("/messages", r -> FakeGoogle.json(200, answer));
+      ToolResult unnamed = rtdb.execute(other, cfg, secrets, TestCtx.of().approved(preview.payload()));
+      assertThat(unnamed.isError()).as(answer).isFalse();
+      assertThat(unnamed.structuredContent().path("written").asBoolean()).as(answer).isTrue();
+      assertThat(unnamed.structuredContent().has("key")).as(answer).isFalse();
+      assertThat(unnamed.content().getFirst().text()).as(answer).isEqualTo("Pushed a new child under /messages, but "
+          + "the database's answer didn't name its key: read /messages to find it.");
+    }
+  }
+
+  @Test
+  void aPushKeepsEveryRuleOfASet() {
+    String[] list = {"messages"};
+    Classification root = classify("rtdb_write", "{\"operation\": \"push\", \"path\": \"/\", \"value\": 1}", list);
+    assertThat(root.ruleId()).isEqualTo("dev.firebase-rtdb.root-write");
+    assertThat(root.reason()).isEqualTo("rtdb_write doesn't push a child onto the root of the database.");
+    assertThat(classify("rtdb_write", "{\"operation\": \"push\", \"path\": \"/secrets\", \"value\": 1}", list)
+        .ruleId()).isEqualTo("dev.firebase-rtdb.path-not-allowed");
+    StringBuilder deep = new StringBuilder("/messages");
+    for (int i = 1; i < RtdbPath.MAX_DEPTH; i++) {
+      deep.append("/k");
+    }
+    for (String args : List.of("{\"operation\": \"push\", \"path\": \"/messages\", \"value\": null}",
+        "{\"operation\": \"push\", \"path\": \"/messages\"}",
+        "{\"operation\": \"push\", \"path\": \"/messages\", \"value\": {\"a.b\": 1}}",
+        "{\"operation\": \"push\", \"path\": \"/messages\", \"value\": {\"$x\": 1}}",
+        "{\"operation\": \"push\", \"path\": \"/messages/a#b\", \"value\": 1}",
+        "{\"operation\": \"push\", \"path\": \"" + deep + "\", \"value\": 1}",
+        "{\"operation\": \"push\", \"path\": \"" + deep.substring(0, deep.length() - 2) + "\", \"value\": {\"a\": "
+            + "{\"b\": 1}}}")) {
+      Classification c = classify("rtdb_write", args, list);
+      assertThat(c.kind()).as(args).isEqualTo(Classification.Kind.DENY);
+      assertThat(c.ruleId()).as(args).isEqualTo("dev.firebase-rtdb.bad-argument");
+    }
+    assertThat(classify("rtdb_write", "{\"operation\": \"push\", \"path\": \"" + deep + "\", \"value\": 1}", list)
+        .reason()).contains("would add a key deeper than the database's 32 levels");
+    assertThat(classify("rtdb_write", "{\"operation\": \"push\", \"path\": \"" + deep.substring(0, deep.length() - 2)
+        + "\", \"value\": 1}", list).kind()).as("the new key on the 32nd level")
+        .isEqualTo(Classification.Kind.MUTATION);
+    assertThat(classify("rtdb_write", "{\"operation\": \"push\", \"path\": \"/messages\", \"value\": \""
+        + "z".repeat(300 * 1024) + "\"}", list).ruleId()).isEqualTo("dev.firebase-rtdb.too-large");
+    assertThat(classify("rtdb_write", "{\"operation\": \"push\", \"path\": \"messages\", \"value\": [1, 2]}", list)
+        .kind()).isEqualTo(Classification.Kind.MUTATION);
+    assertThat(google.requests).isEmpty();
+  }
+
+  @Test
+  void anApprovedPushIsReadBackAndALostAnswerIsUnknown() {
+    ConnectionConfig cfg = config(Env.DEV, "messages");
+    for (String tampered : List.of("{\"operation\": \"push\", \"path\": \"/\", \"value\": 1}",
+        "{\"operation\": \"push\", \"path\": \"/secrets\", \"value\": 1}",
+        "{\"operation\": \"push\", \"path\": \"/messages\"}",
+        "{\"operation\": \"push\", \"path\": \"/messages\", \"value\": 1, \"print\": \"silent\"}",
+        "{\"operation\": \"push\", \"path\": \"messages\", \"value\": 1}")) {
+      assertThatThrownBy(() -> rtdb.execute(call("rtdb_write", "{}"), cfg, secrets,
+          TestCtx.of().approved(TestCtx.JSON.readTree(tampered)))).as(tampered)
+          .isInstanceOfSatisfying(ConnectorException.class,
+              e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
+    }
+    assertThat(google.api()).isEmpty();
+
+    JsonNode payload = rtdb.describeAction(call("rtdb_write", "{\"operation\": \"push\", \"path\": \"/messages\", "
+        + "\"value\": 1}"), cfg).payload();
+    google.on("/messages.json", r -> FakeGoogle.json(500, "{\"error\": \"Internal server error.\"}"));
+    assertThatThrownBy(() -> rtdb.execute(call("rtdb_write", "{}"), cfg, secrets, TestCtx.of().approved(payload)))
+        .isInstanceOfSatisfying(ConnectorException.class,
+            e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.OUTCOME_UNKNOWN));
+    google.on("/messages.json", r -> new MockResponse.Builder().onResponseStart(
+        SocketEffect.ShutdownConnection.INSTANCE).build());
+    assertThatThrownBy(() -> rtdb.execute(call("rtdb_write", "{}"), cfg, secrets, TestCtx.of().approved(payload)))
+        .isInstanceOfSatisfying(ConnectorException.class,
+            e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.OUTCOME_UNKNOWN));
+    google.on("/messages.json", r -> new MockResponse.Builder().onResponseStart(SocketEffect.Stall.INSTANCE).build());
+    assertThatThrownBy(() -> rtdb.execute(call("rtdb_write", "{}"), cfg, secrets, TestCtx.of()
+        .timeout(Duration.ofSeconds(2)).approved(payload))).isInstanceOfSatisfying(ConnectorException.class, e -> {
+          assertThat(e.kind()).isEqualTo(ConnectorException.Kind.OUTCOME_UNKNOWN);
+          assertThat(e.getMessage()).contains("whether it ran is not known");
+        });
+    assertThat(google.to("/messages.json")).as("never retried").hasSize(3);
+    google.on("/messages.json", r -> FakeGoogle.json(403, "{\"error\": \"Permission denied.\"}"));
+    assertThatThrownBy(() -> rtdb.execute(call("rtdb_write", "{}"), cfg, secrets, TestCtx.of().approved(payload)))
+        .isInstanceOfSatisfying(ConnectorException.class, e -> {
+          assertThat(e.kind()).isEqualTo(ConnectorException.Kind.RESOURCE_ERROR);
+          assertThat(e.getMessage()).contains("roles/firebasedatabase.admin");
+        });
   }
 
   @Test

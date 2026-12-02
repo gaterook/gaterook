@@ -12,6 +12,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -42,6 +43,7 @@ public final class CallContext implements ExecContext {
   private final Instant deadline;
   private final Clock clock;
   private final HandleCodec handles;
+  private final String callerScope;
   private final Egress egress;
   private final Taint taint;
   private final MaskPolicy mask;
@@ -60,6 +62,9 @@ public final class CallContext implements ExecContext {
   /** At most this many log messages of one call go to its client, each at most this long as JSON. */
   static final int MAX_LOGS = 100;
   static final int MAX_LOG_BYTES = 8 * 1024;
+  /** What of a progress message and of a log message's logger goes to the client, in characters. */
+  static final int MAX_PROGRESS_CHARS = 1_000;
+  static final int MAX_LOGGER_CHARS = 200;
   /** RFC 5424 severities, least severe first, as MCP names them. */
   static final List<String> LEVELS = List.of("debug", "info", "notice", "warning", "error", "critical", "alert",
       "emergency");
@@ -74,6 +79,7 @@ public final class CallContext implements ExecContext {
     this.clock = b.clock;
     this.deadline = b.deadline != null ? b.deadline : b.clock.instant().plus(b.timeout);
     this.handles = b.handles;
+    this.callerScope = b.callerScope;
     this.egress = b.egress;
     this.taint = b.taint;
     this.mask = b.mask != null ? b.mask : MaskPolicy.defaults(b.env);
@@ -90,6 +96,11 @@ public final class CallContext implements ExecContext {
   @Override
   public String callId() {
     return callId;
+  }
+
+  @Override
+  public Optional<String> callerScope() {
+    return Optional.ofNullable(callerScope);
   }
 
   @Override
@@ -231,7 +242,10 @@ public final class CallContext implements ExecContext {
     return listener.wantsProgress();
   }
 
-  /** Masked with this call's taint and policy, and no more often than {@link #PROGRESS_EVERY_NANOS}, but the last. */
+  /**
+   * Masked with this call's taint and policy, then cut to {@link #MAX_PROGRESS_CHARS}, and no more often than
+   * {@link #PROGRESS_EVERY_NANOS}, but the last.
+   */
   @Override
   public void progress(double progress, Double total, String message) {
     if (!listener.wantsProgress() || cancelled.get()) {
@@ -243,9 +257,7 @@ public final class CallContext implements ExecContext {
       return;
     }
     progressAt = now;
-    String text = message == null ? null : Masker.standard().text(message.length() > 1_000 ? message.substring(0,
-        1_000) : message, taint, mask).text();
-    listener.progress(progress, total, text);
+    listener.progress(progress, total, maskedThenCut(message, MAX_PROGRESS_CHARS));
   }
 
   @Override
@@ -268,9 +280,21 @@ public final class CallContext implements ExecContext {
       masked = tools.jackson.databind.node.JsonNodeFactory.instance.stringNode(text.substring(0, Math.min(
           text.length(), MAX_LOG_BYTES / 4)) + "…");
     }
-    String name = logger == null ? null : Masker.standard().text(logger.length() > 200 ? logger.substring(0, 200)
-        : logger, taint, mask).text();
-    listener.log(level, name, masked);
+    listener.log(level, maskedThenCut(logger, MAX_LOGGER_CHARS), masked);
+  }
+
+  /**
+   * {@code text} masked whole and only then cut to {@code max} characters. A cut made first can fall inside a secret:
+   * what is left of it is no longer the value the taint knows nor the shape a rule looks for, and would pass. The cut
+   * begins like every connector's ({@link Masker#CUT_MARK}) and says how much is gone.
+   */
+  private String maskedThenCut(String text, int max) {
+    if (text == null) {
+      return null;
+    }
+    String masked = Masker.standard().text(text, taint, mask).text();
+    return masked.length() <= max ? masked : masked.substring(0, max) + Masker.CUT_MARK
+        + String.format(Locale.US, "truncated %,d chars›", masked.length() - max);
   }
 
   private static void runQuietly(Runnable action) {
@@ -293,6 +317,7 @@ public final class CallContext implements ExecContext {
     private Duration timeout;
     private Instant deadline;
     private HandleCodec handles;
+    private String callerScope;
     private Egress egress;
     private Taint taint = new Taint();
     private MaskPolicy mask;
@@ -322,6 +347,11 @@ public final class CallContext implements ExecContext {
 
     public Builder deadline(Instant value) {
       this.deadline = value;
+      return this;
+    }
+
+    public Builder callerScope(String value) {
+      this.callerScope = value;
       return this;
     }
 

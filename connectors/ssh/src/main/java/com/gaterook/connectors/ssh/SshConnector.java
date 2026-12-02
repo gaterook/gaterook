@@ -12,6 +12,7 @@ import com.gaterook.connector.api.ExecContext;
 import com.gaterook.connector.api.HealthResult;
 import com.gaterook.connector.api.Limits;
 import com.gaterook.connector.api.PolicyView;
+import com.gaterook.connector.api.PreparedAction;
 import com.gaterook.connector.api.ResourceDescriptor;
 import com.gaterook.connector.api.SecretResolver;
 import com.gaterook.connector.api.Suggestions;
@@ -37,14 +38,19 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * The SSH connector (report 06, ARCHITECTURE.md §3): runbooks — fixed commands with typed parameters, saved as
- * {@code ssh-runbook} templates — through {@code ssh_run}, and any shell line through {@code ssh_exec}, which the
- * policy must allow and a person always approves.
+ * The SSH connector (report 06, ARCHITECTURE.md §3, docs/ssh.md): runbooks — fixed commands with typed parameters,
+ * saved as {@code ssh-runbook} templates — through {@code ssh_run}, and any shell line through {@code ssh_exec}, which
+ * the policy must allow and a person always approves; Docker on the host ({@link DockerTools}: list, logs and inspect
+ * read, {@code ssh_docker_action} starts, stops or restarts a container) and its files ({@link FileTools}: list a
+ * folder, read a text file, write one).
  *
  * <p>What makes it safe: the host key must be one the person trusted before any credential is resolved; a parameter
  * reaches the command line only as a checked enum value, a number, a fixed literal or a single-quoted word; the
- * approver reads the exact line the host gets, and that stored line is what runs after approval; a command stops at
- * its deadline with TERM then KILL on the host, not just a closed channel.
+ * approver reads the exact line the host gets (or the exact Docker request, or a file's diff), and that stored
+ * request is what runs after approval; a command stops at its deadline with TERM then KILL on the host, not just a
+ * closed channel. {@code ssh_docker_action} and {@code ssh_write_file} change the host as freely as a command, so
+ * they need what {@code ssh_exec} needs: the policy's Allow any shell command, on a connection that doesn't run
+ * only runbooks.
  */
 public final class SshConnector implements Connector {
 
@@ -98,7 +104,8 @@ public final class SshConnector implements Connector {
         .name("SSH")
         .icon("terminal")
         .group("Remote access")
-        .description("Runbooks with typed parameters. Any other command needs its own permission and approval.")
+        .description("Runbooks with typed parameters, Docker containers and text files on the host. Commands, "
+            + "container actions and file writes need their own permission and approval.")
         .configSchema(schemas.load("config"))
         .policySchema(schemas.load("policy"))
         .tools(SshTools.definitions(schemas))
@@ -128,10 +135,14 @@ public final class SshConnector implements Connector {
     return budget.compareTo(MIN_BUDGET) < 0 ? MIN_BUDGET : budget;
   }
 
-  /** Both SSH tools run a command: their calls last as long as its timeout needs (ARCHITECTURE.md §3, SSH). */
+  /**
+   * The command tools last as long as their command's timeout needs (ARCHITECTURE.md §3, SSH); so does a container's
+   * stop or restart, which Docker gives the container's own stop timeout (10 s by default) before it kills it.
+   */
   @Override
   public boolean runsCommand(String tool) {
-    return SshTools.RUN.equals(tool) || SshTools.EXEC.equals(tool);
+    return SshTools.RUN.equals(tool) || SshTools.EXEC.equals(tool) || DockerTools.ACTION.equals(tool)
+        || HostCommands.TOOLS.contains(tool);
   }
 
   private static Duration commandTimeout(Limits limits) {
@@ -166,10 +177,44 @@ public final class SshConnector implements Connector {
       return method;
     }
     return switch (call.tool()) {
+      case HostCommands.HOST, HostCommands.STATUS, HostCommands.JOURNAL, HostCommands.RESTART -> {
+        if (HostCommands.RESTART.equals(call.tool())) {
+          Classification closed = changesAllowed(call.tool(), cfg, s, policy);
+          if (closed != null) yield closed;
+        }
+        try {
+          HostCommands.plan(call, s, policy.limits());
+          yield HostCommands.RESTART.equals(call.tool()) ? Classification.mutation("Restarts systemd unit "
+              + call.string("unit") + " on " + cfg.name()) : Classification.read();
+        } catch (ConnectorException e) {
+          yield Classification.deny(policy.rule("host-operation"), e.getMessage(), null);
+        }
+      }
       case SshTools.RUN -> classifyRun(call, cfg, policy);
       case SshTools.EXEC -> classifyExec(call, cfg, s, policy);
+      case DockerTools.PS, DockerTools.LOGS, DockerTools.INSPECT, DockerTools.ACTION ->
+          DockerTools.classify(call, cfg, s, policy);
+      case FileTools.LIST, FileTools.READ, FileTools.WRITE -> FileTools.classify(call, cfg, s, policy);
       default -> Classification.deny(policy.rule("unknown-tool"), "SSH has no tool " + call.tool() + ".", null);
     };
+  }
+
+  /**
+   * {@code ssh_docker_action} and {@code ssh_write_file} change the host as freely as a shell command, so they need
+   * what {@code ssh_exec} needs; {@code null} when the connection and the policy allow them. The rules are
+   * {@code ssh_exec}'s ({@code runbooks-only}, {@code exec-not-allowed}): one switch decides all three.
+   */
+  static Classification changesAllowed(String tool, ConnectionConfig cfg, SshSettings s, PolicyView policy) {
+    if (s.runbooksOnly()) {
+      return Classification.deny(policy.rule("runbooks-only"), cfg.name() + " runs only runbooks, and " + tool
+          + " changes the host as freely as a shell command.", "Use ssh_run, or ask for a runbook that does it.");
+    }
+    if (!policy.flag("allowExec", true)) {
+      return Classification.deny(policy.rule("exec-not-allowed"), "Shell commands aren't allowed on "
+          + cfg.env().id() + ", and " + tool + " changes the host as freely as one.", "Use ssh_run with a runbook, "
+          + "or turn on Allow any shell command in Policies › " + cfg.env().id() + " › SSH.");
+    }
+    return null;
   }
 
   /**
@@ -284,6 +329,24 @@ public final class SshConnector implements Connector {
       throw new IllegalArgumentException(e.getMessage(), e);
     }
     String target = cfg.name() + " · " + s.targetLabel();
+    if (HostCommands.TOOLS.contains(call.tool())) {
+      try {
+        return HostCommands.plan(call, s, null).preview(cfg, s);
+      } catch (ConnectorException e) {
+        throw new IllegalArgumentException(e.getMessage(), e);
+      }
+    }
+    switch (call.tool()) {
+      case DockerTools.PS, DockerTools.LOGS, DockerTools.INSPECT, DockerTools.ACTION -> {
+        return DockerTools.describe(call, cfg, s);
+      }
+      case FileTools.LIST, FileTools.READ, FileTools.WRITE -> {
+        return FileTools.describe(call, cfg, s);
+      }
+      default -> {
+        // ssh_exec and ssh_run below.
+      }
+    }
     if (SshTools.EXEC.equals(call.tool())) {
       String command = call.string("command");
       String wire = SshActions.execWire(command, s);
@@ -302,6 +365,36 @@ public final class SshConnector implements Connector {
     String wire = rb.render(values, s.advanced().remoteDeadline(), SshActions.remoteSeconds(rb));
     return SshActions.runbookPreview(rb, values, wire, target, cfg, s)
         .withPayload(SshActions.runbookPayload(entry, values, wire));
+  }
+
+  /**
+   * A container's action and a file's write look first: the container's state and full ID, the file's text and
+   * SHA-256, on a read session within prepare's budget. Every other tool's exact action needs no I/O.
+   */
+  @Override
+  public PreparedAction prepare(ToolCall call, ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx)
+      throws ConnectorException {
+    if (!DockerTools.ACTION.equals(call.tool()) && !FileTools.WRITE.equals(call.tool())) {
+      return PreparedAction.approval(describeAction(call, cfg), null);
+    }
+    SshSettings s;
+    try {
+      s = SshSettings.of(cfg);
+    } catch (ConnectorException e) {
+      return PreparedAction.reject("The settings of " + cfg.name() + " can't be used: " + e.getMessage());
+    }
+    if (DockerTools.ACTION.equals(call.tool())) {
+      SshTunnelSettings.Docker d;
+      try {
+        d = DockerTools.access(cfg);
+      } catch (ConnectorException e) {
+        return PreparedAction.reject(e.getMessage());
+      }
+      return onSession(cfg, s, secrets, ctx, call.tool(), false,
+          lease -> DockerTools.prepare(call, cfg, s, ctx, docker(lease, d, s)));
+    }
+    return onSession(cfg, s, secrets, ctx, call.tool(), false,
+        lease -> FileTools.prepare(call, cfg, s, ctx, host(lease, s, ctx)));
   }
 
   @Override
@@ -329,8 +422,182 @@ public final class SshConnector implements Connector {
   @Override
   public ToolResult execute(ToolCall call, ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx)
       throws ConnectorException {
+    if (HostCommands.RESTART.equals(call.tool())
+        && (!ctx.approved() || ctx.approvalId().filter(id -> !id.isBlank()).isEmpty())) {
+      throw ConnectorException.denied("Not approved: a person must approve " + call.tool() + ".");
+    }
     SshSettings s = SshSettings.of(cfg);
-    Command command = ctx.approved() ? approvedCommand(call, cfg, s, ctx) : readCommand(call, cfg, s, ctx);
+    switch (call.tool()) {
+      case SshTools.RUN, SshTools.EXEC, HostCommands.HOST, HostCommands.STATUS, HostCommands.JOURNAL,
+          HostCommands.RESTART -> {
+        return runCommand(call, cfg, s, secrets, ctx);
+      }
+      case DockerTools.PS, DockerTools.LOGS, DockerTools.INSPECT, DockerTools.ACTION -> {
+        SshTunnelSettings.Docker d = DockerTools.access(cfg);
+        if (DockerTools.ACTION.equals(call.tool()) && !ctx.approved()) {
+          // Defence in depth (Connector SPI): classify said MUTATION, so nothing connects without an approval.
+          throw ConnectorException.denied(call.tool() + " runs only after a person approves it.");
+        }
+        return onSession(cfg, s, secrets, ctx, call.tool(), ctx.approved(),
+            lease -> DockerTools.execute(call, cfg, s, ctx, docker(lease, d, s)));
+      }
+      case FileTools.LIST, FileTools.READ, FileTools.WRITE -> {
+        if (FileTools.WRITE.equals(call.tool()) && !ctx.approved()) {
+          throw ConnectorException.denied(call.tool() + " runs only after a person approves it.");
+        }
+        return onSession(cfg, s, secrets, ctx, call.tool(), ctx.approved(),
+            lease -> FileTools.execute(call, cfg, s, ctx, host(lease, s, ctx)));
+      }
+      default -> throw ConnectorException.badInput("SSH has no tool " + call.tool() + ".");
+    }
+  }
+
+  /** The work of one call on a leased session. */
+  @FunctionalInterface
+  private interface OnSession<T> {
+    T run(SshSessions.Lease lease) throws ConnectorException, SshExec.ChannelRefused;
+  }
+
+  /**
+   * {@code work} on a session of the connection, within its parallel calls and one channel of the session at a time:
+   * a pooled session for a read, a fresh one for a call that runs after approval (its certificate names the
+   * approval). A channel the host refuses (MaxSessions) before anything was sent is tried once more on a new session;
+   * nothing else is retried.
+   *
+   * @param label what runs, for messages
+   */
+  private <T> T onSession(ConnectionConfig cfg, SshSettings s, SecretResolver secrets, ExecContext ctx, String label,
+      boolean fresh, OnSession<T> work) throws ConnectorException {
+    String keyId = "gw:" + cfg.name() + ":" + ctx.approvalId().orElse(ctx.callId());
+    Duration openWithin = ctx.remaining().minus(STOP_MARGIN).minus(MIN_BUDGET);
+    if (openWithin.compareTo(Duration.ofMillis(500)) < 0) {
+      throw ConnectorException.timeout("No time left to run " + label + ". Raise Tool timeout in Limits.");
+    }
+    Semaphore slot = slot(cfg);
+    try {
+      if (!slot.tryAcquire(SLOT_WAIT.toMillis(), TimeUnit.MILLISECONDS)) {
+        throw ConnectorException.unavailable(cfg.name() + " is busy: " + parallel(cfg) + " calls are running "
+            + "(Parallel calls per connection in Policies). Try again in a moment.", null);
+      }
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw ConnectorException.timeout("The call was cancelled before " + label + " started.");
+    }
+    boolean freshSession = fresh;
+    try {
+      for (int attempt = 0; ; attempt++) {
+        try (SshSessions.Lease lease = sessions.acquire(cfg, s, secrets, openWithin, freshSession, keyId, ctx)) {
+          lease.opened.taint(ctx);
+          try {
+            if (!lease.acquireChannel(ctx.remaining().minus(STOP_MARGIN).minus(MIN_BUDGET))) {
+              throw ConnectorException.timeout(cfg.name() + " has every channel of its session busy. Try again.");
+            }
+          } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw ConnectorException.timeout("The call was cancelled before " + label + " started.");
+          }
+          try {
+            return work.run(lease);
+          } catch (SshExec.ChannelRefused e) {
+            lease.discard();
+            throw e;
+          } catch (ConnectorException e) {
+            if (e.kind() == ConnectorException.Kind.RESOURCE_UNAVAILABLE
+                || e.kind() == ConnectorException.Kind.OUTCOME_UNKNOWN || e.kind() == ConnectorException.Kind.TIMEOUT) {
+              lease.discard();
+            }
+            throw e;
+          } finally {
+            lease.releaseChannel();
+          }
+        } catch (SshExec.ChannelRefused e) {
+          if (attempt > 0) {
+            throw ConnectorException.unavailable(cfg.name() + " refused another command channel. Lower Parallel "
+                + "calls per connection or raise MaxSessions on the host.", e);
+          }
+          freshSession = true;
+        }
+      }
+    } finally {
+      slot.release();
+    }
+  }
+
+  /**
+   * The file tools' commands on a leased session: once per call the login shell is asked whether it is POSIX, since
+   * every path and pattern reaches the host single-quoted for one ({@link LoginShell}).
+   */
+  private static FileTools.Host host(SshSessions.Lease lease, SshSettings s, ExecContext ctx) {
+    return new FileTools.Host() {
+      private boolean posix;
+
+      @Override
+      public SshExec.Result run(String wire, byte[] stdin, long maxOut, long maxErr)
+          throws ConnectorException, SshExec.ChannelRefused {
+        if (!posix) {
+          LoginShell.require(lease.session(), ctx.remaining().minus(STOP_MARGIN).minus(MIN_BUDGET), ctx,
+              "A file command", s.target().username());
+          posix = true;
+        }
+        Duration budget = min(commandTimeout(ctx.limits()), ctx.remaining().minus(STOP_MARGIN));
+        if (budget.compareTo(MIN_BUDGET) < 0) {
+          throw ConnectorException.timeout("No time left for the file command after signing in. Raise Tool timeout "
+              + "in Limits.");
+        }
+        return SshExec.run(lease.session(), wire, budget, maxOut, maxErr, ctx, stdin);
+      }
+
+      @Override
+      public String where() {
+        return s.targetLabel();
+      }
+
+      @Override
+      public String user() {
+        return s.target().username();
+      }
+    };
+  }
+
+  /** The Docker tools' requests on a leased session, the way the connection's Docker section says. */
+  private static DockerTools.Docker docker(SshSessions.Lease lease, SshTunnelSettings.Docker d, SshSettings s) {
+    DockerApi api = new DockerApi(lease.session(), d, s.target().address(), s.target().username(), BuiltIn.VERSION,
+        DockerApi.Use.TOOLS);
+    return new DockerTools.Docker() {
+      @Override
+      public DockerApi.Response send(DockerApi.Request r, Duration timeout, long maxBody, boolean cut)
+          throws SshTunnels.TunnelException {
+        return api.send(r, timeout, maxBody, cut);
+      }
+
+      @Override
+      public String via() {
+        return DockerTools.via(d, s);
+      }
+
+      @Override
+      public String where() {
+        return s.target().address();
+      }
+    };
+  }
+
+  /** {@code ssh_run} and {@code ssh_exec}: one command line on an exec channel. */
+  private ToolResult runCommand(ToolCall call, ConnectionConfig cfg, SshSettings s, SecretResolver secrets,
+      ExecContext ctx) throws ConnectorException {
+    boolean fixed = HostCommands.TOOLS.contains(call.tool());
+    Command command;
+    if (fixed) {
+      HostCommands.Request request = HostCommands.plan(call, s, ctx.limits());
+      boolean restart = HostCommands.RESTART.equals(call.tool());
+      if ((restart && !ctx.approved()) || (ctx.approved()
+          && !ctx.approvedPayload().filter(request.payload(cfg)::equals).isPresent())) {
+        throw ConnectorException.denied("The SSH operation needs a matching approval for this unit and host.");
+      }
+      command = new Command(call.tool(), request.wire(), !restart, commandTimeout(ctx.limits()), true);
+    } else {
+      command = ctx.approved() ? approvedCommand(call, cfg, s, ctx) : readCommand(call, cfg, s, ctx);
+    }
     String keyId = "gw:" + cfg.name() + ":" + ctx.approvalId().orElse(ctx.callId());
     Duration openWithin = ctx.remaining().minus(STOP_MARGIN).minus(MIN_BUDGET);
     if (openWithin.compareTo(Duration.ofMillis(500)) < 0) {
@@ -376,11 +643,19 @@ public final class SshConnector implements Connector {
       }
       throw ConnectorException.unavailable(what + ".", null);
     }
-    return SshResults.of(cfg, command.runbook(), command.wire(), r, ctx.limits().maxOutputBytes());
+    if (fixed) {
+      r = HostCommands.limitLines(r, ctx.limits().maxLines());
+    }
+    return SshResults.of(cfg, fixed ? null : command.runbook(), command.wire(), r, ctx.limits().maxOutputBytes(),
+        command.label());
   }
 
-  /** What runs, and for how long at most. */
-  private record Command(String runbook, String wire, boolean readOnly, Duration limit) {
+  /**
+   * What runs, and for how long at most.
+   *
+   * @param freeText the line carries a text value an agent chose, quoted for a POSIX shell ({@link LoginShell})
+   */
+  private record Command(String runbook, String wire, boolean readOnly, Duration limit, boolean freeText) {
     String label() {
       return runbook == null ? SshTools.EXEC : runbook;
     }
@@ -397,6 +672,11 @@ public final class SshConnector implements Connector {
       throw ConnectorException.timeout("The call was cancelled before " + command.label() + " started.");
     }
     try {
+      if (command.freeText()) {
+        // Before the line reaches the host: a quoted text value is one word only for a POSIX login shell.
+        LoginShell.require(lease.session(), ctx.remaining().minus(STOP_MARGIN).minus(MIN_BUDGET), ctx,
+            "Runbook " + command.runbook(), SshSettings.of(cfg).target().username());
+      }
       Duration budget = min(command.limit(), ctx.remaining().minus(STOP_MARGIN));
       if (budget.compareTo(MIN_BUDGET) < 0) {
         throw ConnectorException.timeout("No time left to run " + command.label() + " after signing in. Raise "
@@ -433,7 +713,7 @@ public final class SshConnector implements Connector {
       throw ConnectorException.badInput(e.getMessage());
     }
     String wire = rb.render(values, s.advanced().remoteDeadline(), SshActions.remoteSeconds(rb));
-    return new Command(rb.name(), wire, true, limit(rb, ctx));
+    return new Command(rb.name(), wire, true, limit(rb, ctx), rb.freeText());
   }
 
   /**
@@ -456,7 +736,8 @@ public final class SshConnector implements Connector {
       if (problem != null) {
         throw ConnectorException.denied(problem + " Not executed.");
       }
-      return new Command(null, wire, false, commandTimeout(ctx.limits()));
+      // A person approved this exact line for this host: nothing in it is quoted by GateRook for an agent.
+      return new Command(null, wire, false, commandTimeout(ctx.limits()), false);
     }
     String name = payload.path("runbook").asString("");
     String changed = "Runbook " + name + " changed after approval. Not executed.";
@@ -477,7 +758,7 @@ public final class SshConnector implements Connector {
     if (!rendered.equals(wire)) {
       throw ConnectorException.denied(changed);
     }
-    return new Command(rb.name(), wire, rb.readOnly(), limit(rb, ctx));
+    return new Command(rb.name(), wire, rb.readOnly(), limit(rb, ctx), rb.freeText());
   }
 
   private static Duration limit(Runbook rb, ExecContext ctx) {

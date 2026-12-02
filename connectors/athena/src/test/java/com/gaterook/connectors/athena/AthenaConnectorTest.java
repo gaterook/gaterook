@@ -19,6 +19,7 @@ import com.gaterook.connector.api.ToolDefinition;
 import com.gaterook.connector.api.ToolResult;
 import com.gaterook.connectors.athena.FakeAthena.Script;
 import com.gaterook.connectors.cloudauth.AwsSessionPolicy;
+import com.gaterook.connectors.support.IoPlan;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -110,8 +111,9 @@ class AthenaConnectorTest {
     assertThat(connector.manifest().name()).isEqualTo("Amazon Athena");
     assertThat(connector.manifest().group()).isEqualTo("Databases");
     assertThat(connector.manifest().tools()).extracting(ToolDefinition::name).containsExactly("athena_list_catalogs",
-        "athena_list_databases", "athena_list_tables", "athena_describe_table", "athena_query", "athena_execute");
-    ToolDefinition execute = connector.manifest().tools().getLast();
+        "athena_list_databases", "athena_list_tables", "athena_describe_table", "athena_query", "athena_execute",
+        "athena_job_history", "athena_job_status", "athena_job_cancel");
+    ToolDefinition execute = connector.manifest().tools().get(5);
     assertThat(execute.mutating()).isTrue();
     assertThat(execute.readOnlyModeAllowed()).isFalse();
     assertThat(execute.defaultMode()).isEqualTo(ToolDefinition.Mode.APPROVAL);
@@ -161,6 +163,58 @@ class AthenaConnectorTest {
   }
 
   // ── What is sent, signed and shown ──────────────────────────────────────────────────────────────────────────
+
+  @Test
+  void onlyTheSubmittingClientCanCheckItsAthenaJobAndThePlanIsNotAUserJob() throws Exception {
+    athena.on(EXPLAIN + "SELECT", Script.plan(List.of("awsdatacatalog.sales.orders"), null)).on("SELECT", orders());
+    ConnectionConfig cfg = config(Env.DEV, "sales");
+    TestCtx owner = TestCtx.of().caller("first");
+    connector.execute(call("athena_query", sql("SELECT * FROM sales.orders")), cfg, secrets, owner);
+    ToolCall history = call("athena_job_history", "{}");
+    JsonNode list = connector.execute(history, cfg, secrets, owner).structuredContent().path("jobs");
+    assertThat(list).hasSize(1);
+    String args = "{\"handle\":\"" + list.get(0).path("handle").asString() + "\"}";
+    TestCtx other = TestCtx.of().caller("second");
+    assertThat(connector.execute(history, cfg, secrets, other).structuredContent().path("jobs")).isEmpty();
+    int callsBefore = athena.to("GetQueryExecution").size();
+    var bypass = TestCtx.JSON.createObjectNode().put("operation", "athena_job_cancel")
+        .put("handle", TestCtx.JSON.readTree(args).path("handle").asString());
+    assertThatThrownBy(() -> connector.execute(call("athena_job_cancel", args), cfg, secrets, owner.bypassed(bypass)))
+        .hasMessageContaining("approved cancellation");
+    assertThatThrownBy(() -> connector.execute(call("athena_job_status", args), cfg, secrets, other))
+        .isInstanceOf(ConnectorException.class);
+    assertThat(athena.to("GetQueryExecution")).hasSize(callsBefore);
+    assertThat(list.get(0).path("bytesScanned").asLong()).isEqualTo(10_485_760L);
+    var status = connector.execute(call("athena_job_status", args), cfg, secrets, owner).structuredContent();
+    assertThat(status.path("state").asString()).isEqualTo("SUCCEEDED");
+    assertThat(status.path("bytesScanned").asLong()).isEqualTo(10_485_760L);
+    assertThat(status.has("errorCode")).isFalse();
+    int refreshed = athena.to("GetQueryExecution").size();
+    var cached = connector.execute(history, cfg, secrets, owner).structuredContent().at("/jobs/0");
+    assertThat(cached.path("bytesScanned").asLong()).isEqualTo(10_485_760L);
+    assertThat(cached.path("checkedAt").isString()).isTrue();
+    assertThat(athena.to("GetQueryExecution")).hasSize(refreshed);
+    assertThatThrownBy(() -> connector.prepare(call("athena_job_cancel", args), cfg, secrets, owner))
+        .isInstanceOf(ConnectorException.class);
+    assertThat(athena.to("StopQueryExecution")).isEmpty();
+  }
+
+  @Test
+  void jobSummaryIncludesOnlyProviderCodesWhenAthenaReportsAnError() throws Exception {
+    var cfg = config(Env.DEV, "sales");
+    var owner = TestCtx.of().caller("job-owner");
+    athena.on(EXPLAIN + "SELECT", Script.plan(List.of("awsdatacatalog.sales.orders"), null))
+        .on("SELECT", Script.failed("sensitive workload detail", 2));
+    assertThatThrownBy(() -> connector.execute(call("athena_query", sql("SELECT * FROM sales.orders")), cfg,
+        secrets, owner)).isInstanceOf(ConnectorException.class);
+    var row = connector.execute(call("athena_job_history", "{}"), cfg, secrets, owner).structuredContent().at("/jobs/0");
+    assertThat(row.path("state").asString()).isEqualTo("FAILED");
+    assertThat(row.path("errorCode").asString()).isEqualTo("1301");
+    assertThat(row.path("errorCategory").asInt()).isEqualTo(2);
+    assertThat(row.toString()).doesNotContain("sensitive workload detail", "SELECT");
+    assertThat(connector.execute(call("athena_job_history", "{}"), cfg, secrets, TestCtx.of().caller("another"))
+        .structuredContent().path("jobs")).isEmpty();
+  }
 
   @Test
   void aQueryIsPlannedThenStartedSignedPolledAndRead() throws Exception {
@@ -626,4 +680,34 @@ class AthenaConnectorTest {
         null))).hasMessageContaining("S3 URI");
     assertThat(athena.requests).isEmpty();
   }
+  @Test
+  void providerJobHistoryIsReservedForClientScopedTools() throws Exception {
+    String history = "SELECT * FROM \"system\".runtime.tasks";
+    assertThat(classify("athena_query", sql(history)).kind()).isEqualTo(Classification.Kind.DENY);
+    assertThat(classify("athena_execute", sql("INSERT INTO audit " + history)).kind())
+        .isEqualTo(Classification.Kind.DENY);
+    assertThat(classify("athena_query", sql("EXPLAIN " + history)).kind()).isEqualTo(Classification.Kind.DENY);
+    assertThat(classify("athena_query", sql("SELECT * FROM AwsDataCatalog.sales.tasks")).kind())
+        .isEqualTo(Classification.Kind.READ);
+    assertThat(classify("athena_query", sql("SELECT * FROM AwsDataCatalog.information_schema.tables")).kind())
+        .isEqualTo(Classification.Kind.READ);
+    ConnectionConfig cfg = config(Env.DEV);
+    IoPlan plan = new IoPlan(List.of(new IoPlan.Table("system", "runtime", "transactions")), null, true);
+    AthenaSettings settings = AthenaSettings.of(cfg);
+    assertThatThrownBy(() -> AthenaConnector.checkRead(plan, settings)).hasMessageContaining("job_history");
+    assertThatThrownBy(() -> AthenaConnector.checkChange(plan, settings)).hasMessageContaining("job_history");
+    ToolCall readCall = call("athena_query", sql(history));
+    ToolCall writeCall = call("athena_execute", sql("INSERT INTO audit " + history));
+    assertThat(connector.prepare(writeCall, cfg, secrets, TestCtx.of()).outcome())
+        .isEqualTo(PreparedAction.Outcome.REJECT);
+    assertThatThrownBy(() -> connector.execute(readCall, cfg, secrets, TestCtx.of()))
+        .isInstanceOfSatisfying(ConnectorException.class,
+            e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
+    TestCtx reviewed = TestCtx.of().approved(connector.describeAction(writeCall, cfg).payload());
+    assertThatThrownBy(() -> connector.execute(writeCall, cfg, secrets, reviewed))
+        .isInstanceOfSatisfying(ConnectorException.class,
+            e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
+    assertThat(athena.requests).isEmpty();
+  }
+
 }

@@ -209,6 +209,16 @@ class GcpSmStoreTest {
         "This identity can add versions to billing-api-token. Grant only roles/secretmanager.secretAccessor.");
   }
 
+  @Test
+  void anAnswerLargerThanAnySecretIsRefused() {
+    secrets.put("/v1/projects/acme-stage/secrets/huge/versions/latest:access", json(200, "{\"payload\":{\"data\":\""
+        + "eHh4".repeat((1 << 18) + 4) + "\"}}"));
+    assertThatThrownBy(() -> store.read(SecretRef.parse("gcp-sm://projects/acme-stage/secrets/huge"), call()))
+        .isInstanceOfSatisfying(StoreException.class, e -> assertThat(e.reason())
+            .isEqualTo(StoreException.Reason.UNAVAILABLE))
+        .hasMessage("GCP Secret Manager answered with more than 1 MB.");
+  }
+
   private static MockResponse json(int code, String body) {
     return new MockResponse.Builder().code(code).addHeader("Content-Type", "application/json; charset=utf-8")
         .body(body).build();

@@ -84,7 +84,8 @@ final class ConnectionTest {
     ObjectNode details = F.objectNode().put("sessionPolicy", !s.aws() ? "not available"
         : s.generatedPolicy() ? "generated per call" : "none");
     TestResult.Permissions permissions = new TestResult.Permissions(TestResult.Level.UNKNOWN,
-        "Bucket and object listings, metadata and text reads", null, List.of(), details);
+        "Bucket and object listings, bucket settings, versions, tags, metadata and text reads", null, List.of(),
+        details);
     ObjectNode metadata = F.objectNode().put("serverVersion", s.aws() ? "Amazon S3 " + s.region() : "S3 · "
         + s.target()).put("region", s.region());
     if (account != null) {

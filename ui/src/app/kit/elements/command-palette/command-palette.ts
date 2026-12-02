@@ -72,12 +72,13 @@ const PAGES: Record<string, { readonly label: string; readonly icon: string; rea
   playground: { label: 'Playground', icon: 'flask-conical', hint: 'Access', keywords: 'try call tool' },
   activity: { label: 'Activity', icon: 'activity', hint: 'Observe', keywords: 'log audit calls events traces' },
   insights: { label: 'Insights', icon: 'chart-column', hint: 'Observe', keywords: 'analytics charts latency errors' },
+  teams: { label: 'Overview', icon: 'house', hint: 'Teamwork', keywords: 'teamwork gaterook team enterprise share teams company group people members invite access requests' },
   settings: { label: 'Settings', icon: 'settings', hint: null, keywords: 'preferences notifications authorization appearance' },
 };
 
 /** The core's actions in the kit's words (verb + object), icon, hint and keywords. */
 const ACTIONS: Record<string, { readonly label: string; readonly icon: string; readonly hint: string; readonly keywords: string }> = {
-  'add-connection': { label: 'Add connection', icon: 'plus', hint: 'Database, SSH, logs, cluster', keywords: 'new resource postgres mysql oracle sqlserver sqlite dynamodb bigquery spanner snowflake firestore firebase sql server cassandra cql scylla keyspaces neo4j graph cypher cosmos cosmosdb azure athena trino presto databricks redshift influxdb prometheus pinecone qdrant milvus zilliz weaviate chroma vector algolia meilisearch typesense mongodb redis kubernetes cloudflare s3 r2 minio object storage bucket' },
+  'add-connection': { label: 'Add connection', icon: 'plus', hint: 'Database, SSH, logs, cluster', keywords: 'new resource postgres mysql oracle sqlserver sqlite dynamodb bigquery spanner snowflake firestore firebase sql server cassandra cql scylla keyspaces neo4j graph cypher cosmos cosmosdb azure athena trino presto databricks redshift influxdb prometheus alertmanager alerts silences pinecone qdrant milvus zilliz weaviate chroma vector algolia meilisearch typesense mongodb redis kubernetes cloudflare s3 r2 minio object storage bucket' },
   'create-endpoint': { label: 'Create endpoint', icon: 'square-plus', hint: 'New MCP URL', keywords: 'new mcp url' },
   'test-all': { label: 'Test all connections', icon: 'activity', hint: 'Check every connection', keywords: 'health check' },
   'back-up-key': { label: 'Back up master key', icon: 'key-round', hint: 'Master key', keywords: 'backup export key' },

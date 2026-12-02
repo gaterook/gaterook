@@ -17,13 +17,13 @@ GateRook's **Azure** connector gives AI clients bounded access to Azure subscrip
 | `azure_keyvault_read` | [Names, versions and expiry](#key-vault-names-and-expiry) of a vault's secrets, keys and certificates, never values | Read only |
 | `logs_search`, `logs_tail` | KQL over the connection's Log Analytics workspaces and Application Insights components | Read only |
 
-The Azure Monitor Logs connector publishes the same log tools as `azure_logs_search` and `azure_logs_tail`.
+The Azure Monitor Logs connector publishes the same log tools as `azure_logs_search` and `azure_logs_tail`, and two more reads that default to Read only: `azure_logs_fields` lists the tables with rows in a range and how many (`union withsource`), or with `table` that table's columns and types (`getschema`); `azure_logs_field_values` counts the values of a column of a table, or of a key inside a dynamic column such as `customDimensions.Region`, with `summarize` over the range (by default the last hour, at most 24 hours). Both run KQL that GateRook writes through the same query API, token and workspaces or components as the search: table and column names are validated and bracket-quoted, and nothing else comes from the agent. The Azure connector offers only `logs_search` and `logs_tail`.
 
 ## How the API tools tell reads from changes
 
 Agents never pass a URL. GateRook builds the request on the cloud's Resource Manager host from a checked path, percent-encodes every segment, and refuses paths outside the connection's subscriptions.
 
-1. An action that hands out keys, secrets or credentials is refused whatever the method: `listKeys`, `listSecrets`, `listCredentials`, `listConnectionStrings`, `listClusterUserCredential`, `listAccountSas`, `listCallbackUrl`, `listAppSettings`, `getFullUrl`, `getDeliveryAttributes`, `regenerate…`, App Service `config/<name>/list` and `publishxml`, among others. Azure's API contract keeps secrets out of GET answers and returns them from such actions. A GET of App Service's value-bearing configuration (`config/appsettings`, `config/connectionstrings`, `config/azurestorageaccounts`, `config/metadata`, `config/publishingcredentials`, `config/authsettings`) is refused too.
+1. An action that hands out keys, secrets or credentials is refused whatever the method: `listKeys`, `listSecrets`, `listCredentials`, `listConnectionStrings`, `listClusterUserCredential`, `listAccountSas`, `listCallbackUrl`, `listAppSettings`, `getFullUrl`, `getDeliveryAttributes`, `regenerate…`, App Service `config/<name>/list` and `publishxml`, among others. Azure's API contract keeps secrets out of GET answers and returns them from such actions. A GET of App Service's value-bearing configuration (`config/appsettings`, `config/connectionstrings`, `config/azurestorageaccounts`, `config/metadata`, `config/publishingcredentials`, `config/authsettings`) is refused too. So is a GET of App Configuration `keyValues` through Resource Manager, which returns values in clear: `azure_appconfig_read` masks recognized secrets.
 2. GET is a read, for `azure_api_read`.
 3. A POST is a read only for queries that change nothing: Cost Management `query` and `forecast`, the subscription's metrics batch (`/subscriptions/<id>/providers/Microsoft.Insights/metrics`) and `checkNameAvailability`.
 4. Every other POST, and every PUT, PATCH and DELETE, is a change for `azure_api_change`, which waits for a person to approve the exact request. The approval shows the method, the full URL with every parameter, and the body. An approved call runs exactly what was approved.
@@ -160,3 +160,17 @@ A query may read only the connection's sources. GateRook refuses `workspace()`, 
 ## Limits
 
 `azure_monitor` caps the time range at the Cloud policy's **Longest time range** (and at what Azure keeps: 30 days of alerts, 90 days of Activity Log), the metric data points at **Data points per call** (a coarser interval is chosen when needed), and items at **Items per call**. GateRook spends only a share of Resource Manager, Resource Graph, Azure Monitor and Log Analytics request limits, which people and other tools share.
+
+### Send messages, change table entities and manage App Configuration
+
+Each tool takes the exact ARM resource ID in a subscription covered by the connection. GateRook verifies the service, resource, region and standard data endpoint with Resource Manager before sending data. A person approves each change and its exact request. Storage, Service Bus and App Configuration use separate Entra ID audiences.
+
+| Tool | Target and operation |
+| --- | --- |
+| `azure_queue_send` | A Storage queue. Sends UTF-8 text as one XML-escaped message. The approval shows the encoded body. |
+| `azure_servicebus_send` | A Service Bus queue or topic. Sends one UTF-8 message. |
+| `azure_table_change` | A Storage table and exact partition and row keys. Create an entity or replace or delete it using the quoted `odata.etag` returned by `azure_storage_read` with `query_entities`. |
+| `azure_appconfig_read` | A configuration store, key and optional label. Reads a plain setting or a feature flag and its ETag. Masks recognized secrets and Key Vault references. |
+| `azure_appconfig_change` | A configuration store, key and optional label. Create an absent setting or flag, or replace or delete one matching its ETag. Feature flag keys use `.appconfig.featureflag/<id>`. |
+
+The identity needs Resource Manager read access to the named resources plus the corresponding data role, such as Storage Queue Data Message Sender, Storage Table Data Contributor, Azure Service Bus Data Sender, or App Configuration Data Reader or Data Owner. [App Configuration access with Microsoft Entra ID](https://learn.microsoft.com/en-us/azure/azure-app-configuration/concept-enable-rbac)

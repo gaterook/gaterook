@@ -76,9 +76,13 @@ public class PolicyEngine {
         LimitsOf.ratePerTool(sections, pair.connectionEnv()));
   }
 
-  /** The rate limits of an environment (core tools that have no pair, like {@code approval_status}). */
-  public Rates rates(Env env) {
-    ObjectNode sections = policies.effective(env);
+  /**
+   * The rate limits of an endpoint's core tools that have no pair, like {@code approval_status}: its environment's,
+   * narrowed by the endpoint's limits as its pairs are, so polling never lifts a stricter endpoint limit.
+   */
+  public Rates rates(Env env, JsonNode endpointLimits) {
+    ObjectNode sections = policies.effective(env).deepCopy();
+    narrow(policies.schemas(), sections, endpointLimits);
     return new Rates(LimitsOf.ratePerToken(sections, env), LimitsOf.ratePerTool(sections, env));
   }
 
@@ -138,6 +142,12 @@ public class PolicyEngine {
       return deny(pair.endpointEnv().id() + ".endpoint.read-only", pair.endpointSlug() + " is read only: it "
           + "doesn't allow Bypass or anything that changes data.", view, perToken, perTool, mask);
     }
+    if (pair.tool().requiresHumanApproval() || (mutation && classification.facts() != null
+        && classification.facts().path("requiresHumanApproval").isBoolean()
+        && classification.facts().get("requiresHumanApproval").booleanValue())) {
+      return new Decision(Outcome.APPROVAL, view.rule("human-approval"), "A person must approve this action on "
+          + pair.connectionName() + ".", null, view, view.limits(), perToken, perTool, mask);
+    }
     if (pair.mode() == Mode.BYPASS) {
       return new Decision(Outcome.ALLOW, "core.bypass", "Bypass is enabled for this tool on " + pair.endpointSlug(),
           null, view, view.limits(), perToken, perTool, mask);
@@ -186,6 +196,11 @@ public class PolicyEngine {
     }
     narrow(schemas, sections, pair.endpointLimits());
     narrow(schemas, sections, pair.overrides());
+    var source = com.gaterook.core.connectors.TeamCopies.sourcePolicy(cfg);
+    if (source != null) {
+      narrow(schemas, sections, source.path("limits"));
+      narrow(schemas, sections, source.path("tools").path(pair.toolKey()));
+    }
     return sections;
   }
 

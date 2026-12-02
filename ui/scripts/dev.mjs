@@ -2,7 +2,7 @@
 // The UI's development loop in one command (ARCHITECTURE.md §8.1, README "UI development"):
 //
 //   npm run dev -w ui            # or: node ui/scripts/dev.mjs [--port 4300] [--core-port 7465] [--keep] [--no-demo]
-//                                #     [--no-plugins] [--core-flag <JVM flag>]...
+//                                #     [--no-plugins] [--home <folder>] [--core-flag <JVM flag>]...
 //
 // 1. app/target/app.jar is built once if it is missing (mvn -pl app -am -DskipTests -Pall-bundled package; under the shared
 //    heavy-build lock when `flock` exists).
@@ -13,6 +13,9 @@
 //    and AI apps' first run, then setup once a connection is added. The AI apps it finds then live in a sandbox
 //    (<home>/demo-user-home, -Dgateway.clients.user-home) where Claude Desktop, Codex and Cursor are installed, so
 //    Connect never touches this computer's real apps (the demo world does the same on its own).
+//    --home puts the home in another folder. It is cleared at the start only when an earlier run made it (it holds
+//    .gaterook-dev-home) or it is empty; any other folder is refused and left as it is, so a real GateRook home
+//    named by mistake is never deleted (ui/scripts/dev-home.mjs).
 //    The plugins of this checkout come from a local signed catalog on loopback (ui/scripts/dev-catalog.mjs: the
 //    plugin JARs and plugin-host.jar are built once if missing), so Add connection and Connectors › Catalog offer
 //    and install them as a release does. The connector modules whose source lives in the modules repository
@@ -32,7 +35,7 @@
 // Ctrl+C stops both. The secret lives only in this process tree's environment and is never written to disk.
 import { spawn, spawnSync } from 'node:child_process';
 import { createHmac, randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -40,10 +43,12 @@ import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
 import { createRequire } from 'node:module';
 import { startDevCatalog } from './dev-catalog.mjs';
+import { prepareHome } from './dev-home.mjs';
 
 const UI = join(dirname(fileURLToPath(import.meta.url)), '..');
 const ROOT = join(UI, '..');
 const JAR = join(ROOT, 'app', 'target', 'app.jar');
+const DEFAULT_HOME = join(UI, 'target', 'dev-home');
 
 const args = process.argv.slice(2);
 const option = (name, fallback) => {
@@ -95,16 +100,22 @@ process.on('SIGINT', () => stopAll(0));
 process.on('SIGTERM', () => stopAll(0));
 
 async function main() {
+  const home = option('--home', DEFAULT_HOME);
+  try {
+    // Before anything is built or started: the home starts empty unless --keep, and a folder that isn't a
+    // development home is never cleared (dev-home.mjs).
+    prepareHome({ home, keep: flag('--keep'), defaultHome: DEFAULT_HOME });
+  } catch (e) {
+    console.error(`[dev] ${e.message}`);
+    process.exit(1);
+  }
   if (!existsSync(JAR)) buildJar();
 
   const secret = randomBytes(32).toString('base64url');
   const corePort = await freePort(Number(option('--core-port', 0)));
   const publicPort = await freePort(0);
   const uiPort = await freePort(Number(option('--port', 4200)));
-  const home = option('--home', join(UI, 'target', 'dev-home'));
   const demo = !flag('--no-demo');
-  if (!flag('--keep') && existsSync(home)) rmSync(home, { recursive: true, force: true });
-  mkdirSync(home, { recursive: true });
 
   // Without the demo: an empty gateway whose AI apps are found in a sandbox, never this user's real ones.
   const userHome = join(home, 'demo-user-home');
@@ -175,7 +186,7 @@ async function main() {
   if (demo && !flag('--keep')) {
     // The demo world is a gateway in the middle of its setup, but its home was empty at this start,
     // so the ready line says firstRun and the app would open on Welcome. Mark onboarding skipped, as "Skip setup"
-    // does: every page opens as in the kit; /onboarding stays reachable.
+    // does: every page opens as in the kit.
     await api(corePort, secret, 'POST', '/api/onboarding/skip').catch((e) => console.warn(`[dev] ${e.message}`));
   }
 

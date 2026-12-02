@@ -19,10 +19,15 @@ settings establish or leaves the status unknown. It does not require granting se
 Membership of `db_datareader` is reported as read access: the empty schema that each fixed database role owns gives
 no way to create or change objects.
 
+A server that only a bastion host can reach is connected [through an SSH tunnel](ssh-tunnels.md). The driver resolves
+every host name on this computer; when it can't resolve the server's name, GateRook gives it `127.0.0.1`, still
+connects through the tunnel to the name you entered and verifies the certificate against that name.
+
 ## Bound reads and review exact SQL
 
-The connector provides the same tools as MySQL: `sql_list_schemas`, `sql_describe_table`, `sql_query` and `sql_execute`.
-It also supports SQL query templates with bound parameters, response limits, cancellation and pooled connections.
+The connector provides the same tools as MySQL: `sql_list_schemas`, `sql_describe_table`, `sql_list_objects`,
+`sql_describe_object`, `sql_query`, `sql_explain` and `sql_execute`. It also supports SQL query templates with bound
+parameters, response limits, cancellation and pooled connections.
 Calls must provide `database` when several databases are selected; approvals retain the selected database and exact
 SQL text. Three- and four-part object names are refused: select the database explicitly and use `schema.table`.
 
@@ -42,7 +47,7 @@ and neither is a word after the dot of a qualified name such as `c.precision`. A
 bracket, such as `[a]]b]`, is not analyzed either, because the parser would end it at the first bracket; write such a
 name in double quotes (`"a]b"`).
 
-Writes use `sql_execute`, require approval by default, and run one analyzed statement in a transaction. Existing
+Writes use `sql_execute`, require approval by default, and can run a batch of up to 20 verified DML statements in a transaction. Existing
 DDL and table policies still apply. Before requesting approval, GateRook estimates DML impact using
 `SHOWPLAN_XML`, which does not execute the change and requires `SHOWPLAN` permission. If the login cannot obtain
 a plan, the approval states that the estimate is unavailable. Statements with `OUTPUT` are currently refused
@@ -52,6 +57,30 @@ Set **Default schema** to the user's actual database default (normally `dbo`). G
 a connection. With a restricted table allowlist and a different default schema, qualify table names explicitly to
 avoid SQL Server's fallback lookup in `dbo`. Identifier comparisons in GateRook's allowlists are exact, even when the
 server uses a case-insensitive collation.
+
+## Query plans and other objects
+
+`sql_explain` is Read only by default. The query it explains is admitted as `sql_query` admits a read: one analyzed
+`SELECT` or `WITH ... SELECT` with known built-in functions, in the selected database; a write, a `SELECT ... INTO`
+and a function outside the built-in set are refused. GateRook turns `SET SHOWPLAN_XML ON` on the call's session, sends
+the query, which SQL Server compiles and doesn't run, reads the XML plan and turns the option off again, each in a
+batch of its own; a connection whose reset fails is closed, never returned to the pool. The summary gives the
+physical operators, the tables and indexes scanned in full, the index seeks, the estimated rows and cost, and the
+optimizer's missing-index hints. A login needs the `SHOWPLAN` permission; without it the database's refusal is the
+answer.
+
+With `analyze`, GateRook turns `SET STATISTICS XML ON` instead: the query runs as `sql_query` would run it, admitted
+by the same checks and rolled back with the call's transaction, within the statement timeout. Its rows are skipped,
+and the actual plan that follows them adds the actual rows, executions and time of each operator.
+
+`sql_list_objects` and `sql_describe_object` are Read only by default. They read the selected database's catalog,
+which shows a login only what it has some permission on: views, scalar, table-valued and CLR functions, procedures and
+DML triggers (`sys.objects`, with parameters from `sys.parameters` and the trigger's table and events), sequences
+(`sys.sequences`) and user-defined alias and table types (`sys.types`). A module's source comes from
+`OBJECT_DEFINITION`, which needs `VIEW DEFINITION` and shows nothing of an encrypted module; source text is cut to the
+call's limits, each line to the cell limit and all of it to the response size. SQL Server has no materialized views:
+an indexed view is listed with the views. With a table allowlist, only the schemas it names show objects, a view only
+when the list allows it, and a trigger only when the list allows its table.
 
 ## Delivery
 
@@ -67,3 +96,5 @@ JVM checks and database integration tests do not establish native-image or insta
 Microsoft documents the [JDBC read-only limitation](https://learn.microsoft.com/en-us/sql/connect/jdbc/reference/setreadonly-method-sqlserverconnection?view=sql-server-ver17),
 [connection properties](https://learn.microsoft.com/en-us/sql/connect/jdbc/setting-the-connection-properties?view=sql-server-ver17)
 and [SHOWPLAN_XML](https://learn.microsoft.com/en-us/sql/t-sql/statements/set-showplan-xml-transact-sql?view=sql-server-ver17).
+
+See [SQL diagnostics and transactional batches](sql-diagnostics.md) for index health and the transaction requirements.

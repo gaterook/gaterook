@@ -5,29 +5,23 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import com.gaterook.connector.api.ConnectionConfig;
+import com.gaterook.connector.api.ConnectorException;
 import com.gaterook.connector.api.Env;
 import com.gaterook.connector.api.TestResult;
 import com.gaterook.connector.api.ToolCall;
 import com.gaterook.connector.api.ToolResult;
 import com.gaterook.connectors.cloudauth.CloudCredentials;
 import com.gaterook.connectors.cloudauth.CloudEndpoints;
-import java.net.InetAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.time.Clock;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
-import mockwebserver3.Dispatcher;
-import mockwebserver3.MockResponse;
-import mockwebserver3.MockWebServer;
-import mockwebserver3.RecordedRequest;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
@@ -41,8 +35,7 @@ import tools.jackson.databind.node.ObjectNode;
  * The Spanner connector against Google's Spanner emulator of the Compose services, profile {@code spanner} (start it
  * with {@code scripts/test-services.sh up spanner}, then use {@code -Pservices,spanner-it}). The setup makes an
  * instance and two databases of its own, GoogleSQL and PostgreSQL, over the emulator's REST API. The emulator takes
- * no credentials: a token server on this computer stands in for Google's, as the connector sends tokens only where a
- * test token server goes with the test endpoint.
+ * no credentials. Each connection selects the local emulator through its ordinary development settings.
  */
 @Tag("spanner-it")
 class SpannerEmulatorIT {
@@ -55,7 +48,6 @@ class SpannerEmulatorIT {
   static final String DB = "orders_" + RUN;
   static final String PG = "pgorders_" + RUN;
   static String rest;
-  static MockWebServer tokens;
   static CloudCredentials cloud;
   static SpannerConnector spanner;
   static final HttpClient HTTP = HttpClient.newHttpClient();
@@ -65,20 +57,7 @@ class SpannerEmulatorIT {
   static void seed() throws Exception {
     assumeTrue(TestServices.enabled(), "Spanner integration tests need the Compose test services");
     rest = "http://127.0.0.1:" + TestServices.port("GW_SPANNER_PORT") + "/v1/";
-    tokens = new MockWebServer();
-    tokens.setDispatcher(new Dispatcher() {
-      @Override
-      public MockResponse dispatch(RecordedRequest request) {
-        return new MockResponse.Builder().code(200).addHeader("Content-Type", "application/json")
-            .body("{\"access_token\":\"ya29.emulator\",\"expires_in\":3600,\"token_type\":\"Bearer\"}").build();
-      }
-    });
-    tokens.start(InetAddress.getByName("127.0.0.1"), 0);
-    Path dir = Files.createTempDirectory(Path.of("target").toAbsolutePath(), "spanner-it-");
-    Path adc = Files.writeString(dir.resolve("adc.json"), "{\"type\":\"authorized_user\",\"client_id\":\"c.apps"
-        + ".googleusercontent.com\",\"client_secret\":\"d-it\",\"refresh_token\":\"1//it-refresh\"}");
-    cloud = new CloudCredentials(new CloudEndpoints(tokens.url("/token").uri(), null, adc, null, null, null,
-        Map.of("gcp.spanner", URI.create(rest.substring(0, rest.length() - 1)))), Clock.systemUTC());
+    cloud = new CloudCredentials(CloudEndpoints.PRODUCTION, Clock.systemUTC());
     spanner = new SpannerConnector(cloud);
 
     String instances = "projects/" + PROJECT + "/instances";
@@ -113,7 +92,6 @@ class SpannerEmulatorIT {
     if (spanner != null) {
       spanner.close();
       cloud.close();
-      tokens.close();
     }
   }
 
@@ -172,7 +150,7 @@ class SpannerEmulatorIT {
   static ConnectionConfig config(String database) {
     ObjectNode c = JsonNodeFactory.instance.objectNode().put("project", PROJECT).put("instance", INSTANCE)
         .put("database", database);
-    c.putObject("credentials").put("source", "adc");
+    c.putObject("advanced").put("emulator", "http://127.0.0.1:" + TestServices.port("GW_SPANNER_PORT"));
     return new ConnectionConfig("conn-it-" + database, "dev-" + database, "spanner", Env.DEV, 1, c, Set.of(), null);
   }
 
@@ -183,6 +161,26 @@ class SpannerEmulatorIT {
 
   static String sql(String sql) {
     return JSON.writeValueAsString(Map.of("sql", sql));
+  }
+
+  @Test
+  void aBatchCommitsEveryStatementOrRollsBackEarlierOnes() throws Exception {
+    String first = "UPDATE Customers SET Name=Name WHERE CustomerId=1";
+    String second = "UPDATE Customers SET Name=Name WHERE CustomerId=2";
+    ConnectionConfig cfg = config(DB);
+    ToolCall good = call(SpannerTools.BATCH, JSON.writeValueAsString(Map.of("statements",
+        List.of(Map.of("sql", first), Map.of("sql", second)))));
+    ToolResult result = spanner.execute(good, cfg, secrets,
+        TestCtx.of().approved(spanner.describeAction(good, cfg).payload(), "ap_batch"));
+    assertThat(result.structuredContent().path("rowsAffected").toString()).isEqualTo("[1,1]");
+    ToolCall invalid = call(SpannerTools.BATCH, JSON.writeValueAsString(Map.of("statements", List.of(
+        Map.of("sql", "INSERT INTO Customers (CustomerId, Name) VALUES (112, 'rollback')"), Map.of("sql", "INSERT INTO Customers (CustomerId, Name) VALUES (1, 'duplicate')")))));
+    assertThatThrownBy(() -> spanner.execute(invalid, cfg, secrets,
+        TestCtx.of().approved(spanner.describeAction(invalid, cfg).payload(), "ap_batch_rollback")))
+        .hasMessageContaining("rolled back");
+    ToolResult missing = spanner.execute(call(SpannerTools.QUERY, sql("SELECT CustomerId FROM Customers WHERE CustomerId=112")),
+        cfg, secrets, TestCtx.of());
+    assertThat(missing.table().rows().size()).isZero();
   }
 
   @Test
@@ -230,6 +228,19 @@ class SpannerEmulatorIT {
   }
 
   @Test
+  void bothDialectsRefuseSystemQueryHistoryAndCanReadOrdinaryTables() throws Exception {
+    for (String database : List.of(DB, PG)) {
+      String query = database.equals(DB) ? "SELECT * FROM SPANNER_SYS.QUERY_STATS_TOP_10MINUTE"
+          : "SELECT * FROM \"spanner_sys\".\"oldest_active_queries\"";
+      assertThatThrownBy(() -> spanner.execute(call("spanner_query", sql(query)), config(database), secrets, TestCtx.of()))
+          .isInstanceOfSatisfying(ConnectorException.class, e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
+      String table = database.equals(DB) ? "Orders" : "orders";
+      assertThat(spanner.execute(call("spanner_query", sql("SELECT COUNT(*) FROM " + table)), config(database),
+          secrets, TestCtx.of()).table().rows().get(0).get(0).asInt()).isPositive();
+    }
+  }
+
+  @Test
   void spannerItselfRefusesAChangeInTheReadOnlyTransactionOfAQuery() throws Exception {
     String db = "projects/" + PROJECT + "/instances/" + INSTANCE + "/databases/" + DB;
     String session = admin("POST", db + "/sessions", "{}", false).path("name").asString();
@@ -239,6 +250,56 @@ class SpannerEmulatorIT {
     assertThat(spanner.execute(call("spanner_query", sql("SELECT COUNT(*) FROM Orders")), config(DB), secrets,
         TestCtx.of()).table().rows().get(0).get(0).asLong()).isGreaterThanOrEqualTo(5);
     admin("DELETE", session, null, true);
+  }
+
+  /**
+   * The emulator takes {@code queryMode} PLAN and PROFILE but, as its README says, returns no real query plan: PLAN
+   * analyzes the query and answers with its columns, PROFILE runs it and counts its rows. So this covers the request,
+   * the read-only transaction, both dialects' parameters and the statistics; the plan summary is covered by fakes.
+   */
+  @Test
+  void explainPlansAQueryWithoutRunningItAndProfilesItsRun() throws Exception {
+    ToolResult plan = OutputSchemas.json("spanner_explain", spanner.execute(call("spanner_explain", "{\"sql\": "
+        + "\"SELECT CustomerId, Name FROM Customers WHERE CustomerId > @c ORDER BY CustomerId\", \"parameters\": "
+        + "[{\"name\": \"c\", \"type\": \"INT64\", \"value\": 0}]}"), config(DB), secrets, TestCtx.of()));
+    JsonNode p = plan.structuredContent();
+    assertThat(p.path("mode").asString()).isEqualTo("plan");
+    assertThat(p.path("dialect").asString()).isEqualTo("GoogleSQL");
+    assertThat(p.path("columns").toString()).isEqualTo("[{\"name\":\"CustomerId\",\"type\":\"INT64\"},{\"name\":"
+        + "\"Name\",\"type\":\"STRING\"}]");
+    assertThat(p.has("rowsReturned")).isFalse();
+    // The emulator's stand-in for a plan.
+    assertThat(p.path("operators")).extracting(o -> o.path("operator").asString()).containsExactly("No query plan");
+    assertThat(plan.content().getFirst().text()).startsWith("Plan of the query (GoogleSQL): nothing ran");
+
+    ToolResult profile = OutputSchemas.json("spanner_explain", spanner.execute(call("spanner_explain", "{\"sql\": "
+        + "\"SELECT CustomerId, Name FROM Customers ORDER BY CustomerId\", \"mode\": \"profile\"}"), config(DB),
+        secrets, TestCtx.of()));
+    JsonNode q = profile.structuredContent();
+    assertThat(q.path("rowsReturned").asLong()).isEqualTo(2);
+    assertThat(q.path("stats").path("rows_returned").asString()).isEqualTo("2");
+    assertThat(q.path("readTimestamp").asString()).isNotBlank();
+    assertThat(q.toString()).doesNotContain("Ada", "Lin");
+    assertThat(profile.content().getFirst().text()).contains("returned 2 rows, not shown");
+
+    // The tool never sends a change; Spanner would refuse one in the same transaction, plan alone or not.
+    assertThatThrownBy(() -> spanner.execute(call("spanner_explain", sql("DELETE FROM Orders WHERE true")),
+        config(DB), secrets, TestCtx.of())).hasMessageContaining("only plans one statement the gateway reads as a "
+        + "query");
+    String db = "projects/" + PROJECT + "/instances/" + INSTANCE + "/databases/" + DB;
+    String session = admin("POST", db + "/sessions", "{}", false).path("name").asString();
+    JsonNode refused = admin("POST", session + ":executeSql", "{\"sql\":\"DELETE FROM Orders WHERE true\","
+        + "\"queryMode\":\"PLAN\",\"transaction\":{\"singleUse\":{\"readOnly\":{\"strong\":true}}}}", true);
+    assertThat(refused.toString()).containsIgnoringCase("DML statements may not be performed");
+    admin("DELETE", session, null, true);
+
+    ToolResult pg = OutputSchemas.json("spanner_explain", spanner.execute(call("spanner_explain", "{\"sql\": "
+        + "\"SELECT id, amount FROM orders WHERE amount > $1\", \"parameters\": [{\"name\": \"p1\", \"type\": "
+        + "\"NUMERIC\", \"value\": \"10\"}], \"mode\": \"profile\"}"), config(PG), secrets, TestCtx.of()));
+    assertThat(pg.structuredContent().path("dialect").asString()).isEqualTo("PostgreSQL");
+    assertThat(pg.structuredContent().path("columns").toString()).isEqualTo("[{\"name\":\"id\",\"type\":\"bigint\"},"
+        + "{\"name\":\"amount\",\"type\":\"numeric\"}]");
+    assertThat(pg.structuredContent().path("rowsReturned").asLong()).isEqualTo(1);
   }
 
   @Test

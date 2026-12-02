@@ -9,7 +9,8 @@ import tools.jackson.databind.JsonNode;
 
 /**
  * The unified diff of one object: what is in the cluster against what the API server's dry run says will be there
- * after the apply, both as YAML ({@link ObjectNormalizer#forDiff}). The hunks are GNU {@code diff -u}'s — the tool
+ * after the apply (or, for a rollback, the pod template of the revision it goes back to), both as YAML
+ * ({@link ObjectNormalizer#forDiff}). The hunks are GNU {@code diff -u}'s — the tool
  * {@code kubectl diff} runs — three lines of context, changes closer than seven lines in one hunk, a range of one
  * line written without its count and an empty range by the line before it ({@code @@ -0,0 +1,4 @@}).
  *
@@ -25,12 +26,21 @@ record YamlDiff(List<String> lines, int added, int removed) {
    * @param after the dry run's answer
    */
   static YamlDiff of(String name, JsonNode live, JsonNode after) {
+    return of(name, "after apply", live, after);
+  }
+
+  /** @param label how the header names the new side: {@code after apply}, {@code revision 2} */
+  static YamlDiff of(String name, String label, JsonNode live, JsonNode after) {
     List<String> before = live == null ? List.of() : lines(ObjectNormalizer.forDiff(live));
     List<String> next = lines(ObjectNormalizer.forDiff(after));
-    return of(name, before, next);
+    return of(name, label, before, next);
   }
 
   static YamlDiff of(String name, List<String> before, List<String> next) {
+    return of(name, "after apply", before, next);
+  }
+
+  static YamlDiff of(String name, String label, List<String> before, List<String> next) {
     Patch<String> patch = DiffUtils.diff(before, next);
     List<AbstractDelta<String>> deltas = patch.getDeltas();
     if (deltas.isEmpty()) {
@@ -38,7 +48,7 @@ record YamlDiff(List<String> lines, int added, int removed) {
     }
     List<String> out = new ArrayList<>();
     out.add("--- " + name + " (live)");
-    out.add("+++ " + name + " (after apply)");
+    out.add("+++ " + name + " (" + label + ")");
     int added = 0;
     int removed = 0;
     int i = 0;

@@ -695,6 +695,9 @@ public class TunnelService implements DisposableBean {
       endpoints.setPublished(e.slug(), false);
     } else if (snapshot.get().blocked()) {
       stop(e.slug() + " was changed outside GateRook");
+    } else if (snapshot.get().holdsShared()) {
+      stop(e.slug() + " holds tools a teammate shared, and such an endpoint is never published");
+      endpoints.setPublished(e.slug(), false);
     }
   }
 
@@ -719,6 +722,10 @@ public class TunnelService implements DisposableBean {
     }
     if (!snapshot.enabled()) {
       return Optional.of(slug + " is disabled. Enable it first.");
+    }
+    if (snapshot.holdsShared()) {
+      return Optional.of(slug + " holds tools a teammate shared with you, and such an endpoint is never published "
+          + "through the tunnel: it would open their share to the internet.");
     }
     Now n = now;
     if (("on".equals(n.state()) || "starting".equals(n.state())) && !slug.equals(n.endpoint())) {

@@ -45,7 +45,7 @@ class PluginSupervisorPermitTest {
     Process process = mock(Process.class);
     when(process.isAlive()).thenReturn(true);
     when(process.descendants()).thenAnswer(invocation -> Stream.empty());
-    HostProcess host = new HostProcess("fixture@1.0.0", 1, process, core,
+    HostProcess host = new HostProcess("fixture@1.0.0", "fixture-hash", 1, process, core,
         new PluginLog(tmp.resolve("plugin.log"), Clock.systemUTC()), Instant.now());
     host.state(HostProcess.State.RUNNING);
     PluginSupervisor supervisor = new PluginSupervisor("fixture", null, Clock.systemUTC());
@@ -61,6 +61,60 @@ class PluginSupervisorPermitTest {
 
       assertThat(host.stuck()).as("calls the host answered, with an error").isZero();
       assertThat(host.state()).as("the host is kept").isEqualTo(HostProcess.State.RUNNING);
+    } finally {
+      core.close();
+      plugin.close();
+    }
+  }
+
+  @Test
+  void aClientsCancelReachesThePluginAndIsNoStuckCall() throws Exception {
+    MemoryPipe coreToHost = new MemoryPipe();
+    MemoryPipe hostToCore = new MemoryPipe();
+    java.util.concurrent.CountDownLatch cancelledThere = new java.util.concurrent.CountDownLatch(1);
+    JsonRpcPeer plugin = new JsonRpcPeer(coreToHost.in(), hostToCore.out(), (method, params, call) -> {
+      call.onCancel(cancelledThere::countDown);
+      try {
+        cancelledThere.await(10, java.util.concurrent.TimeUnit.SECONDS);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+      }
+      return GppJson.object();
+    }, JsonRpcPeer.Options.defaults().name("plugin").hostIds(true)).start();
+    JsonRpcPeer core = new JsonRpcPeer(hostToCore.in(), coreToHost.out(), (method, params, call) -> null,
+        JsonRpcPeer.Options.defaults().name("core")).start();
+    Process process = mock(Process.class);
+    when(process.isAlive()).thenReturn(true);
+    when(process.descendants()).thenAnswer(invocation -> Stream.empty());
+    HostProcess host = new HostProcess("fixture@1.0.0", "fixture-hash", 1, process, core,
+        new PluginLog(tmp.resolve("plugin.log"), Clock.systemUTC()), Instant.now());
+    host.state(HostProcess.State.RUNNING);
+    PluginSupervisor supervisor = new PluginSupervisor("fixture", null, Clock.systemUTC());
+    com.gaterook.connector.api.ExecContext ctx = mock(com.gaterook.connector.api.ExecContext.class);
+    java.util.concurrent.atomic.AtomicReference<Runnable> onCancel = new java.util.concurrent.atomic.AtomicReference<>();
+    org.mockito.Mockito.doAnswer(invocation -> {
+      onCancel.set(invocation.getArgument(0));
+      return null;
+    }).when(ctx).onCancel(any());
+    try {
+      try (PluginSupervisor.Permit permit = supervisor.new Permit(host)) {
+        host.enter();
+        JsonRpcPeer.Call<tools.jackson.databind.JsonNode> pending = host.request(Gpp.CONNECTOR_EXECUTE,
+            GppJson.object());
+        Thread.ofVirtual().start(() -> {
+          try {
+            Thread.sleep(200);
+          } catch (InterruptedException e) {
+            return;
+          }
+          onCancel.get().run();
+        });
+        assertThatThrownBy(() -> RemoteConnector.answer(permit, pending, Duration.ofSeconds(10), ctx))
+            .isInstanceOf(ConnectorException.class).hasMessageContaining("cancelled");
+      }
+      assertThat(cancelledThere.await(5, java.util.concurrent.TimeUnit.SECONDS)).as("$/cancel reached the plugin")
+          .isTrue();
+      assertThat(host.stuck()).as("a cancelled call is no stuck call").isZero();
     } finally {
       core.close();
       plugin.close();

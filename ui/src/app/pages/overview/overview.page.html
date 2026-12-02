@@ -23,7 +23,8 @@
           <svg lucideIcon="ellipsis" class="gw-icon"></svg>
         </button>
         <div class="gw-menu gw-menu--right gw-menu--wide" gwMenu #importMenu="gwMenu" id="overview-import-menu" role="menu" aria-label="Overview actions" hidden>
-          <a class="gw-menu__item" role="menuitem" tabindex="-1" routerLink="/connection-import">
+          <!-- The import keeps the map's scope: the connections it prepares are offered to the selected endpoint. -->
+          <a class="gw-menu__item" role="menuitem" tabindex="-1" routerLink="/connection-import" [queryParams]="{ endpoint: endpoint()?.slug }">
             <svg lucideIcon="lightbulb" class="gw-icon gw-menu__icon"></svg>
             <span class="gw-menu__label">Create connections with AI<span class="gw-menu__hint">Analyze a repository</span></span>
           </a>
@@ -106,34 +107,50 @@
       </div>
     </div>
   }
-  @if (state() === 'first-run') {
-    <div class="gw-alert gw-alert--info gw-alert--compact">
-      <svg lucideIcon="lightbulb" class="gw-icon gw-alert__icon"></svg>
-      <div class="gw-alert__content">
-        <p class="gw-alert__title">Connect your first service</p>
-        <p class="gw-alert__body">
-          Import connections from the actions menu, or add a service and choose which endpoint can use it.
-        </p>
-      </div>
-    </div>
-  }
+  <gw-overview-promotions (dismissed)="focusMap()" />
   <section class="gw-section" aria-labelledby="ov-map-title">
     <header class="gw-section__header">
       <h2 class="gw-section__title" id="ov-map-title" tabindex="-1" #mapTitle>Connection map</h2>
-      <p class="gw-section__description">From your services through GateRook to your AI apps. Select an endpoint to see what is shared.</p>
+      <p class="gw-section__description">From your services through GateRook to your AI apps. Select an endpoint to see what it shares.</p>
       <div class="gw-section__actions">
         <span class="gw-badge gw-badge--neutral"
           ><svg lucideIcon="monitor" class="gw-icon"></svg>On your computer</span
         >
       </div>
     </header>
+    <!-- The bands mark the next step themselves (Start here, Next step): this notice is left for what they can't say,
+         part of the map that didn't load and an endpoint that is paused or blocked. -->
+    @if (notice(); as n) {
+      <div class="gw-alert gw-alert--info gw-alert--compact" id="ov-notice">
+        <svg lucideIcon="info" class="gw-icon gw-alert__icon"></svg>
+        <div class="gw-alert__content">
+          <p class="gw-alert__title">{{ n.title }}</p>
+          <p class="gw-alert__body">{{ n.body }}</p>
+        </div>
+        @if (n.retry) {
+          <div class="gw-alert__actions">
+            <button
+              class="gw-btn gw-btn--sm"
+              type="button"
+              (click)="retry()"
+              [attr.aria-disabled]="data.refreshing() ? 'true' : null"
+            >
+              Try again
+            </button>
+          </div>
+        }
+      </div>
+    }
     <p class="gw-sr-only" id="ov-map-description">
-      Services are at the top, GateRook endpoints in the middle and AI apps at the bottom. Lines
-      show configured access for the selected endpoint, not live traffic. AI calls travel from the
-      app through the endpoint to a service. Each connection names its status.
+      Services are at the top, GateRook endpoints in the middle and AI apps at the bottom. Setup
+      follows that order. AI requests travel the other way, through GateRook's access rules. The
+      lines show configured access for the selected endpoint, not live traffic. Disconnected apps
+      have no line. Each node describes its state in text.
     </p>
+    <!-- The map stands on a gw-stage. Each band is a row: its copy (step, title, one line, the thing to add there)
+         beside its nodes, so the map is its own guide and the wires never cross text. -->
     <div
-      class="gw-card gw-setup-map gw-setup-map--network gw-setup-map--vertical"
+      class="gw-stage gw-setup-map gw-setup-map--network gw-setup-map--vertical"
       #network
       aria-describedby="ov-map-description"
       id="ov-network"
@@ -148,116 +165,165 @@
         [apps]="wireApps()"
         [activeNode]="activeNode()"
         [trace]="trace()"
+        [scope]="scope()"
       ></svg>
-      <section class="gw-setup-map__network-side gw-setup-map__network-side--services" aria-labelledby="ov-services-title">
-        <header class="gw-stack gw-stack--sm">
-          <h3 class="gw-text-overline gw-fg-muted" id="ov-services-title">Services</h3>
-          <div class="gw-toolbar">
-            <div class="gw-toolbar__start">
-              <p class="gw-text-caption gw-fg-muted" id="ov-services-scope">
-                @if (connections() === null || data.endpoints() === null) {
-                  Connection data unavailable
-                } @else if (endpoint(); as ep) {
-                  {{ query() || problemsOnly() ? filtered().length + ' of ' : ''
-                  }}{{ assigned().length }} services on {{ ep.slug }}
-                } @else {
-                  Choose an endpoint to inspect access
-                }
-              </p>
+      <section class="gw-setup-map__network-side" aria-labelledby="ov-services-title">
+        <header class="gw-setup-map__network-step">
+          <span class="gw-icon-tile gw-icon-tile--lg gw-icon-tile--brand gw-icon-tile--raised" aria-hidden="true"
+            ><svg lucideIcon="database" class="gw-icon gw-icon--lg"></svg
+          ></span>
+          <div class="gw-setup-map__network-step-text">
+            <p class="gw-text-overline gw-fg-brand">Step 1 · Choose what AI can use</p>
+            <div class="gw-setup-map__network-step-title">
+              <h3 class="gw-text-h2" id="ov-services-title">Services</h3>
+              @if (next() === 'services') {
+                <span class="gw-badge gw-badge--brand" data-map-next="services">Start here</span>
+              }
             </div>
-            <div class="gw-toolbar__end">
-              <button class="gw-btn gw-btn--sm" type="button" (click)="addService()">
-                <svg lucideIcon="plus" class="gw-icon gw-icon--sm"></svg>Add service
-              </button>
-            </div>
+            <p class="gw-text-small gw-fg-secondary">Databases, logs, clouds and MCP servers. Their credentials stay in GateRook.</p>
+          </div>
+          <div class="gw-setup-map__network-step-actions">
+            <button class="gw-btn gw-btn--sm" type="button" (click)="addService()">
+              <svg lucideIcon="plus" class="gw-icon gw-icon--sm"></svg>Add service
+            </button>
+            @if (existingCount(); as count) {
+              <a
+                class="gw-btn gw-btn--ghost gw-btn--sm"
+                id="ov-connect-existing"
+                routerLink="/connections"
+                [queryParams]="{ notConnectedTo: endpoint()?.slug }"
+                [attr.aria-label]="'Connect existing services to ' + endpoint()?.slug + ', ' + count + ' not connected yet'"
+                ><svg lucideIcon="link" class="gw-icon gw-icon--sm"></svg>Connect existing<span
+                  class="gw-counter"
+                  aria-hidden="true"
+                  >{{ count }}</span
+                ></a
+              >
+            }
           </div>
         </header>
-        <search aria-label="Find endpoint connections">
-          <div class="gw-search gw-search--sm">
-            <svg lucideIcon="search" class="gw-icon gw-search__icon"></svg
-            ><input
-              class="gw-search__input"
-              type="search"
-              id="ov-service-search"
-              placeholder="Find a connection"
-              aria-label="Find a connection"
-              aria-describedby="ov-services-scope"
+        <div class="gw-setup-map__network-native">
+          <div class="gw-setup-map__network-scope">
+            <search aria-label="Find endpoint connections">
+              <div class="gw-search gw-search--sm">
+                <svg lucideIcon="search" class="gw-icon gw-search__icon"></svg
+                ><input
+                  class="gw-search__input"
+                  type="search"
+                  id="ov-service-search"
+                  placeholder="Find a connection"
+                  aria-label="Find a connection"
+                  aria-describedby="ov-services-scope"
+                  aria-controls="ov-services"
+                  aria-keyshortcuts="/"
+                  autocomplete="off"
+                  [value]="query()"
+                  (input)="search($any($event.target).value)"
+                  [disabled]="connections() === null || !endpoint()"
+                /><button class="gw-search__clear" type="button" aria-label="Clear connection search">
+                  <svg lucideIcon="x" class="gw-icon gw-icon--sm"></svg></button
+                ><kbd class="gw-search__kbd" aria-hidden="true">/</kbd>
+              </div>
+            </search>
+            <p class="gw-text-caption gw-fg-muted">
+              <span id="ov-services-scope"
+                >@if (connections() === null || data.endpoints() === null) {Connection data unavailable} @else if (endpoint(); as ep) {{{
+                  query() || problemsOnly() ? filtered().length + ' of ' : ''
+                }}{{ assigned().length }} {{ assigned().length === 1 ? 'service' : 'services' }} on {{ ep.slug }}} @else {Start with an endpoint}</span
+              >
+              @if (endpoint()?.holdsShared) {· Calls to shared services run on the host.} @else {· A connection's switch applies to all endpoints.}
+            </p>
+            <!-- Kept in place while hidden, so the scope line keeps its place beside the search. -->
+            <button
+              class="gw-btn gw-btn--ghost gw-btn--sm"
+              type="button"
+              id="ov-show-services"
+              (click)="showAll()"
+              [hidden]="!foldable()"
+              [attr.aria-expanded]="expanded()"
               aria-controls="ov-services"
-              aria-keyshortcuts="/"
-              autocomplete="off"
-              [value]="query()"
-              (input)="search($any($event.target).value)"
-              [disabled]="connections() === null || !endpoint()"
-            /><button class="gw-search__clear" type="button" aria-label="Clear connection search">
-              <svg lucideIcon="x" class="gw-icon gw-icon--sm"></svg></button
-            ><kbd class="gw-search__kbd" aria-hidden="true">/</kbd>
+            >
+              {{ expanded() ? 'Show fewer' : 'Show all' }}
+            </button>
           </div>
-        </search>
-        @if (problemsOnly()) {
-          <div class="gw-alert gw-alert--danger gw-alert--compact">
-            <svg lucideIcon="unplug" class="gw-icon gw-alert__icon"></svg>
-            <div class="gw-alert__content">
-              <p class="gw-alert__title">Unreachable connections</p>
+          @if (problemsOnly()) {
+            <div class="gw-alert gw-alert--danger gw-alert--compact">
+              <svg lucideIcon="unplug" class="gw-icon gw-alert__icon"></svg>
+              <div class="gw-alert__content">
+                <p class="gw-alert__title">Unreachable connections</p>
+              </div>
+              <div class="gw-alert__actions">
+                <button class="gw-btn gw-btn--sm" type="button" (click)="clearFilters()">
+                  Show all
+                </button>
+              </div>
             </div>
-            <div class="gw-alert__actions">
-              <button class="gw-btn gw-btn--sm" type="button" (click)="clearFilters()">
-                Show all
-              </button>
-            </div>
-          </div>
-        }
-        <p class="gw-text-caption gw-fg-muted">Connection switches apply to all endpoints.</p>
-        <div class="gw-stack gw-stack--sm gw-setup-map__network-native">
+          }
           <ul
             class="gw-setup-map__network-grid"
             id="ov-services"
-            [attr.aria-label]="'Connections on ' + (endpoint()?.slug ?? 'no endpoint')"
+            [attr.aria-label]="endpoint() ? (problemsOnly() ? 'Unreachable services' : 'Services') + ' shared through ' + endpoint()!.slug : 'No services shared yet'"
           >
             @if (connections() === null) {
-              <li class="gw-card">
+              <li class="gw-card gw-card--muted">
                 <div class="gw-card__body gw-stack gw-stack--sm">
+                  <svg lucideIcon="unplug" class="gw-icon"></svg>
                   <p class="gw-text-small">Connections could not be loaded.</p>
-                  <button class="gw-btn gw-btn--sm" type="button" (click)="retry()">
-                    Retry connection
-                  </button>
+                  <p class="gw-text-caption gw-fg-muted">Your saved settings are unchanged.</p>
                 </div>
               </li>
             } @else if (empty()) {
+              <!-- An empty list says what is missing and offers the one thing that fills it. -->
               <li class="gw-card gw-card--dashed gw-setup-map__network-empty">
-                <div class="gw-card__body gw-stack gw-stack--sm">
-                  <p class="gw-text-small">
-                    {{
-                      query()
-                        ? 'No matching connections'
-                        : problemsOnly()
-                          ? 'No enabled unreachable connections'
-                          : endpoint()
-                            ? 'No services on this endpoint'
-                            : 'Create an endpoint to share services'
-                    }}
-                  </p>
-                  @if (query()) {
-                    <button
-                      class="gw-btn gw-btn--sm"
-                      type="button"
-                      gwSearchClear="#ov-service-search"
-                    >
-                      Clear search
-                    </button>
-                  } @else if (!problemsOnly() && data.endpoints() !== null) {
-                    <p class="gw-text-caption gw-fg-muted">
-                      Ask your AI app to analyze a repository and prepare connections for review.
-                    </p>
-                    <div>
-                      <a class="gw-btn gw-btn--primary gw-btn--sm" routerLink="/connection-import" [queryParams]="{ endpoint: endpoint()?.slug }">
-                        <svg lucideIcon="lightbulb" class="gw-icon"></svg>Import with AI
-                      </a>
+                @if (query()) {
+                  <div class="gw-empty gw-empty--compact">
+                    <span class="gw-empty__icon"><svg lucideIcon="search-x" class="gw-icon"></svg></span>
+                    <p class="gw-empty__title">No matching connections</p>
+                    <p class="gw-empty__text">Try a service name or connection name.</p>
+                    <div class="gw-empty__actions">
+                      <button class="gw-btn gw-btn--sm" type="button" gwSearchClear="#ov-service-search">
+                        Clear search
+                      </button>
                     </div>
-                  }
-                </div>
+                  </div>
+                } @else if (problemsOnly()) {
+                  <div class="gw-empty gw-empty--compact">
+                    <span class="gw-empty__icon"><svg lucideIcon="circle-check" class="gw-icon"></svg></span>
+                    <p class="gw-empty__title">No enabled unreachable connections</p>
+                  </div>
+                } @else if (endpoint()) {
+                  <div class="gw-empty gw-empty--compact">
+                    <span class="gw-empty__icon gw-icon-tile--brand"><svg lucideIcon="database" class="gw-icon"></svg></span>
+                    <p class="gw-empty__title">No services on this endpoint</p>
+                    <p class="gw-empty__text">Add a database, a log source, a cloud account or an MCP server. You decide what AI may do with it.</p>
+                    <div class="gw-empty__actions">
+                      <button class="gw-btn gw-btn--primary gw-btn--sm" type="button" (click)="addService()">
+                        <svg lucideIcon="plus" class="gw-icon gw-icon--sm"></svg>Add service
+                      </button>
+                    </div>
+                  </div>
+                } @else {
+                  <div class="gw-empty gw-empty--compact">
+                    <span class="gw-empty__icon gw-icon-tile--brand"><svg lucideIcon="waypoints" class="gw-icon"></svg></span>
+                    <p class="gw-empty__title">Create an endpoint to share services</p>
+                    <p class="gw-empty__text">An endpoint groups the services and rules you share with an AI app.</p>
+                    @if (data.endpoints() !== null) {
+                      <div class="gw-empty__actions">
+                        <button
+                          class="gw-btn gw-btn--primary gw-btn--sm"
+                          type="button"
+                          aria-haspopup="dialog"
+                          (click)="endpointCreate().open($any($event.currentTarget))"
+                        >
+                          <svg lucideIcon="plus" class="gw-icon gw-icon--sm"></svg>Add endpoint
+                        </button>
+                      </div>
+                    }
+                  </div>
+                }
               </li>
             }
-            @for (connection of shown(); track connection.name) {
+            @for (connection of shown(); track connection.nodeId) {
               <li>
                 <ng-container
                   [ngTemplateOutlet]="connectionRow"
@@ -266,62 +332,77 @@
               </li>
             }
           </ul>
-          @if (foldable()) {
-            <button
-              class="gw-btn gw-btn--ghost gw-btn--sm"
-              type="button"
-              (click)="showAll()"
-              [attr.aria-expanded]="expanded()"
-              aria-controls="ov-services"
-            >
-              {{ expanded() ? 'Show fewer' : 'Show all' }}
-            </button>
-          }
         </div>
       </section>
       <section class="gw-card gw-setup-map__network-hub" aria-labelledby="ov-gateway-title" data-map-hub>
         <div class="gw-setup-map__network-brand">
-          <h3 class="gw-logo gw-logo--lg" id="ov-gateway-title">
-            <img class="gw-logo__mark" src="assets/logo-mark.svg" alt="" /><span
-              class="gw-logo__name"
-              >GateRook</span
+          <!-- GateRook's name, then the seal of the OpenSSF Best Practices badge it holds, named by its tooltip. -->
+          <div class="gw-setup-map__network-identity">
+            <h3 class="gw-logo gw-logo--lg" id="ov-gateway-title">
+              <img class="gw-logo__mark" src="assets/logo-mark.svg" alt="" /><span
+                class="gw-logo__name"
+                >GateRook</span
+              >
+            </h3>
+            <span class="gw-tooltip gw-tooltip--bottom gw-tooltip--end"
+              ><a
+                class="gw-trust-badge gw-trust-badge--seal gw-trust-badge--raised"
+                href="https://www.bestpractices.dev/projects/17310"
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-labelledby="ov-trust-tip"
+                ><span class="gw-trust-badge__mark"><img src="assets/openssf/bestpracticesbadge.svg" width="64" height="64" alt="" /></span></a
+              ><span class="gw-tooltip__bubble" role="tooltip" id="ov-trust-tip"
+                >OpenSSF Best Practices: passing<span class="gw-sr-only"> (opens in your browser)</span></span
+              ></span
             >
-          </h3>
-          <span class="gw-tooltip gw-tooltip--start"
-            ><button
-              class="gw-btn gw-btn--ghost gw-btn--sm"
-              type="button"
-              [gwDialogOpen]="explain"
-              aria-describedby="ov-protection-tip"
+          </div>
+          <div class="gw-setup-map__network-step-text">
+            <p class="gw-text-overline gw-fg-brand">Step 2 · Set the boundaries</p>
+            <div class="gw-setup-map__network-step-title">
+              <h4 class="gw-text-h2" id="ov-endpoints-title">Endpoints</h4>
+              @if (next() === 'endpoints') {
+                <span class="gw-badge gw-badge--brand" data-map-next="endpoints">Start here</span>
+              }
+            </div>
+            <p class="gw-text-small gw-fg-secondary" id="ov-endpoint-help">One address with its own services and rules. Select one to see what it shares.</p>
+          </div>
+          <div class="gw-setup-map__network-step-actions">
+            <button class="gw-btn gw-btn--sm" type="button" aria-haspopup="dialog" (click)="endpointCreate().open($any($event.currentTarget))">
+              <svg lucideIcon="plus" class="gw-icon gw-icon--sm"></svg>Add endpoint
+            </button>
+            <span class="gw-tooltip gw-tooltip--start"
+              ><button
+                class="gw-btn gw-btn--ghost gw-btn--sm"
+                type="button"
+                [gwDialogOpen]="explain"
+                aria-describedby="ov-protection-tip"
+              >
+                <svg
+                  [lucideIcon]="
+                    mutationBlocked()
+                      ? 'shield-question'
+                      : endpoint() && !endpointOn()
+                        ? 'shield-minus'
+                        : 'shield-check'
+                  "
+                  class="gw-icon"
+                  [class.gw-fg-success]="!mutationBlocked() && (!endpoint() || endpointOn())"
+                ></svg
+                >{{ protection() }}</button
+              ><span class="gw-tooltip__bubble" role="tooltip" id="ov-protection-tip"
+                >Service credentials stay in GateRook. Each call follows your saved access rules and
+                is recorded in Activity. Protection does not mean a service is reachable.</span
+              ></span
             >
-              <svg
-                [lucideIcon]="
-                  mutationBlocked()
-                    ? 'shield-question'
-                    : endpoint() && !endpointOn()
-                      ? 'shield-minus'
-                      : 'shield-check'
-                "
-                class="gw-icon"
-                [class.gw-fg-success]="!mutationBlocked() && (!endpoint() || endpointOn())"
-              ></svg
-              >{{ protection() }}</button
-            ><span class="gw-tooltip__bubble" role="tooltip" id="ov-protection-tip"
-              >Service credentials stay in GateRook. Each call follows your saved access rules and
-              is recorded in Activity. Protection does not mean a service is reachable.</span
-            ></span
-          >
-          <p class="gw-text-caption gw-fg-secondary">Credentials stay local. Access checked.</p>
-          <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" aria-haspopup="dialog" (click)="endpointCreate().open($any($event.currentTarget))">
-            <svg lucideIcon="plus" class="gw-icon gw-icon--sm"></svg>Add endpoint
-          </button>
+            <p class="gw-sr-only">
+              {{ mutationBlocked() ? 'Reconnect to check protection status.' : 'Credentials stay local. Access checked.' }}
+            </p>
+          </div>
         </div>
-        <fieldset class="gw-setup-map__network-endpoints gw-field">
-          <legend class="gw-sr-only">Endpoints</legend>
-          <p class="gw-sr-only" id="ov-endpoint-help">
-            A separate set of services and permissions for each workflow.
-          </p>
-          <div class="gw-setup-map__network-grid">
+        <div class="gw-setup-map__network-endpoints">
+          <!-- A group, not a radiogroup: each choice sits beside its own access switch and health action. -->
+          <div class="gw-setup-map__network-grid" role="group" aria-labelledby="ov-endpoints-title">
             @for (ep of data.endpoints() ?? []; track ep.slug; let i = $index) {
               <div class="gw-setup-map__network-endpoint">
                 <label
@@ -334,7 +415,7 @@
                     [value]="ep.slug"
                     [checked]="endpoint()?.slug === ep.slug"
                     (click)="inspectEndpoint(ep.slug)"
-                    (change)="chooseEndpoint(ep.slug)"
+                    (change)="pickEndpoint(ep.slug)"
                     aria-controls="ov-detail"
                     [attr.aria-labelledby]="'ov-endpoint-' + i"
                     [attr.aria-describedby]="'ov-endpoint-meta-' + i + ' ov-endpoint-help'"
@@ -351,10 +432,10 @@
                   ><span class="gw-choice-card__title" [id]="'ov-endpoint-' + i"
                     ><span class="gw-mono gw-truncate" [title]="ep.slug">{{ ep.slug }}</span></span
                   ><span class="gw-choice-card__description"
-                    >{{ ep.connections.total }} services ·
+                    >{{ serviceCount(ep) }} {{ serviceCount(ep) === 1 ? 'service' : 'services' }} ·
                     {{ appCount(ep) ?? 'Unknown' }} apps</span
                   ><span class="gw-choice-card__meta" [id]="'ov-endpoint-meta-' + i"
-                    ><span [class]="'gw-env gw-env--sm gw-env--' + ep.env">{{ ep.env }}</span> ·
+                    >@if (ep.holdsShared) {<span class="gw-badge gw-badge--info gw-badge--sm">Shared with you</span> }<span [class]="'gw-env gw-env--sm gw-env--' + ep.env">{{ ep.env }}</span> ·
                     {{
                       ep.blockedReason
                         ? 'Access blocked'
@@ -367,14 +448,23 @@
                   ></label
                 >
                 <div class="gw-setup-map__network-endpoint-access">
-                  <span class="gw-text-caption gw-fg-secondary">Access</span>
-                  <gw-access-switch
-                    kind="endpoint"
-                    [name]="ep.slug"
-                    [enabled]="ep.status !== 'disabled'"
-                    [blocked]="mutationBlocked() ?? ep.blockedReason"
-                    (changed)="endpointChanged(ep.slug, $event)"
-                  />
+                  <div class="gw-toolbar__start">
+                    <span class="gw-text-caption gw-fg-secondary">Access</span>
+                    <gw-access-switch
+                      kind="endpoint"
+                      [name]="ep.slug"
+                      [enabled]="ep.status !== 'disabled'"
+                      [blocked]="mutationBlocked() ?? ep.blockedReason"
+                      (changed)="endpointChanged(ep.slug, $event)"
+                    />
+                  </div>
+                  <span class="gw-tooltip gw-tooltip--end">
+                    <a class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm" routerLink="/teams" [queryParams]="{ share: ep.slug }"
+                      [attr.aria-label]="'Share ' + ep.slug + ' with your team'" [attr.aria-describedby]="'ov-share-tip-' + i">
+                      <svg lucideIcon="share-2" class="gw-icon gw-icon--sm" aria-hidden="true"></svg>
+                    </a>
+                    <span class="gw-tooltip__bubble" role="tooltip" [id]="'ov-share-tip-' + i">Share this endpoint with your team.</span>
+                  </span>
                 </div>
                 @if (problemCount(ep); as count) {
                   <span class="gw-tooltip gw-tooltip--end gw-setup-map__network-health"
@@ -393,7 +483,7 @@
                     ><span class="gw-tooltip__bubble" role="tooltip" [id]="'ov-health-tip-' + i"
                       >{{ count }} enabled
                       {{ count === 1 ? 'connection is' : 'connections are' }} unreachable on
-                      {{ ep.slug }}. Show them above.</span
+                      {{ ep.slug }}. Show them in Services.</span
                     ></span
                   >
                 }
@@ -402,240 +492,292 @@
               <p class="gw-text-small gw-fg-muted">
                 {{
                   data.endpoints() === null
-                    ? 'Endpoints could not be loaded. Retry the connection.'
+                    ? 'Endpoints could not be loaded. Your saved settings are unchanged.'
                     : 'No endpoints yet. Add one to start sharing.'
                 }}
               </p>
-              @if (data.endpoints() === null) {
-                <button class="gw-btn gw-btn--sm" type="button" (click)="retry()">
-                  Retry connection
-                </button>
-              }
             }
           </div>
-        </fieldset>
+        </div>
+        <!-- The selected endpoint's address, where an AI app connects, whatever the card below inspects. -->
+        @if (endpoint(); as ep) {
+          <footer class="gw-setup-map__network-address" id="ov-address">
+            <p class="gw-text-caption gw-fg-muted" id="ov-address-label">Address for your AI apps</p>
+            <div class="gw-copy-field" role="group" aria-labelledby="ov-address-label">
+              <code class="gw-copy-field__value" id="ov-endpoint-url" [attr.title]="ep.url">{{ ep.url }}</code
+              ><button class="gw-btn gw-btn--sm gw-copy-field__button" type="button" [gwCopy]="ep.url">
+                <span class="gw-copy-field__copy"
+                  ><svg lucideIcon="copy" class="gw-icon gw-icon--sm"></svg
+                  ><span class="gw-sr-only">Copy endpoint URL</span></span
+                ><span class="gw-copy-field__copied"
+                  ><svg lucideIcon="check" class="gw-icon gw-icon--sm"></svg
+                  ><span class="gw-sr-only">Copied</span></span
+                >
+              </button>
+            </div>
+            <a class="gw-btn gw-btn--ghost gw-btn--sm" id="ov-endpoint-manage" [routerLink]="['/endpoints', ep.slug]"
+              >Tools and rules<svg lucideIcon="arrow-up-right" class="gw-icon gw-icon--sm"></svg
+            ></a>
+          </footer>
+        }
       </section>
       <section class="gw-setup-map__network-side gw-setup-map__network-side--apps" aria-labelledby="ov-apps-title">
-        <header class="gw-toolbar">
-          <div class="gw-toolbar__start">
-            <div class="gw-stack gw-stack--sm">
-              <h3 class="gw-text-overline gw-fg-muted" id="ov-apps-title">AI apps</h3>
-              <p class="gw-text-caption gw-fg-muted">
-                {{
-                  endpoint()
-                    ? 'Access through ' + endpoint()!.slug
-                    : 'Choose an endpoint to connect an app'
-                }}
-              </p>
+        <header class="gw-setup-map__network-step">
+          <span class="gw-icon-tile gw-icon-tile--lg gw-icon-tile--brand gw-icon-tile--raised" aria-hidden="true"
+            ><svg lucideIcon="app-window" class="gw-icon gw-icon--lg"></svg
+          ></span>
+          <div class="gw-setup-map__network-step-text">
+            <p class="gw-text-overline gw-fg-brand">Step 3 · Use it in your AI app</p>
+            <div class="gw-setup-map__network-step-title">
+              <h3 class="gw-text-h2" id="ov-apps-title">AI apps</h3>
+              @if (next() === 'apps') {
+                <span class="gw-badge gw-badge--brand" data-map-next="apps">Next step</span>
+              }
             </div>
+            <p class="gw-text-small gw-fg-secondary">
+              <span id="ov-apps-scope">{{
+                endpoint() ? 'Access through ' + endpoint()!.slug : 'Connect an app after adding a service'
+              }}</span
+              >. Disconnected apps have no access.
+            </p>
           </div>
-          <div class="gw-toolbar__end">
+          <div class="gw-setup-map__network-step-actions">
             <a class="gw-btn gw-btn--sm" routerLink="/clients" [queryParams]="{ endpoint: endpoint()?.slug }">
               <svg lucideIcon="plus" class="gw-icon gw-icon--sm"></svg>Connect an AI app
             </a>
           </div>
         </header>
-        <ul class="gw-setup-map__network-grid" aria-label="AI app access">
-          @for (app of apps() ?? []; track app.client) {
-            <li
-              class="gw-card gw-setup-map__network-app"
-              [attr.data-map-app]="app.client"
-              [attr.data-selected]="selectedNode() === 'app:' + app.client"
-            >
-              <button
-                class="gw-card--interactive gw-setup-map__network-node"
-                type="button"
-                (click)="inspect('app:' + app.client)"
-                (pointerenter)="hoverNode.set('app:' + app.client)"
-                (pointerleave)="hoverNode.set(null)"
-                (focus)="hoverNode.set('app:' + app.client)"
-                (blur)="hoverNode.set(null)"
-                [attr.aria-pressed]="selectedNode() === 'app:' + app.client"
-                aria-controls="ov-detail"
-              >
-                <span [class]="'gw-client-mark gw-client-mark--' + app.tone" aria-hidden="true">{{
-                  app.mark
-                }}</span
-                ><span class="gw-setup-map__network-label"
-                  >@if (app.reinstall) {<span
-                      class="gw-setup-map__network-meta"
-                      ><strong class="gw-text-h3">{{ app.name }}</strong
-                      ><span class="gw-badge gw-badge--warning gw-badge--sm"
-                        ><svg lucideIcon="triangle-alert" class="gw-icon"></svg>Needs reinstall</span
-                      ></span
-                    >} @else {<strong class="gw-text-h3">{{ app.name }}</strong>}<span
-                    [class]="'gw-status gw-status--' + app.state.tone"
-                    ><span class="gw-status__dot" aria-hidden="true"></span
-                    ><span class="gw-status__label">{{ app.state.label }}</span></span
-                  ></span
-                >
-              </button>
-              <div class="gw-setup-map__network-actions">
-                <span class="gw-tooltip gw-tooltip--end"
-                  ><a
-                    class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-setup-map__network-settings"
-                    routerLink="/clients"
-                    [queryParams]="{ endpoint: endpoint()?.slug }"
-                    [fragment]="app.fragment"
-                    [attr.aria-label]="'Open settings for ' + app.name"
-                    [attr.aria-describedby]="'ov-app-settings-tip-' + app.client"
-                    ><svg lucideIcon="settings" class="gw-icon gw-icon--sm" aria-hidden="true"></svg></a
-                  ><span class="gw-tooltip__bubble" role="tooltip" [id]="'ov-app-settings-tip-' + app.client"
-                    >Open AI app settings</span
-                  ></span
-                >
-                @if (app.action === 'connect') {
-                  <a
-                    class="gw-btn gw-btn--sm"
-                    routerLink="/clients"
-                    [queryParams]="{ endpoint: endpoint()?.slug, connect: app.client }"
-                    [fragment]="app.fragment"
-                    [attr.aria-label]="'Connect ' + app.name"
-                    [attr.aria-disabled]="mutationBlocked() || app.actionReason ? 'true' : null"
-                    [title]="mutationBlocked() ?? app.actionReason ?? 'Review endpoint access'"
-                    >Connect</a
-                  >
-                } @else if (app.action === 'manage') {
-                  <a
-                    class="gw-btn gw-btn--sm"
-                    routerLink="/clients"
-                    [queryParams]="{ endpoint: endpoint()?.slug }"
-                    [fragment]="app.fragment"
-                    [attr.aria-label]="'Manage setup for ' + app.name"
-                    >{{ app.state.label === 'Needs repair' ? 'Repair' : 'Manage' }}</a
-                  >
-                }
-              </div>
-            </li>
-          } @empty {
-            <li class="gw-card">
-              <div class="gw-card__body gw-stack gw-stack--sm">
-                <p class="gw-text-small">
-                  {{
-                    apps() === null
-                      ? 'AI app status is unavailable.'
-                      : 'No AI apps found on this computer.'
-                  }}
-                </p>
-                <a class="gw-btn gw-btn--sm" routerLink="/clients">Open AI apps</a>
-              </div>
-            </li>
+        <!-- The apps connected to the selected endpoint, then the rest, each list under its heading. With no AI app
+             connected, the note leads the apps while none is set up for the endpoint and follows them while an app's
+             setup is only prepared, so the dashed line to that app never runs under it. -->
+        <div class="gw-stack" id="ov-apps">
+          @if (connectApp(); as c) {
+            @if (c.lead) {
+              <ng-container [ngTemplateOutlet]="connectAppNote" [ngTemplateOutletContext]="{ $implicit: c }" />
+            }
           }
-        </ul>
-        <p class="gw-text-caption gw-fg-muted">Disconnected apps have no access.</p>
+          @for (group of appGroups(); track group.key) {
+            <div class="gw-stack gw-stack--sm">
+              @if (group.title) {
+                <h4 class="gw-text-overline gw-fg-muted" [id]="'ov-apps-' + group.key">{{ group.title }}</h4>
+              }
+              <ul
+                class="gw-setup-map__network-grid"
+                [attr.aria-labelledby]="group.title ? 'ov-apps-' + group.key : null"
+                [attr.aria-label]="group.title ? null : endpoint() ? 'AI app access through ' + endpoint()!.slug : 'AI apps you can connect'"
+              >
+                @for (app of group.apps; track app.client) {
+                  <li
+                    class="gw-card gw-setup-map__network-app"
+                    [attr.data-map-app]="app.client"
+                    [attr.data-selected]="selectedNode() === 'app:' + app.client"
+                  >
+                    <button
+                      class="gw-card--interactive gw-setup-map__network-node"
+                      type="button"
+                      (click)="inspect('app:' + app.client)"
+                      (pointerenter)="hoverNode.set('app:' + app.client)"
+                      (pointerleave)="hoverNode.set(null)"
+                      (focus)="hoverNode.set('app:' + app.client)"
+                      (blur)="hoverNode.set(null)"
+                      [attr.aria-pressed]="selectedNode() === 'app:' + app.client"
+                      aria-controls="ov-detail"
+                    >
+                      <span [class]="'gw-client-mark gw-client-mark--' + app.tone" aria-hidden="true">{{
+                        app.mark
+                      }}</span
+                      ><span class="gw-setup-map__network-label"
+                        >@if (app.reinstall) {<span
+                            class="gw-setup-map__network-meta"
+                            ><strong class="gw-text-h3">{{ app.name }}</strong
+                            ><span class="gw-badge gw-badge--warning gw-badge--sm"
+                              ><svg lucideIcon="triangle-alert" class="gw-icon"></svg>Needs reinstall</span
+                            ></span
+                          >} @else {<strong class="gw-text-h3">{{ app.name }}</strong>}<span
+                          [class]="'gw-status gw-status--' + app.state.tone"
+                          ><span class="gw-status__dot" aria-hidden="true"></span
+                          ><span class="gw-status__label">{{ app.state.label }}</span></span
+                        ></span
+                      >
+                    </button>
+                    <div class="gw-setup-map__network-actions">
+                      <span class="gw-tooltip gw-tooltip--end"
+                        ><a
+                          class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-setup-map__network-settings"
+                          routerLink="/clients"
+                          [queryParams]="{ endpoint: endpoint()?.slug }"
+                          [fragment]="app.fragment"
+                          [attr.aria-label]="'Open settings for ' + app.name"
+                          [attr.aria-describedby]="'ov-app-settings-tip-' + app.client"
+                          ><svg lucideIcon="settings" class="gw-icon gw-icon--sm" aria-hidden="true"></svg></a
+                        ><span class="gw-tooltip__bubble" role="tooltip" [id]="'ov-app-settings-tip-' + app.client"
+                          >Open AI app settings</span
+                        ></span
+                      >
+                      @if (app.action === 'connect') {
+                        <a
+                          class="gw-btn gw-btn--sm"
+                          [class.gw-btn--primary]="!!connectApp()"
+                          routerLink="/clients"
+                          [queryParams]="{ endpoint: endpoint()?.slug, connect: app.client }"
+                          [fragment]="app.fragment"
+                          [attr.aria-label]="'Connect ' + app.name"
+                          [attr.aria-disabled]="mutationBlocked() || app.actionReason ? 'true' : null"
+                          [title]="mutationBlocked() ?? app.actionReason ?? 'Review endpoint access'"
+                          >Connect</a
+                        >
+                      } @else if (app.action === 'manage') {
+                        <a
+                          class="gw-btn gw-btn--sm"
+                          routerLink="/clients"
+                          [queryParams]="{ endpoint: endpoint()?.slug }"
+                          [fragment]="app.fragment"
+                          [attr.aria-label]="'Manage setup for ' + app.name"
+                          >{{ app.state.label === 'Needs repair' ? 'Repair' : 'Manage' }}</a
+                        >
+                      }
+                    </div>
+                  </li>
+                }
+              </ul>
+            </div>
+          } @empty {
+            <ul class="gw-setup-map__network-grid" [attr.aria-label]="endpoint() ? 'AI app access through ' + endpoint()!.slug : 'AI apps you can connect'">
+              <li class="gw-card gw-card--muted">
+                <div class="gw-card__body gw-stack gw-stack--sm">
+                  <p class="gw-text-small">
+                    {{
+                      apps() === null
+                        ? 'AI app status is unavailable.'
+                        : 'No AI apps found on this computer.'
+                    }}
+                  </p>
+                  <div><a class="gw-btn gw-btn--sm" routerLink="/clients">Open AI apps</a></div>
+                </div>
+              </li>
+            </ul>
+          }
+          @if (connectApp(); as c) {
+            @if (!c.lead) {
+              <ng-container [ngTemplateOutlet]="connectAppNote" [ngTemplateOutletContext]="{ $implicit: c }" />
+            }
+          }
+        </div>
       </section>
     </div>
     <div class="gw-toolbar">
       <div class="gw-toolbar__start">
-        <p class="gw-text-caption gw-fg-muted">Select a node to highlight its access path.</p>
+        <p class="gw-text-caption gw-fg-muted">
+          <svg lucideIcon="arrow-up-down" class="gw-icon gw-icon--sm"></svg> Select a node to highlight its access path.
+          Requests travel from an AI app through GateRook to a service.
+        </p>
       </div>
       <div class="gw-toolbar__end">
         <p class="gw-text-caption gw-fg-muted">Lines show configured access, not live traffic.</p>
       </div>
     </div>
   </section>
+  <!-- Inspects the selection: its mark and name, the example path, its own calls and its settings. -->
   <section class="gw-card" id="ov-detail" aria-labelledby="ov-detail-title">
-    <div class="gw-card__body gw-stack gw-stack--sm">
-      <div class="gw-toolbar">
-        <div class="gw-toolbar__start">
-          <h2 class="gw-text-h2" id="ov-detail-title">{{ detailTitle() }}</h2>
-        </div>
-        <div class="gw-toolbar__end">
-          <span class="gw-tooltip gw-tooltip--end"
-            ><button
-              class="gw-btn gw-btn--sm"
-              type="button"
-              id="ov-show-path"
-              (click)="showPath()"
-              [attr.aria-disabled]="traceReason() ? 'true' : null"
-              [attr.aria-expanded]="requestPath() ? 'true' : 'false'"
-              aria-controls="ov-request-path"
-              aria-describedby="ov-trace-reason"
-            >
-              <svg lucideIcon="route" class="gw-icon gw-icon--sm"></svg>{{ requestPath() ? 'Replay path' : 'Show path' }}</button
-            ><span class="gw-tooltip__bubble" role="tooltip" id="ov-trace-reason">{{
-              traceReason() ?? 'Show an example of how a request travels. No request is sent.'
-            }}</span></span
-          >
+    <header class="gw-card__header">
+      <div class="gw-setup-map__network-inspect">
+        <span id="ov-detail-mark" aria-hidden="true">
           @if (detailConnection(); as c) {
-            <a
-              class="gw-btn gw-btn--ghost gw-btn--sm"
-              [routerLink]="c.route"
-              [fragment]="c.fragment ?? undefined"
-              >Manage service<svg lucideIcon="arrow-up-right" class="gw-icon gw-icon--sm"></svg
-            ></a>
+            <ng-container [ngTemplateOutlet]="serviceMark" [ngTemplateOutletContext]="{ $implicit: c }" />
           } @else if (detailApp(); as app) {
-            <a
-              class="gw-btn gw-btn--ghost gw-btn--sm"
-              routerLink="/clients"
-              [fragment]="app.fragment"
-              >Manage app</a
-            >
+            <span [class]="'gw-client-mark gw-client-mark--' + app.tone">{{ app.mark }}</span>
           } @else {
-            <a
-              class="gw-btn gw-btn--ghost gw-btn--sm"
-              [routerLink]="endpoint() ? ['/endpoints', endpoint()!.slug] : ['/endpoints']"
-              >Manage access</a
-            >
+            <span class="gw-icon-tile gw-icon-tile--lg gw-icon-tile--brand"
+              ><svg lucideIcon="waypoints" class="gw-icon gw-icon--lg"></svg
+            ></span>
           }
+        </span>
+        <div class="gw-card__heading">
+          <h2 class="gw-card__title" id="ov-detail-title">{{ detailTitle() }}</h2>
+          <p class="gw-card__description" id="ov-detail-description">{{ detailDescription() }}</p>
         </div>
       </div>
-      <p class="gw-text-small gw-fg-muted">{{ detailDescription() }}</p>
-      <p class="gw-text-small">{{ detailRules() }}</p>
-      @if (detailConnection()?.unreachable) {
-        <button
-          class="gw-btn gw-btn--sm"
-          type="button"
-          (click)="testAgain(detailConnection()!.name)"
-          [attr.aria-disabled]="
-            mutationBlocked() || testing().includes(detailConnection()!.name) ? 'true' : null
-          "
-          [attr.aria-busy]="testing().includes(detailConnection()!.name) ? 'true' : null"
+      <div class="gw-card__actions">
+        <span class="gw-tooltip gw-tooltip--end"
+          ><button
+            class="gw-btn gw-btn--sm"
+            type="button"
+            id="ov-show-path"
+            (click)="showPath()"
+            [attr.aria-disabled]="traceReason() ? 'true' : null"
+            [attr.aria-expanded]="requestPath() ? 'true' : 'false'"
+            aria-controls="ov-request-path"
+            aria-describedby="ov-trace-reason"
+          >
+            <svg lucideIcon="route" class="gw-icon gw-icon--sm"></svg>{{ requestPath() ? 'Replay path' : 'Show path' }}</button
+          ><span class="gw-tooltip__bubble" role="tooltip" id="ov-trace-reason">{{
+            traceReason() ?? 'Show an example of how a request travels. No request is sent.'
+          }}</span></span
         >
-          @if (testing().includes(detailConnection()!.name)) {
-            <span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>
-          }
-          Test connection again
-        </button>
+        @if (detailActivity(); as activity) {
+          <a class="gw-btn gw-btn--ghost gw-btn--sm" id="ov-activity" routerLink="/activity" [queryParams]="activity"
+            ><svg lucideIcon="activity" class="gw-icon gw-icon--sm"></svg>View activity</a
+          >
+        }
+        @if (detailConnection(); as c) {
+          <a
+            class="gw-btn gw-btn--ghost gw-btn--sm"
+            id="ov-manage"
+            [routerLink]="c.route"
+            [fragment]="c.fragment ?? undefined"
+            >{{ c.sharedService ? 'View shared connection' : c.mcp ? 'Manage server' : 'Edit connection' }}<svg lucideIcon="arrow-up-right" class="gw-icon gw-icon--sm"></svg
+          ></a>
+        } @else if (detailApp(); as app) {
+          <a
+            class="gw-btn gw-btn--ghost gw-btn--sm"
+            id="ov-manage"
+            routerLink="/clients"
+            [fragment]="app.fragment"
+            >Manage app<svg lucideIcon="arrow-up-right" class="gw-icon gw-icon--sm"></svg
+          ></a>
+        } @else {
+          <a
+            class="gw-btn gw-btn--ghost gw-btn--sm"
+            id="ov-manage"
+            [routerLink]="endpoint() ? ['/endpoints', endpoint()!.slug] : ['/endpoints']"
+            >Manage access<svg lucideIcon="arrow-up-right" class="gw-icon gw-icon--sm"></svg
+          ></a>
+        }
+      </div>
+    </header>
+    <div class="gw-card__body gw-stack gw-stack--sm">
+      <p class="gw-text-small" id="ov-detail-rules">{{ detailRules() }}</p>
+      @if (detailConnection()?.sharedService) {
+        <button class="gw-btn gw-btn--sm" type="button" (click)="refreshHostStatus()">Refresh host status</button>
+      } @else if (detailConnection()?.unreachable) {
+        <div>
+          <button
+            class="gw-btn gw-btn--sm"
+            type="button"
+            (click)="testAgain(detailConnection()!.row.name)"
+            [attr.aria-disabled]="
+              mutationBlocked() || testing().includes(detailConnection()!.row.name) ? 'true' : null
+            "
+            [attr.aria-busy]="testing().includes(detailConnection()!.row.name) ? 'true' : null"
+          >
+            @if (testing().includes(detailConnection()!.row.name)) {
+              <span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>
+            }
+            Test connection again
+          </button>
+        </div>
       }
       @if (detailConnection(); as connection) {
         @if (endpoint(); as ep) {
-          <gw-overview-connection-tools
-            [connection]="connection.row"
-            [endpoint]="ep"
-            [blocked]="mutationBlocked()"
-            (changed)="data.refresh()"
-          />
-        }
-      } @else if (!detailApp() && endpoint(); as ep) {
-        <div class="gw-toolbar">
-          <div class="gw-toolbar__start">
-            <div class="gw-copy-field">
-              <code class="gw-copy-field__value">{{ ep.url }}</code
-              ><button
-                class="gw-btn gw-btn--icon gw-btn--sm"
-                type="button"
-                [gwCopy]="ep.url"
-                [attr.aria-label]="'Copy endpoint ' + ep.slug + ' URL'"
-              >
-                <svg lucideIcon="copy" class="gw-icon gw-btn__copy"></svg
-                ><svg lucideIcon="check" class="gw-icon gw-btn__copied"></svg>
-              </button>
-            </div>
-          </div>
-          <div class="gw-toolbar__end">
-            <gw-access-switch
-              kind="endpoint"
-              [name]="ep.slug"
-              [enabled]="ep.status === 'running'"
-              [blocked]="mutationBlocked() ?? ep.blockedReason"
-              (changed)="endpointChanged(ep.slug, $event)"
+          @if (!connection.sharedService) {
+            <gw-overview-connection-tools
+              [connection]="connection.row"
+              [endpoint]="ep"
+              [blocked]="mutationBlocked()"
+              (changed)="data.refresh()"
             />
-          </div>
-        </div>
-        <p class="gw-text-caption gw-fg-muted">
-          Pausing an endpoint keeps its settings and does not affect other endpoints.
-        </p>
+          }
+        }
       }
       @if (requestPath(); as path) {
         <gw-overview-request-path [app]="path.app" [service]="path.service" [endpoint]="path.endpoint"
@@ -650,8 +792,8 @@
 } @else if (slow()) {
   <section class="gw-section" aria-busy="true" aria-label="Loading connection map">
     <h2 class="gw-sr-only">Loading connections</h2>
-    <div class="gw-card">
-      <div class="gw-card__body gw-stack">
+    <div class="gw-stage">
+      <div class="gw-stack">
         <span class="gw-skeleton gw-skeleton--text"></span
         ><span class="gw-skeleton gw-skeleton--text"></span
         ><span class="gw-skeleton gw-skeleton--text"></span>
@@ -667,19 +809,19 @@
       'gw-card gw-setup-map__network-service' +
       (c.unreachable ? ' gw-card--invalid' : !c.effectiveOn ? ' gw-card--muted' : '')
     "
-    [attr.data-map-service]="c.assigned ? c.name : null"
-    [attr.data-selected]="c.assigned ? selectedNode() === 'service:' + c.name : null"
+    [attr.data-map-service]="c.assigned ? c.nodeId : null"
+    [attr.data-selected]="c.assigned ? selectedNode() === 'service:' + c.nodeId : null"
   >
     @if (c.assigned) {
       <button
         class="gw-card--interactive gw-setup-map__network-node"
         type="button"
-        (click)="inspect('service:' + c.name)"
-        (pointerenter)="hoverNode.set('service:' + c.name)"
+        (click)="inspect('service:' + c.nodeId)"
+        (pointerenter)="hoverNode.set('service:' + c.nodeId)"
         (pointerleave)="hoverNode.set(null)"
-        (focus)="hoverNode.set('service:' + c.name)"
+        (focus)="hoverNode.set('service:' + c.nodeId)"
         (blur)="hoverNode.set(null)"
-        [attr.aria-pressed]="selectedNode() === 'service:' + c.name"
+        [attr.aria-pressed]="selectedNode() === 'service:' + c.nodeId"
         aria-controls="ov-detail"
       >
         <ng-container [ngTemplateOutlet]="serviceLabel" [ngTemplateOutletContext]="{ $implicit: c }" />
@@ -689,77 +831,88 @@
         <ng-container [ngTemplateOutlet]="serviceLabel" [ngTemplateOutletContext]="{ $implicit: c }" />
       </div>
     }
-    <div class="gw-setup-map__network-actions">
-      <span class="gw-tooltip gw-tooltip--end">
-        <a
-          class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-setup-map__network-settings"
-          [routerLink]="['/connections', c.name]"
-          [attr.aria-label]="'Open settings for ' + c.name"
-          [attr.aria-describedby]="'ov-settings-tip-' + c.name"
-        ><svg lucideIcon="settings" class="gw-icon gw-icon--sm" aria-hidden="true"></svg></a>
-        <span class="gw-tooltip__bubble" role="tooltip" [id]="'ov-settings-tip-' + c.name">Open connection settings</span>
-      </span>
-      @if (c.assigned) {
-        <div class="gw-setup-map__network-toggle">
-          <gw-access-switch
-            kind="connection"
-            [name]="c.name"
-            [enabled]="c.enabled"
-            [compact]="true"
-            [blocked]="mutationBlocked() ?? c.blockedReason"
-            [pausedByEndpoint]="endpointOn() ? null : (endpoint()?.slug ?? null)"
-            (changed)="connectionChanged(c.name, $event)"
-          /><span class="gw-text-caption gw-fg-muted" aria-hidden="true">{{
-            c.enabled ? 'On' : 'Off'
-          }}</span>
-        </div>
-      } @else {
-        <button
-          class="gw-btn gw-btn--sm"
-          type="button"
-          (click)="connectService(c, $event)"
-          [attr.aria-label]="'Connect ' + c.name + ' to endpoint ' + endpoint()?.slug"
-          [attr.aria-disabled]="!endpoint() || mutationBlocked() ? 'true' : null"
-          [title]="
-            mutationBlocked() ??
-            (!endpoint() ? 'Create an endpoint first.' : 'Review tool access before connecting.')
-          "
-        >
-          Connect
-        </button>
-      }
+    @if (!c.sharedService) {
+      <div class="gw-setup-map__network-actions">
+        <span class="gw-tooltip gw-tooltip--end">
+          <a
+            class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-setup-map__network-settings"
+            [routerLink]="['/connections', c.name]"
+            [attr.aria-label]="'Open settings for ' + c.name"
+            [attr.aria-describedby]="'ov-settings-tip-' + c.name"
+          ><svg lucideIcon="settings" class="gw-icon gw-icon--sm" aria-hidden="true"></svg></a>
+          <span class="gw-tooltip__bubble" role="tooltip" [id]="'ov-settings-tip-' + c.name">Open connection settings</span>
+        </span>
+        @if (c.assigned) {
+          <div class="gw-setup-map__network-toggle">
+            <gw-access-switch
+              kind="connection"
+              [name]="c.name"
+              [enabled]="c.enabled"
+              [compact]="true"
+              [blocked]="mutationBlocked() ?? c.blockedReason"
+              [pausedByEndpoint]="endpointOn() ? null : (endpoint()?.slug ?? null)"
+              (changed)="connectionChanged(c.name, $event)"
+            /><span class="gw-text-caption gw-fg-muted" aria-hidden="true">{{
+              c.enabled ? 'On' : 'Off'
+            }}</span>
+          </div>
+        } @else {
+          <button
+            class="gw-btn gw-btn--sm"
+            type="button"
+            (click)="connectService(c, $event)"
+            [attr.aria-label]="'Connect ' + c.name + ' to endpoint ' + endpoint()?.slug"
+            [attr.aria-disabled]="!endpoint() || mutationBlocked() ? 'true' : null"
+            [title]="
+              mutationBlocked() ??
+              (!endpoint() ? 'Create an endpoint first.' : 'Review tool access before connecting.')
+            "
+          >
+            Connect
+          </button>
+        }
+      </div>
+    }
+  </div>
+</ng-template>
+
+<!-- Until an AI app is connected to the endpoint, nothing reaches its services through it. One compact line: the apps'
+     Connect buttons below are the way on. -->
+<ng-template #connectAppNote let-c>
+  <div class="gw-alert gw-alert--brand gw-alert--compact" id="ov-connect-app">
+    <svg lucideIcon="lightbulb" class="gw-icon gw-alert__icon"></svg>
+    <div class="gw-alert__content">
+      <p class="gw-alert__title">Connect an AI app to use {{ c.slug }}</p>
+      <p class="gw-alert__body">{{ c.text }}</p>
     </div>
   </div>
 </ng-template>
 
-<ng-template #serviceLabel let-c>
+<!-- A vendor's own mark on its plate where one is agreed; the type's icon otherwise. -->
+<ng-template #serviceMark let-c>
   @if (mark(c); as logo) {
-    <img
-      class="gw-setup-map__network-mark"
-      [src]="'assets/integrations/' + logo + '.svg'"
-      alt=""
-    />
+    <span class="gw-icon-tile gw-icon-tile--lg gw-icon-tile--mark" aria-hidden="true"
+      ><img [src]="'assets/integrations/' + logo + '.svg'" alt=""
+    /></span>
   } @else {
-    <span class="gw-icon-tile gw-icon-tile--neutral"
-      ><svg [lucideIcon]="c.icon" class="gw-icon"></svg
+    <span class="gw-icon-tile gw-icon-tile--lg gw-icon-tile--neutral" aria-hidden="true"
+      ><svg [lucideIcon]="c.icon" class="gw-icon gw-icon--lg"></svg
     ></span>
   }
+</ng-template>
+
+<!-- The connection's name with its environment marker, then its type and tool count, then its state. -->
+<ng-template #serviceLabel let-c>
+  <ng-container [ngTemplateOutlet]="serviceMark" [ngTemplateOutletContext]="{ $implicit: c }" />
   <span class="gw-setup-map__network-label"
-    ><span class="gw-setup-map__network-meta"
+    ><span class="gw-setup-map__network-name"
       ><strong class="gw-text-h3 gw-truncate" [title]="c.name">{{ c.name }}</strong
       ><span class="gw-sr-only">environment</span
       ><span [class]="'gw-env gw-env--sm gw-env--' + c.row.env">{{ c.row.env }}</span></span
-    ><span class="gw-setup-map__network-meta"
-      ><span class="gw-text-caption gw-fg-muted gw-truncate">{{ c.typeLabel }}</span
-      >
-      @let tools = data.connectionToolCount(endpoint()?.slug ?? null, c.name);
-      @if (tools !== null) {
-        <span class="gw-badge gw-badge--outline gw-badge--sm">{{ tools }} {{ tools === 1 ? 'tool' : 'tools' }}</span>
-      }
-      <span [class]="'gw-status gw-status--' + c.state.tone"
-        ><span class="gw-status__dot" aria-hidden="true"></span
-        ><span class="gw-status__label">{{ c.state.label }}</span></span
-      ></span
+    ><span class="gw-text-caption gw-fg-muted gw-truncate">{{ typeLine(c) }}</span
+    ><span [class]="'gw-status gw-status--' + c.state.tone"
+      ><span class="gw-status__dot" aria-hidden="true"></span
+      ><span class="gw-status__label">{{ c.state.label }}</span></span
     ></span
   >
 </ng-template>

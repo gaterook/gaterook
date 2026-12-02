@@ -1,9 +1,12 @@
 package com.gaterook.connectors.trino;
 
+import com.gaterook.connectors.support.egress.ServiceAddresses;
+import java.util.function.Consumer;
 import com.gaterook.connector.api.ConnectionConfig;
 import com.gaterook.connector.api.ConnectorException;
 import com.gaterook.connector.api.ExecContext;
 import com.gaterook.connector.api.SecretResolver;
+import com.gaterook.connectors.ssh.SshTunnels;
 import com.gaterook.connectors.support.OutputSanitizer;
 import com.gaterook.connectors.support.Pem;
 import com.gaterook.connectors.support.TrustStores;
@@ -55,7 +58,20 @@ final class TrinoHttp implements AutoCloseable {
   enum Purpose { READ, CHANGE }
 
   /** One call's way to the coordinator. */
-  record Call(ConnectionConfig cfg, TrinoSettings settings, SecretResolver secrets, ExecContext ctx) {}
+  /**
+   * The SSH tunnel of the call in progress, when its connection has one (docs/ssh-tunnels.md): a {@link Call} made in
+   * its scope goes through it.
+   */
+  static final ScopedValue<SshTunnels.Route> ROUTE = ScopedValue.newInstance();
+
+  /** @param tunnel the connection's SSH tunnel, {@code null} without one */
+  record Call(ConnectionConfig cfg, TrinoSettings settings, SecretResolver secrets, ExecContext ctx,
+      SshTunnels.Route tunnel) {
+
+    Call(ConnectionConfig cfg, TrinoSettings settings, SecretResolver secrets, ExecContext ctx) {
+      this(cfg, settings, secrets, ctx, ROUTE.isBound() ? ROUTE.get() : null);
+    }
+  }
 
   /** Takes the rows of an answer one by one; {@code false} when it wants no more. */
   interface Rows {
@@ -72,15 +88,18 @@ final class TrinoHttp implements AutoCloseable {
    */
   record Result(String queryId, JsonNode columns, String cut, String updateType, Long updateCount, JsonNode stats) {}
 
-  private record Client(long version, String ca, HttpClient http) {}
+  private record Client(long version, String ca, Object proxy, HttpClient http) {}
 
   private final Map<String, Client> clients = new ConcurrentHashMap<>();
 
   /** The client of a connection: HTTP/1.1, no proxy, no redirects, its private CA when it names one. */
   private HttpClient client(Call c) throws ConnectorException {
     String ca = c.settings().caCertificate() == null ? "" : c.settings().caCertificate();
+    SshTunnels.HttpProxy proxy = proxy(c);
+    Object selector = proxy == null ? null : proxy.selector();
     Client current = clients.get(c.cfg().id());
-    if (current != null && current.version() == c.cfg().version() && current.ca().equals(ca)) {
+    if (current != null && current.version() == c.cfg().version() && current.ca().equals(ca)
+        && current.proxy() == selector) {
       return current.http();
     }
     HttpClient.Builder b = HttpClient.newBuilder()
@@ -91,12 +110,28 @@ final class TrinoHttp implements AutoCloseable {
     if (!ca.isEmpty()) {
       b.sslContext(sslContext(ca));
     }
-    HttpClient http = b.build();
-    Client replaced = clients.put(c.cfg().id(), new Client(c.cfg().version(), ca, http));
+    // Through an SSH tunnel's HTTP proxy, which reaches only the coordinator's host and port; TLS stays this client's.
+    HttpClient http = proxy == null ? b.build() : proxy.client(b);
+    Client replaced = clients.put(c.cfg().id(), new Client(c.cfg().version(), ca, selector, http));
     if (replaced != null && replaced.http() != http) {
       replaced.http().shutdown();
     }
     return http;
+  }
+
+  /** The HTTP proxy of the call's SSH tunnel to the coordinator's host and port, or {@code null} without one. */
+  private static SshTunnels.HttpProxy proxy(Call c) throws ConnectorException {
+    if (c.tunnel() == null) {
+      return null;
+    }
+    URI base = c.settings().base();
+    int port = base.getPort() >= 0 ? base.getPort() : "https".equalsIgnoreCase(base.getScheme()) ? 443 : 80;
+    try {
+      return c.tunnel().httpProxy(base.getHost(), port);
+    } catch (IOException e) {
+      throw ConnectorException.unavailable("The SSH tunnel to " + c.tunnel().address() + " couldn't start its proxy: "
+          + e.getMessage(), e);
+    }
   }
 
   private static SSLContext sslContext(String pem) throws ConnectorException {
@@ -140,6 +175,10 @@ final class TrinoHttp implements AutoCloseable {
    *                            change: its outcome is unknown), the connection's errors
    */
   Result run(Call c, String sql, Purpose purpose, Rows rows) throws ConnectorException {
+    return run(c, sql, purpose, rows, null);
+  }
+
+  Result run(Call c, String sql, Purpose purpose, Rows rows, Consumer<String> submitted) throws ConnectorException {
     ExecContext ctx = c.ctx();
     HttpClient http = client(c);
     Headers headers = headers(c, purpose);
@@ -159,6 +198,10 @@ final class TrinoHttp implements AutoCloseable {
     Answer a = send(c, http, headers.apply(HttpRequest.newBuilder(statement))
         .header("Content-Type", "text/plain; charset=utf-8")
         .POST(HttpRequest.BodyPublishers.ofString(sql, StandardCharsets.UTF_8)), purpose, true, null);
+    String issuedId = a.body().path("id").asString("");
+    if (submitted != null && issuedId.matches("[A-Za-z0-9_]{1,128}") && !a.body().path("error").isObject()) {
+      submitted.accept(issuedId);
+    }
     JsonNode columns = null;
     String queryId = null;
     String updateType = null;
@@ -248,7 +291,9 @@ final class TrinoHttp implements AutoCloseable {
       return;
     }
     try {
-      TrinoAddresses.of(c.ctx()).check(next);
+      if (c.tunnel() == null) {
+        ServiceAddresses.of(c.ctx()).check(next);
+      }
       long left = c.ctx().remaining().toMillis();
       Duration timeout = Duration.ofMillis(Math.max(500, Math.min(2_000, left)));
       http.send(headers.apply(HttpRequest.newBuilder(next)).DELETE().timeout(timeout).build(),
@@ -361,7 +406,10 @@ final class TrinoHttp implements AutoCloseable {
       throw first ? ConnectorException.timeout(title(c) + " didn't answer in time.") : deadline(c, purpose, queryId);
     }
     HttpRequest built = request.timeout(left.compareTo(MAX_REQUEST) > 0 ? MAX_REQUEST : left).build();
-    TrinoAddresses.of(ctx).check(built.uri());
+    // Through an SSH tunnel the SSH server resolves and reaches the host; this computer's answer for it means nothing.
+    if (c.tunnel() == null) {
+      ServiceAddresses.of(ctx).check(built.uri());
+    }
     boolean unknown = purpose == Purpose.CHANGE;
     int status;
     byte[] body;

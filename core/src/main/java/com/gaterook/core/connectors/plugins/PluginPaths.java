@@ -16,7 +16,7 @@ import org.springframework.stereotype.Component;
  *   <li>{@code plugins/.staging/} — a checked-but-not-installed JAR;</li>
  *   <li>{@code plugin-data/<id>/} — a plugin's work folder and {@code tmp} (the only place the OS sandbox lets it
  *       write);</li>
- *   <li>{@code cache/} — the host's AOT cache;</li>
+ *   <li>{@code cache/} — the host's AOT cache, and beside it the seal that says the core built it;</li>
  *   <li>{@code logs/plugins/<id>.log} — the masked log of a plugin and its host.</li>
  * </ul>
  */
@@ -61,7 +61,7 @@ public final class PluginPaths {
     return dir;
   }
 
-  /** {@code cache/} for the host's AOT cache. */
+  /** {@code cache/} for the host's AOT cache and its seal. */
   public Path cache() {
     return dir(checked(paths.home().resolve("cache")));
   }

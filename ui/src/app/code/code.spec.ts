@@ -3,7 +3,7 @@ import { ActionSegment } from '../core/api/approvals.api';
 import { textSegments, toLines } from './code-lines';
 import { GwDiff, diffRows } from './diff';
 import { highlightLine } from './highlight';
-import { confusableTitle, inspectPlain, invisibleTitle, isInvisible } from './unicode';
+import { confusableTitle, escapeHidden, inspectPlain, invisibleTitle, isHidden, isInvisible, writtenEscape } from './unicode';
 
 const text = (lines: ReturnType<typeof toLines>) => lines.map((l) => l.map((p) => p.text).join('')).join('\n');
 const classes = (s: string, lang: string) => highlightLine(s, lang).tokens.map((t) => [t.cls, t.text]);
@@ -97,6 +97,35 @@ describe('code: unicode names and escapes', () => {
     expect(confusableTitle('Α')).toBe('U+0391 Greek capital letter ALPHA');
   });
 
+  it('names an escape the action wrote itself by the character it stands for', () => {
+    // The server passes such an escape on as written (a JSON, HTTP or YAML action), flagged like the character.
+    expect(writtenEscape('\\u202e')).toBe(0x202e);
+    expect(writtenEscape('\\ud83d\\ude00')).toBe(0x1f600);
+    expect(writtenEscape('\\U0001F600')).toBe(0x1f600);
+    expect(writtenEscape('\\x85')).toBe(0x85);
+    for (const other of ['\\n', '\\u20', '‹U+202E›', '\\U00110000', 'a', '']) expect(writtenEscape(other)).toBeNull();
+    expect(invisibleTitle('\\u202e')).toBe('U+202E right-to-left override');
+    expect(invisibleTitle('\\U000E0041')).toBe('U+E0041 tag character A');
+    expect(invisibleTitle('\\ud83d')).toBe('U+D83D unpaired surrogate');
+    expect(confusableTitle('\\u043e')).toBe('U+043E Cyrillic small letter o');
+    expect(confusableTitle('\\u0391')).toBe('U+0391 Greek capital letter ALPHA');
+
+    // In a line the escape stays the text the action has: six characters of a JSON string, boxed and named.
+    const written: ActionSegment[] = [
+      { t: 'text', v: '{"note":"refund' },
+      { t: 'invisible', v: '\\u202e' },
+      { t: 'text', v: 'dnufer","to":"' },
+      { t: 'confusable', v: '\\u043e' },
+      { t: 'text', v: 'ps"}' },
+    ];
+    const parts = toLines(written, 'json').flat();
+    expect(parts.map((part) => part.text).join('')).toBe(written.map((segment) => segment.v).join(''));
+    expect(parts.find((part) => part.cls === 'gw-tok-invisible')).toMatchObject({ text: '\\u202e', title: 'U+202E right-to-left override' });
+    expect(parts.find((part) => part.cls === 'gw-tok-confusable')).toMatchObject({ text: '\\u043e', title: 'U+043E Cyrillic small letter o' });
+    // The string around it is still one string to the highlighter: the brace after it closes the object.
+    expect(parts.at(-1)).toMatchObject({ text: '}' });
+  });
+
   it('escapes what a diff line hides: bidi, zero width, tabs, trailing spaces', () => {
     expect(inspectPlain('a\u202Eb\tc  ')).toEqual([
       { t: 'text', v: 'a' },
@@ -128,6 +157,72 @@ describe('code: unicode names and escapes', () => {
       0x202e, 0x2060, 0x2064, 0x2066, 0x3000, 0x3164, 0xfeff, 0xffa0, 0xe0001, 0xe007f])
       expect(isInvisible(cp), cp.toString(16)).toBe(true);
     for (const cp of [0x0a, 0x20, 0x41, 0x430, 0x2010, 0x4e00]) expect(isInvisible(cp), cp.toString(16)).toBe(false);
+  });
+
+  it('flags every code point the server calls hidden: default-ignorable, unassigned, private-use, the blank braille pattern', () => {
+    // The blank braille pattern draws nothing, a variation selector changes nothing that is seen, the combining
+    // grapheme joiner joins nothing: each used to pass through as ordinary text.
+    for (const cp of [0x034f, 0x17b4, 0x180b, 0x180f, 0x2065, 0x206f, 0x2800, 0xfe00, 0xfe0f, 0xfff0, 0xfff8, 0x1bca0, 0x1d173,
+      0xe0000, 0xe0100, 0xe01ef, 0xe0fff, 0x0378, 0xfdd0, 0xffff, 0xe000, 0xf8ff, 0xf0000, 0x10fffd, 0xd800, 0xdfff])
+      expect(isInvisible(cp), cp.toString(16)).toBe(true);
+    // A braille pattern with a dot, a combining mark by itself and a symbol are seen.
+    for (const cp of [0x2801, 0x0301, 0x2764, 0xfffd]) expect(isInvisible(cp), cp.toString(16)).toBe(false);
+    // Unicode's own list of what is drawn as nothing, as the server walks it (4,174 code points in Unicode 16).
+    const ignorable = /\p{Default_Ignorable_Code_Point}/u;
+    let checked = 0;
+    for (let cp = 0x80; cp <= 0x10ffff; cp++) {
+      if (cp >= 0xd800 && cp <= 0xdfff) continue;
+      if (!ignorable.test(String.fromCodePoint(cp))) continue;
+      checked++;
+      if (!isInvisible(cp)) expect.fail(`U+${cp.toString(16).toUpperCase()} is default-ignorable and not flagged`);
+    }
+    expect(checked).toBeGreaterThan(4000);
+    expect(inspectPlain('act\uFE00ive')).toEqual([{ t: 'text', v: 'act' }, { t: 'invisible', v: '‹U+FE00›' }, { t: 'text', v: 'ive' }]);
+    expect(inspectPlain('echo \u2800')).toEqual([{ t: 'text', v: 'echo ' }, { t: 'invisible', v: '‹U+2800›' }]);
+    expect(inspectPlain('a\u034Fb').map((p) => p.v)).toEqual(['a', '‹U+034F›', 'b']);
+    expect(inspectPlain('x\u{E0100}y').map((p) => p.v)).toEqual(['x', '‹U+E0100›', 'y']);
+    expect(invisibleTitle('‹U+2800›')).toBe('U+2800 braille pattern blank');
+    expect(invisibleTitle('‹U+034F›')).toBe('U+034F combining grapheme joiner');
+    expect(invisibleTitle('‹U+FE0F›')).toBe('U+FE0F variation selector-16');
+    expect(invisibleTitle('‹U+E0100›')).toBe('U+E0100 variation selector-17');
+    expect(invisibleTitle('‹U+E000›')).toBe('U+E000 private-use character');
+  });
+
+  it('escapes a combining mark that has no letter or digit to sit on, as the server does', () => {
+    expect(inspectPlain('echo ok \u0301# done').map((p) => p.v)).toEqual(['echo ok ', '‹U+0301›', '# done']);
+    expect(inspectPlain('\u0301x').map((p) => p.v)).toEqual(['‹U+0301›', 'x']);
+    expect(invisibleTitle('‹U+0301›')).toBe('U+0301 combining mark');
+    // On a letter or a digit the mark is part of what is read; a presentation selector belongs to its symbol.
+    expect(inspectPlain('Jose\u0301 2\u20E3')).toEqual([{ t: 'text', v: 'Jose\u0301 2\u20E3' }]);
+    expect(inspectPlain('ok \u2764\uFE0F')).toEqual([{ t: 'text', v: 'ok \u2764\uFE0F' }]);
+    expect(inspectPlain('ok\uFE0F').map((p) => p.v)).toEqual(['ok', '‹U+FE0F›']);
+    expect(isHidden(0x0301, 0x65)).toBe(false);
+    expect(isHidden(0x0301, 0x20)).toBe(true);
+    expect(isHidden(0xfe0f, 0x2764)).toBe(false);
+    expect(isHidden(0xfe0f, -1)).toBe(true);
+  });
+
+  it('reads a run of spaces as trailing only before a line break or the end', () => {
+    expect(inspectPlain('a  b   \n  c ').map((p) => p.v)).toEqual(['a  b', '‹U+0020›', '‹U+0020›', '‹U+0020›', '\n  c', '‹U+0020›']);
+    expect(inspectPlain('a  \r\nb \rc').map((p) => p.v)).toEqual(['a', '‹U+0020›', '‹U+0020›', '\r\nb', '‹U+0020›', '‹U+000D›', 'c']);
+  });
+
+  it('escapes only what cannot be seen in a text that is data: tabs, spaces and letters stay', () => {
+    expect(escapeHidden('a\u202Eb\tc  \nd ')).toEqual([
+      { t: 'text', v: 'a' },
+      { t: 'invisible', v: '‹U+202E›' },
+      { t: 'text', v: 'b\tc  \nd ' },
+    ]);
+    expect(escapeHidden('имя: Ёжик\u200B, 東京')).toEqual([
+      { t: 'text', v: 'имя: Ёжик' },
+      { t: 'invisible', v: '‹U+200B›' },
+      { t: 'text', v: ', 東京' },
+    ]);
+    expect(escapeHidden('x\u{E0041}\u00A0y\u001B[31m\r\nz\rw').map((p) => p.v)).toEqual([
+      'x', '‹U+E0041›', '‹U+00A0›', 'y', '‹U+001B›', '[31m\r\nz', '‹U+000D›', 'w',
+    ]);
+    expect(escapeHidden('plain text')).toEqual([{ t: 'text', v: 'plain text' }]);
+    expect(escapeHidden('')).toEqual([]);
   });
 
   it('boxes every non-ASCII letter of text the server did not segment', () => {

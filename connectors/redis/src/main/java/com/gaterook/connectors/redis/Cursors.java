@@ -6,24 +6,21 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
-import java.util.Base64;
 import java.util.HexFormat;
 import java.util.Optional;
-import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
  * Cursors of {@code redis_get} ({@code rgc.}) and {@code redis_scan} ({@code rsc.}), report 05 §3.4–3.5: the prefix
- * plus a handle sealed by the core's HMAC codec, so an agent carries one back but can't forge, edit or move one to
+ * plus a handle sealed by the core's codec, so an agent carries one back but can't read, forge, edit or move one to
  * another connection, key or pattern. Inside: the connection, what the cursor belongs to (a hash of the key and its
  * type, or a hash of the pattern and the type filter) and where to go on — Redis' own cursor, an offset or a stream
  * id. Hashes keep a cursor within the tools' 512 characters whatever the key or pattern, and name neither.
  *
- * <p>{@code classify} has no codec; it reads the payload without checking the MAC ({@link #peek}) only to deny a
- * cursor of another key or connection early with a clear text. {@code execute} opens it properly.
+ * <p>{@code classify} has no codec, so it judges a cursor by its prefix ({@link #peekGet}); {@code execute} opens it
+ * and refuses a cursor of another key, pattern, database or connection.
  */
 final class Cursors {
 
@@ -32,7 +29,6 @@ final class Cursors {
   static final String GET = "redis.get";
   static final String SCAN = "redis.scan";
   private static final Duration TTL = Duration.ofDays(1);
-  private static final JsonMapper JSON = JsonMapper.builder().build();
 
   private Cursors() {}
 
@@ -83,52 +79,21 @@ final class Cursors {
       + "with the pattern and type the cursor came with, or without cursor.";
 
   /**
-   * Why a cursor can't be this call's, judged from its unchecked payload ({@code classify}, no I/O, no codec); empty
-   * when it might be. A forged payload passes here and fails the MAC in {@code execute}.
+   * Why a cursor can't be this call's, judged in {@code classify} (no I/O, no codec) by its prefix alone: what it
+   * belongs to is sealed inside. Empty when it might be; {@code execute} opens it and decides.
    */
-  static Optional<String> peekGet(String cursor, String connectionId, byte[] key) {
-    Optional<JsonNode> d = peek(cursor, GET_PREFIX);
-    if (d.isEmpty()) {
-      return Optional.of(NOT_A_CURSOR + "redis_get.");
-    }
-    if (!connectionId.equals(d.get().path("c").asString(null)) || !keyHash(key).equals(d.get().path("k")
-        .asString(null))) {
-      return Optional.of(OTHER_KEY);
-    }
-    return Optional.empty();
+  static Optional<String> peekGet(String cursor) {
+    return peek(cursor, GET_PREFIX, "redis_get");
   }
 
-  static Optional<String> peekScan(String cursor, String connectionId, String pattern, String type) {
-    Optional<JsonNode> d = peek(cursor, SCAN_PREFIX);
-    if (d.isEmpty()) {
-      return Optional.of(NOT_A_CURSOR + "redis_scan.");
-    }
-    JsonNode n = d.get();
-    if (!connectionId.equals(n.path("c").asString(null)) || !keyHash(pattern).equals(n.path("p").asString(null))
-        || !java.util.Objects.equals(type, n.path("t").isString() ? n.path("t").asString() : null)) {
-      return Optional.of(OTHER_PATTERN);
-    }
-    return Optional.empty();
+  static Optional<String> peekScan(String cursor) {
+    return peek(cursor, SCAN_PREFIX, "redis_scan");
   }
 
   private static final String NOT_A_CURSOR = "This isn't a cursor of ";
 
-  /** The payload of a sealed handle ({@code base64url(JSON).base64url(MAC)}) read without its MAC. */
-  private static Optional<JsonNode> peek(String cursor, String prefix) {
-    if (cursor == null || !cursor.startsWith(prefix)) {
-      return Optional.empty();
-    }
-    String handle = cursor.substring(prefix.length());
-    int dot = handle.indexOf('.');
-    String body = dot < 0 ? handle : handle.substring(0, dot);
-    try {
-      JsonNode sealed = JSON.readTree(Base64.getUrlDecoder().decode(body));
-      // SealedHandles: {"p": purpose, "x": expiry, "d": payload}.
-      JsonNode d = sealed.path("d");
-      return d.isObject() && d.path("v").asInt() == 1 ? Optional.of(d) : Optional.empty();
-    } catch (IllegalArgumentException | JacksonException e) {
-      return Optional.empty();
-    }
+  private static Optional<String> peek(String cursor, String prefix, String tool) {
+    return cursor != null && cursor.startsWith(prefix) ? Optional.empty() : Optional.of(NOT_A_CURSOR + tool + ".");
   }
 
   private static JsonNode open(ExecContext ctx, String purpose, String prefix, String cursor, String tool)

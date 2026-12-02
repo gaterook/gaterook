@@ -1,5 +1,6 @@
 package com.gaterook.connectors.redis;
 
+import com.gaterook.connectors.ssh.SshTunnels;
 import com.gaterook.connectors.support.TrustStores;
 import com.gaterook.connectors.support.egress.AddressPolicy;
 import java.io.IOException;
@@ -38,10 +39,18 @@ final class GuardedSocketFactory implements JedisSocketFactory {
   /** The deadline of the call that is opening a connection, if any. */
   static final ScopedValue<Instant> DEADLINE = ScopedValue.newInstance();
 
+  /**
+   * The SSH tunnel of the call that makes a factory, if its connection has one (docs/ssh-tunnels.md): a factory made
+   * in its scope — a pool's, a probe's, Auto's — connects through the tunnel for as long as it lives.
+   */
+  static final ScopedValue<SshTunnels.Route> ROUTE = ScopedValue.newInstance();
+
   private static final AddressPolicy ALWAYS = AddressPolicy.builder().build();
 
   private final RedisSettings settings;
   private final SSLContext ssl;
+  /** The tunnel to the server, or {@code null}: then the host is resolved and connected here. */
+  private final SshTunnels.Dialer tunnel;
 
   GuardedSocketFactory(RedisSettings settings) {
     if (settings.autoTls()) {
@@ -49,6 +58,7 @@ final class GuardedSocketFactory implements JedisSocketFactory {
       throw new IllegalStateException("Connection type Auto must be resolved before connecting");
     }
     this.settings = settings;
+    this.tunnel = ROUTE.isBound() ? ROUTE.get().dialer(settings.host(), settings.port()) : null;
     this.ssl = settings.tls()
         ? TrustStores.sslContext(settings.caCertificates().isEmpty() ? TrustStores.platform()
             : TrustStores.of(settings.caCertificates(), false))
@@ -76,6 +86,9 @@ final class GuardedSocketFactory implements JedisSocketFactory {
    * creates each socket, without a proxy.
    */
   Socket connect(Supplier<Socket> make) throws JedisConnectionException {
+    if (tunnel != null) {
+      return throughTunnel(make.get());
+    }
     InetAddress[] addresses;
     try {
       addresses = InetAddress.getAllByName(settings.host());
@@ -105,6 +118,22 @@ final class GuardedSocketFactory implements JedisSocketFactory {
       }
     }
     throw new JedisConnectionException(last == null ? new IOException("No address for " + settings.host()) : last);
+  }
+
+  /**
+   * A channel of the tunnel to the server: the SSH server resolves the host. Auto's watched socket keeps counting what
+   * the server sends ({@link AutoTls.Watched#watch}).
+   */
+  private Socket throughTunnel(Socket made) throws JedisConnectionException {
+    Socket socket = made instanceof AutoTls.Watched watched ? tunnel.socket(watched::watch) : tunnel.socket();
+    try {
+      socket.setTcpNoDelay(true);
+      socket.connect(InetSocketAddress.createUnresolved(settings.host(), settings.port()), connectTimeoutMs());
+      return socket;
+    } catch (IOException e) {
+      closeQuietly(socket);
+      throw new JedisConnectionException(e);
+    }
   }
 
   /** TLS over {@code plain}, handshake done within the socket's read timeout; the connection's trust and name check. */

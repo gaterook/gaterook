@@ -27,7 +27,7 @@ import { GwDialog, GwDialogClose } from '../../dialog';
 import { referenceKind, secretSourceId, sourceCopy } from '../../../schema-form/secret-sources';
 import { GwIcon } from '../../icons';
 import { literalParts } from '../shared/literals';
-import { GwConnectionTest, TestState, TestTarget, usesGoogleAdc } from './connection-test';
+import { GwConnectionTest, TestState, TestTarget, testConfirmTitle, testFacts, usesGoogleAdc } from './connection-test';
 import { fileSelection, withoutFileFields } from './file-selection';
 import { FileBrowseRequest, FileBrowseTrust, GwRemoteFiles } from './remote-files';
 import { DatabaseName, databaseConfig, databaseNames, databaseSelection, initialDatabases, removeConfigPath, withoutDatabaseFields } from './database-selection';
@@ -59,15 +59,27 @@ export interface DatabaseDiscoveryRequest {
   readonly value: ConnectionFormValue;
 }
 
+/**
+ * Loading databases stopped for the person's trust (the host key of an SSH tunnel's server): the page confirms it
+ * for the draft, applies the trusted settings and asks the form to load again ({@link GwConnectionForm#reloadDatabases}).
+ */
+export interface DatabaseDiscoveryTrust {
+  /** The discovery's in-memory fingerprint: never logged or rendered. */
+  readonly key: string;
+  readonly confirmationId: string;
+}
+
 interface DatabaseDiscovery {
   readonly key: string;
   /** Started by the form itself once it could sign in: a failure is a quiet hint, not an alert. */
   readonly auto?: boolean;
-  readonly state: 'loading' | 'ready' | 'error';
+  readonly state: 'loading' | 'ready' | 'error' | 'confirmation';
   readonly names: readonly DatabaseName[];
   readonly complete: boolean;
   readonly message: string | null;
   readonly hints: readonly string[];
+  /** What it stopped for, with its confirmation: only in state `confirmation`. */
+  readonly outcome?: TestOutcome | null;
 }
 
 /** The page fetches suggestions for the form (`POST /api/connections/suggest`) and hands them back by `key`. */
@@ -175,6 +187,8 @@ export function signInTarget(type: string): string {
       return 'the cloud account';
     case 'prometheus':
       return 'the metrics server';
+    case 'alertmanager':
+      return 'the Alertmanager';
     case 'databricks':
       return 'the workspace';
     case 's3':
@@ -301,6 +315,8 @@ export class GwConnectionForm {
   readonly fileSelection = computed(() => fileSelection(this.spec().schema));
   readonly files = viewChild(GwRemoteFiles);
   readonly discoverDatabases = output<DatabaseDiscoveryRequest>();
+  /** The person trusts what loading databases stopped for; the page applies it and calls {@link reloadDatabases}. */
+  readonly trustDatabases = output<DatabaseDiscoveryTrust>();
   /**
    * The setup helpers ask the page for suggestions: `local` while the person types, `service` once the form holds what
    * it needs to sign in. The page answers with {@link completeSuggestions}. Off unless `helpers` is set.
@@ -497,13 +513,38 @@ export class GwConnectionForm {
     const details = outcome?.details;
     const found = details && typeof details === 'object' && !Array.isArray(details) ? details['databases'] : null;
     const ok = outcome?.ok === true && Array.isArray(found);
+    // A first SSH tunnel host key: the person compares it and trusts it here, as Test connection would let them.
+    const confirmation = !ok && !error && outcome?.needsConfirmation && outcome.confirmationId ? outcome : null;
     this.databaseDiscovery.set({
-      key, auto: this.databaseDiscovery()?.auto, state: ok ? 'ready' : 'error', names: databaseNames(found ?? null),
+      key, auto: this.databaseDiscovery()?.auto, state: ok ? 'ready' : confirmation ? 'confirmation' : 'error',
+      names: databaseNames(found ?? null),
       complete: !!details && typeof details === 'object' && !Array.isArray(details) && details['discoveryComplete'] !== false,
       message: error ?? outcome?.error?.message ?? outcome?.needsConfirmation?.text ?? (ok ? null : "The server didn't return a database list."),
       hints: (outcome?.hints ?? []).map((hint) => hint.text),
+      outcome: confirmation,
     });
     return true;
+  }
+
+  protected readonly databaseConfirmTitle = computed(() => testConfirmTitle(this.databaseDiscovery()?.outcome ?? null, null));
+  protected readonly databaseConfirmFacts = computed(() => testFacts(this.databaseDiscovery()?.outcome?.needsConfirmation?.data));
+
+  /** Trust what loading databases stopped for: the page confirms it for this draft, then the form loads again. */
+  protected trustDatabaseConfirmation(): void {
+    const discovery = this.databaseDiscovery();
+    const confirmationId = discovery?.state === 'confirmation' ? discovery.outcome?.confirmationId : null;
+    if (!discovery || !confirmationId || discovery.key !== this.databaseKey()) return;
+    this.databaseDiscovery.set({ ...discovery, auto: false, state: 'loading', message: null, outcome: null });
+    this.trustDatabases.emit({ key: discovery.key, confirmationId });
+  }
+
+  /**
+   * Loads databases again with the form's current settings, after the page applied a trusted setting. The wait the
+   * trust started ends here even when the trusted setting was already in the draft, so the form never stays loading.
+   */
+  reloadDatabases(): void {
+    if (this.databaseDiscovery()?.state === 'loading') this.databaseDiscovery.set(null);
+    this.loadDatabases();
   }
 
   protected selectDatabase(name: DatabaseName, checked: boolean): void {

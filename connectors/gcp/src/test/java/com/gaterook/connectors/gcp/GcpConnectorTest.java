@@ -58,11 +58,11 @@ class GcpConnectorTest {
     List<ToolDefinition> tools = connector.manifest().tools();
 
     assertThat(tools).extracting(ToolDefinition::name).containsExactly("gcp_describe", "gcp_metrics",
-        "gcp_api_read", "gcp_storage_read", "gcp_api_change", "logs_search", "logs_tail");
+        "gcp_api_read", "gcp_storage_read", "gcp_api_change", "gcp_storage_change", "gcp_invoke", "logs_search", "logs_tail");
     for (ToolDefinition t : tools) {
       assertThat(t.inputSchema().at("/properties/connection").toString()).isEqualTo("{\"type\":\"string\"}");
       assertThat(t.inputSchema().at("/required").toString()).contains("\"connection\"");
-      if (t.name().equals("gcp_api_change")) {
+      if (t.name().equals("gcp_api_change") || t.name().equals("gcp_storage_change") || t.name().equals("gcp_invoke")) {
         // The only tool that changes resources: approval everywhere, never Read only, no output schema.
         assertThat(t.nature()).isEqualTo(Nature.MUTATION);
         assertThat(t.defaultMode()).isEqualTo(Mode.APPROVAL);
@@ -82,9 +82,9 @@ class GcpConnectorTest {
       assertThat(t.readOnlyModeAllowed()).isTrue();
     }
     try (LogsConnector logs = new LogsConnector(cloud)) {
-      assertThat(tools.stream().filter(t -> t.name().startsWith("logs_")))
+      assertThat(tools.stream().filter(t -> CloudLogs.isTool(t.name())))
           .containsExactlyElementsOf(logs.manifest().tools().stream()
-              .filter(t -> t.name().startsWith("logs_")).toList());
+              .filter(t -> CloudLogs.isTool(t.name())).toList());
     }
   }
 
@@ -93,13 +93,13 @@ class GcpConnectorTest {
     List<ToolDefinition> preview = connector.previewTools(Configs.of("draft", Env.DEV, "{}"));
 
     assertThat(preview).extracting(ToolDefinition::name)
-        .containsExactly("gcp_describe", "gcp_metrics", "gcp_api_read", "gcp_storage_read", "gcp_api_change",
+        .containsExactly("gcp_describe", "gcp_metrics", "gcp_api_read", "gcp_storage_read", "gcp_api_change", "gcp_storage_change", "gcp_invoke",
             "logs_search", "logs_tail");
     assertThat(preview).allSatisfy(tool -> assertThat(tool.description())
         .doesNotContain("OpenSearch", "Loki", "CloudWatch"));
     assertThat(preview.stream().filter(tool -> CloudLogs.isTool(tool.name())))
         .allSatisfy(tool -> assertThat(tool.description()).contains("Google Cloud Logging"));
-    assertThat(preview.get(5).inputSchema().at("/properties/query/description").asString())
+    assertThat(preview.stream().filter(t -> t.name().equals("logs_search")).findFirst().orElseThrow().inputSchema().at("/properties/query/description").asString())
         .contains("Google Cloud Logging").doesNotContain("OpenSearch", "Loki", "CloudWatch");
   }
 

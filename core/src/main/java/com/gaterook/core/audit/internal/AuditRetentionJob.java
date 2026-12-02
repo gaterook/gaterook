@@ -148,6 +148,9 @@ public class AuditRetentionJob implements DisposableBean {
           .setParameter(1, cutoff.toEpochMilli()).executeUpdate();
       int traces = em.createNativeQuery("delete from trace where last_at < ?1")
           .setParameter(1, cutoff.toEpochMilli()).executeUpdate();
+      // Ended approvals keep the exact arguments: they go with the calls (their events and deliveries cascade).
+      em.createNativeQuery("delete from approval where created_at < ?1 and status not in ('pending', 'running')")
+          .setParameter(1, cutoff.toEpochMilli()).executeUpdate();
       return new Run(cutoff, calls, changes, traces);
     });
   }

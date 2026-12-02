@@ -10,7 +10,7 @@ import {
   ConnectResult,
   configEditProblem,
 } from '../../../core/api/clients.api';
-import { EndpointSummary } from '../../../core/api/endpoints.api';
+import { EndpointSummary, toolTotal } from '../../../core/api/endpoints.api';
 import { Env, Iso } from '../../../core/api/types';
 import { formatCount } from '../../../core/time/time-format';
 import { TextPart, literalParts } from '../shared/literals';
@@ -23,7 +23,7 @@ import { TextPart, literalParts } from '../shared/literals';
 /** What a card needs to know about an endpoint: its name, class, access and tools (`GET /api/endpoints`). */
 export type ClientEndpoint = Pick<EndpointSummary, 'slug' | 'env' | 'access' | 'tools' | 'connections' | 'url'>;
 
-const sum = (t: ClientEndpoint['tools']): number => t.read + t.approval + t.off + (t.bypass ?? 0);
+const sum = (t: ClientEndpoint['tools']): number => toolTotal(t);
 
 /** "dev · 8 connections, 22 tools", "stage-readonly · 3 connections, read only", "incident-prod · 3 prod connections". */
 export function endpointOption(e: ClientEndpoint): string {
@@ -40,6 +40,7 @@ export function toolsCell(e: ClientEndpoint): { readonly total: string; readonly
     e.tools.read ? `${e.tools.read} read only` : null,
     e.tools.approval ? `${e.tools.approval} approval` : null,
     e.tools.bypass ? `${e.tools.bypass} bypass` : null,
+    e.tools.forward ? `${e.tools.forward} forwarded` : null,
     e.tools.off ? `${e.tools.off} off` : null,
   ].filter((p): p is string => p !== null);
   return { total: formatCount(sum(e.tools)), modes: parts.join(', ') };
@@ -240,7 +241,10 @@ export function restartAlert(card: ClientCard): { readonly title: string; readon
         ? { title: 'Install the extension in Claude Desktop', body: 'Claude Desktop opened its install dialog: click Install. Nothing was written to its config.' }
         : { title: 'Restart Claude Desktop to load the server', body: 'The config is written. Quit Claude Desktop from the tray icon, then open it again.' };
     case 'cursor':
-      return { title: 'Turn the server on in Cursor', body: 'The config is written. Cursor lists it in Settings › MCP; turn it on there.' };
+      return {
+        title: 'Turn the server on in Cursor',
+        body: "The config is written. Cursor lists it in Settings › MCP, Grok Build in Customize › MCPs; turn it on there. A chat in the Cloud can't reach GateRook on this computer: in Grok Build, choose a folder on this computer for the chat, then pick this computer under Run on.",
+      };
     case 'antigravity':
       return { title: 'Refresh Antigravity to load the server', body: 'The config is written. Refresh it in Antigravity: Installed MCP Servers.' };
     default:

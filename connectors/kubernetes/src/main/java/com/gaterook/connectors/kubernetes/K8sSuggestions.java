@@ -172,7 +172,7 @@ final class K8sSuggestions {
     }
     K8sClients.Client client;
     try {
-      client = clients.client(cfg.id(), cfg.version(), access, s.requestTimeoutMs());
+      client = clients.client(cfg.id(), cfg.version(), access, s.requestTimeoutMs(), ctx);
     } catch (ConnectorException e) {
       out.note(e.getMessage());
       return;

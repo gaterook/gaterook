@@ -5,7 +5,7 @@
 // coerced to the types main expects; main checks them again,
 // and checks that the call comes from this window's top frame on app://gw/.
 import { contextBridge, ipcRenderer } from 'electron';
-import { IPC, type DesktopCoreState, type EndpointShareExport, type EndpointShareFile, type EndpointShareImport, type GeneralSettings, type RelayedEvent, type UpdateState } from '../shared/contract.ts';
+import { IPC, type DesktopCoreState, type EndpointShareExport, type EndpointShareFile, type EndpointShareImport, type GeneralSettings, type Promotion, type RelayedEvent, type UpdateState } from '../shared/contract.ts';
 
 type Off = () => void;
 
@@ -28,9 +28,18 @@ const platform = process.platform === 'darwin' || process.platform === 'win32' ?
 
 const gwDesktop = {
   platform,
+  multiTeamInvitations: true,
+  shareAudienceChanges: true,
   windowsStore: platform === 'win32' && process.windowsStore === true,
   setNativeTheme(theme: 'system' | 'light' | 'dark'): void {
     ipcRenderer.send(IPC.setNativeTheme, String(theme));
+  },
+  getPromotions(): Promise<readonly Promotion[]> {
+    return ipcRenderer.invoke(IPC.getPromotions);
+  },
+  openPromotion(id: string): Promise<void> {
+    if (!navigator.userActivation?.isActive) return Promise.reject(new Error('Choose a promotion in the GateRook window.'));
+    return ipcRenderer.invoke(IPC.openPromotion, id);
   },
   openExternal(url: string): Promise<void> {
     return ipcRenderer.invoke(IPC.openExternal, String(url));
@@ -64,6 +73,32 @@ const gwDesktop = {
   },
   openMcpSignIn(id: string): Promise<void> {
     return ipcRenderer.invoke(IPC.openMcpSignIn, String(id));
+  },
+  openTeamSignIn(id: string): Promise<void> {
+    return ipcRenderer.invoke(IPC.openTeamSignIn, String(id));
+  },
+  teamAction(action: unknown): Promise<unknown> {
+    // A confirmation follows something the person just did in this window. A page that asks by itself, with nobody
+    // at it, gets no prompt to put in front of them.
+    const activation = (navigator as Navigator & { userActivation?: { isActive: boolean } }).userActivation;
+    if (activation && !activation.isActive) {
+      return Promise.reject(new Error('Confirm this from the GateRook window.'));
+    }
+    return ipcRenderer.invoke(IPC.teamAction, action);
+  },
+  onIncomingChanged(cb: () => void): Off {
+    return subscribe(IPC.incomingChanged, () => cb());
+  },
+  incomingConnections(): Promise<unknown> {
+    return ipcRenderer.invoke(IPC.incomingConnections);
+  },
+  allowIncomingConnections(): Promise<unknown> {
+    // It can bring up a question of the operating system, or its settings: only for someone who just asked for it.
+    const activation = (navigator as Navigator & { userActivation?: { isActive: boolean } }).userActivation;
+    if (activation && !activation.isActive) {
+      return Promise.reject(new Error('Choose this from the GateRook window.'));
+    }
+    return ipcRenderer.invoke(IPC.allowIncomingConnections);
   },
   openClientConfig(client: string): Promise<void> {
     return ipcRenderer.invoke(IPC.openClientConfig, String(client));

@@ -6,14 +6,17 @@ import com.gaterook.connector.api.ExecContext;
 import com.gaterook.connector.api.SecretResolver;
 import com.gaterook.connectors.influxdb.InfluxSettings.AuthMethod;
 import com.gaterook.connectors.influxdb.InfluxSettings.Family;
+import com.gaterook.connectors.ssh.SshTunnels;
 import com.gaterook.connectors.support.BuiltIn;
 import com.gaterook.connectors.support.OutputSanitizer;
 import com.gaterook.connectors.support.Pem;
 import com.gaterook.connectors.support.TrustStores;
+import com.gaterook.connectors.support.egress.ServiceAddresses;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.ConnectException;
+import java.net.InetAddress;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
@@ -40,7 +43,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 /**
  * InfluxDB's HTTP APIs on {@code java.net.http}. Every request goes to the connection's base URL with one of the APIs'
- * fixed paths and encoded parameters, after {@link Addresses} judged where the name leads; redirects are never
+ * fixed paths and encoded parameters, after {@link ServiceAddresses} judged where the name leads; redirects are never
  * followed (a token must not travel to another host), TLS is verified with the platform's CAs or the connection's
  * private CA, nothing is retried. Each request runs against the call's deadline, at most {@link #MAX_REQUEST}, and an
  * answer is read up to a cap. The token or password goes to the call's taint and never into a URL or an error.
@@ -60,8 +63,24 @@ final class InfluxHttp implements AutoCloseable {
   private final HttpClient shared = newClient(null);
   private final Map<String, Versioned> clients = new ConcurrentHashMap<>();
 
-  /** One call's way to the server. */
-  record Call(ConnectionConfig cfg, InfluxSettings settings, SecretResolver secrets, ExecContext ctx) {}
+  /**
+   * The SSH tunnel of the call in progress, when its connection has one (docs/ssh-tunnels.md): a {@link Call} made in
+   * its scope goes through it.
+   */
+  static final ScopedValue<SshTunnels.Route> ROUTE = ScopedValue.newInstance();
+
+  /**
+   * One call's way to the server.
+   *
+   * @param tunnel the connection's SSH tunnel, {@code null} without one
+   */
+  record Call(ConnectionConfig cfg, InfluxSettings settings, SecretResolver secrets, ExecContext ctx,
+      SshTunnels.Route tunnel) {
+
+    Call(ConnectionConfig cfg, InfluxSettings settings, SecretResolver secrets, ExecContext ctx) {
+      this(cfg, settings, secrets, ctx, ROUTE.isBound() ? ROUTE.get() : null);
+    }
+  }
 
   /**
    * One request: a fixed path of the API and its parameters.
@@ -141,8 +160,8 @@ final class InfluxHttp implements AutoCloseable {
     try {
       HttpResponse<InputStream> response = client(c).send(request, HttpResponse.BodyHandlers.ofInputStream());
       try (InputStream in = response.body()) {
-        long cap = response.statusCode() / 100 == 2 ? limit : MAX_ERROR_BODY;
-        return new Response(response.statusCode(), response.headers(), read(in, cap, r.what()));
+        boolean error = response.statusCode() / 100 != 2;
+        return new Response(response.statusCode(), response.headers(), read(in, error ? MAX_ERROR_BODY : limit, r, error));
       }
     } catch (IOException e) {
       throw failure(e, request.uri(), r);
@@ -162,6 +181,9 @@ final class InfluxHttp implements AutoCloseable {
 
   /** A call cancelled while its request was out: for a write, whether it ran is not known. */
   private static ConnectorException cancelled(Request r) {
+    if (r.change() && !r.what().equals("InfluxDB write")) {
+      return ConnectorException.outcomeUnknown("InfluxDB did not confirm the change before cancellation. Inspect the target before retrying.", null);
+    }
     return r.change() ? ConnectorException.outcomeUnknown("The write was cancelled after it was sent, so whether the "
         + "points were written is not known. Read them back before writing again.", null)
         : ConnectorException.timeout(r.what() + " was cancelled.");
@@ -178,7 +200,7 @@ final class InfluxHttp implements AutoCloseable {
       InputStream body = response.body();
       try (InputStream in = body) {
         if (response.statusCode() / 100 != 2) {
-          throw Errors.of(response.statusCode(), read(in, MAX_ERROR_BODY, r.what()), r, c);
+          throw Errors.of(response.statusCode(), read(in, MAX_ERROR_BODY, r, true), r, c);
         }
         // A cancelled call ends its request: a read blocked on a stalled server returns.
         c.ctx().onCancel(() -> closeQuietly(body));
@@ -194,7 +216,15 @@ final class InfluxHttp implements AutoCloseable {
 
   private HttpRequest build(Call c, Request r) throws ConnectorException {
     URI uri = uri(c.settings(), r.path(), r.query());
-    Addresses.of(c.ctx()).check(uri);
+    // Through an SSH tunnel the SSH server resolves and reaches the host; this computer's answer for it means nothing.
+    if (c.tunnel() == null) {
+      for (InetAddress address : ServiceAddresses.of(c.ctx()).check(uri)) {
+        if ("http".equalsIgnoreCase(uri.getScheme()) && !address.isLoopbackAddress()) {
+          throw ConnectorException.denied(uri.getHost() + " resolves to " + address.getHostAddress() + ", which isn't "
+              + "this computer: plain http:// goes only to this computer. Use https://.");
+        }
+      }
+    }
     Duration left = c.ctx().remaining().minus(MARGIN);
     if (left.isNegative() || left.isZero()) {
       throw ConnectorException.timeout(r.what() + " didn't answer in time.");
@@ -274,6 +304,9 @@ final class InfluxHttp implements AutoCloseable {
           + "server's certificate comes from a private CA, paste the CA certificate under Advanced.", e);
     }
     if (r.change()) {
+      if (!r.what().equals("InfluxDB write")) {
+        return ConnectorException.outcomeUnknown("The connection to InfluxDB failed during the change. Inspect the target before retrying.", e);
+      }
       return ConnectorException.outcomeUnknown("The connection to InfluxDB failed during the write (" + reason(e)
           + "), so whether the points were written is not known. Read them back before writing again.", e);
     }
@@ -295,7 +328,7 @@ final class InfluxHttp implements AutoCloseable {
   }
 
   /** At most {@code cap} bytes of {@code in}; more is an error, as the answer would be cut where nobody can tell. */
-  static byte[] read(InputStream in, long cap, String what) throws IOException, ConnectorException {
+  private static byte[] read(InputStream in, long cap, Request request, boolean error) throws IOException, ConnectorException {
     ByteArrayOutputStream out = new ByteArrayOutputStream(8192);
     byte[] buf = new byte[16384];
     long total = 0;
@@ -303,10 +336,13 @@ final class InfluxHttp implements AutoCloseable {
     while ((n = in.read(buf)) > 0) {
       total += n;
       if (total > cap) {
-        if (cap == MAX_ERROR_BODY) {
+        if (error) {
           break;
         }
-        throw ConnectorException.resourceError(what + " answered with more than " + (cap >> 20) + " MiB.", null);
+        if (request.change()) {
+          throw ConnectorException.outcomeUnknown("The change returned an oversized acknowledgment. Inspect the target before retrying.", null);
+        }
+        throw ConnectorException.resourceError(request.what() + " exceeded the response limit of " + cap + " bytes.", null);
       }
       out.write(buf, 0, n);
     }
@@ -326,15 +362,17 @@ final class InfluxHttp implements AutoCloseable {
   /** The client of a connection: the shared one, or one that trusts the connection's private CA too. */
   private HttpClient client(Call c) throws ConnectorException {
     String ca = c.settings().caCertificate();
-    if (ca == null) {
+    SshTunnels.HttpProxy proxy = proxy(c);
+    if (ca == null && proxy == null) {
       return shared;
     }
-    String fingerprint = Integer.toHexString(ca.hashCode()) + ":" + ca.length();
+    String fingerprint = (ca == null ? "" : Integer.toHexString(ca.hashCode()) + ":" + ca.length())
+        + (proxy == null ? "" : "|" + Integer.toHexString(System.identityHashCode(proxy.selector())));
     Versioned current = clients.get(c.cfg().id());
     if (current != null && current.version() == c.cfg().version() && current.fingerprint().equals(fingerprint)) {
       return current.client();
     }
-    HttpClient client = newClient(sslContext(ca));
+    HttpClient client = newClient(ca == null ? null : sslContext(ca), proxy);
     Versioned replaced = clients.put(c.cfg().id(), new Versioned(c.cfg().version(), fingerprint, client));
     if (replaced != null && replaced.client() != client) {
       // Requests in flight on the old version finish; nothing new starts on it.
@@ -344,6 +382,11 @@ final class InfluxHttp implements AutoCloseable {
   }
 
   private static HttpClient newClient(SSLContext ssl) {
+    return newClient(ssl, null);
+  }
+
+  /** Through an SSH tunnel's HTTP proxy when {@code proxy} isn't {@code null}; TLS stays this client's. */
+  private static HttpClient newClient(SSLContext ssl, SshTunnels.HttpProxy proxy) {
     HttpClient.Builder b = HttpClient.newBuilder()
         .version(HttpClient.Version.HTTP_1_1)
         .followRedirects(HttpClient.Redirect.NEVER)
@@ -352,7 +395,22 @@ final class InfluxHttp implements AutoCloseable {
     if (ssl != null) {
       b.sslContext(ssl);
     }
-    return b.build();
+    return proxy == null ? b.build() : proxy.client(b);
+  }
+
+  /** The HTTP proxy of the call's SSH tunnel to the server's host and port, or {@code null} without one. */
+  private static SshTunnels.HttpProxy proxy(Call c) throws ConnectorException {
+    if (c.tunnel() == null) {
+      return null;
+    }
+    URI base = c.settings().base();
+    int port = base.getPort() >= 0 ? base.getPort() : "https".equalsIgnoreCase(base.getScheme()) ? 443 : 80;
+    try {
+      return c.tunnel().httpProxy(base.getHost(), port);
+    } catch (IOException e) {
+      throw ConnectorException.unavailable("The SSH tunnel to " + c.tunnel().address() + " couldn't start its proxy: "
+          + e.getMessage(), e);
+    }
   }
 
   private static SSLContext sslContext(String pem) throws ConnectorException {

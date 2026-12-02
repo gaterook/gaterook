@@ -47,7 +47,7 @@ import tools.jackson.databind.JsonNode;
  * work folders (also where a link there leads), the credential folders and the connected clients' configs, and
  * denies what would have something outside the sandbox act for the plugin: Launch Services, Apple events,
  * preference writes, signals to processes outside its sandbox and Unix sockets other than the resolver's and its data
- * folder's (the API is deprecated, so this is UNVERIFIED in the kit's words).
+ * folder's, and the pasteboard (the API is deprecated, so this is UNVERIFIED in the kit's words).
  * Both keep the plugin's own sockets from the core's listeners (its local and public ports; on Linux from Landlock ABI
  * 4, else the plugin log says they stay open): the egress guard judges only what goes through {@code ctx.egress()},
  * and a JDBC driver, a raw socket or an address literal never does. On Linux, from Landlock ABI 6, the host is also
@@ -328,10 +328,13 @@ public final class HostLauncher {
     Path dataDir = paths.dataDir(spec.id());
     PluginLog pluginLog = new PluginLog(paths.log(spec.id()), clock);
     Instant started = clock.instant();
-    boolean aotUsed = aot.cacheFor(runtime.jreRelease(), hostJar).isPresent();
+    // Checked once for this start, like the JRE and the plugin's JAR: the cache whose seal holds, or none, goes to
+    // the first stage and to the host alike.
+    Optional<Path> cache = aot.cacheFor(runtime.jreRelease(), hostJar);
+    boolean aotUsed = cache.isPresent();
 
     String sandbox = sandboxForStart();
-    ProcessBuilder pb = new ProcessBuilder(command(java, hostJar, spec, dataDir, aotUsed, sandbox));
+    ProcessBuilder pb = new ProcessBuilder(command(java, hostJar, spec, dataDir, cache, sandbox));
     pb.directory(dataDir.toFile());
     pb.redirectErrorStream(false);
     pb.environment().clear();
@@ -364,8 +367,8 @@ public final class HostLauncher {
     JsonRpcPeer peer = new JsonRpcPeer(process.getInputStream(), process.getOutputStream(),
         new HostInbound(instance, secrets, handles, pluginLog), JsonRpcPeer.Options.defaults()
             .name("host-" + spec.id()).maxIncoming(MAX_INCOMING).writeTimeout(WRITE_TIMEOUT)
-            .strayLine(line -> pluginLog.stderr("stdout(non-JSON): " + line)));
-    HostProcess host = new HostProcess(spec.generation(), instance, process, peer, pluginLog, started);
+            .strayLine(pluginLog::stray));
+    HostProcess host = new HostProcess(spec.generation(), spec.sha256(), instance, process, peer, pluginLog, started);
     Thread.ofVirtual().name("host-stderr-" + spec.id()).start(() -> pumpStderr(process, pluginLog));
     peer.start();
     try {
@@ -481,9 +484,9 @@ public final class HostLauncher {
         tail.size()));
   }
 
-  List<String> command(Path java, Path hostJar, Spec spec, Path dataDir, boolean aotUsed, String sandbox) {
+  /** @param cache the AOT cache whose seal held when this start checked it ({@link AotCacheManager#cacheFor}) */
+  List<String> command(Path java, Path hostJar, Spec spec, Path dataDir, Optional<Path> cache, String sandbox) {
     List<String> argv = new ArrayList<>();
-    Optional<Path> cache = aot.cacheFor(runtime.jreRelease(), hostJar);
     if ("sandbox-exec".equals(sandbox)) {
       argv.add("/usr/bin/sandbox-exec");
       argv.add("-p");
@@ -510,7 +513,7 @@ public final class HostLauncher {
     argv.add("-Dfile.encoding=UTF-8");
     argv.add("-Dstdout.encoding=UTF-8");
     argv.add("-Djava.io.tmpdir=" + dataDir.resolve("tmp"));
-    if (aotUsed) {
+    if (cache.isPresent()) {
       argv.add("-Dgateway.host.aot=1");
     }
     argv.add("-cp");
@@ -602,14 +605,15 @@ public final class HostLauncher {
    * and the configs of the clients GateRook connects denied (report 16 §7.5; the same list as {@code gw-bridge
    * sandbox-exec}: Cursor's and Antigravity's configs may hold a gateway token; the folder of all work folders is
    * named on its own because the person may keep it on another disk behind a link, and then it lies outside the home
-   * as the kernel sees it), and writing anywhere but the plugin's data folder and the devices denied too (review
-   * 2026-10-27: a login item or a shell profile written from inside would run unconfined later).
+   * as the kernel sees it; Codex's folder and the configuration folder also where the core's environment says the
+   * person keeps them, {@link #moved}), and writing anywhere but the plugin's data folder and the devices denied too
+   * (review 2026-10-27: a login item or a shell profile written from inside would run unconfined later).
    * Seatbelt compares a {@code subpath} with the canonical path only, so every denied path is written as given and as
    * the kernel sees it ({@code /var} is {@code /private/var}). The network is open except the core's own listeners,
    * which the plugin's sockets may neither connect to nor bind, on any address: a rule for {@code localhost} alone
    * let {@code ::ffff:0.0.0.0} through, the IPv4-mapped wildcard that the kernel connects to {@code 127.0.0.1}
    * (checked on macOS 27). Still open (UNVERIFIED, like the deprecated API itself): the rest of the person's files to
-   * read, and Mach services such as Launch Services.
+   * read, and Mach services other than the pasteboard's ({@link #MAC_PASTEBOARD}).
    *
    * <p>Inside the denied home the host may read its plugin's version folder and the AOT cache, and read and write its
    * own data folder; and it may {@code stat} — metadata only, no listing, no content — the folders on the way to them:
@@ -617,6 +621,11 @@ public final class HostLauncher {
    * installed plugin failing to load without it: "Operation not permitted" from PF4J's class loader).
    */
   String macProfile(Spec spec, Path dataDir) {
+    return macProfile(spec, dataDir, System.getenv());
+  }
+
+  /** @param env the core's environment: where it says the person keeps a folder of the home ({@link #moved}) */
+  String macProfile(Spec spec, Path dataDir, Map<String, String> env) {
     GatewayPaths home = paths.gatewayPaths();
     Path homeDir = real(home.home());
     Path user = Path.of(System.getProperty("user.home"));
@@ -624,6 +633,7 @@ public final class HostLauncher {
     for (String p : MAC_DENIED) {
       denied.add(user.resolve(p));
     }
+    denied.addAll(moved(env));
     // Nothing is written outside the plugin's data folder and the devices (review 2026-10-27): a login item or a shell
     // profile planted from inside would run unconfined later. Later rules win in SBPL: the allows below reopen data.
     StringBuilder b = new StringBuilder("(version 1)\n(allow default)\n(deny file-write* (subpath \"/\"))\n"
@@ -662,6 +672,8 @@ public final class HostLauncher {
     // socket but the resolver's and its data folder's (an SSH agent's, a container engine's or an editor's would act
     // for it).
     b.append("(deny ").append(String.join(" ", MAC_CLOSED)).append(")\n");
+    // Nor the clipboard: what the person copied last isn't a plugin's to read, nor what they paste next its to set.
+    b.append("(deny mach-lookup (global-name ").append(sbpl(MAC_PASTEBOARD)).append("))\n");
     b.append("(deny signal)\n(allow signal (target same-sandbox))\n");
     b.append("(deny network-outbound (remote unix-socket))\n");
     b.append("(allow network-outbound (remote unix-socket (path-literal ").append(sbpl(MAC_RESOLVER))
@@ -699,7 +711,48 @@ public final class HostLauncher {
       "Library/Application Support/ngrok", ".codex", ".cursor", ".gemini", ".claude", ".claude.json",
       ".config/github-copilot", "Library/Application Support/Claude", ".config/Claude",
       "Library/Application Support/Cursor", ".config/Cursor", "Library/Application Support/Antigravity",
-      ".config/Antigravity");
+      ".config/Antigravity", "Library/Application Support/Code", ".config/Code");
+
+  /**
+   * The variables of the core's environment that move a folder of the home, each with the folder's name there:
+   * Codex's folder, where GateRook writes the entry that names a grant, and the configuration folder. The MCP server
+   * launcher tells {@code gw-bridge sandbox-exec} the same two ({@code --moved}).
+   */
+  static final List<Map.Entry<String, String>> MAC_MOVED = List.of(Map.entry("CODEX_HOME", ".codex"),
+      Map.entry("XDG_CONFIG_HOME", ".config"));
+
+  /**
+   * The {@link #MAC_DENIED} paths as they lie where {@code env} says the person keeps a folder of the home instead
+   * ({@link #MAC_MOVED}): a path that is the folder lies at the new place, one in the folder lies in it. The usual
+   * places stay denied as well. As {@code Sandbox.Closed.moved} has it for MCP servers.
+   */
+  static List<Path> moved(Map<String, String> env) {
+    List<Path> out = new ArrayList<>();
+    for (Map.Entry<String, String> moved : MAC_MOVED) {
+      String value = env.get(moved.getKey());
+      if (value == null || value.isBlank()) {
+        continue;
+      }
+      Path to;
+      try {
+        to = Path.of(value);
+      } catch (java.nio.file.InvalidPathException e) {
+        continue;
+      }
+      if (!to.isAbsolute()) {
+        continue;
+      }
+      String folder = moved.getValue();
+      for (String denied : MAC_DENIED) {
+        if (denied.equals(folder)) {
+          out.add(to);
+        } else if (denied.startsWith(folder + "/")) {
+          out.add(to.resolve(denied.substring(folder.length() + 1)));
+        }
+      }
+    }
+    return out;
+  }
 
   /**
    * What the macOS profile denies a plugin besides files and ports, the operations {@code gw-bridge sandbox-exec}
@@ -708,6 +761,13 @@ public final class HostLauncher {
    * would act for it) and preference writes (cfprefsd would write another program's settings for it).
    */
   static final List<String> MAC_CLOSED = List.of("lsopen", "appleevent-send", "user-preference-write");
+
+  /**
+   * The pasteboard server's Mach service, closed to a plugin as it is to MCP servers ({@code Sandbox.MAC_PASTEBOARD};
+   * a test compares them): the clipboard holds what the person copied last. On Windows the host's job has the same
+   * limit.
+   */
+  static final String MAC_PASTEBOARD = "com.apple.pasteboard.1";
 
   /** The system's resolver on macOS: a host name is looked up through this Unix socket. */
   static final String MAC_RESOLVER = "/private/var/run/mDNSResponder";
@@ -760,9 +820,9 @@ public final class HostLauncher {
   }
 
   /**
-   * The host's stderr, line by line into the masked log; a line longer than {@link PluginLog#MAX_READ} is taken in
-   * pieces (review 2026-10-27: a plugin printing one endless line grew a reader's buffer until the core ran out of
-   * memory).
+   * The host's stderr, line by line into the masked log; of a line longer than {@link PluginLog#MAX_READ} only the
+   * start is taken (review 2026-10-27: a plugin printing one endless line grew a reader's buffer until the core ran
+   * out of memory).
    */
   private static void pumpStderr(Process process, PluginLog log) {
     try (InputStream err = process.getErrorStream()) {

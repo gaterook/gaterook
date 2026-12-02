@@ -73,6 +73,29 @@ class SshLogRemoteCommandsIT {
         context).structuredContent();
   }
 
+  /** The commands that read a log: every call also asks the login shell what it is, once. */
+  private int logCommands() {
+    return (int) sshd.commands.stream().filter(command -> !command.equals(LoginShell.QUESTION)).count();
+  }
+
+  @Test
+  void aLoginShellThatIsNotPosixGetsNoLogCommand() throws Exception {
+    Files.writeString(root.resolve("app.log"), "line1\nline2\n");
+    sshd.loginShell = "/usr/bin/fish";
+
+    assertThatThrownBy(() -> run("ssh_logs_read", "app.log", JsonNodeFactory.instance.objectNode().put("tail", true)
+        .put("maxLines", 5), TestCtx.read()))
+        .isInstanceOfSatisfying(ConnectorException.class,
+            e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED))
+        .hasMessageContaining("is fish, not a POSIX shell");
+    assertThat(logCommands()).isZero();
+
+    var tested = connector.test(cfg("app.log"), secrets, TestCtx.read());
+    assertThat(tested.ok()).isFalse();
+    assertThat(tested.error().message()).contains("is fish, not a POSIX shell");
+    assertThat(logCommands()).isZero();
+  }
+
   @Test
   void tailsFiveRecordsFromALargeFileWithoutTransferringTheFileOrUsingSftpReads() throws Exception {
     Path file = root.resolve("large.log");
@@ -139,7 +162,8 @@ class SshLogRemoteCommandsIT {
     var commands = sshd.server.getCommandFactory();
     var appended = new AtomicBoolean();
     sshd.server.setCommandFactory((channel, command) -> {
-      if (appended.compareAndSet(false, true)) {
+      // The first log command, not the question about the login shell that comes before it.
+      if (!command.equals(LoginShell.QUESTION) && appended.compareAndSet(false, true)) {
         command += "\ngr_test_status=$?\nprintf %s " + ShellQuote.quote("fourth\n") + " >> "
             + ShellQuote.quote(file.toString()) + "\nexit \"$gr_test_status\"";
       }
@@ -166,7 +190,8 @@ class SshLogRemoteCommandsIT {
     var commands = sshd.server.getCommandFactory();
     var appended = new AtomicBoolean();
     sshd.server.setCommandFactory((channel, command) -> {
-      if (appended.compareAndSet(false, true)) {
+      // The first log command, not the question about the login shell that comes before it.
+      if (!command.equals(LoginShell.QUESTION) && appended.compareAndSet(false, true)) {
         command += "\ngr_test_status=$?\nprintf %s " + ShellQuote.quote(" suffix\nERROR later\n") + " >> "
             + ShellQuote.quote(file.toString()) + "\nexit \"$gr_test_status\"";
       }
@@ -254,7 +279,7 @@ class SshLogRemoteCommandsIT {
           data.write(error.getBytes(StandardCharsets.US_ASCII));
         }
       }
-      int commandsBefore = sshd.commands.size();
+      int commandsBefore = logCommands();
       long bytesBefore = transferred.get();
       var args = JsonNodeFactory.instance.objectNode().put("tail", true).put("maxLines", 15)
           .put("from", "2026-10-28T10:00:00Z").put("to", "2026-10-28T11:00:00Z");
@@ -273,7 +298,7 @@ class SshLogRemoteCommandsIT {
       assertThat(result.path("skippedLines").isNull()).isTrue();
       assertThat(result.path("warnings")).isNotEmpty();
       assertThat(transferred.get() - bytesBefore).as("command output for a complete 44 MiB scan").isLessThan(16 * 1024);
-      assertThat(sshd.commands.size() - commandsBefore).as("commands per complete scan").isLessThanOrEqualTo(5);
+      assertThat(logCommands() - commandsBefore).as("commands per complete scan").isLessThanOrEqualTo(5);
     }
     assertThat(sshd.commands).anyMatch(command -> command.contains("grep -a -b -E"));
   }

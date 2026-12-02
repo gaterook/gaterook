@@ -2,6 +2,8 @@ package com.gaterook.connectors.sql.boot;
 
 import com.gaterook.connector.api.Connector;
 import com.gaterook.connectors.sql.JdbcSqlConnector;
+import com.gaterook.connectors.sql.JdbcSqlHistory;
+import com.gaterook.connectors.support.SqlHistoryPolicy;
 import com.gaterook.connectors.sql.MySqlDialect;
 import com.gaterook.connectors.sql.PostgresDialect;
 import com.gaterook.connectors.sql.SqliteDialect;
@@ -23,6 +25,11 @@ import org.springframework.context.annotation.ImportRuntimeHints;
 @AutoConfiguration
 @ImportRuntimeHints(SqlHints.class)
 public class SqlConnectorsAutoConfiguration {
+
+  @Bean
+  SqlHistoryPolicy sqlHistoryPolicy() {
+    return new JdbcSqlHistory();
+  }
 
   @Bean
   Connector postgresConnector() {

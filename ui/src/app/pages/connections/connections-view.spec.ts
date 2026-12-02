@@ -16,6 +16,8 @@ import {
   idOf,
   isFiltered,
   isMcpServer,
+  isCopy,
+  isShared,
   lastChecked,
   nextHealth,
   parseEnv,
@@ -245,6 +247,12 @@ describe('Connections view: the alert under a row', () => {
     expect(filtered([row('dev-db', { typeLabel: 'PostgreSQL 16' })], { ...NO_FILTERS, q: 'postgresql 16' })).toHaveLength(1);
     expect(isMcpServer(row('github-mcp', { type: 'mcp-server' }))).toBe(true);
     expect(isMcpServer(row('dev-db'))).toBe(false);
+    // A teammate's shared endpoint is neither: it opens in Teams, with no Edit or Duplicate.
+    expect(isShared(row('priya-stage', { type: 'peer-endpoint' }))).toBe(true);
+    expect(isCopy(row('alice-stage-db', { badges: ['Teammate\'s copy'] }))).toBe(true);
+    expect(isCopy(row('billing-db'))).toBe(false);
+    expect(isShared(row('github-mcp', { type: 'mcp-server' }))).toBe(false);
+    expect(isMcpServer(row('priya-stage', { type: 'peer-endpoint' }))).toBe(false);
   });
 });
 

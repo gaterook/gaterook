@@ -11,6 +11,7 @@ import com.gaterook.core.connections.ConnectionService;
 import com.gaterook.core.connectors.ConnectorProcessStatus;
 import com.gaterook.core.connectors.ConnectorRegistry;
 import com.gaterook.core.connectors.ConnectorType;
+import com.gaterook.core.connectors.PeerEndpoints;
 import com.gaterook.core.connectors.Modules;
 import com.gaterook.core.connectors.Plugins;
 import com.gaterook.core.platform.ProblemException;
@@ -58,7 +59,7 @@ class ConnectorTypesController {
       "HTTP and MCP");
 
   /** Built-in types in the kit's order inside their groups. */
-  static final List<String> KIT_ORDER = List.of("postgres", "mysql", "oracle", "sqlserver", "sqlite", "spanner", "mongodb", "redis", "dynamodb", "bigquery", "snowflake", "redshift", "databricks", "trino", "athena", "firestore", "firebase-rtdb", "cosmosdb", "cassandra", "neo4j", "prometheus", "influxdb", "pinecone", "qdrant", "milvus", "weaviate", "chroma", "opensearch", "elasticsearch", "algolia", "meilisearch", "typesense", "azure-ai-search", "ssh",
+  static final List<String> KIT_ORDER = List.of("postgres", "mysql", "oracle", "sqlserver", "sqlite", "spanner", "mongodb", "redis", "dynamodb", "bigquery", "snowflake", "redshift", "databricks", "trino", "athena", "firestore", "firebase-rtdb", "cosmosdb", "cassandra", "neo4j", "prometheus", "alertmanager", "influxdb", "pinecone", "qdrant", "milvus", "weaviate", "chroma", "opensearch", "elasticsearch", "algolia", "meilisearch", "typesense", "azure-ai-search", "ssh",
       "gcp-logging", "cloudwatch", "azure-monitor", "loki", "logs", "ssh-logs", "kubernetes",
       "gcp", "aws", "azure", "cloudflare", "s3", "http", "mcp-server");
 
@@ -203,6 +204,10 @@ class ConnectorTypesController {
     allModules.forEach(module -> module.types().forEach(type -> moduleOf.put(type.id(), ModuleRef.of(module))));
     for (ConnectorType t : types) {
       ConnectorManifest m = t.manifest();
+      if (PeerEndpoints.is(m)) {
+        // A teammate's share is no connector a person adds or installs: it comes with a grant (docs/teams.md §7).
+        continue;
+      }
       boolean legacy = m.configSchema() != null && m.configSchema().path("x-legacy").asBoolean(false);
       if (!legacy) {
         byGroup.computeIfAbsent(m.group(), k -> new ArrayList<>()).addAll(cards(t, stored, pluginRows));

@@ -7,9 +7,14 @@ import { connectorIcon, connectorName } from '../../kit/elements/shared/connecto
 import { TileState } from '../../kit/elements/status-tile/status-tile';
 import { appAnchor, tileHealth } from './overview-view';
 
+/** A missing entry is still loading. Null means the client could not reach this share. */
+export type SharedHealth = ReadonlyMap<string, Readonly<Record<string, string>> | null>;
+
 export interface MapConnection {
   /** The saved row, with the newest observed health; retains the version for reviewed changes. */
   readonly row: ConnectionRow;
+  readonly nodeId: string;
+  readonly sharedService?: { readonly type: string; readonly tools: number };
   readonly name: string;
   readonly typeLabel: string;
   readonly icon: string;
@@ -42,10 +47,11 @@ export function mapConnections(
   rows: readonly ConnectionRow[] | null,
   health: readonly HealthRow[],
   endpoint: EndpointSummary | null,
+  sharedHealth?: SharedHealth,
 ): MapConnection[] | null {
   if (rows === null) return null;
   return rows.filter((row) => (endpoint !== null && row.usedBy.includes(endpoint.slug))
-    || (row.type === 'mcp-server' && row.usedBy.length === 0)).map((original) => {
+    || (row.type === 'mcp-server' && row.usedBy.length === 0)).flatMap((original): MapConnection[] => {
     const row = { ...original, health: latestHealth(original, health) };
     const mcp = row.type === 'mcp-server';
     const assigned = endpoint !== null && row.usedBy.includes(endpoint.slug);
@@ -62,12 +68,26 @@ export function mapConnections(
       : !enabled ? { tone: 'neutral', label: 'Connection off' }
       : mcp && row.health.state.toLowerCase() === 'healthy' ? { tone: 'success', label: 'Connected' }
       : tileHealth(row.health);
-    return {
-      row, name: row.name, typeLabel: row.typeLabel || row.typeName || connectorName(row.type), icon: connectorIcon(row.type),
+    const base: MapConnection = {
+      row, name: row.name, nodeId: row.name, typeLabel: row.typeLabel || row.typeName || connectorName(row.type), icon: connectorIcon(row.type),
       mcp, assigned, enabled, effectiveOn, blockedReason, state,
       unreachable: effectiveOn && row.health.state.toLowerCase() === 'unreachable',
       route: mcp ? ['/connectors'] : ['/connections', row.name], fragment: mcp ? 'mcp-servers' : null,
     };
+    if (row.type !== 'peer-endpoint' || !row.verified || !row.sharedServices) return [base];
+    const host = sharedHealth?.get(row.name);
+    return row.sharedServices.map((service) => {
+      const checked = host?.[service.name];
+      const state: TileState = !effectiveOn ? base.state
+        : host === null ? { tone: 'danger', label: 'Share unavailable' }
+        : checked ? tileHealth({ state: checked, latencyMs: null })
+        : { tone: 'neutral', label: host ? 'Host status unknown' : 'Waiting for host status' };
+      return {
+        ...base, name: service.name, nodeId: `${row.name}/${service.name}`, sharedService: service,
+        typeLabel: connectorName(service.type), icon: connectorIcon(service.type), state,
+        unreachable: effectiveOn && (host === null || checked === 'unreachable'),
+      };
+    });
   });
 }
 
@@ -76,8 +96,9 @@ export function endpointUnreachable(
   endpoint: EndpointSummary,
   rows: readonly ConnectionRow[] | null,
   health: readonly HealthRow[],
+  sharedHealth?: SharedHealth,
 ): number | null {
-  const connections = mapConnections(rows, health, endpoint);
+  const connections = mapConnections(rows, health, endpoint, sharedHealth);
   return connections === null ? null : connections.filter((connection) => connection.unreachable).length;
 }
 

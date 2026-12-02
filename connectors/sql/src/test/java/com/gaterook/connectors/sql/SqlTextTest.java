@@ -63,9 +63,21 @@ class SqlTextTest {
         .isEqualTo(new TableRef("billing", "Inv.oices"));
     assertThat(IdentifierRules.table("app.public.orders", false, "public"))
         .isEqualTo(new TableRef("public", "orders"));
-    // The catalog comes before search_path for pg_ names.
+    // The database in front isn't part of the table: whether it is the call's own is asked apart.
+    assertThat(IdentifierRules.otherDatabase("app.public.orders", SqlSyntax.POSTGRES, "app")).isFalse();
+    assertThat(IdentifierRules.otherDatabase("APP.public.orders", SqlSyntax.POSTGRES, "app")).isFalse();
+    assertThat(IdentifierRules.otherDatabase("other.public.orders", SqlSyntax.POSTGRES, "app")).isTrue();
+    assertThat(IdentifierRules.otherDatabase("\"App\".public.orders", SqlSyntax.POSTGRES, "app")).isTrue();
+    assertThat(IdentifierRules.otherDatabase("app.public.orders", SqlSyntax.POSTGRES, null)).isTrue();
+    assertThat(IdentifierRules.otherDatabase("public.orders", SqlSyntax.POSTGRES, "app")).isFalse();
+    // The catalog comes before search_path for pg_ names, in quotes too: "pg_authid" is the same name.
     assertThat(IdentifierRules.table("pg_authid", false, "public")).isEqualTo(new TableRef("pg_catalog", "pg_authid"));
-    assertThat(IdentifierRules.table("\"pg_x\"", false, "public")).isEqualTo(new TableRef("public", "pg_x"));
+    assertThat(IdentifierRules.table("PG_Authid", false, "public")).isEqualTo(new TableRef("pg_catalog", "pg_authid"));
+    assertThat(IdentifierRules.table("\"pg_authid\"", false, "public"))
+        .isEqualTo(new TableRef("pg_catalog", "pg_authid"));
+    // A quoted name with a capital letter is no catalog's: their names are all lower case.
+    assertThat(IdentifierRules.table("\"pg_Notes\"", false, "public")).isEqualTo(new TableRef("public", "pg_Notes"));
+    assertThat(IdentifierRules.table("public.\"pg_x\"", false, "public")).isEqualTo(new TableRef("public", "pg_x"));
   }
 
   @Test

@@ -44,7 +44,7 @@ class HostProcessStopTest {
     process = new ProcessBuilder("sleep", "60").start();
     JsonRpcPeer peer = new JsonRpcPeer(process.getInputStream(), process.getOutputStream(),
         (method, params, call) -> null, options.name("host-test")).start();
-    return new HostProcess("fixture@1.0.0", 1, process, peer, new PluginLog(tmp.resolve("plugin.log"),
+    return new HostProcess("fixture@1.0.0", "fixture-hash", 1, process, peer, new PluginLog(tmp.resolve("plugin.log"),
         Clock.systemUTC()), Instant.now());
   }
 

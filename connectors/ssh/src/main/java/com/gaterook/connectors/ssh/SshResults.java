@@ -23,7 +23,7 @@ final class SshResults {
    * @param runbook the runbook's name, or {@code null} for {@code ssh_exec}
    * @param maxOut  the stdout limit, for the "Output cut at" line
    */
-  static ToolResult of(ConnectionConfig cfg, String runbook, String wire, SshExec.Result r, long maxOut) {
+  static ToolResult of(ConnectionConfig cfg, String runbook, String wire, SshExec.Result r, long maxOut, String label) {
     String stdout = OutputSanitizer.decode(r.stdout());
     String stderr = OutputSanitizer.decode(r.stderr());
     ObjectNode s = JsonNodeFactory.instance.objectNode();
@@ -57,7 +57,7 @@ final class SshResults {
     s.put("durationMs", r.durationMs());
 
     StringBuilder text = new StringBuilder();
-    text.append(runbook == null ? SshTools.EXEC : runbook).append(" on ").append(cfg.name()).append(" (")
+    text.append(label).append(" on ").append(cfg.name()).append(" (")
         .append(cfg.env().id()).append(") · ");
     if (r.cancelled()) {
       text.append("cancelled");

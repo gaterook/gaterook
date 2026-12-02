@@ -13,6 +13,7 @@ import com.gaterook.core.connections.ConnectionService;
 import com.gaterook.core.connectors.ConnectorRegistry;
 import com.gaterook.core.connectors.EnvironmentPolicies;
 import com.gaterook.core.connectors.ManifestCodec;
+import com.gaterook.core.connectors.PeerEndpoints;
 import com.gaterook.core.connectors.PluginBuild;
 import com.gaterook.core.endpoints.internal.persistence.EndpointToolEntity;
 import com.gaterook.core.platform.CanonicalJson;
@@ -49,7 +50,13 @@ public class ToolPairs {
    * @param template          the template it was compiled from, or {@code null}
    */
   public record Offered(String toolKey, ToolDefinition definition, ConnectorManifest.Kind kind, String declaredBy,
-      String provenanceVersion, TemplateService.Compiled template, TemplateKind.CompiledTool compiled) {
+      String provenanceVersion, TemplateService.Compiled template, TemplateKind.CompiledTool compiled,
+      boolean peerEndpoint) {
+
+    public Offered(String toolKey, ToolDefinition definition, ConnectorManifest.Kind kind, String declaredBy,
+        String provenanceVersion, TemplateService.Compiled template, TemplateKind.CompiledTool compiled) {
+      this(toolKey, definition, kind, declaredBy, provenanceVersion, template, compiled, false);
+    }
 
     /**
      * Tools whose Read only needs the person's confirmation per tool, bound to its definition and version: those of an
@@ -176,7 +183,7 @@ public class ToolPairs {
           continue;
         }
         offered.add(new Offered(key(manifest, cfg, t.name()), t, manifest.kind(),
-            declaredBy(manifest, cfg, connector.orElse(null)), provenance, null, null));
+            declaredBy(manifest, cfg, connector.orElse(null)), provenance, null, null, PeerEndpoints.is(cfg.type())));
       }
       for (TemplateService.Compiled c : compiledById.get(cfg.id())) {
         for (TemplateKind.CompiledTool tool : c.tools()) {
@@ -261,6 +268,10 @@ public class ToolPairs {
     if (offered.kind() != ConnectorManifest.Kind.MCP_SERVER) {
       return null;
     }
+    if (offered.peerEndpoint()) {
+      String review = PeerEndpoints.reviewedDefinition(offered.definition());
+      if (review != null) return review;
+    }
     JsonNode declared = offered.definition().declared();
     if (declared == null || !declared.isObject() || declared.isEmpty()) {
       return definitionHash(offered.definition());
@@ -275,7 +286,12 @@ public class ToolPairs {
    */
   public static boolean reviewed(EndpointToolEntity row, Offered offered) {
     String current = reviewedDefinition(offered);
-    return current == null || row != null && current.equals(row.getReviewedDefinition());
+    if (current == null) return true;
+    if (row == null || row.getReviewedDefinition() == null) return false;
+    if (current.equals(row.getReviewedDefinition())) return true;
+    // An older recipient recorded the complete listing. Upgrade only the exact definition it reviewed.
+    return offered.peerEndpoint()
+        && row.getReviewedDefinition().equals(PeerEndpoints.legacyReviewedDefinition(offered.definition()));
   }
 
   /**
@@ -294,16 +310,26 @@ public class ToolPairs {
    * only for what reads and Approval for what changes data, runs commands or reads secrets; a default of Off or Bypass
    * starts in Approval. MCP tools and the tools of a plugin start in Read only when {@link Offered#automaticReadOnly()}
    * and in Approval otherwise; so do the tools of a connector module that GateRook didn't sign, whatever defaults it
-   * declares. On a read-only endpoint, no Approval and nothing that changes data.
+   * declares. On a read-only endpoint, no Approval and nothing that changes data. A tool of a teammate's share
+   * (docs/teams.md §7) starts in Forward, or in Approval when its approval was left to this computer's person.
    */
   public static Mode initial(Offered t, Env endpointEnv, boolean readOnlyEndpoint) {
     Mode mode = endpointEnv == Env.PROD ? t.definition().prodDefaultMode() : t.definition().defaultMode();
-    if (t.kind() != ConnectorManifest.Kind.BUILT_IN || t.declaredBy() != null) {
+    if (PeerEndpoints.tool(t.definition())) {
+      Mode forward = PeerEndpoints.forward(t.definition());
+      mode = forward == null ? Mode.APPROVAL : forward;
+    } else if (t.kind() != ConnectorManifest.Kind.BUILT_IN || t.declaredBy() != null) {
       mode = t.automaticReadOnly() ? Mode.READ_ONLY : Mode.APPROVAL;
     } else if (mode == Mode.OFF || mode == Mode.BYPASS) {
       mode = Mode.APPROVAL;
     }
     return readOnlyEndpoint ? clampReadOnly(t.definition(), mode) : mode;
+  }
+
+  /** The signed local choice. Host-delegated approval can suspend Forward while the choice remains in force. */
+  public static Mode storedInitial(Offered offered, Env env, boolean readOnly) {
+    Mode initial = initial(offered, env, readOnly);
+    return initial == Mode.APPROVAL && offered.peerEndpoint() ? Mode.BYPASS : initial;
   }
 
   /** What a read-only endpoint allows of {@code mode}: never Approval, never a tool that only changes data. */
@@ -317,6 +343,11 @@ public class ToolPairs {
     return mode;
   }
 
+  /** Forward is a transport choice. The tool's owner enforces any required human approval. */
+  public static boolean requiresLocalApproval(ToolDefinition tool) {
+    return !PeerEndpoints.tool(tool) && tool.requiresHumanApproval();
+  }
+
   /**
    * Why {@code mode} can't be set on a pair, or empty when it can.
    *
@@ -328,7 +359,17 @@ public class ToolPairs {
     if (readOnlyEndpoint && mode != Mode.OFF && clampReadOnly(d, mode) == Mode.OFF) {
       return Optional.of(slug + " is read only: " + d.name() + " can only be Off there");
     }
+    if (PeerEndpoints.tool(d) && !PeerEndpoints.allows(d, mode)) {
+      // A shared tool is Off, Forward or Approval (docs/teams.md §7): nothing here runs it past the host's rules.
+      return Optional.of(PeerEndpoints.forward(d) == null
+          ? "The person who shared " + d.name() + " left its approval to you: choose Approval or Off"
+          : d.name() + " comes from a teammate's share: it can be Off, Forward or Approval");
+    }
+    if (requiresLocalApproval(d) && mode == Mode.BYPASS) {
+      return Optional.of(d.name() + " requires human approval for every call.");
+    }
     if (mode == Mode.READ_ONLY && !d.readOnlyModeAllowed()) {
+      if (requiresLocalApproval(d)) return Optional.of(d.name() + " requires human approval. Choose Approval or Off.");
       return Optional.of(d.name() + " changes data, so Read only isn't available: choose Approval, Bypass or Off");
     }
     if (mode == Mode.READ_ONLY && t.needsReadOnlyConfirmation() && !roConfirmed) {

@@ -8,6 +8,7 @@ import com.gaterook.connector.api.ConnectionConfig;
 import com.gaterook.connector.api.ConnectorException;
 import com.gaterook.connector.api.Env;
 import com.gaterook.connector.api.TestResult;
+import com.gaterook.connector.api.ToolResult;
 import com.gaterook.connectors.cloudauth.CloudCredentials;
 import com.gaterook.connectors.cloudauth.CloudEndpoints;
 import java.net.URI;
@@ -141,6 +142,17 @@ class OpenSearchIT {
   }
 
   @Test
+  void sampledPatternsHonorTheConfiguredIndexAndScopeFilter() throws Exception {
+    var args = TestCtx.JSON.createObjectNode().put("from", t0.minusSeconds(1).toString())
+        .put("to", t0.plusSeconds(60).toString());
+    var response = CONNECTOR.execute(Configs.call("logs_patterns", args.toString()), cfg(), NO_SECRETS, TestCtx.of());
+    var rows = response.structuredContent();
+    assertThat(rows.path("method").asString()).isEqualTo("sample");
+    assertThat(rows.path("sampleSize").asInt()).isPositive();
+    assertThat(rows.path("patterns").toString()).doesNotContain("secret");
+  }
+
+  @Test
   void pagesThroughTwoIndicesWithoutLosingOrRepeatingADocument() throws Exception {
     String range = "\"from\":\"" + t0.minusSeconds(1) + "\",\"to\":\"" + t0.plusSeconds(60) + "\"";
     List<JsonNode> all = entries(OutputSchema.valid(CONNECTOR.execute(Configs.call("logs_search",
@@ -249,6 +261,69 @@ class OpenSearchIT {
         + "\"cursor\":\"" + second.path("nextCursor").asString() + "\"}"), cfg(), NO_SECRETS, TestCtx.of()))
         .structuredContent();
     assertThat(messages(entries(third))).containsExactly("tail four");
+  }
+
+  @Test
+  void discoveryReadsTheMappingsAndCountsValuesOnlyInsideTheIndexPatterns() throws Exception {
+    JsonNode fields = OutputSchema.fields(CONNECTOR.execute(Configs.call("logs_fields", "{}"), cfg(), NO_SECRETS,
+        TestCtx.of())).structuredContent();
+    Map<String, JsonNode> byName = new java.util.HashMap<>();
+    fields.path("names").forEach(n -> byName.put(n.path("name").asString(), n));
+    assertThat(byName).containsKeys("@timestamp", "log.level", "service.name", "host.name", "message");
+    assertThat(byName.get("@timestamp").path("type").asString()).as("date_nanos in one index, date in the other")
+        .contains("date_nanos").contains("|");
+    assertThat(byName.get("log.level").path("aggregatable").asBoolean()).isTrue();
+    assertThat(byName.get("message").path("aggregatable").asBoolean()).isFalse();
+
+    String range = "\"from\":\"" + t0.minusSeconds(1) + "\",\"to\":\"" + t0.plusSeconds(60) + "\"";
+    JsonNode levels = OutputSchema.values(CONNECTOR.execute(Configs.call("logs_field_values", "{\"field\":"
+        + "\"log.level\"," + range + "}"), cfg(), NO_SECRETS, TestCtx.of())).structuredContent();
+    assertThat(levels.path("values").toString()).isEqualTo("[{\"value\":\"info\",\"count\":41},{\"value\":\"warn\","
+        + "\"count\":40},{\"value\":\"error\",\"count\":5}]");
+    JsonNode services = OutputSchema.values(CONNECTOR.execute(Configs.call("logs_field_values", "{\"field\":"
+        + "\"service.name\"," + range + "}"), cfg(), NO_SECRETS, TestCtx.of())).structuredContent();
+    assertThat(services.path("values").findValuesAsString("value")).as("secrets-db's db is outside the pattern")
+        .containsExactly("api", "worker");
+    JsonNode one = OutputSchema.values(CONNECTOR.execute(Configs.call("logs_field_values", "{\"field\":"
+        + "\"service.name\",\"source\":\"logs-app-millis\"," + range + "}"), cfgWithTwoPatterns(), NO_SECRETS,
+        TestCtx.of())).structuredContent();
+    assertThat(one.path("values").toString()).isEqualTo("[{\"value\":\"worker\",\"count\":43}]");
+
+    JsonNode message = OutputSchema.values(CONNECTOR.execute(Configs.call("logs_field_values", "{\"field\":"
+        + "\"message\"}"), cfg(), NO_SECRETS, TestCtx.of())).structuredContent();
+    assertThat(message.path("values").isEmpty()).isTrue();
+    assertThat(message.path("notes").toString()).contains("can't count values of");
+    assertThat(CONNECTOR.classify(Configs.call("logs_fields", "{\"source\":\"secrets-db\"}"), cfg(),
+        Configs.policy(Env.DEV, TestCtx.dev())).ruleId()).isEqualTo("dev.logs.source_not_allowed");
+  }
+
+  /**
+   * The OpenSearch connector type: full API access under the server user's permissions, its own tool names, and the
+   * same requests as the Logs connector's.
+   */
+  @Test
+  void theOpenSearchTypeReadsAnyIndexPatternItsUserMayUnderItsOwnNames() throws Exception {
+    ConnectionConfig cfg = new ConnectionConfig("c-os", "search", "opensearch", Env.DEV, 1, TestCtx.JSON.readTree("""
+        {"backend":"opensearch","url":"%s","auth":{"mode":"none"}}""".formatted(base)), java.util.Set.of(), null);
+    try (BackendConnector opensearch = new BackendConnector("opensearch", CLOUD, Clock.systemUTC())) {
+      JsonNode fields = OutputSchema.of(opensearch.manifest(), "opensearch_fields", opensearch.execute(Configs.call(
+          "opensearch_fields", "{\"source\":\"logs-app-*\",\"match\":\"level\"}"), cfg, NO_SECRETS, TestCtx.of()))
+          .structuredContent();
+      assertThat(fields.path("names").findValuesAsString("name")).containsExactly("log.level");
+      assertThat(fields.path("backend").asString()).isEqualTo("opensearch");
+
+      String range = "\"from\":\"" + t0.minusSeconds(1) + "\",\"to\":\"" + t0.plusSeconds(60) + "\"";
+      ToolResult levels = OutputSchema.of(opensearch.manifest(), "opensearch_field_values", opensearch.execute(
+          Configs.call("opensearch_field_values", "{\"field\":\"log.level\",\"source\":\"logs-app-*\"," + range
+              + "}"), cfg, NO_SECRETS, TestCtx.of()));
+      assertThat(levels.structuredContent().path("values").toString()).isEqualTo("[{\"value\":\"info\",\"count\":41},"
+          + "{\"value\":\"warn\",\"count\":40},{\"value\":\"error\",\"count\":5}]");
+      JsonNode secrets = OutputSchema.of(opensearch.manifest(), "opensearch_field_values", opensearch.execute(
+          Configs.call("opensearch_field_values", "{\"field\":\"message\",\"source\":\"secrets-db\"}"), cfg,
+          NO_SECRETS, TestCtx.of())).structuredContent();
+      assertThat(secrets.path("notes").toString()).as("full API access: the server user's permissions decide")
+          .contains("can't count values of").contains("opensearch_fields");
+    }
   }
 
   @Test
@@ -403,6 +478,11 @@ class OpenSearchIT {
           .path("status").asInt()).isEqualTo(200);
       assertThat(api(full, "PUT", "/" + index + "/_doc/1?refresh=true", "{\"category\":\"books\"}")
           .path("status").asInt()).isEqualTo(201);
+      var args = TestCtx.JSON.createObjectNode().put("method", "POST").put("path", "/_plugins/_ppl");
+      args.putObject("body").put("query", "source=`" + index + "` | fields category | head 5");
+      var read = CONNECTOR.execute(Configs.call("opensearch_query", args.toString()), full, NO_SECRETS, TestCtx.of());
+      assertThat(read.structuredContent().path("status").asInt()).as(read.structuredContent().toString()).isEqualTo(200);
+      assertThat(read.structuredContent().at("/body/datarows/0/0").asString()).isEqualTo("books");
       for (String language : List.of("sql", "ppl")) {
         String query = language.equals("sql") ? "SELECT COUNT(*) AS n FROM `" + index + "`"
             : "source=`" + index + "` | stats count() as n";

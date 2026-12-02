@@ -2,7 +2,8 @@
 <!--
   HTTP API and OpenAPI (report 10): http_get and http_request through the egress guard of connectors/support
   (OkHttp 5), a canonical approved payload, Idempotency-Key, TLS trust on first use and TemplateKind "openapi" with
-  our own loader on Jackson 3 + snakeyaml-engine (no swagger-parser: Jackson 2 and reflection).
+  our own loader on Jackson 3 + snakeyaml-engine (no swagger-parser: Jackson 2 and reflection). The GraphQL tools
+  (http_graphql, http_graphql_mutation, http_graphql_schema) parse documents with the module's own parser.
   Spring only in the .boot subpackage. Built by step C9.
 -->
 <project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
@@ -35,6 +36,10 @@
     <dependency>
       <groupId>com.squareup.okhttp3</groupId>
       <artifactId>okhttp-jvm</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>com.gaterook</groupId>
+      <artifactId>connectors-cloud-auth</artifactId>
     </dependency>
     <!-- PEM of an internal CA and pinned certificates. -->
     <dependency>
@@ -71,4 +76,17 @@
       <scope>test</scope>
     </dependency>
   </dependencies>
+
+  <build>
+    <plugins>
+      <!--
+        HttpGraphqlIT runs the GraphQL tools against a GraphQL API on this computer (MockWebServer over TLS) in every
+        build: no service, no network.
+      -->
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-failsafe-plugin</artifactId>
+      </plugin>
+    </plugins>
+  </build>
 </project>

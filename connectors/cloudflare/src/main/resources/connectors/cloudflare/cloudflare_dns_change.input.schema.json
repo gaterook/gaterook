@@ -111,6 +111,11 @@
         "pattern": "^[^:\\s]{1,100}(:[^\\s].{0,98})?$"
       },
       "description": "Tags as name:value."
+    },
+    "note": {
+      "type": "string",
+      "maxLength": 500,
+      "description": "Why you need this change. Shown to the approver as unverified."
     }
   }
 }

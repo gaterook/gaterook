@@ -247,12 +247,19 @@ final class SshSessions implements AutoCloseable {
    */
   ClientSession connect(SshSettings s, SshSettings.Target target, String host, int port, HostKeys.Check check,
       Duration timeout) throws ConnectorException {
-    SshClient client = clients.client(s.advanced().legacyAlgorithms());
+    return connect(s.advanced().legacyAlgorithms(), s.advanced().connectTimeout(), target, host, port, check,
+        timeout);
+  }
+
+  /** The same for a caller without the SSH connector's settings: a database's SSH tunnel ({@link SshTunnels}). */
+  ClientSession connect(boolean legacyAlgorithms, Duration connectTimeout, SshSettings.Target target, String host,
+      int port, HostKeys.Check check, Duration timeout) throws ConnectorException {
+    SshClient client = clients.client(legacyAlgorithms);
     long deadline = System.nanoTime() + timeout.toNanos();
     ClientSession session;
     try {
       session = client.connect(target.username(), host, port, HostKeys.context(check))
-          .verify(min(s.advanced().connectTimeout(), timeout)).getSession();
+          .verify(min(connectTimeout, timeout)).getSession();
     } catch (IOException e) {
       throw SshErrors.connect(target, e);
     }

@@ -7,6 +7,8 @@ import com.gaterook.connector.api.Env;
 import com.gaterook.connector.api.ToolDefinition.Mode;
 import com.gaterook.core.admin.AdminMvc;
 import com.gaterook.core.connections.ConnectionConfigs;
+import com.gaterook.core.connections.ConnectionShares;
+import com.gaterook.core.connections.SecretInput;
 import com.gaterook.core.connections.ConnectionService;
 import com.gaterook.core.connections.ConnectionTester;
 import com.gaterook.core.platform.LocalListener;
@@ -15,10 +17,12 @@ import com.gaterook.core.platform.Masker;
 import com.gaterook.core.platform.ProblemException;
 import com.gaterook.core.platform.Taint;
 import com.gaterook.core.secrets.SecretService;
+import com.gaterook.core.secrets.store.FakeVault;
 import com.gaterook.core.templates.TemplateService;
 import com.gaterook.testfixtures.FakeConnectors;
 import com.gaterook.testfixtures.TestCore;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
@@ -180,6 +184,74 @@ class EndpointShareIT {
     assertThat(bundle.path("connections").get(0).path("secrets")).isEmpty();
     assertThat(bundle.path("connections").get(0).path("omittedSecretFields").toString()).contains("/credentials/password");
     assertThatThrownBy(() -> shares.export("select-share", List.of("not-on-endpoint"), true)).isInstanceOf(ProblemException.class);
+  }
+
+  @Test void onlyTheSelectedAssignedHostConnectionReceivesItsStaticVaultValue() throws Exception {
+    try (FakeVault vault = new FakeVault()) {
+      AdminMvc admin = new AdminMvc(core.context(), core.bean(LocalListener.class).port());
+      ObjectNode store = TestCore.JSON.createObjectNode().put("kind", "vault").put("name", "host-kv")
+          .put("reason", "Test a sealed host package");
+      store.putObject("config").put("address", vault.address()).put("allowPlainHttp", true)
+          .putObject("auth").put("method", "approle").put("roleId", FakeVault.ROLE_ID);
+      store.putObject("secrets").put("/auth/secretId", FakeVault.SECRET_ID);
+      String storeId = admin.expect(201, HttpMethod.POST, "/api/secret-stores", store).path("id").asString();
+      String slug = "vault-host-share";
+      String selected = "host-kv-selected";
+      String excluded = "host-kv-excluded";
+      String leased = "host-kv-leased";
+      String field = "/credentials/password";
+      String ref = "vault://kv/stage/db#password";
+      var config = TestCore.JSON.readTree("""
+          {"connection":{"host":"db.example.test","port":5432},"credentials":{"user":"app"}}""");
+      ConnectionService connections = core.bean(ConnectionService.class);
+      ObjectNode selectedConfig = (ObjectNode) config.deepCopy();
+      ((ObjectNode) selectedConfig.path("credentials")).remove("user");
+      connections.create(selected, "pgfake", Env.DEV, selectedConfig,
+          Map.of(field, SecretInput.reference(ref, storeId), "/credentials/user",
+              SecretInput.reference("vault://kv/stage/db#user", storeId)), "test", null);
+      connections.create(excluded, "pgfake", Env.DEV, config.deepCopy(),
+          Map.of(field, SecretInput.reference("vault://kv/forbidden#password", storeId)), "test", null);
+      connections.create(leased, "pgfake", Env.DEV, config.deepCopy(),
+          Map.of(field, SecretInput.dynamic("vault://database/creds/readonly", storeId)), "test", null);
+      endpoints.create(slug, null, EndpointService.StartFrom.EMPTY, "test");
+      wiring.add(slug, selected, "test");
+      wiring.add(slug, excluded, "test");
+      wiring.add(slug, leased, "test");
+
+      int before = vault.to("kv/data/stage/db").size();
+      int forbidden = vault.to("kv/data/forbidden").size();
+      int issued = vault.issued.get();
+      ConnectionShares single = core.bean(ConnectionShares.class);
+      String id = core.bean(ConnectionConfigs.class).byName(selected).orElseThrow().id();
+      for (JsonNode ordinary : List.of(single.export(id, true), shares.export(slug, List.of(selected), true).path("connections").get(0))) {
+        assertThat(ordinary.path("secrets")).isEmpty();
+        assertThat(ordinary.path("omittedSecretFields")).extracting(JsonNode::asString)
+            .containsExactlyInAnyOrder(field, "/credentials/user");
+        assertThat(ordinary.at("/config/credentials").has("user")).isFalse();
+      }
+      assertThat(vault.to("kv/data/stage/db")).hasSize(before);
+
+      ObjectNode direct = single.forAssignedHost(id);
+      assertThat(direct.path("secrets").path(field).asString()).isEqualTo(FakeVault.DB_PASSWORD);
+      ObjectNode bundle = shares.forAssignedHost(slug, List.of(selected));
+      assertThat(bundle.path("connections")).hasSize(1);
+      var entry = bundle.path("connections").get(0);
+      assertThat(entry.path("name").asString()).isEqualTo(selected);
+      assertThat(entry.path("secrets").path(field).asString()).isEqualTo(FakeVault.DB_PASSWORD);
+      assertThat(entry.at("/config/credentials/user").asString()).isEqualTo("app");
+      assertThat(entry.path("omittedSecretFields")).isEmpty();
+      assertThat(bundle.toString()).doesNotContain(ref, storeId, FakeVault.SECRET_ID, excluded, leased);
+      assertThat(shares.preview(bundle).toString()).doesNotContain(FakeVault.DB_PASSWORD);
+      assertThat(vault.to("kv/data/forbidden")).hasSize(forbidden);
+      assertThat(vault.issued).hasValue(issued);
+
+      assertThatThrownBy(() -> shares.forAssignedHost(slug, List.of(selected, excluded)))
+          .isInstanceOf(ProblemException.class).hasMessageNotContaining(FakeVault.DB_PASSWORD);
+      ObjectNode dynamic = shares.forAssignedHost(slug, List.of(leased));
+      assertThat(dynamic.path("connections").get(0).path("secrets")).isEmpty();
+      assertThat(dynamic.path("connections").get(0).path("omittedSecretFields")).anyMatch(p -> p.asString().equals(field));
+      assertThat(vault.issued).hasValue(issued);
+    }
   }
 
   @Test void previewHidesValuesAndImportCreatesReadyEnabledCopiesWithFreshSecretOwners() throws Exception {

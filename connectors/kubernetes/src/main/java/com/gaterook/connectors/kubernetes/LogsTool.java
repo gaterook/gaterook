@@ -15,6 +15,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
@@ -39,11 +40,73 @@ final class LogsTool {
   /** The policy's {@code logsTailMax} was checked by {@code classify}; the call's line limit cuts here. */
   static ToolResult run(Logs plan, K8sApi api, ConnectionConfig cfg, ExecContext ctx) throws ConnectorException {
     String ns = plan.namespace();
-    JsonNode pod = plan.owner() == null ? pod(api, ns, plan.pod(), ctx) : pick(plan, api, ns, ctx);
-    String podName = pod.path("metadata").path("name").asString();
-    String container = plan.container() != null ? plan.container() : onlyContainer(pod, podName);
     int tail = Math.min(plan.tailLines(), Math.max(1, ctx.limits().maxLines()));
     int maxBytes = (int) Math.min(plan.maxBytes(), Math.max(1024, ctx.limits().maxResponseBytes()));
+    if (plan.selector() != null) {
+      return selected(plan, api, cfg, ctx, tail, maxBytes);
+    }
+    JsonNode pod = plan.owner() == null ? pod(api, ns, plan.pod(), ctx) : pick(plan, api, ns, ctx);
+    return readPod(plan, pod, api, cfg, ctx, tail, maxBytes);
+  }
+
+  private static ToolResult selected(Logs plan, K8sApi api, ConnectionConfig cfg, ExecContext ctx,
+      int tail, int maxBytes) throws ConnectorException {
+    int limit = Math.min(plan.podLimit(), tail);
+    JsonNode page;
+    String ns = plan.namespace();
+    try {
+      page = api.get("api/v1/namespaces/" + K8sApi.segment(ns) + "/pods",
+          K8sApi.query().put("labelSelector", plan.selector()).put("limit", limit), K8sApi.ACCEPT_JSON, ctx);
+    } catch (StatusException e) {
+      throw K8sErrors.of(e, "pods in " + ns);
+    }
+    Map<String, JsonNode> pods = new TreeMap<>();
+    for (JsonNode pod : page.path("items")) {
+      JsonNode meta = pod.path("metadata");
+      String name = meta.path("name").asString("");
+      if (!K8sNames.object(name) || !meta.path("namespace").asString("").equals(ns)
+          || pods.size() == limit || pods.putIfAbsent(name, pod) != null) {
+        throw ConnectorException.resourceError("The API server returned an invalid scoped pod list.", null);
+      }
+    }
+    ObjectNode result = JsonNodeFactory.instance.objectNode().put("namespace", ns);
+    var groups = result.putArray("pods");
+    List<String> sections = new ArrayList<>();
+    boolean more = !page.at("/metadata/continue").asString("").isEmpty();
+    String reason = more ? "pod_limit" : null;
+    int i = 0;
+    for (JsonNode pod : pods.values()) {
+      if (ctx.remaining().compareTo(STOP_MARGIN) <= 0) {
+        reason = "timeout";
+        break;
+      }
+      int lines = tail / pods.size() + (i < tail % pods.size() ? 1 : 0);
+      int bytes = maxBytes / pods.size() + (i < maxBytes % pods.size() ? 1 : 0);
+      ToolResult part = readPod(plan, pod, api, cfg, ctx, lines, bytes);
+      groups.add(part.structuredContent());
+      sections.add(part.content().getFirst().text());
+      if (part.truncated() && reason == null) {
+        reason = part.truncatedReason();
+      }
+      i++;
+    }
+    if (more) {
+      sections.add("More pods matched. Narrow labelSelector to read their logs.");
+    }
+    if ("timeout".equals(reason)) {
+      sections.add("Stopped at the call's deadline.");
+    }
+    result.put("morePods", more).put("truncated", reason != null).put("truncatedReason", reason);
+    ToolResult answer = ToolResult.json(result, sections.isEmpty() ? "No pods matched in " + ns + "."
+        : String.join("\n\n", sections));
+    return reason == null ? answer : answer.truncated(reason);
+  }
+
+  private static ToolResult readPod(Logs plan, JsonNode pod, K8sApi api, ConnectionConfig cfg, ExecContext ctx,
+      int tail, int maxBytes) throws ConnectorException {
+    String ns = plan.namespace();
+    String podName = pod.path("metadata").path("name").asString();
+    String container = plan.container() != null ? plan.container() : onlyContainer(pod, podName);
     K8sApi.Query q = K8sApi.query().put("container", container).put("tailLines", tail)
         .put("sinceSeconds", plan.sinceSeconds()).put("previous", plan.previous() ? "true" : null)
         .put("timestamps", plan.timestamps() ? "true" : null).put("limitBytes", LIMIT_BYTES);
@@ -80,7 +143,12 @@ final class LogsTool {
     }
     String text = OutputSanitizer.decode(read.bytes());
     long lines = text.isEmpty() ? 0 : text.lines().count();
-    String reason = read.stopped() ? "timeout" : read.headCut() ? "head" : null;
+    boolean cutLines = plan.selector() != null && lines > tail;
+    if (cutLines) {
+      text = text.lines().skip(lines - tail).collect(java.util.stream.Collectors.joining("\n"));
+      lines = tail;
+    }
+    String reason = read.stopped() ? "timeout" : read.headCut() || cutLines ? "head" : null;
     ObjectNode out = JsonNodeFactory.instance.objectNode();
     out.put("pod", podName);
     out.put("container", container);
@@ -96,7 +164,9 @@ final class LogsTool {
     }
     header.append(" in ").append(ns).append(" on ").append(cfg.name()).append(" · ")
         .append(K8sText.plural(lines, "line", "lines"));
-    if (tail < plan.tailLines()) {
+    if (plan.selector() != null) {
+      header.append(" · up to ").append(tail).append(" lines of this pod");
+    } else if (tail < plan.tailLines()) {
       header.append(" · tailLines limited to ").append(tail).append(" by the ").append(cfg.env().id())
           .append(" policy");
     }

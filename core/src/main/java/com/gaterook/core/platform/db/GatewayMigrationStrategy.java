@@ -12,7 +12,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.SQLException;
-import java.sql.Statement;
 import java.util.List;
 import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.FlywayException;
@@ -25,8 +24,8 @@ import org.springframework.boot.flyway.autoconfigure.FlywayMigrationStrategy;
 
 /**
  * Runs Flyway at start (ARCHITECTURE.md §4): reports the {@code db-migrations} step, and before any change to an
- * existing schema takes {@code VACUUM INTO backups/pre-migration-<version>.db} (0600, never rotated by the daily
- * backup), so a failed or unwanted upgrade can be undone.
+ * existing schema takes {@code VACUUM INTO backups/pre-migration-<version>.db} (0600; the weekly backup keeps the
+ * newest three), so a failed or unwanted upgrade can be undone.
  */
 final class GatewayMigrationStrategy implements FlywayMigrationStrategy {
 
@@ -94,13 +93,8 @@ final class GatewayMigrationStrategy implements FlywayMigrationStrategy {
       target = paths.backups().resolve("pre-migration-" + version + "-" + System.currentTimeMillis() + ".db");
     }
     try {
-      // VACUUM INTO accepts an existing empty file: create it owner-only first, so the copy is never readable by
-      // others, not even for a moment.
-      Files.createFile(target);
-      GatewayPaths.ownerOnlyFile(target);
-      try (Connection connection = flyway.getConfiguration().getDataSource().getConnection();
-          Statement statement = connection.createStatement()) {
-        statement.execute("VACUUM INTO '" + target.toAbsolutePath().toString().replace("'", "''") + "'");
+      try (Connection connection = flyway.getConfiguration().getDataSource().getConnection()) {
+        com.gaterook.core.platform.TeamBackup.write(connection, target);
       }
       log.info("Gateway database backed up before migration to {}", target);
     } catch (IOException | SQLException e) {

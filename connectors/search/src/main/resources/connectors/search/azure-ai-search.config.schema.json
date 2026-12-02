@@ -3,7 +3,7 @@
   "title": "Azure AI Search",
   "type": "object",
   "x-card": {
-    "description": "Indexes and documents of an Azure AI Search service: full-text, filtered and vector search, documents by key. Document writes and deletes wait for approval."
+    "description": "Indexes and documents of an Azure AI Search service: full-text, filtered and vector search, documents by key. Writes and deletes of documents and indexes, and new fields, wait for approval."
   },
   "additionalProperties": false,
   "required": [

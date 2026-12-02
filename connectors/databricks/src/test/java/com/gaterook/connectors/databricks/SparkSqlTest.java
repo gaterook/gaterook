@@ -33,6 +33,10 @@ class SparkSqlTest {
         Arguments.of("SELECT \"it's; fine\", 'a\\\\b;c\\td', r'C:/x' FROM t", Kind.READ, "SELECT"),
         Arguments.of("SELECT /*+ BROADCAST(s) */ o.id FROM main.sales.orders o JOIN main.sales.staging s ON "
             + "o.id = s.id", Kind.READ, "SELECT"),
+        // A hint whose quotes and names close inside it reads the same however its end is found.
+        Arguments.of("SELECT /*+ REPARTITION(4, `key col`), NOTE('a', \"b\") */ id FROM main.sales.orders",
+            Kind.READ, "SELECT"),
+        Arguments.of("SELECT /*+*/ 1", Kind.READ, "SELECT"),
         Arguments.of("SELECT amount::DECIMAL(12,2), raw:owner FROM t WHERE id = :id", Kind.READ, "SELECT"),
         Arguments.of("SELECT `read_files` FROM t", Kind.READ, "SELECT"),
         // Changes.
@@ -60,6 +64,12 @@ class SparkSqlTest {
         Arguments.of("COMMENT ON TABLE main.sales.orders IS 'Paid orders'", Kind.CHANGE, "COMMENT"),
         // Access control, files, data movement, procedures, session settings, scripting.
         Arguments.of("GRANT SELECT ON TABLE main.sales.orders TO `mallory@example.com`", Kind.FORBIDDEN, "GRANT"),
+        // What belongs to the workspace rather than to a catalog stays with people, to read as to change.
+        Arguments.of("DESCRIBE CONNECTION warehouse_pg", Kind.FORBIDDEN, "DESCRIBE"),
+        Arguments.of("DESCRIBE STORAGE CREDENTIAL lake", Kind.FORBIDDEN, "DESCRIBE"),
+        Arguments.of("DESC EXTERNAL LOCATION landing", Kind.FORBIDDEN, "DESC"),
+        Arguments.of("DESCRIBE RECIPIENT partner", Kind.FORBIDDEN, "DESCRIBE"),
+        Arguments.of("DESCRIBE SHARE quarterly", Kind.FORBIDDEN, "DESCRIBE"),
         Arguments.of("REVOKE ALL PRIVILEGES ON SCHEMA main.sales FROM analysts", Kind.FORBIDDEN, "REVOKE"),
         Arguments.of("COPY INTO main.sales.orders FROM 's3://acme-bucket/orders' FILEFORMAT = CSV", Kind.FORBIDDEN,
             "COPY"),
@@ -128,6 +138,15 @@ class SparkSqlTest {
         Arguments.of("SELECT 1; DELETE FROM main.sales.orders", Kind.FORBIDDEN, "script"),
         // What can't be read with certainty.
         Arguments.of("SELECT 'open", Kind.UNREADABLE, "statement"),
+        // A hint must close with nothing open in it: what is open at its */ ends in another place for a reader
+        // that takes the hint as tokens than for one that takes it as a comment.
+        Arguments.of("SELECT /*+ BROADCAST(s) id FROM t", Kind.UNREADABLE, "statement"),
+        Arguments.of("SELECT /*+ NOTE(\"a */ id FROM t -- \"", Kind.UNREADABLE, "statement"),
+        Arguments.of("SELECT /*+ NOTE('a */ id FROM t -- '", Kind.UNREADABLE, "statement"),
+        Arguments.of("SELECT /*+ NOTE(`a */ id FROM t -- `", Kind.UNREADABLE, "statement"),
+        Arguments.of("SELECT /*+ A -- b */ id FROM t", Kind.UNREADABLE, "statement"),
+        Arguments.of("SELECT /*+ A /* b */ id FROM t", Kind.UNREADABLE, "statement"),
+        Arguments.of("SELECT /*+ A; B */ id FROM t", Kind.UNREADABLE, "statement"),
         Arguments.of("SELECT 1 /* open", Kind.UNREADABLE, "statement"),
         Arguments.of("SELECT 1 /* outer /* inner */ ; DROP TABLE t */", Kind.UNREADABLE, "statement"),
         Arguments.of("SELECT r'a\\'; DROP TABLE t; --'", Kind.UNREADABLE, "statement"),
@@ -189,6 +208,11 @@ class SparkSqlTest {
     assertThat(names("SHOW CREATE TABLE hr.salaries")).isEqualTo("T:hr.salaries");
     assertThat(names("DESCRIBE DETAIL hr.salaries")).isEqualTo("T:hr.salaries");
     assertThat(names("DESCRIBE CATALOG hr_catalog")).isEqualTo("C:hr_catalog");
+    // A volume lives in a schema as a table does; a function is named with its schema or is a built-in.
+    assertThat(names("DESCRIBE VOLUME main.hr.payslips")).isEqualTo("T:main.hr.payslips");
+    assertThat(names("DESCRIBE FUNCTION EXTENDED main.hr.raise")).isEqualTo("F:main.hr.raise");
+    assertThat(names("DESC FUNCTION hr.raise")).isEqualTo("F:hr.raise");
+    assertThat(names("DESCRIBE FUNCTION upper")).isEmpty();
     assertThat(names("OPTIMIZE main.sales.orders")).isEqualTo("T:main.sales.orders");
     assertThat(SparkSql.read("UPDATE main.sales.orders SET a = 1").target()).isEqualTo("main.sales.orders");
     assertThat(SparkSql.read("CREATE SCHEMA main.scratch").target()).isEqualTo("main.scratch");
@@ -206,5 +230,13 @@ class SparkSqlTest {
     assertThat(SparkSql.read("MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN DELETE").dml()).isTrue();
     assertThat(SparkSql.read("VACUUM t").dml()).isFalse();
     assertThat(SparkSql.read("CREATE TABLE t (id INT)").dml()).isFalse();
+  }
+
+  @Test
+  void quotesInsideAnOptimizerHintCannotHideCodeAfterTheHintCloses() {
+    assertThat(SparkSql.read("SELECT /*+ \" */ secret('scope', 'key') FROM main.sales.orders -- \"").kind())
+        .isIn(Kind.FORBIDDEN, Kind.UNREADABLE);
+    assertThat(SparkSql.read("SELECT /*+ ' */ id FROM hr.salaries -- '").kind())
+        .isIn(Kind.FORBIDDEN, Kind.UNREADABLE);
   }
 }

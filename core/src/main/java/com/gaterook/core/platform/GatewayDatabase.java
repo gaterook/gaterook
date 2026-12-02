@@ -73,24 +73,10 @@ public final class GatewayDatabase {
    * @throws IOException when the file can't be created or SQLite can't write the copy
    */
   public void backupInto(Path target) throws IOException {
-    Path absolute = target.toAbsolutePath();
-    // VACUUM INTO accepts an existing empty file: create it owner-only first, so the copy is never readable by
-    // others, not even for a moment.
-    Files.createFile(absolute);
-    boolean done = false;
-    try {
-      GatewayPaths.ownerOnlyFile(absolute);
-      try (Connection c = org.sqlite.JDBC.createConnection(url, new Properties());
-          Statement s = c.createStatement()) {
-        s.execute("VACUUM INTO '" + absolute.toString().replace("'", "''") + "'");
-      }
-      done = true;
+    try (Connection c = org.sqlite.JDBC.createConnection(url, new Properties())) {
+      TeamBackup.write(c, target);
     } catch (SQLException e) {
       throw new IOException("SQLite couldn't write the copy: " + e.getMessage(), e);
-    } finally {
-      if (!done) {
-        Files.deleteIfExists(absolute);
-      }
     }
   }
 

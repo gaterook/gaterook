@@ -22,6 +22,7 @@ export const CONNECTOR_ICONS: Record<string, string> = {
   cassandra: 'database',
   neo4j: 'waypoints',
   prometheus: 'activity',
+  alertmanager: 'bell-ring',
   influxdb: 'activity',
   sql: 'database',
   mongodb: 'leaf',
@@ -52,6 +53,7 @@ export const CONNECTOR_ICONS: Record<string, string> = {
   s3: 'archive',
   http: 'globe',
   'mcp-server': 'plug',
+  'peer-endpoint': 'users',
 };
 
 export const CONNECTOR_NAMES: Record<string, string> = {
@@ -74,6 +76,7 @@ export const CONNECTOR_NAMES: Record<string, string> = {
   cassandra: 'Apache Cassandra',
   neo4j: 'Neo4j',
   prometheus: 'Prometheus',
+  alertmanager: 'Alertmanager',
   influxdb: 'InfluxDB',
   mongodb: 'MongoDB',
   redis: 'Redis',
@@ -103,6 +106,7 @@ export const CONNECTOR_NAMES: Record<string, string> = {
   s3: 'S3 object storage',
   http: 'HTTP API',
   'mcp-server': 'External MCP server',
+  'peer-endpoint': 'Shared by a teammate',
 };
 
 export function connectorIcon(type: string): string {

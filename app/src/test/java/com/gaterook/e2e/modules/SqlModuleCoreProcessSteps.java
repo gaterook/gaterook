@@ -69,11 +69,14 @@ abstract class SqlModuleCoreProcessSteps {
     assertThat(card.path("kind").asString()).isEqualTo("built-in");
     assertThat(card.at("/module/id").asString()).isEqualTo(dialect.moduleId());
     assertThat(card.at("/module/installed").asBoolean()).isFalse();
-    assertThat(card.at("/module/sizeBytes").asLong()).isEqualTo(module.jar.length);
+    module.assertCardPackage(card);
+    assertThat(card.path("tools").asInt()).isEqualTo(dialect.toolCount(module));
 
-    JsonNode form = module.api.get("/api/connector-types/" + dialect.type() + "/form");
+    var response = module.api.admin("GET", "/api/connector-types/" + dialect.type() + "/form", null);
+    JsonNode installed = module.api.module(dialect.moduleId());
+    assertThat(installed.path("state").asString()).as(installed.toString()).isEqualTo("ready");
+    JsonNode form = module.api.json(response, 200);
     assertThat(form.at("/schema/properties/connection").isObject()).as(form.toString()).isTrue();
-    assertThat(module.api.module(dialect.moduleId()).path("state").asString()).isEqualTo("ready");
   }
 
   @Test
@@ -85,9 +88,17 @@ abstract class SqlModuleCoreProcessSteps {
     assertThat(tested.path("ok").asBoolean()).as(tested.toString()).isTrue();
 
     module.api.endpoint("db", "db-dev");
-    assertThat(module.api.modes("db", "db-dev")).containsEntry("sql_query", "READ_ONLY")
-        .containsEntry("sql_execute", "APPROVAL").containsEntry("sql_list_schemas", "READ_ONLY")
-        .containsEntry("sql_describe_table", "READ_ONLY").hasSize(4);
+    int count = dialect.toolCount(module);
+    SqlDialectFixture.assertToolModes(module.api.modes("db", "db-dev"), count);
+    if (count == 10) {
+      SqlDialectFixture.assertActivity(module.api);
+    }
+
+    String serverActivity = dialect.type().equals("oracle") ? "SELECT COUNT(*) FROM V$SESSION"
+        : "SELECT COUNT(*) FROM sys.dm_exec_requests";
+    JsonNode privateActivity = module.api.call(24, "sql_query", arguments("db-dev", serverActivity));
+    assertThat(privateActivity.at("/result/isError").asBoolean()).as(privateActivity.toString()).isTrue();
+    assertThat(privateActivity.at("/result/content/0/text").asString()).contains("history");
 
     JsonNode rows = module.api.call(2, "sql_query", arguments("db-dev", dialect.selectFortyTwo()));
     assertThat(rows.at("/result/isError").asBoolean(true)).as(rows.toString()).isFalse();
@@ -117,9 +128,32 @@ abstract class SqlModuleCoreProcessSteps {
     assertThat(described.at("/result/structuredContent").toString().toUpperCase(java.util.Locale.ROOT))
         .contains("OWNER");
 
+    ObjectNode health = CoreProcess.JSON.createObjectNode().put("connection", "db-dev").put("table", table)
+        .put("indexHealth", true);
+    JsonNode checked = module.api.call(21, "sql_describe_table", health.toString());
+    ObjectNode rehearsal = CoreProcess.JSON.createObjectNode().put("connection", "db-dev")
+        .put("sql", "INSERT INTO " + table + " (id, owner) VALUES (1, 'test')").put("rehearse", true);
+    if (module.atLeast("2.0.2")) {
+      assertThat(checked.at("/result/isError").asBoolean(true)).as(checked.toString()).isFalse();
+      assertThat(checked.at("/result/structuredContent/indexHealth").isObject()).as(checked.toString()).isTrue();
+    } else {
+      assertUnsupported(checked);
+      assertUnsupported(module.api.call(22, "sql_execute", rehearsal.toString()));
+      JsonNode rows = module.api.call(23, "sql_query", arguments("db-dev", "SELECT id FROM " + table));
+      assertThat(rows.at("/result/isError").asBoolean(true)).as(rows.toString()).isFalse();
+      assertThat(rows.at("/result/structuredContent/rows").isArray()).isTrue();
+      assertThat(rows.at("/result/structuredContent/rows").size()).isZero();
+    }
+
     JsonNode dropped = module.api.call(7, "sql_execute", arguments("db-dev", "DROP TABLE " + table));
     JsonNode gone = module.api.approve(8, dropped.at("/result/structuredContent/handle").asString());
     assertThat(gone.at("/result/structuredContent/status").asString()).as(gone.toString()).isEqualTo("completed");
+  }
+
+  private static void assertUnsupported(JsonNode result) {
+    assertThat(result.at("/result/isError").asBoolean()).as(result.toString()).isTrue();
+    assertThat(result.at("/result/content/0/text").asString()).contains("not supported by the installed");
+    assertThat(result.at("/result/structuredContent/handle").isMissingNode()).isTrue();
   }
 
   @Test

@@ -15,11 +15,16 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -38,6 +43,7 @@ import org.neo4j.driver.TransactionConfig;
 import org.neo4j.driver.Value;
 import org.neo4j.driver.summary.GqlNotification;
 import org.neo4j.driver.summary.GqlStatusObject;
+import org.neo4j.driver.summary.QueryProfile;
 import org.neo4j.driver.summary.QueryType;
 import org.neo4j.driver.summary.ResultSummary;
 import org.neo4j.driver.summary.SummaryCounters;
@@ -59,6 +65,8 @@ final class DriverBolt implements Bolt.Source {
 
   static final Duration IDLE = Duration.ofMinutes(10);
   static final int POOL = 5;
+  /** Notifications kept of one statement. */
+  static final int MAX_NOTES = 50;
   private static final AddressPolicy ALWAYS = AddressPolicy.builder().build();
 
   private final Map<String, Entry> entries = new ConcurrentHashMap<>();
@@ -380,16 +388,24 @@ final class DriverBolt implements Bolt.Source {
     Map<String, Integer> counters = counters(s.counters());
     List<Bolt.Note> notes = new ArrayList<>();
     for (GqlStatusObject status : s.gqlStatusObjects()) {
-      if (status instanceof GqlNotification n && notes.size() < 10) {
+      if (status instanceof GqlNotification n && notes.size() < MAX_NOTES) {
         String severity = n.rawSeverity().orElse(null);
         if (severity == null && n.severity().isPresent()) {
           severity = n.severity().get().equals(NotificationSeverity.WARNING) ? "WARNING" : "INFORMATION";
         }
-        notes.add(new Bolt.Note(n.gqlStatus(), n.statusDescription(), n.statusDescription(), severity));
+        String classification = n.rawClassification().orElse(n.classification().map(c -> c.toString())
+            .orElse(null));
+        Integer line = n.position().map(p -> p.line()).orElse(null);
+        Integer column = n.position().map(p -> p.column()).orElse(null);
+        notes.add(new Bolt.Note(n.gqlStatus(), n.statusDescription(), n.statusDescription(), severity,
+            classification, line, column));
       }
     }
     String type = s.queryType() == null ? null : code(s.queryType());
-    return new Bolt.Summary(type, counters, s.queryPlan().map(p -> plan(p, 0)).orElse(null), List.copyOf(notes),
+    // A PROFILE's plan comes as a profile, which carries what each operator cost.
+    Optional<? extends org.neo4j.driver.summary.Plan> plan = s.queryProfile().isPresent() ? s.queryProfile()
+        : s.queryPlan();
+    return new Bolt.Summary(type, counters, plan.map(DriverBolt::plan).orElse(null), List.copyOf(notes),
         s.server() == null ? null : s.server().agent(), s.server() == null ? null : s.server().protocolVersion());
   }
 
@@ -425,21 +441,74 @@ final class DriverBolt implements Bolt.Source {
     }
   }
 
-  private static Bolt.Plan plan(org.neo4j.driver.summary.Plan p, int depth) {
+  /**
+   * The whole plan the driver holds, without recursion: a plan of a long statement can be deeper than a stack should
+   * go. The driver has the tree in memory already, so nothing is left out here; what reaches an answer is cut there.
+   */
+  static Bolt.Plan plan(org.neo4j.driver.summary.Plan root) {
+    // Pre-order: every child after its parent, so building from the end finds the children built.
+    List<org.neo4j.driver.summary.Plan> nodes = new ArrayList<>();
+    List<List<Integer>> children = new ArrayList<>();
+    Deque<Integer> pending = new ArrayDeque<>();
+    nodes.add(root);
+    children.add(new ArrayList<>());
+    pending.push(0);
+    while (!pending.isEmpty()) {
+      int i = pending.pop();
+      for (org.neo4j.driver.summary.Plan child : nodes.get(i).children()) {
+        children.get(i).add(nodes.size());
+        pending.push(nodes.size());
+        nodes.add(child);
+        children.add(new ArrayList<>());
+      }
+    }
+    Bolt.Plan[] built = new Bolt.Plan[nodes.size()];
+    for (int i = nodes.size() - 1; i >= 0; i--) {
+      List<Bolt.Plan> below = new ArrayList<>(children.get(i).size());
+      for (int child : children.get(i)) {
+        below.add(built[child]);
+      }
+      built[i] = operator(nodes.get(i), List.copyOf(below));
+    }
+    return built[0];
+  }
+
+  private static Bolt.Plan operator(org.neo4j.driver.summary.Plan p, List<Bolt.Plan> children) {
     String operator = p.operatorType();
     int at = operator.indexOf('@');
     if (at > 0) {
       operator = operator.substring(0, at);
     }
-    Value rows = p.arguments().get("EstimatedRows");
-    Value details = p.arguments().get("Details");
-    List<Bolt.Plan> children = new ArrayList<>();
-    if (depth < 64) {
-      for (org.neo4j.driver.summary.Plan child : p.children()) {
-        children.add(plan(child, depth + 1));
+    Map<String, Value> arguments = new LinkedHashMap<>();
+    p.arguments().forEach((k, v) -> {
+      if (k != null && v != null) {
+        arguments.put(k, v);
+      }
+    });
+    Bolt.Profile profile = null;
+    if (p instanceof QueryProfile q) {
+      profile = new Bolt.Profile(boxed(q.rows()), boxed(q.dbHits()), boxed(q.pageCacheHits()),
+          boxed(q.pageCacheMisses()), q.time().orElse(null));
+    }
+    List<String> identifiers = new ArrayList<>();
+    for (String id : p.identifiers()) {
+      if (id != null) {
+        identifiers.add(id);
       }
     }
-    return new Bolt.Plan(operator, rows == null || rows.isNull() ? null : rows.asDouble(),
-        details == null || details.isNull() ? null : details.asString(), List.copyOf(children));
+    Object rows = value(arguments.get("EstimatedRows"));
+    Object details = value(arguments.get("Details"));
+    return new Bolt.Plan(operator, rows instanceof Number n ? n.doubleValue() : null,
+        details == null ? null : details.toString(), List.copyOf(identifiers),
+        Collections.unmodifiableMap(arguments), profile, children);
+  }
+
+  /** A value as Java has it, {@code null} for none: the server decides what an argument holds. */
+  private static Object value(Value v) {
+    return v == null || v.isNull() ? null : v.asObject();
+  }
+
+  private static Long boxed(OptionalLong n) {
+    return n.isPresent() ? n.getAsLong() : null;
   }
 }

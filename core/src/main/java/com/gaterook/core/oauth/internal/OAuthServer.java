@@ -173,7 +173,7 @@ public class OAuthServer {
     // (g) for the browser's address first: every attempt counts, valid or not, so a stranger can't make this computer
     // fetch metadata documents (or open dialogs) without limit.
     if (!consents.admitBrowser(server.ingress(), browserIp)) {
-      return Answer.page(429, ConsentPages.error("Too many sign-in attempts from this browser", "Wait a minute, "
+      return Answer.page(429, ConsentPages.later("Too many sign-in attempts from this browser", "Wait a minute, "
           + "then start again."));
     }
     // (a) the client and (b) its redirect: without both, nothing goes back to a URL the request chose.
@@ -216,11 +216,11 @@ public class OAuthServer {
     // with the public URL can put a genuine-looking request there.
     switch (consents.open(pending)) {
       case BROWSER_FULL -> {
-        return Answer.page(429, ConsentPages.error("A sign-in from this browser is still waiting", "Answer it in "
+        return Answer.page(429, ConsentPages.later("A sign-in from this browser is still waiting", "Answer it in "
             + "GateRook — deny it if you didn't start it — or wait a few minutes, then start again."));
       }
       case ENDPOINT_FULL -> {
-        return Answer.page(429, ConsentPages.error("Several sign-ins are waiting on this computer", "In GateRook, "
+        return Answer.page(429, ConsentPages.later("Several sign-ins are waiting on this computer", "In GateRook, "
             + "deny the requests you didn't start, then start again. A waiting request expires after "
             + Consents.TIMEOUT.toMinutes() + " minutes."));
       }

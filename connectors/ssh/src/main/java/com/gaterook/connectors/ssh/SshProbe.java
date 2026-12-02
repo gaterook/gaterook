@@ -7,6 +7,7 @@ import com.gaterook.connector.api.ExecContext;
 import com.gaterook.connector.api.HealthResult;
 import com.gaterook.connector.api.SecretResolver;
 import com.gaterook.connector.api.TestResult;
+import com.gaterook.connectors.support.BuiltIn;
 import com.gaterook.connectors.support.OutputSanitizer;
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -29,7 +30,8 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * Test connection (report 06 §5): TCP, key exchange and the host key, the banner, the sign-in, one read-only probe.
+ * Test connection (report 06 §5): TCP, key exchange and the host key, the banner, the sign-in, one read-only probe,
+ * and on a host with a {@code docker} command (or with a Docker API address) Docker's version for the Docker tools.
  * Nothing is saved. A host key nobody trusted yet stops the test before any credential is resolved: the person
  * compares the fingerprint, "Trust" pins the key (a Setup change) and the test runs again. A pinned key that changed
  * fails with no way to trust it from here.
@@ -43,7 +45,8 @@ final class SshProbe {
       + "\"$(id -un)\" \"$(id -u)\" \"$(id -Gn)\" \"${SHELL:-}\"";
   private static final String SUDO = "if sudo -n true 2>/dev/null; then echo sudo=nopasswd; elif command -v sudo "
       + ">/dev/null 2>&1; then echo sudo=password; else echo sudo=none; fi";
-  private static final Set<String> POSIX_SHELLS = Set.of("sh", "bash", "dash", "zsh", "ksh", "mksh", "ash", "");
+  /** The fact that holds the login shell's name as {@link LoginShell} read it; empty when the host didn't say. */
+  private static final String LOGIN_SHELL = "login-shell";
 
   private final SshSessions sessions;
   private final Runbooks runbooks;
@@ -96,7 +99,9 @@ final class SshProbe {
       long tp = System.nanoTime();
       Map<String, List<String>> facts = probe(session, s, cfg, deadline, ctx);
       checks.add(check("probe", tp, true, null));
-      return result(cfg, s, banner, latencyMs, login, facts, checks, hostCheck);
+      TestResult.Hint docker = docker(session, s, cfg, facts, deadline, checks);
+      TestResult r = result(cfg, s, banner, latencyMs, login, facts, checks, hostCheck);
+      return docker == null ? r : r.withHint(docker);
     } catch (ConnectorException e) {
       HostKeys.Check failed = jumpCheck != null && jumpCheck.verdict() != HostKeys.Verdict.PINNED
           && jumpCheck.verdict() != HostKeys.Verdict.KNOWN_HOSTS ? jumpCheck : hostCheck;
@@ -151,6 +156,18 @@ final class SshProbe {
 
   private Map<String, List<String>> probe(ClientSession session, SshSettings s, ConnectionConfig cfg, long deadline,
       ExecContext ctx) throws ConnectorException {
+    // The login shell first, in words every shell reads: the probe below is POSIX, and another shell runs none of it.
+    String shell;
+    try {
+      shell = LoginShell.of(session, left(deadline), ctx);
+    } catch (SshExec.ChannelRefused e) {
+      throw ConnectorException.resourceError("The host refused to run a command for this user.", e);
+    }
+    if (!shell.isEmpty() && !LoginShell.posix(shell)) {
+      Map<String, List<String>> named = new LinkedHashMap<>();
+      named.put(LOGIN_SHELL, List.of(shell));
+      return named;
+    }
     StringBuilder script = new StringBuilder(PROBE);
     if (s.advanced().probeSudo()) {
       script.append("; ").append(SUDO);
@@ -183,7 +200,39 @@ final class SshProbe {
         facts.computeIfAbsent(line.substring(0, eq), k -> new ArrayList<>()).add(line.substring(eq + 1).strip());
       }
     }
+    facts.put(LOGIN_SHELL, List.of(shell));
     return facts;
+  }
+
+  /**
+   * Whether the Docker tools can reach Docker: asked only on a host with a docker command, or through a Docker API
+   * address, with {@code GET /version}. A check when Docker answers, else a hint that says why not; nothing on a host
+   * without Docker.
+   */
+  private static TestResult.Hint docker(ClientSession session, SshSettings s, ConnectionConfig cfg,
+      Map<String, List<String>> facts, long deadline, List<TestResult.Check> checks) {
+    SshTunnelSettings.Docker d;
+    try {
+      d = DockerTools.access(cfg);
+    } catch (ConnectorException e) {
+      return new TestResult.Hint(TestResult.Severity.ERROR, "ssh.docker-config", "/docker/access", e.getMessage());
+    }
+    boolean api = d.access() == SshTunnelSettings.Docker.Access.API;
+    if (!api && !facts.getOrDefault("has", List.of()).contains("docker")) {
+      return null;
+    }
+    long t0 = System.nanoTime();
+    Duration budget = Duration.ofMillis(Math.min(3_000, Math.max(500, left(deadline).toMillis() - 500)));
+    try {
+      DockerApi.Engine engine = new DockerApi(session, d, s.target().address(), s.target().username(),
+          BuiltIn.VERSION, DockerApi.Use.TOOLS).engine(budget);
+      checks.add(check("docker", t0, true, "Docker " + (engine.version().isEmpty() ? "" : engine.version() + " ")
+          + "· " + (api ? "Docker API at " + d.apiAddress() : d.access().title)));
+      return null;
+    } catch (SshTunnels.TunnelException e) {
+      return new TestResult.Hint(api ? TestResult.Severity.WARNING : TestResult.Severity.INFO, "ssh.docker",
+          "/docker/access", "The Docker tools can't reach Docker: " + e.getMessage());
+    }
   }
 
   private TestResult result(ConnectionConfig cfg, SshSettings s, String banner, long latencyMs,
@@ -191,8 +240,8 @@ final class SshProbe {
     String user = one(facts, "user");
     String uid = one(facts, "uid");
     String sudo = one(facts, "sudo");
-    String shellPath = one(facts, "shell");
-    String shell = shellPath == null ? "" : shellPath.substring(shellPath.lastIndexOf('/') + 1);
+    String loginShell = one(facts, LOGIN_SHELL);
+    String shell = loginShell == null ? "" : loginShell;
     List<String> groups = one(facts, "groups") == null ? List.of() : List.of(one(facts, "groups").split("\\s+"));
     List<String> has = facts.getOrDefault("has", List.of());
     boolean root = "0".equals(uid);
@@ -229,9 +278,12 @@ final class SshProbe {
       r = r.withHint(new TestResult.Hint(TestResult.Severity.WARNING, "ssh.docker-group", null, who + " is in the "
           + "docker group: it controls every container, which is close to root."));
     }
-    if (!POSIX_SHELLS.contains(shell)) {
-      r = r.withHint(new TestResult.Hint(TestResult.Severity.ERROR, "ssh.shell", null, "Login shell " + shell
-          + " isn't POSIX: runbooks can't be quoted safely."));
+    if (!LoginShell.posix(shell)) {
+      // Calls refuse it too (LoginShell): the person reads here why, before an agent does.
+      r = r.withHint(new TestResult.Hint(TestResult.Severity.ERROR, "ssh.shell", null, (shell.isEmpty()
+          ? "The login shell didn't say what it is" : "The login shell is " + LoginShell.shown(shell)
+              + ", not a POSIX shell") + ": runbooks with text parameters don't run, because their values are "
+          + "quoted for sh, bash, dash, zsh or ksh. Give the account one of these as its login shell."));
     }
     for (Runbooks.Entry e : runbooks.of(cfg.id())) {
       Runbook rb = e.runbook();

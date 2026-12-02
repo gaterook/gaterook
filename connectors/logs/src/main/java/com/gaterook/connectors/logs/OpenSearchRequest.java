@@ -287,6 +287,9 @@ record OpenSearchRequest(String tool, String method, String path, String body, S
     if (!Set.of("GET", "HEAD", "POST").contains(method)) {
       return false;
     }
+    if (SearchPipelines.read(tool, method, path, contentType, body)) {
+      return true;
+    }
     String rawPath = URI.create(path).getRawPath();
     // Encoded routing characters may be interpreted differently by proxies and OpenSearch. The escapes of text beyond
     // ASCII are no routing characters: they are how a document ID or an index name with such text is written.

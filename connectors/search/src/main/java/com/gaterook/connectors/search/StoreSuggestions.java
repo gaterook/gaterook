@@ -6,6 +6,7 @@ import com.gaterook.connector.api.ExecContext;
 import com.gaterook.connector.api.SecretResolver;
 import com.gaterook.connector.api.Suggestions;
 import com.gaterook.connector.api.Suggestions.Option;
+import com.gaterook.connectors.ssh.SshTunnels;
 import com.gaterook.connectors.support.LocalPorts;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -21,7 +22,8 @@ import tools.jackson.databind.node.ObjectNode;
  * usual loopback port, offered as its address ({@code http://localhost:6333}) and never filled in, and what a backend
  * reads itself (the Algolia CLI's application IDs, the Azure CLI's tenants). Signed in as Test connection signs in:
  * the collections or indexes the credentials see, offered for the connection's list, and what a backend lists besides
- * (Milvus's databases, Chroma's tenant and databases). Reads only.
+ * (Milvus's databases, Chroma's tenant and databases). Reads only. Through an SSH tunnel the signed-in suggestions
+ * go through it, after its host key and sign-in, and this computer's ports say nothing about the server.
  */
 final class StoreSuggestions {
 
@@ -31,19 +33,33 @@ final class StoreSuggestions {
   private StoreSuggestions() {}
 
   static Suggestions suggest(StoreBackend backend, ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx,
-      Suggestions.Scope scope) {
-    Suggestions.Builder out = Suggestions.builder();
+      Suggestions.Scope scope, SshTunnels tunnels) {
+    boolean tunneled = backend.tunnels() && SshTunnels.configured(cfg);
     if (scope == Suggestions.Scope.LOCAL) {
+      if (tunneled) {
+        // Through a tunnel the URL is as the SSH server sees it: what answers on this computer says nothing about it.
+        return Suggestions.none();
+      }
+      Suggestions.Builder out = Suggestions.builder();
       backend.local(cfg, out);
       return out.build();
     }
     try {
       backend.endpoint(cfg);
     } catch (ConnectorException e) {
-      return out.note(e.getMessage()).build();
+      return Suggestions.builder().note(e.getMessage()).build();
     }
+    if (!tunneled) {
+      return service(backend, new Call(cfg, secrets, ctx));
+    }
+    return tunnels.suggest(cfg, secrets, ctx, route -> service(backend, new Call(cfg, secrets, ctx, route)));
+  }
+
+  /** What the server lists for the form, signed in as {@code c}; a failure is a note. */
+  private static Suggestions service(StoreBackend backend, Call c) {
+    Suggestions.Builder out = Suggestions.builder();
     try {
-      backend.service(new Call(cfg, secrets, ctx), out);
+      backend.service(c, out);
     } catch (ConnectorException e) {
       out.note(e.getMessage());
     }

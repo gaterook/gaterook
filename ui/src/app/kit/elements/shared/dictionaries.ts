@@ -28,6 +28,8 @@ export const MODES: Record<string, Look & { readonly cls: string }> = {
   READ_ONLY: { tone: 'info', icon: 'eye', text: 'Read only', cls: 'gw-mode--read' },
   APPROVAL: { tone: 'warning', icon: 'user-check', text: 'Approval', cls: 'gw-mode--approval' },
   BYPASS: { tone: 'danger', icon: 'shield-off', text: 'Bypass', cls: 'gw-mode--bypass' },
+  /** A teammate's tool whose calls go to their computer: its rules decide what runs and what waits for approval. */
+  FORWARD: { tone: 'info', icon: 'route', text: 'Forward', cls: 'gw-mode--read' },
 };
 
 /** The health of a connection, a client link or a process: "Healthy · 42 ms", "Slow · 2.4 s", "Unreachable". */

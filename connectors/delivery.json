@@ -43,7 +43,7 @@
       "delivery": "module",
       "why": "Its driver stack (the Bolt driver, Netty and Reactor) is more than twice the budget of a bundled connector."
     },
-    "prometheus": {"types": ["prometheus"], "delivery": "bundled"},
+    "prometheus": {"types": ["prometheus", "alertmanager"], "delivery": "bundled"},
     "redis": {"types": ["redis"], "delivery": "bundled"},
     "redshift": {"types": ["redshift"], "delivery": "bundled"},
     "s3": {"types": ["s3"], "delivery": "bundled"},

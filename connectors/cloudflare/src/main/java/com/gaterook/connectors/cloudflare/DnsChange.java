@@ -23,7 +23,7 @@ import tools.jackson.databind.node.ObjectNode;
 final class DnsChange extends Change {
 
   static final Set<String> ARGS = Set.of("connection", "zone", "action", "record", "type", "name", "content", "data",
-      "ttl", "proxied", "priority", "comment", "tags");
+      "ttl", "proxied", "priority", "comment", "tags", "note");
   /** Types whose value is {@code content}; the others take {@code data}. */
   static final Set<String> CONTENT_TYPES = Set.of("A", "AAAA", "CNAME", "MX", "NS", "PTR", "TXT", "OPENPGPKEY");
   static final Set<String> HOST_TYPES = Set.of("CNAME", "MX", "NS", "PTR");
@@ -81,6 +81,7 @@ final class DnsChange extends Change {
   static DnsChange parse(ObjectNode args, CloudflareSettings s, String connection, JsonNode metadata)
       throws Refusal {
     Args.only(args, CloudflareTools.DNS_CHANGE, ARGS);
+    Args.note(args);
     Zones.Ref ref = Zones.Ref.parse(Args.string(args, "zone", 253));
     Zones.allowed(ref, s, connection, metadata);
     String action = Args.choice(args, "action", Set.of("create", "update", "delete"), null);

@@ -7,6 +7,7 @@ import com.gaterook.connector.api.ToolDefinition.Mode;
 import com.gaterook.core.connections.ConnectionConfigs;
 import com.gaterook.core.connectors.ConnectorRegistry;
 import com.gaterook.core.connectors.ConnectorType;
+import com.gaterook.core.connectors.PeerEndpoints;
 import com.gaterook.core.endpoints.internal.EndpointRows;
 import com.gaterook.core.endpoints.internal.ToolPairs;
 import com.gaterook.core.endpoints.internal.Wiring;
@@ -125,10 +126,18 @@ public class EndpointService {
     }
   }
 
-  /** Tools of an endpoint by mode, as its list row counts them (core tools included). */
-  public record ToolCounts(int read, int approval, int off, int bypass) {
+  /**
+   * Tools of an endpoint by mode, as its list row counts them (core tools included). {@code forward}: a teammate's
+   * tools whose calls are forwarded to their computer (docs/teams.md §7); they count nowhere else, whichever mode
+   * stores Forward.
+   */
+  public record ToolCounts(int read, int approval, int off, int bypass, int forward) {
     public ToolCounts(int read, int approval, int off) {
-      this(read, approval, off, 0);
+      this(read, approval, off, 0, 0);
+    }
+
+    public ToolCounts(int read, int approval, int off, int bypass) {
+      this(read, approval, off, bypass, 0);
     }
   }
 
@@ -136,7 +145,7 @@ public class EndpointService {
   public record Summary(String id, String slug, String description, String url, Env env, String access,
       String status, ToolCounts tools, int connections, Map<Env, Integer> connectionsByEnv,
       Map<String, Integer> health, int tokensActive, int tokensExpiringSoon, boolean published,
-      RiskAnalyzer.Report risk, String blockedReason, long version) {}
+      RiskAnalyzer.Report risk, String blockedReason, long version, boolean holdsShared) {}
 
   /** {@code PUT /api/endpoints/{slug}/settings}; a {@code null} field stays as it is. */
   public record SettingsUpdate(String description, String access, String instructions, JsonNode limits,
@@ -287,7 +296,7 @@ public class EndpointService {
       boolean readOnly = access == EndpointAccess.READ_ONLY;
       for (ConnectionConfigs.Stored c : selected) {
         wiring.wire(e, c, registry.type(c.config().type()).orElseThrow().manifest(),
-            offered -> ToolPairs.initial(offered, startFrom.env, readOnly));
+            offered -> ToolPairs.storedInitial(offered, startFrom.env, readOnly));
       }
       e.setEnv(wiring.deriveEnv(e.getId(), env));
       e = rows.save(e);
@@ -314,8 +323,10 @@ public class EndpointService {
     List<ConnectionConfigs.Stored> out = new ArrayList<>();
     for (ConnectionConfigs.Stored c : connections.all()) {
       Optional<ConnectorType> type = registry.type(c.config().type());
+      // A teammate's copy stays on the endpoint the copy made (docs/teams.md §8).
       if (c.config().env() == wanted && c.verified() && type.isPresent() && type.get().usable()
-          && type.get().manifest().kind() != ConnectorManifest.Kind.MCP_SERVER) {
+          && type.get().manifest().kind() != ConnectorManifest.Kind.MCP_SERVER
+          && !com.gaterook.core.connectors.TeamCopies.is(c.config())) {
         out.add(c);
       }
     }
@@ -388,6 +399,10 @@ public class EndpointService {
       // The copy is signed afresh: every row it copies must verify now, or an edit made outside the core would come
       // out of the copy as the gateway's own.
       requireUnblocked(source);
+      if (snapshots.uncached(source.getId()).filter(EndpointSnapshot::holdsCopies).isPresent()) {
+        throw ProblemException.unprocessable("A teammate's copy", slug + " holds a copy a teammate shared with you, "
+            + "which stays on its own endpoint: it isn't duplicated.", "/endpoint");
+      }
       if (endpoints.existsBySlug(newSlug)) {
         throw ProblemException.conflict("Slug in use", "An endpoint /mcp/" + newSlug + " already exists.");
       }
@@ -520,6 +535,10 @@ public class EndpointService {
           throw ProblemException.unprocessable("Prod endpoint", slug + " has prod connections, and a prod endpoint "
               + "is never published through the tunnel.", "/endpoint");
         }
+        if (snapshots.uncached(e.getId()).filter(EndpointSnapshot::holdsShared).isPresent()) {
+          throw ProblemException.unprocessable("Shared tools", slug + " holds tools a teammate shared with you, and "
+              + "such an endpoint is never published through the tunnel.", "/endpoint");
+        }
       }
       e.setPublished(published);
       if (trusted) {
@@ -539,6 +558,23 @@ public class EndpointService {
     if (!slug.equals(confirmSlug)) {
       throw ProblemException.unprocessable("Type the slug to delete", "Type " + slug + " to confirm.", "/confirmSlug");
     }
+    EndpointEntity found = require(slug);
+    if (snapshots.uncached(found.getId()).filter(EndpointSnapshot::holdsCopies).isPresent()) {
+      throw ProblemException.unprocessable("A teammate's copy", slug + " holds a copy a teammate shared with you. "
+          + "Remove the copy under Endpoint sharing › Shared with you: its endpoint goes with it.", "/endpoint");
+    }
+    return remove(slug, reason);
+  }
+
+  /**
+   * Deletes endpoint {@code slug} that a teammate's copy made (docs/teams.md §8), as {@link #delete} does. Only for the
+   * copy itself: its grant ended, or the person removed it.
+   */
+  public DeleteSummary removeTeamCopy(String slug, String reason) {
+    return remove(slug, reason);
+  }
+
+  private DeleteSummary remove(String slug, String reason) {
     return writeTx.execute(s -> {
       EndpointEntity e = require(slug);
       String id = e.getId();
@@ -800,6 +836,11 @@ public class EndpointService {
       // What moves is copied into rows signed afresh: it comes from the rows as they are now, each one verified.
       EndpointSnapshot snapshot = requireUnblocked(source);
       Set<String> moving = checkMove(snapshot, move);
+      if (snapshot.connections().stream().anyMatch(w -> moving.contains(w.config().name())
+          && com.gaterook.core.connectors.TeamCopies.is(w.config()))) {
+        throw ProblemException.unprocessable("A teammate's copy", "A connection of a teammate's copy stays on the "
+            + "endpoint the copy made.", "/connections");
+      }
       if (endpoints.existsBySlug(newSlug)) {
         throw ProblemException.conflict("Slug in use", "An endpoint /mcp/" + newSlug + " already exists.");
       }
@@ -1123,7 +1164,12 @@ public class EndpointService {
     int approval = 0;
     int off = 0;
     int bypass = 0;
+    int forward = 0;
     for (EndpointSnapshot.Pair p : s.pairs()) {
+      if (PeerEndpoints.forwarded(p.tool(), p.mode())) {
+        forward++;
+        continue;
+      }
       switch (p.mode()) {
         case READ_ONLY -> read++;
         case APPROVAL -> approval++;
@@ -1166,8 +1212,9 @@ public class EndpointService {
     }
     return new Summary(s.id(), s.slug(), s.description(), url(s.slug()), s.env(),
         s.readOnly() ? "read-only" : "standard", s.enabled() ? "running" : "disabled",
-        new ToolCounts(read, approval, off, bypass), s.connections().size(), Map.copyOf(byEnv), Map.copyOf(health), active,
-        expiring, s.published(), risks.analyze(s), s.blockedReason(), s.version());
+        new ToolCounts(read, approval, off, bypass, forward), s.connections().size(), Map.copyOf(byEnv),
+        Map.copyOf(health), active,
+        expiring, s.published(), risks.analyze(s), s.blockedReason(), s.version(), s.holdsShared());
   }
 
   private EndpointEntity require(String slug) {

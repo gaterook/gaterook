@@ -1,0 +1,233 @@
+import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, computed, effect, inject, signal, untracked, viewChild } from '@angular/core';
+import { RouterLink } from '@angular/router';
+import { ApprovalsStore } from '../../core/stores/approvals.store';
+import { TeamsStore } from '../../core/stores/teams.store';
+import { GwClientMark } from '../../kit/elements/shared/client-mark';
+import { GwIcon } from '../../kit/icons';
+import { CallEvent, RequestMapData } from './request-map.data';
+import { MapNode, PERIODS, PeriodKey, chosenKeys, eventRoute, figures, routeRows, scoped, summary, weights } from './request-map-view';
+import { layout } from './scene';
+
+const SVG = 'http://www.w3.org/2000/svg';
+/** How long a request's light takes along one fibre, and how long a tile stays marked where one arrived. */
+export const PULSE_SECONDS = 0.9;
+export const FLASH_MS = 280;
+/** Lights in the picture at once: a burst beyond it is counted in the figures, not drawn. */
+export const MOST_PULSES = 12;
+type Outcome = 'allowed' | 'waiting' | 'refused';
+
+/** The topology stays visible between requests. The audit supplies route counts and live pulses. */
+@Component({
+  selector: 'gw-request-map-page',
+  imports: [RouterLink, GwIcon, GwClientMark],
+  providers: [RequestMapData],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  host: { class: 'gw-page' },
+  styleUrl: './request-map.page.scss',
+  templateUrl: './request-map.page.html',
+})
+export class RequestMapPage {
+  protected readonly data = inject(RequestMapData);
+  protected readonly teams = inject(TeamsStore);
+  private readonly approvals = inject(ApprovalsStore);
+  private readonly win = inject(ElementRef<HTMLElement>).nativeElement.ownerDocument.defaultView as Window | null;
+
+  protected readonly periods = PERIODS;
+  protected readonly endpoint = signal<string | null>(null);
+  protected readonly view = signal<'map' | 'table'>('map');
+  protected readonly shown = this.view;
+  protected readonly chosen = signal<string | null>(null);
+  protected readonly paused = signal(false);
+  protected readonly reduced = signal(false);
+  /** Tiles a request just arrived at. */
+  protected readonly flashed = signal<ReadonlySet<string>>(new Set());
+
+  protected readonly model = computed(() => scoped(this.data.model(), this.endpoint()));
+  protected readonly scene = computed(() => layout(this.model()));
+  protected readonly empty = computed(() => {
+    const { services, remotes, hosted } = this.data.model();
+    return this.data.loaded() && !this.data.error() && !services.length && !remotes.length && !hosted.length;
+  });
+  protected readonly weights = computed(() => weights(this.model()));
+  private readonly keys = computed(() => chosenKeys(this.model(), this.chosen()));
+  protected readonly waiting = computed(() => this.approvals.pendingCount());
+  protected readonly summary = computed(() => summary(this.model(), this.data.period(), this.waiting()));
+  protected readonly rows = computed(() => routeRows(this.model()));
+  /** The chosen period as Activity names it, so its link shows the same requests. */
+  protected readonly activityRange = computed(() => PERIODS.find((p) => p.key === this.data.period())?.range ?? null);
+
+  protected readonly chosenNode = computed<MapNode | null>(() => {
+    const key = this.chosen();
+    const model = this.model();
+    return key && key !== 'gate' ? ([...model.callers, ...model.services, ...model.remotes].find((node) => node.key === key) ?? null) : null;
+  });
+  protected readonly detail = computed(() => {
+    const model = this.model();
+    const node = this.chosenNode();
+    const all = routeRows(model, node?.key ?? null).filter((row) => row.calls > 0);
+    return { figures: figures(model, node?.key ?? null), top: all.slice(0, 5) };
+  });
+
+  private readonly picture = viewChild<ElementRef<SVGSVGElement>>('picture');
+  private pulses = 0;
+  private readonly timers = new Set<ReturnType<typeof setTimeout>>();
+
+  constructor() {
+    void this.data.start();
+    const preference = this.win?.matchMedia?.('(prefers-reduced-motion: reduce)');
+    this.reduced.set(preference?.matches ?? false);
+    const changed = (): void => this.reduced.set(preference?.matches ?? false);
+    preference?.addEventListener?.('change', changed);
+    inject(DestroyRef).onDestroy(() => {
+      preference?.removeEventListener?.('change', changed);
+      for (const timer of this.timers) clearTimeout(timer);
+    });
+    // One light for one request, as the core reports it.
+    this.data.onCall((event) => this.show(event));
+    // A choice that left the map (another endpoint, a removed connection) is no choice.
+    effect(() => {
+      const key = this.chosen();
+      if (key && key !== 'gate' && !this.chosenNode()) untracked(() => this.chosen.set(null));
+    });
+  }
+
+  protected setPeriod(period: PeriodKey): void {
+    void this.data.setPeriod(period);
+  }
+
+  protected setEndpoint(value: string): void {
+    this.endpoint.set(value === 'all' ? null : value);
+  }
+
+  protected choose(key: string): void {
+    this.chosen.update((current) => (current === key ? null : key));
+  }
+
+  protected weight(key: string): number {
+    return this.weights().get(key) ?? 0;
+  }
+
+  /** `true`, or null so the attribute is left out. */
+  protected active(key: string): 'true' | null {
+    return this.keys()?.has(key) ? 'true' : null;
+  }
+
+  protected muted(key: string): 'true' | null {
+    const keys = this.keys();
+    return keys && !keys.has(key) ? 'true' : null;
+  }
+
+  protected calls(key: string): number {
+    return figures(this.model(), key).calls;
+  }
+
+  /** "12 requests in the last hour", for a node's accessible name. */
+  protected figure(key: string): string {
+    const count = this.calls(key);
+    const words = PERIODS.find((p) => p.key === this.data.period())?.words ?? 'the period';
+    return count ? `${count.toLocaleString('en-US')} ${count === 1 ? 'request' : 'requests'} in ${words}` : `No requests in ${words}`;
+  }
+
+  /** The Activity query that shows the calls of a node; null where Activity has no filter for it. */
+  protected activityQuery(node: MapNode | null): string | null {
+    if (!node) return null;
+    // Activity reads a value with spaces in quotes and has no escape for a quote inside one.
+    const value = (text: string): string => (/^\S+$/.test(text) ? text : `"${text.replaceAll('"', '')}"`);
+    if (node.kind === 'app') {
+      if (node.client && node.client !== 'other') return `client:${value(node.client)}`;
+      return node.endpoints.length === 1 ? `endpoint:${value(node.endpoints[0])}` : null;
+    }
+    if (node.kind === 'peer') return `client:teammate token:${value(node.label ?? node.name)}`;
+    return `connection:${value(node.connection ?? node.name)}`;
+  }
+
+  protected accessibleName(node: MapNode): string {
+    let role = node.title;
+    if (node.kind === 'remote') role = 'shared by ' + node.person + (node.live ? ', connected now' : '');
+    if (node.kind === 'peer') role = 'teammate, ' + (node.live ? 'connected now' : 'not connected');
+    return node.name + ', ' + role + '. ' + this.figure(node.key) + '.';
+  }
+
+  /** Draws one call event: the request's way as far as the gateway let it go. */
+  private show(event: CallEvent): void {
+    const route = eventRoute(this.model(), event);
+    if (event.phase === 'received') {
+      if (event.decision === 'allowed') void this.pulse(route.from, route.to, 'allowed');
+      else if (event.decision === 'pending') void this.pulse(route.from, null, 'waiting');
+      else void this.pulse(route.from, null, 'refused');
+    } else if (event.phase === 'resolved' && event.decision === 'approved') {
+      // A request the person approved goes on from the gate.
+      void this.pulse(null, route.to, 'allowed');
+    }
+  }
+
+  private async pulse(from: string | null, to: string | null, outcome: Outcome): Promise<void> {
+    const still = this.paused() || this.reduced() || this.shown() === 'table' || (this.win?.document.hidden ?? false);
+    if (still || this.pulses >= MOST_PULSES) {
+      // No light: the request still marks where it arrived.
+      if (outcome === 'allowed' && to && !this.paused()) this.flash(to);
+      return;
+    }
+    this.pulses++;
+    try {
+      await this.run(from, outcome);
+      if (outcome === 'allowed') {
+        await this.run(to, outcome);
+        if (to) this.flash(to);
+      }
+    } finally {
+      this.pulses--;
+    }
+  }
+
+  /** One light along one fibre; resolves when it is gone. */
+  private run(key: string | null, outcome: Outcome): Promise<void> {
+    const svg = this.picture()?.nativeElement;
+    const scene = this.scene();
+    const fibre = key ? scene.motions.get(key) : null;
+    const layer = svg?.querySelector('.gw-scene__pulses');
+    if (!svg || !fibre || !layer) return Promise.resolve();
+    return new Promise((resolve) => {
+      const doc = svg.ownerDocument;
+      const mark = doc.createElementNS(SVG, 'circle');
+      mark.setAttribute('class', 'gw-scene__pulse');
+      mark.setAttribute('r', '4');
+      if (outcome !== 'allowed') mark.setAttribute('data-outcome', outcome);
+      const motion = doc.createElementNS(SVG, 'animateMotion') as SVGAnimationElement;
+      motion.setAttribute('dur', `${PULSE_SECONDS}s`);
+      motion.setAttribute('fill', 'freeze');
+      motion.setAttribute('path', fibre);
+      motion.setAttribute('begin', 'indefinite');
+      mark.append(motion);
+      layer.append(mark);
+      let done = false;
+      const end = (): void => {
+        if (done) return;
+        done = true;
+        mark.remove();
+        resolve();
+      };
+      motion.addEventListener('endEvent', end, { once: true });
+      // A timer as well: a tab in the background never ends the animation.
+      this.later(end, PULSE_SECONDS * 1000 + 120);
+      if (typeof motion.beginElement === 'function') motion.beginElement();
+    });
+  }
+
+  private flash(key: string): void {
+    this.flashed.update((keys) => new Set(keys).add(key));
+    this.later(() => this.flashed.update((keys) => {
+      const next = new Set(keys);
+      next.delete(key);
+      return next;
+    }), FLASH_MS);
+  }
+
+  private later(run: () => void, ms: number): void {
+    const timer = setTimeout(() => {
+      this.timers.delete(timer);
+      run();
+    }, ms);
+    this.timers.add(timer);
+  }
+}

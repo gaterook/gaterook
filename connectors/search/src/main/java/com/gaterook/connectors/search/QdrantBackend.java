@@ -15,7 +15,8 @@ import tools.jackson.databind.node.ObjectNode;
 
 /**
  * Qdrant's REST API (docs/vector-databases.md): collections, points scrolled, retrieved and searched with the universal
- * query API ({@code /points/query}, Qdrant 1.10 and later), upserts and deletes by id with {@code wait=true}. The API
+ * query API ({@code /points/query}, Qdrant 1.10 and later), upserts and deletes by id or by filter with
+ * {@code wait=true}, points counted by a filter, and collections created with one unnamed vector and deleted. The API
  * key goes in {@code api-key}; a read-only key (Qdrant's {@code read_only_api_key}, or a JWT without write access) is
  * the store's own boundary.
  */
@@ -44,7 +45,7 @@ final class QdrantBackend extends VectorBackend {
   @Override
   String description() {
     return "Collections and points of Qdrant and Qdrant Cloud: filtered pages, nearest-neighbour search by vector or "
-        + "point. Upserts and deletes wait for approval.";
+        + "point. Upserts, deletes and collection changes wait for approval.";
   }
 
   @Override
@@ -53,8 +54,13 @@ final class QdrantBackend extends VectorBackend {
   }
 
   @Override
+  boolean tunnels() {
+    return true;
+  }
+
+  @Override
   ServiceHttp.Endpoint endpoint(ConnectionConfig cfg) throws ConnectorException {
-    return new ServiceHttp.Endpoint(ServiceHttp.base(cfg.string("/url"), "https://xyz.cloud.qdrant.io:6333",
+    return new ServiceHttp.Endpoint(url(cfg, "https://xyz.cloud.qdrant.io:6333",
         "/collections"), ca(cfg));
   }
 
@@ -350,8 +356,89 @@ final class QdrantBackend extends VectorBackend {
     return out;
   }
 
+  // ── Collections ─────────────────────────────────────────────────────────────────────────────────────────────
+
+  @Override
+  String createProblem(NewCollection n) {
+    if (n.dimension() == null) {
+      return "Qdrant needs the dimension of the new collection's vectors.";
+    }
+    return n.cloud() != null || n.region() != null ? "cloud and region are Pinecone's: leave them out for Qdrant."
+        : null;
+  }
+
+  @Override
+  String metricName(String metric) {
+    return switch (metric) {
+      case "dot" -> "Dot";
+      case "euclidean" -> "Euclid";
+      default -> "Cosine";
+    };
+  }
+
+  private String collectionPath(String collection) {
+    return "/collections/" + ServiceHttp.seg(collection);
+  }
+
+  @Override
+  boolean exists(Call c, String collection) throws ConnectorException {
+    ServiceHttp.Request r = ServiceHttp.Request.get(endpoint(c.cfg()).uri(collectionPath(collection)), null,
+        "Qdrant's collection " + collection);
+    ServiceHttp.Response response = send(c, r, MAX_READ);
+    if (response.status() == 404) {
+      return false;
+    }
+    if (!response.ok()) {
+      throw failure(c.cfg(), r, response);
+    }
+    return true;
+  }
+
+  /** The points a delete by filter matches, counted exactly by Qdrant ({@code /points/count}). */
+  @Override
+  Matching matching(Call c, Change change) throws ConnectorException {
+    ObjectNode body = F.objectNode();
+    body.set("filter", filter(filterOf(change)));
+    body.put("exact", true);
+    JsonNode count = json(c, post(c.cfg(), points(change.target()) + "/count", body, "Qdrant's count of points of "
+        + change.target(), false), 64 * 1024).path("result").path("count");
+    return count.isNumber() ? Matching.exactly(count.asLong()) : Matching.uncounted("Qdrant didn't say how many.");
+  }
+
   @Override
   ServiceHttp.Request request(ConnectionConfig cfg, Change change) throws ConnectorException {
+    switch (change.op()) {
+      case Change.CREATE -> {
+        NewCollection n = newCollectionOf(change);
+        if (n.dimension() == null) {
+          throw ConnectorException.badInput("Qdrant needs the dimension of the new collection's vectors.");
+        }
+        ObjectNode body = F.objectNode();
+        body.putObject("vectors").put("size", n.dimension()).put("distance", metricName(n.metric()));
+        return ServiceHttp.Request.json("PUT", endpoint(cfg).uri(collectionPath(change.target())), null, body,
+            "Qdrant's creation of collection " + change.target(), true);
+      }
+      case Change.DROP -> {
+        return new ServiceHttp.Request("DELETE", endpoint(cfg).uri(collectionPath(change.target())), null, null,
+            "Qdrant's deletion of collection " + change.target(), true);
+      }
+      case Change.METADATA -> {
+        JsonNode record = change.records().get(0);
+        ObjectNode body = F.objectNode();
+        body.putArray("points").add(record.get("id"));
+        body.set("payload", record.get("metadata"));
+        return post(cfg, points(change.target()) + "/payload", body, "Update Qdrant point metadata", true, "wait", "true");
+      }
+      case Change.DELETE_WHERE -> {
+        ObjectNode body = F.objectNode();
+        body.set("filter", filter(filterOf(change)));
+        return post(cfg, points(change.target()) + "/delete", body, "Qdrant's delete of points from "
+            + change.target(), true, "wait", "true");
+      }
+      default -> {
+        // Points by id, below.
+      }
+    }
     if ("delete".equals(change.op())) {
       ObjectNode body = F.objectNode();
       body.set("points", change.ids());
@@ -373,11 +460,33 @@ final class QdrantBackend extends VectorBackend {
   }
 
   @Override
+  boolean updatesMetadata() {
+    return true;
+  }
+
+  @Override
   ObjectNode changed(Change change, ServiceHttp.Response r) throws ConnectorException {
     JsonNode body = ServiceHttp.json(r, "Qdrant's answer");
+    if (change.ofTarget()) {
+      // {"result": true}: created or deleted; a deletion of a collection that was gone already answers false.
+      boolean done = body.path("result").asBoolean(false);
+      ObjectNode out = F.objectNode().put(Change.CREATE.equals(change.op()) ? "created" : "deleted", done);
+      if (!done) {
+        out.put("note", "Qdrant answered that it " + (Change.CREATE.equals(change.op()) ? "created" : "deleted")
+            + " nothing: " + change.target() + (Change.CREATE.equals(change.op()) ? " may exist already."
+            : " no longer existed."));
+      }
+      return out;
+    }
     String status = body.path("result").path("status").asString("");
     ObjectNode out = F.objectNode();
-    out.put("delete".equals(change.op()) ? "deleted" : "upserted", change.count());
+    if (Change.DELETE_WHERE.equals(change.op())) {
+      out.put("note", "Qdrant deleted the points that matched without saying how many.");
+    } else if (Change.METADATA.equals(change.op())) {
+      out.put("accepted", true);
+    } else {
+      out.put("delete".equals(change.op()) ? "deleted" : "upserted", change.count());
+    }
     out.put("status", status);
     if (body.path("result").has("operation_id")) {
       out.set("operation", body.path("result").get("operation_id"));

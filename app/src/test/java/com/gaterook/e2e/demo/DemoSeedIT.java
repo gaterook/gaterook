@@ -73,8 +73,8 @@ class DemoSeedIT {
       assertThat(dev.connections()).isEqualTo(8);
       // No tool starts Off, so the two that are Off on dev are a person's choices: the kit's Setup changes of the day,
       // which the seed replays with their reasons (their rows are checked below).
-      assertThat(dev.tools()).as("32 tools: 17 read only · 13 approval · 2 off").isEqualTo(
-          new EndpointService.ToolCounts(17, 13, 2));
+      assertThat(dev.tools()).as("92 tools: 45 read only · 45 approval · 2 off").isEqualTo(
+          new EndpointService.ToolCounts(45, 45, 2));
       assertThat(core.getBean(EndpointSnapshotService.class).bySlug("dev").orElseThrow().pairs())
           .filteredOn(p -> p.mode() == Mode.OFF).extracting(p -> p.tool().name() + " on " + p.connectionName())
           .containsExactlyInAnyOrder("ssh_exec on dev-vm", "http_get on billing-api");
@@ -82,9 +82,8 @@ class DemoSeedIT {
       assertThat(endpoints.get("stage-readonly").access()).isEqualTo("read-only");
       assertThat(endpoints.get("stage-readonly").connections()).isEqualTo(3);
       assertThat(endpoints.get("incident-prod").connections()).as("prod-replica, prod-logs, prod-vm").isEqualTo(3);
-      // Incident response: reads on; sql_execute on prod-replica and ssh_exec on prod-vm are in Approval.
-      assertThat(endpoints.get("incident-prod").tools()).as("10 tools: 8 read only · 2 approval")
-          .isEqualTo(new EndpointService.ToolCounts(8, 2, 0));
+      assertThat(endpoints.get("incident-prod").tools()).as("incident response across SQL, logs and SSH")
+          .isEqualTo(new EndpointService.ToolCounts(22, 8, 0));
       assertThat(endpoints.get("incident-prod").description()).contains("run approved runbooks on prod-vm");
 
       // github-mcp v0.6.2 from the catalog: 26 tools, on no endpoint, its token encrypted here; nothing ran npm.

@@ -3,7 +3,9 @@ package com.gaterook.connectors.logs;
 import com.gaterook.connector.api.ConnectorException;
 import com.gaterook.connector.api.ExecContext;
 import com.gaterook.connector.api.SecretResolver;
+import com.gaterook.connectors.ssh.SshTunnels;
 import com.gaterook.connectors.support.OutputSanitizer;
+import com.gaterook.connectors.support.egress.ServiceAddresses;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -21,7 +23,7 @@ import javax.net.ssl.SSLException;
 
 /**
  * The HTTP side of Loki, Cloud Logging and OpenSearch on {@code java.net.http} (ARCHITECTURE.md §1 table, §9 "SSRF":
- * the person typed the address, so {@link BackendAddresses} checks it before each request, not the egress guard).
+ * the person typed the address, so {@link ServiceAddresses} checks it before each request, not the egress guard).
  * Every request runs against the call's deadline; answers are read up to a size cap; redirects are never followed (a
  * token must not travel to another host); the reason a request failed is told in words the agent and the person can
  * act on.
@@ -46,6 +48,14 @@ final class Http {
 
   /** A client for one backend: HTTP/1.1, no proxy, no redirects, a private CA when the connection names one. */
   static HttpClient client(javax.net.ssl.SSLContext ssl) {
+    return client(ssl, null);
+  }
+
+  /**
+   * The same through the HTTP proxy of an SSH tunnel ({@code proxy}, {@code null}: no proxy at all): the proxy on
+   * loopback reaches only the backend's host and port, and TLS stays this client's, end to end.
+   */
+  static HttpClient client(javax.net.ssl.SSLContext ssl, SshTunnels.HttpProxy proxy) {
     HttpClient.Builder b = HttpClient.newBuilder()
         .version(HttpClient.Version.HTTP_1_1)
         .followRedirects(HttpClient.Redirect.NEVER)
@@ -54,7 +64,7 @@ final class Http {
     if (ssl != null) {
       b.sslContext(ssl);
     }
-    return b.build();
+    return proxy == null ? b.build() : proxy.client(b);
   }
 
   /**
@@ -71,7 +81,10 @@ final class Http {
       throw ConnectorException.timeout(what + " didn't answer in time.");
     }
     HttpRequest built = request.timeout(left.compareTo(MAX_REQUEST) > 0 ? MAX_REQUEST : left).build();
-    BackendAddresses.of(ctx).check(built.uri());
+    // Through an SSH tunnel the SSH server resolves and reaches the host; this computer's answer for it means nothing.
+    if (!SshTunnels.HttpProxy.tunneled(client)) {
+      ServiceAddresses.of(ctx).check(built.uri());
+    }
     try {
       HttpResponse<InputStream> r = client.send(built, HttpResponse.BodyHandlers.ofInputStream());
       try (InputStream in = r.body()) {

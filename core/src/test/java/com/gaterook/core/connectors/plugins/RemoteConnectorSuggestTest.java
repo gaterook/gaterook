@@ -162,7 +162,7 @@ class RemoteConnectorSuggestTest {
     when(process.isAlive()).thenReturn(true);
     when(process.descendants()).thenAnswer(invocation -> Stream.empty());
     when(process.onExit()).thenReturn(new CompletableFuture<>());
-    HostProcess host = new HostProcess("fixture@1.0.0", 1, process, core,
+    HostProcess host = new HostProcess("fixture@1.0.0", "fixture-hash", 1, process, core,
         new PluginLog(tmp.resolve("plugin.log"), Clock.systemUTC()), Instant.now());
     host.state(HostProcess.State.RUNNING);
     return host;

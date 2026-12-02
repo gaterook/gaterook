@@ -133,12 +133,14 @@ final class IdentifierRules {
 
   /**
    * A table name of the agent or of the parser's table list, resolved: one part is in {@code defaultSchema}, two are
-   * {@code schema.table}; PostgreSQL also takes {@code database.schema.table} (the server refuses another database).
-   * {@code null} for a name that isn't one.
+   * {@code schema.table}; PostgreSQL also takes {@code database.schema.table}, whose database isn't part of the
+   * result: {@link #otherDatabase} says whether a statement's name leaves the call's database. {@code null} for a
+   * name that isn't one.
    *
    * <p>An unqualified PostgreSQL name starting with {@code pg_} counts as {@code pg_catalog}: the server searches the
    * catalog before {@code search_path}, so {@code pg_stat_activity} is the system view, not a table of the default
-   * schema.
+   * schema. That holds for the name in quotes too ({@code "pg_roles"} is the same name); only a quoted name with a
+   * capital letter can't be a catalog's, whose names are all lower case.
    */
   static TableRef table(String text, boolean mysql, String defaultSchema) {
     return table(text, SqlSyntax.of(mysql), defaultSchema);
@@ -158,12 +160,28 @@ final class IdentifierRules {
       return null;
     }
     if (p.size() == 1) {
-      if (syntax == SqlSyntax.POSTGRES && !p.getFirst().quoted() && name.startsWith("pg_")) {
+      if (syntax == SqlSyntax.POSTGRES && name.startsWith("pg_") && name.equals(name.toLowerCase(Locale.ROOT))) {
         return new TableRef("pg_catalog", name);
       }
       return new TableRef(defaultSchema, name);
     }
     return new TableRef(normalize(p.get(p.size() - 2), syntax), name);
+  }
+
+  /**
+   * Whether a PostgreSQL name written as {@code database.schema.table} names another database than the call's.
+   * PostgreSQL itself refuses such a name, but a server that speaks its protocol with several databases
+   * (CockroachDB) reads the other database's table, past the databases selected for the connection and past an
+   * allowlist of {@code schema.table}.
+   *
+   * @param database the database the call runs in; with {@code null} every such name counts as another's
+   */
+  static boolean otherDatabase(String text, SqlSyntax syntax, String database) {
+    if (syntax != SqlSyntax.POSTGRES) {
+      return false;
+    }
+    List<Part> p = parts(text, syntax);
+    return p.size() == 3 && !normalize(p.getFirst(), syntax).equals(database);
   }
 
   /** {@code "Mixed"."Case"} for display and for SQL the core shows: quoted only where the server needs it. */

@@ -151,11 +151,14 @@ class EndpointsController {
    * One tool × connection of Tools ({@code tool-policy-list}).
    *
    * @param readOnlyAllowed whether Read only may be chosen; else {@code reason} (natively disabled in the UI)
+   * @param shared          the tool comes from a teammate's share: its modes are Off, Forward and Approval
+   * @param forward         the mode to send for Forward ({@code READ_ONLY} or {@code BYPASS}), or {@code null} when
+   *                        a shared tool has none
    */
   record ToolRow(String toolKey, String name, ToolDefinition.Annotations annotations, String declaredBy, String mode,
       String storedMode, boolean readOnlyAllowed, String reason, boolean readOnlyConfirmed, String definitionHash,
       JsonNode overrides, long version, Instant bypassUntil, boolean temporaryBypassAllowed,
-      String temporaryBypassReason) {}
+      String temporaryBypassReason, boolean requiresHumanApproval, boolean shared, String forward, String description) {}
 
   record Group(String group, String connection, String env, List<ToolRow> tools) {}
 
@@ -296,20 +299,26 @@ class EndpointsController {
       int approval = 0;
       int off = 0;
       int bypass = 0;
+      int forward = 0;
       for (EndpointSnapshot.Pair p : s.pairs()) {
-        if (p.config().id().equals(w.config().id())) {
-          switch (p.mode()) {
-            case READ_ONLY -> read++;
-            case APPROVAL -> approval++;
-            case OFF -> off++;
-            case BYPASS -> bypass++;
-          }
+        if (!p.config().id().equals(w.config().id())) {
+          continue;
+        }
+        if (com.gaterook.core.connectors.PeerEndpoints.forwarded(p.tool(), p.mode())) {
+          forward++;
+          continue;
+        }
+        switch (p.mode()) {
+          case READ_ONLY -> read++;
+          case APPROVAL -> approval++;
+          case OFF -> off++;
+          case BYPASS -> bypass++;
         }
       }
       String health = connections.byId(w.config().id()).map(c -> c.health().state() == null ? "unknown"
           : c.health().state().name().toLowerCase(Locale.ROOT)).orElse("unknown");
       wired.add(new Wired(w.config().name(), w.config().type(), w.manifest().name(), w.config().env().id(), health,
-          w.problem(), new EndpointDtos.ToolCounts(read, approval, off, bypass), w.enabled()));
+          w.problem(), new EndpointDtos.ToolCounts(read, approval, off, bypass, forward), w.enabled()));
     }
     return new Detail(summary(endpoints.get(slug)), List.copyOf(wired), settings(s));
   }
@@ -360,7 +369,7 @@ class EndpointsController {
         .map(t -> new ToolRow(t.toolKey(), t.name(), t.annotations(), t.declaredBy(), Modes.id(t.mode()),
             Modes.id(t.storedMode()), t.readOnlyAllowed(), t.reason(), t.readOnlyConfirmed(), t.definitionHash(),
             t.overrides(), t.version(), t.bypassUntil(), t.temporaryBypassAllowed(),
-            t.temporaryBypassReason())).toList())).toList();
+            t.temporaryBypassReason(), t.requiresHumanApproval(), t.shared(), t.forward(), t.description())).toList())).toList();
   }
 
   @PostMapping("/api/endpoints/{slug}/tools/temporary-bypass")
@@ -506,7 +515,7 @@ class EndpointsController {
   private Settings settings(EndpointSnapshot s) {
     Instant now = clock.instant();
     ToolCatalog.Catalog published = catalog.forEndpoint(s);
-    PolicyEngine.Rates rates = engine.rates(s.env());
+    PolicyEngine.Rates rates = engine.rates(s.env(), s.settings().path("limits"));
     List<Revision> revisions = new ArrayList<>();
     List<AuditQueries.Revision> used = audit.revisions(s.slug(), now.minus(Duration.ofDays(7)));
     JsonNode served = s.settings().path("protocol").path("revisions");

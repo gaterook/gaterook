@@ -81,8 +81,8 @@ import net.sf.jsqlparser.util.TablesNamesFinder;
  */
 final class SqlClassifier {
 
-  /** The class of one statement, in increasing order of what it may do. */
-  enum Kind { READ, DML, DDL, FORBIDDEN, UNPARSED }
+  /** An explicit denial takes precedence over every other statement in the same submitted batch. */
+  enum Kind { READ, DML, DDL, UNPARSED, FORBIDDEN }
 
   /**
    * One statement.
@@ -255,7 +255,8 @@ final class SqlClassifier {
       if (doubt == null) {
         doubt = checked.doubt();
       }
-      String session = sessionState(pieces.get(i), syntax);
+      String session = JdbcSqlHistory.permitsTables(f.tables(), syntax)
+          ? sessionState(pieces.get(i), syntax) : JdbcSqlHistory.STATEMENT_TYPE;
       facts.add(session == null ? f : new StatementFacts(Kind.FORBIDDEN, session, f.tables(), f.targets(),
           f.functions()));
     }
@@ -339,6 +340,9 @@ final class SqlClassifier {
   static String sessionState(String piece, SqlSyntax syntax) {
     boolean mysql = syntax == SqlSyntax.MYSQL;
     SqlLexer.Scan scan = SqlLexer.scan(piece, syntax);
+    if (!JdbcSqlHistory.permits(syntax.name().toLowerCase(Locale.ROOT), scan)) {
+      return JdbcSqlHistory.STATEMENT_TYPE;
+    }
     String code = scan.code();
     if (CREATE_TEMPORARY.matcher(code).find()) {
       return TEMPORARY_OBJECT;
@@ -952,6 +956,13 @@ final class SqlClassifier {
     public <S> Void visit(Insert insert, S context) {
       dml++;
       return super.visit(insert, context);
+    }
+
+    /** PostgreSQL 17 takes MERGE in a WITH item, as it takes the other three. */
+    @Override
+    public <S> Void visit(Merge merge, S context) {
+      dml++;
+      return super.visit(merge, context);
     }
   }
 }

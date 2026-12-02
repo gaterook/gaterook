@@ -60,7 +60,7 @@ class PluginSupervisorIT {
     // gateway's readable cache, just as the packaged runtime is outside the user's protected client files.
     Path runtimeJar = Files.copy(hostJar(), paths.cache().resolve("plugin-host.jar"));
     HostRuntimeLocator runtime = new HostRuntimeLocator(null, runtimeJar.toAbsolutePath().toString());
-    AotCacheManager aot = new AotCacheManager(runtime, paths, false);
+    AotCacheManager aot = new AotCacheManager(runtime, paths, null, false);
     launcher = new HostLauncher(runtime, paths, new SecretCallbackRegistry(),
         new SealedHandles(new FixedKeys(), GppJson.MAPPER, Clock.systemUTC()), aot, corePorts::get, clock);
     supervisor = new PluginSupervisor("jira-service-desk", launcher, clock);
@@ -180,7 +180,9 @@ class PluginSupervisorIT {
           public com.gaterook.core.connectors.EnvironmentPolicies getObject() {
             return null;
           }
-        }, null, clock, new com.gaterook.core.platform.EventBus(clock));
+        }, null, clock, new com.gaterook.core.platform.EventBus(clock),
+        new org.springframework.beans.factory.support.StaticListableBeanFactory()
+            .getBeanProvider(com.gaterook.connectors.support.SqlHistoryPolicy.class));
     source.register(manifestOf(v12.jar()).connectorManifest(), v12, "info", 15, true, false);
     supervisor = source.supervisor("jira-service-desk");
     HostProcess host;

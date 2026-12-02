@@ -2,9 +2,12 @@ package com.gaterook.connectors.redis;
 
 import com.gaterook.connector.api.ConnectionConfig;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Base64;
+import java.util.List;
 import java.util.Set;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -13,11 +16,14 @@ import tools.jackson.databind.node.ObjectNode;
  * rule) and again in {@code execute} (report 05 §3.6). They come from the agent's arguments or, for a call a person
  * approved, from the payload stored with the request, which has the same shape ({@link #payload()}).
  */
-sealed interface RedisRequest permits RedisRequest.Get, RedisRequest.Scan, RedisWrite {
+sealed interface RedisRequest permits RedisRequest.Get, RedisRequest.Scan, RedisRequest.Info, RedisInspection, RedisWrite {
 
   String GET_TOOL = "redis_get";
   String SCAN_TOOL = "redis_scan";
+  String INFO_TOOL = "redis_info";
   Set<String> TYPES = Set.of("string", "hash", "list", "set", "zset", "stream");
+  /** What a key and a channel name may be at most, in characters (base64 counts as given). */
+  int MAX_NAME = 1_024;
 
   /** The canonical arguments: what a person approves and what runs after the approval. */
   ObjectNode payload();
@@ -63,6 +69,21 @@ sealed interface RedisRequest permits RedisRequest.Get, RedisRequest.Scan, Redis
     }
   }
 
+  /** {@code redis_info}: {@code INFO} of each section, in the order asked, then {@code DBSIZE} of the database. */
+  record Info(List<String> sections, int database) implements RedisRequest {
+    public Info {
+      sections = List.copyOf(sections);
+    }
+
+    @Override
+    public ObjectNode payload() {
+      ObjectNode p = JsonNodeFactory.instance.objectNode().put("tool", INFO_TOOL).put("database", database);
+      ArrayNode list = p.putArray("sections");
+      sections.forEach(list::add);
+      return p;
+    }
+  }
+
   /** A call the connector won't run: {@code rule} is the last part of the policy rule id. */
   final class Refusal extends Exception {
     private static final long serialVersionUID = 1L;
@@ -82,8 +103,12 @@ sealed interface RedisRequest permits RedisRequest.Get, RedisRequest.Scan, Redis
     return switch (tool) {
       case GET_TOOL -> get(arguments, cfg, s);
       case SCAN_TOOL -> scan(arguments, cfg, s);
-      case "redis_set", "redis_hset", "redis_lpush", "redis_rpush", "redis_sadd", "redis_zadd" ->
-          RedisWrite.parse(tool, arguments, cfg, s);
+      case INFO_TOOL -> info(arguments, s);
+      case "redis_json_get", "redis_search_info", "redis_search", "redis_stream_groups", "redis_stream_pending" ->
+          RedisInspection.parse(tool, arguments, cfg, s);
+      case "redis_rename", "redis_set", "redis_hset", "redis_lpush", "redis_rpush", "redis_sadd", "redis_zadd", "redis_del",
+          "redis_expire", "redis_hdel", "redis_srem", "redis_zrem", "redis_lpop", "redis_rpop", "redis_incrby",
+          "redis_publish", "redis_xadd" -> RedisWrite.parse(tool, arguments, cfg, s);
       default -> throw new Refusal("unknown-tool", "The Redis connector has no tool " + tool + ".", null);
     };
   }
@@ -93,7 +118,7 @@ sealed interface RedisRequest permits RedisRequest.Get, RedisRequest.Scan, Redis
     int limit = bounded(a, "limit", 100);
     String cursor = cursor(a);
     if (cursor != null) {
-      java.util.Optional<String> why = Cursors.peekGet(cursor, s.cursorScope(cfg.id()), k.bytes());
+      java.util.Optional<String> why = Cursors.peekGet(cursor);
       if (why.isPresent()) {
         throw new Refusal("bad-cursor", why.get(), null);
       }
@@ -101,37 +126,56 @@ sealed interface RedisRequest permits RedisRequest.Get, RedisRequest.Scan, Redis
     return new Get(k.bytes(), k.text(), k.base64(), limit, cursor, s.database());
   }
 
+  /** A key (or a channel name) as Redis gets it, and as the agent spelled it. */
   record Key(byte[] bytes, String text, boolean base64) {}
 
   static Key key(JsonNode a, ConnectionConfig cfg, RedisSettings s, String action) throws Refusal {
     String keyText = a.path("key").isString() ? a.path("key").asString() : null;
-    if (keyText == null || keyText.isEmpty() || keyText.length() > 1_024) {
+    if (keyText == null || keyText.isEmpty() || keyText.length() > MAX_NAME) {
       throw new Refusal("bad-argument", "key is 1 to 1,024 characters.", null);
     }
+    return name(keyText, "key", base64(a), cfg, s, action);
+  }
+
+  /** Whether {@code encoding} says that the call's keys or channel are base64; utf8 when it isn't given. */
+  static boolean base64(JsonNode a) throws Refusal {
     String encoding = a.has("encoding") ? a.path("encoding").asString("") : "utf8";
     boolean base64 = encoding.equals("base64");
     if (!base64 && !encoding.equals("utf8")) {
       throw new Refusal("bad-argument", "encoding is utf8 or base64.", null);
     }
+    return base64;
+  }
+
+  /**
+   * {@code text}, a key or a channel of 1 to 1,024 characters that {@code field} names, as bytes: decoded from base64
+   * when {@code base64}, refused unless the connection's key lists allow it. A channel is held to the key lists as a
+   * key is: {@code action} says what the agent wanted to do with it ({@code write}, {@code delete}, {@code publish
+   * to}).
+   */
+  static Key name(String text, String field, boolean base64, ConnectionConfig cfg, RedisSettings s, String action)
+      throws Refusal {
     byte[] key;
     if (base64) {
       try {
-        key = Base64.getDecoder().decode(keyText);
+        key = Base64.getDecoder().decode(text);
       } catch (IllegalArgumentException e) {
-        throw new Refusal("bad-argument", "key isn't base64, but encoding says it is.",
+        throw new Refusal("bad-argument", field + " isn't base64, but encoding says it is.",
             "Pass the key exactly as redis_scan listed it.");
       }
       if (key.length == 0) {
-        throw new Refusal("bad-argument", "key is empty.", null);
+        throw new Refusal("bad-argument", field + " is empty.", null);
       }
     } else {
-      key = keyText.getBytes(StandardCharsets.UTF_8);
+      key = text.getBytes(StandardCharsets.UTF_8);
     }
     if (!s.keyAllowed(key)) {
       throw new Refusal("key-not-allowed", cfg.name() + " doesn't let agents " + action + " " + RedisValues.quote(key)
-          + ": " + s.whyNotAllowed(key) + ".", "Use keys the connection allows; describe_connection shows its key lists.");
+          + ": " + s.whyNotAllowed(key) + ".", field.equals("channel")
+          ? "Use channels the connection's key lists allow; describe_connection shows them."
+          : "Use keys the connection allows; describe_connection shows its key lists.");
     }
-    return new Key(key, keyText, base64);
+    return new Key(key, text, base64);
   }
 
   private static Scan scan(JsonNode a, ConnectionConfig cfg, RedisSettings s) throws Refusal {
@@ -147,12 +191,37 @@ sealed interface RedisRequest permits RedisRequest.Get, RedisRequest.Scan, Redis
     int count = bounded(a, "count", 100);
     String cursor = cursor(a);
     if (cursor != null) {
-      java.util.Optional<String> why = Cursors.peekScan(cursor, s.cursorScope(cfg.id()), pattern, type);
+      java.util.Optional<String> why = Cursors.peekScan(cursor);
       if (why.isPresent()) {
         throw new Refusal("bad-cursor", why.get(), null);
       }
     }
     return new Scan(pattern, type, count, cursor, a.path("details").asBoolean(true), s.database());
+  }
+
+  /** {@code redis_info}: the sections asked for, each once, or {@link RedisInfo#DEFAULT}. */
+  private static Info info(JsonNode a, RedisSettings s) throws Refusal {
+    JsonNode n = a.path("sections");
+    if (n.isMissingNode() || n.isNull()) {
+      return new Info(RedisInfo.DEFAULT, s.database());
+    }
+    String known = String.join(", ", RedisInfo.SECTIONS);
+    if (!n.isArray() || n.isEmpty() || n.size() > RedisInfo.SECTIONS.size()) {
+      throw new Refusal("bad-argument", "sections lists 1 to " + RedisInfo.SECTIONS.size() + " of " + known + ".",
+          null);
+    }
+    List<String> sections = new ArrayList<>();
+    for (JsonNode e : n) {
+      String section = e.isString() ? e.asString() : null;
+      if (section == null || !RedisInfo.SECTIONS.contains(section)) {
+        throw new Refusal("bad-argument", "Each of sections is one of " + known + ".", null);
+      }
+      if (sections.contains(section)) {
+        throw new Refusal("bad-argument", "sections names " + section + " twice.", null);
+      }
+      sections.add(section);
+    }
+    return new Info(sections, s.database());
   }
 
   private static int database(JsonNode arguments, RedisSettings s) throws Refusal {

@@ -16,6 +16,7 @@ import com.gaterook.core.platform.SchemaValidator;
 import com.gaterook.core.platform.SetupChangeRecorder;
 import com.gaterook.core.platform.SetupChangeRecorder.SetupChange;
 import com.gaterook.core.policy.internal.LimitsOf;
+import com.gaterook.core.policy.internal.StricterMerge;
 import com.gaterook.core.policy.internal.persistence.PolicyEntity;
 import com.gaterook.core.policy.internal.persistence.PolicyRepository;
 import java.time.Clock;
@@ -200,6 +201,22 @@ public class PolicyService implements SmartInitializingSingleton {
         throw ProblemException.unprocessable("Not a limit", key + " can't be narrowed " + scope + ".", field);
       }
     }
+  }
+
+  /** Whether replacing a validated flat set of limits preserves every restriction it previously imposed. */
+  public boolean retainsLimits(JsonNode previous, JsonNode next) {
+    PolicySchemas s = schemas();
+    for (var entry : previous.properties()) {
+      String key = entry.getKey();
+      var value = next.path(key);
+      if (value.equals(entry.getValue())) continue;
+      if (value.isMissingNode()) return false;
+      for (String section : s.names()) {
+        String rule = s.stricter(section, key);
+        if (rule != null && !value.equals(StricterMerge.merge(rule, s.empty(section, key), entry.getValue(), value))) return false;
+      }
+    }
+    return true;
   }
 
   /** {@code GET /api/policies/schema}: every section's JSON Schema with its {@code x-stricter} keys. */

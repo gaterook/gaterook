@@ -10,7 +10,8 @@ import java.util.List;
 
 /**
  * The tools of the Cosmos DB connector (docs/cosmosdb.md). Reads are Read only by default; a change is one operation
- * on one item that a person approves.
+ * on one item ({@code cosmosdb_execute}) or one transactional batch of operations on items of one partition
+ * ({@code cosmosdb_batch}) that a person approves.
  */
 final class CosmosTools {
 
@@ -20,6 +21,11 @@ final class CosmosTools {
   static final String QUERY = "cosmosdb_query";
   static final String READ_ITEM = "cosmosdb_read_item";
   static final String EXECUTE = "cosmosdb_execute";
+  static final String BATCH = "cosmosdb_batch";
+
+  static final String CREATE = "cosmosdb_create_container";
+  static final String DELETE = "cosmosdb_delete_container";
+  static final String FEED = "cosmosdb_change_feed";
 
   private CosmosTools() {}
 
@@ -49,7 +55,28 @@ final class CosmosTools {
             .nature(Nature.MUTATION)
             .defaultMode(Mode.APPROVAL, Mode.APPROVAL)
             .resultShape(ResultShape.JSON)
-            .build());
+            .build(),
+        ToolDefinition.builder(BATCH)
+            .title("Change several items of one partition (needs approval)")
+            .description("Up to 100 creates, upserts, replaces, patches and deletes of items that share one partition "
+                + "key value, as one transactional batch: every operation commits, or none does. You approve the "
+                + "exact request.")
+            .inputSchema(schemas.load(BATCH + ".input"))
+            .annotations(Annotations.write(true))
+            .nature(Nature.MUTATION)
+            .defaultMode(Mode.APPROVAL, Mode.APPROVAL)
+            .resultShape(ResultShape.JSON)
+            .build(),
+        write(schemas, CREATE, "Create a Cosmos DB container", "Create one container with the approved partition key path."),
+        write(schemas, DELETE, "Delete a Cosmos DB container", "Delete the approved version of a container and its items."),
+        read(schemas, FEED, "Read the Cosmos DB change feed", "List physical partition ranges, then read one range's "
+            + "incremental feed of created and updated items. Continue using nextCursor."));
+  }
+
+  private static ToolDefinition write(SchemaResources schemas, String name, String title, String description) {
+    return ToolDefinition.builder(name).title(title).description(description).inputSchema(schemas.load(name + ".input"))
+        .annotations(Annotations.write(true)).nature(Nature.MUTATION).defaultMode(Mode.APPROVAL, Mode.APPROVAL)
+        .resultShape(ResultShape.JSON).build();
   }
 
   private static ToolDefinition read(SchemaResources schemas, String name, String title, String description) {

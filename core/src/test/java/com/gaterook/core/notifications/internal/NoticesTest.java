@@ -7,13 +7,13 @@ import static org.mockito.Mockito.when;
 
 import com.gaterook.connector.api.ActionPreview;
 import com.gaterook.connector.api.Env;
+import com.gaterook.core.approvals.ApprovalAnswers;
 import com.gaterook.core.approvals.ApprovalService;
 import com.gaterook.core.approvals.ApprovalView;
 import com.gaterook.core.notifications.ApprovalNotice;
 import com.gaterook.core.platform.Caller;
 import com.gaterook.core.platform.MaskPolicy;
 import com.gaterook.core.platform.Masker;
-import com.gaterook.core.policy.PolicyService;
 import java.time.Instant;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.node.JsonNodeFactory;
@@ -25,9 +25,9 @@ class NoticesTest {
   private final Notices notices = notices();
 
   private static Notices notices() {
-    PolicyService policies = mock(PolicyService.class);
-    when(policies.maskPolicy(any())).thenReturn(MaskPolicy.SECRETS_ONLY);
-    return new Notices(mock(ApprovalService.class), policies, new Masker());
+    ApprovalAnswers answers = mock(ApprovalAnswers.class);
+    when(answers.mask(any())).thenReturn(MaskPolicy.SECRETS_ONLY);
+    return new Notices(mock(ApprovalService.class), answers, new Masker());
   }
 
   private static ApprovalView request(Caller.Kind kind, String label, String client) {

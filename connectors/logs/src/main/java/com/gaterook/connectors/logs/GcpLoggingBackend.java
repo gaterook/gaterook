@@ -16,9 +16,13 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -351,6 +355,213 @@ final class GcpLoggingBackend implements Backend {
     examples.add("resource.type=\"k8s_container\" AND resource.labels.namespace_name=\"app\"");
     examples.add("jsonPayload.message:\"timeout\"");
     return out;
+  }
+
+  // ── Discovery ───────────────────────────────────────────────────────────────────────────────────────────────
+
+  /** Entries a names call samples, and a values call. One {@code entries.list} request each. */
+  static final int SAMPLE_NAMES = 100;
+  static final int SAMPLE_VALUES = 300;
+  /** Resources whose log names one call lists with {@code logs.list}, one request each. */
+  static final int MAX_LOG_LISTS = 5;
+  /** Distinct names one sample collects, whatever its entries hold. */
+  private static final int MAX_SAMPLED_NAMES = 5_000;
+  /** Fields every entry has: a presence test would only cost filter length. */
+  private static final Set<String> ALWAYS = Set.of("severity", "logName", "resource.type", "insertId", "timestamp",
+      "receiveTimestamp");
+  /** Top-level fields whose own keys are what a filter names: {@code httpRequest.status}. */
+  private static final Set<String> NESTED = Set.of("jsonPayload", "protoPayload", "httpRequest", "operation",
+      "sourceLocation", "split");
+
+  /**
+   * Log names ({@code logs.list}, complete) of the projects, folders, organizations and billing accounts the call
+   * reads, and from the newest {@value #SAMPLE_NAMES} entries of the range (with the connection's scope filter) the
+   * resource types, the resource's and the entry's label keys and the payload's keys, which the API doesn't list.
+   * With a scope filter or a log view, log names come from the sample too: a project's whole list would name logs
+   * outside the scope.
+   */
+  @Override
+  public Discovered fields(Discovery d) throws ConnectorException {
+    List<String> resources = d.source() != null ? List.of(d.source()) : s.resourceNames();
+    List<String> notes = new ArrayList<>();
+    Map<String, Discovered.Item> listed = new LinkedHashMap<>();
+    int requests = 0;
+    boolean more = false;
+    boolean logsListed = s.scopeFilter() == null && resources.size() <= MAX_LOG_LISTS
+        && resources.stream().noneMatch(r -> r.contains("/locations/"));
+    if (logsListed) {
+      try {
+        for (String resource : resources) {
+          JsonNode page = get("/v2/" + resource + "/logs?pageSize=1000", "Cloud Logging");
+          requests++;
+          for (JsonNode name : page.path("logNames")) {
+            String id = logId(name.asString(""));
+            if (!id.isEmpty()) {
+              listed.putIfAbsent(id, Discovered.Item.of(id, "log"));
+            }
+          }
+          more |= !page.path("nextPageToken").asString("").isEmpty();
+        }
+      } catch (ConnectorException e) {
+        logsListed = false;
+        listed.clear();
+        notes.add("Listing log names was refused (" + e.getMessage() + "); they come from the sample.");
+      }
+    } else {
+      notes.add(s.scopeFilter() != null ? "Log names come from the sample: the connection's scope filter keeps the "
+          + "whole list out of reach." : "Log names come from the sample.");
+    }
+    Sample sample = sample("", resources, Search.nanos(d.from()), Search.nanos(d.to()), SAMPLE_NAMES);
+    requests++;
+    Map<String, long[]> seen = new LinkedHashMap<>();
+    Map<String, String> kinds = new HashMap<>();
+    for (JsonNode e : sample.entries()) {
+      Set<String> names = new LinkedHashSet<>();
+      collect(e, names, kinds, logsListed);
+      for (String name : names) {
+        if (seen.containsKey(name) || seen.size() < MAX_SAMPLED_NAMES) {
+          seen.computeIfAbsent(name, k -> new long[1])[0]++;
+        } else {
+          more = true;
+        }
+      }
+    }
+    List<Discovered.Item> items = new ArrayList<>(listed.values());
+    List<Map.Entry<String, long[]>> counted = new ArrayList<>(seen.entrySet());
+    counted.sort(Comparator.comparing((Map.Entry<String, long[]> x) -> order(kinds.get(x.getKey())))
+        .thenComparing(x -> -x.getValue()[0]).thenComparing(Map.Entry::getKey));
+    for (Map.Entry<String, long[]> x : counted) {
+      items.add(Discovered.Item.counted(x.getKey(), kinds.get(x.getKey()), x.getValue()[0]));
+    }
+    notes.add("Cloud Logging's API doesn't list label or payload keys: resource types, labels and fields come from "
+        + "the newest " + sample.entries().size() + " entries of the range, counted by the entries that have them. "
+        + "Filter a log with log_id(\"<log>\").");
+    return new Discovered(items, more, null, null, true, sample.entries().size(), Page.Stats.requests(requests),
+        notes);
+  }
+
+  /**
+   * The values of one field in the newest {@value #SAMPLE_VALUES} entries of the range that have it (with the
+   * connection's scope filter), counted: a sample, which the answer says, not a count over the whole range. The field
+   * path is validated and quoted ({@link GcpLoggingFilter#path}); the presence test is the only clause it adds.
+   */
+  @Override
+  public Discovered values(Discovery d) throws ConnectorException {
+    GcpLoggingFilter.FieldPath path = GcpLoggingFilter.path(d.field());
+    List<String> resources = d.source() != null ? List.of(d.source()) : s.resourceNames();
+    Sample sample = sample(presence(path), resources, Search.nanos(d.from()), Search.nanos(d.to()), SAMPLE_VALUES);
+    Map<String, long[]> counts = new HashMap<>();
+    for (JsonNode e : sample.entries()) {
+      JsonNode v = path.in(e);
+      if (v.isMissingNode() || v.isNull()) {
+        continue;
+      }
+      String text = v.isValueNode() ? v.asString() : v.toString();
+      counts.computeIfAbsent(text, k -> new long[1])[0]++;
+    }
+    List<Map.Entry<String, long[]>> sorted = new ArrayList<>(counts.entrySet());
+    sorted.sort(Comparator.comparing((Map.Entry<String, long[]> x) -> -x.getValue()[0])
+        .thenComparing(Map.Entry::getKey));
+    List<Discovered.Item> items = new ArrayList<>();
+    sorted.forEach(x -> items.add(Discovered.Item.counted(x.getKey(), "value", x.getValue()[0])));
+    String note = "Counts are of the newest " + sample.entries().size() + " entries of the range that have "
+        + path.filter() + " (a sample, not the whole range)" + (sample.more() ? "; older entries weren't read." : ".");
+    return new Discovered(items, false, null, null, true, sample.entries().size(), Page.Stats.requests(1),
+        List.of(note));
+  }
+
+  /** The clause that keeps the entries that have the field; none for a field every entry has. */
+  static String presence(GcpLoggingFilter.FieldPath path) {
+    String filter = path.filter();
+    return ALWAYS.contains(filter) ? "" : filter + ":*";
+  }
+
+  /** The newest entries of one request, and whether the range holds more. */
+  private record Sample(List<JsonNode> entries, boolean more) {}
+
+  /** One {@code entries.list} request: the connection's scope filter, {@code expression}, the range, newest first. */
+  private Sample sample(String expression, List<String> resources, long fromNs, long toNs, int size)
+      throws ConnectorException {
+    if (!call.ctx().acquire(s.quotaKey(), s.quotaPerMinute())) {
+      throw ConnectorException.resourceError("GateRook's share of Cloud Logging reads for " + s.resourceNames().get(0)
+          + " (" + s.quotaPerMinute() + " per minute) is used up. Try again in a minute.", null);
+    }
+    ObjectNode body = JsonNodeFactory.instance.objectNode();
+    ArrayNode names = body.putArray("resourceNames");
+    resources.forEach(names::add);
+    body.put("filter", filter(s, expression, fromNs, toNs));
+    body.put("orderBy", "timestamp desc");
+    body.put("pageSize", size);
+    JsonNode page = post(logging().resolve("/v2/entries:list"), body, "Cloud Logging");
+    List<JsonNode> entries = new ArrayList<>();
+    page.path("entries").forEach(entries::add);
+    return new Sample(entries, !page.path("nextPageToken").asString("").isEmpty());
+  }
+
+  /** The names one entry has, as a filter writes them, each with its kind. */
+  private static void collect(JsonNode e, Set<String> names, Map<String, String> kinds,
+      boolean logsListed) {
+    for (var top : e.properties()) {
+      String key = top.getKey();
+      JsonNode value = top.getValue();
+      switch (key) {
+        case "resource" -> {
+          if (value.path("type").isString()) {
+            add(names, kinds, value.path("type").asString(), "resourceType");
+          }
+          value.path("labels").propertyNames().forEach(k -> add(names, kinds, "resource.labels." + segment(k),
+              "label"));
+        }
+        case "labels" -> value.propertyNames().forEach(k -> add(names, kinds, "labels." + segment(k), "label"));
+        case "logName" -> {
+          if (!logsListed && !logId(value.asString("")).isEmpty()) {
+            add(names, kinds, logId(value.asString("")), "log");
+          }
+        }
+        case "timestamp", "receiveTimestamp", "insertId" -> { }
+        default -> {
+          if (NESTED.contains(key) && value.isObject()) {
+            value.propertyNames().forEach(k -> add(names, kinds, key + "." + segment(k), "field"));
+          } else {
+            add(names, kinds, key, "field");
+          }
+        }
+      }
+    }
+  }
+
+  private static void add(Set<String> names, Map<String, String> kinds, String name,
+      String kind) {
+    names.add(name);
+    kinds.putIfAbsent(name, kind);
+  }
+
+  /** A key as a segment of a filter's field path: quoted unless it is letters, digits and underscores. */
+  private static String segment(String key) {
+    return new GcpLoggingFilter.FieldPath(List.of("x", key)).filter().substring(2);
+  }
+
+  /** Logs, resource types, labels, then fields. */
+  private static int order(String kind) {
+    return switch (kind == null ? "" : kind) {
+      case "log" -> 0;
+      case "resourceType" -> 1;
+      case "label" -> 2;
+      default -> 3;
+    };
+  }
+
+  /** {@code projects/p/logs/cloudaudit.googleapis.com%2Factivity} → {@code cloudaudit.googleapis.com/activity}. */
+  static String logId(String logName) {
+    int at = logName.indexOf("/logs/");
+    if (at < 0) {
+      return "";
+    }
+    try {
+      return URLDecoder.decode(logName.substring(at + "/logs/".length()), StandardCharsets.UTF_8);
+    } catch (IllegalArgumentException e) {
+      return logName.substring(at + "/logs/".length());
+    }
   }
 
   // ── HTTP ────────────────────────────────────────────────────────────────────────────────────────────────────

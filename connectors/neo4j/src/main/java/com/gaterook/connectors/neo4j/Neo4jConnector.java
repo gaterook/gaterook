@@ -41,21 +41,27 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * Neo4j (docs/neo4j.md) over Bolt with the official Java driver: the schema, one Cypher read per {@code neo4j_query}
- * and one approved Cypher write per {@code neo4j_execute}.
+ * Neo4j (docs/neo4j.md) over Bolt with the official Java driver: the schema, one Cypher read per {@code neo4j_query},
+ * Neo4j's plan of one statement per {@code neo4j_explain} and one approved Cypher write per {@code neo4j_execute}.
  *
  * <p>Reads are held back twice. {@link #classify} reads the text by Cypher's own tokens ({@link Cypher}) without I/O
  * and refuses what GateRook never runs; then each read runs in an explicit transaction with access mode READ, in which
  * Neo4j itself refuses writes, and only after Neo4j's {@code EXPLAIN} of it, in that transaction, calls it read only
- * ({@code r}). A change shows the server's plan in its approval, runs only the approved statement in one explicit WRITE
- * transaction, once, never through the driver's retrying transactions, and reports the server's counters.
+ * ({@code r}). A plan is that {@code EXPLAIN} alone, which runs nothing, so it may be a write's; its profile is a read
+ * held back as {@code neo4j_query}'s is, run with {@code PROFILE} and its rows discarded ({@link Neo4jPlans}). A change
+ * shows the server's plan in its approval, runs only the approved statement in one explicit WRITE transaction, once,
+ * never through the driver's retrying transactions, and reports the server's counters.
  */
 public final class Neo4jConnector implements Connector {
 
   static final String TYPE = "neo4j";
   static final int DEFAULT_LIMIT = 100;
   static final int MAX_LIMIT = 10_000;
-  /** Plans are made in READ transactions: nothing an EXPLAIN holds can write there. */
+  /** Levels of a plan an approval's operators show. */
+  static final int MAX_PLAN_DEPTH = 64;
+  /** Neo4j's warnings a read's answer or an approval shows. */
+  static final int MAX_WARNINGS = 10;
+  /** Plans and profiles are made in READ transactions: nothing an EXPLAIN or a PROFILE holds can write there. */
   static final AccessMode PLAN_MODE = AccessMode.READ;
   private static final JsonNodeFactory F = JsonNodeFactory.instance;
   private static final Set<String> WRITER_ROLES = Set.of("editor", "publisher", "architect", "admin");
@@ -76,8 +82,8 @@ public final class Neo4jConnector implements Connector {
         .name("Neo4j")
         .icon("waypoints")
         .group("Databases")
-        .description("Cypher reads in read-only transactions, the graph's schema and its nodes and paths. Writes "
-            + "wait for approval.")
+        .description("Cypher reads in read-only transactions, query plans, the graph's schema and its nodes and "
+            + "paths. Writes wait for approval.")
         .configSchema(schemas.load("config"))
         .tools(Neo4jTools.definitions(schemas))
         .build();
@@ -98,6 +104,10 @@ public final class Neo4jConnector implements Connector {
       return Classification.deny(policy.rule("bad-config"), e.getMessage(), "Complete the connection's settings.");
     }
     switch (call.tool()) {
+      case Neo4jTools.ROUTINES -> {
+        String problem = routineProblem(call.arguments());
+        return problem == null ? Classification.read() : Classification.deny(policy.rule("bad-argument"), problem, null);
+      }
       case Neo4jTools.SCHEMA -> {
         return Classification.read();
       }
@@ -132,6 +142,31 @@ public final class Neo4jConnector implements Connector {
           facts.put("schema", true);
         }
         return Classification.mutation("Cypher " + st.changes() + " changes the graph", facts);
+      }
+      case Neo4jTools.EXPLAIN -> {
+        Cypher.Statement st = Cypher.read(call.string("cypher"));
+        if (st.kind() == Cypher.Kind.UNREADABLE) {
+          return Classification.deny(policy.rule("unparsed"), st.problem() + " GateRook doesn't plan what it can't "
+              + "read with certainty.", st.hint());
+        }
+        if (st.kind() == Cypher.Kind.FORBIDDEN) {
+          return Classification.deny(policy.rule(st.rule()), st.problem(), st.hint());
+        }
+        Boolean profile = profile(call.arguments());
+        if (profile == null) {
+          return Classification.deny(policy.rule("bad-argument"), "profile is true or false.", null);
+        }
+        if (profile && st.kind() != Cypher.Kind.READ) {
+          return Classification.deny(policy.rule("profile-writes"), "profile runs the statement, so it takes only "
+              + "reads; this changes " + st.changes() + ".", "Leave profile out for the plan of the change, which "
+              + "runs nothing, or use neo4j_execute: a person approves the exact statement. If a word here is a "
+              + "name, write it in backticks.");
+        }
+        String problem = Parameters.problem(call.arguments().get("parameters"));
+        if (problem != null) {
+          return Classification.deny(policy.rule("bad-argument"), problem, null);
+        }
+        return Classification.read();
       }
       default -> {
         return Classification.deny(policy.rule("unknown-tool"), manifest.name() + " has no tool " + call.tool() + ".",
@@ -170,6 +205,12 @@ public final class Neo4jConnector implements Connector {
     }
     // A read tool an endpoint put in Approval: its arguments are the whole action.
     ObjectNode args = call.arguments().deepCopy();
+    if (Neo4jTools.ROUTINES.equals(call.tool())) {
+      String command = routineProblem(args) == null ? routineCommand(args) : "Invalid routine listing";
+      return ActionPreview.of(ActionPreview.Kind.COMMAND, "cypher", command, where, "List executable routines")
+          .withFields(List.of(new Field("Name prefix", args.path("prefix").asString(""))))
+          .withPayload(F.objectNode().set("arguments", args));
+    }
     if (Neo4jTools.QUERY.equals(call.tool())) {
       return ActionPreview.of(ActionPreview.Kind.COMMAND, "cypher", Objects.requireNonNullElse(call.string("cypher"),
               ""), where, shorten(call.tool() + " on " + cfg.name(), 120))
@@ -177,6 +218,18 @@ public final class Neo4jConnector implements Connector {
           .withPayload(F.objectNode().set("arguments", args))
           .withFacets(Map.of("tool", call.tool(), "database", database))
           .withImpact(List.of(new Field("Reads", "Rows in a READ transaction, no change")));
+    }
+    if (Neo4jTools.EXPLAIN.equals(call.tool())) {
+      // What runs last: the plan's EXPLAIN, or the PROFILE that runs the read after its EXPLAIN.
+      boolean profile = Boolean.TRUE.equals(profile(call.arguments()));
+      return ActionPreview.of(ActionPreview.Kind.COMMAND, "cypher", (profile ? "PROFILE " : "EXPLAIN ")
+              + Objects.requireNonNullElse(call.string("cypher"), ""), where, shorten(call.tool() + " on "
+              + cfg.name() + (profile ? ", profiled" : ""), 120))
+          .withFields(fields)
+          .withPayload(F.objectNode().set("arguments", args))
+          .withFacets(Map.of("tool", call.tool(), "database", database, "profile", String.valueOf(profile)))
+          .withImpact(List.of(new Field("Reads", profile ? "Runs the read in a READ transaction for its profile; "
+              + "its rows are discarded, no change" : "Neo4j's plan in a READ transaction; nothing runs")));
     }
     return ActionPreview.of(ActionPreview.Kind.JSON, "json", args.toString(), where,
             shorten(call.tool() + " on " + cfg.name(), 120))
@@ -197,14 +250,17 @@ public final class Neo4jConnector implements Connector {
 
   /**
    * Neo4j's plan before a person is asked: {@code EXPLAIN} in a READ transaction, which plans and runs nothing. A
-   * statement Neo4j can't plan, a read sent as a change and a change sent as a read are never put to a person.
+   * statement Neo4j can't plan, a read sent as a change and a change sent as a read are never put to a person. A plan
+   * that {@code neo4j_explain} asks for runs nothing, so it is put as it is; its profile runs the read and is checked
+   * as {@code neo4j_query}'s read is.
    */
   @Override
   public PreparedAction prepare(ToolCall call, ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx)
       throws ConnectorException {
     ActionPreview preview = describeAction(call, cfg);
     boolean change = Neo4jTools.EXECUTE.equals(call.tool());
-    if (!change && !Neo4jTools.QUERY.equals(call.tool())) {
+    boolean explain = Neo4jTools.EXPLAIN.equals(call.tool());
+    if (!change && !explain && !Neo4jTools.QUERY.equals(call.tool())) {
       return PreparedAction.approval(preview, null);
     }
     Neo4jSettings s = Neo4jSettings.of(cfg);
@@ -216,6 +272,19 @@ public final class Neo4jConnector implements Connector {
     String problem = Parameters.problem(call.arguments().get("parameters"));
     if (problem != null) {
       return PreparedAction.reject(problem);
+    }
+    if (explain) {
+      Boolean profile = profile(call.arguments());
+      if (profile == null) {
+        return PreparedAction.reject("profile is true or false.");
+      }
+      if (!profile) {
+        return PreparedAction.approval(preview, null);
+      }
+      if (st.kind() != Cypher.Kind.READ) {
+        return PreparedAction.reject("profile runs the statement, so it takes only reads. Use neo4j_execute for a "
+            + "change.");
+      }
     }
     Bolt.Summary plan;
     Duration timeout = timeout(ctx, s);
@@ -239,8 +308,8 @@ public final class Neo4jConnector implements Connector {
       return PreparedAction.reject("Neo4j plans this as read only. Use neo4j_query; it doesn't need approval.");
     }
     if (!change && !"r".equals(type)) {
-      return PreparedAction.reject("Neo4j plans this as " + typeName(type) + ": neo4j_query only runs what Neo4j "
-          + "calls read only.");
+      return PreparedAction.reject("Neo4j plans this as " + typeName(type) + ": " + (explain ? "profile" : call.tool())
+          + " only runs what Neo4j calls read only.");
     }
     List<Field> impact = new ArrayList<>();
     impact.add(new Field("Query type", typeName(type) + " (" + type + ")"));
@@ -253,7 +322,8 @@ public final class Neo4jConnector implements Connector {
     impact.addAll(preview.impact());
     List<String> warnings = new ArrayList<>(preview.warnings());
     for (Bolt.Note note : plan.notifications()) {
-      if (note.severity() == null || note.severity().equalsIgnoreCase("WARNING")) {
+      if (warnings.size() < MAX_WARNINGS && (note.severity() == null
+          || note.severity().equalsIgnoreCase("WARNING"))) {
         warnings.add(shorten(OutputSanitizer.sanitize(note.description() == null ? note.code()
             : note.description()), 500));
       }
@@ -272,14 +342,17 @@ public final class Neo4jConnector implements Connector {
     };
   }
 
-  /** The operators of a plan from the top, each child below its parent: {@code ProduceResults ← Create ← Argument}. */
+  /**
+   * The operators of a plan from the top, each child below its parent: {@code ProduceResults ← Create ← Argument}.
+   * It stops a little past what an approval shows, and {@value #MAX_PLAN_DEPTH} levels down.
+   */
   static String operators(Bolt.Plan plan) {
     StringBuilder out = new StringBuilder();
-    operators(plan, out, 0);
+    operators(plan, out, 0, 0);
     return out.toString();
   }
 
-  private static void operators(Bolt.Plan plan, StringBuilder out, int depth) {
+  private static void operators(Bolt.Plan plan, StringBuilder out, int depth, int nesting) {
     if (depth > 0) {
       out.append(" ← ");
     }
@@ -287,16 +360,22 @@ public final class Neo4jConnector implements Connector {
     if (plan.details() != null && !plan.details().isBlank()) {
       out.append(" (").append(shorten(OutputSanitizer.sanitize(plan.details()), 120)).append(')');
     }
+    if (out.length() > 2_100 || nesting >= MAX_PLAN_DEPTH) {
+      if (!plan.children().isEmpty()) {
+        out.append(" ← …");
+      }
+      return;
+    }
     if (plan.children().size() == 1) {
-      operators(plan.children().getFirst(), out, depth + 1);
+      operators(plan.children().getFirst(), out, depth + 1, nesting + 1);
     } else if (!plan.children().isEmpty()) {
       out.append(" ← [");
-      for (int i = 0; i < plan.children().size(); i++) {
+      for (int i = 0; i < plan.children().size() && out.length() <= 2_100; i++) {
         if (i > 0) {
           out.append(" | ");
         }
         StringBuilder branch = new StringBuilder();
-        operators(plan.children().get(i), branch, 0);
+        operators(plan.children().get(i), branch, 0, nesting + 1);
         out.append(branch);
       }
       out.append(']');
@@ -314,8 +393,10 @@ public final class Neo4jConnector implements Connector {
       throws ConnectorException {
     Neo4jSettings s = Neo4jSettings.of(cfg);
     return switch (call.tool()) {
+      case Neo4jTools.ROUTINES -> routines(cfg, s, secrets, ctx, arguments(call, ctx));
       case Neo4jTools.SCHEMA -> schema(cfg, s, secrets, ctx, arguments(call, ctx));
       case Neo4jTools.QUERY -> query(cfg, s, secrets, ctx, arguments(call, ctx));
+      case Neo4jTools.EXPLAIN -> explain(cfg, s, secrets, ctx, arguments(call, ctx));
       case Neo4jTools.EXECUTE -> change(cfg, s, secrets, ctx);
       default -> throw ConnectorException.badInput(manifest.name() + " has no tool " + call.tool() + ".");
     };
@@ -369,6 +450,40 @@ public final class Neo4jConnector implements Connector {
   /** Bytes of the answer's rows; leaves room for the rest of it. */
   private static long budget(ExecContext ctx) {
     return Math.max(4_096, ctx.limits().maxResponseBytes() * 3 / 4 - 2_048);
+  }
+
+  private static String routineProblem(JsonNode args) {
+    String kind = args.path("kind").asString("");
+    if (!kind.equals("procedure") && !kind.equals("function")) return "Choose procedure or function.";
+    var prefix = args.get("prefix");
+    if (prefix != null && (!prefix.isString() || prefix.asString().length() > 128)) {
+      return "The name prefix must be text up to 128 characters.";
+    }
+    return null;
+  }
+
+  private static String routineCommand(JsonNode args) {
+    boolean procedures = args.path("kind").asString("").equals("procedure");
+    String type = procedures ? "PROCEDURES" : "FUNCTIONS";
+    String field = procedures ? "mode" : "category";
+    return "SHOW " + type + " EXECUTABLE BY CURRENT USER YIELD name, " + field
+        + " WHERE name STARTS WITH $prefix RETURN name, " + field + " ORDER BY name LIMIT $limit";
+  }
+
+  private ToolResult routines(ConnectionConfig cfg, Neo4jSettings settings, SecretResolver secrets, ExecContext ctx,
+      JsonNode args) throws ConnectorException {
+    String problem = routineProblem(args);
+    if (problem != null) throw ConnectorException.badInput(problem);
+    int count = limit(args, ctx, settings);
+    Duration timeout = timeout(ctx, settings);
+    try (Bolt.Lease lease = bolts.lease(cfg, settings, Neo4jAuth.resolve(settings, secrets, ctx), ctx);
+         Bolt.Tx tx = lease.client().begin(AccessMode.READ, settings.database(), timeout, metadata(ctx, "routines"),
+             Math.min(count + 1, 1000))) {
+      return read(tx, routineCommand(args), Map.of("prefix", args.path("prefix").asString(""), "limit", count + 1),
+          count, ctx, settings.database(), false);
+    } catch (RuntimeException e) {
+      throw Neo4jErrors.read(e, settings, timeout);
+    }
   }
 
   private ToolResult query(ConnectionConfig cfg, Neo4jSettings s, SecretResolver secrets, ExecContext ctx,
@@ -454,7 +569,7 @@ public final class Neo4jConnector implements Connector {
     }
     ArrayNode notes = F.arrayNode();
     for (Bolt.Note note : summary.notifications()) {
-      if (note.severity() == null || note.severity().equalsIgnoreCase("WARNING")) {
+      if (notes.size() < MAX_WARNINGS && (note.severity() == null || note.severity().equalsIgnoreCase("WARNING"))) {
         notes.add(shorten(OutputSanitizer.sanitize(Objects.requireNonNullElse(note.description(), note.code())),
             300));
       }
@@ -464,6 +579,88 @@ public final class Neo4jConnector implements Connector {
     }
     ToolResult result = ToolResult.table(new ToolResult.Table(List.copyOf(columns), rows, null), facts);
     return truncated == null ? result : result.truncated(truncated);
+  }
+
+  /** {@code profile} of {@code neo4j_explain}: false when absent, {@code null} when it isn't a boolean. */
+  static Boolean profile(JsonNode args) {
+    JsonNode p = args == null ? null : args.get("profile");
+    if (p == null || p.isNull()) {
+      return false;
+    }
+    return p.isBoolean() ? p.asBoolean() : null;
+  }
+
+  /**
+   * {@code neo4j_explain}: one statement the reader admits (every refusal of {@code neo4j_query} and
+   * {@code neo4j_execute} applies), planned with {@code EXPLAIN} in a READ transaction, or with {@code profile} a read
+   * the reader reads as one, run with {@code PROFILE} in that transaction after its {@code EXPLAIN} calls it read only.
+   */
+  private ToolResult explain(ConnectionConfig cfg, Neo4jSettings s, SecretResolver secrets, ExecContext ctx,
+      JsonNode args) throws ConnectorException {
+    String cypher = args.path("cypher").asString("");
+    Cypher.Statement st = Cypher.read(cypher);
+    if (st.refused()) {
+      throw ConnectorException.denied("neo4j_explain only plans one statement GateRook can read: " + st.problem());
+    }
+    Boolean profile = profile(args);
+    if (profile == null) {
+      throw ConnectorException.badInput("profile is true or false.");
+    }
+    if (profile && st.kind() != Cypher.Kind.READ) {
+      throw ConnectorException.denied("profile runs the statement, so it takes only reads; this changes "
+          + st.changes() + ". Leave profile out for its plan, or use neo4j_execute for a change.");
+    }
+    String problem = Parameters.problem(args.get("parameters"));
+    if (problem != null) {
+      throw ConnectorException.badInput(problem);
+    }
+    Duration timeout = timeout(ctx, s);
+    try (Bolt.Lease lease = bolts.lease(cfg, s, Neo4jAuth.resolve(s, secrets, ctx), ctx);
+        Bolt.Tx tx = lease.client().begin(PLAN_MODE, s.database(), timeout, metadata(ctx, profile ? "profile"
+            : "plan"), 1)) {
+      return explain(tx, cypher, Parameters.of(args.get("parameters")), profile, ctx, s.database(), true);
+    } catch (RuntimeException e) {
+      ConnectorException c = Neo4jErrors.read(e, s, timeout);
+      if (profile && c.kind() == ConnectorException.Kind.TIMEOUT) {
+        throw ConnectorException.timeout("The profiled read ran longer than " + Neo4jErrors.seconds(timeout)
+            + ", so Neo4j stopped it, and a profile comes only at the end of the run. Narrow the read, or leave "
+            + "profile out for its plan alone.");
+      }
+      throw c;
+    }
+  }
+
+  /**
+   * One plan in its READ transaction: Neo4j's {@code EXPLAIN}, which plans and runs nothing, and for {@code profile}
+   * then {@code PROFILE}, which runs the statement: only when the {@code EXPLAIN} calls it read only
+   * ({@code planCheck}; only an integration test turns it off, to show that the READ transaction refuses a write by
+   * itself). The profile's rows are discarded unread. The transaction is never committed.
+   */
+  static ToolResult explain(Bolt.Tx tx, String cypher, Map<String, Object> parameters, boolean profile,
+      ExecContext ctx, String database, boolean planCheck) throws ConnectorException {
+    Bolt.Summary plan = tx.run("EXPLAIN " + cypher, parameters).consume();
+    if (plan.updates()) {
+      throw ConnectorException.denied("Neo4j reported changes for a plan; GateRook rolled it back and returns "
+          + "nothing.");
+    }
+    if (!profile) {
+      return Neo4jPlans.result(plan, false, database, ctx.limits());
+    }
+    if (planCheck && !"r".equals(plan.queryType())) {
+      throw ConnectorException.denied("Neo4j plans this as " + typeName(plan.queryType()) + ", not read only: "
+          + "profile doesn't run it. Leave profile out for its plan, or use neo4j_execute for a change.");
+    }
+    // consume() discards the rows: the server runs the statement to its end for the profile and sends none of them.
+    Bolt.Summary profiled = tx.run("PROFILE " + cypher, parameters).consume();
+    if (profiled.updates()) {
+      throw ConnectorException.denied("Neo4j reported changes in a read transaction; GateRook rolled it back and "
+          + "returns nothing.");
+    }
+    if (planCheck && !"r".equals(profiled.queryType())) {
+      throw ConnectorException.denied("Neo4j ran this as " + typeName(profiled.queryType()) + ", not read only; "
+          + "GateRook rolled it back and returns nothing.");
+    }
+    return Neo4jPlans.result(profiled, true, database, ctx.limits());
   }
 
   private ToolResult change(ConnectionConfig cfg, Neo4jSettings s, SecretResolver secrets, ExecContext ctx)
@@ -964,6 +1161,9 @@ public final class Neo4jConnector implements Connector {
     out.put("reads", "One Cypher read per neo4j_query with $parameters, in a READ transaction after Neo4j's EXPLAIN "
         + "calls it read only; neo4j_schema shows labels, relationship types, property keys, indexes and "
         + "constraints");
+    out.put("plans", "neo4j_explain shows Neo4j's plan of one statement, a write's too, from EXPLAIN, which runs "
+        + "nothing; with profile it runs a read with PROFILE in a READ transaction and adds rows and db hits per "
+        + "operator, without the read's rows");
     out.put("changes", "One Cypher write per neo4j_execute, after approval");
     out.put("refused", "USE, LOAD CSV, administration and SHOW commands, CALL { … } IN TRANSACTIONS, procedures "
         + "other than db.labels, db.relationshipTypes, db.propertyKeys and db.schema.*");

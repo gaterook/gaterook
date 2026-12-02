@@ -27,7 +27,8 @@ export interface SecretRow {
   /**
    * `stored`, `needs-value`, `testing` (a new value failed its test), `unconfirmed` (a rotation at the source got no
    * clear answer: the source may use the kept new version; Rotate settles it); for references `reference`,
-   * `short-lived`, `not-connected`, `changed-outside`.
+   * `short-lived`, `not-connected`; for either `changed-outside` (its row doesn't verify: no call gets it until a
+   * value is replaced, or a reference is replaced or confirmed with its store).
    */
   readonly state: string;
   readonly canRotate: boolean;

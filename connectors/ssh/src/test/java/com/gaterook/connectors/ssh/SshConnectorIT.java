@@ -107,6 +107,32 @@ class SshConnectorIT {
   // ---------------------------------------------------------------------------------------------- host key trust
 
   @Test
+  void fixedServiceReadsAndRestartsUseTheReviewedCommandOnThePinnedSession() throws Exception {
+    var config = TestConfigs.password(sshd.port(), sshd.hostKeyLine());
+    config.putArray("restartableUnits").add("fixture.service");
+    var cfg = TestConfigs.connection("c1", "dev-vm", Env.DEV, 1, config);
+    for (String id : List.of(HostCommands.HOST, HostCommands.STATUS, HostCommands.JOURNAL, HostCommands.RESTART)) {
+      ObjectNode args = JsonNodeFactory.instance.objectNode();
+      if (!id.equals(HostCommands.HOST)) args.put("unit", "fixture.service");
+      ToolCall call = new ToolCall("fixed-" + id, id, cfg.name(), args, null);
+      var preview = connector.describeAction(call, cfg);
+      sshd.commandFixtures.put(preview.text(), "printf 'fixture output'");
+      if (id.equals(HostCommands.RESTART)) {
+        int before = sshd.commands.size();
+        assertThatThrownBy(() -> connector.execute(call, cfg, password(), TestCtx.approved(TestCtx.devLimits(), null,
+            preview.payload()))).hasMessageContaining("person must approve");
+        assertThat(sshd.commands).hasSize(before);
+      }
+      var ctx = id.equals(HostCommands.RESTART) ? TestCtx.approved(TestCtx.devLimits(), "a", preview.payload())
+          : TestCtx.read();
+      var result = connector.execute(call, cfg, password(), ctx);
+      assertThat(out(result).path("stdout").asString()).isEqualTo("fixture output");
+      assertThat(out(result).path("command").asString()).isEqualTo(preview.text());
+      assertThat(sshd.commands).contains(preview.text());
+    }
+  }
+
+  @Test
   void aNewHostKeyIsTrustedOnlyAfterThePersonConfirmsItsFingerprint() throws Exception {
     ObjectNode config = TestConfigs.password(sshd.port(), null);
     TestSecrets secrets = password();
@@ -214,6 +240,83 @@ class SshConnectorIT {
     assertThat(out(r).path("stdout").asString()).isEqualTo(hostile);
     assertThat(out(r).path("exitCode").asInt()).isZero();
     assertThat(java.nio.file.Path.of("/tmp/gw-ssh-pwned")).doesNotExist();
+  }
+
+  @Test
+  void aTextParameterIsNotSentToALoginShellThatIsNotPosix() throws Exception {
+    sshd.loginShell = "/usr/bin/fish";
+    ConnectionConfig cfg = pinned(1);
+    offer(cfg, TestConfigs.runbook("echo-it", "printf '%s' {text}", true, STRING_PARAM),
+        TestConfigs.runbook("uptime", "echo up", true, null));
+
+    assertThatThrownBy(() -> connector.execute(run("echo-it", "{\"text\":\"plain\"}"), cfg, password(),
+        TestCtx.read()))
+        .isInstanceOfSatisfying(ConnectorException.class,
+            e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED))
+        .hasMessageContaining("is fish, not a POSIX shell").hasMessageContaining("Not executed");
+    // The question reached the host; the runbook's line never did.
+    assertThat(sshd.commands).containsExactly(LoginShell.QUESTION);
+
+    // A runbook without a text value carries nothing quoted for an agent: it runs, and no shell is asked for it.
+    ToolResult up = connector.execute(run("uptime", null), cfg, password(), TestCtx.read());
+    assertThat(out(up).path("stdout").asString()).isEqualTo("up\n");
+    assertThat(sshd.commands).containsExactly(LoginShell.QUESTION, "echo up");
+  }
+
+  @Test
+  void aLoginShellThatDoesNotSayItsNameGetsNoTextParameter() throws Exception {
+    sshd.loginShell = "";
+    ConnectionConfig cfg = pinned(1);
+    offer(cfg, TestConfigs.runbook("echo-it", "printf '%s' {text}", true, STRING_PARAM));
+
+    assertThatThrownBy(() -> connector.execute(run("echo-it", "{\"text\":\"plain\"}"), cfg, password(),
+        TestCtx.read()))
+        .isInstanceOfSatisfying(ConnectorException.class,
+            e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED))
+        .hasMessageContaining("didn't say what it is");
+    assertThat(sshd.commands).containsExactly(LoginShell.QUESTION);
+  }
+
+  @Test
+  void aPooledSessionIsAskedForItsLoginShellOnce() throws Exception {
+    ConnectionConfig cfg = pinned(1);
+    offer(cfg, TestConfigs.runbook("echo-it", "printf '%s' {text}", true, STRING_PARAM));
+
+    for (String text : List.of("one", "two")) {
+      ToolResult r = connector.execute(run("echo-it", "{\"text\":\"" + text + "\"}"), cfg, password(),
+          TestCtx.read());
+      assertThat(out(r).path("stdout").asString()).isEqualTo(text);
+    }
+
+    assertThat(sshd.sessions.get()).isEqualTo(1);
+    assertThat(sshd.commands).containsExactly(LoginShell.QUESTION, "printf '%s' 'one'", "printf '%s' 'two'");
+  }
+
+  @Test
+  void theConnectionTestNamesALoginShellThatIsNotPosix() throws Exception {
+    sshd.loginShell = "/usr/bin/fish";
+
+    TestResult t = connector.test(pinned(1), password(), TestCtx.read());
+
+    assertThat(t.ok()).isTrue();
+    assertThat(t.hints()).anySatisfy(h -> {
+      assertThat(h.code()).isEqualTo("ssh.shell");
+      assertThat(h.severity()).isEqualTo(TestResult.Severity.ERROR);
+      assertThat(h.text()).contains("fish").contains("runbooks with text parameters don't run");
+    });
+    assertThat(t.metadataUpdate().path("shell").asString()).isEqualTo("fish");
+    // The POSIX probe isn't sent to a shell that wouldn't read it.
+    assertThat(sshd.commands).containsExactly(LoginShell.QUESTION);
+  }
+
+  @Test
+  void theConnectionTestOfAPosixLoginShellHasNoShellHint() throws Exception {
+    TestResult t = connector.test(pinned(1), password(), TestCtx.read());
+
+    assertThat(t.ok()).isTrue();
+    assertThat(t.hints() == null ? List.<TestResult.Hint>of() : t.hints())
+        .noneMatch(h -> h.code().equals("ssh.shell"));
+    assertThat(t.metadataUpdate().path("shell").asString()).isEqualTo("sh");
   }
 
   @Test

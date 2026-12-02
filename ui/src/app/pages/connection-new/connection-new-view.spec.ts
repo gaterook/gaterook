@@ -280,6 +280,27 @@ describe('Add connection: endpoints', () => {
     expect(toolMode(null)).toBe('OFF');
   });
 
+  it('starts every tool of the person’s own connector module in Approval, and Off on a read-only endpoint (ToolPairs.initial)', () => {
+    const [dev, stage] = endpointChoices(ENDPOINTS, { name: 'shop-db', env: 'dev' });
+    const own = toolPreview(SQL_TOOLS, 'built-in', false, dev, false, true);
+    expect(own.rows.map((r) => [r.name, r.mode])).toEqual([
+      ['sql_list_schemas', 'APPROVAL'],
+      ['sql_describe_table', 'APPROVAL'],
+      ['sql_query', 'APPROVAL'],
+      ['sql_execute', 'APPROVAL'],
+    ]);
+    expect(own.summary).toBe('4 tools · 4 approval');
+    // A read-only endpoint never waits for a person: what would start in Approval is Off there.
+    const readOnly = toolPreview(SQL_TOOLS, 'built-in', false, stage, false, true);
+    expect(readOnly.rows.map((r) => r.mode)).toEqual(['OFF', 'OFF', 'OFF', 'OFF']);
+    expect(readOnly.summary).toBe('4 tools · 4 off');
+    // On prod too, whatever the module declares for it, and in the first endpoint of a first run.
+    expect(toolPreview(SQL_TOOLS, 'built-in', false, { ...dev, env: 'prod' }, false, true).rows.every((r) => r.mode === 'APPROVAL')).toBe(true);
+    expect(firstRunPreview(SQL_TOOLS, 'built-in', false, 'dev', 'default', false, true).summary).toBe('4 tools · 4 approval');
+    // One of GateRook's own modules is as built in: its reads start in Read only.
+    expect(toolPreview(SQL_TOOLS, 'built-in', false, dev, false, false).summary).toBe('4 tools · 3 read only · 1 approval');
+  });
+
   it('never previews a tool Off on a standard endpoint: a manifest default of Off starts in Approval', () => {
     const [dev, stage] = endpointChoices(ENDPOINTS, { name: 'dev-vm', env: 'dev' });
     const exec = { ...SQL_TOOLS[3], name: 'ssh_exec', defaultMode: 'off', prodDefaultMode: 'off' };

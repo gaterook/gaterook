@@ -6,7 +6,7 @@ GateRook's MCP Firewall lets AI apps query Prometheus, and servers with its HTTP
 
 The built-in **Prometheus** connector (`prometheus`) calls the server's HTTP API with `GET` requests to fixed read paths under `/api/v1`, with every parameter encoded: there is no Prometheus client library and no request body. Set:
 
-- the **server URL**, with any path the API sits under: `https://prometheus.example.com`, `https://mimir.example.com/prometheus` for Mimir, Grafana Cloud's URL ending in `/api/prom`, or `https://vmselect.example.com/select/0/prometheus` for a VictoriaMetrics cluster. GateRook adds `/api/v1/…` itself. Use `https://`; plain `http://` reaches only this computer (`localhost`, `127.0.0.1`), for example through `kubectl port-forward`. Redirects are never followed;
+- the **server URL**, with any path the API sits under: `https://prometheus.example.com`, `https://mimir.example.com/prometheus` for Mimir, Grafana Cloud's URL ending in `/api/prom`, or `https://vmselect.example.com/select/0/prometheus` for a VictoriaMetrics cluster. GateRook adds `/api/v1/…` itself. Use `https://`; plain `http://` reaches only this computer (`localhost`, `127.0.0.1`), for example through `kubectl port-forward`, or, [through an SSH tunnel](ssh-tunnels.md), only the SSH server's own computer, a container in its Docker included ([Docker mode](ssh-tunnels.md#a-server-in-docker-on-the-ssh-server)). Redirects are never followed;
 - the **credentials**: none, a username and password (basic authentication; for Grafana Cloud, the instance ID and an access policy token with `metrics:read`), or a bearer token, stored encrypted in GateRook;
 - the **tenant** of Grafana Mimir or Cortex, sent as `X-Scope-OrgID`, several joined by `|`. Agents can't name another;
 - a **CA certificate** for a server whose certificate a private CA signed. GateRook then trusts this CA as well as the system's; an AI app's connection import may propose one, shown on its card for you to check.
@@ -31,6 +31,8 @@ While you fill in the form, GateRook offers `http://localhost:9090` when a serve
 
 Every tool reads, on every environment, prod included. GateRook builds no URL of an admin, write or lifecycle endpoint (`/api/v1/admin/…`, remote write, `/-/reload`, `/-/quit`), and PromQL can't change data.
 
+`prometheus_alerts` lists the alerts Prometheus evaluates. What becomes of them, their notifications and silences, is Alertmanager's: the [Alertmanager](alertmanager.md) connector reads it with the same kind of settings and silences alerts after a person approves.
+
 Times are ISO 8601 with an offset or relative to now (`-1h`, `now-30m`, `now`); bare numbers are refused, as seconds and milliseconds would both be plausible. Series lookups, label names and label values cover the last hour unless `start` says otherwise. A range query without a step gets a round one for about 120 points per series (an hour at `30s`). One whose `(end - start) / step + 1` exceeds **Points per series** under **Advanced** (11,000, Prometheus' own limit) is refused before anything is sent, with the smallest step that fits. Each evaluation carries what is left of the call as Prometheus' `timeout`, so the server stops when the call does; its own `--query.timeout` and `--query.max-samples` still apply.
 
 ## Answers
@@ -50,3 +52,5 @@ There is no list of allowed metrics. GateRook can't tell with certainty from Pro
 The connector's tests run against a fake of the HTTP API in every build. For a real server, start the opt-in [Prometheus service](../test-services/README.md#prometheus) with `scripts/test-services.sh up prometheus` and run `PrometheusIT` with `-Pservices,prometheus-it`. It covers Prometheus 3.15.1 without authentication; VictoriaMetrics, Thanos, Mimir and Cortex are not tested. JVM checks do not establish native-image or installer compatibility.
 
 Prometheus documents its [HTTP API](https://prometheus.io/docs/prometheus/latest/querying/api/), [PromQL](https://prometheus.io/docs/prometheus/latest/querying/basics/) and [query limits](https://prometheus.io/docs/prometheus/latest/command-line/prometheus/).
+
+`prometheus_status` reads build metadata or a fixed set of runtime indicators, including reload health and goroutine count. `prometheus_tsdb_status` reads head statistics and top cardinality rankings from a single-tenant server. A tenant-configured connection rejects these server-wide rankings. `prometheus_exemplars` takes a PromQL expression and a time range within the endpoint policy. It returns UTC timestamps, sample values, series labels and exemplar labels, subject to the response limits and the server's exemplar storage support.

@@ -6,6 +6,7 @@ import com.gaterook.core.connections.ConnectionConfigs;
 import com.gaterook.core.connections.ConnectionShares;
 import com.gaterook.core.connections.ConnectionService;
 import com.gaterook.core.connectors.ConnectorRegistry;
+import com.gaterook.core.connectors.TeamCopies;
 import com.gaterook.core.endpoints.internal.EndpointRows;
 import com.gaterook.core.endpoints.internal.ToolPairs;
 import com.gaterook.core.endpoints.internal.Wiring;
@@ -75,9 +76,48 @@ public class EndpointShareService {
   }
 
   public ObjectNode export(String slug, List<String> selected, boolean includeSecrets) {
+    return export(slug, selected, includeSecrets, includeSecrets);
+  }
+
+  /**
+   * The same, with templates' credential-like text decided apart from the connections' secrets: a teammate's copy
+   * (docs/teams.md §8) carries the secrets sealed, while a template's definition is text its recipient reads.
+   */
+  public ObjectNode export(String slug, List<String> selected, boolean includeSecrets, boolean templateSecrets) {
+    return export(slug, selected, includeSecrets, templateSecrets, false);
+  }
+
+  /** The contents of an encrypted package for an explicitly assigned host. */
+  public ObjectNode forAssignedHost(String slug, List<String> selected) {
+    return export(slug, selected, true, false, true, null);
+  }
+
+  /**
+   * The contents of a teammate's copy (docs/teams.md §8) made by the rules of a share whose person confirmed what
+   * goes ({@link ConnectionShares#forCopy}): the selected connections with their secrets and what they read here.
+   */
+  public ObjectNode forCopy(String slug, List<String> selected, ConnectionShares.CopyRules rules) {
+    return export(slug, selected, true, false, true, rules);
+  }
+
+  private ObjectNode export(String slug, List<String> selected, boolean includeSecrets, boolean templateSecrets,
+      boolean assignedHost) {
+    return export(slug, selected, includeSecrets, templateSecrets, assignedHost, null);
+  }
+
+  private ObjectNode export(String slug, List<String> selected, boolean includeSecrets, boolean templateSecrets,
+      boolean assignedHost, ConnectionShares.CopyRules copy) {
     return tx.execute(status -> {
       EndpointSnapshot snapshot = endpoints.uncachedSnapshot(slug);
       if (snapshot.blocked()) throw invalid("Review the endpoint's integrity before sharing it.");
+      if (snapshot.holdsPeerTools()) {
+        throw invalid(snapshot.slug() + " holds tools a teammate shared with you. They are yours to use, not to pass "
+            + "on: remove that connection from " + snapshot.slug() + " before sharing it.");
+      }
+      if (snapshot.holdsCopies()) {
+        throw invalid(snapshot.slug() + " holds a copy a teammate shared with you. Its settings and credentials are "
+            + "the source's: they are never exported.");
+      }
       Set<String> names = selection(selected);
       if (names.stream().anyMatch(n -> snapshot.connection(n).isEmpty())) throw invalid("Only this endpoint's connections can be shared.");
       ObjectNode out = object().put("format", FORMAT).put("version", 1).put("createdAt", clock.instant().toString());
@@ -86,8 +126,10 @@ public class EndpointShareService {
       endpoint.set("settings", snapshot.settings().deepCopy());
       ArrayNode entries = out.putArray("connections");
       for (var wired : snapshot.connections()) if (names.contains(wired.config().name())) {
-        ObjectNode entry = connections.export(wired.config().id(), includeSecrets);
-        var sharedTemplates = connections.supported(wired.config().type()) ? templates.exportFor(wired.config().id(), includeSecrets)
+        ObjectNode entry = copy != null ? connections.forCopy(wired.config().id(), copy)
+            : assignedHost ? connections.forAssignedHost(wired.config().id())
+            : connections.export(wired.config().id(), includeSecrets);
+        var sharedTemplates = connections.supported(wired.config().type()) ? templates.exportFor(wired.config().id(), templateSecrets)
             : new TemplateShares.Exported(JsonNodeFactory.instance.arrayNode(), List.of());
         entry.set("templates", sharedTemplates.templates());
         ArrayNode warnings = (ArrayNode) entry.path("warnings");
@@ -107,6 +149,15 @@ public class EndpointShareService {
   }
 
   public ObjectNode preview(JsonNode bundle) {
+    return preview(bundle, false);
+  }
+
+  /** {@link #preview} of a teammate's copy, which keeps its source's pins ({@link ConnectionShares#forCopy}). */
+  public ObjectNode previewCopy(JsonNode bundle) {
+    return preview(bundle, true);
+  }
+
+  private ObjectNode preview(JsonNode bundle, boolean copy) {
     validate(bundle);
     ObjectNode out = object();
     ObjectNode endpointPreview = (ObjectNode) bundle.path("endpoint").deepCopy();
@@ -146,7 +197,7 @@ public class EndpointShareService {
       ArrayNode warnings = row.putArray("warnings");
       if (adjustedModes) warnings.add("The shown tool modes include destination restrictions. Bypass and template Read only confirmations are not transferred.");
       // Made from the installed connector's schema: the file's own warnings below can say anything.
-      connections.trustNote(entry).ifPresent(warnings::add);
+      connections.trustNote(entry, copy).ifPresent(warnings::add);
       entry.path("warnings").forEach(n -> warnings.add(masker.text(n.asString(), null, MaskPolicy.SECRETS_ONLY).text()));
       if (!row.path("supported").asBoolean()) warnings.add("This connector is unavailable for import. Use its dedicated setup flow.");
       if (!omitted.isEmpty()) warnings.add("Some credentials were omitted and must be supplied locally.");
@@ -165,19 +216,80 @@ public class EndpointShareService {
 
   public ObjectNode importBundle(JsonNode bundle, List<String> selected, boolean includeEndpoint,
       boolean includeSecrets, String requestedSlug, String reason, String confirm) {
+    return importBundle(bundle, selected, includeEndpoint, includeSecrets, requestedSlug, reason, confirm, null);
+  }
+
+  /**
+   * Imports the bundle's connections {@code selected}, with their secrets, into existing endpoint {@code endpointSlug}
+   * and wires them there in the bundle's modes, as a new endpoint gets them: a reviewed update of a teammate's copy
+   * (docs/teams.md §8), whose endpoint, with the clients connected to it, stays.
+   */
+  public ObjectNode importInto(JsonNode bundle, List<String> selected, String endpointSlug, String reason) {
+    return importBundle(bundle, selected, false, true, null, reason, null, endpointSlug, true);
+  }
+
+  /**
+   * Imports a teammate's copy as a new endpoint {@code requestedSlug} (or the one it suggests), with its connections,
+   * their secrets and the pins its source's signed package carries ({@link ConnectionShares#prepareImport}).
+   */
+  public ObjectNode importCopy(JsonNode bundle, List<String> selected, String requestedSlug, String reason) {
+    return importBundle(bundle, selected, true, true, requestedSlug, reason, null, null, true);
+  }
+
+  public record CopyToolChoice(Mode mode, Map<String, Object> overrides) {}
+
+  /** Local choices for reviewed replacements, indexed by stable source tool keys across template imports. */
+  public Map<String, CopyToolChoice> copyChoices(String endpoint, ConnectionConfigs.Stored c) {
+    if (!c.verified() || !TeamCopies.is(c.config())) throw invalid("The copy's settings have changed.");
+    var keys = new LinkedHashMap<String, String>();
+    c.config().metadata().path(TeamCopies.KEY).path("templates").properties()
+        .forEach(e -> keys.put(e.getValue().asString(), e.getKey()));
+    var choices = new LinkedHashMap<String, CopyToolChoice>();
+    for (var row : toolRows.findByEndpointIdAndConnectionId(endpoint, c.id())) {
+      if (!rows.verify(row)) throw invalid("The copy's tool settings have changed.");
+      String original = remapTool(row.getToolKey(), keys);
+      if (original != null) choices.put(original, new CopyToolChoice(row.getMode(), row.getOverrides()));
+    }
+    return choices;
+  }
+
+  /** Restores stricter local decisions on newly imported rows. The source's limits are enforced independently. */
+  public void restoreCopyChoices(String endpoint, JsonNode imported, Map<String, CopyToolChoice> choices) {
+    if (choices.isEmpty()) return;
+    var keys = new LinkedHashMap<String, String>();
+    imported.path("templates").properties().forEach(e -> keys.put(e.getValue().asString(), e.getKey()));
+    for (var row : toolRows.findByEndpointIdAndConnectionId(endpoint, imported.path("id").asString())) {
+      var original = remapTool(row.getToolKey(), keys);
+      var keep = original == null ? null : choices.get(original);
+      if (keep == null) continue;
+      if (!TeamCopies.within(row.getMode(), keep.mode())) row.setMode(keep.mode(), clock.instant());
+      // Overrides in this row belong to the host. Its source limits remain in the authenticated copy marker.
+      row.setOverrides(keep.overrides(), clock.instant());
+      rows.save(row);
+    }
+  }
+
+  private ObjectNode importBundle(JsonNode bundle, List<String> selected, boolean includeEndpoint,
+      boolean includeSecrets, String requestedSlug, String reason, String confirm, String into) {
+    return importBundle(bundle, selected, includeEndpoint, includeSecrets, requestedSlug, reason, confirm, into, false);
+  }
+
+  private ObjectNode importBundle(JsonNode bundle, List<String> selected, boolean includeEndpoint,
+      boolean includeSecrets, String requestedSlug, String reason, String confirm, String into, boolean copy) {
     validate(bundle);
     Set<String> ids = selection(selected);
     Map<String, JsonNode> entries = new LinkedHashMap<>();
     bundle.path("connections").forEach(c -> entries.put(c.path("id").asString(), c));
     if (!entries.keySet().containsAll(ids) || !includeEndpoint && ids.isEmpty()) throw invalid("Choose an endpoint or at least one available connection.");
     for (String id : ids) if (!connections.supported(entries.get(id).path("type").asString())) throw invalid("Skip unavailable connectors before importing.");
-    String slug = requestedSlug == null || requestedSlug.isBlank() ? uniqueSlug(bundle.path("endpoint").path("slug").asString()) : requestedSlug;
+    String slug = into != null ? into : requestedSlug == null || requestedSlug.isBlank()
+        ? uniqueSlug(bundle.path("endpoint").path("slug").asString()) : requestedSlug;
     if (includeEndpoint && !EndpointService.SLUG.matcher(slug).matches()) throw invalid("Use a lowercase endpoint name of up to 63 characters.");
     if (includeEndpoint && repository.existsBySlug(slug)) throw ProblemException.conflict("Name in use", "Choose another endpoint name.");
     Map<String, ConnectionShares.Prepared> prepared = new LinkedHashMap<>();
     try {
       Set<String> reservedNames = new HashSet<>();
-      for (String id : ids) prepared.put(id, connections.prepareImport(entries.get(id), includeSecrets, reservedNames));
+      for (String id : ids) prepared.put(id, connections.prepareImport(entries.get(id), includeSecrets, reservedNames, copy));
       if (includeEndpoint && prepared.values().stream().anyMatch(p -> p.env() == Env.PROD)
           && prepared.values().stream().anyMatch(p -> p.env() != Env.PROD))
         throw invalid("Production connections cannot share an endpoint with development or stage connections.");
@@ -194,7 +306,7 @@ public class EndpointShareService {
           warnings.getFirst().field(), ConnectionService.CONFIRM_DANGER, warnings);
       return tx.execute(status -> {
         if (includeEndpoint && repository.existsBySlug(slug)) throw ProblemException.conflict("Name in use", "Choose another endpoint name.");
-        ObjectNode result = object().put("endpointSlug", includeEndpoint ? slug : null);
+        ObjectNode result = object().put("endpointSlug", includeEndpoint || into != null ? slug : null);
         ArrayNode imported = result.putArray("connections");
         ArrayNode notes = result.putArray("warnings").add(REVIEW).add(ACCESS);
         EndpointEntity endpoint = null;
@@ -208,6 +320,13 @@ public class EndpointShareService {
           endpoint = rows.save(endpoint);
           for (JsonNode tool : bundle.path("coreTools")) rows.save(new EndpointToolEntity(endpoint, null,
               tool.path("toolKey").asString(), safeCoreMode(tool, endpoint), clock.instant()));
+        } else if (into != null) {
+          endpoint = repository.findBySlug(into).filter(rows::verify).orElseThrow(() -> ProblemException.conflict(
+              "Endpoint unavailable", into + " is gone, or was changed outside GateRook."));
+          if (endpoint.isPublished()) {
+            throw ProblemException.conflict("Published", into + " is published through the tunnel: nothing is "
+                + "imported into it.");
+          }
         }
         for (String id : ids) {
           JsonNode entry = entries.get(id);
@@ -215,7 +334,11 @@ public class EndpointShareService {
           var added = connections.importPrepared(ready, reason);
           var sharedTemplates = templates.importFor(entry.path("templates"), added.name(), includeSecrets, reason);
           sharedTemplates.warnings().forEach(notes::add);
-          imported.addObject().put("id", added.id()).put("name", added.name()).put("needsSetup", ready.needsSetup());
+          ObjectNode importedEntry = imported.addObject().put("id", added.id()).put("name", added.name())
+              .put("source", id).put("needsSetup", ready.needsSetup());
+          // The bundle's template ids and the ones made here, so a later version's tools can be found again.
+          ObjectNode templateIds = importedEntry.putObject("templates");
+          sharedTemplates.ids().forEach(templateIds::put);
           if (endpoint != null) {
             var stored = configs.byId(added.id()).orElseThrow();
             Wiring.mixing(endpoint.getEnv(), !wiring.wired(endpoint.getId()).isEmpty(), stored.config().env(), slug, added.name())
@@ -251,6 +374,10 @@ public class EndpointShareService {
               if (sourceTool.path("overrides").isObject()) target.setOverrides(rows.map(sourceTool.path("overrides")), clock.instant());
               rows.save(target);
             }
+            // The mode each tool of the connection has now, by its key here: what a teammate's copy keeps as the most
+            // its tools may run in (docs/teams.md §8).
+            ObjectNode modes = importedEntry.putObject("modes");
+            written.forEach((key, row) -> modes.put(key, row.getMode().name()));
             endpoint.setEnv(wiring.deriveEnv(endpoint.getId(), endpoint.getEnv()));
             endpoint = rows.save(endpoint);
           }

@@ -10,7 +10,9 @@ import com.gaterook.connector.api.ConnectorManifest.RequiredAccess;
 import com.gaterook.connector.api.EndpointView;
 import com.gaterook.connector.api.ExecContext;
 import com.gaterook.connector.api.HealthResult;
+import com.gaterook.connector.api.Limits;
 import com.gaterook.connector.api.PolicyView;
+import com.gaterook.connector.api.PreparedAction;
 import com.gaterook.connector.api.SecretResolver;
 import com.gaterook.connector.api.Suggestions;
 import com.gaterook.connector.api.TestResult;
@@ -39,8 +41,9 @@ import tools.jackson.databind.node.ObjectNode;
 /**
  * The AWS connector (report 09): {@code aws_describe} — Cloud Control {@code ListResources}/{@code GetResource} of
  * any public CloudFormation type — {@code aws_metrics} — CloudWatch {@code GetMetricData}, {@code ListMetrics} and
- * {@code DescribeAlarms} — and {@code aws_api_read} and {@code aws_api_change}, any operation of the AWS API catalog
- * ({@link ApiCatalog}).
+ * {@code DescribeAlarms} — {@code aws_api_read} and {@code aws_api_change}, any operation of the AWS API catalog
+ * ({@link ApiCatalog}), and {@code aws_lambda_invoke}, one approved invocation of one version of a Lambda function
+ * ({@link LambdaInvoke}), which the generic tools refuse as data plane.
  *
  * <p>{@code aws_describe} and {@code aws_metrics} can't change a resource, in four layers (report 09 §1):
  * {@code classify} answers READ or DENY, never MUTATION; their clients refuse every operation but the five reads before
@@ -48,11 +51,13 @@ import tools.jackson.databind.node.ObjectNode;
  * whatever the role may do ({@link SessionPolicyFactory}); and Test connection shows what the role may read.
  * {@code aws_api_read} calls only what {@link ApiRules} takes for a read; {@code aws_api_change} calls the rest, a
  * MUTATION that a person approves exactly as it is sent, under a session policy that allows that one action
- * ({@link ApiPolicies}); both refuse credential issuing, secret values and the data plane. What agents see is narrowed
- * by the environment's Cloud policy — services, regions, ARN masks — applied to the arguments and to every result;
- * secrets in configuration ({@code UserData}, Lambda environments, values the models mark sensitive) are masked before
- * the core masks the rest, and the types whose read returns secret values are never read. Every key and token the
- * credentials resolve to is tainted.
+ * ({@link ApiPolicies}); both refuse credential issuing, secret values and the data plane. {@code aws_lambda_invoke}
+ * is a MUTATION too: {@code prepare} reads the function and pins the version and code it runs, {@code execute} checks
+ * them again and invokes once, each request under a session policy of its one action on that function. What agents see
+ * is narrowed by the environment's Cloud policy — services, regions, ARN masks — applied to the arguments and to every
+ * result; secrets in configuration ({@code UserData}, Lambda environments, values the models mark sensitive) are
+ * masked before the core masks the rest, and the types whose read returns secret values are never read. Every key and
+ * token the credentials resolve to is tainted.
  */
 public final class AwsConnector implements Connector {
 
@@ -92,7 +97,8 @@ public final class AwsConnector implements Connector {
         .name("AWS")
         .icon("cloud")
         .group("Cloud")
-        .description("Resources, statuses, metrics and any AWS API, with AssumeRole. Changes wait for approval.")
+        .description("Resources, statuses, metrics, any AWS API and Lambda invocations, with AssumeRole. Changes "
+            + "wait for approval.")
         .configSchema(schemas.load("config"))
         .policySchema(schemas.load("policy"))
         .tools(AwsTools.definitions(schemas))
@@ -126,8 +132,8 @@ public final class AwsConnector implements Connector {
     AwsPolicy p = AwsPolicy.of(policy, cfg.env());
     Object parsed;
     try {
-      parsed = parse(call, call.arguments(), cfg, s, p, clock.instant());
-      if (s.enforcedByAws() && !(parsed instanceof ApiRequest)) {
+      parsed = parse(call, call.arguments(), cfg, s, p, policy.limits(), clock.instant());
+      if (s.enforcedByAws() && !(parsed instanceof ApiRequest) && !(parsed instanceof LambdaInvokeRequest)) {
         SessionPolicyFactory.readOnly(p.sessionServices());
       }
     } catch (Refusal r) {
@@ -137,6 +143,10 @@ public final class AwsConnector implements Connector {
           "Ask the person to allow fewer services on " + cfg.env().id() + ".");
     }
     decisions.remember(call.callId(), cfg.id(), cfg.version(), p);
+    if (parsed instanceof LambdaInvokeRequest l) {
+      return Classification.mutation("Lambda Invoke runs function " + l.label() + " once with its own execution "
+          + "role, which may change anything that role can reach", l.facts());
+    }
     if (parsed instanceof ApiRequest r && r.tool().equals(ApiRequest.CHANGE)) {
       ObjectNode facts = JsonNodeFactory.instance.objectNode().put("service", r.model().name)
           .put("operation", r.op().name()).put("iamAction", r.iamAction()).put("region", r.region());
@@ -156,7 +166,11 @@ public final class AwsConnector implements Connector {
         // The exact request, whatever services the policy names: classify() applied the policy already.
         return Actions.call(ApiRequest.of(call.tool(), call.arguments(), cfg, s, null, call.callId()), s, cfg);
       }
-      Object r = parse(call, call.arguments(), cfg, s, p, clock.instant().truncatedTo(ChronoUnit.SECONDS));
+      if (LambdaInvokeRequest.TOOL.equals(call.tool())) {
+        // Only the core's fallback: prepare() reads the function and shows the version that runs.
+        return LambdaInvoke.describe(LambdaInvokeRequest.of(call.arguments(), cfg, s, null, null), s, cfg);
+      }
+      Object r = parse(call, call.arguments(), cfg, s, p, null, clock.instant().truncatedTo(ChronoUnit.SECONDS));
       return r instanceof DescribeRequest d ? Actions.describe(d, s, cfg) : Actions.metrics((MetricsRequest) r, s,
           cfg);
     } catch (Settings.InvalidSettingsException | Refusal e) {
@@ -164,6 +178,40 @@ public final class AwsConnector implements Connector {
       return ActionPreview.of(ActionPreview.Kind.JSON, "json", call.arguments().toString(), cfg.name(),
           call.tool() + " on " + cfg.name());
     }
+  }
+
+  /**
+   * {@code aws_lambda_invoke}: the function read now ({@code GetFunctionConfiguration}, under a session that may do
+   * only that), the version and code that run pinned in the prepared state, the exact invocation shown; a function that
+   * can't run as asked is rejected without an approval. The other tools: their exact request, without I/O. The policy
+   * {@code classify} applied right before stays for {@code execute}, which may follow at once (Bypass).
+   */
+  @Override
+  public PreparedAction prepare(ToolCall call, ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx)
+      throws ConnectorException {
+    if (!LambdaInvokeRequest.TOOL.equals(call.tool())) {
+      return PreparedAction.approval(describeAction(call, cfg), null);
+    }
+    Settings s;
+    try {
+      s = Settings.parse(cfg);
+    } catch (Settings.InvalidSettingsException e) {
+      return PreparedAction.reject("The settings of " + cfg.name() + " can't be used: " + e.getMessage());
+    }
+    AwsPolicy p = decisions.peek(call.callId(), cfg.id(), cfg.version());
+    if (p == null) {
+      return PreparedAction.reject("GateRook has no policy decision for this call, so it isn't prepared. Call "
+          + call.tool() + " again.");
+    }
+    LambdaInvokeRequest r;
+    try {
+      r = LambdaInvokeRequest.of(call.arguments(), cfg, s, p, ctx.limits());
+    } catch (Refusal e) {
+      return PreparedAction.reject(e.forAgent());
+    }
+    Call c = call(cfg, s, p, secrets, ctx);
+    checkAccount(c);
+    return new LambdaInvoke(c, http).prepare(r);
   }
 
   @Override
@@ -218,7 +266,8 @@ public final class AwsConnector implements Connector {
   @Override
   public ToolResult execute(ToolCall call, ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx)
       throws ConnectorException {
-    if (!call.tool().equals("aws_describe") && !call.tool().equals("aws_metrics") && !ApiRequest.isTool(call.tool())) {
+    if (!call.tool().equals("aws_describe") && !call.tool().equals("aws_metrics") && !ApiRequest.isTool(call.tool())
+        && !LambdaInvokeRequest.TOOL.equals(call.tool())) {
       throw ConnectorException.badInput("The AWS connector has no tool " + call.tool() + ".");
     }
     Settings s;
@@ -237,9 +286,25 @@ public final class AwsConnector implements Connector {
     if (approved.isPresent() && !call.tool().equals(approved.get().path("tool").asString(""))) {
       throw ConnectorException.badInput("The approved request is for another tool. Not executed.");
     }
+    if (LambdaInvokeRequest.TOOL.equals(call.tool())) {
+      // Runs only as approved: the call is checked again, compared with the approved request and its pins.
+      if (approved.isEmpty()) {
+        throw ConnectorException.denied("Not approved: " + call.tool() + " runs a Lambda function, so a person "
+            + "approves it first.");
+      }
+      LambdaInvokeRequest l;
+      try {
+        l = LambdaInvokeRequest.of(call.arguments(), cfg, s, p, ctx.limits());
+      } catch (Refusal e) {
+        throw ConnectorException.denied(e.forAgent());
+      }
+      Call c = call(cfg, s, p, secrets, ctx);
+      checkAccount(c);
+      return new LambdaInvoke(c, http).execute(l, approved.get(), ctx.preparedState().orElse(null));
+    }
     Object r;
     try {
-      r = parse(call, args, cfg, s, p, ctx.clock().instant());
+      r = parse(call, args, cfg, s, p, ctx.limits(), ctx.clock().instant());
     } catch (Refusal e) {
       throw ConnectorException.denied(e.forAgent());
     }
@@ -305,7 +370,8 @@ public final class AwsConnector implements Connector {
     api.put("services", catalog.size());
     api.put("models", "github.com/aws/api-models-aws@" + catalog.revision());
     api.put("note", "aws_api_read and aws_api_change reach any operation of these services; describe_connection with "
-        + "object \"ecs\" lists a service's operations, \"ecs DescribeServices\" an operation's parameters.");
+        + "object \"ecs\" lists a service's operations, \"ecs DescribeServices\" an operation's parameters. "
+        + "aws_lambda_invoke runs one version of a Lambda function after a person approves it.");
     if (object != null && !object.isBlank() && !object.regionMatches(true, 0, "AWS::", 0, 5)) {
       ApiDescribe.of(catalog, object).ifPresent(d -> out.set("api", d));
     }
@@ -332,15 +398,18 @@ public final class AwsConnector implements Connector {
   }
 
   /**
-   * {@code aws_describe}, {@code aws_metrics}, {@code aws_api_read} or {@code aws_api_change}, checked; the same checks
-   * in classify, describe and execute.
+   * {@code aws_describe}, {@code aws_metrics}, {@code aws_api_read}, {@code aws_api_change} or
+   * {@code aws_lambda_invoke}, checked; the same checks in classify, describe, prepare and execute.
+   *
+   * @param limits the call's limits, or {@code null} when unknown: the size of a Lambda payload
    */
   private static Object parse(ToolCall call, JsonNode args, ConnectionConfig cfg, Settings s, AwsPolicy p,
-      Instant now) throws Refusal {
+      Limits limits, Instant now) throws Refusal {
     return switch (call.tool()) {
       case "aws_describe" -> DescribeRequest.of(args, cfg.name(), s, p);
       case "aws_metrics" -> MetricsRequest.of(args, cfg.name(), s, p, now);
       case ApiRequest.READ, ApiRequest.CHANGE -> ApiRequest.of(call.tool(), args, cfg, s, p, call.callId());
+      case LambdaInvokeRequest.TOOL -> LambdaInvokeRequest.of(args, cfg, s, p, limits);
       default -> throw new Refusal("bad_input", "The AWS connector has no tool " + call.tool() + ".", null);
     };
   }

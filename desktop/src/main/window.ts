@@ -1,7 +1,7 @@
 // The app window (ARCHITECTURE.md §7.1 "Window and security", §9 "Electron hardening", "Self-approval through the GUI"):
 // sandboxed renderer with context isolation and no Node, the UI from app://gw/ only, no new windows, no navigation
-// away, no webviews; the application's frameless titlebar; on the approval and consent screens content protection and the
-// 700 ms input guard.
+// away, no webviews; the application's frameless titlebar; on the approval, import review and consent screens content
+// protection and the 700 ms input guard.
 import { app, BrowserWindow, nativeTheme, shell, type WebContents } from 'electron';
 import { ActivationGate, isDecisionRoute } from './activation-gate.ts';
 import { APP_URL, isAppPage, safeUrl } from './app-protocol.ts';
@@ -28,7 +28,7 @@ export interface AppWindowOptions {
 export interface AppWindow {
   readonly win: BrowserWindow;
   readonly gate: ActivationGate;
-  /** The window shows a decision now (approvals route, or a pending sign-in). */
+  /** The window shows a decision now (an approvals or import review route, or a pending sign-in). */
   decisionScreen(): boolean;
   /** Content protection and the guard follow a change of screen or of pending sign-ins. */
   refreshProtection(): void;

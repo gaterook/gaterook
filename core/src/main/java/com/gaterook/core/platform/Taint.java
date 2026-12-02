@@ -26,7 +26,8 @@ import java.util.Map;
  * last incomplete group may be shared with what follows, so the groups it fills alone are a form of their own; hex in
  * both cases; URL-encoded the ways common libraries do it ({@link URLEncoder} with {@code +} or {@code %20} for a
  * space, RFC 3986 that keeps only {@code A-Za-z0-9-._~}, JavaScript's {@code encodeURIComponent} that also keeps
- * {@code !*'()}), JSON-escaped the ways common serializers do it ({@link #JSON_STYLES}: minimal,
+ * {@code !*'()}; each with upper- and with lower-case hex digits in its escapes, {@code %2F} and {@code %2f}),
+ * JSON-escaped the ways common serializers do it ({@link #JSON_STYLES}: minimal,
  * <code>&#92;uXXXX</code> for non-ASCII in either case, <code>&#92;/</code>, HTML-safe <code>&#92;u003c</code>), and
  * Base64 of {@code user:password} for logins; binary values without a text form ({@link #addBytes}): Base64,
  * Base64url and hex. Identical forms are kept once, so a value without special characters costs the masker a few
@@ -91,15 +92,15 @@ public final class Taint {
       char[] hex = HexFormat.of().formatHex(utf8).toCharArray();
       addForm(hex);
       addForm(new String(hex).toUpperCase(Locale.ROOT).toCharArray());
-      addForm(percentEncoded(utf8, RFC_3986_KEPT, "%20"));
-      addForm(percentEncoded(utf8, RFC_3986_KEPT, "+"));
-      addForm(percentEncoded(utf8, URI_COMPONENT_KEPT, "%20"));
+      addEitherHexCase(percentEncoded(utf8, RFC_3986_KEPT, "%20"));
+      addEitherHexCase(percentEncoded(utf8, RFC_3986_KEPT, "+"));
+      addEitherHexCase(percentEncoded(utf8, URI_COMPONENT_KEPT, "%20"));
     } finally {
       Arrays.fill(utf8, (byte) 0);
     }
     String form = URLEncoder.encode(text, StandardCharsets.UTF_8);
-    addForm(form.toCharArray());
-    addForm(form.replace("+", "%20").toCharArray());
+    addEitherHexCase(form.toCharArray());
+    addEitherHexCase(form.replace("+", "%20").toCharArray());
     for (JsonStyle style : JSON_STYLES) {
       addForm(jsonEscaped(text, style).toCharArray());
     }
@@ -230,6 +231,24 @@ public final class Taint {
   @Override
   public String toString() {
     return "Taint[" + index.sorted.length + " forms]";
+  }
+
+  /**
+   * Adds a percent-encoded form as it is (upper-case hex digits) and with lower-case ones ({@code %2f}): RFC 3986
+   * asks for upper case, but some encoders and many servers that echo a URL write lower case. Only the two digits of
+   * an escape change; the value's own letters keep their case. A {@code %} in such a form always starts an escape.
+   */
+  private void addEitherHexCase(char[] percentEncoded) {
+    char[] lower = percentEncoded.clone();
+    for (int i = 0; i + 2 < lower.length; i++) {
+      if (lower[i] == '%') {
+        lower[i + 1] = Character.toLowerCase(lower[i + 1]);
+        lower[i + 2] = Character.toLowerCase(lower[i + 2]);
+        i += 2;
+      }
+    }
+    addForm(percentEncoded);
+    addForm(lower);
   }
 
   private void addForm(char[] form) {

@@ -20,6 +20,7 @@ import com.gaterook.connector.api.ToolDefinition;
 import com.gaterook.connector.api.ToolResult;
 import com.gaterook.connectors.cloudauth.CloudCredentials;
 import com.gaterook.connectors.cloudauth.CloudLocal;
+import com.gaterook.connectors.ssh.SshTunnels;
 import com.gaterook.connectors.support.BuiltIn;
 import com.gaterook.connectors.support.SchemaResources;
 import java.time.Clock;
@@ -36,7 +37,8 @@ import tools.jackson.databind.node.ObjectNode;
 
 /**
  * The Logs connector (report 07): {@code logs_search} and {@code logs_tail} over Loki, GCP Cloud Logging, AWS
- * CloudWatch Logs and OpenSearch.
+ * CloudWatch Logs, Azure Monitor Logs and OpenSearch, and {@code logs_fields} and {@code logs_field_values}, which
+ * list the names their queries can use and the values of one ({@link Discovery}).
  *
  * <p>The log tools only read within the connection's scope. OpenSearch defaults to full API access with index
  * discovery: known reads use {@code opensearch_query}; all other REST calls default to Approval through
@@ -54,6 +56,8 @@ public final class LogsConnector implements Connector {
   private final CloudCredentials cloud;
   private final CloudLocal local;
   private final Clock clock;
+  /** SSH tunnels of the connections that have one: Loki, OpenSearch, Elasticsearch (docs/ssh-tunnels.md). */
+  private final SshTunnels tunnels = new SshTunnels();
   private final Clients clients = new Clients();
   /**
    * The Logs policy section only reaches {@code classify} ({@link PolicyView}); {@code execute} sees the call's
@@ -82,8 +86,9 @@ public final class LogsConnector implements Connector {
         .name("Logs")
         .icon("scroll-text")
         .group("Logs")
-        .description("Search Loki, GCP Cloud Logging, AWS CloudWatch, OpenSearch and Azure Monitor logs. OpenSearch "
-            + "includes full REST API access with administration in Approval mode by default.")
+        .description("Search Loki, GCP Cloud Logging, AWS CloudWatch, OpenSearch and Azure Monitor logs, and list "
+            + "their labels, fields and values. OpenSearch includes full REST API access with administration in "
+            + "Approval mode by default.")
         .configSchema(schemas.load("config"))
         .policySchema(schemas.load("policy"))
         .tools(LogsTools.definitions(schemas))
@@ -105,14 +110,25 @@ public final class LogsConnector implements Connector {
     return LogsTools.forEndpoint(manifest.tools(), endpoint);
   }
 
+  /**
+   * The draft's tools, by its backend. The GCP and Azure connectors ask for their own log tools with their own type:
+   * they publish only {@code logs_search} and {@code logs_tail}, so the discovery tools are offered to this
+   * connector's own connections alone.
+   */
   @Override
   public List<ToolDefinition> previewTools(ConnectionConfig cfg) {
     return LogsTools.forBackend(manifest.tools(), cfg.config().path("backend").asString(""), true).stream()
-        .filter(tool -> supportsTool(tool.name(), cfg)).toList();
+        .filter(tool -> supportsTool(tool.name(), cfg))
+        .filter(tool -> TYPE.equals(cfg.type())
+            || !(Discovery.isTool(tool.name()) || tool.name().equals(LogsRequest.Tool.CONTEXT.id))).toList();
   }
 
   @Override
   public boolean supportsTool(String tool, ConnectionConfig cfg) {
+    if (LogsRequest.Tool.PATTERNS.id.equals(tool)) {
+      return cfg.config() != null && List.of("loki", "cloudwatch", "opensearch")
+          .contains(cfg.config().path("backend").asString(""));
+    }
     if (!OpenSearchRequest.isTool(tool)) {
       return true;
     }
@@ -151,6 +167,14 @@ public final class LogsConnector implements Connector {
         return Classification.deny(policy.rule(s.backend() + "_api"), e.getMessage(), null);
       }
     }
+    if (Discovery.isTool(call.tool())) {
+      try {
+        Discovery.of(call, s, cfg.type(), cfg.env(), policy.limits(), clock.instant());
+      } catch (LogsRequest.Refusal r) {
+        return Classification.deny(policy.rule(r.rule), r.getMessage(), r.hint);
+      }
+      return Classification.read();
+    }
     LogsRequest.PolicyLimits limits = policyLimits(policy, cfg.env());
     try {
       LogsRequest.of(call, s, cfg.env(), policy.limits(), limits, clock.instant());
@@ -173,6 +197,10 @@ public final class LogsConnector implements Connector {
         Settings.OpenSearch os = openSearch(s);
         return OpenSearchRequest.plan(call, os, null).preview(os, cfg);
       }
+      if (Discovery.isTool(call.tool())) {
+        return Discovery.of(call, s, cfg.type(), cfg.env(), null, clock.instant().truncatedTo(ChronoUnit.SECONDS))
+            .preview(s, cfg, displayTool);
+      }
       LogsRequest r = LogsRequest.of(call, s, cfg.env(), null, LogsRequest.PolicyLimits.defaults(cfg.env()),
           clock.instant().truncatedTo(ChronoUnit.SECONDS));
       return Actions.preview(r, s, cfg, displayTool);
@@ -183,6 +211,7 @@ public final class LogsConnector implements Connector {
     }
   }
 
+  /** Through the SSH tunnel first when the connection has one: its host key, its sign-in, then the service. */
   @Override
   public TestResult test(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx) {
     Settings s;
@@ -191,7 +220,7 @@ public final class LogsConnector implements Connector {
     } catch (Settings.InvalidSettingsException e) {
       return TestResult.failure("logs.config", e.getMessage(), null);
     }
-    return backend(s, cfg, secrets, ctx).test();
+    return tunnels.test(cfg, secrets, ctx, route -> backend(s, cfg, secrets, ctx, route).test());
   }
 
   /**
@@ -200,7 +229,15 @@ public final class LogsConnector implements Connector {
    */
   @Override
   public Suggestions suggest(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx, Suggestions.Scope scope) {
-    return LogsSuggestions.suggest(cfg, secrets, ctx, scope, cloud, local);
+    if (!SshTunnels.configured(cfg)) {
+      return LogsSuggestions.suggest(cfg, secrets, ctx, scope, cloud, local);
+    }
+    // Through a tunnel the URL is as the SSH server sees it: what answers on this computer says nothing about it.
+    if (scope == Suggestions.Scope.LOCAL) {
+      return Suggestions.none();
+    }
+    return tunnels.suggest(cfg, secrets, ctx,
+        route -> LogsSuggestions.suggest(cfg, secrets, ctx, scope, cloud, local, route));
   }
 
   @Override
@@ -214,8 +251,8 @@ public final class LogsConnector implements Connector {
   @Override
   public HealthResult health(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx) {
     try {
-      return backend(Settings.parse(cfg), cfg, secrets, ctx).health();
-    } catch (Settings.InvalidSettingsException e) {
+      return backend(Settings.parse(cfg), cfg, secrets, ctx, route(cfg, secrets, ctx)).health();
+    } catch (Settings.InvalidSettingsException | ConnectorException e) {
       return HealthResult.unreachable(e.getMessage());
     }
   }
@@ -223,7 +260,8 @@ public final class LogsConnector implements Connector {
   @Override
   public ToolResult execute(ToolCall call, ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx)
       throws ConnectorException {
-    if (LogsRequest.Tool.of(call.tool()) == null && !OpenSearchRequest.isTool(call.tool())) {
+    if (LogsRequest.Tool.of(call.tool()) == null && !OpenSearchRequest.isTool(call.tool())
+        && !Discovery.isTool(call.tool())) {
       throw ConnectorException.badInput("The Logs connector has no tool " + call.tool() + ".");
     }
     Settings s;
@@ -246,22 +284,56 @@ public final class LogsConnector implements Connector {
               + "through Approval or explicit Bypass.");
         }
       }
-      return ((OpenSearchBackend) backend(s, cfg, secrets, ctx)).execute(request);
+      return ((OpenSearchBackend) backend(s, cfg, secrets, ctx, route(cfg, secrets, ctx))).execute(request);
+    }
+    if (Discovery.isTool(call.tool())) {
+      return discover(call, s, cfg, secrets, ctx);
     }
     Decided d = decided.remove(call.callId() == null ? "" : call.callId());
     LogsRequest.PolicyLimits limits = d != null ? d.limits() : LogsRequest.PolicyLimits.defaults(cfg.env());
     LogsRequest r;
     try {
       Optional<JsonNode> approved = ctx.approved() ? ctx.approvedPayload() : Optional.empty();
+      if (ctx.approved() && (approved.isEmpty() || !call.tool().equals(approved.get().path("tool").asString("")))) {
+        throw ConnectorException.denied("The authorized log operation does not match the requested tool.");
+      }
       r = approved.isPresent()
           ? LogsRequest.ofPayload(approved.get(), s, cfg.env(), ctx.limits(), limits, ctx.clock().instant())
           : LogsRequest.of(call, s, cfg.env(), ctx.limits(), limits, ctx.clock().instant());
     } catch (LogsRequest.Refusal e) {
       throw ConnectorException.badInput(e.getMessage() + (e.hint == null ? "" : " " + e.hint));
     }
-    Backend backend = backend(s, cfg, secrets, ctx);
-    return r.tool() == LogsRequest.Tool.SEARCH ? Search.run(backend, r, s, cfg, ctx) : Tail.run(backend, r, s, cfg,
-        ctx);
+    Backend backend = backend(s, cfg, secrets, ctx, route(cfg, secrets, ctx));
+    return switch (r.tool()) {
+      case SEARCH -> Search.run(backend, r, s, cfg, ctx);
+      case TAIL -> Tail.run(backend, r, s, cfg, ctx);
+      case CONTEXT -> LogContext.run(backend, r, s, ctx);
+      case PATTERNS -> LogPatterns.run(backend, r, s, ctx);
+    };
+  }
+
+  /**
+   * {@code logs_fields} and {@code logs_field_values}: the call checked again with this call's limits (or the
+   * approved payload, its absolute times included, when a person approved it), then one backend's answer, cut to the
+   * limits.
+   */
+  private ToolResult discover(ToolCall call, Settings s, ConnectionConfig cfg, SecretResolver secrets,
+      ExecContext ctx) throws ConnectorException {
+    Discovery d;
+    try {
+      Optional<JsonNode> approved = ctx.approved() ? ctx.approvedPayload() : Optional.empty();
+      if (approved.isPresent() && !call.tool().equals(approved.get().path("tool").asString(""))) {
+        throw ConnectorException.denied("The authorized call does not match the requested tool.");
+      }
+      d = approved.isPresent()
+          ? Discovery.ofPayload(approved.get(), s, cfg.type(), cfg.env(), ctx.limits(), ctx.clock().instant())
+          : Discovery.of(call, s, cfg.type(), cfg.env(), ctx.limits(), ctx.clock().instant());
+    } catch (LogsRequest.Refusal e) {
+      throw ConnectorException.badInput(e.getMessage() + (e.hint == null ? "" : " " + e.hint));
+    }
+    Backend backend = backend(s, cfg, secrets, ctx, route(cfg, secrets, ctx));
+    Discovered found = d.tool() == Discovery.Tool.FIELDS ? backend.fields(d) : backend.values(d);
+    return DiscoveryResults.answer(d, found, s, cfg, ctx);
   }
 
   @Override
@@ -273,7 +345,7 @@ public final class LogsConnector implements Connector {
     } catch (Settings.InvalidSettingsException e) {
       throw ConnectorException.badInput("The settings of " + cfg.name() + " can't be used: " + e.getMessage());
     }
-    ObjectNode out = backend(s, cfg, secrets, ctx).describe(object);
+    ObjectNode out = backend(s, cfg, secrets, ctx, route(cfg, secrets, ctx)).describe(object);
     out.put("backend", s.backend());
     out.put("title", s.title());
     out.put("language", s instanceof Settings.OpenSearch os && os.fullApi() ? os.title() + " REST / JSON Query DSL"
@@ -293,6 +365,7 @@ public final class LogsConnector implements Connector {
   public void onConnectionChanged(String connectionId) {
     clients.evict(connectionId);
     cloud.evict(connectionId);
+    tunnels.forget(connectionId);
   }
 
   @Override
@@ -303,11 +376,27 @@ public final class LogsConnector implements Connector {
   @Override
   public void close() {
     clients.close();
+    tunnels.close();
   }
 
-  private Backend backend(Settings s, ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx) {
+  /** A backend for one call, through the connection's SSH tunnel when {@code route} isn't {@code null}. */
+  private Backend backend(Settings s, ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx,
+      SshTunnels.Route route) {
     return Backend.of(s, new Backend.Call(cfg, secrets, ctx, clients, cloud, Math.max(256, ctx.limits()
-        .maxCellChars())));
+        .maxCellChars()), route));
+  }
+
+  /**
+   * The route of this version of the connection for its calls, its SSH session open with this call's secrets;
+   * {@code null} without a tunnel (docs/ssh-tunnels.md).
+   */
+  private SshTunnels.Route route(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx)
+      throws ConnectorException {
+    SshTunnels.Route route = tunnels.route(cfg);
+    if (route != null) {
+      route.open(secrets, ctx);
+    }
+    return route;
   }
 
   private static Settings.OpenSearch openSearch(Settings settings) throws ConnectorException {

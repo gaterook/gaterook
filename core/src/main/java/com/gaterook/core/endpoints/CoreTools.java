@@ -40,6 +40,13 @@ public final class CoreTools {
   /** The tools that run another tool of the endpoint by its name, as if the client had called it (§5.7). */
   public static final Set<String> RUNS_TOOLS = Set.of(CALL_TOOL, CALL_READ_TOOL);
 
+  /**
+   * The gateway's own tools a teammate may use through remote access (docs/teams.md §7): discovery within the share,
+   * the two that run its tools, and the status of their own approvals. Never connection import or approval cards.
+   */
+  public static final Set<String> FOR_TEAM_PEERS = Set.of(LIST_CONNECTIONS, DESCRIBE_CONNECTION, FIND_TOOLS,
+      CALL_TOOL, CALL_READ_TOOL, APPROVAL_STATUS);
+
   private CoreTools() {}
 
   public static ToolDefinition listConnections() {

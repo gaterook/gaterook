@@ -48,7 +48,7 @@ class OracleSqlSecurityTest {
   @Test
   void onlyReadsOfTheRealDualCanBypassApplicationSchemaRestrictions() {
     SqlPolicy restricted = new SqlPolicy(Fixtures.policy(Env.DEV, null), ORACLE, false,
-        Allowlist.of(List.of("app.orders"), List.of(), ORACLE), List.of(), List.of(), Set.of(), "APP");
+        Allowlist.of(List.of("app.orders"), List.of(), ORACLE), List.of(), List.of(), Set.of(), "APP", null);
     assertThat(SqlRules.query(SqlClassifier.analyze("SELECT 1 FROM SYS.DUAL", ORACLE), restricted).kind())
         .isEqualTo(Classification.Kind.READ);
     assertThat(SqlRules.execute(SqlClassifier.analyze("DELETE FROM SYS.DUAL", ORACLE), restricted).kind())
@@ -165,6 +165,6 @@ class OracleSqlSecurityTest {
 
   private static SqlPolicy policy() {
     return new SqlPolicy(Fixtures.policy(Env.DEV, null), ORACLE, false,
-        Allowlist.of(List.of(), List.of(), ORACLE), List.of(), List.of(), Set.of(), "APP");
+        Allowlist.of(List.of(), List.of(), ORACLE), List.of(), List.of(), Set.of(), "APP", null);
   }
 }

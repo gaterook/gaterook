@@ -1,5 +1,5 @@
 import { DOCUMENT } from '@angular/common';
-import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, signal, untracked, viewChild } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, linkedSignal, signal, untracked, viewChild } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRouteSnapshot, NavigationEnd, Router, RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 import { filter, map } from 'rxjs';
@@ -13,6 +13,7 @@ import { ConsentStore } from './core/stores/consent.store';
 import { ConnectionImportsStore } from './core/stores/connection-imports.store';
 import { BANNER_REFRESH_MS, CoreStore } from './core/stores/core.store';
 import { SettingsStore } from './core/stores/settings.store';
+import { TeamsStore } from './core/stores/teams.store';
 import { UpdatesStore } from './core/stores/updates.store';
 import { TimeService } from './core/time/time.service';
 import { ActivationGuard } from './kit/activation-guard';
@@ -26,6 +27,7 @@ import { GwThemeControl } from './kit/theme';
 import { GwToastRegion } from './kit/toast-region';
 import { ToastService } from './kit/toast.service';
 import { CoreStartingPage } from './pages/core-starting/core-starting.page';
+import { GwAccountMenu } from './shell/account-menu';
 import { deepLinkUrl, uiOpenUrl } from './shell/deep-links';
 import { DesktopNoticeToasts } from './shell/desktop-notice-toasts';
 import { NavigationHistory } from './shell/navigation-history';
@@ -57,6 +59,13 @@ const NAV: readonly NavGroup[] = [
     ],
   },
   {
+    id: 'gw-nav-enterprise',
+    label: 'Teamwork',
+    links: [
+      { label: 'Overview', route: '/teams', icon: 'house' },
+    ],
+  },
+  {
     id: 'gw-nav-resources',
     label: 'Resources',
     links: [
@@ -82,6 +91,7 @@ const NAV: readonly NavGroup[] = [
     links: [
       { label: 'Activity', route: '/activity', icon: 'activity' },
       { label: 'Insights', route: '/insights', icon: 'chart-column' },
+      { label: 'Request map', route: '/request-map', icon: 'network' },
     ],
   },
   { id: null, label: null, end: true, links: [{ label: 'Settings', route: '/settings', icon: 'settings' }] },
@@ -118,6 +128,7 @@ const WARNING_ICONS: Record<string, string> = {
     RouterOutlet,
     RouterLink,
     RouterLinkActive,
+    GwAccountMenu,
     GwIcon,
     GwMenu,
     GwMenuTrigger,
@@ -148,6 +159,7 @@ export class App {
   protected readonly desktop = inject(DesktopBridge);
   protected readonly history = inject(NavigationHistory);
   protected readonly updates = inject(UpdatesStore);
+  protected readonly teams = inject(TeamsStore);
 
   protected readonly nav = NAV;
   protected readonly importTasks = computed(() => this.imports.tasks().map(task => {
@@ -172,13 +184,38 @@ export class App {
   );
 
   /** The deepest route's data after each navigation: the titlebar title and the frame (null before the first). */
-  private readonly routeData = toSignal(
+  private readonly currentRoute = toSignal(
     this.router.events.pipe(
       filter((e): e is NavigationEnd => e instanceof NavigationEnd),
-      map(() => deepest(this.router.routerState.snapshot.root).data as Partial<GwRouteData>),
+      map(() => deepest(this.router.routerState.snapshot.root)),
     ),
     { initialValue: null },
   );
+  private readonly routeData = computed(() => this.currentRoute()?.data as Partial<GwRouteData> | undefined);
+  protected readonly companyLinks = [
+    { label: 'Team', path: 'people', icon: 'users' },
+    { label: 'Endpoint sharing', path: 'shares', icon: 'share-2' },
+    { label: 'Company settings', path: 'settings', icon: 'settings' },
+    { label: 'Logs', path: 'logs', icon: 'scroll-text' },
+  ];
+  protected readonly expandedCompanies = linkedSignal({
+    source: () => ({ route: this.currentRoute(), account: this.teams.account()?.id }),
+    computation: (state, previous): Set<string> => {
+      const expanded = new Set<string>(previous?.source.account === state.account ? previous?.value : []);
+      const selected = state.route?.paramMap.get('company');
+      if (selected) expanded.add(selected);
+      return expanded;
+    },
+  });
+  protected toggleCompany(id: string): void {
+    this.expandedCompanies.update(current => {
+      const expanded = new Set(current);
+      if (expanded.has(id)) expanded.delete(id);
+      else expanded.add(id);
+      return expanded;
+    });
+  }
+
   protected readonly section = computed(() => this.routeData()?.section ?? '');
   /**
    * `app`, `welcome` or `none`; null until the first navigation ends — on a first run it may still turn out to be
@@ -196,6 +233,14 @@ export class App {
   protected readonly showStatus = computed(() => this.frame() !== 'none' && !this.core.running());
 
   protected readonly pending = this.approvals.pendingCount;
+
+  /** What waits for the person behind a nav link: approvals, and decisions about teammates on Teams. */
+  protected waiting(route: string): number {
+    if (route === '/approvals') return this.pending();
+    if (route === '/teams') return this.teams.waiting();
+    return 0;
+  }
+
   protected readonly approvalsLabel = computed(() => {
     const n = this.pending();
     return n > 0 ? `Approvals, ${n} waiting` : 'Approvals';

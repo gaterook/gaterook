@@ -98,7 +98,7 @@ Submit SQL through `opensearch_request` when the SQL plugin is installed:
 }
 ```
 
-For PPL, use `/_plugins/_ppl` with a query such as `source=products | stats count() by category`. Both language endpoints use Approval by default because the generic connector does not assume every supported version, plugin engine, or statement is read-only.
+For PPL, use `/_plugins/_ppl` with a query such as `source=products | stats count() by category`. SQL and this aggregation use the request tool and its Approval default. The query tool accepts a bounded single-index PPL read with an optional field projection.
 
 ## Index settings and server settings
 
@@ -130,7 +130,9 @@ The treatment column distinguishes retrieval from changes. `opensearch_query` re
 
 `POST /_plugins/_sql` accepts SQL in a JSON `query`; `POST /_plugins/_ppl` accepts PPL. Both have explain routes. SQL JDBC output contains schema and rows and supports `fetch_size` and opaque cursor continuation; CSV/raw are also available. This is OpenSearch SQL, not MySQL wire protocol or full MySQL language compatibility. [SQL and PPL API](https://docs.opensearch.org/latest/sql-and-ppl/sql-and-ppl-api/index/)
 
-GateRook sends SQL and PPL through `opensearch_request`, which defaults to Approval: legacy SQL supports DELETE behind a disabled-by-default setting, and OpenSearch 3.0 removed DELETE support. The current documentation still contains the legacy DELETE page, so versionless assumptions are unsafe. [SQL DELETE](https://docs.opensearch.org/latest/sql-and-ppl/sql/delete/), [3.0 breaking changes](https://docs.opensearch.org/latest/breaking-changes/)
+GateRook sends SQL through `opensearch_request`, which defaults to Approval: legacy SQL supports DELETE behind a disabled-by-default setting, and OpenSearch 3.0 removed DELETE support. The current documentation still contains the legacy DELETE page, so versionless assumptions are unsafe. [SQL DELETE](https://docs.opensearch.org/latest/sql-and-ppl/sql/delete/), [3.0 breaking changes](https://docs.opensearch.org/latest/breaking-changes/)
+
+The read tool accepts `POST /_plugins/_ppl` with `{"query":"source=products | fields category | head 20"}`. On Elasticsearch, `elasticsearch_query` accepts `POST /_query` with `{"query":"FROM products | KEEP category | LIMIT 20"}`. Both require one local index, an optional projection of up to 16 simple field names and a final row limit of 1 to 1,000. Additional body keys, query parameters, remote indices and other stages use the request tool and its configured approval mode.
 
 This connector supports its configured Basic, bearer, API-key, or AWS SigV4 credentials; it does not support TLS client certificates. Security APIs that require an admin certificate cannot be reached with that authentication requirement through this connector. Role-based access works only where the installed Security plugin explicitly permits it.
 

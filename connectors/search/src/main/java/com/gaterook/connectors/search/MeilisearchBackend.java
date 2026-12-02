@@ -18,13 +18,22 @@ import tools.jackson.databind.node.ObjectNode;
  * Meilisearch's REST API (docs/search-engines.md), Meilisearch Cloud's too: indexes, their settings and statistics,
  * search with a {@code filter} GateRook writes from the filter tree, documents fetched by id, and document additions,
  * updates and deletions, which Meilisearch applies as tasks: GateRook waits a few seconds for each and says whether it
- * ran. The key goes in {@code Authorization: Bearer}; the Default Search API Key, or a key with search and
- * documents.get only, is the engine's own boundary.
+ * ran. An index is created with its primary key and deleted the same way, and its settings change by the keys of an
+ * allowlist ({@link #SETTINGS}): never a key or a credential, never an embedder that names a service to call. The key
+ * goes in {@code Authorization: Bearer}; the Default Search API Key, or a key with search and documents.get only, is
+ * the engine's own boundary.
  */
 final class MeilisearchBackend extends SearchBackend {
 
   static final String TYPE = "meilisearch";
   static final String API_KEY = "/auth/apiKey";
+  /** The settings search_update_settings changes; not foreignKeys (other indexes' documents) nor chat (an LLM's). */
+  static final java.util.Set<String> SETTINGS = java.util.Set.of("displayedAttributes", "searchableAttributes",
+      "filterableAttributes", "sortableAttributes", "rankingRules", "stopWords", "nonSeparatorTokens",
+      "separatorTokens", "dictionary", "synonyms", "distinctAttribute", "proximityPrecision", "typoTolerance",
+      "faceting", "pagination", "embedders", "searchCutoffMs", "localizedAttributes", "facetSearch", "prefixSearch");
+  /** What an embedder may not carry: a credential, or where Meilisearch would send the documents. */
+  private static final java.util.Set<String> EMBEDDER_REFUSED = java.util.Set.of("apiKey", "url", "headers");
   private static final Pattern NAME = Pattern.compile("[A-Za-z0-9_-]{1,400}");
   private static final Pattern FIELD = Pattern.compile("[A-Za-z0-9_][A-Za-z0-9_.\\-]{0,254}");
   private static final Pattern ID = Pattern.compile("[A-Za-z0-9_-]{1,511}");
@@ -50,7 +59,7 @@ final class MeilisearchBackend extends SearchBackend {
   @Override
   String description() {
     return "Indexes and documents of Meilisearch and Meilisearch Cloud: full-text search with filters, facets and "
-        + "sorting. Document writes and deletes wait for approval.";
+        + "sorting. Writes and deletes of documents, indexes and settings wait for approval.";
   }
 
   @Override
@@ -59,8 +68,13 @@ final class MeilisearchBackend extends SearchBackend {
   }
 
   @Override
+  boolean tunnels() {
+    return true;
+  }
+
+  @Override
   ServiceHttp.Endpoint endpoint(ConnectionConfig cfg) throws ConnectorException {
-    return new ServiceHttp.Endpoint(ServiceHttp.base(cfg.string("/url"),
+    return new ServiceHttp.Endpoint(url(cfg,
         "https://ms-0123456789ab-1234.lon.meilisearch.io", "/indexes"), ca(cfg));
   }
 
@@ -392,6 +406,127 @@ final class MeilisearchBackend extends SearchBackend {
     return new Documents(docs, missing);
   }
 
+  // ── Indexes and settings ────────────────────────────────────────────────────────────────────────────────────
+
+  @Override
+  String createProblem(String primaryKey, List<IndexFields.Field> fields) {
+    return fields.isEmpty() ? null : "Meilisearch has no schema: it indexes every field of the documents. Leave fields "
+        + "out, then make fields filterable, sortable or searchable with " + SearchTools.SETTINGS + ".";
+  }
+
+  @Override
+  boolean exists(Call c, String index) throws ConnectorException {
+    ServiceHttp.Request r = get(c.cfg(), index(index), "Meilisearch's index " + index);
+    ServiceHttp.Response response = send(c, r, 1 << 20);
+    if (response.status() == 404) {
+      return false;
+    }
+    if (!response.ok()) {
+      throw failure(c.cfg(), r, response);
+    }
+    return true;
+  }
+
+  /** The documents of an index to delete, by its statistics; a key without stats.get only says that it exists. */
+  @Override
+  Dropping dropping(Call c, String index) throws ConnectorException {
+    ServiceHttp.Request r = get(c.cfg(), index(index) + "/stats", "Meilisearch's statistics of " + index);
+    ServiceHttp.Response response = send(c, r, 1 << 20);
+    if (response.status() == 404) {
+      throw missing(c.cfg(), index);
+    }
+    if (response.status() == 401 || response.status() == 403) {
+      if (!exists(c, index)) {
+        throw missing(c.cfg(), index);
+      }
+      return new Dropping(null, List.of("The key may not read the statistics of " + index + ", so its documents "
+          + "weren't counted."), null, F.objectNode());
+    }
+    if (!response.ok()) {
+      throw failure(c.cfg(), r, response);
+    }
+    JsonNode n = ServiceHttp.json(response, r.what()).path("numberOfDocuments");
+    return new Dropping(n.isNumber() ? n.asLong() : null, List.of(), null, F.objectNode());
+  }
+
+  /**
+   * Every key of the allowlist, or the refusal of the first that isn't one; an embedder may carry no key, URL or
+   * headers, as such an embedder holds a credential or sends the documents to a service of its own.
+   */
+  @Override
+  String settingsProblem(JsonNode settings) {
+    for (var e : settings.properties()) {
+      if (!SETTINGS.contains(e.getKey())) {
+        return "Meilisearch's setting " + shorten(e.getKey(), 60) + " isn't one GateRook changes: it changes "
+            + String.join(", ", new java.util.TreeSet<>(SETTINGS)) + ".";
+      }
+    }
+    JsonNode embedders = settings.get("embedders");
+    if (embedders != null && !embedders.isNull()) {
+      if (!embedders.isObject()) {
+        return "embedders is an object of embedders by name; null removes one.";
+      }
+      for (var e : embedders.properties()) {
+        String refused = refusedIn(e.getValue());
+        if (refused != null) {
+          return "The embedder " + shorten(e.getKey(), 60) + " has " + refused + ": GateRook sends no key, credential "
+              + "or service address to Meilisearch. Configure an embedder that calls a service in Meilisearch "
+              + "itself.";
+        }
+      }
+    }
+    return null;
+  }
+
+  /** The first key of {@link #EMBEDDER_REFUSED} anywhere in {@code node} (a composite's embedders too), or null. */
+  private static String refusedIn(JsonNode node) {
+    if (node.isObject()) {
+      for (var e : node.properties()) {
+        if (EMBEDDER_REFUSED.contains(e.getKey())) {
+          return e.getKey().equals("apiKey") ? "an apiKey" : e.getKey().equals("url") ? "a url" : "headers";
+        }
+        String inner = refusedIn(e.getValue());
+        if (inner != null) {
+          return inner;
+        }
+      }
+    } else if (node.isArray()) {
+      for (JsonNode item : node) {
+        String inner = refusedIn(item);
+        if (inner != null) {
+          return inner;
+        }
+      }
+    }
+    return null;
+  }
+
+  @Override
+  JsonNode currentSettings(Call c, String index) throws ConnectorException {
+    ServiceHttp.Request r = get(c.cfg(), index(index) + "/settings", "Meilisearch's settings of " + index);
+    ServiceHttp.Response response = send(c, r, MAX_READ);
+    if (response.status() == 404) {
+      // Meilisearch would create a missing index from its settings: a change of settings changes an index only.
+      throw ConnectorException.badInput(index + " doesn't exist on " + c.cfg().name() + ": " + SearchTools.CREATE
+          + " creates it.");
+    }
+    if (!response.ok()) {
+      throw failure(c.cfg(), r, response);
+    }
+    return ServiceHttp.json(response, r.what());
+  }
+
+  /** Each key before and after; an object is merged into the current one, as Meilisearch merges it. */
+  @Override
+  List<String> settingsDiff(Change change, JsonNode current) {
+    return keyDiff(current, settingsOf(change), true);
+  }
+
+  @Override
+  void forgetIndex(ConnectionConfig cfg, String index) {
+    primaryKeys.remove(cfg.id() + "|" + cfg.version() + "|" + index);
+  }
+
   // ── Changes ─────────────────────────────────────────────────────────────────────────────────────────────────
 
   @Override
@@ -407,6 +542,24 @@ final class MeilisearchBackend extends SearchBackend {
 
   @Override
   ServiceHttp.Request request(ConnectionConfig cfg, Change change) throws ConnectorException {
+    switch (change.op()) {
+      case Change.CREATE -> {
+        ObjectNode body = F.objectNode().put("uid", change.target()).put("primaryKey", primaryKeyOf(change));
+        return ServiceHttp.Request.json("POST", endpoint(cfg).uri("/indexes"), null, body, "Meilisearch's creation "
+            + "of index " + change.target(), true);
+      }
+      case Change.DROP -> {
+        return new ServiceHttp.Request("DELETE", endpoint(cfg).uri(index(change.target())), null, null,
+            "Meilisearch's deletion of index " + change.target(), true);
+      }
+      case Change.SETTINGS -> {
+        return ServiceHttp.Request.json("PATCH", endpoint(cfg).uri(index(change.target()) + "/settings"), null,
+            settingsOf(change), "Meilisearch's settings of " + change.target(), true);
+      }
+      default -> {
+        // Documents, below.
+      }
+    }
     if ("delete".equals(change.op())) {
       ArrayNode ids = F.arrayNode();
       change.ids().forEach(id -> ids.add(idText(id)));
@@ -421,8 +574,43 @@ final class MeilisearchBackend extends SearchBackend {
   @Override
   ObjectNode changed(Call c, Change change, ServiceHttp.Response r) throws ConnectorException {
     JsonNode task = ServiceHttp.json(r, "Meilisearch's answer");
+    ObjectNode out = F.objectNode();
+    switch (change.op()) {
+      case Change.CREATE -> out.put("created", true).put("primaryKey", primaryKeyOf(change));
+      case Change.DROP -> out.put("deleted", true);
+      case Change.SETTINGS -> settingsOf(change).propertyNames().forEach(out.putArray("updated")::add);
+      default -> out.put("delete".equals(change.op()) ? "deleted" : "indexed", change.count());
+    }
+    return waitTask(c, task, out);
+  }
+
+  /**
+   * Waits a few seconds for the task Meilisearch accepted a change as, and says how it went in {@code out}: its uid,
+   * its status, whether it was applied and Meilisearch's details. A task that failed changed nothing and is thrown.
+   */
+  @Override
+  boolean hasTaskStatus() { return true; }
+
+  @Override
+  ObjectNode task(Call c, String index, long id) throws ConnectorException {
+    // /tasks/<id> is global and can return unrelated (including multi-index) tasks. Filter at the server and
+    // verify the response before exposing even a status. Never return task details or document data.
+    JsonNode data = json(c, get(c.cfg(), "/tasks", "index task status", "uids", Long.toString(id), "indexUids", index,
+        "limit", "1"), 128 * 1024);
+    JsonNode task = data.path("results").path(0);
+    if (!index.equals(task.path("indexUid").asString(null)) || !task.path("uid").isIntegralNumber()
+        || id != task.path("uid").asLong()) {
+      throw ConnectorException.badInput("This task is unavailable for the requested index.");
+    }
+    String status = task.path("status").asString("");
+    if (!java.util.Set.of("enqueued", "processing", "succeeded", "failed", "canceled").contains(status)) {
+      throw ConnectorException.resourceError("Meilisearch returned an unknown task status.", null);
+    }
+    return F.objectNode().put("task", id).put("index", index).put("status", status);
+  }
+
+  private ObjectNode waitTask(Call c, JsonNode task, ObjectNode out) throws ConnectorException {
     long uid = task.path("taskUid").asLong(-1);
-    ObjectNode out = F.objectNode().put("delete".equals(change.op()) ? "deleted" : "indexed", change.count());
     out.put("task", uid);
     if (uid < 0) {
       out.put("applied", false);

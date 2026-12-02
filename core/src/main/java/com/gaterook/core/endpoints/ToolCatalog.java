@@ -5,6 +5,7 @@ import com.gaterook.connector.api.ResourceDescriptor;
 import com.gaterook.connector.api.ToolDefinition;
 import com.gaterook.connector.api.ToolDefinition.Mode;
 import com.gaterook.core.connectors.ConnectorRegistry;
+import com.gaterook.core.connectors.PeerEndpoints;
 import com.gaterook.core.connectors.ManifestCodec;
 import com.gaterook.core.platform.CanonicalJson;
 import com.gaterook.core.policy.PolicyEngine;
@@ -248,7 +249,14 @@ public class ToolCatalog {
 
   private final PolicyEngine engine;
   private final java.util.function.Supplier<ToolPopularity> popularity;
-  private final Map<String, Memo> memo = new ConcurrentHashMap<>();
+  /**
+   * The catalogs of an endpoint's snapshots: the endpoint's own, and the restricted ones teammates' calls see
+   * (one per share of it). A handful, newest first.
+   */
+  private final Map<String, List<Memo>> memo = new ConcurrentHashMap<>();
+
+  /** How many snapshots of one endpoint keep their catalog. */
+  private static final int VARIANTS = 4;
 
   public ToolCatalog(PolicyEngine engine) {
     this(engine, ToolPopularity.NONE);
@@ -272,13 +280,28 @@ public class ToolCatalog {
   public Catalog forEndpoint(EndpointSnapshot snapshot) {
     String id = snapshot.id();
     long usage = popularity.get().version();
-    Memo m = id == null ? null : memo.get(id);
-    if (m != null && m.snapshot() == snapshot && m.usage() == usage) {
-      return m.catalog();
+    List<Memo> known = id == null ? null : memo.get(id);
+    if (known != null) {
+      for (Memo m : known) {
+        if (m.snapshot() == snapshot && m.usage() == usage) {
+          return m.catalog();
+        }
+      }
     }
     Catalog built = build(snapshot);
     if (id != null) {
-      memo.put(id, new Memo(snapshot, usage, built));
+      memo.compute(id, (k, old) -> {
+        List<Memo> next = new ArrayList<>();
+        next.add(new Memo(snapshot, usage, built));
+        if (old != null) {
+          for (Memo m : old) {
+            if (m.snapshot() != snapshot && next.size() < VARIANTS) {
+              next.add(m);
+            }
+          }
+        }
+        return List.copyOf(next);
+      });
     }
     return built;
   }
@@ -477,6 +500,20 @@ public class ToolCatalog {
    */
   private Optional<PublishedTool> publish(EndpointSnapshot snapshot, String name, List<EndpointSnapshot.Pair> pairs,
       boolean listed, Set<String> apps, List<String> problems) {
+    if (pairs.size() > 1 && pairs.stream().anyMatch(p -> p.template() != null)
+        && pairs.stream().anyMatch(p -> PeerEndpoints.tool(p.tool()))) {
+      // A teammate's tool never takes the name of the person's own template: the template keeps it.
+      List<EndpointSnapshot.Pair> own = new ArrayList<>();
+      for (EndpointSnapshot.Pair p : pairs) {
+        if (PeerEndpoints.tool(p.tool())) {
+          problems.add(name + " shared by a teammate on " + p.connectionName() + " has the name of a template of "
+              + "yours: it is not published");
+        } else {
+          own.add(p);
+        }
+      }
+      pairs = own;
+    }
     List<EndpointSnapshot.Pair> candidates = new ArrayList<>();
     for (EndpointSnapshot.Pair p : pairs) {
       if (p.template() != null && pairs.size() > 1) {
@@ -523,7 +560,7 @@ public class ToolCatalog {
     ObjectNode client = clientSchema(input, declared, listed
         ? "A connection named in this tool's description, or one added since: list_connections shows the current ones."
         : "A connection named in this tool's description.");
-    return Optional.of(new PublishedTool(name, first.title(), description(first, kept, template, approval), input,
+    return Optional.of(new PublishedTool(name, first.title(), description(first, kept, template), input,
         client, output == null ? null : output.deepCopy(), first.annotations(), List.copyOf(kept), declaredBy, false,
         first.meta() == null ? null : first.meta().deepCopy(), appCallable));
   }
@@ -557,8 +594,7 @@ public class ToolCatalog {
     return out;
   }
 
-  private String description(ToolDefinition t, List<EndpointSnapshot.Pair> pairs, boolean template,
-      boolean approval) {
+  private String description(ToolDefinition t, List<EndpointSnapshot.Pair> pairs, boolean template) {
     StringBuilder out = new StringBuilder(t.description().strip());
     if (!out.isEmpty() && out.charAt(out.length() - 1) != '.') {
       out.append('.');
@@ -567,16 +603,22 @@ public class ToolCatalog {
       EndpointSnapshot.Pair p = pairs.get(0);
       out.append(" Runs on ").append(p.connectionName()).append(" (").append(p.config().env().id()).append(").");
     } else {
-      out.append(" Connections: ");
       List<String> labels = new ArrayList<>();
       for (EndpointSnapshot.Pair p : pairs) {
+        if (PeerEndpoints.tool(p.tool())) {
+          // A teammate's tool names the sharer's connections itself, and its host_connection takes those: this
+          // computer's name for the share would send an agent to the wrong one.
+          continue;
+        }
         String version = p.config().metadata() == null ? "" : p.config().metadata().path("serverVersion").asString("");
         String kind = version.isBlank() ? p.manifest().name() : version;
         labels.add(p.connectionName() + " (" + kind + ", " + p.config().env().id() + ")");
       }
-      // By name, like the connection enum: the text (and the list hash) must not depend on wiring order.
-      labels.sort(null);
-      out.append(String.join(", ", labels)).append('.');
+      if (!labels.isEmpty()) {
+        // By name, like the connection enum: the text (and the list hash) must not depend on wiring order.
+        labels.sort(null);
+        out.append(" Connections: ").append(String.join(", ", labels)).append('.');
+      }
     }
     Optional<Limits> strictest = strictest(pairs);
     NumberFormat numbers = NumberFormat.getIntegerInstance(Locale.US);
@@ -591,17 +633,30 @@ public class ToolCatalog {
         }
       }
     }
-    if (approval && !t.mutating() && pairs.stream().allMatch(p -> p.mode() == Mode.APPROVAL)) {
-      out.append(" Every call waits until a person approves it in GateRook; you get a handle to poll with "
-          + "approval_status.");
-    }
-    List<String> bypass = pairs.stream().filter(p -> p.mode() == Mode.BYPASS)
-        .map(EndpointSnapshot.Pair::connectionName).sorted().toList();
-    if (!bypass.isEmpty()) {
-      out.append(" Bypass on ").append(String.join(", ", bypass))
-          .append(": calls run without approval, including changes; policy limits still apply.");
+    out.append(ModeNotice.of(pairs).text());
+    // A teammate's tool in Forward: what runs and what waits is decided on their computer, not here.
+    if (pairs.stream().anyMatch(p -> PeerEndpoints.forwarded(p.tool(), p.mode()))) {
+      out.append(" It runs on a teammate's computer, whose rules decide what waits for approval.");
     }
     return out.toString();
+  }
+
+  /** The part of a tool description that GateRook adds for the host's current modes. */
+  public record ModeNotice(boolean approval, List<String> bypassOn) {
+    public static ModeNotice of(List<EndpointSnapshot.Pair> pairs) {
+      boolean approval = !pairs.isEmpty() && !pairs.getFirst().tool().mutating()
+          && pairs.stream().allMatch(p -> p.mode() == Mode.APPROVAL);
+      return new ModeNotice(approval, pairs.stream().filter(p -> p.mode() == Mode.BYPASS && !PeerEndpoints.tool(p.tool()))
+          .map(EndpointSnapshot.Pair::connectionName).sorted().toList());
+    }
+
+    public String text() {
+      if (approval) {
+        return " Every call waits until a person approves it in GateRook; you get a handle to poll with approval_status.";
+      }
+      return bypassOn.isEmpty() ? "" : " Bypass on " + String.join(", ", bypassOn)
+          + ": calls run without approval, including changes; policy limits still apply.";
+    }
   }
 
   /** The tightest of every limit over the pairs; empty for no pairs. */

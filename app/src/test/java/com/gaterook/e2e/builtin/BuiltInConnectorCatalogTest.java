@@ -3,9 +3,11 @@ package com.gaterook.e2e.builtin;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.gaterook.connector.api.ApiVersion;
+import com.gaterook.connector.api.ConnectionConfig;
 import com.gaterook.connector.api.Connector;
 import com.gaterook.connector.api.ConnectorManifest;
 import com.gaterook.connector.api.ConnectorManifest.Kind;
+import com.gaterook.connector.api.Env;
 import com.gaterook.connector.api.ToolDefinition;
 import com.gaterook.connector.api.ToolDefinition.Mode;
 import com.gaterook.connectors.support.BuiltIn;
@@ -31,6 +33,7 @@ import org.springframework.boot.context.annotation.ImportCandidates;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * The built-in connector catalog against the kit's demo world: every connector module
@@ -41,9 +44,15 @@ class BuiltInConnectorCatalogTest {
 
   /** Current built-in tool counts used by the runtime connector catalog. */
   private static final Map<String, Integer> TOOLS_PER_CONNECTOR = orderedMap(
-      "PostgreSQL", 4, "MySQL", 4, "Oracle Database", 4, "SQL Server", 4, "SQLite", 4, "MongoDB", 4, "Redis", 8, "Amazon DynamoDB", 6, "Google BigQuery", 5, "Google Cloud Spanner", 4, "Snowflake", 4, "Amazon Redshift", 5, "Databricks SQL", 6, "Trino / Presto", 6, "Amazon Athena", 6, "Cloud Firestore", 4, "Firebase Realtime Database", 2, "Azure Cosmos DB", 6, "Apache Cassandra", 4, "Neo4j", 3, "Prometheus", 9, "InfluxDB", 5, "Pinecone", 6, "Qdrant", 6, "Milvus", 6, "Weaviate", 6, "Chroma", 6, "Algolia", 6, "Meilisearch", 6, "Typesense", 6, "Azure AI Search", 6, "SSH", 2, "Logs", 5, "SSH log files", 3,
-      "Kubernetes", 4, "GCP", 7, "AWS", 4, "Azure", 11, "Cloudflare", 13, "S3 object storage", 7, "HTTP API", 2, "GCP Cloud Logging", 2, "AWS CloudWatch", 2,
-      "Azure Monitor Logs", 2, "Loki", 2, "OpenSearch", 3, "Elasticsearch", 3);
+      "PostgreSQL", 10, "MySQL", 10, "Oracle Database", 10, "SQL Server", 10, "SQLite", 10, "MongoDB", 16, "Redis", 25,
+      "Amazon DynamoDB", 11, "Google BigQuery", 12, "Google Cloud Spanner", 6, "Snowflake", 9, "Amazon Redshift", 8,
+      "Databricks SQL", 10, "Trino / Presto", 9, "Amazon Athena", 9, "Cloud Firestore", 11,
+      "Firebase Realtime Database", 3, "Azure Cosmos DB", 10, "Apache Cassandra", 5, "Neo4j", 5, "Prometheus", 12,
+      "Alertmanager", 6, "InfluxDB", 7, "Pinecone", 9, "Qdrant", 9, "Milvus", 8, "Weaviate", 8, "Chroma", 9,
+      "Algolia", 12, "Meilisearch", 10, "Typesense", 11, "Azure AI Search", 11, "SSH", 13, "Logs", 9,
+      "SSH log files", 3, "Kubernetes", 13, "GCP", 9, "AWS", 5, "Azure", 16, "Cloudflare", 21,
+      "S3 object storage", 12, "HTTP API", 5, "GCP Cloud Logging", 5, "AWS CloudWatch", 6, "Azure Monitor Logs", 5,
+      "Loki", 6, "OpenSearch", 5, "Elasticsearch", 5);
 
   /** The names of the connectors that connectors/delivery.json delivers as modules: absent without -Pall-bundled. */
   private static final Set<String> MODULE_DELIVERED_NAMES = Set.of("Apache Cassandra", "Neo4j");
@@ -56,24 +65,102 @@ class BuiltInConnectorCatalogTest {
 
   /** Current default modes for the connection types in the demo world's {@code dev} endpoint. */
   private static final Map<String, Map<String, Mode>> DEV_ENDPOINT = Map.of(
-      "postgres", Map.of("sql_list_schemas", Mode.READ_ONLY, "sql_describe_table", Mode.READ_ONLY,
-          "sql_query", Mode.READ_ONLY, "sql_execute", Mode.APPROVAL),
-      "mongodb", Map.of("mongo_find", Mode.READ_ONLY, "mongo_aggregate", Mode.READ_ONLY,
-          "mongo_update", Mode.APPROVAL, "mongo_update_many", Mode.APPROVAL),
-      "redis", Map.of("redis_get", Mode.READ_ONLY, "redis_scan", Mode.READ_ONLY,
-          "redis_set", Mode.APPROVAL, "redis_hset", Mode.APPROVAL, "redis_lpush", Mode.APPROVAL,
-          "redis_rpush", Mode.APPROVAL, "redis_sadd", Mode.APPROVAL, "redis_zadd", Mode.APPROVAL),
-      "ssh", Map.of("ssh_run", Mode.READ_ONLY, "ssh_exec", Mode.APPROVAL),
-      "logs", Map.of("logs_search", Mode.READ_ONLY, "logs_tail", Mode.READ_ONLY),
-      "kubernetes", Map.of("k8s_get", Mode.READ_ONLY, "k8s_logs", Mode.READ_ONLY, "k8s_rollout_restart", Mode.APPROVAL,
-          "k8s_apply", Mode.APPROVAL),
+      "postgres", Map.ofEntries(
+          Map.entry("sql_list_schemas", Mode.READ_ONLY),
+          Map.entry("sql_describe_table", Mode.READ_ONLY),
+          Map.entry("sql_query", Mode.READ_ONLY),
+          Map.entry("sql_execute", Mode.APPROVAL),
+          Map.entry("sql_explain", Mode.READ_ONLY),
+          Map.entry("sql_list_objects", Mode.READ_ONLY),
+          Map.entry("sql_describe_object", Mode.READ_ONLY),
+          Map.entry("sql_activity", Mode.READ_ONLY),
+          Map.entry("sql_top_queries", Mode.READ_ONLY),
+          Map.entry("sql_cancel_query", Mode.APPROVAL)),
+      "mongodb", Map.ofEntries(
+          Map.entry("mongo_find", Mode.READ_ONLY),
+          Map.entry("mongo_aggregate", Mode.READ_ONLY),
+          Map.entry("mongo_count", Mode.READ_ONLY),
+          Map.entry("mongo_explain", Mode.READ_ONLY),
+          Map.entry("mongo_insert", Mode.APPROVAL),
+          Map.entry("mongo_update", Mode.APPROVAL),
+          Map.entry("mongo_update_many", Mode.APPROVAL),
+          Map.entry("mongo_delete", Mode.APPROVAL),
+          Map.entry("mongo_delete_many", Mode.APPROVAL),
+          Map.entry("mongo_create_index", Mode.APPROVAL),
+          Map.entry("mongo_drop_index", Mode.APPROVAL),
+          Map.entry("mongo_drop_collection", Mode.APPROVAL),
+          Map.entry("mongo_collection_stats", Mode.READ_ONLY),
+          Map.entry("mongo_database_stats", Mode.READ_ONLY),
+          Map.entry("mongo_create_collection", Mode.APPROVAL),
+          Map.entry("mongo_rename_collection", Mode.APPROVAL)),
+      "redis", Map.ofEntries(
+          Map.entry("redis_get", Mode.READ_ONLY),
+          Map.entry("redis_scan", Mode.READ_ONLY),
+          Map.entry("redis_info", Mode.READ_ONLY),
+          Map.entry("redis_set", Mode.APPROVAL),
+          Map.entry("redis_hset", Mode.APPROVAL),
+          Map.entry("redis_lpush", Mode.APPROVAL),
+          Map.entry("redis_rpush", Mode.APPROVAL),
+          Map.entry("redis_sadd", Mode.APPROVAL),
+          Map.entry("redis_zadd", Mode.APPROVAL),
+          Map.entry("redis_del", Mode.APPROVAL),
+          Map.entry("redis_expire", Mode.APPROVAL),
+          Map.entry("redis_hdel", Mode.APPROVAL),
+          Map.entry("redis_srem", Mode.APPROVAL),
+          Map.entry("redis_zrem", Mode.APPROVAL),
+          Map.entry("redis_lpop", Mode.APPROVAL),
+          Map.entry("redis_rpop", Mode.APPROVAL),
+          Map.entry("redis_incrby", Mode.APPROVAL),
+          Map.entry("redis_publish", Mode.APPROVAL),
+          Map.entry("redis_xadd", Mode.APPROVAL),
+          Map.entry("redis_json_get", Mode.READ_ONLY),
+          Map.entry("redis_search_info", Mode.READ_ONLY),
+          Map.entry("redis_search", Mode.READ_ONLY),
+          Map.entry("redis_stream_groups", Mode.READ_ONLY),
+          Map.entry("redis_stream_pending", Mode.READ_ONLY),
+          Map.entry("redis_rename", Mode.APPROVAL)),
+      "ssh", Map.ofEntries(
+          Map.entry("ssh_run", Mode.READ_ONLY),
+          Map.entry("ssh_exec", Mode.APPROVAL),
+          Map.entry("ssh_docker_ps", Mode.READ_ONLY),
+          Map.entry("ssh_docker_logs", Mode.READ_ONLY),
+          Map.entry("ssh_docker_inspect", Mode.READ_ONLY),
+          Map.entry("ssh_docker_action", Mode.APPROVAL),
+          Map.entry("ssh_list_dir", Mode.READ_ONLY),
+          Map.entry("ssh_read_file", Mode.APPROVAL),
+          Map.entry("ssh_write_file", Mode.APPROVAL),
+          Map.entry("ssh_host_status", Mode.READ_ONLY),
+          Map.entry("ssh_systemd_status", Mode.READ_ONLY),
+          Map.entry("ssh_systemd_journal", Mode.APPROVAL),
+          Map.entry("ssh_systemd_restart", Mode.APPROVAL)),
+      "logs", Map.ofEntries(
+          Map.entry("logs_search", Mode.READ_ONLY),
+          Map.entry("logs_tail", Mode.READ_ONLY),
+          Map.entry("logs_fields", Mode.READ_ONLY),
+          Map.entry("logs_field_values", Mode.READ_ONLY),
+          Map.entry("logs_context", Mode.READ_ONLY),
+          Map.entry("logs_patterns", Mode.READ_ONLY)),
+      "kubernetes", Map.ofEntries(
+          Map.entry("k8s_get", Mode.READ_ONLY),
+          Map.entry("k8s_logs", Mode.READ_ONLY),
+          Map.entry("k8s_top", Mode.READ_ONLY),
+          Map.entry("k8s_rollout_history", Mode.READ_ONLY),
+          Map.entry("k8s_rollout_restart", Mode.APPROVAL),
+          Map.entry("k8s_rollout_undo", Mode.APPROVAL),
+          Map.entry("k8s_scale", Mode.APPROVAL),
+          Map.entry("k8s_apply", Mode.APPROVAL),
+          Map.entry("k8s_delete", Mode.APPROVAL),
+          Map.entry("k8s_exec", Mode.APPROVAL),
+          Map.entry("k8s_api_resources", Mode.READ_ONLY),
+          Map.entry("k8s_patch", Mode.APPROVAL),
+          Map.entry("k8s_job_from_cronjob", Mode.APPROVAL)),
       "aws", Map.of("aws_describe", Mode.READ_ONLY, "aws_metrics", Mode.READ_ONLY, "aws_api_read", Mode.READ_ONLY,
-          "aws_api_change", Mode.APPROVAL),
+          "aws_api_change", Mode.APPROVAL, "aws_lambda_invoke", Mode.APPROVAL),
       "http", Map.of("http_get", Mode.OFF, "http_request", Mode.APPROVAL));
 
   /** Names a tool of each built-in family must start with; reserved for them against plugins and MCP servers. */
   private static final Map<String, String> TOOL_PREFIX = orderedMap("postgres", "sql_", "mysql", "sql_", "oracle", "sql_", "sqlserver", "sql_", "sqlite", "sql_",
-      "mongodb", "mongo_", "redis", "redis_", "dynamodb", "dynamodb_", "bigquery", "bigquery_", "spanner", "spanner_", "snowflake", "snowflake_", "redshift", "redshift_", "databricks", "databricks_", "trino", "trino_", "athena", "athena_", "firestore", "firestore_", "firebase-rtdb", "rtdb_", "cosmosdb", "cosmosdb_", "cassandra", "cassandra_", "neo4j", "neo4j_", "prometheus", "prometheus_", "influxdb", "influxdb_", "pinecone", "vector_", "qdrant", "vector_", "milvus", "vector_", "weaviate", "vector_", "chroma", "vector_", "algolia", "search_", "meilisearch", "search_", "typesense", "search_", "azure-ai-search", "search_", "ssh", "ssh_", "ssh-logs", "ssh_logs_", "logs", "logs_",
+      "mongodb", "mongo_", "redis", "redis_", "dynamodb", "dynamodb_", "bigquery", "bigquery_", "spanner", "spanner_", "snowflake", "snowflake_", "redshift", "redshift_", "databricks", "databricks_", "trino", "trino_", "athena", "athena_", "firestore", "firestore_", "firebase-rtdb", "rtdb_", "cosmosdb", "cosmosdb_", "cassandra", "cassandra_", "neo4j", "neo4j_", "prometheus", "prometheus_", "alertmanager", "alertmanager_", "influxdb", "influxdb_", "pinecone", "vector_", "qdrant", "vector_", "milvus", "vector_", "weaviate", "vector_", "chroma", "vector_", "algolia", "search_", "meilisearch", "search_", "typesense", "search_", "azure-ai-search", "search_", "ssh", "ssh_", "ssh-logs", "ssh_logs_", "logs", "logs_",
       "kubernetes", "k8s_", "gcp", "gcp_", "aws", "aws_", "azure", "azure_", "cloudflare", "cloudflare_", "s3", "s3_", "http", "http_",
       "gcp-logging", "gcp_logging_", "cloudwatch", "cloudwatch_logs_", "azure-monitor", "azure_logs_", "loki", "loki_", "opensearch", "opensearch_",
       "elasticsearch", "elasticsearch_");
@@ -171,14 +258,16 @@ class BuiltInConnectorCatalogTest {
 
   @Test
   void devEndpointUsesTheCurrentDefaultModes() {
-    // The demo endpoint has 32 tools, 17 read only · 14 approval · 1 off. Defaults of its 8 connection types (none
-    // Off), then the Setup change of 10:40 (http_get on billing-api: Read only → Off), plus the core tools
-    // list_connections and describe_connection, both Read only.
+    // Apply the billing-api override to the defaults of the eight connections, then count both core discovery tools.
     Map<Mode, Integer> modes = new EnumMap<>(Mode.class);
     DEV_ENDPOINT.forEach((type, expected) -> {
-      Map<String, Mode> defaults = byId.get(type).tools().stream()
-          // The demo uses Loki: OpenSearch-only tools do not belong to that connection's catalog.
-          .filter(tool -> !type.equals("logs") || tool.name().startsWith("logs_"))
+      Connector connector = connectors.stream().filter(c -> c.manifest().id().equals(type)).findFirst().orElseThrow();
+      ObjectNode settings = JsonNodeFactory.instance.objectNode();
+      if (type.equals("logs")) {
+        settings.put("backend", "loki");
+      }
+      ConnectionConfig config = new ConnectionConfig(type, type, type, Env.DEV, 1, settings, Set.of(), null);
+      Map<String, Mode> defaults = connector.previewTools(config).stream()
           .collect(Collectors.toMap(ToolDefinition::name, ToolDefinition::defaultMode));
       assertThat(defaults.keySet()).as(type).containsExactlyInAnyOrderElementsOf(expected.keySet());
       expected.forEach((tool, mode) -> {
@@ -194,7 +283,7 @@ class BuiltInConnectorCatalogTest {
     modes.merge(Mode.READ_ONLY, 2, Integer::sum);
 
     assertThat(modes).containsExactlyInAnyOrderEntriesOf(
-        Map.of(Mode.READ_ONLY, 17, Mode.APPROVAL, 14, Mode.OFF, 1));
+        Map.of(Mode.READ_ONLY, 45, Mode.APPROVAL, 46, Mode.OFF, 1));
   }
 
   @Test
@@ -215,10 +304,32 @@ class BuiltInConnectorCatalogTest {
         }
       }
     }
-    // 168 with every connector; the tools of a module-delivered one are its own (no shared family).
+    // 338 with every connector; the tools of a module-delivered one are its own (no shared family).
     int absent = ConnectorDelivery.inProcess() ? 0
         : MODULE_DELIVERED_NAMES.stream().mapToInt(TOOLS_PER_CONNECTOR::get).sum();
-    assertThat(seen).hasSize(168 - absent);
+    assertThat(seen).hasSize(338 - absent);
+  }
+
+  @Test
+  void sensitiveMutationsRequireHumanApprovalOnEveryOfferingManifest() {
+    Set<String> expected = Set.of("athena_job_cancel", "azure_appconfig_change", "azure_queue_send",
+        "azure_servicebus_send", "azure_table_change", "bigquery_job_cancel", "cloudflare_queue_send",
+        "cosmosdb_create_container", "cosmosdb_delete_container", "databricks_job_cancel", "databricks_warehouse_action",
+        "dynamodb_create_table", "dynamodb_delete_table", "dynamodb_update_ttl", "firestore_create_index",
+        "firestore_delete_index", "gcp_invoke", "gcp_storage_change", "influxdb_create_database", "influxdb_delete",
+        "k8s_job_from_cronjob", "k8s_patch", "mongo_create_collection", "mongo_rename_collection", "redis_rename",
+        "redshift_job_cancel", "search_change_shared_relevance", "search_update_relevance", "snowflake_job_cancel", "spanner_batch_dml", "sql_cancel_query",
+        "ssh_systemd_restart", "trino_job_cancel", "vector_update_metadata");
+    Set<String> seen = new java.util.HashSet<>();
+    for (ConnectorManifest manifest : byId.values()) {
+      for (ToolDefinition tool : manifest.tools()) {
+        if (expected.contains(tool.name())) {
+          assertThat(tool.requiresHumanApproval()).as("%s/%s", manifest.id(), tool.name()).isTrue();
+          seen.add(tool.name());
+        }
+      }
+    }
+    assertThat(seen).isNotEmpty().isEqualTo(expected);
   }
 
   @Test
@@ -245,6 +356,26 @@ class BuiltInConnectorCatalogTest {
         assertThat(input.path("additionalProperties").asBoolean(true)).as(name + " closed input").isFalse();
         assertThat(input.at("/properties/connection")).as(name + " connection placeholder")
             .isEqualTo(JsonNodeFactory.instance.objectNode().put("type", "string"));
+      }
+    }
+  }
+
+  /**
+   * The core shows an agent's {@code note} to the approver as unverified, but only a tool whose input schema declares
+   * it can receive one: every tool that may wait for approval declares it, and says that it is unverified.
+   */
+  @Test
+  void everyToolThatMayWaitForApprovalTakesANote() {
+    for (ConnectorManifest m : byId.values()) {
+      for (ToolDefinition t : m.tools()) {
+        if (!t.mutating()) {
+          continue;
+        }
+        JsonNode note = t.inputSchema().at("/properties/note");
+        assertThat(note.path("type").asString()).as(m.id() + " " + t.name()).isEqualTo("string");
+        assertThat(note.path("maxLength").asInt()).as(m.id() + " " + t.name()).isEqualTo(500);
+        assertThat(note.path("description").asString()).as(m.id() + " " + t.name())
+            .endsWith("Shown to the approver as unverified.");
       }
     }
   }

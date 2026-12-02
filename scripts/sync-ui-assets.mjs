@@ -20,7 +20,11 @@ function entries() {
   const integrations = readdirSync(join(ASSETS, 'integrations'))
     .filter((f) => f.endsWith('.svg') || f.endsWith('.png') || f.endsWith('.md'))
     .map((f) => [join('integrations', f), join('integrations', f)]);
-  return [...fonts, ...integrations, ['theme-boot.js', 'theme-boot.js'], ['logo-mark.svg', 'logo-mark.svg']];
+  // The OpenSSF Best Practices artwork of the Overview map's seal, with its notice and the artwork's license.
+  const openssf = readdirSync(join(ASSETS, 'openssf'))
+    .filter((f) => f.endsWith('.svg') || f.endsWith('.md') || f.endsWith('.txt'))
+    .map((f) => [join('openssf', f), join('openssf', f)]);
+  return [...fonts, ...integrations, ...openssf, ['theme-boot.js', 'theme-boot.js'], ['logo-mark.svg', 'logo-mark.svg']];
 }
 
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');

@@ -1,0 +1,108 @@
+@if (!companies().length) {
+<section class="gw-stage" id="enterprise-onboarding" aria-labelledby="tm-first-title">
+  <div class="gw-grid gw-grid--2">
+    <div class="gw-stack">
+      <span class="gw-icon-tile gw-icon-tile--brand gw-icon-tile--lg" aria-hidden="true"><svg class="gw-icon gw-icon--lg" lucideIcon="building-2"></svg></span>
+      <div class="gw-stack gw-stack--sm">
+        <h2 class="gw-text-h1" id="tm-first-title">Share endpoints with your team</h2>
+        <p class="gw-text-body gw-fg-secondary">Choose which teams or people can use each endpoint. Review requests here and revoke access from the share.</p>
+      </div>
+      <div><button class="gw-btn gw-btn--primary" type="button" #firstCreate (click)="create.emit(firstCreate)"><svg class="gw-icon" lucideIcon="plus"></svg> {{ canCreateCompany() ? 'Create company' : 'Create group' }}</button></div>
+      <p class="gw-text-small gw-fg-secondary"><svg class="gw-icon gw-icon--sm" lucideIcon="key-round" aria-hidden="true"></svg> Service credentials stay on authorized hosts. GateRook servers never store them.</p>
+    </div>
+    <figure class="gw-card" aria-labelledby="enterprise-example-title">
+      <figcaption class="gw-card__header">
+        <div class="gw-card__heading">
+          <h3 class="gw-card__title" id="enterprise-example-title">Example request</h3>
+          <p class="gw-card__description">“What’s the status of order 48213?”</p>
+        </div>
+      </figcaption>
+      <div class="gw-card__body">
+        <ol class="gw-stepper gw-stepper--vertical" aria-label="How the example request travels">
+          <li class="gw-stepper__step">
+            <span class="gw-stepper__marker" aria-hidden="true"><svg class="gw-icon gw-icon--sm" lucideIcon="laptop"></svg></span>
+            <strong class="gw-stepper__label">Client</strong>
+            <p class="gw-stepper__description">A teammate’s AI app sends an encrypted peer-to-peer request.</p>
+          </li>
+          <li class="gw-stepper__step">
+            <span class="gw-stepper__marker" aria-hidden="true"><svg class="gw-icon gw-icon--sm" lucideIcon="shield-check"></svg></span>
+            <strong class="gw-stepper__label">Authorized host</strong>
+            <p class="gw-stepper__description">GateRook checks access and runs <code class="gw-code">sql_query</code> using its local connection.</p>
+          </li>
+          <li class="gw-stepper__step">
+            <span class="gw-stepper__marker" aria-hidden="true"><svg class="gw-icon gw-icon--sm" lucideIcon="database"></svg></span>
+            <strong class="gw-stepper__label">Connected service</strong>
+            <p class="gw-stepper__description">PostgreSQL returns the order status through the host.</p>
+          </li>
+        </ol>
+      </div>
+    </figure>
+  </div>
+</section>
+} @else {
+<section class="gw-section" aria-labelledby="enterprise-companies-title">
+  <header class="gw-section__header"><h2 class="gw-section__title" id="enterprise-companies-title">Your companies</h2></header>
+  <ul class="gw-grid gw-grid--2" role="list" aria-label="Your companies">
+    @for (card of cards(); track card.org.id) {
+      <li class="gw-card">
+        <header class="gw-card__header">
+          <div class="gw-card__heading">
+            <h3 class="gw-card__title"><span class="gw-icon-tile gw-icon-tile--sm gw-icon-tile--brand"><svg lucideIcon="building-2" class="gw-icon gw-icon--sm"></svg></span><a class="gw-truncate" [id]="'enterprise-company-' + card.org.id" [routerLink]="['/companies', card.org.id, 'people']">{{ card.org.name }}</a></h3>
+            <p class="gw-card__description gw-truncate" [attr.title]="card.tenants">{{ card.identity }}</p>
+          </div>
+          @if (card.waiting) {<button type="button" class="gw-badge gw-badge--warning" (click)="review.emit()" [attr.aria-label]="'Review ' + card.waiting + ' pending ' + (card.waiting === 1 ? 'decision' : 'decisions') + ' for ' + card.org.name"><svg lucideIcon="user-round-check" class="gw-icon gw-badge__icon"></svg>{{ card.waiting }} waiting</button>}
+        </header>
+        <div class="gw-card__body">
+          <dl class="gw-kv gw-kv--grid">
+            <div class="gw-kv__row"><dt class="gw-kv__key">People</dt><dd class="gw-kv__value">{{ card.org.members.length }} {{ card.org.members.length === 1 ? 'member' : 'members' }}@if (card.invites) {<p class="gw-text-caption gw-fg-secondary">{{ card.invites }} invited</p>}</dd></div>
+            <div class="gw-kv__row"><dt class="gw-kv__key">Teams</dt><dd class="gw-kv__value">{{ card.org.teams.length }}</dd></div>
+            <div class="gw-kv__row"><dt class="gw-kv__key">{{ card.admin ? 'Shares' : 'Visible shares' }}</dt><dd class="gw-kv__value">{{ card.complete ? card.shares : 'Unavailable' }}</dd></div>
+            <div class="gw-kv__row"><dt class="gw-kv__key">{{ card.admin ? 'Assigned hosts' : 'Hosts on visible endpoints' }}</dt><dd class="gw-kv__value">{{ card.complete ? card.hosts : 'Unavailable' }}</dd></div>
+          </dl>
+        </div>
+        <footer class="gw-card__footer gw-toolbar">
+          <a class="gw-btn gw-btn--sm" [routerLink]="['/companies', card.org.id, 'shares']"
+            [queryParams]="card.complete && !card.shares && card.admin ? { share: '1' } : {}"><svg lucideIcon="share-2" class="gw-icon gw-icon--sm"></svg>{{ card.complete && !card.shares && card.admin ? 'Share an endpoint' : 'Sharing' }}</a>
+          <a class="gw-btn gw-btn--ghost gw-btn--sm" [routerLink]="['/companies', card.org.id, 'people']"><svg lucideIcon="users-round" class="gw-icon gw-icon--sm"></svg>People</a>
+          <a class="gw-btn gw-btn--ghost gw-btn--sm" [routerLink]="['/companies', card.org.id, 'settings']"><svg lucideIcon="settings-2" class="gw-icon gw-icon--sm"></svg>Settings</a>
+        </footer>
+      </li>
+    }
+  </ul>
+</section>
+<section class="gw-stage gw-how-it-works" id="enterprise-sharing-guide" aria-labelledby="enterprise-sharing-title">
+  <div class="gw-how-it-works__body">
+    <div class="gw-how-it-works__header">
+      <div class="gw-card__heading">
+        <h2 class="gw-card__title" id="enterprise-sharing-title">Peer-to-peer endpoint sharing</h2>
+        <p class="gw-card__description">GateRook helps devices find each other. Its servers never store your service credentials.</p>
+      </div>
+      <button class="gw-btn gw-btn--ghost gw-btn--sm gw-btn--icon gw-how-it-works__toggle" type="button" (click)="guideOpen.set(!guideOpen())" [attr.aria-expanded]="guideOpen()" aria-controls="enterprise-sharing-path" aria-labelledby="enterprise-sharing-title">
+        <svg class="gw-icon gw-how-it-works__toggle-icon gw-how-it-works__toggle-icon--collapse" lucideIcon="chevron-up"></svg>
+        <svg class="gw-icon gw-how-it-works__toggle-icon gw-how-it-works__toggle-icon--expand" lucideIcon="chevron-down"></svg>
+      </button>
+    </div>
+    <div class="gw-how-it-works__panel" id="enterprise-sharing-path" [hidden]="!guideOpen()">
+      <ol class="gw-how-it-works__steps" aria-label="How a shared tool call works">
+        <li class="gw-how-it-works__step">
+          <span class="gw-icon-tile gw-icon-tile--raised gw-how-it-works__icon"><svg class="gw-icon" lucideIcon="laptop"></svg></span>
+          <span class="gw-how-it-works__arrow gw-fg-muted" aria-hidden="true"><svg class="gw-icon gw-icon--sm" lucideIcon="chevron-right"></svg></span>
+          <p class="gw-how-it-works__title gw-text-h3">Client</p>
+          <p class="gw-how-it-works__text gw-text-small gw-fg-secondary">A teammate calls a shared tool from their AI app.</p>
+        </li>
+        <li class="gw-how-it-works__step">
+          <span class="gw-icon-tile gw-icon-tile--brand gw-how-it-works__icon"><svg class="gw-icon" lucideIcon="shield-check"></svg></span>
+          <span class="gw-how-it-works__arrow gw-fg-muted" aria-hidden="true"><svg class="gw-icon gw-icon--sm" lucideIcon="chevron-right"></svg></span>
+          <p class="gw-how-it-works__title gw-text-h3">Authorized host</p>
+          <p class="gw-how-it-works__text gw-text-small gw-fg-secondary">The host receives the call over an encrypted peer connection and checks its permissions.</p>
+        </li>
+        <li class="gw-how-it-works__step">
+          <span class="gw-icon-tile gw-icon-tile--raised gw-how-it-works__icon"><svg class="gw-icon" lucideIcon="database"></svg></span>
+          <p class="gw-how-it-works__title gw-text-h3">Connected service</p>
+          <p class="gw-how-it-works__text gw-text-small gw-fg-secondary">The host uses the service credentials and sends the result back to the client.</p>
+        </li>
+      </ol>
+    </div>
+  </div>
+</section>
+}

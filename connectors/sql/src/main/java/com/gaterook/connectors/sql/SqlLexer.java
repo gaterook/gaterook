@@ -145,7 +145,7 @@ final class SqlLexer {
 
   static Scan scan(String sql, SqlSyntax syntax) {
     return switch (syntax) {
-      case MYSQL -> scanMySql(sql);
+      case MYSQL -> scanBackslashSql(sql, false);
       case POSTGRES -> scanPostgres(sql);
       case ORACLE -> scanOracle(sql);
       case SQLSERVER -> scanSqlServer(sql);
@@ -350,7 +350,8 @@ final class SqlLexer {
 
   // ── MySQL and MariaDB ───────────────────────────────────────────────────────────────────────────────────────
 
-  private static Scan scanMySql(String sql) {
+  /** Shared backslash-quoted string rules. ClickHouse also quotes names with double quotes and accepts heredocs. */
+  static Scan scanBackslashSql(String sql, boolean clickHouse) {
     List<Segment> out = new ArrayList<>();
     int n = sql.length();
     int code = 0;
@@ -362,15 +363,21 @@ final class SqlLexer {
       Kind kind = null;
       if (c == '\'' || c == '"') {
         end = quoted(sql, i, c, true);
+        kind = clickHouse && c == '"' ? Kind.QUOTED_IDENTIFIER : Kind.STRING;
+      } else if (clickHouse && c == '$' && dollarTag(sql, i) > i) {
+        int start = dollarTag(sql, i);
+        int close = sql.indexOf(sql.substring(i, start), start);
+        end = close < 0 ? -1 : close + start - i;
         kind = Kind.STRING;
       } else if (c == '`') {
-        end = quoted(sql, i, '`', false);
+        end = quoted(sql, i, '`', clickHouse);
         kind = Kind.QUOTED_IDENTIFIER;
       } else if (c == '#') {
         end = lineEnd(sql, i);
         kind = Kind.COMMENT;
-      } else if (c == '-' && i + 1 < n && sql.charAt(i + 1) == '-' && (i + 2 == n || sql.charAt(i + 2) <= ' ')) {
-        // "--" starts a comment only before white space or a control character ("--1" is minus minus one).
+      } else if (c == '-' && i + 1 < n && sql.charAt(i + 1) == '-'
+          && (clickHouse || i + 2 == n || sql.charAt(i + 2) <= ' ')) {
+        // On MySQL, "--" starts a comment only before white space or a control character ("--1" is minus minus one).
         end = lineEnd(sql, i);
         kind = Kind.COMMENT;
       } else if (c == '/' && i + 1 < n && sql.charAt(i + 1) == '*') {

@@ -217,6 +217,21 @@ final class BigQueryApi {
         : String.format(Locale.US, "%.1f MiB", bytes / (double) (1L << 20));
   }
 
+  /** A size in the unit that reads best: {@code 512 bytes}, {@code 2.0 KiB} … {@code 3.5 TiB}. */
+  static String size(long bytes) {
+    if (bytes < 1024) {
+      return String.format(Locale.US, "%,d %s", bytes, bytes == 1 ? "byte" : "bytes");
+    }
+    String[] units = {"KiB", "MiB", "GiB", "TiB", "PiB"};
+    double value = bytes;
+    int unit = -1;
+    while (value >= 1024 && unit < units.length - 1) {
+      value /= 1024;
+      unit++;
+    }
+    return String.format(Locale.US, "%.1f %s", value, units[unit]);
+  }
+
   private static byte[] read(InputStream in, String what) throws IOException, ConnectorException {
     ByteArrayOutputStream out = new ByteArrayOutputStream(8192);
     byte[] buf = new byte[16384];

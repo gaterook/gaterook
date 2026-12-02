@@ -70,14 +70,15 @@ class PlanTest {
   // ── Tools ─────────────────────────────────────────────────────────────────────────────────────────────────
 
   @Test
-  void publishesNineReadToolsThatStayReadOnlyOnEveryEnvironment() {
+  void publishesReadToolsThatStayReadOnlyOnEveryEnvironment() {
     assertThat(CONNECTOR.manifest().id()).isEqualTo("prometheus");
     assertThat(CONNECTOR.manifest().name()).isEqualTo("Prometheus");
     assertThat(CONNECTOR.manifest().group()).isEqualTo("Databases");
     assertThat(CONNECTOR.manifest().icon()).isEqualTo("activity");
     assertThat(CONNECTOR.manifest().tools()).extracting(ToolDefinition::name).containsExactly("prometheus_query",
         "prometheus_query_range", "prometheus_series", "prometheus_labels", "prometheus_label_values",
-        "prometheus_metadata", "prometheus_targets", "prometheus_rules", "prometheus_alerts");
+        "prometheus_metadata", "prometheus_targets", "prometheus_rules", "prometheus_alerts", "prometheus_tsdb_status",
+        "prometheus_status", "prometheus_exemplars");
     for (ToolDefinition t : CONNECTOR.manifest().tools()) {
       assertThat(t.nature()).as(t.name()).isEqualTo(ToolDefinition.Nature.READ);
       assertThat(t.mutating()).as(t.name()).isFalse();

@@ -51,9 +51,13 @@ export function validateResetPaths(paths: ResetPaths): void {
 
 export function hasPendingReset(home: string): boolean { return existsSync(join(home, MARKER)); }
 
+export function checkResetConfirmation(confirmation: unknown): void {
+  if (confirmation !== 'RESET') throw new Error('Type RESET to confirm deleting all GateRook data.');
+}
+
 /** Validate in main too: a renderer cannot bypass the confirmation or select a deletion target. */
 export function requestApplicationReset(paths: ResetPaths, confirmation: unknown, corePid: number | null): void {
-  if (confirmation !== 'RESET') throw new Error('Type RESET to confirm deleting all GateRook data.');
+  checkResetConfirmation(confirmation);
   validateResetPaths(paths);
   const pending: PendingReset = { version: 1, corePid };
   writeFileAtomic(join(paths.home, MARKER), JSON.stringify(pending) + '\n');

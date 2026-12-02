@@ -45,8 +45,8 @@ class AwsConnectorTest {
     assertThat(m.name()).isEqualTo("AWS");
     assertThat(m.group()).isEqualTo("Cloud");
     assertThat(m.icon()).isEqualTo("cloud");
-    assertThat(m.description()).isEqualTo("Resources, statuses, metrics and any AWS API, with AssumeRole. Changes "
-        + "wait for approval.");
+    assertThat(m.description()).isEqualTo("Resources, statuses, metrics, any AWS API and Lambda invocations, with "
+        + "AssumeRole. Changes wait for approval.");
     assertThat(m.access().hosts()).contains("*.amazonaws.com", "*.amazonaws.com.cn", "*.api.aws");
     assertThat(m.configSchema().path("type").asString()).isEqualTo("object");
     assertThat(m.policySchema().path("x-policy-section").asString()).isEqualTo("cloud");
@@ -57,7 +57,7 @@ class AwsConnectorTest {
   void publishesTheToolsOfTheKit() {
     List<ToolDefinition> all = connector.manifest().tools();
     assertThat(all).extracting(ToolDefinition::name).containsExactly("aws_describe", "aws_metrics", "aws_api_read",
-        "aws_api_change");
+        "aws_api_change", "aws_lambda_invoke");
     List<ToolDefinition> tools = all.subList(0, 3);
 
     for (ToolDefinition t : tools) {
@@ -89,6 +89,36 @@ class AwsConnectorTest {
     assertThat(change.annotations().destructiveHint()).isTrue();
     assertThat(change.inputSchema().at("/properties/cursor").isMissingNode()).isTrue();
     assertThat(change.description()).startsWith("Call an AWS API operation that changes something");
+  }
+
+  @Test
+  void aLambdaInvocationIsADestructiveOpenWorldChangeThatAlwaysWaitsForAPerson() {
+    ToolDefinition invoke = connector.manifest().tools().get(4);
+
+    assertThat(invoke.name()).isEqualTo("aws_lambda_invoke").matches("^[a-z][a-z0-9_]{0,63}$").startsWith("aws_");
+    assertThat(invoke.title()).isEqualTo("Invoke a Lambda function (needs approval)").isNotEqualTo(invoke.name());
+    assertThat(invoke.description()).startsWith("Invoke a Lambda function once, after a person approves it");
+    assertThat(invoke.nature()).isEqualTo(Nature.MUTATION);
+    assertThat(invoke.defaultMode()).isEqualTo(Mode.APPROVAL);
+    assertThat(invoke.prodDefaultMode()).isEqualTo(Mode.APPROVAL);
+    assertThat(invoke.outputSchema()).isNull();
+    assertThat(invoke.annotations()).isEqualTo(new ToolDefinition.Annotations(false, true, false, true));
+    assertThat(invoke.readOnlyModeAllowed()).isFalse();
+    assertThat(invoke.risk()).isEqualTo(connector.manifest().tools().get(3).risk());
+
+    JsonNode schema = invoke.inputSchema();
+    assertThat(schema.path("$schema").asString()).isEqualTo("https://json-schema.org/draft/2020-12/schema");
+    assertThat(schema.path("type").asString()).isEqualTo("object");
+    assertThat(schema.path("additionalProperties").asBoolean(true)).isFalse();
+    assertThat(schema.has("oneOf") || schema.has("anyOf")).isFalse();
+    assertThat(schema.at("/properties/connection").toString()).isEqualTo("{\"type\":\"string\"}");
+    assertThat(schema.at("/properties/note").toString()).isEqualTo("{\"type\":\"string\",\"maxLength\":500,"
+        + "\"description\":\"Why you need this change. Shown to the approver as unverified.\"}");
+    assertThat(schema.at("/required").toString()).isEqualTo("[\"connection\",\"function\",\"note\"]");
+    assertThat(schema.path("properties").propertyNames()).containsExactly("connection", "function", "qualifier",
+        "payload", "invocationType", "logTail", "region", "note");
+    assertThat(schema.at("/properties/payload").has("type")).as("any JSON value").isFalse();
+    assertThat(schema.at("/properties/invocationType/enum").toString()).isEqualTo("[\"RequestResponse\",\"Event\"]");
   }
 
   @Test

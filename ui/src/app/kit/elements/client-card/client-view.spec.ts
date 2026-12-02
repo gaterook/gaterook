@@ -91,6 +91,7 @@ describe('client-card view', () => {
   it('counts bypass tools and does not describe their OAuth grant as read access', () => {
     const tools = { read: 2, approval: 0, bypass: 1, off: 0 };
     expect(toolsCell({ ...dev, tools })).toEqual({ total: '3', modes: '2 read only, 1 bypass' });
+    expect(toolsCell({ ...dev, tools: { read: 2, approval: 0, off: 1, forward: 4 } })).toEqual({ total: '7', modes: '2 read only, 4 forwarded, 1 off' });
     const consent = { ...DEMO_CONSENT, tools };
     expect(consentWants(consent)).toBe('Access to');
     expect(consentTools(consent)).toBe('2 read only, 1 bypass approval');
@@ -214,6 +215,11 @@ describe('client-card view', () => {
 
   it('names the restart a client needs', () => {
     expect(restartAlert(DEMO_CLIENTS.codexRestart)).toEqual({ title: 'Restart Codex to load the server', body: 'The config is written. Codex reads it only when it starts.' });
+    // Cursor 3.32 calls itself Grok Build and keeps the same ~/.cursor/mcp.json; its Cloud chats can't reach this computer.
+    expect(restartAlert(DEMO_CLIENTS.cursor)).toEqual({
+      title: 'Turn the server on in Cursor',
+      body: "The config is written. Cursor lists it in Settings › MCP, Grok Build in Customize › MCPs; turn it on there. A chat in the Cloud can't reach GateRook on this computer: in Grok Build, choose a folder on this computer for the chat, then pick this computer under Run on.",
+    });
   });
 
   it('says which extension runs an older bridge, and only an extension', () => {

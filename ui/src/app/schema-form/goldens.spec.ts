@@ -20,7 +20,7 @@ describe('schema-form goldens: every connector form the core serves', () => {
 
   it('covers the connector types of the catalog', () => {
     expect(Object.keys(CONNECTOR_FORMS).sort()).toEqual(
-      ['aws', 'azure', 'azure-monitor', 'cloudflare', 'gcp', 'gcp-logging', 'cloudwatch', 'loki', 'opensearch', 'elasticsearch', 'http', 'kubernetes', 'logs', 'mcp-server', 'cassandra', 'neo4j', 'cosmosdb', 'athena', 'trino', 'databricks', 'redshift', 'influxdb', 'prometheus', 'pinecone', 'qdrant', 'milvus', 'weaviate', 'chroma', 'algolia', 'meilisearch', 'typesense', 'azure-ai-search', 'mongodb', 'mysql', 'oracle', 'sqlserver', 'sqlite', 'dynamodb', 'bigquery', 'spanner', 'snowflake', 'firestore', 'firebase-rtdb', 'postgres', 'redis', 's3', 'ssh', 'ssh-logs'].sort(),
+      ['aws', 'azure', 'azure-monitor', 'cloudflare', 'gcp', 'gcp-logging', 'cloudwatch', 'loki', 'opensearch', 'elasticsearch', 'http', 'kubernetes', 'logs', 'mcp-server', 'cassandra', 'neo4j', 'cosmosdb', 'athena', 'trino', 'databricks', 'redshift', 'influxdb', 'prometheus', 'alertmanager', 'pinecone', 'qdrant', 'milvus', 'weaviate', 'chroma', 'algolia', 'meilisearch', 'typesense', 'azure-ai-search', 'mongodb', 'mysql', 'oracle', 'sqlserver', 'sqlite', 'dynamodb', 'bigquery', 'spanner', 'snowflake', 'firestore', 'firebase-rtdb', 'postgres', 'redis', 's3', 'ssh', 'ssh-logs'].sort(),
     );
   });
 
@@ -48,17 +48,31 @@ describe('schema-form goldens: every connector form the core serves', () => {
 
   it('SQL Server: certificate verification, SQL login and dbo schema are the defaults', () => {
     const g = CONNECTOR_GOLDENS['sqlserver'];
-    expect(g.sections).toEqual(['/connection', '/credentials', '/advanced']);
+    expect(g.sections).toEqual(['/connection', '/credentials', '/sshTunnel', '/advanced']);
     expect(g.defaults).toMatchObject({ connection: { port: 1433, sslMode: 'verify-full' }, advanced: { defaultSchema: 'dbo' } });
     expect(g.fields.find((f) => f.pointer === '/credentials/password')).toMatchObject({ kind: 'secret', secret: 'value' });
   });
 
   it('PostgreSQL: Host · Port · Database share a row, the password is a value secret', () => {
     const g = CONNECTOR_GOLDENS['postgres'];
-    expect(g.sections).toEqual(['/connection', '/credentials', '/advanced']);
+    expect(g.sections).toEqual(['/connection', '/credentials', '/sshTunnel', '/advanced']);
     expect(g.rows['/connection'][0]).toEqual(['/connection/host', '/connection/port', '/connection/database']);
     expect(g.fields.find((f) => f.pointer === '/credentials/password')).toMatchObject({ kind: 'secret', secret: 'value' });
     expect(g.defaults).toMatchObject({ connection: { port: 5432, sslMode: 'auto' } });
+  });
+
+  it('SSH tunnel: the section goes to the core only once its host is filled, then with its sign-in', () => {
+    expect(CONNECTOR_GOLDENS['postgres'].defaults).not.toHaveProperty('sshTunnel');
+    const schema = CONNECTOR_FORMS['postgres'];
+    const form = compileSchema(schema);
+    let model = initialValue(schema);
+    expect(cleanValue(form, model)).not.toHaveProperty('sshTunnel');
+    model = setAt(model, ['sshTunnel', 'host'], 'bastion.example.test');
+    model = setAt(model, ['sshTunnel', 'username'], 'tunnel');
+    expect(cleanValue(form, model)['sshTunnel']).toMatchObject({ host: 'bastion.example.test', port: 22, username: 'tunnel',
+      credentials: { method: 'privateKeyFile' } });
+    const host = form.all.find((n) => n.pointer === '/sshTunnel/host')!;
+    expect(isVisible(host, initialValue(schema))).toBe(true);
   });
 });
 

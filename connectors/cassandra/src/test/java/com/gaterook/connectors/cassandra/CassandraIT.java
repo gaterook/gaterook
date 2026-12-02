@@ -315,6 +315,69 @@ class CassandraIT {
   // ── Listing and describing ──────────────────────────────────────────────────────────────────────────────────
 
   @Test
+  void clusterEstimatesCheckTheTableAndTraceTimingComesOnlyFromThisRead() throws Exception {
+    var cluster = read(CassandraTools.CLUSTER, "{\"table\":\"typed\"}").structuredContent();
+    assertThat(cluster.at("/nodes/0/id").asString()).isNotBlank();
+    assertThat(cluster.at("/coordinatorEstimate/table").asString()).isEqualTo(KS + ".typed");
+    assertThat(cluster.at("/coordinatorEstimate/available").isBoolean()).isTrue();
+    String hidden = "{\"table\":\"system_auth.roles\"}";
+    assertThatThrownBy(() -> connector.execute(call(CassandraTools.CLUSTER, hidden), reader(), secrets(reader()),
+        TestCtx.of())).isInstanceOf(ConnectorException.class);
+    var adminConfig = config(TestServices.value("GW_CASSANDRA_USER"), Env.DEV, null);
+    var tracedRead = call(CassandraTools.QUERY, "{\"statement\":\"SELECT id FROM typed LIMIT 1\",\"trace\":true}");
+    var prepared = connector.prepare(tracedRead, adminConfig, secrets(adminConfig), TestCtx.of()).preview();
+    var trace = connector.execute(tracedRead, adminConfig, secrets(adminConfig), TestCtx.of().approved(prepared.payload()))
+        .structuredContent().path("trace");
+    assertThat(trace.path("recorded").asBoolean()).isTrue();
+    assertThat(trace.has("available")).isTrue();
+    assertThat(trace.toString()).doesNotContain("SELECT", "typed", "session_id", "client", "parameters");
+    assertThatThrownBy(() -> connector.execute(call(CassandraTools.QUERY, """
+        {"statement":"SELECT * FROM typed LIMIT 1","trace":true,"traceId":"other"}
+        """), reader(), secrets(reader()), TestCtx.of())).isInstanceOf(ConnectorException.class);
+  }
+
+  @Test
+  void serverTraceStoresOnlyTheParameterFreeSelect() throws Exception {
+    var cfg = config(TestServices.value("GW_CASSANDRA_USER"), Env.DEV, null);
+    String marker = "parameter-" + java.util.UUID.randomUUID();
+    ObjectNode query = JSON.createObjectNode().put("statement", "SELECT id FROM accounts WHERE id = ?");
+    query.putArray("values").add(marker);
+    var plain = call(CassandraTools.QUERY, query.toString());
+    connector.execute(plain, cfg, secrets(cfg), TestCtx.of());
+    query.put("trace", true);
+    var rejected = call(CassandraTools.QUERY, query.toString());
+    assertThat(connector.prepare(rejected, cfg, secrets(cfg), TestCtx.of()).outcome())
+        .isEqualTo(PreparedAction.Outcome.REJECT);
+    assertThatThrownBy(() -> connector.execute(rejected, cfg, secrets(cfg), TestCtx.of()))
+        .isInstanceOf(ConnectorException.class);
+
+    var earlier = new java.util.HashSet<java.util.UUID>();
+    for (Row row : admin.execute("SELECT session_id FROM system_traces.sessions")) {
+      earlier.add(row.getUuid("session_id"));
+    }
+    String allowed = "SELECT id FROM accounts LIMIT 21983";
+    var traced = call(CassandraTools.QUERY, JSON.createObjectNode().put("statement", allowed).put("trace", true).toString());
+    var review = connector.prepare(traced, cfg, secrets(cfg), TestCtx.of()).preview();
+    connector.execute(traced, cfg, secrets(cfg), TestCtx.of().approved(review.payload()));
+    long deadline = System.nanoTime() + Duration.ofSeconds(12).toNanos();
+    boolean found = false;
+    do {
+      for (Row row : admin.execute("SELECT session_id, parameters FROM system_traces.sessions")) {
+        var parameters = row.getMap("parameters", String.class, String.class);
+        if (parameters != null) {
+          assertThat(parameters.values()).noneMatch(v -> v.contains(marker));
+          if (!earlier.contains(row.getUuid("session_id")) && allowed.equals(parameters.get("query"))) {
+            assertThat(parameters.keySet()).noneMatch(key -> key.startsWith("bound_var_"));
+            found = true;
+          }
+        }
+      }
+      if (!found) Thread.sleep(100);
+    } while (!found && System.nanoTime() < deadline);
+    assertThat(found).as("Cassandra persisted the approved parameter-free trace").isTrue();
+  }
+
+  @Test
   void listsOnlyTheKeyspacesOfTheConnectionAndDescribesTables() throws Exception {
     JsonNode list = read(CassandraTools.LIST_KEYSPACES, "{}").structuredContent();
     assertThat(list.path("keyspaces")).hasSize(1);

@@ -1,0 +1,314 @@
+<header class="gw-page-header">
+  <nav class="gw-breadcrumb gw-page-header__breadcrumb" aria-label="Breadcrumb">
+    <ol>
+      <li><svg lucideIcon="building-2" class="gw-icon"></svg><span>{{ company().name }}</span></li>
+      <li><svg lucideIcon="chevron-right" class="gw-icon"></svg><a [routerLink]="['/companies', company().id, 'shares']" [queryParams]="{selected: shareId(), direction: direction()}">Endpoint sharing</a></li>
+      <li><svg lucideIcon="chevron-right" class="gw-icon"></svg><span aria-current="page">{{ editable() || activeSource() ? 'Manage access' : 'View access' }}</span></li>
+    </ol>
+  </nav>
+  <div class="gw-page-header__row">
+    <div class="gw-page-header__heading">
+      <h1 class="gw-page-header__title" tabindex="-1">{{ title() }}</h1>
+      <div class="gw-page-header__meta">
+        <span [class]="'gw-status gw-status--' + badge().tone"><span class="gw-status__dot" aria-hidden="true"></span><span class="gw-status__label">{{ badge().text }}</span></span>
+        @if (slug(); as endpoint) {<code class="gw-mono">/mcp/{{ endpoint }}</code>}
+      </div>
+    </div>
+    @if (editable() || activeSource()) {
+      <div class="gw-page-header__actions">
+        @if (editable()) {
+          @if (draft() || audienceDraft()) {<button type="button" class="gw-btn" [disabled]="busy() || !!pending()" (click)="cancelDraft()">Cancel</button>}
+          <button type="button" class="gw-btn gw-btn--primary" [disabled]="(!draft() && !audienceValid()) || busy() || pending()" (click)="save()">Save changes</button>
+        }
+        @if (activeSource(); as s) {
+          <div class="gw-menu-host">
+            <button type="button" class="gw-btn gw-btn--icon" aria-label="More sharing actions" aria-haspopup="menu" [gwMenuTrigger]="actions"><svg lucideIcon="ellipsis" class="gw-icon"></svg></button>
+            <div class="gw-menu gw-menu--right" id="share-access-actions" gwMenu #actions="gwMenu" role="menu" aria-label="Sharing actions" hidden>
+              @if (s.state === 'paused') {
+                <button type="button" class="gw-menu__item" role="menuitem" tabindex="-1" [disabled]="busy() || !canResume()" (click)="resumeShare.emit(s)"><svg lucideIcon="play" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Resume sharing</span></button>
+              } @else {
+                <button type="button" class="gw-menu__item" role="menuitem" tabindex="-1" [disabled]="busy()" (click)="pauseShare.emit(s)"><svg lucideIcon="pause" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Pause sharing</span></button>
+              }
+              <button type="button" class="gw-menu__item gw-menu__item--danger" role="menuitem" tabindex="-1" [disabled]="busy()" aria-haspopup="dialog" (click)="stopShare.emit({share: s, event: $event})"><svg lucideIcon="ban" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Stop sharing</span></button>
+            </div>
+          </div>
+        }
+      </div>
+    }
+  </div>
+</header>
+<div class="gw-stack gw-stack--sm">
+  <dl class="gw-kv gw-kv--inline">
+    @if (incoming()) {<div class="gw-kv__row"><dt class="gw-kv__key">Audience</dt><dd class="gw-kv__value">{{ audienceLabel() }}</dd></div>}
+    @if (incoming() && receivedFrom(); as from) {<div class="gw-kv__row"><dt class="gw-kv__key">Shared by</dt><dd class="gw-kv__value">{{ from }}</dd></div>}
+    <div class="gw-kv__row"><dt class="gw-kv__key">Shared services</dt><dd class="gw-kv__value">{{ services()?.join(', ') ?? 'Unavailable on this computer' }}@if (services()?.length === 0) {No services}</dd></div>
+    @if (hosted(); as s) {
+      <div class="gw-kv__row"><dt class="gw-kv__key">Tool access</dt><dd class="gw-kv__value">{{ s.tools }} {{ s.tools === 1 ? 'tool' : 'tools' }}@if (s.bypass) { · {{ s.bypass }} with Bypass}</dd></div>
+      <!-- Services a copy can't take to another computer, which the share leaves out (docs/teams.md §8). -->
+      @if (s.leftOut?.length) {
+        <div class="gw-kv__row" id="access-left-out"><dt class="gw-kv__key">Left out</dt><dd class="gw-kv__value">@for (l of s.leftOut; track l.connection; let last = $last) {<span class="gw-mono">{{ l.connection }}</span>: {{ l.reason }}@if (!last) {<br>}}</dd></div>
+      }
+    }
+  </dl>
+</div>
+@if (toolsEditable() && activeSource() && toolRows().length) {
+  <!-- The owner changes the share's tools here (the owner's request of 2026-11-21): a draft, saved at once when it
+       only narrows, confirmed in the desktop when it shares more. -->
+  <section class="gw-section" aria-labelledby="access-tools-title">
+    <header class="gw-section__header">
+      <h2 class="gw-section__title" id="access-tools-title">Tools <span class="gw-counter">{{ sharedCount() }} of {{ toolRows().length }}<span class="gw-sr-only"> shared</span></span></h2>
+      <p class="gw-section__description">Switch a tool on to share it, and choose the mode its calls run in. When you save, turning a tool off or making it stricter applies at once; anything wider asks you to confirm on this computer.@if (newToolCount(); as added) { {{ added === 1 ? '1 tool added to the endpoint after you shared it is' : added + ' tools added to the endpoint after you shared it are' }} marked New and start off.}</p>
+      <p class="gw-section__description" id="access-tools-modes">Read only: reads run, changes wait for approval. Approval: every call waits. Bypass: nothing waits. A share can only be stricter than the tool is on this computer.</p>
+    </header>
+    <form class="gw-form gw-form--sticky-actions" aria-labelledby="access-tools-title" novalidate (submit)="$event.preventDefault(); saveTools()">
+      <div class="gw-tool-policy-list">
+        @for (g of toolGroups(); track g.connection; let gi = $index) {
+          <section class="gw-card gw-card--flush" [attr.aria-labelledby]="'access-tools-' + gi + '-title'">
+            <header class="gw-card__header">
+              <div class="gw-tool-policy-list__group-heading">
+                @let mark = g.type ? connectorMark(g.type) : null;
+                <span class="gw-icon-tile" [class.gw-icon-tile--mark]="mark" [class.gw-icon-tile--neutral]="!mark">
+                  @if (mark) {<img [src]="mark" alt="">} @else {<svg [lucideIcon]="g.type ? connectorIcon(g.type) : 'database'" class="gw-icon" aria-hidden="true"></svg>}
+                </span>
+                <div class="gw-card__heading">
+                  <h3 class="gw-card__title" [id]="'access-tools-' + gi + '-title'"><span class="gw-mono">{{ g.connection }}</span> <span class="gw-sr-only">environment</span> @if (env(); as e) {<span [class]="'gw-env gw-env--sm gw-env--' + e">{{ e }}</span>}</h3>
+                  <p class="gw-card__description">{{ g.type ? connectorName(g.type) : 'Shared service' }} · {{ g.shared }} of {{ g.rows.length }} {{ g.rows.length === 1 ? 'tool' : 'tools' }} shared@if (g.added) { · {{ g.added }} new}</p>
+                </div>
+              </div>
+            </header>
+            <div class="gw-card__body">
+              <div class="gw-table-wrap" role="region" [attr.aria-labelledby]="'access-tools-' + gi + '-cap'" tabindex="0">
+                <table class="gw-table">
+                  <caption class="gw-sr-only" [id]="'access-tools-' + gi + '-cap'">Tools of {{ g.connection }}</caption>
+                  <thead><tr><th scope="col">Tool</th><th scope="col">Shared</th><th scope="col">Mode</th></tr></thead>
+                  <tbody>
+                    @for (t of g.rows; track t.key; let ti = $index) {
+                      @let id = 'access-tool-' + gi + '-' + ti;
+                      @let shown = shownMode(t);
+                      @let word = changeWord(t);
+                      <tr class="gw-tool-policy-list__row">
+                        <th scope="row" class="gw-tool-policy-list__tool"><div class="gw-tool-policy-list__name"><code class="gw-code">{{ t.choice.tool }}</code>
+                          @if (t.choice.added && t.ceiling === 'OFF') {<span class="gw-badge gw-badge--sm gw-badge--brand" title="Added to the endpoint after this share was made">New</span>}
+                          @if (word) {<span [class]="'gw-badge gw-badge--sm gw-badge--outline gw-badge--' + (word === 'Widens access' ? 'warning' : 'neutral')">{{ word }}</span>}
+                        </div></th>
+                        <td>
+                          <div class="gw-switch">
+                            <input class="gw-switch__input" type="checkbox" role="switch" [id]="id + '-share'" [checked]="t.ceiling !== 'OFF'" [disabled]="busy()"
+                              [attr.aria-label]="'Share ' + t.choice.tool + ' on ' + g.connection" (change)="toggleTool(t, checked($event))">
+                            <span class="gw-switch__control" aria-hidden="true"></span>
+                            <label class="gw-switch__label" [for]="id + '-share'">{{ t.ceiling !== 'OFF' ? 'On' : 'Off' }}</label>
+                          </div>
+                        </td>
+                        <td>
+                          <div class="gw-tool-policy-list__mode">
+                            <fieldset class="gw-segmented gw-segmented--sm" [disabled]="busy() || t.ceiling === 'OFF'" [attr.aria-describedby]="(t.choice.readOnlyAllowed ? '' : id + '-why ') + 'access-tools-modes'">
+                              <legend class="gw-sr-only">Mode for {{ t.choice.tool }} on {{ g.connection }}</legend>
+                              @for (m of allModes; track m) {
+                                <label class="gw-segmented__option" [attr.data-tone]="m"><input class="gw-segmented__input" type="radio" [name]="id + '-mode'" [value]="m" [checked]="m === shown"
+                                  [disabled]="!modeAllowed(t.choice, m)" (change)="setTool(t, m)"><span class="gw-segmented__label"><svg [lucideIcon]="modes[m].icon" class="gw-icon gw-icon--sm" aria-hidden="true"></svg>{{ modes[m].text }}</span></label>
+                              }
+                            </fieldset>
+                            @if (!t.choice.readOnlyAllowed) {<p class="gw-tool-policy-list__mode-note gw-text-caption gw-fg-muted" [id]="id + '-why'"><svg lucideIcon="lock" class="gw-icon gw-icon--xs" aria-hidden="true"></svg>Changes data: approval only</p>}
+                          </div>
+                        </td>
+                      </tr>
+                    }
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+        }
+      </div>
+      @if (toolChanges().length; as count) {
+        <div class="gw-form__actions">
+          <p class="gw-form__note" role="status"><svg lucideIcon="circle-dot" class="gw-icon" aria-hidden="true"></svg><span>{{ count }} unsaved {{ count === 1 ? 'change' : 'changes' }}@if (wideningCount(); as wider) { · {{ wider }} {{ wider === 1 ? 'widens' : 'widen' }} access}</span></p>
+          <button class="gw-btn" type="button" [disabled]="busy()" (click)="discardTools()">Discard</button>
+          <button class="gw-btn gw-btn--primary" type="submit" [attr.aria-disabled]="busy() || (toolsWiden() && !canConfirm()) ? 'true' : null"
+            [attr.aria-describedby]="toolsWiden() && !canConfirm() ? 'tm-desktop-only' : null">Save tool changes</button>
+        </div>
+      }
+    </form>
+  </section>
+
+  @if (activeSource(); as s) {
+    <!-- How the share runs: immediate settings, so switches. Turning one towards looser asks for a confirmation. -->
+    <section class="gw-section" aria-labelledby="access-runs-title">
+      <header class="gw-section__header"><h2 class="gw-section__title" id="access-runs-title">How it runs</h2>
+        <p class="gw-section__description">These apply at once. Turning one towards looser asks you to confirm on this computer first.@if (s.participants?.length && s.mode === 'remote') { A change here is a new revision of the share: current access ends, and the people it assigns are let in again by themselves once they accept it.}</p></header>
+      <div [class]="s.mode === 'copy' ? 'gw-grid gw-grid--2' : 'gw-grid gw-grid--3'">
+        @if (s.mode === 'copy') {
+          <p class="gw-text-small">A copy runs on their computer: their GateRook asks them before a call that needs approval, and the copy runs while this computer renews its lease.</p>
+        } @else {
+          <div class="gw-switch">
+            <input class="gw-switch__input" type="checkbox" role="switch" id="access-approve" [checked]="s.approvals === 'host'" [disabled]="s.env === 'prod' || busy()" aria-describedby="access-approve-h"
+              (change)="settingChange.emit({ share: s, setting: 'approvals', on: checked($event), input: $any($event.target) })">
+            <span class="gw-switch__control" aria-hidden="true"></span>
+            <label class="gw-switch__label" for="access-approve">I approve their calls</label>
+            <p class="gw-switch__hint" id="access-approve-h">@if (s.env === 'prod') {In production, calls that need approval always wait for you.} @else if (s.approvals === 'host') {Calls that need approval wait for you in Approvals.} @else {Off: calls run here as they arrive. Only their own GateRook asks them.}</p>
+          </div>
+          <div class="gw-switch">
+            <input class="gw-switch__input" type="checkbox" role="switch" id="access-ask" [checked]="s.access === 'ask'" [disabled]="busy()" aria-describedby="access-ask-h"
+              (change)="settingChange.emit({ share: s, setting: 'access', on: checked($event), input: $any($event.target) })">
+            <span class="gw-switch__control" aria-hidden="true"></span>
+            <label class="gw-switch__label" for="access-ask">Ask me before each use</label>
+            <p class="gw-switch__hint" id="access-ask-h">@if (s.access === 'ask') {They ask to connect; you open access for a while.} @else {Off: approved people connect at any time.}</p>
+          </div>
+        }
+        <div class="gw-switch">
+          <input class="gw-switch__input" type="checkbox" role="switch" id="access-auto" [checked]="s.updates === 'auto'" [disabled]="s.env === 'prod' || busy()" aria-describedby="access-auto-h"
+            (change)="settingChange.emit({ share: s, setting: 'updates', on: checked($event), input: $any($event.target) })">
+          <span class="gw-switch__control" aria-hidden="true"></span>
+          <label class="gw-switch__label" for="access-auto">Share new tools automatically</label>
+          <p class="gw-switch__hint" id="access-auto-h">@if (s.env === 'prod') {In production, new tools always wait for you.} @else if (s.updates === 'auto') {@if (s.mode === 'copy') {Tools added to the endpoint go out with the next version of the copy: reads run, changes wait for their approval.} @else if (s.approvals === 'recipient') {Tools added to the endpoint join and run as they are called, like the rest.} @else {Tools added to the endpoint join: reads run, changes wait.}} @else {Off: tools added to the endpoint wait for you.}</p>
+        </div>
+      </div>
+    </section>
+  }
+} @else if (permissions(); as tools) {
+  @if (tools.length) {
+    <section class="gw-section" aria-labelledby="access-tools-title">
+      <header class="gw-section__header"><h2 class="gw-section__title" id="access-tools-title">Tools <span class="gw-counter">{{ tools.length }}</span></h2></header>
+      <dl class="gw-kv gw-kv--dense">
+        @for (tool of tools; track $index) {
+          <div class="gw-kv__row"><dt class="gw-kv__key"><code class="gw-mono">{{ tool.tool }}</code></dt>
+            <dd class="gw-kv__value">{{ tool.connection }} · {{ modes[tool.mode]?.text || tool.mode }}</dd></div>
+        }
+      </dl>
+    </section>
+  }
+}
+@if (!incoming()) {
+  <section class="gw-section" aria-labelledby="access-audience-title">
+    <header class="gw-section__header"><h2 id="access-audience-title" class="gw-section__title">Audience</h2></header>
+    @if (audienceEditable() && selectedAudience(); as selection) {
+      <fieldset class="gw-segmented" [disabled]="!!draft() || busy() || !!pending()">
+        <legend class="gw-sr-only">Share audience</legend>
+        @for (scope of audiences; track scope.kind) {
+          <label class="gw-segmented__option"><input class="gw-segmented__input" type="radio" name="access-audience" [value]="scope.kind"
+            [checked]="scope.kind === selection.kind" (change)="chooseAudience(scope.kind)">
+            <span class="gw-segmented__label">{{ scope.kind === 'organization' && company().kind === 'group' ? 'Whole group' : scope.label }}</span></label>
+        }
+      </fieldset>
+      @if (selection.kind !== 'organization' && !draft() && !busy() && !pending()) {
+        @let people = selection.kind === 'people';
+        @for (context of audiencePickers(); track context) {
+        <gw-share-audience-select [id]="'access-audience-picker'" [requireSearchSelection]="true" [describedBy]="unresolvedAudience() ? 'access-audience-search-hint' : ''" [label]="people ? 'People' : 'Teams'" [multiple]="true"
+          [placeholder]="people ? 'Search people' : 'Search teams'" [options]="people ? peopleOptions() : teamOptions()"
+          [selected]="people ? selection.addresses : selection.teams" (selectedChange)="selectAudienceValues($event)" (unresolvedChange)="unresolvedAudience.set($event)" />
+        }
+        @if (unresolvedAudience()) {<p class="gw-field__hint" id="access-audience-search-hint" role="status">Choose a search result or clear the search field.</p>}
+      }
+      @if (audienceDraft()) {
+        <p class="gw-field__hint">Saving ends current grants and host routes. People in the new audience can request access again. Offline copies expire when their signed lease ends.</p>
+      }
+      @if (audienceDraft() && !unresolvedAudience() && !audienceValid()) {
+        <p class="gw-field__hint" role="status">@if (selection.kind === 'teams' && selection.teams.length < 2) {Choose at least two teams for this company-scoped share. To use one team’s scope, create a share in that team.} @else {Keep at least one assigned host in the audience.}</p>
+      }
+    } @else {<p class="gw-text-small">{{ audienceLabel() }}</p>}
+  </section>
+}
+<section class="gw-section" id="participants" #participants tabindex="-1" aria-labelledby="access-people-title">
+  <header class="gw-section__header">
+    <h2 id="access-people-title" class="gw-section__title">People with access <span class="gw-counter">{{ visibleRows().length }}</span></h2>
+    <p class="gw-section__description">Hosts run this endpoint. Clients use its tools through a host.</p>
+  </header>
+  @if (visibleRows().length) {
+    <div class="gw-table-wrap" role="region" tabindex="0" aria-labelledby="access-people-title">
+      <table class="gw-table">
+        <caption class="gw-sr-only">Participants and their roles on this share</caption>
+        <thead><tr><th scope="col">Participant</th><th scope="col" class="gw-table__cell--optional">Teams</th><th scope="col">Share role</th>
+          @if (hasGrants() || audienceEditable()) {<th scope="col" class="gw-table__cell--actions">Action</th>}
+        </tr></thead>
+        <tbody>
+          @for (p of visibleRows(); track p.address; let i = $index) {
+            <tr>
+              <th scope="row" class="gw-table__cell--wrap"><div class="gw-toolbar__start"><span class="gw-avatar" aria-hidden="true">{{ initials(p.name) }}</span>
+                <div>{{ p.name }} @if (p.self) {<span class="gw-badge gw-badge--sm gw-badge--info">You</span>} @if (p.invited) {<span class="gw-badge gw-badge--sm">Invited</span>}
+                  @if (p.name !== p.address) {<p class="gw-text-caption gw-fg-secondary">{{ p.address }}</p>}
+                  @if (p.endedGrant && !p.grants.length) {<p class="gw-text-caption gw-fg-muted">Assigned · no current grant on this host</p>}
+                </div>
+              </div></th>
+              <td class="gw-table__cell--wrap gw-table__cell--optional">{{ p.teams.join(', ') || '—' }}</td>
+              <td>
+                @if (editable() && p.role) {
+                  @let selectedRole = draft()?.address === p.address ? draft()?.role : p.role;
+                  <fieldset class="gw-segmented gw-segmented--sm">
+                    <legend class="gw-sr-only">Share role for {{ p.address }}</legend>
+                    @for (role of roles; track role) {
+                      @let label = role === 'host' ? 'Host' : 'Client';
+                      <label class="gw-segmented__option"><input class="gw-segmented__input" type="radio" [name]="'access-role-' + i" [value]="role" [attr.aria-label]="label + ' access for ' + p.address" [checked]="role === selectedRole"
+                        [disabled]="disabled(p, role)" (change)="choose(p, role)"><span class="gw-segmented__label">{{ label }}</span></label>
+                    }
+                  </fieldset>
+                  @if (p.role === 'host' && hostCount() === 1) {<p class="gw-text-caption gw-fg-muted">Assign another host first.</p>}
+                } @else { {{ p.role === 'host' ? 'Host' : p.role === 'client' ? 'Client' : 'Recipient' }} }
+                @if (pending() === p.address) {<p class="gw-field__hint" role="status">Updating…</p>}
+                @if (pendingByAddress().get(p.address.toLowerCase()); as request) {
+                  <span class="gw-badge gw-badge--sm" role="status">{{ request.role === 'client' ? 'Hosting suspended · syncing with owner' : exchange() ? 'Host requested' : 'Awaiting owner approval' }}</span>
+                }
+              </td>
+              @if (hasGrants() || audienceEditable()) {
+                <td class="gw-table__cell--actions gw-table__cell--wrap">
+                  @if (canRemovePerson(p)) {
+                    <button type="button" class="gw-btn gw-btn--sm gw-btn--danger-ghost" [disabled]="!!draft() || busy() || !!pending()"
+                      (click)="removePerson(p)">{{ audienceDraft() ? 'Remove' : 'Revoke access' }}<span class="gw-sr-only"> for {{ p.name }}</span></button>
+                  } @else if (invitationOf(p); as invitation) {
+                    <button class="gw-btn gw-btn--sm gw-btn--ghost" type="button" [disabled]="busy()" (click)="withdrawInvitation.emit({ share: activeSource()!, invitation })">Withdraw<span class="gw-sr-only"> the invitation of {{ p.name }}</span></button>
+                  } @else if (!audienceDraft() && canRevoke(p) && activeSource(); as s) {
+                    @for (grant of p.grants; track grant.id) {
+                      <button class="gw-btn gw-btn--sm gw-btn--danger-ghost" type="button" aria-haspopup="dialog" [disabled]="busy() || !!draft()" (click)="revokeGrant.emit({share: s, grant, event: $event})">
+                        {{ p.grants.length > 1 ? 'Revoke grant ' + grant.id : 'Revoke access' }}<span class="gw-sr-only"> for {{ p.name }}</span>
+                      </button>
+                    }
+                  }
+                </td>
+              }
+            </tr>
+          }
+        </tbody>
+      </table>
+    </div>
+  } @else {<p class="gw-text-small gw-fg-secondary">No participants are listed on this computer.</p>}
+  @if (hasGrants()) {<p class="gw-field__hint">Revoking a grant ends access for that computer. The person stays in the company.</p>}
+  @if (toolsEditable() && canAddPeople() && !addable().length) {
+    <p class="gw-field__hint" role="status">Everyone in {{ teamName() }} is already in this share.</p>
+  } @else if (toolsEditable() && addable().length) {
+    <!-- A share without roles adds people here, as at creation: a host chooses from the members of the share's team.
+         Adding gives a way in, so the desktop confirms it; each still asks and is approved before any access. -->
+    <div class="gw-toolbar">
+      <div class="gw-toolbar__start">
+        <gw-share-audience-select [id]="'access-add-people'" label="Add people" placeholder="Search people" icon="user-plus" [multiple]="true"
+          [options]="addable()" [(selected)]="toAdd" [describedBy]="canConfirm() ? 'access-add-people-hint' : 'tm-desktop-only'" />
+      </div>
+      <div class="gw-toolbar__end">
+        <button class="gw-btn gw-btn--primary" type="button" [attr.aria-disabled]="!toAdd().length || busy() || !canConfirm() ? 'true' : null" (click)="submitPeople()">
+          <svg lucideIcon="user-plus" class="gw-icon" aria-hidden="true"></svg>{{ toAdd().length > 1 ? 'Add ' + toAdd().length + ' people' : 'Add person' }}</button>
+      </div>
+    </div>
+    <p class="gw-field__hint" id="access-add-people-hint">Each gets an email and asks from their own GateRook; you approve them before they get any access.</p>
+  }
+  @if (editable() && originalOnly()) {
+    <p class="gw-field__hint">Only the original computer can host this endpoint under the current policy.</p>
+  } @else if (editable() && exchange()) {
+    <p class="gw-field__hint">Choosing Host authorizes that participant to receive the endpoint’s credentials. An assigned host can deliver the package while the owner is offline.</p>
+  } @else if (editable() && company().hostApproval === 'admins' && managed()?.ownedHere) {
+    <p class="gw-field__hint">Choosing the first additional host authorizes a copy of the selected services and credentials. Other administrators can then assign hosts for this share.</p>
+  } @else if (editable() && managed() && !managed()?.ownedHere) {
+    <p class="gw-field__hint">Choosing Host sends a request to the endpoint owner for approval.</p>
+  }
+  @if (managed() && company().hostApproval === 'admins' && !company().key?.signsHere) {
+    <p class="gw-field__hint">To authorize a host, use a computer that signs for {{ company().name }}.</p>
+  }
+  @if (draft(); as change) {
+    @if (change.role === 'host') {
+      <div class="gw-alert gw-alert--warning" role="status">
+        <svg lucideIcon="key-round" class="gw-icon gw-alert__icon"></svg><div class="gw-alert__content">
+          <p class="gw-alert__title">Authorize credential transfer</p>
+          <p class="gw-alert__body">{{ change.address }} can receive an encrypted copy of the shared services’ credentials once host access is authorized.</p>
+        </div>
+      </div>
+    }
+    <p class="gw-field__hint" role="status">Save or cancel the change for {{ change.address }} before changing another participant.</p>
+  }
+</section>

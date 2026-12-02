@@ -1,5 +1,6 @@
 package com.gaterook.connectors.cloudflare;
 
+import com.gaterook.connectors.support.SecretKeyNames;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -24,7 +25,8 @@ import tools.jackson.databind.node.ObjectNode;
  *       {@code header_Authorization}, a SAS {@code sig}) and long opaque path segments (a Sumo Logic collector's);</li>
  *   <li>credentials in the query of request URLs of logs and security events ({@code ?token=…});</li>
  *   <li>everywhere, a text value whose key names a secret: {@code token}, {@code tunnel_secret},
- *       {@code web_analytics_token}, {@code password}, {@code api_key}, {@code private_key}.</li>
+ *       {@code web_analytics_token}, {@code password}, {@code api_key}, {@code private_key}, a key name of
+ *       {@link SecretKeyNames}.</li>
  * </ul>
  */
 final class Redactor {
@@ -86,7 +88,7 @@ final class Redactor {
   }
 
   static boolean sensitiveKey(String key) {
-    return SENSITIVE_KEY.matcher(key).matches() && !NOT_A_VALUE.matcher(key).matches();
+    return (SENSITIVE_KEY.matcher(key).matches() || SecretKeyNames.matches(key)) && !NOT_A_VALUE.matcher(key).matches();
   }
 
   /** Worker bindings ({@code settings}, a version's {@code resources.bindings}). */

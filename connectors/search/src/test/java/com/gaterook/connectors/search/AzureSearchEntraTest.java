@@ -122,6 +122,39 @@ class AzureSearchEntraTest {
   }
 
   @Test
+  void sharedMapReadsCheckEachIndexDataGrantAndEntraCannotAuthorizeFutureIndexWrites() throws Exception {
+    try (FakeServer fake = new FakeServer()) {
+      tokens(fake);
+      Connector c = connector(fake);
+      ConnectionConfig cfg = config(servicePrincipal("https://contoso.search.windows.net", ""));
+      TestSecrets secret = new TestSecrets().with("/credentials/clientSecret", SECRET);
+      fake.on("GET /servicestats", 200, "{\"counters\":{\"indexesCount\":{\"usage\":1}}}");
+      fake.on("GET /indexes", 200, """
+          {"value":[{"name":"products","@odata.etag":"0x1","fields":[
+          {"name":"region","type":"Edm.String","synonymMaps":["regions"]}]}]}
+          """);
+      fake.on("GET /synonymmaps('regions')", 200, """
+          {"name":"regions","format":"solr","synonyms":"Canada, CA","@odata.etag":"0x2"}
+          """);
+      fake.on("GET /indexes('products')/docs/$count", 403, FORBIDDEN);
+      String read = "{\"family\":\"synonyms\",\"name\":\"regions\"}";
+      assertThatThrownBy(() -> run(c, cfg, secret, SearchTools.GET_SHARED, read))
+          .hasMessageContaining("every index");
+      assertThat(fake.to("GET /synonymmaps")).isEmpty();
+      fake.on("GET /indexes('products')/docs/$count", 200, "0");
+      assertThat(run(c, cfg, secret, SearchTools.GET_SHARED, read).at("/value/synonyms").asString()).isEqualTo("Canada, CA");
+      var change = TestCtx.call(SearchTools.CHANGE_SHARED, "{\"family\":\"synonyms\",\"name\":\"regions\",\"action\":\"delete\"}");
+      var prepared = c.prepare(change, cfg, secret, TestCtx.of());
+      assertThat(prepared.message()).contains("admin API key");
+      assertThat(fake.to("DELETE /synonymmaps")).isEmpty();
+      fake.on("GET /servicestats", 200, "{\"counters\":{\"indexesCount\":{\"usage\":0}}}");
+      fake.on("GET /indexes", 200, "{\"value\":[]}");
+      assertThatThrownBy(() -> run(c, cfg, secret, SearchTools.GET_SHARED, read))
+          .hasMessageContaining("unattached");
+    }
+  }
+
+  @Test
   void theEndpointsSuffixPicksTheCloudAndTheTokenGoesNowhereElse() throws Exception {
     try (FakeServer fake = new FakeServer()) {
       tokens(fake);
@@ -298,6 +331,14 @@ class AzureSearchEntraTest {
     assertThat(AzureSearchBackend.roleNeeded(definition)).contains("Reader or Search Service Contributor");
     assertThat(AzureSearchBackend.roleNeeded(lookup)).contains("needs Search Index Data Reader");
     assertThat(AzureSearchBackend.roleNeeded(batch)).contains("needs Search Index Data Contributor");
+    // A change of an index itself, even one called docs, needs the service role.
+    ServiceHttp.Request create = ServiceHttp.Request.json("POST", URI.create(base + "/indexes?api-version=x"), null,
+        FakeServer.JSON.createObjectNode(), "c", true);
+    ServiceHttp.Request drop = new ServiceHttp.Request("DELETE", URI.create(base + "/indexes/docs?api-version=x"),
+        null, null, "d", true);
+    assertThat(AzureSearchBackend.roleNeeded(create)).isEqualTo("Creating, changing and deleting indexes needs "
+        + "Search Service Contributor on the search service.");
+    assertThat(AzureSearchBackend.roleNeeded(drop)).contains("needs Search Service Contributor");
   }
 
   // ── Sign-ins that wait for the person ───────────────────────────────────────────────────────────────────────

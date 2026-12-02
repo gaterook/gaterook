@@ -224,6 +224,12 @@ public class ConnectionTester implements DisposableBean {
       java.util.List<String> templates = SecretFields.templates(manifest.configSchema());
       ConnectionConfigs.Stored stored = existing == null ? null : configs.byName(existing).orElseThrow(() ->
           ProblemException.notFound("Connection not found", "There is no connection " + existing + "."));
+      if (stored != null && com.gaterook.core.connectors.TeamCopies.is(stored.config())) {
+        // A teammate's copy (docs/teams.md §8): its credentials go only where its own settings send them, never to
+        // settings typed here.
+        throw ProblemException.unprocessable("A teammate's copy", existing + " came with a copy a teammate shared "
+            + "with you. Its settings are the source's: test it as it is stored.", "/existing");
+      }
       ConnectionService.checkSecrets(manifest.configSchema(), templates, typed)
           .forEach((field, input) -> {
             if (input.isLocal()) {
@@ -552,6 +558,12 @@ public class ConnectionTester implements DisposableBean {
       return Optional.of("The connection was deleted.");
     }
     ConnectionConfig cfg = peeked.get();
+    if (com.gaterook.core.connectors.TeamCopies.is(cfg)) {
+      // A teammate's copy (docs/teams.md §8): rotating at the source from here would change the source's own
+      // credential, and give this computer one its person chose.
+      return Optional.of(cfg.name() + " came with a copy a teammate shared with you. Its credentials are the "
+          + "source's, and change only there.");
+    }
     Optional<Connector> connector = registry.connectorFor(cfg);
     if (connector.isEmpty() || !(connector.get() instanceof SecretResolver.CredentialRotator rotator)) {
       return Optional.of("This connector can't issue a new value for itself. Replace it with a new value.");

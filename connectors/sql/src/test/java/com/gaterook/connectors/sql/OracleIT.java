@@ -30,6 +30,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIf;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 /** Live Oracle checks against Compose or an explicitly configured disposable schema; see docs/oracle.md. */
 @EnabledIf("configured")
@@ -240,6 +241,19 @@ class OracleIT {
     assertThat(table.path("foreignKeys").get(0).path("refTable").asString()).isEqualTo(CUSTOMERS);
     assertThat(table.path("indexes").findValuesAsString("name")).contains("GW_ORACLE_IT_STATUS_IDX");
     assertThat(PostgresIT.validate(connector.manifest().tools().get(1).outputSchema(), table)).isEmpty();
+    var inspected = Fixtures.call("sql_describe_table", Fixtures.object().put("table", ORDERS).put("indexHealth", true));
+    var health = connector.execute(inspected, cfg(), secrets(), ctx()).structuredContent().path("indexHealth");
+    assertThat(health.path("checkedIndexStatus").asBoolean()).isTrue();
+    if (System.getenv("GW_ORACLE_HOST") == null && TestServices.enabled()) {
+      // The disposable fixture's SYSTEM login can read the statistics dictionary. Keep the probe to the seeded table.
+      try (var c = system()) {
+        var stats = Fixtures.object();
+        var scopedTable = IdentifierRules.table(settings.user().toUpperCase(java.util.Locale.ROOT) + "." + ORDERS, SqlSyntax.ORACLE, null);
+        SqlIndexStatistics.add(c, SqlSyntax.ORACLE, scopedTable, stats, 3, 10, ORDERS, "table");
+        assertThat(stats.path("usageMetric").asString()).isEqualTo("recorded_accesses");
+        assertThat(stats.path("indexUsage").isArray()).isTrue();
+      }
+    }
     JsonNode quoted = connector.execute(Fixtures.call("sql_describe_table", Fixtures.object().put("table", QUOTED)),
         cfg(), secrets(), ctx()).structuredContent();
     assertThat(quoted.path("name").asString()).isEqualTo("GateRook mixed table");
@@ -281,6 +295,152 @@ class OracleIT {
     assertThat(row.get(8).isNull()).isTrue();
   }
 
+  // ── Plans and objects ───────────────────────────────────────────────────────────────────────────────────────
+
+  private JsonNode output(String tool) {
+    return connector.manifest().tools().stream().filter(t -> t.name().equals(tool)).findFirst().orElseThrow()
+        .outputSchema();
+  }
+
+  private ToolResult run(ConnectionConfig cfg, ToolCall call) throws Exception {
+    Classification c = connector.classify(call, cfg, Fixtures.policy(Env.DEV, null));
+    assertThat(c.kind()).as(String.valueOf(c.reason())).isEqualTo(Classification.Kind.READ);
+    return connector.execute(call, cfg, secrets(), ctx());
+  }
+
+  @Test
+  void explainPlansIntoOraclesTemporaryPlanTableNeverRunsTheQueryAndKeepsNothing() throws Exception {
+    // One connection in its own pool: the plan table's rows belong to a session, and this one is checked after.
+    ConnectionConfig base = cfg();
+    ObjectNode one = (ObjectNode) base.config().deepCopy();
+    one.putObject("advanced").put("poolSize", 1);
+    ConnectionConfig cfg = new ConnectionConfig("conn-oracle-plan", base.name(), base.type(), base.env(), 1, one,
+        base.secretFields(), null);
+    ToolResult r = run(cfg, Fixtures.call("sql_explain", Fixtures.object().put("sql", "SELECT o.ID, c.EMAIL FROM "
+        + ORDERS + " o JOIN " + CUSTOMERS + " c ON c.ID = o.CUSTOMER_ID WHERE o.STATUS = 'pending'")));
+
+    JsonNode s = r.structuredContent();
+    assertThat(PostgresIT.validate(output("sql_explain"), s)).isEmpty();
+    assertThat(s.path("explain").asString()).isEqualTo("EXPLAIN PLAN INTO SYS.PLAN_TABLE$");
+    assertThat(s.path("format").asString()).isEqualTo("text");
+    assertThat(s.at("/summary/operators/0/operator").asString()).isEqualTo("SELECT STATEMENT");
+    assertThat(s.at("/summary/estimatedCost").isNumber()).isTrue();
+    assertThat(s.at("/summary/operators").findValuesAsString("operator")).anySatisfy(o -> assertThat(o)
+        .startsWith("TABLE ACCESS"));
+    assertThat(s.path("plan").toString()).contains("Plan hash value", "| Id  | Operation");
+    // The same session: the rows EXPLAIN PLAN wrote were rolled back with its transaction.
+    ToolResult left = run(cfg, Fixtures.sql("sql_query", "SELECT COUNT(*) FROM SYS.PLAN_TABLE$"));
+    assertThat(left.table().rows().get(0).get(0).asLong()).isZero();
+
+    // A query that would fail when it runs: EXPLAIN PLAN only parses and optimizes it.
+    ToolResult never = run(cfg, Fixtures.call("sql_explain", Fixtures.object().put("sql", "SELECT 1 / 0 FROM DUAL")));
+    assertThat(never.structuredContent().at("/summary/operators").size()).isPositive();
+
+    ToolCall analyze = Fixtures.call("sql_explain", Fixtures.object().put("sql", "SELECT 1 FROM DUAL")
+        .put("analyze", true));
+    assertThat(connector.classify(analyze, cfg, Fixtures.policy(Env.DEV, null)).ruleId())
+        .isEqualTo("dev.sql.explain-analyze");
+    assertThatThrownBy(() -> connector.execute(analyze, cfg, secrets(), ctx()))
+        .isInstanceOfSatisfying(ConnectorException.class,
+            e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
+    assertThat(connector.classify(Fixtures.call("sql_explain", Fixtures.object().put("sql", "DELETE FROM " + ORDERS)),
+        cfg, Fixtures.policy(Env.DEV, null)).ruleId()).isEqualTo("dev.sql.explain-writes");
+    assertThat(count("SELECT COUNT(*) FROM " + ORDERS)).isEqualTo(2);
+  }
+
+  private static final String OWNER_OBJECTS = "GW_ORACLE_IT_";
+
+  @Test
+  void listsAndDescribesViewsRoutinesTriggersSequencesAndTypes() throws Exception {
+    assumeTrue(System.getenv("GW_ORACLE_HOST") == null && TestServices.enabled(),
+        "The test user may only create tables: SYSTEM of the Compose service creates the other objects");
+    String owner = settings.user().toUpperCase(java.util.Locale.ROOT);
+    List<String> objects = List.of(
+        "CREATE OR REPLACE VIEW " + owner + ".GW_ORACLE_IT_PENDING AS SELECT ID, TOTAL FROM " + owner + "." + ORDERS
+            + " WHERE STATUS = 'pending'",
+        "CREATE OR REPLACE FUNCTION " + owner + ".GW_ORACLE_IT_DOUBLE(X IN NUMBER) RETURN NUMBER IS BEGIN RETURN X * 2;"
+            + " END;",
+        "CREATE OR REPLACE PROCEDURE " + owner + ".GW_ORACLE_IT_TOUCH(N IN NUMBER, M OUT NUMBER) IS BEGIN M := N + 1;"
+            + " END;",
+        "CREATE OR REPLACE TRIGGER " + owner + ".GW_ORACLE_IT_TRG BEFORE UPDATE ON " + owner + "." + ORDERS
+            + " FOR EACH ROW BEGIN :NEW.NOTE := :NEW.NOTE; END;",
+        "CREATE SEQUENCE " + owner + ".GW_ORACLE_IT_SEQ START WITH 5 INCREMENT BY 5",
+        "CREATE OR REPLACE TYPE " + owner + ".GW_ORACLE_IT_PAIR AS OBJECT (A NUMBER, B VARCHAR2(10))");
+    try (Connection c = system(); Statement st = c.createStatement()) {
+      dropObjects(st, owner);
+      for (String sql : objects) {
+        st.execute(sql);
+      }
+    }
+    try {
+      ToolResult listed = run(cfg(), Fixtures.call("sql_list_objects", Fixtures.object().put("pattern",
+          OWNER_OBJECTS + "%")));
+      JsonNode s = listed.structuredContent();
+      assertThat(PostgresIT.validate(output("sql_list_objects"), s)).isEmpty();
+      assertThat(s.path("objects").findValuesAsString("name")).containsExactly("GW_ORACLE_IT_DOUBLE",
+          "GW_ORACLE_IT_PAIR", "GW_ORACLE_IT_PENDING", "GW_ORACLE_IT_SEQ", "GW_ORACLE_IT_TOUCH", "GW_ORACLE_IT_TRG");
+      assertThat(s.path("skipped").isEmpty()).isTrue();
+      for (JsonNode o : s.path("objects")) {
+        switch (o.path("name").asString()) {
+          case "GW_ORACLE_IT_DOUBLE" -> {
+            assertThat(o.path("signature").asString()).isEqualTo("GW_ORACLE_IT_DOUBLE(X IN NUMBER)");
+            assertThat(o.path("returns").asString()).isEqualTo("NUMBER");
+          }
+          case "GW_ORACLE_IT_TOUCH" -> assertThat(o.path("signature").asString())
+              .isEqualTo("GW_ORACLE_IT_TOUCH(N IN NUMBER, M OUT NUMBER)");
+          case "GW_ORACLE_IT_TRG" -> {
+            assertThat(o.path("table").asString()).isEqualTo(owner + "." + ORDERS);
+            assertThat(o.path("timing").asString()).isEqualTo("BEFORE UPDATE FOR EACH ROW");
+          }
+          default -> {
+          }
+        }
+      }
+
+      JsonNode view = run(cfg(), Fixtures.call("sql_describe_object", Fixtures.object().put("object",
+          "GW_ORACLE_IT_PENDING"))).structuredContent();
+      assertThat(PostgresIT.validate(output("sql_describe_object"), view)).isEmpty();
+      assertThat(view.at("/objects/0/definition").asString()).contains("STATUS = 'pending'");
+      JsonNode function = run(cfg(), Fixtures.call("sql_describe_object", Fixtures.object().put("object",
+          "gw_oracle_it_double"))).structuredContent().at("/objects/0");
+      assertThat(function.path("kind").asString()).isEqualTo("function");
+      // ALL_SOURCE keeps the source as created, the owner it was created with blanked out.
+      assertThat(function.path("definition").asString()).matches("(?s)FUNCTION\\s+GW_ORACLE_IT_DOUBLE\\(X IN NUMBER\\)"
+          + ".*RETURN X \\* 2.*");
+      JsonNode trigger = run(cfg(), Fixtures.call("sql_describe_object", Fixtures.object().put("object",
+          "GW_ORACLE_IT_TRG"))).structuredContent().at("/objects/0");
+      assertThat(trigger.path("definition").asString()).contains(":NEW.NOTE");
+      JsonNode sequence = run(cfg(), Fixtures.call("sql_describe_object", Fixtures.object().put("object",
+          "GW_ORACLE_IT_SEQ"))).structuredContent().at("/objects/0");
+      assertThat(sequence.at("/parameters/increment").asLong()).isEqualTo(5);
+      assertThat(sequence.at("/parameters/maximum").asString()).isEqualTo("9999999999999999999999999999");
+      JsonNode type = run(cfg(), Fixtures.call("sql_describe_object", Fixtures.object().put("object",
+          "GW_ORACLE_IT_PAIR"))).structuredContent().at("/objects/0");
+      assertThat(type.path("definition").asString()).contains("AS OBJECT", "VARCHAR2(10)");
+    } finally {
+      try (Connection c = system(); Statement st = c.createStatement()) {
+        dropObjects(st, owner);
+      }
+    }
+  }
+
+  private static void dropObjects(Statement st, String owner) throws SQLException {
+    for (String drop : List.of("DROP TRIGGER " + owner + ".GW_ORACLE_IT_TRG", "DROP VIEW " + owner
+        + ".GW_ORACLE_IT_PENDING", "DROP FUNCTION " + owner + ".GW_ORACLE_IT_DOUBLE", "DROP PROCEDURE " + owner
+        + ".GW_ORACLE_IT_TOUCH", "DROP SEQUENCE " + owner + ".GW_ORACLE_IT_SEQ", "DROP TYPE " + owner
+        + ".GW_ORACLE_IT_PAIR")) {
+      try {
+        st.execute(drop);
+      } catch (SQLException e) {
+        // ORA-04080 trigger, ORA-00942 view, ORA-04043 routine or type, ORA-02289 sequence: not there.
+        if (e.getErrorCode() != 4080 && e.getErrorCode() != 942 && e.getErrorCode() != 4043
+            && e.getErrorCode() != 2289) {
+          throw e;
+        }
+      }
+    }
+  }
+
   @Test
   void rowLimitTruncatesARealOracleResult() throws Exception {
     ToolResult result = connector.execute(Fixtures.call("sql_query", Fixtures.object()
@@ -288,6 +448,13 @@ class OracleIT {
         ctx().with(Fixtures.limits(1, Duration.ofSeconds(5))));
     assertThat(result.table().rows()).hasSize(1);
     assertThat(result.truncatedReason()).isEqualTo("row_limit");
+  }
+
+  @Test
+  void onlyTheCallingClientCanManageItsActiveRead() throws Exception {
+    SqlActivityDriverChecks.verify(connector, cfg(), secrets(), WORK,
+        "WITH n AS (SELECT LEVEL AS i FROM DUAL CONNECT BY LEVEL <= 1000) SELECT COUNT(*) FROM n a CROSS JOIN n b "
+            + "CROSS JOIN n c WHERE MOD(a.i * b.i + c.i, 97) = 0");
   }
 
   @Test

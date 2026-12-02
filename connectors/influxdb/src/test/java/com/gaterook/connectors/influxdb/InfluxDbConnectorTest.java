@@ -127,14 +127,14 @@ class InfluxDbConnectorTest {
   // ── Tools, settings and routes ─────────────────────────────────────────────────────────────────────────────
 
   @Test
-  void publishesFourReadsAndOneApprovedWrite() {
+  void publishesFourReadsAndThreeApprovedChanges() {
     assertThat(connector.manifest().id()).isEqualTo("influxdb");
     assertThat(connector.manifest().name()).isEqualTo("InfluxDB");
     assertThat(connector.manifest().group()).isEqualTo("Databases");
     assertThat(connector.manifest().icon()).isEqualTo("activity");
     assertThat(connector.manifest().tools()).extracting(ToolDefinition::name).containsExactly(
         "influxdb_list_databases", "influxdb_list_measurements", "influxdb_describe", "influxdb_query",
-        "influxdb_write");
+        "influxdb_create_database", "influxdb_delete", "influxdb_write");
     ToolDefinition write = connector.manifest().tools().getLast();
     assertThat(write.mutating()).isTrue();
     assertThat(write.readOnlyModeAllowed()).isFalse();
@@ -184,6 +184,34 @@ class InfluxDbConnectorTest {
         policy(Env.PROD)).ruleId()).isEqualTo("prod.influxdb.bad-config");
     assertThat(connector.classify(call("influxdb_list_databases", "{}"), config(prodNone, Env.DEV),
         policy(Env.DEV)).kind()).isEqualTo(Classification.Kind.READ);
+  }
+
+  @Test
+  void historySourcesAreCheckedAgainstTheRequestedAndExplicitDatabasesBeforeIo() {
+    for (String[] example : new String[][] {
+        {"sql", "metrics", "SELECT * FROM public.\"system\".\"queries\""},
+        {"sql", "_internal", "SELECT * FROM iox.\"query_log\""},
+        {"sql", "metrics", "SELECT * FROM _internal.iox.query_log"},
+        {"sql", "_internal", "SELECT * FROM 'query_log'"},
+        {"sql", "metrics", "SHOW QUERIES"},
+        {"influxql", "metrics", "SHOW QUERIES"},
+        {"influxql", "metrics", "SELECT * FROM \"_internal\"..\"query_log\""},
+        {"influxql", "_internal", "SELECT * FROM /.+/"},
+        {"influxql", "metrics", "SHOW TAG VALUES ON _internal WITH KEY = token_id"},
+        {"influxql", "_internal", "SELECT * FROM query_log"},
+        {"influxql", "metrics", "SELECT * FROM \"system\".\"queries\"" }}) {
+      String arguments = args("language", example[0], "database", example[1], "query", example[2]);
+      assertThat(classify("3", "influxdb_query", arguments).kind()).as(arguments).isEqualTo(Classification.Kind.DENY);
+      assertThatThrownBy(() -> connector.execute(call("influxdb_query", arguments), config("3"), secrets("3"), TestCtx.of()))
+          .isInstanceOfSatisfying(ConnectorException.class, e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
+    }
+    assertThat(influx.requests).isEmpty();
+    for (String language : List.of("sql", "influxql")) {
+      assertThat(classify("3", "influxdb_query", args("language", language, "database", "metrics",
+          "query", "SELECT * FROM query_log")).kind()).isEqualTo(Classification.Kind.READ);
+      assertThat(classify("3", "influxdb_query", args("language", language, "database", "_internal",
+          "query", "SELECT * FROM storage_usage")).kind()).isEqualTo(Classification.Kind.READ);
+    }
   }
 
   @Test
@@ -331,6 +359,40 @@ class InfluxDbConnectorTest {
   }
 
   // ── Writes ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+  @Test
+  void v1CreationAndDeletionUseExactReviewedScopedCommandsAndRequireAcknowledgment() throws Exception {
+    influx.on("POST /query", 200, "{\"results\":[{\"statement_id\":0}]}");
+    var cfg = config("1", "sensors");
+    var create = call(InfluxTools.CREATE_DB, args("database", "sensors"));
+    var approved = connector.prepare(create, cfg, secrets("1"), TestCtx.of()).preview().payload();
+    assertThatThrownBy(() -> connector.execute(create, cfg, secrets("1"), TestCtx.of().bypassed(approved)))
+        .hasMessageContaining("human");
+    connector.execute(create, cfg, secrets("1"), TestCtx.of().approved(approved));
+    assertThat(form(influx.requests.getFirst()).get("q")).isEqualTo("CREATE DATABASE \"sensors\"");
+    var delete = call(InfluxTools.DELETE, args("database", "sensors", "retentionPolicy", "autogen", "measurement", "ambient",
+        "start", "2024-01-01T00:00:00Z", "stop", "2024-01-01T01:00:00Z", "tags", Map.of("room", "north")));
+    var reviewed = connector.prepare(delete, cfg, secrets("1"), TestCtx.of()).preview().payload();
+    assertThatThrownBy(() -> connector.execute(delete, cfg, secrets("1"), TestCtx.of().bypassed(reviewed)))
+        .hasMessageContaining("human");
+    connector.execute(delete, cfg, secrets("1"), TestCtx.of().approved(reviewed));
+    assertThat(form(influx.requests.getLast())).containsEntry("db", "sensors").containsEntry("q",
+        "DELETE FROM \"autogen\".\"ambient\" WHERE time >= '2024-01-01T00:00:00Z' AND time < '2024-01-01T01:00:00Z' AND \"room\" = 'north'");
+    assertThatThrownBy(() -> connector.execute(create, cfg, secrets("1"), TestCtx.of().approved(reviewed)))
+        .isInstanceOf(ConnectorException.class);
+    assertThatThrownBy(() -> connector.execute(delete, config("1", "other"), secrets("1"), TestCtx.of().approved(reviewed)))
+        .isInstanceOf(ConnectorException.class);
+    assertThat(influx.requests).hasSize(2);
+    influx.on("POST /query", 200, "{\"results\":[{\"error\":\"permission denied\"}]}");
+    assertThatThrownBy(() -> connector.execute(delete, cfg, secrets("1"), TestCtx.of().approved(reviewed)))
+        .isInstanceOf(ConnectorException.class).hasMessageContaining("refused");
+    influx.on("POST /query", 200, " ".repeat(65536) + "{}");
+    assertThatThrownBy(() -> connector.execute(delete, cfg, secrets("1"), TestCtx.of().approved(reviewed)))
+        .isInstanceOfSatisfying(ConnectorException.class, e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.OUTCOME_UNKNOWN));
+    influx.on("POST /query", 200, "unexpected acknowledgement");
+    assertThatThrownBy(() -> connector.execute(delete, cfg, secrets("1"), TestCtx.of().approved(reviewed)))
+        .isInstanceOfSatisfying(ConnectorException.class, e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.OUTCOME_UNKNOWN));
+  }
 
   @Test
   void aWriteRunsOnlyApprovedAndSendsTheApprovedPoints() throws Exception {
@@ -620,7 +682,7 @@ class InfluxDbConnectorTest {
         .isInstanceOf(ConnectorException.class).hasMessageContaining("another connection or request");
     assertThatThrownBy(() -> run("2", "influxdb_list_measurements", args("database", "metrics", "cursor",
         "ifx1.forged"))).isInstanceOf(ConnectorException.class);
-    assertThat(Cursors.purpose(InfluxTools.LIST_MEASUREMENTS)).matches("[a-z][a-z0-9.-]{0,47}");
+    assertThat(InfluxDbConnector.CURSORS.purpose(InfluxTools.LIST_MEASUREMENTS)).matches("[a-z][a-z0-9.-]{0,47}");
 
     influx.on("POST /api/v3/query_sql", 200, "{\"table_name\":\"cpu\"}\n");
     assertThat(run("3", "influxdb_list_measurements", args("database", "metrics")).structuredContent()

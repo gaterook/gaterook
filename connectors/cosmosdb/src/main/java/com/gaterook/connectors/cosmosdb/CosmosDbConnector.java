@@ -23,6 +23,7 @@ import com.gaterook.connectors.cloudauth.CloudLocal;
 import com.gaterook.connectors.support.BuiltIn;
 import com.gaterook.connectors.support.OutputSanitizer;
 import com.gaterook.connectors.support.SchemaResources;
+import com.gaterook.connectors.support.SealedCursors;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -46,13 +47,15 @@ import tools.jackson.databind.node.ObjectNode;
 /**
  * Azure Cosmos DB for NoSQL (docs/cosmosdb.md): {@code cosmosdb_list_databases}, {@code cosmosdb_list_containers},
  * {@code cosmosdb_describe_container}, {@code cosmosdb_query} and {@code cosmosdb_read_item} read;
- * {@code cosmosdb_execute} runs one create, upsert, replace, patch or delete of one item that a person approved.
+ * {@code cosmosdb_execute} runs one create, upsert, replace, patch or delete of one item, and {@code cosmosdb_batch}
+ * one transactional batch of them on items of one partition ({@link CosmosBatch}), that a person approved.
  *
  * <p>The route of a call comes from {@link #classify} without I/O: IDs read strictly, the database and container on
  * the connection's lists, partition key values that Cosmos DB stores exactly, a query that is one {@code SELECT}.
  * {@link #execute} gets no policy and checks the same again; a change runs only with the core's approval, runs the
- * approved request ({@link CosmosChange#approved}) once, and is never retried. With an account key, a read-only key is
- * Azure's own boundary for changes; with Microsoft Entra ID, the service principal's data-plane roles are.
+ * approved request ({@link CosmosChange#approved}, {@link CosmosBatch#approved}) once, and is never retried. With an
+ * account key, a read-only key is Azure's own boundary for changes; with Microsoft Entra ID, the service principal's
+ * data-plane roles are.
  */
 public final class CosmosDbConnector implements Connector {
 
@@ -106,8 +109,8 @@ public final class CosmosDbConnector implements Connector {
         .name("Azure Cosmos DB")
         .icon("database")
         .group("Databases")
-        .description("Databases, containers, SQL queries and items of Azure Cosmos DB for NoSQL. Changes wait for "
-            + "approval.")
+        .description("Databases, containers, SQL queries, items and transactional batches of Azure Cosmos DB for "
+            + "NoSQL. Changes wait for approval.")
         .configSchema(schemas.load("config"))
         .tools(CosmosTools.definitions(schemas))
         .access(new ConnectorManifest.RequiredAccess(List.of("*.documents.azure.com", "*.documents.azure.us",
@@ -125,10 +128,13 @@ public final class CosmosDbConnector implements Connector {
     return CosmosSettings.of(cfg, plainLoopback);
   }
 
-  /** {@code cosmosdb_execute} isn't offered for a read-only key: Azure refuses every change made with one. */
+  /**
+   * {@code cosmosdb_execute} and {@code cosmosdb_batch} aren't offered for a read-only key: Azure refuses every change
+   * made with one.
+   */
   @Override
   public boolean supportsTool(String tool, ConnectionConfig cfg) {
-    if (!CosmosTools.EXECUTE.equals(tool)) {
+    if (!CosmosTools.EXECUTE.equals(tool) && !CosmosTools.BATCH.equals(tool) && !ContainerOperations.changes(tool)) {
       return true;
     }
     try {
@@ -164,27 +170,42 @@ public final class CosmosDbConnector implements Connector {
           parseQuery(args, s);
           yield Classification.read();
         }
+        case CosmosTools.CREATE, CosmosTools.DELETE, CosmosTools.FEED -> {
+          CosmosTarget target = ContainerOperations.target(call.tool(), args, s);
+          yield CosmosTools.FEED.equals(call.tool()) ? Classification.read()
+              : Classification.mutation(call.tool() + " on " + target.shown(), F.objectNode().put("container", target.shown()));
+        }
         case CosmosTools.READ_ITEM -> {
           parseItem(args, s);
           yield Classification.read();
         }
         case CosmosTools.EXECUTE -> {
-          if (s.readOnlyKey()) {
-            throw new Refusal(Refusal.READ_ONLY_KEY, "This connection signs in with a read-only key, which can't "
-                + "write: Azure refuses every change made with one.", "A person can switch the connection to a "
-                + "read-write key or to Microsoft Entra ID with Cosmos DB Built-in Data Contributor.");
-          }
+          readOnlyKey(s);
           CosmosChange c = CosmosChange.of(args, s, policy.limits() == null ? 0 : policy.limits().maxRequestBytes());
           ObjectNode facts = F.objectNode().put("operation", c.operation()).put("database", c.database())
               .put("container", c.container());
           yield Classification.mutation(c.operation() + " of an item in " + c.database() + "/" + c.container()
               + " changes data", facts);
         }
+        case CosmosTools.BATCH -> {
+          readOnlyKey(s);
+          CosmosBatch b = CosmosBatch.of(args, s, policy.limits() == null ? 0 : policy.limits().maxRequestBytes());
+          yield Classification.mutation(b.reason(), b.facts());
+        }
         default -> Classification.deny(policy.rule("unknown-tool"), manifest.name() + " has no tool " + call.tool()
             + ".", null);
       };
     } catch (Refusal r) {
       return Classification.deny(policy.rule(r.rule), r.getMessage(), r.hint);
+    }
+  }
+
+  /** A read-only key can't write: Azure refuses every change made with one, so none is proposed. */
+  private static void readOnlyKey(CosmosSettings s) throws Refusal {
+    if (s.readOnlyKey()) {
+      throw new Refusal(Refusal.READ_ONLY_KEY, "This connection signs in with a read-only key, which can't "
+          + "write: Azure refuses every change made with one.", "A person can switch the connection to a "
+          + "read-write key or to Microsoft Entra ID with Cosmos DB Built-in Data Contributor.");
     }
   }
 
@@ -224,14 +245,22 @@ public final class CosmosDbConnector implements Connector {
 
   @Override
   public ActionPreview describeAction(ToolCall call, ConnectionConfig cfg) {
-    if (CosmosTools.EXECUTE.equals(call.tool())) {
+    if (ContainerOperations.changes(call.tool())) {
+      try {
+        return ContainerOperations.preview(call.tool(), call.arguments(), cfg, settings(cfg), null);
+      } catch (ConnectorException | Refusal e) {
+        return notRunnable(cfg, call.tool(), e.getMessage());
+      }
+    }
+    if (CosmosTools.EXECUTE.equals(call.tool()) || CosmosTools.BATCH.equals(call.tool())) {
       try {
         CosmosSettings s = settings(cfg);
-        return changePreview(cfg, s, CosmosChange.of(call.arguments(), s, 0));
+        return CosmosTools.BATCH.equals(call.tool()) ? CosmosBatch.of(call.arguments(), s, 0).preview(cfg, s)
+            : changePreview(cfg, s, CosmosChange.of(call.arguments(), s, 0));
       } catch (ConnectorException e) {
-        return notRunnable(cfg, e.getMessage());
+        return notRunnable(cfg, call.tool(), e.getMessage());
       } catch (Refusal r) {
-        return notRunnable(cfg, r.getMessage());
+        return notRunnable(cfg, call.tool(), r.getMessage());
       }
     }
     // A read tool an endpoint put in Approval: its arguments are the whole action.
@@ -247,9 +276,9 @@ public final class CosmosDbConnector implements Connector {
             ? "Items of every partition, up to the limit; request units for each page" : "Items, no change")));
   }
 
-  private static ActionPreview notRunnable(ConnectionConfig cfg, String why) {
+  private static ActionPreview notRunnable(ConnectionConfig cfg, String tool, String why) {
     return ActionPreview.of(ActionPreview.Kind.TEXT, "text", "Not runnable: " + why, cfg.name(),
-        shorten(CosmosTools.EXECUTE + " on " + cfg.name() + ": not runnable", 120)).withPayload(F.objectNode());
+        shorten(tool + " on " + cfg.name() + ": not runnable", 120)).withPayload(F.objectNode());
   }
 
   private static ActionPreview changePreview(ConnectionConfig cfg, CosmosSettings s, CosmosChange c) {
@@ -301,17 +330,27 @@ public final class CosmosDbConnector implements Connector {
   @Override
   public PreparedAction prepare(ToolCall call, ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx)
       throws ConnectorException {
-    if (!CosmosTools.EXECUTE.equals(call.tool())) {
+    if (ContainerOperations.changes(call.tool())) {
+      try {
+        return ContainerOperations.prepare(call.tool(), call.arguments(), http, new CosmosHttp.Call(cfg, settings(cfg), secrets, ctx));
+      } catch (Refusal r) {
+        return PreparedAction.reject(r.getMessage());
+      }
+    }
+    boolean batch = CosmosTools.BATCH.equals(call.tool());
+    if (!CosmosTools.EXECUTE.equals(call.tool()) && !batch) {
       return PreparedAction.approval(describeAction(call, cfg), null);
     }
     CosmosSettings s = settings(cfg);
-    CosmosChange c;
+    List<CosmosChange> changes;
     try {
-      c = CosmosChange.of(call.arguments(), s, ctx.limits().maxRequestBytes());
+      changes = batch ? CosmosBatch.of(call.arguments(), s, ctx.limits().maxRequestBytes()).operations()
+          : List.of(CosmosChange.of(call.arguments(), s, ctx.limits().maxRequestBytes()));
     } catch (Refusal r) {
       return PreparedAction.reject(r.hint == null ? r.getMessage() : r.getMessage() + " " + r.hint);
     }
-    CosmosTarget t = new CosmosTarget(c.database(), c.container());
+    CosmosChange first = changes.getFirst();
+    CosmosTarget t = new CosmosTarget(first.database(), first.container());
     CosmosHttp.Answer a = http.send(new CosmosHttp.Call(cfg, s, secrets, ctx), CosmosHttp.Request.get(t.path(),
         "colls", t.link(), "the container " + t.shown()), 403, 404);
     if (a.status() == 404) {
@@ -324,9 +363,11 @@ public final class CosmosDbConnector implements Connector {
       a.body().path("partitionKey").path("paths").forEach(p -> paths.add(p.asString("")));
       ArrayNode shown = state.putArray("partitionKeyPaths");
       paths.forEach(shown::add);
-      String problem = partitionKeyProblem(c, paths);
-      if (problem != null) {
-        return PreparedAction.reject(problem);
+      for (int i = 0; i < changes.size(); i++) {
+        String problem = partitionKeyProblem(changes.get(i), paths);
+        if (problem != null) {
+          return PreparedAction.reject(batch ? "Operation " + (i + 1) + ": " + problem : problem);
+        }
       }
     }
     return PreparedAction.approval(describeAction(call, cfg), state);
@@ -394,7 +435,10 @@ public final class CosmosDbConnector implements Connector {
         case CosmosTools.DESCRIBE_CONTAINER -> describeContainer(c, arguments(call, ctx));
         case CosmosTools.QUERY -> query(c, arguments(call, ctx));
         case CosmosTools.READ_ITEM -> readItem(c, arguments(call, ctx));
+        case CosmosTools.CREATE, CosmosTools.DELETE -> ContainerOperations.change(call.tool(), http, c);
+        case CosmosTools.FEED -> ContainerOperations.feed(arguments(call, ctx), http, c);
         case CosmosTools.EXECUTE -> change(c);
+        case CosmosTools.BATCH -> batch(c);
         default -> throw ConnectorException.badInput(manifest.name() + " has no tool " + call.tool() + ".");
       };
     } catch (Refusal r) {
@@ -433,7 +477,7 @@ public final class CosmosDbConnector implements Connector {
     ExecContext ctx = c.ctx();
     CosmosSettings s = c.settings();
     int limit = limit(args, DEFAULT_LIST, 1_000);
-    String hash = Cursors.hash(F.objectNode().put("feed", "dbs"));
+    String hash = SealedCursors.hash(F.objectNode().put("feed", "dbs"));
     String token = args.path("cursor").isString()
         ? Cursors.open(ctx, CosmosTools.LIST_DATABASES, args.get("cursor").asString(), c.cfg().id(), hash) : null;
     List<String> ids = new ArrayList<>();
@@ -523,7 +567,7 @@ public final class CosmosDbConnector implements Connector {
     CosmosSettings s = c.settings();
     String db = CosmosTarget.database(args, s);
     int limit = limit(args, DEFAULT_LIST, 1_000);
-    String hash = Cursors.hash(F.objectNode().put("feed", "colls").put("database", db));
+    String hash = SealedCursors.hash(F.objectNode().put("feed", "colls").put("database", db));
     String token = args.path("cursor").isString()
         ? Cursors.open(ctx, CosmosTools.LIST_CONTAINERS, args.get("cursor").asString(), c.cfg().id(), hash) : null;
     ArrayNode containers = F.arrayNode();
@@ -779,7 +823,7 @@ public final class CosmosDbConnector implements Connector {
     request.set("body", body);
     request.put("partitionKey", q.partitionKey() == null ? null : q.partitionKey().shown());
     request.put("consistency", s.readConsistency());
-    String hash = Cursors.hash(request);
+    String hash = SealedCursors.hash(request);
     String token = args.path("cursor").isString()
         ? Cursors.open(ctx, CosmosTools.QUERY, args.get("cursor").asString(), c.cfg().id(), hash) : null;
     Map<String, String> headers = new LinkedHashMap<>();
@@ -1048,6 +1092,35 @@ public final class CosmosDbConnector implements Connector {
         round(a.charge())) + ".");
   }
 
+  /**
+   * The approved transactional batch, read back and checked again, sent once as it was shown: Cosmos DB commits every
+   * operation or none, and a rolled-back batch is refused with the operation that failed.
+   */
+  private ToolResult batch(CosmosHttp.Call c) throws ConnectorException {
+    ExecContext ctx = c.ctx();
+    if (!ctx.approved()) {
+      throw ConnectorException.denied("Not approved: cosmosdb_batch changes data, so a person approves it first.");
+    }
+    JsonNode payload = ctx.approvedPayload().orElseThrow(() -> ConnectorException.denied("The approved action "
+        + "carries no batch."));
+    CosmosBatch batch;
+    try {
+      batch = CosmosBatch.approved(payload, c.settings(), ctx.limits().maxRequestBytes());
+    } catch (Refusal r) {
+      throw ConnectorException.denied(r.getMessage());
+    }
+    if (c.settings().readOnlyKey()) {
+      throw ConnectorException.denied("This key can't write: the connection signs in with a read-only key, and Azure "
+          + "refuses every change made with one. Nothing changed.");
+    }
+    int n = batch.operations().size();
+    CosmosHttp.Answer a = http.send(c, new CosmosHttp.Request("POST", batch.path(), "docs", batch.containerLink(),
+        batch.headers(), batch.bytes(), "application/json", true, "the batch of " + n + (n == 1 ? " operation"
+        : " operations") + " in " + CosmosIds.shown(batch.database()) + "/" + CosmosIds.shown(batch.container())));
+    ObjectNode out = batch.result(a);
+    return ToolResult.json(out, batch.resultText(out));
+  }
+
   // ── Test connection, health, describe ───────────────────────────────────────────────────────────────────────
 
   @Override
@@ -1232,8 +1305,9 @@ public final class CosmosDbConnector implements Connector {
                 + "Built-in Data Reader or Data Contributor scoped to the containers agents use."));
       } else {
         out.add(new Hint(Severity.INFO, "cosmosdb.read-only-key", "/auth/keyKind", "Azure refuses every change made "
-            + "with a read-only key, so cosmosdb_execute isn't offered. GateRook can't tell a read-only key from a "
-            + "read-write one without writing: if this is a primary or secondary key, say so above."));
+            + "with a read-only key, so cosmosdb_execute and cosmosdb_batch aren't offered. GateRook can't tell a "
+            + "read-only key from a read-write one without writing: if this is a primary or secondary key, say so "
+            + "above."));
       }
     }
     if (s.auth() == CosmosSettings.Auth.ENTRA) {
@@ -1338,7 +1412,8 @@ public final class CosmosDbConnector implements Connector {
     out.put("reads", "cosmosdb_query runs one Cosmos DB SQL SELECT with @name parameters; with partitionKey it reads "
         + "one partition, without it every partition, where the gateway refuses TOP, ORDER BY, OFFSET LIMIT, "
         + "DISTINCT, GROUP BY and aggregates. cosmosdb_read_item reads one item by id and partition key");
-    out.put("changes", "One create, upsert, replace, patch or delete of one item per cosmosdb_execute, after approval"
+    out.put("changes", "One create, upsert, replace, patch or delete of one item per cosmosdb_execute, and up to 100 "
+        + "of them on items of one partition as one transactional batch per cosmosdb_batch, each after approval"
         + ("readOnly".equals(cfg.string("/auth/keyKind")) && !"entra".equals(method)
         ? "; not offered with a read-only key" : ""));
     if (object != null && !object.isBlank()) {

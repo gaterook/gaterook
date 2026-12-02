@@ -151,7 +151,7 @@ final class Results {
     return finish(ToolResult.json(s, text.toString()), a.truncatedReason());
   }
 
-  private static ObjectNode base(Settings settings, List<LogEntry> entries, String truncatedReason, String cursor,
+  static ObjectNode base(Settings settings, List<LogEntry> entries, String truncatedReason, String cursor,
       boolean gap, Page.Stats stats, List<String> notes) {
     ObjectNode s = JsonNodeFactory.instance.objectNode();
     s.put("backend", settings.backend());
@@ -237,7 +237,7 @@ final class Results {
     }
   }
 
-  private static ToolResult finish(ToolResult r, String truncatedReason) {
+  static ToolResult finish(ToolResult r, String truncatedReason) {
     if (truncatedReason == null) {
       return r;
     }

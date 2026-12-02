@@ -118,6 +118,18 @@
           <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
           <div class="gw-alert__content"><p class="gw-alert__title">Couldn't load databases</p><p class="gw-alert__body">{{ discovery!.message }}</p></div>
         </div>
+      } @else if (discovery?.state === 'confirmation') {
+        <div class="gw-alert gw-alert--warning" role="status">
+          <svg lucideIcon="key-round" class="gw-icon gw-alert__icon"></svg>
+          <div class="gw-alert__content">
+            <p class="gw-alert__title">{{ databaseConfirmTitle() }}</p>
+            <p class="gw-alert__body">{{ discovery!.message }}</p>
+            <dl class="gw-kv gw-kv--dense">
+              @for (fact of databaseConfirmFacts(); track fact.key) {<div class="gw-kv__row"><dt class="gw-kv__key">{{ fact.label }}</dt><dd class="gw-kv__value gw-mono">{{ fact.value }}</dd></div>}
+            </dl>
+            <div class="gw-alert__actions"><button class="gw-btn" type="button" (click)="trustDatabaseConfirmation()">{{ discovery!.outcome?.needsConfirmation?.kind === 'host-key' ? 'Trust host key and load databases' : 'Confirm and load databases' }}</button></div>
+          </div>
+        </div>
       }
       @if (discovery?.state === 'ready' && !discovery!.complete) {
         <div class="gw-alert gw-alert--warning gw-alert--compact" role="status">

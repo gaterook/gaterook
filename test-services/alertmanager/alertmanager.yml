@@ -1,0 +1,39 @@
+# Alertmanager of the test services (connectors/prometheus AlertmanagerIT). Every receiver setting here is a fixture:
+# the webhooks go to port 9 of the container's own loopback, where nothing listens, and the password and the bearer
+# token open nothing. AlertmanagerIT checks that none of these settings reaches an answer of the connector. The IT
+# posts its own alerts, labelled gw_it_run, and makes and expires its own silences.
+global:
+  resolve_timeout: 5m
+  smtp_smarthost: "smtp.invalid:587"
+  smtp_from: "gw-it@example.invalid"
+  smtp_auth_username: "gw-it"
+  smtp_auth_password: "gw-alertmanager-smtp-fixture-0001"
+
+route:
+  receiver: gw-it-webhook
+  group_by: ["alertname"]
+  group_wait: 1s
+  group_interval: 5s
+  repeat_interval: 4h
+  routes:
+    - matchers: ['severity="page"']
+      receiver: gw-it-pager
+
+# An alert labelled gw_it_source="true" inhibits those labelled gw_it_target="true" of the same run.
+inhibit_rules:
+  - source_matchers: ['gw_it_source="true"']
+    target_matchers: ['gw_it_target="true"']
+    equal: ["gw_it_run"]
+
+receivers:
+  - name: gw-it-webhook
+    webhook_configs:
+      - url: "http://127.0.0.1:9/never/gw-alertmanager-webhook-fixture-0001"
+        send_resolved: false
+  - name: gw-it-pager
+    webhook_configs:
+      - url: "http://127.0.0.1:9/never"
+        send_resolved: false
+        http_config:
+          authorization:
+            credentials: "gw-alertmanager-bearer-fixture-0001"

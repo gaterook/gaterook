@@ -5,6 +5,7 @@ import com.gaterook.connector.api.ConnectorException;
 import com.gaterook.connector.api.SecretResolver;
 import com.gaterook.connector.api.Suggestions;
 import com.gaterook.connector.api.TestResult;
+import com.gaterook.connectors.ssh.SshTunnels;
 import com.gaterook.connectors.support.Glob;
 import com.gaterook.connectors.support.Pem;
 import java.security.cert.X509Certificate;
@@ -20,6 +21,10 @@ import tools.jackson.databind.node.JsonNodeFactory;
  * of a connection beyond caches it drops in {@link #forget}.
  */
 abstract class StoreBackend implements AutoCloseable {
+
+  /** What an answer that doesn't say whether a change applied asks of the agent: records, collections or indexes. */
+  private static final String UNKNOWN = " Whether it changed anything is not known. Check before trying again: read "
+      + "the records back, or list the collections or indexes.";
 
   static final JsonNodeFactory F = JsonNodeFactory.instance;
 
@@ -37,6 +42,14 @@ abstract class StoreBackend implements AutoCloseable {
 
   /** The connection's address for texts and the guard, without I/O. */
   abstract ServiceHttp.Endpoint endpoint(ConnectionConfig cfg) throws ConnectorException;
+
+  /**
+   * Whether a connection of this type may reach its server through an SSH tunnel (docs/ssh-tunnels.md): a server
+   * people run themselves, at the URL they typed ({@link #url}). A vendor's own hosts never go through one.
+   */
+  boolean tunnels() {
+    return false;
+  }
 
   /** The headers that sign a request in, the secrets resolved and tainted; empty without credentials. */
   abstract Map<String, List<String>> auth(Call c) throws ConnectorException;
@@ -140,7 +153,7 @@ abstract class StoreBackend implements AutoCloseable {
       headers.putAll(r.headers());
     }
     headers.putAll(auth(c, r));
-    ServiceHttp.Response response = ServiceHttp.send(c.ctx(), endpoint, new ServiceHttp.Request(r.method(), r.uri(),
+    ServiceHttp.Response response = ServiceHttp.send(c, endpoint, new ServiceHttp.Request(r.method(), r.uri(),
         headers, r.body(), r.what(), r.change()), maxBytes);
     answered(c, response);
     return response;
@@ -169,12 +182,12 @@ abstract class StoreBackend implements AutoCloseable {
       case 403 -> ConnectorException.denied(text + (r.change() ? " The credentials may not change data: nothing "
           + "changed." : " The credentials may not do this."));
       case 404 -> ConnectorException.badInput(text);
-      case 408, 504 -> r.change() ? ConnectorException.outcomeUnknown(text + " Whether it changed anything is not "
-          + "known: read the records back before trying again.", null) : ConnectorException.timeout(text);
+      case 408, 504 -> r.change() ? ConnectorException.outcomeUnknown(text + UNKNOWN, null)
+          : ConnectorException.timeout(text);
       case 429 -> ConnectorException.unavailable(text + " The server is rate limiting: try again later.", null);
       default -> response.status() >= 500
-          ? (r.change() ? ConnectorException.outcomeUnknown(text + " Whether it changed anything is not known: read "
-              + "the records back before trying again.", null) : ConnectorException.unavailable(text, null))
+          ? (r.change() ? ConnectorException.outcomeUnknown(text + UNKNOWN, null)
+              : ConnectorException.unavailable(text, null))
           : ConnectorException.badInput(text);
     };
   }
@@ -194,6 +207,15 @@ abstract class StoreBackend implements AutoCloseable {
       c.ctx().taint(value);
       return value;
     }
+  }
+
+  /**
+   * The base URL a person typed ({@code url}), checked as {@link ServiceHttp#base(String, boolean, String, String...)}
+   * checks it: through the connection's SSH tunnel, if it has one, the host is as the SSH server sees it.
+   */
+  static java.net.URI url(ConnectionConfig cfg, String example, String... apiPaths) throws ConnectorException {
+    return ServiceHttp.base(cfg.string("/url"), SshTunnels.configured(cfg), SshTunnels.docker(cfg), example,
+        apiPaths);
   }
 
   /** The connection's private CA ({@code advanced.caCertificate}), or none. */

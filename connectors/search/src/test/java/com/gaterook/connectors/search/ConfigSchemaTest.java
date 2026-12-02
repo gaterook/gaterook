@@ -148,10 +148,50 @@ class ConfigSchemaTest {
         .isEmpty();
     assertThat(upsert.validate(JSON.readTree("{\"connection\":\"c\",\"collection\":\"docs\",\"records\":[{\"vector\":"
         + "[1]}]}"))).isNotEmpty();
+    Schema delete = REGISTRY.getSchema(SCHEMAS.load("vector_delete.input"));
+    assertThat(delete.validate(JSON.readTree("{\"connection\":\"c\",\"collection\":\"docs\",\"ids\":[1,\"b\"]}")))
+        .isEmpty();
+    assertThat(delete.validate(JSON.readTree("{\"connection\":\"c\",\"collection\":\"docs\",\"filter\":{\"year\":"
+        + "{\"$lt\":2020}},\"note\":\"old\"}"))).isEmpty();
+    assertThat(delete.validate(JSON.readTree("{\"connection\":\"c\",\"collection\":\"docs\",\"filter\":{}}")))
+        .isNotEmpty();
+    Schema create = REGISTRY.getSchema(SCHEMAS.load("vector_create_collection.input"));
+    assertThat(create.validate(JSON.readTree("{\"connection\":\"c\",\"collection\":\"kb-new\",\"dimension\":3,"
+        + "\"metric\":\"dot\",\"cloud\":\"aws\",\"region\":\"us-east-1\",\"note\":\"a test\"}"))).isEmpty();
+    for (String bad : List.of("{\"connection\":\"c\",\"collection\":\"kb\",\"metric\":\"hamming\"}",
+        "{\"connection\":\"c\",\"collection\":\"kb\",\"dimension\":0}",
+        "{\"connection\":\"c\",\"collection\":\"kb\",\"region\":\"US East\"}",
+        "{\"connection\":\"c\",\"collection\":\"kb\",\"vectors\":{}}")) {
+      assertThat(create.validate(JSON.readTree(bad))).as(bad).isNotEmpty();
+    }
+    Schema drop = REGISTRY.getSchema(SCHEMAS.load("vector_delete_collection.input"));
+    assertThat(drop.validate(JSON.readTree("{\"connection\":\"c\",\"collection\":\"kb\",\"note\":\"x\"}"))).isEmpty();
+    assertThat(drop.validate(JSON.readTree("{\"connection\":\"c\",\"collection\":\"kb\",\"ids\":[1]}")))
+        .isNotEmpty();
     Schema index = REGISTRY.getSchema(SCHEMAS.load("search_index_documents.input"));
     assertThat(index.validate(JSON.readTree("{\"connection\":\"c\",\"index\":\"movies\",\"documents\":[{\"id\":1}],"
         + "\"mode\":\"merge\",\"note\":\"fix\"}"))).isEmpty();
     assertThat(index.validate(JSON.readTree("{\"connection\":\"c\",\"index\":\"movies\",\"documents\":[{}]}")))
+        .isNotEmpty();
+    Schema createIndex = REGISTRY.getSchema(SCHEMAS.load("search_create_index.input"));
+    assertThat(createIndex.validate(JSON.readTree("{\"connection\":\"c\",\"index\":\"books\",\"primaryKey\":\"id\","
+        + "\"fields\":[{\"name\":\"title\",\"type\":\"string\",\"facet\":true},{\"name\":\"year\",\"type\":\"integer\","
+        + "\"sort\":true,\"filter\":true,\"optional\":true,\"search\":false}],\"note\":\"a test\"}"))).isEmpty();
+    for (String bad : List.of("{\"connection\":\"c\",\"index\":\"b\",\"fields\":[{\"name\":\"t\",\"type\":\"text\"}]}",
+        "{\"connection\":\"c\",\"index\":\"b\",\"fields\":[{\"name\":\"t\"}]}",
+        "{\"connection\":\"c\",\"index\":\"b\",\"fields\":[{\"name\":\"t\",\"type\":\"string\",\"infix\":true}]}",
+        "{\"connection\":\"c\",\"index\":\"b\",\"fields\":[]}")) {
+      assertThat(createIndex.validate(JSON.readTree(bad))).as(bad).isNotEmpty();
+    }
+    Schema dropIndex = REGISTRY.getSchema(SCHEMAS.load("search_delete_index.input"));
+    assertThat(dropIndex.validate(JSON.readTree("{\"connection\":\"c\",\"index\":\"b\",\"note\":\"x\"}"))).isEmpty();
+    assertThat(dropIndex.validate(JSON.readTree("{\"connection\":\"c\",\"index\":\"b\",\"ids\":[\"1\"]}")))
+        .isNotEmpty();
+    Schema settings = REGISTRY.getSchema(SCHEMAS.load("search_update_settings.input"));
+    assertThat(settings.validate(JSON.readTree("{\"connection\":\"c\",\"index\":\"b\",\"settings\":"
+        + "{\"filterableAttributes\":[\"genre\"]},\"note\":\"x\"}"))).isEmpty();
+    assertThat(settings.validate(JSON.readTree("{\"connection\":\"c\",\"index\":\"b\"}"))).isNotEmpty();
+    assertThat(settings.validate(JSON.readTree("{\"connection\":\"c\",\"index\":\"b\",\"settings\":{}}")))
         .isNotEmpty();
   }
 }

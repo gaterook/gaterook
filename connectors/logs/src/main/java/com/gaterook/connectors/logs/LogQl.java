@@ -21,8 +21,43 @@ final class LogQl {
   /** {@code 1h30m}, {@code 500ms}, {@code 7d}, {@code 1.5h}: Prometheus' units and Go's. */
   private static final Pattern PART = Pattern.compile("(\\d+(?:\\.\\d+)?)(ns|us|µs|ms|s|m|h|d|w|y)");
   private static final Pattern DURATION = Pattern.compile("(?:" + PART.pattern() + ")+");
+  /** A label name: Prometheus' grammar, which leaves nothing to escape in a URL path segment. */
+  private static final Pattern LABEL = Pattern.compile("[A-Za-z_][A-Za-z0-9_]{0,127}");
+  /** Longest stream selector of the label APIs' {@code query} parameter. */
+  static final int MAX_SELECTOR = 2_000;
 
   private LogQl() {}
+
+  /**
+   * {@code name} when it is a Loki label name, which then goes into the path of {@code /label/<name>/values} as it
+   * is; anything else, a slash or a dot included, is refused rather than escaped.
+   *
+   * @throws IllegalArgumentException with what a label name may hold
+   */
+  static String label(String name) {
+    if (name == null || !LABEL.matcher(name).matches()) {
+      throw new IllegalArgumentException("A Loki label name has letters, digits and underscores and doesn't start "
+          + "with a digit, like app or service_name.");
+    }
+    return name;
+  }
+
+  /**
+   * A stream selector for the {@code query} parameter of Loki's label APIs, like {@code {app="api"}}: braces at both
+   * ends, on one line. Loki parses the rest itself, as it does a search's query; the parameter only narrows which of
+   * the tenant's streams the names and values come from.
+   *
+   * @throws IllegalArgumentException when it isn't one
+   */
+  static String selector(String selector) {
+    String s = selector == null ? "" : selector.strip();
+    if (s.length() < 2 || s.length() > MAX_SELECTOR || !s.startsWith("{") || !s.endsWith("}")
+        || s.chars().anyMatch(c -> c == '\n' || c == '\r')) {
+      throw new IllegalArgumentException("query takes a Loki stream selector on one line, like {app=\"api\"} or "
+          + "{namespace=~\"prod-.*\"}, of at most " + MAX_SELECTOR + " characters.");
+    }
+    return s;
+  }
 
   /**
    * The longest range vector of {@code query}, or empty for a log query. Loki skips {@code #} comments to the end of

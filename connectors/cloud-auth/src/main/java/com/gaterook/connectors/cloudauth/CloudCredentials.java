@@ -615,6 +615,61 @@ public final class CloudCredentials implements AutoCloseable {
     return ProfileCredentialsProvider.builder().profileFile(profiles()).profileName(spec.profile()).build();
   }
 
+  /**
+   * What a teammate's copy can take of AWS profile {@code name} (docs/teams.md §8): its long-term keys, or why it can
+   * take none ({@code kind}). The files are the ones the connectors read profiles from.
+   *
+   * @param kind {@code keys} (the access key ID and secret are set), {@code process} (credential_process, a program
+   *             of this computer), {@code temporary} (aws_session_token: keys a tool of this computer renews),
+   *             {@code sso}, {@code chain} (source_profile or role_arn), {@code source} (credential_source),
+   *             {@code web-identity}, {@code missing} (no such profile) or {@code no-keys}
+   */
+  public record ProfileKeys(String kind, String accessKeyId, String secretAccessKey) {
+    @Override
+    public String toString() {
+      return "ProfileKeys[kind=" + kind + ", keys=<redacted>]";
+    }
+  }
+
+  /** {@link ProfileKeys} of profile {@code name}; nothing runs and nothing goes over the network. */
+  public ProfileKeys profileKeys(String name) {
+    ProfileFile file;
+    try {
+      file = profiles();
+    } catch (RuntimeException e) {
+      return new ProfileKeys("missing", null, null);
+    }
+    Optional<Profile> found = name == null || name.isBlank() ? Optional.empty() : file.profile(name);
+    if (found.isEmpty()) {
+      return new ProfileKeys("missing", null, null);
+    }
+    Profile p = found.get();
+    if (p.property("sso_session").isPresent() || p.property("sso_start_url").isPresent()) {
+      return new ProfileKeys("sso", null, null);
+    }
+    if (p.property("credential_process").isPresent()) {
+      return new ProfileKeys("process", null, null);
+    }
+    if (p.property("credential_source").isPresent()) {
+      return new ProfileKeys("source", null, null);
+    }
+    if (p.property("web_identity_token_file").isPresent()) {
+      return new ProfileKeys("web-identity", null, null);
+    }
+    if (p.property("source_profile").isPresent() || p.property("role_arn").isPresent()) {
+      return new ProfileKeys("chain", null, null);
+    }
+    if (p.property("aws_session_token").filter(t -> !t.isBlank()).isPresent()) {
+      return new ProfileKeys("temporary", null, null);
+    }
+    String id = p.property("aws_access_key_id").map(String::strip).orElse("");
+    String secret = p.property("aws_secret_access_key").map(String::strip).orElse("");
+    if (id.isEmpty() || secret.isEmpty()) {
+      return new ProfileKeys("no-keys", null, null);
+    }
+    return new ProfileKeys("keys", id, secret);
+  }
+
   /** Warnings about a usable profile, or why it can't be used ({@code refusal}). */
   private record ProfileCheck(List<String> warnings, String refusal) {}
 

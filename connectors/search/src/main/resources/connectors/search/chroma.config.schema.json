@@ -3,7 +3,7 @@
   "title": "Chroma",
   "type": "object",
   "x-card": {
-    "description": "Collections and records of Chroma and Chroma Cloud: metadata-filtered pages and nearest-neighbour search by embedding or record. Upserts and deletes wait for approval."
+    "description": "Collections and records of Chroma and Chroma Cloud: metadata-filtered pages and nearest-neighbour search by embedding or record. Upserts, deletes and collection changes wait for approval."
   },
   "additionalProperties": false,
   "required": [
@@ -21,7 +21,7 @@
       "examples": [
         "https://api.trychroma.com"
       ],
-      "description": "Chroma's address with https:// (Chroma Cloud: https://api.trychroma.com) and its port for a server of your own (8000 by default). Plain http:// only to this computer."
+      "description": "Chroma's address with https:// (Chroma Cloud: https://api.trychroma.com) and its port for a server of your own (8000 by default). Plain http:// only to this computer, or through an SSH tunnel to the SSH server's own computer."
     },
     "tenant": {
       "type": "string",

@@ -113,30 +113,36 @@ class SnowflakeConnectorTest {
   // ── Manifest ────────────────────────────────────────────────────────────────────────────────────────────────
 
   @Test
-  void publishesFourToolsWithChangesWaitingForApproval() {
+  void publishesReadsAndOneChangeWaitingForApproval() {
     assertThat(snowflake.manifest().id()).isEqualTo("snowflake");
     assertThat(snowflake.manifest().name()).isEqualTo("Snowflake");
     assertThat(snowflake.manifest().icon()).isEqualTo("database");
     assertThat(snowflake.manifest().group()).isEqualTo("Databases");
     assertThat(snowflake.manifest().description()).endsWith(".");
     assertThat(snowflake.manifest().configSchema().at("/x-card/description").asString())
-        .isEqualTo("Read queries, schemas and tables. Changes wait for approval.");
+        .isEqualTo("Databases, schemas, tables, query plans and read queries. Changes wait for approval.");
     assertThat(snowflake.manifest().tools()).extracting(ToolDefinition::name).containsExactly(
-        "snowflake_list_schemas", "snowflake_describe_table", "snowflake_query", "snowflake_execute");
+        "snowflake_list_databases", "snowflake_list_schemas", "snowflake_describe_table", "snowflake_explain",
+        "snowflake_query", "snowflake_execute",
+        "snowflake_job_history", "snowflake_job_status", "snowflake_job_cancel");
     for (ToolDefinition t : snowflake.manifest().tools()) {
+      assertThat(t.name()).matches("^[a-z][a-z0-9_]{0,63}$").startsWith("snowflake_");
+      assertThat(t.inputSchema().path("type").asString()).as(t.name()).isEqualTo("object");
       assertThat(t.inputSchema().path("additionalProperties").asBoolean(true)).as(t.name()).isFalse();
       assertThat(t.inputSchema().at("/properties/connection")).as(t.name())
           .isEqualTo(JsonNodeFactory.instance.objectNode().put("type", "string"));
+      assertThat(t.inputSchema().has("oneOf") || t.inputSchema().has("anyOf")).as(t.name()).isFalse();
       assertThat(t.title()).isNotEqualTo(t.name());
     }
-    List<ToolDefinition> reads = snowflake.manifest().tools().subList(0, 3);
+    List<ToolDefinition> reads = snowflake.manifest().tools().stream().filter(t -> !t.mutating()).toList();
     assertThat(reads).allSatisfy(t -> {
       assertThat(t.nature()).isEqualTo(ToolDefinition.Nature.READ);
+      assertThat(t.annotations()).isEqualTo(ToolDefinition.Annotations.read());
       assertThat(t.defaultMode()).isEqualTo(ToolDefinition.Mode.READ_ONLY);
       assertThat(t.prodDefaultMode()).isEqualTo(ToolDefinition.Mode.READ_ONLY);
       assertThat(t.outputSchema()).isNotNull();
     });
-    ToolDefinition execute = snowflake.manifest().tools().getLast();
+    ToolDefinition execute = snowflake.manifest().tools().stream().filter(t -> t.name().equals("snowflake_execute")).findFirst().orElseThrow();
     assertThat(execute.mutating()).isTrue();
     assertThat(execute.outputSchema()).isNull();
     assertThat(execute.annotations()).isEqualTo(ToolDefinition.Annotations.write(true));
@@ -353,6 +359,39 @@ class SnowflakeConnectorTest {
   }
 
   @Test
+  void aClientCanContinueItsOwnResultWithinAndAcrossPartitionsWithoutRerunningSql() throws Exception {
+    String handle = "01b2c3d4-0000-0000-0000-0000000000aa";
+    String first = FakeSnowflake.resultSet(List.of(Col.of("ID", "FIXED")),
+        List.of(List.of("1"), List.of("2"), List.of("3")), List.of(3, 1), handle).toString();
+    planAndAnswer("SELECT ID", FakeSnowflake.json(200, first));
+    fake.onHandle(handle, r -> r.getUrl().queryParameter("partition") == null
+        ? FakeSnowflake.json(200, first) : FakeSnowflake.json(200, "{\"data\":[[\"4\"]]}"));
+    String query = "SELECT ID FROM orders";
+    TestCtx issuer = TestCtx.of().caller("alice");
+    ToolCall request = sql("snowflake_query", query);
+    request.arguments().put("limit", 2);
+    ToolResult start = snowflake.execute(request, config(), secrets, issuer);
+    assertThat(start.table().rows().toString()).isEqualTo("[[1],[2]]");
+    assertThat(start.table().nextCursor()).isNotBlank();
+
+    ToolCall resume = sql("snowflake_query", query);
+    resume.arguments().put("limit", 2).put("cursor", start.table().nextCursor());
+    int before = fake.requests.size();
+    assertThat(thrown(() -> snowflake.execute(resume, config(), secrets, issuer.next().caller("bob"))).kind())
+        .isEqualTo(ConnectorException.Kind.DENIED);
+    resume.arguments().put("sql", "SELECT ID FROM orders LIMIT 1");
+    assertThat(thrown(() -> snowflake.execute(resume, config(), secrets, issuer.next().caller("alice"))).kind())
+        .isEqualTo(ConnectorException.Kind.DENIED);
+    assertThat(fake.requests).hasSize(before);
+    resume.arguments().put("sql", query);
+    ToolResult end = snowflake.execute(resume, config(), secrets, issuer.next().caller("alice"));
+    assertThat(end.table().rows().toString()).isEqualTo("[[3],[4]]");
+    assertThat(end.table().nextCursor()).isNull();
+    assertThat(end.truncated()).isFalse();
+    assertThat(fake.sqlSent().stream().filter(query::equals)).hasSize(1);
+  }
+
+  @Test
   void theRowLimitIsTheEndpointsAtMost() throws Exception {
     planAndAnswer("SELECT ID", FakeSnowflake.result(List.of(Col.of("ID", "FIXED")), List.of(List.of("1"),
         List.of("2"), List.of("3"))));
@@ -362,6 +401,325 @@ class SnowflakeConnectorTest {
     assertThat(fake.statementsSent().getLast().path("parameters").path("ROWS_PER_RESULTSET").asString())
         .isEqualTo("101");
     assertThat(r.table().rows()).hasSize(3);
+  }
+
+  // ── Plans ───────────────────────────────────────────────────────────────────────────────────────────────────
+
+  /** EXPLAIN USING JSON of a join, in the shape Snowflake's reference shows. */
+  private static final String JOIN_PLAN = "{\"GlobalStats\":{\"partitionsTotal\":33,\"partitionsAssigned\":2,"
+      + "\"bytesAssigned\":1048576},\"Operations\":[[{\"id\":0,\"operation\":\"Result\",\"expressions\":[\"O.ID\","
+      + "\"C.NAME\"]},{\"id\":1,\"parentOperators\":[0],\"operation\":\"InnerJoin\",\"expressions\":[\"joinKey: "
+      + "(C.ID = O.CUSTOMER_ID)\"]},{\"id\":2,\"parentOperators\":[1],\"operation\":\"TableScan\",\"objects\":"
+      + "[\"ANALYTICS.PUBLIC.ORDERS\"],\"alias\":\"O\",\"expressions\":[\"ID\",\"CUSTOMER_ID\"],"
+      + "\"partitionsAssigned\":1,\"partitionsTotal\":32,\"bytesAssigned\":1047552},{\"id\":3,\"parentOperators\":"
+      + "[1],\"operation\":\"JoinFilter\",\"expressions\":[\"joinKey: (C.ID = O.CUSTOMER_ID)\"]},{\"id\":4,"
+      + "\"parentOperators\":[3],\"operation\":\"TableScan\",\"objects\":[\"ANALYTICS.PUBLIC.CUSTOMERS\"],\"alias\":"
+      + "\"C\",\"expressions\":[\"ID\",\"NAME\"],\"partitionsAssigned\":1,\"partitionsTotal\":1,\"bytesAssigned\":"
+      + "1024}]]}";
+  private static final String JOIN = "SELECT o.id, c.name FROM orders o JOIN customers c ON c.id = o.customer_id";
+
+  @Test
+  void anExplainSumsUpSnowflakesPlanAndRunsNothing() throws Exception {
+    fake.on("EXPLAIN USING JSON", b -> FakeSnowflake.plan(JOIN_PLAN));
+    ToolCall c = sql("snowflake_explain", JOIN);
+    assertThat(snowflake.classify(c, config("ANALYTICS.PUBLIC.*"), policy(Env.DEV)).kind())
+        .isEqualTo(Classification.Kind.READ);
+    TestCtx ctx = TestCtx.of();
+    ToolResult r = OutputSchemas.explain(snowflake.execute(c, config("ANALYTICS.PUBLIC.*"), secrets, ctx));
+
+    // The plan alone: Snowflake compiles the statement, and nothing runs it.
+    assertThat(fake.sqlSent()).containsExactly("EXPLAIN USING JSON " + JOIN);
+    JsonNode sent = fake.statementsSent().getFirst();
+    assertThat(sent.at("/parameters/MULTI_STATEMENT_COUNT").asString()).isEqualTo("1");
+    assertThat(JSON.readTree(sent.at("/parameters/QUERY_TAG").asString()).path("tool").asString())
+        .isEqualTo("snowflake_explain");
+    assertThat(sent.path("warehouse").asString()).isEqualTo("COMPUTE_WH");
+    assertThat(sent.path("schema").asString()).isEqualTo("PUBLIC");
+
+    JsonNode out = r.structuredContent();
+    assertThat(out.path("statement").asString()).isEqualTo("SELECT");
+    assertThat(out.path("partitionsTotal").asLong()).isEqualTo(33);
+    assertThat(out.path("partitionsAssigned").asLong()).isEqualTo(2);
+    assertThat(out.path("bytesAssigned").asLong()).isEqualTo(1_048_576);
+    assertThat(out.path("steps").asInt()).isEqualTo(1);
+    assertThat(out.path("operations")).hasSize(5);
+    JsonNode scan = out.path("operations").get(2);
+    assertThat(scan.path("operation").asString()).isEqualTo("TableScan");
+    assertThat(scan.path("parents").toString()).isEqualTo("[1]");
+    assertThat(scan.path("objects").toString()).isEqualTo("[\"ANALYTICS.PUBLIC.ORDERS\"]");
+    assertThat(scan.path("alias").asString()).isEqualTo("O");
+    assertThat(scan.path("partitionsTotal").asLong()).isEqualTo(32);
+    assertThat(scan.path("expressions").toString()).isEqualTo("[\"ID\",\"CUSTOMER_ID\"]");
+    assertThat(out.path("operationCounts").toString()).isEqualTo("{\"Result\":1,\"InnerJoin\":1,\"TableScan\":2,"
+        + "\"JoinFilter\":1}");
+    assertThat(out.path("tables").toString()).isEqualTo("[\"ANALYTICS.PUBLIC.ORDERS\",\"ANALYTICS.PUBLIC.CUSTOMERS\"]");
+    assertThat(out.path("changesData")).isEmpty();
+    assertThat(out.path("plan")).isEqualTo(JSON.readTree(JOIN_PLAN));
+    assertThat(out.path("truncated").asBoolean()).isFalse();
+    assertThat(r.content().getFirst().text()).isEqualTo("SELECT: Snowflake would scan at most 2 of 33 "
+        + "micro-partitions (6%), 1.0 MiB.\nOperations: Result, InnerJoin, TableScan ×2, JoinFilter.\nReads "
+        + "ANALYTICS.PUBLIC.ORDERS, ANALYTICS.PUBLIC.CUSTOMERS.\nCompiled, not run: no warehouse time was spent.");
+  }
+
+  @Test
+  void anExplainTakesTheQuerysChecks() {
+    ConnectionConfig open = config();
+    ConnectionConfig listed = config("ANALYTICS.PUBLIC.ORD*");
+    Map<String, String> refused = new java.util.LinkedHashMap<>();
+    refused.put("DELETE FROM orders WHERE id = 1", "query-writes");
+    refused.put("SHOW TABLES", "unknown-statement");
+    refused.put("DESCRIBE TABLE orders", "unknown-statement");
+    refused.put("SELECT 1; SELECT 2", "multi-statement");
+    refused.put("CALL refresh()", "forbidden");
+    refused.put("SELECT seq.NEXTVAL", "forbidden");
+    refused.put("SELECT * FROM orders FOR UPDATE", "forbidden");
+    refused.put("SELECT SYSTEM$CANCEL_QUERY('01b2')", "function-denied");
+    refused.put("SELECT 'open", "unparsed");
+    refused.put("VALUES (1)", "unknown-statement");
+    refused.forEach((text, rule) -> assertThat(snowflake.classify(sql("snowflake_explain", text), open,
+        policy(Env.DEV)).ruleId()).as(text).isEqualTo("dev.snowflake." + rule));
+    for (String text : List.of("SELECT * FROM information_schema.tables", "SELECT * FROM TABLE(RESULT_SCAN("
+        + "LAST_QUERY_ID()))", "SELECT $1 FROM @hr_stage", "SHOW TABLES")) {
+      assertThat(snowflake.classify(sql("snowflake_explain", text), listed, policy(Env.DEV)).ruleId()).as(text)
+          .isEqualTo("dev.snowflake.table-not-allowed");
+    }
+    Classification writes = snowflake.classify(sql("snowflake_explain", "DELETE FROM orders WHERE id = 1"), open,
+        policy(Env.DEV));
+    assertThat(writes.reason()).isEqualTo("snowflake_explain only reads; this is DELETE.");
+    assertThat(snowflake.classify(sql("snowflake_explain", "SHOW TABLES"), open, policy(Env.DEV)).reason())
+        .isEqualTo("snowflake_explain plans one SELECT or WITH … SELECT; SHOW has no plan.");
+    // snowflake_query keeps its own words.
+    assertThat(snowflake.classify(sql("snowflake_query", "DELETE FROM orders WHERE id = 1"), open, policy(Env.DEV))
+        .reason()).isEqualTo("snowflake_query only reads; this is DELETE.");
+    assertThat(snowflake.classify(sql("snowflake_explain", "WITH t AS (SELECT 1 AS x) SELECT x FROM t"), open,
+        policy(Env.DEV)).kind()).isEqualTo(Classification.Kind.READ);
+    assertThat(fake.requests).isEmpty();
+  }
+
+  @Test
+  void aPlanThatReadsAnUnlistedTableIsRefusedWithoutNamingIt() {
+    fake.on("EXPLAIN USING JSON", b -> FakeSnowflake.plan(FakeSnowflake.scanPlan("ANALYTICS.PUBLIC.ORDERS",
+        "HR.PEOPLE.SALARIES")));
+    ConnectorException e = thrown(() -> snowflake.execute(sql("snowflake_explain", "SELECT * FROM orders_v"),
+        config("ANALYTICS.PUBLIC.ORD*"), secrets, TestCtx.of()));
+    assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED);
+    assertThat(e.getMessage()).contains("isn't one of the tables agents may use on dev").doesNotContain("HR",
+        "PEOPLE", "SALARIES");
+    // Without a table list the same plan is shown in full.
+    ToolResult open = OutputSchemas.explain(execute(sql("snowflake_explain", "SELECT * FROM orders_v"), config()));
+    assertThat(open.structuredContent().path("tables").toString()).contains("HR.PEOPLE.SALARIES");
+  }
+
+  @Test
+  void aPlanThatWouldChangeDataIsShownAndSaidSo() throws Exception {
+    fake.on("EXPLAIN USING JSON", b -> FakeSnowflake.plan("{\"GlobalStats\":{\"partitionsTotal\":1,"
+        + "\"partitionsAssigned\":1,\"bytesAssigned\":512},\"Operations\":[[{\"id\":0,\"operation\":\"Result\"},"
+        + "{\"id\":1,\"parentOperators\":[0],\"operation\":\"Insert\",\"objects\":[\"ANALYTICS.PUBLIC.ORDERS\"]}]]}"));
+    ToolResult r = OutputSchemas.explain(snowflake.execute(sql("snowflake_explain", "SELECT * FROM orders"), config(),
+        secrets, TestCtx.of()));
+    assertThat(r.structuredContent().path("changesData").toString()).isEqualTo("[\"Insert\"]");
+    assertThat(r.content().getFirst().text()).contains("The plan changes data (Insert): snowflake_query doesn't run "
+        + "it.");
+    assertThat(fake.sqlSent()).containsExactly("EXPLAIN USING JSON SELECT * FROM orders");
+  }
+
+  @Test
+  void aPlanSnowflakeRefusesOrGateRookCantReadIsNoAnswer() {
+    fake.on("EXPLAIN USING JSON", b -> FakeSnowflake.failure(422, "002003", "02000", "SQL compilation error:\nObject "
+        + "'NOPE' does not exist or not authorized."));
+    ConnectorException refused = thrown(() -> snowflake.execute(sql("snowflake_explain", "SELECT * FROM nope"),
+        config(), secrets, TestCtx.of()));
+    assertThat(refused.kind()).isEqualTo(ConnectorException.Kind.BAD_INPUT);
+    assertThat(refused.getMessage()).contains("Object 'NOPE' does not exist");
+    for (String plan : List.of("not json", "{\"Operations\": []}", "{\"Operations\": [[{\"id\": 0}]]}")) {
+      fake.on("EXPLAIN USING JSON", b -> FakeSnowflake.plan(plan));
+      ConnectorException e = thrown(() -> snowflake.execute(sql("snowflake_explain", "SELECT 1"), config(), secrets,
+          TestCtx.of()));
+      assertThat(e.kind()).as(plan).isEqualTo(ConnectorException.Kind.DENIED);
+      assertThat(e.getMessage()).as(plan).contains("GateRook shows a plan only after it read it");
+    }
+  }
+
+  @Test
+  void aLargePlanKeepsABoundedSummaryAndLeavesItselfOut() throws Exception {
+    StringBuilder ops = new StringBuilder("{\"id\":0,\"operation\":\"Result\"}");
+    for (int i = 1; i < 300; i++) {
+      ops.append(",{\"id\":").append(i).append(",\"parentOperators\":[").append(i - 1).append("],\"operation\":"
+          + "\"Filter\",\"expressions\":[\"").append("x".repeat(400)).append("\",\"a\",\"b\",\"c\",\"d\",\"e\"]}");
+    }
+    fake.on("EXPLAIN USING JSON", b -> FakeSnowflake.plan("{\"GlobalStats\":{},\"Operations\":[[" + ops + "]]}"));
+    // A 64 KiB response: the summary and the plan get half of it, and the plan (about 135 KB) doesn't fit.
+    TestCtx small = TestCtx.of().with(new com.gaterook.connector.api.Limits(1_000, 1_000, 64 * 1024, 256 * 1024,
+        256 * 1024, 64 * 1024, 8 * 1024, Duration.ofSeconds(5), Duration.ofSeconds(30), Duration.ofSeconds(10), null));
+    ToolResult r = OutputSchemas.explain(snowflake.execute(sql("snowflake_explain", "SELECT 1"), config(), secrets,
+        small));
+    JsonNode out = r.structuredContent();
+    assertThat(out.path("operations")).hasSize(200);
+    assertThat(out.path("moreOperations").asInt()).isEqualTo(100);
+    assertThat(out.at("/operations/1/expressions")).hasSize(5);
+    assertThat(out.at("/operations/1/expressions/0").asString()).startsWith("x".repeat(300) + "…‹truncated 100");
+    assertThat(out.path("partitionsTotal").isNull()).isTrue();
+    assertThat(out.path("plan").isNull()).isTrue();
+    assertThat(out.path("truncated").asBoolean()).isTrue();
+    assertThat(r.content().getFirst().text()).startsWith("SELECT: Snowflake's plan.\nOperations: Result, Filter ×299.")
+        .contains("The plan itself is larger than the size limit and is left out");
+  }
+
+  @Test
+  void anExplainInApprovalShowsTheStatementAndRunsTheApprovedOne() throws Exception {
+    ToolCall asked = sql("snowflake_explain", "SELECT ID FROM orders");
+    ActionPreview preview = snowflake.describeAction(asked, config());
+    assertThat(preview.kind()).isEqualTo(ActionPreview.Kind.SQL);
+    assertThat(preview.text()).isEqualTo("SELECT ID FROM orders");
+    assertThat(preview.impact()).extracting(ActionPreview.Field::value)
+        .containsExactly("Nothing: Snowflake compiles the statement and returns its plan");
+    fake.on("EXPLAIN USING JSON", b -> FakeSnowflake.plan(FakeSnowflake.scanPlan("ANALYTICS.PUBLIC.ORDERS")));
+    snowflake.execute(sql("snowflake_explain", "SELECT * FROM customers"), config(), secrets,
+        TestCtx.of().approved(preview.payload()));
+    assertThat(fake.sqlSent()).containsExactly("EXPLAIN USING JSON SELECT ID FROM orders");
+  }
+
+  private ToolResult execute(ToolCall c, ConnectionConfig cfg) {
+    try {
+      return snowflake.execute(c, cfg, secrets, TestCtx.of());
+    } catch (ConnectorException e) {
+      throw new AssertionError(e);
+    }
+  }
+
+  // ── Databases and warehouses ────────────────────────────────────────────────────────────────────────────────
+
+  /** SHOW DATABASES' columns as Snowflake documents them. */
+  private static final List<Col> DATABASE_COLUMNS = List.of(Col.of("created_on", "TIMESTAMP_LTZ"),
+      Col.of("name", "TEXT"), Col.of("is_default", "TEXT"), Col.of("is_current", "TEXT"), Col.of("origin", "TEXT"),
+      Col.of("owner", "TEXT"), Col.of("comment", "TEXT"), Col.of("options", "TEXT"), Col.of("retention_time", "TEXT"),
+      Col.of("kind", "TEXT"), Col.of("owner_role_type", "TEXT"));
+
+  private static List<String> database(String name, String current, String origin, String kind, String comment) {
+    return Arrays.asList("1616173619.000000000", name, "N", current, origin, "SYSADMIN", comment, "", "1", kind,
+        "ROLE");
+  }
+
+  private void databases(List<List<String>> rows) {
+    fake.on("SHOW DATABASES", b -> FakeSnowflake.result(DATABASE_COLUMNS, rows));
+  }
+
+  @Test
+  void listsTheDatabasesTheRoleSeesWithShowAlone() throws Exception {
+    databases(List.of(database("ANALYTICS", "Y", "", "STANDARD", "Curated"),
+        database("RAW", "N", "", "STANDARD", null),
+        database("SHARED_SALES", "N", "PARTNER.ACCT.SALES_SHARE", "IMPORTED DATABASE", null)));
+    ToolCall c = call("snowflake_list_databases", "{}");
+    assertThat(snowflake.classify(c, config(), policy(Env.DEV)).kind()).isEqualTo(Classification.Kind.READ);
+    TestCtx ctx = TestCtx.of();
+    ToolResult r = OutputSchemas.listDatabases(snowflake.execute(c, config(), secrets, ctx));
+
+    JsonNode sent = fake.statementsSent().getFirst();
+    assertThat(fake.sqlSent()).containsExactly("SHOW DATABASES LIMIT 1001");
+    assertThat(sent.at("/parameters/ROWS_PER_RESULTSET").asString()).isEqualTo("1001");
+    assertThat(sent.at("/parameters/MULTI_STATEMENT_COUNT").asString()).isEqualTo("1");
+    assertThat(JSON.readTree(sent.at("/parameters/QUERY_TAG").asString()).path("tool").asString())
+        .isEqualTo("snowflake_list_databases");
+    assertThat(sent.path("role").asString()).isEqualTo("ANALYST_RO");
+
+    JsonNode out = r.structuredContent();
+    assertThat(out.path("databases")).extracting(d -> d.path("name").asString()).containsExactly("ANALYTICS", "RAW",
+        "SHARED_SALES");
+    JsonNode analytics = out.path("databases").get(0);
+    assertThat(analytics.path("current").asBoolean()).isTrue();
+    assertThat(analytics.path("default").asBoolean()).isFalse();
+    assertThat(analytics.path("kind").asString()).isEqualTo("STANDARD");
+    assertThat(analytics.path("owner").asString()).isEqualTo("SYSADMIN");
+    assertThat(analytics.path("comment").asString()).isEqualTo("Curated");
+    assertThat(analytics.path("retentionDays").asLong()).isEqualTo(1);
+    assertThat(analytics.path("createdOn").asString()).isEqualTo("2021-03-19T17:06:59Z");
+    assertThat(analytics.path("origin").isNull()).isTrue();
+    assertThat(out.path("databases").get(2).path("origin").asString()).isEqualTo("PARTNER.ACCT.SALES_SHARE");
+    assertThat(out.has("warehouses")).isFalse();
+    assertThat(out.path("truncated").asBoolean()).isFalse();
+    assertThat(r.content().getFirst().text()).isEqualTo("Databases: ANALYTICS (current), RAW, SHARED_SALES (imported "
+        + "database from PARTNER.ACCT.SALES_SHARE)");
+  }
+
+  @Test
+  void warehousesComeWithTheirStateAndSizeAndNothingMore() throws Exception {
+    databases(List.of(database("ANALYTICS", "Y", "", "STANDARD", null)));
+    // SHOW WAREHOUSES' columns as Snowflake documents them, the tables of an interactive warehouse among them.
+    List<Col> columns = List.of(Col.of("name", "TEXT"), Col.of("state", "TEXT"), Col.of("type", "TEXT"),
+        Col.of("size", "TEXT"), Col.of("min_cluster_count", "FIXED"), Col.of("max_cluster_count", "FIXED"),
+        Col.of("started_clusters", "FIXED"), Col.of("running", "FIXED"), Col.of("queued", "FIXED"),
+        Col.of("is_default", "TEXT"), Col.of("is_current", "TEXT"), Col.of("auto_suspend", "FIXED"),
+        Col.of("auto_resume", "TEXT"), Col.of("available", "TEXT"), Col.of("created_on", "TIMESTAMP_LTZ"),
+        Col.of("owner", "TEXT"), Col.of("comment", "TEXT"), Col.of("resource_monitor", "TEXT"),
+        Col.of("tables", "TEXT"));
+    fake.on("SHOW WAREHOUSES", b -> FakeSnowflake.result(columns, List.of(
+        Arrays.asList("COMPUTE_WH", "SUSPENDED", "STANDARD", "X-Small", "1", "1", "0", "0", "0", "Y", "Y", "600",
+            "true", "100", "1616173619.000000000", "SYSADMIN", null, "null", null),
+        Arrays.asList("FAST_WH", "STARTED", "INTERACTIVE", "Large", "1", "3", "2", "4", "1", "N", "N", null,
+            "false", "100", "1616173619.000000000", "SYSADMIN", "Dashboards", "MONTHLY",
+            "HR.PEOPLE.SALARIES,ANALYTICS.PUBLIC.ORDERS"))));
+    ToolResult r = OutputSchemas.listDatabases(snowflake.execute(call("snowflake_list_databases",
+        "{\"warehouses\": true}"), config("ANALYTICS.PUBLIC.*"), secrets, TestCtx.of()));
+    assertThat(fake.sqlSent()).containsExactly("SHOW DATABASES LIMIT 10000", "SHOW WAREHOUSES");
+    JsonNode warehouses = r.structuredContent().path("warehouses");
+    assertThat(warehouses).extracting(w -> w.path("name").asString()).containsExactly("COMPUTE_WH", "FAST_WH");
+    JsonNode compute = warehouses.get(0);
+    assertThat(compute.path("state").asString()).isEqualTo("SUSPENDED");
+    assertThat(compute.path("size").asString()).isEqualTo("X-Small");
+    assertThat(compute.path("autoSuspendSeconds").asLong()).isEqualTo(600);
+    assertThat(compute.path("autoResume").asBoolean()).isTrue();
+    assertThat(compute.path("current").asBoolean()).isTrue();
+    JsonNode fast = warehouses.get(1);
+    assertThat(fast.path("maxClusters").asLong()).isEqualTo(3);
+    assertThat(fast.path("running").asLong()).isEqualTo(4);
+    assertThat(fast.path("autoSuspendSeconds").isNull()).isTrue();
+    assertThat(fast.path("autoResume").asBoolean()).isFalse();
+    // An interactive warehouse's tables would name tables off the list: never shown.
+    assertThat(r.structuredContent().toString()).doesNotContain("SALARIES", "HR.");
+    assertThat(r.content().getFirst().text()).endsWith("Warehouses: COMPUTE_WH (X-Small, suspended, current), "
+        + "FAST_WH (Large, started)").doesNotContain("SALARIES");
+  }
+
+  @Test
+  void aTableListShowsOnlyTheDatabasesItNames() throws Exception {
+    databases(List.of(database("ANALYTICS", "Y", "", "STANDARD", null), database("HR", "N", "", "STANDARD", "Pay"),
+        database("RAW", "N", "", "STANDARD", null), database("RAW_ARCHIVE", "N", "", "STANDARD", null)));
+    ToolResult r = OutputSchemas.listDatabases(snowflake.execute(call("snowflake_list_databases", "{}"),
+        config("analytics.public.*", "RAW.*.EVENTS"), secrets, TestCtx.of()));
+    // Every database the role sees is asked for, and the list decides about each.
+    assertThat(fake.sqlSent()).containsExactly("SHOW DATABASES LIMIT 10000");
+    assertThat(r.structuredContent().path("databases")).extracting(d -> d.path("name").asString())
+        .containsExactly("ANALYTICS", "RAW");
+    assertThat(r.structuredContent().toString()).doesNotContain("HR", "Pay", "RAW_ARCHIVE");
+    assertThat(r.content().getFirst().text()).doesNotContain("HR", "RAW_ARCHIVE");
+
+    databases(List.of(database("HR", "N", "", "STANDARD", null)));
+    ToolResult none = OutputSchemas.listDatabases(snowflake.execute(call("snowflake_list_databases", "{}"),
+        config("ANALYTICS.PUBLIC.*"), secrets, TestCtx.of()));
+    assertThat(none.structuredContent().path("databases")).isEmpty();
+    assertThat(none.content().getFirst().text()).isEqualTo("The role sees no database that the connection's table "
+        + "list names.");
+  }
+
+  @Test
+  void theRowLimitCapsTheDatabasesListed() throws Exception {
+    List<List<String>> many = new ArrayList<>();
+    for (int i = 0; i < 101; i++) {
+      many.add(database("DB_" + i, "N", "", "STANDARD", null));
+    }
+    databases(many);
+    ToolResult r = OutputSchemas.listDatabases(snowflake.execute(call("snowflake_list_databases", "{}"),
+        config(Env.PROD, settings()), secrets, TestCtx.of().env(Env.PROD)));
+    assertThat(fake.sqlSent()).containsExactly("SHOW DATABASES LIMIT 101");
+    assertThat(r.structuredContent().path("databases")).hasSize(100);
+    assertThat(r.structuredContent().path("truncated").asBoolean()).isTrue();
+    assertThat(r.content().getFirst().text()).endsWith("There are more: at most 100 of each are listed here.");
+
+    fake.on("SHOW DATABASES", b -> FakeSnowflake.result(List.of(Col.of("database", "TEXT")), List.of(List.of("X"))));
+    ConnectorException odd = thrown(() -> snowflake.execute(call("snowflake_list_databases", "{}"), config(), secrets,
+        TestCtx.of()));
+    assertThat(odd.kind()).isEqualTo(ConnectorException.Kind.RESOURCE_ERROR);
+    assertThat(odd.getMessage()).contains("SHOW DATABASES came back in a form GateRook doesn't read");
   }
 
   // ── Table list ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -396,7 +754,8 @@ class SnowflakeConnectorTest {
     ConnectorException e = thrown(() -> snowflake.execute(sql("snowflake_query", "SELECT * FROM orders_v"),
         config("ANALYTICS.PUBLIC.ORD*"), secrets, TestCtx.of()));
     assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED);
-    assertThat(e.getMessage()).contains("HR.PEOPLE.SALARIES");
+    assertThat(e.getMessage()).contains("isn't one of the tables agents may use on dev")
+        .doesNotContain("HR", "PEOPLE", "SALARIES");
     assertThat(fake.sqlSent()).hasSize(1);
   }
 
@@ -734,4 +1093,36 @@ class SnowflakeConnectorTest {
     assertThat(d.path("table").asString()).contains("snowflake_describe_table");
     assertThat(fake.requests).isEmpty();
   }
+  @Test
+  void providerJobHistoryIsReservedForClientScopedTools() throws Exception {
+    ConnectionConfig cfg = config();
+    PolicyView dev = policy(Env.DEV);
+    for (String source : List.of("SNOWFLAKE.ACCOUNT_USAGE.QUERY_HISTORY", "query_history",
+        "TABLE(information_schema.query_history_by_warehouse())", "TABLE(result_scan('fixture'))")) {
+      String read = "SELECT * FROM " + source;
+      for (String tool : List.of("snowflake_query", "snowflake_explain")) {
+        assertThat(snowflake.classify(sql(tool, read), cfg, dev).kind()).isEqualTo(Classification.Kind.DENY);
+      }
+      assertThat(snowflake.classify(sql("snowflake_execute", "INSERT INTO audit " + read), cfg, dev).kind())
+          .isEqualTo(Classification.Kind.DENY);
+    }
+    for (String source : List.of("sales.public.query_history", "information_schema.tables")) {
+      assertThat(snowflake.classify(sql("snowflake_query", "SELECT * FROM " + source), cfg, dev).kind())
+          .isEqualTo(Classification.Kind.READ);
+    }
+    assertThat(snowflake.classify(sql("snowflake_query", "DESCRIBE RESULT 'fixture'"), cfg, dev).kind())
+        .isEqualTo(Classification.Kind.DENY);
+    String history = "SELECT * FROM snowflake.account_usage.query_history";
+    ToolCall readCall = sql("snowflake_query", history);
+    ToolCall writeCall = sql("snowflake_execute", "INSERT INTO audit " + history);
+    assertThatThrownBy(() -> snowflake.execute(readCall, cfg, secrets, TestCtx.of()))
+        .isInstanceOfSatisfying(ConnectorException.class,
+            e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
+    TestCtx reviewed = TestCtx.of().approved(snowflake.describeAction(writeCall, cfg).payload());
+    assertThatThrownBy(() -> snowflake.execute(writeCall, cfg, secrets, reviewed))
+        .isInstanceOfSatisfying(ConnectorException.class,
+            e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
+    assertThat(fake.requests).isEmpty();
+  }
+
 }

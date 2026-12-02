@@ -18,9 +18,10 @@ import { Title } from '@angular/platform-browser';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { GwCodeBlock } from '../../code/code-block';
 import { ApiError, isApiError } from '../../core/api/api-error';
+import { isShared } from '../connections/connections-view';
 import { ApprovalItem, ApprovalsApi } from '../../core/api/approvals.api';
 import { ConnectionDetail, ConnectionHealth, ConnectionsApi, StoredSecret, Suggested, TestOutcome } from '../../core/api/connections.api';
-import { ConnectionFormSpec, ConnectorCatalog, ConnectorTool, ConnectorTypeDetail, ConnectorTypesApi } from '../../core/api/connector-types.api';
+import { ConnectionFormSpec, ConnectorCatalog, ConnectorGroup, ConnectorTool, ConnectorTypeDetail, ConnectorTypesApi } from '../../core/api/connector-types.api';
 import { EndpointSummary, EndpointsApi, ToolGroup, ToolRow } from '../../core/api/endpoints.api';
 import { Policies, PoliciesApi } from '../../core/api/policies.api';
 import { MasterKeyApi, SecretRow, SecretsApi, rotationUnconfirmed } from '../../core/api/secrets.api';
@@ -35,14 +36,15 @@ import { AccessChanges, GwAccessSwitch } from '../../kit/access-switch';
 import { GwAriaDisabled } from '../../kit/aria-disabled';
 import { GwDialog, GwDialogClose } from '../../kit/dialog';
 import { GwToggle } from '../../kit/disclosure';
-import { ConnectionFormValue, DatabaseDiscoveryRequest, GwConnectionForm, InitialCredentialReference, ProdDefault, SuggestionRequest, signInTarget } from '../../kit/elements/connection-form/connection-form';
+import { ConnectionFormValue, DatabaseDiscoveryRequest, DatabaseDiscoveryTrust, GwConnectionForm, InitialCredentialReference, ProdDefault, SuggestionRequest, signInTarget } from '../../kit/elements/connection-form/connection-form';
 import { FileBrowseRequest, FileBrowseTrust } from '../../kit/elements/connection-form/remote-files';
 import { ProjectDiscoveryRequest } from '../../kit/elements/connection-form/cloud-projects';
 import { databaseSelection, removeConfigPath } from '../../kit/elements/connection-form/database-selection';
 import { GwConnectionTest, TestState, testConfirmTitle, testFacts, usesGoogleAdc } from '../../kit/elements/connection-form/connection-test';
 import { GwConnectorPicker } from '../../kit/elements/connector-card/connector-card';
 import { withCompatibleServices } from '../../kit/elements/shared/compatible-services';
-import { connectorCategories, filterConnectorGroups } from '../../kit/elements/shared/connector-categories';
+import { connectorCategories, connectorMark, filterConnectorGroups } from '../../kit/elements/shared/connector-categories';
+import { GwMenu, GwMenuTrigger } from '../../kit/menu';
 import { clientName } from '../../kit/elements/shared/client-mark';
 import { connectorIcon } from '../../kit/elements/shared/connector-icons';
 import { MODES, healthLook } from '../../kit/elements/shared/dictionaries';
@@ -148,6 +150,26 @@ function draftKey(type: string | null, v: ConnectionFormValue): string {
   return JSON.stringify([type, v.env, v.config, v.secrets]);
 }
 
+/**
+ * The icon of a category in step 1's Jump to menu, as the kit's reference names them; another category takes the icon
+ * of its first card.
+ */
+const CATEGORY_ICONS: Readonly<Record<string, string>> = {
+  'SQL databases': 'database',
+  'NoSQL databases': 'layers',
+  'Data warehouses': 'warehouse',
+  'Search engines': 'search',
+  'Remote access': 'terminal',
+  'Logs': 'scroll-text',
+  'Kubernetes': 'ship-wheel',
+  'Cloud': 'cloud',
+  'HTTP and APIs': 'globe',
+  'PostgreSQL-compatible': 'database',
+  'Any MCP server': 'plug',
+  'Verified MCP servers': 'badge-check',
+  'Popular MCP servers': 'star',
+};
+
 /** The wording of an error alert: the core's own sentence, else what to do. */
 export function errorText(e: ApiError | null): string {
   if (!e) return "The core didn't answer. Check that GateRook is running, then try again.";
@@ -194,6 +216,8 @@ interface ReferenceChange {
     GwDialogClose,
     GwCodeBlock,
     GwConnectorPicker,
+    GwMenu,
+    GwMenuTrigger,
     GwSearchClear,
     GwSearchClearButton,
     GwPluginReviewDialog,
@@ -270,6 +294,8 @@ export class ConnectionNewPage {
   protected readonly activityQuery = activityQuery;
   /** Each start of the page (a new mode or subject); an answer for an older one is dropped. */
   private gen = 0;
+  /** Counts the forms asked for ({@link openType}): only the answer to the last one opens. */
+  private typeRun = 0;
 
   // ─── Step 1: the catalog ───
   protected readonly catalog = signal<ConnectorCatalog | null>(null);
@@ -331,6 +357,19 @@ export class ConnectionNewPage {
       ...(show !== 'connectors' ? filterConnectorGroups(this.mcpSection(), query) : []),
       ...(show !== 'connectors' && this.registryGroup() ? [this.registryGroup()!] : []),
     ];
+  });
+  /**
+   * Jump to: every category of the list, the connector categories, then the MCP section, whatever the search or Show
+   * hides; the registry's results follow a search and aren't one. Each keeps the icon of its kind.
+   */
+  protected readonly jumpTargets = computed(() => {
+    const target = (g: ConnectorGroup) => ({ name: g.name, icon: CATEGORY_ICONS[g.name] ?? g.cards[0]?.icon ?? 'database' });
+    return { connectors: this.categories().map(target), mcp: this.mcpSection().map(target) };
+  });
+  /** The chosen card's own mark (or its icon) and name beside Continue, in sight however long the list is. */
+  protected readonly chosenMark = computed(() => {
+    const c = this.card();
+    return c ? (c.markSrc ?? connectorMark(c.type, c.variant)) : null;
   });
   /** The registry is asked about this query (three characters or more, not a paste, MCP servers shown). */
   protected readonly registryAsked = computed(() =>
@@ -522,16 +561,22 @@ export class ConnectionNewPage {
   protected readonly choices = computed<EndpointChoice[]>(() =>
     endpointChoices(this.endpoints() ?? [], this.current()),
   );
+  /**
+   * A connector module that the person installed from a file serves the chosen type, one that GateRook's signed list
+   * doesn't pin: the core starts every tool of it in Approval, whatever modes it declares (`ToolPairs.initial`).
+   */
+  private readonly ownModule = computed(() => (this.card()?.module ?? this.typeDetail()?.type.module)?.signed === false);
   protected readonly previews = computed(() => {
     const card = this.card();
     const tools = this.configuredTools();
     const kind = card?.kind ?? this.typeDetail()?.type.kind ?? 'built-in';
     const dynamic = card ? card.tools === null : false;
     const signed = card?.signed ?? this.typeDetail()?.type.signed ?? false;
+    const ownModule = this.ownModule();
     const chosen = this.chosen();
     return this.choices()
       .filter((c) => !c.refusal && chosen.includes(c.slug))
-      .map((c) => ({ choice: c, preview: toolPreview(tools, kind, dynamic, c, signed) }));
+      .map((c) => ({ choice: c, preview: toolPreview(tools, kind, dynamic, c, signed, ownModule) }));
   });
   /** The type's tools that change data; their initial modes are shown before saving. */
   protected readonly mutatingTools = computed(() =>
@@ -642,7 +687,7 @@ export class ConnectionNewPage {
     const card = this.card();
     const kind = card?.kind ?? this.typeDetail()?.type.kind ?? 'built-in';
     const signed = card?.signed ?? this.typeDetail()?.type.signed ?? false;
-    return firstRunPreview(this.configuredTools(), kind, card ? card.tools === null : false, this.current().env, this.firstEndpointSlug(), signed);
+    return firstRunPreview(this.configuredTools(), kind, card ? card.tools === null : false, this.current().env, this.firstEndpointSlug(), signed, this.ownModule());
   });
   /** "sql_execute" in "Anything that changes data, like sql_execute, waits for your approval." */
   protected readonly firstMutating = computed(() => this.mutatingTools()[0] ?? null);
@@ -976,6 +1021,25 @@ export class ConnectionNewPage {
     if (key && !this.pickerGroups().some((g) => g.cards.some((c) => cardKey(c) === key))) this.selected.set(null);
   }
 
+  /**
+   * Jump to: scrolls the list to a category, its heading just below the pinned search. A category that the search or
+   * the Show switch hides shows again first: both are cleared.
+   */
+  protected jumpTo(name: string): void {
+    if (!this.pickerGroups().some((g) => g.name === name)) {
+      this.typeQuery.set('');
+      this.setShow('all');
+    }
+    afterNextRender(() => {
+      const title = Array.from(this.doc.querySelectorAll<HTMLElement>('#type-picker [data-group]'))
+        .find((el) => el.dataset['group'] === name);
+      if (!title) return;
+      const still = this.doc.defaultView?.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+      title.scrollIntoView?.({ block: 'start', behavior: still ? 'auto' : 'smooth' });
+      this.announcer.announce(`Showing ${name}`);
+    }, { injector: this.injector });
+  }
+
   /** "Enter it by hand" in the empty search: External MCP server's Configure. */
   protected enterByHand(): void {
     this.typeQuery.set('');
@@ -1062,6 +1126,11 @@ export class ConnectionNewPage {
     const healthRevision = this.healthRevision;
     try {
       const detail = await this.connections.get(name);
+      if (isShared(detail)) {
+        // A teammate's tools: nothing about them is set on this computer. Teams shows them, and removes them.
+        void this.router.navigate(['/teams'], { fragment: 'received', replaceUrl: true });
+        return;
+      }
       const [spec, typeDetail, secrets, rows, endpoints] = await Promise.all([
         this.typesApi.form(detail.type, detail.env),
         this.typesApi.get(detail.type).catch(() => null),
@@ -1126,11 +1195,26 @@ export class ConnectionNewPage {
 
   // ─── Wizard ───
 
-  /** The form for a card: its type's schema with a Logs back end's preset, or a duplicate's copied settings. */
+  /**
+   * The form for a card: its type's schema with a Logs back end's preset, or a duplicate's copied settings.
+   *
+   * A form can take long to arrive (its request installs a connector module), and the person may go back and choose
+   * another card meanwhile. Only the last card asked for opens: an earlier answer is dropped when it comes, so it
+   * never replaces the form of the card chosen since, nor what was typed into it. False for a dropped answer.
+   */
   private async openType(key: string, initial = false): Promise<boolean> {
     const card = findCard(this.pickable(), key);
     if (!card && !this.copied) return false;
-    if (this.specCard() === key && this.spec()) return true;
+    const run = ++this.typeRun;
+    const gen = this.gen;
+    const latest = (): boolean => run === this.typeRun && gen === this.gen;
+    if (this.specCard() === key && this.spec()) {
+      // Its form is here. What a slower load of another card showed meanwhile (its download, its error) goes.
+      this.specState.set('ready');
+      this.specError.set(null);
+      this.moduleDownload.set(null);
+      return true;
+    }
     const type = card?.type ?? this.copied!.type;
     const keepCopy = this.mode() === 'duplicate' && this.copied?.type === type;
     // Another type keeps what the person typed of the gateway's own fields: the name and the environment.
@@ -1150,6 +1234,7 @@ export class ConnectionNewPage {
       // The form first: it is what installs a module, and the type's detail exists only once it is here.
       const spec = await this.typesApi.form(type);
       const detail = await this.typesApi.get(type).catch(() => null);
+      if (!latest()) return false;
       this.moduleDownload.set(null);
       if (module) void this.reloadCatalog();
       this.startConfig.set(keepCopy ? this.copied!.config : this.preset(card));
@@ -1163,6 +1248,7 @@ export class ConnectionNewPage {
       void this.loadPolicies();
       return true;
     } catch (e) {
+      if (!latest()) return false;
       this.specError.set(isApiError(e) ? e : null);
       this.specState.set('error');
       if (module) void this.explainModule(module.id, key);
@@ -1467,6 +1553,27 @@ export class ConnectionNewPage {
       } else if (error?.kind === 'unprocessable') {
         this.applyFormErrors(error, true, request.value.name);
       }
+    }
+  }
+
+  /**
+   * Loading databases stopped for a trust (the host key of an SSH tunnel's server): the core records it for this
+   * draft and returns the trusted settings, which join the form; then the form loads its databases again.
+   */
+  async trustDatabases(event: DatabaseDiscoveryTrust): Promise<void> {
+    const form = this.form();
+    if (!form) return;
+    const gen = this.gen;
+    try {
+      const result = await this.connections.confirmDraft(event.confirmationId);
+      if (gen !== this.gen || form !== this.form()) return;
+      form.state().model.update((model) => merge(model, result.config) as JsonObject);
+      afterNextRender(() => {
+        if (gen === this.gen && form === this.form()) form.reloadDatabases();
+      }, { injector: this.injector });
+    } catch (e) {
+      if (gen === this.gen && form === this.form()) form.completeDatabaseDiscovery(event.key, null,
+        isApiError(e) ? e.detail : 'Could not trust the host key. Load databases again to retry.');
     }
   }
 
@@ -2047,11 +2154,16 @@ export class ConnectionNewPage {
     this.announcer.announce('Changes discarded');
   }
 
-  /** The detail after a save: the form opens on the saved settings, the version follows. */
+  /**
+   * The detail after a save: the form opens on the saved settings, the version follows. An answer that comes after
+   * the page opened another connection is dropped (as in the two reads below): it is not that connection's.
+   */
   private async reloadDetail(): Promise<void> {
     const name = this.name()!;
+    const gen = this.gen;
     const healthRevision = this.healthRevision;
     const [detail, secrets] = await Promise.all([this.connections.get(name), this.secretsApi.list().catch(() => [] as SecretRow[])]);
+    if (gen !== this.gen) return;
     this.version = detail.version;
     this.startEnv.set(detail.env);
     this.startConfig.set(detail.config);
@@ -2061,10 +2173,11 @@ export class ConnectionNewPage {
   }
 
   private async refreshHealth(): Promise<void> {
+    const gen = this.gen;
     const healthRevision = this.healthRevision;
     try {
       const detail = await this.connections.get(this.name()!);
-      if (healthRevision === this.healthRevision) this.health.set(detail.health);
+      if (gen === this.gen && healthRevision === this.healthRevision) this.health.set(detail.health);
     } catch {
       // The next event or a reload brings it.
     }
@@ -2073,7 +2186,9 @@ export class ConnectionNewPage {
   /** The secrets after Replace or Rotate: the field shows the new version, the rest of the form stays as typed. */
   private async refreshSecrets(): Promise<void> {
     const name = this.name()!;
+    const gen = this.gen;
     const [detail, secrets] = await Promise.all([this.connections.get(name), this.secretsApi.list().catch(() => [] as SecretRow[])]);
+    if (gen !== this.gen) return;
     this.stored.set(this.enrich(detail.secrets, secrets));
     this.version = detail.version;
   }

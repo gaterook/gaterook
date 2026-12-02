@@ -37,6 +37,19 @@ class VectorConnectorTest {
   private static final TestSecrets KEY = new TestSecrets().with(QdrantBackend.API_KEY, "qdrant-key-0001");
 
   @Test
+  void bypassCannotUpdateMetadataEvenWithTheExactPayload() throws Exception {
+    try (FakeServer server = new FakeServer()) {
+      var c = Connectors.qdrant();
+      var cfg = qdrant(server.url());
+      var call = TestCtx.call(VectorTools.METADATA, "{\"collection\":\"docs\",\"id\":1,\"metadata\":{\"x\":1}}");
+      var payload = c.describeAction(call, cfg).payload();
+      assertThatThrownBy(() -> c.execute(call, cfg, KEY, TestCtx.of().bypass(payload)))
+          .hasMessageContaining("person must approve");
+      assertThat(server.requests).isEmpty();
+    }
+  }
+
+  @Test
   void theClassificationReadsEveryArgumentWithoutIo() {
     Connector c = Connectors.qdrant();
     ConnectionConfig cfg = qdrant("https://qdrant.example.com:6333");

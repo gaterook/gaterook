@@ -18,9 +18,10 @@ import tools.jackson.databind.node.ObjectNode;
 /**
  * Chroma's API v2 (docs/vector-databases.md), Chroma Cloud's too: the collections of one tenant and database, records
  * got by id or by a metadata filter in Chroma's own {@code where} (which is MongoDB's form), nearest-neighbour search
- * by embedding or by a stored record, upserts and deletes by id. A collection is named in the request by its id, which
- * GateRook looks up by name. Chroma Cloud's API key goes in {@code X-Chroma-Token}; a server of your own may take a
- * bearer token.
+ * by embedding or by a stored record, upserts and deletes by id or by filter. A collection's records are named in the
+ * request by its id, which GateRook looks up by name; a collection itself is created with its distance space (HNSW's,
+ * which Chroma Cloud carries over to SPANN) and deleted by name. Chroma Cloud's API key goes in {@code X-Chroma-Token};
+ * a server of your own may take a bearer token.
  */
 final class ChromaBackend extends VectorBackend implements VectorConnector.Recorded {
 
@@ -51,7 +52,7 @@ final class ChromaBackend extends VectorBackend implements VectorConnector.Recor
   @Override
   String description() {
     return "Collections and records of Chroma and Chroma Cloud: metadata-filtered pages and nearest-neighbour search "
-        + "by embedding or record. Upserts and deletes wait for approval.";
+        + "by embedding or record. Upserts, deletes and collection changes wait for approval.";
   }
 
   @Override
@@ -60,8 +61,13 @@ final class ChromaBackend extends VectorBackend implements VectorConnector.Recor
   }
 
   @Override
+  boolean tunnels() {
+    return true;
+  }
+
+  @Override
   ServiceHttp.Endpoint endpoint(ConnectionConfig cfg) throws ConnectorException {
-    return new ServiceHttp.Endpoint(ServiceHttp.base(cfg.string("/url"), "https://api.trychroma.com", "/api/v2",
+    return new ServiceHttp.Endpoint(url(cfg, "https://api.trychroma.com", "/api/v2",
         "/api/v1"), ca(cfg));
   }
 
@@ -304,7 +310,7 @@ final class ChromaBackend extends VectorBackend implements VectorConnector.Recor
     }
     ConnectionConfig where = StoreSuggestions.with(StoreSuggestions.with(c.cfg(), "tenant", tenant), "database",
         database);
-    StoreSuggestions.offerList(this, c.cfg(), collections(new Call(where, c.secrets(), c.ctx())), out);
+    StoreSuggestions.offerList(this, c.cfg(), collections(c.with(where)), out);
   }
 
   @Override
@@ -428,26 +434,121 @@ final class ChromaBackend extends VectorBackend implements VectorConnector.Recor
         answer.path("embeddings").path(0), answer.path("distances").path(0), q.vectors());
   }
 
+  // ── Collections ─────────────────────────────────────────────────────────────────────────────────────────────
+
+  /** How many ids a count by filter reads at most: more than this is said as "more than". */
+  static final int COUNT_LIMIT = 1_000;
+
+  @Override
+  String createProblem(NewCollection n) {
+    if (n.dimension() != null) {
+      return "Chroma takes the dimension from the first records' embeddings: leave dimension out.";
+    }
+    return n.cloud() != null || n.region() != null ? "cloud and region are Pinecone's: leave them out for Chroma."
+        : null;
+  }
+
+  @Override
+  String metricName(String metric) {
+    return switch (metric) {
+      case "dot" -> "ip";
+      case "euclidean" -> "l2";
+      default -> "cosine";
+    };
+  }
+
+  private String key(ConnectionConfig cfg, String name) {
+    return cfg.id() + "|" + cfg.version() + "|" + name;
+  }
+
+  @Override
+  boolean exists(Call c, String collection) throws ConnectorException {
+    ServiceHttp.Request r = ServiceHttp.Request.get(endpoint(c.cfg()).uri(base(c.cfg()) + "/"
+        + ServiceHttp.seg(collection)), null, "Chroma's collection " + collection);
+    ServiceHttp.Response response = send(c, r, 4 << 20);
+    if (response.status() == 404) {
+      return false;
+    }
+    if (!response.ok()) {
+      throw failure(c.cfg(), r, response);
+    }
+    return true;
+  }
+
+  /** What a collection holds, by its id looked up anew: a collection made again under its name has another one. */
+  @Override
+  Summary summary(Call c, String collection) throws ConnectorException {
+    collections.remove(key(c.cfg(), collection));
+    return super.summary(c, collection);
+  }
+
+  /**
+   * The records a delete by filter matches: Chroma counts no filter, so GateRook reads the ids it matches, up to
+   * {@link #COUNT_LIMIT} and one more, and nothing else of them.
+   */
+  @Override
+  Matching matching(Call c, Change change) throws ConnectorException {
+    ObjectNode body = F.objectNode();
+    body.set("where", mongo(filterOf(change)));
+    body.putArray("include");
+    body.put("limit", COUNT_LIMIT + 1);
+    JsonNode ids = json(c, post(c.cfg(), known(c, change.target()).id(), "get", body, "Chroma's ids of "
+        + change.target(), false), 1 << 20).path("ids");
+    return ids.size() > COUNT_LIMIT ? Matching.moreThan(COUNT_LIMIT) : Matching.exactly(ids.size());
+  }
+
+  @Override
+  void forgetCollection(ConnectionConfig cfg, String collection) {
+    collections.remove(key(cfg, collection));
+  }
+
   // ── Changes ─────────────────────────────────────────────────────────────────────────────────────────────────
 
   @Override
   ObjectNode resolve(Call c, Change change) throws ConnectorException {
+    if (change.ofTarget()) {
+      // A collection itself is named by its name.
+      return F.objectNode();
+    }
     return F.objectNode().put("collectionId", known(c, change.target()).id());
   }
 
   @Override
   ObjectNode resolvedWithoutIo(ConnectionConfig cfg, Change change) {
+    if (change.ofTarget()) {
+      return F.objectNode();
+    }
     Known k = collections.get(cfg.id() + "|" + cfg.version() + "|" + change.target());
     return F.objectNode().put("collectionId", k == null ? "00000000-0000-0000-0000-000000000000" : k.id());
   }
 
   @Override
   ServiceHttp.Request request(ConnectionConfig cfg, Change change) throws ConnectorException {
+    if (Change.CREATE.equals(change.op())) {
+      ObjectNode body = F.objectNode().put("name", change.target());
+      body.putObject("configuration").putObject("hnsw").put("space", metricName(newCollectionOf(change).metric()));
+      return ServiceHttp.Request.json("POST", endpoint(cfg).uri(base(cfg)), null, body, "Chroma's creation of "
+          + "collection " + change.target(), true);
+    }
+    if (Change.DROP.equals(change.op())) {
+      return new ServiceHttp.Request("DELETE", endpoint(cfg).uri(base(cfg) + "/" + ServiceHttp.seg(change.target())),
+          null, null, "Chroma's deletion of collection " + change.target(), true);
+    }
     String id = change.resolved().path("collectionId").asString("");
     if (!UUID.matcher(id).matches()) {
       throw ConnectorException.badInput("Chroma named no id of " + change.target() + ".");
     }
     ObjectNode body = F.objectNode();
+    if (Change.METADATA.equals(change.op())) {
+      JsonNode record = change.records().get(0);
+      body.putArray("ids").add(record.get("id"));
+      body.putArray("metadatas").add(record.get("metadata"));
+      return post(cfg, id, "update", body, "Update Chroma record metadata", true);
+    }
+    if (Change.DELETE_WHERE.equals(change.op())) {
+      body.set("where", mongo(filterOf(change)));
+      return post(cfg, id, "delete", body, "Chroma's delete of records from " + change.target(), true);
+    }
     if ("delete".equals(change.op())) {
       body.set("ids", change.ids());
       return post(cfg, id, "delete", body, "Chroma's delete of records from " + change.target(), true);
@@ -487,8 +588,42 @@ final class ChromaBackend extends VectorBackend implements VectorConnector.Recor
   }
 
   @Override
-  ObjectNode changed(Change change, ServiceHttp.Response r) {
+  boolean updatesMetadata() {
+    return true;
+  }
+
+  @Override
+  ObjectNode changed(Change change, ServiceHttp.Response r) throws ConnectorException {
     ObjectNode out = F.objectNode();
+    switch (change.op()) {
+      case Change.METADATA -> {
+        return out.put("accepted", true);
+      }
+      case Change.CREATE -> {
+        JsonNode d = r.body().length == 0 ? F.objectNode() : ServiceHttp.json(r, "Chroma's answer");
+        out.put("created", true);
+        if (d.path("id").isString()) {
+          out.put("id", d.get("id").asString());
+        }
+        return out;
+      }
+      case Change.DROP -> {
+        return out.put("deleted", true);
+      }
+      case Change.DELETE_WHERE -> {
+        // Chroma 1.x answers {"deleted": n}; an older server, nothing.
+        JsonNode d = r.body().length == 0 ? F.objectNode() : ServiceHttp.json(r, "Chroma's answer");
+        if (d.path("deleted").isNumber()) {
+          out.put("deleted", d.get("deleted").asLong());
+        } else {
+          out.put("note", "Chroma deleted the records that matched without saying how many.");
+        }
+        return out;
+      }
+      default -> {
+        // Records by id, below.
+      }
+    }
     if ("delete".equals(change.op())) {
       out.put("deleted", change.count());
       out.put("note", "Chroma deletes the ids that exist and ignores the others.");

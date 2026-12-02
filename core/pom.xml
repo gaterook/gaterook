@@ -27,6 +27,16 @@
       <groupId>com.gaterook</groupId>
       <artifactId>plugin-protocol</artifactId>
     </dependency>
+    <!-- Team features: device keys, statements, device certificates, GSP/1. -->
+    <dependency>
+      <groupId>com.gaterook</groupId>
+      <artifactId>teams-protocol</artifactId>
+    </dependency>
+    <!-- The public suffix list a company's typed domains are checked against (InternetDomainName). -->
+    <dependency>
+      <groupId>com.google.guava</groupId>
+      <artifactId>guava</artifactId>
+    </dependency>
     <!-- Egress guard for the catalog, plugin downloads and OpenAPI by URL. -->
     <dependency>
       <groupId>com.gaterook</groupId>
@@ -116,6 +126,12 @@
     <dependency>
       <groupId>tools.jackson.dataformat</groupId>
       <artifactId>jackson-dataformat-toml</artifactId>
+    </dependency>
+    <!-- connections: a kubeconfig file a teammate's copy takes (KubeconfigCopies); the Kubernetes connector reads
+         kubeconfigs with the same pinned engine, so the application carries it already. -->
+    <dependency>
+      <groupId>org.snakeyaml</groupId>
+      <artifactId>snakeyaml-engine</artifactId>
     </dependency>
     <dependency>
       <groupId>io.github.java-diff-utils</groupId>

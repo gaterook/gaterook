@@ -1,6 +1,6 @@
 # Control AI access to search engines
 
-GateRook's MCP Firewall lets AI apps search the indexes of Algolia, Meilisearch, Typesense and Azure AI Search. Agents can run full-text queries with filters, facets, sorting and paging, run vector queries where the engine has them, and fetch documents by id. Every write and delete of documents waits for your review. The [security model](security.md) explains execution controls, explicit Bypass, and the append-only, tamper-evident audit trail. OpenSearch and Elasticsearch have connectors of their own with the Query DSL.
+GateRook's MCP Firewall lets AI apps search the indexes of Algolia, Meilisearch, Typesense and Azure AI Search. Agents can run full-text queries with filters, facets, sorting and paging, run vector queries where the engine has them, and fetch documents by id. Every write and delete of documents waits for your review, and so does every index an agent creates or deletes and every change of its settings, so that filters, facets and sorting work on it. The [security model](security.md) explains execution controls, explicit Bypass, and the append-only, tamper-evident audit trail. OpenSearch and Elasticsearch have connectors of their own with the Query DSL.
 
 ## Connect an engine
 
@@ -13,7 +13,7 @@ Each engine is a built-in connector over its REST API, without a vendor SDK. All
 | **Typesense** and Typesense Cloud | `typesense` | The address (port 8108 for a server of your own) | An API key (`X-TYPESENSE-API-KEY`) | A key with `documents:search`, `documents:get` and `collections:get` |
 | **Azure AI Search** | `azure-ai-search` | `https://<service>.search.windows.net`, `.search.azure.us` or `.search.azure.cn`; API version `2025-09-01` | An admin or query key (`api-key`), or [Microsoft Entra ID](#azure-ai-search-with-microsoft-entra-id) (`Authorization: Bearer`) | A query key, or an identity with Search Index Data Reader |
 
-For Meilisearch and Typesense, the **Server URL** takes `https://` and the port, optionally with a path prefix. Plain `http://` goes only to this computer. Algolia's and Azure's hosts follow from the application ID and the service endpoint; agents never choose a host or a path. Requests go through GateRook's egress guard, as for the [vector databases](vector-databases.md#connect-a-store). Algolia's and Azure's hosts are public, and private networks stay reachable for Meilisearch and Typesense. TLS is verified with the system's CAs or a private CA under **Advanced**. Keys are stored encrypted, travel in headers, and are tainted so that any echo is masked.
+For Meilisearch and Typesense, the **Server URL** takes `https://` and the port, optionally with a path prefix. Plain `http://` goes only to this computer, or, through an SSH tunnel, only to the SSH server's own computer, a container in its Docker included ([Docker mode](ssh-tunnels.md#a-server-in-docker-on-the-ssh-server)). A server that only a bastion host can reach is connected [through an SSH tunnel](ssh-tunnels.md). Algolia's and Azure's hosts follow from the application ID and the service endpoint; agents never choose a host or a path. Requests go through GateRook's egress guard, as for the [vector databases](vector-databases.md#connect-a-store). Algolia's and Azure's hosts are public, and private networks stay reachable for Meilisearch and Typesense. TLS is verified with the system's CAs or a private CA under **Advanced**. Keys are stored encrypted, travel in headers, and are tainted so that any echo is masked.
 
 **Indexes** (**Collections** on Typesense) lists what agents may use; `*` matches any characters. Empty, every index the credentials see. A key that may not list indexes — Algolia's Search API key without `listIndexes`, Meilisearch's search keys, a scoped Typesense key, an Azure query key — needs the names listed without `*`: GateRook then shows those names and checks the key with one search. The same applies to an Entra ID identity without Reader.
 
@@ -38,6 +38,7 @@ The token travels as `Authorization: Bearer`, without `api-key`, and only to the
 | Search Index Data Reader | Search and read documents: `search_query`, `search_get_documents` |
 | Search Index Data Contributor | Also write and delete documents: `search_index_documents`, `search_delete_documents` |
 | Reader or Search Service Contributor | List indexes and read their definitions: `search_list_indexes` and the fields of `search_describe_index` |
+| Search Service Contributor | Also create and delete indexes and add fields to them: `search_create_index`, `search_delete_index`, `search_update_settings` |
 
 Without Reader, name the indexes agents may use and GateRook looks documents up one by one, as with a query key. A write looks up the index's key field first, so writes need Reader or Search Service Contributor besides Search Index Data Contributor. A refused request says which of these roles it needed. A new role assignment can take up to 10 minutes to apply.
 
@@ -54,16 +55,26 @@ Without Reader, name the indexes agents may use and GateRook looks documents up 
 | Typesense | A key that may read `/debug` is an admin key. |
 | Meilisearch | Nothing without reading every key, which GateRook doesn't do. |
 
-## Bound reads
+## Tools
 
-| Tool | What it does | Default mode |
-| --- | --- | --- |
-| `search_list_indexes` | Indexes agents may use, with their size where the engine lists it | Read only |
-| `search_describe_index` | One index: its fields or settings (searchable, filterable, sortable, facetable, ranking), its embedders or vector fields, how many documents it holds | Read only |
-| `search_query` | `query` with a `filter`, `facets`, `sort`, `fields`, `searchFields`, `limit` and `offset`; a `vector` with `vectorField` on Meilisearch, Typesense and Azure | Read only |
-| `search_get_documents` | Up to 100 documents by id, and the ids that don't exist | Read only |
-| `search_index_documents` | Up to 100 documents into one index: replaced whole, or merged into existing ones | Approval |
-| `search_delete_documents` | Up to 1,000 documents of one index, by id | Approval |
+| Tool | What it does | Default mode | Destructive |
+| --- | --- | --- | --- |
+| `search_list_indexes` | Indexes agents may use, with their size where the engine lists it | Read only | no |
+| `search_describe_index` | One index: its fields or settings (searchable, filterable, sortable, facetable, ranking), its embedders or vector fields, how many documents it holds | Read only | no |
+| `search_query` | `query` with a `filter`, `facets`, `sort`, `fields`, `searchFields`, `limit` and `offset`; a `vector` with `vectorField` on Meilisearch, Typesense and Azure | Read only | no |
+| `search_get_documents` | Up to 100 documents by id, and the ids that don't exist | Read only | no |
+| `search_index_documents` | Up to 100 documents into one index: replaced whole, or merged into existing ones | Approval | no |
+| `search_delete_documents` | Up to 1,000 documents of one index, by id | Approval | yes |
+| `search_create_index` | An empty index with its id field and, on an engine with a schema, its fields | Approval | no |
+| `search_delete_index` | One index with every document it holds | Approval | yes |
+| `search_update_settings` | What an index searches, filters, facets and sorts by: Meilisearch's and Algolia's settings, Typesense's fields, new Azure AI Search fields | Approval | no |
+| `search_task_status` | Status of one index task by numeric ID on Meilisearch or Algolia | Read only | no |
+| `search_get_relevance` | One Algolia synonym or text-matched query rule by objectID | Read only | no |
+| `search_update_relevance` | Set or delete one Algolia synonym or query rule on an existing index | Approval | yes |
+| `search_get_shared_relevance` | Read one shared Typesense set or Azure synonym map and the indexes that reference it | Read only | no |
+| `search_change_shared_relevance` | Set or delete a shared resource after reviewing its previous value and references | Approval | yes |
+
+Dev, stage and prod endpoints use the default modes shown above. All four engines share nine tools. Meilisearch also provides task status. Algolia provides task status, synonyms and query rules.
 
 A hit comes back as `{"id", "score", "document"}`. Facets come back as `{field: {value: count}}`. `total` is the engine's count of matches (`totalIsEstimate` for Meilisearch's estimate), and `nextOffset` is the offset of the next page. Highlights and ranking details are left out. An answer stays within the endpoint's response size; hits are dropped from its end and `truncated` says how many.
 
@@ -94,7 +105,7 @@ The four engines take the same filter language as the [vector databases](vector-
 | `replace` (default): a document with an existing id is replaced whole | `updateObject` | add or replace | `upsert` | `upload` |
 | `merge`: fields merged into the existing document, which is created when missing | `partialUpdateObject` | add or update | `emplace` | `mergeOrUpload` |
 
-`search_delete_documents` deletes by id only; there is no delete by filter and no index drop. The approver sees:
+`search_delete_documents` deletes by id only; there is no delete of documents by filter, and `search_delete_index` deletes a whole index. The approver sees:
 
 - the exact request, with the key or token as `‹secret›`;
 - each document or id;
@@ -106,25 +117,60 @@ What runs is the approved payload, once:
 - Typesense and Azure answer per document; GateRook reports the ones they refused. If they refused every document, nothing changed.
 - An answer lost after sending is an unknown outcome and never retried.
 
+### Indexes and settings
+
+`search_create_index` creates an empty index: an `index` name that doesn't exist yet and matches the connection's **Indexes**, its id field (`primaryKey`), and `fields` in one small vocabulary that GateRook maps to each engine's own:
+
+- `name` and `type`: `string`, `string[]`, `integer`, `number`, `boolean` or `date`;
+- what `search_query` needs of the field: `search` (its words are searched: text only, and text's default), `filter`, `facet`, and `sort` (not a `string[]`);
+- `optional`: documents may leave it out.
+
+A flag says what is needed. An engine may give more: Typesense filters every field it indexes and sorts numbers. One that can't give it refuses the field rather than drop the flag silently. `search_delete_index` deletes an index with every document it holds; the approver sees how many, and that this can't be undone. `search_update_settings` changes what an index searches, filters, facets and sorts by. Before the approval, GateRook reads the current settings and shows each one that changes, before and after; a change that alters nothing needs no approval. Before any of the three, GateRook checks that a new name is free and that an index to delete or change exists.
+
+| Engine | `search_create_index` | `search_delete_index` | `search_update_settings` | Refuses |
+| --- | --- | --- | --- | --- |
+| Algolia | `PUT /1/indexes/<index>/settings` with `searchableAttributes` and `attributesForFaceting` from the fields (`filterOnly(…)` for text or a boolean that is only filtered; Algolia filters numbers without them): Algolia has no call that makes an empty index, which comes into being with its first settings | `DELETE /1/indexes/<index>`; its replicas become indices of their own | `PUT /1/indexes/<index>/settings` with Algolia's own settings, only the keys of an allowlist (`searchableAttributes`, `attributesForFaceting`, `customRanking`, `ranking`, …) | `sort` (Algolia sorts by replica indices), `date`, an id field other than `objectID`; deleting a replica, which Algolia deletes only once it's unlinked from its primary; `replicas`, which creates indices, and the AI features `mode`, `semanticSearch`, `enablePersonalization`, `enableReRanking` and `reRankingApplyFilter` |
+| Meilisearch | `POST /indexes` with `uid` and `primaryKey` (`id` by default) | `DELETE /indexes/<uid>` | `PATCH /indexes/<uid>/settings` with Meilisearch's own settings, only the keys of an allowlist (`filterableAttributes`, `sortableAttributes`, `searchableAttributes`, `rankingRules`, `synonyms`, `typoTolerance`, `embedders`, …); an object is merged into the current one, and the diff says so | `fields`: Meilisearch has no schema and indexes every field, so make fields filterable or sortable with `search_update_settings`; `foreignKeys` (other indexes' documents) and `chat`; an embedder with an `apiKey`, a `url` or `headers` |
+| Typesense | `POST /collections` with the fields as `string`, `string[]`, `int64`, `float` or `bool`, `facet`, `sort` and `optional` where asked for; Typesense needs fields | `DELETE /collections/<name>` | `PATCH /collections/<name>` with `{"fields": [...]}`: fields to add, in the vocabulary above, and `{"name": "…", "drop": true}` to drop one; a field changes by being dropped and added in one request, drops first | `date` (store seconds since 1970 as an integer), an id field other than `id`; settings other than `fields`; adding a field that exists, dropping one that doesn't |
+| Azure AI Search | `POST /indexes` with the key field (`id` by default: a string, filterable for lookups by id) and each field's `searchable`, `filterable`, `sortable`, `facetable` and `retrievable` written out, as `Edm.String`, `Collection(Edm.String)`, `Edm.Int64`, `Edm.Double`, `Edm.Boolean` or `Edm.DateTimeOffset` | `DELETE /indexes/<name>` with `If-Match`: the ETag of the definition the approver saw | New fields only, as Azure AI Search changes little of a definition in place: `PUT /indexes/<name>` with the definition read before the approval and the new fields appended, under `If-Match` | Settings other than `fields`; a field that exists; a definition with vectorizers or an encryption key, whose credentials the service doesn't return with it; a key field that isn't a string |
+
+GateRook never sends a key or a credential in settings: an embedder with an `apiKey`, or one that names where Meilisearch sends the documents (`url`, `headers`), is refused; configure such an embedder in Meilisearch itself. A missing index is refused rather than made from its settings, which Algolia and Meilisearch would do. Algolia and Meilisearch apply index and settings changes as tasks, and GateRook waits a few seconds for each, as for documents; Algolia's status of the deletion of an index isn't readable once the index is gone, and the answer says so. Typesense alters a schema before it answers: a dropped field leaves the schema and the index, while its values stay in the documents on disk. An Azure AI Search definition that changed between the approval and the run fails its `If-Match`, and nothing changes. With Entra ID these three tools need Search Service Contributor.
+
+### Tasks, synonyms and query rules
+
+Pass the task ID from a write and the same allowed index to `search_task_status`. The result includes the index, task ID and status. Meilisearch filters by both index and task ID, then GateRook verifies the returned identities.
+
+On Meilisearch, use `search_update_settings` to change the index's `synonyms` dictionary and `rankingRules` list. On Algolia, use `search_update_relevance` with `family` set to `synonyms` or `rules`, one `objectID`, and `action` set to `set` or `delete`. For example, the value `{"type":"synonym","synonyms":["phone","mobile"]}` makes the two terms equivalent. Rules accept text conditions and record promotions or exclusions. A person must approve each change. GateRook shows the previous value and the outgoing request, checks the same object again before sending, and disables forwarding to replicas. Algolia offers no conditional write for concurrent updates of these objects.
+
+Typesense 30 synonym and curation sets and Azure AI Search synonym maps belong to the service. Use `search_get_shared_relevance` with `family` and `name` to read a resource and its current index references. GateRook verifies the provider inventory before returning the definition. A connection with a limited index list can read it only when one or more permitted indexes reference it and every reference is in scope.
+
+Use `search_change_shared_relevance` with `action: "set"` and the complete `value`, or `action: "delete"` without a value. A person reviews the previous value, the requested change and the indexes affected. GateRook rechecks the resource and its references before executing. Both engines allow administrators to attach additional indexes concurrently. Writes therefore require a connection covering all indexes and credentials with verifiable service-wide index visibility. An incomplete inventory or a changed approval stops the write. The provider may still attach an index after the final check. A deletion can disrupt queries or leave a reference that applies again if the resource is recreated.
+
+- On Typesense, use `family: "synonyms"` or `"curation"`. The value contains an `items` array, for example `{"items":[{"id":"phones","synonyms":["phone","mobile"]}]}`. Curation rules accept exact or substring queries, promoted document IDs with positions, and excluded document IDs. A generated key must cover all collections and allow listing keys and collections, searching documents, and accessing the requested set. A set containing unsupported rule fields supports reads and approved deletions. GateRook refuses to replace it because that could discard those fields. Typesense 30 provides no conditional write for a set. A concurrent external edit after the last check can be overwritten.
+- On Azure, changes require an admin API key. Entra credentials can read a map after GateRook verifies access to the affected indexes. Use `family: "synonyms"` and a Solr map such as `{"format":"solr","synonyms":"phone, mobile"}`. GateRook checks the service index count and index field definitions and uses conditional requests for map changes. A replacement of a map with customer-managed encryption is refused because Azure does not return all the settings needed to preserve it.
+
 ## Verify
 
 The unit tests run in every build:
 
 - the filter language in each engine's syntax, and the schemas;
 - Algolia and Azure AI Search against fakes of their documented APIs: the exact hosts, headers, request bodies and filters; the key's ACL; a query key told from an admin key; partial batch results;
-- Azure AI Search with Entra ID against fakes of the token endpoint and of a service with role-based access: the token scope of each cloud, the bearer in place of the key, the Azure CLI command and the device sign-in waiting for the person, a refused token dropped, and refusals that name the missing role.
+- Azure AI Search with Entra ID against fakes of the token endpoint and of a service with role-based access: the token scope of each cloud, the bearer in place of the key, the Azure CLI command and the device sign-in waiting for the person, a refused token dropped, and refusals that name the missing role;
+- indexes created, deleted and changed on fakes of all four engines: the field vocabulary in each engine's terms, every allowlist and its refusals, the diff and a change that alters nothing, Meilisearch's and Algolia's tasks, an Algolia replica, Azure AI Search's `If-Match` and a definition that changed, and an approved payload swapped for another change.
 
 The integration test runs against Meilisearch 1.56.2 and Typesense 30.2 of the [test services](../test-services/README.md). It makes an index and runs:
 
 - an approved write, filtered and faceted searches, lookups by id, a merge and a delete;
 - the Default Search API Key and a scoped Typesense key on listed indexes;
-- a wrong key failing the test.
+- a wrong key failing the test;
+- the same journey on an index made with `search_create_index` (a taken name refused): its settings changed by `search_update_settings` on Meilisearch, the same settings again needing no approval, and a field added and one dropped on Typesense, after which the dropped one can't be faceted; then `search_delete_index`.
 
 Start them with `scripts/test-services.sh up search` and run `StoresIT` with `-Pservices,search-it`.
 
 Not verified:
 
-- Algolia's and Azure AI Search's live services, and Meilisearch Cloud and Typesense Cloud;
+- Algolia's and Azure AI Search's live services, and Meilisearch Cloud and Typesense Cloud: on Algolia and Azure AI Search, index creation, deletion and settings are checked against fakes of their documented APIs only, among them that Algolia makes an index of its first settings and how its tasks answer after an index is gone;
+- Meilisearch embedders, which the tests refuse or accept but don't run;
 - Entra ID sign-ins to a real tenant: the Azure CLI, device and service principal tokens for the search audiences, the service's answers to role-based access, and Azure Government and Azure China;
 - vector queries on the engines;
 - Azure's semantic ranking.

@@ -4,6 +4,18 @@
 // the renderer gets exactly these shapes, never a secret or an Electron object. The private-key picker returns the
 // explicitly chosen path for connection settings; no desktop method accepts it back to read or open the file.
 
+/** Campaign content for display. The main process retains its destination and eligibility rules. */
+export interface Promotion {
+  readonly id: string;
+  readonly title: string;
+  readonly description: string;
+  readonly actionLabel: string;
+  readonly icon: 'star' | 'messages-square' | 'book-open';
+  readonly illustration?: string;
+  readonly startsAt: string;
+  readonly endsAt: string;
+}
+
 /** A progress line of the core's start, plus the `runtime` step main adds itself. */
 export interface CoreStep {
   readonly step: string;
@@ -131,6 +143,8 @@ export const IPC = {
   pendingDeepLink: 'gw:pending-deep-link',
   updateState: 'gw:update-state',
   openExternal: 'gw:open-external',
+  getPromotions: 'gw:get-promotions',
+  openPromotion: 'gw:open-promotion',
   openAiPrompt: 'gw:open-ai-prompt',
   saveFile: 'gw:save-file',
   openFile: 'gw:open-file',
@@ -141,6 +155,11 @@ export const IPC = {
   signInToGoogle: 'gw:sign-in-to-google',
   openMcpb: 'gw:open-mcpb',
   openMcpSignIn: 'gw:open-mcp-sign-in',
+  openTeamSignIn: 'gw:open-team-sign-in',
+  teamAction: 'gw:team-action',
+  incomingConnections: 'gw:incoming-connections',
+  incomingChanged: 'gw:incoming-changed',
+  allowIncomingConnections: 'gw:allow-incoming-connections',
   openClientConfig: 'gw:open-client-config',
   reveal: 'gw:reveal',
   applyGeneral: 'gw:apply-general',

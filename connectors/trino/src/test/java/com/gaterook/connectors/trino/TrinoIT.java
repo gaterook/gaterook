@@ -17,6 +17,8 @@ import com.gaterook.connector.api.PreparedAction;
 import com.gaterook.connector.api.TestResult;
 import com.gaterook.connector.api.ToolCall;
 import com.gaterook.connector.api.ToolResult;
+import com.gaterook.connectors.support.IoPlan;
+import com.gaterook.connectors.support.TrinoSql;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -63,7 +65,7 @@ class TrinoIT {
         + "-Pservices,trino-it");
     base = URI.create("http://127.0.0.1:" + TestServices.port("GW_TRINO_PORT"));
     connector = new TrinoConnector();
-    cfg = config();
+    cfg = config("tpch", "memory");
     direct("DROP TABLE IF EXISTS " + TABLE);
   }
 
@@ -75,11 +77,14 @@ class TrinoIT {
     }
   }
 
-  private static ConnectionConfig config() {
+  private static ConnectionConfig config(String... catalogs) {
     ObjectNode c = JsonNodeFactory.instance.objectNode().put("url", base.toString()).put("catalog", "tpch")
         .put("schema", "tiny");
     c.putObject("auth").put("mode", "none").put("user", "gaterook_it");
-    c.putArray("catalogs").add("tpch").add("memory");
+    var allowed = c.putArray("catalogs");
+    for (String catalog : catalogs) {
+      allowed.add(catalog);
+    }
     return new ConnectionConfig("conn-trino-it", "it-trino", "trino", Env.DEV, 1, c, Set.of(), null);
   }
 
@@ -214,6 +219,17 @@ class TrinoIT {
   }
 
   @Test
+  void runtimeMetadataAndJobHistoryHaveDistinctAccess() throws Exception {
+    ConnectionConfig system = config("tpch", "system");
+    ToolCall nodes = call("trino_query", sql("SELECT count(*) FROM system.runtime.nodes"));
+    assertThat(connector.execute(nodes, system, NONE, TestCtx.of()).table().rows()).hasSize(1);
+    ToolCall history = call("trino_query", sql("SELECT count(*) FROM system.runtime.queries"));
+    assertThatThrownBy(() -> connector.execute(history, system, NONE, TestCtx.of()))
+        .isInstanceOfSatisfying(ConnectorException.class,
+            e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.DENIED));
+  }
+
+  @Test
   void aWriteIsRefusedThroughTheReadToolAndNeverPlanned() throws Exception {
     Classification route = classify(call("trino_query", sql("INSERT INTO " + TABLE + " VALUES (1, 'x')")));
     assertThat(route.kind()).isEqualTo(Classification.Kind.DENY);
@@ -229,10 +245,10 @@ class TrinoIT {
       assertThat(exists(plan)).isFalse();
       // A data definition statement is echoed by Trino, not run: the table it drops is still there.
       direct("CREATE TABLE memory.default." + plan + " (id bigint, name varchar)");
-      connector.definition(c, TrinoSql.read("DROP TABLE memory.default." + plan));
+      connector.definition(c, TrinoSql.TRINO.read("DROP TABLE memory.default." + plan));
       assertThat(exists(plan)).isTrue();
       // The plan of a write's read writes nothing and names what the write reads.
-      IoPlan io = connector.plan(c, TrinoSql.read("INSERT INTO memory.default." + plan + " SELECT nationkey, name "
+      IoPlan io = connector.plan(c, TrinoSql.TRINO.read("INSERT INTO memory.default." + plan + " SELECT nationkey, name "
           + "FROM tpch.tiny.nation").planned());
       assertThat(io.planned()).isTrue();
       assertThat(io.output()).isNull();

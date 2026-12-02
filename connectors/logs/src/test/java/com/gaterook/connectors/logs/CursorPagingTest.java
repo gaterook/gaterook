@@ -40,6 +40,28 @@ class CursorPagingTest {
     cloud.close();
   }
 
+  @Test
+  void contextReadsTheNearestEntriesOnBothSidesWithinTheSameScope() throws Exception {
+    FakeLoki loki = new FakeLoki(1, () -> Long.MAX_VALUE);
+    server.setDispatcher(loki);
+    server.start();
+    Instant anchor = Instant.parse("2026-10-22T12:00:00Z");
+    for (int offset : List.of(-31, -15, -2, 0, 1, 7, 31)) {
+      loki.add("api", Search.nanos(anchor.plusSeconds(offset)), "offset " + offset);
+    }
+    try (var connector = new LogsConnector(cloud)) {
+      var args = TestCtx.JSON.createObjectNode().put("timestamp", anchor.toString()).put("limit", 3)
+          .put("query", "{app=\"api\"}");
+      var result = connector.execute(Configs.call("logs_context", args.toString()), Configs.loki(server.url("/").toString()), new TestSecrets().with("/auth/secret", "loki-token"),
+          TestCtx.of());
+      assertThat(result.structuredContent().path("entries").findValuesAsString("message"))
+          .containsExactly("offset -2", "offset 0", "offset 1");
+      assertThat(result.truncated()).isTrue();
+      assertThat(loki.requests).hasSize(2).allSatisfy(r ->
+          assertThat(FakeLoki.query(r.getUrl().encodedQuery())).containsEntry("query", "{app=\"api\"}"));
+    }
+  }
+
   @ParameterizedTest(name = "seed {0}")
   @ValueSource(longs = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12})
   void searchHandsOutEveryEntryOnceNewestFirst(long seed) throws Exception {

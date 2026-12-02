@@ -22,6 +22,9 @@ export interface Layout {
    */
   readonly pluginHostJar: string | null;
   readonly preload: string;
+  /** The preload and the script of the hidden transport page (docs/teams.md §10). */
+  readonly transportPreload: string;
+  readonly transportScript: string;
 }
 
 export interface LayoutInput {
@@ -50,6 +53,8 @@ export function resolveLayout(i: LayoutInput): Layout {
   const env = dev ? i.env : {};
   const exe = i.platform === 'win32' ? '.exe' : '';
   const preload = join(i.appPath, 'dist', 'preload.cjs');
+  const transportPreload = join(i.appPath, 'dist', 'transport-preload.cjs');
+  const transportScript = join(i.appPath, 'dist', 'transport.js');
   if (!dev) {
     const resources = i.resourcesPath;
     const coreDir = join(resources, 'core');
@@ -60,7 +65,7 @@ export function resolveLayout(i: LayoutInput): Layout {
       : { kind: 'jar', java: join(resources, 'jre', 'bin', `java${exe}`), jar: join(coreDir, 'app.jar') };
     return {
       dev: false, home: join(i.homedir, '.gaterook'), uiRoot: join(i.appPath, 'ui'), resources, core,
-      bridgeJar: null, pluginHostJar: null, preload,
+      bridgeJar: null, pluginHostJar: null, preload, transportPreload, transportScript,
     };
   }
   const repo = resolve(i.appPath, '..');
@@ -97,5 +102,7 @@ export function resolveLayout(i: LayoutInput): Layout {
     bridgeJar: existsSync(bridgeJar) ? bridgeJar : null,
     pluginHostJar: !resources && core.kind !== 'custom' && existsSync(pluginHostJar) ? pluginHostJar : null,
     preload,
+    transportPreload,
+    transportScript,
   };
 }

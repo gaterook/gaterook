@@ -3,7 +3,7 @@
   "title": "Azure Cosmos DB for NoSQL",
   "type": "object",
   "x-card": {
-    "description": "Databases, containers, SQL queries and items. Changes wait for approval."
+    "description": "Databases, containers, SQL queries, items and batches. Changes wait for approval."
   },
   "additionalProperties": false,
   "required": [
@@ -14,6 +14,7 @@
     "endpoint": {
       "type": "string",
       "title": "Account endpoint",
+      "x-person-only": true,
       "maxLength": 300,
       "pattern": "^(https://[A-Za-z0-9](?:[A-Za-z0-9-]{1,61}[A-Za-z0-9])\\.documents\\.azure\\.(?:com|us|cn)(?::443)?|https?://(?:localhost|127\\.0\\.0\\.1|\\[::1\\]):[0-9]{1,5})/?$",
       "examples": [

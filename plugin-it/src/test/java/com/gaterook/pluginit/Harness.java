@@ -214,11 +214,22 @@ final class Harness implements AutoCloseable {
   /** An execute with a one-field secret ({@code field -> value}); returns the raw result node. */
   JsonNode execute(String generation, com.gaterook.connector.api.ToolCall call, ConnectionConfig cfg, boolean approved,
       Messages.EgressGrant egress, Map<String, String> secretValues, Duration timeout) {
+    return execute(generation, call, cfg, approved, approved ? call.arguments() : null, egress, secretValues, timeout);
+  }
+
+  JsonNode describedPayload(String generation, com.gaterook.connector.api.ToolCall call, ConnectionConfig cfg) {
+    var request = new Messages.Describe(generation, call, cfg);
+    var result = await(peer.request(Gpp.CONNECTOR_DESCRIBE_ACTION, request.write()), Duration.ofSeconds(10), "describe");
+    return WireCodec.action(result).payload();
+  }
+
+  JsonNode execute(String generation, com.gaterook.connector.api.ToolCall call, ConnectionConfig cfg, boolean approved,
+      JsonNode payload, Messages.EgressGrant egress, Map<String, String> secretValues, Duration timeout) {
     String token = "ct_" + Long.toHexString(System.nanoTime());
     secretsByToken.put(token, Map.copyOf(secretValues));
     try {
       Messages.Execute e = new Messages.Execute(generation, token, call, cfg, timeout.toMillis(), approved,
-          approved ? "ap_1" : null, null, approved ? call.arguments() : null, DEV, null, null, egress);
+          approved ? "ap_1" : null, null, payload, DEV, null, null, egress);
       return await(peer.request(Gpp.CONNECTOR_EXECUTE, e.write()), timeout.plusSeconds(2), "execute");
     } finally {
       secretsByToken.remove(token);

@@ -99,7 +99,16 @@ class AzureClassifyTest {
       "/resourceGroups/rg/providers/Microsoft.Web/sites/api/publishxml",
       "/resourceGroups/rg/providers/Microsoft.Logic/workflows/w/triggers/t/listCallbackUrl",
       "/resourceGroups/rg/providers/Microsoft.Search/searchServices/s/listQueryKeys",
-      "/resourceGroups/rg/providers/Microsoft.ServiceBus/namespaces/n/authorizationRules/r/listKeys"})
+      "/resourceGroups/rg/providers/Microsoft.ServiceBus/namespaces/n/authorizationRules/r/listKeys",
+      "/resourceGroups/rg/providers/Microsoft.ApiManagement/service/apim/users/u1/token",
+      "/resourceGroups/rg/providers/Microsoft.Web/sites/api/functions/admin/token",
+      "/resourceGroups/rg/providers/Microsoft.ApiManagement/service/apim/gateways/g/generateToken",
+      "/resourceGroups/rg/providers/Microsoft.Example/things/t/issueToken",
+      "/resourceGroups/rg/providers/Microsoft.Example/things/t/createAccessToken",
+      "/resourceGroups/rg/providers/Microsoft.Example/things/t/acquireCredential",
+      "/resourceGroups/rg/providers/Microsoft.MachineLearningServices/workspaces/ws/onlineEndpoints/ep/token",
+      "/resourceGroups/rg/providers/Microsoft.ContainerService/managedClusters/aks/issueToken",
+      "/resourceGroups/rg/providers/Microsoft.SignalRService/signalR/s/createSecret"})
   void secretActionsAreRefusedWhateverTheMethod(String suffix) {
     for (String tool : new String[] {CallRequest.READ, CallRequest.CHANGE}) {
       for (String method : tool.equals(CallRequest.READ) ? new String[] {"GET", "POST"} : new String[] {"POST"}) {
@@ -108,6 +117,20 @@ class AzureClassifyTest {
         assertThat(c.ruleId()).isEqualTo("stage.cloud.azure_secret_action");
       }
     }
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+      "/resourceGroups/rg/providers/Microsoft.AppConfiguration/configurationStores/cs/keyValues",
+      "/resourceGroups/rg/providers/Microsoft.AppConfiguration/configurationStores/cs/keyValues/dbpassword",
+      "/resourceGroups/rg/providers/microsoft.appconfiguration/configurationStores/cs/KEYVALUES/k"})
+  void appConfigurationKeyValuesAreNotReadThroughResourceManager(String suffix) {
+    Classification c = call(CallRequest.READ, "GET", "/subscriptions/" + SUB + suffix, "");
+    assertThat(c.kind()).isEqualTo(Classification.Kind.DENY);
+    assertThat(c.ruleId()).isEqualTo("stage.cloud.azure_secret_action");
+    assertThat(call(CallRequest.READ, "GET", "/subscriptions/" + SUB
+        + "/resourceGroups/rg/providers/Microsoft.AppConfiguration/configurationStores/cs", "").kind())
+        .isEqualTo(Classification.Kind.READ);
   }
 
   @Test
@@ -265,6 +288,7 @@ class AzureClassifyTest {
     assertThat(connector.previewTools(Configs.prod())).extracting(t -> t.name())
         .containsExactly("azure_describe", "azure_api_read", "azure_api_change", "azure_monitor",
             "azure_storage_read", "azure_storage_change", "azure_servicebus_read", "azure_servicebus_change",
-            "azure_keyvault_read");
+            "azure_keyvault_read", "azure_queue_send", "azure_table_change", "azure_servicebus_send",
+            "azure_appconfig_read", "azure_appconfig_change");
   }
 }

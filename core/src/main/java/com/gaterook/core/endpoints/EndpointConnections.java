@@ -9,6 +9,7 @@ import com.gaterook.core.connections.ConnectionChanged;
 import com.gaterook.core.connections.ConnectionConfigs;
 import com.gaterook.core.connections.ConnectionService;
 import com.gaterook.core.connectors.ConnectorRegistry;
+import com.gaterook.core.connectors.PeerEndpoints;
 import com.gaterook.core.connectors.ConnectorType;
 import com.gaterook.core.connectors.ConnectorTypeChanged;
 import com.gaterook.core.endpoints.internal.EndpointRows;
@@ -191,7 +192,7 @@ public class EndpointConnections implements SmartInitializingSingleton {
       Env env = snapshot.connections().isEmpty() ? c.config().env() : e.getEnv();
       e.setEnv(env);
       boolean readOnly = e.getAccess() == EndpointAccess.READ_ONLY;
-      List<Wiring.Written> written = wiring.wire(e, c, type.manifest(), o -> ToolPairs.initial(o, env, readOnly));
+      List<Wiring.Written> written = wiring.wire(e, c, type.manifest(), o -> ToolPairs.storedInitial(o, env, readOnly));
       e.setEnv(wiring.deriveEnv(e.getId(), env));
       e.touch(clock.instant());
       rows.save(e);
@@ -207,6 +208,12 @@ public class EndpointConnections implements SmartInitializingSingleton {
   /** {@code DELETE /api/endpoints/{slug}/connections/{name}}: its tools stop; its pending requests there end. */
   public List<String> remove(String slug, String connectionName, String reason) {
     ConnectionConfigs.Stored c = connection(connectionName);
+    if (com.gaterook.core.connectors.TeamCopies.is(c.config())) {
+      // Off its endpoint, the endpoint would no longer be a copy's, and could be passed on (docs/teams.md §8).
+      throw ProblemException.unprocessable("A teammate's copy", connectionName + " came with a copy a teammate "
+          + "shared with you, and stays on the endpoint the copy made. Remove the copy under Endpoint sharing › "
+          + "Shared with you.", "/connection");
+    }
     return writeTx.execute(s -> {
       EndpointEntity e = endpoints.findBySlug(slug).orElseThrow(() -> EndpointService.notFound(slug));
       // The endpoint row is signed again below: an edit made outside the core must not ride along.
@@ -337,7 +344,18 @@ public class EndpointConnections implements SmartInitializingSingleton {
         if (external && rowCount >= MAX_SERVER_ROWS) {
           continue;
         }
-        Mode mode = ToolPairs.initial(offered, e.getEnv(), readOnly);
+        Mode mode = ToolPairs.storedInitial(offered, e.getEnv(), readOnly);
+        if (!stored.isEmpty() && PeerEndpoints.tool(offered.definition())
+            && mode != Mode.OFF) {
+          // A teammate's tool that appears after their share joined this endpoint waits for the person here first,
+          // as a changed one does: a new name is no way past a review.
+          mode = Mode.APPROVAL;
+        }
+        Mode ceiling = com.gaterook.core.connectors.TeamCopies.ceiling(c, offered.toolKey());
+        if (ceiling != null && !com.gaterook.core.connectors.TeamCopies.within(mode, ceiling)) {
+          // A tool of a teammate's copy runs as its package says or stricter: one the package doesn't name stays Off.
+          mode = ceiling;
+        }
         EndpointToolEntity created = new EndpointToolEntity(e, c.id(), offered.toolKey(), mode, clock.instant());
         created.setReviewedDefinition(ToolPairs.reviewedDefinition(offered), clock.instant());
         rows.save(created);
@@ -385,6 +403,20 @@ public class EndpointConnections implements SmartInitializingSingleton {
     Mode before = row.getMode();
     boolean external = offered.kind() == ConnectorManifest.Kind.MCP_SERVER;
     boolean unattended = before == Mode.READ_ONLY || before == Mode.BYPASS;
+    if (unattended && PeerEndpoints.is(c.type())) {
+      // The signed row records Forward. The snapshot evaluates the current host policy and review binding on
+      // every revision. Keeping the choice also lets the exact reviewed definition resume when a host reverts it.
+      if (!ToolPairs.reviewed(row, offered)) return false;
+      String review = ToolPairs.reviewedDefinition(offered);
+      if (review == null || review.equals(row.getReviewedDefinition())) return false;
+      if (!rows.verify(row)) {
+        alerts.report("endpoint", e.getId(), e.getSlug(), "tool " + row.getToolKey());
+        return false;
+      }
+      row.setReviewedDefinition(review, clock.instant());
+      rows.save(row);
+      return true;
+    }
     boolean changesData = before == Mode.READ_ONLY && !d.readOnlyModeAllowed();
     boolean redefined = unattended && !ToolPairs.reviewed(row, offered);
     boolean falls = changesData || redefined;
@@ -594,6 +626,21 @@ public class EndpointConnections implements SmartInitializingSingleton {
     }
     if (snapshot.connection(c.name()).isPresent()) {
       return Optional.of(c.name() + " is already on " + snapshot.slug());
+    }
+    if (com.gaterook.core.connectors.TeamCopies.is(c.config())) {
+      // A copy's connections are wired by the copy itself, into the endpoint it made (docs/teams.md §8).
+      return Optional.of(c.name() + " came with a copy a teammate shared with you, and stays on the endpoint the "
+          + "copy made.");
+    }
+    if (PeerEndpoints.is(c.config().type()) && snapshot.published()) {
+      return Optional.of(snapshot.slug() + " is published through the tunnel, and tools a teammate shared never "
+          + "are. Unpublish " + snapshot.slug() + " first, or add " + c.name() + " to another endpoint.");
+    }
+    for (EndpointRemovalParticipant p : participants.orderedStream().toList()) {
+      Optional<String> objection = p.joinRefusal(snapshot.id(), snapshot.slug(), c.config().type());
+      if (objection.isPresent()) {
+        return objection;
+      }
     }
     Optional<String> mixing = Wiring.mixing(snapshot.env(), !snapshot.connections().isEmpty(), c.config().env(),
         snapshot.slug(), c.name());

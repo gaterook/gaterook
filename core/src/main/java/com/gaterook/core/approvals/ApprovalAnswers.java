@@ -1,5 +1,6 @@
 package com.gaterook.core.approvals;
 
+import com.gaterook.core.platform.Caller;
 import com.gaterook.connector.api.ActionPreview;
 import com.gaterook.connector.api.ToolDefinition.Mode;
 import com.gaterook.connector.api.ToolResult;
@@ -9,6 +10,7 @@ import com.gaterook.core.platform.LocalListener;
 import com.gaterook.core.platform.MaskPolicy;
 import com.gaterook.core.platform.Masker;
 import com.gaterook.core.platform.Taint;
+import com.gaterook.core.policy.PolicyEngine;
 import com.gaterook.core.policy.PolicyService;
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -58,23 +60,42 @@ public class ApprovalAnswers {
   private final Masker masker;
   private final PolicyService policies;
   private final EndpointSnapshotService snapshots;
+  private final PolicyEngine engine;
 
   public ApprovalAnswers(LocalListener listener, Masker masker, PolicyService policies,
-      EndpointSnapshotService snapshots) {
+      EndpointSnapshotService snapshots, PolicyEngine engine) {
     this.listener = listener;
     this.masker = masker;
     this.policies = policies;
     this.snapshots = snapshots;
+    this.engine = engine;
+  }
+
+  /**
+   * The masking of a request as its call had it: the environment's narrowed by the endpoint and the tool, so what the
+   * endpoint added to masking also holds in notices and in what the agent sees. Only the environment's when the
+   * endpoint or the pair is gone (never less than that).
+   */
+  public MaskPolicy mask(ApprovalView a) {
+    String connectionId = a.call() == null ? null : a.call().path("connection").path("id").asString(null);
+    if (a.endpointId() != null && connectionId != null) {
+      var pair = snapshots.get(a.endpointId()).flatMap(s -> s.pairs().stream()
+          .filter(p -> p.config().id().equals(connectionId) && p.toolKey().equals(a.toolKey())).findFirst());
+      if (pair.isPresent()) {
+        return engine.maskPolicy(pair.get().view(), pair.get().config());
+      }
+    }
+    return policies.maskPolicy(a.env());
   }
 
   /**
    * What the agent may see of the action (§5 step 11): the exact text only when it is what the agent itself sent — SQL,
    * a command or an HTTP request of a built-in tool — and otherwise its own arguments in canonical JSON; either way
-   * through the masker with the environment's policy (§9: the masker runs before anything is serialized for the
+   * through the masker with the call's policy (§9: the masker runs before anything is serialized for the
    * agent). A diff, a runbook's command line, a template's statement or a plugin's text stays with the approver.
    */
   public AgentAction agentAction(ApprovalView a) {
-    MaskPolicy mask = policies.maskPolicy(a.env());
+    MaskPolicy mask = mask(a);
     // Built-in tools only: a template's, a plugin's or an MCP server's tool key names its source ("tpl:…", "mcp:…").
     if (OWN_TEXT.contains(a.action().kind()) && a.toolKey() != null && a.toolKey().indexOf(':') < 0) {
       return new AgentAction(language(a), masker.text(a.action().text(), new Taint(), mask).text());
@@ -119,7 +140,7 @@ public class ApprovalAnswers {
         yield ToolResult.json(s, "Still waiting for a decision in GateRook (auto-deny at " + time(a.expiresAt())
             + "). Call approval_status again with handle " + a.id() + ".");
       }
-      case "running" -> ToolResult.json(base(a, "running"), "Approved by you" + via(a) + "; " + a.tool()
+      case "running" -> ToolResult.json(base(a, "running"), "Approved by " + by(a) + via(a) + "; " + a.tool()
           + " is running on " + a.connectionName() + " (" + a.env().id() + ") now. Call approval_status again.");
       case "completed" -> completed(a);
       case "rejected" -> refused(a);
@@ -163,17 +184,37 @@ public class ApprovalAnswers {
         + "returned.");
   }
 
+  /**
+   * Who decided, in the words of whoever reads the answer: this home's own agents read "you" (the person at this
+   * computer); a teammate's agent reads that the person who shared the endpoint did.
+   */
+  private static String by(ApprovalView a) {
+    return a.principalKind() == Caller.Kind.TEAM_PEER ? "the person who shared this endpoint" : "you";
+  }
+
+  private static String askFirst(ApprovalView a) {
+    return a.principalKind() == Caller.Kind.TEAM_PEER ? "Ask them before trying again."
+        : "Ask the user before trying again.";
+  }
+
   private ToolResult completed(ApprovalView a) {
     ObjectNode s = base(a, "completed");
-    String head = "Approved by you" + via(a) + " and executed on " + a.connectionName() + " (" + a.env().id() + ")";
+    String head = "Approved by " + by(a) + via(a) + " and executed on " + a.connectionName() + " (" + a.env().id() + ")";
     if (a.result() == null) {
       s.put("resultExpired", true);
       return withTemporaryBypassNotice(ToolResult.json(s, head
           + ". The result is no longer stored (it is kept 60 minutes); see Activity in GateRook."),
-          a.endpointId(), a.toolKey(), a.connectionId());
+          a.endpointId(), a.toolKey(), a.connectionId(), a.principalKind());
     }
     if (a.result().structuredContent() != null) {
       s.set("result", a.result().structuredContent());
+    }
+    // A call that was approved and then failed (refused where it ran, or by its own tool) reads as the error it is.
+    boolean failed = a.result().isError();
+    if (failed) {
+      s.put("error", true);
+      head = "Approved by " + by(a) + via(a) + ", but the call on " + a.connectionName() + " (" + a.env().id()
+          + ") didn't succeed";
     }
     List<ToolResult.Content> content = new ArrayList<>();
     List<ToolResult.Content> rest = new ArrayList<>(a.result().content());
@@ -186,14 +227,24 @@ public class ApprovalAnswers {
       content.add(ToolResult.Content.text(head + ". Result:\n" + first));
     }
     content.addAll(rest);
-    ToolResult r = new ToolResult(List.copyOf(content), s, false, null, a.result().truncated(),
+    ToolResult r = new ToolResult(List.copyOf(content), s, failed, null, a.result().truncated(),
         a.result().truncatedReason(), List.of(), a.result().maskedCount(), a.result().resultBytes(), null);
-    return withTemporaryBypassNotice(r, a.endpointId(), a.toolKey(), a.connectionId());
+    return withTemporaryBypassNotice(r, a.endpointId(), a.toolKey(), a.connectionId(), a.principalKind());
   }
 
   /** Presentation only: use current scope and expiry without changing the result schema or any approval. */
   public ToolResult withTemporaryBypassNotice(ToolResult result, String endpointId, String toolKey,
       String connectionId) {
+    return withTemporaryBypassNotice(result, endpointId, toolKey, connectionId, null);
+  }
+
+  /**
+   * {@link #withTemporaryBypassNotice(ToolResult, String, String, String)} for a known caller: a teammate reads
+   * nothing about the host's own temporary bypass, which neither applies to them nor is theirs to know.
+   */
+  public ToolResult withTemporaryBypassNotice(ToolResult result, String endpointId, String toolKey,
+      String connectionId, Caller.Kind caller) {
+    if (caller == Caller.Kind.TEAM_PEER) return result;
     if (result.isError() || toolKey == null || connectionId == null) return result;
     return snapshots.get(endpointId).filter(s -> s.enabled() && !s.blocked())
         .flatMap(s -> s.onPairs().stream().filter(p -> toolKey.equals(p.toolKey())
@@ -220,9 +271,9 @@ public class ApprovalAnswers {
       }
     } else if (a.comment() != null) {
       s.put("comment", a.comment());
-      text = "Rejected by you" + via(a) + ": \"" + a.comment() + "\". Not executed. Ask the user before trying again.";
+      text = "Rejected by " + by(a) + via(a) + ": \"" + a.comment() + "\". Not executed. " + askFirst(a);
     } else {
-      text = "Rejected by you" + via(a) + ". Not executed. Ask the user before trying again.";
+      text = "Rejected by " + by(a) + via(a) + ". Not executed. " + askFirst(a);
     }
     return error(s, text);
   }
@@ -231,7 +282,7 @@ public class ApprovalAnswers {
     ObjectNode s = base(a, "failed");
     String error = a.error() == null ? "the call failed" : a.error();
     s.put("error", error);
-    return error(s, "Approved by you" + via(a) + ", but " + a.tool() + " failed on " + a.connectionName() + " ("
+    return error(s, "Approved by " + by(a) + via(a) + ", but " + a.tool() + " failed on " + a.connectionName() + " ("
         + a.env().id() + "): " + error + " Don't repeat it without asking the user: it may have applied in part.");
   }
 

@@ -69,7 +69,8 @@ final class CosmosErrors {
           + "Use replace or upsert to change an existing item.", null);
       case 412 -> ConnectorException.resourceError("The item changed since its ETag was read, or the patch's "
           + "condition doesn't hold." + nothing + " Read the item again and propose the change against it.", null);
-      case 413 -> ConnectorException.badInput("The item is larger than Cosmos DB takes (2 MB of JSON)." + nothing);
+      case 413 -> ConnectorException.badInput((r.what().startsWith("the batch") ? "The batch is" : "The item is")
+          + " larger than Cosmos DB takes (2 MB of JSON)." + nothing);
       case 429 -> {
         String after = a.header("x-ms-retry-after-ms");
         yield ConnectorException.resourceError("Cosmos DB throttled the request (429: the container's request units "

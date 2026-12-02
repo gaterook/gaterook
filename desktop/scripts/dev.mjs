@@ -8,13 +8,14 @@
 //   npm run dev -w desktop -- --home ~/.gaterook   the real gateway home
 //   npm run dev -w desktop -- --core-binary app/target/gaterook-core   the native core instead of the jar
 //   npm run dev -w desktop -- --protection off     no OS protection of the master key (no Keychain entry)
+//   npm run dev -w desktop -- --home .dev/second --no-build  another instance beside a running one: no rebuild of dist
 //
 // Needs JAVA_HOME (JDK 25) for the jar, `npm run build -w ui` (done here when ui/dist is missing) and
 // `mvn -B -ntp -pl app -am -DskipTests -Pall-bundled package` for app/target/app.jar. The development build keeps its own
 // Chromium profile in <home>/electron and its own Keychain entry ("GateRook Dev Safe Storage"); it never registers
 // itself at login or as the gaterook:// handler. Ctrl+C quits; the core follows (stdin EOF).
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -34,7 +35,15 @@ const home = resolve(opt('--home') ?? join(desktop, '.dev', 'home'));
 const binary = opt('--core-binary') ? resolve(opt('--core-binary')) : null;
 const jar = join(repo, 'app', 'target', 'app.jar');
 
-if (spawnSync(process.execPath, [join(desktop, 'scripts', 'build.mjs')], { stdio: 'inherit' }).status !== 0) process.exit(1);
+// A build replaces desktop/dist, so another instance beside a running one keeps the bundle that one runs from. Only a
+// development bundle is kept: a release one ignores the development variables, GW_HOME among them (build.mjs tells the
+// two apart by the same marker).
+const bundle = join(desktop, 'dist', 'main.cjs');
+const keepBundle = flag('--no-build') && existsSync(bundle)
+  && readFileSync(bundle, 'utf8').includes('GW_DEV_ALLOW_NO_SANDBOX');
+if (!keepBundle && spawnSync(process.execPath, [join(desktop, 'scripts', 'build.mjs')], { stdio: 'inherit' }).status !== 0) {
+  process.exit(1);
+}
 if (!process.env.GW_UI_DIST && !existsSync(join(uiDistOf(repo), 'index.html'))) {
   console.log('[dev] ui/dist is missing: npm run build -w ui');
   const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
@@ -55,7 +64,7 @@ if (binary) {
   env.GW_CORE_BINARY = binary;
   if (existsSync(join(dirname(binary), 'native-libs'))) env.GW_CORE_LIBS = join(dirname(binary), 'native-libs');
 }
-console.log(`[dev] home ${home}; core ${binary ?? jar}`);
+console.log(`[dev] home ${home}; core ${binary ?? jar}${keepBundle ? '; desktop/dist as built (--no-build)' : ''}`);
 const runtime = prepareDevRuntime(electron, join(desktop, '.dev', 'runtime'));
 const child = spawn(runtime, [desktop, ...(process.env.GW_DEV_ALLOW_NO_SANDBOX === '1' ? ['--no-sandbox'] : [])],
   { env, stdio: 'inherit' });

@@ -5,6 +5,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.gaterook.connector.api.ConnectorManifest;
 import com.gaterook.connectors.support.PersonOnly;
 import com.gaterook.core.connections.ConnectionForms;
+import com.gaterook.e2e.ConnectorDelivery;
+import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import org.junit.jupiter.api.Test;
@@ -26,8 +28,13 @@ class PersonOnlyTemplatesTest {
           template.replace("*", "0"))).as(manifest.id() + " " + template).isTrue());
       if (!templates.isEmpty()) marked.put(manifest.id(), templates.size());
     }
-    // The comparison found marks (schemas without any would otherwise make it pass for nothing).
-    assertThat(marked).containsOnlyKeys("aws", "azure", "azure-ai-search", "azure-monitor", "http", "kubernetes", "logs", "sqlite",
-        "ssh", "ssh-logs");
+    // The comparison found marks (schemas without any would otherwise make it pass for nothing), the trusted host keys
+    // of the SSH tunnel (docs/ssh-tunnels.md) among them.
+    assertThat(marked.keySet()).containsExactlyInAnyOrderElementsOf(ConnectorDelivery.present(List.of("alertmanager", "aws", "azure", "azure-ai-search", "azure-monitor", "cosmosdb", "http",
+        "kubernetes", "logs", "sqlite",
+        "ssh", "ssh-logs", "chroma", "dynamodb", "elasticsearch", "firebase-rtdb", "firestore", "influxdb", "loki",
+        "meilisearch", "milvus", "mongodb",
+        "mysql", "opensearch", "oracle", "postgres", "prometheus", "qdrant", "redis", "s3", "spanner", "sqlserver", "trino",
+        "typesense", "weaviate")));
   }
 }

@@ -287,6 +287,8 @@ export function sourceCell(row: SecretRow): SourceCell {
     if (row.state === 'needs-value') return { label: 'Encrypted here · needs a value', icon: null, tone: 'warning' };
     if (row.state === 'testing') return { label: 'Encrypted here · new value failed its test', icon: null, tone: 'warning' };
     if (row.state === 'unconfirmed') return { label: 'Encrypted here · rotation unconfirmed', icon: null, tone: 'warning' };
+    // Its row doesn't verify: no call gets the value until the person replaces it.
+    if (row.state === 'changed-outside') return { label: 'Encrypted here · changed outside GateRook', icon: null, tone: 'warning' };
     return { label: 'Encrypted here', icon: 'lock-keyhole', tone: null };
   }
   const info = storeKind(row.source) ?? storeKind(kindOfRef(row.ref));
@@ -362,12 +364,17 @@ export interface SecretSubject {
   readonly version: number | null;
   /** On prod a comment is required to change a secret (it goes to Setup changes). */
   readonly prod: boolean;
-  /** Whether the owner can test a new value before switching (connections and stores can). */
+  /**
+   * Whether the owner can test a new value before switching (connections and stores can). Not a value stored here
+   * whose row was changed outside GateRook: the core refuses the test, which would read through the same check.
+   */
   readonly testable: boolean;
   readonly ref: string | null;
   readonly store: string | null;
   /** An earlier rotation at the source got no clear answer; the next Rotate settles it first. */
   readonly unconfirmed?: boolean;
+  /** A value stored here whose row doesn't verify: no call gets it, and Replace is its review. */
+  readonly changedOutside?: boolean;
 }
 
 export function subjectOf(row: SecretRow, ctx: RowContext): SecretSubject {
@@ -376,21 +383,29 @@ export function subjectOf(row: SecretRow, ctx: RowContext): SecretSubject {
     const store = ctx.stores?.find((s) => s.name === row.owner);
     usedBy = hostOf(stringAt(store?.config, 'address')) ?? usedBy;
   }
+  const changedOutside = row.source === 'local' && row.state === 'changed-outside';
   return {
     id: row.id,
     name: row.name,
     usedBy,
     version: row.version,
     prod: row.ownerKind === 'connection' && ctx.envOf.get(row.owner ?? '') === 'prod',
-    testable: row.ownerKind === 'connection' || row.ownerKind === 'store',
+    testable: !changedOutside && (row.ownerKind === 'connection' || row.ownerKind === 'store'),
     ref: row.ref ?? null,
     store: row.store ?? null,
     ...(row.state === 'unconfirmed' ? { unconfirmed: true } : {}),
+    ...(changedOutside ? { changedOutside: true } : {}),
   };
 }
 
-/** The Replace hint: "Saving creates version 4. Version 3 stays in use until then." */
+/**
+ * The Replace hint: "Saving creates version 4. Version 3 stays in use until then." For a value changed outside
+ * GateRook it says what saving settles: the stored value is in use nowhere, and the new one goes to the owner shown.
+ */
 export function replaceHint(s: SecretSubject): string {
+  if (s.changedOutside) {
+    return `This secret was changed outside GateRook, so no call gets its stored value. Saving puts the new value in use for ${s.usedBy}.`;
+  }
   return s.version === null
     ? 'Saving creates a new version and puts it in use.'
     : `Saving creates version ${s.version + 1}. Version ${s.version} stays in use until then.`;

@@ -57,6 +57,9 @@ record CallRequest(String tool, String method, ResourceIds.Parsed path, String r
   private static final List<String> SECRET_WORDS = List.of("key", "secret", "credential", "connectionstring",
       "password", "token", "sas", "callbackurl", "publishingprofile", "dataplaneaccess", "appsetting", "fullurl",
       "deliveryattribute");
+  /** How the name of an action that hands out a credential starts, besides {@code list} and {@code regenerate}. */
+  private static final List<String> ISSUING = List.of("generate", "get", "fetch", "issue", "create", "acquire",
+      "exchange", "retrieve");
   /**
    * App Service configuration resources ({@code …/sites/<app>/config/<name>}) that hold values: app settings,
    * connection strings, mounted storage with its access key, metadata, publishing credentials, legacy auth settings.
@@ -136,7 +139,7 @@ record CallRequest(String tool, String method, ResourceIds.Parsed path, String r
     if (secret != null) {
       throw new Refusal("azure_secret_action", "The action " + secret + " returns keys, secrets or credentials, "
           + "which GateRook never hands to agents.", "Read the resource's properties with GET instead; a person "
-          + "uses the Azure portal for its keys.");
+          + "uses the Azure portal for its keys. App Configuration key-values go through azure_appconfig_read.");
     }
     checkPolicy(path, p);
     Kind kind = switch (method) {
@@ -162,8 +165,9 @@ record CallRequest(String tool, String method, ResourceIds.Parsed path, String r
   /**
    * The segment that names a credential-handing action, or {@code null}: {@code listKeys}, {@code listSecrets},
    * {@code listCredentials}, {@code listConnectionStrings}, {@code listClusterUserCredential}, {@code listAccountSas},
-   * {@code listCallbackUrl}, {@code regenerateKey}, {@code generateCredentials}, {@code publishxml}, App Service's
-   * {@code config/<name>/list} (app settings, connection strings, publishing credentials, auth settings).
+   * {@code listCallbackUrl}, {@code regenerateKey}, {@code generateCredentials}, {@code issueToken},
+   * {@code createToken}, a bare {@code token}, {@code publishxml}, App Service's {@code config/<name>/list} (app
+   * settings, connection strings, publishing credentials, auth settings).
    */
   static String secretAction(ResourceIds.Parsed path) {
     List<String> segments = path.segments();
@@ -179,8 +183,10 @@ record CallRequest(String tool, String method, ResourceIds.Parsed path, String r
       boolean credentialWord = SECRET_WORDS.stream().anyMatch(s::contains);
       boolean list = s.startsWith("list") && credentialWord;
       boolean regenerate = s.startsWith("regenerate") || s.startsWith("rotatekey");
-      boolean issue = (s.startsWith("generate") || s.startsWith("get") || s.startsWith("fetch")) && credentialWord;
-      boolean named = s.equals("publishxml") || s.equals("readonlykeys") || s.contains("withsecrets");
+      boolean issue = ISSUING.stream().anyMatch(s::startsWith) && credentialWord;
+      // …/users/<id>/token of API Management and …/functions/admin/token of App Service answer with a token.
+      boolean named = s.equals("publishxml") || s.equals("readonlykeys") || s.contains("withsecrets")
+          || s.equals("token");
       boolean webConfigList = s.equals("list") && i >= 4 && segments.get(i - 2).equalsIgnoreCase("config");
       if (list || regenerate || issue || named) {
         return segment;
@@ -193,10 +199,15 @@ record CallRequest(String tool, String method, ResourceIds.Parsed path, String r
     return null;
   }
 
-  /** {@code config/appsettings} and the other value-bearing App Service configuration a path ends at, or {@code null}. */
+  /** {@code config/appsettings} and the other value-bearing App Service configuration a path ends at, or an App Configuration {@code keyValues} path, or {@code null}. */
   static String valueConfig(ResourceIds.Parsed path) {
     List<String> segments = path.segments();
     int n = segments.size();
+    // Resource Manager answers key-values with properties.value in clear; azure_appconfig_read masks secrets.
+    if (path.namespaces().contains("microsoft.appconfiguration")
+        && segments.stream().anyMatch(sg -> sg.equalsIgnoreCase("keyValues"))) {
+      return "keyValues";
+    }
     if (n < 2 || !path.namespaces().contains("microsoft.web") || !segments.get(n - 2).equalsIgnoreCase("config")) {
       return null;
     }

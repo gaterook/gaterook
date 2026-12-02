@@ -1,5 +1,7 @@
 package com.gaterook.connectors.snowflake;
 
+import com.gaterook.connectors.support.WarehouseJobs;
+import java.util.function.Consumer;
 import com.gaterook.connector.api.ConnectionConfig;
 import com.gaterook.connector.api.ConnectorException;
 import com.gaterook.connector.api.ExecContext;
@@ -154,6 +156,10 @@ final class SnowflakeApi {
 
   /** Runs one statement and waits for its answer, polling while Snowflake still runs it. */
   Answer run(Call c, Statement st) throws ConnectorException {
+    return run(c, st, null);
+  }
+
+  Answer run(Call c, Statement st, Consumer<String> submitted) throws ConnectorException {
     SnowflakeSettings s = c.settings();
     ObjectNode body = F.objectNode().put("statement", st.sql());
     body.put("timeout", timeoutSeconds(c));
@@ -184,6 +190,10 @@ final class SnowflakeApi {
     }
     URI uri = base(s).resolve(STATEMENTS + "?requestId=" + UUID.randomUUID());
     Response r = send(c, uri, JSON.writeValueAsString(body), st.change());
+    String issued = r.tree().path("statementHandle").asString("");
+    if (submitted != null && (r.status() == 200 || r.status() == 202) && HANDLE.matcher(issued).matches()) {
+      submitted.accept(issued);
+    }
     String handle = null;
     long sleep = 100;
     while (true) {
@@ -213,6 +223,47 @@ final class SnowflakeApi {
       sleep = Math.min(1_000, sleep * 2);
       r = send(c, base(s).resolve(STATEMENTS + "/" + handle), null, st.change());
     }
+  }
+
+  /** Read partition zero and its result metadata again without submitting another statement. */
+  Answer savedResult(Call c, String handle) throws ConnectorException {
+    if (handle == null || !HANDLE.matcher(handle).matches()) {
+      throw ConnectorException.badInput("The cursor has no valid statement handle.");
+    }
+    Response answer = send(c, base(c.settings()).resolve(STATEMENTS + "/" + handle), null, false);
+    if (answer.status() != 200) {
+      throw error(answer.status(), answer.tree(), c, false);
+    }
+    if (!handle.equals(answer.tree().path("statementHandle").asString(""))) {
+      throw ConnectorException.denied("Snowflake could not confirm the result of this cursor.");
+    }
+    return new Answer(answer.tree(), handle);
+  }
+
+  WarehouseJobs.Remote jobRemote(Call c) {
+    return new WarehouseJobs.Remote() {
+      @Override
+      public WarehouseJobs.State status(WarehouseJobs.Resource job) throws ConnectorException {
+        Response answer = send(c, base(c.settings()).resolve(STATEMENTS + "/" + job.id()), null, false);
+        if (!job.id().equals(answer.tree().path("statementHandle").asString(""))) {
+          throw ConnectorException.denied("Snowflake could not confirm this statement handle.");
+        }
+        return switch (answer.status()) {
+          case 200 -> WarehouseJobs.State.SUCCEEDED;
+          case 202 -> WarehouseJobs.State.RUNNING;
+          case 422 -> WarehouseJobs.State.FAILED;
+          default -> throw error(answer.status(), answer.tree(), c, false);
+        };
+      }
+
+      @Override
+      public void cancel(WarehouseJobs.Resource job) throws ConnectorException {
+        Response answer = send(c, base(c.settings()).resolve(STATEMENTS + "/" + job.id() + "/cancel"), "{}", true);
+        if (answer.status() != 200 && answer.status() != 202) {
+          throw error(answer.status(), answer.tree(), c, true);
+        }
+      }
+    };
   }
 
   /** The rows of partition {@code n} (from 1) of a statement's result. */

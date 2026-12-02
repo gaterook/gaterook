@@ -260,6 +260,19 @@ class AwsCallTest {
     ConnectionConfig cfg = Configs.stage();
     PolicyView policy = Configs.policy(Env.STAGE);
     Map<String, String> refused = new LinkedHashMap<>();
+    for (String type : List.of("AWS::S3::Bucket", "AWS::S3Express::DirectoryBucket", "AWS::S3Outposts::Bucket")) {
+      // Create carries DesiredState, which the model marks sensitive: it is refused before the bucket rule.
+      refused.put("change:{\"service\":\"cloudcontrol\",\"operation\":\"CreateResource\",\"parameters\":"
+          + "{\"TypeName\":\"" + type + "\",\"DesiredState\":\"{}\"}}", "stage.cloud.sensitive_input");
+      refused.put("change:{\"service\":\"cloudcontrol\",\"operation\":\"DeleteResource\",\"parameters\":"
+          + "{\"TypeName\":\"" + type + "\",\"Identifier\":\"x\"}}", "stage.cloud.scope_not_allowed");
+    }
+    refused.put("change:{\"service\":\"cloudcontrol\",\"operation\":\"DeleteResource\",\"parameters\":"
+        + "{\"TypeName\":\"AWS::DynamoDB::Table\",\"Identifier\":\"x\"}}", "stage.cloud.scope_not_allowed");
+    refused.put("change:{\"service\":\"cloudcontrol\",\"operation\":\"DeleteResource\",\"parameters\":"
+        + "{\"typeName\":\"AWS::DynamoDB::Table\",\"Identifier\":\"x\"}}", "stage.cloud.scope_not_allowed");
+    refused.put("change:{\"service\":\"cloudcontrol\",\"operation\":\"DeleteResource\",\"parameters\":"
+        + "{\"TYPENAME\":\"AWS::S3::Bucket\",\"Identifier\":\"x\"}}", "stage.cloud.scope_not_allowed");
     // A change through the read tool and a read through the change tool are each sent to the other.
     refused.put("change:{\"service\":\"ecs\",\"operation\":\"DescribeServices\",\"parameters\":"
         + "{\"services\":[\"api\"]}}", "stage.cloud.read_tool");

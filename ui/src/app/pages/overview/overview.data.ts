@@ -2,7 +2,7 @@ import { DestroyRef, Injectable, inject, signal } from '@angular/core';
 import { isNotAvailable } from '../../core/api/api-error';
 import { ClientsApi, ClientsView } from '../../core/api/clients.api';
 import { ConnectionRow, ConnectionsApi, nextHealth } from '../../core/api/connections.api';
-import { EndpointSummary, EndpointsApi } from '../../core/api/endpoints.api';
+import { EndpointSummary, EndpointsApi, toolTotal } from '../../core/api/endpoints.api';
 import { HealthRow, Overview, OverviewApi } from '../../core/api/overview.api';
 import { EventStream } from '../../core/events/event-stream';
 
@@ -104,6 +104,7 @@ export class OverviewData {
       this.events.on('audit.call', () => this.schedule(DELAY.call)),
       this.events.on('clients.drift', () => this.schedule(DELAY.clients)),
       this.events.on('oauth.grant.changed', () => this.schedule(DELAY.clients)),
+      this.events.on('team.received', () => this.schedule(DELAY.clients)),
       this.events.on('mcp-server.state', () => this.schedule(DELAY.health)),
       this.events.on('mcp-server.sign-in', () => this.schedule(DELAY.health)),
       this.events.on('integrity.alert', () => this.schedule(DELAY.health)),
@@ -146,7 +147,7 @@ export class OverviewData {
         const detail = await this.endpointsApi.get(slug);
         if (this.stopped || generation !== this.countsGeneration) return;
         this.connectionToolCounts.set({ slug, counts: new Map(detail.connections.map((connection) => [
-          connection.name, connection.tools.read + connection.tools.approval + connection.tools.off + (connection.tools.bypass ?? 0),
+          connection.name, toolTotal(connection.tools),
         ])) });
       } catch {
         // The map stays usable without counts; a failed request must not claim zero available tools.

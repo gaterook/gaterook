@@ -2,14 +2,17 @@ package com.gaterook.core.endpoints;
 
 import com.gaterook.connector.api.ConnectorManifest;
 import com.gaterook.connector.api.ToolCall;
+import com.gaterook.connector.api.ToolDefinition;
 import com.gaterook.connector.api.ToolDefinition.Mode;
 import com.gaterook.core.connections.ConnectionChanged;
 import com.gaterook.core.connections.ConnectionConfigs;
 import com.gaterook.core.connections.ConnectionRemoved;
 import com.gaterook.core.connections.ConnectionService;
 import com.gaterook.core.connectors.ConnectorRegistry;
+import com.gaterook.core.connectors.PeerEndpoints;
 import com.gaterook.core.connectors.ConnectorType;
 import com.gaterook.core.connectors.ConnectorTypeChanged;
+import com.gaterook.core.connectors.TeamCopies;
 import com.gaterook.core.endpoints.internal.EndpointRows;
 import com.gaterook.core.endpoints.internal.TemporaryBypass;
 import com.gaterook.core.endpoints.internal.ToolPairs;
@@ -20,6 +23,7 @@ import com.gaterook.core.endpoints.internal.persistence.EndpointEntity;
 import com.gaterook.core.endpoints.internal.persistence.EndpointRepository;
 import com.gaterook.core.endpoints.internal.persistence.EndpointToolEntity;
 import com.gaterook.core.endpoints.internal.persistence.EndpointToolRepository;
+import com.gaterook.core.platform.Caller;
 import com.gaterook.core.platform.IntegrityAlerts;
 import com.gaterook.core.platform.MasterKeyChanged;
 import com.gaterook.core.policy.PairView;
@@ -32,6 +36,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.event.EventListener;
@@ -61,6 +66,8 @@ public class EndpointSnapshotService {
   private final IntegrityAlerts alerts;
   private final ApplicationEventPublisher publisher;
   private final TransactionTemplate readTx;
+  private final org.springframework.beans.factory.ObjectProvider<TeammateEndpoints> teammates;
+  private final org.springframework.beans.factory.ObjectProvider<com.gaterook.core.connectors.TeamCopies.Access> copyAccess;
   private final Clock clock;
   private final Map<String, EndpointSnapshot> cache = new ConcurrentHashMap<>();
   private final java.util.concurrent.atomic.AtomicLong generation = new java.util.concurrent.atomic.AtomicLong();
@@ -68,7 +75,11 @@ public class EndpointSnapshotService {
   public EndpointSnapshotService(EndpointRepository endpoints, EndpointConnectionRepository wiring,
       EndpointToolRepository tools, EndpointRows rows, ConnectionConfigs connections, ConnectorRegistry registry,
       ToolPairs pairs, IntegrityAlerts alerts, ApplicationEventPublisher publisher,
-      PlatformTransactionManager transactions, Clock clock) {
+      PlatformTransactionManager transactions, Clock clock,
+      org.springframework.beans.factory.ObjectProvider<TeammateEndpoints> teammates,
+      org.springframework.beans.factory.ObjectProvider<com.gaterook.core.connectors.TeamCopies.Access> copyAccess) {
+    this.copyAccess = copyAccess;
+    this.teammates = teammates;
     this.endpoints = endpoints;
     this.wiring = wiring;
     this.tools = tools;
@@ -89,8 +100,37 @@ public class EndpointSnapshotService {
     EndpointSnapshot current = get(endpointId).orElseThrow(() ->
         com.gaterook.connector.api.ConnectorException.unavailable("Endpoint was deleted. Nothing ran.", null));
     String reason = current.disabledReason(connection);
+    var cfg = current.connection(connection).map(EndpointSnapshot.Wired::config).orElse(null);
+    if (com.gaterook.core.connectors.TeamCopies.is(cfg)) {
+      var access = copyAccess.getIfAvailable();
+      if (access == null || !access.usable(TeamCopies.grant(cfg), TeamCopies.sourcePolicy(cfg).isObject())) {
+        throw com.gaterook.connector.api.ConnectorException.unavailable("The shared copy has no current lease.", null);
+      }
+    }
     if (reason != null) throw com.gaterook.connector.api.ConnectorException.unavailable(reason, null);
     return true;
+  }
+
+  public Optional<EndpointSnapshot> forCaller(String endpointId, Caller.Kind kind, String principalId) {
+    if (kind != Caller.Kind.TEAM_PEER) return get(endpointId);
+    TeammateEndpoints provider = teammates.getIfAvailable();
+    return provider == null ? Optional.empty() : provider.forGrant(principalId).filter(s -> s.id().equals(endpointId));
+  }
+
+  public boolean requirePair(String endpointId, Caller.Kind kind, String principalId, EndpointSnapshot.Pair pair)
+      throws com.gaterook.connector.api.ConnectorException {
+    if (com.gaterook.core.connectors.TeamCopies.is(pair.config()) && get(endpointId)
+        .flatMap(s -> s.connection(pair.connectionName())).filter(w -> w.config().id().equals(pair.config().id())
+            && w.config().version() == pair.config().version()).isEmpty()) {
+      throw com.gaterook.connector.api.ConnectorException.unavailable("The shared copy left this endpoint. Nothing ran.", null);
+    }
+    if (kind == Caller.Kind.TEAM_PEER && forCaller(endpointId, kind, principalId).stream()
+        .flatMap(s -> s.onPairs().stream()).noneMatch(p -> p.toolKey().equals(pair.toolKey())
+            && p.config().id().equals(pair.config().id()) && p.config().version() == pair.config().version()
+            && p.rowVersion() == pair.rowVersion() && p.mode() == pair.mode() && p.view().equals(pair.view()))) {
+      throw com.gaterook.connector.api.ConnectorException.denied("Access to this shared tool changed. Nothing ran.");
+    }
+    return requireAvailable(endpointId, pair.connectionName());
   }
 
   public Optional<EndpointSnapshot> get(String endpointId) {
@@ -128,6 +168,20 @@ public class EndpointSnapshotService {
    */
   public Optional<EndpointSnapshot> uncached(String endpointId) {
     return readTx.execute(s -> endpoints.findById(endpointId).map(this::build));
+  }
+
+  /**
+   * The definitions the tools of {@code connections}, connections of {@code s}, have on an endpoint that holds only
+   * them: a connector words a tool for every connection of its type there ({@link #build}), by connection id, then
+   * tool key.
+   */
+  public Map<String, Map<String, ToolDefinition>> definitions(EndpointSnapshot s, Set<String> connections) {
+    List<ToolPairs.Member> members = s.connections().stream().filter(w -> connections.contains(w.config().id()))
+        .map(w -> new ToolPairs.Member(w.config(), w.manifest(), w.usable())).toList();
+    Map<String, Map<String, ToolDefinition>> out = new HashMap<>();
+    pairs.offered(members, s.slug(), s.env()).forEach((id, offered) -> offered.forEach(o -> out
+        .computeIfAbsent(id, k -> new HashMap<>()).put(o.toolKey(), o.definition())));
+    return out;
   }
 
   public Optional<EndpointSnapshot> bySlug(String slug) {
@@ -239,15 +293,14 @@ public class EndpointSnapshotService {
     boolean readOnly = e.getAccess() == EndpointAccess.READ_ONLY;
     Map<String, EndpointToolEntity> byKey = new HashMap<>();
     List<EndpointSnapshot.CorePair> core = new ArrayList<>();
+    List<EndpointToolEntity> coreRows = new ArrayList<>();
     for (EndpointToolEntity t : tools.findByEndpointId(e.getId())) {
       if (blocked == null && !rows.verify(t)) {
         blocked = "tool " + t.getToolKey();
       }
       if (t.getConnectionId() == null) {
         if (CoreTools.WITH_MODE.contains(t.getToolKey())) {
-          Mode mode = readOnly ? ToolPairs.clampReadOnly(CoreTools.withMode(t.getToolKey()), t.getMode())
-              : t.getMode();
-          core.add(new EndpointSnapshot.CorePair(t.getId(), t.getVersion(), t.getToolKey(), mode, t.getMode()));
+          coreRows.add(t);
         }
       } else {
         byKey.put(t.getConnectionId() + "\0" + t.getToolKey(), t);
@@ -272,8 +325,22 @@ public class EndpointSnapshotService {
           : ConnectionService.needsSetup(stored.get().config()) ? "Needs setup: complete " + stored.get().name()
               + " in GateRook before enabling access"
           : !type.usable() ? manifest.name() + " is switched off" : null;
-      wired.add(new EndpointSnapshot.Wired(stored.get().config(), manifest, problem, stored.get().enabled()));
+      // A teammate's copy whose lease ran out serves nothing until a new lease comes (docs/teams.md §9).
+      wired.add(new EndpointSnapshot.Wired(stored.get().config(), manifest, problem, stored.get().enabled()
+          && !com.gaterook.core.connectors.TeamCopies.suspended(stored.get().config())));
       members.add(new ToolPairs.Member(stored.get().config(), manifest, problem == null));
+    }
+    var sourcePolicies = wired.stream().map(w -> TeamCopies.sourcePolicy(w.config()))
+        .filter(p -> p != null && p.isObject()).toList();
+    readOnly |= sourcePolicies.stream().anyMatch(p -> p.path("readOnly").asBoolean(false));
+    for (EndpointToolEntity t : coreRows) {
+      Mode mode = t.getMode();
+      for (JsonNode policy : sourcePolicies) {
+        var ceiling = Mode.valueOf(policy.path("core").path(t.getToolKey()).asString("OFF"));
+        if (!TeamCopies.within(mode, ceiling)) mode = ceiling;
+      }
+      if (readOnly) mode = ToolPairs.clampReadOnly(CoreTools.withMode(t.getToolKey()), mode);
+      core.add(new EndpointSnapshot.CorePair(t.getId(), t.getVersion(), t.getToolKey(), mode, t.getMode()));
     }
     // One EndpointView per connector type: same-named pairs of one type carry one definition (report 06 §3.1).
     Map<String, List<ToolPairs.Offered>> offeredById = pairs.offered(members, e.getSlug(), e.getEnv());
@@ -306,6 +373,27 @@ public class EndpointSnapshotService {
         if (bypassUntil != null) {
           mode = Mode.BYPASS;
           held = null;
+        }
+        if (PeerEndpoints.is(w.config().type()) && PeerEndpoints.forwarded(offered.definition(), mode)) {
+          Mode forward = PeerEndpoints.forward(offered.definition());
+          if (forward == null) {
+            held = offered.definition().name() + " waits for your approval because the host delegated it to you.";
+            mode = Mode.APPROVAL;
+          } else {
+            mode = forward;
+          }
+        }
+        Mode ceiling = com.gaterook.core.connectors.TeamCopies.ceiling(w.config(), offered.toolKey());
+        if (ceiling != null && !com.gaterook.core.connectors.TeamCopies.within(mode, ceiling)) {
+          // A tool of a teammate's copy runs as its package says or stricter, whatever mode was stored for it
+          // (docs/teams.md §8).
+          mode = ceiling;
+          bypassUntil = null;
+        }
+        if (mode == Mode.BYPASS && ToolPairs.requiresLocalApproval(offered.definition())) {
+          mode = Mode.APPROVAL;
+          bypassUntil = null;
+          held = "This tool requires human approval for every call.";
         }
         if (mode == Mode.READ_ONLY && offered.needsReadOnlyConfirmation() && !confirmed) {
           mode = Mode.APPROVAL;

@@ -9,6 +9,7 @@ import com.gaterook.core.admin.ApiRequestException;
 import com.gaterook.core.admin.Modes;
 import com.gaterook.core.admin.Reasons;
 import com.gaterook.core.connections.ConnectionConfigs;
+import com.gaterook.core.connectors.PeerEndpoints;
 import com.gaterook.core.connections.ConnectionForms;
 import com.gaterook.core.connections.ConnectionService;
 import com.gaterook.core.connections.ConnectionTester;
@@ -143,7 +144,9 @@ class ConnectionsController {
   record Row(String name, String type, String typeName, String env, String host, List<String> badges,
       String secretSource, Health health, List<String> usedBy, boolean verified, long version, String typeLabel,
       String variant, String serverVersion, boolean enabled, boolean setupRequired, List<String> setupMissingFields,
-      List<JsonNode> setupSources) {}
+      List<JsonNode> setupSources, List<SharedService> sharedServices, boolean catalogPending) {}
+
+  record SharedService(String name, String type, int tools) {}
 
   /** A stored secret field: never its value, length or hash. {@code state}: {@code stored}, {@code needs-value}, … */
   record StoredSecret(String field, String secretId, String name, String state, Integer version, String source) {}
@@ -321,6 +324,11 @@ class ConnectionsController {
 
   @PostMapping("/api/connections")
   ResponseEntity<Row> create(@RequestBody Create request) {
+    if (PeerEndpoints.is(request.type())) {
+      // A share's connection is made from its grant, never from settings somebody typed (docs/teams.md §7).
+      throw ApiRequestException.unprocessable("Shared by a teammate", "Once your teammate approves the "
+          + "request, open the share under Endpoint sharing › Shared with you.", "/type");
+    }
     Map<String, SecretInput> secrets = secrets(request.secrets());
     try {
       ConnectionService.Summary s = connections.create(request.name(), request.type(), env(request.env()),
@@ -333,6 +341,7 @@ class ConnectionsController {
 
   @GetMapping("/api/connections/{name}/duplicate")
   Draft duplicate(@PathVariable String name) {
+    requireOwn(name, "can't be duplicated: it is one teammate's share with this computer.");
     ConnectionService.Draft d = connections.duplicate(name);
     ConnectionService.Detail detail = connections.get(name);
     return new Draft(d.type(), d.env().id(), d.config(), detail.secrets().stream()
@@ -361,11 +370,15 @@ class ConnectionsController {
     ConnectorManifest manifest = registry.manifest(d.type()).orElse(null);
     String typeName = manifest == null ? d.type() : manifest.name();
     JsonNode setup = configs.byName(name).map(c -> c.config().metadata()).orElse(null);
-    return new Detail(d.name(), d.type(), typeName, d.env().id(), d.config(), d.version(),
+    // A teammate's copy keeps the source's settings to itself (docs/teams.md §8): its form shows none of them.
+    boolean copy = com.gaterook.core.connectors.TeamCopies.is(setup);
+    return new Detail(d.name(), d.type(), typeName, d.env().id(), copy ? JsonNodeFactory.instance.objectNode()
+        : d.config(), d.version(),
         d.secrets().stream().map(f -> new StoredSecret(f.field(), f.secretId(), f.name(), f.state(), f.version(),
             f.source())).toList(), health(d.health()), List.of(),
         d.usedBy().stream().map(u -> new UsedBy(u.tool(), u.endpoint(), Modes.id(u.mode()))).toList(), d.verified(),
-        formMetadata(manifest, configs.byName(name).map(c -> c.config().metadata()).orElse(null)), s.target(),
+        formMetadata(manifest, configs.byName(name).map(c -> c.config().metadata()).orElse(null)),
+        copy ? null : s.target(),
         s.typeLabel(), s.variant(), s.serverVersion(), health.interval().toSeconds(), s.enabled(),
         setup != null && setup.path("setupRequired").asBoolean(false), setupMissing(setup), setupSources(setup));
   }
@@ -393,6 +406,7 @@ class ConnectionsController {
     if (request.version() == null) {
       throw ApiRequestException.unprocessable("Version missing", "Send the version you edited.", "/version");
     }
+    requireOwn(name, "has no settings to edit: it follows the share. Remove it under Endpoint sharing › Shared with you.");
     Env env = env(request.env());
     String reason = Reasons.check(request.reason());
     // An external MCP server is checked as adding one checks it: its sign-in, prefix and catalog entry.
@@ -493,7 +507,8 @@ class ConnectionsController {
     out.put("env", cfg.env().id());
     out.put("description", manifest.description());
     ObjectNode visible = out.putObject("settings");
-    if (manifest.configSchema() != null) {
+    // A teammate's copy keeps the source's settings to itself (docs/teams.md §8).
+    if (manifest.configSchema() != null && !com.gaterook.core.connectors.TeamCopies.is(cfg)) {
       collectVisible(manifest.configSchema(), "", cfg, visible);
     }
     Limits l = policies.limits(cfg.env(), cfg.type());
@@ -527,9 +542,29 @@ class ConnectionsController {
         && stored.config().metadata().path("replica").asBoolean(false) && !badges.contains("Read replica")) {
       badges.add("Read replica");
     }
-    return new Row(s.name(), s.type(), s.typeName(), s.env().id(), s.target(), List.copyOf(badges), s.secretSource(),
+    // A teammate's copy keeps the source's settings to itself (docs/teams.md §8): no address shows here.
+    boolean copy = stored != null && com.gaterook.core.connectors.TeamCopies.is(stored.config());
+    if (copy) {
+      badges.add("Teammate's copy");
+      if (com.gaterook.core.connectors.TeamCopies.suspended(stored.config())) {
+        badges.add("Lease ran out");
+      }
+    }
+    return new Row(s.name(), s.type(), s.typeName(), s.env().id(), copy ? null : s.target(), List.copyOf(badges), s.secretSource(),
         health(s.health()), s.usedBy(), s.verified(), s.version(), s.typeLabel(), s.variant(), s.serverVersion(), s.enabled(),
-        setupRequired, setupMissing(setup), setupSources(setup));
+        setupRequired, setupMissing(setup), setupSources(setup), sharedServices(s, setup),
+        com.gaterook.core.connectors.PeerEndpoints.is(s.type()) && (setup == null || !setup.has("catalog")));
+  }
+
+  private static List<SharedService> sharedServices(ConnectionService.Summary s, JsonNode metadata) {
+    if (!s.verified() || !com.gaterook.core.connectors.PeerEndpoints.is(s.type()) || metadata == null
+        || !metadata.path("sharedServices").isArray()) return null;
+    List<SharedService> services = new ArrayList<>();
+    for (JsonNode service : metadata.get("sharedServices")) {
+      services.add(new SharedService(service.path("name").asString(), service.path("type").asString(),
+          service.path("tools").asInt()));
+    }
+    return List.copyOf(services);
   }
 
   private static List<String> setupMissing(JsonNode metadata) {
@@ -544,8 +579,17 @@ class ConnectionsController {
     return List.copyOf(out);
   }
 
+  /** An external MCP server; a teammate's share is of the same kind of type, and is listed with the connections. */
   private boolean mcpServer(String type) {
-    return registry.manifest(type).map(m -> m.kind() == ConnectorManifest.Kind.MCP_SERVER).orElse(false);
+    return registry.manifest(type).map(m -> m.kind() == ConnectorManifest.Kind.MCP_SERVER && !PeerEndpoints.is(m))
+        .orElse(false);
+  }
+
+  /** Refuses what only this computer's own connections take: a teammate's share is made and kept by its grant. */
+  private void requireOwn(String name, String why) {
+    if (configs.byName(name).map(c -> PeerEndpoints.is(c.config().type())).orElse(false)) {
+      throw ApiRequestException.unprocessable("Shared by a teammate", name + " " + why, "/name");
+    }
   }
 
   private static Health health(ConnectionConfigs.Health h) {

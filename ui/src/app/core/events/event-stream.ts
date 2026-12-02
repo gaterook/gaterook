@@ -172,7 +172,8 @@ export class EventStream {
       this.failing.set(this.failures);
     } finally {
       if (watchdog) clearTimeout(watchdog);
-      if (this.abort === abort) this.connected.set(false);
+      // This attempt is over. Once main's relay has taken over, the events keep arriving through it: still connected.
+      if (this.abort === abort && !this.ipcStop) this.connected.set(false);
     }
     this.schedule();
   }
@@ -183,12 +184,17 @@ export class EventStream {
     this.timer = setTimeout(() => void this.connect(), delay);
   }
 
-  /** Falls back to the events Electron main relays (it reads `/api/events` itself for notifications). */
+  /**
+   * Falls back to the events Electron main relays (it reads `/api/events` itself for notifications). From then on the
+   * relay is the stream: it is open, and the attempts that failed before it are no longer failures in a row.
+   */
   private useIpc(): boolean {
     const stop = this.desktop.onEvent((type, data, id) => this.emit(type, data, id));
     if (!stop) return false;
     this.ipcStop = stop;
     this.connected.set(true);
+    this.failures = 0;
+    this.failing.set(0);
     return true;
   }
 }

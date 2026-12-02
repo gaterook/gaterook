@@ -18,6 +18,7 @@ import java.time.Clock;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -58,7 +59,7 @@ class HostLauncherTest {
     HostRuntimeLocator runtime = new HostRuntimeLocator(null, hostJar.toString());
     launcher = new HostLauncher(runtime, paths, new SecretCallbackRegistry(),
         new SealedHandles((purpose, data) -> new byte[32], GppJson.MAPPER, Clock.systemUTC()),
-        new AotCacheManager(runtime, paths, false), new HostPids(paths.pidFile()), corePorts::get,
+        new AotCacheManager(runtime, paths, null, false), new HostPids(paths.pidFile()), corePorts::get,
         Clock.systemUTC());
   }
 
@@ -72,7 +73,7 @@ class HostLauncherTest {
     HostRuntimeLocator missing = new HostRuntimeLocator(null, hostJar.toString(), null, true);
     HostLauncher waiting = new HostLauncher(missing, paths, new SecretCallbackRegistry(),
         new SealedHandles((purpose, data) -> new byte[32], GppJson.MAPPER, Clock.systemUTC()),
-        new AotCacheManager(missing, paths, false), corePorts::get, Clock.systemUTC());
+        new AotCacheManager(missing, paths, null, false), corePorts::get, Clock.systemUTC());
     // null means unknown: sandboxForStart retries after preparation. false would cache an unsandboxed launch.
     assertThat((Boolean) org.springframework.test.util.ReflectionTestUtils.invokeMethod(waiting, "probeLowIntegrity")).isNull();
     assertThat((Boolean) org.springframework.test.util.ReflectionTestUtils.invokeMethod(waiting, "probeLandlock")).isNull();
@@ -86,7 +87,7 @@ class HostLauncherTest {
         List.of());
     Path data = paths.dataDir("jira-service-desk");
 
-    List<String> argv = launcher.command(java, hostJar, spec, data, false, "landlock");
+    List<String> argv = launcher.command(java, hostJar, spec, data, Optional.empty(), "landlock");
 
     int stage = argv.indexOf(HostLauncher.SANDBOX_EXEC);
     int split = argv.indexOf("--");
@@ -112,7 +113,7 @@ class HostLauncherTest {
   void withoutASandboxTheHostIsStartedAsItIs() throws Exception {
     Path jar = Files.writeString(tmp.resolve("plugin.jar"), "plugin");
     HostLauncher.Spec spec = new HostLauncher.Spec("x", "1.0.0", jar, "00", 256, Map.of(), List.of());
-    List<String> argv = launcher.command(java, hostJar, spec, paths.dataDir("x"), false, null);
+    List<String> argv = launcher.command(java, hostJar, spec, paths.dataDir("x"), Optional.empty(), null);
     assertThat(argv.getFirst()).isEqualTo(java.toAbsolutePath().toString());
     assertThat(argv).doesNotContain(HostLauncher.SANDBOX_EXEC, "/usr/bin/sandbox-exec", "--deny-tcp");
   }
@@ -125,15 +126,38 @@ class HostLauncherTest {
 
     // A core asked for any free port: the one its web server bound joins the bootstrap's.
     corePorts.set(Set.of(7466, 51_234));
-    List<String> argv = launcher.command(java, hostJar, spec, data, false, "landlock");
+    List<String> argv = launcher.command(java, hostJar, spec, data, Optional.empty(), "landlock");
     assertThat(pairs(argv.subList(0, argv.indexOf("--")), "--deny-tcp")).containsExactly("7466", "51234");
     assertThat(launcher.macProfile(spec, data)).contains("(remote ip \"*:51234\")", "(local ip \"*:51234\")")
         .doesNotContain("*:7465");
 
     // None known: no port is closed.
     corePorts.set(Set.of());
-    assertThat(launcher.command(java, hostJar, spec, data, false, "landlock")).doesNotContain("--deny-tcp");
+    assertThat(launcher.command(java, hostJar, spec, data, Optional.empty(), "landlock"))
+        .doesNotContain("--deny-tcp");
     assertThat(launcher.macProfile(spec, data)).doesNotContain("(remote ip").doesNotContain("network-bind");
+  }
+
+  /**
+   * The AOT cache a start checked ({@code AotCacheManager.cacheFor}) is the one the first stage and the host both get,
+   * and the only one: {@code command} doesn't look for a file itself, so a cache that start refused isn't loaded.
+   */
+  @Test
+  void theHostAndItsFirstStageGetTheCacheTheStartCheckedOrNone() throws Exception {
+    Path jar = Files.writeString(tmp.resolve("plugin.jar"), "plugin");
+    HostLauncher.Spec spec = new HostLauncher.Spec("x", "1.0.0", jar, "00", 256, Map.of(), List.of());
+    Path data = paths.dataDir("x");
+    Path cache = Files.writeString(paths.cache().resolve("checked.aot"), "cache");
+
+    List<String> with = launcher.command(java, hostJar, spec, data, Optional.of(cache), "landlock");
+    int split = with.indexOf("--");
+    assertThat(with.subList(0, split)).contains("-XX:AOTCache=" + cache).containsSequence("--ro", cache.toString());
+    assertThat(with.subList(split + 1, with.size())).contains("-XX:AOTCache=" + cache, "-Dgateway.host.aot=1");
+
+    for (String sandbox : new String[] {"landlock", "sandbox-exec", null}) {
+      assertThat(launcher.command(java, hostJar, spec, data, Optional.empty(), sandbox)).as(String.valueOf(sandbox))
+          .noneMatch(a -> a.startsWith("-XX:AOTCache")).doesNotContain("-Dgateway.host.aot=1", cache.toString());
+    }
   }
 
   @Test
@@ -159,9 +183,24 @@ class HostLauncherTest {
         + "\")");
     for (String p : List.of(".ssh", ".aws", ".kube", ".gnupg", ".config/gh", ".password-store", ".npmrc",
         ".git-credentials", ".mcp-gateway", "Library/Application Support/GateRook", ".cursor", ".codex", ".gemini",
-        ".claude.json", "Library/Application Support/Claude", "Library/Application Support/Cursor")) {
+        ".claude.json", "Library/Application Support/Claude", "Library/Application Support/Cursor",
+        "Library/Application Support/Code", ".config/Code")) {
       assertThat(denied).contains("(subpath \"" + profilePath(Path.of(user).resolve(p)) + "\")");
     }
+    // A folder of the home that the core's environment says the person keeps elsewhere: closed there as well.
+    Path codexHome = tmp.resolve("kept").resolve("codex").toAbsolutePath();
+    Path configHome = tmp.resolve("kept").resolve("config").toAbsolutePath();
+    String moved = launcher.macProfile(spec, paths.dataDir("jira-service-desk"), Map.of("CODEX_HOME",
+        codexHome.toString(), "XDG_CONFIG_HOME", configHome.toString(), "HOME", user));
+    String movedDenied = moved.substring(moved.indexOf("(deny file-read* file-write*"),
+        moved.indexOf("(allow file-read* file-write*"));
+    assertThat(movedDenied).contains(subpath(codexHome), subpath(configHome.resolve("Code")),
+        subpath(configHome.resolve("Claude")), subpath(configHome.resolve("gh")),
+        subpath(Path.of(user).resolve(".codex"))).doesNotContain(subpath(configHome));
+    assertThat(HostLauncher.moved(Map.of("CODEX_HOME", "relative", "XDG_CONFIG_HOME", " "))).isEmpty();
+    assertThat(HostLauncher.moved(Map.of())).isEmpty();
+    assertThat(HostLauncher.moved(Map.of("XDG_CONFIG_HOME", configHome.toString()))).hasSize(
+        (int) HostLauncher.MAC_DENIED.stream().filter(p -> p.startsWith(".config/")).count());
     // Inside the denied home: the plugin's data folder to write, its version folder to read.
     assertThat(profile.substring(allow)).contains(profilePath(paths.dataDir("jira-service-desk").toRealPath()),
         profilePath(jar.getParent().toRealPath()));
@@ -191,6 +230,18 @@ class HostLauncherTest {
     Matcher resolver = Pattern.compile("String MAC_RESOLVER = \"([^\"]*)\";").matcher(source);
     assertThat(resolver.find()).as("Sandbox.MAC_RESOLVER in " + sandbox).isTrue();
     assertThat(HostLauncher.MAC_RESOLVER).isEqualTo(resolver.group(1));
+    Matcher pasteboard = Pattern.compile("String MAC_PASTEBOARD = \"([^\"]*)\";").matcher(source);
+    assertThat(pasteboard.find()).as("Sandbox.MAC_PASTEBOARD in " + sandbox).isTrue();
+    assertThat(HostLauncher.MAC_PASTEBOARD).isEqualTo(pasteboard.group(1));
+    // The folders the person may keep elsewhere are the ones the MCP server launcher tells the bridge about.
+    String launcher = Files.readString(Path.of("..", "connectors", "mcp-server", "src", "main", "java", "com",
+        "gaterook", "connectors", "mcpserver", "Launcher.java"));
+    for (Map.Entry<String, String> moved : HostLauncher.MAC_MOVED) {
+      assertThat(launcher).as("Launcher.MOVED").contains("Map.entry(\"" + moved.getKey() + "\", \"" + moved.getValue()
+          + "\")");
+    }
+    assertThat(Pattern.compile("Map\\.entry\\(\"[A-Z_]+\", \"\\.[a-z]+\"\\)").matcher(launcher).results().count())
+        .isEqualTo(HostLauncher.MAC_MOVED.size());
   }
 
   /**
@@ -206,12 +257,54 @@ class HostLauncherTest {
     String profile = launcher.macProfile(spec, data);
 
     assertThat(profile).contains("(deny lsopen appleevent-send user-preference-write)\n")
+        .contains("(deny mach-lookup (global-name \"com.apple.pasteboard.1\"))\n")
         .contains("(deny signal)\n(allow signal (target same-sandbox))\n")
         .contains("(deny network-outbound (remote unix-socket))\n")
         .contains("(allow network-outbound (remote unix-socket (path-literal \"/private/var/run/mDNSResponder\")) "
             + "(remote unix-socket (subpath \"" + profilePath(data) + "\")))\n")
         .endsWith("(deny network-bind (local ip \"*:7465\") (local ip \"*:7466\"))\n");
     assertThat(profile.indexOf("(deny lsopen")).isGreaterThan(profile.lastIndexOf("(allow file-read"));
+  }
+
+  /**
+   * macOS, the real profile: a plugin reads neither the clipboard (only the number of bytes {@code pbpaste} prints is
+   * looked at; skipped where the clipboard holds no text) nor a client's folder that the person keeps elsewhere.
+   */
+  @Test
+  void onMacOsThePluginReadsNeitherTheClipboardNorAClientsFolderKeptElsewhere() throws Exception {
+    assumeTrue(System.getProperty("os.name").startsWith("Mac") && Files.isExecutable(Path.of("/usr/bin/sandbox-exec")),
+        "macOS with sandbox-exec");
+    Path jar = Files.createDirectories(paths.versionDir("p", "1.0.0")).resolve("plugin.jar");
+    Files.writeString(jar, "plugin");
+    HostLauncher.Spec spec = new HostLauncher.Spec("p", "1.0.0", jar, "00", 256, Map.of(), List.of());
+    Path data = Files.createDirectories(paths.dataDir("p")).toRealPath();
+    Path codex = Files.createDirectories(tmp.toRealPath().resolve("kept/codex"));
+    Files.writeString(codex.resolve("config.toml"), "the entry that names the grant");
+    String read = "cat \"" + codex.resolve("config.toml") + "\" 2>/dev/null || echo denied-codex";
+
+    assertThat(sandboxed(launcher.macProfile(spec, data, Map.of("CODEX_HOME", codex.toString())), read))
+        .contains("denied-codex").doesNotContain("the entry that names the grant");
+    assertThat(sandboxed(launcher.macProfile(spec, data, Map.of()), read)).as("the core's environment names no "
+        + "other place: nothing says the folder is Codex's").contains("the entry that names the grant");
+
+    assumeTrue(Files.isExecutable(Path.of("/usr/bin/pbpaste")), "pbpaste");
+    String count = "/usr/bin/pbpaste 2>/dev/null | /usr/bin/wc -c";
+    Process plain = new ProcessBuilder("/bin/sh", "-c", count).redirectErrorStream(true).start();
+    plain.getOutputStream().close();
+    String unconfined = new String(plain.getInputStream().readAllBytes(), StandardCharsets.UTF_8).strip();
+    assumeTrue(plain.waitFor(30, TimeUnit.SECONDS) && unconfined.matches("[1-9][0-9]*"), "the clipboard holds text");
+    assertThat(sandboxed(launcher.macProfile(spec, data, Map.of()), count).strip())
+        .as("bytes of the clipboard the plugin got").isEqualTo("0");
+  }
+
+  /** What {@code script} prints under {@code profile}. */
+  private static String sandboxed(String profile, String script) throws Exception {
+    Process p = new ProcessBuilder("/usr/bin/sandbox-exec", "-p", profile, "/bin/sh", "-c", script).start();
+    p.getOutputStream().close();
+    String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+    String err = new String(p.getErrorStream().readAllBytes(), StandardCharsets.UTF_8);
+    assertThat(p.waitFor(30, TimeUnit.SECONDS)).as(err).isTrue();
+    return out;
   }
 
   /**
@@ -235,7 +328,7 @@ class HostLauncherTest {
         HostRuntimeLocator runtime = new HostRuntimeLocator(null, hostJar.toString());
         HostLauncher shortLauncher = new HostLauncher(runtime, shortPaths, new SecretCallbackRegistry(),
             new SealedHandles((purpose, d) -> new byte[32], GppJson.MAPPER, Clock.systemUTC()),
-            new AotCacheManager(runtime, shortPaths, false), new HostPids(shortPaths.pidFile()), corePorts::get,
+            new AotCacheManager(runtime, shortPaths, null, false), new HostPids(shortPaths.pidFile()), corePorts::get,
             Clock.systemUTC());
         Path jar = Files.createDirectories(shortPaths.versionDir("p", "1.0.0")).resolve("plugin.jar");
         Files.writeString(jar, "plugin");
@@ -336,6 +429,11 @@ class HostLauncherTest {
 
   private static String profilePath(Path path) {
     return path.toString().replace("\\", "\\\\").replace("\"", "\\\"");
+  }
+
+  /** The profile's rule for {@code path} and what lies in it. */
+  private static String subpath(Path path) {
+    return "(subpath \"" + profilePath(path) + "\")";
   }
 
   private static List<String> pairs(List<String> args, String flag) {

@@ -47,6 +47,14 @@ final class ApiRules {
 
   /** Data planes with connectors of their own: rows, documents and time series go there, with their limits. */
   private static final List<Map.Entry<String, String>> DATA_PLANES = List.of(
+      Map.entry("bigquery.jobs.list", "Use bigquery_job_history for jobs submitted by this client."),
+      Map.entry("bigquery.jobs.get", "Use bigquery_job_status with the handle from this client's history."),
+      Map.entry("bigquery.jobs.cancel", "Use bigquery_job_cancel to approve cancellation of this client's job."),
+      Map.entry("bigquery.jobs.delete", "The BigQuery connector keeps job provenance for the submitting client."),
+      Map.entry("cloudfunctions.projects.locations.functions.call", "Use gcp_invoke to approve one verified HTTP workload request."),
+      Map.entry("firestore.projects.databases.collectionGroups.indexes.create", "Use firestore_create_index to review the complete index."),
+      Map.entry("firestore.projects.databases.collectionGroups.indexes.delete", "Use firestore_delete_index to approve an index in an authorized collection group."),
+      Map.entry("firebaserules.projects.test", "Use firestore_check_rules to compile source without document reads."),
       Map.entry("bigquery.jobs.query", "Use the BigQuery connector for queries and table data."),
       Map.entry("bigquery.jobs.insert", "Use the BigQuery connector for queries and table data."),
       Map.entry("bigquery.jobs.getQueryResults", "Use the BigQuery connector for queries and table data."),

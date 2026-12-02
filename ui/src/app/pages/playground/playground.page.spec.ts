@@ -453,6 +453,50 @@ describe('Playground page', () => {
     expect(toasts()).toHaveLength(1);
   });
 
+  it('shows nothing of the last run on dev once another endpoint is open', async () => {
+    setup();
+    const { fixture, el } = await render({ tool: 'list_connections' });
+    await run(fixture, el);
+    expect($(el, '#pg-result')).not.toBeNull();
+    expect(text($(el, '#pg-out .gw-section__description'))).toContain('Last run: list_connections');
+    expect(text($(el, '#pg-out-status'))).not.toBe('');
+
+    fixture.componentRef.setInput('endpoint', 'incident-prod');
+    await settle(fixture);
+    expect($<HTMLSelectElement>(el, '#pg-endpoint')?.value).toBe('incident-prod');
+    expect($(el, '#pg-result')).toBeNull();
+    expect(text($(el, '#pg-out .gw-section__description'))).toBe('Masked and limited exactly as for an agent.');
+    expect(text($(el, '#pg-out .gw-empty__title'))).toBe('Nothing run yet');
+    expect(text($(el, '#pg-out-status'))).toBe('');
+  });
+
+  it('does not say on another endpoint why a call on dev didn’t run, whether it failed before or after the switch', async () => {
+    setup();
+    const { fixture, el } = await render({ tool: 'list_connections' });
+    callAnswer = () => Promise.reject(new ApiError('bad-request', 400, { title: 'Bad arguments', detail: 'The core refused the arguments.' }));
+    await run(fixture, el);
+    expect(text($(el, '#pg-out .gw-alert--danger .gw-alert__title'))).toBe("The call didn't run");
+    fixture.componentRef.setInput('endpoint', 'incident-prod');
+    await settle(fixture);
+    expect($(el, '#pg-out .gw-alert--danger')).toBeNull();
+    expect(text($(el, '#pg-out-status'))).toBe('');
+
+    // A call still on its way when the endpoint changes: its failure comes back to an endpoint it was not made on.
+    fixture.componentRef.setInput('endpoint', 'dev');
+    await settle(fixture);
+    let fail!: (error: unknown) => void;
+    callAnswer = () => new Promise((_, refuse) => { fail = refuse; });
+    $(el, '#pg-run')!.click();
+    await sleep(0);
+    fixture.componentRef.setInput('endpoint', 'incident-prod');
+    await settle(fixture);
+    fail(new ApiError('network', 0, { title: 'No answer', detail: 'The core did not answer.' }));
+    await settle(fixture);
+    expect($<HTMLSelectElement>(el, '#pg-endpoint')?.value).toBe('incident-prod');
+    expect($(el, '#pg-out .gw-alert--danger')).toBeNull();
+    expect(text($(el, '#pg-out-status'))).toBe('');
+  });
+
   it('says why a call didn’t run and tries again', async () => {
     setup();
     const { fixture, el } = await render({ tool: 'list_connections' });

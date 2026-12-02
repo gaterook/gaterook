@@ -1,5 +1,6 @@
 package com.gaterook.connectors.sql;
 
+import com.gaterook.connectors.ssh.SshTunnels;
 import java.io.PrintWriter;
 import java.sql.Connection;
 import java.sql.Driver;
@@ -51,14 +52,27 @@ final class CredentialAwareDataSource implements DataSource {
   private final Driver driver;
   private final String url;
   private final Transport transport;
+  private final SshTunnels.Dialer tunnel;
+  private final SqlDialect dialect;
   private volatile Credentials current;
   private volatile int loginTimeoutSeconds;
 
   CredentialAwareDataSource(Driver driver, String url, Transport transport, Credentials credentials) {
+    this(driver, url, transport, credentials, null, null);
+  }
+
+  /**
+   * @param tunnel  the SSH tunnel every connection of the pool goes through ({@link SqlTunnel}), or {@code null}
+   * @param dialect whose socket factory takes the tunnel's channels; {@code null} without a tunnel
+   */
+  CredentialAwareDataSource(Driver driver, String url, Transport transport, Credentials credentials,
+      SshTunnels.Dialer tunnel, SqlDialect dialect) {
     this.driver = driver;
     this.url = url;
     this.transport = transport;
     this.current = credentials;
+    this.tunnel = tunnel;
+    this.dialect = dialect;
   }
 
   /** The login to use from now on; returns whether it differs from the one before. */
@@ -77,11 +91,15 @@ final class CredentialAwareDataSource implements DataSource {
     return current;
   }
 
+  /**
+   * A new physical connection with the current login. Through a tunnel, Auto's question and the driver's connect run
+   * with the tunnel's dialer where the driver's socket factory finds it.
+   */
   @Override
   public Connection getConnection() throws SQLException {
     Properties p = new Properties();
     // Before the login is read: Auto's question goes to the server without it.
-    p.putAll(transport.properties());
+    p.putAll(SqlTunnel.within(tunnel, transport::properties));
     synchronized (this) {
       // Under the lock of update(): the password is never read while it is being zeroed.
       Credentials c = current;
@@ -92,7 +110,7 @@ final class CredentialAwareDataSource implements DataSource {
         p.setProperty("password", new String(c.password()));
       }
     }
-    Connection connection = driver.connect(url, p);
+    Connection connection = SqlTunnel.connect(dialect, tunnel, driver, url, p);
     if (connection == null) {
       throw new SQLException("The driver doesn't take this URL.", "08001");
     }

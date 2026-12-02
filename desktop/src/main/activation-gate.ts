@@ -25,7 +25,13 @@ export function activates(input: GateInput): boolean {
     && (key === 'Enter' || key === ' ' || key === 'Space' || key === 'Spacebar' || key === 'NumpadEnter');
 }
 
-/** Routes of the window that show decision buttons: the approval queue and a request in it. */
+/**
+ * Routes of the window that show decision buttons: the approval queue and a request in it, and the two import reviews,
+ * where a click adds connections or an endpoint. The review of an AI app's connection import is `/connection-import/ci_…`
+ * (a `gaterook://connection-import/…` link and the core's `ui.open` bring it forward); the import of a shared endpoint is
+ * `/endpoint-import` (opening a `.grshare` file brings it forward). The paths are the UI's (ui/src/app/app.routes.ts).
+ * Starting an import (`/connection-import` alone) decides nothing and is not one of them.
+ */
 export function isDecisionRoute(url: string): boolean {
   let u: URL;
   try {
@@ -33,7 +39,10 @@ export function isDecisionRoute(url: string): boolean {
   } catch {
     return false;
   }
-  return u.protocol === 'app:' && u.host === 'gw' && (u.pathname === '/approvals' || u.pathname.startsWith('/approvals/'));
+  if (u.protocol !== 'app:' || u.host !== 'gw') return false;
+  const path = u.pathname;
+  return path === '/approvals' || path.startsWith('/approvals/') || path.startsWith('/connection-import/')
+    || path === '/endpoint-import' || path.startsWith('/endpoint-import/');
 }
 
 export class ActivationGate {

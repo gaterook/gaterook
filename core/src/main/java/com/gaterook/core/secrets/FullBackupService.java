@@ -32,7 +32,8 @@ public class FullBackupService {
   }
 
   public synchronized byte[] snapshot(String directory) throws IOException, GeneralSecurityException {
-    return masterKey.fullBackupSnapshot(database, directory(directory).resolve("gateway.db"));
+    Path target = directory(directory).resolve("gateway.db");
+    return masterKey.fullBackupSnapshot(database, target);
   }
 
   public List<PluginFile> pluginFiles(String directory) throws IOException {

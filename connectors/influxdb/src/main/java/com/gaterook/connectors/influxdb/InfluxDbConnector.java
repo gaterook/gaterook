@@ -24,9 +24,11 @@ import com.gaterook.connectors.influxdb.InfluxHttp.Request;
 import com.gaterook.connectors.influxdb.InfluxHttp.Response;
 import com.gaterook.connectors.influxdb.InfluxSettings.AuthMethod;
 import com.gaterook.connectors.influxdb.InfluxSettings.Family;
+import com.gaterook.connectors.ssh.SshTunnels;
 import com.gaterook.connectors.support.BuiltIn;
 import com.gaterook.connectors.support.LocalPorts;
 import com.gaterook.connectors.support.SchemaResources;
+import com.gaterook.connectors.support.SealedCursors;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -59,6 +61,8 @@ import tools.jackson.databind.node.ObjectNode;
 public final class InfluxDbConnector implements Connector {
 
   static final String TYPE = "influxdb";
+  /** Cursors of the InfluxDB listings: where the listing goes on. */
+  static final SealedCursors CURSORS = new SealedCursors("ifx1.", "influxdb", Duration.ofHours(24));
   static final int DEFAULT_LIMIT = 100;
   static final int MAX_PARAMETERS = 50;
   static final int MAX_DATABASES = 1_000;
@@ -95,6 +99,8 @@ public final class InfluxDbConnector implements Connector {
   private static final Duration LOCAL_PING = Duration.ofMillis(1500);
 
   private final InfluxHttp http = new InfluxHttp();
+  /** SSH tunnels of the connections that have one (docs/ssh-tunnels.md). */
+  private final SshTunnels tunnels = new SshTunnels();
   private final ConnectorManifest manifest;
 
   public InfluxDbConnector() {
@@ -105,10 +111,29 @@ public final class InfluxDbConnector implements Connector {
         .group("Databases")
         .description("Databases, measurements and SQL or InfluxQL reads of InfluxDB 3, 2.x and 1.x. Writes wait "
             + "for approval.")
-        .configSchema(schemas.load("config"))
+        .configSchema(SshTunnels.withTunnel(schemas.load("config")))
         .tools(InfluxTools.definitions(schemas))
         .access(ConnectorManifest.RequiredAccess.none())
         .build();
+  }
+
+  /**
+   * The route of this version of the connection for its calls, its SSH session open with this call's secrets;
+   * {@code null} without a tunnel (docs/ssh-tunnels.md).
+   */
+  private SshTunnels.Route route(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx)
+      throws ConnectorException {
+    SshTunnels.Route route = tunnels.route(cfg);
+    if (route != null) {
+      route.open(secrets, ctx);
+    }
+    return route;
+  }
+
+  /** {@code work} with {@code route} where the calls made in it find it; directly without one. */
+  private static <T, X extends Exception> T through(SshTunnels.Route route, ScopedValue.CallableOp<T, X> work)
+      throws X {
+    return route == null ? work.call() : ScopedValue.where(InfluxHttp.ROUTE, route).call(work);
   }
 
   @Override
@@ -150,6 +175,16 @@ public final class InfluxDbConnector implements Connector {
       }
       case InfluxTools.QUERY -> {
         return classifyQuery(call, s, policy, env);
+      }
+      case InfluxTools.DELETE, InfluxTools.CREATE_DB -> {
+        try {
+          var change = InfluxChanges.parse(call.tool(), call.arguments(), s);
+          return Classification.mutation(change.deletion() ? "Delete points from " + change.database() + " / "
+              + change.measurement() : "Create " + change.database());
+        } catch (ConnectorException e) {
+          return Classification.deny(policy.rule(e.kind() == ConnectorException.Kind.DENIED ? "database-not-allowed"
+              : "bad-argument"), e.getMessage(), null);
+        }
       }
       case InfluxTools.WRITE -> {
         return classifyWrite(call, s, policy, env);
@@ -195,7 +230,7 @@ public final class InfluxDbConnector implements Connector {
       return Classification.deny(policy.rule("bad-argument"), problem, null);
     }
     String query = call.string("query");
-    Reading r = reading(language, query);
+    Reading r = reading(language, query, call.string("database"));
     if (r.kind() != InfluxQl.Kind.READ) {
       if (InfluxQl.looksLikeFlux(query)) {
         return Classification.deny(policy.rule("flux-not-supported"), "Flux isn't supported: a Flux script can "
@@ -286,9 +321,9 @@ public final class InfluxDbConnector implements Connector {
     return l;
   }
 
-  static Reading reading(Language language, String query) {
+  static Reading reading(Language language, String query, String database) {
     if (language == Language.SQL) {
-      InfluxSql.Statement st = InfluxSql.read(query);
+      InfluxSql.Statement st = InfluxSql.read(query, database);
       InfluxQl.Kind kind = switch (st.kind()) {
         case READ -> InfluxQl.Kind.READ;
         case WRITE -> InfluxQl.Kind.WRITE;
@@ -298,7 +333,7 @@ public final class InfluxDbConnector implements Connector {
       // SQL on InfluxDB 3 reads the request's database, and only that one.
       return new Reading(kind, st.type(), List.of(), true, st.problem());
     }
-    InfluxQl.Statement st = InfluxQl.read(query);
+    InfluxQl.Statement st = InfluxQl.read(query, database);
     return new Reading(st.kind(), st.type(), st.databases(), st.defaultDatabase(), st.problem());
   }
 
@@ -344,6 +379,13 @@ public final class InfluxDbConnector implements Connector {
           call.arguments().deepCopy()));
     }
     String where = cfg.name() + " · " + s.target();
+    if (InfluxChanges.handles(call.tool())) {
+      try {
+        return InfluxChanges.parse(call.tool(), call.arguments(), s).preview(cfg, s, null);
+      } catch (ConnectorException e) {
+        return ActionPreview.of(ActionPreview.Kind.TEXT, "text", e.getMessage(), where, "Invalid InfluxDB change");
+      }
+    }
     if (InfluxTools.WRITE.equals(call.tool())) {
       return describeWrite(call, cfg, s, where);
     }
@@ -532,6 +574,16 @@ public final class InfluxDbConnector implements Connector {
    */
   @Override
   public PreparedAction prepare(ToolCall call, ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx) {
+    if (InfluxChanges.handles(call.tool())) {
+      try {
+        var settings = InfluxSettings.of(cfg);
+        var change = InfluxChanges.parse(call.tool(), call.arguments(), settings);
+        var resource = new Call(cfg, settings, secrets, ctx, route(cfg, secrets, ctx));
+        return PreparedAction.approval(change.preview(cfg, settings, change.target(http, resource)), null);
+      } catch (ConnectorException e) {
+        return PreparedAction.reject(e.getMessage());
+      }
+    }
     ActionPreview preview = describeAction(call, cfg);
     if (!InfluxTools.WRITE.equals(call.tool())) {
       return PreparedAction.approval(preview, null);
@@ -540,7 +592,7 @@ public final class InfluxDbConnector implements Connector {
       InfluxSettings s = InfluxSettings.of(cfg);
       String db = call.string("database");
       if (s.family() == Family.V3 && db != null) {
-        Databases known = databases(new Call(cfg, s, secrets, ctx));
+        Databases known = databases(new Call(cfg, s, secrets, ctx, route(cfg, secrets, ctx)));
         if (!known.names().contains(db)) {
           List<String> warnings = new ArrayList<>(preview.warnings());
           warnings.add("Database " + db + " doesn't exist yet: InfluxDB 3 creates it with this write. Check its "
@@ -560,12 +612,13 @@ public final class InfluxDbConnector implements Connector {
   public ToolResult execute(ToolCall call, ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx)
       throws ConnectorException {
     InfluxSettings s = InfluxSettings.of(cfg);
-    Call c = new Call(cfg, s, secrets, ctx);
+    Call c = new Call(cfg, s, secrets, ctx, route(cfg, secrets, ctx));
     return switch (call.tool()) {
       case InfluxTools.LIST_DATABASES -> listDatabases(c);
       case InfluxTools.LIST_MEASUREMENTS -> listMeasurements(c, arguments(call, ctx));
       case InfluxTools.DESCRIBE -> describeMeasurement(c, arguments(call, ctx));
       case InfluxTools.QUERY -> query(c, arguments(call, ctx));
+      case InfluxTools.DELETE, InfluxTools.CREATE_DB -> InfluxChanges.execute(call.tool(), http, c);
       case InfluxTools.WRITE -> write(c);
       default -> throw ConnectorException.badInput(manifest.name() + " has no tool " + call.tool() + ".");
     };
@@ -675,10 +728,10 @@ public final class InfluxDbConnector implements Connector {
     InfluxSettings s = c.settings();
     String db = checked(args.path("database").asString(null), s);
     int limit = Math.max(1, Math.min(args.path("limit").asInt(200), 1_000));
-    String hash = Cursors.hash(F.objectNode().put("database", db));
+    String hash = SealedCursors.hash(F.objectNode().put("database", db));
     long offset = 0;
     if (args.path("cursor").isString()) {
-      offset = Math.max(0, Cursors.open(c.ctx(), InfluxTools.LIST_MEASUREMENTS, args.get("cursor").asString(),
+      offset = Math.max(0, CURSORS.open(c.ctx(), InfluxTools.LIST_MEASUREMENTS, args.get("cursor").asString(),
           c.cfg().id(), hash).asLong(0));
     }
     Results.Rows rows;
@@ -707,7 +760,7 @@ public final class InfluxDbConnector implements Connector {
     ArrayNode list = out.putArray("measurements");
     names.forEach(list::add);
     if (more && !names.isEmpty()) {
-      out.put("nextCursor", Cursors.seal(c.ctx(), InfluxTools.LIST_MEASUREMENTS, c.cfg().id(), hash,
+      out.put("nextCursor", CURSORS.seal(c.ctx(), InfluxTools.LIST_MEASUREMENTS, c.cfg().id(), hash,
           F.numberNode(offset + names.size())));
     }
     return ToolResult.json(out, names.isEmpty() ? "No measurements in " + db + "."
@@ -759,7 +812,7 @@ public final class InfluxDbConnector implements Connector {
     ExecContext ctx = c.ctx();
     String query = args.path("query").asString("");
     Language language = language(args.path("language").asString(null), s);
-    Reading r = reading(language, query);
+    Reading r = reading(language, query, args.path("database").asString(null));
     if (r.kind() != InfluxQl.Kind.READ) {
       throw ConnectorException.denied("influxdb_query runs one statement GateRook reads as a read: " + r.problem());
     }
@@ -841,8 +894,13 @@ public final class InfluxDbConnector implements Connector {
 
   // ── Test connection, health, describe ───────────────────────────────────────────────────────────────────────
 
+  /** Through the SSH tunnel first when the connection has one: its host key, its sign-in, then InfluxDB. */
   @Override
   public TestResult test(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx) {
+    return tunnels.test(cfg, secrets, ctx, route -> through(route, () -> testDirect(cfg, secrets, ctx)));
+  }
+
+  private TestResult testDirect(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx) {
     InfluxSettings s;
     try {
       s = InfluxSettings.of(cfg);
@@ -922,6 +980,17 @@ public final class InfluxDbConnector implements Connector {
    */
   @Override
   public Suggestions suggest(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx, Suggestions.Scope scope) {
+    if (SshTunnels.configured(cfg)) {
+      // Through a tunnel the URL is as the SSH server sees it: what answers on this computer says nothing about it.
+      if (scope == Suggestions.Scope.LOCAL) {
+        return Suggestions.none();
+      }
+      return tunnels.suggest(cfg, secrets, ctx, route -> through(route, () -> {
+        Suggestions.Builder out = Suggestions.builder();
+        service(cfg, secrets, ctx, out);
+        return out.build();
+      }));
+    }
     Suggestions.Builder out = Suggestions.builder();
     InfluxSuggestions.local(cfg, LocalPorts::listening, Path.of(System.getProperty("user.home"), ".influxdbv2",
         "configs"), uri -> InfluxSuggestions.ping(uri, LOCAL_PING), out);
@@ -1118,7 +1187,8 @@ public final class InfluxDbConnector implements Connector {
       InfluxSettings s = InfluxSettings.of(cfg);
       String path = s.family() == Family.V1 ? "/ping" : "/health";
       long started = System.nanoTime();
-      Response r = http.send(new Call(cfg, s, secrets, ctx), Request.get(path, "InfluxDB health"),
+      Response r = http.send(new Call(cfg, s, secrets, ctx, route(cfg, secrets, ctx)), Request.get(path,
+          "InfluxDB health"),
           InfluxHttp.MAX_ERROR_BODY);
       if (!r.ok()) {
         return HealthResult.unreachable("InfluxDB answered " + r.status() + " to " + path + ": "
@@ -1159,16 +1229,19 @@ public final class InfluxDbConnector implements Connector {
   @Override
   public void onConnectionChanged(String connectionId) {
     http.evict(connectionId);
+    tunnels.forget(connectionId);
   }
 
   @Override
   public void onConnectionRemoved(String connectionId) {
     http.evict(connectionId);
+    tunnels.forget(connectionId);
   }
 
   @Override
   public void close() {
     http.close();
+    tunnels.close();
   }
 
   private static long ms(long startNanos) {

@@ -29,9 +29,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BiFunction;
 import org.springframework.stereotype.Service;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
@@ -121,7 +123,17 @@ public class ConnectionImportService {
     }
   }
 
+  /** How often sessions past their end are dropped while any exists. */
+  private static final Duration SWEEP = Duration.ofMinutes(1);
+
   private final Map<String, Pending> sessions = new ConcurrentHashMap<>();
+  /**
+   * Drops sessions past their end, with their private file and staged values, whether or not anyone asks again: the
+   * core's own timer, since the core runs no Spring scheduler ({@code @Scheduled} methods never run here). Started
+   * with the first session.
+   */
+  private ScheduledExecutorService sweeper;
+  private Duration sweepEvery = SWEEP;
   private final EndpointService endpoints;
   private final EndpointConnections wiring;
   private final ConnectionService connections;
@@ -164,7 +176,30 @@ public class ConnectionImportService {
     Pending pending = new Pending(repository.strip(), source, listener.origin() + "/mcp/" + source.slug(),
         clock.instant().plus(LIFETIME), files);
     sessions.put(pending.id, pending);
+    startSweeper();
     return pending.view();
+  }
+
+  /** For tests: how often expired sessions are dropped; before the first session starts. */
+  synchronized void sweepEvery(Duration every) {
+    this.sweepEvery = every;
+  }
+
+  private synchronized void startSweeper() {
+    if (sweeper == null) {
+      sweeper = Executors.newSingleThreadScheduledExecutor(Thread.ofVirtual().name("connection-import-expiry")
+          .factory());
+      sweeper.scheduleWithFixedDelay(this::expireQuietly, sweepEvery.toMillis(), sweepEvery.toMillis(),
+          TimeUnit.MILLISECONDS);
+    }
+  }
+
+  private void expireQuietly() {
+    try {
+      expireSessions();
+    } catch (RuntimeException e) {
+      // The next round tries again: a failed round must not end the timer.
+    }
   }
 
   public Session get(String id) {
@@ -674,11 +709,17 @@ public class ConnectionImportService {
     }
   }
 
-  @Scheduled(fixedDelay = 60_000)
+  /** What the timer runs every minute while a session exists: sessions past their end go, with what they hold. */
   public void expireSessions() { expire(); }
 
   @jakarta.annotation.PreDestroy
   public void close() {
+    synchronized (this) {
+      if (sweeper != null) {
+        sweeper.shutdownNow();
+        sweeper = null;
+      }
+    }
     for (Pending pending : sessions.values()) synchronized (pending) { discard(pending); }
   }
 

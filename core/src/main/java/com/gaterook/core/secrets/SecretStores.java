@@ -132,7 +132,10 @@ public class SecretStores {
     return admin.create(kind, name, config, secrets, files, reason);
   }
 
-  /** New settings (and optionally new sign-in values); the store's clients and cached values are dropped. */
+  /**
+   * New settings (and optionally new sign-in values). The store's leases end first, at the Vault that issued them;
+   * its clients and cached values are dropped once the change is committed.
+   */
   public StoreInfo update(String idOrName, String name, JsonNode config, Map<String, char[]> secrets, long version,
       String reason) {
     return admin.update(idOrName, name, config, secrets, version, reason);
@@ -153,7 +156,10 @@ public class SecretStores {
     return admin.test(idOrName);
   }
 
-  /** The person reviewed a store (and its references) changed outside GateRook and keeps it as stored. */
+  /**
+   * The person reviewed a store (and its references) changed outside GateRook and keeps it as stored. The leases and
+   * cached values it had from the settings before are forgotten.
+   */
   public StoreInfo confirmIntegrity(String idOrName, String reason) {
     return admin.confirmIntegrity(idOrName, reason);
   }

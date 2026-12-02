@@ -11,6 +11,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Predicate;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
@@ -218,6 +219,23 @@ final class MySqlCatalog implements SqlCatalog {
       // MySQL before 8.0.16 has no CHECK_CONSTRAINTS: no checks to show.
     }
     return Optional.of(out);
+  }
+
+  @Override
+  public String missing(SqlObjects.Kind kind, SqlDialect.ServerInfo server) {
+    return MySqlObjects.missing(kind, server);
+  }
+
+  @Override
+  public SqlObjects.Listing objects(Connection c, SqlDialect.ServerInfo server, String onlySchema, String pattern,
+      Set<SqlObjects.Kind> kinds, SqlObjects.Filter allowed, int limit) throws SQLException {
+    return MySqlObjects.list(c, onlySchema, pattern, kinds, allowed, limit);
+  }
+
+  @Override
+  public List<SqlObjects.Description> describeObject(Connection c, SqlDialect.ServerInfo server, TableRef name,
+      SqlObjects.Kind kind, int maxChars) throws SQLException {
+    return MySqlObjects.describe(c, server, name, kind, maxChars);
   }
 
   static String kind(String tableType) {

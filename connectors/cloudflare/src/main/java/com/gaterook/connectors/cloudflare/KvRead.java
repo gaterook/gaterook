@@ -20,9 +20,9 @@ import tools.jackson.databind.node.ObjectNode;
 
 /**
  * {@code cloudflare_kv}: the account's KV namespaces, the keys of one (with their expiration and metadata), and the
- * value of one key — text, up to {@link #MAX_VALUE} bytes. A JSON value is masked like any answer ({@link Redactor});
- * a key whose name says it holds a credential is refused before any request, as {@code gcp_storage_read} refuses key
- * files.
+ * value of one key — text, up to {@link #MAX_VALUE} bytes. A namespace is named by its ID or its title
+ * ({@link KvNamespaces}). A JSON value is masked like any answer ({@link Redactor}); a key whose name says it holds a
+ * credential is refused before any request, as {@code gcp_storage_read} refuses key files.
  */
 final class KvRead {
 
@@ -35,14 +35,15 @@ final class KvRead {
   private static final JsonMapper JSON = JsonMapper.builder().build();
 
   private final String view;
-  private final String namespace;
+  private final KvNamespaces.Ref namespace;
   private final String prefix;
   private final int limit;
   private final String cursor;
   private final String key;
   private final Integer page;
 
-  private KvRead(String view, String namespace, String prefix, int limit, String cursor, String key, Integer page) {
+  private KvRead(String view, KvNamespaces.Ref namespace, String prefix, int limit, String cursor, String key,
+      Integer page) {
     this.view = view;
     this.namespace = namespace;
     this.prefix = prefix;
@@ -55,14 +56,14 @@ final class KvRead {
   static KvRead parse(ObjectNode args) throws Refusal {
     Args.only(args, CloudflareTools.KV, ARGS);
     String view = Args.choice(args, "view", Set.of("namespaces", "keys", "value"), "namespaces");
-    String namespace = Args.string(args, "namespace", Args.HEX32, "a KV namespace ID (32 characters, 0-9 and a-f)");
+    KvNamespaces.Ref namespace = KvNamespaces.Ref.parse(args, "namespace");
     String key = args.hasNonNull("key") ? Args.string(args, "key", 512) : null;
     String cursor = Args.string(args, "cursor", 1_024);
     switch (view) {
       case "namespaces" -> Args.notFor(args, view, "namespace", "prefix", "limit", "cursor", "key");
       case "keys" -> {
         if (namespace == null) {
-          throw Refusal.badInput("View keys needs namespace.", "Pass a namespace ID from view namespaces.");
+          throw Refusal.badInput("View keys needs namespace.", "Pass a namespace ID or title from view namespaces.");
         }
         Args.notFor(args, view, "key", "page");
         if (cursor != null && !cursor.matches("[A-Za-z0-9_=+/-]{1,1024}")) {
@@ -110,11 +111,12 @@ final class KvRead {
         return Answers.answer(c, "KV namespaces · " + c.cfg().name(), s, notes);
       }
       case "keys" -> {
+        String id = KvNamespaces.id(c, namespace);
         Map<String, String> q = new LinkedHashMap<>();
         q.put("prefix", prefix);
         q.put("limit", String.valueOf(limit));
         q.put("cursor", cursor);
-        CloudflareApi.Answer r = api.get(c, api.uri(List.of("accounts", a, "storage", "kv", "namespaces", namespace,
+        CloudflareApi.Answer r = api.get(c, api.uri(List.of("accounts", a, "storage", "kv", "namespaces", id,
             "keys"), q), "Workers KV");
         ArrayNode items = Answers.F.arrayNode();
         for (JsonNode k : r.result()) {
@@ -126,13 +128,21 @@ final class KvRead {
           s.put("nextCursor", next);
           notes.add("More keys: call again with cursor set to nextCursor.");
         }
-        return Answers.answer(c, "KV keys · " + namespace + " · " + c.cfg().name(), s, notes);
+        return Answers.answer(c, "KV keys · " + Args.abbreviate(namespace.text()) + " · " + c.cfg().name(), s, notes);
       }
       default -> {
-        CloudflareApi.Raw raw = api.raw(c, api.uri("accounts", a, "storage", "kv", "namespaces", namespace, "values",
+        String id;
+        if (CloudflareApi.encode(key).equals(key)) {
+          id = KvNamespaces.id(c, namespace);
+        } else {
+          var resolved = KvNamespaces.resolve(c, namespace);
+          KvNamespaces.checkEncoding(resolved, key);
+          id = resolved.id();
+        }
+        CloudflareApi.Raw raw = api.raw(c, api.uri("accounts", a, "storage", "kv", "namespaces", id, "values",
             key), MAX_VALUE, "Workers KV");
         ObjectNode item = Answers.F.objectNode();
-        item.put("namespace", namespace);
+        item.put("namespace", id);
         item.put("key", key);
         item.put("bytes", raw.bytes().length);
         String text = utf8(raw.bytes(), raw.truncated());
@@ -166,7 +176,7 @@ final class KvRead {
   }
 
   /** The bytes as UTF-8 text, or {@code null} when they aren't (a cut value may end inside a character). */
-  private static String utf8(byte[] bytes, boolean cut) {
+  static String utf8(byte[] bytes, boolean cut) {
     for (int trim = 0; trim < (cut ? 4 : 1) && trim <= bytes.length; trim++) {
       try {
         String s = StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)

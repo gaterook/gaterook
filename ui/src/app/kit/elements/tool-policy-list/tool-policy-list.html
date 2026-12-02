@@ -9,7 +9,7 @@
       <div class="gw-menu-host">
         <button class="gw-btn gw-btn--sm" type="button" aria-haspopup="listbox" aria-expanded="false" [gwMenuTrigger]="filterMenu"><svg lucideIcon="list-filter" class="gw-icon gw-icon--sm"></svg>Mode: <span data-gw-menu-value>{{ filterLabel() }}</span><svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm"></svg></button>
         <div class="gw-menu" [id]="uid + '-filter-mode'" role="listbox" aria-label="Filter tools by mode" hidden gwMenu #filterMenu="gwMenu" (picked)="onFilter($event)">
-          @for (f of filters; track f.value) {
+          @for (f of filters(); track f.value) {
             <button class="gw-menu__item" type="button" role="option" [attr.aria-selected]="modeFilter() === f.value" tabindex="-1" [attr.data-value]="f.value"><svg lucideIcon="check" class="gw-icon gw-menu__check"></svg>@if (f.icon) {<svg [lucideIcon]="f.icon" class="gw-icon gw-menu__icon"></svg>}<span class="gw-menu__label">{{ f.label }}</span></button>
           }
         </div>
@@ -40,7 +40,20 @@
           <p class="gw-card__description">@if (endpointDisabled()) {Saved configuration: }{{ g.description }}</p>
         </div>
       </div>
-      @if (!endpointDisabled() && !picker() && (!g.external || g.source.type === 'mcp-server') && !g.builtIn) {
+      @if (!endpointDisabled() && !picker() && g.shared) {
+        <!-- A teammate's tools: all off, all through this computer's own approval, or back to what the share starts with. -->
+        <div class="gw-card__actions">
+          <div class="gw-menu-host">
+            <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" aria-haspopup="menu" aria-expanded="false" [gwMenuTrigger]="sharedBulkMenu">{{ filtering() ? 'Set shown to…' : 'Set all to…' }}<span class="gw-sr-only"> for {{ filtering() ? 'the ' + g.rows.length + ' shown' : '' }} {{ g.title }} tools</span><svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm"></svg></button>
+            <div class="gw-menu gw-menu--right gw-menu--wide" [id]="g.id + '-bulk'" role="menu" [attr.aria-label]="'Set the mode of ' + (filtering() ? 'the ' + g.rows.length + ' shown ' : 'all ' + g.total + ' ') + g.title + ' tools'" hidden gwMenu #sharedBulkMenu="gwMenu" (picked)="onBulk(g, $event)">
+              <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" data-value="OFF"><svg lucideIcon="circle-off" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Off<span class="gw-menu__hint">Agents can't call any {{ g.title }} tool</span></span></button>
+              <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" data-value="APPROVAL"><svg lucideIcon="user-check" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Approval<span class="gw-menu__hint">Every call waits for you here before it is sent to your teammate's computer</span></span></button>
+              <div class="gw-menu__divider" role="separator"></div>
+              <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" data-value="DEFAULT"><svg lucideIcon="rotate-ccw" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Restore defaults<span class="gw-menu__hint">Forward, or Approval where your teammate left approving to you</span></span></button>
+            </div>
+          </div>
+        </div>
+      } @else if (!endpointDisabled() && !picker() && (!g.external || g.source.type === 'mcp-server') && !g.builtIn) {
         <div class="gw-card__actions">
           <div class="gw-menu-host">
             <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" aria-haspopup="menu" aria-expanded="false" [gwMenuTrigger]="bulkMenu">{{ filtering() ? 'Set shown to…' : 'Set all to…' }}<span class="gw-sr-only"> for {{ filtering() ? 'the ' + g.rows.length + ' shown' : '' }} {{ g.title }} tools</span><svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm"></svg></button>
@@ -48,7 +61,7 @@
               <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" data-value="OFF"><svg lucideIcon="circle-off" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Off<span class="gw-menu__hint">{{ g.hints.off }}</span></span></button>
               <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" data-value="READ_ONLY"><svg lucideIcon="eye" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Read only<span class="gw-menu__hint">{{ g.hints.read }}</span></span></button>
               <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" data-value="APPROVAL"><svg lucideIcon="user-check" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Approval<span class="gw-menu__hint">{{ g.hints.approval }}</span></span></button>
-              <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" data-value="BYPASS" [disabled]="readOnly()"><svg lucideIcon="shield-off" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Bypass<span class="gw-menu__hint">{{ g.hints.bypass }}</span></span></button>
+              <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" data-value="BYPASS" [disabled]="readOnly() || !g.hasBypassChoice"><svg lucideIcon="shield-off" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Bypass<span class="gw-menu__hint">{{ g.hints.bypass }}</span></span></button>
               <div class="gw-menu__divider" role="separator"></div>
               <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" data-value="DEFAULT"><svg lucideIcon="rotate-ccw" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Restore defaults<span class="gw-menu__hint">Use each tool's default mode; endpoint restrictions still apply</span></span></button>
             </div>
@@ -63,7 +76,7 @@
           <thead><tr><th scope="col">Tool</th><th scope="col">{{ endpointDisabled() ? 'Access on ' + slug() : picker() ? 'Mode on ' + slug() : 'Mode' }}</th>@if (!picker() && !g.external) {<th scope="col" class="gw-table__cell--actions"><span class="gw-sr-only">Limits</span></th>}</tr></thead>
           <tbody>
             @for (r of g.rows; track r.key) {
-              <tr class="gw-tool-policy-list__row" [attr.data-mode]="modeValue[r.tool.mode]" [attr.aria-selected]="isSelected(g, r) ? 'true' : null">
+              <tr class="gw-tool-policy-list__row" [attr.data-mode]="shownMode(r.tool) === 'FORWARD' ? 'read' : modeValue[r.tool.mode]" [attr.aria-selected]="isSelected(g, r) ? 'true' : null">
                 <th scope="row" class="gw-tool-policy-list__tool">
                   <div class="gw-tool-policy-list__name">
                     @if (picker()) {
@@ -83,10 +96,27 @@
                   @if (endpointDisabled()) {
                     <div class="gw-tool-policy-list__mode">
                       <span class="gw-mode gw-mode--off"><svg lucideIcon="circle-off" class="gw-icon"></svg>Off · endpoint disabled</span>
-                      <p class="gw-tool-policy-list__mode-note gw-text-caption gw-fg-muted">Saved mode: {{ modes[r.tool.mode].text }}</p>
+                      <p class="gw-tool-policy-list__mode-note gw-text-caption gw-fg-muted">Saved mode: {{ modes[shownMode(r.tool)].text }}</p>
                     </div>
                   } @else if (picker()) {
-                    <span [class]="'gw-mode ' + modes[r.tool.mode].cls"><svg [lucideIcon]="modes[r.tool.mode].icon" class="gw-icon"></svg>{{ modes[r.tool.mode].text }}</span>
+                    <span [class]="'gw-mode ' + modes[shownMode(r.tool)].cls"><svg [lucideIcon]="modes[shownMode(r.tool)].icon" class="gw-icon"></svg>{{ modes[shownMode(r.tool)].text }}</span>
+                  } @else if (r.tool.shared) {
+                    <!-- A teammate's tool: Off, Forward or Approval. Forward is NATIVELY disabled where the teammate left
+                         approving to this computer's person; the note under the picker says so. -->
+                    <div class="gw-tool-policy-list__mode">
+                      <fieldset class="gw-segmented gw-segmented--sm" [attr.aria-describedby]="r.id + '-why'">
+                        <legend class="gw-sr-only">Mode for {{ r.tool.name }}</legend>
+                        <label class="gw-segmented__option" data-tone="off"><input class="gw-segmented__input" type="radio" [name]="r.id + '-mode'" value="off" [checked]="r.tool.mode === 'OFF'" (change)="onMode(g, r, 'off')"><span class="gw-segmented__label"><svg lucideIcon="circle-off" class="gw-icon gw-icon--sm"></svg>Off</span></label>
+                        <label class="gw-segmented__option" data-tone="read"><input class="gw-segmented__input" type="radio" [name]="r.id + '-mode'" value="forward" [checked]="shownMode(r.tool) === 'FORWARD'" [disabled]="r.tool.forward == null" [attr.aria-describedby]="r.id + '-why'" (change)="onMode(g, r, 'forward')"><span class="gw-segmented__label"><svg lucideIcon="route" class="gw-icon gw-icon--sm"></svg>Forward</span></label>
+                        <label class="gw-segmented__option" data-tone="approval"><input class="gw-segmented__input" type="radio" [name]="r.id + '-mode'" value="approval" #localApproval [checked]="r.tool.mode === 'APPROVAL'" (change)="onMode(g, r, 'approval')"><span class="gw-segmented__label"><svg lucideIcon="user-check" class="gw-icon gw-icon--sm"></svg>Approval</span></label>
+                      </fieldset>
+                      @if (r.note; as n) {
+                        <p class="gw-tool-policy-list__mode-note gw-text-caption gw-fg-muted" [id]="r.id + '-why'"><svg [lucideIcon]="n.icon" class="gw-icon gw-icon--xs"></svg>{{ n.text }}</p>
+                      }
+                      @if (r.tool.mode === 'APPROVAL' && r.tool.storedMode !== 'APPROVAL') {
+                        <button class="gw-btn gw-btn--sm" type="button" (click)="onMode(g, r, 'approval'); localApproval.focus()">Always ask here<span class="gw-sr-only"> for {{ r.tool.name }}</span></button>
+                      }
+                    </div>
                   } @else {
                     <div class="gw-tool-policy-list__mode">
                       <fieldset class="gw-segmented gw-segmented--sm" [disabled]="r.note?.locked ?? false" [attr.aria-describedby]="r.note ? r.id + '-why' : null">
@@ -94,9 +124,9 @@
                         <label class="gw-segmented__option" data-tone="off"><input class="gw-segmented__input" type="radio" [name]="r.id + '-mode'" value="off" [checked]="r.tool.mode === 'OFF'" (change)="onMode(g, r, 'off')"><span class="gw-segmented__label"><svg lucideIcon="circle-off" class="gw-icon gw-icon--sm"></svg>Off</span></label>
                         <label class="gw-segmented__option" data-tone="read"><input class="gw-segmented__input" type="radio" [name]="r.id + '-mode'" value="read" [checked]="r.tool.mode === 'READ_ONLY'" [disabled]="r.note?.readOnlyDisabled ?? false" [attr.aria-disabled]="r.note?.needsConfirmation && !r.tool.definitionHash ? 'true' : null" [attr.aria-describedby]="r.note?.readOnlyDisabled || r.note?.needsConfirmation ? r.id + '-why' : null" (change)="onMode(g, r, 'read', $any($event.target))"><span class="gw-segmented__label"><svg lucideIcon="eye" class="gw-icon gw-icon--sm"></svg>Read only</span></label>
                         <label class="gw-segmented__option" data-tone="approval"><input class="gw-segmented__input" type="radio" [name]="r.id + '-mode'" value="approval" [checked]="r.tool.mode === 'APPROVAL'" (change)="onMode(g, r, 'approval')"><span class="gw-segmented__label"><svg lucideIcon="user-check" class="gw-icon gw-icon--sm"></svg>Approval</span></label>
-                        <label class="gw-segmented__option" data-tone="bypass"><input class="gw-segmented__input" type="radio" [name]="r.id + '-mode'" value="bypass" [checked]="r.tool.mode === 'BYPASS'" [disabled]="readOnly()" [attr.aria-describedby]="r.id + '-bypass-hint'" (change)="onMode(g, r, 'bypass')"><span class="gw-segmented__label"><svg lucideIcon="shield-off" class="gw-icon gw-icon--sm"></svg>Bypass</span></label>
+                        <label class="gw-segmented__option" data-tone="bypass"><input class="gw-segmented__input" type="radio" [name]="r.id + '-mode'" value="bypass" [checked]="r.tool.mode === 'BYPASS'" [disabled]="readOnly() || r.tool.requiresHumanApproval === true" [attr.aria-describedby]="r.id + '-bypass-hint'" (change)="onMode(g, r, 'bypass')"><span class="gw-segmented__label"><svg lucideIcon="shield-off" class="gw-icon gw-icon--sm"></svg>Bypass</span></label>
                       </fieldset>
-                      <p class="gw-sr-only" [id]="r.id + '-bypass-hint'">{{ readOnly() ? 'Bypass is unavailable: this endpoint is read only.' : 'Bypass runs without approval, including changes to data. Policy limits still apply.' }}</p>
+                      <p class="gw-sr-only" [id]="r.id + '-bypass-hint'">{{ readOnly() ? 'Bypass is unavailable: this endpoint is read only.' : r.tool.requiresHumanApproval ? 'Every call requires human approval.' : 'Bypass runs without approval, including changes to data. Policy limits still apply.' }}</p>
                       @if (readOnly() && !r.note?.locked) {<p class="gw-tool-policy-list__mode-note gw-text-caption gw-fg-muted"><svg lucideIcon="lock" class="gw-icon gw-icon--xs"></svg>Bypass is unavailable: this endpoint is read only.</p>}
                       @if (r.note; as n) {
                         <p class="gw-tool-policy-list__mode-note gw-text-caption gw-fg-muted" [id]="r.id + '-why'"><svg [lucideIcon]="n.icon" class="gw-icon gw-icon--xs"></svg>{{ n.text }}</p>

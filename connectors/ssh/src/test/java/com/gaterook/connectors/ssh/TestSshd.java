@@ -1,5 +1,6 @@
 package com.gaterook.connectors.ssh;
 
+import com.gaterook.connectors.ssh.testing.FakeDocker;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -35,6 +36,9 @@ import org.apache.sshd.server.forward.RejectAllForwardingFilter;
  * An in-process SSH server that runs exec requests with {@code /bin/sh -c} as the test user, like sshd does: no PTY,
  * stdout and stderr apart, the exit status, and {@code signal} requests delivered to the process and its children
  * (OpenSSH ≥ 7.9 signals the process group). It records what it saw, so tests can check what reached the host.
+ *
+ * <p>The Docker tools' two commands ({@code docker system dial-stdio}, with or without {@code sudo -n}) never reach
+ * this computer's own Docker: {@link #docker} answers them, and without one they fail as on a host without Docker.
  */
 final class TestSshd implements AutoCloseable {
 
@@ -54,6 +58,15 @@ final class TestSshd implements AutoCloseable {
   final AtomicInteger refusedChannels = new AtomicInteger();
   /** Like OpenSSH's MaxSessions: more session channels at a time on one connection are refused. */
   volatile int maxChannelsPerSession = Integer.MAX_VALUE;
+  /**
+   * The account's login shell as sshd puts it into {@code SHELL}. Commands still run with {@code /bin/sh}: a test
+   * that names another shell checks what GateRook refuses to send, not how that shell would read it.
+   */
+  volatile String loginShell = "/bin/sh";
+  /** What answers the Docker commands; {@code null}: none, as a host without a docker command. */
+  volatile FakeDocker docker;
+  /** A fixed remote operation may be replaced by a harmless fixture command, while recording the real SSH request. */
+  final Map<String, String> commandFixtures = new ConcurrentHashMap<>();
   private final Map<Session, AtomicInteger> openChannels = new ConcurrentHashMap<>();
 
   private TestSshd(SshServer server, KeyPair hostKey) {
@@ -94,7 +107,19 @@ final class TestSshd implements AutoCloseable {
       }
       return sshd.authorizedKeys.stream().anyMatch(k -> KeyUtils.compareKeys(k, key));
     });
-    s.setCommandFactory((channel, command) -> new Sh(command, sshd));
+    s.setCommandFactory((channel, command) -> {
+      String fixture = sshd.commandFixtures.get(command);
+      if (fixture != null) {
+        sshd.commands.add(command);
+        return new Sh(fixture, sshd);
+      }
+      if (!command.equals(FakeDocker.CLI) && !command.equals(FakeDocker.SUDO)) {
+        return new Sh(command, sshd);
+      }
+      sshd.commands.add(command);
+      FakeDocker d = sshd.docker;
+      return (d != null ? d : new FakeDocker().deny("sh: 1: docker: not found", 127)).command(command);
+    });
     s.setChannelFactories(List.of(sshd.new LimitedSessions(), DirectTcpipFactory.INSTANCE));
     s.setForwardingFilter(forwarding ? AcceptAllForwardingFilter.INSTANCE : RejectAllForwardingFilter.INSTANCE);
     s.addSessionListener(new SessionListener() {
@@ -196,6 +221,7 @@ final class TestSshd implements AutoCloseable {
       env.addSignalListener(this);
       ProcessBuilder pb = new ProcessBuilder("/bin/sh", "-c", command);
       pb.environment().put("LC_ALL", "C.UTF-8");
+      pb.environment().put("SHELL", sshd.loginShell);
       process = pb.start();
       sshd.processes.add(process);
       Thread input = Thread.ofVirtual().start(() -> copy(in, process.getOutputStream(), true));

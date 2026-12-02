@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 import { isTrustedSender } from '../src/main/ipc-guard.ts';
 import { ACTIVATION_DELAY_MS, ActivationGate, activates, answeredByAPerson, isDecisionRoute } from '../src/main/activation-gate.ts';
@@ -63,6 +64,54 @@ describe('the 700 ms activation guard', () => {
     assert.ok(!isDecisionRoute('app://gw/overview'));
     assert.ok(!isDecisionRoute('app://gw/approvalsx'));
     assert.ok(!isDecisionRoute('https://gw/approvals'));
+  });
+
+  it('counts the two import reviews among the decision screens', () => {
+    // An AI app's connection import: the screen a gaterook://connection-import/… link opens.
+    assert.ok(isDecisionRoute('app://gw/connection-import/ci_0123456789ab'));
+    assert.ok(isDecisionRoute('app://gw/connection-import/ci_0123456789ab?app=claude-desktop'));
+    // A shared endpoint: the screen a .grshare file opens.
+    assert.ok(isDecisionRoute('app://gw/endpoint-import'));
+    assert.ok(isDecisionRoute('app://gw/endpoint-import?from=file'));
+    // Starting an import decides nothing, and neither do the screens beside them.
+    for (const other of ['app://gw/connection-import', 'app://gw/connection-import?endpoint=dev',
+      'app://gw/connection-importx/ci_0123456789ab', 'app://gw/endpoint-importx', 'app://gw/endpoints',
+      'app://gw/endpoints/endpoint-import', 'app://gw/connections/http-import', 'app://gw/connections/new',
+      'https://gw/endpoint-import', 'app://gwx/connection-import/ci_0123456789ab', 'app://gw.evil/endpoint-import']) {
+      assert.ok(!isDecisionRoute(other), other);
+    }
+  });
+
+  it('gates every route a link from outside opens with a decision on it', () => {
+    let now = 0;
+    const gate = new ActivationGate(() => now);
+    const click = { kind: 'mouse' as const, type: 'mouseDown' };
+    const enter = { kind: 'key' as const, type: 'keyDown', key: 'Enter' };
+    for (const link of ['gaterook://approvals/ap_0123456789ab', 'gaterook://connection-import/ci_0123456789ab']) {
+      const shown = `app://gw/${deepLinkRoute(link)}`;
+      assert.ok(isDecisionRoute(shown), shown);
+      gate.rearm(); // main rearms when the link brings the window forward (app.ts openRoute)
+      assert.ok(!gate.admits(click, isDecisionRoute(shown)), shown);
+      assert.ok(!gate.admits(enter, isDecisionRoute(shown)), shown);
+      now += ACTIVATION_DELAY_MS;
+      assert.ok(gate.admits(click, isDecisionRoute(shown)), shown);
+    }
+    // The other screens a link opens (an Activity event, a Settings section) hold no decision and are never slowed down.
+    for (const shown of ['app://gw/activity#event-42', 'app://gw/settings/notifications']) {
+      gate.rearm();
+      assert.ok(gate.admits(click, isDecisionRoute(shown)), shown);
+    }
+  });
+
+  it('gates the paths the UI gives the two import reviews', () => {
+    // The UI owns these paths (ui/src/app/app.routes.ts) and main only sees the URL: a path renamed there must be
+    // followed in isDecisionRoute, or the screen would lose content protection and the delay without a failing test.
+    const routes = readFileSync(new URL('../../ui/src/app/app.routes.ts', import.meta.url), 'utf8');
+    for (const [declared, shown] of [["path: 'connection-import/:id',", 'app://gw/connection-import/ci_0123456789ab'],
+      ["path: 'endpoint-import',", 'app://gw/endpoint-import']] as const) {
+      assert.ok(routes.includes(declared), `the UI no longer declares ${declared}`);
+      assert.ok(isDecisionRoute(shown), shown);
+    }
   });
 
   it('takes an answer to main\'s own dialog only after 700 ms', () => {
@@ -148,7 +197,8 @@ describe('links opened outside the app', () => {
   it('only https on documentation hosts or exact project URLs', () => {
     assert.equal(allowedExternalUrl('https://modelcontextprotocol.io/docs'), 'https://modelcontextprotocol.io/docs');
     assert.equal(allowedExternalUrl('https://gaterook.com'), 'https://gaterook.com/');
-    for (const url of ['https://gaterook.com/', 'https://www.linkedin.com/in/dobroskok/', 'https://provenbase.com/']) {
+    for (const url of ['https://gaterook.com/', 'https://www.linkedin.com/in/dobroskok/', 'https://provenbase.com/',
+      'https://www.bestpractices.dev/projects/17310']) {
       assert.equal(allowedExternalUrl(url), url);
     }
     for (const bad of ['http://modelcontextprotocol.io/', 'file:///etc/passwd', 'https://evil.example/',
@@ -159,6 +209,9 @@ describe('links opened outside the app', () => {
       'http://provenbase.com/', 'https://user@provenbase.com/', 'https://provenbase.com:8443/',
       'https://gaterook.com/other', 'https://gaterook.com/?query=value', 'https://gaterook.com.evil.example/',
       'http://gaterook.com/', 'https://user@gaterook.com/', 'https://gaterook.com:8443/',
+      'https://www.bestpractices.dev/projects/1', 'https://www.bestpractices.dev/projects/17310/badge',
+      'https://www.bestpractices.dev/projects/17310?query=value', 'https://www.bestpractices.dev.evil.example/projects/17310',
+      'http://www.bestpractices.dev/projects/17310', 'https://bestpractices.dev/projects/17310',
       'smb://host/share', 'javascript:alert(1)', 'app://gw/', 42]) {
       assert.equal(allowedExternalUrl(bad), null, String(bad));
     }

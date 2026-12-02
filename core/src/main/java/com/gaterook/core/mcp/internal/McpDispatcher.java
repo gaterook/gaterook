@@ -50,6 +50,9 @@ public class McpDispatcher {
   /** RFC 5424 severities as MCP names them, least severe first. */
   static final List<String> LOG_LEVELS = List.of("debug", "info", "notice", "warning", "error", "critical",
       "alert", "emergency");
+  /** What a teammate's GateRook may ask through remote access (the current revision only: McpGateway.handlePeer). */
+  private static final Set<String> PEER_METHODS = Set.of("server/discover", "tools/list", "tools/call");
+
   private static final Set<String> MODERN_METHODS = Set.of("server/discover", "tools/list", "tools/call",
       "resources/list", "resources/templates/list", "resources/read", "prompts/list", "prompts/get",
       "completion/complete", "tasks/get", "tasks/update", "tasks/cancel");
@@ -132,8 +135,14 @@ public class McpDispatcher {
     if (!methods.contains(env.method())) {
       return error(env, JsonRpc.METHOD_NOT_FOUND, "Method not found: " + env.method(), null);
     }
+    if (caller.kind() == Caller.Kind.TEAM_PEER && !PEER_METHODS.contains(env.method())) {
+      // Remote access carries tools only (docs/teams.md §7): no resources, prompts, subscriptions or tasks.
+      return error(env, JsonRpc.METHOD_NOT_FOUND, "Teammates can list and call tools only: " + env.method(), null);
+    }
     List<String> revisions = revisions(snapshot);
-    if (!revisions.contains(env.era().revision())) {
+    // Remote access is GateRook speaking to GateRook in the current revision, whichever revisions the endpoint
+    // speaks to its own clients: an endpoint kept on the older one can still be shared.
+    if (caller.kind() != Caller.Kind.TEAM_PEER && !revisions.contains(env.era().revision())) {
       ObjectNode data = JsonNodeFactory.instance.objectNode();
       revisions.forEach(data.putArray("supported")::add);
       data.put("requested", env.version());
@@ -252,6 +261,12 @@ public class McpDispatcher {
       return refuse(r, "arguments must be an object: the arguments of " + name + ".");
     }
     Optional<ToolCatalog.PublishedTool> found = r.catalog().tool(name).filter(ToolSearch::searchable);
+    if (found.isEmpty() && r.catalog().tool(name).isEmpty()) {
+      Optional<String> gone = tools.departed(r, name, null);
+      if (gone.isPresent()) {
+        return refuse(r, gone.get());
+      }
+    }
     if (found.isEmpty()) {
       return refuse(r, r.catalog().tool(name).map(ToolCatalog.PublishedTool::core).orElse(false)
           ? name + " is listed: call it directly."
@@ -393,8 +408,13 @@ public class McpDispatcher {
   private ObjectNode discover(McpRequest r) {
     ObjectNode out = JsonNodeFactory.instance.objectNode();
     ArrayNode versions = out.putArray("supportedVersions");
-    for (String v : revisions(r.snapshot())) {
-      versions.add(v);
+    if (r.caller().kind() == Caller.Kind.TEAM_PEER) {
+      // Remote access is served in the current revision, whichever the endpoint speaks to its own clients.
+      versions.add(Era.MODERN_VERSION);
+    } else {
+      for (String v : revisions(r.snapshot())) {
+        versions.add(v);
+      }
     }
     out.set("capabilities", capabilities(r.env()));
     out.put("instructions", instructions(r));
@@ -449,9 +469,11 @@ public class McpDispatcher {
   private ObjectNode toolsList(McpRequest r) {
     boolean ui = r.env().supportsUi();
     boolean tasks = r.env().era() == Era.LEGACY && Era.LEGACY_VERSION.equals(r.env().version());
+    boolean peer = r.caller().kind() == Caller.Kind.TEAM_PEER;
     List<ToolCatalog.PublishedTool> all = r.catalog().tools().stream().filter(t -> r.catalog().listed(t.name()))
         .filter(t -> ui || (!CoreTools.APPROVAL_CARD_ACTION.equals(t.name())
-            && !CoreTools.OPEN_CONNECTION_IMPORT.equals(t.name()) && !t.appOnly())).toList();
+            && !CoreTools.OPEN_CONNECTION_IMPORT.equals(t.name()) && !t.appOnly()))
+        .filter(t -> !peer || !t.core() || CoreTools.FOR_TEAM_PEERS.contains(t.name())).toList();
     String listHash = r.catalog().listHash() + (ui ? ":ui" : ":text");
     int offset = cursor(r.env(), listHash);
     ObjectNode out = JsonNodeFactory.instance.objectNode();

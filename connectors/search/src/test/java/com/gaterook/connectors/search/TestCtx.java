@@ -62,6 +62,14 @@ final class TestCtx implements ExecContext {
     return new TestCtx(env, l, l.toolTimeout(), payload, connectionId);
   }
 
+  private boolean bypass;
+
+  TestCtx bypass(JsonNode p) {
+    TestCtx ctx = approved(p);
+    ctx.bypass = true;
+    return ctx;
+  }
+
   TestCtx approved(JsonNode p) {
     return new TestCtx(env, limits, Duration.ofSeconds(20), p, connectionId);
   }
@@ -92,7 +100,7 @@ final class TestCtx implements ExecContext {
   @Override public boolean cancelled() { return Thread.currentThread().isInterrupted(); }
   @Override public void onCancel(Runnable action) {}
   @Override public boolean approved() { return payload != null; }
-  @Override public Optional<String> approvalId() { return payload == null ? Optional.empty() : Optional.of("ap_x"); }
+  @Override public Optional<String> approvalId() { return payload == null || bypass ? Optional.empty() : Optional.of("ap_x"); }
   @Override public Optional<JsonNode> preparedState() { return Optional.empty(); }
   @Override public Optional<JsonNode> approvedPayload() { return Optional.ofNullable(payload); }
   @Override public System.Logger log() { return System.getLogger("search-test"); }

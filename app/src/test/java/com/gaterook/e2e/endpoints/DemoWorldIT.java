@@ -171,33 +171,78 @@ class DemoWorldIT {
 
   @Test
   @Order(1)
-  void devHasThirtyTwoToolsWithTheCurrentDefaults() {
+  void devHasEveryToolOfItsConnectionsWithTheCurrentDefaults() {
     EndpointService.Summary dev = endpoints.get("dev");
     assertThat(dev.url()).endsWith("/mcp/dev");
     assertThat(dev.connections()).isEqualTo(8);
-    assertThat(dev.tools()).as("17 read only · 14 approval · 1 off").isEqualTo(new EndpointService.ToolCounts(17, 14,
+    assertThat(dev.tools()).as("45 read only · 46 approval · 1 off").isEqualTo(new EndpointService.ToolCounts(45, 46,
         1));
     assertThat(dev.tokensActive()).isEqualTo(2);
     Map<String, Mode> modes = snapshots.bySlug("dev").orElseThrow().pairs().stream()
         .collect(Collectors.toMap(p -> p.connectionName() + " " + p.tool().name(), EndpointSnapshot.Pair::mode));
     assertThat(modes).containsExactlyInAnyOrderEntriesOf(Map.ofEntries(
+        Map.entry("dev-db sql_activity", Mode.READ_ONLY),
+        Map.entry("dev-db sql_top_queries", Mode.READ_ONLY),
+        Map.entry("dev-db sql_cancel_query", Mode.APPROVAL),
         Map.entry("dev-db sql_list_schemas", Mode.READ_ONLY), Map.entry("dev-db sql_describe_table", Mode.READ_ONLY),
         Map.entry("dev-db sql_query", Mode.READ_ONLY), Map.entry("dev-db sql_execute", Mode.APPROVAL),
+        Map.entry("dev-db sql_explain", Mode.READ_ONLY), Map.entry("dev-db sql_list_objects", Mode.READ_ONLY),
+        Map.entry("dev-db sql_describe_object", Mode.READ_ONLY),
+        Map.entry("orders-mongo mongo_collection_stats", Mode.READ_ONLY),
+        Map.entry("orders-mongo mongo_database_stats", Mode.READ_ONLY),
+        Map.entry("orders-mongo mongo_create_collection", Mode.APPROVAL),
+        Map.entry("orders-mongo mongo_rename_collection", Mode.APPROVAL),
         Map.entry("orders-mongo mongo_find", Mode.READ_ONLY), Map.entry("orders-mongo mongo_aggregate",
             Mode.READ_ONLY),
         Map.entry("orders-mongo mongo_update", Mode.APPROVAL),
         Map.entry("orders-mongo mongo_update_many", Mode.APPROVAL),
+        Map.entry("orders-mongo mongo_count", Mode.READ_ONLY), Map.entry("orders-mongo mongo_explain", Mode.READ_ONLY),
+        Map.entry("orders-mongo mongo_insert", Mode.APPROVAL), Map.entry("orders-mongo mongo_delete", Mode.APPROVAL),
+        Map.entry("orders-mongo mongo_delete_many", Mode.APPROVAL),
+        Map.entry("orders-mongo mongo_create_index", Mode.APPROVAL),
+        Map.entry("orders-mongo mongo_drop_index", Mode.APPROVAL),
+        Map.entry("orders-mongo mongo_drop_collection", Mode.APPROVAL),
+        Map.entry("cache-redis redis_json_get", Mode.READ_ONLY),
+        Map.entry("cache-redis redis_search_info", Mode.READ_ONLY),
+        Map.entry("cache-redis redis_search", Mode.READ_ONLY),
+        Map.entry("cache-redis redis_stream_groups", Mode.READ_ONLY),
+        Map.entry("cache-redis redis_stream_pending", Mode.READ_ONLY),
+        Map.entry("cache-redis redis_rename", Mode.APPROVAL),
         Map.entry("cache-redis redis_get", Mode.READ_ONLY), Map.entry("cache-redis redis_scan", Mode.READ_ONLY),
+        Map.entry("cache-redis redis_info", Mode.READ_ONLY),
         Map.entry("cache-redis redis_set", Mode.APPROVAL), Map.entry("cache-redis redis_hset", Mode.APPROVAL),
         Map.entry("cache-redis redis_lpush", Mode.APPROVAL), Map.entry("cache-redis redis_rpush", Mode.APPROVAL),
         Map.entry("cache-redis redis_sadd", Mode.APPROVAL), Map.entry("cache-redis redis_zadd", Mode.APPROVAL),
+        Map.entry("cache-redis redis_del", Mode.APPROVAL), Map.entry("cache-redis redis_expire", Mode.APPROVAL),
+        Map.entry("cache-redis redis_hdel", Mode.APPROVAL), Map.entry("cache-redis redis_srem", Mode.APPROVAL),
+        Map.entry("cache-redis redis_zrem", Mode.APPROVAL), Map.entry("cache-redis redis_lpop", Mode.APPROVAL),
+        Map.entry("cache-redis redis_rpop", Mode.APPROVAL), Map.entry("cache-redis redis_incrby", Mode.APPROVAL),
+        Map.entry("cache-redis redis_publish", Mode.APPROVAL), Map.entry("cache-redis redis_xadd", Mode.APPROVAL),
+        Map.entry("dev-vm ssh_host_status", Mode.READ_ONLY),
+        Map.entry("dev-vm ssh_systemd_status", Mode.READ_ONLY),
+        Map.entry("dev-vm ssh_systemd_journal", Mode.APPROVAL),
+        Map.entry("dev-vm ssh_systemd_restart", Mode.APPROVAL),
         Map.entry("dev-vm ssh_run", Mode.READ_ONLY), Map.entry("dev-vm ssh_exec", Mode.APPROVAL),
+        Map.entry("dev-vm ssh_docker_ps", Mode.READ_ONLY), Map.entry("dev-vm ssh_docker_logs", Mode.READ_ONLY),
+        Map.entry("dev-vm ssh_docker_inspect", Mode.READ_ONLY), Map.entry("dev-vm ssh_docker_action", Mode.APPROVAL),
+        Map.entry("dev-vm ssh_list_dir", Mode.READ_ONLY), Map.entry("dev-vm ssh_read_file", Mode.APPROVAL),
+        Map.entry("dev-vm ssh_write_file", Mode.APPROVAL),
+        Map.entry("app-logs logs_context", Mode.READ_ONLY),
+        Map.entry("app-logs logs_patterns", Mode.READ_ONLY),
         Map.entry("app-logs logs_search", Mode.READ_ONLY), Map.entry("app-logs logs_tail", Mode.READ_ONLY),
+        Map.entry("app-logs logs_fields", Mode.READ_ONLY), Map.entry("app-logs logs_field_values", Mode.READ_ONLY),
+        Map.entry("dev-cluster k8s_api_resources", Mode.READ_ONLY),
+        Map.entry("dev-cluster k8s_patch", Mode.APPROVAL),
+        Map.entry("dev-cluster k8s_job_from_cronjob", Mode.APPROVAL),
         Map.entry("dev-cluster k8s_get", Mode.READ_ONLY), Map.entry("dev-cluster k8s_logs", Mode.READ_ONLY),
         Map.entry("dev-cluster k8s_rollout_restart", Mode.APPROVAL),
         Map.entry("dev-cluster k8s_apply", Mode.APPROVAL),
+        Map.entry("dev-cluster k8s_top", Mode.READ_ONLY), Map.entry("dev-cluster k8s_rollout_history", Mode.READ_ONLY),
+        Map.entry("dev-cluster k8s_rollout_undo", Mode.APPROVAL), Map.entry("dev-cluster k8s_scale", Mode.APPROVAL),
+        Map.entry("dev-cluster k8s_delete", Mode.APPROVAL), Map.entry("dev-cluster k8s_exec", Mode.APPROVAL),
         Map.entry("aws-stage aws_describe", Mode.READ_ONLY), Map.entry("aws-stage aws_metrics", Mode.READ_ONLY),
         Map.entry("aws-stage aws_api_read", Mode.READ_ONLY), Map.entry("aws-stage aws_api_change", Mode.APPROVAL),
+        Map.entry("aws-stage aws_lambda_invoke", Mode.APPROVAL),
         Map.entry("billing-api http_get", Mode.OFF), Map.entry("billing-api http_request", Mode.APPROVAL)));
     assertThat(jdbc.queryForObject("select count(*) from setup_change where what = 'mode' and endpoint_slug = 'dev' "
         + "and subject = 'http_get on billing-api, endpoint dev'", Integer.class)).isEqualTo(1);
@@ -261,6 +306,11 @@ class DemoWorldIT {
     assertThat(mode(s, "sql_execute", "prod-replica")).isEqualTo(Mode.APPROVAL);
     assertThat(mode(s, "ssh_run", "prod-vm")).isEqualTo(Mode.READ_ONLY);
     assertThat(mode(s, "ssh_exec", "prod-vm")).isEqualTo(Mode.APPROVAL);
+    assertThat(mode(s, "ssh_docker_ps", "prod-vm")).isEqualTo(Mode.READ_ONLY);
+    assertThat(mode(s, "ssh_list_dir", "prod-vm")).isEqualTo(Mode.READ_ONLY);
+    assertThat(mode(s, "ssh_read_file", "prod-vm")).as("file contents wait for a person").isEqualTo(Mode.APPROVAL);
+    assertThat(mode(s, "ssh_docker_action", "prod-vm")).isEqualTo(Mode.APPROVAL);
+    assertThat(mode(s, "ssh_write_file", "prod-vm")).isEqualTo(Mode.APPROVAL);
     assertThat(wiring.preview("incident-prod", "dev-db").refusal()).isEqualTo("incident-prod accepts prod "
         + "connections only");
     assertThat(wiring.preview("dev", "prod-replica").refusal()).contains("goes only on a prod endpoint");
@@ -392,8 +442,8 @@ class DemoWorldIT {
 
     EndpointService.Summary dev = endpoints.get("dev");
     assertThat(dev.connections()).isEqualTo(7);
-    assertThat(dev.tools()).as("dev-db's 3 read only and 1 approval are gone").isEqualTo(
-        new EndpointService.ToolCounts(14, 13, 1));
+    assertThat(dev.tools()).as("dev-db's 8 read only and 2 approval are gone").isEqualTo(
+        new EndpointService.ToolCounts(37, 44, 1));
     assertThat(endpoints.get("sql-mix").connections()).isEqualTo(1);
   }
 

@@ -58,6 +58,16 @@ final class SshExec {
 
   static Result run(ClientSession session, String wire, Duration budget, long maxOut, long maxErr, ExecContext ctx)
       throws ConnectorException, ChannelRefused {
+    return run(session, wire, budget, maxOut, maxErr, ctx, null);
+  }
+
+  /**
+   * @param stdin what the command reads on stdin, then EOF ({@code ssh_write_file}'s content); {@code null}: EOF at
+   *              once. It is written while the command runs, so a command that stops reading early doesn't block the
+   *              call: its deadline still applies.
+   */
+  static Result run(ClientSession session, String wire, Duration budget, long maxOut, long maxErr, ExecContext ctx,
+      byte[] stdin) throws ConnectorException, ChannelRefused {
     long t0 = System.nanoTime();
     AtomicReference<String> reason = new AtomicReference<>();
     ChannelExec ch;
@@ -88,12 +98,28 @@ final class SshExec {
         cancelled.set(true);
         signal(ch, "TERM");
       });
-      try {
-        ch.getInvertedIn().close(); // EOF on stdin
-      } catch (IOException ignored) {
-        // The command ended already.
+      Thread writer = null;
+      if (stdin == null) {
+        try {
+          ch.getInvertedIn().close(); // EOF on stdin
+        } catch (IOException ignored) {
+          // The command ended already.
+        }
+      } else {
+        OutputStream in = ch.getInvertedIn();
+        writer = Thread.ofVirtual().name("ssh-stdin").start(() -> {
+          try (in) {
+            in.write(stdin);
+            in.flush();
+          } catch (IOException ignored) {
+            // The command closed its stdin or ended: its exit status says what happened.
+          }
+        });
       }
       boolean timedOut = !waitClosed(ch, budget, ctx);
+      if (writer != null) {
+        writer.interrupt();
+      }
       if (timedOut) {
         reason.compareAndSet(null, "timeout");
         if (!cancelled.get()) {

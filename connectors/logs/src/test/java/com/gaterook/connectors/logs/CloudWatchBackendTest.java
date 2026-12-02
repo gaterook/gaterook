@@ -84,6 +84,26 @@ class CloudWatchBackendTest {
   }
 
   @Test
+  void patternsExecuteAFixedInsightsQueryInExactlyOneAuthorizedGroup() throws Exception {
+    answers.put("StartQuery", b -> json("{\"queryId\":\"p\"}"));
+    answers.put("GetQueryResults", b -> json("""
+        {"status":"Complete","results":[[{"field":"@pattern","value":"payment <*> failed"},
+        {"field":"@sampleCount","value":"11"}]]}
+        """));
+    var cfg = Configs.cloudWatch(true);
+    var request = Configs.call("logs_patterns", "{\"source\":\"/aws/ecs/api\"}");
+    ToolResult result = OutputSchema.of(connector.manifest(), "logs_patterns",
+        connector.execute(request, cfg, secrets, TestCtx.of()));
+    assertThat(result.structuredContent().at("/patterns/0/count").asInt()).isEqualTo(11);
+    JsonNode start = TestCtx.JSON.readTree(find("StartQuery").getBody().utf8());
+    assertThat(start.path("logGroupNames").toString()).isEqualTo("[\"/aws/ecs/api\"]");
+    assertThat(start.path("queryString").asString()).endsWith("| pattern @message");
+    var outside = Configs.call("logs_patterns", "{\"source\":\"/aws/ecs/other\"}");
+    assertThat(connector.classify(outside, cfg, Configs.policy(Env.DEV, TestCtx.dev())).ruleId())
+        .endsWith("source_not_allowed");
+  }
+
+  @Test
   void logsInsightsRunsTheQueryAsShownOverTheConnectionsGroups() throws Exception {
     answers.put("StartQuery", b -> json("{\"queryId\":\"q-1\"}"));
     int[] polls = {0};

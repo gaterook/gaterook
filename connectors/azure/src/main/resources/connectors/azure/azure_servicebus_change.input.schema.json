@@ -54,6 +54,11 @@
       "maximum": 200,
       "default": 100,
       "description": "How many dead-lettered messages to look through for them"
+    },
+    "note": {
+      "type": "string",
+      "maxLength": 500,
+      "description": "Why you need this change. Shown to the approver as unverified."
     }
   }
 }

@@ -472,6 +472,14 @@ class McpAuditIT {
             + "tool_name, decision, prev_sha256, row_sha256) values (?, ?, 'received', ?, ?, 'dev', 'sql_query', "
             + "'allowed', ?, ?)", id++, "tc_old" + at, at, at / 3_600_000, "0".repeat(64), "0".repeat(64));
       }
+      // Approvals as old: an ended one keeps the exact arguments and goes with the calls, a pending one stays.
+      for (String status : new String[] {"completed", "pending"}) {
+        core.jdbc().update("insert into approval (id, call_id, endpoint_slug, tool, tool_key, env, principal_kind, "
+            + "principal_id, call_canonical, digest, action, action_sha256, rule_id, comment_policy, status, "
+            + "expires_at, created_at, version) values (?, ?, 'dev', 'sql_execute', 'sql_execute', 'dev', "
+            + "'LOCAL_TOKEN', 'p', '{}', ?, '{}', ?, 'r', 'optional', ?, ?, ?, 0)", "ap_old_" + status,
+            "tc_ap_" + status, "0".repeat(64), "0".repeat(64), status, old, old);
+      }
       // Younger than a year: not even SQL deletes it.
       Long young = core.jdbc().queryForObject("select max(id) from tool_call", Long.class);
       assertThatThrownBy(() -> core.jdbc().update("delete from tool_call where id = ?", young))
@@ -494,6 +502,8 @@ class McpAuditIT {
       settings.put(AuditRetentionJob.SETTING, JsonNodeFactory.instance.objectNode().put("retentionYears", 1), null);
       AuditRetentionJob.Run run = job.run();
       assertThat(run.toolCalls()).isEqualTo(1);
+      assertThat(core.jdbc().queryForList("select id from approval where id like 'ap_old_%'", String.class))
+          .containsExactly("ap_old_pending");
       assertThat(core.jdbc().queryForList("select call_id from tool_call where call_id like 'tc_old%'", String.class))
           .containsExactly("tc_old" + old);
       // Paused, it still holds it back (K5: "removed only after every export destination has received them"); gone,

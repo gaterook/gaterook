@@ -1,7 +1,7 @@
 import { ChangeDetectionStrategy, Component, booleanAttribute, computed, input, numberAttribute } from '@angular/core';
 import { NgTemplateOutlet } from '@angular/common';
 import { RouterLink } from '@angular/router';
-import { EndpointDetail } from '../../../core/api/endpoints.api';
+import { EndpointDetail, ToolCounts, toolTotal } from '../../../core/api/endpoints.api';
 import { SetupNode, SetupNodeId } from '../../../core/api/overview.api';
 import { Env } from '../../../core/api/types';
 import { GwCopy } from '../../copy';
@@ -85,7 +85,7 @@ export interface WiringConnection {
 export interface SetupWiring {
   readonly slug: string;
   readonly url: string;
-  readonly tools: { readonly read: number; readonly approval: number; readonly off: number; readonly bypass?: number };
+  readonly tools: ToolCounts;
   readonly tokens: number;
   readonly oauth: boolean;
   /** "dev rules · mutations need approval". */
@@ -147,8 +147,7 @@ export class GwSetupWiring {
   protected readonly connectorIcon = connectorIcon;
 
   protected readonly toolCount = computed(() => {
-    const t = this.wiring().tools;
-    return t.read + t.approval + t.off + (t.bypass ?? 0);
+    return toolTotal(this.wiring().tools);
   });
   /** "22 tools · 8 connections · 1 token": counts with the right number of the noun (live data has ones). */
   protected readonly counts = computed(() => {

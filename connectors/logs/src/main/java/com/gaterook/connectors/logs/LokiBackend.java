@@ -323,7 +323,90 @@ final class LokiBackend implements Backend {
     return out;
   }
 
+  // ── Discovery ───────────────────────────────────────────────────────────────────────────────────────────────
+
+  /**
+   * The label names of the tenant's streams in the range ({@code /loki/api/v1/labels}), of the streams a selector
+   * matches when the call has one. The tenant is the connection's: an agent can't name another.
+   */
+  @Override
+  public Discovered fields(Discovery d) throws ConnectorException {
+    Http.Response r = get(s.base() + "/loki/api/v1/labels?" + window(d));
+    if (!r.ok()) {
+      throw error(r, "reading label names");
+    }
+    List<Discovered.Item> items = new ArrayList<>();
+    for (String name : strings(parse(r).path("data"))) {
+      items.add(Discovered.Item.of(name, "label"));
+    }
+    return Discovered.of(items, false, true, Page.Stats.requests(1), List.of("Loki lists the labels of its index, "
+        + "for streams with entries in or near the range; structured metadata and parsed fields aren't among them."));
+  }
+
+  /**
+   * The values of one label in the range ({@code /loki/api/v1/label/<name>/values}): the name is a label name
+   * ({@link LogQl#label}), so it goes into the path as it is. Loki doesn't count them: they come in its order.
+   */
+  @Override
+  public Discovered values(Discovery d) throws ConnectorException {
+    Http.Response r = get(s.base() + "/loki/api/v1/label/" + LogQl.label(d.field()) + "/values?" + window(d));
+    if (!r.ok()) {
+      throw error(r, "reading label values");
+    }
+    List<Discovered.Item> items = new ArrayList<>();
+    for (String value : strings(parse(r).path("data"))) {
+      items.add(Discovered.Item.of(value, "value"));
+    }
+    return Discovered.of(items, false, true, Page.Stats.requests(1), List.of("Loki doesn't count label values: "
+        + "they are in name order, not by frequency, from its index for streams with entries in or near the range."));
+  }
+
+  /** {@code start} and {@code end} in nanoseconds and the call's stream selector, as query parameters. */
+  private static String window(Discovery d) {
+    return "start=" + Search.nanos(d.from()) + "&end=" + Search.nanos(d.to())
+        + (d.selector() == null ? "" : "&query=" + enc(d.selector()));
+  }
+
+  private static List<String> strings(JsonNode data) {
+    List<String> out = new ArrayList<>();
+    for (JsonNode n : data) {
+      if (n.isString()) {
+        out.add(n.asString());
+      }
+    }
+    return out;
+  }
+
   // ── HTTP ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+  LogPatterns.Groups patterns(String selector, long from, long to) throws ConnectorException {
+    Http.Response response = get(s.base() + "/loki/api/v1/patterns?query=" + enc(selector) + "&start=" + from
+        + "&end=" + Math.addExact(to, 1));
+    if (!response.ok()) {
+      throw error(response, "reading patterns (enable the Loki pattern ingester for this tenant)");
+    }
+    JsonNode data = parse(response).path("data");
+    if (!data.isArray()) {
+      throw ConnectorException.resourceError("Loki returned an invalid pattern response.", null);
+    }
+    List<LogPatterns.Row> rows = new ArrayList<>();
+    for (JsonNode row : data) {
+      String pattern = row.path("pattern").asString(null);
+      if (pattern == null || !row.path("samples").isArray()) {
+        throw ConnectorException.resourceError("Loki returned a pattern without a template or counts.", null);
+      }
+      long count = 0;
+      for (JsonNode sample : row.path("samples")) {
+        long n = sample.path(1).asLong(-1);
+        if (n < 0 || count > Long.MAX_VALUE - n) {
+          throw ConnectorException.resourceError("Loki returned an invalid pattern count.", null);
+        }
+        count += n;
+      }
+      rows.add(new LogPatterns.Row(pattern, count));
+    }
+    return new LogPatterns.Groups("loki-patterns", rows, null, null);
+  }
 
   private Http.Response get(String url) throws ConnectorException {
     return Http.send(client(), request(url).GET(), call.ctx(), "Loki");
@@ -348,7 +431,7 @@ final class LokiBackend implements Backend {
   }
 
   private HttpClient client() throws ConnectorException {
-    return call.clients().http(call.cfg(), s.caCertificate());
+    return call.clients().http(call.cfg(), s.caCertificate(), call.proxy(s.base()));
   }
 
   private static JsonNode parse(Http.Response r) throws ConnectorException {

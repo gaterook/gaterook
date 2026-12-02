@@ -1,5 +1,6 @@
 package com.gaterook.connectors.aws;
 
+import com.gaterook.connectors.support.SecretKeyNames;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -24,8 +25,8 @@ import tools.jackson.databind.node.ObjectNode;
  *   <li>{@code HeaderValue} of custom headers ({@code OriginCustomHeaders} of CloudFront: the origin's shared
  *       secret), and {@code RepositoryCredentials};</li>
  *   <li>everywhere, a text value whose key names a secret ({@code password, passwd, secret, token, private_key,
- *       credential, connection_string, user_data, auth_string}: ElastiCache {@code AuthToken}, RDS
- *       {@code MasterUserPassword}).</li>
+ *       credential, connection_string, user_data, auth_string}, or a key name of {@link SecretKeyNames}: ElastiCache
+ *       {@code AuthToken}, RDS {@code MasterUserPassword}).</li>
  * </ul>
  * References to secrets ({@code Secrets[*].ValueFrom}, {@code ...SecretArn}) carry ARNs only and stay readable,
  * except where the key itself names a secret value.
@@ -120,7 +121,7 @@ final class Redactor {
   }
 
   static boolean sensitiveKey(String key) {
-    return SENSITIVE_KEY.matcher(key).matches() && !NOT_A_VALUE.matcher(key).matches();
+    return (SENSITIVE_KEY.matcher(key).matches() || SecretKeyNames.matches(key)) && !NOT_A_VALUE.matcher(key).matches();
   }
 
   /** {@code [{Name|Key, Value}]}: every {@code Value} (any spelling) that holds something goes. */

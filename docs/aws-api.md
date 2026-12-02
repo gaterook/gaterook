@@ -1,11 +1,12 @@
 # Call any AWS API through GateRook
 
-Use the AWS connector's generic API tools when the curated tools (`aws_describe`, `aws_metrics`, `logs_search`) don't cover what an investigation or a fix needs: ECS deployments and tasks, Lambda state and aliases, load balancer target health, CloudFormation stack events, CloudTrail events, Cost Explorer, Auto Scaling activities, and the rest of the AWS APIs. Calls use the connection's AWS credentials and GateRook's shared [execution controls and audit protection](security.md).
+Use the AWS connector's generic API tools when the curated tools (`aws_describe`, `aws_metrics`, `logs_search`) don't cover what an investigation or a fix needs: ECS deployments and tasks, Lambda state and aliases, load balancer target health, CloudFormation stack events, CloudTrail events, Cost Explorer, Auto Scaling activities, and the rest of the AWS APIs. To run a Lambda function, which the API tools refuse, use `aws_lambda_invoke` ([Invoke a Lambda function](#invoke-a-lambda-function)). Calls use the connection's AWS credentials and GateRook's shared [execution controls and audit protection](security.md).
 
 | Tool | What it does | Default mode |
 | --- | --- | --- |
 | `aws_api_read` | Calls an operation that only reads: the service model marks it read-only, or its name starts with `Describe`, `List`, `Get`, `BatchGet`, `Search` or `Lookup`, or it is a known read such as `iam` `SimulatePrincipalPolicy` or `cloudformation` `ValidateTemplate`. | **Read only** |
 | `aws_api_change` | Calls an operation that changes something: update, scale, restart, deploy, tag, delete, and SQS receives, which change the messages they return. A person approves the exact HTTP request first. | **Approval** (every environment) |
+| `aws_lambda_invoke` | Runs one version of a Lambda function once with a payload and returns its answer and, when asked, its log tail. A person approves the exact invocation, with the version and code it pins. | **Approval** (every environment) |
 
 Newly introduced tools on existing endpoint attachments require explicit enablement. Reconnect the AI client after changing endpoint tool permissions.
 
@@ -81,15 +82,63 @@ An answer holds the operation's output in `result`, under the model's member nam
 
 - DynamoDB items and streams: use the DynamoDB connector's tools.
 - CloudWatch Logs events and queries: use `logs_search`.
-- Kinesis records, Lambda invoke, Bedrock and SageMaker runtimes, Athena, Redshift Data, RDS Data and Timestream queries, and AppConfig configuration data.
+- Lambda invocations: use `aws_lambda_invoke` (`Event` replaces the deprecated `InvokeAsync`). Streaming invokes aren't supported.
+- Kinesis records, Bedrock and SageMaker runtimes, Athena, Redshift Data, RDS Data and Timestream queries, and AppConfig configuration data.
 
 **Masking.** Answers are masked before they reach the client: every value the service model marks sensitive, user data, presigned URLs, API Gateway key values, the bodies and attribute values of received SQS messages, environment variables and keys that name secrets. GateRook's masker then applies to the answer as to any other. Page markers stay readable.
 
 **Limits.** Calls count against a share of 300 requests a minute for each service, account and region (100 for CloudTrail, 30 for Cost Explorer). Answers are read up to 8 MiB; a page of a list that is larger than the call's size limit is cut at a whole item and continues with `nextCursor`.
 
+## Invoke a Lambda function
+
+`aws_lambda_invoke` runs a Lambda function once, after a person approves the exact invocation. The AWS API tools refuse Lambda's `Invoke` as data plane, so this is the way to run a function through GateRook.
+
+```json
+{
+  "connection": "aws-stage",
+  "function": "orders",
+  "qualifier": "live",
+  "payload": {"orderId": 42},
+  "logTail": true,
+  "note": "Check that order 42 goes through after the fix"
+}
+```
+
+- `function`: the function's name (`orders`), a partial ARN (`412398765012:function:orders`) or its ARN. A version or alias may follow after a colon (`orders:live`). A function in another account than the connection's is refused, and the region of an ARN must be one of the connection's regions that the environment allows. Function URLs aren't called.
+- `qualifier`: a version number or an alias. Without one, `$LATEST` runs.
+- `payload`: the event the function gets, any JSON value, at most 256 KB and the call's request size; `{}` when left out.
+- `invocationType`: `RequestResponse`, the default, waits for the function's answer; `Event` queues the invocation and returns at once.
+- `logTail`: with `RequestResponse`, also return the last 4 KB of the function's log.
+- `region`: the region of a function ARN, else the connection's first region.
+- `note`: why the agent asks, shown to the approver as unverified. It never enters the request.
+
+**What the approver sees.** Before anyone is asked, GateRook reads the function with `GetFunctionConfiguration` and the qualifier asked for. A function that isn't `Active`, or whose last update failed or is still in progress, is refused without an approval. The approval shows:
+
+- the function's ARN and the version that runs: for an alias, the version it points to now;
+- its runtime or package type, handler, last modification, code SHA-256, timeout, memory and state;
+- the exact `Invoke` request: the method, the URL with that version, and the `Content-Type`, `X-Amz-Invocation-Type` and `X-Amz-Log-Type` headers;
+- the payload as the agent wrote it, indented and marked as unverified, with its size and SHA-256. Up to 16,384 characters of the indented payload are shown, and the whole payload runs. Invisible characters such as bidi controls and zero-width characters are written as `\uXXXX` escapes, on the wire too, which a JSON reader decodes to the same text.
+
+**What runs is what was approved.** The approval pins the function's ARN, the version and the version's code SHA-256. When it runs, GateRook checks the call against the approved request and the payload against the SHA-256 shown. It then reads the function again with the same qualifier and stops if the alias now points to another version, the code changed, or the function is no longer `Active`. Otherwise it sends exactly one `Invoke` of the pinned version, never of the alias, whose routing may have changed since. `$LATEST` changes with every deploy: GateRook compares its code SHA-256 right before the invocation, but code deployed in that instant would still run. Publish a version to pin the code exactly.
+
+**Nothing is retried.** A throttled or refused invocation comes back as an error with AWS's message: throttling, a missing function or version, a payload Lambda finds too large, or a KMS, network or file-system error that stopped the function before it started. If the request may have reached Lambda and the answer is lost (the connection drops, the call's time runs out, or Lambda fails with a server error), the outcome is unknown: the function may have run, and may still be running. Check its logs, for example with `logs_search`, before invoking it again. A function that runs longer than the call's time limit keeps running after GateRook stops waiting. For an `Event` invocation, Lambda itself retries a failed run, up to twice by the function's asynchronous settings.
+
+**The answer.** The result holds the status code, the version Lambda ran, `functionError` (`Handled` or `Unhandled`) with the function's error payload as data, the response payload (JSON when it parses, otherwise text) and, when asked, the decoded log tail. An `Event` invocation returns 202 and says that the function runs on its own. The payload and the log are what the function wrote, so treat them as data: values under keys that name secrets are masked, GateRook's masker then applies as to any answer, and the text is cut to the call's size limit with a marker. GateRook's logs never hold them; as for any answer, Activity keeps the start of the masked result.
+
+**AWS enforces it too.** With a role and the generated session policy, each request assumes the role with a session policy of its own:
+
+- the read allows only `lambda:GetFunctionConfiguration` on the function as asked, with its qualifier;
+- the invocation allows only `lambda:InvokeFunction` on the ARN of the pinned version, or on the unqualified function for `$LATEST`.
+
+Both keep the explicit Deny of secret values and data reads. The function itself runs with its own execution role, which the session doesn't limit: it may change anything that role can reach. Without a role, the credentials' own permissions apply, and the approval says so.
+
+**The Cloud policy** applies as to `aws_api_change`: Lambda (`lambda`) must be an allowed service, and the region an allowed one. With resource masks, the connection needs the generated session policy, and both the function as asked and the version that runs must be inside the masks. A mask that ends in `*`, such as `arn:aws:lambda:eu-central-1:*:function:stage-*`, covers a function's versions and aliases. The reads and the invocation count against Lambda's share of the 300 requests a minute described under **Limits**.
+
+**Not supported:** response streaming (`InvokeWithResponseStream`), the deprecated `InvokeAsync`, `DryRun` invocations, client context, and function URLs.
+
 ## Permissions
 
-The connection's identity needs the IAM permissions of the operations it calls; GateRook doesn't widen them. Keep investigation connections on read-only roles, for example with the `ReadOnlyAccess` or `ViewOnlyAccess` managed policy. Grant write permissions only to the role of a connection whose endpoints keep `aws_api_change` in **Approval**.
+The connection's identity needs the IAM permissions of the operations it calls; GateRook doesn't widen them. Keep investigation connections on read-only roles, for example with the `ReadOnlyAccess` or `ViewOnlyAccess` managed policy. Grant write permissions only to the role of a connection whose endpoints keep `aws_api_change` in **Approval**. `aws_lambda_invoke` needs `lambda:GetFunctionConfiguration` and `lambda:InvokeFunction` on the functions it runs: grant `lambda:InvokeFunction` only where the endpoints keep the tool in **Approval**.
 
 ## Service models
 

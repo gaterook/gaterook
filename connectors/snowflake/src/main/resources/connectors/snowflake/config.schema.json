@@ -3,7 +3,7 @@
   "title": "Snowflake",
   "type": "object",
   "x-card": {
-    "description": "Read queries, schemas and tables. Changes wait for approval."
+    "description": "Databases, schemas, tables, query plans and read queries. Changes wait for approval."
   },
   "additionalProperties": false,
   "required": [

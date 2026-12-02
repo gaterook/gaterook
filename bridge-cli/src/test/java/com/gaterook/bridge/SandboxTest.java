@@ -477,6 +477,154 @@ class SandboxTest {
     return new Sandbox.Closed(home, gateway, Sandbox.DENIED.stream().map(home::resolve).toList());
   }
 
+  /**
+   * The configs of every client GateRook connects are closed, VS Code's among them (it holds the editor's sign-in to
+   * an endpoint, and its MCP configuration whatever token a person wrote there), and so is a folder of the home that
+   * the person keeps elsewhere: the core says where {@code CODEX_HOME} and {@code XDG_CONFIG_HOME} put them.
+   */
+  @Test
+  @DisabledOnOs(OS.WINDOWS)
+  void theClientsConfigsAreClosedAlsoWhereThePersonKeepsThem() throws Exception {
+    assertThat(Sandbox.DENIED).contains("Library/Application Support/Code", ".config/Code", ".codex", ".cursor",
+        ".gemini", "Library/Application Support/Claude", ".config/Claude");
+    Sandbox.Request r = Sandbox.parse(List.of("--moved", ".codex", "/data/codex", "--rw", "/w", "--moved", ".config",
+        "/data/config", "--", "node"));
+    assertThat(r.moved()).containsExactly(Map.entry(".codex", "/data/codex"), Map.entry(".config", "/data/config"));
+    assertThat(Sandbox.parse(List.of("--", "node")).moved()).isEmpty();
+    for (List<String> bad : List.of(List.of("--moved"), List.of("--moved", ".codex"),
+        List.of("--moved", ".codex", "relative/codex"), List.of("--moved", "/abs", "/data"),
+        List.of("--moved", "../up", "/data"), List.of("--moved", "", "/data"))) {
+      List<String> args = new java.util.ArrayList<>(bad);
+      args.addAll(List.of("--", "node"));
+      assertThatThrownBy(() -> Sandbox.parse(args)).as(String.valueOf(bad))
+          .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    // A denied path that is the folder lies at the new place, one in the folder lies in it; nothing else moves.
+    List<Path> moved = Sandbox.Closed.moved(r.moved());
+    assertThat(moved).contains(Path.of("/data/codex"), Path.of("/data/config/Code"), Path.of("/data/config/Claude"),
+        Path.of("/data/config/Cursor"), Path.of("/data/config/gh"), Path.of("/data/config/git/credentials"))
+        .doesNotContain(Path.of("/data/config"), Path.of("/data"));
+    assertThat(moved).hasSize(1 + (int) Sandbox.DENIED.stream().filter(p -> p.startsWith(".config/")).count());
+    assertThat(Sandbox.Closed.moved(Map.of(".nothing-denied", "/data/x"))).isEmpty();
+
+    Path home = Files.createDirectories(dir.resolve("home"));
+    Path gateway = Files.createDirectories(home.resolve(".gaterook"));
+    List<Path> credentials = new java.util.ArrayList<>(closed(home, gateway).credentials());
+    credentials.addAll(moved);
+    Sandbox.Closed closed = new Sandbox.Closed(home, gateway, credentials);
+    // No grant opens them, as none opens their usual places.
+    assertThat(closed.refusal(Path.of("/data/codex/sessions"), true))
+        .isEqualTo("/data/codex/sessions is in /data/codex");
+    assertThat(closed.refusal(Path.of("/data"), false)).contains("holds /data/codex");
+    assertThat(closed.refusal(Path.of("/data/config/tool"), false)).isNull();
+    String profile = Sandbox.macProfile(closed, List.of(), Set.of(), null);
+    String denied = profile.substring(profile.indexOf("(deny file-read* file-write*\n"),
+        profile.indexOf(")\n(deny lsopen"));
+    assertThat(denied).contains("  (subpath \"/data/codex\")\n", "  (subpath \"/data/config/Code\")\n",
+        "  (subpath \"/data/config/gh\")\n", "  (subpath \"" + home.resolve(".codex") + "\")\n",
+        "  (subpath \"" + home.resolve("Library/Application Support/Code") + "\")\n",
+        "  (subpath \"" + home.resolve(".config/Code") + "\")\n").doesNotContain("(subpath \"/data/config\")");
+    // What the command line says reaches the profile the bridge starts with.
+    assertThat(Sandbox.Closed.of(Map.of("GW_HOME", gateway.toString()), r.moved()).credentials())
+        .contains(Path.of("/data/codex"), Path.of("/data/config/Code"));
+  }
+
+  /**
+   * macOS, the real profile: a file of the person's Codex folder kept elsewhere ({@code CODEX_HOME}), which the core
+   * names with {@code --moved}, can't be read; without that the bridge couldn't know the folder, and it was read.
+   */
+  @Test
+  void onMacOsAClientsConfigKeptElsewhereIsClosedOnceTheCoreSaysWhere() throws Exception {
+    assumeTrue(System.getProperty("os.name").startsWith("Mac") && Files.isExecutable(Path.of("/usr/bin/sandbox-exec")),
+        "macOS with sandbox-exec");
+    Path real = dir.toRealPath();
+    Path gateway = Files.createDirectories(real.resolve("gateway-home"));
+    Path work = Files.createDirectories(gateway.resolve("mcp/server"));
+    Path codex = Files.createDirectories(real.resolve("kept/codex"));
+    Files.writeString(codex.resolve("config.toml"), "the entry that names the grant");
+    Path config = Files.createDirectories(real.resolve("kept/config"));
+    Files.writeString(Files.createDirectories(config.resolve("Code/User")).resolve("mcp.json"), "the editor's servers");
+    Files.writeString(Files.createDirectories(config.resolve("some-tool")).resolve("settings"), "not a credential");
+    String script = "cat \"" + codex.resolve("config.toml") + "\" 2>/dev/null || echo denied-codex; "
+        + "cat \"" + config.resolve("Code/User/mcp.json") + "\" 2>/dev/null || echo denied-code; "
+        + "ls \"" + codex + "\" >/dev/null 2>&1 || echo denied-list; "
+        + "cat \"" + config.resolve("some-tool/settings") + "\"; echo; "
+        + "echo y > \"" + work.resolve("own") + "\" && echo wrote-work";
+    Map<String, String> env = Map.of("GW_HOME", gateway.toString());
+
+    BridgeProcess.Result closed = BridgeProcess.run(List.of("sandbox-exec", "--rw", work.toString(), "--moved",
+        ".codex", codex.toString(), "--moved", ".config", config.toString(), "--", "/bin/sh", "-c", script), env, "",
+        Duration.ofSeconds(30));
+    assertThat(closed.code()).as(closed.err()).isZero();
+    assertThat(closed.out()).as(closed.err()).contains("denied-codex").contains("denied-code").contains("denied-list")
+        .contains("not a credential").contains("wrote-work").doesNotContain("the entry that names the grant")
+        .doesNotContain("the editor's servers");
+
+    BridgeProcess.Result unaware = BridgeProcess.run(List.of("sandbox-exec", "--rw", work.toString(), "--", "/bin/sh",
+        "-c", script), env, "", Duration.ofSeconds(30));
+    assertThat(unaware.out()).as("without --moved the bridge has no way to know the folder").contains(
+        "the entry that names the grant");
+  }
+
+  /**
+   * macOS, the real profile, with the child's home in a folder of the test: VS Code's own folder is closed like the
+   * other clients', while a folder beside it that isn't a client's or a credential's stays readable.
+   */
+  @Test
+  void onMacOsTheEditorsFolderIsClosedLikeTheOtherClients() throws Exception {
+    assumeTrue(System.getProperty("os.name").startsWith("Mac") && Files.isExecutable(Path.of("/usr/bin/sandbox-exec")),
+        "macOS with sandbox-exec");
+    assumeTrue(!BridgeProcess.nativeBinary(), "the child JVM is given another home to find the clients' folders in");
+    Path home = Files.createDirectories(dir.toRealPath().resolve("home"));
+    Path gateway = Files.createDirectories(home.resolve(".gaterook"));
+    Path work = Files.createDirectories(gateway.resolve("mcp/server"));
+    Path support = home.resolve("Library/Application Support");
+    Files.writeString(Files.createDirectories(support.resolve("Code/User")).resolve("mcp.json"),
+        "the editor's servers");
+    Files.writeString(Files.createDirectories(support.resolve("Cursor/User")).resolve("state"), "another editor's");
+    Files.writeString(Files.createDirectories(support.resolve("Notes")).resolve("note"), "not a client's");
+    String script = "cat \"" + support.resolve("Code/User/mcp.json") + "\" 2>/dev/null || echo denied-code; "
+        + "cat \"" + support.resolve("Cursor/User/state") + "\" 2>/dev/null || echo denied-cursor; "
+        + "cat \"" + support.resolve("Notes/note") + "\"";
+
+    BridgeProcess.Result r = BridgeProcess.run(List.of("-Duser.home=" + home), List.of("sandbox-exec", "--rw",
+        work.toString(), "--", "/bin/sh", "-c", script), Map.of("GW_HOME", gateway.toString()), "",
+        Duration.ofSeconds(30));
+
+    assertThat(r.code()).as(r.err()).isZero();
+    assertThat(r.out()).as(r.err()).contains("denied-code").contains("denied-cursor").contains("not a client's")
+        .doesNotContain("the editor's servers").doesNotContain("another editor's");
+  }
+
+  /**
+   * macOS, the real profile: the command reaches no pasteboard. Only the number of bytes {@code pbpaste} prints is
+   * looked at, never what they are; skipped where the clipboard holds no text to tell the difference by.
+   */
+  @Test
+  void onMacOsTheCommandReadsNoClipboard() throws Exception {
+    assumeTrue(System.getProperty("os.name").startsWith("Mac") && Files.isExecutable(Path.of("/usr/bin/sandbox-exec")),
+        "macOS with sandbox-exec");
+    assumeTrue(Files.isExecutable(Path.of("/usr/bin/pbpaste")), "pbpaste");
+    String script = "/usr/bin/pbpaste 2>/dev/null | /usr/bin/wc -c";
+    Process plain = new ProcessBuilder("/bin/sh", "-c", script).redirectErrorStream(true).start();
+    plain.getOutputStream().close();
+    String unconfined = new String(plain.getInputStream().readAllBytes(), StandardCharsets.UTF_8).strip();
+    assumeTrue(plain.waitFor(30, java.util.concurrent.TimeUnit.SECONDS) && unconfined.matches("[1-9][0-9]*"),
+        "the clipboard holds text");
+    Path gateway = Files.createDirectories(dir.resolve("gateway-home"));
+    Path work = Files.createDirectories(gateway.resolve("mcp/server"));
+
+    BridgeProcess.Result r = BridgeProcess.run(List.of("sandbox-exec", "--rw", work.toString(), "--", "/bin/sh", "-c",
+        script), Map.of("GW_HOME", gateway.toString()), "", Duration.ofSeconds(30));
+
+    assertThat(r.code()).as(r.err()).isZero();
+    assertThat(r.out().strip()).as("bytes of the clipboard the command got").isEqualTo("0");
+    assertThat(Sandbox.macProfile(closed(Path.of(System.getProperty("user.home")), gateway), List.of(work.toString()),
+        Set.of(), null)).contains("(deny lsopen appleevent-send user-preference-write)\n"
+            + "(deny mach-lookup (global-name \"com.apple.pasteboard.1\"))\n");
+  }
+
   @Test
   void theCommandReadsAndWritesOnlyWhatItWasGiven() throws Exception {
     assumeTrue(System.getProperty("os.name").startsWith("Linux") && Sandbox.landlockAbi() >= 1,

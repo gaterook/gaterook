@@ -95,6 +95,7 @@ class ApiRulesTest {
       "eks-auth, AssumeRoleForPodIdentity, credential_issuing",
       "deadline, AssumeQueueRoleForUser, credential_issuing",
       // Data plane.
+      "dynamodb, DeleteTable, scope_not_allowed",
       "dynamodb, GetItem, data_plane",
       "dynamodb, Query, data_plane",
       "dynamodb, PutItem, data_plane",
@@ -104,6 +105,9 @@ class ApiRulesTest {
       "lambda, Invoke, data_plane",
       "bedrock-runtime, InvokeModel, data_plane",
       "athena, GetQueryResults, data_plane",
+      "athena, ListQueryExecutions, data_plane",
+      "athena, BatchGetQueryExecution, data_plane",
+      "athena, StopQueryExecution, data_plane",
       "ecr, GetDownloadUrlForLayer, data_plane",
       "geo-places, Geocode, data_plane",
       "bedrock-agentcore-control, GetGateway, ",

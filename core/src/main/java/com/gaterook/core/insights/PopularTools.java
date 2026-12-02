@@ -11,12 +11,15 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.DisposableBean;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.event.EventListener;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 /**
@@ -28,7 +31,7 @@ import org.springframework.stereotype.Component;
  * audit can't be read, no tool counts as called: the endpoint searches them all.
  */
 @Component
-public class PopularTools implements ToolPopularity {
+public class PopularTools implements ToolPopularity, DisposableBean {
 
   private static final Logger log = LoggerFactory.getLogger(PopularTools.class);
 
@@ -36,6 +39,8 @@ public class PopularTools implements ToolPopularity {
   static final Duration KEEP = Duration.ofDays(1);
   /** More than any list shows: the catalog skips the gateway's own tools and those a pin already lists. */
   static final int KEPT = 60;
+  /** How often the endpoints counted a day ago or earlier are counted again. */
+  static final Duration RECOUNT = Duration.ofHours(1);
 
   private record Counted(String endpointId, List<String> tools, Instant at) {}
 
@@ -44,6 +49,12 @@ public class PopularTools implements ToolPopularity {
   private final Clock clock;
   private final Map<String, Counted> bySlug = new ConcurrentHashMap<>();
   private final AtomicLong version = new AtomicLong();
+  /**
+   * The hourly recount: the core's own timer, since the core runs no Spring scheduler ({@code @Scheduled} methods
+   * never run here). Started with the first count.
+   */
+  private ScheduledExecutorService recounter;
+  private Duration recountEvery = RECOUNT;
 
   public PopularTools(AuditQueries audit, ApplicationEventPublisher publisher, Clock clock) {
     this.audit = audit;
@@ -60,8 +71,35 @@ public class PopularTools implements ToolPopularity {
       if (first != null) {
         counted = first;
       }
+      startRecounter();
     }
     return counted.tools();
+  }
+
+  /** For tests: how often stale counts are looked for; before the first count. */
+  synchronized void recountEvery(Duration every) {
+    this.recountEvery = every;
+  }
+
+  private synchronized void startRecounter() {
+    if (recounter == null) {
+      recounter = Executors.newSingleThreadScheduledExecutor(Thread.ofVirtual().name("popular-tools").factory());
+      recounter.scheduleWithFixedDelay(() -> {
+        try {
+          recountStale();
+        } catch (RuntimeException e) {
+          log.warn("The most called tools weren't counted again: {}", e.toString());
+        }
+      }, recountEvery.toMillis(), recountEvery.toMillis(), TimeUnit.MILLISECONDS);
+    }
+  }
+
+  @Override
+  public synchronized void destroy() {
+    if (recounter != null) {
+      recounter.shutdownNow();
+      recounter = null;
+    }
   }
 
   @Override
@@ -70,7 +108,6 @@ public class PopularTools implements ToolPopularity {
   }
 
   /** Every hour: the endpoints counted a day ago or earlier are counted again. */
-  @Scheduled(fixedDelay = 3_600_000, initialDelay = 3_600_000)
   public void recountStale() {
     recount(false);
   }

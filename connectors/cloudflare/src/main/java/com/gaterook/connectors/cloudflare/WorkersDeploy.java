@@ -23,7 +23,7 @@ import tools.jackson.databind.node.ObjectNode;
  */
 final class WorkersDeploy extends Change {
 
-  static final Set<String> ARGS = Set.of("connection", "script", "versions", "message");
+  static final Set<String> ARGS = Set.of("connection", "script", "versions", "message", "note");
 
   record Share(String version, BigDecimal percentage) {}
 
@@ -39,7 +39,8 @@ final class WorkersDeploy extends Change {
 
   static WorkersDeploy parse(ObjectNode args) throws Refusal {
     Args.only(args, CloudflareTools.WORKERS_DEPLOY, ARGS);
-    String script = Args.required(args, "script", Args.SCRIPT, "a Worker name", "Pass the Worker's name.");
+    Args.note(args);
+    String script =Args.required(args, "script", Args.SCRIPT, "a Worker name", "Pass the Worker's name.");
     JsonNode list = args.get("versions");
     if (list == null || !list.isArray() || list.isEmpty() || list.size() > 2) {
       throw Refusal.badInput("versions must list one or two versions.", "One at 100 rolls back or promotes it; two "

@@ -54,8 +54,55 @@ final class KqlQuery {
   /** Operators after which rows are no longer log entries but a table. */
   private static final Pattern AGGREGATE = Pattern.compile("(?i)\\|\\s*(summarize|make-series|top-nested|distinct"
       + "|count|evaluate|render|reduce|top-hitters|facet|getschema)(?![\\w-])");
+  /** A table or column name of Log Analytics: letters, digits and underscores, not starting with a digit. */
+  private static final Pattern ENTITY = Pattern.compile("[A-Za-z_][A-Za-z0-9_]{0,255}");
+  /** A key inside a column of type dynamic: {@code Region} of {@code customDimensions.Region}. */
+  private static final Pattern KEY = Pattern.compile("[A-Za-z0-9_@$-]{1,256}");
 
   private KqlQuery() {}
+
+  /**
+   * A table or column in a query the gateway writes: validated, then bracket-quoted as KQL takes any entity name,
+   * {@code ['AppTraces']}, so that a keyword such as {@code by} or {@code where} stays a name.
+   *
+   * @throws IllegalArgumentException with what such a name may hold
+   */
+  static String entity(String name) {
+    if (name == null || !ENTITY.matcher(name).matches()) {
+      throw new IllegalArgumentException("A Log Analytics table or column name has letters, digits and underscores "
+          + "and doesn't start with a digit, like AppTraces or SeverityLevel.");
+    }
+    return quote(name);
+  }
+
+  /**
+   * A column as an expression, or keys inside a column of type {@code dynamic} written with dots:
+   * {@code customDimensions.Region} becomes {@code ['customDimensions']['Region']}. Every part is validated and
+   * bracket-quoted.
+   *
+   * @throws IllegalArgumentException with what a column and its keys may hold
+   */
+  static String column(String path) {
+    String[] parts = path == null ? new String[0] : path.split("\\.", -1);
+    if (parts.length == 0 || parts.length > 8) {
+      throw new IllegalArgumentException("Name a column, or a dynamic column and up to seven keys inside it, like "
+          + "customDimensions.Region.");
+    }
+    StringBuilder out = new StringBuilder(entity(parts[0]));
+    for (int i = 1; i < parts.length; i++) {
+      if (!KEY.matcher(parts[i]).matches()) {
+        throw new IllegalArgumentException("A key inside a dynamic column has letters, digits and _ @ $ - only, "
+            + "like customDimensions.Region.");
+      }
+      out.append(quote(parts[i]));
+    }
+    return out.toString();
+  }
+
+  /** {@code ['name']}, a backslash and a single quote escaped as in a KQL string literal. */
+  static String quote(String name) {
+    return "['" + name.replace("\\", "\\\\").replace("'", "\\'") + "']";
+  }
 
   /** The first way {@code query} reaches outside its sources, or empty. */
   static Optional<Refused> outside(String query) {

@@ -12,8 +12,11 @@ import java.util.regex.Pattern;
  * — {@code --} and {@code #} line comments, block comments, {@code '…'} strings, {@code "…"} strings (GoogleSQL) or
  * names (PostgreSQL) with doubled quotes or backslash escapes, backtick names, PostgreSQL's dollar quotes ({@code $$…$$},
  * {@code $tag$…$tag$}) — so a semicolon or a keyword inside a string or a comment is neither. A leading statement hint
- * ({@code @{…}}) is skipped. Whatever this can't read with certainty (an open quote, comment or hint, a nested comment)
- * is {@link Kind#UNREADABLE}, and a call refuses it.
+ * ({@code @{…}}) is skipped, up to the brace that closes it outside its quoted values. Whatever this can't read with
+ * certainty is {@link Kind#UNREADABLE}, and a call refuses it: an open quote, comment or hint, a nested comment, and
+ * the two places where the dialects end a quoted token differently, a token that starts with three quotes (GoogleSQL's
+ * triple-quoted string, PostgreSQL's escaped quote) and a backslash right before the token's quote (GoogleSQL's
+ * escape, a plain character for PostgreSQL).
  *
  * <p>This only picks the route. A read runs in a read-only transaction, in which Spanner refuses DML, and DDL never
  * runs through a query at all ({@link SpannerConnector}); a change shows its exact text to the person who approves it.
@@ -84,10 +87,16 @@ final class SpannerSql {
       return new Statement(Kind.UNREADABLE, "statement", "A statement hint @{…} isn't closed.");
     }
     List<String> words = words(code);
+    if (words == null) {
+      return new Statement(Kind.UNREADABLE, "statement", "A quoted name isn't closed.");
+    }
     if (words.isEmpty()) {
       return new Statement(Kind.UNREADABLE, "statement", "The statement has no keyword.");
     }
     String first = words.getFirst().toUpperCase(Locale.ROOT);
+    if (referencesQueryHistory(code)) {
+      return new Statement(Kind.FORBIDDEN, first, "Spanner query history and active operations include other callers.");
+    }
     Matcher call = OTHER_SERVICES.matcher(QUOTED.matcher(code).replaceAll(" "));
     if (call.find()) {
       String name = call.group().replaceAll("[\\s(]", "").toUpperCase(Locale.ROOT);
@@ -119,6 +128,48 @@ final class SpannerSql {
           + "settings, procedures and access control stay with people.");
     }
     return new Statement(Kind.UNREADABLE, first, first + " isn't a statement GateRook runs on Spanner.");
+  }
+
+  /** Comments and single-quoted literals have already been removed. Keep qualified names across whitespace and quotes. */
+  private static boolean referencesQueryHistory(String code) {
+    String previous = "";
+    String before = "";
+    for (int i = 0; i < code.length();) {
+      char c = code.charAt(i);
+      if (Character.isWhitespace(c)) {
+        i++;
+        continue;
+      }
+      int end = i + 1;
+      String token;
+      if (c == '"' || c == '`') {
+        end = c == '`' ? code.indexOf('`', end) + 1 : endOfQuoted(code, i);
+        token = code.substring(i + 1, end - 1).toUpperCase(Locale.ROOT);
+        // GoogleSQL also accepts a whole path in a single backtick-quoted token.
+        if (c == '`' && token.contains("SPANNER_SYS.")) {
+          String[] parts = token.split("\\.");
+          for (int part = 1; part < parts.length; part++) {
+            if (parts[part - 1].equals("SPANNER_SYS") && historyTable(parts[part])) return true;
+          }
+        }
+      } else if (isNamePart(c)) {
+        while (end < code.length() && isNamePart(code.charAt(end))) end++;
+        token = code.substring(i, end).toUpperCase(Locale.ROOT);
+      } else {
+        token = String.valueOf(c);
+      }
+      if (before.equals("SPANNER_SYS") && previous.equals(".") && historyTable(token)) return true;
+      before = previous;
+      previous = token;
+      i = end;
+    }
+    return false;
+  }
+
+  private static boolean historyTable(String name) {
+    return name.startsWith("QUERY_STATS_") || name.startsWith("READ_STATS_TOP_") || name.startsWith("TXN_STATS_TOP_")
+        || name.startsWith("LOCK_STATS_TOP_") || name.equals("OLDEST_ACTIVE_QUERIES")
+        || name.equals("ACTIVE_QUERIES_SUMMARY") || name.equals("ACTIVE_PARTITIONED_DMLS");
   }
 
   /** Reads the text by the tokens of both dialects. */
@@ -179,7 +230,19 @@ final class SpannerSql {
         continue;
       }
       if (c == '\'' || c == '"') {
+        if (c == '"' && i >= 2 && sql.regionMatches(true, i - 2, "U&", 0, 2)) {
+          return new Scan(code.toString(), statements, "Use a plain quoted identifier so its schema and name can be checked.");
+        }
+        if (i + 2 < n && sql.charAt(i + 1) == c && sql.charAt(i + 2) == c) {
+          return new Scan(code.toString(), statements, "A string that starts with three quotes isn't analyzed: "
+              + "GoogleSQL reads a triple-quoted string there, PostgreSQL an escaped quote. Pass the value as a "
+              + "parameter.");
+        }
         int end = endOfQuoted(sql, i);
+        if (end == AMBIGUOUS) {
+          return new Scan(code.toString(), statements, "A backslash right before a quote isn't analyzed: GoogleSQL "
+              + "takes it as an escape, PostgreSQL ends the string there. Pass the value as a parameter.");
+        }
         if (end < 0) {
           return new Scan(code.toString(), statements, "A string isn't closed.");
         }
@@ -210,9 +273,13 @@ final class SpannerSql {
     return new Scan(code.toString(), statements, null);
   }
 
+  /** {@link #endOfQuoted}: the dialects end the token in different places. */
+  private static final int AMBIGUOUS = -2;
+
   /**
    * The end (exclusive) of the quoted token that starts at {@code i}: a doubled quote is one quote, a backslash escapes
-   * the next character; {@code -1} when it isn't closed.
+   * the next character; {@code -1} when it isn't closed, {@link #AMBIGUOUS} when a backslash stands right before the
+   * token's own quote (an escaped quote in GoogleSQL, the end of the token in PostgreSQL).
    */
   private static int endOfQuoted(String s, int i) {
     char q = s.charAt(i);
@@ -220,6 +287,9 @@ final class SpannerSql {
     while (j < s.length()) {
       char d = s.charAt(j);
       if (d == '\\') {
+        if (j + 1 < s.length() && s.charAt(j + 1) == q) {
+          return AMBIGUOUS;
+        }
         j += 2;
         continue;
       }
@@ -257,19 +327,38 @@ final class SpannerSql {
     return Character.isLetterOrDigit(c) || c == '_';
   }
 
-  /** The code after a leading statement hint {@code @{…}}, or {@code null} when the hint isn't closed. */
+  /**
+   * The code after a leading statement hint {@code @{…}}, or {@code null} when the hint isn't closed. The hint ends at
+   * the first brace outside its quoted values: a value such as {@code "a}b"} holds a brace of its own, and a hint cut
+   * there would leave half a quoted token in front of the statement.
+   */
   private static String skipHint(String code) {
     String s = code.stripLeading();
     if (!s.startsWith("@{")) {
       return code;
     }
-    int close = s.indexOf('}');
-    return close < 0 ? null : s.substring(close + 1);
+    int j = 2;
+    while (j < s.length()) {
+      char c = s.charAt(j);
+      if (c == '}') {
+        return s.substring(j + 1);
+      }
+      if (c == '"' || c == '`') {
+        int end = c == '"' ? endOfQuoted(s, j) : s.indexOf('`', j + 1) + 1;
+        if (end <= 0) {
+          return null;
+        }
+        j = end;
+      } else {
+        j++;
+      }
+    }
+    return null;
   }
 
   /**
    * The words and names of the code in order: identifiers and keywords (with their dots: {@code s.t}) and quoted
-   * names, without punctuation.
+   * names, without punctuation; {@code null} when a quoted name in it isn't closed.
    */
   private static List<String> words(String code) {
     List<String> out = new ArrayList<>();
@@ -280,10 +369,11 @@ final class SpannerSql {
         int j = i;
         while (j < code.length()) {
           char d = code.charAt(j);
-          if (d == '`') {
-            j = code.indexOf('`', j + 1) + 1;
-          } else if (d == '"') {
-            j = endOfQuoted(code, j);
+          if (d == '`' || d == '"') {
+            j = d == '`' ? code.indexOf('`', j + 1) + 1 : endOfQuoted(code, j);
+            if (j <= 0) {
+              return null;
+            }
           } else if (isNamePart(d) || d == '.') {
             j++;
           } else {

@@ -30,6 +30,8 @@ export function nextHealth(previous: ConnectionHealth | null | undefined, next: 
 
 /** One row of Connections (admin.connections.ConnectionsController.Row). */
 export interface ConnectionRow {
+  readonly sharedServices?: readonly { readonly name: string; readonly type: string; readonly tools: number }[] | null;
+  readonly catalogPending?: boolean;
   readonly setupRequired?: boolean;
   readonly setupMissingFields?: readonly string[];
   readonly setupSources?: readonly JsonObject[];
@@ -312,6 +314,10 @@ export interface ConnectionQuery {
 @Injectable({ providedIn: 'root' })
 export class ConnectionsApi {
   private readonly api = inject(ApiClient);
+
+  sharedHealth(name: string): Promise<Record<string, string>> {
+    return this.api.get(ApiClient.path`/api/teams/received/connections/${name}/health`);
+  }
 
   list(query: ConnectionQuery = {}): Promise<ConnectionList> {
     return this.api.get('/api/connections', { ...query });

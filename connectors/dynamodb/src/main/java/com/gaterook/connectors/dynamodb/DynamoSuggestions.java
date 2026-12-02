@@ -22,9 +22,9 @@ import tools.jackson.databind.node.ObjectNode;
  * Help for the DynamoDB form ({@link com.gaterook.connector.api.Connector#suggest}). On this computer: the
  * profiles of {@code ~/.aws/config} (the preferred one filled in when the credentials come from a profile), what keeps
  * the chosen profile from being used, and the regions with the profile's region filled in. Signed in as Test
- * connection signs in (the same credentials and read session): the tables of the region for Tables. A profile that
- * runs a command for its credentials, or can't be used, is never signed in with; the suggestion's sessions are
- * dropped when it is done.
+ * connection signs in (the same credentials and read session): the tables of the region for Tables. With a local
+ * endpoint, its tables, without asking STS or AWS anything. A profile that runs a command for its credentials, or
+ * can't be used, is never signed in with; the suggestion's sessions are dropped when it is done.
  */
 final class DynamoSuggestions {
 
@@ -89,32 +89,41 @@ final class DynamoSuggestions {
     // Its own credentials, dropped afterwards: a form asks again with every change.
     ConnectionConfig own = own(cfg);
     try {
-      CloudCredentials.CallerIdentity identity;
-      try {
-        AwsCredentialsProvider provider = CloudCredentials.tainting(cloud.aws(new CloudCredentials.Owner(own.id(),
-            own.version(), own.name()), s.credentials(), s.readPolicy(), secrets), ctx::taint);
-        identity = cloud.callerIdentity(provider, s.region());
-      } catch (ConnectorException e) {
-        out.note(e.getMessage());
-        return;
-      } catch (SdkException e) {
-        out.note("The AWS credentials couldn't be loaded: " + DynamoApi.firstLine(e.getMessage()) + ".");
-        return;
+      String who;
+      if (s.local()) {
+        // A local endpoint isn't AWS: there is no identity to ask STS for, and nothing goes to AWS.
+        who = "Local endpoint " + s.shownEndpoint() + ", no AWS identity";
+      } else {
+        CloudCredentials.CallerIdentity identity;
+        try {
+          AwsCredentialsProvider provider = CloudCredentials.tainting(cloud.aws(new CloudCredentials.Owner(own.id(),
+              own.version(), own.name()), s.credentials(), s.readPolicy(), secrets), ctx::taint);
+          identity = cloud.callerIdentity(provider, s.region());
+        } catch (ConnectorException e) {
+          out.note(e.getMessage());
+          return;
+        } catch (SdkException e) {
+          out.note("The AWS credentials couldn't be loaded: " + DynamoApi.firstLine(e.getMessage()) + ".");
+          return;
+        }
+        who = "Signed in as " + identity.arn();
       }
       List<Option> tables = new ArrayList<>();
       boolean complete;
       try {
         complete = tables(new DynamoApi.Call(own, s, secrets, ctx), api, tables);
       } catch (ConnectorException e) {
-        out.note("Signed in as " + identity.arn() + ". The tables can't be listed: " + e.getMessage());
+        out.note(who + ". The tables can't be listed: " + e.getMessage());
         return;
       }
-      out.field(TABLES, new Suggestions.Field(tables, null, "the account", complete));
+      out.field(TABLES, new Suggestions.Field(tables, null, s.local() ? "the local endpoint" : "the account",
+          complete));
       if (tables.isEmpty()) {
-        out.note("Signed in as " + identity.arn() + ". The credentials see no tables in " + s.region() + ".");
+        out.note(who + ". " + (s.local() ? "The endpoint has" : "The credentials see") + " no tables in "
+            + s.region() + ".");
         return;
       }
-      out.note("Signed in as " + identity.arn() + ". " + tables.size() + (complete ? "" : "+")
+      out.note(who + ". " + tables.size() + (complete ? "" : "+")
           + (tables.size() == 1 ? " table" : " tables") + " in " + s.region() + ": choose the ones agents may use.");
       List<String> names = tables.stream().map(Option::value).toList();
       List<String> missing = s.tables().stream().filter(t -> t.indexOf('*') < 0 && !names.contains(t)).toList();

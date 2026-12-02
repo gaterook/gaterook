@@ -10,7 +10,9 @@ import java.util.regex.Pattern;
  * {@code local} (the oplog: every change of every database), {@code config} — and except {@code system.*}
  * collections anywhere. With an allowlist ({@code orders.*}, {@code orders.orders}): only what it names; a system
  * database needs an entry naming that database, and a {@code system.*} collection an entry naming that very
- * collection ({@code local.oplog.rs} opens the oplog and nothing else of {@code local}).
+ * collection ({@code local.oplog.rs} opens the oplog and nothing else of {@code local}). Such an entry opens a
+ * {@code system.*} collection to reads only: no change tool writes one, whatever the list says
+ * ({@link PipelineValidator}).
  *
  * <p>The allowlist is defence in depth and a convenience, not the boundary: a view in the list reads its source
  * collection. The boundary is the user's roles (Test connection shows them).

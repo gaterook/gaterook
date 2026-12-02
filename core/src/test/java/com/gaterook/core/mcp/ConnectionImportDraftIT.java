@@ -92,7 +92,8 @@ class ConnectionImportDraftIT {
 
   @Test void anUnavailableFileRemainsASafeDescriptorAndANewCredentialCompletesTheSameConnection() throws Exception {
     ObjectNode manifest = manifest("draft-unavailable-file", config());
-    String missing = core.home().resolve("not-created-password.txt").toString();
+    // Outside GateRook's own home, whose files are never a credential source.
+    String missing = core.home().toRealPath().resolveSibling("not-created-password.txt").toString();
     ((ObjectNode) manifest.path("connections").get(0)).putObject("secrets").putObject("/credentials/password")
         .put("source", "file").put("path", missing);
     JsonNode session = stage(manifest);

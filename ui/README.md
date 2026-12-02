@@ -15,7 +15,7 @@ bundled fonts, `theme-boot.js` and logo into `public/assets` (`scripts/sync-ui-a
 ## Develop against the demo world
 
 ```bash
-npm run dev -w ui                    # or: npm run dev -w ui -- --port 4311 [--core-port N] [--keep] [--no-demo] [--no-plugins] [--core-flag <JVM flag>]...
+npm run dev -w ui                    # or: npm run dev -w ui -- --port 4311 [--core-port N] [--keep] [--no-demo] [--no-plugins] [--home <folder>] [--core-flag <JVM flag>]...
 ```
 
 One command (`scripts/dev.mjs`):
@@ -25,7 +25,10 @@ One command (`scripts/dev.mjs`):
 2. starts the core on the JVM in dev mode (`-Dgateway.dev=true`, a fresh `GW_DEV_INTERNAL_SECRET`) with `GW_DEMO=1`
    on an empty home in `ui/target/dev-home`: the shared demo world (`--keep` reuses the last home,
    `--no-demo` starts empty and discovers sample AI apps in `demo-user-home` inside that development home,
-   so connecting them does not change your real AI app configurations);
+   so connecting them does not change your real AI app configurations). `--home <folder>` puts the home in
+   another folder: the loop clears it at the start only when an earlier run made it (it holds
+   `.gaterook-dev-home`) or it is empty, and refuses any other folder without touching it, so a real GateRook
+   home named by mistake is never deleted; `--keep` uses a folder as it is;
 3. serves this checkout's plugins as a signed catalog on `127.0.0.1` (`scripts/dev-catalog.mjs`): the JARs that
    `catalog/index.json` names and `plugin-host.jar` are built when missing or older than their sources, the index is
    signed with a key made for this run and served over HTTPS with a certificate made for this run, and the core gets

@@ -61,6 +61,16 @@ describe('proposeName', () => {
     expect(propose('firestore', { project: '7b0d0f62-3a51-4e0e-9a0e-3c1b8f1f4a2e' })).toBeNull();
   });
 
+  it('takes nothing from the SSH server of a tunnel, which is the way in, not the resource', () => {
+    expect(propose('qdrant', { sshTunnel: { host: 'bastion.example.com' } })).toBeNull();
+    expect(propose('postgres', { connection: { host: 'orders-db.internal' },
+      sshTunnel: { host: 'bastion.example.com' } })).toEqual({ name: 'orders-db', from: 'the host' });
+    // Through the tunnel, localhost is the SSH server's own computer.
+    expect(propose('postgres', { connection: { host: 'localhost' }, sshTunnel: { host: 'db-vm.example.com' } }))
+      .toEqual({ name: 'db-vm', from: 'the SSH host' });
+    expect(propose('mysql', { connection: { host: '127.0.0.1' }, sshTunnel: { host: '10.0.0.4' } })).toBeNull();
+  });
+
   it('never proposes a name another connection has', () => {
     expect(propose('mysql', { connection: { host: 'localhost' } }, [], ['mysql-local', 'mysql-local-2'])?.name)
       .toBe('mysql-local-3');

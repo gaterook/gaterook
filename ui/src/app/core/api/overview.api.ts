@@ -152,8 +152,4 @@ export class OverviewApi {
   onboarding(): Promise<Onboarding> {
     return this.api.get('/api/onboarding');
   }
-
-  skipOnboarding(): Promise<{ readonly skipped: boolean }> {
-    return this.api.post('/api/onboarding/skip');
-  }
 }

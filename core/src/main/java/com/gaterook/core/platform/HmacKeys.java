@@ -26,10 +26,18 @@ public interface HmacKeys {
     ROW_MAC("row-mac/v1"),
     /** {@code requestState} of MRTR approval rounds (§5 step 11). */
     REQUEST_STATE("request-state/v1"),
-    /** Opaque cursors handed to agents ({@code ExecContext.handles()}). */
+    /** The AES-256-GCM key that seals the opaque cursors handed to agents ({@code ExecContext.handles()}). */
     HANDLES("handles/v1"),
+    /** Unlinkable connector namespaces for work owned by an authenticated caller on a particular connection. */
+    CONNECTOR_CALLER("connector-caller/v1"),
     /** MAC of the audit hash-chain head stored in {@code setting} and in every export. */
-    AUDIT_HEAD("audit-head/v1");
+    AUDIT_HEAD("audit-head/v1"),
+    /**
+     * The AES-256-GCM key that seals the team credentials of this home: its device key and its sign-in tokens
+     * (docs/teams.md §4, §5). Derived like the MAC keys, so it survives a rotation of the master key and dies with a
+     * new one.
+     */
+    TEAM_SEAL("team-seal/v1");
 
     private final String info;
 
