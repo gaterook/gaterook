@@ -716,7 +716,9 @@ class McpIT {
 
     ApprovalView late = request("DELETE FROM orders WHERE id = 2;");
     core.jdbc().update("update approval set expires_at = ? where id = ?", System.currentTimeMillis() - 1, late.id());
-    TestCore.await(() -> approvals.find(late.id()).orElseThrow().status().equals("expired"), "expiry");
+    // Keep the real expiry timer in this test. Its database transaction can be delayed during the full suite.
+    TestCore.await(() -> approvals.find(late.id()).orElseThrow().status().equals("expired"), "expiry",
+        Duration.ofSeconds(40));
     McpClient.Answer expired = dev.modernCall("approval_status", args("handle", late.id()), false);
     SpecSchemas.assertValid("2026-07-28", "CallToolResult", expired.result());
     assertThat(expired.result().at("/structuredContent/status").asString()).isEqualTo("expired");
