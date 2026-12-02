@@ -264,10 +264,12 @@ class PeerEndpointIT {
           .isInstanceOfSatisfying(PeerUnavailable.class, e -> assertThat(e.code()).isEqualTo("terms-changed"));
       assertThat(FakeConnectors.EXECUTIONS).hasSize(before + 2);
 
+      // Allow the host's five-second debounce and the recipient's catalog fetch, which can take 20 seconds.
+      Duration propagationTimeout = Duration.ofSeconds(40);
       // With recipient-owned approvals, the host can delegate a read and later return it to unattended reads.
       TeamFixtures.mode(host, "stage-share", "stage-db", "sql_query", Mode.APPROVAL);
       TestCore.await(() -> tool(tools(bob, "my-dev", added.connection()), "stage_sql_query").forward() == null,
-          "the recipient to receive the approval rule for a read");
+          "the recipient to receive the approval rule for a read", propagationTimeout);
       var heldRead = call(bob, "my-dev", "stage_sql_query", "stage-db", "select 2");
       assertThat(heldRead.approval()).isNotNull();
       assertThat(bob.bean(ApprovalService.class).pending()).extracting(ApprovalView::id)
@@ -275,7 +277,7 @@ class PeerEndpointIT {
       assertThat(host.bean(ApprovalService.class).pending()).isEmpty();
       TeamFixtures.mode(host, "stage-share", "stage-db", "sql_query", Mode.READ_ONLY);
       TestCore.await(() -> "Read only".equals(tool(tools(bob, "my-dev", added.connection()), "stage_sql_query").mode()),
-          "the recipient to resume Forward");
+          "the recipient to resume Forward", propagationTimeout);
       var resumedRead = call(bob, "my-dev", "stage_sql_query", "stage-db", "select 3");
       assertThat(resumedRead.approval()).isNull();
       assertThat(resumedRead.isError()).isFalse();
