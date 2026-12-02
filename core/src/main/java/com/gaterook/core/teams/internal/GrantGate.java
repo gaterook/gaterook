@@ -7,6 +7,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.Optional;
 import java.util.concurrent.locks.LockSupport;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
 
 /**
@@ -49,14 +50,14 @@ public class GrantGate {
   private final RestrictedEndpoints endpoints;
   private final GrantChanges changes;
   private final Reconfirmations reconfirmations;
-  private final OrgEndings orgs;
+  private final ObjectProvider<OrgEndings> orgEndings;
   private final OrgLogs logs;
   private final Clock clock;
 
   public GrantGate(ShareStore store, TeamAccounts accounts, RestrictedEndpoints endpoints, GrantChanges changes,
-      Reconfirmations reconfirmations, @org.springframework.context.annotation.Lazy OrgEndings orgs, Clock clock, OrgLogs logs) {
+      Reconfirmations reconfirmations, ObjectProvider<OrgEndings> orgEndings, Clock clock, OrgLogs logs) {
     this.logs = logs;
-    this.orgs = orgs;
+    this.orgEndings = orgEndings;
     this.reconfirmations = reconfirmations;
     this.store = store;
     this.accounts = accounts;
@@ -120,6 +121,7 @@ public class GrantGate {
     // Who is in the organization is what its history says, as this home verified it (docs/teams.md §7, §11): a
     // recipient the history no longer names is served nothing, and a history this home can't vouch for serves
     // nobody.
+    OrgEndings orgs = orgEndings.getObject();
     if (orgs.standing(share, grant.get()).isPresent()) {
       return refused(Refusal.GRANT_ENDED);
     }
