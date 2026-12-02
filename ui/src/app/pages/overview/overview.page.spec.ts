@@ -342,9 +342,11 @@ describe('Overview connection map', () => {
     expect(tests).toEqual([]);
 
     await selectEndpoint(fixture, el, 'incident-prod');
-    expect(codex.getAttribute('data-selected')).toBe('false');
-    expect(select.getAttribute('aria-pressed')).toBe('false');
-    expect(text(codex)).toContain('Not connected');
+    // Codex leaves Connected for Not connected, so its card there is a new one.
+    const moved = app(el, 'codex');
+    expect(moved.getAttribute('data-selected')).toBe('false');
+    expect(moved.querySelector('button')!.getAttribute('aria-pressed')).toBe('false');
+    expect(text(moved)).toContain('Not connected');
     expect(text(el.querySelector('#ov-detail-title'))).toBe('Access through incident-prod');
   });
 
@@ -896,7 +898,8 @@ describe('Overview guide', () => {
     expect(nextSteps(el)).toEqual(['apps: Next step']);
     expect(line()).toBe('Access through stage-readonly. Disconnected apps have no access.');
     const note = el.querySelector('#ov-connect-app')!;
-    expect([...note.classList]).toEqual(expect.arrayContaining(['gw-alert', 'gw-alert--brand', 'gw-alert--compact', 'gw-setup-map__network-empty']));
+    expect([...note.classList]).toEqual(['gw-alert', 'gw-alert--brand', 'gw-alert--compact']);
+    expect(note.parentElement!.id).toBe('ov-apps');
     // No app is set up for the endpoint, so no access line runs to the apps: the note leads them.
     expect(note.parentElement!.firstElementChild).toBe(note);
     expect(text(note.querySelector('.gw-alert__title'))).toBe('Connect an AI app to use stage-readonly');
@@ -950,6 +953,33 @@ describe('Overview guide', () => {
     await settle(fixture);
     expect(el.querySelector('#ov-connect-app')).toBeNull();
     expect(text(el.querySelector('#ov-apps-scope'))).toBe('Access through dev');
+  });
+
+  it('lists the AI apps connected to the selected endpoint under Connected, then the rest under Not connected', async () => {
+    const groups = (root: ParentNode) => [...root.querySelectorAll<HTMLElement>('#ov-apps > .gw-stack')].map((group) =>
+      `${text(group.querySelector('h4'))}: ${[...group.querySelectorAll<HTMLElement>('[data-map-app]')].map((li) => li.dataset['mapApp']).join(' ')}`);
+    // VS Code, last in the apps' order, is the one connected to dev; Cursor's setup there is only prepared.
+    clientsAnswer = async () => ({
+      ...clientsInUse(),
+      clients: [
+        card('claude-desktop', 'Claude Desktop', 'detected'),
+        card('codex', 'Codex', 'detected'),
+        card('cursor', 'Cursor', 'detected', [link('cursor', 'dev', 'dev', { status: 'needs-restart' })]),
+        card('vscode', 'VS Code', 'connected', [link('vscode', 'dev', 'dev')]),
+      ],
+    });
+    const { fixture, el } = await render();
+    expect(groups(el)).toEqual(['Connected: vscode', 'Not connected: cursor claude-desktop codex']);
+    expect([...el.querySelectorAll('#ov-apps ul')].map((list) => text(el.querySelector(`#${list.getAttribute('aria-labelledby')}`))))
+      .toEqual(['Connected', 'Not connected']);
+    // A setup that is only prepared connects nothing: it leads the rest, so its dashed line stays short.
+    expect(text(app(el, 'cursor'))).toContain('Needs restart');
+    await selectEndpoint(fixture, el, 'incident-prod');
+    expect(groups(el)).toEqual(['Not connected: claude-desktop codex cursor vscode']);
+    await selectEndpoint(fixture, el, 'dev');
+    switchOf(endpointCard(el, 'dev')).click();
+    await settle(fixture);
+    expect(groups(el)).toEqual(['Not connected: cursor vscode claude-desktop codex']);
   });
 
   it('marks nothing while part of the map is unknown, and the notice offers to load it again', async () => {
@@ -1182,6 +1212,9 @@ describe('Overview availability', () => {
       expect(el.querySelector('input[name="overview-endpoint"]')).toBeNull();
       expect((el.querySelector('#ov-service-search') as HTMLInputElement).disabled).toBe(true);
       expect(appAction(el, 'codex')?.getAttribute('aria-disabled')).toBe('true');
+      // Without endpoints the apps can't be told apart: one list, no Connected or Not connected heading.
+      expect(el.querySelectorAll('#ov-apps ul').length).toBe(1);
+      expect(el.querySelector('#ov-apps h4')).toBeNull();
       expect(text(el.querySelector('#ov-services'))).not.toContain('Not connected to an endpoint');
       expect(el.querySelector('button[aria-label^="Connect github-mcp"]')).toBeNull();
     } else {

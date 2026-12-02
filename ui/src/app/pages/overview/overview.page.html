@@ -547,106 +547,122 @@
             </a>
           </div>
         </header>
-        <ul class="gw-setup-map__network-grid" [attr.aria-label]="endpoint() ? 'AI app access through ' + endpoint()!.slug : 'AI apps you can connect'">
-          <!-- No AI app connected to the selected endpoint: the note leads the apps while none is set up for it, and
-               follows them while an app's setup is only prepared, so the dashed line to that app never runs under it. -->
+        <!-- The apps connected to the selected endpoint, then the rest, each list under its heading. With no AI app
+             connected, the note leads the apps while none is set up for the endpoint and follows them while an app's
+             setup is only prepared, so the dashed line to that app never runs under it. -->
+        <div class="gw-stack" id="ov-apps">
           @if (connectApp(); as c) {
             @if (c.lead) {
               <ng-container [ngTemplateOutlet]="connectAppNote" [ngTemplateOutletContext]="{ $implicit: c }" />
             }
           }
-          @for (app of apps() ?? []; track app.client) {
-            <li
-              class="gw-card gw-setup-map__network-app"
-              [attr.data-map-app]="app.client"
-              [attr.data-selected]="selectedNode() === 'app:' + app.client"
-            >
-              <button
-                class="gw-card--interactive gw-setup-map__network-node"
-                type="button"
-                (click)="inspect('app:' + app.client)"
-                (pointerenter)="hoverNode.set('app:' + app.client)"
-                (pointerleave)="hoverNode.set(null)"
-                (focus)="hoverNode.set('app:' + app.client)"
-                (blur)="hoverNode.set(null)"
-                [attr.aria-pressed]="selectedNode() === 'app:' + app.client"
-                aria-controls="ov-detail"
+          @for (group of appGroups(); track group.key) {
+            <div class="gw-stack gw-stack--sm">
+              @if (group.title) {
+                <h4 class="gw-text-overline gw-fg-muted" [id]="'ov-apps-' + group.key">{{ group.title }}</h4>
+              }
+              <ul
+                class="gw-setup-map__network-grid"
+                [attr.aria-labelledby]="group.title ? 'ov-apps-' + group.key : null"
+                [attr.aria-label]="group.title ? null : endpoint() ? 'AI app access through ' + endpoint()!.slug : 'AI apps you can connect'"
               >
-                <span [class]="'gw-client-mark gw-client-mark--' + app.tone" aria-hidden="true">{{
-                  app.mark
-                }}</span
-                ><span class="gw-setup-map__network-label"
-                  >@if (app.reinstall) {<span
-                      class="gw-setup-map__network-meta"
-                      ><strong class="gw-text-h3">{{ app.name }}</strong
-                      ><span class="gw-badge gw-badge--warning gw-badge--sm"
-                        ><svg lucideIcon="triangle-alert" class="gw-icon"></svg>Needs reinstall</span
-                      ></span
-                    >} @else {<strong class="gw-text-h3">{{ app.name }}</strong>}<span
-                    [class]="'gw-status gw-status--' + app.state.tone"
-                    ><span class="gw-status__dot" aria-hidden="true"></span
-                    ><span class="gw-status__label">{{ app.state.label }}</span></span
-                  ></span
-                >
-              </button>
-              <div class="gw-setup-map__network-actions">
-                <span class="gw-tooltip gw-tooltip--end"
-                  ><a
-                    class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-setup-map__network-settings"
-                    routerLink="/clients"
-                    [queryParams]="{ endpoint: endpoint()?.slug }"
-                    [fragment]="app.fragment"
-                    [attr.aria-label]="'Open settings for ' + app.name"
-                    [attr.aria-describedby]="'ov-app-settings-tip-' + app.client"
-                    ><svg lucideIcon="settings" class="gw-icon gw-icon--sm" aria-hidden="true"></svg></a
-                  ><span class="gw-tooltip__bubble" role="tooltip" [id]="'ov-app-settings-tip-' + app.client"
-                    >Open AI app settings</span
-                  ></span
-                >
-                @if (app.action === 'connect') {
-                  <a
-                    class="gw-btn gw-btn--sm"
-                    [class.gw-btn--primary]="!!connectApp()"
-                    routerLink="/clients"
-                    [queryParams]="{ endpoint: endpoint()?.slug, connect: app.client }"
-                    [fragment]="app.fragment"
-                    [attr.aria-label]="'Connect ' + app.name"
-                    [attr.aria-disabled]="mutationBlocked() || app.actionReason ? 'true' : null"
-                    [title]="mutationBlocked() ?? app.actionReason ?? 'Review endpoint access'"
-                    >Connect</a
+                @for (app of group.apps; track app.client) {
+                  <li
+                    class="gw-card gw-setup-map__network-app"
+                    [attr.data-map-app]="app.client"
+                    [attr.data-selected]="selectedNode() === 'app:' + app.client"
                   >
-                } @else if (app.action === 'manage') {
-                  <a
-                    class="gw-btn gw-btn--sm"
-                    routerLink="/clients"
-                    [queryParams]="{ endpoint: endpoint()?.slug }"
-                    [fragment]="app.fragment"
-                    [attr.aria-label]="'Manage setup for ' + app.name"
-                    >{{ app.state.label === 'Needs repair' ? 'Repair' : 'Manage' }}</a
-                  >
+                    <button
+                      class="gw-card--interactive gw-setup-map__network-node"
+                      type="button"
+                      (click)="inspect('app:' + app.client)"
+                      (pointerenter)="hoverNode.set('app:' + app.client)"
+                      (pointerleave)="hoverNode.set(null)"
+                      (focus)="hoverNode.set('app:' + app.client)"
+                      (blur)="hoverNode.set(null)"
+                      [attr.aria-pressed]="selectedNode() === 'app:' + app.client"
+                      aria-controls="ov-detail"
+                    >
+                      <span [class]="'gw-client-mark gw-client-mark--' + app.tone" aria-hidden="true">{{
+                        app.mark
+                      }}</span
+                      ><span class="gw-setup-map__network-label"
+                        >@if (app.reinstall) {<span
+                            class="gw-setup-map__network-meta"
+                            ><strong class="gw-text-h3">{{ app.name }}</strong
+                            ><span class="gw-badge gw-badge--warning gw-badge--sm"
+                              ><svg lucideIcon="triangle-alert" class="gw-icon"></svg>Needs reinstall</span
+                            ></span
+                          >} @else {<strong class="gw-text-h3">{{ app.name }}</strong>}<span
+                          [class]="'gw-status gw-status--' + app.state.tone"
+                          ><span class="gw-status__dot" aria-hidden="true"></span
+                          ><span class="gw-status__label">{{ app.state.label }}</span></span
+                        ></span
+                      >
+                    </button>
+                    <div class="gw-setup-map__network-actions">
+                      <span class="gw-tooltip gw-tooltip--end"
+                        ><a
+                          class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-setup-map__network-settings"
+                          routerLink="/clients"
+                          [queryParams]="{ endpoint: endpoint()?.slug }"
+                          [fragment]="app.fragment"
+                          [attr.aria-label]="'Open settings for ' + app.name"
+                          [attr.aria-describedby]="'ov-app-settings-tip-' + app.client"
+                          ><svg lucideIcon="settings" class="gw-icon gw-icon--sm" aria-hidden="true"></svg></a
+                        ><span class="gw-tooltip__bubble" role="tooltip" [id]="'ov-app-settings-tip-' + app.client"
+                          >Open AI app settings</span
+                        ></span
+                      >
+                      @if (app.action === 'connect') {
+                        <a
+                          class="gw-btn gw-btn--sm"
+                          [class.gw-btn--primary]="!!connectApp()"
+                          routerLink="/clients"
+                          [queryParams]="{ endpoint: endpoint()?.slug, connect: app.client }"
+                          [fragment]="app.fragment"
+                          [attr.aria-label]="'Connect ' + app.name"
+                          [attr.aria-disabled]="mutationBlocked() || app.actionReason ? 'true' : null"
+                          [title]="mutationBlocked() ?? app.actionReason ?? 'Review endpoint access'"
+                          >Connect</a
+                        >
+                      } @else if (app.action === 'manage') {
+                        <a
+                          class="gw-btn gw-btn--sm"
+                          routerLink="/clients"
+                          [queryParams]="{ endpoint: endpoint()?.slug }"
+                          [fragment]="app.fragment"
+                          [attr.aria-label]="'Manage setup for ' + app.name"
+                          >{{ app.state.label === 'Needs repair' ? 'Repair' : 'Manage' }}</a
+                        >
+                      }
+                    </div>
+                  </li>
                 }
-              </div>
-            </li>
+              </ul>
+            </div>
           } @empty {
-            <li class="gw-card gw-card--muted">
-              <div class="gw-card__body gw-stack gw-stack--sm">
-                <p class="gw-text-small">
-                  {{
-                    apps() === null
-                      ? 'AI app status is unavailable.'
-                      : 'No AI apps found on this computer.'
-                  }}
-                </p>
-                <div><a class="gw-btn gw-btn--sm" routerLink="/clients">Open AI apps</a></div>
-              </div>
-            </li>
+            <ul class="gw-setup-map__network-grid" [attr.aria-label]="endpoint() ? 'AI app access through ' + endpoint()!.slug : 'AI apps you can connect'">
+              <li class="gw-card gw-card--muted">
+                <div class="gw-card__body gw-stack gw-stack--sm">
+                  <p class="gw-text-small">
+                    {{
+                      apps() === null
+                        ? 'AI app status is unavailable.'
+                        : 'No AI apps found on this computer.'
+                    }}
+                  </p>
+                  <div><a class="gw-btn gw-btn--sm" routerLink="/clients">Open AI apps</a></div>
+                </div>
+              </li>
+            </ul>
           }
           @if (connectApp(); as c) {
             @if (!c.lead) {
               <ng-container [ngTemplateOutlet]="connectAppNote" [ngTemplateOutletContext]="{ $implicit: c }" />
             }
           }
-        </ul>
+        </div>
       </section>
     </div>
     <div class="gw-toolbar">
@@ -863,13 +879,13 @@
 <!-- Until an AI app is connected to the endpoint, nothing reaches its services through it. One compact line: the apps'
      Connect buttons below are the way on. -->
 <ng-template #connectAppNote let-c>
-  <li class="gw-alert gw-alert--brand gw-alert--compact gw-setup-map__network-empty" id="ov-connect-app">
+  <div class="gw-alert gw-alert--brand gw-alert--compact" id="ov-connect-app">
     <svg lucideIcon="lightbulb" class="gw-icon gw-alert__icon"></svg>
     <div class="gw-alert__content">
       <p class="gw-alert__title">Connect an AI app to use {{ c.slug }}</p>
       <p class="gw-alert__body">{{ c.text }}</p>
     </div>
-  </li>
+  </div>
 </ng-template>
 
 <!-- A vendor's own mark on its plate where one is agreed; the type's icon otherwise. -->

@@ -34,7 +34,7 @@ import { OverviewData } from './overview.data';
 import { OverviewConnectionTools } from './overview-connection-tools';
 import { activityQuery } from '../../kit/elements/client-card/client-view';
 import { activityLine, retestToast, RetestResult } from './overview-view';
-import { MapConnection, SharedHealth, endpointUnreachable, mapApps, mapConnections } from './overview-map-view';
+import { MapApp, MapConnection, SharedHealth, endpointUnreachable, mapApps, mapConnections } from './overview-map-view';
 import { GwOverviewSetup } from './overview-setup';
 import { OverviewPromotions } from './overview-promotions';
 import { GwOverviewSummary } from './overview-summary';
@@ -148,6 +148,20 @@ export class OverviewPage {
   protected readonly apps = computed(() =>
     mapApps(this.data.clients()?.clients ?? null, this.endpoint()),
   );
+  /**
+   * The AI apps in two lists, each under its heading: those connected to the selected endpoint, then the rest, where a
+   * setup that is only prepared leads the apps without one, so its dashed line stays short. A list with no app is left
+   * out; while endpoint data is unknown the apps can't be told apart and keep one list without a heading.
+   */
+  protected readonly appGroups = computed<{ key: string; title: string | null; apps: MapApp[] }[]>(() => {
+    const apps = this.apps() ?? [];
+    if (this.data.endpoints() === null) return apps.length ? [{ key: 'all', title: null, apps }] : [];
+    return [
+      { key: 'connected', title: 'Connected', apps: apps.filter((a) => a.connected) },
+      { key: 'not-connected', title: 'Not connected',
+        apps: [...apps.filter((a) => a.assigned && !a.connected), ...apps.filter((a) => !a.assigned)] },
+    ].filter((group) => group.apps.length);
+  });
   protected readonly requestPath = computed(() => {
     const trace = this.trace();
     const endpoint = this.endpoint();

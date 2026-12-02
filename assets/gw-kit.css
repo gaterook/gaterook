@@ -9800,25 +9800,25 @@ th[aria-sort=descending] .gw-table__sort .gw-table__sort-icon--desc {
     flex: 1;
   }
 }
-.gw-setup-map.gw-setup-map--network.gw-setup-map--vertical .gw-setup-map__network-side--apps > .gw-setup-map__network-grid {
+.gw-setup-map.gw-setup-map--network.gw-setup-map--vertical .gw-setup-map__network-side--apps .gw-setup-map__network-grid {
   grid-template-columns: repeat(auto-fill, minmax(min(100%, max(19rem, (100% - 2 * var(--gw-space-2)) / 3 - var(--gw-space-px))), 1fr));
 }
-.gw-setup-map.gw-setup-map--network.gw-setup-map--vertical .gw-setup-map__network-side--apps > .gw-setup-map__network-grid .gw-setup-map__network-app {
+.gw-setup-map.gw-setup-map--network.gw-setup-map--vertical .gw-setup-map__network-side--apps .gw-setup-map__network-grid .gw-setup-map__network-app {
   display: flex;
   flex-direction: row;
   flex-wrap: wrap;
   align-content: center;
 }
-.gw-setup-map.gw-setup-map--network.gw-setup-map--vertical .gw-setup-map__network-side--apps > .gw-setup-map__network-grid .gw-setup-map__network-app > .gw-setup-map__network-node {
+.gw-setup-map.gw-setup-map--network.gw-setup-map--vertical .gw-setup-map__network-side--apps .gw-setup-map__network-grid .gw-setup-map__network-app > .gw-setup-map__network-node {
   flex: 1 1 9rem;
   min-height: var(--gw-space-16);
   padding-block: var(--gw-space-3);
 }
-.gw-setup-map.gw-setup-map--network.gw-setup-map--vertical .gw-setup-map__network-side--apps > .gw-setup-map__network-grid .gw-setup-map__network-app > :is(.gw-btn, .gw-setup-map__network-actions) {
+.gw-setup-map.gw-setup-map--network.gw-setup-map--vertical .gw-setup-map__network-side--apps .gw-setup-map__network-grid .gw-setup-map__network-app > :is(.gw-btn, .gw-setup-map__network-actions) {
   flex: none;
   margin: var(--gw-space-2) var(--gw-space-3) var(--gw-space-2) auto;
 }
-.gw-setup-map.gw-setup-map--network.gw-setup-map--vertical .gw-setup-map__network-side--apps > .gw-setup-map__network-grid .gw-setup-map__network-app .gw-status__label {
+.gw-setup-map.gw-setup-map--network.gw-setup-map--vertical .gw-setup-map__network-side--apps .gw-setup-map__network-grid .gw-setup-map__network-app .gw-status__label {
   overflow-wrap: normal;
 }
 
