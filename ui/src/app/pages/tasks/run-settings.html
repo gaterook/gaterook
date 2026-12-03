@@ -65,9 +65,9 @@
     <header class="gw-form__section-header">
       <h3 class="gw-form__legend" [id]="uid + '-updates-t'">Updates to {{ tracker }}</h3>
       @if (jira()) {
-        <p class="gw-form__description">What GateRook writes to the ticket of a run. GateRook writes to Jira itself, never the agent, and only when you create a ticket, or start or hand off a run.</p>
+        <p class="gw-form__description">Choose which updates GateRook sends to Jira when you start or hand off a run.</p>
       } @else {
-        <p class="gw-form__description">What GateRook writes to the ticket of a run. GateRook writes to GitHub itself, never the agent, and only when you create a ticket or hand off a run; starting one changes nothing there.</p>
+        <p class="gw-form__description">Choose which updates GateRook sends to GitHub when you hand off a run.</p>
       }
     </header>
     <div class="gw-form__rows">

@@ -119,6 +119,17 @@ describe('DevelopmentApi', () => {
     expect(http.post).toHaveBeenCalledWith('/api/development/issues', request);
   });
 
+  it('reads and applies a status transition for the selected ticket and original status', async () => {
+    await api.issueTransitions('tc_2', 'acme/api#7');
+    expect(http.get).toHaveBeenCalledWith('/api/development/issue/transitions', {
+      connection: 'tc_2', key: 'acme/api#7',
+    });
+    await api.transitionIssue('tc_2', 'acme/api#7', 'reopen', 'Closed');
+    expect(http.post).toHaveBeenCalledWith('/api/development/issue/transitions', {
+      connection: 'tc_2', key: 'acme/api#7', id: 'reopen', fromStatus: 'Closed',
+    });
+  });
+
   it('reads and scans agents and changes their accounts', async () => {
     await api.agents();
     await api.scan();

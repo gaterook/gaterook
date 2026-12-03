@@ -6,6 +6,7 @@ import com.gaterook.core.development.Issue;
 import com.gaterook.core.development.IssuePage;
 import com.gaterook.core.development.IssueRef;
 import com.gaterook.core.development.IssueSort;
+import com.gaterook.core.development.IssueTransition;
 import com.gaterook.core.development.Trackers;
 import java.util.List;
 import org.springframework.aot.hint.annotation.RegisterReflectionForBinding;
@@ -28,12 +29,14 @@ import tools.jackson.databind.JsonNode;
 @RestController
 @RegisterReflectionForBinding({IssuePage.class, Issue.class, Issue.Sprint.class, IssueRef.class, CreateMeta.class,
     CreateMeta.FieldMeta.class, CreateMeta.IssueType.class, CreateMeta.Option.class, Trackers.Created.class,
-    Trackers.ImageInput.class, IssuesController.Create.class})
+    Trackers.ImageInput.class, IssuesController.Create.class, IssueTransition.class, IssuesController.Transition.class})
 class IssuesController {
 
   /** The pictures are base64 in the JSON: at most 5, 5 MiB each, 15 MiB in all (checked by {@link Trackers}). */
   record Create(String connection, String scope, String type, String summary, String description, JsonNode descriptionDoc,
       List<Trackers.ImageInput> images, JsonNode fields) {}
+
+  record Transition(String connection, String key, String id, String fromStatus) {}
 
   private final Trackers trackers;
 
@@ -42,8 +45,7 @@ class IssuesController {
   }
 
   /**
-   * {@code connection} empty: every connection, merged by time of change. {@code scope}: {@code mine}, {@code all} or
-   * {@code unassigned} (open issues nobody is assigned to, matching {@code q}).
+   * An empty connection merges results from every connection. The scope selects the ticket list.
    */
   @GetMapping("/api/development/issues")
   IssuePage issues(@RequestParam(name = "connection", required = false) String connection,
@@ -55,7 +57,8 @@ class IssuesController {
       case "mine" -> Trackers.IssueList.MINE;
       case "all" -> Trackers.IssueList.ALL;
       case "unassigned" -> Trackers.IssueList.UNASSIGNED;
-      default -> throw ApiRequestException.unprocessable("Unknown list", "Choose mine, all or unassigned.", "/scope");
+      case "released" -> Trackers.IssueList.RELEASED;
+      default -> throw ApiRequestException.unprocessable("Unknown list", "Choose mine, all, unassigned or released.", "/scope");
     };
     IssueSort order = switch (sort) {
       case "filter" -> IssueSort.FILTER;
@@ -80,6 +83,16 @@ class IssuesController {
     }
     return ResponseEntity.ok().cacheControl(CacheControl.noStore()).header("X-Content-Type-Options", "nosniff")
         .contentType(MediaType.parseMediaType(image.mimeType())).body(image.data());
+  }
+
+  @GetMapping("/api/development/issue/transitions")
+  List<IssueTransition> transitions(@RequestParam("connection") String connection, @RequestParam("key") String key) {
+    return trackers.transitions(connection, key);
+  }
+
+  @PostMapping("/api/development/issue/transitions")
+  IssueTransition transition(@RequestBody Transition request) {
+    return trackers.transition(request.connection(), request.key(), request.id(), request.fromStatus());
   }
 
   @GetMapping("/api/development/create-meta")

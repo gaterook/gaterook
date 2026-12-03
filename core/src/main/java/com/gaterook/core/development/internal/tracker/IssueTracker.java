@@ -10,6 +10,7 @@ import com.gaterook.core.development.Issue;
 import com.gaterook.core.development.IssueContext;
 import com.gaterook.core.development.IssuePage;
 import com.gaterook.core.development.IssueSort;
+import com.gaterook.core.development.IssueTransition;
 import com.gaterook.core.development.TrackerScope;
 import java.time.Duration;
 import java.time.Instant;
@@ -90,6 +91,14 @@ public interface IssueTracker {
     throw new TrackerException(TrackerException.Kind.INVALID, label() + " can't list unassigned issues.");
   }
 
+  /** Trackers without a Released workflow status contribute no issues to this list. */
+  default IssuePage released(Link link, String text, String cursor, IssueSort sort) {
+    if (cursor != null) {
+      throw new TrackerException(TrackerException.Kind.INVALID, "The released ticket list has no next page here.");
+    }
+    return new IssuePage(List.of(), null);
+  }
+
   default void validateIssueFilter(Link link, String filter) {
     throw new TrackerException(TrackerException.Kind.INVALID, label() + " does not support JQL filters.");
   }
@@ -131,6 +140,18 @@ public interface IssueTracker {
   /** Add a run's comment only to the issue that currently has the authorized key. */
   default void commentCurrent(Link link, String key, String markdown) {
     comment(link, currentIssue(link, key).key(), markdown);
+  }
+
+  /** The provider's verified write target and the transitions offered from its current status. */
+  record StatusChoices(String target, String currentStatus, List<IssueTransition> transitions) {}
+
+  default StatusChoices statusChoices(Link link, String key) {
+    throw new TrackerException(TrackerException.Kind.INVALID, label() + " does not support changing status.");
+  }
+
+  /** Apply a transition selected from fresh choices to the target the provider verified for that request. */
+  default void applyStatus(Link link, String target, IssueTransition transition) {
+    throw new TrackerException(TrackerException.Kind.INVALID, label() + " does not support changing status.");
   }
 
   /** What a finished run may do to the issue; the first {@link HandOffMove#preferred() preferred} one is the default. */
