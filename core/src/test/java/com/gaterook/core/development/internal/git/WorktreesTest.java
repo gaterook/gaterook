@@ -98,6 +98,21 @@ class WorktreesTest {
   }
 
   @Test
+  void aLocalBaseAheadOfOriginKeepsItsUnpublishedCommitsOutOfTheTaskDiff() throws Exception {
+    Path origin = dir.resolve("origin.git");
+    git(dir, "clone", "-q", "--bare", project.toString(), origin.toString());
+    git(project, "remote", "add", "origin", origin.toString());
+    commit(project, "local.txt", "local change\n", "local feature");
+
+    Worktrees.Created created = worktrees.create(project, "main", BRANCH);
+
+    assertThat(created.warnings()).isEmpty();
+    assertThat(created.baseSha()).isEqualTo(head(project)).isEqualTo(head(created.worktree()));
+    assertThat(Files.readString(created.worktree().resolve("local.txt"))).isEqualTo("local change\n");
+    assertThat(git(project, "rev-parse", "refs/remotes/origin/main")).isNotEqualTo(created.baseSha());
+  }
+
+  @Test
   void theDefaultBranchIsOriginsThenTheCheckedOutOne() throws Exception {
     assertThat(worktrees.defaultBranch(project)).isEqualTo("main");
     git(project, "checkout", "-q", "-b", "develop");
