@@ -37,7 +37,7 @@ class GatewaySchemaTest {
       "notify_delivery", "notify_pairing", "manual_client", "team_device", "team_account", "team_pin", "team_share",
       "team_grant", "team_org", "team_org_entry", "team_request", "team_catalog", "team_copy", "team_peer_usage",
       "team_pending_statement", "tracker_connection", "development_scope", "agent_account", "development_run",
-      "development_run_item");
+      "development_run_item", "development_run_memory");
 
   @DynamicPropertySource
   static void gateway(DynamicPropertyRegistry registry) {
