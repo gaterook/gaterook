@@ -156,6 +156,27 @@ class ItemWriterTest {
   }
 
   @Test
+  void aSubagentsCallsKeepItsStoredIdAsTheirParentAndAStoppedSubagentIsDone() {
+    writer.write(new RunItem.ToolCall("toolu_2", RunItem.ToolKind.AGENT, "Find the tests",
+        RunItem.ToolStatus.IN_PROGRESS, null, null, null));
+    writer.write(new RunItem.ToolCall("toolu_3", RunItem.ToolKind.READ, "Read", RunItem.ToolStatus.COMPLETED, null,
+        java.util.List.of("a.ts"), null, "toolu_2"));
+    writer.write(new RunItem.ToolCall("toolu_4", RunItem.ToolKind.READ, "Read", RunItem.ToolStatus.COMPLETED, null,
+        null, null, "../x"));
+    writer.write(new RunItem.ToolCall("toolu_2", null, null, RunItem.ToolStatus.STOPPED, null, null, "Stopped"));
+    writer.flush();
+
+    assertThat(stored("toolu_3").get("parent").asString()).isEqualTo("toolu_2");
+    assertThat(stored("toolu_4").get("parent").asString()).isEqualTo(ItemWriter.storedId("../x"));
+    assertThat(stored("toolu_2").has("parent")).isFalse();
+    JsonNode agent = stored("toolu_2");
+    assertThat(agent.get("kind").asString()).isEqualTo("agent");
+    assertThat(agent.get("title").asString()).isEqualTo("Find the tests");
+    assertThat(agent.get("status").asString()).isEqualTo("stopped");
+    assertThat(agent.get("done").asBoolean()).isTrue();
+  }
+
+  @Test
   void anIdThatIsntPlainIsStoredAsAHashAndAReusedIdOfAnotherKindIsAnItemOfItsOwn() {
     assertThat(ItemWriter.storedId("toolu_01AbC:2")).isEqualTo("toolu_01AbC:2");
     assertThat(ItemWriter.storedId("../../etc/passwd")).matches("h[0-9a-f]{24}");

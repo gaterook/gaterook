@@ -153,14 +153,15 @@ public class RunService {
    * {@code handoff}: what the last hand-off did; {@code seq} is its latest item sequence. {@code folderDisplay} and
    * {@code worktreeDisplay} are {@code folder} and {@code worktree} as the pages show them: from {@code ~} under the
    * home folder. {@code plan} is the agent's latest plan in short, {@code null} until it reported one. {@code queue}
-   * holds the person's messages that wait for the agent, the oldest first.
+   * holds the person's messages that wait for the agent, the oldest first. {@code stopsSubagents} says that the
+   * agent's session stops one of its subagents on the person's word ({@link #stopSubagent}).
    */
   public record RunView(String id, String connectionId, String trackerKind, String key, String title, String url,
       String scope, String folder, String folderDisplay, String agent, String accountId, String state, String waiting,
       int approvals, String mode, String model, String effort, String branch, String baseBranch, String baseSha,
       String worktree, String worktreeDisplay, List<String> endpoints, String error, String prUrl,
       HandOffView handoff, long seq, Instant createdAt, Instant updatedAt, Instant endedAt, long version,
-      List<RunRepository> repositories, PlanSummary plan, List<QueuedView> queue) {}
+      List<RunRepository> repositories, PlanSummary plan, List<QueuedView> queue, boolean stopsSubagents) {}
 
   /**
    * A message of the person that waits for the agent's turn to end: the start of its masked text (2,000 characters at
@@ -1157,6 +1158,25 @@ public class RunService {
     }
     run.endWaits("The person interrupted the turn.");
     run.session().cancel();
+    return get(id);
+  }
+
+  /**
+   * Stops one of the agent's subagents, the run item of its call; the agent goes on. 409 when the agent can't stop it
+   * (it can't stop subagents, the subagent ended, or the run isn't active).
+   */
+  public RunView stopSubagent(String id, String itemId) {
+    ActiveRun run = active(id);
+    AgentSession session = run.session();
+    if (run.ending() || ActiveRun.STARTING.equals(run.state()) || !ActiveRun.UNFINISHED.contains(run.state())
+        || session == null) {
+      throw ProblemException.conflict("Nothing to stop", "The agent isn't running now.");
+    }
+    try {
+      session.stopSubagent(itemId == null ? "" : itemId);
+    } catch (SessionException e) {
+      throw ProblemException.conflict("Can't stop the subagent", shown(e.getMessage()));
+    }
     return get(id);
   }
 
@@ -2606,7 +2626,8 @@ public class RunService {
         verified ? r.getPrUrl() : null, verified ? handoff(r) : null,
         run != null ? Math.max(r.getLastSeq(), run.items().seq()) : r.getLastSeq(), r.getCreatedAt(),
         r.getUpdatedAt(), r.getEndedAt(), r.getVersion(), all, verified ? plan(r.getId()) : null,
-        run == null ? List.of() : run.queue().stream().map(RunService::queued).toList());
+        run == null ? List.of() : run.queue().stream().map(RunService::queued).toList(),
+        run != null && run.session() != null && run.session().stopsSubagents());
   }
 
   private static QueuedView queued(ActiveRun.Queued q) {

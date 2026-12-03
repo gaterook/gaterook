@@ -14,6 +14,7 @@ import {
 import { DesktopBridge } from '../../core/desktop/desktop-bridge';
 import { EventStream } from '../../core/events/event-stream';
 import { CoreStore } from '../../core/stores/core.store';
+import { DevelopmentStore } from '../../core/stores/development.store';
 import { TimeService } from '../../core/time/time.service';
 import { AriaDisabledGuard } from '../../kit/aria-disabled';
 import { provideKitIcons } from '../../kit/icons';
@@ -301,13 +302,15 @@ describe('Task: the agent at work', () => {
     expect(el.querySelector('#tk-plan-n .gw-spinner')).toBeNull();
   });
 
-  it('reads only the items after the last one when the run changes, and Messages only leaves the steps out', async () => {
+  it('reads only the items after the last one when the run changes; the conversation opens on the messages and says what the agent does now', async () => {
     const { el, emit, settle, squash, click } = await open();
     const titles = () =>
       Array.from(
         el.querySelectorAll('ol.gw-timeline > li > .gw-timeline__content > .gw-timeline__title'),
       ).map((t) => squash(t.textContent));
-    expect(titles()).toHaveLength(6);
+    expect(el.querySelector<HTMLInputElement>('input[name="tk-show"][value="messages"]')!.checked).toBe(true);
+    // The question waits for the person: nothing says that the agent works.
+    expect(titles()).toEqual(['You started the run', 'Claude Code', 'Claude Code asks you']);
     api['runItems'].mockResolvedValueOnce({
       runId: 'run_1',
       items: [
@@ -320,15 +323,33 @@ describe('Task: the agent at work', () => {
       seq: 10,
       more: false,
     });
+    // The person answered: the run no longer waits.
+    api['runs'].mockResolvedValue([run()]);
+    await TestBed.inject(DevelopmentStore).refreshRuns();
     emit('development.run', { runId: 'run_1', state: 'working', waiting: null, seq: 10 });
     emit('development.run', { runId: 'run_9', state: 'working', waiting: null, seq: 3 });
     await settle();
     expect(api['runItems']).toHaveBeenLastCalledWith('run_1', 9);
     expect(api['runItems']).toHaveBeenCalledTimes(2);
-    expect(titles().at(-1)).toBe('Claude Code asked you');
+    expect(titles()).toEqual([
+      'You started the run',
+      'Claude Code',
+      'Claude Code asked you',
+      'Claude Code is working',
+    ]);
+    expect(squash(el.querySelector('#tk-working .gw-timeline__meta')!.textContent)).toBe('Ran npm test -- refunds');
+    expect(el.querySelector('#tk-working .gw-spinner')).not.toBeNull();
 
-    await click(el.querySelector('input[name="tk-show"][value="messages"]'));
-    expect(titles()).toEqual(['You started the run', 'Claude Code', 'Claude Code asked you']);
+    await click(el.querySelector('input[name="tk-show"][value="all"]'));
+    expect(titles()).toEqual([
+      'You started the run',
+      'Read 2 files',
+      'Changed 1 file',
+      'Ran a command in its worktree',
+      'Claude Code',
+      'Claude Code asked you',
+      'Claude Code is working',
+    ]);
   });
 
   it('reads the conversation of a run opened while it still read another one’s', async () => {

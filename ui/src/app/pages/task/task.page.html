@@ -254,6 +254,10 @@
           }
         </section>
 
+        @if (subagents().length) {
+          <section gwRunSubagents [run]="r" [agent]="agentName()" [subagents]="subagents()"></section>
+        }
+
         @if (phase() === 'work' && files().length) {
           <section class="gw-card" aria-labelledby="tk-changes-t">
             <header class="gw-card__header">
@@ -394,7 +398,7 @@
     <header class="gw-card__header">
       <div class="gw-card__heading">
         <h2 class="gw-card__title" id="tk-chat-t">Conversation</h2>
-        <p class="gw-card__description">Everything {{ agentName() }} said and did in this run, newest last.</p>
+        <p class="gw-card__description">@if (messagesOnly()) {What you and {{ agentName() }} said in this run, newest last.} @else {Everything {{ agentName() }} said and did in this run, newest last.}</p>
       </div>
       <div class="gw-card__actions">
         <fieldset class="gw-segmented gw-segmented--sm">
@@ -414,7 +418,7 @@
           </div>
         </div>
       }
-      <ol gwRunTimeline [entries]="entries()" [calls]="waitingCalls()" [run]="r!" [agent]="agentName()" [account]="runAccount()?.name ?? ''" [messagesOnly]="messagesOnly()" [attr.aria-label]="'Conversation of the run on ' + k" (diff)="openDiff($event)"></ol>
+      <ol gwRunTimeline [entries]="entries()" [calls]="waitingCalls()" [working]="working()" [run]="r!" [agent]="agentName()" [account]="runAccount()?.name ?? ''" [messagesOnly]="messagesOnly()" [attr.aria-label]="'Conversation of the run on ' + k" (diff)="openDiff($event)"></ol>
     </div>
   </section>
 </ng-template>

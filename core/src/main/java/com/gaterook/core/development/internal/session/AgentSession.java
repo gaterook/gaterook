@@ -210,6 +210,20 @@ public interface AgentSession extends AutoCloseable {
   /** Asks the agent to stop the turn in progress; that turn still ends through the sink, as "cancelled". */
   void cancel();
 
+  /** Whether {@link #stopSubagent} stops one subagent of the agent while the rest of its work goes on. */
+  default boolean stopsSubagents() {
+    return false;
+  }
+
+  /**
+   * Stops the subagent whose call is item {@code itemId} of the run; the agent goes on without it.
+   *
+   * @throws SessionException when the agent can't stop that subagent: the reason, for the person
+   */
+  default void stopSubagent(String itemId) throws SessionException {
+    throw new SessionException("This agent can't stop one of its subagents. Interrupt stops the whole turn.");
+  }
+
   /** Applies a new mode, model or effort from the next turn on; {@code false} when this agent can't change it now. */
   boolean configure(Settings settings);
 

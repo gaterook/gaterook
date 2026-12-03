@@ -151,6 +151,12 @@ class RunsController {
     return runs.unqueue(id, messageId);
   }
 
+  /** Stops one of the agent's subagents, the run item of its call: the agent goes on. */
+  @PostMapping("/api/development/runs/{id}/subagents/{itemId}/stop")
+  RunService.RunView stopSubagent(@PathVariable String id, @PathVariable String itemId) {
+    return runs.stopSubagent(id, itemId);
+  }
+
   /** {@code {itemId, text}}: the answer to the agent's question {@code itemId}. */
   @PostMapping("/api/development/runs/{id}/answers")
   RunService.RunView answer(@PathVariable String id, @RequestBody JsonNode body) {

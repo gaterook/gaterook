@@ -17,11 +17,12 @@ import { GwIcon } from '../../kit/icons';
 import { ToastService } from '../../kit/toast.service';
 import { problem } from '../tasks/trackers.data';
 import { GwChatMarkdown } from './chat-markdown';
-import { Entry, PermissionOption, decisionLabel, isStep, lines, trackerName, trackerWhere } from './task.data';
+import { Entry, PermissionOption, Working, decisionLabel, isStep, lines, trackerName, trackerWhere } from './task.data';
 
 /**
  * A run's conversation (kit task.html, `gw-timeline`): what the person sent, what the agent said and did, and what it
- * asks, with the answers the person gives right here; last, its calls that wait in Approvals, each with Review there.
+ * asks, with the answers the person gives right here; then, while the agent works, what it does now (its latest step
+ * and its subagents'), in Messages only too; last, its calls that wait in Approvals, each with Review there.
  * Messages render Markdown from the core's masked text. Commands and permission requests keep their literal text.
  */
 @Component({
@@ -42,6 +43,8 @@ export class GwRunTimeline {
   readonly account = input('');
   /** Messages only: the agent's steps stay out. */
   readonly messagesOnly = input(false);
+  /** What the agent does now, while it works and nothing waits for the person. */
+  readonly working = input<Working | null>(null);
   /** The run's calls of its endpoints that wait in Approvals. */
   readonly calls = input<readonly ApprovalItem[]>([]);
   /** View diff of a step that changed files. */

@@ -1092,6 +1092,39 @@ class RunsApiIT {
   }
 
   @Test
+  void aSubagentsStepsShowUnderItsCallAndTheRunStopsItWhileTheAgentGoesOn() throws Exception {
+    String id = start("todo\nagent Find the tests", "edit", "").at("/run/id").asString();
+    String path = "/api/development/runs/" + id;
+    JsonNode idle = awaitRun(id, RunsApiIT::idle, "the first turn to end");
+    assertThat(idle.get("stopsSubagents").asBoolean()).isTrue();
+    JsonNode agent = awaitItem(id, "tool", t -> "agent".equals(t.at("/payload/kind").asString()));
+    String call = agent.get("itemId").asString();
+    assertThat(agent.at("/payload/title").asString()).isEqualTo("Find the tests");
+    assertThat(agent.at("/payload/status").asString()).isEqualTo("completed");
+    assertThat(items(id, "tool")).filteredOn(t -> call.equals(t.at("/payload/parent").asString())).singleElement()
+        .satisfies(t -> assertThat(t.at("/payload/kind").asString()).isEqualTo("read"));
+    // The subagent's own to-do list doesn't take the place of the run's plan.
+    assertThat(idle.at("/plan/total").asInt()).isEqualTo(2);
+    api.expect(409, HttpMethod.POST, path + "/subagents/" + call + "/stop", null);
+
+    api.expect(200, HttpMethod.POST, path + "/messages", "{\"text\":\"agentwait Check the API\\nsay after\"}");
+    String working = awaitItem(id, "tool", t -> "Check the API".equals(t.at("/payload/title").asString()))
+        .get("itemId").asString();
+    long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+    // Claude names the subagent's task a moment after its call.
+    while (api.send(HttpMethod.POST, path + "/subagents/" + working + "/stop", null).status() != 200) {
+      assertThat(System.nanoTime()).as("the subagent stops").isLessThan(deadline);
+      sleep(50);
+    }
+    awaitItem(id, "text", t -> t.at("/payload/text").asString().equals("after"));
+    awaitRun(id, RunsApiIT::idle, "the turn to go on and end");
+    assertThat(items(id, "tool")).filteredOn(t -> working.equals(t.get("itemId").asString())).singleElement()
+        .satisfies(t -> assertThat(t.at("/payload/status").asString()).isEqualTo("stopped"));
+    api.expect(200, HttpMethod.POST, path + "/stop", null);
+    api.expect(409, HttpMethod.POST, path + "/subagents/" + working + "/stop", null);
+  }
+
+  @Test
   void aMessageAskedForNowInterruptsTheTurnAndGoesBeforeTheOthers() throws Exception {
     String id = start("wait", "edit", "").at("/run/id").asString();
     String path = "/api/development/runs/" + id;
