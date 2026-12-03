@@ -17,6 +17,7 @@ final class ConversationSummaryInput {
   private static final JsonMapper JSON = JsonMapper.builder().build();
   private static final int MAX_PAYLOAD = 1_048_576;
   private static final Pattern SPACES = Pattern.compile("[\\p{Z}\\p{Cc}\\p{Cf}]+");
+  private static final Pattern CONTROLS = Pattern.compile("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}&&[^\\n\\t]]+");
   private static final Pattern FILE_GRANT = Pattern.compile("\\bft_[A-Za-z0-9_-]{32}(?![A-Za-z0-9_-])");
   private static final Pattern HOME_PATH = Pattern.compile("(?:/(?:Users|home)/|[A-Za-z]:\\\\Users\\\\)[^\\s`<>\"]+");
   private static final Pattern CONTINUE = Pattern.compile("Continue working on [^\\r\\n]{1,220} from the current worktree\\.");
@@ -61,10 +62,15 @@ final class ConversationSummaryInput {
   }
 
   private void line(String role, String raw) {
-    String text = prose(raw, mask);
+    if (raw.isBlank()) return;
+    // The same recipient can summarize the code and terminal snippets it already received as dialogue.
+    String text = mask.apply(raw).replace("\r\n", "\n").replace('\r', '\n');
+    text = maskReferences(CONTROLS.matcher(text).replaceAll(" ")).strip();
     if (text.isEmpty()) return;
     String prefix = "> " + role + ": ";
     tokens += estimateTokens(text);
+    // A newline in a quotation cannot start a new speaker label. Retain the indentation of pasted code.
+    text = text.replace("\n", "\n  ");
     // Keep ordinary messages together. Split oversized messages with a role label in each chunk.
     if (!chunk.isEmpty() && chunk.length() + prefix.length() + text.length() + 1 > CHUNK_CHARS) finish();
     int start = 0;
@@ -119,7 +125,7 @@ final class ConversationSummaryInput {
     return request;
   }
 
-  /** Mask complete fields before excerpting or chunking. Omit file capabilities, home paths and fenced code. */
+  /** For the handover preview and generated summary, omit fenced code and shell prompts from the quoted prose. */
   static String prose(String raw, UnaryOperator<String> mask) {
     if (raw.isBlank()) return "";
     StringBuilder prose = new StringBuilder();
@@ -137,9 +143,10 @@ final class ConversationSummaryInput {
         prose.append(part);
       }
     }
-    String text = SPACES.matcher(prose).replaceAll(" ").strip();
-    text = FILE_GRANT.matcher(text).replaceAll("[file grant]");
-    text = HOME_PATH.matcher(text).replaceAll("[local path]");
-    return text;
+    return maskReferences(SPACES.matcher(prose).replaceAll(" ").strip());
+  }
+
+  private static String maskReferences(String text) {
+    return HOME_PATH.matcher(FILE_GRANT.matcher(text).replaceAll("[file grant]")).replaceAll("[local path]");
   }
 }

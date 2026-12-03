@@ -239,7 +239,7 @@ class JiraTrackerTest {
     assertThat(sent.getUrl().queryParameter("nextPageToken")).isEqualTo("tok/+=1");
     assertThat(sent.getUrl().queryParameter("jql")).startsWith("assignee = currentUser()");
     assertThat(sent.getUrl().queryParameter("fields"))
-        .isEqualTo("summary,status,priority,assignee,updated,created,project,issuetype");
+        .isEqualTo("summary,status,priority,assignee,updated,created,project,issuetype,resolution");
     assertThat(server.requests()).as("not Data Center's search")
         .noneMatch(r -> r.getUrl().encodedPath().equals("/rest/api/2/search"));
   }

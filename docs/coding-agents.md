@@ -66,7 +66,9 @@ A ticket system's token goes only to that connection's API. A GitHub connection'
 
 ### 2.5 Tickets
 
-In **Ticket systems**, a Jira connection can use a **Custom JQL filter** for its default list. Enter a query and save it to validate it with Jira. Choose **Assigned to me and not done** and save to restore the default. **Filter order** keeps the query's own ordering inside each sprint. The other date sorts override its ordering. **All tickets**, **Unassigned** and **Released** each search the tracker directly.
+Tasks opens with ticket summaries saved in GateRook's database. You can search by key or title, choose a ticket system, switch lists or change the sort while GateRook checks for updates. A new connection needs a successful sync to populate its list. For each connection, GateRook saves up to 1,000 loaded tickets per list and up to 1,000 results from that list's latest search. While a tracker is offline, its saved tickets remain available.
+
+In **Ticket systems**, a Jira connection can use a **Custom JQL filter** for its default list. Enter a query and save it to validate it with Jira. Choose **Assigned to me and not done** and save to restore the default. **Filter order** keeps the query's own ordering inside each sprint. The other date sorts override its ordering. **All tickets**, **Unassigned** and **Released** also search the tracker in the background, so they can find tickets beyond those saved locally.
 
 | List | Jira | GitHub |
 | --- | --- | --- |
@@ -309,7 +311,7 @@ The switch dialog previews the conversation summary that can go to the selected 
 
 The new agent opens a fresh conversation in the same worktrees, with the run's permission mode, fresh credentials for the available endpoints and its own default model and effort. When it is ready, the message box offers **Continue in Codex?** (or the selected agent's name). Choose it to start the next turn, or write your own instructions. GateRook sends the approved summary with that first message and keeps the original conversation in the task history.
 
-While a Claude Code or Codex task is active, GateRook updates its saved summary after each **300,000 estimated tokens** of new dialogue. It counts user messages, agent responses, plans and questions locally. The task's own agent account compresses that material in a separate session with tools disabled. GateRook saves the result in the local task database and uses it as the starting point for the next update.
+While a Claude Code or Codex task is active, GateRook updates its saved summary after each **300,000 estimated tokens** of new dialogue. It counts user messages, agent responses, plans and questions locally, including code pasted into the conversation. The task's own agent account compresses that material in a separate session with tools disabled. GateRook saves the result in the local task database and uses it as the starting point for the next update.
 
 The switch preview combines the saved summary with excerpts of more recent dialogue. For other agents, or while the model is unavailable, GateRook builds the preview locally from the available history. Dialogue recorded before this feature was installed can be included through the switch preview. Background compression only processes dialogue recorded for the current agent and account, plus the summary approved when switching to them.
 
@@ -422,6 +424,7 @@ Development has no settings route of its own. At most 3 runs of one account are 
 | `POST /api/development/sign-ins/{flowId}/site` `{cloudId}` | The Jira site of an Atlassian sign-in that reaches several |
 | `GET /internal/development-sign-ins/{flowId}/authorization` | Electron main only: the authorization page to open |
 | `GET /api/development/issues?connection&scope&q&sort&cursor` | Lists issues in `mine`, `all`, `unassigned` or `released` with up to 200 characters of search text, the order (`filter`, `updated`, `newest` or `oldest`) and a sealed cursor. Omitting `connection` merges the first page from each tracker and lists failed connections in `failed`. |
+| `GET /api/development/issues/cached?connection&scope&q&sort` | Reads saved ticket summaries from the local database. Returns `items` and `syncedAt` for display while the live list refreshes. |
 | `GET /api/development/issue?connection&key` | One issue; a key is a query parameter, never a path segment |
 | `GET /api/development/issue/transitions?connection&key` | Lists the issue’s available status changes with their action IDs and destination statuses. |
 | `POST /api/development/issue/transitions` `{connection, key, id, fromStatus}` | Applies the selected change using the connection’s credentials and returns its destination status. A stale status or unavailable action returns 409. |

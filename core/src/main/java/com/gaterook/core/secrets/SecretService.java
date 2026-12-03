@@ -187,6 +187,13 @@ public class SecretService {
         .sorted(java.util.Comparator.comparing(SecretEntity::getName)).map(this::info).toList());
   }
 
+  /** Whether this owner still has an intact local credential, without resolving its value. */
+  public boolean hasVerifiedLocalValue(SecretOwner owner, String field) {
+    return readTx.execute(s -> secrets.findByOwnerKindAndOwnerIdAndField(kind(owner), owner.id(), field)
+        .filter(secret -> secret.getKind() == SecretKind.LOCAL && secret.getCurrentVersion() != null)
+        .filter(rows::verify).isPresent());
+  }
+
   public SecretInfo get(String id) {
     return readTx.execute(s -> secrets.findById(id).map(this::info).orElseThrow(() -> new NoSuchSecretException(id)));
   }

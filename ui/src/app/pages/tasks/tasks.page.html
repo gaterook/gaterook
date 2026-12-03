@@ -24,18 +24,18 @@
     </div>
     @if (inUse()) {
       <div class="gw-page-header__actions">
-        <button class="gw-btn" type="button" (click)="sync()" [attr.aria-busy]="syncing() ? 'true' : null" [attr.aria-disabled]="syncing() ? 'true' : null">@if (syncing()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>} @else {<svg lucideIcon="refresh-cw" class="gw-icon"></svg>} Sync now</button>
+        <button class="gw-btn" type="button" (click)="sync()" [attr.aria-disabled]="syncing() || loading() ? 'true' : null"><svg lucideIcon="refresh-cw" class="gw-icon"></svg> Sync now</button>
         <button #newIssueButton class="gw-btn gw-btn--primary" type="button" (click)="newIssue().open(newIssueButton, connectionId())" aria-haspopup="dialog" aria-describedby="tk-new-tip"><svg lucideIcon="file-plus-2" class="gw-icon"></svg> New ticket</button>
       </div>
     }
   </div>
 </header>
 
-<ng-template #loadingCard>
-  <div id="tk-loading" class="gw-card gw-empty gw-empty--compact" role="status">
-    <span class="gw-spinner gw-spinner--lg gw-fg-brand" aria-hidden="true"></span>
-    <p class="gw-empty__title">Loading tickets</p>
-  </div>
+<ng-template #loadingStatus>
+  <span id="tk-loading" class="gw-status gw-status--checking" role="status" [attr.title]="page() ? 'Refreshing tickets' : null">
+    <span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>
+    <span class="gw-status__label" [class.gw-sr-only]="page() !== null">{{ page() ? 'Refreshing tickets' : 'Loading tickets' }}</span>
+  </span>
 </ng-template>
 
 @if (loadError(); as e) {
@@ -48,7 +48,7 @@
     </div>
   </div>
 } @else if (store.connections() === null) {
-  <ng-container *ngTemplateOutlet="loadingCard"></ng-container>
+  <ng-container *ngTemplateOutlet="loadingStatus"></ng-container>
 }
 
 @if (inUse()) {
@@ -101,17 +101,17 @@
           }
         </select>
         <p class="gw-text-small gw-fg-muted" id="tk-count" role="status">{{ countText() }}</p>
+        @if (loading() || syncing()) {
+          <ng-container *ngTemplateOutlet="loadingStatus"></ng-container>
+        }
       </div>
     </div>
 
-    @if (loading() || syncing()) {
-      <ng-container *ngTemplateOutlet="loadingCard"></ng-container>
-    }
     @if (error(); as e) {
       <div class="gw-alert gw-alert--danger" role="alert">
         <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
         <div class="gw-alert__content">
-          <p class="gw-alert__title">The tickets didn’t load</p>
+          <p class="gw-alert__title">{{ page() ? 'The saved tickets couldn’t be refreshed' : 'The tickets didn’t load' }}</p>
           <p class="gw-alert__body">{{ e.detail }}</p>
           <div class="gw-alert__actions">
             <button class="gw-btn gw-btn--sm" type="button" (click)="retry()">Try again</button>
@@ -123,13 +123,13 @@
       <div class="gw-alert gw-alert--warning gw-alert--compact" role="status" id="tk-failed">
         <svg lucideIcon="triangle-alert" class="gw-icon gw-alert__icon"></svg>
         <div class="gw-alert__content">
-          <p class="gw-alert__body">{{ failed().join(', ') }} didn’t answer, so its tickets are missing here. <a class="gw-link" routerLink="/tasks/trackers">Check it in Ticket systems</a> or sync again.</p>
+          <p class="gw-alert__body">{{ failed().join(', ') }} didn’t answer. Some tickets may be missing or out of date. <a class="gw-link" routerLink="/tasks/trackers">Check in Ticket systems</a> or sync again.</p>
         </div>
       </div>
     }
 
     @if (rows().length) {
-      <div id="tk-table" class="gw-stack gw-stack--lg" [attr.aria-busy]="loading() || syncing() || loadingMore() ? 'true' : null">
+      <div id="tk-table" class="gw-stack gw-stack--lg" [attr.aria-busy]="loadingMore() ? 'true' : null">
         @for (group of groups(); track group.id; let groupIndex = $index) {
           @let titleId = 'tk-group-' + groupIndex;
           @let panelId = titleId + '-issues';
@@ -260,7 +260,7 @@
           </section>
         }
       </div>
-    } @else if (page() && !page()?.next && !loading() && !syncing() && !error()) {
+    } @else if (page() && !page()?.next && !error() && !failed().length) {
       <div class="gw-card" id="tk-none">
         <div class="gw-empty gw-empty--compact">
           <span class="gw-empty__icon"><svg [lucideIcon]="filtered() ? 'search-x' : 'list-todo'" class="gw-icon"></svg></span>
@@ -281,7 +281,7 @@
         </div>
       </div>
     }
-    @if (page()?.next) {
+    @if (page()?.next && !loading()) {
       <div class="gw-paginator">
         <p class="gw-paginator__info">Showing {{ rows().length }} tickets</p>
         <div class="gw-paginator__controls">

@@ -30,7 +30,7 @@ public enum IssueSort {
     return this == UPDATED ? list : name() + "/" + list;
   }
 
-  Comparator<Issue> byDate() {
+  public Comparator<Issue> byDate() {
     Comparator<Instant> order = this == OLDEST ? Comparator.naturalOrder() : Comparator.reverseOrder();
     return Comparator.comparing(field.equals("updated") ? Issue::updatedAt : Issue::createdAt, Comparator.nullsLast(order));
   }
