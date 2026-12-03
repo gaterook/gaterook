@@ -117,6 +117,7 @@ export class GwRunTimeline {
   readonly run = input.required<Run>();
   readonly agent = input.required<string>();
   readonly account = input('');
+  readonly summaryState = input<'loading' | 'error' | 'ready'>('ready');
   /** Messages only: the agent's steps stay out. */
   readonly messagesOnly = input(false);
   /** What the agent does now, while it works and nothing waits for the person. */

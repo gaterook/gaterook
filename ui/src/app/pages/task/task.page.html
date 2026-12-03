@@ -28,7 +28,7 @@
           }
         </div>
       </div>
-      @if (r && r.state !== 'changed') {
+      @if (r && r.state !== 'changed' && phase() !== 'review') {
         <div class="gw-page-header__actions">
           @if (openIn(); as o) {
             @if (phase() !== 'work') {
@@ -114,118 +114,24 @@
           <p class="gw-status gw-status--checking" role="status"><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span><span class="gw-status__label">Preparing the run…</span></p>
         }
       } @else {
-        @if (r.worktree && r.state !== 'changed' && limit(); as reached) {
-          <div class="gw-alert gw-alert--warning" role="status" id="tk-usage-limit">
-            <svg lucideIcon="gauge" class="gw-icon gw-alert__icon"></svg>
-            <div class="gw-alert__content">
-              <p class="gw-alert__title">{{ agentName() }} {{ reached === 'turn' ? 'reached the token limit for this turn' : reached === 'account' ? 'reached its account usage limit' : 'reported a usage limit' }}</p>
-              @if (store.agentsError()) {
-                <p class="gw-alert__body">GateRook couldn’t check the other accounts.</p>
-                <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" (click)="store.refreshAgents()">Check accounts again</button></div>
-              } @else if (!store.agents()) {
-                <p class="gw-alert__body">Checking available accounts…</p>
-              } @else if (hasAlternative() && !canSwitch()) {
-                <p class="gw-alert__body">{{ interruptWhy() ? 'Stop the run to continue with another agent or account.' : 'Interrupt the active turn to continue with another agent or account.' }}</p>
-              } @else if (hasAlternative()) {
-                <p class="gw-alert__body">Continue this task with another agent or account.</p>
-                <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" aria-haspopup="dialog" aria-controls="tk-switch" (click)="askSwitch($any($event.currentTarget))">Choose another agent</button></div>
-              } @else {
-                <p class="gw-alert__body">To continue with another account, <a class="gw-link" routerLink="/agents">set one up in AI agents</a>.</p>
-              }
-            </div>
-          </div>
-        }
-        @switch (phase()) {
-          @case ('review') {
-            <section class="gw-card" id="tk-review" aria-labelledby="tk-review-t">
-              <header class="gw-card__header">
-                <div class="gw-card__heading">
-                  <h2 class="gw-card__title" id="tk-review-t" tabindex="-1">Review the result</h2>
-                  <p class="gw-card__description">{{ agentName() }} finished at {{ time.clock(ended()) }}.</p>
-                </div>
-              </header>
-              <div class="gw-card__body gw-stack">
-                @if (itemsError(); as error) {
-                  <div class="gw-alert gw-alert--warning gw-alert--compact" role="alert">
-                    <div class="gw-alert__content">
-                      <p class="gw-alert__body">{{ error.title }}. {{ error.detail }}</p>
-                      <button type="button" class="gw-btn gw-btn--sm" (click)="pull()">Try again</button>
-                    </div>
-                  </div>
-                } @else if (!itemsLoaded()) {
-                  <p class="gw-text-small gw-fg-muted" role="status">Loading the final reply…</p>
-                } @else {
-                  @let result = review();
-                  <section class="gw-stack gw-stack--sm" aria-labelledby="tk-review-sum-t">
-                    <h3 class="gw-text-h3" id="tk-review-sum-t">{{ agentName() }}’s summary · unverified</h3>
-                    @if (result.summary) {
-                      <blockquote class="gw-card gw-card--muted gw-card__body">
-                        <gw-chat-markdown [text]="result.summary" [run]="r" />
-                      </blockquote>
-                    } @else {
-                      <p class="gw-text-small gw-fg-muted">{{ agentName() }} finished this turn without a final summary.</p>
-                    }
-                  </section>
-                  <section class="gw-stack gw-stack--sm" aria-labelledby="tk-next-steps-t">
-                    <h3 class="gw-text-h3" id="tk-next-steps-t">{{ result.generated ? 'Next steps from ' + agentName() : 'Next steps' }}</h3>
-                    <p class="gw-text-caption gw-fg-muted">Local checks open a message draft. Preview branches and pull requests open Hand off so you can review the target before publishing.</p>
-                    <ul class="gw-stack review-actions" aria-labelledby="tk-next-steps-t">
-                      @for (action of result.actions; track action.kind) {
-                        <li class="gw-stack gw-stack--sm">
-                          <div><button class="gw-btn gw-btn--sm" type="button" (click)="chooseReviewAction(action)"
-                            [disabled]="!!action.target && !plan()"
-                            [attr.aria-describedby]="'tk-next-' + action.kind">
-                            <svg [lucideIcon]="action.kind === 'test' ? 'flask-conical' : action.kind === 'demo' ? 'play' : 'git-pull-request'" class="gw-icon gw-icon--sm"></svg>
-                            <span>{{ action.label }}</span>
-                          </button></div>
-                          <p class="gw-text-small gw-fg-secondary" [id]="'tk-next-' + action.kind">{{ action.prompt }}</p>
-                        </li>
-                      }
-                    </ul>
-                  </section>
+        @if (phase() !== 'review') { <ng-container [ngTemplateOutlet]="usageLimit" /> }
+        @if (phase() === 'ended') {
+          @if (endNote(); as n) {
+            <div [class]="'gw-alert gw-alert--' + n.tone" role="status">
+              <svg [lucideIcon]="n.icon" class="gw-icon gw-alert__icon"></svg>
+              <div class="gw-alert__content">
+                <p class="gw-alert__title">{{ n.title }}</p>
+                @if (n.body) {
+                  <p class="gw-alert__body">{{ n.body }}</p>
                 }
-                <section class="gw-stack gw-stack--sm" aria-labelledby="tk-agent-publish-t">
-                  <h3 class="gw-text-h3" id="tk-agent-publish-t">Branch actions with {{ agentName() }}</h3>
-                  <div class="gw-card__actions">
-                    <gw-review-branch-action kind="merge" [plan]="plan()" [run]="r" [agent]="agentName()" [sending]="publicationPending()" (publish)="publishWithAgent($event)" />
-                    <gw-review-branch-action kind="pr" [plan]="plan()" [run]="r" [agent]="agentName()" [sending]="publicationPending()" (publish)="publishWithAgent($event)" />
-                  </div>
-                </section>
-                <gw-review-ticket-actions [ticketKey]="k" [summary]="itemsLoaded() && !itemsError() ? review().summary : ''"
-                  [reviewStatus]="trackerKind() === 'jira' ? handOffStatus() : undefined" [moves]="plan()?.moves ?? []"
-                  [issue]="issue()" (statusChanged)="ticketStatusChanged($event)" />
+                @if (n.compare && !multiRepo) {
+                  <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" (click)="openCompare()">Open the compare page</button></div>
+                }
               </div>
-              <footer class="gw-card__footer gw-card__footer--split">
-                <p class="gw-text-caption gw-fg-muted">Send {{ agentName() }} a follow-up to return to Work.</p>
-                <button class="gw-btn gw-btn--sm" type="button" (click)="askForChanges()"><svg lucideIcon="message-square" class="gw-icon gw-icon--sm"></svg> Ask for changes</button>
-              </footer>
-            </section>
-
-            <div id="tk-handoff-review" tabindex="-1" aria-label="Hand off" role="group">
-              @if (!plan() && !planError()) {
-                <p class="gw-text-small gw-fg-muted" role="status">Loading hand-off options…</p>
-              }
-              <ng-container [ngTemplateOutlet]="handoff" />
             </div>
           }
-          @case ('ended') {
-            @if (endNote(); as n) {
-              <div [class]="'gw-alert gw-alert--' + n.tone" role="status">
-                <svg [lucideIcon]="n.icon" class="gw-icon gw-alert__icon"></svg>
-                <div class="gw-alert__content">
-                  <p class="gw-alert__title">{{ n.title }}</p>
-                  @if (n.body) {
-                    <p class="gw-alert__body">{{ n.body }}</p>
-                  }
-                  @if (n.compare && !multiRepo) {
-                    <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" (click)="openCompare()">Open the compare page</button></div>
-                  }
-                </div>
-              </div>
-            }
-            @if (r.handoff?.partial && r.state !== 'discarded' && r.state !== 'changed') {
-              <ng-container [ngTemplateOutlet]="handoff" />
-            }
+          @if (r.handoff?.partial && r.state !== 'discarded' && r.state !== 'changed') {
+            <ng-container [ngTemplateOutlet]="handoff" />
           }
         }
       }
@@ -242,6 +148,60 @@
 
     <aside class="gw-split__list" aria-label="Ticket and run details">
       @if (r) {
+        @if (phase() === 'review') {
+          <section class="gw-card review-handoff" aria-labelledby="tk-handoff-t">
+            <header class="gw-card__header">
+              <h2 class="gw-card__title" id="tk-handoff-t"><svg lucideIcon="git-pull-request" class="gw-icon gw-fg-brand"></svg> Hand off</h2>
+            </header>
+            <div class="gw-card__body gw-stack">
+              <ng-container [ngTemplateOutlet]="usageLimit" />
+              <section class="gw-stack gw-stack--sm" aria-labelledby="tk-agent-publish-t">
+                <h3 class="gw-text-h3" id="tk-agent-publish-t">Branch actions with {{ agentName() }}</h3>
+                <div class="gw-card__actions">
+                  <gw-review-branch-action kind="merge" [plan]="plan()" [run]="r" [agent]="agentName()" [sending]="publicationPending()" (publish)="publishWithAgent($event)" />
+                  <gw-review-branch-action kind="pr" [plan]="plan()" [run]="r" [agent]="agentName()" [sending]="publicationPending()" (publish)="publishWithAgent($event)" />
+                </div>
+              </section>
+              <details class="review-publish" #publishDetails [open]="!!planError() || !!plan()?.problems?.length || !!r.handoff?.partial">
+                <summary class="gw-btn gw-btn--sm" id="tk-handoff-review">Publish with GateRook <svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg></summary>
+                <p class="gw-text-small gw-fg-secondary">Review the commit, push and ticket updates before handing off.</p>
+                <ng-container [ngTemplateOutlet]="handoff" />
+              </details>
+              <section class="gw-stack gw-stack--sm" aria-labelledby="tk-next-steps-t">
+                <h3 class="gw-text-h3" id="tk-next-steps-t">{{ review().generated ? 'Next steps from ' + agentName() : 'Next steps' }}</h3>
+                @if (itemsLoaded() && !itemsError()) {
+                  <ul class="gw-card__actions review-actions" aria-labelledby="tk-next-steps-t">
+                    @for (action of review().actions; track action.kind) {
+                      <li><button class="gw-btn gw-btn--sm" type="button" (click)="chooseReviewAction(action)"
+                        [disabled]="!!action.target && !plan()" [attr.title]="action.prompt" [attr.aria-describedby]="'tk-next-' + action.kind">
+                        <svg [lucideIcon]="action.kind === 'test' ? 'flask-conical' : action.kind === 'demo' ? 'play' : 'git-pull-request'" class="gw-icon gw-icon--sm"></svg>
+                        <span>{{ action.label }}</span>
+                      </button><span class="gw-sr-only" [id]="'tk-next-' + action.kind">{{ action.prompt }}</span></li>
+                    }
+                  </ul>
+                }
+                <div><button class="gw-btn gw-btn--sm" type="button" aria-controls="tk-reply-text" (click)="askForChanges()"><svg lucideIcon="message-square" class="gw-icon gw-icon--sm"></svg> Ask for changes</button></div>
+              </section>
+              <gw-review-ticket-actions [ticketKey]="k" [summary]="itemsLoaded() && !itemsError() ? review().summary : ''"
+                [reviewStatus]="trackerKind() === 'jira' ? handOffStatus() : undefined" [moves]="plan()?.moves ?? []"
+                [issue]="issue()" (statusChanged)="ticketStatusChanged($event)" />
+              <section class="gw-stack gw-stack--sm" aria-labelledby="tk-run-actions-t">
+                <h3 class="gw-text-h3" id="tk-run-actions-t">Run actions</h3>
+                <div class="gw-card__actions">
+                  @if (openIn(); as o) {
+                    <button class="gw-btn gw-btn--sm" type="button" (click)="openWorktree(o.first)"><svg [lucideIcon]="appIcon(o.first.id)" class="gw-icon gw-icon--sm"></svg> Open in {{ o.first.name }}</button>
+                  }
+                  @if (canSwitch()) {
+                    <button class="gw-btn gw-btn--sm" type="button" aria-haspopup="dialog" aria-controls="tk-switch" [attr.aria-disabled]="busy() ? 'true' : null" (click)="askSwitch($any($event.currentTarget))"><svg lucideIcon="replace" class="gw-icon gw-icon--sm"></svg> Switch agent</button>
+                  }
+                  <button class="gw-btn gw-btn--danger-ghost gw-btn--sm" type="button" aria-haspopup="dialog" aria-controls="tk-discard" (click)="askDiscard($any($event.currentTarget))"><svg lucideIcon="trash-2" class="gw-icon gw-icon--sm"></svg> Discard run</button>
+                </div>
+                <ng-container [ngTemplateOutlet]="publishedLinks" />
+              </section>
+            </div>
+          </section>
+        }
+
         @if (subagents().length) {
           <section gwRunSubagents [run]="r" [agent]="agentName()" [subagents]="subagents()"></section>
         }
@@ -251,7 +211,7 @@
             <div class="gw-card__heading">
               <h2 class="gw-card__title" id="tk-run-t">Run</h2>
             </div>
-            @if (canSwitch() || (phase() === 'work' && r.worktree)) {
+            @if (phase() !== 'review' && (canSwitch() || (phase() === 'work' && r.worktree))) {
               <div class="gw-card__actions">
                 <button class="gw-btn gw-btn--sm" type="button" aria-haspopup="dialog" aria-controls="tk-switch" [attr.aria-disabled]="!canSwitch() || busy() ? 'true' : null" [attr.aria-describedby]="!canSwitch() ? 'tk-switch-why' : null" (click)="askSwitch($any($event.currentTarget))"><svg lucideIcon="replace" class="gw-icon gw-icon--sm"></svg> Switch agent</button>
               </div>
@@ -284,16 +244,7 @@
               <div class="gw-kv__row"><dt class="gw-kv__key">Mode</dt><dd class="gw-kv__value">{{ modeSentence(r.mode) }}</dd></div>
               <div class="gw-kv__row"><dt class="gw-kv__key">Endpoints</dt><dd class="gw-kv__value">@for (x of r.endpoints; track x) {<span class="gw-mono">{{ x }}</span>@if (!$last) {{{ $index === r.endpoints.length - 2 ? ' and ' : ', ' }}}} @empty {None}</dd></div>
             </dl>
-            @if (multiRepo && r.handoff; as h) {
-              @if (h.partial) {<p class="gw-text-small" role="status">Hand-off incomplete. Review the remaining steps before retrying.</p>}
-              @for (result of h.repositories; track result.id) {
-                @if (result.pullRequestUrl || result.compareUrl) {
-                  <button class="gw-btn gw-btn--link gw-btn--sm" type="button" (click)="openCompare(result.id, result.pullRequestUrl ? 'pull-request' : 'compare')">
-                    {{ result.pullRequestUrl ? 'Open pull request' : 'Open compare page' }} · {{ result.folderDisplay }}
-                  </button>
-                }
-              }
-            }
+            @if (phase() !== 'review') { <ng-container [ngTemplateOutlet]="publishedLinks" /> }
           </div>
         </section>
 
@@ -397,10 +348,47 @@
   </div>
 }
 
+<ng-template #publishedLinks>
+  @if (multiRepo && r?.handoff; as h) {
+    @if (h.partial) {<p class="gw-text-small" role="status">Hand-off incomplete. Review the remaining steps before retrying.</p>}
+    @for (result of h.repositories; track result.id) {
+      @if (result.pullRequestUrl || result.compareUrl) {
+        <button class="gw-btn gw-btn--link gw-btn--sm" type="button" (click)="openCompare(result.id, result.pullRequestUrl ? 'pull-request' : 'compare')">
+          {{ result.pullRequestUrl ? 'Open pull request' : 'Open compare page' }} · {{ result.folderDisplay }}
+        </button>
+      }
+    }
+  }
+</ng-template>
+
+<ng-template #usageLimit>
+  @if (r?.worktree && r.state !== 'changed' && limit(); as reached) {
+    <div class="gw-alert gw-alert--warning" role="status" id="tk-usage-limit">
+      <svg lucideIcon="gauge" class="gw-icon gw-alert__icon"></svg>
+      <div class="gw-alert__content">
+        <p class="gw-alert__title">{{ agentName() }} {{ reached === 'turn' ? 'reached the token limit for this turn' : reached === 'account' ? 'reached its account usage limit' : 'reported a usage limit' }}</p>
+        @if (store.agentsError()) {
+          <p class="gw-alert__body">GateRook couldn’t check the other accounts.</p>
+          <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" (click)="store.refreshAgents()">Check accounts again</button></div>
+        } @else if (!store.agents()) {
+          <p class="gw-alert__body">Checking available accounts…</p>
+        } @else if (hasAlternative() && !canSwitch()) {
+          <p class="gw-alert__body">{{ interruptWhy() ? 'Stop the run to continue with another agent or account.' : 'Interrupt the active turn to continue with another agent or account.' }}</p>
+        } @else if (hasAlternative()) {
+          <p class="gw-alert__body">Continue this task with another agent or account.</p>
+          <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" aria-haspopup="dialog" aria-controls="tk-switch" (click)="askSwitch($any($event.currentTarget))">Choose another agent</button></div>
+        } @else {
+          <p class="gw-alert__body">To continue with another account, <a class="gw-link" routerLink="/agents">set one up in AI agents</a>.</p>
+        }
+      </div>
+    </div>
+  }
+</ng-template>
+
 <ng-template #handoff>
   @if (r) {
     @if (plan(); as hp) {
-      <form gwRunHandOff [run]="r" [plan]="hp" [agent]="agentName()" (handedOff)="handedOff()" (stale)="refreshHandOff(r.id)"></form>
+      <form gwRunHandOff [embedded]="phase() === 'review'" [run]="r" [plan]="hp" [agent]="agentName()" (handedOff)="handedOff()" (stale)="refreshHandOff(r.id)"></form>
     } @else if (planError(); as e) {
       <div class="gw-alert gw-alert--warning" role="status">
         <svg lucideIcon="triangle-alert" class="gw-icon gw-alert__icon"></svg>
@@ -410,6 +398,8 @@
           <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" (click)="readPlan(r.id)">Try again</button></div>
         </div>
       </div>
+    } @else {
+      <p class="gw-text-small gw-fg-muted" role="status">Loading hand-off options…</p>
     }
   }
 </ng-template>
@@ -443,7 +433,7 @@
             </div>
           </div>
         }
-        <ol gwRunTimeline [entries]="entries()" [calls]="chatRun.state === 'working' ? waitingCalls() : []" [working]="working()" [run]="chatRun" [agent]="agentName()" [account]="runAccount()?.name ?? ''" [messagesOnly]="messagesOnly()" [replyChoices]="replyChoices()" (reply)="selectReply($event)" [attr.aria-label]="'Conversation of the run on ' + k" (diff)="openDiff($event)"
+        <ol gwRunTimeline [summaryState]="itemsError() ? 'error' : itemsLoaded() ? 'ready' : 'loading'" [entries]="entries()" [calls]="chatRun.state === 'working' ? waitingCalls() : []" [working]="working()" [run]="chatRun" [agent]="agentName()" [account]="runAccount()?.name ?? ''" [messagesOnly]="messagesOnly()" [replyChoices]="replyChoices()" (reply)="selectReply($event)" [attr.aria-label]="'Conversation of the run on ' + k" (diff)="openDiff($event)"
           (queueChanged)="messageChanged($event)" (refresh)="store.refreshRuns(); pull()"></ol>
       </div>
     }

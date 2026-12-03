@@ -1009,6 +1009,70 @@ describe('Task: scrolling', () => {
     expect(await away(900)).toBe(true);
     expect(await away(0)).toBe(false);
   });
+
+  it('opens beside the final chat summary after all pages arrive and keeps the reading position on updates', async () => {
+    api['runs'].mockResolvedValue([run({ state: 'idle' })]);
+    let finish!: (value: unknown) => void;
+    api['runItems']
+      .mockResolvedValueOnce({ items: ITEMS, seq: 9, more: true })
+      .mockReturnValueOnce(new Promise(resolve => (finish = resolve)));
+    const { el, harness, settle, emit } = await open();
+    const main = el.closest('main')!;
+    const scroll = layout(main, { height: 3600 });
+    const sidebar = el.querySelector('aside')!;
+    sidebar.style.position = 'sticky';
+    sidebar.scrollTop = 140;
+    const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return { top: this.id === 'tk-review-t' ? 1900 - main.scrollTop : 0 } as DOMRect;
+    });
+    try {
+      expect(main.scrollTop).toBe(0);
+      finish({ items: [item(10, 'text', { text: 'All checks passed.' })], seq: 10, more: false });
+      await settle();
+      expect(main.scrollTop).toBeCloseTo(1900 - 800 / 3);
+      expect(sidebar.scrollTop).toBe(0);
+      expect(document.activeElement?.id).not.toBe('tk-review-t');
+
+      scroll(125);
+      api['runItems'].mockResolvedValueOnce({ items: [item(11, 'text', { text: 'Additional context.' })], seq: 11, more: false });
+      emit('development.run', { runId: 'run_1', state: 'idle', seq: 11 });
+      await settle();
+      expect(main.scrollTop).toBe(125);
+
+      await harness.navigateByUrl('/tasks/task?connection=tc_1&key=PAY-311#tk-review', TaskPage);
+      await settle();
+      expect(document.activeElement?.id).toBe('tk-review-t');
+    } finally {
+      bounds.mockRestore();
+    }
+  });
+
+  it('leaves a reader in place during a slow review load, then opens the next stacked review at Hand off', async () => {
+    api['runs'].mockResolvedValue([run({ state: 'idle' }), run({ id: 'run_2', key: 'PAY-312', state: 'ready' })]);
+    let finish!: (value: unknown) => void;
+    api['runItems'].mockReturnValueOnce(new Promise(resolve => (finish = resolve)));
+    const { el, harness, settle } = await open('/tasks/task?connection=tc_1&key=PAY-311#tk-review');
+    const main = el.closest('main')!;
+    const scroll = layout(main, { height: 3600 });
+    const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return { top: this.matches('aside.gw-split__list') ? 2200 - main.scrollTop : 0 } as DOMRect;
+    });
+    try {
+      main.dispatchEvent(new Event('wheel'));
+      scroll(80);
+      finish({ items: ITEMS, seq: 9, more: false });
+      await settle();
+      expect(main.scrollTop).toBe(80);
+      expect(document.activeElement?.id).not.toBe('tk-review-t');
+
+      api['runItems'].mockResolvedValueOnce({ items: [], seq: 0, more: false });
+      await harness.navigateByUrl('/tasks/task?connection=tc_1&key=PAY-312', TaskPage);
+      await settle();
+      expect(main.scrollTop).toBe(1800);
+    } finally {
+      bounds.mockRestore();
+    }
+  });
 });
 
 describe('Task: calls that wait in Approvals', () => {
@@ -1114,7 +1178,7 @@ describe('Task: review and hand-off', () => {
     expect(api['runFileDiff']).toHaveBeenCalledWith('run_1', protectedFile.path, DIFF.treeSha);
   });
 
-  it('shows the latest summary, three next steps and the separate hand-off form', async () => {
+  it('shows the summary once at the end of the chat and groups review actions at the top of the sidebar', async () => {
     const { el, text, button, click, steps } = await open(
       '/tasks/task?connection=tc_1&key=ORD-482#tk-review',
     );
@@ -1123,15 +1187,23 @@ describe('Task: review and hand-off', () => {
       ['current', 'Your turn: 2 files changed'],
     ]);
     expect(document.activeElement?.id).toBe('tk-review-t');
-    expect(text('#tk-review .gw-card__description')).toBe('Claude Code finished at 12:23.');
-    expect(text('#tk-review blockquote')).toBe('Retries now back off 3 times. Tests pass.');
-    expect(text('#tk-review')).not.toContain('Checks from the run');
-    expect(el.querySelector('#tk-review [gwRunDiff]')).toBeNull();
-    expect(el.querySelectorAll('#tk-review [aria-labelledby="tk-next-steps-t"] li')).toHaveLength(3);
-    expect(button('Prepare a pull request into main')).not.toBeNull();
+    const history = el.querySelector('ol[gwRunTimeline]')!;
+    const summary = 'Retries now back off 3 times. Tests pass.';
+    expect(history.lastElementChild?.id).toBe('tk-review');
+    expect(text('#tk-review gw-chat-markdown', history)).toBe(summary);
+    expect(text('#tk-review time', history)).toBe('12:23');
+    expect(text('#tk-review', history)).toMatch(/unverified/i);
+    expect([...el.querySelectorAll('gw-chat-markdown')].filter(node => node.textContent?.includes('Retries now back off'))).toHaveLength(1);
+    const handoff = el.querySelector('aside')!.firstElementChild!;
+    expect(handoff.querySelectorAll('[aria-labelledby="tk-next-steps-t"] li')).toHaveLength(3);
+    expect(handoff.querySelectorAll('gw-review-branch-action')).toHaveLength(2);
+    expect(handoff.querySelector('gw-review-ticket-actions')).not.toBeNull();
+    expect(handoff.querySelector('form[gwRunHandOff]')).not.toBeNull();
+    for (const label of ['Prepare a pull request into main', 'Ask for changes', 'Open in Cursor', 'Discard run', 'Switch agent']) {
+      expect(button(label, handoff), label).not.toBeNull();
+    }
     expect(el.querySelector('aside [aria-labelledby="tk-changes-t"]')).not.toBeNull();
 
-    expect(el.querySelector('form[gwRunHandOff]')).not.toBeNull();
     expect(api['handOffPlan']).toHaveBeenCalledWith('run_1');
     // On review the message box doesn't stick, so it never covers Hand off.
     const composer = el.querySelector('form.gw-composer')!;
@@ -1140,12 +1212,19 @@ describe('Task: review and hand-off', () => {
     await click(button('Ask for changes'));
     expect(document.activeElement?.id).toBe('tk-reply-text');
 
-    expect(text('[aria-labelledby="tk-chat-t"] .gw-card__description')).toBe('7 entries from 12:05 to 12:23');
-    const history = el.querySelector('ol.gw-timeline')!;
+    expect(text('[aria-labelledby="tk-chat-t"] .gw-card__description')).toContain('from 12:05 to 12:23');
     expect(history.closest('[hidden]')).toBeNull();
     expect(history.textContent).toContain('Retries now back off 3 times.');
-    expect(button('Show the conversation')).toBeNull();
+    await click(el.querySelector('input[name="tk-show"][value="all"]'));
+    expect(history.lastElementChild?.id).toBe('tk-review');
+    expect(text('#tk-review gw-chat-markdown', history)).toBe(summary);
+    await click(el.querySelector('input[name="tk-show"][value="messages"]'));
+    expect(text('#tk-review gw-chat-markdown', history)).toBe(summary);
 
+    const publication = handoff.querySelector<HTMLDetailsElement>('details:has(form[gwRunHandOff])')!;
+    expect(publication.open).toBe(false);
+    await click(publication.querySelector('summary'));
+    expect(publication.open).toBe(true);
     await click(button('Hand off ORD-482'));
     expect(api['handOff']).toHaveBeenCalledWith(
       'run_1',
@@ -1294,7 +1373,7 @@ describe('Task: review and hand-off', () => {
       item(11, 'plan', { steps: [{ text: 'Check retry cap', status: 'completed' }] }),
     ], seq: 11, more: false });
     const { el, text, button, click, settle } = await open('/tasks/task?connection=tc_1&key=ORD-482');
-    expect(text('#tk-review blockquote')).toBe('The cap is three.');
+    expect(text('#tk-review gw-chat-markdown')).toBe('The cap is three.');
     expect(text('#tk-next-steps-t')).toBe('Next steps from Claude Code');
     const draft = el.querySelector<HTMLTextAreaElement>('#tk-reply-text')!;
     draft.value = 'Use the test account.';
@@ -1314,6 +1393,7 @@ describe('Task: review and hand-off', () => {
     expect((button('Prepare the refund PR') as HTMLButtonElement).disabled).toBe(false);
     await click(button('Prepare the refund PR'));
     expect(document.activeElement?.id).toBe('tk-handoff-review');
+    expect(el.querySelector('details[open] form[gwRunHandOff]')).not.toBeNull();
     expect(el.querySelector<HTMLSelectElement>('form[gwRunHandOff] label.gw-field select')!.value).toBe('master');
     expect(api['sendMessage']).not.toHaveBeenCalled();
     expect(api['handOff']).not.toHaveBeenCalled();
@@ -1339,6 +1419,7 @@ describe('Task: review and hand-off', () => {
     expect(target.value).toBe('main');
     await click(button('Try the refund preview'));
     expect(document.activeElement?.id).toBe('tk-handoff-review');
+    expect(el.querySelector('details[open] form[gwRunHandOff]')).not.toBeNull();
     expect(target.value).toBe('demo');
     expect(el.querySelector<HTMLTextAreaElement>('#tk-reply-text')!.value).toBe('');
     expect(api['sendMessage']).not.toHaveBeenCalled();
@@ -1350,8 +1431,8 @@ describe('Task: review and hand-off', () => {
       ...finished, item(8, 'user', { text: 'Check the retry cap.' }), item(9, 'plan', { steps: [] }),
     ], seq: 9, more: false });
     const { el, text } = await open('/tasks/task?connection=tc_1&key=ORD-482');
-    expect(el.querySelector('#tk-review blockquote')).toBeNull();
-    expect(text('[aria-labelledby="tk-review-sum-t"]')).toContain('without a final summary');
+    expect(el.querySelector('#tk-review gw-chat-markdown')).toBeNull();
+    expect(text('#tk-review')).toContain('without a final summary');
   });
 
   it('opens the worktree with the agent’s changes in the default app', async () => {
@@ -1605,7 +1686,7 @@ describe('Task: a run that ended', () => {
       }
       if (state === 'ready') {
         expect(steps()[2][0]).toBe('current');
-        expect(text('#tk-review')).toContain('Review the result');
+        expect(el.querySelector('ol[gwRunTimeline] #tk-review')).not.toBeNull();
         expect(api['handOffPlan']).toHaveBeenCalledWith(source.id);
         expect(el.textContent).not.toContain('The run was interrupted');
       }

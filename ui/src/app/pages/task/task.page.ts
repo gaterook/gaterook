@@ -54,7 +54,6 @@ import { GwRunDiff } from './run-diff';
 import { GwRunSubagents } from './run-subagents';
 import { GwRunHandOff } from './run-hand-off';
 import { GwRunStart, pictureSrc } from './run-start';
-import { GwChatMarkdown } from './chat-markdown';
 import { GwRunTimeline } from './run-timeline';
 import {
   MODES,
@@ -94,8 +93,8 @@ interface ReplyTarget {
 
 /**
  * A task (kit task.html): one issue and the agent run on it, from the start review to the hand-off. The stepper says
- * where it is. The left column holds the start review, conversation and hand-off. The sidebar shows the plan,
- * changes and tracker details. On smaller screens the conversation comes first. The whole page scrolls, with the
+ * where it is. The left column holds the conversation and its review summary. The sidebar starts with the review
+ * actions, followed by the run, plan, changes and tracker details. On smaller screens the conversation comes first. The whole page scrolls, with the
  * sidebar in view and the message box on the window's edge; the header and the stepper leave while it scrolls down
  * and come back as soon as it scrolls up. The run's events say when to read its new items; no text comes with them.
  *
@@ -116,7 +115,6 @@ interface ReplyTarget {
     GwClientMark,
     GwBranchBadge,
     GwRunTimeline,
-    GwChatMarkdown,
     GwRunComposer,
     GwReviewBranchAction,
     GwReviewTicketActions,
@@ -131,9 +129,20 @@ interface ReplyTarget {
   templateUrl: './task.page.html',
   styles: `
     .diff-search { width: auto; margin: 0 var(--gw-space-5) var(--gw-space-2); }
-    .review-actions { overflow-wrap: anywhere; }
-    .review-actions .gw-btn { max-inline-size: 100%; height: auto; min-height: var(--gw-size-control-sm); white-space: normal; text-align: start; }
+    .review-handoff { overflow-wrap: anywhere; }
+    .review-actions { list-style: none; margin: 0; padding: 0; }
+    .review-actions li { max-inline-size: 100%; }
+    .review-handoff .gw-btn { max-inline-size: 100%; height: auto; min-height: var(--gw-size-control-sm); white-space: normal; text-align: start; }
     .review-actions .gw-btn > span { min-inline-size: 0; }
+    .review-publish { border-block: var(--gw-border-width-default) solid var(--gw-color-border-subtle); }
+    .review-publish > summary {
+      display: flex; justify-content: space-between; min-height: var(--gw-size-control-md);
+      padding: var(--gw-space-2) 0; font-weight: var(--gw-font-weight-semibold);
+      color: var(--gw-color-text-primary); background: transparent; border: 0;
+    }
+    .review-publish > summary::-webkit-details-marker { display: none; }
+    .review-publish[open] > summary .gw-btn__chevron { transform: rotate(180deg); }
+    .review-publish[open] { padding-block-end: var(--gw-space-3); }
     .switch-summary { white-space: pre-wrap; }
     @media (min-width: 1280px) {
       .gw-split {
@@ -164,6 +173,7 @@ export class TaskPage {
   /** The conversation's column: it ends with the message box. */
   private readonly column = viewChild<ElementRef<HTMLElement>>('column');
   private readonly handoffForm = viewChild(GwRunHandOff);
+  private readonly publishDetails = viewChild<ElementRef<HTMLDetailsElement>>('publishDetails');
   private readonly head = viewChild.required<ElementRef<HTMLElement>>('head');
   private readonly pageEl: HTMLElement = inject(ElementRef).nativeElement;
   private readonly destroyRef = inject(DestroyRef);
@@ -226,6 +236,8 @@ export class TaskPage {
   private following: string | null = null;
   private itemRead: { again: boolean } | null = null;
   private arrived: string | null = null;
+  /** Only a run opened in Review gets an automatic landing there. */
+  private openingReview = false;
   /** The run whose conversation was taken to its newest entry when it showed. */
   private shownEnd: string | null = null;
   /** The issue the start review's state belongs to, and its reads: the last one wins. */
@@ -309,7 +321,8 @@ export class TaskPage {
     if (!r) return [];
     // A finished turn appears at the end of its conversation during review.
     const finished = this.phase() === 'review' ? (r.endedAt ?? r.updatedAt) : null;
-    return conversation(this.items(), r.mode, finished, this.store.agents(), this.queue(), r.state === 'working');
+    const summaryId = finished && this.itemsLoaded() && !this.itemsError() ? this.review().summaryItemId : null;
+    return conversation(this.items(), r.mode, finished, this.store.agents(), this.queue(), r.state === 'working', summaryId);
   });
   private readonly selectedReply = signal<string | null>(null);
   private readonly replyTargets = computed(() => {
@@ -625,10 +638,16 @@ export class TaskPage {
         }
       }, { injector: this.injector });
     });
-    // `#tk-reply`, `#tk-waiting`, `#tk-review`: once, when what it names is there.
+    // A review opens after its complete history is rendered. Other links keep their own destinations.
     effect(() => {
-      const [f, ready] = [this.fragment(), this.ready()];
-      if (f && ready && f !== this.arrived) untracked(() => this.arrive(f));
+      const f = this.fragment();
+      if (this.phase() === 'review' && (!f || f === 'tk-review')) {
+        if ((this.itemsLoaded() || this.itemsError()) && (this.openingReview || f) && this.arrived !== 'tk-review') {
+          untracked(() => this.arrive('tk-review', !!f));
+        }
+      } else if (f && this.ready() && f !== this.arrived) {
+        untracked(() => this.arrive(f));
+      }
     });
     afterNextRender(() => this.watchScroll());
   }
@@ -654,10 +673,19 @@ export class TaskPage {
       last = y;
     };
     sized.observe(head);
+    // A delayed history response must not take the view or keyboard back from someone already using the page.
+    const interacted = () => {
+      if (!this.openingReview) return;
+      this.openingReview = false;
+      if (this.fragment() === 'tk-review') this.arrived = 'tk-review';
+    };
+    const interactions = ['wheel', 'pointerdown', 'keydown'] as const;
+    for (const event of interactions) main.addEventListener(event, interacted, { passive: true });
     main.addEventListener('scroll', scrolled, { passive: true });
     this.destroyRef.onDestroy(() => {
       sized.disconnect();
       main.removeEventListener('scroll', scrolled);
+      for (const event of interactions) main.removeEventListener(event, interacted);
     });
   }
 
@@ -777,6 +805,8 @@ export class TaskPage {
   private follow(id: string | null): void {
     if (id === this.following) return;
     this.following = id;
+    this.arrived = null;
+    this.openingReview = phaseOf(this.run()) === 'review';
     this.itemRead = null;
     this.diffRead = null;
     this.initialSeq = this.run()?.seq ?? 0;
@@ -1160,6 +1190,8 @@ export class TaskPage {
 
   protected chooseReviewAction(action: ReviewAction): void {
     if (action.kind === 'handoff' || action.target) {
+      const details = this.publishDetails()?.nativeElement;
+      if (details) details.open = true;
       this.handoffForm()?.suggestTarget(action.target);
       this.arrive('tk-handoff-review');
     } else {
@@ -1196,11 +1228,15 @@ export class TaskPage {
     afterNextRender(() => this.composer()?.focus(), { injector: this.injector });
   }
 
-  /** Takes the view and the keyboard to `id`, as a native anchor would: the router doesn't. */
-  private arrive(id: string): void {
-    this.arrived = id;
+  /** Explicit destinations take keyboard focus. Default review positioning only scrolls. */
+  private arrive(id: string, focus = true): void {
+    const destination = focus ? id : null;
+    this.arrived = destination;
+    this.openingReview = false;
+    const run = this.following;
     afterNextRender(
       () => {
+        if (this.following !== run || this.arrived !== destination) return;
         const target =
           id === 'tk-reply'
             ? this.doc.getElementById('tk-reply-text')
@@ -1208,10 +1244,29 @@ export class TaskPage {
               ? this.doc.getElementById('tk-review-t')
               : this.doc.getElementById(id);
         if (!target) return;
-        target.scrollIntoView?.({ block: id === 'tk-reply' ? 'nearest' : 'start' });
-        target.focus({ preventScroll: true });
+        if (id === 'tk-review') this.positionReview(target, focus);
+        else target.scrollIntoView?.({ block: id === 'tk-reply' ? 'nearest' : 'start' });
+        if (focus) target.focus({ preventScroll: true });
       },
       { injector: this.injector },
     );
+  }
+
+  private positionReview(summary: HTMLElement, focusSummary: boolean): void {
+    const main = this.pageEl.closest('main');
+    const sidebar = this.pageEl.querySelector<HTMLElement>('aside.gw-split__list');
+    if (!main || !sidebar) return;
+    const viewport = main.getBoundingClientRect();
+    const summaryTop = summary.getBoundingClientRect().top - viewport.top;
+    if (getComputedStyle(sidebar).position === 'sticky') {
+      sidebar.scrollTop = 0;
+      // Keep the last messages above the summary, with Hand off at the top of the adjacent column.
+      main.scrollTop += summaryTop - main.clientHeight / 3;
+    } else {
+      // In one column, leave room for the conversation above the first hand-off controls.
+      const handoffTop = sidebar.getBoundingClientRect().top - viewport.top;
+      const offset = handoffTop - main.clientHeight / 2;
+      main.scrollTop += focusSummary ? Math.min(offset, summaryTop) : offset;
+    }
   }
 }

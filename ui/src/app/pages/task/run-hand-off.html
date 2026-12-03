@@ -1,11 +1,13 @@
 @let r = run();
 @let p = plan();
-<header class="gw-card__header">
-  <div class="gw-card__heading">
-    <h2 class="gw-card__title" id="tk-handoff-t">Hand off</h2>
-    <p class="gw-card__description">Exactly what GateRook does when you hand off {{ r.key }}. The agent does none of it.</p>
-  </div>
-</header>
+@if (!embedded()) {
+  <header class="gw-card__header">
+    <div class="gw-card__heading">
+      <h2 class="gw-card__title" id="tk-handoff-t">Hand off</h2>
+      <p class="gw-card__description">Exactly what GateRook does when you hand off {{ r.key }}. The agent does none of it.</p>
+    </div>
+  </header>
+}
 <div class="gw-card__body gw-stack gw-stack--sm">
   @if (unavailableTarget(); as target) {
     <p class="gw-text-small" role="status">The suggested pull request target <code class="gw-code">{{ target }}</code> is unavailable for this hand-off. Review the available steps below.</p>

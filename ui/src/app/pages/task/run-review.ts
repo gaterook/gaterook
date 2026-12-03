@@ -8,16 +8,16 @@ export interface ReviewAction {
 }
 
 export function reviewOf(items: readonly RunItem[], plan: HandOffPlan | null): {
-  readonly summary: string; readonly actions: readonly ReviewAction[]; readonly generated: boolean;
+  readonly summary: string; readonly summaryItemId: string | null; readonly actions: readonly ReviewAction[]; readonly generated: boolean;
 } {
   const reply = finalReply(items);
-  if (reply?.actions) return { summary: reply.summary, actions: reply.actions, generated: true };
+  if (reply?.actions) return { summary: reply.summary, summaryItemId: reply.itemId, actions: reply.actions, generated: true };
 
   const repositories = plan?.repositories?.length ? plan.repositories.filter(repo => repo.changed) : plan ? [plan] : [];
   const targets = [...new Set(repositories.filter(repo => repo.repository && repo.pullRequestVia && repo.pullRequestVia !== 'open')
     .map(repo => repo.baseBranch).filter(Boolean))];
   const handoffLabel = targets.length === 1 ? `Prepare a pull request into ${targets[0]}` : 'Review hand-off options';
-  return { summary: reply?.summary ?? '', generated: false, actions: [
+  return { summary: reply?.summary ?? '', summaryItemId: reply?.itemId ?? null, generated: false, actions: [
     { kind: 'test', label: 'Test the changes', prompt: 'Identify the tests that cover these changes from the repository instructions and scripts. Run them locally and summarize the results.' },
     { kind: 'demo', label: 'Prepare a walkthrough', prompt: 'Find the local demo or manual verification steps for these changes. Walk me through what to do and what I should see.' },
     { kind: 'handoff', label: handoffLabel, prompt: 'Review the branch, pull request and ticket updates in Hand off.' },
@@ -34,7 +34,7 @@ function finalReply(items: readonly RunItem[]) {
       if (!item.done || typeof text !== 'string' || !text.trim()) break;
       const actions = reportedActions(item.payload['reviewActions']);
       // A provider may send a final plan or tool update after the explicit review reply.
-      if (actions || !laterActivity) return { summary: text.trim(), actions };
+      if (actions || !laterActivity) return { summary: text.trim(), itemId: item.itemId, actions };
       break;
     }
     if (item.kind !== 'usage' && item.kind !== 'notice') laterActivity = true;

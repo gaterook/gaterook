@@ -25,12 +25,20 @@ import { handOffText } from './task.data';
   imports: [GwIcon],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
-    class: 'gw-card',
+    '[class.gw-card]': '!embedded()',
     method: 'dialog',
-    'aria-labelledby': 'tk-handoff-t',
+    '[attr.aria-labelledby]': "embedded() ? 'tk-handoff-review' : 'tk-handoff-t'",
     '(submit)': 'submit($event)',
   },
   templateUrl: './run-hand-off.html',
+  styles: `
+    :host:not(.gw-card) { display: block; min-inline-size: 0; overflow-wrap: anywhere; }
+    :host:not(.gw-card) > .gw-card__body { padding-inline: 0; }
+    :host:not(.gw-card) > .gw-card__footer {
+      flex-direction: column; align-items: stretch; padding-inline: 0; padding-block-end: 0;
+    }
+    :host:not(.gw-card) .gw-btn { white-space: normal; height: auto; min-height: var(--gw-size-control-md); }
+  `,
 })
 export class GwRunHandOff {
   private readonly api = inject(DevelopmentApi);
@@ -41,6 +49,7 @@ export class GwRunHandOff {
   readonly plan = input.required<HandOffPlan>();
   /** The agent's name: the description is made from its summary. */
   readonly agent = input('');
+  readonly embedded = input(false);
   readonly handedOff = output<HandedOff>();
   /** The worktree changed since the plan was read: the page reads it again. */
   readonly stale = output<void>();

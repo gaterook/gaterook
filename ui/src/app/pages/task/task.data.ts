@@ -771,7 +771,7 @@ export type Entry =
       readonly detail?: string;
     })
   | (Base & { readonly kind: 'agent-switch'; readonly text: string })
-  | (Base & { readonly kind: 'finished' });
+  | (Base & { readonly kind: 'finished'; readonly summary?: string });
 
 export function isStep(e: Entry): boolean {
   return (
@@ -940,8 +940,10 @@ export function conversation(
   agents?: readonly DevelopmentAgent[] | null,
   queue: readonly QueuedMessage[] = [],
   acceptsAnswers = true,
+  summaryItemId: string | null = null,
 ): readonly Entry[] {
   const out: Entry[] = [];
+  let summary: string | undefined;
   /** Where each subagent's entry is in `out`. */
   const subagents = new Map<string, number>();
   let started = false;
@@ -974,7 +976,8 @@ export function conversation(
         }
         break;
       case 'text':
-        out.push({ ...base, kind: 'agent', text: str(p, 'text') });
+        if (finished && summaryItemId === item.itemId) summary = str(p, 'text');
+        else out.push({ ...base, kind: 'agent', text: str(p, 'text') });
         break;
       case 'tool': {
         const kind = str(p, 'kind');
@@ -1107,7 +1110,7 @@ export function conversation(
       // plan, thinking and usage: not part of the conversation.
     }
   }
-  if (finished) out.push({ id: 'finished', at: finished, kind: 'finished' });
+  if (finished) out.push({ id: 'finished', at: finished, kind: 'finished', summary });
   return out;
 }
 
