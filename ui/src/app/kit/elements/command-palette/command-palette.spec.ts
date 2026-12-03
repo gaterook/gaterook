@@ -93,7 +93,7 @@ describe('command palette: Development', () => {
     goTo: [
       { id: 'tasks', label: 'Tasks', route: '/tasks' },
       { id: 'agents', label: 'Agents', route: '/agents' },
-      { id: 'trackers', label: 'Trackers', route: '/tasks/trackers' },
+      { id: 'trackers', label: 'Ticket systems', route: '/tasks/trackers' },
     ],
     // The core lists New issue last; the kit puts it right after Add connection.
     actions: [
@@ -105,14 +105,14 @@ describe('command palette: Development', () => {
     endpoints: [],
   };
 
-  it('names Tasks, Agents and Trackers under Development and puts New issue after Add connection', () => {
+  it('names Tasks, Agents and Ticket systems under Development and puts New issue after Add connection', () => {
     const options = paletteOptions(result, { pending: 0, address: '127.0.0.1:7465' }).filter(
       (o) => o.id !== 'theme',
     );
     expect(options.map((o) => [o.id, o.label, o.icon, o.hint])).toEqual([
       ['tasks', 'Tasks', 'list-todo', 'Development'],
       ['agents', 'Agents', 'bot', 'Development'],
-      ['trackers', 'Trackers', 'plug-zap', 'Development'],
+      ['trackers', 'Ticket systems', 'plug-zap', 'Development'],
       ['add-connection', 'Add connection', 'plus', 'Database, SSH, logs, cluster'],
       ['new-issue', 'New issue', 'file-plus-2', "From a user's report"],
       ['test-all', 'Test all connections', 'activity', 'Check every connection'],

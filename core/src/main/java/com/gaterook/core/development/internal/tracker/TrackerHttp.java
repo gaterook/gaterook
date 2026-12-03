@@ -101,7 +101,7 @@ public class TrackerHttp {
       return reply;
     }
     if (status == 302 || status == 303) {
-      throw new TrackerException(Kind.REJECTED, "The tracker sent the request to its sign-in page: it did not accept "
+      throw new TrackerException(Kind.REJECTED, "The ticket system sent the request to its sign-in page: it did not accept "
           + "the token. Check the token and the address.");
     }
     Optional<URI> target = reply.header("Location").flatMap(l -> resolve(request.uri(), l));
@@ -110,7 +110,7 @@ public class TrackerHttp {
       return redirected(once(link, new Request("GET", target.get(), request.headers(), null)));
     }
     // The new address without what could be a secret: no user, no query, no fragment.
-    throw new TrackerException(Kind.MOVED, "The tracker's address has moved"
+    throw new TrackerException(Kind.MOVED, "The ticket system's address has moved"
         + target.filter(t -> t.getHost() != null).map(t -> " to " + t.getScheme() + "://" + t.getHost()
             + (t.getPort() == -1 ? "" : ":" + t.getPort()) + (t.getRawPath() == null ? "" : t.getRawPath()))
             .map(Masker.standard()::log).orElse("")
@@ -182,7 +182,7 @@ public class TrackerHttp {
 
   private static Reply redirected(Reply second) {
     if (second.status() >= 300 && second.status() < 400) {
-      throw new TrackerException(Kind.MOVED, "The tracker's address keeps moving. Connect it again with its current "
+      throw new TrackerException(Kind.MOVED, "The ticket system's address keeps moving. Connect it again with its current "
           + "address.");
     }
     return second;
@@ -196,16 +196,16 @@ public class TrackerHttp {
     try {
       ExecContext.EgressResponse r = egress.send(spec(link), wire, MAX_ANSWER);
       if (r.truncated()) {
-        throw new TrackerException(Kind.INVALID, "The tracker's answer is larger than GateRook reads (4 MiB).");
+        throw new TrackerException(Kind.INVALID, "The ticket system's answer is larger than GateRook reads (4 MiB).");
       }
       byte[] body = r.status() >= 300 ? withoutToken(link, request, r.body()) : r.body();
       return new Reply(r.status(), r.headers() == null ? Map.of() : r.headers(), body, request.uri());
     } catch (ConnectorException e) {
       throw switch (e.kind()) {
         case DENIED -> new TrackerException(Kind.BLOCKED, clean(e.getMessage()));
-        case OUTCOME_UNKNOWN -> new TrackerException(Kind.UNCERTAIN, "The tracker didn't answer after the request "
-            + "was sent: it may have been applied. Look in the tracker before trying again.");
-        case TIMEOUT -> new TrackerException(Kind.UNAVAILABLE, "The tracker did not answer in time.");
+        case OUTCOME_UNKNOWN -> new TrackerException(Kind.UNCERTAIN, "The ticket system didn't answer after the request "
+            + "was sent: it may have been applied. Look in the ticket system before trying again.");
+        case TIMEOUT -> new TrackerException(Kind.UNAVAILABLE, "The ticket system did not answer in time.");
         case BAD_INPUT -> new TrackerException(Kind.INVALID, clean(e.getMessage()));
         default -> new TrackerException(Kind.UNAVAILABLE, "GateRook couldn't reach " + request.uri().getHost()
             + ". Check the address and the network.");
@@ -253,8 +253,8 @@ public class TrackerHttp {
     try {
       return json.readTree(reply.body());
     } catch (JacksonException | IllegalArgumentException e) {
-      throw new TrackerException(Kind.INVALID, "The tracker's answer isn't JSON. Check that the address is the "
-          + "tracker's own.");
+      throw new TrackerException(Kind.INVALID, "The ticket system's answer isn't JSON. Check that the address is the "
+          + "ticket system's own.");
     }
   }
 
@@ -267,27 +267,27 @@ public class TrackerHttp {
     String detail = errorText(reply);
     String tail = detail.isEmpty() ? "" : " (" + detail + ")";
     if (status == 401) {
-      return new TrackerException(Kind.REJECTED, "The tracker did not accept the token" + tail
+      return new TrackerException(Kind.REJECTED, "The ticket system did not accept the token" + tail
           + ". Check it, or create a new one.");
     }
     if (status == 403 || status == 429) {
       boolean limited = status == 429 || reply.header("Retry-After").isPresent()
           || "0".equals(reply.header("X-RateLimit-Remaining").orElse(""));
       return limited
-          ? new TrackerException(Kind.LIMITED, "The tracker's rate limit is reached" + tail + ". Try again in a "
+          ? new TrackerException(Kind.LIMITED, "The ticket system's rate limit is reached" + tail + ". Try again in a "
               + "minute.")
-          : new TrackerException(Kind.REJECTED, "The tracker refused to " + what + tail + ". The token may lack the "
+          : new TrackerException(Kind.REJECTED, "The ticket system refused to " + what + tail + ". The token may lack the "
               + "permission.");
     }
     if (status == 404 || status == 410) {
-      return new TrackerException(Kind.NOT_FOUND, "The tracker has nothing to " + what + " here" + tail
+      return new TrackerException(Kind.NOT_FOUND, "The ticket system has nothing to " + what + " here" + tail
           + ". It may not exist, or the token can't see it.");
     }
     if (status >= 500) {
-      return new TrackerException(Kind.UNAVAILABLE, "The tracker failed to " + what + " (HTTP " + status + ")" + tail
+      return new TrackerException(Kind.UNAVAILABLE, "The ticket system failed to " + what + " (HTTP " + status + ")" + tail
           + ".");
     }
-    return new TrackerException(Kind.INVALID, "The tracker refused to " + what + " (HTTP " + status + ")" + tail + ".");
+    return new TrackerException(Kind.INVALID, "The ticket system refused to " + what + " (HTTP " + status + ")" + tail + ".");
   }
 
   /** A reply that must be a success, else the {@link #failure}. */

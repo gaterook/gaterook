@@ -141,7 +141,7 @@ public class TrackerConnections {
     TrackerConnectionEntity row = Ids.matches(TrackerConnectionEntity.ID_PREFIX, id)
         ? readTx.execute(s -> connections.findById(id).orElse(null)) : null;
     if (row == null || !rows.verify(row)) {
-      throw ProblemException.notFound("No such connection", "There is no tracker connection with that id.");
+      throw ProblemException.notFound("No such connection", "There is no ticket system connection with that id.");
     }
     try {
       return registry.get(row.getKind()).webOrigin(row.getBaseUrl());
@@ -170,7 +170,7 @@ public class TrackerConnections {
       row.reconfigure(row.getName(), row.getBaseUrl(), row.getDeployment(), row.getLogin(), row.getAccountId(),
           row.getAccountName(), stored);
       rows.saveSigned(row);
-      record("Tracker " + row.getName() + " run settings changed", null, null, null);
+      record("Ticket system " + row.getName() + " run settings changed", null, null, null);
     });
     changed(id);
   }
@@ -201,7 +201,7 @@ public class TrackerConnections {
       String baseUrl = baseUrl(tracker, typedUrl);
       Map<String, String> settings = settings(tracker, answers);
       if (readTx.execute(s -> connections.existsByName(name))) {
-        throw ProblemException.conflict("Name in use", "A tracker connection named " + name + " already exists.");
+        throw ProblemException.conflict("Name in use", "A ticket system connection named " + name + " already exists.");
       }
       String id = Ids.next(TrackerConnectionEntity.ID_PREFIX);
       Link draft = new Link(id, name, baseUrl, null, settings.get("email"), settings, allowPrivate,
@@ -218,12 +218,12 @@ public class TrackerConnections {
       stored.put(ALLOW_PRIVATE, allowPrivate);
       writeTx.executeWithoutResult(s -> {
         if (connections.existsByName(name)) {
-          throw ProblemException.conflict("Name in use", "A tracker connection named " + name + " already exists.");
+          throw ProblemException.conflict("Name in use", "A ticket system connection named " + name + " already exists.");
         }
         TrackerConnectionEntity row = rows.saveSigned(new TrackerConnectionEntity(id, kind, name, baseUrl,
             who.deployment(), login, who.accountId(), who.name(), stored, clock.instant()));
         secrets.createLocal(owner(row.getId()), TOKEN_FIELD, secretName(name), token.clone());
-        record("Tracker " + name + " connected", null, tracker.label() + " · " + host(baseUrl), null);
+        record("Ticket system " + name + " connected", null, tracker.label() + " · " + host(baseUrl), null);
       });
       changed(id);
       return get(id);
@@ -256,7 +256,7 @@ public class TrackerConnections {
     boolean signedIn = oauth(before);
     if (signedIn && Boolean.TRUE.equals(allowPrivate)) {
       throw ProblemException.unprocessable("Public API only", "A connection signed in in the browser reaches only "
-          + "the tracker's public API.", "/allowPrivate");
+          + "the ticket system's public API.", "/allowPrivate");
     }
     Map<String, Object> stored = new LinkedHashMap<>(before.getSettings());
     String login = before.getLogin();
@@ -285,7 +285,7 @@ public class TrackerConnections {
             + "and try again.");
       }
       if (!newName.equals(row.getName()) && connections.existsByName(newName)) {
-        throw ProblemException.conflict("Name in use", "A tracker connection named " + newName + " already exists.");
+        throw ProblemException.conflict("Name in use", "A ticket system connection named " + newName + " already exists.");
       }
       String oldName = row.getName();
       row.reconfigure(newName, row.getBaseUrl(), row.getDeployment(), finalLogin, row.getAccountId(),
@@ -294,7 +294,7 @@ public class TrackerConnections {
       if (!newName.equals(oldName)) {
         secrets.renameForOwner(owner(id), "tracker/" + oldName, "tracker/" + newName);
       }
-      record("Tracker " + newName + " changed", oldName.equals(newName) ? null : oldName, newName, null);
+      record("Ticket system " + newName + " changed", oldName.equals(newName) ? null : oldName, newName, null);
     });
     http.evict(id);
     changed(id);
@@ -350,7 +350,7 @@ public class TrackerConnections {
       secrets.deleteForOwner(owner(id));
       connections.delete(row);
       connections.flush();
-      record("Tracker " + row.getName() + " disconnected", row.getName(), null, reason);
+      record("Ticket system " + row.getName() + " disconnected", row.getName(), null, reason);
     });
     rows.forget(id);
     signIns.forget(id);
@@ -401,7 +401,7 @@ public class TrackerConnections {
       rows.saveSigned(new TrackerConnectionEntity(id, kind, name, baseUrl, "cloud", null, who.accountId(), who.name(),
           stored, clock.instant()));
       signIns.store(id, name, bundle);
-      record("Tracker " + name + " connected", null, tracker.label() + " · " + host(baseUrl) + " · signed in", null);
+      record("Ticket system " + name + " connected", null, tracker.label() + " · " + host(baseUrl) + " · signed in", null);
     }));
     changed(id);
     return get(id);
@@ -421,7 +421,7 @@ public class TrackerConnections {
             + "connected. To switch accounts, disconnect this connection and connect it again.");
       }
       signIns.store(row.getId(), row.getName(), bundle);
-      record("Tracker " + row.getName() + " signed in again", null, null, null);
+      record("Ticket system " + row.getName() + " signed in again", null, null, null);
     }));
     http.evict(target.id());
     changed(target.id());
@@ -440,7 +440,7 @@ public class TrackerConnections {
 
   private TrackerConnectionEntity row(String id) {
     return connections.findById(id == null ? "" : id).orElseThrow(() -> ProblemException.notFound(
-        "No such connection", "There is no tracker connection with that id."));
+        "No such connection", "There is no ticket system connection with that id."));
   }
 
   private void requireVerified(TrackerConnectionEntity row) {
@@ -543,7 +543,7 @@ public class TrackerConnections {
       answers.forEach((id, value) -> {
         ConnectForm.Field field = form.get(id);
         if (field == null || field.kind().equals("secret")) {
-          throw ProblemException.unprocessable("Unknown field", "This tracker has no field '"
+          throw ProblemException.unprocessable("Unknown field", "This ticket system has no field '"
               + id.replaceAll("[^A-Za-z0-9_-]", "?") + "'.", "/fields/" + id.replaceAll("[^A-Za-z0-9_-]", "?"));
         }
         if (value == null || value.isBlank()) {

@@ -105,12 +105,12 @@ class TrackerHttpTest {
       s.on("GET", "/m", r -> new MockResponse.Builder().code(308).addHeader("Location",
           "https://agent:pass-5c2e@jira.example.test:8443/rest?state=st-81f2&code=cd-0b7d#top").build());
       assertThatThrownBy(() -> h.http.send(link(s.address(), false), get(s.address() + "/m"), true))
-          .isInstanceOfSatisfying(TrackerException.class, e -> assertThat(e.getMessage()).isEqualTo("The tracker's "
+          .isInstanceOfSatisfying(TrackerException.class, e -> assertThat(e.getMessage()).isEqualTo("The ticket system's "
               + "address has moved to https://jira.example.test:8443/rest. Connect it again with its new address."));
       s.json("GET", "/e", 400, "{\"message\":\"Redirect to http://127.0.0.1:47465/callback?code=cd-0b7d&state=st-81f2 "
           + "failed\"}");
       TrackerHttp.Reply reply = h.http.send(link(s.address(), false), get(s.address() + "/e"), false);
-      assertThat(h.http.failure(reply, "sign in").getMessage()).isEqualTo("The tracker refused to sign in (HTTP 400) "
+      assertThat(h.http.failure(reply, "sign in").getMessage()).isEqualTo("The ticket system refused to sign in (HTTP 400) "
           + "(Redirect to http://127.0.0.1:47465/callback failed).");
     }
     assertThat(TrackerHttp.clean("See https://agent:pass-5c2e@jira.example.test/x?token=t-1#a and HTTPS://h.test/y."))

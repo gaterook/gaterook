@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { issueKind, priorityMark, statusTone } from './issues.data';
 
 describe('statusTone', () => {
-  it('follows the tracker’s category of the status', () => {
+  it('follows the ticket system’s category of the status', () => {
     expect(statusTone({ status: 'Ready for QA', statusCategory: 'done' })).toBe('success');
     expect(statusTone({ status: 'Waiting', statusCategory: 'indeterminate' })).toBe('info');
     expect(statusTone({ status: 'Triage', statusCategory: 'new' })).toBe('neutral');

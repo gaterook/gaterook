@@ -7,7 +7,7 @@ import { developmentSignInEnded, developmentSignInId, developmentSignInPage, dev
 const ATLASSIAN = 'https://auth.atlassian.com/authorize?audience=api.atlassian.com&client_id=a&scope=read%3Ajira-work&state=s1';
 const GITHUB = 'https://github.com/login/oauth/authorize?client_id=g&scope=repo+read%3Auser&state=s2&code_challenge_method=S256';
 
-test('only tracker sign-in ids the core makes are accepted', () => {
+test('only ticket system sign-in ids the core makes are accepted', () => {
   assert.equal(developmentSignInId('dsi_abc123def456'), 'dsi_abc123def456');
   for (const id of ['dsi_ABC123DEF456', 'dsi_abc123def45', 'dsi_abc123def4567', 'tsi_abc123def456', 'msi_abc123def456',
     'dsi_../abc12345', '../dsi_abc123def456', 'dsi_abc123def456\n', null, 7]) {
@@ -86,7 +86,7 @@ test('the authorization page comes from the core and is checked here, without sh
     (e: Error) => e.name === 'Error' && e.message === 'Sign-in over: This sign-in is done. Start a new one.');
 });
 
-test('the window comes forward when the browser’s part of a tracker sign-in ends', () => {
+test('the window comes forward when the browser’s part of a ticket system sign-in ends', () => {
   for (const state of ['done', 'failed', 'choose-site']) {
     assert.equal(developmentSignInEnded('development.sign-in', { flowId: 'dsi_abc123def456', state }), true, state);
   }

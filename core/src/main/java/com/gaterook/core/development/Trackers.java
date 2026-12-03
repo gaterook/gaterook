@@ -515,8 +515,8 @@ public class Trackers {
       return List.of();
     }
     if (!accepted) {
-      throw ProblemException.unprocessable("No pictures here", "This tracker can't take pictures from GateRook. "
-          + "Describe the picture in words, or add it in the tracker itself.", "/images");
+      throw ProblemException.unprocessable("No pictures here", "This ticket system can't take pictures from GateRook. "
+          + "Describe the picture in words, or add it in the ticket system itself.", "/images");
     }
     if (images.size() > MAX_IMAGES) {
       throw ProblemException.unprocessable("Too many pictures", "Add at most " + MAX_IMAGES + " pictures.",

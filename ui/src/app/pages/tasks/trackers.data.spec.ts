@@ -76,7 +76,7 @@ describe('followSignIn', () => {
   });
 });
 
-describe('tracker connection helpers', () => {
+describe('ticket system connection helpers', () => {
   it('adds https to a typed address and names a connection by its host', () => {
     expect(withScheme(' github.acme.example ')).toBe('https://github.acme.example');
     expect(withScheme('http://jira.local')).toBe('http://jira.local');

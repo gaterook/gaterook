@@ -41,10 +41,10 @@ class TrackerSecretOwners implements SecretOwners {
   @Override
   public Optional<String> rotateUnavailable(String ownerId, String field) {
     if (SignInTokens.FIELD.equals(field)) {
-      return Optional.of("GateRook renews this sign-in itself. For a new one, sign in again on the tracker "
+      return Optional.of("GateRook renews this sign-in itself. For a new one, sign in again on the ticket system "
           + "connection in Development › Tasks.");
     }
-    return Optional.of("Jira and GitHub issue tokens are made in the tracker's own account settings. Create a new "
+    return Optional.of("Jira and GitHub issue tokens are made in the ticket system's own account settings. Create a new "
         + "one there and replace it here.");
   }
 }

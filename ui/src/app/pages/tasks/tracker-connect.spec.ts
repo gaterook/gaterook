@@ -200,7 +200,7 @@ beforeEach(() => {
 });
 afterEach(() => (document.body.innerHTML = ''));
 
-describe('Connect a tracker', () => {
+describe('Connect a ticket system', () => {
   it('starts on Jira Cloud with the kind in focus and offers Sign in with Atlassian first', async () => {
     const { el } = await open(null);
     const chosen = el.querySelector<HTMLInputElement>('input[name="tr-kind"]:checked')!;
@@ -216,7 +216,7 @@ describe('Connect a tracker', () => {
     const toggle = el.querySelector<HTMLButtonElement>('#tr-use-token')!;
     expect(toggle.textContent!.trim()).toBe('Use an API token instead');
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
-    expect(labels(el)).toEqual(['Tracker']);
+    expect(labels(el)).toEqual(['Ticket system']);
     expect(check(el).hidden).toBe(true);
     expect(check(el).disabled).toBe(true);
   });
@@ -233,7 +233,7 @@ describe('Connect a tracker', () => {
     el.querySelector<HTMLButtonElement>('#tr-use-token')!.click();
     await fixture.whenStable();
     expect(el.querySelector('#tr-use-token')!.getAttribute('aria-expanded')).toBe('true');
-    expect(labels(el)).toEqual(['Tracker', 'Site address', 'Atlassian account email', 'API token']);
+    expect(labels(el)).toEqual(['Ticket system', 'Site address', 'Atlassian account email', 'API token']);
     expect(document.activeElement?.id).toBe('tr-f-baseUrl');
     expect(el.querySelector('#tr-signin')!.classList).not.toContain('gw-btn--primary');
     expect(check(el).hidden).toBe(false);
@@ -246,7 +246,7 @@ describe('Connect a tracker', () => {
   it('opened for a kind without a sign-in focuses its first field', async () => {
     const { el } = await open('jira-dc');
     expect(el.querySelector('#tr-signin')).toBeNull();
-    expect(labels(el)).toEqual(['Tracker', 'Base URL', 'Personal access token']);
+    expect(labels(el)).toEqual(['Ticket system', 'Base URL', 'Personal access token']);
     expect(document.activeElement?.id).toBe('tr-f-baseUrl');
     expect(check(el).hidden).toBe(false);
   });
@@ -327,7 +327,7 @@ describe('Connect a tracker', () => {
 
   it('connects github.com without an address and asks a required field the kit doesn’t know in the core’s words', async () => {
     const { el, type, submit } = await open('github', 'token');
-    expect(labels(el)).toEqual(['Tracker', 'Fine-grained personal access token', 'Organization']);
+    expect(labels(el)).toEqual(['Ticket system', 'Fine-grained personal access token', 'Organization']);
     expect(el.textContent).toContain('Read, which GitHub adds by itself');
     await type('token', 'github_pat_1');
     await type('org', 'acme');
@@ -377,13 +377,13 @@ describe('Connect a tracker', () => {
   });
 });
 
-describe('Connect a tracker: signing in in the browser', () => {
+describe('Connect a ticket system: signing in in the browser', () => {
   it('offers a sign-in only when the core has one for the kind', async () => {
     kinds = [{ ...JIRA, connectForm: { ...JIRA.connectForm, signIn: null } }, GITHUB];
     const { el } = await open('jira-cloud');
     expect(el.querySelector('#tr-signin')).toBeNull();
     expect(el.querySelector('#tr-use-token')).toBeNull();
-    expect(labels(el)).toEqual(['Tracker', 'Site address', 'Atlassian account email', 'API token']);
+    expect(labels(el)).toEqual(['Ticket system', 'Site address', 'Atlassian account email', 'API token']);
     expect(document.activeElement?.id).toBe('tr-f-baseUrl');
   });
 

@@ -2,13 +2,13 @@
   <nav class="gw-breadcrumb gw-page-header__breadcrumb" aria-label="Breadcrumb">
     <ol>
       <li><a routerLink="/tasks">Tasks</a></li>
-      <li><svg lucideIcon="chevron-right" class="gw-icon"></svg><span aria-current="page">Trackers</span></li>
+      <li><svg lucideIcon="chevron-right" class="gw-icon"></svg><span aria-current="page">Ticket systems</span></li>
     </ol>
   </nav>
   <div class="gw-page-header__row">
     <div class="gw-page-header__heading">
-      <h1 class="gw-page-header__title">Trackers</h1>
-      <p class="gw-page-header__description">The issue trackers Tasks lists issues from: which issues, where their code is, what an agent gets from an issue and what GateRook writes back.</p>
+      <h1 class="gw-page-header__title">Ticket systems</h1>
+      <p class="gw-page-header__description">The ticket systems Tasks lists issues from: which issues, where their code is, what an agent gets from an issue and what GateRook writes back.</p>
     </div>
   </div>
 </header>
@@ -17,7 +17,7 @@
   <div class="gw-alert gw-alert--danger" role="alert">
     <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
     <div class="gw-alert__content">
-      <p class="gw-alert__title">The trackers didn’t load</p>
+      <p class="gw-alert__title">The ticket systems didn’t load</p>
       <p class="gw-alert__body">{{ e.detail }}</p>
       <div class="gw-alert__actions">
         <button class="gw-btn gw-btn--sm" type="button" (click)="retry()" [attr.aria-busy]="retrying() ? 'true' : null" [attr.aria-disabled]="retrying() ? 'true' : null">@if (retrying()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}Try again</button>
@@ -31,10 +31,10 @@
     <div class="gw-card__body gw-stack">
       <div class="gw-empty">
         <span class="gw-empty__icon gw-icon-tile--brand"><svg lucideIcon="plug-zap" class="gw-icon"></svg></span>
-        <h2 class="gw-empty__title" id="tr-first-t">Connect a tracker</h2>
+        <h2 class="gw-empty__title" id="tr-first-t">Connect a ticket system</h2>
         <p class="gw-empty__text">Tasks lists the issues assigned to you there. GateRook keeps your sign-in or token encrypted on this computer and never gives it to an agent.</p>
       </div>
-      <ul class="gw-grid gw-grid--2" role="list" aria-label="Trackers you can connect">
+      <ul class="gw-grid gw-grid--2" role="list" aria-label="Ticket systems you can connect">
         @for (k of kinds; track k.id) {
           <li class="gw-card gw-card--interactive gw-status-tile">
             <span class="gw-icon-tile gw-icon-tile--neutral" aria-hidden="true"><svg [lucideIcon]="k.icon" class="gw-icon"></svg></span>
@@ -52,9 +52,9 @@
   <section class="gw-section" id="tr-conns" aria-labelledby="tr-conns-t">
     <header class="gw-section__header">
       <h2 class="gw-section__title" id="tr-conns-t">Connections <span class="gw-counter"><span class="gw-sr-only">, </span>{{ rows().length }}</span></h2>
-      <p class="gw-section__description">GateRook reads and writes issues as you: signed in with Atlassian or GitHub, or with a token you create in the tracker. Both are encrypted on this computer and never given to an agent.</p>
+      <p class="gw-section__description">GateRook reads and writes issues as you: signed in with Atlassian or GitHub, or with a token you create in the ticket system. Both are encrypted on this computer and never given to an agent.</p>
       <div class="gw-section__actions">
-        <button class="gw-btn gw-btn--sm" type="button" aria-haspopup="dialog" (click)="openConnect(null, $event.currentTarget)"><svg lucideIcon="plus" class="gw-icon gw-icon--sm"></svg> Connect a tracker</button>
+        <button class="gw-btn gw-btn--sm" type="button" aria-haspopup="dialog" (click)="openConnect(null, $event.currentTarget)"><svg lucideIcon="plus" class="gw-icon gw-icon--sm"></svg> Connect a ticket system</button>
       </div>
     </header>
     @if (store.trackersError(); as err) {
@@ -69,10 +69,10 @@
     }
     <div class="gw-table-wrap" role="region" aria-labelledby="tr-conns-cap" tabindex="0">
       <table class="gw-table">
-        <caption class="gw-sr-only" id="tr-conns-cap">Connected trackers</caption>
+        <caption class="gw-sr-only" id="tr-conns-cap">Connected ticket systems</caption>
         <thead>
           <tr>
-            <th scope="col">Tracker</th>
+            <th scope="col">Ticket system</th>
             <th scope="col" class="gw-table__cell--optional">Access</th>
             <th scope="col">Status</th>
             <th scope="col" class="gw-table__cell--actions"><span class="gw-sr-only">Actions</span></th>

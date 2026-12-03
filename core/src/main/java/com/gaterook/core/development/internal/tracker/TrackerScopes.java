@@ -93,7 +93,7 @@ public class TrackerScopes {
       } else {
         if (!rows.verify(row)) {
           throw ProblemException.conflict("Changed outside GateRook", "The settings of " + key + " were changed "
-              + "outside GateRook, so they are not used. Disconnect the tracker and connect it again.");
+              + "outside GateRook, so they are not used. Disconnect the ticket system and connect it again.");
         }
         if (version == null || version != row.getVersion()) {
           throw ProblemException.conflict("Changed meanwhile", "These settings were changed in the meantime. Reload "

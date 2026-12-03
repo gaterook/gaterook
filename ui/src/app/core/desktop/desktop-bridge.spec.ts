@@ -141,7 +141,7 @@ describe('DesktopBridge: Development pickers', () => {
 });
 
 /** A tracker sign-in: the page names it by id; main opens the provider's page, which the page never sees. */
-describe('DesktopBridge: tracker sign-ins', () => {
+describe('DesktopBridge: ticket system sign-ins', () => {
   const host = window as unknown as { gwDesktop?: unknown };
   const bridge = (desktop: Record<string, unknown> | undefined): DesktopBridge => {
     host.gwDesktop = desktop;
@@ -263,7 +263,7 @@ describe('DesktopBridge: runs in other apps', () => {
   });
 });
 
-describe('DesktopBridge: tracker links', () => {
+describe('DesktopBridge: ticket system links', () => {
   const host = window as unknown as { gwDesktop?: unknown };
   const bridge = (desktop: Record<string, unknown> | undefined): DesktopBridge => {
     host.gwDesktop = desktop;

@@ -244,17 +244,17 @@ async function render(inputs: Record<string, string> = {}) {
   return { fixture, el, text, click, type, button, rows, scope, lastToast, href };
 }
 
-describe('Tasks: before any tracker', () => {
+describe('Tasks: before any ticket system', () => {
   beforeEach(() => api['connections'].mockResolvedValue([]));
 
-  it('offers the four kinds of tracker and lists the agents on this computer', async () => {
+  it('offers the four kinds of ticket system and lists the agents on this computer', async () => {
     const { el, text } = await render();
     expect(text('.gw-page-header__description')).toBe(
-      'Start an AI agent on an issue from your tracker, follow its work and answer it here, then hand the result back to the tracker. It starts with your issues.',
+      'Start an AI agent on an issue from your ticket system, follow its work and answer it here, then hand the result back to the ticket system. It starts with your issues.',
     );
-    expect(text('#tk-first-t')).toBe('Connect a tracker to see your issues');
+    expect(text('#tk-first-t')).toBe('Connect a ticket system to see your issues');
     const kinds = Array.from(
-      el.querySelectorAll<HTMLAnchorElement>('[aria-label="Trackers you can connect"] a'),
+      el.querySelectorAll<HTMLAnchorElement>('[aria-label="Ticket systems you can connect"] a'),
     );
     expect(kinds.map((a) => [a.textContent!.trim(), a.getAttribute('href')])).toEqual([
       ['Jira Cloud', '/tasks/trackers?connect=jira-cloud'],
@@ -305,7 +305,7 @@ describe('Tasks: issues', () => {
     const { el, text, rows, click, href } = await render();
     expect(api['issues']).toHaveBeenCalledWith({ connection: 'tc_1', scope: 'mine' });
     expect(text('.gw-page-header__meta')).toBe(
-      '1 tracker connected Synced 2 min ago Trackers Agents and accounts',
+      '1 ticket system connected Synced 2 min ago Ticket systems Agents and accounts',
     );
     expect(el.querySelector('#tk-runs-t')).toBeNull();
     expect(text('#tk-issues-t')).toBe('Issues , 3 issues');
@@ -355,7 +355,7 @@ describe('Tasks: issues', () => {
     ]);
     const { el, text, rows, href } = await render();
     expect(text('.gw-page-header__meta')).toBe(
-      '1 tracker connected Synced 2 min ago Trackers 4 runs, 3 need you Agents and accounts',
+      '1 ticket system connected Synced 2 min ago Ticket systems 4 runs, 3 need you Agents and accounts',
     );
     expect(text('#tk-runs-t')).toBe('Agents at work , 3 need you');
     const section = el.querySelector('[aria-labelledby="tk-runs-t"]')!;
@@ -527,7 +527,7 @@ describe('Tasks: issues', () => {
     expect(document.activeElement?.id).toBe('tk-q');
   });
 
-  it('searches All issues in the tracker and pages on with its cursor', async () => {
+  it('searches All issues in the ticket system and pages on with its cursor', async () => {
     api['issues'].mockImplementation((q: { scope: string; q?: string; cursor?: string }) =>
       Promise.resolve(
         q.scope === 'mine'
@@ -586,7 +586,7 @@ describe('Tasks: issues', () => {
     expect(text('#tk-count')).toBe('1 found');
   });
 
-  it('lists the unassigned issues with their own cursor, and searches them in the tracker', async () => {
+  it('lists the unassigned issues with their own cursor, and searches them in the ticket system', async () => {
     api['issues'].mockImplementation((q: { scope: string; cursor?: string }) =>
       Promise.resolve(
         q.scope === 'all'
@@ -616,7 +616,7 @@ describe('Tasks: issues', () => {
     expect(api['issues']).toHaveBeenLastCalledWith({ connection: 'tc_1', scope: 'unassigned', q: 'invoice' });
   });
 
-  it('with more than one tracker, marks each issue with its tracker and offers a Tracker filter', async () => {
+  it('with more than one ticket system, marks each issue with its ticket system and offers a Ticket system filter', async () => {
     api['connections'].mockResolvedValue([JIRA, GITHUB]);
     api['issues'].mockImplementation((q: { connection?: string }) =>
       Promise.resolve(
@@ -627,7 +627,7 @@ describe('Tasks: issues', () => {
     );
     const { el, text, rows, fixture } = await render();
     expect(api['issues']).toHaveBeenCalledWith({ scope: 'mine' });
-    expect(text('.gw-page-header__meta')).toContain('2 trackers connected');
+    expect(text('.gw-page-header__meta')).toContain('2 ticket systems connected');
     expect(text('#tk-issues-d')).toBe(
       'Yours: open and assigned to you on acme.atlassian.net and github.com. All issues searches every issue there.',
     );
@@ -643,7 +643,7 @@ describe('Tasks: issues', () => {
 
     const select = el.querySelector<HTMLSelectElement>('#tk-conn')!;
     expect(Array.from(select.options).map((o) => o.textContent!.trim())).toEqual([
-      'All trackers',
+      'All ticket systems',
       'Jira · acme.atlassian.net',
       'GitHub · github.com',
     ]);
@@ -675,7 +675,7 @@ describe('Tasks: issues', () => {
     expect(rows()).toHaveLength(2);
   });
 
-  it('Sync now reads the trackers again and says what came', async () => {
+  it('Sync now reads the ticket systems again and says what came', async () => {
     const { button, lastToast, fixture } = await render();
     button('Sync now').click();
     await settle(fixture);
@@ -683,7 +683,7 @@ describe('Tasks: issues', () => {
     expect(api['issues']).toHaveBeenCalledTimes(2);
     expect(lastToast()).toMatchObject({
       tone: 'success',
-      title: 'Trackers synced',
+      title: 'Ticket systems synced',
       body: '2 issues from acme.atlassian.net, nothing new since 14:28.',
     });
   });

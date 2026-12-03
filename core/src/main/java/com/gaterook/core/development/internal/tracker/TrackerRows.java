@@ -46,7 +46,7 @@ public class TrackerRows {
   public boolean verify(TrackerConnectionEntity row) {
     boolean ok = rowMac.verify(CONNECTION_TABLE, row.getId(), row.getVersion(), fields(row), row.getMac());
     if (!ok) {
-      alerts.report("tracker-connection", row.getId(), row.getName(), "tracker connection row");
+      alerts.report("tracker-connection", row.getId(), row.getName(), "ticket system connection row");
     }
     return ok;
   }

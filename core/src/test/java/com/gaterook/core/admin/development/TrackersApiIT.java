@@ -150,7 +150,7 @@ class TrackersApiIT {
       assertThat(made.path("state").asString()).isEqualTo("connected");
       assertThat(made.toString()).doesNotContain(JIRA_TOKEN);
       assertThat(sql("select owner_kind from secret where owner_id = ?", made.path("id").asString())).isEqualTo("tracker");
-      assertThat(sql("select subject from setup_change where what = 'settings' and subject like 'Tracker work-jira%'"))
+      assertThat(sql("select subject from setup_change where what = 'settings' and subject like 'Ticket system work-jira%'"))
           .contains("connected");
       assertThat(sql("select coalesce(change_to,'') || coalesce(change_from,'') || coalesce(reason,'') from setup_change"))
           .doesNotContain(JIRA_TOKEN);
@@ -250,7 +250,7 @@ class TrackersApiIT {
     assertThat(sql("select id from tracker_connection")).isEmpty();
     assertThat(sql("select id from secret where owner_kind = 'tracker'")).isEmpty();
     assertThat(sql("select scope_key from development_scope")).isEmpty();
-    assertThat(sql("select subject from setup_change where subject like 'Tracker gh disconnected'")).isNotEmpty();
+    assertThat(sql("select subject from setup_change where subject like 'Ticket system gh disconnected'")).isNotEmpty();
   }
 
   // ── Web origin, for Electron main ───────────────────────────────────────────────────────────────────────────
@@ -504,7 +504,7 @@ class TrackersApiIT {
         List.of(image("<svg/>".getBytes(), "image/svg+xml")))).status()).isEqualTo(422);
     assertThat(api.send(HttpMethod.POST, "/api/development/issues", create(jr, "PAY", "d",
         List.of(image(PNG, "image/jpeg")))).status()).as("the bytes are a PNG").isEqualTo(422);
-    assertThat(jira.to("POST", "/rest/api/2/issue")).as("nothing reached the tracker").isEmpty();
+    assertThat(jira.to("POST", "/rest/api/2/issue")).as("nothing reached the ticket system").isEmpty();
     assertThat(github.to("POST", "/api/v3/repos/acme/api/issues")).isEmpty();
   }
 
@@ -523,7 +523,9 @@ class TrackersApiIT {
     JsonNode actions = api.ok("/api/search?q=new%20issue");
 
     assertThat(found.toString()).contains("/tasks");
-    assertThat(api.ok("/api/search?q=trackers").toString()).contains("/tasks/trackers");
+    assertThat(api.ok("/api/search?q=ticket%20system").toString()).contains("/tasks/trackers");
+    assertThat(api.ok("/api/search?q=trackers").toString()).as("the former name still finds it")
+        .contains("/tasks/trackers");
     assertThat(api.ok("/api/search?q=agents").toString()).contains("/agents");
     assertThat(actions.toString()).contains("New issue");
   }

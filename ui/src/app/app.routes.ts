@@ -205,7 +205,7 @@ export const routes: Routes = [
       },
       {
         path: 'tasks/trackers',
-        title: 'Trackers',
+        title: 'Ticket systems',
         data: data('Tasks'),
         loadComponent: () => import('./pages/tasks/trackers.page').then((m) => m.TrackersPage),
       },

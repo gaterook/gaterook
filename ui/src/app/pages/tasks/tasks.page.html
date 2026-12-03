@@ -3,17 +3,17 @@
     <div class="gw-page-header__heading">
       <h1 class="gw-page-header__title">Tasks</h1>
       @if (firstRun()) {
-        <p class="gw-page-header__description">Start an AI agent on an issue from your tracker, follow its work and answer it here, then hand the result back to the tracker. It starts with your issues.</p>
+        <p class="gw-page-header__description">Start an AI agent on an issue from your ticket system, follow its work and answer it here, then hand the result back to the ticket system. It starts with your issues.</p>
       } @else {
-        <p class="gw-page-header__description">Your issues and the AI agents working on them. Start an agent on an issue, follow it and answer it here, then hand the result back to its tracker.</p>
+        <p class="gw-page-header__description">Your issues and the AI agents working on them. Start an agent on an issue, follow it and answer it here, then hand the result back to its ticket system.</p>
       }
       @if (inUse()) {
         <div class="gw-page-header__meta">
-          <span class="gw-status gw-status--success"><span class="gw-status__dot" aria-hidden="true"></span><span class="gw-status__label">{{ connections().length }} {{ connections().length === 1 ? 'tracker' : 'trackers' }} connected</span></span>
+          <span class="gw-status gw-status--success"><span class="gw-status__dot" aria-hidden="true"></span><span class="gw-status__label">{{ connections().length }} {{ connections().length === 1 ? 'ticket system' : 'ticket systems' }} connected</span></span>
           @if (syncedAt(); as at) {
             <span class="gw-text-small gw-fg-muted">Synced <time [attr.datetime]="time.iso(at)" [attr.title]="time.absolute(at)">{{ time.relative(at) }}</time></span>
           }
-          <a class="gw-link" routerLink="/tasks/trackers">Trackers</a>
+          <a class="gw-link" routerLink="/tasks/trackers">Ticket systems</a>
           <span class="gw-divider gw-divider--vertical" aria-hidden="true"></span>
           @if (working().length) {
             <span>{{ runsText() }}</span>
@@ -35,7 +35,7 @@
   <div class="gw-alert gw-alert--danger" role="alert">
     <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
     <div class="gw-alert__content">
-      <p class="gw-alert__title">The trackers didn’t load</p>
+      <p class="gw-alert__title">The ticket systems didn’t load</p>
       <p class="gw-alert__body">{{ e.detail }}</p>
       <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" (click)="store.refreshTrackers()">Try again</button></div>
     </div>
@@ -110,9 +110,9 @@
           <kbd class="gw-search__kbd" aria-hidden="true">/</kbd>
         </div>
         @if (multi()) {
-          <label class="gw-sr-only" for="tk-conn">Tracker</label>
+          <label class="gw-sr-only" for="tk-conn">Ticket system</label>
           <select class="gw-select gw-select--sm" id="tk-conn" #conn (change)="chosen.set(conn.value)">
-            <option value="" [selected]="!chosen()">All trackers</option>
+            <option value="" [selected]="!chosen()">All ticket systems</option>
             @for (o of trackerOptions(); track o.id) {
               <option [value]="o.id" [selected]="chosen() === o.id">{{ o.label }}</option>
             }
@@ -140,7 +140,7 @@
       <div class="gw-alert gw-alert--warning gw-alert--compact" role="status" id="tk-failed">
         <svg lucideIcon="triangle-alert" class="gw-icon gw-alert__icon"></svg>
         <div class="gw-alert__content">
-          <p class="gw-alert__body">{{ failed().join(', ') }} didn’t answer, so its issues are missing here. <a class="gw-link" routerLink="/tasks/trackers">Check it in Trackers</a> or sync again.</p>
+          <p class="gw-alert__body">{{ failed().join(', ') }} didn’t answer, so its issues are missing here. <a class="gw-link" routerLink="/tasks/trackers">Check it in Ticket systems</a> or sync again.</p>
         </div>
       </div>
     }
@@ -251,7 +251,7 @@
             <p class="gw-empty__text">Issues assigned to you there appear here. All issues lists everyone’s.</p>
           } @else {
             <p class="gw-empty__title">No issues found</p>
-            <p class="gw-empty__text">The trackers answered without issues.</p>
+            <p class="gw-empty__text">The ticket systems answered without issues.</p>
           }
         </div>
       </div>
@@ -264,10 +264,10 @@
     <div class="gw-card__body gw-stack">
       <div class="gw-empty">
         <span class="gw-empty__icon gw-icon-tile--brand"><svg lucideIcon="list-todo" class="gw-icon"></svg></span>
-        <h2 class="gw-empty__title" id="tk-first-t">Connect a tracker to see your issues</h2>
-        <p class="gw-empty__text">GateRook lists the issues assigned to you there. Pick one, choose an agent and an account, and the agent works on it in its own git worktree while you follow it here. GateRook reads the tracker with your sign-in or a token you create there, and writes to it only when you create an issue, or start or hand off a run.</p>
+        <h2 class="gw-empty__title" id="tk-first-t">Connect a ticket system to see your issues</h2>
+        <p class="gw-empty__text">GateRook lists the issues assigned to you there. Pick one, choose an agent and an account, and the agent works on it in its own git worktree while you follow it here. GateRook reads the ticket system with your sign-in or a token you create there, and writes to it only when you create an issue, or start or hand off a run.</p>
       </div>
-      <ul class="gw-grid gw-grid--2" role="list" aria-label="Trackers you can connect">
+      <ul class="gw-grid gw-grid--2" role="list" aria-label="Ticket systems you can connect">
         @for (k of kinds; track k.id) {
           <li class="gw-card gw-card--interactive gw-status-tile">
             <span class="gw-icon-tile gw-icon-tile--neutral" aria-hidden="true"><svg [lucideIcon]="k.icon" class="gw-icon"></svg></span>

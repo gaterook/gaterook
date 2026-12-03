@@ -436,10 +436,10 @@ class GitHubTrackerTest {
         + "integration\"}");
 
     assertThatThrownBy(() -> github.get(link(Map.of()), "acme/api#7")).isInstanceOfSatisfying(
-        TrackerException.class, e -> assertThat(e.getMessage()).startsWith("The tracker refused to read the issue")
+        TrackerException.class, e -> assertThat(e.getMessage()).startsWith("The ticket system refused to read the issue")
             .doesNotContain("restricts OAuth apps"));
     assertThatThrownBy(() -> github.get(signedIn(), "acme/api#8")).isInstanceOfSatisfying(TrackerException.class,
-        e -> assertThat(e.getMessage()).startsWith("The tracker refused to read the issue")
+        e -> assertThat(e.getMessage()).startsWith("The ticket system refused to read the issue")
             .contains("Resource not accessible by integration"));
   }
 

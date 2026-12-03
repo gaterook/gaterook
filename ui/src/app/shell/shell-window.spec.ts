@@ -129,7 +129,7 @@ describe('the Development group of the sidebar', () => {
     ]);
   });
 
-  it('follows Teamwork with Tasks and Agents, and Trackers keeps Tasks current', async () => {
+  it('follows Teamwork with Tasks and Agents, and Ticket systems keeps Tasks current', async () => {
     const { fixture, el } = await runningApp();
     await TestBed.inject(Router).navigateByUrl('/tasks/trackers');
     await fixture.whenStable();
@@ -151,7 +151,7 @@ describe('the Development group of the sidebar', () => {
     expect(group.querySelector('.gw-counter')).toBeNull();
   });
 
-  it('routes Tasks, Trackers and Agents with the kit’s window titles and section names', () => {
+  it('routes Tasks, Ticket systems and Agents with the kit’s window titles and section names', () => {
     const pages = routes.find((r) => r.children)!.children!;
     const route = (path: string) => pages.find((r) => r.path === path)!;
     expect([route('tasks').title, route('tasks').data]).toEqual([
@@ -159,7 +159,7 @@ describe('the Development group of the sidebar', () => {
       { section: 'Tasks', shell: 'app' },
     ]);
     expect([route('tasks/trackers').title, route('tasks/trackers').data]).toEqual([
-      'Trackers',
+      'Ticket systems',
       { section: 'Tasks', shell: 'app' },
     ]);
     expect([route('agents').title, route('agents').data]).toEqual([

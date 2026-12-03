@@ -71,7 +71,7 @@ public class TrackerConnectionEntity {
   public TrackerConnectionEntity(String id, String kind, String name, String baseUrl, String deployment,
       String login, String accountId, String accountName, Map<String, Object> settings, Instant now) {
     if (!Ids.matches(ID_PREFIX, id)) {
-      throw new IllegalArgumentException("Not a tracker connection id: " + id);
+      throw new IllegalArgumentException("Not a ticket system connection id: " + id);
     }
     this.id = id;
     this.kind = Objects.requireNonNull(kind, "kind");

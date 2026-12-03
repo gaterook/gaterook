@@ -92,7 +92,7 @@ public class TrackerSignIns implements DisposableBean {
   public SignInView start(String kind) {
     OAuthApps.App app = apps.app(kind);
     if (app == null || registry.all().stream().noneMatch(t -> t.kind().equals(kind))) {
-      throw ProblemException.unprocessable("No sign-in", "This tracker connects with a token.", "/kind");
+      throw ProblemException.unprocessable("No sign-in", "This ticket system connects with a token.", "/kind");
     }
     return open(app, null);
   }
@@ -102,7 +102,7 @@ public class TrackerSignIns implements DisposableBean {
     TrackerConnections.SignInTarget target = connections.signInTarget(id);
     OAuthApps.App app = apps.app(target.kind());
     if (app == null) {
-      throw ProblemException.conflict("No sign-in", "This tracker connects with a token.");
+      throw ProblemException.conflict("No sign-in", "This ticket system connects with a token.");
     }
     return open(app, target);
   }

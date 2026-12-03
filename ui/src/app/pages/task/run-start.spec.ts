@@ -107,7 +107,7 @@ describe('Start review', () => {
       ['codex:ac_cx_1', false, true],
     ]);
     expect(text('#tk-a-2-d')).toBe('Sign-in needed');
-    expect(text('#tk-folder-hint')).toBe('The folder of project PAY in Trackers.');
+    expect(text('#tk-folder-hint')).toBe('The folder of project PAY in Ticket systems.');
     expect(el.querySelector<HTMLInputElement>('#tk-branch')!.value).toBe('gaterook/pay-311');
     expect(el.querySelector<HTMLInputElement>('#tk-perm-edit')!.checked).toBe(true);
     expect(text('#tk-prompt-masked')).toBe(
@@ -225,13 +225,13 @@ describe('Start review', () => {
 
   it('can’t start while the core names problems, and says them', async () => {
     const { el, text, submit } = await render(
-      preview({ problems: ['Choose a folder for PAY in Trackers.'] }),
+      preview({ problems: ['Choose a folder for PAY in Ticket systems.'] }),
     );
     const start = el.querySelector<HTMLButtonElement>('button[type="submit"]')!;
     expect(start.getAttribute('aria-disabled')).toBe('true');
     expect(start.getAttribute('aria-describedby')).toBe('tk-start-problems');
     expect(text('#tk-start-problems')).toBe(
-      "Claude Code can't start yet Choose a folder for PAY in Trackers.",
+      "Claude Code can't start yet Choose a folder for PAY in Ticket systems.",
     );
     await submit();
     expect(api.startRun).not.toHaveBeenCalled();

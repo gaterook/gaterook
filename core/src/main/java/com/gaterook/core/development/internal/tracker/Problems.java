@@ -14,13 +14,13 @@ public final class Problems {
   /** @param credentialField the JSON pointer of the field a refused sign-in belongs to */
   public static ProblemException of(TrackerException e, String credentialField) {
     return switch (e.kind()) {
-      case NOT_FOUND -> ProblemException.notFound("Not found in the tracker", e.getMessage());
+      case NOT_FOUND -> ProblemException.notFound("Not found in the ticket system", e.getMessage());
       case REJECTED -> ProblemException.unprocessable("Sign-in refused", e.getMessage(), credentialField);
-      case INVALID -> ProblemException.unprocessable("The tracker refused this", e.getMessage(), null);
+      case INVALID -> ProblemException.unprocessable("The ticket system refused this", e.getMessage(), null);
       case BLOCKED -> ProblemException.unprocessable("Address refused", e.getMessage(), "/baseUrl");
-      case UNAVAILABLE -> ProblemException.conflict("The tracker can't be reached", e.getMessage());
-      case LIMITED -> ProblemException.conflict("The tracker's rate limit", e.getMessage());
-      case MOVED -> ProblemException.conflict("The tracker has moved", e.getMessage());
+      case UNAVAILABLE -> ProblemException.conflict("The ticket system can't be reached", e.getMessage());
+      case LIMITED -> ProblemException.conflict("The ticket system's rate limit", e.getMessage());
+      case MOVED -> ProblemException.conflict("The ticket system has moved", e.getMessage());
       case UNCERTAIN -> ProblemException.conflict("Outcome unknown", e.getMessage());
     };
   }

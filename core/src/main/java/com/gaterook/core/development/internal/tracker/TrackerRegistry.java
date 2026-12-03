@@ -15,7 +15,7 @@ public class TrackerRegistry {
   public TrackerRegistry(List<IssueTracker> trackers) {
     for (IssueTracker tracker : trackers) {
       if (byKind.putIfAbsent(tracker.kind(), tracker) != null) {
-        throw new IllegalStateException("Two trackers of kind " + tracker.kind());
+        throw new IllegalStateException("Two ticket systems of kind " + tracker.kind());
       }
     }
   }
@@ -28,7 +28,7 @@ public class TrackerRegistry {
   public IssueTracker get(String kind) {
     IssueTracker tracker = kind == null ? null : byKind.get(kind);
     if (tracker == null) {
-      throw ProblemException.unprocessable("Unknown tracker", "There is no tracker of kind "
+      throw ProblemException.unprocessable("Unknown ticket system", "There is no ticket system of kind "
           + (kind == null ? "(none)" : "'" + printable(kind) + "'") + ".", "/kind");
     }
     return tracker;

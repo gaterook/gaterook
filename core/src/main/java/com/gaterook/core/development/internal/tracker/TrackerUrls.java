@@ -22,7 +22,7 @@ public final class TrackerUrls {
   /** The normalized address without a trailing slash: {@code https://acme.atlassian.net}, {@code https://x.test/jira}. */
   public static String normalize(String typed, boolean loopbackAllowed) {
     if (typed == null || typed.isBlank()) {
-      throw invalid("Enter the address of the tracker, like https://acme.atlassian.net.");
+      throw invalid("Enter the address of the ticket system, like https://acme.atlassian.net.");
     }
     String text = typed.strip();
     if (text.length() > 512 || text.chars().anyMatch(c -> c <= 0x20 || c >= 0x7f || c == '\\')) {
@@ -44,7 +44,7 @@ public final class TrackerUrls {
       throw invalid("Use an https address: the token is sent to it.");
     }
     if (uri.getRawUserInfo() != null || uri.getRawQuery() != null || uri.getRawFragment() != null) {
-      throw invalid("Leave out the user name, the query and the fragment: only the address of the tracker.");
+      throw invalid("Leave out the user name, the query and the fragment: only the address of the ticket system.");
     }
     int port = uri.getPort();
     if (port == 0 || port > 65_535 || text.matches("[^/]*//[^/]*:")) {
@@ -75,13 +75,13 @@ public final class TrackerUrls {
     }
     if (!"https".equalsIgnoreCase(uri.getScheme())) {
       throw invalid("The address of this connection isn't https, so its links aren't opened. Disconnect it and "
-          + "connect it again with the tracker's https address.");
+          + "connect it again with the ticket system's https address.");
     }
     String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
     // shortcut: IPv6 hosts are refused rather than written the way browsers write them; add that if one is needed.
     if (host.isEmpty() || host.startsWith("[") || host.matches("[0-9.]+") && OCTAL_LOOKING.matcher(host).find()) {
       throw invalid("The host of this connection's address isn't read the same way by a browser. Disconnect it and "
-          + "connect it again by the tracker's host name.");
+          + "connect it again by the ticket system's host name.");
     }
     int port = uri.getPort();
     return "https://" + host + (port > 0 && port != 443 ? ":" + port : "");

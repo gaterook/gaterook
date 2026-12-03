@@ -73,9 +73,9 @@ const PAGES: Record<string, { readonly label: string; readonly icon: string; rea
   activity: { label: 'Activity', icon: 'activity', hint: 'Observe', keywords: 'log audit calls events traces' },
   insights: { label: 'Insights', icon: 'chart-column', hint: 'Observe', keywords: 'analytics charts latency errors' },
   teams: { label: 'Overview', icon: 'house', hint: 'Teamwork', keywords: 'teamwork gaterook team enterprise share teams company group people members invite access requests' },
-  tasks: { label: 'Tasks', icon: 'list-todo', hint: 'Development', keywords: 'development jira github issues tickets trackers sprint runs agents worktree pull request' },
+  tasks: { label: 'Tasks', icon: 'list-todo', hint: 'Development', keywords: 'development jira github issues tickets ticket systems trackers sprint runs agents worktree pull request' },
   agents: { label: 'Agents', icon: 'bot', hint: 'Development', keywords: 'development claude code codex cursor github copilot antigravity accounts subscriptions sign in install update ide' },
-  trackers: { label: 'Trackers', icon: 'plug-zap', hint: 'Development', keywords: 'development jira github enterprise server data center issue trackers tokens connect projects repositories folders jql' },
+  trackers: { label: 'Ticket systems', icon: 'plug-zap', hint: 'Development', keywords: 'development jira github enterprise server data center ticket systems issue trackers tokens connect projects repositories folders jql' },
   settings: { label: 'Settings', icon: 'settings', hint: null, keywords: 'preferences notifications authorization appearance' },
 };
 

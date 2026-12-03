@@ -196,14 +196,14 @@ const CONNECTION = 'tk_abc123def456';
 const JIRA = 'https://acme.atlassian.net/browse/PAY-311';
 const offSite = (e: Error): boolean => e.message === 'GateRook opens only links of this connection’s site.';
 
-test('only tracker connection ids the core makes are accepted', () => {
+test('only ticket system connection ids the core makes are accepted', () => {
   assert.equal(trackerConnectionId(CONNECTION), CONNECTION);
   for (const id of ['tk_ABC123DEF456', 'tk_abc123def45', 'tk_abc123def4567', RUN, 'tk_../abc12345', `${CONNECTION}\n`, null, 7]) {
     assert.equal(trackerConnectionId(id), null, String(id));
   }
 });
 
-test('a tracker link opens only at the origin the core keeps for its connection', async (t) => {
+test('a ticket system link opens only at the origin the core keeps for its connection', async (t) => {
   const cloud = await fakeCore(t, { origin: 'https://acme.atlassian.net' });
   assert.equal(await developmentTrackerLink(cloud.core, CONNECTION, JIRA), JIRA);
   assert.equal(await developmentTrackerLink(cloud.core, CONNECTION, 'https://ACME.atlassian.net:443/browse/PAY-311?focusedCommentId=7'),
@@ -240,7 +240,7 @@ test('a tracker link opens only at the origin the core keeps for its connection'
     await assert.rejects(developmentTrackerLink(answer.core, CONNECTION, JIRA), offSite, JSON.stringify(body));
   }
   await assert.rejects(developmentTrackerLink(null, CONNECTION, JIRA), /core isn’t running/);
-  const gone = await fakeCore(t, { title: 'Connection not found', detail: 'Connect the tracker again.' }, 404);
+  const gone = await fakeCore(t, { title: 'Connection not found', detail: 'Connect the ticket system again.' }, 404);
   await assert.rejects(developmentTrackerLink(gone.core, CONNECTION, JIRA),
-    (e: Error) => e.message === 'Connection not found: Connect the tracker again.');
+    (e: Error) => e.message === 'Connection not found: Connect the ticket system again.');
 });

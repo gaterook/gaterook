@@ -90,7 +90,7 @@ class CoreController {
       new String[] {"teams", "Teams", "/teams", "share team company group people members invite access"},
       new String[] {"tasks", "Tasks", "/tasks", "issues jira github work development"},
       new String[] {"agents", "Agents", "/agents", "coding claude codex cursor copilot antigravity development"},
-      new String[] {"trackers", "Trackers", "/tasks/trackers", "jira github issue tracker connect token projects "
+      new String[] {"trackers", "Ticket systems", "/tasks/trackers", "jira github issue trackers connect token projects "
           + "repositories"},
       new String[] {"settings", "Settings", "/settings/general", "preferences port backup audit retention"});
 

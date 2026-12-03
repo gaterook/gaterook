@@ -40,7 +40,7 @@ describe('DevelopmentStore', () => {
     events = TestBed.inject(EventStream);
   });
 
-  it('reads the kinds of tracker, the connections and the agents', async () => {
+  it('reads the kinds of ticket system, the connections and the agents', async () => {
     expect(store.connections()).toBeNull();
     await store.load();
     expect(store.kinds()).toEqual([KIND]);

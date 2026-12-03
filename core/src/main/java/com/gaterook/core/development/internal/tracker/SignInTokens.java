@@ -292,7 +292,7 @@ final class SignInTokens {
         storeRenewed(h.id, name, next);
       } catch (RuntimeException e) {
         // The new tokens work from memory; after a restart the refresh token stored before may be refused.
-        log.warn("The renewed sign-in of tracker connection {} wasn't stored: {}", h.id, e.getClass().getSimpleName());
+        log.warn("The renewed sign-in of ticket system connection {} wasn't stored: {}", h.id, e.getClass().getSimpleName());
       }
       return next;
     } finally {
@@ -309,7 +309,7 @@ final class SignInTokens {
       try {
         storeRenewed(h.id, name, h.bundle);
       } catch (RuntimeException e) {
-        log.warn("That tracker connection {} needs a new sign-in wasn't stored: {}", h.id,
+        log.warn("That ticket system connection {} needs a new sign-in wasn't stored: {}", h.id,
             e.getClass().getSimpleName());
       }
     } finally {

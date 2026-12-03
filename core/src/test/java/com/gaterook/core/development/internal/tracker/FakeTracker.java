@@ -63,7 +63,7 @@ public final class FakeTracker implements IssueTracker {
   private static void signedIn(Link link) {
     try (Credential.Held held = link.credential().open()) {
       if (!TOKEN.equals(new String(held.chars()))) {
-        throw new TrackerException(Kind.REJECTED, "The fake tracker did not accept the token.");
+        throw new TrackerException(Kind.REJECTED, "The fake ticket system did not accept the token.");
       }
     }
   }
@@ -133,7 +133,7 @@ public final class FakeTracker implements IssueTracker {
   public CreateResult create(Link link, CreateRequest request) {
     signedIn(link);
     if (request.hasImages() || (request.fields() != null && !request.fields().isNull() && !request.fields().isEmpty())) {
-      throw new TrackerException(Kind.INVALID, "The fake tracker takes a summary and a description only.");
+      throw new TrackerException(Kind.INVALID, "The fake ticket system takes a summary and a description only.");
     }
     String summary = request.summary() == null ? "" : request.summary().strip();
     if (summary.isEmpty() || summary.length() > 255) {

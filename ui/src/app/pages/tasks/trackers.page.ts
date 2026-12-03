@@ -171,7 +171,7 @@ export class TrackersPage {
   /** Nothing to show and why: the list never loaded. */
   protected readonly loadError = computed(() =>
     this.store.connections() === null && this.store.trackersError()
-      ? problem(this.store.trackersError(), 'The trackers didn’t load')
+      ? problem(this.store.trackersError(), 'The ticket systems didn’t load')
       : null,
   );
   protected readonly retrying = signal(false);

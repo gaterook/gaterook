@@ -616,7 +616,7 @@ describe('Task: a run that ended', () => {
 describe('Task: not started', () => {
   beforeEach(() => api['runs'].mockResolvedValue([]));
 
-  it('reviews the start with the project’s defaults, and shows the issue as its tracker has it', async () => {
+  it('reviews the start with the project’s defaults, and shows the issue as its ticket system has it', async () => {
     api['issue'].mockResolvedValue({
       ...ISSUE,
       key: 'ORD-485',

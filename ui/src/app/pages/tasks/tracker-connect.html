@@ -2,14 +2,14 @@
   <form method="dialog" novalidate (submit)="submit($event)">
     <header class="gw-dialog__header">
       <span class="gw-icon-tile gw-icon-tile--brand"><svg lucideIcon="plug-zap" class="gw-icon"></svg></span>
-      <h2 class="gw-dialog__title" id="tr-connect-t">Connect a tracker</h2>
+      <h2 class="gw-dialog__title" id="tr-connect-t">Connect a ticket system</h2>
       <p class="gw-dialog__description" id="tr-connect-d">Tasks lists its issues. GateRook keeps your sign-in or token encrypted on this computer and never gives it to an agent.</p>
       <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close" type="button" aria-label="Close" gwDialogClose><svg lucideIcon="x" class="gw-icon"></svg></button>
     </header>
     @if (shown() && step() === 'form') {
       <div class="gw-dialog__body gw-stack">
         <fieldset class="gw-field">
-          <legend class="gw-field__label">Tracker</legend>
+          <legend class="gw-field__label">Ticket system</legend>
           <div class="gw-grid gw-grid--2">
             @for (k of choices; track k.id) {
               <label class="gw-choice-card gw-choice-card--compact">

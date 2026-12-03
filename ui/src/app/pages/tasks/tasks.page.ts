@@ -142,7 +142,7 @@ export class TasksPage {
   /** Nothing to show and why: the connections never loaded. */
   protected readonly loadError = computed(() =>
     this.store.connections() === null && this.store.trackersError()
-      ? problem(this.store.trackersError(), 'The trackers didn’t load')
+      ? problem(this.store.trackersError(), 'The ticket systems didn’t load')
       : null,
   );
   /** The Tracker filter and each issue's mark: only with more than one connection. */
@@ -454,7 +454,7 @@ export class TasksPage {
           : 'nothing new';
       this.toasts.show({
         tone: 'success',
-        title: 'Trackers synced',
+        title: 'Ticket systems synced',
         body: `${plural(page.items.length)} from ${listOf(this.hosts())}, ${news}.`,
       });
     } finally {

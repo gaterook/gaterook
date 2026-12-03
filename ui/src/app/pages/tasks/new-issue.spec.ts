@@ -257,7 +257,7 @@ const png = (bytes = 4) =>
   new File([new Uint8Array(bytes).fill(7)], 'shot.png', { type: 'image/png' });
 
 describe('New issue: Jira', () => {
-  it('starts on the first tracker and project, with the Jira fields its capabilities allow', async () => {
+  it('starts on the first ticket system and project, with the Jira fields its capabilities allow', async () => {
     const { dialog, text, shows, create } = await open();
     expect(dialog.open).toBe(true);
     expect(text('#tk-new-t')).toBe('New issue');
@@ -282,7 +282,7 @@ describe('New issue: Jira', () => {
     expect(create().getAttribute('aria-describedby')).toBe('tk-new-summary-hint');
   });
 
-  it('shows only the pickers the tracker can fill', async () => {
+  it('shows only the pickers the ticket system can fill', async () => {
     kinds = [
       {
         kind: 'jira',
@@ -355,7 +355,7 @@ describe('New issue: Jira', () => {
     expect(text('#tk-new-images-note')).toBe('A screenshot can be at most 5 MiB.');
   });
 
-  it('says what the tracker answered when the issue wasn’t created, and keeps what was typed', async () => {
+  it('says what the ticket system answered when the issue wasn’t created, and keeps what was typed', async () => {
     api['createIssue'].mockRejectedValue(
       new ApiError('unprocessable', 422, {
         title: 'Jira refused the issue',
@@ -427,7 +427,7 @@ describe('New issue: GitHub', () => {
     expect(fixture.componentInstance.made).toHaveLength(1);
   });
 
-  it('switches trackers from the Tracker picker', async () => {
+  it('switches ticket systems from the Ticket system picker', async () => {
     const { shows, pick } = await open();
     await pick('tk-new-conn', 'GitHub · github.com');
     expect(api['scopes']).toHaveBeenLastCalledWith('tc_2');

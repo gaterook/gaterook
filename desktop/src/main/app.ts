@@ -910,7 +910,7 @@ export class Desktop {
       await shell.openExternal(await developmentCompareUrl(this.supervisor.endpoint(), args[0]));
     });
     handle(IPC.openTrackerLink, async (...args) => {
-      if (args.length !== 2) throw new Error('Opening a tracker link takes a connection and a link only.');
+      if (args.length !== 2) throw new Error('Opening a ticket system link takes a connection and a link only.');
       await shell.openExternal(await developmentTrackerLink(this.supervisor.endpoint(), args[0], args[1]));
     });
     handle(IPC.teamAction, (action) =>

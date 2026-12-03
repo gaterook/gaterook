@@ -526,7 +526,7 @@ class TrackerSignInsIT {
         .isEqualTo("https://example-one.atlassian.net/browse/PAY-1");
     assertThat(searches(SITE_ONE)).singleElement().satisfies(r -> assertThat(r.getHeaders().get("Authorization"))
         .isEqualTo("Bearer " + stored(id).path("access").asString()));
-    assertThat(sql("select subject from setup_change where subject like 'Tracker jira-example-one%'"))
+    assertThat(sql("select subject from setup_change where subject like 'Ticket system jira-example-one%'"))
         .contains("connected");
     assertThat(published()).filteredOn(e -> e.type().equals("development.sign-in")).last().satisfies(e -> {
       assertThat(e.data().path("flowId").asString()).isEqualTo(s.flowId());
@@ -831,7 +831,7 @@ class TrackerSignInsIT {
     assertThat(view(s).path("connection").path("id").asString()).isEqualTo(id);
     assertThat(state(id)).isEqualTo("connected");
     assertThat(issues(id).status()).isEqualTo(200);
-    assertThat(sql("select subject from setup_change where subject = ?", "Tracker " + name + " signed in again"))
+    assertThat(sql("select subject from setup_change where subject = ?", "Ticket system " + name + " signed in again"))
         .isNotEmpty();
   }
 

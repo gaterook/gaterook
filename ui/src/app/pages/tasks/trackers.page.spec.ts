@@ -207,14 +207,14 @@ async function render(inputs: Record<string, string> = {}) {
   return { fixture, el, text, click, type, button, lastToast };
 }
 
-describe('Trackers', () => {
+describe('Ticket systems', () => {
   it('has the breadcrumb back to Tasks and the kit’s heading', async () => {
     const { el, text } = await render();
     const crumb = el.querySelector<HTMLAnchorElement>('.gw-breadcrumb a')!;
     expect(crumb.textContent!.trim()).toBe('Tasks');
     expect(crumb.getAttribute('href')).toBe('/tasks');
-    expect(text('.gw-breadcrumb [aria-current="page"]')).toBe('Trackers');
-    expect(text('h1')).toBe('Trackers');
+    expect(text('.gw-breadcrumb [aria-current="page"]')).toBe('Ticket systems');
+    expect(text('h1')).toBe('Ticket systems');
   });
 
   it('lists each connection with its kind, whose token it is and its state', async () => {
@@ -246,14 +246,14 @@ describe('Trackers', () => {
     expect(el.querySelector('#tr-first-t')).toBeNull();
   });
 
-  it('before any tracker, offers the four kinds, each opening Connect a tracker on it', async () => {
+  it('before any ticket system, offers the four kinds, each opening Connect a ticket system on it', async () => {
     api['connections'].mockResolvedValue([]);
     const { el, text, click } = await render();
-    expect(text('#tr-first-t')).toBe('Connect a tracker');
+    expect(text('#tr-first-t')).toBe('Connect a ticket system');
     expect(el.querySelector('#tr-conns')).toBeNull();
     expect(el.querySelector('#tr-settings')).toBeNull();
     const kinds = Array.from(
-      el.querySelectorAll('[aria-label="Trackers you can connect"] .gw-card__link'),
+      el.querySelectorAll('[aria-label="Ticket systems you can connect"] .gw-card__link'),
     );
     expect(kinds.map((k) => k.textContent!.trim())).toEqual([
       'Jira Cloud',
@@ -275,14 +275,14 @@ describe('Trackers', () => {
       }),
     );
     const { el, text, click, button } = await render();
-    expect(text('[role="alert"] .gw-alert__title')).toBe('The trackers didn’t load');
+    expect(text('[role="alert"] .gw-alert__title')).toBe('The ticket systems didn’t load');
     expect(text('[role="alert"] .gw-alert__body')).toBe('Try again in a moment.');
     api['connections'].mockResolvedValue([JIRA]);
     await click(button('Try again'));
     expect(el.querySelectorAll('#tr-conns tbody tr').length).toBe(1);
   });
 
-  it('?connect= opens Connect a tracker on that kind and the token form with method=token, and closing forgets it', async () => {
+  it('?connect= opens Connect a ticket system on that kind and the token form with method=token, and closing forgets it', async () => {
     const { el, click } = await render({ connect: 'github', method: 'token' });
     expect(el.querySelector<HTMLDialogElement>('#tr-connect')!.open).toBe(true);
     expect(document.activeElement?.id).toBe('tr-f-token');
@@ -341,7 +341,7 @@ describe('Trackers', () => {
       expect(button('Sign in again to github.com')).toBeDefined();
     });
 
-    it('Disconnect speaks of the sign-in and where the tracker still lists GateRook', async () => {
+    it('Disconnect speaks of the sign-in and where the ticket system still lists GateRook', async () => {
       api['connections'].mockResolvedValue([SIGNED_IN, { ...GITHUB, auth: 'oauth' }]);
       const { el, click, button, lastToast } = await render();
       await click(button('Disconnect acme.atlassian.net'));
@@ -392,7 +392,7 @@ describe('Trackers', () => {
       );
     });
 
-    it('Sign in again opens the tracker’s sign-in, and a failure says what the core says', async () => {
+    it('Sign in again opens the ticket system’s sign-in, and a failure says what the core says', async () => {
       api['connections'].mockResolvedValue([SIGNED_IN]);
       const { fixture, click, button, lastToast } = await render();
       await click(button('Sign in again to acme.atlassian.net'));
@@ -483,7 +483,7 @@ describe('Trackers', () => {
       expect(el.querySelector<HTMLInputElement>('#tr-rp-token')!.value).toBe('');
     });
 
-    it('shows the tracker’s refusal, keeps the old token and clears the field', async () => {
+    it('shows the ticket system’s refusal, keeps the old token and clears the field', async () => {
       api['replaceToken'].mockRejectedValue(
         new ApiError('unprocessable', 422, {
           title: 'Token refused',

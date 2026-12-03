@@ -24,7 +24,7 @@ describe('DevelopmentApi', () => {
     api = TestBed.inject(DevelopmentApi);
   });
 
-  it('reads the kinds of tracker, the connections and their projects', async () => {
+  it('reads the kinds of ticket system, the connections and their projects', async () => {
     await api.trackers();
     await api.connections();
     await api.scopes('tc_1/x');
