@@ -576,6 +576,8 @@ export type Entry =
       readonly itemId: string;
       readonly text: string;
       readonly choices: readonly string[];
+      /** What each choice means, by its place; empty when the agent describes none. */
+      readonly descriptions: readonly string[];
       readonly state: string;
       readonly answer: string;
     })
@@ -786,17 +788,22 @@ export function conversation(
         });
         break;
       }
-      case 'question':
+      case 'question': {
+        const choices = strs(p, 'choices');
+        const descriptions = strs(p, 'descriptions');
         out.push({
           ...base,
           kind: 'question',
           itemId: item.itemId,
           text: str(p, 'text'),
-          choices: strs(p, 'choices'),
+          choices,
+          // One for each choice or none: a list of another length can't be told apart by place.
+          descriptions: descriptions.length === choices.length ? descriptions : [],
           state: str(p, 'state'),
           answer: str(p, 'answer'),
         });
         break;
+      }
       case 'notice':
         out.push({ ...base, kind: 'notice', level: str(p, 'level'), text: str(p, 'text') });
         break;

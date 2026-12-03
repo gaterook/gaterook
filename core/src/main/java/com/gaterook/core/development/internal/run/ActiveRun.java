@@ -225,6 +225,10 @@ public final class ActiveRun implements SessionSink {
         .put("multiple", question.multiple()).put("state", "waiting");
     ArrayNode choices = fields.putArray("choices");
     question.choices().forEach(choices::add);
+    if (!question.descriptions().isEmpty()) {
+      ArrayNode descriptions = fields.putArray("descriptions");
+      question.descriptions().forEach(descriptions::add);
+    }
     CompletableFuture<String> answer = new CompletableFuture<>();
     if (endState != null || questions.putIfAbsent(itemId, answer) != null) {
       return null;

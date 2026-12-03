@@ -20,6 +20,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 /** One row per item, masked as a whole, with the last word of a streaming text held back. */
 class ItemWriterTest {
@@ -179,6 +180,10 @@ class ItemWriterTest {
         "answered " + LEAKED));
     writer.put("perm:toolu_1", "permission", JsonNodeFactory.instance.objectNode().put("state", "waiting")
         .put("command", "echo " + LEAKED).put("toolItemId", "toolu_1"), false);
+    ObjectNode question = JsonNodeFactory.instance.objectNode().put("text", "Use " + LEAKED + "?");
+    question.putArray("choices").add("Yes, " + LEAKED).add("No");
+    question.putArray("descriptions").add("Sends " + LEAKED).add("");
+    writer.put("question:q1", "question", question, false);
     writer.flush();
 
     JsonNode tool = stored("toolu_1");
@@ -190,6 +195,11 @@ class ItemWriterTest {
     assertThat(ask.toString()).doesNotContain(LEAKED);
     assertThat(ask.get("toolItemId").asString()).isEqualTo("toolu_1");
     assertThat(ask.get("done").asBoolean()).isFalse();
+    JsonNode asked = stored("question:q1");
+    assertThat(asked.toString()).as("a question's choices and what they mean are masked too").doesNotContain(LEAKED);
+    assertThat(asked.get("choices")).hasSize(2);
+    assertThat(asked.at("/descriptions/0").asString()).startsWith("Sends ");
+    assertThat(asked.at("/descriptions/1").asString()).isEmpty();
   }
 
   @Test
