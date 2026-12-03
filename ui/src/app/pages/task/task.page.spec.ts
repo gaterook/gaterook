@@ -356,11 +356,12 @@ describe('Task: the agent at work', () => {
   it('opens a working run at its newest entry and follows it, unless you scrolled up to read', async () => {
     api['runs'].mockResolvedValue([run()]);
     api['answer'].mockResolvedValue(run());
-    const { harness, el, emit, settle } = await open();
+    const firstItems = { runId: 'run_1', items: ITEMS, seq: 9, more: false };
+    let finishFirstRead!: (page: typeof firstItems) => void;
+    api['runItems'].mockReturnValueOnce(new Promise((resolve) => (finishFirstRead = resolve)));
+    const { el, emit, settle } = await open();
     // The page scrolls inside the shell's main; the conversation's column ends `below` its edge.
-    const main = document.createElement('main');
-    document.body.appendChild(main);
-    main.appendChild(harness.fixture.nativeElement);
+    const main = el.closest('main')!;
     let below = 300;
     main.getBoundingClientRect = () => ({ bottom: 600 }) as DOMRect;
     el.querySelector<HTMLElement>('.gw-split__detail')!.getBoundingClientRect = () =>
@@ -374,7 +375,8 @@ describe('Task: the agent at work', () => {
     };
 
     // By default: the first entries take the page to the conversation's end.
-    await arrives();
+    finishFirstRead(firstItems);
+    await settle();
     expect(main.scrollTop).toBe(300);
     // Near the end the page follows; a person who scrolled up to read stays there.
     below = 40;
