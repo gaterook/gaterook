@@ -41,52 +41,70 @@
         <time class="gw-timeline__time" [attr.datetime]="time.iso(e.at)" [attr.title]="time.absolute(e.at)">{{ time.clock(e.at) }}</time>
       </li>
     }
-    @case ('read') {
+    @case ('tools') {
       <li class="gw-timeline__item">
         <span class="gw-timeline__marker"></span>
         <div class="gw-timeline__content">
-          <p class="gw-timeline__title">Read {{ e.files.length }} {{ e.files.length === 1 ? 'file' : 'files' }}</p>
-          <p class="gw-timeline__meta">@for (f of e.files; track f) {<span class="gw-mono">{{ f }}</span>@if (!$last) {, }}</p>
-        </div>
-        <time class="gw-timeline__time" [attr.datetime]="time.iso(e.at)" [attr.title]="time.absolute(e.at)">{{ time.clock(e.at) }}</time>
-      </li>
-    }
-    @case ('changed') {
-      <li class="gw-timeline__item">
-        <span class="gw-timeline__marker"></span>
-        <div class="gw-timeline__content">
-          <p class="gw-timeline__title">Changed {{ e.files.length }} {{ e.files.length === 1 ? 'file' : 'files' }}</p>
-          <p class="gw-timeline__meta">@for (f of e.files; track f) {<span class="gw-mono">{{ f }}</span>@if (!$last) {, }} · <button class="gw-btn gw-btn--link gw-btn--sm" type="button" aria-haspopup="dialog" (click)="diff.emit($any($event.currentTarget))">View diff</button></p>
-        </div>
-        <time class="gw-timeline__time" [attr.datetime]="time.iso(e.at)" [attr.title]="time.absolute(e.at)">{{ time.clock(e.at) }}</time>
-      </li>
-    }
-    @case ('command') {
-      <li class="gw-timeline__item">
-        <span class="gw-timeline__marker"></span>
-        <div class="gw-timeline__content">
-          <p class="gw-timeline__title">Ran a command in its worktree</p>
-          <p class="gw-timeline__meta"><code class="gw-code">{{ e.command }}</code></p>
-          @if (e.status === 'completed') {
-            <p class="gw-timeline__meta"><svg lucideIcon="circle-check" class="gw-icon gw-icon--sm gw-fg-success"></svg> Passed</p>
-          } @else if (e.status === 'failed') {
-            <p class="gw-timeline__meta"><svg lucideIcon="circle-x" class="gw-icon gw-icon--sm gw-fg-danger"></svg> Failed</p>
+          <p class="gw-timeline__title"><button class="gw-btn gw-btn--link gw-btn--sm" type="button" gwToggle [attr.aria-controls]="'tk-' + e.id">{{ e.title }} <svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg></button></p>
+          @if (e.failed) {
+            <p class="gw-timeline__meta"><svg lucideIcon="circle-x" class="gw-icon gw-icon--sm gw-fg-danger"></svg> {{ e.failed }} failed</p>
           }
-        </div>
-        <time class="gw-timeline__time" [attr.datetime]="time.iso(e.at)" [attr.title]="time.absolute(e.at)">{{ time.clock(e.at) }}</time>
-      </li>
-    }
-    @case ('tool') {
-      <li class="gw-timeline__item">
-        <span class="gw-timeline__marker"></span>
-        <div class="gw-timeline__content">
-          <p class="gw-timeline__title">{{ e.title }}</p>
-          @if (e.command) {
-            <p class="gw-timeline__meta"><code class="gw-code">{{ e.command }}</code></p>
-          }
-          @if (e.status === 'failed') {
-            <p class="gw-timeline__meta"><svg lucideIcon="circle-x" class="gw-icon gw-icon--sm gw-fg-danger"></svg> Failed</p>
-          }
+          <ol class="gw-timeline" [attr.id]="'tk-' + e.id" [attr.aria-label]="e.title" hidden>
+            @for (s of e.steps; track s.id) {
+              @switch (s.kind) {
+                @case ('read') {
+                  <li class="gw-timeline__item">
+                    <span class="gw-timeline__marker"></span>
+                    <div class="gw-timeline__content">
+                      <p class="gw-timeline__title">Read {{ s.files.length }} {{ s.files.length === 1 ? 'file' : 'files' }}</p>
+                      <p class="gw-timeline__meta">@for (f of s.files; track f) {<span class="gw-mono">{{ f }}</span>@if (!$last) {, }}</p>
+                    </div>
+                    <time class="gw-timeline__time" [attr.datetime]="time.iso(s.at)" [attr.title]="time.absolute(s.at)">{{ time.clock(s.at) }}</time>
+                  </li>
+                }
+                @case ('changed') {
+                  <li class="gw-timeline__item">
+                    <span class="gw-timeline__marker"></span>
+                    <div class="gw-timeline__content">
+                      <p class="gw-timeline__title">Changed {{ s.files.length }} {{ s.files.length === 1 ? 'file' : 'files' }}</p>
+                      <p class="gw-timeline__meta">@for (f of s.files; track f) {<span class="gw-mono">{{ f }}</span>@if (!$last) {, }} · <button class="gw-btn gw-btn--link gw-btn--sm" type="button" aria-haspopup="dialog" (click)="diff.emit($any($event.currentTarget))">View diff</button></p>
+                    </div>
+                    <time class="gw-timeline__time" [attr.datetime]="time.iso(s.at)" [attr.title]="time.absolute(s.at)">{{ time.clock(s.at) }}</time>
+                  </li>
+                }
+                @case ('command') {
+                  <li class="gw-timeline__item">
+                    <span class="gw-timeline__marker"></span>
+                    <div class="gw-timeline__content">
+                      <p class="gw-timeline__title">Ran a command in its worktree</p>
+                      <p class="gw-timeline__meta"><code class="gw-code">{{ s.command }}</code></p>
+                      @if (s.status === 'completed') {
+                        <p class="gw-timeline__meta"><svg lucideIcon="circle-check" class="gw-icon gw-icon--sm gw-fg-success"></svg> Passed</p>
+                      } @else if (s.status === 'failed') {
+                        <p class="gw-timeline__meta"><svg lucideIcon="circle-x" class="gw-icon gw-icon--sm gw-fg-danger"></svg> Failed</p>
+                      }
+                    </div>
+                    <time class="gw-timeline__time" [attr.datetime]="time.iso(s.at)" [attr.title]="time.absolute(s.at)">{{ time.clock(s.at) }}</time>
+                  </li>
+                }
+                @case ('tool') {
+                  <li class="gw-timeline__item">
+                    <span class="gw-timeline__marker"></span>
+                    <div class="gw-timeline__content">
+                      <p class="gw-timeline__title">{{ s.title }}</p>
+                      @if (s.command) {
+                        <p class="gw-timeline__meta"><code class="gw-code">{{ s.command }}</code></p>
+                      }
+                      @if (s.status === 'failed') {
+                        <p class="gw-timeline__meta"><svg lucideIcon="circle-x" class="gw-icon gw-icon--sm gw-fg-danger"></svg> Failed</p>
+                      }
+                    </div>
+                    <time class="gw-timeline__time" [attr.datetime]="time.iso(s.at)" [attr.title]="time.absolute(s.at)">{{ time.clock(s.at) }}</time>
+                  </li>
+                }
+              }
+            }
+          </ol>
         </div>
         <time class="gw-timeline__time" [attr.datetime]="time.iso(e.at)" [attr.title]="time.absolute(e.at)">{{ time.clock(e.at) }}</time>
       </li>
@@ -153,15 +171,19 @@
           <span class="gw-timeline__marker gw-timeline__marker--warning"><svg lucideIcon="message-circle-question" class="gw-icon gw-icon--sm"></svg></span>
           <div class="gw-timeline__content gw-stack gw-stack--sm">
             <p class="gw-timeline__title">{{ agent() }} asks you</p>
-            <gw-chat-markdown [text]="e.text" [run]="run()" />
-            @if (e.choices.length) {
-              <div class="gw-btn-group" role="group" [attr.aria-label]="'Suggested answers from ' + agent()">
-                @for (c of e.choices; track c) {
-                  <button class="gw-btn gw-btn--sm" type="button" [attr.aria-disabled]="busy() ? 'true' : null" (click)="choose(e.itemId, c)">{{ c }}</button>
+            <div class="gw-alert gw-alert--warning">
+              <div class="gw-alert__content">
+                <gw-chat-markdown [text]="e.text" [run]="run()" />
+                @if (e.choices.length) {
+                  <div class="gw-alert__actions" role="group" [attr.aria-label]="'Suggested answers from ' + agent()">
+                    @for (c of e.choices; track c) {
+                      <button class="gw-btn gw-btn--sm" type="button" [attr.aria-disabled]="busy() ? 'true' : null" (click)="choose(e.itemId, c)">{{ c }}</button>
+                    }
+                  </div>
                 }
+                <p class="gw-text-caption gw-fg-muted">{{ e.choices.length ? 'Or write your own answer below.' : 'Write your answer below.' }}</p>
               </div>
-            }
-            <p class="gw-text-caption gw-fg-muted">Or write your own answer below.</p>
+            </div>
           </div>
           <time class="gw-timeline__time" [attr.datetime]="time.iso(e.at)" [attr.title]="time.absolute(e.at)">{{ time.clock(e.at) }}</time>
         </li>
@@ -171,7 +193,12 @@
           <div class="gw-timeline__content">
             <p class="gw-timeline__title">{{ agent() }} asked you</p>
             <gw-chat-markdown [text]="e.text" [run]="run()" />
-            <p class="gw-timeline__meta">{{ e.state === 'answered' ? 'Your answer: ' + e.answer : 'Not answered' }}</p>
+            @if (e.state === 'answered') {
+              <p class="gw-timeline__meta">Your answer</p>
+              <blockquote class="gw-timeline__comment"><p>{{ e.answer }}</p></blockquote>
+            } @else {
+              <p class="gw-timeline__meta">Not answered</p>
+            }
           </div>
           <time class="gw-timeline__time" [attr.datetime]="time.iso(e.at)" [attr.title]="time.absolute(e.at)">{{ time.clock(e.at) }}</time>
         </li>
@@ -217,5 +244,13 @@
       </ul>
     </div>
     <time class="gw-timeline__time" [attr.datetime]="time.iso(callsAt())" [attr.title]="time.absolute(callsAt())">{{ time.clock(callsAt()) }}</time>
+  </li>
+}
+@if (working()) {
+  <li class="gw-timeline__item">
+    <span class="gw-timeline__marker gw-timeline__marker--info"><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span></span>
+    <div class="gw-timeline__content">
+      <p class="gw-timeline__title">{{ agent() }} is working…</p>
+    </div>
   </li>
 }

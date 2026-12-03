@@ -96,7 +96,7 @@
   </ol>
 
   <div class="gw-split gw-split--sticky">
-    <div class="gw-split__detail">
+    <div class="gw-split__detail" #column>
       @if (!r) {
         @if (previewError(); as e) {
           <div class="gw-alert gw-alert--danger" role="alert">
@@ -120,7 +120,7 @@
         @switch (phase()) {
           @case ('work') {
             <ng-container [ngTemplateOutlet]="chat" />
-            <form gwRunComposer [run]="r" [agent]="agentName()" [question]="question()" [confirmBypass]="confirmBypass" (sent)="pull()"></form>
+            <form gwRunComposer [run]="r" [agent]="agentName()" [question]="question()" [confirmBypass]="confirmBypass" (sent)="toNewest(); pull()"></form>
           }
           @case ('review') {
             <section class="gw-card" id="tk-review" aria-labelledby="tk-review-t">

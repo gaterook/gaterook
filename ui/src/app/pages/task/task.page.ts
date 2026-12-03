@@ -3,6 +3,7 @@ import {
   ChangeDetectionStrategy,
   Component,
   DestroyRef,
+  ElementRef,
   Injector,
   afterNextRender,
   computed,
@@ -68,6 +69,8 @@ import {
 
 /** Tool calls that change files: the diff is read again after them. */
 const CHANGES = new Set(['edit', 'delete', 'move']);
+/** How close to its end, in pixels, the page still counts as showing the newest entry. */
+const NEAR_END = 80;
 
 /**
  * A task (kit task.html): one issue and the agent run on it, from the start review to the hand-off. The stepper says
@@ -126,6 +129,8 @@ export class TaskPage {
   private readonly discardDialog = viewChild.required<GwDialog>('discardDlg');
   private readonly diffDialog = viewChild.required<GwDialog>('diffDlg');
   private readonly bypassDialog = viewChild.required<GwDialog>('bypassDlg');
+  /** The conversation's column: it ends with the message box. */
+  private readonly column = viewChild<ElementRef<HTMLElement>>('column');
 
   readonly connection = input<string | undefined>();
   readonly key = input<string | undefined>();
@@ -167,6 +172,8 @@ export class TaskPage {
   private pulling = false;
   private again = false;
   private arrived: string | null = null;
+  /** The run whose conversation was taken to its newest entry when it showed. */
+  private shownEnd: string | null = null;
   /** The issue the start review's state belongs to, and its reads: the last one wins. */
   private previewOf = '';
   protected readonly previewRequest = signal<{ agent?: string; account?: string; folderIds?: readonly string[] }>({});
@@ -441,6 +448,17 @@ export class TaskPage {
       this.events.on('approval.resolved', () => void this.readCalls()),
     ];
     inject(DestroyRef).onDestroy(() => offs.forEach((off) => off()));
+    // A chat's auto-scroll: a working run opens at its newest entry, and a page that shows the conversation's end
+    // keeps showing it as entries arrive. A person who scrolled up, or opened steps to read, stays there: the place
+    // is measured before the new entries are drawn.
+    effect(() => {
+      this.waitingCalls();
+      const id = this.phase() === 'work' && this.entries().length ? this.run()!.id : null;
+      const end = id ? this.end() : null;
+      if (!end || (id === this.shownEnd && Math.abs(end.below) >= NEAR_END)) return;
+      this.shownEnd = id;
+      afterNextRender(() => this.toNewest(), { injector: this.injector });
+    });
     // `#tk-reply`, `#tk-waiting`, `#tk-review`: once, when what it names is there.
     effect(() => {
       const [f, ready] = [this.fragment(), this.ready()];
@@ -811,6 +829,21 @@ export class TaskPage {
       () => this.doc.querySelector<HTMLElement>('#tk-review-diff .gw-diff__body')?.focus(),
       { injector: this.injector },
     );
+  }
+
+  /** The scrolling page, and how far below its edge the conversation's column ends: 0 where the newest entry shows. */
+  private end(): { readonly main: Element; readonly below: number } | null {
+    const column = this.column()?.nativeElement;
+    const main = column?.closest('main');
+    return column && main
+      ? { main, below: column.getBoundingClientRect().bottom - main.getBoundingClientRect().bottom }
+      : null;
+  }
+
+  /** Shows the conversation's end, where the newest entry is; from there the page follows the next ones. */
+  protected toNewest(): void {
+    const end = this.end();
+    if (end) end.main.scrollTop += end.below;
   }
 
   /** Ask for changes: the message box, with the keyboard in it. */
