@@ -10,6 +10,7 @@ import {
   output,
   signal,
 } from '@angular/core';
+import { ApiError } from '../../core/api/api-error';
 import { DevelopmentApi, QueuedMessage, Run, RunMode } from '../../core/api/development.api';
 import { DesktopBridge, GrantedPath } from '../../core/desktop/desktop-bridge';
 import { GwIcon } from '../../kit/icons';
@@ -51,6 +52,9 @@ interface Added extends GrantedPath {
     .queue__list { display: flex; flex-direction: column; gap: var(--gw-space-1); margin: 0; padding: 0; list-style: none; }
     .queue__row { display: flex; align-items: center; gap: var(--gw-space-2); min-width: 0; }
     .queue__row > .gw-truncate { flex: 1 1 auto; }
+    .continue-row { display: grid; grid-template-columns: auto minmax(0, 1fr); }
+    .continue-row textarea { grid-column: 2; }
+    .continue-row button[type=submit] { grid-column: 1 / -1; justify-self: end; }
   `,
 })
 export class GwRunComposer {
@@ -70,6 +74,7 @@ export class GwRunComposer {
   /** Asks the person before Bypass permissions; true once they confirmed. Without it nothing is bypassed. */
   readonly confirmBypass = input<() => Promise<boolean>>(() => Promise.resolve(false));
   readonly sent = output<void>();
+  readonly refreshRun = output<void>();
 
   private readonly recipient = computed(() => `${this.run().id}/${this.run().agentGeneration ?? 0}`);
   protected readonly text = linkedSignal({ source: this.recipient, computation: () => '' });
@@ -131,13 +136,26 @@ export class GwRunComposer {
   );
   /** The core takes at most 10 files and folders with a message. */
   protected readonly tooMany = computed(() => this.added().length > 10);
+  private readonly needsContinuation = linkedSignal(() => this.run().needsContext === true);
+  protected readonly offerContinuation = computed(() =>
+    this.needsContinuation() && this.run().state === 'idle' && !this.run().waiting && !this.question()
+      && !this.queue().length && !this.text().trim(),
+  );
   protected readonly blocked = computed(
-    () => !this.text().trim() || this.sending() || this.tooMany(),
+    () => (!this.text().trim() && !this.offerContinuation()) || this.sending() || this.tooMany(),
   );
 
   /** Puts the keyboard in the text: Ask for changes, a link to `#tk-reply`. */
   focus(): void {
     this.host.querySelector<HTMLTextAreaElement>('#tk-reply-text')?.focus();
+  }
+
+  focusAfterSwitch(): void {
+    if (this.offerContinuation()) {
+      this.host.querySelector<HTMLButtonElement>('button[type="submit"]')?.focus();
+    } else {
+      this.focus();
+    }
   }
 
   protected key(e: KeyboardEvent): void {
@@ -148,8 +166,9 @@ export class GwRunComposer {
 
   protected async submit(e: Event): Promise<void> {
     e.preventDefault();
-    const text = this.text().trim();
     if (this.blocked()) return;
+    const draft = this.text().trim();
+    const continuing = this.offerContinuation();
     this.sending.set(true);
     const run = this.run();
     const recipient = this.recipient();
@@ -157,20 +176,24 @@ export class GwRunComposer {
     const added = this.added();
     try {
       if (question) {
-        await this.api.answer(run.id, question, text);
+        await this.api.answer(run.id, question, draft);
         if (this.recipient() !== recipient) return;
         this.toasts.show({
           title: 'Answer sent',
           body: `${this.agent()} goes on with your answer.`,
         });
       } else {
-        const sent = await this.api.sendMessage(
-          run.id,
-          text,
-          added.map((a) => a.token),
-          run.agentGeneration ?? 0,
-        );
+        const grants = added.map((a) => a.token);
+        const generation = run.agentGeneration ?? 0;
+        const sent = continuing
+          ? await this.api.sendMessage(
+              run.id, `Continue working on ${run.key} from the current worktree.`, grants, generation, true,
+            )
+          : await this.api.sendMessage(run.id, draft, grants, generation);
         if (this.recipient() !== recipient) return;
+        if (this.run() === run) {
+          this.needsContinuation.set(sent.run.state === 'idle' && sent.run.needsContext === true);
+        }
         this.queue.set(sent.run.queue ?? []);
         this.toasts.show(
           sent.queued
@@ -187,12 +210,13 @@ export class GwRunComposer {
         );
       }
       // The grants were sent once: nothing keeps them. What was typed or added meanwhile stays for the next one.
-      if (this.text().trim() === text) this.text.set('');
+      if (this.text().trim() === draft) this.text.set('');
       this.added.update((now) => now.filter((a) => !added.includes(a)));
       this.sent.emit();
     } catch (err) {
       const p = problem(err, question ? 'The answer wasn’t sent' : 'The message wasn’t sent');
       this.toasts.show({ tone: 'danger', title: p.title, body: p.detail });
+      if (continuing && err instanceof ApiError && err.status === 409) this.refreshRun.emit();
     } finally {
       this.sending.set(false);
     }

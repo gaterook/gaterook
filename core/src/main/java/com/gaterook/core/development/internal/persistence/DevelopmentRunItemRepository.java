@@ -3,6 +3,7 @@ package com.gaterook.core.development.internal.persistence;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -23,4 +24,39 @@ public interface DevelopmentRunItemRepository
 
   /** The most recent item of any of the specified kinds in conversation order. */
   Optional<DevelopmentRunItemEntity> findFirstByRunIdAndKindInOrderByPositionDesc(String runId, Collection<String> kinds);
+
+  interface HistoryItem {
+    String getItemId();
+    long getSeq();
+    long getPosition();
+    String getKind();
+    String getPayload();
+    boolean isDone();
+    byte[] getContextMac();
+  }
+
+  interface ConversationItem {
+    long getPosition();
+    String getKind();
+    String getPayload();
+  }
+
+  // Unsigned legacy dialogue was never sent to the model. Keep it available for explicit local review.
+  @Query("""
+      select i.position as position, i.kind as kind, i.payload as payload from DevelopmentRunItemEntity i
+      where i.runId = :id and i.kind in :kinds and i.position > :position and
+        (i.contextGeneration is null or (i.contextGeneration = :generation and i.seq > :after))
+      order by i.position
+      """)
+  List<ConversationItem> reviewHistory(String id, Collection<String> kinds, long generation, long position,
+      long after, Pageable page);
+
+  List<HistoryItem> findTop64ByRunIdAndContextGenerationAndContextMacIsNotNullAndSeqGreaterThanOrderBySeqAsc(
+      String runId, long generation, long after);
+
+  @Query(value = """
+      SELECT coalesce(sum(length(cast(payload AS blob)) + 32), 0) FROM development_run_item
+      WHERE run_id = :id AND context_generation = :generation AND context_mac IS NOT NULL AND seq > :after
+      """, nativeQuery = true)
+  long contextBytes(String id, long generation, long after);
 }

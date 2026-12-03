@@ -45,6 +45,11 @@ public class DevelopmentRunItemEntity {
   @Column(name = "payload", nullable = false)
   private String payload;
 
+  @Column(name = "context_generation")
+  private Long contextGeneration;
+  @Column(name = "context_mac")
+  private byte[] contextMac;
+
   /** Whether the item is complete: text closed, a call finished, a request decided. */
   @Column(name = "final", nullable = false)
   private boolean done;
@@ -90,6 +95,14 @@ public class DevelopmentRunItemEntity {
     return payload;
   }
 
+  public Long getContextGeneration() { return contextGeneration; }
+  public byte[] getContextMac() { return contextMac; }
+
+  public void signContext(long generation, byte[] mac) {
+    contextGeneration = generation;
+    contextMac = mac;
+  }
+
   public boolean isDone() {
     return done;
   }
@@ -100,6 +113,8 @@ public class DevelopmentRunItemEntity {
 
   /** A new state of the item: it moves to {@code seq}, keeping its position. */
   public void update(long seq, String payload, boolean done, Instant at) {
+    contextGeneration = null;
+    contextMac = null;
     this.seq = seq;
     this.payload = Objects.requireNonNull(payload, "payload");
     this.done = done;

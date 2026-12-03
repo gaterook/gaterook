@@ -41,7 +41,7 @@ class FirstMessageTest {
         "expected.txt", "text/plain");
     var message = new AgentSession.Prompt("Finish the rounding tests.", List.of(file), "user-message");
 
-    var first = FirstMessage.afterSwitch("PAY-311", repositories, message);
+    var first = FirstMessage.afterSwitch("PAY-311", repositories, null, message);
 
     assertThat(first.text()).contains("PAY-311", "1-shop (pay-311 from main)", "2-tax (pay-311 from stable)",
         "preserve the work already done").endsWith("\n\nFinish the rounding tests.");

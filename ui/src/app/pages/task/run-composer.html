@@ -36,7 +36,7 @@
   @if (tooMany()) {
     <p class="gw-text-caption gw-fg-danger" id="tk-reply-limit" role="status">A message takes at most 10 files.</p>
   }
-  <div class="gw-composer__row">
+  <div class="gw-composer__row" [class.continue-row]="offerContinuation()">
     @if (canAdd()) {
       <div class="gw-menu-host">
         <button class="gw-btn gw-btn--ghost gw-btn--icon" type="button" [attr.aria-label]="'Add files or a folder to your ' + noun()" aria-haspopup="menu" [gwMenuTrigger]="addMenu"><svg lucideIcon="plus" class="gw-icon"></svg></button>
@@ -52,7 +52,11 @@
     }
     <label class="gw-sr-only" for="tk-reply-text">{{ fieldLabel() }}</label>
     <textarea class="gw-composer__input" id="tk-reply-text" rows="1" [attr.maxlength]="question() ? 10000 : 100000" [placeholder]="label()" aria-describedby="tk-reply-keys" [value]="text()" (input)="text.set($any($event.target).value)" (keydown)="key($event)"></textarea>
-    <button class="gw-btn gw-btn--icon" [class.gw-btn--primary]="!review()" [class.gw-btn--secondary]="review()" type="submit" [attr.aria-label]="'Send to ' + agent()" [attr.aria-disabled]="blocked() ? 'true' : null" [attr.aria-busy]="sending() ? 'true' : null" [attr.aria-describedby]="tooMany() ? 'tk-reply-keys tk-reply-limit' : 'tk-reply-keys'">@if (sending()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>} @else {<svg lucideIcon="corner-down-left" class="gw-icon"></svg>}</button>
+    <button class="gw-btn" [class.gw-btn--icon]="!offerContinuation()" [class.gw-btn--primary]="!review() || offerContinuation()" [class.gw-btn--secondary]="review() && !offerContinuation()" type="submit" [attr.aria-label]="offerContinuation() ? null : 'Send to ' + agent()" [attr.aria-disabled]="blocked() ? 'true' : null" [attr.aria-busy]="sending() ? 'true' : null" [attr.aria-describedby]="tooMany() ? 'tk-reply-keys tk-reply-limit' : 'tk-reply-keys'">
+      @if (sending()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}
+      @if (offerContinuation()) {Continue in {{ agent() }}?}
+      @else if (!sending()) {<svg lucideIcon="corner-down-left" class="gw-icon"></svg>}
+    </button>
   </div>
 </div>
 <div class="gw-composer__options" role="group" [attr.aria-label]="'How ' + agent() + ' goes on'">

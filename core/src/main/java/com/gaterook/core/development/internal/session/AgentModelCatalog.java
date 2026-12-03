@@ -196,10 +196,20 @@ public final class AgentModelCatalog {
     return options(models);
   }
 
-  /** A lightweight model on a standard Codex account whose classifier can run with user configuration disabled. */
+  /** A model on a standard Codex account that can run text-only inference with user configuration disabled. */
   public record ClassificationModel(String id, Path accountHome) {}
 
   public static ClassificationModel classificationModel(InputStream in, OutputStream out) throws IOException {
+    return textModel(in, out, null, true);
+  }
+
+  /** Resolves only the specified model, or the account's configured default when the run uses Default. */
+  public static ClassificationModel compressionModel(InputStream in, OutputStream out, String selected) throws IOException {
+    return textModel(in, out, selected, false);
+  }
+
+  private static ClassificationModel textModel(InputStream in, OutputStream out, String selected, boolean lightweight)
+      throws IOException {
     Exchange exchange = new Exchange(in, out);
     ObjectNode init = GppJson.object();
     init.putObject("clientInfo").put("name", "gaterook").put("version", "1");
@@ -219,15 +229,19 @@ public final class AgentModelCatalog {
     }
     if (!standard) return null;
     // Ignoring custom login settings could select a different account, organization or ChatGPT service. Only the
-    // origin map is needed. No settings values, credentials or file contents are used or returned to the caller.
-    JsonNode origins = exchange.call(3, "config/read", GppJson.object().put("includeLayers", false)).path("origins");
+    // origin map and the configured default model are used. No credentials or file contents reach the caller.
+    JsonNode settings = exchange.call(3, "config/read", GppJson.object().put("includeLayers", false));
+    JsonNode origins = settings.path("origins");
     if (!origins.isObject() || List.of("chatgpt_base_url", "cli_auth_credentials_store", "forced_login_method",
         "forced_chatgpt_workspace_id").stream().anyMatch(origins::has)) return null;
     JsonNode models = exchange.call(4, "model/list", GppJson.object().put("limit", 100).put("includeHidden", false));
+    String requested = selected == null ? settings.at("/config/model").asString(null) : selected;
     for (JsonNode entry : models.path("data")) {
       String model = entry.path("model").asString("");
-      if (!entry.path("hidden").asBoolean(false) && validModel(model)
-          && model.matches("gpt-[A-Za-z0-9.-]+-(luna|mini|nano|spark)(-[0-9-]+)?")) {
+      if (entry.path("hidden").asBoolean(false) || !validModel(model)) continue;
+      boolean matches = lightweight ? model.matches("gpt-[A-Za-z0-9.-]+-(luna|mini|nano|spark)(-[0-9-]+)?")
+          : requested == null ? entry.path("isDefault").asBoolean(false) : model.equals(requested);
+      if (matches) {
         return new ClassificationModel(model, Path.of(home));
       }
     }
