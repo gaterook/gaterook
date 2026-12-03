@@ -7,6 +7,7 @@ import com.gaterook.core.connections.SecretInput;
 import com.gaterook.core.platform.TestGateway;
 import com.gaterook.core.platform.boot.GatewayLauncher;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -91,7 +92,12 @@ public final class TestCore implements AutoCloseable {
 
   /** Waits up to 10 s for {@code condition} (async listeners). */
   public static void await(BooleanSupplier condition, String what) {
-    long deadline = System.nanoTime() + 10_000_000_000L;
+    await(condition, what, Duration.ofSeconds(10));
+  }
+
+  /** Waits for a background operation that has its own scheduling or retry interval. */
+  public static void await(BooleanSupplier condition, String what, Duration timeout) {
+    long deadline = System.nanoTime() + timeout.toNanos();
     while (!condition.getAsBoolean()) {
       if (System.nanoTime() > deadline) {
         throw new AssertionError("Timed out waiting for " + what);

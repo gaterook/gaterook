@@ -64,10 +64,11 @@ class CopyPortabilitySchemasTest {
   @Test
   void sshKeyFilesOfEverySshSectionGoAsStoredKeys() throws Exception {
     Path key = Files.writeString(dir.resolve("id_ed25519"), KEY);
+    String keyPath = JSON.writeValueAsString(key.toString());
     for (String type : new String[] {"ssh", "ssh-logs"}) {
       ObjectNode config = (ObjectNode) JSON.readTree("""
           {"connection":{"host":"ssh.example.test","port":22,"username":"deploy"},
-           "credentials":{"method":"privateKeyFile","privateKeyPath":"%s"}}""".formatted(key));
+           "credentials":{"method":"privateKeyFile","privateKeyPath":%s}}""".formatted(keyPath));
       JsonNode schema = manifests.get(type).configSchema();
       LocalBindings.Assessment a = LocalBindings.assess(config, schema, Map.of(), ctx());
       assertThat(a.skip()).as(type).isNull();
@@ -79,14 +80,14 @@ class CopyPortabilitySchemasTest {
     }
     assertThat(assess("ssh", """
         {"connection":{"host":"ssh.example.test"},"credentials":{"method":"password"},
-         "jump":{"host":"bastion.example.test","credentials":{"method":"privateKeyFile","privateKeyPath":"%s"}}}"""
-        .formatted(key)).sends()).extracting(LocalBindings.Send::words)
+         "jump":{"host":"bastion.example.test","credentials":{"method":"privateKeyFile","privateKeyPath":%s}}}"""
+        .formatted(keyPath)).sends()).extracting(LocalBindings.Send::words)
         .containsExactly("the SSH key of its jump host from " + key);
     for (String type : new String[] {"postgres", "mysql", "mongodb", "redis"}) {
       assertThat(manifests.get(type).configSchema().toString()).as(type + " has the tunnel section").contains("sshTunnel");
       LocalBindings.Assessment a = assess(type, """
           {"connection":{"host":"localhost","port":5432},"sshTunnel":{"host":"bastion.example.test","port":22,
-           "username":"tunnel","credentials":{"method":"privateKeyFile","privateKeyPath":"%s"}}}""".formatted(key));
+           "username":"tunnel","credentials":{"method":"privateKeyFile","privateKeyPath":%s}}}""".formatted(keyPath));
       assertThat(a.skip()).as(type).isNull();
       assertThat(a.sends()).as(type).extracting(LocalBindings.Send::words)
           .containsExactly("the SSH key of its tunnel from " + key);
@@ -112,8 +113,9 @@ class CopyPortabilitySchemasTest {
         - {name: dev, user: {tokenFile: token}}
         - {name: gke, user: {exec: {command: gke-gcloud-auth-plugin}}}
         """);
+    String configPath = JSON.writeValueAsString(config.toString());
     ObjectNode settings = (ObjectNode) JSON.readTree("""
-        {"auth":"kubeconfig-file","kubeconfigPath":"%s","context":"dev"}""".formatted(config));
+        {"auth":"kubeconfig-file","kubeconfigPath":%s,"context":"dev"}""".formatted(configPath));
     JsonNode schema = manifests.get("kubernetes").configSchema();
     LocalBindings.Assessment a = LocalBindings.assess(settings, schema, Map.of(), ctx());
     assertThat(a.sends()).extracting(LocalBindings.Send::words)
@@ -123,7 +125,7 @@ class CopyPortabilitySchemasTest {
     assertThat(settings.path("auth").asString()).isEqualTo("kubeconfig");
     assertThat(values.has("/kubeconfig")).isTrue();
     assertThat(assess("kubernetes", """
-        {"auth":"kubeconfig-file","kubeconfigPath":"%s","context":"gke"}""".formatted(config)).skip())
+        {"auth":"kubeconfig-file","kubeconfigPath":%s,"context":"gke"}""".formatted(configPath)).skip())
         .isEqualTo("its kubeconfig signs in with gke-gcloud-auth-plugin, a program on this computer");
   }
 

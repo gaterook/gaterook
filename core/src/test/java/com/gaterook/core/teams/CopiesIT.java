@@ -30,6 +30,7 @@ import com.gaterook.testfixtures.FakeConnectors;
 import com.gaterook.testfixtures.TestCore;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
@@ -414,7 +415,9 @@ class CopiesIT {
       SecretService hostSecrets = host.bean(SecretService.class);
       hostSecrets.replace(secretId, kubeconfig("https://k8s.example.com:6443", false, "token-1").toCharArray(),
           false, "move");
-      TestCore.await(() -> copy(received, grant).update(), "another server to wait for review");
+      // Changes settle for five seconds and a delivery retry can wait for the next 15-second sweep.
+      Duration deliveryTimeout = Duration.ofSeconds(40);
+      TestCore.await(() -> copy(received, grant).update(), "another server to wait for review", deliveryTimeout);
       assertThat(secret(bob, bob.bean(ConnectionConfigs.class).byName(connection).orElseThrow(), "/kubeconfig"))
           .as("nothing applied by itself").contains("127.0.0.1");
       update(received, grant);
@@ -422,12 +425,13 @@ class CopiesIT {
       // Certificate checks turned off wait too; a rotated token is taken at once.
       hostSecrets.replace(secretId, kubeconfig("https://k8s.example.com:6443", true, "token-1").toCharArray(),
           false, "insecure");
-      TestCore.await(() -> copy(received, grant).update(), "certificate checks turned off to wait for review");
+      TestCore.await(() -> copy(received, grant).update(), "certificate checks turned off to wait for review",
+          deliveryTimeout);
       String rotated = update(received, grant);
       hostSecrets.replace(secretId, kubeconfig("https://k8s.example.com:6443", true, "token-2").toCharArray(),
           false, "rotate");
       TestCore.await(() -> String.valueOf(secret(bob, bob.bean(ConnectionConfigs.class).byName(rotated)
-          .orElseThrow(), "/kubeconfig")).contains("token-2"), "the rotated token to reach the copy");
+          .orElseThrow(), "/kubeconfig")).contains("token-2"), "the rotated token to reach the copy", deliveryTimeout);
       assertThat(copy(received, grant).update()).as("nothing waits for review").isFalse();
       assertThat(world.problems).isEmpty();
     }

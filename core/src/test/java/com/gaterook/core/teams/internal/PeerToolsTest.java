@@ -1,7 +1,16 @@
 package com.gaterook.core.teams.internal;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.gaterook.connector.api.Classification;
+import com.gaterook.connector.api.ConnectionConfig;
+import com.gaterook.connector.api.ConnectorException;
+import com.gaterook.connector.api.Env;
+import com.gaterook.connector.api.PolicyView;
+import com.gaterook.connector.api.ToolCall;
+import com.gaterook.core.connectors.PeerEndpoints;
+import com.gaterook.teams.protocol.TeamsJson;
 import com.gaterook.testfixtures.TestCore;
 import java.util.HashSet;
 import java.util.Optional;
@@ -11,6 +20,20 @@ import tools.jackson.databind.node.ObjectNode;
 
 /** The names and arguments of a teammate's tools as this computer publishes them (docs/teams.md §7). */
 class PeerToolsTest {
+
+  @Test
+  void aShareThatLosesItsCatalogBeforeExecutionReportsAnUnavailableTool() {
+    PeerEndpointType fallback = new PeerEndpointType();
+    ConnectionConfig cfg = new ConnectionConfig("peer-1", "bob-dev-data", PeerEndpoints.TYPE, Env.DEV, 1,
+        TeamsJson.object(), Set.of(), null);
+    ToolCall call = new ToolCall("call-1", "dev_sql_query", cfg.name(), TeamsJson.object(), null);
+    PolicyView policy = new PolicyView(cfg.env(), "dev.peer", null, null);
+
+    assertThat(fallback.classify(call, cfg, policy).kind()).isEqualTo(Classification.Kind.DENY);
+    assertThatThrownBy(() -> fallback.execute(call, cfg, null, null))
+        .isInstanceOfSatisfying(ConnectorException.class,
+            e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.RESOURCE_UNAVAILABLE));
+  }
 
   @Test
   void aHostsToolIsPublishedUnderThePrefixInTheGatewaysAlphabet() {

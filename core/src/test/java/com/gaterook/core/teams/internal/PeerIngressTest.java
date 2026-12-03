@@ -50,7 +50,7 @@ class PeerIngressTest {
             numbers.numberNode(4)))));
     McpGateway gateway = mock(McpGateway.class);
     when(gateway.handlePeer(any(), any(), any(), any(), any())).thenReturn(new McpGateway.Response(200, null));
-    PeerIngress ingress = new PeerIngress(mock(ShareStore.class), gate, gateway, mock(CopyVersions.class),
+    PeerIngress ingress = new PeerIngress(mock(ShareStore.class), gate, gateway, mock(),
         mock(TeamAccounts.class), mock(EventBus.class), Clock.systemUTC(), budgets, mock(Catalogs.class),
         mock(ConnectionConfigs.class));
     ObjectNode call = TeamsJson.object().put("t", "rpc").put("id", 4);

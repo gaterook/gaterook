@@ -16,7 +16,7 @@ class GrantGateTest {
     ShareStore store = mock(ShareStore.class);
     TeamAccounts accounts = mock(TeamAccounts.class);
     GrantGate gate = new GrantGate(store, accounts, mock(RestrictedEndpoints.class), changes,
-        mock(Reconfirmations.class), mock(OrgEndings.class), Clock.systemUTC(), mock(OrgLogs.class));
+        mock(Reconfirmations.class), mock(), Clock.systemUTC(), mock(OrgLogs.class));
     assertThat(gate.decide("grant", true).refusal()).isEqualTo(GrantGate.Refusal.SHARE_UNAVAILABLE);
     verifyNoInteractions(store, accounts);
   }

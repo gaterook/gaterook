@@ -21,6 +21,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
@@ -49,7 +50,7 @@ public class PeerIngress {
   private final McpGateway gateway;
   private final Catalogs catalogs;
   private final ConnectionConfigs connections;
-  private final CopyVersions versions;
+  private final ObjectProvider<CopyVersions> versions;
   private final TeamAccounts accounts;
   private final EventBus events;
   private final Clock clock;
@@ -66,7 +67,7 @@ public class PeerIngress {
    */
   static final Duration DECLINE_HOLDS = Duration.ofSeconds(10);
 
-  public PeerIngress(ShareStore store, GrantGate gate, McpGateway gateway, @org.springframework.context.annotation.Lazy CopyVersions versions,
+  public PeerIngress(ShareStore store, GrantGate gate, McpGateway gateway, ObjectProvider<CopyVersions> versions,
       TeamAccounts accounts, EventBus events, Clock clock, PeerBudgets budgets, Catalogs catalogs, ConnectionConfigs connections) {
     this.connections = connections;
     this.catalogs = catalogs;
@@ -247,7 +248,7 @@ public class PeerIngress {
 
   /** The share's current catalog, its hash, and the host device's signed statement of both. */
   private ObjectNode catalog(long id, TeamShareEntity share) {
-    Optional<Catalogs.Catalog> c = versions.published(share);
+    Optional<Catalogs.Catalog> c = versions.getObject().published(share);
     if (c.isEmpty()) {
       return error(id, "share-unavailable", "“" + share.title() + "” isn't available right now.");
     }

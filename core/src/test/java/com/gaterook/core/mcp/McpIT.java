@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.gaterook.connector.api.Env;
 import com.gaterook.core.approvals.ApprovalService;
 import com.gaterook.core.approvals.ApprovalView;
+import com.gaterook.core.audit.AuditWriter;
 import com.gaterook.core.connectors.PluginGenerationSwitched;
 import com.gaterook.core.endpoints.EndpointConnections;
 import com.gaterook.core.endpoints.EndpointService;
@@ -31,6 +32,9 @@ import tools.jackson.databind.node.ObjectNode;
  * specification's schema of its revision and, for tools with one, against the published {@code outputSchema}.
  */
 class McpIT {
+
+  // Recovery can span a SQLite writer checkout (10 s) and the next scheduled backlog retry.
+  private static final Duration AUDIT_RECOVERY_TIMEOUT = Duration.ofSeconds(30);
 
   static TestCore core;
   static McpClient dev;
@@ -716,7 +720,9 @@ class McpIT {
 
     ApprovalView late = request("DELETE FROM orders WHERE id = 2;");
     core.jdbc().update("update approval set expires_at = ? where id = ?", System.currentTimeMillis() - 1, late.id());
-    TestCore.await(() -> approvals.find(late.id()).orElseThrow().status().equals("expired"), "expiry");
+    // Keep the real expiry timer in this test. Its database transaction can be delayed during the full suite.
+    TestCore.await(() -> approvals.find(late.id()).orElseThrow().status().equals("expired"), "expiry",
+        Duration.ofSeconds(40));
     McpClient.Answer expired = dev.modernCall("approval_status", args("handle", late.id()), false);
     SpecSchemas.assertValid("2026-07-28", "CallToolResult", expired.result());
     assertThat(expired.result().at("/structuredContent/status").asString()).isEqualTo("expired");
@@ -1272,8 +1278,10 @@ class McpIT {
     } finally {
       core.jdbc().execute("DROP TRIGGER it_audit_down");
     }
-    TestCore.await(() -> !agent.legacyCall("sql_query", args("connection", "dev-db", "sql", "SELECT 3")).result()
-        .isMissingNode(), "the backlog is written");
+    TestCore.await(core.bean(AuditWriter.class)::available, "the backlog is written", AUDIT_RECOVERY_TIMEOUT);
+    McpClient.Answer resumed = agent.legacyCall("sql_query", args("connection", "dev-db", "sql", "SELECT 3"));
+    SpecSchemas.assertValid("2025-11-25", "CallToolResult", resumed.result());
+    assertThat(resumed.result().path("isError").asBoolean()).isFalse();
     assertThat(core.jdbc().queryForObject("select count(*) from tool_call where phase = 'completed' and call_id in "
         + "(select call_id from tool_call where phase = 'received' and args_masked like '%FROM backlog%')",
         Integer.class)).isEqualTo(1);
@@ -1293,7 +1301,7 @@ class McpIT {
         + "SELECT RAISE(ABORT, 'disk full'); END");
     core.jdbc().execute("CREATE TRIGGER it_status_down BEFORE UPDATE OF status ON approval WHEN NEW.status IN "
         + "('completed', 'failed') BEGIN SELECT RAISE(ABORT, 'disk full'); END");
-    com.gaterook.core.audit.AuditWriter audit = core.bean(com.gaterook.core.audit.AuditWriter.class);
+    AuditWriter audit = core.bean(AuditWriter.class);
     try {
       approvals.decide(a.id(), ApprovalService.Decision.APPROVE, "app", null, a.digest());
       TestCore.await(() -> FakeConnectors.EXECUTIONS.size() == 1, "the execution");
@@ -1307,8 +1315,8 @@ class McpIT {
       core.jdbc().execute("DROP TRIGGER it_outcome_down");
       core.jdbc().execute("DROP TRIGGER it_status_down");
     }
-    TestCore.await(() -> approvals.find(a.id()).orElseThrow().status().equals("completed"), "the stored outcome");
-    TestCore.await(audit::available, "the audit catching up");
+    TestCore.await(audit::available, "the audit catching up", AUDIT_RECOVERY_TIMEOUT);
+    assertThat(approvals.find(a.id()).orElseThrow().status()).isEqualTo("completed");
     assertThat(core.jdbc().queryForList("select decision from tool_call where call_id = ? and phase = 'completed'",
         String.class, a.callId())).containsExactly("approved");
     // The requester (the dev token of request()) asks how it went.

@@ -7,7 +7,7 @@
   "description": "Schemas, tables, views, routines, queries and their plans on Oracle Database 19c and later. Writes wait for approval.",
   "moduleClass": "com.gaterook.connectors.sql.oracle.module.OracleModule",
   "requires": {
-    "gateway": ">=2.0.0 & <3.0.0",
+    "gateway": ">=2.1.0 & <3.0.0",
     "connectorApi": ">=2.1.0 & <3.0.0"
   },
   "access": {
