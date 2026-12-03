@@ -275,8 +275,15 @@ export interface AgentAccount {
   readonly verified: boolean;
 }
 
+export interface AgentModelOption {
+  readonly id: string;
+  readonly label: string;
+  /** Absent or null when the provider supplies no shortlist. */
+  readonly favorite?: boolean | null;
+}
+
 export interface AgentModelList {
-  readonly models: readonly { readonly id: string; readonly label: string }[];
+  readonly models: readonly AgentModelOption[];
   readonly message: string | null;
 }
 

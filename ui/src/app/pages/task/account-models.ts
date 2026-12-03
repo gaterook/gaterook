@@ -17,7 +17,8 @@ export function accountModels(accountId: () => string) {
   });
   return {
     options: computed(() => catalog.value()?.models ?? []),
-    message: computed(() => catalog.isLoading() ? 'Loading models for this account…' : catalog.value()?.message ?? null),
+    loading: catalog.isLoading,
+    message: computed(() => catalog.value()?.message ?? null),
     canRetry: computed(() => !catalog.isLoading() && !!catalog.value()?.message),
     retry: () => catalog.reload(),
   };

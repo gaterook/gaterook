@@ -1,0 +1,49 @@
+<div class="gw-menu-host">
+  <button #trigger type="button" [id]="controlId()" [class]="compact() ? 'gw-btn gw-btn--ghost gw-btn--sm' : 'gw-select'"
+    aria-haspopup="dialog" [gwMenuTrigger]="menu" [attr.aria-label]="'Model: ' + selectedLabel()"
+    [attr.aria-describedby]="describedBy() || null" [attr.aria-busy]="loading() || null"
+    (keydown.arrowdown)="$event.preventDefault(); !menu.open && trigger.click()"
+    (keydown.arrowup)="$event.preventDefault(); !menu.open && trigger.click()">
+    @if (loading()) {
+      <span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>
+    } @else if (compact()) {
+      <svg lucideIcon="sparkles" class="gw-icon gw-icon--sm"></svg>
+    }
+    <span class="gw-truncate" data-gw-menu-value>{{ selectedLabel() }}</span>
+    @if (compact()) {<svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg>}
+  </button>
+  <div class="gw-menu gw-menu--wide" gwMenu #menu="gwMenu" [id]="controlId() + '-menu'"
+    role="dialog" aria-label="Choose a model" hidden (picked)="picked.emit($event.value)">
+    <div class="gw-search">
+      <svg lucideIcon="search" class="gw-icon gw-icon--sm gw-search__icon"></svg>
+      <input #field type="text" class="gw-search__input" role="combobox" aria-label="Search models" placeholder="Search models"
+        autocomplete="off" spellcheck="false" aria-autocomplete="list" [attr.aria-expanded]="menu.open"
+        [attr.aria-controls]="controlId() + '-options'"
+        [attr.aria-activedescendant]="menu.open && active() >= 0 ? controlId() + '-option-' + active() : null"
+        [value]="query()" (input)="query.set(field.value)" (keydown)="searchKey($event)">
+    </div>
+    @if (loading() || note()) {
+      <p class="gw-menu__note" role="status">{{ loading() ? 'Loading models…' : note() }}</p>
+    }
+    <div class="model-list" role="listbox" aria-label="Models" [id]="controlId() + '-options'">
+      @for (option of visible(); track option.id; let i = $index) {
+        <button class="gw-menu__item" type="button" role="option" tabindex="-1" [id]="controlId() + '-option-' + i"
+          [attr.data-value]="option.id" [attr.aria-selected]="value() === option.id" [class.gw-menu__item--active]="active() === i"
+          (mousedown)="$event.preventDefault()">
+          <svg lucideIcon="check" class="gw-icon gw-menu__check"></svg><span class="gw-menu__label">{{ option.label }}</span>
+        </button>
+      }
+    </div>
+    @if (!visible().length && !loading()) {
+      <p class="gw-menu__note" role="status">No matching models.</p>
+    }
+    @if (!query().trim() && groups().others.length) {
+      <button type="button" class="gw-menu__item other-models" [attr.aria-expanded]="expanded()"
+        [attr.aria-controls]="controlId() + '-options'" (click)="toggleOthers()">
+        <svg [lucideIcon]="expanded() ? 'chevron-up' : 'chevron-right'" class="gw-icon gw-icon--sm gw-menu__icon"></svg>
+        <span class="gw-menu__label">{{ expanded() ? 'Hide other models' : 'Other models' }}</span>
+        <span class="gw-menu__hint">{{ groups().others.length }}</span>
+      </button>
+    }
+  </div>
+</div>

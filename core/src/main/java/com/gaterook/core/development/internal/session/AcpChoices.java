@@ -2,8 +2,10 @@ package com.gaterook.core.development.internal.session;
 
 import com.gaterook.core.development.internal.session.AgentSession.Mode;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import tools.jackson.databind.JsonNode;
 
@@ -27,10 +29,10 @@ final class AcpChoices {
   private static final List<String> ASKING = List.of("default", "agent", "code");
 
   /** A select config option: its id, current value and values offered. */
-  record Select(String configId, String current, List<String> values) {
+  record Select(String configId, String current, Map<String, String> options) {
 
     String offered(String value) {
-      return values.stream().filter(v -> v.equalsIgnoreCase(value)).findFirst().orElse(null);
+      return options.keySet().stream().filter(v -> v.equalsIgnoreCase(value)).findFirst().orElse(null);
     }
   }
 
@@ -81,7 +83,7 @@ final class AcpChoices {
         case "mode" -> {
           if (modes.isEmpty()) {
             mode = select.current();
-            modes.addAll(select.values());
+            modes.addAll(select.options().keySet());
             modeConfig = select.configId();
           }
         }
@@ -107,24 +109,23 @@ final class AcpChoices {
     if (id == null || !"select".equals(option.path("type").asString("select"))) {
       return null;
     }
-    List<String> values = new ArrayList<>();
+    Map<String, String> options = new LinkedHashMap<>();
     for (JsonNode o : option.path("options")) {
       if (o.has("options")) {
         // A group of options.
         for (JsonNode inner : o.path("options")) {
-          String v = JsonRpcAgentSession.text(inner.get("value"));
-          if (v != null) {
-            values.add(v);
-          }
+          addOption(options, inner);
         }
       } else {
-        String v = JsonRpcAgentSession.text(o.get("value"));
-        if (v != null) {
-          values.add(v);
-        }
+        addOption(options, o);
       }
     }
-    return new Select(id, JsonRpcAgentSession.text(option.get("currentValue")), values);
+    return new Select(id, JsonRpcAgentSession.text(option.get("currentValue")), options);
+  }
+
+  private static void addOption(Map<String, String> options, JsonNode option) {
+    String value = JsonRpcAgentSession.text(option.get("value"));
+    if (value != null) options.put(value, option.path("name").asString(value));
   }
 
   static boolean approving(String modeId) {

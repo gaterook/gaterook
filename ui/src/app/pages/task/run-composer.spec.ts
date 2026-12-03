@@ -200,9 +200,10 @@ describe('Message box', () => {
       );
       await click(el.querySelector(`#${menu} [data-value="${value}"]`));
     };
-    await pick('tk-reply-model', 'account-model');
+    await click(el.querySelector('#tk-reply-model'));
+    await click(el.querySelector('#tk-reply-model-menu [data-value="account-model"]'));
     expect(api['configureRun']).toHaveBeenLastCalledWith('run_1', { model: 'account-model' });
-    expect(el.querySelector('[aria-controls="tk-reply-model"] [data-gw-menu-value]')!.textContent).toBe('My model');
+    expect(el.querySelector('#tk-reply-model')!.textContent).toContain('My model');
     await pick('tk-reply-effort', 'max');
     expect(api['configureRun']).toHaveBeenLastCalledWith('run_1', { effort: 'max' });
     api['configureRun'].mockRejectedValueOnce(
@@ -223,6 +224,23 @@ describe('Message box', () => {
     expect(
       el.querySelector('[aria-controls="tk-reply-effort"] [data-gw-menu-value]')!.textContent,
     ).toBe('Max');
+  });
+
+  it('selects a search match with Enter while keeping the next message as a draft', async () => {
+    const { el, box, type, click, settle } = await render();
+    await type('A message for later.');
+    await click(el.querySelector('#tk-reply-model'));
+    const search = el.querySelector<HTMLInputElement>('#tk-reply-model-menu [role="combobox"]')!;
+    search.value = 'my model';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    await settle();
+    const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    search.dispatchEvent(enter);
+    await settle();
+    expect(enter.defaultPrevented).toBe(true);
+    expect(api['configureRun']).toHaveBeenCalledWith('run_1', { model: 'account-model' });
+    expect(api['sendMessage']).not.toHaveBeenCalled();
+    expect(box.value).toBe('A message for later.');
   });
 
   it('switches to Bypass permissions only once the person confirms it', async () => {

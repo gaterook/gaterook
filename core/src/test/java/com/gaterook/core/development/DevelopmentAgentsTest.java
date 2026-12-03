@@ -1,17 +1,28 @@
 package com.gaterook.core.development;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
+import com.gaterook.core.development.internal.agents.AccountStatus;
+import com.gaterook.core.development.internal.agents.AgentAccounts;
+import com.gaterook.core.development.internal.agents.AgentCatalog;
+import com.gaterook.core.development.internal.agents.AgentDetector;
 import com.gaterook.core.development.internal.agents.Jobs;
 import com.gaterook.core.development.internal.install.AgentInstaller;
 import com.gaterook.core.development.internal.install.InstallCatalog;
 import com.gaterook.core.development.internal.install.ScriptFetcher;
 import com.gaterook.core.development.internal.process.AgentProcessLauncher;
 import com.gaterook.core.development.internal.process.ProcessReaper;
+import com.gaterook.core.development.internal.session.AgentModelCatalog;
 import com.gaterook.core.platform.EventBus;
 import com.gaterook.core.platform.GatewayPaths;
 import com.gaterook.core.platform.Masker;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
@@ -19,6 +30,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -65,6 +77,40 @@ class DevelopmentAgentsTest {
   @AfterEach
   void close() {
     paths.close();
+  }
+
+  @Test
+  void onlyTheUsualCursorAccountChecksAFreshIdentityForDesktopPreferences() throws Exception {
+    var spec = AgentCatalog.find("cursor").orElseThrow();
+    var program = dir.resolve("cursor-agent");
+    var detector = mock(AgentDetector.class);
+    when(detector.detect(spec)).thenReturn(new AgentDetector.Detection(spec, AgentDetector.State.READY, program, "1"));
+    var accounts = mock(AgentAccounts.class);
+    when(accounts.get("usual")).thenReturn(new AgentAccounts.Account("usual", "cursor", "Usual", null, true,
+        true, "stale@example.test", null, null, null, 1, true));
+    when(accounts.get("isolated")).thenReturn(new AgentAccounts.Account("isolated", "cursor", "Isolated", dir, false,
+        false, "stale@example.test", null, null, null, 1, true));
+    when(accounts.folderFor("isolated")).thenReturn(dir);
+    var status = mock(AccountStatus.class);
+    when(status.check(spec, program, Map.of())).thenReturn(AccountStatus.Result.NOT_CHECKED);
+    var catalog = mock(AgentModelCatalog.class);
+    var cli = new DevelopmentAgents.ModelList(List.of(new DevelopmentAgents.ModelOption("auto", "Auto", true)), null);
+    when(catalog.list(any(), any(), any())).thenAnswer(call ->
+        call.<UnaryOperator<DevelopmentAgents.ModelList>>getArgument(2).apply(cli));
+    var service = new DevelopmentAgents(detector, accounts, status, null, null, null, null, Map::of, dir,
+        (id, removal) -> removal.run(), catalog);
+    Path config = switch (InstallCatalog.Os.current()) {
+      case MAC -> dir.resolve("Library/Application Support");
+      case LINUX -> dir.resolve(".config");
+      case WINDOWS -> dir.resolve("AppData/Roaming");
+    };
+    assertThat(service.models("usual")).isSameAs(cli);
+    verifyNoInteractions(status);
+    Files.createFile(Files.createDirectories(config.resolve("Cursor/User/globalStorage")).resolve("state.vscdb"));
+    assertThat(service.models("isolated")).isSameAs(cli);
+    verifyNoInteractions(status);
+    assertThat(service.models("usual")).isSameAs(cli);
+    verify(status).check(spec, program, Map.of());
   }
 
   @Test

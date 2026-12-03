@@ -75,12 +75,8 @@
   <div class="gw-grid gw-grid--2">
     <div class="gw-field">
       <label class="gw-field__label" for="tk-model">Model</label>
-      <select class="gw-select" id="tk-model" aria-describedby="tk-model-hint" (change)="model.set($any($event.target).value)">
-        <option value="" [selected]="!model()">Default</option>
-        @for (m of catalog.options(); track m.id) {
-          <option [value]="m.id" [selected]="m.id === model()">{{ m.label }}</option>
-        }
-      </select>
+      <gw-model-picker controlId="tk-model" describedBy="tk-model-hint" [accountId]="p.accountId"
+        [options]="catalog.options()" [value]="model()" [loading]="catalog.loading()" (picked)="model.set($event)" />
       <p class="gw-field__hint" id="tk-model-hint" role="status">{{ catalog.message() || 'Models offered by the agent for this account.' }}</p>
       @if (catalog.canRetry()) {
         <div><button type="button" class="gw-btn gw-btn--sm" (click)="catalog.retry()">Refresh models</button></div>

@@ -2,7 +2,6 @@ package com.gaterook.core.development;
 
 import com.gaterook.connectors.support.LocalPrograms;
 import com.gaterook.core.development.internal.DisplayPaths;
-import com.gaterook.core.development.internal.session.AgentModelCatalog;
 import com.gaterook.core.development.internal.agents.AccountLogin;
 import com.gaterook.core.development.internal.agents.AccountStatus;
 import com.gaterook.core.development.internal.agents.AgentAccounts;
@@ -11,6 +10,8 @@ import com.gaterook.core.development.internal.agents.AgentDetector;
 import com.gaterook.core.development.internal.agents.AgentSpec;
 import com.gaterook.core.development.internal.agents.Jobs;
 import com.gaterook.core.development.internal.install.AgentInstaller;
+import com.gaterook.core.development.internal.session.AgentModelCatalog;
+import com.gaterook.core.development.internal.session.CursorModelPreferences;
 import com.gaterook.core.platform.EventBus;
 import com.gaterook.core.platform.ProblemException;
 import java.nio.file.Path;
@@ -56,7 +57,8 @@ public class DevelopmentAgents {
   public record JobView(String id, String kind, String subject, String state, Integer exitCode,
       List<LineView> lines, long last, Instant startedAt, Instant endedAt) {}
 
-  public record ModelOption(String id, String label) {}
+  /** A null favorite means the CLI did not distinguish any primary models. */
+  public record ModelOption(String id, String label, Boolean favorite) {}
   public record ModelList(List<ModelOption> models, String message) {}
 
   public record LineView(long seq, String text) {}
@@ -170,7 +172,13 @@ public class DevelopmentAgents {
     if (program.program() == null || program.state() == AgentDetector.State.TOO_OLD) {
       return new ModelList(List.of(), "Install or update " + spec.name() + " to list its models.");
     }
-    return models.list(spec, AgentCatalog.launch(spec, program.program(), folder, coreEnv.get()));
+    Map<String, String> env = coreEnv.get();
+    AgentCatalog.Launch launch = AgentCatalog.launch(spec, program.program(), folder, env);
+    return models.list(spec, launch, catalog -> {
+      if (!spec.id().equals("cursor") || !account.usual()) return catalog;
+      return CursorModelPreferences.apply(catalog, userHome, env,
+          () -> status.check(spec, launch.program(), launch.env()));
+    });
   }
 
   public AccountView addAccount(String agent, String name) {

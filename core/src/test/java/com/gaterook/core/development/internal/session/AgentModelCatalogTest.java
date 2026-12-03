@@ -23,10 +23,11 @@ class AgentModelCatalogTest {
     var result = AgentModelCatalog.read("codex-app-server", scratch, input("""
         {"id":1,"result":{"userAgent":"codex"}}
         {"method":"account/updated","params":{}}
-        {"id":2,"result":{"data":[{"id":"catalog-a","model":"current-model","displayName":"Current"},{"model":"test","hidden":true}],"nextCursor":"second"}}
+        {"id":2,"result":{"data":[{"id":"catalog-a","model":"current-model","displayName":"Current","isDefault":true},{"model":"test","hidden":true}],"nextCursor":"second"}}
         {"id":3,"result":{"data":[{"model":"next-model","displayName":"Next"}],"nextCursor":null}}
         """), sent, masker);
-    assertThat(result).containsExactly(new ModelOption("current-model", "Current"), new ModelOption("next-model", "Next"));
+    assertThat(result).containsExactly(new ModelOption("current-model", "Current", true),
+        new ModelOption("next-model", "Next", false));
     assertThat(sent.toString(StandardCharsets.UTF_8)).contains("\"method\":\"model/list\"", "\"cursor\":\"second\"")
         .doesNotContain("thread/start", "turn/start", scratch.toString());
   }
@@ -34,9 +35,10 @@ class AgentModelCatalogTest {
   @Test
   void claudeReadsOnlyItsInitializeModelsAndKeepsProviderMetadataOutOfTheResponse() throws Exception {
     var result = AgentModelCatalog.read("claude-stream", scratch, input("""
-        {"type":"control_response","response":{"subtype":"success","request_id":"models","response":{"account":{"email":"outside@example.test"},"models":[{"value":"default"},{"value":"new-model","displayName":"New model","description":"private detail"},{"value":"--danger","displayName":"Flag"}]}}}
+        {"type":"control_response","response":{"subtype":"success","request_id":"models","response":{"account":{"email":"outside@example.test"},"models":[{"value":"default"},{"value":"new-model","displayName":"New model","description":"private detail"},{"value":"sonnet","displayName":"Sonnet"},{"value":"--danger","displayName":"Flag"}]}}}
         """), sent, masker);
-    assertThat(result).containsExactly(new ModelOption("new-model", "New model"));
+    assertThat(result).containsExactly(new ModelOption("new-model", "New model", false),
+        new ModelOption("sonnet", "Sonnet", true));
     assertThat(sent.toString(StandardCharsets.UTF_8)).doesNotContain("prompt", "user", "mcp", scratch.toString());
   }
 
@@ -44,11 +46,18 @@ class AgentModelCatalogTest {
   void acpReadsGroupedConfigOptionsAndLegacyModelsWithNoToolsOrPrompt() throws Exception {
     var result = AgentModelCatalog.read("acp", scratch, input("""
         {"id":1,"result":{"protocolVersion":1}}
-        {"id":2,"result":{"configOptions":[{"category":"model","id":"model","type":"select","options":[{"options":[{"value":"grouped","name":"Grouped"}]}]}],"models":{"availableModels":[{"modelId":"direct","name":"Direct"}]}}}
+        {"id":2,"result":{"configOptions":[{"category":"model","id":"model","type":"select","currentValue":"grouped","options":[{"options":[{"value":"grouped","name":"Grouped"}]}]}],"models":{"availableModels":[{"modelId":"grouped"},{"modelId":"direct","name":"Direct"}]}}}
         """), sent, masker);
-    assertThat(result).containsExactly(new ModelOption("grouped", "grouped"), new ModelOption("direct", "Direct"));
+    assertThat(result).containsExactly(new ModelOption("grouped", "Grouped", true),
+        new ModelOption("direct", "Direct", false));
     assertThat(sent.toString(StandardCharsets.UTF_8)).contains("\"terminal\":false", "\"mcpServers\":[]", "\"method\":\"session/new\"")
         .doesNotContain("session/prompt", "session/authenticate");
+  }
+
+  @Test
+  void anUnrankedCatalogLeavesThePrimaryGroupUnspecified() throws Exception {
+    var result = AgentModelCatalog.cursor(input("Available models\nmodel - Model\n"), masker);
+    assertThat(result).containsExactly(new ModelOption("model", "Model", null));
   }
 
   @Test
@@ -73,9 +82,11 @@ class AgentModelCatalogTest {
 
         auto - Auto (default)
         valid-2026 - Current
+        my-model - My Model (current)
         --unsafe - Invalid model
         """), masker);
-    assertThat(result).containsExactly(new ModelOption("auto", "Auto (default)"), new ModelOption("valid-2026", "Current"));
+    assertThat(result).containsExactly(new ModelOption("auto", "Auto (default)", true),
+        new ModelOption("valid-2026", "Current", false), new ModelOption("my-model", "My Model (current)", true));
   }
 
   @Test

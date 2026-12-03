@@ -1,0 +1,121 @@
+import { TestBed } from '@angular/core/testing';
+import type { AgentModelOption } from '../../core/api/development.api';
+import { provideKitIcons } from '../../kit/icons';
+import { GwModelPicker } from './model-picker';
+
+const options: readonly AgentModelOption[] = [
+  { id: 'run-fast', label: 'Fast' },
+  { id: 'run-deep', label: 'Deep', favorite: true },
+  { id: 'run-balanced', label: 'Balanced' },
+  { id: 'run-small', label: 'Small' },
+  { id: 'run-large', label: 'Large' },
+];
+
+function render(models = options, selected = '') {
+  TestBed.configureTestingModule({ providers: [provideKitIcons()] });
+  const fixture = TestBed.createComponent(GwModelPicker);
+  const update = (name: string, value: unknown) => fixture.componentRef.setInput(name, value);
+  update('controlId', 'model');
+  update('accountId', 'account-a');
+  update('options', models);
+  update('value', selected);
+  document.body.appendChild(fixture.nativeElement);
+  fixture.detectChanges();
+  const el = fixture.nativeElement as HTMLElement;
+  const trigger = el.querySelector<HTMLButtonElement>('#model')!;
+  const field = el.querySelector<HTMLInputElement>('[role="combobox"]')!;
+  const rows = () => [...el.querySelectorAll<HTMLElement>('[role="option"]')].map(row => row.dataset['value']);
+  const others = () => el.querySelector<HTMLButtonElement>('button.other-models');
+  const click = (button: HTMLElement) => { button.click(); fixture.detectChanges(); };
+  const type = (text: string) => {
+    field.value = text;
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    fixture.detectChanges();
+  };
+  const key = (element: HTMLElement, key: string) => {
+    element.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+    fixture.detectChanges();
+  };
+  const picked = vi.fn();
+  fixture.componentInstance.picked.subscribe(picked);
+  return { fixture, el, trigger, field, rows, others, click, type, key, update, picked };
+}
+
+describe('Account model picker', () => {
+  afterEach(() => { document.body.replaceChildren(); });
+
+  it('shows favorites, Default and the current selection first, and reveals other models on demand', () => {
+    const { trigger, el, field, rows, others, click, picked } = render(options, 'run-large');
+    click(trigger);
+    expect(document.activeElement).toBe(field);
+    expect(rows()).toEqual(['', 'run-deep', 'run-large']);
+    expect(el.querySelector('[role="option"][aria-selected="true"]')?.textContent).toContain('Large');
+    expect(others()?.getAttribute('aria-expanded')).toBe('false');
+    click(others()!);
+    expect(others()?.getAttribute('aria-expanded')).toBe('true');
+    expect(rows()).toEqual(['', 'run-deep', 'run-large', 'run-fast', 'run-balanced', 'run-small']);
+    expect(el.querySelector('#' + field.getAttribute('aria-activedescendant'))?.textContent).toContain('Fast');
+    click(el.querySelector<HTMLElement>('[data-value="run-small"]')!);
+    expect(picked).toHaveBeenCalledWith('run-small');
+    expect(document.activeElement).toBe(trigger);
+    click(trigger);
+    expect(others()?.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('searches every label and id and supports keyboard selection, dismissal and no results', () => {
+    const { trigger, field, key, type, rows, others, el, picked } = render();
+    key(trigger, 'ArrowDown');
+    type('  RUN-BA ');
+    expect(rows()).toEqual(['run-balanced']);
+    expect(others()).toBeNull();
+    key(field, 'Enter');
+    expect(picked).toHaveBeenCalledWith('run-balanced');
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    key(trigger, 'ArrowUp');
+    type('zzz');
+    expect(rows()).toEqual([]);
+    expect(el.textContent).toContain('No matching models.');
+    key(field, 'Enter');
+    expect(picked).toHaveBeenCalledTimes(1);
+    type('');
+    key(field, 'ArrowDown');
+    expect(field.getAttribute('aria-activedescendant')).toBe('model-option-1');
+    key(field, 'Escape');
+    expect(document.activeElement).toBe(trigger);
+    expect(picked).toHaveBeenCalledTimes(1);
+  });
+
+  it('collapses unranked catalogs for other agents and respects an explicitly empty favorites list', () => {
+    const unranked = options.map(({ id, label }) => ({ id, label }));
+    const { trigger, click, rows, update, fixture, others, field, type } = render(unranked);
+    click(trigger);
+    expect(rows()).toEqual(['', 'run-fast', 'run-deep', 'run-balanced']);
+    click(others()!);
+    type('small');
+    update('accountId', 'account-b');
+    update('options', unranked.map(model => ({ ...model, favorite: false })));
+    fixture.detectChanges();
+    expect(field.value).toBe('');
+    expect(others()?.getAttribute('aria-expanded')).toBe('false');
+    expect(rows()).toEqual(['']);
+  });
+
+  it('keeps the saved value visible while loading and offers Default during an error', () => {
+    const { trigger, el, click, fixture, rows, update, picked } = render([], 'saved-model');
+    update('loading', true);
+    fixture.detectChanges();
+    expect(trigger.textContent).toContain('saved-model');
+    expect(trigger.getAttribute('aria-busy')).toBe('true');
+    expect(trigger.querySelector('.gw-spinner')).not.toBeNull();
+    click(trigger);
+    expect(el.querySelector('[role="status"]')?.textContent).toContain('Loading models');
+    update('loading', false);
+    update('note', 'The account did not offer models.');
+    fixture.detectChanges();
+    expect(trigger.querySelector('.gw-spinner')).toBeNull();
+    expect(el.querySelector('[role="status"]')?.textContent).toContain('The account did not offer models.');
+    expect(rows()).toEqual(['']);
+    click(el.querySelector<HTMLElement>('[data-value=""]')!);
+    expect(picked).toHaveBeenCalledWith('');
+  });
+});

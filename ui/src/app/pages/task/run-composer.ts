@@ -17,6 +17,7 @@ import { GwMenu, GwMenuTrigger } from '../../kit/menu';
 import { ToastService } from '../../kit/toast.service';
 import { problem } from '../tasks/trackers.data';
 import { accountModels } from './account-models';
+import { GwModelPicker } from './model-picker';
 import { EFFORTS, MODES, effortLabel, modeLabel } from './task.data';
 
 /** A file or a folder added to the next message: its grant goes with it once, its display shows here. */
@@ -32,7 +33,7 @@ interface Added extends GrantedPath {
  */
 @Component({
   selector: 'form[gwRunComposer]',
-  imports: [GwIcon, GwMenu, GwMenuTrigger],
+  imports: [GwIcon, GwMenu, GwMenuTrigger, GwModelPicker],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     class: 'gw-composer',
@@ -72,9 +73,6 @@ export class GwRunComposer {
   protected readonly modes = MODES;
   protected readonly efforts = EFFORTS;
   protected readonly catalog = accountModels(() => this.run().accountId);
-  protected readonly modelLabel = computed(() =>
-    this.catalog.options().find(option => option.id === this.model())?.label || this.model() || 'Default',
-  );
   protected readonly effortLabel = effortLabel;
   protected readonly modeLabel = modeLabel;
 

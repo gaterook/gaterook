@@ -23,6 +23,7 @@ import java.util.concurrent.FutureTask;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 import org.springframework.util.FileSystemUtils;
 import tools.jackson.databind.JsonNode;
@@ -37,6 +38,8 @@ public final class AgentModelCatalog {
       "--strict-mcp-config", "--tools", "", "--no-session-persistence", "--input-format", "stream-json",
       "--output-format", "stream-json", "--verbose");
   private static final Pattern MODEL = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._:/\\[\\]-]{0,127}");
+
+  private static final Pattern CURSOR_PRIMARY = Pattern.compile(" \\((?:current, default|current|default)\\)$");
 
   private final AgentProcessLauncher launcher;
   private final Path tmp;
@@ -55,7 +58,7 @@ public final class AgentModelCatalog {
     return id != null && MODEL.matcher(id).matches();
   }
 
-  public ModelList list(AgentSpec agent, Launch launch) {
+  public ModelList list(AgentSpec agent, Launch launch, UnaryOperator<ModelList> preferences) {
     if (!slots.tryAcquire()) {
       return new ModelList(List.of(), "Other model lists are loading. Try again in a moment.");
     }
@@ -78,14 +81,16 @@ public final class AgentModelCatalog {
         }
         return read(agent.protocol(), folder, process.stdout(), process.stdin(), masker);
       });
+      List<ModelOption> models;
       try {
         Thread.ofVirtual().name("agent-models").start(query);
-        List<ModelOption> models = query.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
-        return new ModelList(models, models.isEmpty() ? agent.name() + " did not list any models for this account." : null);
+        models = query.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
       } finally {
         process.stop();
         query.cancel(true);
       }
+      return models.isEmpty() ? new ModelList(models, agent.name() + " did not list any models for this account.")
+          : preferences.apply(new ModelList(models, null));
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
       return unavailable(agent);
@@ -117,9 +122,12 @@ public final class AgentModelCatalog {
         continue;
       }
       int separator = line.indexOf(" - ");
-      if (separator > 0) add(models, line.substring(0, separator), line.substring(separator + 3), masker);
+      if (separator > 0) {
+        String label = line.substring(separator + 3);
+        add(models, line.substring(0, separator), label, CURSOR_PRIMARY.matcher(label).find(), masker);
+      }
     }
-    return List.copyOf(models.values());
+    return options(models);
   }
 
   static List<ModelOption> read(String protocol, Path cwd, InputStream in, OutputStream out, Masker masker)
@@ -134,7 +142,11 @@ public final class AgentModelCatalog {
         JsonNode frame = exchange.response("models", true);
         for (JsonNode model : frame.path("models")) {
           String value = model.path("value").asString("");
-          if (!"default".equals(value)) add(models, value, model.path("displayName").asString(""), masker);
+          if (!"default".equals(value)) {
+            // The CLI exposes the current model families as aliases alongside individual model versions.
+            boolean alias = List.of("opus", "sonnet", "haiku").contains(value);
+            add(models, value, model.path("displayName").asString(""), alias, masker);
+          }
         }
       }
       case "codex-app-server" -> {
@@ -149,7 +161,8 @@ public final class AgentModelCatalog {
           JsonNode page = exchange.call(id, "model/list", params);
           for (JsonNode model : page.path("data")) {
             if (!model.path("hidden").asBoolean(false)) {
-              add(models, model.path("model").asString(""), model.path("displayName").asString(""), masker);
+              add(models, model.path("model").asString(""), model.path("displayName").asString(""),
+                  model.path("isDefault").asBoolean(false), masker);
             }
           }
           cursor = page.path("nextCursor").asString(null);
@@ -169,15 +182,18 @@ public final class AgentModelCatalog {
         JsonNode session = exchange.call(2, "session/new", create);
         AcpChoices choices = AcpChoices.read(session);
         if (choices.model() != null) {
-          for (String value : choices.model().values()) add(models, value, value, masker);
+          choices.model().options().forEach((value, label) ->
+              add(models, value, label, value.equals(choices.model().current()), masker));
         }
         for (JsonNode model : session.at("/models/availableModels")) {
-          add(models, model.path("modelId").asString(""), model.path("name").asString(""), masker);
+          String value = model.path("modelId").asString("");
+          add(models, value, model.path("name").asString(""),
+              value.equals(session.at("/models/currentModelId").asString("")), masker);
         }
       }
       default -> throw new IOException("Unsupported protocol");
     }
-    return List.copyOf(models.values());
+    return options(models);
   }
 
   /** A lightweight model on a standard Codex account whose classifier can run with user configuration disabled. */
@@ -218,12 +234,24 @@ public final class AgentModelCatalog {
     return null;
   }
 
-  private static void add(LinkedHashMap<String, ModelOption> models, String value, String label, Masker masker) {
-    if (!validModel(value) || models.size() >= MAX_MODELS || masker.looksLikeSecret(value).isPresent()) return;
+  private static List<ModelOption> options(LinkedHashMap<String, ModelOption> models) {
+    if (models.values().stream().anyMatch(model -> Boolean.TRUE.equals(model.favorite()))) {
+      return List.copyOf(models.values());
+    }
+    return models.values().stream().map(model -> new ModelOption(model.id(), model.label(), null)).toList();
+  }
+
+  private static void add(LinkedHashMap<String, ModelOption> models, String value, String label, boolean primary,
+      Masker masker) {
+    if (!validModel(value) || masker.looksLikeSecret(value).isPresent()) return;
+    ModelOption previous = models.get(value);
+    if (previous == null && models.size() >= MAX_MODELS) return;
     String name = label.isBlank() || label.length() > 128 || label.codePoints().anyMatch(c ->
         Character.isISOControl(c) || Character.getType(c) == Character.FORMAT) || !masker.log(label).equals(label)
         ? value : label;
-    models.put(value, new ModelOption(value, name));
+    if (name.equals(value) && previous != null) name = previous.label();
+    boolean favorite = primary || previous != null && Boolean.TRUE.equals(previous.favorite());
+    models.put(value, new ModelOption(value, name, favorite));
   }
 
   /** Only replies to our known metadata requests count. A request for a client action aborts the probe. */

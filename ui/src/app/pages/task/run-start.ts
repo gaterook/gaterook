@@ -24,6 +24,7 @@ import { GwIcon } from '../../kit/icons';
 import { ToastService } from '../../kit/toast.service';
 import { problem } from '../tasks/trackers.data';
 import { accountModels } from './account-models';
+import { GwModelPicker } from './model-picker';
 import { EFFORTS, MODES, StartChoice, trackerName } from './task.data';
 
 /** Where a run's worktree goes: `.worktrees` in the folder, named as the branch without GateRook's prefix. */
@@ -48,7 +49,7 @@ export function pictureSrc(image: Pick<RunPreviewImage, 'mimeType' | 'data'>): s
  */
 @Component({
   selector: 'form[gwRunStart]',
-  imports: [RouterLink, GwIcon, GwClientMark],
+  imports: [RouterLink, GwIcon, GwClientMark, GwModelPicker],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     class: 'gw-card',

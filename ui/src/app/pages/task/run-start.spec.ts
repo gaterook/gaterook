@@ -2,7 +2,7 @@ import { Component, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { ApiError } from '../../core/api/api-error';
-import { DevelopmentApi, Run, RunPreview } from '../../core/api/development.api';
+import { AgentModelList, DevelopmentApi, Run, RunPreview } from '../../core/api/development.api';
 import { TimeService } from '../../core/time/time.service';
 import { AriaDisabledGuard } from '../../kit/aria-disabled';
 import { provideKitIcons } from '../../kit/icons';
@@ -220,26 +220,55 @@ describe('Start review', () => {
 
   it('asks the selected account for its models and clears the last account’s choices on failure', async () => {
     const { el, fixture, host } = await render();
-    const options = () => Array.from(el.querySelectorAll<HTMLOptionElement>('#tk-model option')).map(o => o.textContent?.trim());
+    const openPicker = async () => {
+      const trigger = el.querySelector<HTMLButtonElement>('#tk-model')!;
+      if (trigger.getAttribute('aria-expanded') !== 'true') trigger.click();
+      await fixture.whenStable();
+    };
+    const options = () => Array.from(el.querySelectorAll('#tk-model-menu [role="option"]')).map(o => o.textContent?.trim());
     expect(api.accountModels).toHaveBeenCalledWith('ac_cc_1');
+    await openPicker();
     expect(options()).toEqual(['Default', 'Account Sonnet']);
     api.accountModels.mockResolvedValueOnce({ models: [], message: 'The CLI did not offer any models.' });
     host.preview.set(preview({ accountId: 'ac_cc_2' }));
     await fixture.whenStable();
     expect(api.accountModels).toHaveBeenCalledWith('ac_cc_2');
+    await openPicker();
     expect(options()).toEqual(['Default']);
     expect(el.querySelector('#tk-model-hint')?.textContent).toContain('did not offer any models');
   });
 
+  it('shows loading in the picker and ignores a late catalog from the previous account', async () => {
+    const { el, fixture, host } = await render();
+    let finishPrevious!: (models: AgentModelList) => void;
+    const previous = new Promise<AgentModelList>(resolve => { finishPrevious = resolve; });
+    api.accountModels.mockReturnValueOnce(previous).mockResolvedValueOnce({
+      models: [{ id: 'third', label: 'Third account model' }], message: null,
+    });
+    host.preview.set(preview({ accountId: 'ac_cc_2' }));
+    TestBed.tick();
+    const trigger = el.querySelector<HTMLButtonElement>('#tk-model')!;
+    expect(trigger.querySelector('.gw-spinner')).not.toBeNull();
+    trigger.click();
+    TestBed.tick();
+    expect(el.querySelector('#tk-model-menu [data-value="sonnet"]')).toBeNull();
+    host.preview.set(preview({ accountId: 'ac_cc_3' }));
+    TestBed.tick();
+    finishPrevious({ models: [{ id: 'late', label: 'Late account model' }], message: null });
+    await fixture.whenStable();
+    expect(trigger.querySelector('.gw-spinner')).toBeNull();
+    expect(el.querySelector('#tk-model-menu [data-value="third"]')).not.toBeNull();
+    expect(el.querySelector('#tk-model-menu [data-value="late"]')).toBeNull();
+  });
+
   it('starts with the chosen mode, model, effort and endpoints, and the message only when edited', async () => {
     const { el, submit, host, fixture } = await render();
-    const set = (sel: string, value: string) => {
-      const s = el.querySelector<HTMLSelectElement>(sel)!;
-      s.value = value;
-      s.dispatchEvent(new Event('change'));
-    };
-    set('#tk-model', 'sonnet');
-    set('#tk-effort', 'high');
+    el.querySelector<HTMLButtonElement>('#tk-model')!.click();
+    await fixture.whenStable();
+    el.querySelector<HTMLButtonElement>('#tk-model-menu [data-value="sonnet"]')!.click();
+    const effort = el.querySelector<HTMLSelectElement>('#tk-effort')!;
+    effort.value = 'high';
+    effort.dispatchEvent(new Event('change'));
     el.querySelector<HTMLInputElement>('#tk-perm-ask')!.dispatchEvent(new Event('change'));
     const billing = el.querySelector<HTMLInputElement>(
       'input[name="tk-endpoints"][value="billing"]',
