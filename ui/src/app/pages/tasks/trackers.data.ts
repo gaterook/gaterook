@@ -46,7 +46,7 @@ export const KIT_KINDS: readonly KitKindInfo[] = [
     name: 'GitHub',
     title: 'GitHub',
     icon: 'circle-dot',
-    description: 'Issues on github.com, with sign-in or a token',
+    description: 'Tickets on github.com, with sign-in or a token',
   },
   {
     id: 'ghes',
@@ -152,7 +152,7 @@ export function problem(
 }
 
 /**
- * Opens a page of a tracker connection's own site (an issue, its project) in the browser: the desktop opens it only at
+ * Opens a page of a tracker connection's own site (a ticket, its project) in the browser: the desktop opens it only at
  * the origin the core keeps for that connection. Its refusals are sentences to show as they are.
  */
 export async function openTrackerPage(

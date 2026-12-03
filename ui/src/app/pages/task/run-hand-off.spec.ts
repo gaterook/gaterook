@@ -144,7 +144,7 @@ describe('Hand off', () => {
       'Move PAY-311 to',
       "Log the run's time as work on PAY-311",
     ]);
-    // Leaving the issue as it is is the unchecked box; the preferred move is selected.
+    // Leaving the ticket as it is is the unchecked box; the preferred move is selected.
     const to = el.querySelector<HTMLSelectElement>('#tk-ho-status-to')!;
     expect(Array.from(to.options).map((o) => o.textContent)).toEqual(['In Review', 'Done']);
     expect(to.value).toBe('31');
@@ -191,7 +191,7 @@ describe('Hand off', () => {
     expect(api.handOff.mock.calls[0][1]).not.toHaveProperty('pullRequestBody');
   });
 
-  it('offers the compare page when GateRook can’t open the pull request, and leaves the issue as it is when asked', async () => {
+  it('offers the compare page when GateRook can’t open the pull request, and leaves the ticket as it is when asked', async () => {
     api.handOff.mockResolvedValue(
       done({
         via: 'page',
@@ -252,7 +252,7 @@ describe('Hand off', () => {
     const description = el.querySelector<HTMLTextAreaElement>('#tk-gh-pr')!;
     expect(description.value).toBe(GITHUB_PLAN.pullRequestBody);
     expect(squash(el.querySelector('#tk-gh-pr-hint')!.textContent)).toBe(
-      "Markdown, from Claude Code's summary. Fixes #412 closes the issue when the pull request is merged into main.",
+      "Markdown, from Claude Code's summary. Fixes #412 closes the ticket when the pull request is merged into main.",
     );
     // GitHub's issue closes with the pull request, and GitHub logs no work.
     expect(el.querySelector('#tk-ho-status')).toBeNull();

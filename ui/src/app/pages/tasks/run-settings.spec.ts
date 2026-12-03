@@ -17,7 +17,7 @@ import { GITHUB_SETTINGS, JIRA_SETTINGS } from './run-settings.fixtures';
     [oauth]="oauth()"
     [active]="active()"
   >
-    <p id="projected">Issues in Tasks</p>
+    <p id="projected">Tickets in Tasks</p>
   </form>`,
 })
 class Host {
@@ -106,7 +106,7 @@ describe('Settings of a connection', () => {
     const { el, form, text, boxes, settle, host } = await render((h) => h.active.set(false));
     expect(form.getAttribute('aria-label')).toBe('Settings of acme.atlassian.net');
     expect(form.classList).toContain('gw-form--sticky-actions');
-    expect(text('#projected')).toBe('Issues in Tasks');
+    expect(text('#projected')).toBe('Tickets in Tasks');
     expect(api.runSettings).not.toHaveBeenCalled();
 
     host.active.set(true);
@@ -124,20 +124,20 @@ describe('Settings of a connection', () => {
       ),
     ).toEqual(['What agents get', 'Updates to Jira']);
     expect(boxes()).toEqual([
-      ['Summary and description, always', true, true],
+      ['Title and description, always', true, true],
       ['Acceptance criteria', true, false],
       ['Comments, the 5 newest', true, false],
       ['Images, such as pasted screenshots', true, false],
       ['Titles of linked issues', false, false],
       ['Other attachments', false, true],
-      ['When a run starts, move the issue to', true, false],
+      ['When a run starts, move the ticket to', true, false],
       [
         "On hand off, comment with the agent's summary and the link to the pull request",
         true,
         false,
       ],
-      ['On hand off, move the issue to', true, false],
-      ["On hand off, log the run's time as work on the issue", false, false],
+      ['On hand off, move the ticket to', true, false],
+      ["On hand off, log the run's time as work on the ticket", false, false],
     ]);
     expect(text('.gw-checkbox__hint')).toBe(
       "GateRook can't mask a secret inside an image, so the start review shows each one and you can leave them out.",
@@ -172,7 +172,7 @@ describe('Settings of a connection', () => {
     const start = el.querySelectorAll<HTMLSelectElement>('select')[0];
     start.value = 'To Do';
     start.dispatchEvent(new Event('change'));
-    await toggle('On hand off, move the issue to', false);
+    await toggle('On hand off, move the ticket to', false);
     expect(el.querySelectorAll<HTMLSelectElement>('select')[1].disabled).toBe(true);
 
     el.querySelector<HTMLButtonElement>('button[type="submit"]')!.click();
@@ -186,7 +186,7 @@ describe('Settings of a connection', () => {
     expect(lastToast()).toMatchObject({
       tone: 'success',
       title: 'Settings of acme.atlassian.net saved',
-      body: 'Tasks lists and starts its issues with them from now on.',
+      body: 'Tasks lists and starts its tickets with them from now on.',
     });
     // Saved, nothing differs any more.
     expect(bar().hidden).toBe(true);
@@ -194,11 +194,11 @@ describe('Settings of a connection', () => {
 
   it('puts the saved settings back on Discard', async () => {
     const { el, toggle, box, settle, bar } = await render();
-    await toggle("On hand off, log the run's time as work on the issue", true);
+    await toggle("On hand off, log the run's time as work on the ticket", true);
     expect(bar().hidden).toBe(false);
     el.querySelector<HTMLButtonElement>('button[type="reset"]')!.click();
     await settle();
-    expect(box("On hand off, log the run's time as work on the issue").checked).toBe(false);
+    expect(box("On hand off, log the run's time as work on the ticket").checked).toBe(false);
     expect(el.querySelector<HTMLTextAreaElement>('textarea')!.value).toBe(JIRA_SETTINGS.template);
     expect(bar().hidden).toBe(true);
     expect(api.saveRunSettings).not.toHaveBeenCalled();
@@ -245,7 +245,7 @@ describe('Settings of a connection', () => {
     expect(el.querySelector('select')).toBeNull();
     const from = el.querySelector('fieldset')!;
     expect(text(`#${from.getAttribute('aria-describedby')}`)).toBe(
-      'Images in an issue stay on GitHub; the description keeps their links.',
+      'Images in a ticket stay on GitHub; the description keeps their links.',
     );
     expect(el.querySelector<HTMLTextAreaElement>('textarea')!.rows).toBe(11);
     expect(

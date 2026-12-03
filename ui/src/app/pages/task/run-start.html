@@ -34,7 +34,7 @@
       <input class="gw-input gw-input--mono" id="tk-folder" readonly [value]="p.folderDisplay ?? ''" spellcheck="false" autocapitalize="off" aria-describedby="tk-folder-hint">
     }
     @if (p.folderSource === 'remote') {
-      <p class="gw-field__hint" id="tk-folder-hint">Its remote is <span class="gw-mono">{{ host() }}/{{ p.scope }}</span>, the issue's repository.</p>
+      <p class="gw-field__hint" id="tk-folder-hint">Its remote is <span class="gw-mono">{{ host() }}/{{ p.scope }}</span>, the ticket's repository.</p>
     } @else if (p.folders.length > 1) {
       <p class="gw-field__hint" id="tk-folder-hint">{{ allFolders() ? 'One agent works across these repositories in a shared workspace.' : 'The agent works in the selected repository.' }}</p>
     } @else {

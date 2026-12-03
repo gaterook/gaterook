@@ -395,7 +395,7 @@ describe('Connect a ticket system: signing in in the browser', () => {
       'Finish signing in in your browser…',
     );
     expect(el.textContent).toContain(
-      "Sign in to GitHub there and choose Authorize to let GateRook read and write your issues and pull requests. GateRook goes on by itself when you're done.",
+      "Sign in to GitHub there and choose Authorize to let GateRook read and write your tickets and pull requests. GateRook goes on by itself when you're done.",
     );
     // The desktop opens the page from the flow's id, and again from Open the sign-in again.
     expect(openDevelopmentSignIn).toHaveBeenCalledWith('f1');
@@ -444,7 +444,7 @@ describe('Connect a ticket system: signing in in the browser', () => {
     expect(sites[1].checked).toBe(true);
     expect(document.activeElement).toBe(sites[1]);
     expect(el.querySelector('#tr-sites-hint')!.textContent).toBe(
-      'Your Atlassian account has 2 Jira sites. Tasks lists the issues of the one you choose; to list the other one too, connect it the same way.',
+      'Your Atlassian account has 2 Jira sites. Tasks lists the tickets of the one you choose; to list the other one too, connect it the same way.',
     );
     const connectSite = el.querySelector<HTMLButtonElement>('#tr-site-connect')!;
     expect(connectSite.textContent!.trim()).toBe('Connect acme-labs.atlassian.net');

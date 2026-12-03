@@ -314,7 +314,7 @@ describe('Ticket systems', () => {
     expect(lastToast()).toMatchObject({
       tone: 'success',
       title: 'GitHub connected',
-      body: 'Tasks lists its issues in a minute.',
+      body: 'Tasks lists its tickets in a minute.',
     });
     expect(el.querySelectorAll('#tr-conns tbody tr').length).toBe(3);
     expect(el.querySelector('#tr-tab-github-com-2')!.getAttribute('aria-selected')).toBe('true');
@@ -353,7 +353,7 @@ describe('Ticket systems', () => {
       await click(button('Disconnect acme.atlassian.net'));
       const dialog = el.querySelector<HTMLDialogElement>('#tr-disconnect')!;
       expect(dialog.querySelector('#tr-disconnect-d')!.textContent).toBe(
-        'GateRook deletes its sign-in from this computer and stops reading and writing these issues. To connect again, you sign in again.',
+        'GateRook deletes its sign-in from this computer and stops reading and writing these tickets. To connect again, you sign in again.',
       );
       expect(dialog.querySelector('.gw-dialog__body')!.textContent!.trim()).toBe(
         "Atlassian keeps listing GateRook among your account's connected apps until you remove it there.",
@@ -361,7 +361,7 @@ describe('Ticket systems', () => {
       await click(button('Disconnect acme.atlassian.net', dialog));
       expect(lastToast()).toMatchObject({
         title: 'acme.atlassian.net disconnected',
-        body: 'Its sign-in is deleted. Tasks no longer lists its issues.',
+        body: 'Its sign-in is deleted. Tasks no longer lists its tickets.',
       });
       await click(button('Disconnect github.com'));
       expect(dialog.querySelector('.gw-dialog__body')!.textContent!.trim()).toBe(
@@ -385,7 +385,7 @@ describe('Ticket systems', () => {
       expect(lastToast()).toMatchObject({
         tone: 'success',
         title: 'github.com connected',
-        body: 'Signed in with GitHub as Alex Morgan. Tasks lists its issues in a minute.',
+        body: 'Signed in with GitHub as Alex Morgan. Tasks lists its tickets in a minute.',
       });
       // The sign-in's own name of who signed in comes first.
       page.onConnected({
@@ -394,7 +394,7 @@ describe('Ticket systems', () => {
         accountName: 'Alex Morgan (GitHub)',
       });
       expect(lastToast()!.body).toBe(
-        'Signed in with GitHub as Alex Morgan (GitHub). Tasks lists its issues in a minute.',
+        'Signed in with GitHub as Alex Morgan (GitHub). Tasks lists its tickets in a minute.',
       );
     });
 
@@ -523,7 +523,7 @@ describe('Ticket systems', () => {
       expect(dialog.classList).toContain('gw-dialog--danger');
       expect(dialog.querySelector('#tr-disconnect-t')!.textContent).toBe('Disconnect github.com?');
       expect(dialog.querySelector('#tr-disconnect-d')!.textContent).toBe(
-        'GateRook deletes its token from this computer and stops reading and writing these issues. To connect again, you give it a token again.',
+        'GateRook deletes its token from this computer and stops reading and writing these tickets. To connect again, you give it a token again.',
       );
       expect(dialog.textContent).toContain(
         'The token itself stays valid until you delete it on GitHub.',
@@ -539,7 +539,7 @@ describe('Ticket systems', () => {
       expect(lastToast()).toMatchObject({
         tone: 'success',
         title: 'github.com disconnected',
-        body: 'Its token is deleted. Tasks no longer lists its issues.',
+        body: 'Its token is deleted. Tasks no longer lists its tickets.',
       });
       expect(api['connections']).toHaveBeenCalledTimes(2);
     });
@@ -595,9 +595,9 @@ describe('Ticket systems', () => {
         'Cx Codex · Work',
       );
       expect(rows[1].querySelectorAll('td')[1].textContent!.trim()).toBe('None');
-      expect(text('#tr-acme-atlassian-net .gw-form__legend')).toBe('Issues in Tasks');
+      expect(text('#tr-acme-atlassian-net .gw-form__legend')).toBe('Tickets in Tasks');
       expect(panel.textContent).toContain(
-        "Add at least one folder to start a run on a project’s issues.",
+        "Add at least one folder to start a run on a project’s tickets.",
       );
       // What agents get and the updates to Jira: read for the tab that shows, in the same form as the rest.
       expect(api['runSettings']).toHaveBeenCalledWith('tc_1');
@@ -687,7 +687,7 @@ describe('Ticket systems', () => {
       ]);
       expect(agent.selectedOptions[0].textContent!.trim()).toBe('Codex · Work');
       expect(dialog.querySelector('#tr-ed-agent-hint')!.textContent).toBe(
-        'Start agent on an issue of ORD picks this one; you can choose another before it starts.',
+        'Start agent on a ticket of ORD picks this one; you can choose another before it starts.',
       );
       await type('input[role="combobox"]', 'release');
       expect(Array.from(dialog.querySelectorAll('[role="option"]')).map(o => o.textContent!.trim())).toEqual(['release/2.4']);

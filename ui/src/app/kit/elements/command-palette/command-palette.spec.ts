@@ -95,17 +95,17 @@ describe('command palette: Development', () => {
       { id: 'agents', label: 'Agents', route: '/agents' },
       { id: 'trackers', label: 'Ticket systems', route: '/tasks/trackers' },
     ],
-    // The core lists New issue last; the kit puts it right after Add connection.
+    // The core lists New ticket last; the kit puts it right after Add connection.
     actions: [
       { id: 'add-connection', label: 'Add connection', route: '/connections/new' },
       { id: 'test-all', label: 'Test all connections', route: '/connections#test-all' },
-      { id: 'new-issue', label: 'New issue', route: '/tasks?dialog=new-issue' },
+      { id: 'new-issue', label: 'New ticket', route: '/tasks?dialog=new-issue' },
     ],
     connections: [],
     endpoints: [],
   };
 
-  it('names Tasks, Agents and Ticket systems under Development and puts New issue after Add connection', () => {
+  it('names Tasks, Agents and Ticket systems under Development and puts New ticket after Add connection', () => {
     const options = paletteOptions(result, { pending: 0, address: '127.0.0.1:7465' }).filter(
       (o) => o.id !== 'theme',
     );
@@ -114,7 +114,7 @@ describe('command palette: Development', () => {
       ['agents', 'Agents', 'bot', 'Development'],
       ['trackers', 'Ticket systems', 'plug-zap', 'Development'],
       ['add-connection', 'Add connection', 'plus', 'Database, SSH, logs, cluster'],
-      ['new-issue', 'New issue', 'file-plus-2', "From a user's report"],
+      ['new-issue', 'New ticket', 'file-plus-2', "From a user's report"],
       ['test-all', 'Test all connections', 'activity', 'Check every connection'],
     ]);
     expect(options.filter((o) => matches(o, 'jira')).map((o) => o.id)).toEqual([
@@ -125,7 +125,7 @@ describe('command palette: Development', () => {
     expect(options.filter((o) => matches(o, 'copilot')).map((o) => o.id)).toEqual(['agents']);
   });
 
-  it('links New issue to Tasks with its dialog open, and keeps fragments of other rows', async () => {
+  it('links New ticket to Tasks with its dialog open, and keeps fragments of other rows', async () => {
     @Component({
       imports: [GwCommandPalette],
       template: `<gw-command-palette [result]="result" />`,

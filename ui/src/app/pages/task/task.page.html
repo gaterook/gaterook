@@ -220,7 +220,7 @@
       }
     </div>
 
-    <aside class="gw-split__list" aria-label="Issue and run details">
+    <aside class="gw-split__list" aria-label="Ticket and run details">
       @if (r) {
         @if (planned(); as pl) {
           <section class="gw-card" aria-labelledby="tk-plan-t">
@@ -323,7 +323,7 @@
             <dl class="gw-kv gw-kv--dense">
               @if (trackerKind() === 'github') {
                 @if (issueLine()) {
-                  <div class="gw-kv__row"><dt class="gw-kv__key">Issue</dt><dd class="gw-kv__value">{{ issueLine() }}</dd></div>
+                  <div class="gw-kv__row"><dt class="gw-kv__key">Ticket</dt><dd class="gw-kv__value">{{ issueLine() }}</dd></div>
                 }
                 <div class="gw-kv__row"><dt class="gw-kv__key">So far</dt><dd class="gw-kv__value">Nothing written: starting a run changes nothing on GitHub</dd></div>
               } @else if (status(); as s) {
@@ -430,7 +430,7 @@
   <header class="gw-dialog__header">
     <span class="gw-icon-tile gw-icon-tile--warning"><svg lucideIcon="circle-stop" class="gw-icon"></svg></span>
     <h2 class="gw-dialog__title" id="tk-stop-t">Stop this run?</h2>
-    <p class="gw-dialog__description" id="tk-stop-d">The agent stops now. Its worktree, changes and conversation stay on this computer@if (issue(); as i) {, and the issue stays {{ i.status }} {{ trackerKind() === 'github' ? 'on GitHub' : 'in Jira' }}}.</p>
+    <p class="gw-dialog__description" id="tk-stop-d">The agent stops now. Its worktree, changes and conversation stay on this computer@if (issue(); as i) {, and the ticket stays {{ i.status }} {{ trackerKind() === 'github' ? 'on GitHub' : 'in Jira' }}}.</p>
     <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close" type="button" aria-label="Close" gwDialogClose><svg lucideIcon="x" class="gw-icon"></svg></button>
   </header>
   <div class="gw-dialog__body">
@@ -455,7 +455,7 @@
         <ul class="gw-stack gw-stack--sm">
           @for (repo of r.repositories; track repo.id) {<li class="gw-text-small"><span class="gw-mono">{{ repo.worktree }}</span> · {{ repo.branch }}</li>}
         </ul>
-        <p class="gw-text-small gw-fg-secondary">Discard removes local work. Pushed branches, pull requests and the issue stay on their servers.</p>
+        <p class="gw-text-small gw-fg-secondary">Discard removes local work. Pushed branches, pull requests and the ticket stay on their servers.</p>
       } @else if (r.handoff?.partial) {
         <p class="gw-text-small gw-fg-secondary">Any branch already pushed stays on its remote.</p>
       } @else if (r.state === 'handed-off') {

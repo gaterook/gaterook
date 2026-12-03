@@ -101,13 +101,13 @@ type ScopesState =
   | { readonly error: { readonly title: string; readonly detail: string } };
 
 /**
- * Trackers (kit trackers.html): the issue trackers Tasks lists issues from.
+ * Trackers (kit trackers.html): the ticket trackers Tasks lists tickets from.
  *
  * - Connections: one row per connection with its kind, as whom GateRook gets in (signed in, or whose token) and how
  *   it is kept, its state, Sign in again (a sign-in: the browser again) or Replace token (the kind's token again; the
  *   core checks it before it replaces the stored one) and Disconnect (a danger confirmation, Cancel in focus). Before
  *   any connection, the four kinds, each opening Connect a tracker on it.
- * - Settings: a tab per connection with the issues Tasks lists and its projects or repositories (from the scopes
+ * - Settings: a tab per connection with the tickets Tasks lists and its projects or repositories (from the scopes
  *   endpoint), each with its base branch and default agent, edited in a dialog.
  * - `?connect=<kind>` opens Connect a tracker on that kind, `&method=token` with its token form open.
  *
@@ -313,13 +313,13 @@ export class TrackersPage {
       this.toasts.show({
         tone: 'success',
         title: `${trackerHost(c.baseUrl)} connected`,
-        body: `Signed in with ${provider}${who}. Tasks lists its issues in a minute.`,
+        body: `Signed in with ${provider}${who}. Tasks lists its tickets in a minute.`,
       });
     } else {
       this.toasts.show({
         tone: 'success',
         title: `${kitKindInfo(made.kind).name} connected`,
-        body: 'Tasks lists its issues in a minute.',
+        body: 'Tasks lists its tickets in a minute.',
       });
     }
     this.selectedId.set(made.connection.id);
@@ -499,7 +499,7 @@ export class TrackersPage {
       this.toasts.show({
         tone: 'success',
         title: `${row.host} disconnected`,
-        body: `Its ${row.oauth ? 'sign-in' : 'token'} is deleted. Tasks no longer lists its issues.`,
+        body: `Its ${row.oauth ? 'sign-in' : 'token'} is deleted. Tasks no longer lists its tickets.`,
       });
     } catch (err) {
       this.disconnectDialog().close();

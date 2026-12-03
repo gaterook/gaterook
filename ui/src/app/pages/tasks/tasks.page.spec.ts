@@ -254,9 +254,9 @@ describe('Tasks: before any ticket system', () => {
   it('offers the four kinds of ticket system and lists the agents on this computer', async () => {
     const { el, text } = await render();
     expect(text('.gw-page-header__description')).toBe(
-      'Start an AI agent on an issue from your ticket system, follow its work and answer it here, then hand the result back to the ticket system. It starts with your issues.',
+      'Start an AI agent on a ticket from your ticket system, follow its work and answer it here, then hand the result back to the ticket system. It starts with your tickets.',
     );
-    expect(text('#tk-first-t')).toBe('Connect a ticket system to see your issues');
+    expect(text('#tk-first-t')).toBe('Connect a ticket system to see your tickets');
     const kinds = Array.from(
       el.querySelectorAll<HTMLAnchorElement>('[aria-label="Ticket systems you can connect"] a'),
     );
@@ -297,14 +297,14 @@ describe('Tasks: before any ticket system', () => {
 
     expect(el.querySelector('#tk-issues-t')).toBeNull();
     expect(
-      Array.from(el.querySelectorAll('button')).some((b) => b.textContent!.includes('New issue')),
+      Array.from(el.querySelectorAll('button')).some((b) => b.textContent!.includes('New ticket')),
     ).toBe(false);
     expect(api['issues']).not.toHaveBeenCalled();
   });
 });
 
-describe('Tasks: issues', () => {
-  it('lists your issues with their status and priority, and opens one in the browser', async () => {
+describe('Tasks: tickets', () => {
+  it('lists your tickets with their status and priority, and opens one in the browser', async () => {
     api['issues'].mockResolvedValue(page([ORD, PAY, DONE]));
     const { el, text, rows, click, href } = await render();
     expect(api['issues']).toHaveBeenCalledWith({ connection: 'tc_1', scope: 'mine' });
@@ -312,11 +312,11 @@ describe('Tasks: issues', () => {
       '1 ticket system connected Synced 2 min ago Ticket systems Agents and accounts',
     );
     expect(el.querySelector('#tk-runs-t')).toBeNull();
-    expect(text('#tk-issues-t')).toBe('Issues , 3 issues');
+    expect(text('#tk-issues-t')).toBe('Tickets , 3 tickets');
     expect(text('#tk-issues-d')).toBe(
-      'Yours: open and assigned to you on acme.atlassian.net. All issues searches every issue there.',
+      'Yours: open and assigned to you on acme.atlassian.net. All tickets searches every ticket there.',
     );
-    expect(text('#tk-count')).toBe('3 issues');
+    expect(text('#tk-count')).toBe('3 tickets');
     // One tracker: no chip and no Tracker filter.
     expect(el.querySelector('#tk-conn')).toBeNull();
     expect(el.querySelector('#tk-table tbody .gw-badge--outline')).toBeNull();
@@ -377,7 +377,7 @@ describe('Tasks: issues', () => {
     expect(el.querySelector('gw-issue-assignee img')).toBeNull();
   });
 
-  it('groups issues by sprint, keeps active work first and shows the creation date', async () => {
+  it('groups tickets by sprint, keeps active work first and shows the creation date', async () => {
     const current = { id: '8', name: 'October delivery', state: 'active', startDate: null, endDate: null } as const;
     const past = { ...current, id: '7', name: 'September delivery', state: 'closed' } as const;
     const future = { ...current, id: '9', name: 'Next delivery', state: 'future' } as const;
@@ -399,7 +399,7 @@ describe('Tasks: issues', () => {
       (row) => text('th[scope="row"] .gw-mono', row))))
       .toEqual([['ORD-482'], ['ORD-500'], ['PAY-302'], ['PAY-311', 'acme/web#412']]);
     for (const group of groups) {
-      expect(group.querySelector('table thead th[scope="col"]')?.textContent?.trim()).toBe('Issue');
+      expect(group.querySelector('table thead th[scope="col"]')?.textContent?.trim()).toBe('Ticket');
     }
     expect(groups[0].querySelector('td time')?.getAttribute('datetime')).toBe('2026-10-01T17:15:00Z');
     const toggle = groups[0].querySelector<HTMLButtonElement>('h3 button')!;
@@ -444,7 +444,7 @@ describe('Tasks: issues', () => {
     sort.dispatchEvent(new Event('change'));
     await settle(fixture);
     expect(api['issues']).toHaveBeenLastCalledWith({ connection: 'tc_1', scope: 'mine', sort: 'oldest' });
-    button('Load more issues').click();
+    button('Load more tickets').click();
     await settle(fixture);
     expect(api['issues']).toHaveBeenLastCalledWith({ connection: 'tc_1', scope: 'mine', sort: 'oldest', cursor: 'next' });
   });
@@ -610,20 +610,20 @@ describe('Tasks: issues', () => {
     );
   });
 
-  it('finds your issues by key or summary on this computer, and Clear filters brings them back', async () => {
+  it('finds your tickets by key or title on this computer, and Clear filters brings them back', async () => {
     const { el, text, type, rows, button } = await render();
     await type('#tk-q', 'order');
     expect(rows().map((r) => text('th .gw-mono', r))).toEqual(['ORD-482']);
-    expect(text('#tk-count')).toBe('1 of 2 issues');
+    expect(text('#tk-count')).toBe('1 of 2 tickets');
     await type('#tk-q', 'pay-3');
     expect(rows().map((r) => text('th .gw-mono', r))).toEqual(['PAY-311']);
     expect(api['issues']).toHaveBeenCalledTimes(1);
 
     await type('#tk-q', 'nothing like it');
     expect(el.querySelector('#tk-table')).toBeNull();
-    expect(text('#tk-none .gw-empty__title')).toBe('No issues match these filters');
+    expect(text('#tk-none .gw-empty__title')).toBe('No tickets match these filters');
     expect(text('#tk-none .gw-empty__text')).toBe(
-      'Clear the filters, or look in All issues: Mine holds only the open issues assigned to you.',
+      'Clear the filters, or look in All tickets: Mine holds only the open tickets assigned to you.',
     );
     button('Clear filters').click();
     await new Promise((r) => setTimeout(r));
@@ -631,7 +631,7 @@ describe('Tasks: issues', () => {
     expect(document.activeElement?.id).toBe('tk-q');
   });
 
-  it('searches All issues in the ticket system and pages on with its cursor', async () => {
+  it('searches All tickets in the ticket system and pages on with its cursor', async () => {
     api['issues'].mockImplementation((q: { scope: string; q?: string; cursor?: string }) =>
       Promise.resolve(
         q.scope === 'mine'
@@ -657,23 +657,23 @@ describe('Tasks: issues', () => {
     await scope('all');
     expect(api['issues']).toHaveBeenLastCalledWith({ connection: 'tc_1', scope: 'all' });
     const q = el.querySelector<HTMLInputElement>('#tk-q')!;
-    expect(q.placeholder).toBe('Search all issues');
-    expect(q.getAttribute('aria-label')).toBe('Search all issues by key, summary or text');
+    expect(q.placeholder).toBe('Search all tickets');
+    expect(q.getAttribute('aria-label')).toBe('Search all tickets by key, title or text');
     expect(text('#tk-issues-d')).toBe(
-      'Every issue on acme.atlassian.net. Search finds them by key, summary or text.',
+      'Every ticket on acme.atlassian.net. Search finds them by key, title or text.',
     );
-    expect(text('#tk-count')).toBe('2 issues');
+    expect(text('#tk-count')).toBe('2 tickets');
     // More to come: the total isn't known.
-    expect(text('#tk-issues-t')).toBe('Issues');
+    expect(text('#tk-issues-t')).toBe('Tickets');
     expect(rows().map((r) => text('gw-issue-assignee [role="tooltip"]', r))).toEqual([ORD.assignee, 'Priya Nair']);
 
-    button('Load more issues').click();
+    button('Load more tickets').click();
     await settle(fixture);
     expect(api['issues']).toHaveBeenCalledWith({ connection: 'tc_1', scope: 'all', cursor: 'c1' });
     expect(rows().map((r) => text('th .gw-mono', r))).toEqual(['ORD-482', 'ORD-477', 'SUP-1179']);
     expect(text('gw-issue-assignee [role="tooltip"]', rows()[2])).toBe('Unassigned');
-    expect(button('Load more issues')).toBeUndefined();
-    expect(text('#tk-issues-t')).toBe('Issues , 3 issues');
+    expect(button('Load more tickets')).toBeUndefined();
+    expect(text('#tk-issues-t')).toBe('Tickets , 3 tickets');
 
     await type('#tk-q', 'refund');
     await new Promise((r) => setTimeout(r, 350));
@@ -687,7 +687,7 @@ describe('Tasks: issues', () => {
     expect(text('#tk-count')).toBe('1 found');
   });
 
-  it('lists the unassigned issues with their own cursor, and searches them in the ticket system', async () => {
+  it('lists the unassigned tickets with their own cursor, and searches them in the ticket system', async () => {
     api['issues'].mockImplementation((q: { scope: string; cursor?: string }) =>
       Promise.resolve(
         q.scope === 'all'
@@ -702,12 +702,12 @@ describe('Tasks: issues', () => {
     await scope('unassigned');
     expect(api['issues']).toHaveBeenLastCalledWith({ connection: 'tc_1', scope: 'unassigned' });
     expect(text('#tk-issues-d')).toBe(
-      'Issues assigned to nobody on acme.atlassian.net. Search finds them by key, summary or text.',
+      'Tickets assigned to nobody on acme.atlassian.net. Search finds them by key, title or text.',
     );
-    expect(el.querySelector<HTMLInputElement>('#tk-q')!.placeholder).toBe('Search unassigned issues');
+    expect(el.querySelector<HTMLInputElement>('#tk-q')!.placeholder).toBe('Search unassigned tickets');
     expect(rows().map((r) => text('th .gw-text-caption', r))).toEqual(['Support · Task']);
 
-    button('Load more issues').click();
+    button('Load more tickets').click();
     await settle(fixture);
     expect(api['issues']).toHaveBeenLastCalledWith({ connection: 'tc_1', scope: 'unassigned', cursor: 'un-1' });
 
@@ -717,7 +717,7 @@ describe('Tasks: issues', () => {
     expect(api['issues']).toHaveBeenLastCalledWith({ connection: 'tc_1', scope: 'unassigned', q: 'invoice' });
   });
 
-  it('with more than one ticket system, marks each issue with its ticket system and offers a Ticket system filter', async () => {
+  it('with more than one ticket system, marks each ticket with its ticket system and offers a Ticket system filter', async () => {
     api['connections'].mockResolvedValue([JIRA, GITHUB]);
     api['issues'].mockImplementation((q: { connection?: string }) =>
       Promise.resolve(
@@ -734,7 +734,7 @@ describe('Tasks: issues', () => {
     expect(api['issues']).toHaveBeenCalledWith({ scope: 'mine' });
     expect(text('.gw-page-header__meta')).toContain('2 ticket systems connected');
     expect(text('#tk-issues-d')).toBe(
-      'Yours: open and assigned to you on acme.atlassian.net and github.com. All issues searches every issue there.',
+      'Yours: open and assigned to you on acme.atlassian.net and github.com. All tickets searches every ticket there.',
     );
     const chips = rows().map((r) => r.querySelector('th .gw-badge--outline')!);
     expect(chips.map((c) => [c.textContent!.trim(), c.getAttribute('title')])).toEqual([
@@ -758,12 +758,12 @@ describe('Tasks: issues', () => {
     expect(api['issues']).toHaveBeenLastCalledWith({ connection: 'tc_2', scope: 'mine' });
     expect(rows().map((r) => text('th .gw-mono', r))).toEqual(['acme/web#412']);
     expect(text('#tk-issues-d')).toBe(
-      'Yours: open and assigned to you on github.com. All issues searches every issue there.',
+      'Yours: open and assigned to you on github.com. All tickets searches every ticket there.',
     );
     expect(el.querySelector('#tk-failed')).toBeNull();
   });
 
-  it('says why the issues didn’t load, and tries again', async () => {
+  it('says why the tickets didn’t load, and tries again', async () => {
     api['issues'].mockRejectedValueOnce(
       new ApiError('server', 502, {
         title: 'Jira didn’t answer',
@@ -771,7 +771,7 @@ describe('Tasks: issues', () => {
       }),
     );
     const { el, text, button, rows, fixture } = await render();
-    expect(text('[role="alert"] .gw-alert__title')).toBe('The issues didn’t load');
+    expect(text('[role="alert"] .gw-alert__title')).toBe('The tickets didn’t load');
     expect(text('[role="alert"] .gw-alert__body')).toBe('acme.atlassian.net timed out.');
     button('Try again').click();
     await settle(fixture);
@@ -789,24 +789,24 @@ describe('Tasks: issues', () => {
     expect(lastToast()).toMatchObject({
       tone: 'success',
       title: 'Ticket systems synced',
-      body: '2 issues from acme.atlassian.net, nothing new since 14:28.',
+      body: '2 tickets from acme.atlassian.net, nothing new since 14:28.',
     });
   });
 
-  it('says when you have no open issues, and points to All issues', async () => {
+  it('says when you have no open tickets, and points to All tickets', async () => {
     api['issues'].mockResolvedValue(page([]));
     const { text } = await render();
-    expect(text('#tk-none .gw-empty__title')).toBe('No open issues assigned to you');
-    expect(text('#tk-count')).toBe('0 issues');
+    expect(text('#tk-none .gw-empty__title')).toBe('No open tickets assigned to you');
+    expect(text('#tk-count')).toBe('0 tickets');
   });
 });
 
-describe('Tasks: New issue', () => {
-  it('opens from its button, and a created issue reads the list again', async () => {
+describe('Tasks: New ticket', () => {
+  it('opens from its button, and a created ticket reads the list again', async () => {
     const { el, fixture, button } = await render();
-    const open = button('New issue');
+    const open = button('New ticket');
     expect(open.getAttribute('aria-describedby')).toBe('tk-new-tip');
-    expect(el.querySelector('#tk-new-tip')!.textContent).toBe('Also from anywhere: New issue in the command palette.');
+    expect(el.querySelector('#tk-new-tip')!.textContent).toBe('Also from anywhere: New ticket in the command palette.');
     open.click();
     await settle(fixture);
     const dialog = el.querySelector<HTMLDialogElement>('#tk-new')!;
@@ -822,25 +822,32 @@ describe('Tasks: New issue', () => {
     expect(api['issues']).toHaveBeenCalledTimes(2);
   });
 
-  it('carries the inline title and selected tracker into creation and clears it after success', async () => {
+  it('enters the title in the dialog for the selected tracker and returns focus to New ticket', async () => {
     api['connections'].mockResolvedValue([JIRA, GITHUB]);
-    const { el, fixture, button, type } = await render();
+    api['scopes'].mockImplementation(async (id: string) =>
+      id === GITHUB.id ? [{ ...ORDERS, key: 'acme/web', name: 'acme/web' }] : [ORDERS]);
+    const { el, fixture, button, click, type } = await render();
     const tracker = el.querySelector<HTMLSelectElement>('#tk-conn')!;
-    tracker.value = 'tc_2';
+    tracker.value = GITHUB.id;
     tracker.dispatchEvent(new Event('change'));
     await settle(fixture);
-    const selector = 'input[aria-label="New issue title"]';
-    await type(selector, 'Improve invoice search');
-    button('New issue').click();
-    await settle(fixture);
-    expect(api['createIssue']).not.toHaveBeenCalled();
-    expect(el.querySelector<HTMLInputElement>('#tk-new-title')!.value).toBe('Improve invoice search');
-    el.querySelector<HTMLButtonElement>('#tk-new-create')!.click();
-    await settle(fixture);
+
+    const opener = button('New ticket');
+    expect(opener.closest('header')!.querySelector('input')).toBeNull();
+    await click(opener);
+    const dialog = el.querySelector<HTMLDialogElement>('#tk-new')!;
+    const title = dialog.querySelector<HTMLInputElement>('#tk-new-title')!;
+    expect(title.value).toBe('');
+    expect(document.activeElement).toBe(title);
+    expect(dialog.querySelector<HTMLSelectElement>('#tk-new-destination')!.selectedOptions[0].textContent)
+      .toContain('acme/web');
+    await type('#tk-new-title', 'Improve invoice search');
+    await click('#tk-new-create');
     expect(api['createIssue']).toHaveBeenCalledWith(expect.objectContaining({
-      summary: 'Improve invoice search', connection: 'tc_2',
+      summary: 'Improve invoice search', connection: GITHUB.id, scope: 'acme/web',
     }));
-    expect(el.querySelector<HTMLInputElement>(selector)!.value).toBe('');
+    expect(dialog.open).toBe(false);
+    expect(document.activeElement).toBe(opener);
   });
 
   it('?dialog=new-issue opens it, on GitHub with &where=github, and clears the address', async () => {

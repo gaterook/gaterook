@@ -711,7 +711,7 @@ class TrackersApiIT {
     assertThat(api.ok("/api/search?q=trackers").toString()).as("the former name still finds it")
         .contains("/tasks/trackers");
     assertThat(api.ok("/api/search?q=agents").toString()).contains("/agents");
-    assertThat(actions.toString()).contains("New issue");
+    assertThat(actions.toString()).contains("New ticket");
   }
 
   @Test

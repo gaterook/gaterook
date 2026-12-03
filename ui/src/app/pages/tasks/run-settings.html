@@ -16,13 +16,13 @@
   <section class="gw-form__section" [id]="uid + '-prompt'" [attr.aria-labelledby]="uid + '-prompt-t'">
     <header class="gw-form__section-header">
       <h3 class="gw-form__legend" [id]="uid + '-prompt-t'">What agents get</h3>
-      <p class="gw-form__description">The parts of an issue an agent gets, and the first message they make. You see it and can change it before each run starts.</p>
+      <p class="gw-form__description">The parts of a ticket an agent gets, and the first message they make. You see it and can change it before each run starts.</p>
     </header>
     <div class="gw-form__rows">
       <fieldset class="gw-field" [attr.aria-describedby]="jira() ? null : uid + '-images-note'">
-        <legend class="gw-field__label">From the issue</legend>
+        <legend class="gw-field__label">From the ticket</legend>
         <div class="gw-stack gw-stack--sm">
-          <label class="gw-checkbox"><input class="gw-checkbox__input" type="checkbox" checked disabled><span class="gw-checkbox__control" aria-hidden="true"></span><span class="gw-checkbox__label">{{ jira() ? 'Summary and description, always' : 'Title and description, always' }}</span></label>
+          <label class="gw-checkbox"><input class="gw-checkbox__input" type="checkbox" checked disabled><span class="gw-checkbox__control" aria-hidden="true"></span><span class="gw-checkbox__label">Title and description, always</span></label>
           @for (part of parts(); track part.id) {
             @if (part.id === 'images') {
               <div class="gw-checkbox">
@@ -45,13 +45,13 @@
           }
         </div>
         @if (!jira()) {
-          <p class="gw-field__hint" [id]="uid + '-images-note'">Images in an issue stay on GitHub; the description keeps their links.</p>
+          <p class="gw-field__hint" [id]="uid + '-images-note'">Images in a ticket stay on GitHub; the description keeps their links.</p>
         }
       </fieldset>
       <div class="gw-field">
         <label class="gw-field__label" [for]="uid + '-template'">First message</label>
         <textarea class="gw-textarea gw-textarea--code gw-textarea--wrap" [id]="uid + '-template'" [rows]="jira() ? 12 : 11" maxlength="10000" spellcheck="false" autocapitalize="off" [attr.aria-describedby]="uid + '-template-hint'" [value]="template()" (input)="template.set($any($event.target).value)"></textarea>
-        <p class="gw-field__hint" [id]="uid + '-template-hint'">Parts in braces are filled from the issue and the run. Leave one out and the agent doesn't get it.</p>
+        <p class="gw-field__hint" [id]="uid + '-template-hint'">Parts in braces are filled from the ticket and the run. Leave one out and the agent doesn't get it.</p>
       </div>
       <div class="gw-alert gw-alert--info gw-alert--compact">
         <svg lucideIcon="eye-off" class="gw-icon gw-alert__icon"></svg>
@@ -65,15 +65,15 @@
     <header class="gw-form__section-header">
       <h3 class="gw-form__legend" [id]="uid + '-updates-t'">Updates to {{ tracker }}</h3>
       @if (jira()) {
-        <p class="gw-form__description">What GateRook writes to the issue of a run. GateRook writes to Jira itself, never the agent, and only when you create an issue, or start or hand off a run.</p>
+        <p class="gw-form__description">What GateRook writes to the ticket of a run. GateRook writes to Jira itself, never the agent, and only when you create a ticket, or start or hand off a run.</p>
       } @else {
-        <p class="gw-form__description">What GateRook writes to the issue of a run. GateRook writes to GitHub itself, never the agent, and only when you create an issue or hand off a run; starting one changes nothing there.</p>
+        <p class="gw-form__description">What GateRook writes to the ticket of a run. GateRook writes to GitHub itself, never the agent, and only when you create a ticket or hand off a run; starting one changes nothing there.</p>
       }
     </header>
     <div class="gw-form__rows">
       @if (s.offers.statuses) {
         <div class="gw-form__row">
-          <label class="gw-checkbox"><input class="gw-checkbox__input" type="checkbox" [checked]="startOn()" (change)="startOn.set($any($event.target).checked)"><span class="gw-checkbox__control" aria-hidden="true"></span><span class="gw-checkbox__label">When a run starts, move the issue to</span></label>
+          <label class="gw-checkbox"><input class="gw-checkbox__input" type="checkbox" [checked]="startOn()" (change)="startOn.set($any($event.target).checked)"><span class="gw-checkbox__control" aria-hidden="true"></span><span class="gw-checkbox__label">When a run starts, move the ticket to</span></label>
           <label class="gw-sr-only" [for]="uid + '-start-status'">Status when a run starts</label>
           <select class="gw-select gw-select--sm" [id]="uid + '-start-status'" [disabled]="!startOn()" (change)="startStatus.set($any($event.target).value)">
             @for (st of statuses(); track st) {
@@ -87,13 +87,13 @@
           <input class="gw-checkbox__input" type="checkbox" [id]="uid + '-fixes'" [checked]="fixes()" [attr.aria-describedby]="uid + '-fixes-hint'" (change)="fixes.set($any($event.target).checked)">
           <span class="gw-checkbox__control" aria-hidden="true"></span>
           <label class="gw-checkbox__label" [for]="uid + '-fixes'">On hand off, write “Fixes #&lt;number&gt;” in the pull request's description</label>
-          <p class="gw-checkbox__hint" [id]="uid + '-fixes-hint'">When the pull request is merged into the repository's default branch, GitHub closes the issue.</p>
+          <p class="gw-checkbox__hint" [id]="uid + '-fixes-hint'">When the pull request is merged into the repository's default branch, GitHub closes the ticket.</p>
         </div>
       }
       <label class="gw-checkbox"><input class="gw-checkbox__input" type="checkbox" [checked]="comment()" (change)="comment.set($any($event.target).checked)"><span class="gw-checkbox__control" aria-hidden="true"></span><span class="gw-checkbox__label">On hand off, comment with the agent's summary and the link to the pull request</span></label>
       @if (s.offers.statuses) {
         <div class="gw-form__row">
-          <label class="gw-checkbox"><input class="gw-checkbox__input" type="checkbox" [checked]="handOffOn()" (change)="handOffOn.set($any($event.target).checked)"><span class="gw-checkbox__control" aria-hidden="true"></span><span class="gw-checkbox__label">On hand off, move the issue to</span></label>
+          <label class="gw-checkbox"><input class="gw-checkbox__input" type="checkbox" [checked]="handOffOn()" (change)="handOffOn.set($any($event.target).checked)"><span class="gw-checkbox__control" aria-hidden="true"></span><span class="gw-checkbox__label">On hand off, move the ticket to</span></label>
           <label class="gw-sr-only" [for]="uid + '-handoff-status'">Status on hand off</label>
           <select class="gw-select gw-select--sm" [id]="uid + '-handoff-status'" [disabled]="!handOffOn()" (change)="handOffStatus.set($any($event.target).value)">
             @for (st of statuses(); track st) {
@@ -103,7 +103,7 @@
         </div>
       }
       @if (s.offers.worklog) {
-        <label class="gw-checkbox"><input class="gw-checkbox__input" type="checkbox" [checked]="worklog()" (change)="worklog.set($any($event.target).checked)"><span class="gw-checkbox__control" aria-hidden="true"></span><span class="gw-checkbox__label">On hand off, log the run's time as work on the issue</span></label>
+        <label class="gw-checkbox"><input class="gw-checkbox__input" type="checkbox" [checked]="worklog()" (change)="worklog.set($any($event.target).checked)"><span class="gw-checkbox__control" aria-hidden="true"></span><span class="gw-checkbox__label">On hand off, log the run's time as work on the ticket</span></label>
       }
       <p class="gw-text-caption gw-fg-muted">@if (s.offers.statuses) {The hand off shows these as its defaults; you can change the status there. }A comment says it came from GateRook and names the agent and account; the agent's summary in it is marked unverified.</p>
     </div>

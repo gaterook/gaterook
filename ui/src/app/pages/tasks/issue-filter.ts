@@ -12,7 +12,7 @@ const DEFAULT_JQL = 'assignee = currentUser() AND resolution = Unresolved ORDER 
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     class: 'gw-form',
-    '[attr.aria-label]': '"Issue filter for " + host()',
+    '[attr.aria-label]': '"Ticket filter for " + host()',
     '(submit)': 'save($event)',
   },
   templateUrl: './issue-filter.html',
@@ -62,7 +62,7 @@ export class GwIssueFilter {
       this.store.connections.update(rows => rows?.map(row =>
         row.id === saved.id && row.version <= saved.version ? saved : row) ?? null);
       this.discard();
-      this.toasts.show({ tone: 'success', title: 'Issue filter saved' });
+      this.toasts.show({ tone: 'success', title: 'Ticket filter saved' });
     } catch (err) {
       this.error.set(problem(err, 'The filter wasn’t saved'));
       if (isApiError(err) && err.kind === 'conflict') {

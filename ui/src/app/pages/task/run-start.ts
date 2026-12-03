@@ -33,7 +33,7 @@ export function worktreeOf(folder: string, branch: string): string {
 
 const PICTURES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
 
-/** A picture of the issue as a `data:` address, only for the formats trackers send and plain base64; else null. */
+/** A picture of the ticket as a `data:` address, only for the formats trackers send and plain base64; else null. */
 export function pictureSrc(image: Pick<RunPreviewImage, 'mimeType' | 'data'>): string | null {
   return PICTURES.has(image.mimeType) && /^[A-Za-z0-9+/]+={0,2}$/.test(image.data)
     ? `data:${image.mimeType};base64,${image.data}`
@@ -41,7 +41,7 @@ export function pictureSrc(image: Pick<RunPreviewImage, 'mimeType' | 'data'>): s
 }
 
 /**
- * The start review of an issue (kit task.html, `#tk-start`): the agent and account, where it works, the model, effort
+ * The start review of a ticket (kit task.html, `#tk-start`): the agent and account, where it works, the model, effort
  * and mode, the endpoints it may use and its first message, exactly as the core previewed them. Choosing another
  * account asks the core for a new preview; the message the person edited stays as they wrote it.
  */
@@ -170,7 +170,7 @@ export class GwRunStart {
       });
       this.toasts.show({
         title: 'Starting the agent',
-        body: 'Making the worktree, then the agent reads the issue. You can follow it here.',
+        body: 'Making the worktree, then the agent reads the ticket. You can follow it here.',
       });
       if (sent.warnings.length)
         this.toasts.show({

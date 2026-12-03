@@ -147,18 +147,18 @@ export const SIGN_IN: Partial<
   'jira-cloud': {
     provider: 'Atlassian',
     button: 'Sign in with Atlassian',
-    hint: "Opens Atlassian's sign-in in your browser, to let GateRook read and write your Jira issues; with several sites, you choose one next. It completes through gaterook.com, which keeps nothing; the token stays on this computer.",
+    hint: "Opens Atlassian's sign-in in your browser, to let GateRook read and write your Jira tickets; with several sites, you choose one next. It completes through gaterook.com, which keeps nothing; the token stays on this computer.",
     useToken: 'Use an API token instead',
     browser:
-      "Sign in to your Atlassian account there and choose Accept to let GateRook read and write your Jira issues. GateRook goes on by itself when you're done.",
+      "Sign in to your Atlassian account there and choose Accept to let GateRook read and write your Jira tickets. GateRook goes on by itself when you're done.",
   },
   github: {
     provider: 'GitHub',
     button: 'Sign in with GitHub',
-    hint: "Opens GitHub's sign-in in your browser, to let GateRook read and write your issues and pull requests. It completes through gaterook.com, which keeps nothing; the token stays on this computer.",
+    hint: "Opens GitHub's sign-in in your browser, to let GateRook read and write your tickets and pull requests. It completes through gaterook.com, which keeps nothing; the token stays on this computer.",
     useToken: 'Use a token instead',
     browser:
-      "Sign in to GitHub there and choose Authorize to let GateRook read and write your issues and pull requests. GateRook goes on by itself when you're done.",
+      "Sign in to GitHub there and choose Authorize to let GateRook read and write your tickets and pull requests. GateRook goes on by itself when you're done.",
   },
 };
 
@@ -279,7 +279,7 @@ export class GwTrackerConnect {
   protected readonly sitesHint = computed(() => {
     const n = this.sites().length;
     const rest = n > 2 ? 'the others too, connect them' : 'the other one too, connect it';
-    return `Your Atlassian account has ${n} Jira sites. Tasks lists the issues of the one you choose; to list ${rest} the same way.`;
+    return `Your Atlassian account has ${n} Jira sites. Tasks lists the tickets of the one you choose; to list ${rest} the same way.`;
   });
   private signingIn: KitKind = 'jira-cloud';
   private stopFollowing: (() => void) | null = null;

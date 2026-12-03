@@ -17,8 +17,8 @@ import { problem } from './trackers.data';
 let nextId = 0;
 
 /**
- * A connection's settings form (kit trackers.html, `data-tr-form`): what the page puts in it (the issues Tasks lists,
- * the projects or repositories), then What agents get (the parts of an issue, the first message) and the Updates to
+ * A connection's settings form (kit trackers.html, `data-tr-form`): what the page puts in it (the tickets Tasks lists,
+ * the projects or repositories), then What agents get (the parts of a ticket, the first message) and the Updates to
  * the tracker, read from the core when the tab first shows. Unsaved changes show the sticky Save bar; a save sends only
  * what changed, and the core's refusal is shown as it says it.
  */
@@ -132,7 +132,7 @@ export class GwRunSettings {
       this.toasts.show({
         tone: 'success',
         title: `Settings of ${this.host()} saved`,
-        body: 'Tasks lists and starts its issues with them from now on.',
+        body: 'Tasks lists and starts its tickets with them from now on.',
       });
     } catch (err) {
       this.saveError.set(problem(err, 'The settings weren’t saved'));
