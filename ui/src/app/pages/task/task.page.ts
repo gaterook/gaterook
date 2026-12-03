@@ -567,9 +567,13 @@ export class TaskPage {
       this.waitingCalls();
       const id = this.phase() === 'work' && this.entries().length ? this.run()!.id : null;
       const end = id ? this.end() : null;
-      if (!end || (id === this.shownEnd && Math.abs(end.below) >= NEAR_END)) return;
+      const opening = id !== this.shownEnd;
+      if (!end || (!opening && Math.abs(end.below) >= NEAR_END)) return;
+      const scrollTop = end.main.scrollTop;
       this.shownEnd = id;
-      afterNextRender(() => this.toNewest(), { injector: this.injector });
+      afterNextRender(() => {
+        if (end.main.scrollTop === scrollTop) this.toNewest(opening ? 0 : end.below);
+      }, { injector: this.injector });
     });
     effect(() => {
       const target = this.focusAfterSwitch();
@@ -1143,10 +1147,10 @@ export class TaskPage {
       : null;
   }
 
-  /** Shows the conversation's end, where the newest entry is; from there the page follows the next ones. */
-  protected toNewest(): void {
+  /** In-place updates such as a new command preview keep the reader's position when the end hasn't moved. */
+  protected toNewest(previousGap = 0): void {
     const end = this.end();
-    if (end) end.main.scrollTop += end.below;
+    if (end && end.below !== previousGap) end.main.scrollTop += end.below;
   }
 
   /** Ask for changes: the message box, with the keyboard in it. */

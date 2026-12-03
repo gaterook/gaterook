@@ -759,16 +759,20 @@ describe('Task: the agent at work', () => {
     let finishFirstRead!: (page: typeof firstItems) => void;
     api['runItems'].mockReturnValueOnce(new Promise((resolve) => (finishFirstRead = resolve)));
     const { el, emit, settle } = await open();
-    // The page scrolls inside the shell's main; the conversation's column ends `below` its edge.
+    // A new message adds 40px to the column. Replacing a command keeps the same row.
     const main = el.closest('main')!;
-    let below = 300;
+    const column = el.querySelector<HTMLElement>('.gw-split__detail')!;
     main.getBoundingClientRect = () => ({ bottom: 600 }) as DOMRect;
-    el.querySelector<HTMLElement>('.gw-split__detail')!.getBoundingClientRect = () =>
-      ({ bottom: 600 + below }) as DOMRect;
+    column.getBoundingClientRect = () => {
+      const messages = Array.from(column.querySelectorAll('gw-chat-markdown'))
+        .filter(m => m.textContent?.trim() === 'More.');
+      return { bottom: 900 + messages.length * 40 - main.scrollTop } as DOMRect;
+    };
     let seq = 9;
-    const arrives = async () => {
+    const arrives = async (update?: RunItem) => {
       seq++;
-      api['runItems'].mockResolvedValueOnce({ runId: 'run_1', items: [item(seq, 'text', { text: 'More.' })], seq, more: false });
+      const next = update ? { ...update, seq } : item(seq, 'text', { text: 'More.' });
+      api['runItems'].mockResolvedValueOnce({ runId: 'run_1', items: [next], seq, more: false });
       emit('development.run', { runId: 'run_1', state: 'working', waiting: null, seq });
       await settle();
     };
@@ -777,13 +781,16 @@ describe('Task: the agent at work', () => {
     finishFirstRead(firstItems);
     await settle();
     expect(main.scrollTop).toBe(300);
-    // Near the end the page follows; a person who scrolled up to read stays there.
-    below = 40;
+    // Reading just above the end, a longer command in the same row doesn't pull the page down.
+    main.scrollTop = 260;
+    await arrives(item(5, 'tool', { kind: 'execute', command: 'echo one\necho two\necho three', status: 'completed' }));
+    expect(main.scrollTop).toBe(260);
+    // New messages still follow near the end. A person reading further up stays there.
     await arrives();
     expect(main.scrollTop).toBe(340);
-    below = 500;
+    main.scrollTop = 120;
     await arrives();
-    expect(main.scrollTop).toBe(340);
+    expect(main.scrollTop).toBe(120);
     // Their own answer shows at the end again.
     const box = el.querySelector<HTMLTextAreaElement>('#tk-reply-text')!;
     box.value = '5 times';
@@ -792,7 +799,7 @@ describe('Task: the agent at work', () => {
     box.closest('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
     await settle();
     expect(api['answer']).toHaveBeenCalledWith('run_1', 'it_7', '5 times');
-    expect(main.scrollTop).toBe(840);
+    expect(main.scrollTop).toBe(380);
   });
 
   it('opens each conversation immediately and ignores a late reply from an earlier visit', async () => {

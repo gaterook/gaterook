@@ -183,7 +183,7 @@ describe('Conversation', () => {
       'Subagent: Find the tests · Reading retry.test.ts',
       'Subagent: Read the docs',
     ]);
-    const previews = el.querySelectorAll('#tk-working .command-preview');
+    const previews = el.querySelectorAll('#tk-working .gw-truncate');
     expect(previews).toHaveLength(1);
     expect(previews[0].getAttribute('title')).toBe('npm test');
     expect(previews[0].querySelector('code')!.textContent).toBe('npm test');

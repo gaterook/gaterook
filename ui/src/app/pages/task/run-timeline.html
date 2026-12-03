@@ -93,7 +93,7 @@
                     <span class="gw-timeline__marker"></span>
                     <div class="gw-timeline__content">
                       <p class="gw-timeline__title">Ran a command in its worktree</p>
-                      <p class="gw-timeline__meta command-preview" [title]="s.command"><code class="gw-code">{{ s.command }}</code></p>
+                      <p class="gw-timeline__meta gw-truncate" [title]="s.command"><code class="gw-code">{{ s.command }}</code></p>
                       @if (s.status === 'completed') {
                         <p class="gw-timeline__meta"><svg lucideIcon="circle-check" class="gw-icon gw-icon--sm gw-fg-success"></svg> Passed</p>
                       } @else if (s.status === 'failed') {
@@ -109,7 +109,7 @@
                     <div class="gw-timeline__content">
                       <p class="gw-timeline__title">{{ s.title }}</p>
                       @if (s.command) {
-                        <p class="gw-timeline__meta command-preview" [title]="s.command"><code class="gw-code">{{ s.command }}</code></p>
+                        <p class="gw-timeline__meta gw-truncate" [title]="s.command"><code class="gw-code">{{ s.command }}</code></p>
                       }
                       @if (s.status === 'failed') {
                         <p class="gw-timeline__meta"><svg lucideIcon="circle-x" class="gw-icon gw-icon--sm gw-fg-danger"></svg> Failed</p>
@@ -137,7 +137,7 @@
           } @else if (e.status === 'stopped') {
             <p class="gw-timeline__meta"><svg lucideIcon="circle-stop" class="gw-icon gw-icon--sm gw-fg-muted"></svg> Stopped@if (e.steps) { after {{ e.steps }} {{ e.steps === 1 ? 'step' : 'steps' }}}</p>
           } @else if (e.steps) {
-            <p class="gw-timeline__meta" [class.command-preview]="e.last?.isCommand" [attr.title]="e.last?.isCommand ? e.last.code : null">
+            <p class="gw-timeline__meta" [class.gw-truncate]="e.last?.isCommand" [attr.title]="e.last?.isCommand ? e.last.code : null">
               {{ e.steps }} {{ e.steps === 1 ? 'step' : 'steps' }} so far@if (e.last; as l) { · {{ l.text }}@if (l.code) { <code class="gw-code">{{ l.code }}</code>}}
             </p>
           }
@@ -294,12 +294,12 @@
     <div class="gw-timeline__content">
       <p class="gw-timeline__title">{{ agent() }} is {{ w.starting ? 'starting' : 'working' }}</p>
       @if (w.now; as n) {
-        <p class="gw-timeline__meta" [class.command-preview]="n.isCommand" [attr.title]="n.isCommand ? n.code : null">
+        <p class="gw-timeline__meta" [class.gw-truncate]="n.isCommand" [attr.title]="n.isCommand ? n.code : null">
           {{ n.text }}@if (n.code) { <code class="gw-code">{{ n.code }}</code>}
         </p>
       }
       @for (a of w.agents; track a.id) {
-        <p class="gw-timeline__meta" [class.command-preview]="a.now?.isCommand" [attr.title]="a.now?.isCommand ? a.now.code : null">
+        <p class="gw-timeline__meta" [class.gw-truncate]="a.now?.isCommand" [attr.title]="a.now?.isCommand ? a.now.code : null">
           <svg lucideIcon="split" class="gw-icon gw-icon--sm"></svg> Subagent: {{ a.title }}@if (a.now; as n) { · {{ n.text }}@if (n.code) { <code class="gw-code">{{ n.code }}</code>}}
         </p>
       }
