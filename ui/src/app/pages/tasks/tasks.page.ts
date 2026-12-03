@@ -133,6 +133,7 @@ const plural = (n: number) => `${n} ${n === 1 ? 'issue' : 'issues'}`;
       overflow-wrap: anywhere;
     }
     .sprint-site { margin-inline-start: auto; }
+    .issue-priority { display: inline-flex; align-items: center; gap: var(--gw-space-1); }
     th.gw-table__cell--wrap { min-width: 14rem; overflow-wrap: anywhere; }
     @media (min-width: 1280px) {
       .sprint-issues { table-layout: fixed; }
@@ -140,7 +141,7 @@ const plural = (n: number) => `${n} ${n === 1 ? 'issue' : 'issues'}`;
       .col-agent { width: 16%; }
       .col-created { width: 7rem; }
       .col-assignee { width: 4.5rem; }
-      .sprint-issues th.gw-table__cell--optional { width: 8%; }
+      .sprint-issues th.gw-table__cell--optional { width: 6.5rem; }
       .sprint-issues th.gw-table__cell--actions { width: 9.5rem; }
       .sprint-issues td, .sprint-issues td .gw-badge { white-space: normal; overflow-wrap: anywhere; }
     }
