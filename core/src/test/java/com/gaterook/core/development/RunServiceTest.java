@@ -70,7 +70,7 @@ class RunServiceTest {
 
   private static RunService service(List<AgentSession.Factory> factories) {
     return new RunService(null, null, null, null, null, null, factories, null, null, null, null, null, null, null,
-        null, null, null, null, null, null);
+        null, null, null, null, null, null, null, null);
   }
 
   @Test
@@ -161,7 +161,7 @@ class RunServiceTest {
     RunService service = new RunService(null, null, null, null, null, null, List.of(factory("claude-stream"),
         factory("acp"), factory("codex-app-server")), new RunRows(runs, mock(DevelopmentRunItemRepository.class), mac,
         mock(IntegrityAlerts.class), db, Clock.systemUTC()), null, null, null, mock(RunTickets.class), null, null, Masker.standard(),
-        mock(RunEvents.class), null, Clock.systemUTC(), db, dir);
+        mock(RunEvents.class), null, Clock.systemUTC(), db, dir, null, null);
     ItemWriter items = new ItemWriter(row.getId(), 0, mock(DevelopmentRunItemRepository.class), db,
         Masker.standard(), Clock.systemUTC());
     ActiveRun run = new ActiveRun(row.getId(), items, new PermissionBroker(AgentSession.Mode.EDIT,

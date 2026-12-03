@@ -1,6 +1,7 @@
 package com.gaterook.core.admin.development;
 
 import com.gaterook.core.development.RunService;
+import com.gaterook.core.development.TaskSkills;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -26,7 +27,7 @@ import tools.jackson.databind.JsonNode;
  */
 @RestController
 @RegisterReflectionForBinding({RunService.Preview.class, RunService.PreviewImage.class,
-    RunService.EndpointChoice.class, RunService.RunView.class,
+    RunService.EndpointChoice.class, RunService.RunView.class, TaskSkills.Skill.class, RunService.SkillRecommendations.class,
     RunService.Sent.class, RunService.ItemView.class, RunService.ItemsPage.class, RunService.ChangedFile.class,
     RunService.DiffView.class, RunService.HandOffPlan.class, RunService.HandOffView.class,
     RunService.RepositoryPlan.class, RunService.RepositoryHandOff.class,
@@ -55,17 +56,32 @@ class RunsController {
   }
 
   /**
-   * {@code {previewId, message?, mode?, model?, effort?, endpoints?, images?, confirm?}}; {@code images} names the
+   * {@code {previewId, message?, mode?, model?, effort?, endpoints?, images?, confirm?, skills?}}; {@code images} names the
    * preview's pictures the agent gets (all of them when absent, none for {@code []}).
    */
   @PostMapping("/api/development/runs")
   ResponseEntity<RunService.Sent> start(@RequestBody JsonNode body) {
     JsonNode b = StrictBody.object(body, Set.of("previewId", "message", "mode", "model", "effort", "endpoints",
-        "images", "confirm"));
+        "images", "confirm", "skills"));
     return ResponseEntity.status(HttpStatus.CREATED).body(runs.start(StrictBody.text(b, "previewId"),
         optional(b, "message"), optional(b, "mode"), optional(b, "model"), optional(b, "effort"), texts(b,
             "endpoints"), b.get("images") == null || b.get("images").isNull() ? null : texts(b, "images"),
-        optional(b, "confirm")));
+        optional(b, "confirm"), skillIds(b)));
+  }
+
+  @PostMapping("/api/development/runs/preview/{previewId}/skills")
+  RunService.SkillRecommendations recommendedSkills(@PathVariable String previewId) {
+    return runs.recommendSkills(previewId);
+  }
+
+  private static List<String> skillIds(JsonNode body) {
+    JsonNode value = body.get("skills");
+    if (value == null) return null;
+    if (!value.isArray() || value.size() > TaskSkills.MAX_SKILLS) {
+      throw com.gaterook.core.platform.ProblemException.unprocessable("Task skills",
+          "Choose skill IDs from the preview, or send an empty list.", "/skills");
+    }
+    return texts(body, "skills");
   }
 
   @GetMapping("/api/development/runs")

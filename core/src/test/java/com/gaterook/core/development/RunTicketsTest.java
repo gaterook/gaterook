@@ -28,7 +28,8 @@ class RunTicketsTest {
   private final Clock clock = mock(Clock.class);
   private final RunRows rows = mock(RunRows.class);
   private final Trackers trackers = mock(Trackers.class);
-  private final RunTickets tickets = new RunTickets(rows, trackers, new LocalListener(() -> 7465), clock);
+  private final TaskSkills skills = mock(TaskSkills.class);
+  private final RunTickets tickets = new RunTickets(rows, trackers, new LocalListener(() -> 7465), clock, skills);
   private final ActiveRun run = new ActiveRun("run", null, new PermissionBroker(Mode.EDIT, null), null);
   private final Instant start = Instant.parse("2026-01-15T00:00:00Z");
 
@@ -47,7 +48,9 @@ class RunTicketsTest {
     when(clock.instant()).thenReturn(start);
     tickets.close(run);
     assertThatThrownBy(() -> current.list(null, null)).isInstanceOf(ProblemException.class);
-    verifyNoInteractions(rows, trackers);
+    assertThatThrownBy(current::listSkills).isInstanceOf(ProblemException.class);
+    assertThatThrownBy(() -> current.skillInstructions("/ecc:orch-add-feature")).isInstanceOf(ProblemException.class);
+    verifyNoInteractions(rows, trackers, skills);
   }
 
   @Test
@@ -100,6 +103,7 @@ class RunTicketsTest {
     var row = mock(DevelopmentRunEntity.class);
     when(rows.get("run")).thenReturn(row);
     when(rows.verified(row)).thenReturn(false);
+    assertThatThrownBy(access::listSkills).isInstanceOf(ProblemException.class);
     assertThatThrownBy(() -> access.get("PAY-1")).isInstanceOf(ProblemException.class);
     assertThatThrownBy(() -> access.comment("PAY-1", "Done", "1")).isInstanceOf(ProblemException.class);
     when(rows.verified(row)).thenReturn(true);
@@ -110,6 +114,6 @@ class RunTicketsTest {
     when(row.getMode()).thenReturn("edit");
     when(row.getState()).thenReturn("handed-off");
     assertThatThrownBy(() -> access.get("PAY-1")).isInstanceOf(ProblemException.class);
-    verifyNoInteractions(trackers);
+    verifyNoInteractions(trackers, skills);
   }
 }

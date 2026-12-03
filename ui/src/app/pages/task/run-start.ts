@@ -7,6 +7,7 @@ import {
   input,
   linkedSignal,
   output,
+  resource,
   signal,
 } from '@angular/core';
 import { RouterLink } from '@angular/router';
@@ -92,6 +93,28 @@ export class GwRunStart {
   protected readonly mode = this.reviewChoice(p => p.mode);
   protected readonly endpoints = this.reviewChoice<ReadonlySet<string>>(p => new Set(p.endpoints.map(e => e.slug)));
   protected readonly images = this.reviewChoice<ReadonlySet<string>>(p => new Set(p.images.map(i => i.id)));
+  protected readonly recommendations = resource({
+    params: () => this.preview().skills.length ? this.preview().previewId : undefined,
+    loader: ({ params }) => this.api.recommendSkills(params),
+  });
+  protected readonly recommended = computed(() => new Set(
+    this.recommendations.hasValue() ? this.recommendations.value().recommended : [],
+  ));
+  /** A person's choice, including no skills, stays with the issue across account and folder changes. */
+  private readonly manualSkills = linkedSignal<RunPreview, ReadonlySet<string> | null>({
+    source: this.preview,
+    computation: (next, previous) => previous?.source.connectionId === next.connectionId
+      && previous.source.key === next.key ? previous.value : null,
+  });
+  protected readonly skills = computed(() => this.manualSkills() ?? this.recommended());
+  protected readonly browsingSkills = signal(false);
+  protected readonly skillSearch = signal('');
+  protected readonly visibleSkills = computed(() => {
+    const query = this.skillSearch().trim().toLowerCase();
+    return this.preview().skills.filter(skill => this.browsingSkills()
+      ? !query || [skill.provider, skill.name, skill.id, skill.description].some(text => text.toLowerCase().includes(query))
+      : this.skills().has(skill.id) || this.recommended().has(skill.id));
+  });
   /** The first message as the person edited it; null while it is the suggested one. */
   protected readonly edited = signal<string | null>(null);
   protected readonly message = computed(() => this.edited() ?? this.preview().message);
@@ -150,6 +173,10 @@ export class GwRunStart {
     this.images.update((s) => toggled(s, id, on));
   }
 
+  protected toggleSkill(id: string, on: boolean): void {
+    this.manualSkills.set(toggled(this.skills(), id, on));
+  }
+
   protected async submit(e: Event): Promise<void> {
     e.preventDefault();
     if (this.blocked()) return;
@@ -164,6 +191,10 @@ export class GwRunStart {
         ...(this.effort() ? { effort: this.effort() } : {}),
         // In the preview's order: the core takes the slugs as they come.
         endpoints: p.endpoints.map((x) => x.slug).filter((s) => this.endpoints().has(s)),
+        // Starting while analysis is pending uses its result unless the person made a choice.
+        ...(this.manualSkills() !== null || !this.recommendations.isLoading()
+          ? { skills: p.skills.filter(s => this.skills().has(s.id)).map(s => s.id) }
+          : {}),
         ...(p.images.length
           ? { images: p.images.map((i) => i.id).filter((id) => this.images().has(id)) }
           : {}),

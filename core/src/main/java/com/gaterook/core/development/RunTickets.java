@@ -38,12 +38,14 @@ public final class RunTickets {
   private final Trackers trackers;
   private final LocalListener listener;
   private final Clock clock;
+  private final TaskSkills skills;
 
-  public RunTickets(RunRows rows, Trackers trackers, LocalListener listener, Clock clock) {
+  public RunTickets(RunRows rows, Trackers trackers, LocalListener listener, Clock clock, TaskSkills skills) {
     this.rows = rows;
     this.trackers = trackers;
     this.listener = listener;
     this.clock = clock;
+    this.skills = skills;
   }
 
   List<Endpoint> endpoints(ActiveRun run, List<Endpoint> selected) {
@@ -130,7 +132,7 @@ public final class RunTickets {
           && clock.instant().isBefore(expires);
     }
 
-    private DevelopmentRunEntity scope() {
+    private DevelopmentRunEntity verifiedRun() {
       if (!live()) {
         throw inactive();
       }
@@ -138,10 +140,16 @@ public final class RunTickets {
       if (!rows.verified(row)) {
         throw RunRows.changedOutside();
       }
-      if (!ActiveRun.UNFINISHED.contains(row.getState()) || row.getScopeKey() == null
-          || row.getScopeKey().isBlank() || run.broker().mode() == null || Mode.of(row.getMode()) != run.broker().mode()) {
+      if (!ActiveRun.UNFINISHED.contains(row.getState()) || run.broker().mode() == null
+          || Mode.of(row.getMode()) != run.broker().mode()) {
         throw inactive();
       }
+      return row;
+    }
+
+    private DevelopmentRunEntity scope() {
+      DevelopmentRunEntity row = verifiedRun();
+      if (row.getScopeKey() == null || row.getScopeKey().isBlank()) throw inactive();
       return row;
     }
 
@@ -153,6 +161,16 @@ public final class RunTickets {
     public Issue get(String key) {
       DevelopmentRunEntity row = scope();
       return trackers.runIssue(row.getConnectionId(), row.getScopeKey(), key);
+    }
+
+    public List<TaskSkills.Skill> listSkills() {
+      verifiedRun();
+      return skills.snapshot().catalog();
+    }
+
+    public String skillInstructions(String id) {
+      verifiedRun();
+      return skills.snapshot().prompt(List.of(id));
     }
 
     public void cancelComment(String requestId) {

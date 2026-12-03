@@ -340,6 +340,60 @@ class RunsApiIT {
   }
 
   @Test
+  void aConnectedSkillCanBeRecommendedSelectedReadAndDisconnected() throws Exception {
+    String sets = "/api/development/skill-sets";
+    String instructions = "Check refunds in the payments ledger.";
+    var request = JSON.createObjectNode().put("name", "Payments");
+    request.putArray("files").addObject().put("path", "refund-review/SKILL.md").put("content",
+        "---\nname: refund-review\ndescription: Verify refund calculations.\n---\n" + instructions);
+    JsonNode set = api.expect(201, HttpMethod.POST, sets, request.toString());
+    String skill = set.at("/skills/0/id").asString();
+    String setUrl = sets + "/" + set.get("id").asString();
+    try {
+      JsonNode p = preview();
+      String previewId = p.get("previewId").asString();
+      String recommendations = "/api/development/runs/preview/" + previewId + "/skills";
+      assertThat(p.path("skills").valueStream().map(s -> s.path("id").asString())).contains(skill,
+          "/ecc:orch-fix-defect", "/ecc:orch-add-feature");
+      assertThat(api.sendUnsigned(HttpMethod.POST, recommendations, null).status()).isEqualTo(401);
+      assertThat(api.expect(200, HttpMethod.POST, recommendations, null).get("recommended"))
+          .extracting(JsonNode::asString).containsExactly(skill);
+      var start = JSON.createObjectNode().put("previewId", previewId).put("message", "say ready");
+      var invalid = start.deepCopy();
+      invalid.putArray("skills").add("/unknown:untrusted");
+      api.expect(422, HttpMethod.POST, "/api/development/runs", invalid.toString());
+      var oversized = invalid.putArray("skills");
+      for (int i = 0; i <= com.gaterook.core.development.TaskSkills.MAX_SKILLS; i++) oversized.add(skill);
+      api.expect(422, HttpMethod.POST, "/api/development/runs", invalid.toString());
+      String id = api.expect(201, HttpMethod.POST, "/api/development/runs", start.toString()).at("/run/id").asString();
+      awaitRun(id, RunsApiIT::idle, "the recommended skill to reach the agent");
+      assertThat(items(id, "user").getFirst().at("/payload/text").asString()).contains(skill, instructions, "say ready");
+      assertThat(Files.readString(runDir(id).resolve("stdin.jsonl"))).contains(instructions);
+      String url = mcpUrl(id, "gaterook_tickets"), bearer = token(id, "gaterook_tickets");
+      assertThat(ticketCall(url, bearer, "list_skills", Map.of()).at("/structuredContent/skills")
+          .valueStream().map(s -> s.path("id").asString())).contains(skill);
+      assertThat(ticketCall(url, bearer, "get_skill", Map.of("id", skill)).at("/structuredContent/instructions").asString())
+          .contains(instructions);
+      assertThat(ticketCall(url, bearer, "get_skill", Map.of("id", "/ecc:orch-fix-defect"))
+          .at("/structuredContent/instructions").asString()).contains("/ecc:orch-fix-defect");
+      api.expect(409, HttpMethod.POST, recommendations, null);
+
+      // Explicitly clearing recommendations also works with a custom first message.
+      String manual = start("say no skills", "plan", ",\"skills\":[]").at("/run/id").asString();
+      awaitRun(manual, RunsApiIT::idle, "the run with no skills to start");
+      assertThat(items(manual, "user").getFirst().at("/payload/text").asString()).isEqualTo("say no skills");
+      JsonNode old = preview();
+      api.expect(204, HttpMethod.DELETE, setUrl, null);
+      assertThat(ticketCall(url, bearer, "get_skill", Map.of("id", skill)).path("isError").asBoolean()).isTrue();
+      var stale = JSON.createObjectNode().put("previewId", old.path("previewId").asString());
+      stale.putArray("skills").add(skill);
+      api.expect(409, HttpMethod.POST, "/api/development/runs", stale.toString());
+    } finally {
+      api.send(HttpMethod.DELETE, setUrl, null);
+    }
+  }
+
+  @Test
   void thePreviewSuggestsTheProjectsFolderTheBranchesAndAMaskedFirstMessage() throws Exception {
     JsonNode p = preview();
 

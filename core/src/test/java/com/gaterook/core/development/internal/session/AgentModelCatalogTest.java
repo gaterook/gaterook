@@ -11,6 +11,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 class AgentModelCatalogTest {
   private final ByteArrayOutputStream sent = new ByteArrayOutputStream();
@@ -75,6 +76,21 @@ class AgentModelCatalogTest {
         --unsafe - Invalid model
         """), masker);
     assertThat(result).containsExactly(new ModelOption("auto", "Auto (default)"), new ModelOption("valid-2026", "Current"));
+  }
+
+  @Test
+  void classifierDeclinesAlternateGatewaysAndCustomLoginSettings(@TempDir Path home) throws Exception {
+    String init = "{\"id\":1,\"result\":{\"codexHome\":"
+        + tools.jackson.databind.json.JsonMapper.builder().build().writeValueAsString(home.toString()) + "}}\n";
+    String openai = """
+        {"id":2,"result":{"defaultProviderId":"openai","data":[{"id":"openai","baseUrl":null,"settings":{"type":"openai"}}]}}
+        """;
+    String custom = """
+        {"id":3,"result":{"origins":{"chatgpt_base_url":{"name":{"type":"user"}}}}}
+        """;
+    assertThat(AgentModelCatalog.classificationModel(input(init + openai + custom), sent)).isNull();
+    assertThat(AgentModelCatalog.classificationModel(input(init + openai.replace(":null", ":\"https://other.example\"")), sent)).isNull();
+    assertThat(sent.toString(StandardCharsets.UTF_8)).doesNotContain("model/list", "Private user instructions", "thread/start");
   }
 
   private static ByteArrayInputStream input(String text) {

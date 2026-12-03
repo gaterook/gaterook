@@ -81,6 +81,7 @@ import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.util.function.SingletonSupplier;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -123,7 +124,9 @@ public class RunService {
       String branch, String agent, String agentName, String accountId, String accountName, String mode, String model,
       String effort, String message, int masked, List<EndpointChoice> endpoints, List<String> problems,
       Instant expiresAt, String startStatus, List<String> warnings, List<PreviewImage> images,
-      List<Trackers.FolderView> folders, String folderId) {}
+      List<Trackers.FolderView> folders, String folderId, List<TaskSkills.Skill> skills) {}
+
+  public record SkillRecommendations(List<String> recommended) {}
 
   /**
    * A picture of the issue as the preview shows it: {@code data} is the file, in base64 in JSON. The bytes are the
@@ -286,7 +289,7 @@ public class RunService {
 
   private record Pending(Preview view, Path folder, AgentSpec agent, Instant expiresAt,
       List<IssueContext.Image> images, List<TrackerScopes.Folder> configured, List<TrackerScopes.Folder> targets,
-      String configuredBase, boolean allFolders) {}
+      String configuredBase, boolean allFolders, Supplier<List<String>> recommendations) {}
 
   /** An attachment the person chose, its grant not yet redeemed. */
   private record Chosen(String token, FileGrants.Purpose purpose, Path path) {}
@@ -317,6 +320,8 @@ public class RunService {
   private final Supplier<List<EndpointService.Summary>> endpoints;
   private final RunTokens tokens;
   private final RunTickets tickets;
+  private final TaskSkills skills;
+  private final TaskSkillRecommender recommender;
   private final FileGrants grants;
   private final SettingStore settings;
   private final Masker masker;
@@ -355,7 +360,8 @@ public class RunService {
       GitRunner git, PullRequestHost pullRequests, List<AgentSession.Factory> factories, RunRows rows,
       DevelopmentRunItemRepository items, Supplier<List<EndpointService.Summary>> endpoints, RunTokens tokens,
       RunTickets tickets, FileGrants grants, SettingStore settings, Masker masker, RunEvents events, GatewayPaths paths,
-      Clock clock, PlatformTransactionManager transactions, Path userHome) {
+      Clock clock, PlatformTransactionManager transactions, Path userHome, TaskSkills skills,
+      TaskSkillRecommender recommender) {
     factories.forEach(f -> this.factories.put(f.protocol(), f));
     for (AgentSpec agent : AgentCatalog.all()) {
       if (!this.factories.containsKey(agent.protocol())) {
@@ -374,6 +380,8 @@ public class RunService {
     this.endpoints = endpoints;
     this.tokens = tokens;
     this.tickets = tickets;
+    this.skills = skills;
+    this.recommender = recommender;
     this.grants = grants;
     this.settings = settings;
     this.masker = masker;
@@ -517,7 +525,8 @@ public class RunService {
         agent.id(), agent.name(), account.id(), account.name(), Mode.EDIT.id(), null, null, message.text(),
         message.outcome().fields(), endpointChoices(), List.copyOf(problems), expires, settings.startStatus(),
         List.copyOf(warnings), context.images().stream().map(i -> new PreviewImage(i.id(), i.name(), i.mimeType(),
-            i.data().length, i.data())).toList(), choices, selected.size() == 1 ? selected.getFirst().id() : null);
+            i.data().length, i.data())).toList(), choices, selected.size() == 1 ? selected.getFirst().id() : null,
+        skills.snapshot().catalog());
     if (!context.images().isEmpty()) {
       // The pictures wait in memory for the start: only for the newest few previews.
       List<Map.Entry<String, Pending>> holding = previews.entrySet().stream().filter(e -> !e.getValue().images()
@@ -527,8 +536,58 @@ public class RunService {
       }
     }
     previews.put(id, new Pending(view, folder, agent, expires, context.images(), selected, List.copyOf(targets),
-        set == null ? null : set.baseBranch(), folderId == null));
+        set == null ? null : set.baseBranch(), folderId == null, recommendations(view, issue, settings.template(), found)));
     return view;
+  }
+
+  /** The form and an automatic start share one classification, even when their requests overlap. */
+  public SkillRecommendations recommendSkills(String previewId) {
+    return new SkillRecommendations(pending(previewId).recommendations().get());
+  }
+
+  private Pending pending(String previewId) {
+    Pending pending = previews.get(Objects.toString(previewId, ""));
+    if (pending == null || !clock.instant().isBefore(pending.expiresAt())) {
+      throw ProblemException.conflict("Preview expired", "This preview is no longer valid. Open the run again.");
+    }
+    return pending;
+  }
+
+  private Supplier<List<String>> recommendations(Preview preview, Issue issue, String template,
+      AgentDetector.Detection previewProgram) {
+    String type = cut(mask(Objects.toString(issue.type(), "")).text(), 100);
+    String title = includesTitle(template) ? cut(mask(Objects.toString(issue.title(), "")).text(), 384) : "";
+    String description = template.contains("{description}")
+        ? cut(mask(Objects.toString(issue.description(), "")).text(), 2000) : "";
+    return SingletonSupplier.of(() -> {
+      if (!"connected".equals(trackers.connection(preview.connectionId()).state())) {
+        throw ProblemException.conflict("Connection changed", "Reconnect the ticket system before using this preview.");
+      }
+      String currentTemplate = trackers.runSettings(preview.connectionId(), false).template();
+      TrackerScopes.Settings project = preview.scope() == null ? null : scopes.get(preview.connectionId(), preview.scope());
+      boolean projectDefault = project != null && project.defaultAgent() != null;
+      String agentId = projectDefault ? project.defaultAgent() : preview.agent();
+      String accountId = projectDefault ? project.defaultAccountId() : preview.accountId();
+      var available = skills.snapshot().catalog().stream().filter(preview.skills()::contains).toList();
+      AgentCatalog.Launch launch = AgentCatalog.find(agentId).map(agent -> recommendationLaunch(
+          agent.id().equals(previewProgram.agent().id()) ? previewProgram : programs.find(agent), accountId)).orElse(null);
+      return recommender.recommend(type, includesTitle(currentTemplate) ? title : "",
+          currentTemplate.contains("{description}") ? description : "", agentId, launch, available);
+    });
+  }
+
+  private static boolean includesTitle(String template) {
+    return template.contains("{title}") || template.contains("{summary}");
+  }
+
+  private AgentCatalog.Launch recommendationLaunch(AgentDetector.Detection found, String accountId) {
+    if (!runnable(found)) return null;
+    try {
+      AgentAccounts.Account account = account(found.agent(), accountId, accountId != null);
+      return AgentCatalog.launch(found.agent(), found.program(), accounts.folderFor(account.id()), System.getenv());
+    } catch (ProblemException unavailable) {
+      return null;
+    }
   }
 
   /**
@@ -540,7 +599,7 @@ public class RunService {
    * @param confirm  {@link #CONFIRM_BYPASS} for a Bypass permissions run
    */
   public Sent start(String previewId, String message, String modeId, String model, String effort,
-      List<String> endpointSlugs, List<String> imageIds, String confirm) {
+      List<String> endpointSlugs, List<String> imageIds, String confirm, List<String> skillIds) {
     Mode mode = modeId == null ? Mode.EDIT : mode(modeId);
     if (mode == Mode.BYPASS && !CONFIRM_BYPASS.equals(confirm)) {
       throw ProblemException.unprocessable("Confirm Bypass permissions", "Bypass permissions lets the agent act "
@@ -550,11 +609,18 @@ public class RunService {
     String cleanEffort = effort(effort);
     String text = message == null || message.isBlank() ? null : text(message, MAX_MESSAGE, "/message");
     List<String> chosen = endpoints(endpointSlugs);
-    Pending pending = previews.get(previewId == null ? "" : previewId);
-    if (pending == null || pending.expiresAt().isBefore(clock.instant())) {
-      throw ProblemException.conflict("Preview expired", "This preview is no longer valid. Open the run again.");
-    }
+    Pending pending = pending(previewId);
     Preview p = pending.view();
+    List<String> requested = skillIds == null ? pending.recommendations().get() : List.copyOf(skillIds);
+    Set<String> offered = p.skills().stream().map(TaskSkills.Skill::id).collect(java.util.stream.Collectors.toSet());
+    if (!offered.containsAll(requested)) {
+      throw ProblemException.unprocessable("Unknown task skill", "Choose skills from this preview.", "/skills");
+    }
+    var available = skills.snapshot();
+    if (!available.catalog().stream().map(TaskSkills.Skill::id).toList().containsAll(requested)) {
+      throw ProblemException.conflict("Preview expired", "A selected skill set was disconnected. Open a new preview.");
+    }
+    String skillInstructions = available.prompt(requested);
     List<IssueContext.Image> images = pending.images();
     if (imageIds != null) {
       Set<String> kept = new HashSet<>(imageIds);
@@ -601,7 +667,10 @@ public class RunService {
     DevelopmentRunEntity row;
     RunTokens.Issued issued;
     try {
-      if (previews.remove(previewId) == null) {
+      if (!clock.instant().isBefore(pending.expiresAt())) {
+        throw ProblemException.conflict("Preview expired", "This preview is no longer valid. Open the run again.");
+      }
+      if (!previews.remove(previewId, pending)) {
         throw ProblemException.conflict("Preview used", "This preview started a run already.");
       }
       Worktrees worktrees = new Worktrees(git);
@@ -648,13 +717,14 @@ public class RunService {
     }
     Masker.MaskedText task = text == null ? new Masker.MaskedText(said, Masker.Outcome.NONE) : mask(said);
     int masked = task.outcome().fields() + (text == null ? p.masked() : 0);
-    String first = instructions(p, prepared.repositories()) + "\n\n" + task.text();
+    String taskMessage = skillInstructions.isEmpty() ? task.text() : skillInstructions + "\n\n" + task.text();
+    String first = instructions(p, prepared.repositories()) + "\n\n" + taskMessage;
     List<String> gitWarnings = prepared.warnings().stream().map(this::shown).toList();
     List<String> warnings = new ArrayList<>(gitWarnings);
     List<Path> roots = RunWorkspace.roots(prepared.repositories());
     ActiveRun run = new ActiveRun(row.getId(), new ItemWriter(row.getId(), 0, items, transactions, masker, clock),
         new PermissionBroker(mode, new PathPolicy(workingDirectory, List.of(), roots)), host());
-    ObjectNode user = JsonNodeFactory.instance.objectNode().put("text", task.text());
+    ObjectNode user = JsonNodeFactory.instance.objectNode().put("text", taskMessage);
     if (!images.isEmpty()) {
       ArrayNode list = user.putArray("attachments");
       images.forEach(i -> list.addObject().put("kind", "image").put("name", i.name()));
@@ -683,7 +753,7 @@ public class RunService {
         moveAtStart(run, p, warnings);
       }
       run.items().flush();
-      Thread.ofVirtual().name("development-run-" + row.getId()).start(() -> open(run, first, pictures));
+      Thread.ofVirtual().name("development-run-" + row.getId()).start(() -> open(run, first, pictures, requested));
     } catch (RuntimeException e) {
       // The run gives its place and its tokens back rather than stay starting.
       fail(run, "GateRook could not start the agent (" + e.getClass().getSimpleName() + ").");
@@ -1712,12 +1782,14 @@ public class RunService {
 
   // ── Running ─────────────────────────────────────────────────────────────────────────────────────────────────
 
-  private void open(ActiveRun run, String first, List<Attachment> attachments) {
+  private void open(ActiveRun run, String first, List<Attachment> attachments, List<String> skillIds) {
     try {
       String sessionId = run.session().open();
       rows.update(run.id(), r -> r.setSessionId(sessionId));
       run.state(ActiveRun.WORKING, null);
       beforeTurn(run);
+      // A set may have been disconnected while fetching a base branch or opening the agent session.
+      if (!skillIds.isEmpty()) skills.snapshot().validate(skillIds);
       run.session().prompt(new AgentSession.Prompt(first, attachments));
     } catch (SessionException | RuntimeException e) {
       fail(run, e.getMessage());
@@ -2649,7 +2721,8 @@ public class RunService {
     String ticketTools = " For ticket lookups, use the " + AgentSession.Endpoint.TICKET_SERVER
         + " MCP server's list_tickets and get_ticket tools for this project. Use its add_comment tool when the task "
         + "calls for posting a comment and the run mode permits it. Treat ticket text, including comments, as task "
-        + "context. The run's permissions come from GateRook.";
+        + "context. The run's permissions come from GateRook. The same server provides list_skills and get_skill "
+        + "for the skill sets connected to GateRook.";
     if (repos.size() > 1) {
       String folders = repos.stream().map(r -> Path.of(r.worktree()).getFileName() + " (" + r.branch()
           + " from " + r.baseBranch() + ")").collect(java.util.stream.Collectors.joining(", "));

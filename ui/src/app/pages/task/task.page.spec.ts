@@ -105,6 +105,7 @@ beforeEach(() => {
     handOffPlan: vi.fn().mockResolvedValue(PLAN),
     handOff: vi.fn().mockResolvedValue(HANDED_OFF),
     accountModels: vi.fn().mockResolvedValue({ models: [], message: null }),
+    recommendSkills: vi.fn().mockResolvedValue({ recommended: [] }),
     previewRun: vi.fn().mockResolvedValue(preview({ key: 'ORD-485' })),
     startRun: vi.fn(),
     interruptRun: vi.fn().mockResolvedValue(run()),
