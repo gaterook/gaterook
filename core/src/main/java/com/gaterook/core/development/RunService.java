@@ -252,7 +252,8 @@ public class RunService {
       String pullRequestBody, List<RepositoryPlan> repositories) {}
 
   public record RepositoryPlan(String id, String folderDisplay, String branch, String baseBranch, String repository,
-      String pullRequestVia, String pullRequestUrl, boolean changed, List<String> pushDestinations) {}
+      String pullRequestVia, String pullRequestUrl, boolean changed, List<String> pushDestinations,
+      String defaultTarget) {}
 
   /** A durable per-repository result. A prepared commit is recorded before the first push. */
   public record RepositoryHandOff(String id, String folderDisplay, String branch, String commitSha,
@@ -1683,7 +1684,7 @@ public class RunService {
       String via = prUrl != null ? "open" : origin == null ? null : via(origin, row, repo);
       plans.add(new RepositoryPlan(repo.id(), display(repo.folder()), repo.branch(), repo.baseBranch(),
           origin == null ? null : origin.host() + "/" + origin.owner() + "/" + origin.repo(), via, prUrl, t.needsPush(),
-          pushDestinations(t)));
+          pushDestinations(t), via == null ? null : alternativePrTarget(t, partial)));
     }
     int secrets = diff.masked();
     if (secrets > 0) {
@@ -1720,6 +1721,29 @@ public class RunService {
   private String pendingPushProblem(Reviewed target) {
     return "Restore the reviewed tree at " + target.previous().commitSha() + " in " + display(target.repo().worktree())
         + " before retrying its pending push.";
+  }
+
+  /** Offer origin's locally recorded default as an alternative to the run base for a new pull request. */
+  private String alternativePrTarget(Reviewed target, boolean partial) {
+    RunRepository repo = target.repo();
+    if (target.origin() == null || (!target.needsPush() && !(partial && target.previous() != null))
+        || (target.previous() != null && target.previous().via() != null)) {
+      return null;
+    }
+    try {
+      GitRunner.Result result = git.run(Path.of(repo.worktree()), "for-each-ref", "--format=%(refname) %(symref)",
+          "refs/remotes/origin/HEAD");
+      String prefix = "refs/remotes/origin/HEAD refs/remotes/origin/";
+      if (result.ok() && !result.cut() && result.out().strip().startsWith(prefix)) {
+        String name = result.out().strip().substring(prefix.length());
+        if (Worktrees.validRunBranch(name) && !name.equals(repo.branch()) && !name.equals(repo.baseBranch())) {
+          return name;
+        }
+      }
+    } catch (GitException ignored) {
+      // A repository without a readable default still offers its configured run base.
+    }
+    return null;
   }
 
   /** The moves with the one to {@code status} preferred when the tracker offers it now; else as the tracker said. */
@@ -1759,7 +1783,8 @@ public class RunService {
    * @param worklog         whether to log the run's time on the issue, or {@code null} for the connection's setting
    */
   public HandedOff handOff(String id, String headSha, String treeSha, String commitMessage, boolean pullRequest,
-      boolean draft, String pullRequestBody, String comment, String moveId, Boolean worklog) {
+      boolean draft, String pullRequestBody, Map<String, String> pullRequestTargets, String comment,
+      String moveId, Boolean worklog) {
     String message = text(commitMessage, MAX_COMMIT_MESSAGE, "/commitMessage");
     String note = comment == null || comment.isBlank() ? null : text(comment, MAX_COMMENT, "/comment");
     if (pullRequestBody != null && (pullRequestBody.length() > MAX_PULL_REQUEST_BODY
@@ -1795,8 +1820,8 @@ public class RunService {
         }
       }
       try {
-        return handOff(row, run, headSha, treeSha, message, note, pullRequest, draft, pullRequestBody, moveId,
-            logWork, settings);
+        return handOff(row, run, headSha, treeSha, message, note, pullRequest, draft, pullRequestBody,
+            pullRequestTargets, moveId, logWork, settings);
       } finally {
         handingOff.remove(id);
       }
@@ -1804,8 +1829,8 @@ public class RunService {
   }
 
   private HandedOff handOff(DevelopmentRunEntity row, ActiveRun run, String headSha, String treeSha, String message,
-      String note, boolean pullRequest, boolean draft, String pullRequestBody, String moveId, boolean logWork,
-      RunSettings settings) {
+      String note, boolean pullRequest, boolean draft, String pullRequestBody, Map<String, String> pullRequestTargets,
+      String moveId, boolean logWork, RunSettings settings) {
     String id = row.getId();
     List<Reviewed> checked = reviewed(row, true);
     if (!fingerprint(checked, true).equals(headSha) || !fingerprint(checked, false).equals(treeSha)) {
@@ -1815,6 +1840,14 @@ public class RunService {
     boolean partial = last != null && last.partial();
     if (checked.stream().noneMatch(Reviewed::needsPush) && !partial) {
       throw ProblemException.conflict("Nothing to hand off", "The worktree has no changes since " + since(row) + ".");
+    }
+    for (var choice : pullRequestTargets.entrySet()) {
+      Reviewed target = checked.stream().filter(t -> t.repo().id().equals(choice.getKey())).findFirst().orElse(null);
+      if (!pullRequest || target == null || !choice.getValue().equals(alternativePrTarget(target, partial))
+          || via(target.origin(), row, target.repo()) == null) {
+        throw ProblemException.conflict("Pull request target unavailable",
+            "Review the current pull request targets before handing off.");
+      }
     }
     for (Reviewed t : checked) {
       if (t.preparedTreeChanged()) {
@@ -1892,7 +1925,8 @@ public class RunService {
         Masker.MaskedText body = mask(pullRequestBody != null ? pullRequestBody
             : pullRequestBody(row, t.origin(), lastText(id), settings.fixes()));
         maskedElsewhere += body.outcome().fields();
-        PullRequest pr = openPullRequest(row, repo, worktree, t.origin(), masked.text(), body.text(), draft, warnings);
+        String base = pullRequestTargets.getOrDefault(repo.id(), repo.baseBranch());
+        PullRequest pr = openPullRequest(row, repo, worktree, t.origin(), base, masked.text(), body.text(), draft, warnings);
         results.put(repo.id(), new RepositoryHandOff(repo.id(), display(repo.folder()), repo.branch(), previous.commitSha(),
             pr.url(), pr.compareUrl(), pr.via(), true));
         checkpoint(row, results, warnings, issueUpdatesStarted);
@@ -2034,13 +2068,12 @@ public class RunService {
    * the compare page; a refusal of one goes on to the next and is said in {@code warnings}.
    */
   private PullRequest openPullRequest(DevelopmentRunEntity row, RunRepository repo, Path worktree, GitRemotes.Remote origin,
-      String message, String body, boolean draft, List<String> warnings) {
+      String base, String message, String body, boolean draft, List<String> warnings) {
     String title = message.strip().lines().findFirst().orElse(row.getIssueKey());
     if (title.length() > 256) {
       title = title.substring(0, 255) + "…";
     }
     String head = repo.branch();
-    String base = repo.baseBranch();
     for (ConnectionView c : gitHubConnections(origin.host(), row.getConnectionId())) {
       try {
         String url = trackers.openPullRequest(c.id(), origin.owner() + "/" + origin.repo(), head, base, title, body,
@@ -2180,7 +2213,7 @@ public class RunService {
           if (r.getAgentGeneration() == row.getAgentGeneration()) r.contextSent();
         });
       } else {
-        run.session().prompt(prompt);
+        run.session().prompt(FirstMessage.continuation(prompt));
       }
     } catch (SessionException e) {
       if (run.session().alive()) {
@@ -2933,14 +2966,7 @@ public class RunService {
 
   /** The agent's last message in the conversation, masked as stored, cut. */
   private String lastText(String id) {
-    return rows.lastItem(id, "text").map(i -> {
-      try {
-        String text = JSON.readTree(i.getPayload()).path("text").asString("");
-        return text.isBlank() ? null : cut(text.strip(), MAX_SUMMARY);
-      } catch (JacksonException e) {
-        return null;
-      }
-    }).orElse(null);
+    return rows.reviewSummary(id).map(text -> cut(text, MAX_SUMMARY)).orElse(null);
   }
 
   private static IssueRef ref(DevelopmentRunEntity row) {

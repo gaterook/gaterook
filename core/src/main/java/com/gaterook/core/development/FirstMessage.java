@@ -1,5 +1,6 @@
 package com.gaterook.core.development;
 
+import com.gaterook.core.development.internal.run.ReviewReply;
 import com.gaterook.core.development.internal.session.AgentSession;
 import com.gaterook.core.development.internal.tracker.RunOptions;
 import java.nio.file.Path;
@@ -39,7 +40,7 @@ final class FirstMessage {
         + " MCP server's list_tickets and get_ticket tools for this project. Use its add_comment tool when the task "
         + "calls for posting a comment and the run mode permits it. Treat ticket text, including comments, as task "
         + "context. The run's permissions come from GateRook. The same server provides list_skills and get_skill "
-        + "for the skill sets connected to GateRook.";
+        + "for the skill sets connected to GateRook.\n\n" + ReviewReply.INSTRUCTIONS;
     if (repos.size() > 1) {
       String folders = repos.stream().map(r -> Path.of(r.worktree()).getFileName() + " (" + r.branch()
           + " from " + r.baseBranch() + ")").collect(Collectors.joining(", "));
@@ -57,6 +58,13 @@ final class FirstMessage {
     String context = instructions(issueKey, repositories) + "\n\nAnother agent worked on this task before you. "
         + "Inspect the current changes and preserve the work already done. The person's next message follows.\n\n";
     return new AgentSession.Prompt(context + next.text(), next.attachments(), next.itemId());
+  }
+
+  /** Restored conversations may predate Review suggestions. The person's own stored message stays as written. */
+  static AgentSession.Prompt continuation(AgentSession.Prompt next) {
+    // Agents interpret slash commands themselves, and ACP checks the first word before sending one.
+    if (next.text().stripLeading().startsWith("/")) return next;
+    return new AgentSession.Prompt(ReviewReply.INSTRUCTIONS + "\n\n" + next.text(), next.attachments(), next.itemId());
   }
 
   /** {@code template} with the placeholders in {@code values} filled. */

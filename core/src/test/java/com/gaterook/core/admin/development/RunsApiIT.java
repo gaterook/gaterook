@@ -1910,6 +1910,8 @@ class RunsApiIT {
     assertThat(plan(id).get("problems").toString()).contains("no remote named origin");
 
     Path bare = origin("https://github.com/acme/shop.git");
+    TestRepos.git(repo, "update-ref", "refs/remotes/origin/master", "HEAD");
+    TestRepos.git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/master");
     TestRepos.git(repo, "config", "core.hooksPath", ".githooks");
     // The agent wrote a hook where git takes the project's hooks from, and an editor task: neither may run here.
     Path ran = base.resolve("agent-hook-ran.txt");
@@ -1936,6 +1938,9 @@ class RunsApiIT {
       assertThat(plan.get("baseBranch").asString()).isEqualTo("main");
       assertThat(plan.get("repository").asString()).isEqualTo("github.com/acme/shop");
       assertThat(plan.get("pullRequestVia").asString()).isEqualTo("cli");
+      assertThat(plan.at("/repositories/0/defaultTarget").asString()).isEqualTo("master");
+      String repoId = plan.at("/repositories/0/id").asString();
+      String prTarget = ",\"pullRequestTargets\":" + JSON.writeValueAsString(Map.of(repoId, "master"));
       assertThat(plan.get("commitMessage").asString()).isEqualTo("PAY-311: Refunds round the wrong way");
       assertThat(plan.get("summary").asString()).isEqualTo("Refunds now round half up.");
       // The connection's settings are the plan's defaults: comment, move to In Review, no work log.
@@ -1967,6 +1972,10 @@ class RunsApiIT {
       api.expect(422, HttpMethod.POST, handoff, handOff(plan, " ", ""));
       api.expect(422, HttpMethod.POST, handoff, handOff(plan, "PAY-311: Round half up", ",\"pullRequest\":\"yes\""));
       api.expect(422, HttpMethod.POST, handoff, handOff(plan, "PAY-311: Round half up", ",\"remote\":\"evil\""));
+      api.expect(409, HttpMethod.POST, handoff, handOff(plan, "Fix", ",\"pullRequestTargets\":{\"unknown\":\"master\"}"));
+      TestRepos.git(repo, "symbolic-ref", "-d", "refs/remotes/origin/HEAD");
+      api.expect(409, HttpMethod.POST, handoff, handOff(plan, "Fix", prTarget));
+      TestRepos.git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/master");
       assertThat(TestRepos.GIT.run(bare, "rev-parse", "--verify", "--quiet", "refs/heads/" + branch).ok()).isFalse();
       assertThat(run(id).get("state").asString()).isEqualTo("idle");
 
@@ -1977,7 +1986,7 @@ class RunsApiIT {
 
       JsonNode done = api.expect(200, HttpMethod.POST, handoff, handOff(plan, "PAY-311: Round refunds half up\n\n"
           + "Refunds of 0.005 now round up.\nKey: " + LEAKED, ",\"comment\":\"Fixed on the branch.\",\"moveId\":"
-          + "\"31\",\"worklog\":true"));
+          + "\"31\",\"worklog\":true" + prTarget));
 
       JsonNode h = done.get("handoff");
       String commit = h.get("commitSha").asString();
@@ -2004,7 +2013,7 @@ class RunsApiIT {
       assertThat(ran).as("the hook the agent wrote never ran").doesNotExist();
       // gh opened the pull request of the run's branch; its description came from a private file that is gone.
       assertThat(Files.readAllLines(base.resolve("bin/gh-args.txt"))).startsWith("pr", "create",
-          "--repo=github.com/acme/shop", "--head=" + branch, "--base=main", "--title=PAY-311: Round refunds half up")
+          "--repo=github.com/acme/shop", "--head=" + branch, "--base=master", "--title=PAY-311: Round refunds half up")
           .doesNotContain("--draft");
       // The description is the plan's: the agent's summary; a Jira issue has no "Fixes" line.
       assertThat(Files.readString(base.resolve("bin/gh-body.txt"))).isEqualTo("Refunds now round half up.");

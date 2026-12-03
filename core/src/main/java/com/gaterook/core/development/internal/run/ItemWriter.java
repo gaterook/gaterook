@@ -44,6 +44,7 @@ public final class ItemWriter {
     final String kind;
     final ObjectNode raw = JsonNodeFactory.instance.objectNode();
     final StringBuilder text = new StringBuilder();
+    boolean truncated;
     boolean done;
     boolean dirty;
     boolean stored;
@@ -260,11 +261,31 @@ public final class ItemWriter {
 
   private void text(String itemId, String kind, String delta, boolean done) {
     Entry e = entry(itemId, kind);
-    if (delta != null && e.text.length() < MAX_TEXT) {
-      e.text.append(delta, 0, Math.min(delta.length(), MAX_TEXT - e.text.length()));
+    if (delta != null) {
+      int length = Math.min(delta.length(), MAX_TEXT - e.text.length());
+      e.text.append(delta, 0, length);
+      e.truncated |= length < delta.length();
     }
     e.done |= done;
+    if (done && !e.truncated && kind.equals("text") && ReviewReply.standalone(e.text)) linkReview(e);
     changed(e);
+  }
+
+  /** A provider can deliver the final paragraph and its fenced suggestions as adjacent assistant text blocks. */
+  private void linkReview(Entry block) {
+    ObjectNode payload = JSON.createObjectNode();
+    if (!ReviewReply.extract(block.text.toString(), true, payload, this::mask).isEmpty()
+        || !payload.has("reviewActions")) return;
+    Entry previous = null;
+    for (Entry entry : entries.values()) {
+      if (entry == block) break;
+      if (!entry.kind.equals("usage") && !entry.kind.equals("notice")) previous = entry;
+    }
+    if (previous != null && previous.kind.equals("text") && previous.done && !previous.truncated
+        && !previous.text.isEmpty()) {
+      previous.raw.set("reviewActions", payload.get("reviewActions"));
+      changed(previous);
+    }
   }
 
   /** The caller supplies a GateRook item id or one normalized by agentId. */
@@ -287,7 +308,9 @@ public final class ItemWriter {
   private ObjectNode render(Entry e) {
     ObjectNode out = JsonNodeFactory.instance.objectNode().put("type", e.kind);
     if (e.kind.equals("text") || e.kind.equals("thinking")) {
-      out.put("text", mask(e.done ? e.text.toString() : wholeWords(e.text)));
+      String text = e.done ? e.text.toString() : wholeWords(e.text);
+      if (e.kind.equals("text")) text = ReviewReply.extract(text, e.done && !e.truncated, out, this::mask);
+      out.put("text", mask(text));
     }
     for (Map.Entry<String, JsonNode> f : e.raw.properties()) {
       out.set(f.getKey(), masked(f.getKey(), f.getValue()));

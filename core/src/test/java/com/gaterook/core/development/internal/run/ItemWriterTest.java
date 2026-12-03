@@ -27,6 +27,14 @@ class ItemWriterTest {
 
   private static final JsonMapper JSON = JsonMapper.builder().build();
   private static final String LEAKED = "ghp_" + "Zq81LmN0pR4sT7uV2wX5yA9bC3dE6fG1hJ4k";
+  private static final String REVIEW = """
+      Refund rounding now passes its regression test.
+
+      ```gaterook-review
+      [{"kind":"test","label":"Test refunds","prompt":"Run the refund suite."},
+       {"kind":"demo","label":"Preview a refund","prompt":"Refund 0.005 in the demo shop."},
+       {"kind":"handoff","label":"Review a draft PR","prompt":"Review the changes for the stable branch."}]
+      ```""";
 
   private final Map<DevelopmentRunItemEntity.Key, DevelopmentRunItemEntity> rows = new ConcurrentHashMap<>();
   private final AtomicInteger inserts = new AtomicInteger();
@@ -157,6 +165,57 @@ class ItemWriterTest {
     writer.flush();
     assertThat(stored("msg_2:0").get("text").asString()).endsWith(" for the sandbox").doesNotContain(LEAKED);
     assertThat(stored("think-1").get("text").asString()).startsWith("token ").doesNotContain(LEAKED);
+  }
+
+  @Test
+  void aReviewKeepsItsSummaryAndThreeMaskedSuggestionsTogetherOnlyWhenTheMessageEnds() {
+    String message = REVIEW.replace("Test refunds", "Check " + LEAKED).replace("refund suite", LEAKED);
+    int split = message.indexOf(LEAKED) + 9;
+    writer.write(new RunItem.AgentText("review", message.substring(0, split), false));
+    writer.flush();
+    assertThat(stored("review").path("text").asString()).isEqualTo("Refund rounding now passes its regression test.");
+    assertThat(stored("review").has("reviewActions")).isFalse();
+    writer.write(new RunItem.AgentText("review", message.substring(split), true));
+    writer.flush();
+    JsonNode item = stored("review");
+    assertThat(item.path("text").asString()).isEqualTo("Refund rounding now passes its regression test.");
+    assertThat(item.toString()).doesNotContain(LEAKED);
+    assertThat(item.path("reviewActions")).hasSize(3);
+    assertThat(item.at("/reviewActions/0/kind").asString()).isEqualTo("test");
+    assertThat(item.at("/reviewActions/0/label").asString()).startsWith("Check ");
+    assertThat(item.at("/reviewActions/1/prompt").asString()).isEqualTo("Refund 0.005 in the demo shop.");
+    assertThat(item.at("/reviewActions/2/kind").asString()).isEqualTo("handoff");
+  }
+
+  @Test
+  void invalidSuggestionsAndQuotedBlocksCannotSupplyReviewActions() {
+    for (String message : java.util.List.of(REVIEW.replace("\"demo\"", "\"test\""), REVIEW.replace("\"test\"", "\"shell\""),
+        REVIEW.replace("Test refunds", "x".repeat(81)), REVIEW.replace("[{", "[garbled{"),
+        REVIEW.substring(0, REVIEW.length() - 3))) {
+      writer.write(new RunItem.AgentText("bad-" + message.hashCode(), message, true));
+      writer.flush();
+      JsonNode item = stored("bad-" + message.hashCode());
+      assertThat(item.has("reviewActions")).isFalse();
+      assertThat(item.path("text").asString()).isEqualTo("Refund rounding now passes its regression test.");
+    }
+    String quote = REVIEW + "\nThis was an example.";
+    writer.write(new RunItem.AgentText("quote", quote, true));
+    writer.write(new RunItem.UserText("user-example", REVIEW));
+    writer.write(new RunItem.ToolCall("example", RunItem.ToolKind.READ, "Read fixture",
+        RunItem.ToolStatus.COMPLETED, null, null, REVIEW));
+    writer.flush();
+    assertThat(stored("quote").has("reviewActions")).isFalse();
+    assertThat(stored("quote").path("text").asString()).isEqualTo(quote);
+    assertThat(stored("user-example").has("reviewActions")).isFalse();
+    assertThat(stored("example").has("reviewActions")).isFalse();
+  }
+
+  @Test
+  void aSizeLimitCannotTurnAnExampleInTheMiddleOfAMessageIntoFinalActions() {
+    String prefix = "x".repeat(ItemWriter.MAX_TEXT - REVIEW.length());
+    writer.write(new RunItem.AgentText("long", prefix + REVIEW + "\nMore to follow.", true));
+    writer.flush();
+    assertThat(stored("long").has("reviewActions")).isFalse();
   }
 
   @Test

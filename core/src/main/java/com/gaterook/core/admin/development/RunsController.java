@@ -66,22 +66,21 @@ class RunsController {
       ids = List.of(legacyId);
     }
     return runs.preview(StrictBody.text(b, "connection"), StrictBody.text(b, "key"), optional(b, "agent"),
-        optional(b, "accountId"), ids, baseBranches(b));
+        optional(b, "accountId"), ids, branchChoices(b, "baseBranches"));
   }
 
-  private static Map<String, String> baseBranches(JsonNode body) {
-    JsonNode choices = body.get("baseBranches");
+  private static Map<String, String> branchChoices(JsonNode body, String field) {
+    JsonNode choices = body.get(field);
     if (choices == null) return Map.of();
     if (!choices.isObject()) {
-      throw ProblemException.unprocessable("Base branches", "Send the selected folders and their base branches.",
-          "/baseBranches");
+      throw ProblemException.unprocessable("Branch selection", "Send branch names by repository ID.", "/" + field);
     }
     Map<String, String> branches = new HashMap<>();
     for (String id : choices.propertyNames()) {
       JsonNode branch = choices.get(id);
       if (!branch.isString()) {
-        throw ProblemException.unprocessable("Base branches", "Choose a branch name for each selected folder.",
-            "/baseBranches");
+        throw ProblemException.unprocessable("Branch selection", "Choose a branch name for each selected folder.",
+            "/" + field);
       }
       branches.put(id, branch.asString());
     }
@@ -226,7 +225,7 @@ class RunsController {
   }
 
   /**
-   * {@code {headSha, treeSha, commitMessage, pullRequest?, draft?, pullRequestBody?, comment?, moveId?, worklog?}}:
+   * {@code {headSha, treeSha, commitMessage, pullRequest?, draft?, pullRequestBody?, pullRequestTargets?, comment?, moveId?, worklog?}}:
    * the plan's commit and tree, the commit message, whether to open a pull request (default yes), as a draft (default
    * no) and with what description (the plan's when absent), the comment on the issue (none when absent), one of the
    * plan's moves and whether to log the run's time on the issue (the connection's setting when absent).
@@ -234,10 +233,11 @@ class RunsController {
   @PostMapping("/api/development/runs/{id}/handoff")
   RunService.HandedOff handOff(@PathVariable String id, @RequestBody JsonNode body) {
     JsonNode b = StrictBody.object(body, Set.of("headSha", "treeSha", "commitMessage", "pullRequest", "draft",
-        "pullRequestBody", "comment", "moveId", "worklog"));
+        "pullRequestBody", "pullRequestTargets", "comment", "moveId", "worklog"));
     return runs.handOff(id, StrictBody.text(b, "headSha"), StrictBody.text(b, "treeSha"),
         StrictBody.text(b, "commitMessage"), flag(b, "pullRequest", true), flag(b, "draft", false),
-        optional(b, "pullRequestBody"), optional(b, "comment"), optional(b, "moveId"),
+        optional(b, "pullRequestBody"), branchChoices(b, "pullRequestTargets"), optional(b, "comment"),
+        optional(b, "moveId"),
         b.get("worklog") == null || b.get("worklog").isNull() ? null : flag(b, "worklog", false));
   }
 
