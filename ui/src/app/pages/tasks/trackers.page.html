@@ -307,50 +307,65 @@
         <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close" type="button" aria-label="Close" gwDialogClose><svg lucideIcon="x" class="gw-icon"></svg></button>
       </header>
       <div class="gw-dialog__body gw-stack">
-        <fieldset class="gw-field" [disabled]="editBusy()" aria-describedby="tr-ed-folders-hint">
-          <legend class="gw-field__label">Project folders</legend>
-          <p class="gw-field__hint" id="tr-ed-folders-hint">{{ folderPicker ? 'Runs use all connected repositories by default. You can choose a single folder when starting a run.' : 'Open GateRook on your desktop to add a Git repository.' }}</p>
-          @for (folder of editFolders(); track folder.key; let first = $first) {
-            <fieldset class="gw-card gw-card--muted">
-              <legend class="gw-sr-only">{{ folder.display }}</legend>
-              <div class="gw-card__body gw-stack gw-stack--sm">
-                <div class="gw-field">
-                  <label class="gw-field__label" [for]="'tr-ed-folder-' + folder.key">Folder</label>
-                  <div class="gw-input-group">
-                    <input class="gw-input gw-input--mono" [id]="'tr-ed-folder-' + folder.key" readonly [attr.autofocus]="first ? '' : null" [value]="folder.display">
-                    <button class="gw-input-group__addon" type="button" [attr.aria-label]="'Remove ' + folder.display" (click)="removeFolder(folder.key); addFolder.focus()"><svg lucideIcon="x" class="gw-icon"></svg></button>
+        <fieldset class="gw-field" [disabled]="editBusy()" aria-labelledby="tr-ed-folders-t" aria-describedby="tr-ed-folders-hint">
+          <div class="gw-toolbar">
+            <h3 class="gw-field__label" id="tr-ed-folders-t">Project folders</h3>
+            <button #addFolder class="gw-btn gw-btn--sm gw-toolbar__end" type="button" [attr.autofocus]="!editFolders().length ? '' : null"
+              [attr.aria-label]="'Add folder' + fileManager" [attr.aria-disabled]="!folderPicker || pickingFolder() ? 'true' : null"
+              (click)="chooseFolder()"><svg lucideIcon="folder-plus" class="gw-icon"></svg> Add folder</button>
+          </div>
+          <p class="gw-field__hint" id="tr-ed-folders-hint">{{ folderPicker ? 'Runs use all folders by default. You can choose one at launch.' : 'Open GateRook on your desktop to add a Git repository.' }}</p>
+          @if (editFolders().length) {
+            <div class="folder-list">
+              <div class="folder-grid folder-head gw-text-caption gw-fg-muted" aria-hidden="true">
+                <span>Folder</span><span>Base branch</span>
+              </div>
+              @for (folder of editFolders(); track folder.key; let first = $first) {
+                <div class="folder-grid folder-row" role="group" [attr.aria-label]="folder.display">
+                  <div class="folder-info">
+                    <svg lucideIcon="folder" class="gw-icon gw-icon--sm gw-fg-muted" aria-hidden="true"></svg>
+                    <div class="folder-location">
+                      <label class="gw-truncate" [for]="'tr-ed-folder-' + folder.key">{{ folder.name }}</label>
+                      <input class="folder-path gw-text-caption gw-mono gw-fg-muted" [id]="'tr-ed-folder-' + folder.key"
+                        readonly [attr.autofocus]="first ? '' : null" [value]="folder.display" [title]="folder.display"
+                        [attr.aria-label]="'Folder path for ' + folder.name">
+                    </div>
                   </div>
-                </div>
-                @if (folder.loading) {
-                  <p class="gw-field__hint" role="status">Loading branches…</p>
-                } @else if (folder.error) {
-                  <div class="gw-stack gw-stack--sm">
-                    <p class="gw-field__error" role="alert">{{ folder.error }}</p>
-                    @if (folder.baseBranch && !folder.needsPicker) {
-                      <p class="gw-field__hint">Saved base branch <span class="gw-mono">{{ folder.baseBranch }}</span></p>
-                    }
-                    <div>
+                  <div class="folder-branch">
+                    <span class="folder-mobile-label gw-text-caption gw-fg-muted" aria-hidden="true">Base branch</span>
+                    @if (folder.loading) {
+                      <p class="gw-field__hint" role="status">Loading branches…</p>
+                    } @else if (folder.error) {
                       @if (folder.needsPicker) {
                         <button type="button" class="gw-btn gw-btn--sm" [disabled]="!folderPicker || pickingFolder()" (click)="chooseFolder(folder)">Choose folder again</button>
                       } @else {
                         <button type="button" class="gw-btn gw-btn--sm" (click)="loadBranches(folder)">Try again</button>
                       }
-                    </div>
+                    } @else {
+                      <gw-search-select [id]="'tr-ed-base-' + folder.key" [label]="'Base branch for ' + folder.display"
+                        [compact]="true" placeholder="Search branches" icon="git-branch"
+                        [options]="folder.options" [selected]="folder.baseBranch ? [folder.baseBranch] : []"
+                        (selectedChange)="updateFolder(folder.key, {baseBranch: $event[0]})"
+                        (unresolvedChange)="updateFolder(folder.key, {searching: $event})"
+                        [describedBy]="folder.searching || !folder.baseBranch ? 'tr-ed-base-hint-' + folder.key : ''" />
+                    }
                   </div>
-                } @else {
-                  <gw-search-select [id]="'tr-ed-base-' + folder.key" label="Base branch" placeholder="Search branches" icon="git-branch"
-                    [options]="folder.options" [selected]="folder.baseBranch ? [folder.baseBranch] : []"
-                    (selectedChange)="updateFolder(folder.key, {baseBranch: $event[0]})"
-                    (unresolvedChange)="updateFolder(folder.key, {searching: $event})"
-                    [describedBy]="'tr-ed-base-hint-' + folder.key" />
-                  <p class="gw-field__hint" [id]="'tr-ed-base-hint-' + folder.key">{{ folder.searching || !folder.baseBranch ? 'Select a branch from the list.' : 'Runs in this folder start from this branch.' }}</p>
-                }
-              </div>
-            </fieldset>
+                  <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm folder-remove" type="button" [attr.aria-label]="'Remove ' + folder.display"
+                    (click)="removeFolder(folder.key); addFolder.focus()"><svg lucideIcon="x" class="gw-icon"></svg></button>
+                  @if (folder.error) {
+                    <div class="folder-note">
+                      <p class="gw-field__error" role="alert">{{ folder.error }}</p>
+                      @if (folder.baseBranch && !folder.needsPicker) {
+                        <p class="gw-field__hint">Saved base branch <span class="gw-mono">{{ folder.baseBranch }}</span></p>
+                      }
+                    </div>
+                  } @else if (!folder.loading && (folder.searching || !folder.baseBranch)) {
+                    <p class="folder-note gw-field__hint" [id]="'tr-ed-base-hint-' + folder.key">Select a branch from the list.</p>
+                  }
+                </div>
+              }
+            </div>
           }
-          <div><button #addFolder class="gw-btn gw-btn--sm" type="button" [attr.autofocus]="!editFolders().length ? '' : null"
-            [attr.aria-label]="'Add folder' + fileManager" [attr.aria-disabled]="!folderPicker || pickingFolder() ? 'true' : null"
-            (click)="chooseFolder()"><svg lucideIcon="folder-plus" class="gw-icon"></svg> Add folder</button></div>
         </fieldset>
         @if (!ed.row.jira && !editFolders().length) {
           <div class="gw-field">
@@ -359,15 +374,14 @@
               [value]="remoteBranch()" (input)="remoteBranch.set($any($event.target).value)">
           </div>
         }
-        <div class="gw-field">
+        <div class="folder-agent">
           <label class="gw-field__label" for="tr-ed-agent">Agent for new runs</label>
-          <select class="gw-select" id="tr-ed-agent" [disabled]="editBusy()" aria-describedby="tr-ed-agent-hint" (change)="editAgent.set($any($event.target).value)">
+          <select class="gw-select" id="tr-ed-agent" [disabled]="editBusy()" (change)="editAgent.set($any($event.target).value)">
             <option value="" [selected]="editAgent() === ''">None</option>
             @for (o of agentChoices(); track o.value) {
               <option [value]="o.value" [selected]="editAgent() === o.value">{{ o.label }}</option>
             }
           </select>
-          <p class="gw-field__hint" id="tr-ed-agent-hint">Start agent on an issue of {{ ed.scope.key }} picks this one; you can choose another before it starts.</p>
         </div>
         @if (editError(); as err) {
           <div class="gw-alert gw-alert--danger" role="alert">

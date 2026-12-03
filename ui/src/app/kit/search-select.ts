@@ -17,6 +17,8 @@ export interface SearchOption {
     :host { display: block; min-width: 0; }
     .gw-input-group--picker { align-items: center; min-height: var(--gw-size-control-lg); height: auto;
       padding-inline-start: var(--gw-space-3); gap: var(--gw-space-2); }
+    .gw-input-group--compact { min-height: var(--gw-size-control-md); }
+    .gw-input-group--compact .gw-input-group__values { padding-block: 0; }
     .gw-input-group--picker > .gw-icon, .gw-input-group__addon { color: var(--gw-color-text-muted); }
     .gw-input-group__addon { align-self: stretch; border: 0; padding-inline: var(--gw-space-2); }
     .gw-input-group--picker:has(input:focus-visible) { outline: var(--gw-focus-width) solid var(--gw-color-border-focus); }
@@ -33,8 +35,8 @@ export interface SearchOption {
   `],
   template: `
     <div class="gw-field">
-      <label class="gw-field__label" [for]="id()">{{ label() }}</label>
-      <div class="gw-input-group gw-input-group--picker">
+      <label class="gw-field__label" [class.gw-sr-only]="compact()" [for]="id()">{{ label() }}</label>
+      <div class="gw-input-group gw-input-group--picker" [class.gw-input-group--compact]="compact()">
         <svg [lucideIcon]="icon()" class="gw-icon gw-icon--sm"></svg>
         <div class="gw-input-group__values">
       @if (multiple() && choices().length) {
@@ -81,6 +83,8 @@ export class GwSearchSelect {
   readonly placeholder = input.required<string>();
   readonly options = input.required<readonly SearchOption[]>();
   readonly multiple = input(false);
+  /** A shorter control for rows with a shared visible column label. */
+  readonly compact = input(false);
   readonly requireSearchSelection = input(false);
   readonly icon = input('search');
   readonly autofocus = input(false);

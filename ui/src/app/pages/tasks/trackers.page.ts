@@ -88,6 +88,7 @@ interface FolderDraft {
   readonly key: number;
   readonly ref: ProjectFolderRef;
   readonly display: string;
+  readonly name: string;
   readonly baseBranch: string | null;
   readonly options: readonly SearchOption[];
   readonly loading: boolean;
@@ -131,6 +132,7 @@ type ScopesState =
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'gw-page' },
   templateUrl: './trackers.page.html',
+  styleUrl: './trackers.page.css',
 })
 export class TrackersPage {
   protected readonly store = inject(DevelopmentStore);
@@ -529,7 +531,8 @@ export class TrackersPage {
   }
 
   private folderDraft(ref: ProjectFolderRef, display: string, baseBranch: string | null): FolderDraft {
-    return { key: ++this.nextFolderKey, ref, display, baseBranch, options: [], loading: true, error: null, searching: false, needsPicker: false };
+    const name = display.split(/[\\/]/).filter(Boolean).at(-1) ?? display;
+    return { key: ++this.nextFolderKey, ref, display, name, baseBranch, options: [], loading: true, error: null, searching: false, needsPicker: false };
   }
 
   protected updateFolder(key: number, change: Partial<FolderDraft>): void {

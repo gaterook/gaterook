@@ -686,9 +686,7 @@ describe('Ticket systems', () => {
         'Claude Code · Work',
       ]);
       expect(agent.selectedOptions[0].textContent!.trim()).toBe('Codex · Work');
-      expect(dialog.querySelector('#tr-ed-agent-hint')!.textContent).toBe(
-        'Start agent on an issue of ORD picks this one; you can choose another before it starts.',
-      );
+      expect(branch.labels?.[0].textContent).toBe('Base branch for ~/code/orders-service');
       await type('input[role="combobox"]', 'release');
       expect(Array.from(dialog.querySelectorAll('[role="option"]')).map(o => o.textContent!.trim())).toEqual(['release/2.4']);
       await click(dialog.querySelector<HTMLElement>('[role="option"]')!);
