@@ -38,6 +38,8 @@ final class ClaudeFrames {
   private final Map<Integer, Block> blocks = new HashMap<>();
   private final Map<String, Integer> wholeBlocks = new HashMap<>();
   private String message;
+  private String assistantError;
+  private RunItem.Limit accountLimit;
 
   ClaudeFrames(SessionSink sink, JsonMapper json) {
     this.sink = sink;
@@ -73,6 +75,8 @@ final class ClaudeFrames {
    * @param interrupted whether the run asked Claude to stop this turn
    */
   TurnEnd result(JsonNode f, boolean interrupted) {
+    String finalError = assistantError;
+    assistantError = null;
     JsonNode u = f.get("usage");
     Usage usage = new Usage("usage", number(u, "input_tokens"), number(u, "output_tokens"),
         f.get("total_cost_usd") != null && f.get("total_cost_usd").isNumber() ? f.get("total_cost_usd").asDouble()
@@ -81,9 +85,13 @@ final class ClaudeFrames {
     sink.item(usage);
     String subtype = ClaudeTools.text(f, "subtype");
     boolean error = f.get("is_error") != null && f.get("is_error").asBoolean(false);
+    String reason = ClaudeTools.text(f, "stop_reason");
     if ("success".equals(subtype) && !error) {
-      String reason = ClaudeTools.text(f, "stop_reason");
-      return new TurnEnd("max_tokens".equals(reason) || "refusal".equals(reason) ? reason : "end_turn", null, usage);
+      return new TurnEnd(switch (reason == null ? "" : reason) {
+        case "max_tokens", "model_context_window_exceeded" -> "max_tokens";
+        case "refusal" -> "refusal";
+        default -> "end_turn";
+      }, null, usage);
     }
     if (interrupted) {
       return new TurnEnd("cancelled", null, usage);
@@ -96,8 +104,15 @@ final class ClaudeFrames {
     if ("error_max_turns".equals(subtype)) {
       text = "Claude Code reached its limit of turns.";
     }
-    return new TurnEnd("error", text == null || text.isBlank() ? "Claude Code stopped with an error." : cut(text),
-        usage);
+    String stop = switch (finalError == null ? "" : finalError) {
+      case "rate_limit" -> "usage_limit";
+      case "max_output_tokens" -> "max_tokens";
+      default -> "error";
+    };
+    if ("usage_limit".equals(stop) && accountLimit != null) {
+      usage = new Usage(usage.itemId(), usage.inputTokens(), usage.outputTokens(), usage.costUsd(), null, accountLimit);
+    }
+    return new TurnEnd(stop, text == null || text.isBlank() ? "Claude Code stopped with an error." : cut(text), usage);
   }
 
   /** Ends the text and thinking still streaming: their turn ended, was interrupted, or the program ended. */
@@ -181,13 +196,16 @@ final class ClaudeFrames {
   }
 
   private void assistant(JsonNode f) {
+    boolean main = main(f);
+    if (main) {
+      assistantError = ClaudeTools.text(f, "error");
+    }
     JsonNode m = f.get("message");
     String id = ClaudeTools.text(m, "id");
     JsonNode content = m == null ? null : m.get("content");
     if (content == null || !content.isArray()) {
       return;
     }
-    boolean main = main(f);
     for (JsonNode b : content) {
       String type = ClaudeTools.text(b, "type");
       if ("tool_use".equals(type) && ClaudeTools.text(b, "id") != null) {
@@ -251,11 +269,21 @@ final class ClaudeFrames {
     if (used != null && used.isNumber()) {
       text.append(", ").append(Math.round(used.asDouble() * 100)).append("% used");
     }
-    JsonNode resets = info.get("resetsAt");
-    if (resets != null && resets.isNumber()) {
-      text.append(", resets ").append(Instant.ofEpochSecond(resets.asLong()));
+    Long resets = number(info, "resetsAt");
+    if (resets != null && resets > 0 && resets <= Instant.MAX.getEpochSecond()) {
+      text.append(", resets ").append(Instant.ofEpochSecond(resets));
+    } else {
+      resets = null;
     }
-    sink.item(new Usage("rate-limit", null, null, null, text.toString()));
+    RunItem.Limit limit = switch (status == null ? "" : status) {
+      case "rejected" -> new RunItem.Limit(true, resets);
+      case "allowed", "allowed_warning" -> new RunItem.Limit(false, null);
+      default -> null;
+    };
+    if (limit != null) {
+      accountLimit = limit;
+    }
+    sink.item(new Usage("rate-limit", null, null, null, text.toString(), limit));
   }
 
   /** The text of a tool's result, cut for the conversation. */

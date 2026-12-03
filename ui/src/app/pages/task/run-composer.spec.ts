@@ -13,7 +13,7 @@ import { run } from './task.fixtures';
   imports: [GwRunComposer],
   template: `<form
     gwRunComposer
-    [run]="run"
+    [run]="run()"
     agent="Claude Code"
     [review]="review()"
     [question]="question()"
@@ -22,7 +22,7 @@ import { run } from './task.fixtures';
   ></form>`,
 })
 class Host {
-  readonly run = run();
+  readonly run = signal(run());
   readonly review = signal(false);
   readonly question = signal<string | null>(null);
   readonly confirm = vi.fn().mockResolvedValue(true);
@@ -83,6 +83,20 @@ async function render(setup: (h: Host) => void = () => undefined) {
 }
 
 describe('Message box', () => {
+  it('clears a draft and its attachments when a different agent takes over the same run', async () => {
+    const { el, host, box, type, click, settle } = await render();
+    await type('Message for the original agent');
+    await click(el.querySelector('[aria-label="Add files or a folder to your message"]'));
+    await click(el.querySelector('#tk-reply-add .gw-menu__item'));
+    expect(el.querySelector('.gw-composer__added')).not.toBeNull();
+    host.run.set(run({ agent: 'codex', accountId: 'work', agentGeneration: 1 }));
+    await settle();
+    expect(el.querySelector('.gw-composer__added')).toBeNull();
+    expect(box.value).toBe('');
+    await type('Work from the existing changes');
+    await click(el.querySelector('button[type="submit"]'));
+    expect(api['sendMessage']).toHaveBeenCalledWith('run_1', 'Work from the existing changes', [], 1);
+  });
   it('sends the next message with the files and folders added, once, on Enter', async () => {
     const { el, box, type, click, settle, host, lastToast } = await render();
     const form = el.querySelector('form')!;
@@ -106,7 +120,7 @@ describe('Message box', () => {
     expect(api['sendMessage']).not.toHaveBeenCalled();
     box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
     await settle();
-    expect(api['sendMessage']).toHaveBeenCalledWith('run_1', 'Use 3 retries', ['gr_1', 'gr_2']);
+    expect(api['sendMessage']).toHaveBeenCalledWith('run_1', 'Use 3 retries', ['gr_1', 'gr_2'], 0);
     expect(lastToast()).toMatchObject({
       title: 'Message sent',
       body: 'Claude Code goes on with your message.',
@@ -202,10 +216,10 @@ describe('Message box', () => {
     };
     await click(el.querySelector('#tk-reply-model'));
     await click(el.querySelector('#tk-reply-model-menu [data-value="account-model"]'));
-    expect(api['configureRun']).toHaveBeenLastCalledWith('run_1', { model: 'account-model' });
+    expect(api['configureRun']).toHaveBeenLastCalledWith('run_1', { model: 'account-model' }, 0);
     expect(el.querySelector('#tk-reply-model')!.textContent).toContain('My model');
     await pick('tk-reply-effort', 'max');
-    expect(api['configureRun']).toHaveBeenLastCalledWith('run_1', { effort: 'max' });
+    expect(api['configureRun']).toHaveBeenLastCalledWith('run_1', { effort: 'max' }, 0);
     api['configureRun'].mockRejectedValueOnce(
       new ApiError('unprocessable', 422, {
         title: 'Mode not changed',
@@ -214,7 +228,7 @@ describe('Message box', () => {
     );
     await pick('tk-reply-mode', 'bypass');
     expect(host.confirm).toHaveBeenCalledTimes(1);
-    expect(api['configureRun']).toHaveBeenLastCalledWith('run_1', { mode: 'bypass' });
+    expect(api['configureRun']).toHaveBeenLastCalledWith('run_1', { mode: 'bypass' }, 0);
     expect(el.querySelector('#tk-reply-mode [aria-selected="true"]')!.textContent).toContain(
       'Edit in its worktree',
     );
@@ -258,7 +272,7 @@ describe('Message box', () => {
     search.dispatchEvent(enter);
     await settle();
     expect(enter.defaultPrevented).toBe(true);
-    expect(api['configureRun']).toHaveBeenCalledWith('run_1', { model: 'account-model' });
+    expect(api['configureRun']).toHaveBeenCalledWith('run_1', { model: 'account-model' }, 0);
     expect(api['sendMessage']).not.toHaveBeenCalled();
     expect(box.value).toBe('A message for later.');
   });

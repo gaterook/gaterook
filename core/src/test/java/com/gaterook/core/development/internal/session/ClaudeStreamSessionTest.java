@@ -350,6 +350,35 @@ class ClaudeStreamSessionTest {
   }
 
   @Test
+  void rejectedAndRecoveredRateLimitEventsReportTheirStatusWithoutUsingTheRoundedPercentage() {
+    ClaudeFrames frames = new ClaudeFrames(sink, JSON);
+    for (String status : List.of("allowed_warning", "rejected", "allowed")) {
+      frames.frame(JSON.readTree("""
+          {"type":"rate_limit_event","rate_limit_info":{"status":"%s","utilization":0.999,"resetsAt":1900000000}}
+          """.formatted(status)));
+    }
+    assertThat(sink.items()).map(i -> ((RunItem.Usage) i).status()).containsExactly(new RunItem.Limit(false, null),
+        new RunItem.Limit(true, 1_900_000_000L), new RunItem.Limit(false, null));
+  }
+
+  @Test
+  void onlyTheMainAssistantsTypedErrorIdentifiesALimitedTurn() {
+    ClaudeFrames frames = new ClaudeFrames(sink, JSON);
+    JsonNode failed = JSON.readTree("""
+        {"type":"result","subtype":"error_during_execution","is_error":true,"result":"Token limit reached"}
+        """);
+    frames.frame(JSON.readTree("""
+        {"type":"assistant","error":"rate_limit","parent_tool_use_id":"toolu_worker"}
+        """));
+    assertThat(frames.result(failed, false).stopReason()).isEqualTo("error");
+    frames.frame(JSON.readTree("""
+        {"type":"assistant","error":"rate_limit","parent_tool_use_id":null}
+        """));
+    assertThat(frames.result(failed, false).stopReason()).isEqualTo("usage_limit");
+    assertThat(frames.result(failed, false).stopReason()).isEqualTo("error");
+  }
+
+  @Test
   void permissionsAreAnsweredOnceWithTheOptionsOfferedAndNeverWidened() throws Exception {
     sink.permission = a -> a.paths().contains("a.txt") ? PermissionDecision.allow("allow")
         : PermissionDecision.deny("deny", "nope");

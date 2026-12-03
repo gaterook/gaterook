@@ -91,6 +91,28 @@ class ItemWriterTest {
   }
 
   @Test
+  void aFreshAgentCanReuseProviderItemIdsWhileResumeStillRecognizesItsOwnHistory() {
+    when(repository.existsById(any())).thenAnswer(a -> rows.containsKey(a.getArgument(0)));
+    writer.write(new RunItem.AgentText("turn-1", "Original agent.", true));
+    writer.write(new RunItem.AgentText("1@turn-1", "Provider-supplied id.", true));
+    writer.flush();
+    ItemWriter switched = new ItemWriter("dr_1", writer.seq(), repository, mock(PlatformTransactionManager.class),
+        Masker.standard(), Clock.systemUTC(), 1);
+    assertThat(switched.has("turn-1")).isFalse();
+    switched.write(new RunItem.AgentText("turn-1", "New agent.", true));
+    switched.put("user-123-1", "user", JsonNodeFactory.instance.objectNode().put("text", "Continue."), true);
+    switched.flush();
+    assertThat(stored("turn-1").path("text").asString()).isEqualTo("Original agent.");
+    assertThat(stored(switched.agentId("turn-1")).path("text").asString()).isEqualTo("New agent.");
+    assertThat(rows).hasSize(4);
+
+    ItemWriter resumed = new ItemWriter("dr_1", switched.seq(), repository, mock(PlatformTransactionManager.class),
+        Masker.standard(), Clock.systemUTC(), 1);
+    assertThat(resumed.has("turn-1")).isTrue();
+    assertThat(resumed.has("user-123-1")).isTrue();
+  }
+
+  @Test
   void itemsAnotherWriterOfTheRunStoredMeanwhileComeBeforeThisOnes() {
     // The run's last start stored its last items as it ended, after this writer read the run's last number.
     when(repository.maxSeq("dr_1")).thenReturn(12L);
@@ -100,6 +122,21 @@ class ItemWriterTest {
 
     assertThat(rows.get(new DevelopmentRunItemEntity.Key("dr_1", "msg_3:0")).getSeq()).isEqualTo(13);
     assertThat(writer.seq()).isEqualTo(13);
+  }
+
+  @Test
+  void anAccountLimitUpdateReplacesItsEarlierStatusAndResetTime() {
+    writer.write(new RunItem.Usage("rate-limit", null, null, null, "100% used",
+        new RunItem.Limit(true, 1_900_000_000L)));
+    writer.flush();
+    assertThat(stored("rate-limit").path("limitReached").asBoolean()).isTrue();
+    assertThat(stored("rate-limit").path("limitScope").asString()).isEqualTo("account");
+    assertThat(stored("rate-limit").path("limitResetsAt").asLong()).isEqualTo(1_900_000_000L);
+
+    writer.write(new RunItem.Usage("rate-limit", null, null, null, "10% used", new RunItem.Limit(false, null)));
+    writer.flush();
+    assertThat(stored("rate-limit").get("limitReached").asBoolean()).isFalse();
+    assertThat(stored("rate-limit").has("limitResetsAt")).isFalse();
   }
 
   @Test

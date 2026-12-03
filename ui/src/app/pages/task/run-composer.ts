@@ -63,8 +63,9 @@ export class GwRunComposer {
   readonly confirmBypass = input<() => Promise<boolean>>(() => Promise.resolve(false));
   readonly sent = output<void>();
 
-  protected readonly text = signal('');
-  protected readonly added = signal<readonly Added[]>([]);
+  private readonly recipient = computed(() => `${this.run().id}/${this.run().agentGeneration ?? 0}`);
+  protected readonly text = linkedSignal({ source: this.recipient, computation: () => '' });
+  protected readonly added = linkedSignal({ source: this.recipient, computation: (): readonly Added[] => [] });
   protected readonly sending = signal(false);
   protected readonly model = linkedSignal(() => this.run().model ?? '');
   protected readonly effort = linkedSignal(() => this.run().effort ?? '');
@@ -74,7 +75,7 @@ export class GwRunComposer {
   protected readonly efforts = EFFORTS;
   protected readonly catalog = accountModels(() => this.run().accountId);
   private readonly modelChanges = linkedSignal({
-    source: () => this.run().id,
+    source: this.recipient,
     computation: (): { id: string; version: number }[] => [],
   });
   protected readonly recentModelIds = computed(() => [
@@ -127,11 +128,13 @@ export class GwRunComposer {
     if (this.blocked()) return;
     this.sending.set(true);
     const run = this.run();
+    const recipient = this.recipient();
     const question = this.question();
     const added = this.added();
     try {
       if (question) {
         await this.api.answer(run.id, question, text);
+        if (this.recipient() !== recipient) return;
         this.toasts.show({
           title: 'Answer sent',
           body: `${this.agent()} goes on with your answer.`,
@@ -141,7 +144,9 @@ export class GwRunComposer {
           run.id,
           text,
           added.map((a) => a.token),
+          run.agentGeneration ?? 0,
         );
+        if (this.recipient() !== recipient) return;
         this.toasts.show({
           title: 'Message sent',
           body: this.review()
@@ -162,9 +167,10 @@ export class GwRunComposer {
   }
 
   protected async addFiles(): Promise<void> {
+    const recipient = this.recipient();
     try {
       const files = await this.desktop.chooseAgentFiles();
-      if (files) this.add(files.map((f) => ({ ...f, folder: false })));
+      if (files && this.recipient() === recipient) this.add(files.map((f) => ({ ...f, folder: false })));
     } catch (e) {
       this.toasts.show({
         tone: 'danger',
@@ -175,9 +181,10 @@ export class GwRunComposer {
   }
 
   protected async addFolder(): Promise<void> {
+    const recipient = this.recipient();
     try {
       const folder = await this.desktop.chooseAgentFolder();
-      if (folder) this.add([{ ...folder, folder: true }]);
+      if (folder && this.recipient() === recipient) this.add([{ ...folder, folder: true }]);
     } catch (e) {
       this.toasts.show({
         tone: 'danger',
@@ -199,7 +206,8 @@ export class GwRunComposer {
 
   /** A new model, effort or mode: the run changes at once; the picker goes back when the core refuses. */
   protected async change(field: 'model' | 'effort' | 'mode', value: string): Promise<void> {
-    const runId = this.run().id;
+    const run = this.run();
+    const recipient = this.recipient();
     const slot = field === 'model' ? this.model : field === 'effort' ? this.effort : this.mode;
     const was = slot();
     if (value === was) return;
@@ -207,20 +215,22 @@ export class GwRunComposer {
     // The menu already shows the pick: render it now, so putting a refused one back reaches the screen.
     this.cdr.detectChanges();
     // Bypass permissions never asks, outside the worktree too: only on the person's word.
-    if (field === 'mode' && value === 'bypass' && !(await this.confirmBypass()())) {
-      if (slot() === value) slot.set(was);
+    if (field === 'mode' && value === 'bypass' &&
+        (!(await this.confirmBypass()()) || this.recipient() !== recipient)) {
+      if (this.recipient() === recipient && slot() === value) slot.set(was);
       return;
     }
     try {
       const changed = await this.api.configureRun(
-        runId,
+        run.id,
         field === 'model'
           ? { model: value }
           : field === 'effort'
             ? { effort: value }
             : { mode: value as RunMode },
+        run.agentGeneration ?? 0,
       );
-      if (field === 'model' && this.run().id === runId) {
+      if (field === 'model' && this.recipient() === recipient) {
         // The core's versions keep successful changes in order even if replies arrive out of order.
         this.modelChanges.update(changes =>
           [{ id: value, version: changed.version }, ...changes]
@@ -230,7 +240,7 @@ export class GwRunComposer {
       }
     } catch (e) {
       // A newer pick stays.
-      if (this.run().id === runId && slot() === value) slot.set(was);
+      if (this.recipient() === recipient && slot() === value) slot.set(was);
       const p = problem(e, 'The change wasn’t made');
       this.toasts.show({ tone: 'danger', title: p.title, body: p.detail });
     }

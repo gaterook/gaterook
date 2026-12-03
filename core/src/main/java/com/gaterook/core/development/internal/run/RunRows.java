@@ -78,9 +78,10 @@ public final class RunRows {
     return readTx.execute(s -> items.maxSeq(id));
   }
 
-  /** The run's last item of {@code kind} in the conversation. */
+  /** The current agent's latest item of this kind. Earlier agents' plans and summaries stay in the transcript. */
   public Optional<DevelopmentRunItemEntity> lastItem(String id, String kind) {
-    return readTx.execute(s -> items.findFirstByRunIdAndKindOrderByPositionDesc(id, kind));
+    return readTx.execute(s -> items.findFirstByRunIdAndKindInOrderByPositionDesc(id, List.of(kind, "agent-switch"))
+        .filter(item -> kind.equals(item.getKind())));
   }
 
   /** The first {@link #PAGE} item changes after {@code after}, in the order they were written. */
@@ -137,6 +138,28 @@ public final class RunRows {
     });
   }
 
+  /** Records the selected agent and its place in the chat together with the new run credentials. */
+  public DevelopmentRunEntity restart(String id, String tokenIds, String agent, String accountId) {
+    return update(id, row -> {
+      long seq = items.maxSeq(id);
+      if (agent != null) {
+        ObjectNode change = JSON.createObjectNode().put("type", "agent-switch").put("fromAgent", row.getAgent())
+            .put("fromAccountId", row.getAccountId()).put("agent", agent).put("accountId", accountId)
+            .put("done", true);
+        row.switchAgent(agent, accountId);
+        seq++;
+        items.save(new DevelopmentRunItemEntity(id, "switch@" + row.getAgentGeneration(), seq, "agent-switch",
+            JSON.writeValueAsString(change), true, clock.instant()));
+      }
+      row.setLastSeq(seq);
+      row.setTokenIds(tokenIds);
+      row.setState(ActiveRun.STARTING);
+      row.setWaiting(null);
+      row.setError(null);
+      row.setEndedAt(null);
+    });
+  }
+
   /** Whether the row's MAC holds; a row that fails is reported once per check. */
   public boolean verified(DevelopmentRunEntity row) {
     boolean ok = mac.verify(TABLE, row.getId(), row.getVersion(), fields(row), row.getMac());
@@ -185,6 +208,11 @@ public final class RunRows {
       f.put("repositories", r.getRepositories());
     }
     f.put("sessionId", r.getSessionId());
+    // Preserve the MAC representation of rows created before agent switching.
+    if (r.getAgentGeneration() != 0 || r.needsContext()) {
+      f.put("agentGeneration", r.getAgentGeneration());
+      f.put("needsContext", r.needsContext());
+    }
     f.put("endpoints", r.getEndpoints());
     f.put("tokenIds", r.getTokenIds());
     f.put("prUrl", r.getPrUrl());

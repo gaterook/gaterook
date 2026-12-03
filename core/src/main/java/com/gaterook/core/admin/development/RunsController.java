@@ -133,8 +133,8 @@ class RunsController {
   /** {@code {text, attachments?: [{token}]}}: tokens of the desktop app's agent-file and agent-folder choices. */
   @PostMapping("/api/development/runs/{id}/messages")
   RunService.Sent message(@PathVariable String id, @RequestBody JsonNode body) {
-    JsonNode b = StrictBody.object(body, Set.of("text", "attachments"));
-    return runs.message(id, StrictBody.text(b, "text"), attachments(b));
+    JsonNode b = StrictBody.object(body, Set.of("text", "attachments", "agentGeneration"));
+    return runs.message(id, StrictBody.text(b, "text"), attachments(b), agentGeneration(b));
   }
 
   /** {@code {itemId, text}}: the answer to the agent's question {@code itemId}. */
@@ -154,9 +154,9 @@ class RunsController {
   /** {@code {mode?, model?, effort?, confirm?}}: an absent field stays; a blank model or effort is the default. */
   @PatchMapping("/api/development/runs/{id}")
   RunService.RunView configure(@PathVariable String id, @RequestBody JsonNode body) {
-    JsonNode b = StrictBody.object(body, Set.of("mode", "model", "effort", "confirm"));
+    JsonNode b = StrictBody.object(body, Set.of("mode", "model", "effort", "confirm", "agentGeneration"));
     return runs.configure(id, optional(b, "mode"), optional(b, "model"), optional(b, "effort"),
-        optional(b, "confirm"));
+        optional(b, "confirm"), agentGeneration(b));
   }
 
   @PostMapping("/api/development/runs/{id}/interrupt")
@@ -172,6 +172,13 @@ class RunsController {
   @PostMapping("/api/development/runs/{id}/resume")
   RunService.RunView resume(@PathVariable String id) {
     return runs.resume(id);
+  }
+
+  @PostMapping("/api/development/runs/{id}/switch-agent")
+  RunService.RunView switchAgent(@PathVariable String id, @RequestBody JsonNode body) {
+    JsonNode b = StrictBody.object(body, Set.of("agent", "accountId", "fromAgent", "fromAccountId", "version"));
+    return runs.switchAgent(id, StrictBody.text(b, "agent"), StrictBody.text(b, "accountId"),
+        StrictBody.text(b, "fromAgent"), StrictBody.text(b, "fromAccountId"), StrictBody.number(b, "version"));
   }
 
   /** Reads, in the background, what was said in the run's conversation in another app while the run isn't running. */
@@ -276,6 +283,11 @@ class RunsController {
       i++;
     }
     return out;
+  }
+
+  /** Clients predating switching address the original agent only. */
+  private static long agentGeneration(JsonNode body) {
+    return body.has("agentGeneration") ? StrictBody.number(body, "agentGeneration") : 0;
   }
 
   /** A text field that may be absent or null. */

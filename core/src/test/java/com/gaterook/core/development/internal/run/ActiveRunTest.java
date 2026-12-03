@@ -18,6 +18,7 @@ import com.gaterook.core.development.internal.session.SessionSink.PermissionAsk;
 import com.gaterook.core.development.internal.session.SessionSink.PermissionDecision;
 import com.gaterook.core.development.internal.session.SessionSink.PermissionOption;
 import com.gaterook.core.development.internal.session.SessionSink.PermissionOption.Kind;
+import com.gaterook.core.development.internal.session.SessionSink.TurnEnd;
 import com.gaterook.core.platform.Masker;
 import com.gaterook.core.platform.ProblemException;
 import java.nio.file.Path;
@@ -76,6 +77,21 @@ class ActiveRunTest {
 
   private JsonNode stored(String itemId) {
     return JSON.readTree(rows.get(new DevelopmentRunItemEntity.Key("dr_1", itemId)).getPayload());
+  }
+
+  @Test
+  void anExplicitTokenStopMarksTheRunWhileErrorTextDoesNot() {
+    run.turnEnded(new TurnEnd("error", "The test output says token limit reached.", null));
+    assertThat(rows.values()).noneMatch(r -> r.getKind().equals("usage"));
+
+    run.turnEnded(new TurnEnd("max_tokens", null, null));
+    assertThat(rows.values()).filteredOn(r -> r.getKind().equals("usage")).singleElement()
+        .satisfies(r -> {
+          JsonNode usage = stored(r.getItemId());
+          assertThat(usage.path("limitReached").asBoolean()).isTrue();
+          assertThat(usage.path("limitScope").asString()).isEqualTo("turn");
+        });
+    assertThat(run.state()).isEqualTo(ActiveRun.IDLE);
   }
 
   @Test

@@ -1,15 +1,16 @@
 @for (e of shown(); track e.id) {
+  @let name = e.author?.agent ?? agent();
   @switch (e.kind) {
     @case ('start') {
       <li class="gw-timeline__item">
         <span class="gw-timeline__marker gw-timeline__marker--brand"><svg lucideIcon="play" class="gw-icon gw-icon--sm"></svg></span>
         <div class="gw-timeline__content">
           <p class="gw-timeline__title">You started the run</p>
-          <p class="gw-timeline__meta">{{ agent() }}@if (account()) { · {{ account() }}}, here in GateRook, from {{ run().key }} {{ where() }}</p>
+          <p class="gw-timeline__meta">{{ name }}@if (e.author?.account ?? account(); as accountName) { · {{ accountName }}}, here in GateRook, from {{ run().key }} {{ where() }}</p>
           <div>
-            <button class="gw-btn gw-btn--link gw-btn--sm" type="button" gwToggle aria-controls="tk-prompt">What {{ agent() }} got <svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg></button>
+            <button class="gw-btn gw-btn--link gw-btn--sm" type="button" gwToggle aria-controls="tk-prompt">What {{ name }} got <svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg></button>
           </div>
-          <gw-code-block [attr.id]="'tk-prompt'" hidden wrap lang="First message" [filename]="'From ' + run().key + ' and the ' + tracker() + ' template in Ticket systems'" [text]="e.text" [copyLabel]="'the first message to ' + agent()" [regionLabel]="'First message to ' + agent()" />
+          <gw-code-block [attr.id]="'tk-prompt'" hidden wrap lang="First message" [filename]="'From ' + run().key + ' and the ' + tracker() + ' template in Ticket systems'" [text]="e.text" [copyLabel]="'the first message to ' + name" [regionLabel]="'First message to ' + name" />
         </div>
         <time class="gw-timeline__time" [attr.datetime]="time.iso(e.at)" [attr.title]="time.absolute(e.at)">{{ time.clock(e.at) }}</time>
       </li>
@@ -35,7 +36,7 @@
       <li class="gw-timeline__item">
         <span class="gw-timeline__marker"><svg lucideIcon="bot" class="gw-icon gw-icon--sm"></svg></span>
         <div class="gw-timeline__content">
-          <p class="gw-timeline__title">{{ agent() }}</p>
+          <p class="gw-timeline__title">{{ name }}</p>
           <gw-chat-markdown [text]="e.text" [run]="run()" />
         </div>
         <time class="gw-timeline__time" [attr.datetime]="time.iso(e.at)" [attr.title]="time.absolute(e.at)">{{ time.clock(e.at) }}</time>
@@ -126,8 +127,8 @@
             @if (e.paths.length) {
               <p class="gw-timeline__meta">@for (f of e.paths; track f) {<span class="gw-mono">{{ f }}</span>@if (!$last) {, }}</p>
             }
-            <p class="gw-timeline__meta">{{ agent() }} can't go on until you decide.</p>
-            <div class="gw-btn-group" role="group" [attr.aria-label]="'Your decision on the request of ' + agent()">
+            <p class="gw-timeline__meta">{{ name }} can't go on until you decide.</p>
+            <div class="gw-btn-group" role="group" [attr.aria-label]="'Your decision on the request of ' + name">
               @for (o of e.options; track o.id) {
                 <button class="gw-btn gw-btn--sm" type="button" [attr.aria-disabled]="busy() ? 'true' : null" [attr.aria-busy]="busy() === e.itemId ? 'true' : null" (click)="decide(e.itemId, o)">{{ o.label }}</button>
               }
@@ -170,13 +171,13 @@
         <li class="gw-timeline__item" aria-current="step" [attr.id]="e.id === waiting() ? 'tk-waiting' : null" tabindex="-1">
           <span class="gw-timeline__marker gw-timeline__marker--warning"><svg lucideIcon="message-circle-question" class="gw-icon gw-icon--sm"></svg></span>
           <div class="gw-timeline__content gw-stack gw-stack--sm">
-            <p class="gw-timeline__title">{{ agent() }} asks you</p>
+            <p class="gw-timeline__title">{{ name }} asks you</p>
             <div class="gw-alert gw-alert--warning">
               <div class="gw-alert__content">
                 <div class="gw-stack gw-stack--sm">
                   <gw-chat-markdown [text]="e.text" [run]="run()" />
                   @if (e.choices.length) {
-                    <ul class="gw-stack gw-stack--sm" role="list" [attr.aria-label]="'Suggested answers from ' + agent()">
+                    <ul class="gw-stack gw-stack--sm" role="list" [attr.aria-label]="'Suggested answers from ' + name">
                       @for (c of e.choices; track c) {
                         @let choice = choiceOf(c);
                         <li class="gw-card gw-card--interactive" [class.gw-card--muted]="busy()">
@@ -199,7 +200,7 @@
         <li class="gw-timeline__item">
           <span class="gw-timeline__marker" [class.gw-timeline__marker--success]="e.state === 'answered'"><svg lucideIcon="message-circle-question" class="gw-icon gw-icon--sm"></svg></span>
           <div class="gw-timeline__content">
-            <p class="gw-timeline__title">{{ agent() }} asked you</p>
+            <p class="gw-timeline__title">{{ name }} asked you</p>
             <gw-chat-markdown [text]="e.text" [run]="run()" />
             @if (e.state === 'answered') {
               <p class="gw-timeline__meta">Your answer</p>
@@ -211,6 +212,13 @@
           <time class="gw-timeline__time" [attr.datetime]="time.iso(e.at)" [attr.title]="time.absolute(e.at)">{{ time.clock(e.at) }}</time>
         </li>
       }
+    }
+    @case ('agent-switch') {
+      <li class="gw-timeline__item">
+        <span class="gw-timeline__marker gw-timeline__marker--info"><svg lucideIcon="replace" class="gw-icon gw-icon--sm"></svg></span>
+        <div class="gw-timeline__content"><p class="gw-timeline__title">{{ e.text }}</p></div>
+        <time class="gw-timeline__time" [attr.datetime]="time.iso(e.at)" [attr.title]="time.absolute(e.at)">{{ time.clock(e.at) }}</time>
+      </li>
     }
     @case ('notice') {
       <li class="gw-timeline__item">
@@ -231,7 +239,7 @@
       <li class="gw-timeline__item">
         <span class="gw-timeline__marker gw-timeline__marker--success"><svg lucideIcon="circle-check" class="gw-icon gw-icon--sm"></svg></span>
         <div class="gw-timeline__content">
-          <p class="gw-timeline__title">{{ agent() }} finished</p>
+          <p class="gw-timeline__title">{{ name }} finished</p>
           <p class="gw-timeline__meta">Its summary is in the review above</p>
         </div>
         <time class="gw-timeline__time" [attr.datetime]="time.iso(e.at)" [attr.title]="time.absolute(e.at)">{{ time.clock(e.at) }}</time>

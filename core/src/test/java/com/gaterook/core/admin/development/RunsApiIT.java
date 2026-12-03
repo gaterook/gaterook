@@ -5,10 +5,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.gaterook.core.admin.AdminMvc;
 import com.gaterook.core.development.RunService;
 import com.gaterook.core.development.TrackerServer;
+import com.gaterook.core.development.internal.agents.AgentAccounts;
 import com.gaterook.core.development.internal.git.TestRepos;
 import com.gaterook.core.development.internal.persistence.DevelopmentRunItemEntity;
 import com.gaterook.core.development.internal.persistence.DevelopmentRunItemRepository;
 import com.gaterook.core.development.internal.run.RunRows;
+import com.gaterook.core.development.internal.session.FakeAgent;
 import com.gaterook.core.development.internal.session.FakeClaude;
 import com.gaterook.core.endpoints.EndpointService;
 import com.gaterook.core.platform.EventBus;
@@ -145,13 +147,12 @@ class RunsApiIT {
   }
 
   /**
-   * Starts a core on {@code home} with the fake Claude Code as the program of runs, no Codex whatever this computer
-   * has, and the fake GitHub CLI: no test reaches a real agent or GitHub.
+   * Starts a core on {@code home} using only test programs for Claude Code, Codex and the GitHub CLI.
    */
   private static void open(Path home) {
     core = TestCore.reopen(home, "--gateway.development.user-home=" + userHome,
         "--gateway.development.test-program.claude-code=" + claude,
-        "--gateway.development.test-program.codex=" + base.resolve("bin/no-codex"),
+        "--gateway.development.test-program.codex=" + base.resolve("bin/codex"),
         "--gateway.development.test-program.gh=" + gh);
     api = new AdminMvc(core.context(), core.bean(LocalListener.class).port());
     if (connection == null) {
@@ -180,6 +181,12 @@ class RunsApiIT {
 
   private static JsonNode run(String id) {
     return api.ok("/api/development/runs/" + id);
+  }
+
+  private static String switchTo(JsonNode reviewed, String agent, String accountId) {
+    return JSON.createObjectNode().put("agent", agent).put("accountId", accountId)
+        .put("fromAgent", reviewed.get("agent").asString()).put("fromAccountId", reviewed.get("accountId").asString())
+        .put("version", reviewed.get("version").asLong()).toString();
   }
 
   private static JsonNode awaitRun(String id, Predicate<JsonNode> condition, String what) {
@@ -1111,6 +1118,8 @@ class RunsApiIT {
     api.expect(409, HttpMethod.POST, "/api/development/runs/" + tampered + "/stop", null);
     // Nothing acts on it: no resume, no discard that would delete what its row names, no folder to open.
     api.expect(409, HttpMethod.POST, "/api/development/runs/" + tampered + "/resume", null);
+    api.expect(409, HttpMethod.POST, "/api/development/runs/" + tampered + "/switch-agent",
+        "{\"agent\":\"codex\",\"accountId\":\"next\",\"fromAgent\":\"claude-code\",\"fromAccountId\":\"old\",\"version\":0}");
     api.expect(409, HttpMethod.POST, "/api/development/runs/" + tampered + "/discard", "{\"confirm\":\"x\"}");
     api.expect(409, HttpMethod.GET, "/api/development/runs/" + tampered + "/handoff/plan", null);
     api.expect(404, HttpMethod.GET, "/internal/development-runs/" + tampered + "/worktree", null);
@@ -1345,6 +1354,116 @@ class RunsApiIT {
   }
 
   // ── How many runs at once, resume ───────────────────────────────────────────────────────────────────────────
+
+  @Test
+  void aSwitchStartsTheSelectedProviderInTheSameWorktreeAndRetiresThePreviousGrants() throws Exception {
+    String id = start("write progress.txt half done\ntodo\nsay previous conversation", "edit",
+        ",\"model\":\"sonnet\",\"effort\":\"high\",\"endpoints\":[\"default\"]").at("/run/id").asString();
+    JsonNode reviewed = awaitRun(id, RunsApiIT::idle, "Claude Code to finish");
+    String account = core.bean(AgentAccounts.class).list("codex").getFirst().id();
+    String url = "/api/development/runs/" + id;
+    String change = switchTo(reviewed, "codex", account);
+    String oldEndpoint = token(id, "default");
+    String oldTickets = token(id, "gaterook_tickets");
+    String endpointUrl = mcpUrl(id, "default");
+    String ticketsUrl = mcpUrl(id, "gaterook_tickets");
+    assertThat(api.sendUnsigned(HttpMethod.POST, url + "/switch-agent", change).status()).isEqualTo(401);
+    api.expect(422, HttpMethod.POST, url + "/switch-agent", change);
+    assertThat(initialize(endpointUrl, oldEndpoint)).isEqualTo(200);
+    assertThat(run(id).get("agent").asString()).isEqualTo("claude-code");
+
+    Path script = base.resolve("codex-switch.json");
+    Path transcript = base.resolve("codex-switch.jsonl");
+    Files.writeString(script, """
+        [{"expect":"initialize"},{"reply":"initialize","result":{}},
+         {"expect":"thread/start"},{"reply":"thread/start","result":{"thread":{"id":"new-thread"}}},
+         {"expect":"turn/start"},{"reply":"turn/start","result":{"turn":{"id":"new-turn"}}},
+         {"send":{"method":"turn/completed","params":{"turn":{"id":"new-turn","status":"failed","items":[],
+          "error":{"message":"This account has reached its limit.","codexErrorInfo":"usageLimitExceeded"}}}}}]
+        """);
+    Path program = base.resolve("bin/codex");
+    Files.writeString(program, "#!/bin/sh\nexec \"" + Path.of(System.getProperty("java.home"), "bin", "java")
+        + "\" -cp \"" + System.getProperty("java.class.path") + "\" " + FakeAgent.class.getName()
+        + " \"" + script + "\" \"" + transcript + "\"\n");
+    Files.setPosixFilePermissions(program, PosixFilePermissions.fromString("rwx------"));
+    try {
+      api.expect(422, HttpMethod.POST, url + "/switch-agent", switchTo(reviewed, "codex",
+          reviewed.get("accountId").asString()));
+      api.expect(200, HttpMethod.POST, url + "/switch-agent", change);
+      JsonNode switched = awaitRun(id, RunsApiIT::idle, "Codex to open the new thread");
+      assertThat(switched.get("agent").asString()).isEqualTo("codex");
+      assertThat(switched.get("accountId").asString()).isEqualTo(account);
+      for (String field : List.of("worktree", "branch", "mode", "endpoints")) {
+        assertThat(switched.get(field)).as(field).isEqualTo(reviewed.get(field));
+      }
+      assertThat(Path.of(switched.get("worktree").asString()).resolve("progress.txt")).hasContent("half done");
+      assertThat(switched.get("model").isNull()).isTrue();
+      assertThat(switched.get("effort").isNull()).isTrue();
+      assertThat(reviewed.get("plan").isNull()).isFalse();
+      assertThat(switched.get("plan").isNull()).isTrue();
+      assertThat(plan(id).get("summary").isNull()).isTrue();
+      assertThat(items(id, "agent-switch")).singleElement().satisfies(item -> {
+        assertThat(item.at("/payload/fromAgent").asString()).isEqualTo("claude-code");
+        assertThat(item.at("/payload/agent").asString()).isEqualTo("codex");
+      });
+      api.expect(409, HttpMethod.POST, url + "/switch-agent", change);
+      assertThat(initialize(endpointUrl, oldEndpoint)).isEqualTo(401);
+      assertThat(initialize(ticketsUrl, oldTickets)).isEqualTo(401);
+      List<JsonNode> setup = lines(transcript);
+      assertThat(setup.stream().map(frame -> frame.path("method").asString()))
+          .contains("thread/start").doesNotContain("thread/resume", "turn/start");
+      String bearer = setup.stream().filter(frame -> "thread/start".equals(frame.path("method").asString()))
+          .findFirst().orElseThrow().at("/params/config/mcp_servers.default/http_headers/Authorization").asString();
+      assertThat(initialize(endpointUrl, bearer.substring("Bearer ".length()))).isEqualTo(200);
+
+      Path note = Files.writeString(base.resolve("handover.txt"), "Rounding examples.");
+      String grant = core.bean(FileGrants.class).grant(note, FileGrants.Purpose.AGENT_FILE);
+      String message = attach("Finish the rounding tests.", grant);
+      api.expect(409, HttpMethod.POST, url + "/messages", message);
+      var nextMessage = JSON.readTree(message).deepCopy().asObject();
+      api.expect(409, HttpMethod.POST, url + "/messages", nextMessage.put("agentGeneration", 0).toString());
+      api.expect(200, HttpMethod.POST, url + "/messages",
+          nextMessage.put("agentGeneration", switched.get("agentGeneration").asLong()).toString());
+      awaitRun(id, RunsApiIT::idle, "Codex to finish its first turn");
+      assertThat(items(id, "usage")).anyMatch(i -> i.at("/payload/limitReached").asBoolean(false));
+      assertThat(text(id)).contains("previous conversation");
+      JsonNode next = lines(transcript).stream().filter(f -> "turn/start".equals(f.path("method").asString()))
+          .findFirst().orElseThrow();
+      assertThat(next.at("/params/input/0/text").asString()).contains("PAY-311", "Finish the rounding tests.")
+          .doesNotContain("previous conversation");
+    } finally {
+      Files.delete(program);
+    }
+  }
+
+  @Test
+  void switchingAccountsChecksTheReviewedVersionAndStartsANewConversation() throws Exception {
+    String id = start("say first account", "edit", "").at("/run/id").asString();
+    JsonNode idle = awaitRun(id, RunsApiIT::idle, "the first account to finish");
+    RunRows rows = core.bean(RunRows.class);
+    String originalSession = rows.get(id).getSessionId();
+    JsonNode second = api.expect(201, HttpMethod.POST, "/api/development/agents/claude-code/accounts",
+        "{\"name\":\"Second account\"}");
+    String account = second.get("id").asString();
+    String url = "/api/development/runs/" + id;
+    String stale = switchTo(idle, "claude-code", account);
+    api.expect(200, HttpMethod.POST, url + "/stop", null);
+    api.expect(409, HttpMethod.POST, url + "/switch-agent", stale);
+    api.expect(200, HttpMethod.POST, url + "/switch-agent", switchTo(run(id), "claude-code", account));
+    JsonNode switched = awaitRun(id, RunsApiIT::idle, "the second account to open");
+    assertThat(switched.get("accountId").asString()).isEqualTo(account);
+    assertThat(rows.get(id).getSessionId()).isNotBlank().isNotEqualTo(originalSession);
+    api.expect(200, HttpMethod.POST, url + "/stop", null);
+    api.expect(200, HttpMethod.POST, url + "/resume", null);
+    awaitRun(id, RunsApiIT::idle, "the second account to resume");
+    api.expect(200, HttpMethod.POST, url + "/messages", "{\"text\":\"say second account\",\"agentGeneration\":1}");
+    awaitItem(id, "text", t -> "second account".equals(t.at("/payload/text").asString()));
+    assertThat(text(id)).contains("first account", "second account");
+    JsonNode delivered = lines(runDir(id + "-1").resolve("stdin.jsonl")).stream()
+        .filter(f -> "user".equals(f.path("type").asString())).findFirst().orElseThrow();
+    assertThat(delivered.at("/message/content").toString()).contains("PAY-311", "say second account")
+        .doesNotContain("say first account");
+  }
 
   @Test
   void anAccountRunsAsManyAtOnceAsTheSettingSaysAtStartAndAtResume() throws Exception {

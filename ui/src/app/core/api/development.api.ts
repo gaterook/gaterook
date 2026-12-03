@@ -456,6 +456,8 @@ export interface Run {
   readonly folderDisplay: string | null;
   readonly agent: string;
   readonly accountId: string;
+  /** Increases when a different agent or account takes over the run. Older cores omit the initial zero. */
+  readonly agentGeneration?: number;
   readonly state:
     | 'starting'
     | 'working'
@@ -970,9 +972,9 @@ export class DevelopmentApi {
   }
 
   /** The person's next message, with the grants of the files and folders added to it. */
-  sendMessage(id: string, text: string, attachments: readonly string[] = []): Promise<RunSent> {
+  sendMessage(id: string, text: string, attachments: readonly string[] = [], agentGeneration = 0): Promise<RunSent> {
     return this.api.post(ApiClient.path`/api/development/runs/${id}/messages`, {
-      text,
+      text, agentGeneration,
       ...(attachments.length ? { attachments: attachments.map((token) => ({ token })) } : {}),
     });
   }
@@ -993,9 +995,10 @@ export class DevelopmentApi {
   configureRun(
     id: string,
     change: { readonly mode?: RunMode; readonly model?: string; readonly effort?: string },
+    agentGeneration = 0,
   ): Promise<Run> {
     return this.api.patch(ApiClient.path`/api/development/runs/${id}`, {
-      ...change,
+      ...change, agentGeneration,
       ...(change.mode === 'bypass' ? { confirm: CONFIRM_BYPASS } : {}),
     });
   }
@@ -1010,6 +1013,12 @@ export class DevelopmentApi {
 
   resumeRun(id: string): Promise<Run> {
     return this.api.post(ApiClient.path`/api/development/runs/${id}/resume`);
+  }
+
+  switchAgent(run: Pick<Run, 'id' | 'agent' | 'accountId' | 'version'>, agent: string, accountId: string): Promise<Run> {
+    return this.api.post(ApiClient.path`/api/development/runs/${run.id}/switch-agent`, {
+      fromAgent: run.agent, fromAccountId: run.accountId, version: run.version, agent, accountId,
+    });
   }
 
   /** Reads, in the background, what was said in the conversation of a run that isn't running in another app. */

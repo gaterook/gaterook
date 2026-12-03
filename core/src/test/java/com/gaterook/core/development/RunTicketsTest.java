@@ -2,6 +2,7 @@ package com.gaterook.core.development;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
@@ -58,7 +59,9 @@ class RunTicketsTest {
   void cancellationWithdrawsOnlyThisGrantsWaitingCommentAndPreventsLaterApproval() throws Exception {
     when(clock.instant()).thenReturn(start);
     PermissionBroker broker = new PermissionBroker(Mode.ASK, null);
-    ActiveRun asking = spy(new ActiveRun("asking", mock(ItemWriter.class), broker, mock(ActiveRun.Host.class)));
+    ItemWriter items = mock(ItemWriter.class);
+    when(items.agentId(anyString())).thenCallRealMethod();
+    ActiveRun asking = spy(new ActiveRun("asking", items, broker, mock(ActiveRun.Host.class)));
     when(asking.nextId("ticket-comment")).thenReturn("first", "second");
     var row = mock(DevelopmentRunEntity.class);
     when(rows.get("asking")).thenReturn(row);

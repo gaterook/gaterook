@@ -89,8 +89,9 @@ public interface SessionSink {
   /**
    * The end of a turn.
    *
-   * @param stopReason {@code end_turn}, {@code cancelled}, {@code max_tokens}, {@code refusal} or {@code error}
-   * @param error      what went wrong, for {@code error}; else {@code null}
+   * @param stopReason {@code end_turn}, {@code cancelled}, {@code max_tokens}, {@code usage_limit}, {@code refusal}
+   *                   or {@code error}
+   * @param error      the provider's explanation of a failure, if any
    * @param usage      the turn's usage when the agent reports it, else {@code null}
    */
   record TurnEnd(String stopReason, String error, RunItem.Usage usage) {}

@@ -46,10 +46,10 @@ public class DevelopmentRunEntity {
   @Column(name = "folder", length = 1024, nullable = false, updatable = false)
   private String folder;
 
-  @Column(name = "agent", length = 32, nullable = false, updatable = false)
+  @Column(name = "agent", length = 32, nullable = false)
   private String agent;
 
-  @Column(name = "account_id", length = 40, updatable = false)
+  @Column(name = "account_id", length = 40)
   private String accountId;
 
   @Column(name = "state", length = 16, nullable = false)
@@ -84,6 +84,13 @@ public class DevelopmentRunEntity {
   /** The agent's own conversation id, for a resume. */
   @Column(name = "session_id", length = 128)
   private String sessionId;
+
+  /** Zero for the original agent conversation. Each switch starts a new item namespace. */
+  @Column(name = "agent_generation", nullable = false)
+  private long agentGeneration;
+
+  @Column(name = "needs_context", nullable = false)
+  private boolean needsContext;
 
   /** JSON array of the endpoint ids the agent may use. */
   @Lob
@@ -263,6 +270,28 @@ public class DevelopmentRunEntity {
 
   public void setRepositories(String repositories) {
     this.repositories = repositories;
+  }
+
+  public void switchAgent(String agent, String accountId) {
+    this.agent = Objects.requireNonNull(agent);
+    this.accountId = Objects.requireNonNull(accountId);
+    this.sessionId = null;
+    this.model = null;
+    this.effort = null;
+    this.agentGeneration++;
+    this.needsContext = true;
+  }
+
+  public long getAgentGeneration() {
+    return agentGeneration;
+  }
+
+  public boolean needsContext() {
+    return needsContext;
+  }
+
+  public void contextSent() {
+    needsContext = false;
   }
 
   public String getSessionId() {

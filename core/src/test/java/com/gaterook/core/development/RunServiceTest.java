@@ -114,6 +114,27 @@ class RunServiceTest {
     assertThat(RunService.imageType(Files.write(dir.resolve("f"), new byte[0]))).isNull();
   }
 
+  @Test
+  @org.junit.jupiter.api.condition.DisabledOnOs(org.junit.jupiter.api.condition.OS.WINDOWS)
+  void switchedPrivateFoldersRejectLinkedAncestorsAndLeavesBeforeChangingPermissions() throws Exception {
+    Path home = Files.createDirectory(dir.resolve("home"));
+    Path agents = Files.createDirectory(home.resolve("agents"));
+    Path other = Files.createDirectory(dir.resolve("other")).toRealPath();
+    var permissions = java.nio.file.attribute.PosixFilePermissions.fromString("rwxr-xr-x");
+    Files.setPosixFilePermissions(other, permissions);
+
+    Path parent = Files.createSymbolicLink(agents.resolve("runs"), other);
+    assertThatThrownBy(() -> RunService.privateParent(home, "runs", true)).isInstanceOf(java.io.IOException.class);
+    assertThatThrownBy(() -> RunService.privateParent(home, "runs", false)).isInstanceOf(java.io.IOException.class);
+    assertThat(Files.getPosixFilePermissions(other)).isEqualTo(permissions);
+    Files.delete(parent);
+
+    Path safeParent = RunService.privateParent(home, "runs", true);
+    Path leaf = Files.createSymbolicLink(safeParent.resolve("dr_1-1"), other);
+    assertThatThrownBy(() -> RunService.checkedPrivateDirectory(leaf, true)).isInstanceOf(java.io.IOException.class);
+    assertThat(Files.getPosixFilePermissions(other)).isEqualTo(permissions);
+  }
+
   /** The database's only writer, as SQLite has it: one transaction at a time, given up after a short wait. */
   private static final class OneWriter implements PlatformTransactionManager {
 

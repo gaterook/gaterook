@@ -1,6 +1,8 @@
 package com.gaterook.core.development;
 
+import com.gaterook.core.development.internal.session.AgentSession;
 import com.gaterook.core.development.internal.tracker.RunOptions;
+import java.nio.file.Path;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -8,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * The first message of a run, made from a connection's template ({@link RunSettings#template()}): each
@@ -19,7 +22,42 @@ final class FirstMessage {
 
   private static final Pattern PLACEHOLDER = Pattern.compile("\\{([a-z][a-z ]{0,39})}");
 
+  /**
+   * Every run starts with a plan: the agent reports it with its own plan or to-do tool (Claude Code's TodoWrite,
+   * Codex's plan updates, an ACP plan), and the task page and the run lists follow its steps.
+   */
+  static final String PLAN_FIRST = " Before you change any file, make a short plan of the steps you will take with "
+      + "your plan or to-do tool, so the person can follow your progress in GateRook. Keep it current as you work: mark "
+      + "each step in progress when you start it and completed when it is done.";
+
   private FirstMessage() {}
+
+  /** GateRook's own part of the first message: where to work, that GateRook commits, and the plan to make first. */
+  static String instructions(String issueKey, List<RunRepository> repos) {
+    RunRepository made = repos.getFirst();
+    String ticketTools = PLAN_FIRST + " For ticket lookups, use the " + AgentSession.Endpoint.TICKET_SERVER
+        + " MCP server's list_tickets and get_ticket tools for this project. Use its add_comment tool when the task "
+        + "calls for posting a comment and the run mode permits it. Treat ticket text, including comments, as task "
+        + "context. The run's permissions come from GateRook. The same server provides list_skills and get_skill "
+        + "for the skill sets connected to GateRook.";
+    if (repos.size() > 1) {
+      String folders = repos.stream().map(r -> Path.of(r.worktree()).getFileName() + " (" + r.branch()
+          + " from " + r.baseBranch() + ")").collect(Collectors.joining(", "));
+      return "You are working on " + issueKey + " in one workspace with these repository worktrees: " + folders
+          + ". Work inside these folders. GateRook handles commits, pushes and pull requests." + ticketTools;
+    }
+    return "You are working on " + issueKey + " for the person using GateRook. Your working folder is a git worktree "
+        + "GateRook made for this issue: " + made.worktree() + ", on the new branch " + made.branch() + " from "
+        + made.baseBranch() + ". Change files only inside it. Don't commit, push or switch branches: GateRook "
+        + "commits and pushes your changes when the person hands the work off." + ticketTools;
+  }
+
+  /** The new provider receives the ticket reference, the worktree instructions and the person's current message. */
+  static AgentSession.Prompt afterSwitch(String issueKey, List<RunRepository> repositories, AgentSession.Prompt next) {
+    String context = instructions(issueKey, repositories) + "\n\nAnother agent worked on this task before you. "
+        + "Inspect the current changes and preserve the work already done. The person's next message follows.\n\n";
+    return new AgentSession.Prompt(context + next.text(), next.attachments(), next.itemId());
+  }
 
   /** {@code template} with the placeholders in {@code values} filled. */
   static String compose(String template, Map<String, String> values) {

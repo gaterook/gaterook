@@ -14,6 +14,7 @@ import {
 import { DesktopBridge } from '../../core/desktop/desktop-bridge';
 import { EventStream } from '../../core/events/event-stream';
 import { CoreStore } from '../../core/stores/core.store';
+import { DevelopmentStore } from '../../core/stores/development.store';
 import { TimeService } from '../../core/time/time.service';
 import { AriaDisabledGuard } from '../../kit/aria-disabled';
 import { provideKitIcons } from '../../kit/icons';
@@ -114,6 +115,7 @@ beforeEach(() => {
     interruptRun: vi.fn().mockResolvedValue(run()),
     stopRun: vi.fn().mockResolvedValue(run({ state: 'stopped' })),
     resumeRun: vi.fn().mockResolvedValue(run()),
+    switchAgent: vi.fn(),
     catchUpRun: vi.fn().mockResolvedValue(undefined),
     discardRun: vi.fn().mockResolvedValue(run({ state: 'discarded' })),
     answer: vi.fn(),
@@ -197,6 +199,18 @@ async function open(url = '/tasks/task?connection=tc_1&key=PAY-311') {
 }
 
 describe('Task: the agent at work', () => {
+  it('shows a reported usage limit during an active turn without stopping or switching automatically', async () => {
+    api['runs'].mockResolvedValue([run()]);
+    api['runItems'].mockResolvedValue({ items: [item(1, 'usage', { limitReached: true, limitScope: 'turn' })], seq: 1, more: false });
+    const { text, button } = await open();
+    expect(text('#tk-usage-limit .gw-alert__title')).toContain('token limit for this turn');
+    expect(text('#tk-usage-limit .gw-alert__body')).toContain('Interrupt the active turn');
+    expect(button('Switch agent')!.getAttribute('aria-disabled')).toBe('true');
+    expect(api['switchAgent']).not.toHaveBeenCalled();
+    expect(api['interruptRun']).not.toHaveBeenCalled();
+    expect(api['stopRun']).not.toHaveBeenCalled();
+  });
+
   it('shows a question that waits: the stepper, the plan, the run and the answer box', async () => {
     const { el, text, button, click, kv, steps } = await open();
     expect(text('.gw-breadcrumb')).toBe('Tasks PAY-311');
@@ -642,6 +656,64 @@ describe('Task: review and hand-off', () => {
 });
 
 describe('Task: a run that ended', () => {
+  it('offers to switch after a reported limit and keeps the original conversation attributed to its author', async () => {
+    const source = run({ state: 'failed' });
+    const limited = [...ITEMS.slice(0, 6), item(8, 'usage', { limitReached: true, limitScope: 'account' })];
+    api['runs'].mockResolvedValue([source]);
+    api['runItems'].mockResolvedValue({ items: limited, seq: 8, more: false });
+    api['agents'].mockResolvedValue(AGENTS.map(a => a.id === 'codex'
+      ? { ...a, accounts: a.accounts.map(acc => ({ ...acc, signIn: 'signedIn' })) } : a));
+    const { el, click, button, text, settle, steps } = await open();
+    expect(text('#tk-usage-limit .gw-alert__title')).toBe('Claude Code reached its account usage limit');
+    await click(button('Choose another agent'));
+    const dialog = el.querySelector<HTMLDialogElement>('#tk-switch')!;
+    const choose = dialog.querySelector('select')!;
+    expect([...choose.options].map(o => o.value)).toEqual(['', 'ac_cc_1', 'ac_cx_1']);
+    expect(button('Switch agent', dialog)!.getAttribute('aria-disabled')).toBe('true');
+    await click(button('Cancel', dialog));
+    expect(api['switchAgent']).not.toHaveBeenCalled();
+    await click(button('Switch agent'));
+    const select = dialog.querySelector('select')!;
+    select.value = 'ac_cx_1';
+    select.dispatchEvent(new Event('change'));
+    await settle();
+    const target = run({ state: 'idle', agent: 'codex', accountId: 'ac_cx_1', version: 4, agentGeneration: 1 });
+    api['switchAgent'].mockImplementation(async () => {
+      api['runs'].mockResolvedValue([target]);
+      api['runItems'].mockResolvedValue({ seq: 9, more: false, items: [item(9, 'agent-switch', {
+        fromAgent: source.agent, fromAccountId: source.accountId, agent: target.agent, accountId: target.accountId,
+      })] });
+      return target;
+    });
+    await click(button('Switch agent', dialog));
+    expect(api['switchAgent']).toHaveBeenCalledExactlyOnceWith(source, 'codex', 'ac_cx_1');
+    expect(dialog.open).toBe(false);
+    expect(el.querySelector('#tk-usage-limit')).toBeNull();
+    expect(el.querySelector('form[aria-label="Message Codex"]')).not.toBeNull();
+    expect(steps()[1]).toEqual(['current', 'Codex is ready for your message']);
+    expect(text('.gw-timeline__meta')).toContain('Claude Code · Personal');
+    const titles = [...el.querySelectorAll('.gw-timeline__title')].map(t => t.textContent?.trim());
+    expect(titles).toContain('Claude Code');
+    expect(titles).toContain('You switched to Codex · Work.');
+  });
+
+  it('refuses a stale choice and exposes sign-in requirements in the account picker', async () => {
+    api['runs'].mockResolvedValue([run({ state: 'stopped' })]);
+    const { el, click, button, settle } = await open();
+    await click(button('Switch agent'));
+    const dialog = el.querySelector<HTMLDialogElement>('#tk-switch')!;
+    const choose = dialog.querySelector('select')!;
+    expect(choose.querySelector<HTMLOptionElement>('[value="ac_cx_1"]')!.disabled).toBe(true);
+    choose.value = 'ac_cc_1';
+    choose.dispatchEvent(new Event('change'));
+    await settle();
+    api['runs'].mockResolvedValue([run({ state: 'stopped', version: 4, mode: 'bypass' })]);
+    await TestBed.inject(DevelopmentStore).refreshRuns();
+    await settle();
+    expect(button('Switch agent', dialog)!.getAttribute('aria-disabled')).toBe('true');
+    await click(button('Switch agent', dialog));
+    expect(api['switchAgent']).not.toHaveBeenCalled();
+  });
   it('a stopped run continues, and keeps its conversation', async () => {
     api['runs'].mockResolvedValue([run({ state: 'stopped', endedAt: '2026-10-22T12:20:00Z' })]);
     const { el, text, button, click, kv, lastToast } = await open();

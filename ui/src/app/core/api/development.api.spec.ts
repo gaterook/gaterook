@@ -224,32 +224,36 @@ describe('DevelopmentApi', () => {
     ]);
 
     await api.sendMessage('run_1', 'Use 3 retries');
-    await api.sendMessage('run_1', 'See the log', ['gr_1', 'gr_2']);
+    await api.sendMessage('run_1', 'See the log', ['gr_1', 'gr_2'], 2);
     await api.answer('run_1', 'it_7', '3 times');
     await api.decide('run_1', 'it/8', 'allow_once');
     await api.interruptRun('run_1');
     await api.stopRun('run_1');
     await api.resumeRun('run_1');
+    await api.switchAgent({ id: 'run/1', agent: 'claude-code', accountId: 'a1', version: 4 }, 'codex', 'b2');
     await api.discardRun('run_1', 'gaterook/pay-311');
     expect(http.post.mock.calls).toEqual([
-      ['/api/development/runs/run_1/messages', { text: 'Use 3 retries' }],
+      ['/api/development/runs/run_1/messages', { text: 'Use 3 retries', agentGeneration: 0 }],
       [
         '/api/development/runs/run_1/messages',
-        { text: 'See the log', attachments: [{ token: 'gr_1' }, { token: 'gr_2' }] },
+        { text: 'See the log', agentGeneration: 2, attachments: [{ token: 'gr_1' }, { token: 'gr_2' }] },
       ],
       ['/api/development/runs/run_1/answers', { itemId: 'it_7', text: '3 times' }],
       ['/api/development/runs/run_1/permissions/it%2F8', { optionId: 'allow_once' }],
       ['/api/development/runs/run_1/interrupt'],
       ['/api/development/runs/run_1/stop'],
       ['/api/development/runs/run_1/resume'],
+      ['/api/development/runs/run%2F1/switch-agent', {
+        fromAgent: 'claude-code', fromAccountId: 'a1', version: 4, agent: 'codex', accountId: 'b2',
+      }],
       ['/api/development/runs/run_1/discard', { confirm: 'gaterook/pay-311' }],
     ]);
 
     await api.configureRun('run_1', { model: 'opus', effort: 'high' });
-    await api.configureRun('run_1', { mode: 'bypass' });
+    await api.configureRun('run_1', { mode: 'bypass' }, 2);
     expect(http.patch.mock.calls).toEqual([
-      ['/api/development/runs/run_1', { model: 'opus', effort: 'high' }],
-      ['/api/development/runs/run_1', { mode: 'bypass', confirm: 'bypass-permissions' }],
+      ['/api/development/runs/run_1', { model: 'opus', effort: 'high', agentGeneration: 0 }],
+      ['/api/development/runs/run_1', { mode: 'bypass', agentGeneration: 2, confirm: 'bypass-permissions' }],
     ]);
   });
 
