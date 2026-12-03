@@ -325,14 +325,12 @@
       </li>
     }
     @case ('finished') {
-      <li class="gw-timeline__item" id="tk-review">
+      <li class="gw-timeline__item agent-message" id="tk-review">
         <span class="gw-timeline__marker gw-timeline__marker--success"><svg lucideIcon="circle-check" class="gw-icon gw-icon--sm"></svg></span>
         <div class="gw-timeline__content">
-          <h3 class="gw-timeline__title" id="tk-review-t" tabindex="-1">Summary</h3>
+          <h3 class="gw-timeline__title message-author" id="tk-review-t" tabindex="-1">Summary</h3>
           @if (e.summary) {
-            <p class="gw-timeline__meta">{{ name }} · Unverified
-              <button class="gw-btn gw-btn--ghost gw-btn--sm gw-btn--icon" type="button" [gwCopy]="e.summary" [attr.aria-label]="'Copy the message of ' + name" title="Copy summary"><span class="gw-btn__copy"><svg lucideIcon="copy" class="gw-icon gw-icon--sm"></svg></span><span class="gw-btn__copied"><svg lucideIcon="check" class="gw-icon gw-icon--sm"></svg></span></button>
-            </p>
+            <p class="gw-timeline__meta">{{ name }} · Unverified</p>
             <gw-chat-markdown [text]="e.summary" [run]="run()" />
           } @else if (summaryState() === 'loading') {
             <p class="gw-timeline__meta" role="status">Loading the final reply…</p>
@@ -342,7 +340,13 @@
             <p class="gw-timeline__meta">The final reply couldn’t load.</p>
           }
         </div>
-        <time class="gw-timeline__time" [attr.datetime]="time.iso(e.at)" [attr.title]="time.absolute(e.at)">{{ time.clock(e.at) }}</time>
+        @if (e.summary) {
+          <div class="message-controls">
+            <ng-container [ngTemplateOutlet]="messageControls" [ngTemplateOutletContext]="{ at: e.at, text: e.summary, label: 'Copy the message of ' + name }" />
+          </div>
+        } @else {
+          <time class="gw-timeline__time" [attr.datetime]="time.iso(e.at)" [attr.title]="time.absolute(e.at)">{{ time.clock(e.at) }}</time>
+        }
       </li>
     }
   }
