@@ -1,0 +1,62 @@
+<ng-container *ngTemplateOutlet="nodes; context: { $implicit: tokens(), depth: 0 }"></ng-container>
+<ng-template #nodes let-items let-depth="depth">
+  @for (t of items; track $index) {
+    @if (depth >= 32) {
+      {{ t.raw }}
+    } @else {
+      @let children = { $implicit: t.tokens, depth: depth + 1 };
+      @switch (t.type) {
+        @case ('paragraph') {<p><ng-container *ngTemplateOutlet="nodes; context: children"></ng-container></p>}
+        @case ('heading') {<div role="heading" [attr.aria-level]="t.depth + 2" class="gw-text-h3"><ng-container *ngTemplateOutlet="nodes; context: children"></ng-container></div>}
+        @case ('strong') {<strong><ng-container *ngTemplateOutlet="nodes; context: children"></ng-container></strong>}
+        @case ('em') {<em><ng-container *ngTemplateOutlet="nodes; context: children"></ng-container></em>}
+        @case ('del') {<del><ng-container *ngTemplateOutlet="nodes; context: children"></ng-container></del>}
+        @case ('blockquote') {<blockquote><ng-container *ngTemplateOutlet="nodes; context: children"></ng-container></blockquote>}
+        @case ('list') {
+          @let list = { $implicit: t.items, depth: depth + 1 };
+          @if (t.ordered) {
+            <ol [attr.start]="t.start"><ng-container *ngTemplateOutlet="nodes; context: list"></ng-container></ol>
+          } @else {
+            <ul><ng-container *ngTemplateOutlet="nodes; context: list"></ng-container></ul>
+          }
+        }
+        @case ('list_item') {<li><ng-container *ngTemplateOutlet="nodes; context: children"></ng-container></li>}
+        @case ('checkbox') {<input type="checkbox" disabled [checked]="t.checked" aria-label="Task completed">}
+        @case ('code') {<gw-code-block wrap [lang]="t.lang || ''" [text]="t.text" regionLabel="Code in message" />}
+        @case ('image') {{{ t.text || t.raw }}}
+        @case ('codespan') {<code class="gw-code">{{ t.text }}</code>}
+        @case ('br') {<br>}
+        @case ('hr') {<hr>}
+        @case ('link') {
+          @if (link(t.href); as target) {
+            @if ('approval' in target) {
+              <a class="gw-link" [routerLink]="['/approvals', target.approval]"><ng-container *ngTemplateOutlet="nodes; context: children"></ng-container></a>
+            } @else {
+              <a class="gw-link" [href]="target.page.href" [title]="target.page.href" target="_blank" rel="noopener noreferrer" (click)="openPage($event, target.page)"><ng-container *ngTemplateOutlet="nodes; context: children"></ng-container></a>
+            }
+          } @else {
+            {{ t.raw }}
+          }
+        }
+        @case ('table') {
+          <div class="gw-table-wrap" role="region" tabindex="0" aria-label="Table in message">
+            <table class="gw-table"><thead><tr>@for (c of t.header; track $index) {
+              <th scope="col"><ng-container *ngTemplateOutlet="nodes; context: { $implicit: c.tokens, depth: depth + 1 }"></ng-container></th>
+            }</tr></thead><tbody>@for (row of t.rows; track $index) {
+              <tr>@for (c of row; track $index) {
+                <td><ng-container *ngTemplateOutlet="nodes; context: { $implicit: c.tokens, depth: depth + 1 }"></ng-container></td>
+              }</tr>
+            }</tbody></table>
+          </div>
+        }
+        @case ('text') {
+          @if (t.tokens) {<ng-container *ngTemplateOutlet="nodes; context: children"></ng-container>} @else {{{ t.text }}}
+        }
+        @case ('escape') {{{ t.text }}}
+        @case ('space') {{{ t.raw }}}
+        @case ('def') {}
+        @default {{{ t.raw }}}
+      }
+    }
+  }
+</ng-template>

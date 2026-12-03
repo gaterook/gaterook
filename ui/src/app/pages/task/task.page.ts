@@ -44,6 +44,7 @@ import { GwRunComposer } from './run-composer';
 import { GwRunDiff } from './run-diff';
 import { GwRunHandOff } from './run-hand-off';
 import { GwRunStart, pictureSrc } from './run-start';
+import { GwChatMarkdown } from './chat-markdown';
 import { GwRunTimeline } from './run-timeline';
 import {
   MODES,
@@ -91,6 +92,7 @@ const CHANGES = new Set(['edit', 'delete', 'move']);
     GwToggle,
     GwClientMark,
     GwRunTimeline,
+    GwChatMarkdown,
     GwRunComposer,
     GwRunStart,
     GwRunHandOff,
@@ -245,7 +247,6 @@ export class TaskPage {
   protected readonly planned = computed(() => planOf(this.items()));
   protected readonly checks = computed(() => checksOf(this.entries()));
   protected readonly summary = computed(() => summaryOf(this.entries()));
-  protected readonly summaryParagraphs = computed(() => paragraphs(this.summary()));
   protected readonly files = computed(() => filesOf(this.diff()));
   /** "2 files, +34 −6". */
   protected readonly changesText = computed(() => {

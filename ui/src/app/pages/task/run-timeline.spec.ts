@@ -4,6 +4,8 @@ import { provideRouter } from '@angular/router';
 import { ApiError } from '../../core/api/api-error';
 import { ApprovalItem } from '../../core/api/approvals.api';
 import { DevelopmentApi } from '../../core/api/development.api';
+import { DesktopBridge } from '../../core/desktop/desktop-bridge';
+import { CoreStore } from '../../core/stores/core.store';
 import { TimeService } from '../../core/time/time.service';
 import { AriaDisabledGuard } from '../../kit/aria-disabled';
 import { provideKitIcons } from '../../kit/icons';
@@ -44,6 +46,7 @@ class Host {
 }
 
 let api: Record<string, ReturnType<typeof vi.fn>>;
+const desktop = { available: true, openTrackerLink: vi.fn(), openExternal: vi.fn() };
 
 beforeEach(() => {
   api = { answer: vi.fn().mockResolvedValue(run()), decide: vi.fn().mockResolvedValue(run()) };
@@ -51,6 +54,8 @@ beforeEach(() => {
     providers: [
       provideRouter([]),
       provideKitIcons(),
+      { provide: DesktopBridge, useValue: desktop },
+      { provide: CoreStore, useValue: { address: () => '127.0.0.1:7475' } },
       { provide: DevelopmentApi, useValue: api },
       {
         provide: TimeService,
@@ -92,7 +97,7 @@ async function render(setup: (h: Host) => void = () => undefined) {
 }
 
 describe('Conversation', () => {
-  it('shows what you sent and what the agent said and did, as plain text', async () => {
+  it('shows what you sent and what the agent said and did, and keeps raw HTML inert', async () => {
     const { el, titles, host, settle, squash } = await render();
     expect(titles()).toEqual([
       'You started the run',
@@ -120,6 +125,44 @@ describe('Conversation', () => {
     host.messagesOnly.set(true);
     await settle();
     expect(titles()).toEqual(['You started the run', 'Claude Code', 'Claude Code asks you']);
+  });
+
+  it('renders Markdown as a message streams, with links to this core and the tracker', async () => {
+    const id = 'ap_0123456789ab';
+    const at = '2026-10-22T12:00:00Z';
+    const text = 'Review **the following**.';
+    const { el, host, settle } = await render((h) => h.entries.set([{ id: 'one', at, kind: 'agent', text }]));
+    expect(el.querySelector('strong')?.textContent).toBe('the following');
+    host.entries.set([{ id: 'one', at, kind: 'agent', text: [
+      text, '', '## Checks', '', '1. Read `status`', '2. *Verify* the result', '',
+      '```sh', 'git status', '```', '',
+      `[Review](http://127.0.0.1:7475/approvals/${id})`,
+      '[Issue](https://acme.atlassian.net/browse/PAY-311)', '[Docs](https://modelcontextprotocol.io/docs)',
+    ].join('\n') }]);
+    await settle();
+    expect(el.querySelector('[role=heading]')?.textContent).toBe('Checks');
+    expect(el.querySelector('ol ol li code')?.textContent).toBe('status');
+    expect(el.querySelector('ol ol li em')?.textContent).toBe('Verify');
+    expect(el.querySelector('pre')?.textContent).toContain('git status');
+    const links = Array.from(el.querySelectorAll<HTMLAnchorElement>('a'));
+    expect(links.map((a) => a.textContent)).toEqual(['Review', 'Issue', 'Docs']);
+    expect(links[0].getAttribute('href')).toBe('/approvals/' + id);
+    links[1].click();
+    expect(desktop.openTrackerLink).toHaveBeenCalledWith('tc_1', links[1].href);
+    links[2].click();
+    expect(desktop.openExternal).toHaveBeenCalledWith(links[2].href);
+  });
+
+  it('keeps active markup, images, unsafe schemes and other local instances inert', async () => {
+    const text = [
+      '[Action](javascript:alert(1))', '[File](file:///tmp/x)', '[Auth](https://user:password@github.com)',
+      '[Wrong port](http://127.0.0.1:7465/approvals/ap_0123456789ab)', '[Private](/api/settings)',
+      '[Fake](//other.example/approvals/ap_0123456789ab)', '![pixel](https://other.example/pixel)',
+      '<script>bad()</script>',
+    ].join('\n\n');
+    const { el } = await render((h) => h.entries.set([{ id: 'one', at: '', kind: 'you', text, attachments: [] }]));
+    expect(el.querySelector('a,img,script')).toBeNull();
+    expect(el.textContent).toContain('<script>bad()</script>');
   });
 
   it('lists what went with your message, and ends with the calls that wait in Approvals', async () => {
@@ -182,6 +225,18 @@ describe('Conversation', () => {
       'sql_execute on orders-db environment dev',
     );
     expect(waiting.querySelector('time')!.textContent).toBe('12:28');
+  });
+
+  it('shows the ticket and literal comment before the person decides', async () => {
+    const requested = item(1, 'permission', {
+      kind: 'mcp', state: 'waiting', title: 'Add a comment to PAY-42', command: 'A **draft**',
+      options: [{ id: 'allow', kind: 'allow_once', label: 'Post comment' }],
+    });
+    const { el } = await render((h) => h.entries.set(conversation([requested], 'ask', null)));
+    const waiting = el.querySelector('#tk-waiting')!;
+    expect(waiting.querySelector('.gw-text-body')?.textContent).toBe('Add a comment to PAY-42');
+    expect(waiting.querySelector('pre')?.textContent).toBe('A **draft**');
+    expect(waiting.querySelector('button')?.textContent?.trim()).toBe('Post comment');
   });
 
   it('answers a question with one of its suggested answers', async () => {

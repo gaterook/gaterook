@@ -72,6 +72,11 @@ public interface IssueTracker {
 
   IssuePage search(Link link, String text, String cursor, IssueSort sort);
 
+  /** Search only the named project or repository, including when paging through an earlier search. */
+  default IssuePage searchScope(Link link, String scope, String text, String cursor) {
+    throw new TrackerException(TrackerException.Kind.INVALID, label() + " can't search a single project.");
+  }
+
   /**
    * Open issues nobody is assigned to, among those {@link #search} would list, matching {@code text} (may be blank),
    * newest change first; {@code cursor} is a sealed one of this list or {@code null}. A tracker that can't list them
@@ -90,6 +95,17 @@ public interface IssueTracker {
   }
 
   Issue get(Link link, String key);
+
+  /** Resolve a key for a run. An old key may now name an issue in a different project. */
+  default Issue currentIssue(Link link, String key) {
+    Issue issue = get(link, key);
+    String scope = scopeOf(key);
+    if (!link.connectionId().equals(issue.connectionId()) || scope == null || !scope.equalsIgnoreCase(issue.projectKey())
+        || !key.equalsIgnoreCase(issue.key())) {
+      throw new TrackerException(TrackerException.Kind.NOT_FOUND, "The issue no longer has that key in this project.");
+    }
+    return issue;
+  }
 
   /** Projects or repositories the account can see. */
   List<TrackerScope> scopes(Link link);
@@ -111,6 +127,11 @@ public interface IssueTracker {
   CreateResult create(Link link, CreateRequest request);
 
   void comment(Link link, String key, String markdown);
+
+  /** Add a run's comment only to the issue that currently has the authorized key. */
+  default void commentCurrent(Link link, String key, String markdown) {
+    comment(link, currentIssue(link, key).key(), markdown);
+  }
 
   /** What a finished run may do to the issue; the first {@link HandOffMove#preferred() preferred} one is the default. */
   List<HandOffMove> handOffMoves(Link link, String key);

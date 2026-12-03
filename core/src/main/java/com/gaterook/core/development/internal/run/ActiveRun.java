@@ -62,6 +62,7 @@ public final class ActiveRun implements SessionSink {
   private volatile String state = STARTING;
   private volatile String error;
   private volatile String endState;
+  private volatile boolean exited;
 
   public ActiveRun(String id, ItemWriter items, PermissionBroker broker, Host host) {
     this.id = id;
@@ -105,7 +106,7 @@ public final class ActiveRun implements SessionSink {
 
   /** Whether GateRook is ending the run (stopped by the person, or the core stops). */
   public boolean ending() {
-    return endState != null;
+    return endState != null || exited;
   }
 
   /** Moves the run to {@code state} and reports it. */
@@ -164,6 +165,7 @@ public final class ActiveRun implements SessionSink {
 
   @Override
   public PermissionDecision permission(PermissionAsk offered) {
+    long generation = broker.waitGeneration();
     // An "always" answer would change the agent's own rules: the page never sees one, and nothing picks one.
     PermissionAsk ask = new PermissionAsk(offered.itemId(), offered.kind(), offered.title(), offered.command(),
         offered.paths(), offered.options().stream().filter(o -> o.kind() == PermissionOption.Kind.ALLOW_ONCE
@@ -177,7 +179,7 @@ public final class ActiveRun implements SessionSink {
     ArrayNode options = fields.putArray("options");
     ask.options().forEach(o -> options.addObject().put("id", o.id()).put("label", o.label())
         .put("kind", o.kind().name().toLowerCase(Locale.ROOT)));
-    Optional<PermissionDecision> auto = endState != null ? Optional.of(PermissionDecision.deny(rejectOnce(ask),
+    Optional<PermissionDecision> auto = ending() ? Optional.of(PermissionDecision.deny(rejectOnce(ask),
         "The run is ending.")) : ask.options().isEmpty() ? Optional.of(PermissionDecision.deny(null, "GateRook "
             + "answers a request once, and this one offered no one-time answer.")) : broker.auto(ask);
     if (auto.isPresent()) {
@@ -194,9 +196,10 @@ public final class ActiveRun implements SessionSink {
       fields.put("reason", reason);
     }
     items.put(itemId, "permission", fields.put("state", "waiting"), false);
-    items.flush();
-    host.changed(this);
-    PermissionBroker.Answer answer = broker.await(itemId, ask);
+    PermissionBroker.Answer answer = broker.await(itemId, ask, generation, () -> {
+      items.flush();
+      host.changed(this);
+    });
     ObjectNode end = JsonNodeFactory.instance.objectNode().put("state", !answer.byPerson() ? "ended"
         : answer.decision().allowed() ? "allowed" : "denied").put("by", answer.byPerson() ? "person" : "run")
         .put("answer", answer.optionLabel());
@@ -263,6 +266,7 @@ public final class ActiveRun implements SessionSink {
 
   @Override
   public void exited(Integer exitCode, List<String> lastLines) {
+    exited = true;
     try {
       endWaits("The agent's program ended.");
       if (endState != null) {

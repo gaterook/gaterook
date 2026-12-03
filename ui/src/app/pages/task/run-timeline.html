@@ -19,7 +19,7 @@
         <span class="gw-timeline__marker gw-timeline__marker--brand"><svg lucideIcon="message-square" class="gw-icon gw-icon--sm"></svg></span>
         <div class="gw-timeline__content">
           <p class="gw-timeline__title">You</p>
-          <p class="gw-text-body">@for (l of lines(e.text); track $index) {@if (!$first) {<br>}{{ l }}}</p>
+          <gw-chat-markdown [text]="e.text" [run]="run()" />
           @if (e.attachments.length) {
             <ul class="gw-tag-list" aria-label="Added to your message">
               @for (a of e.attachments; track $index) {
@@ -36,7 +36,7 @@
         <span class="gw-timeline__marker"><svg lucideIcon="bot" class="gw-icon gw-icon--sm"></svg></span>
         <div class="gw-timeline__content">
           <p class="gw-timeline__title">{{ agent() }}</p>
-          <p class="gw-text-body">@for (l of lines(e.text); track $index) {@if (!$first) {<br>}{{ l }}}</p>
+          <gw-chat-markdown [text]="e.text" [run]="run()" />
         </div>
         <time class="gw-timeline__time" [attr.datetime]="time.iso(e.at)" [attr.title]="time.absolute(e.at)">{{ time.clock(e.at) }}</time>
       </li>
@@ -97,7 +97,12 @@
           <span class="gw-timeline__marker gw-timeline__marker--warning"><svg lucideIcon="hourglass" class="gw-icon gw-icon--sm"></svg></span>
           <div class="gw-timeline__content gw-stack gw-stack--sm">
             <p class="gw-timeline__title">{{ e.title }}</p>
-            @if (e.command) {
+            @if (e.mcpAction) {
+              <p class="gw-text-body">{{ e.mcpAction }}</p>
+            }
+            @if (e.mcpAction && e.command) {
+              <gw-code-block wrap [copy]="false" [text]="e.command" regionLabel="Requested action" />
+            } @else if (e.command) {
               <p class="gw-timeline__meta"><code class="gw-code">{{ e.command }}</code></p>
             }
             @if (e.paths.length) {
@@ -117,7 +122,12 @@
           <span class="gw-timeline__marker" [class.gw-timeline__marker--success]="e.state === 'allowed'" [class.gw-timeline__marker--danger]="e.state === 'denied'"><svg lucideIcon="hand" class="gw-icon gw-icon--sm"></svg></span>
           <div class="gw-timeline__content">
             <p class="gw-timeline__title">{{ e.title }}</p>
-            @if (e.command) {
+            @if (e.mcpAction) {
+              <p class="gw-text-body">{{ e.mcpAction }}</p>
+            }
+            @if (e.mcpAction && e.command) {
+              <gw-code-block wrap [copy]="false" [text]="e.command" regionLabel="Requested action" />
+            } @else if (e.command) {
               <p class="gw-timeline__meta"><code class="gw-code">{{ e.command }}</code></p>
             }
             @if (e.paths.length) {
@@ -143,7 +153,7 @@
           <span class="gw-timeline__marker gw-timeline__marker--warning"><svg lucideIcon="message-circle-question" class="gw-icon gw-icon--sm"></svg></span>
           <div class="gw-timeline__content gw-stack gw-stack--sm">
             <p class="gw-timeline__title">{{ agent() }} asks you</p>
-            <p class="gw-text-body">@for (l of lines(e.text); track $index) {@if (!$first) {<br>}{{ l }}}</p>
+            <gw-chat-markdown [text]="e.text" [run]="run()" />
             @if (e.choices.length) {
               <div class="gw-btn-group" role="group" [attr.aria-label]="'Suggested answers from ' + agent()">
                 @for (c of e.choices; track c) {
@@ -160,7 +170,7 @@
           <span class="gw-timeline__marker" [class.gw-timeline__marker--success]="e.state === 'answered'"><svg lucideIcon="message-circle-question" class="gw-icon gw-icon--sm"></svg></span>
           <div class="gw-timeline__content">
             <p class="gw-timeline__title">{{ agent() }} asked you</p>
-            <p class="gw-text-body">@for (l of lines(e.text); track $index) {@if (!$first) {<br>}{{ l }}}</p>
+            <gw-chat-markdown [text]="e.text" [run]="run()" />
             <p class="gw-timeline__meta">{{ e.state === 'answered' ? 'Your answer: ' + e.answer : 'Not answered' }}</p>
           </div>
           <time class="gw-timeline__time" [attr.datetime]="time.iso(e.at)" [attr.title]="time.absolute(e.at)">{{ time.clock(e.at) }}</time>

@@ -26,6 +26,7 @@ class WorktreesTest {
   @TempDir
   Path dir;
 
+  private static final String BRANCH = "gaterook/pay-311-a4k7";
   private Path project;
   private final Worktrees worktrees = new Worktrees(TestRepos.GIT);
 
@@ -36,14 +37,14 @@ class WorktreesTest {
 
   @Test
   void aWorktreeIsMadeUnderDotWorktreesOnItsOwnBranchFromTheLocalBaseWithoutOrigin() throws Exception {
-    Worktrees.Created c = worktrees.create(project, "main", "pay-311");
+    Worktrees.Created c = worktrees.create(project, "main", BRANCH);
 
-    assertThat(c.worktree()).isEqualTo(project.resolve(".worktrees/pay-311"));
-    assertThat(c.branch()).isEqualTo("gaterook/pay-311");
+    assertThat(c.worktree()).isEqualTo(project.resolve(".worktrees/pay-311-a4k7"));
+    assertThat(c.branch()).isEqualTo(BRANCH);
     assertThat(c.baseSha()).isEqualTo(head(project));
-    assertThat(git(c.worktree(), "symbolic-ref", "--short", "HEAD")).isEqualTo("gaterook/pay-311");
+    assertThat(git(c.worktree(), "symbolic-ref", "--short", "HEAD")).isEqualTo(BRANCH);
     assertThat(c.warnings()).singleElement().asString().contains("no origin");
-    assertThat(TestRepos.GIT.run(c.worktree(), "config", "branch.gaterook/pay-311.merge").ok())
+    assertThat(TestRepos.GIT.run(c.worktree(), "config", "branch." + BRANCH + ".merge").ok())
         .as("the run's branch tracks nothing").isFalse();
     assertThat(Files.readString(project.resolve(".git/info/exclude"))).contains(".worktrees/");
     assertThat(git(project, "status", "--porcelain")).as("the worktrees are not untracked files").isEmpty();
@@ -52,14 +53,21 @@ class WorktreesTest {
 
   @Test
   void takenNamesGetASuffixAndTheExcludeLineIsWrittenOnce() throws Exception {
-    git(project, "branch", "gaterook/pay-311-2");
-
-    Path first = worktrees.create(project, "main", "pay-311").worktree();
-    Worktrees.Created third = worktrees.create(project, "main", "pay-311");
-
-    assertThat(first.getFileName().toString()).isEqualTo("pay-311");
-    assertThat(third.worktree().getFileName().toString()).isEqualTo("pay-311-3");
-    assertThat(third.branch()).isEqualTo("gaterook/pay-311-3");
+    String proposal = Worktrees.suggestBranch("PAY-311");
+    String name = proposal.substring("gaterook/".length());
+    assertThat(name).matches("pay-311-[a-z0-9]{4}");
+    // A branch on its own and a folder on its own are both occupied.
+    git(project, "branch", proposal);
+    List<Folder> single = List.of(new Folder(project.toString(), "main"));
+    var afterBranch = RunWorkspace.create(worktrees, single, proposal).repositories().getFirst();
+    assertThat(afterBranch.branch()).matches("gaterook/pay-311-[a-z0-9]{4}").isNotEqualTo(proposal);
+    assertThat(afterBranch.branch()).isEqualTo("gaterook/" + Path.of(afterBranch.worktree()).getFileName());
+    git(project, "branch", "-d", proposal);
+    Path occupied = Files.createDirectory(project.resolve(".worktrees").resolve(name));
+    var afterFolder = RunWorkspace.create(worktrees, single, proposal).repositories().getFirst();
+    assertThat(afterFolder.branch()).matches("gaterook/pay-311-[a-z0-9]{4}").isNotIn(proposal, afterBranch.branch());
+    assertThat(afterFolder.branch()).isEqualTo("gaterook/" + Path.of(afterFolder.worktree()).getFileName());
+    assertThat(occupied).isEmptyDirectory();
     assertThat(Files.readString(project.resolve(".git/info/exclude")).split("\\.worktrees/", -1)).hasSize(2);
   }
 
@@ -73,14 +81,14 @@ class WorktreesTest {
     git(other, "push", "-q", "origin", "main");
     git(project, "remote", "add", "origin", origin.toString());
 
-    Worktrees.Created fetched = worktrees.create(project, "main", "web-7");
+    Worktrees.Created fetched = worktrees.create(project, "main", "gaterook/web-7-a4k7");
 
     assertThat(fetched.baseSha()).isEqualTo(head(other)).isNotEqualTo(head(project));
     assertThat(fetched.warnings()).isEmpty();
     assertThat(Files.exists(fetched.worktree().resolve("new.txt"))).isTrue();
 
     git(project, "remote", "set-url", "origin", dir.resolve("gone.git").toString());
-    Worktrees.Created local = worktrees.create(project, "main", "web-8");
+    Worktrees.Created local = worktrees.create(project, "main", "gaterook/web-8-a4k7");
     assertThat(local.baseSha()).isEqualTo(head(project));
     assertThat(local.warnings()).singleElement().asString().contains("could not fetch main");
   }
@@ -116,23 +124,37 @@ class WorktreesTest {
   @Test
   void aFailureInALaterRepositoryRemovesOnlyTheWorktreesAndBranchesCreatedByThisStart() throws Exception {
     Path frontend = init(project.resolveSibling("web"));
-    git(project, "branch", "gaterook/pay-311");
+    git(project, "branch", BRANCH);
 
     assertThatThrownBy(() -> RunWorkspace.create(worktrees, List.of(new Folder(project.toString(), "main"),
-        new Folder(frontend.toString(), "missing")), "pay-311")).isInstanceOf(GitException.class)
+        new Folder(frontend.toString(), "missing")), BRANCH)).isInstanceOf(GitException.class)
         .hasMessageContaining("no branch missing");
     try (var files = Files.list(project.resolve(Worktrees.FOLDER))) {
       assertThat(files).isEmpty();
     }
-    assertThat(TestRepos.GIT.run(project, "show-ref", "--verify", "refs/heads/gaterook/pay-311").ok()).isTrue();
-    assertThat(TestRepos.GIT.run(project, "show-ref", "--verify", "refs/heads/gaterook/pay-311-2").ok()).isFalse();
+    assertThat(git(project, "branch", "--list", "gaterook/*").strip()).isEqualTo(BRANCH);
+  }
+
+  @Test
+  void linkedCheckoutsOfOneRepositoryKeepTheTaskSuffixOnSeparateBranches() throws Exception {
+    Path linked = project.resolveSibling("linked");
+    git(project, "worktree", "add", "-b", "feature", linked.toString(), "main");
+    var created = RunWorkspace.create(worktrees, List.of(new Folder(project.toString(), "main"),
+        new Folder(linked.toString(), "feature")), BRANCH);
+    var members = created.repositories();
+    assertThat(members.getFirst().branch()).isEqualTo(BRANCH);
+    assertThat(members.getLast().branch()).isEqualTo("gaterook/pay-311-2-a4k7");
+    assertThat(git(Path.of(members.getLast().worktree()), "symbolic-ref", "--short", "HEAD"))
+        .isEqualTo(members.getLast().branch());
+    RunWorkspace.remove(worktrees, members, RunWorkspace.workingDirectory(members));
+    assertThat(git(linked, "symbolic-ref", "--short", "HEAD")).isEqualTo("feature");
   }
 
   @Test
   void aSwappedMemberOfASharedWorkspaceBlocksRemovalOfEveryMember() throws Exception {
     Path frontend = init(project.resolveSibling("web"));
     var created = RunWorkspace.create(worktrees, List.of(new Folder(project.toString(), "main"),
-        new Folder(frontend.toString(), "main")), "pay-312");
+        new Folder(frontend.toString(), "main")), Worktrees.suggestBranch("PAY-312"));
     var members = created.repositories();
     Path workspace = RunWorkspace.workingDirectory(members);
     Path first = Path.of(members.getFirst().worktree());
@@ -155,7 +177,7 @@ class WorktreesTest {
   void aMissingMemberLeavesAnySurvivingBranchUntouchedAndAFinishedDiscardCanBeRetried() throws Exception {
     Path frontend = init(project.resolveSibling("web"));
     var members = RunWorkspace.create(worktrees, List.of(new Folder(project.toString(), "main"),
-        new Folder(frontend.toString(), "main")), "pay-313").repositories();
+        new Folder(frontend.toString(), "main")), Worktrees.suggestBranch("PAY-313")).repositories();
     Path workspace = RunWorkspace.workingDirectory(members);
     var second = members.getLast();
     worktrees.removeIn(frontend, Path.of(second.worktree()), workspace);
@@ -170,14 +192,14 @@ class WorktreesTest {
 
   @Test
   void aMissingBaseBranchOrAnOptionLikeNameIsRefused() {
-    assertThatThrownBy(() -> worktrees.create(project, "release", "pay-1")).isInstanceOf(GitException.class)
+    assertThatThrownBy(() -> worktrees.create(project, "release", "gaterook/pay-1-a4k7")).isInstanceOf(GitException.class)
         .hasMessageContaining("no branch release");
     for (String bad : new String[] {"--upload-pack=x", "a..b", "-x", "a b", ".hidden", "x.lock", "a/", "a//b"}) {
       assertThat(Worktrees.validBranch(bad)).as(bad).isFalse();
-      assertThatThrownBy(() -> worktrees.create(project, bad, "pay-1")).isInstanceOf(GitException.class);
+      assertThatThrownBy(() -> worktrees.create(project, bad, "gaterook/pay-1-a4k7")).isInstanceOf(GitException.class);
     }
     assertThatThrownBy(() -> worktrees.create(project, "main", "../x")).isInstanceOf(GitException.class);
-    assertThat(Files.exists(project.resolve(".worktrees/pay-1"))).isFalse();
+    assertThat(Files.exists(project.resolve(".worktrees/pay-1-a4k7"))).isFalse();
   }
 
   @Test
@@ -185,7 +207,7 @@ class WorktreesTest {
     Path elsewhere = Files.createDirectory(dir.resolve("elsewhere"));
     Files.createSymbolicLink(project.resolve(".worktrees"), elsewhere);
 
-    assertThatThrownBy(() -> worktrees.create(project, "main", "pay-311")).isInstanceOf(GitException.class)
+    assertThatThrownBy(() -> worktrees.create(project, "main", BRANCH)).isInstanceOf(GitException.class)
         .hasMessageContaining("is a link");
     try (var listed = Files.list(elsewhere)) {
       assertThat(listed).isEmpty();
@@ -194,7 +216,7 @@ class WorktreesTest {
 
   @Test
   void aWorktreesLinkTheRepositoryTracksIsRefusedBeforeAndAfterTheWorktreeIsMade() throws Exception {
-    Worktrees.Created c = worktrees.create(project, "main", "pay-311");
+    Worktrees.Created c = worktrees.create(project, "main", BRANCH);
     worktrees.check(project, c.worktree(), c.branch());
     // A branch that tracks .worktrees as a link to a folder elsewhere, with a copy of the run's worktree there.
     Path elsewhere = Files.createDirectory(dir.resolve("elsewhere"));
@@ -206,16 +228,16 @@ class WorktreesTest {
 
     assertThatThrownBy(() -> worktrees.check(project, c.worktree(), c.branch())).isInstanceOf(GitException.class)
         .hasMessageContaining("no longer a folder in");
-    assertThatThrownBy(() -> worktrees.create(project, "main", "web-7")).isInstanceOf(GitException.class)
+    assertThatThrownBy(() -> worktrees.create(project, "main", "gaterook/web-7-a4k7")).isInstanceOf(GitException.class)
         .hasMessageContaining("is a link");
     assertThatThrownBy(() -> worktrees.remove(project, c.worktree())).isInstanceOf(GitException.class);
-    assertThat(elsewhere.resolve("real/pay-311")).isDirectory();
+    assertThat(elsewhere.resolve("real/pay-311-a4k7")).isDirectory();
   }
 
   @Test
   void aWorktreeAtAnotherPathThanTheRecordedOneIsRefused() throws Exception {
-    Worktrees.Created c = worktrees.create(project, "main", "pay-311");
-    Path renamed = c.worktree().resolveSibling("PAY-311");
+    Worktrees.Created c = worktrees.create(project, "main", BRANCH);
+    Path renamed = c.worktree().resolveSibling("PAY-311-A4K7");
     // On a file system that ignores case this is the same folder under another name.
     if (Files.exists(renamed)) {
       assertThatThrownBy(() -> worktrees.check(project, renamed, null)).isInstanceOf(GitException.class);
@@ -236,7 +258,7 @@ class WorktreesTest {
 
   @Test
   void removeTakesOnlyThisProjectsWorktreeUnderDotWorktrees() throws Exception {
-    Path wt = worktrees.create(project, "main", "pay-311").worktree();
+    Path wt = worktrees.create(project, "main", BRANCH).worktree();
     Files.writeString(wt.resolve("change.txt"), "unsaved work\n");
 
     // Paths that are not one of the project's worktrees.
@@ -248,7 +270,7 @@ class WorktreesTest {
 
     // A worktree of another repository moved under .worktrees.
     Path other = init(dir.resolve("other"));
-    Path foreign = worktrees.create(other, "main", "web-1").worktree();
+    Path foreign = worktrees.create(other, "main", "gaterook/web-1-a4k7").worktree();
     Path moved = project.resolve(".worktrees/web-1");
     Files.move(foreign, moved);
     assertThatThrownBy(() -> worktrees.remove(project, moved)).isInstanceOf(GitException.class)
@@ -272,7 +294,7 @@ class WorktreesTest {
 
   @Test
   void aDiscardDeletesOnlyARunsBranch() throws Exception {
-    Worktrees.Created c = worktrees.create(project, "main", "pay-311");
+    Worktrees.Created c = worktrees.create(project, "main", BRANCH);
     git(project, "branch", "feature");
 
     // Checked out in the run's worktree: git refuses until the worktree is gone.
@@ -291,7 +313,7 @@ class WorktreesTest {
 
   @Test
   void beforeAGitWriteTheWorktreeMustStillBeTheRunsOnItsBranch() throws Exception {
-    Worktrees.Created c = worktrees.create(project, "main", "pay-311");
+    Worktrees.Created c = worktrees.create(project, "main", BRANCH);
     Path wt = c.worktree();
     worktrees.check(project, wt, c.branch());
     worktrees.check(project, wt, null);
@@ -308,7 +330,7 @@ class WorktreesTest {
 
     // .git now names another repository's worktree record.
     Path other = init(dir.resolve("other"));
-    Path foreign = worktrees.create(other, "main", "web-1").worktree();
+    Path foreign = worktrees.create(other, "main", "gaterook/web-1-a4k7").worktree();
     String original = Files.readString(wt.resolve(".git"));
     Files.writeString(wt.resolve(".git"), Files.readString(foreign.resolve(".git")));
     assertThatThrownBy(() -> worktrees.check(project, wt, c.branch())).isInstanceOf(GitException.class)

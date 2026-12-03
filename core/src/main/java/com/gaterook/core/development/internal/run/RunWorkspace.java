@@ -10,34 +10,58 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import tools.jackson.databind.json.JsonMapper;
 
 /** A single worktree or a private directory containing only the signed worktrees of this run. */
 public final class RunWorkspace {
 
+  private static final int MAX_NAME_ATTEMPTS = 99;
   private static final JsonMapper JSON = JsonMapper.builder().build();
 
   public record Created(List<RunRepository> repositories, List<String> warnings) {}
 
   private RunWorkspace() {}
 
-  public static Created create(Worktrees git, List<Folder> folders, String slug) throws GitException {
+  /** Claim the preview's branch in every repository, retrying the whole set if one name is already taken. */
+  public static Created create(Worktrees git, List<Folder> folders, String proposedBranch) throws GitException {
+    String slug = Worktrees.issueSlug(proposedBranch);
+    for (int attempt = 0; attempt < MAX_NAME_ATTEMPTS; attempt++) {
+      String branch = attempt == 0 ? proposedBranch : Worktrees.suggestBranch(slug);
+      try {
+        return createAt(git, folders, branch);
+      } catch (Worktrees.NameTaken taken) {
+        // createAt removed only what this attempt had already made.
+      }
+    }
+    throw new GitException("GateRook could not find a free worktree name for " + slug + ".");
+  }
+
+  private static Created createAt(Worktrees git, List<Folder> folders, String branch) throws GitException {
     List<RunRepository> made = new ArrayList<>();
     List<String> warnings = new ArrayList<>();
+    Map<Path, Integer> occurrences = new HashMap<>();
     Path workspace = null;
     try {
       for (Folder folder : folders) {
         Path project = git.recordedProject(Path.of(folder.path()));
         if (folders.size() > 1 && workspace == null) {
-          workspace = git.workspace(project, slug);
+          workspace = git.workspace(project, branch);
         }
         Path name = project.getFileName();
         String member = (made.size() + 1) + "-" + Worktrees.slug(name == null ? "repository" : name.toString());
-        Worktrees.Created tree = workspace == null ? git.create(project, folder.baseBranch(), slug)
-            : git.createIn(project, folder.baseBranch(), slug, workspace, member);
+        Worktrees.Created tree;
+        if (workspace == null) {
+          tree = git.create(project, folder.baseBranch(), branch);
+        } else {
+          int occurrence = occurrences.merge(git.commonDir(project), 1, Integer::sum);
+          String memberBranch = occurrence == 1 ? branch : Worktrees.memberBranch(branch, occurrence);
+          tree = git.createIn(project, folder.baseBranch(), memberBranch, workspace, member);
+        }
         made.add(new RunRepository(folder.id(), folder.path(), tree.worktree().toString(), tree.branch(),
             tree.baseBranch(), tree.baseSha()));
         for (String warning : tree.warnings()) {
