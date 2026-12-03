@@ -28,6 +28,22 @@
               }
             </ul>
           }
+          @if (e.delivery) {
+            <div class="queued-actions">
+              <span class="gw-text-caption gw-fg-muted" [id]="'tk-queued-' + e.id">{{ e.delivery === 'sending' ? 'Sending…' : queueStatus() }}</span>
+              <button class="gw-btn gw-btn--sm" type="button"
+                [attr.aria-label]="'Send now: ' + e.text.slice(0, 100)"
+                [attr.aria-describedby]="'tk-queued-' + e.id"
+                [attr.aria-disabled]="e.delivery === 'sending' || run().state === 'starting' || queueAction() ? 'true' : null"
+                [attr.aria-busy]="e.delivery === 'sending' || queueAction() === e.id ? 'true' : null"
+                [attr.title]="run().state === 'working' ? 'Interrupt this turn and send the message' : null"
+                (click)="changeQueued(e.id, 'send')"><svg lucideIcon="send" class="gw-icon gw-icon--sm"></svg> Send now</button>
+              <button class="gw-btn gw-btn--ghost gw-btn--sm gw-btn--icon" type="button"
+                [attr.aria-label]="'Remove the waiting message: ' + e.text.slice(0, 100)"
+                [attr.aria-disabled]="e.delivery === 'sending' || queueAction() ? 'true' : null"
+                (click)="changeQueued(e.id, 'remove')"><svg lucideIcon="x" class="gw-icon"></svg></button>
+            </div>
+          }
         </div>
       </li>
     }

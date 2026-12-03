@@ -254,6 +254,23 @@ describe('the stepper', () => {
 });
 
 describe('the conversation', () => {
+  it('keeps a follow-up between the same tool calls before and after delivery', () => {
+    const history = [
+      item(1, 'user', { text: 'Review the changes' }),
+      item(2, 'tool', { kind: 'read', paths: ['first.txt'] }),
+      item(4, 'tool', { kind: 'read', paths: ['second.txt'] }),
+    ];
+    const message = { id: 'user-3', afterSeq: 2, at: item(3, 'user', {}).at, text: 'Check the tests too', attachments: [] };
+    const delivered = { ...item(5, 'user', { text: message.text, afterSeq: message.afterSeq, submittedAt: message.at }), itemId: message.id };
+    const before = conversation(history, 'edit', null, [], [message]);
+    const streamed = history.map(row => row.position === 2 ? { ...row, seq: 6, at: delivered.at } : row);
+    const after = conversation([...streamed, delivered], 'edit', null, [], [message]);
+    expect(before.map(e => e.kind)).toEqual(['start', 'read', 'you', 'read']);
+    expect(after.map(e => e.id)).toEqual(before.map(e => e.id));
+    expect(after[2].at).toBe(message.at);
+    expect(after[2]).toMatchObject({ kind: 'you', text: message.text, delivery: undefined });
+  });
+
   it('starts with the first message, groups reads and changes, and leaves the plan out', () => {
     const items = [
       item(1, 'user', { text: 'Work on PAY-311' }),

@@ -8,6 +8,7 @@ import {
   DevelopmentApi,
   HandOffPlan,
   HandedOff,
+  QueuedMessage,
   Run,
   RunDiff,
   RunFileDiff,
@@ -73,6 +74,13 @@ const ONE_FILE: RunDiff = {
   diff: RETRY_PATCH,
 };
 
+const waiting = (id: string, text: string): QueuedMessage => ({
+  id,
+  text,
+  attachments: [],
+  at: '2026-10-22T12:20:00Z',
+});
+
 const HANDED_OFF: HandedOff = {
   run: run({ key: 'ORD-482', branch: 'gaterook/ord-482', state: 'handed-off' }),
   handoff: {
@@ -125,6 +133,8 @@ beforeEach(() => {
     answer: vi.fn(),
     decide: vi.fn(),
     sendMessage: vi.fn(),
+    sendQueuedNow: vi.fn(),
+    removeQueued: vi.fn(),
     configureRun: vi.fn(),
   };
   desktop = {
@@ -212,6 +222,124 @@ async function open(url = '/tasks/task?connection=tc_1&key=PAY-311') {
 }
 
 describe('Task: the agent at work', () => {
+  it('shows a queued message in the conversation as soon as it is accepted and sends the selected message now', async () => {
+    const first = { ...waiting('queued-1', 'Check the logs'), afterSeq: 6, attachments: [{ kind: 'file', name: 'error.log' }] };
+    const second = { ...waiting('queued-2', 'Also add a test'), afterSeq: 21, at: '2026-10-22T12:29:00Z' };
+    api['runs'].mockResolvedValue([run({ queue: [first] })]);
+    const history = [...ITEMS.filter(i => i.kind !== 'question'), item(21, 'text', { text: 'The logs look good.' })];
+    api['runItems'].mockResolvedValue({ runId: 'run_1', items: history, seq: 21, more: false });
+    api['sendMessage'].mockResolvedValue({ run: run({ queue: [first, second] }), masked: 0, warnings: [], queued: true });
+    const { el, text, click, settle, lastToast } = await open();
+    const outgoing = () => [...el.querySelectorAll('ol[gwRunTimeline] > .gw-timeline__item--outgoing')];
+    const box = el.querySelector<HTMLTextAreaElement>('#tk-reply-text')!;
+    box.value = second.text;
+    box.dispatchEvent(new Event('input'));
+    await settle();
+    api['runs'].mockResolvedValue([run({ queue: [first, second] })]);
+    await click(el.querySelector('form[gwRunComposer] button[type="submit"]'));
+
+    expect(api['sendMessage']).toHaveBeenCalledWith('run_1', second.text, [], 0);
+    expect(box.value).toBe('');
+    expect(lastToast()).toBeUndefined();
+    expect(text('form[gwRunComposer]')).not.toContain(first.text);
+    expect(text('form[gwRunComposer]')).not.toContain(second.text);
+    expect(outgoing().map(row => text('gw-chat-markdown', row))).toEqual([first.text, second.text]);
+    const messages = [...el.querySelectorAll('ol[gwRunTimeline] gw-chat-markdown')].map(body => body.textContent?.trim());
+    expect(messages.slice(-3)).toEqual([first.text, 'The logs look good.', second.text]);
+    const row = outgoing()[1];
+    expect(text('.gw-tag__label', outgoing()[0])).toBe('error.log');
+    const send = row.querySelector('button[aria-label="Send now: Also add a test"]')!;
+    expect(row.querySelector('gw-chat-markdown')!.compareDocumentPosition(send) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    api['sendQueuedNow'].mockResolvedValue(run({ queue: [first] }));
+    api['runs'].mockResolvedValue([run({ queue: [first] })]);
+    api['runItems'].mockResolvedValue({
+      runId: 'run_1', items: [{ ...item(25, 'user', { text: second.text }), itemId: second.id }], seq: 25, more: false,
+    });
+    await click(send);
+    expect(api['sendQueuedNow']).toHaveBeenCalledWith('run_1', second.id);
+    const delivered = outgoing().filter(message => text('gw-chat-markdown', message) === second.text);
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0].querySelector('[aria-label^="Send now"]')).toBeNull();
+    expect(el.querySelector('ol[gwRunTimeline] [aria-label="Send now: Check the logs"]')).not.toBeNull();
+  });
+
+  it('shows one row per message when delivery reaches the transcript before the queue refresh', async () => {
+    const first = waiting('queued-1', 'Check again');
+    const second = waiting('queued-2', first.text);
+    api['runs'].mockResolvedValue([run({ queue: [first, second] })]);
+    api['runItems'].mockResolvedValueOnce({ runId: 'run_1', items: [ITEMS[0]], seq: 1, more: false });
+    const { el, emit, settle, click } = await open();
+    const outgoing = () => [...el.querySelectorAll('ol[gwRunTimeline] > .gw-timeline__item--outgoing')];
+    expect(outgoing()).toHaveLength(2);
+    api['runItems'].mockResolvedValue({
+      runId: 'run_1', items: [{ ...item(2, 'user', { text: first.text }), itemId: first.id }], seq: 2, more: false,
+    });
+    emit('development.run', { runId: 'run_1', state: 'working', waiting: null, seq: 2 });
+    await settle();
+    expect(outgoing()).toHaveLength(2);
+    const pending = el.querySelectorAll('ol[gwRunTimeline] [aria-label="Send now: Check again"]');
+    expect(pending).toHaveLength(1);
+    api['sendQueuedNow'].mockResolvedValue(run({ queue: [] }));
+    await click(pending[0]);
+    expect(api['sendQueuedNow']).toHaveBeenCalledWith('run_1', second.id);
+  });
+
+  it('shows the complete waiting message when opening a run whose list preview was truncated', async () => {
+    const message = waiting('queued-1', 'Review this change. '.repeat(110) + 'Start with the tests.');
+    const preview = { ...message, text: message.text.slice(0, 2000), truncated: true, sending: true };
+    api['runs'].mockResolvedValue([run({ queue: [preview] })]);
+    api['run'] = vi.fn().mockResolvedValue(run({ queue: [message] }));
+    const { el, text, click } = await open();
+    expect(api['run']).toHaveBeenCalledWith('run_1');
+    const row = el.querySelector('ol[gwRunTimeline] > .gw-timeline__item--outgoing')!;
+    expect(text('gw-chat-markdown', row)).toBe(message.text);
+    expect(row.textContent).toContain('Sending…');
+    for (const button of row.querySelectorAll('button')) {
+      expect(button.getAttribute('aria-disabled')).toBe('true');
+      await click(button);
+    }
+    expect(api['sendQueuedNow']).not.toHaveBeenCalled();
+    expect(api['removeQueued']).not.toHaveBeenCalled();
+  });
+
+  it('can remove individual waiting messages while the agent starts and keeps the message if removal fails', async () => {
+    const first = waiting('queued-1', 'Check the logs');
+    const second = waiting('queued-2', 'And the README');
+    api['runs'].mockResolvedValue([run({ state: 'starting', queue: [first, second] })]);
+    api['removeQueued'].mockResolvedValueOnce(run({ state: 'starting', queue: [second] }));
+    const { el, text, click, lastToast } = await open();
+    const timeline = el.querySelector('ol[gwRunTimeline]')!;
+    const now = timeline.querySelector('[aria-label="Send now: Check the logs"]')!;
+    expect(now.getAttribute('aria-disabled')).toBe('true');
+    expect(text(`#${now.getAttribute('aria-describedby')}`)).toContain('starting');
+    await click(now);
+    expect(api['sendQueuedNow']).not.toHaveBeenCalled();
+
+    api['runs'].mockResolvedValue([run({ state: 'starting', queue: [second] })]);
+    await click(timeline.querySelector('[aria-label="Remove the waiting message: Check the logs"]'));
+    expect(api['removeQueued']).toHaveBeenCalledWith('run_1', first.id);
+    expect(timeline.textContent).not.toContain(first.text);
+    api['removeQueued'].mockRejectedValueOnce(
+      new ApiError('server', 503, { title: 'The core is unavailable', detail: 'Try again.' }),
+    );
+    await click(timeline.querySelector('[aria-label="Remove the waiting message: And the README"]'));
+    expect(lastToast()).toMatchObject({ tone: 'danger', title: 'The core is unavailable' });
+    expect(timeline.textContent).toContain(second.text);
+  });
+
+  it('keeps a waiting message visible and actionable in the review conversation', async () => {
+    const message = waiting('queued-1', 'Also add a test');
+    api['runs'].mockResolvedValue([run({ state: 'idle', queue: [message] })]);
+    api['sendQueuedNow'].mockResolvedValue(run({ queue: [], version: 4 }));
+    const { el, click } = await open();
+    expect(el.querySelector('#tk-review')).not.toBeNull();
+    const send = el.querySelector('ol[gwRunTimeline] [aria-label="Send now: Also add a test"]')!;
+    expect(send.closest('[hidden]')).toBeNull();
+    await click(send);
+    expect(api['sendQueuedNow']).toHaveBeenCalledWith('run_1', message.id);
+  });
+
   it('shows a reported usage limit during an active turn without stopping or switching automatically', async () => {
     api['runs'].mockResolvedValue([run()]);
     api['runItems'].mockResolvedValue({ items: [item(1, 'usage', { limitReached: true, limitScope: 'turn' })], seq: 1, more: false });

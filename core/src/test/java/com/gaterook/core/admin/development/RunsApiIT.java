@@ -1095,24 +1095,45 @@ class RunsApiIT {
   }
 
   @Test
+  void anAgentTakesAQueuedMessageBeforeItFinishesTheCurrentTurn() {
+    String id = start("steer-join", "edit", "").at("/run/id").asString();
+    awaitItem(id, "text", item -> "Ready for input".equals(item.at("/payload/text").asString()));
+
+    queue(id, "Check the attachments first");
+
+    awaitItem(id, "text", item -> "Received Check the attachments first".equals(item.at("/payload/text").asString()));
+    assertThat(awaitRun(id, RunsApiIT::idle, "the steered turn to end").get("queue")).isEmpty();
+    assertThat(said(id)).containsExactly("steer-join", "Check the attachments first");
+    assertThat(items(id, "notice")).noneMatch(item -> item.at("/payload/text").asString().contains("interrupted"));
+  }
+
+  @Test
   void aMessageSentWhileTheAgentWorksWaitsForTheTurnsEndAndCanBeTakenBack() throws Exception {
     String id = start("ask Ship it?", "edit", "").at("/run/id").asString();
     String path = "/api/development/runs/" + id;
     JsonNode question = awaitItem(id, "question", i -> "waiting".equals(i.at("/payload/state").asString()));
 
     JsonNode first = queue(id, "say first " + LEAKED);
-    queue(id, "say dropped");
+    queue(id, "say dropped " + "more words ".repeat(250) + LEAKED + " end");
     JsonNode third = queue(id, "say second");
 
     assertThat(first.get("masked").asInt()).isEqualTo(1);
     assertThat(third.at("/run/state").asString()).isEqualTo("working");
     assertThat(waiting(third.get("run"))).hasSize(3).last().isEqualTo("say second");
     assertThat(third.get("run").toString()).doesNotContain(LEAKED);
+    JsonNode full = third.at("/run/queue/1");
+    assertThat(full.get("text").asString()).startsWith("say dropped ").endsWith(" end").doesNotContain(LEAKED);
+    assertThat(full.get("truncated").asBoolean()).isFalse();
+    assertThat(run(id).at("/queue/1")).isEqualTo(full);
+    JsonNode preview = api.ok("/api/development/runs").valueStream().filter(r -> id.equals(r.get("id").asString()))
+        .findFirst().orElseThrow().at("/queue/1");
+    assertThat(preview.get("truncated").asBoolean()).isTrue();
+    assertThat(preview.get("text").asString()).hasSize(2000).endsWith("…");
     assertThat(said(id)).as("a waiting message joins the conversation when it is sent").containsExactly(
         "ask Ship it?");
     String dropped = third.at("/run/queue/1/id").asString();
     assertThat(waiting(api.expect(200, HttpMethod.DELETE, path + "/queue/" + dropped, null))).hasSize(2)
-        .doesNotContain("say dropped");
+        .doesNotContain(full.get("text").asString());
     api.expect(404, HttpMethod.DELETE, path + "/queue/" + dropped, null);
     api.expect(404, HttpMethod.POST, path + "/queue/" + dropped + "/send", null);
 
@@ -1124,6 +1145,13 @@ class RunsApiIT {
     assertThat(idle.get("queue")).isEmpty();
     assertThat(said(id)).hasSize(3).last().isEqualTo("say second");
     assertThat(said(id).get(1)).startsWith("say first ").doesNotContain(LEAKED);
+    assertThat(items(id, "user")).extracting(item -> item.get("itemId").asString())
+        .endsWith(first.at("/run/queue/0/id").asString(), third.at("/run/queue/2/id").asString())
+        .doesNotContain(dropped);
+    assertThat(Instant.parse(items(id, "user").get(1).at("/payload/submittedAt").asString()))
+        .isEqualTo(Instant.parse(first.at("/run/queue/0/at").asString()));
+    assertThat(items(id, "user").get(1).at("/payload/afterSeq").asLong())
+        .isEqualTo(first.at("/run/queue/0/afterSeq").asLong()).isGreaterThan(0);
     assertThat(text(id)).contains("answer: Yes", "first ", "second").doesNotContain("dropped", LEAKED);
     // An agent that waits for the person takes a message at once.
     assertThat(api.expect(200, HttpMethod.POST, path + "/messages", "{\"text\":\"say third\"}").get("queued")
@@ -1223,6 +1251,8 @@ class RunsApiIT {
     assertThat(kept).isNotEmpty().allSatisfy(t -> assertThat(t).contains("say held "));
     assertThat(kept.size() + said(id).size()).as("each message was sent or is kept in the conversation")
         .isEqualTo(11);
+    assertThat(items(id)).extracting(item -> item.get("itemId").asString())
+        .containsAll(idle.get("queue").valueStream().map(q -> q.get("id").asString()).toList());
   }
 
   @Test

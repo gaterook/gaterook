@@ -45,6 +45,7 @@ import { ToastService } from '../../kit/toast.service';
 import { issueKind, priorityMark, statusTone } from '../tasks/issues.data';
 import { openTrackerPage, problem } from '../tasks/trackers.data';
 import { GwRunComposer } from './run-composer';
+import { fullQueue } from './full-queue';
 import { GwReviewTicketActions } from './review-ticket-actions';
 import { ReviewAction, reviewOf } from './run-review';
 import { GwRunChanges } from './run-changes';
@@ -229,6 +230,7 @@ export class TaskPage {
   protected readonly run = computed(() =>
     runOfIssue(this.store.runs(), this.connection() ?? '', this.keyText()),
   );
+  private readonly queue = fullQueue(this.run);
   private readonly lastSwitch = computed(() => this.items().map(i => i.kind).lastIndexOf('agent-switch'));
   private readonly agentItems = computed(() => this.items().slice(this.lastSwitch() + 1));
   protected readonly awaitingMessage = computed(() => {
@@ -288,7 +290,7 @@ export class TaskPage {
     const r = this.run();
     if (!r) return [];
     // The end of its turn closes the conversation in the review.
-    return conversation(this.items(), r.mode, this.phase() === 'review' ? r.updatedAt : null, this.store.agents());
+    return conversation(this.items(), r.mode, this.phase() === 'review' ? r.updatedAt : null, this.store.agents(), this.queue());
   });
   protected readonly question = computed(() => {
     if (this.awaitingMessage()) return null;
@@ -701,6 +703,13 @@ export class TaskPage {
     void this.readIssue(this.connection(), this.key());
     await this.store.refreshRuns();
     if (!this.run()) this.store.runs.update((runs) => [...(runs ?? []), run]);
+  }
+
+  protected messageChanged(updated: Run): void {
+    const current = this.run();
+    if (current?.id !== updated.id || (current.agentGeneration ?? 0) !== (updated.agentGeneration ?? 0)) return;
+    this.store.setRun(updated);
+    void this.pull();
   }
 
   private follow(id: string | null): void {

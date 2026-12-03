@@ -52,19 +52,29 @@ public final class ActiveRun implements SessionSink {
 
     /** The turn ended and {@code message} waited for that: it starts the next turn. Called under the run's lock. */
     void send(ActiveRun run, Queued message);
+
+    /** Offers the message to the active agent without starting another turn. Called outside the run's lock. */
+    boolean steer(ActiveRun run, Queued message) throws AgentSession.SessionException;
+
+    /** A waiting message's delivery state changed. */
+    void queueChanged(ActiveRun run);
   }
 
   /** The most messages of the person that wait for the agent at once. */
   public static final int MAX_QUEUED = 10;
 
   /**
-   * A message the person sent while the agent worked: it waits for the turn to end. Its text is masked and its files
-   * are copied already; it joins the conversation when it is sent.
+   * A message the person sent while the agent worked. Its text is masked and its files
+   * are copied already. Its id stays with its conversation item when it is sent or the run ends.
    */
-  public record Queued(String id, String text, List<AgentSession.Attachment> attachments, Instant at) {
+  public record Queued(String id, String text, List<AgentSession.Attachment> attachments, Instant at, long afterSeq) {
 
     public Queued {
       attachments = List.copyOf(attachments);
+    }
+
+    public AgentSession.Prompt prompt() {
+      return new AgentSession.Prompt(text, attachments, id);
     }
   }
 
@@ -78,12 +88,17 @@ public final class ActiveRun implements SessionSink {
   private final AtomicInteger ids = new AtomicInteger();
   /** Ids of GateRook's own items are unique to this start of the run. */
   private final String epoch = Long.toString(System.currentTimeMillis(), 36);
-  /** The person's messages that wait for the turn to end, the oldest first; read and changed under this lock. */
+  /** The person's messages waiting for delivery, the oldest first; read and changed under this lock. */
   private final List<Queued> queue = new ArrayList<>();
-  /** The person asked for the first of them now: the end of the turn in progress sends it, however that turn ends. */
-  private boolean sendNow;
   private final AtomicBoolean switchContextClaimed = new AtomicBoolean();
   private final AtomicBoolean reviewReminder = new AtomicBoolean();
+  /** The message requested for the next turn, even if the current turn was interrupted. */
+  private String sendNow;
+  /** Claimed while a provider is acknowledging mid-turn input. The queue retains it until the outcome is known. */
+  private Queued steering;
+  private boolean anotherOpportunity;
+  /** The turn ended during a steering request. Its outcome determines which message can start the next turn. */
+  private TurnEnd deferredEnd;
   private volatile AgentSession session;
   private volatile String state = STARTING;
   private volatile String error;
@@ -135,6 +150,10 @@ public final class ActiveRun implements SessionSink {
     reviewReminder.set(true);
   }
 
+  public boolean reviewReminderPending() {
+    return reviewReminder.get();
+  }
+
   public boolean takeReviewReminder() {
     return reviewReminder.getAndSet(false);
   }
@@ -181,16 +200,88 @@ public final class ActiveRun implements SessionSink {
     return List.copyOf(queue);
   }
 
-  /** A message waits for the turn to end. */
+  /** Try the current turn first. A provider without an input window leaves the message queued. */
   public synchronized void enqueue(Queued message) {
     queue.add(message);
+    steerable();
+  }
+
+  public synchronized boolean sending(String id) {
+    return steering != null && steering.id().equals(id);
+  }
+
+  @Override
+  public synchronized void steerable() {
+    if (ending() || !WORKING.equals(state) || sendNow != null || deferredEnd != null || queue.isEmpty()
+        || session == null || !session.supportsSteering()) return;
+    if (steering != null) {
+      anotherOpportunity = true;
+      return;
+    }
+    Queued message = queue.getFirst();
+    steering = message;
+    anotherOpportunity = false;
+    Thread.ofVirtual().name("development-steer-" + id).start(() -> steer(message));
+    host.queueChanged(this);
+  }
+
+  private void steer(Queued message) {
+    boolean accepted = false;
+    boolean uncertain = false;
+    try {
+      accepted = host.steer(this, message);
+    } catch (AgentSession.SessionException | RuntimeException e) {
+      uncertain = true;
+    }
+    synchronized (this) {
+      if (steering != message) return; // The run already archived this outstanding request.
+      steering = null;
+      try {
+        if (accepted || uncertain) {
+          queue.remove(message);
+          if (accepted) recordSent(message);
+          else unconfirmed(message);
+          items.flush();
+        }
+      } finally {
+        host.queueChanged(this);
+        if (deferredEnd != null) {
+          TurnEnd end = deferredEnd;
+          deferredEnd = null;
+          nextTurn(end);
+        } else if (accepted || uncertain || anotherOpportunity) {
+          steerable();
+        }
+      }
+    }
+  }
+
+  /** Writes the same conversation row for a mid-turn delivery or a new turn. */
+  public void recordSent(Queued message) {
+    ObjectNode fields = JsonNodeFactory.instance.objectNode().put("text", message.text())
+        .put("submittedAt", message.at().toString()).put("afterSeq", message.afterSeq());
+    if (!message.attachments().isEmpty()) {
+      ArrayNode list = fields.putArray("attachments");
+      message.attachments().forEach(a -> list.addObject().put("kind", a.kind().name().toLowerCase(Locale.ROOT))
+          .put("name", a.name()));
+    }
+    items.put(message.id(), "user", fields, true);
+  }
+
+  private void unconfirmed(Queued message) {
+    items.notice(message.id(), RunItem.Notice.Level.WARNING, "GateRook could not confirm delivery. Check the agent's "
+        + "response before sending this message again:\n\n" + message.text());
   }
 
   /** Takes a waiting message out; {@code null} for one that no longer waits. */
   public synchronized Queued unqueue(String messageId) {
+    if (sending(messageId)) {
+      throw ProblemException.conflict("Message is being delivered", "Wait for the agent to acknowledge this message.");
+    }
     for (Queued q : queue) {
       if (q.id().equals(messageId)) {
         queue.remove(q);
+        if (q.id().equals(sendNow)) sendNow = null;
         return q;
       }
     }
@@ -200,11 +291,16 @@ public final class ActiveRun implements SessionSink {
   /** {@code message} goes first, and the end of the turn in progress sends it. */
   public synchronized void sendNow(Queued message) {
     queue.addFirst(message);
-    sendNow = true;
+    sendNow = message.id();
   }
 
   /** The run ends: the messages that still waited, which no turn takes any more. */
   public synchronized List<Queued> dropQueue() {
+    if (steering != null) {
+      queue.remove(steering);
+      unconfirmed(steering);
+      steering = null;
+    }
     List<Queued> left = List.copyOf(queue);
     queue.clear();
     return left;
@@ -233,7 +329,7 @@ public final class ActiveRun implements SessionSink {
   }
 
   /** GateRook ends the run; the program's end then moves it to {@code endState}. */
-  public void end(String endState) {
+  public synchronized void end(String endState) {
     this.endState = endState;
     endWaits(STOPPED.equals(endState) ? "The person stopped the run." : "GateRook stopped.");
   }
@@ -364,16 +460,19 @@ public final class ActiveRun implements SessionSink {
       // Decided under the run's lock, as a message checks the state: one sent meanwhile either waits here already or
       // finds the run idle. A turn that was interrupted or failed leaves the waiting messages to the person.
       synchronized (this) {
-        Queued next = !queue.isEmpty() && (sendNow || "end_turn".equals(end.stopReason())) ? queue.removeFirst()
-            : null;
-        sendNow = false;
-        if (next == null) {
-          state(IDLE, null);
-        } else {
-          host.send(this, next);
-        }
+        if (steering == null) nextTurn(end);
+        else deferredEnd = end;
       }
     }
+  }
+
+  private void nextTurn(TurnEnd end) {
+    if (ending()) return;
+    Queued next = !queue.isEmpty() && (sendNow != null || "end_turn".equals(end.stopReason()))
+        ? queue.removeFirst() : null;
+    sendNow = null;
+    if (next == null) state(IDLE, null);
+    else host.send(this, next);
   }
 
   @Override

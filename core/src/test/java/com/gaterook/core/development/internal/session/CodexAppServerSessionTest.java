@@ -219,6 +219,105 @@ class CodexAppServerSessionTest {
   }
 
   @Test
+  void aFollowUpReachesTheActiveTurnWithItsAttachmentsAndKeepsItRunning() throws Exception {
+    fake.script(INIT, START, TURN,
+        note("turn/started", "'turn':{'id':'tu-1','status':'inProgress'}"),
+        note("turn/completed", "'turn':{'id':'earlier-turn','status':'interrupted'}"),
+        "{'expect':'turn/steer'},{'reply':'turn/steer','result':{'turnId':'tu-1'}}",
+        note("item/completed", "'turnId':'tu-1','item':{'type':'userMessage','id':'u2','clientId':'user-2',"
+            + "'content':[{'type':'text','text':'Check this too'}]}"),
+        note("turn/completed", "'turn':{'id':'tu-1','status':'completed'}"));
+    session(Mode.EDIT).open();
+    Path image = fake.runDir().resolve("screen.png");
+    Path file = fake.runDir().resolve("change.txt");
+    Prompt followUp = new Prompt("Check this too", List.of(new Attachment(Attachment.Kind.IMAGE, image, "screen.png",
+        "image/png"), new Attachment(Attachment.Kind.FILE, file, "change.txt", "text/plain")), "user-2");
+    assertThat(session.supportsSteering()).isTrue();
+    assertThat(session.steer(followUp)).isFalse();
+    session.prompt(new Prompt("Work on the change", List.of()));
+    assertThat(session.steer(followUp)).isTrue();
+    assertThat(sink.awaitTurnEnd(1).stopReason()).isEqualTo("end_turn");
+    assertThat(session.steer(followUp)).isFalse();
+
+    JsonNode params = fake.sent("turn/steer").get("params");
+    assertThat(params.propertyNames()).containsExactlyInAnyOrder("threadId", "expectedTurnId", "clientUserMessageId", "input");
+    assertThat(params.path("threadId").asString()).isEqualTo("th-1");
+    assertThat(params.path("expectedTurnId").asString()).isEqualTo("tu-1");
+    assertThat(params.path("clientUserMessageId").asString()).isEqualTo("user-2");
+    assertThat(params.at("/input/0/text").asString()).isEqualTo("Check this too\n\nAttached file: " + file);
+    assertThat(params.at("/input/1/type").asString()).isEqualTo("localImage");
+    assertThat(params.at("/input/1/path").asString()).isEqualTo(image.toString());
+    assertThat(sink.items(RunItem.UserText.class)).isEmpty();
+    assertThat(fake.sent().stream().map(m -> m.path("method").asString("")))
+        .containsExactly("initialize", "initialized", "thread/start", "turn/start", "turn/steer");
+  }
+
+  @Test
+  void steeringDistinguishesARefusalAnUnconfirmedDeliveryAndAnUnsupportedMethod() throws Exception {
+    fake.script(INIT, START, TURN,
+        "{'expect':'turn/steer'},{'reply':'turn/steer','error':{'code':-32600,'message':'Turn ID mismatch'}}",
+        "{'expect':'turn/steer'},{'reply':'turn/steer','result':{'turnId':'different-turn'}}",
+        "{'expect':'turn/steer'},{'reply':'turn/steer','error':{'code':-32601,'message':'Unknown method'}}");
+    session(Mode.EDIT).open();
+    session.prompt(new Prompt("Go", List.of()));
+    assertThat(session.steer(new Prompt("Check the log", List.of(), "user-2"))).isFalse();
+    assertThatThrownBy(() -> session.steer(new Prompt("Check the diff", List.of(), "user-3"))).isInstanceOf(SessionException.class)
+        .hasMessageContaining("did not confirm delivery");
+    Prompt message = new Prompt("Update the summary", List.of(), "user-4");
+    assertThat(session.steer(message)).isFalse();
+    assertThat(session.supportsSteering()).isFalse();
+    assertThat(session.steer(message)).isFalse();
+    assertThat(fake.sent().stream().filter(m -> "turn/steer".equals(m.path("method").asString("")))).hasSize(3);
+    assertThat(sink.turnEnds).isEmpty();
+  }
+
+  @Test
+  void aFollowUpWithChangedPermissionsOrModelWaitsForATurnWithThoseSettings() throws Exception {
+    fake.script(INIT, START, TURN);
+    session(new Settings(Mode.BYPASS, "model-a", "high"), null).open();
+    session.prompt(new Prompt("Go", List.of()));
+    Prompt message = new Prompt("Review without editing", List.of(), "user-2");
+    for (Settings next : List.of(new Settings(Mode.PLAN, "model-a", "high"),
+        new Settings(Mode.BYPASS, "model-b", "high"), new Settings(Mode.BYPASS, "model-a", "low"))) {
+      assertThat(session.configure(next)).isTrue();
+      assertThat(session.steer(message)).isFalse();
+    }
+    assertThat(fake.sent().stream().map(m -> m.path("method").asString(""))).doesNotContain("turn/steer");
+  }
+
+  @Test
+  void anExplicitInterruptWhileTheTurnStartsIsSentOnceToThatTurn() throws Exception {
+    fake.script(INIT, START, "{'expect':'turn/start'}",
+        "{'send':{'id':'a1','method':'item/commandExecution/requestApproval','params':{'threadId':'th-1',"
+            + "'turnId':'tu-1','itemId':'c1','command':'make build'}}}",
+        "{'awaitResponse':'a1'}", "{'reply':'turn/start','result':{'turn':{'id':'tu-1','status':'inProgress'}}}",
+        note("turn/started", "'turn':{'id':'tu-1','status':'inProgress'}"),
+        "{'expect':'turn/interrupt'},{'reply':'turn/interrupt','result':{}}",
+        note("turn/completed", "'turn':{'id':'tu-1','status':'interrupted'}"));
+    sink.decide = ask -> {
+      session.cancel();
+      return PermissionDecision.allow("accept");
+    };
+    session(Mode.ASK).open();
+    session.prompt(new Prompt("Build", List.of()));
+    assertThat(sink.awaitTurnEnd(1).stopReason()).isEqualTo("cancelled");
+    assertThat(fake.sent().stream().filter(m -> "turn/interrupt".equals(m.path("method").asString("")))
+        .map(m -> m.at("/params/turnId").asString())).containsExactly("tu-1");
+  }
+
+  @Test
+  void aNewTurnWithoutAnIdCannotSteerThePreviousTurn() throws Exception {
+    fake.script(INIT, START, TURN, note("turn/completed", "'turn':{'id':'tu-1','status':'completed'}"),
+        "{'expect':'turn/start'},{'reply':'turn/start','result':{'turn':{'status':'inProgress'}}}");
+    session(Mode.EDIT).open();
+    session.prompt(new Prompt("First", List.of()));
+    sink.awaitTurnEnd(1);
+    session.prompt(new Prompt("Next", List.of()));
+    assertThat(session.steer(new Prompt("More context", List.of()))).isFalse();
+    assertThat(fake.sent().stream().map(m -> m.path("method").asString(""))).doesNotContain("turn/steer");
+  }
+
+  @Test
   void exhaustionComesFromTheTurnErrorCodeAndNotItsMessage() throws Exception {
     fake.script(INIT, START, TURN,
         note("turn/completed", "'turn':{'id':'tu-1','status':'failed','error':{'message':'Try later.',"
