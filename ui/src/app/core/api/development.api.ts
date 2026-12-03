@@ -805,9 +805,10 @@ export class DevelopmentApi {
     return this.api.put(ApiClient.path`/api/development/connections/${id}/scopes`, scope);
   }
 
-  /** The connection's settings for runs, with its tracker's statuses. */
-  runSettings(id: string): Promise<RunSettings> {
-    return this.api.get(ApiClient.path`/api/development/connections/${id}/settings`);
+  /** The connection's settings for runs, with its tracker's statuses unless `statuses` is false. */
+  runSettings(id: string, statuses = true): Promise<RunSettings> {
+    const path = ApiClient.path`/api/development/connections/${id}/settings`;
+    return statuses ? this.api.get(path) : this.api.get(path, { statuses });
   }
 
   saveRunSettings(id: string, change: SaveRunSettings): Promise<RunSettings> {
