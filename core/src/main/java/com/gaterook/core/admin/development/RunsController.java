@@ -36,7 +36,8 @@ import tools.jackson.databind.JsonNode;
     RunService.Sent.class, RunService.ItemView.class, RunService.ItemsPage.class, RunService.ChangedFile.class,
     RunService.DiffView.class, RunService.FileDiffView.class, RunService.HandOffPlan.class, RunService.HandOffView.class,
     RunService.RepositoryPlan.class, RunService.RepositoryHandOff.class,
-    RunService.HandedOff.class, RunService.ApprovalRow.class, RunService.Summary.class, RunService.SwitchContext.class,
+    RunService.HandedOff.class, RunService.ApprovalRow.class, RunService.Summary.class, RunService.ActiveTask.class,
+    RunService.SwitchContext.class,
     RunsController.WorktreePath.class, RunsController.ComparePage.class})
 class RunsController {
 

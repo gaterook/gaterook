@@ -73,6 +73,12 @@ public final class RunRows {
     return readTx.execute(s -> runs.findAllByOrderByCreatedAtDescIdAsc());
   }
 
+  /** Only the requested rows, verified and in the same order as the full run list. */
+  public List<DevelopmentRunEntity> verifiedByIds(List<String> ids) {
+    return ids.isEmpty() ? List.of() : readTx.execute(s -> runs.findByIdInOrderByCreatedAtDescIdAsc(ids)
+        .stream().filter(this::verified).toList());
+  }
+
   public List<String> recentModels(String accountId) {
     return readTx.execute(s -> runs.recentModelRuns(accountId).stream().filter(this::verified)
         .map(row -> row.getModel() == null ? "" : row.getModel()).toList());

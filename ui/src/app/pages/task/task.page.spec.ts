@@ -570,23 +570,30 @@ describe('Task: the agent at work', () => {
     expect(main.scrollTop).toBe(840);
   });
 
-  it('reads the conversation of a run opened while it still read another one’s', async () => {
+  it('opens each conversation immediately and ignores a late reply from an earlier visit', async () => {
     api['runs'].mockResolvedValue([
       run({ waiting: 'question' }),
       run({ id: 'run_2', key: 'PAY-312' }),
     ]);
-    let first!: (page: unknown) => void;
-    api['runItems'].mockImplementation((id: string) =>
-      id === 'run_1'
-        ? new Promise((r) => (first = r))
-        : Promise.resolve({ runId: id, items: ITEMS, seq: 9, more: false }),
-    );
-    const { harness, settle } = await open();
+    let finishFirstRead!: (page: unknown) => void;
+    const page = (text: string) => ({ items: [item(1, 'text', { text })], seq: 1, more: false });
+    api['runItems']
+      .mockReturnValueOnce(new Promise(resolve => (finishFirstRead = resolve)))
+      .mockResolvedValueOnce(page('Second conversation'))
+      .mockResolvedValueOnce(page('First conversation after returning'));
+    const { harness, settle, text } = await open();
     await harness.navigateByUrl('/tasks/task?connection=tc_1&key=PAY-312', TaskPage);
     await settle();
-    first({ runId: 'run_1', items: ITEMS, seq: 9, more: false });
-    await settle();
     expect(api['runItems']).toHaveBeenLastCalledWith('run_2', 0);
+    expect(text('ol[gwRunTimeline]')).toContain('Second conversation');
+
+    await harness.navigateByUrl('/tasks/task?connection=tc_1&key=PAY-311', TaskPage);
+    await settle();
+    expect(api['runItems']).toHaveBeenLastCalledWith('run_1', 0);
+    finishFirstRead(page('Outdated conversation'));
+    await settle();
+    expect(text('ol[gwRunTimeline]')).toContain('First conversation after returning');
+    expect(text('ol[gwRunTimeline]')).not.toContain('Outdated conversation');
   });
 
   it('leaves the conversation of a running agent to it, also when the window gets focus', async () => {
@@ -790,6 +797,22 @@ describe('Task: review and hand-off', () => {
     api['runs'].mockResolvedValue([idle()]);
     api['runItems'].mockResolvedValue({ runId: 'run_1', items: finished, seq: 9, more: false });
     api['runDiff'].mockResolvedValue(DIFF);
+  });
+
+  it('clears the previous task’s review errors while the new review loads', async () => {
+    api['runs'].mockResolvedValue([idle(), idle({ id: 'run_2', key: 'ORD-483' })]);
+    const read = (id: string) => id === 'run_1'
+      ? Promise.reject(new Error('Worktree unavailable'))
+      : new Promise(() => undefined);
+    api['runDiff'].mockImplementation(read);
+    api['handOffPlan'].mockImplementation(read);
+    const { harness, el, settle } = await open('/tasks/task?connection=tc_1&key=ORD-482');
+    expect(el.textContent).toContain('The changes didn’t load');
+    expect(el.textContent).toContain('The hand-off can’t be prepared');
+    await harness.navigateByUrl('/tasks/task?connection=tc_1&key=ORD-483', TaskPage);
+    await settle();
+    expect(el.textContent).not.toContain('The changes didn’t load');
+    expect(el.textContent).not.toContain('The hand-off can’t be prepared');
   });
 
   it('marks a file in a protected place in the list and in its diff', async () => {

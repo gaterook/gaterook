@@ -509,6 +509,13 @@ export interface Run {
   readonly version: number;
 }
 
+/** The issue behind an active run, as linked from the Tasks sidebar. */
+export interface ActiveTask {
+  readonly connectionId: string;
+  readonly key: string;
+  readonly title: string | null;
+}
+
 export interface StartRun {
   readonly previewId: string;
   readonly branch?: string;
@@ -1113,8 +1120,8 @@ export class DevelopmentApi {
     return this.api.get(ApiClient.path`/api/development/runs/${id}/approvals`);
   }
 
-  /** How many runs wait for the person: the sidebar's Tasks counter. */
-  summary(): Promise<{ readonly attention: number }> {
+  /** The active issues in the sidebar and the number of runs waiting for the person. */
+  summary(): Promise<{ readonly attention: number; readonly activeTasks?: readonly ActiveTask[] }> {
     return this.api.get('/api/development/summary');
   }
 }

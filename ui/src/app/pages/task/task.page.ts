@@ -206,8 +206,7 @@ export class TaskPage {
   private seq = 0;
   private issueReads = 0;
   private following: string | null = null;
-  private pulling = false;
-  private again = false;
+  private itemRead: { again: boolean } | null = null;
   private arrived: string | null = null;
   /** The run whose conversation was taken to its newest entry when it showed. */
   private shownEnd: string | null = null;
@@ -699,10 +698,14 @@ export class TaskPage {
   private follow(id: string | null): void {
     if (id === this.following) return;
     this.following = id;
+    this.itemRead = null;
     this.items.set([]);
     this.itemsError.set(null);
     this.diff.set(null);
+    this.diffError.set(null);
     this.plan.set(null);
+    this.planError.set(null);
+    this.shownFile.set(null);
     this.waitingCalls.set([]);
     this.seq = 0;
     if (id) void this.pull();
@@ -758,19 +761,20 @@ export class TaskPage {
   protected async pull(): Promise<void> {
     const id = this.following;
     if (!id) return;
-    if (this.pulling) {
-      this.again = true;
+    if (this.itemRead) {
+      this.itemRead.again = true;
       return;
     }
-    this.pulling = true;
+    const read = { again: false };
+    this.itemRead = read;
     let changed = false;
     try {
       do {
-        this.again = false;
+        read.again = false;
         let more = true;
         while (more) {
           const page = await this.api.runItems(id, this.seq);
-          if (id !== this.following) return;
+          if (this.itemRead !== read) return;
           this.merge(page.items);
           changed ||= page.items.some(
             (i) => i.kind === 'tool' && CHANGES.has(String(i.payload['kind'])),
@@ -778,15 +782,13 @@ export class TaskPage {
           this.seq = Math.max(this.seq, page.seq);
           more = page.more && page.items.length > 0;
         }
-      } while (this.again);
+      } while (read.again);
       this.itemsError.set(null);
       if (changed) void this.readDiff(id);
     } catch (e) {
-      if (id === this.following) this.itemsError.set(problem(e, 'The conversation didn’t load'));
+      if (this.itemRead === read) this.itemsError.set(problem(e, 'The conversation didn’t load'));
     } finally {
-      this.pulling = false;
-      // The run changed while this read the last one's: read the one followed now.
-      if (this.following && this.following !== id) void this.pull();
+      if (this.itemRead === read) this.itemRead = null;
     }
   }
 
