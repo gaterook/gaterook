@@ -31,6 +31,7 @@ import com.gaterook.core.development.internal.session.AgentSession.Attachment;
 import com.gaterook.core.development.internal.session.AgentSession.Mode;
 import com.gaterook.core.development.internal.session.AgentSession.SessionException;
 import com.gaterook.core.development.internal.session.RunItem;
+import com.gaterook.core.development.internal.session.SessionSink;
 import com.gaterook.core.development.internal.tracker.TrackerScopes;
 import com.gaterook.core.endpoints.EndpointService;
 import com.gaterook.core.platform.FileGrants;
@@ -291,6 +292,8 @@ public class RunService {
   static final int MAX_COMMENT = 20_000;
   static final int MAX_PULL_REQUEST_BODY = 65_000;
   static final int MAX_SUMMARY = 4_000;
+  /** The protocol whose conversation another app may go on with while the run isn't running, read by catch-up. */
+  private static final String CATCH_UP_PROTOCOL = "codex-app-server";
   private static final Set<String> RESUMABLE = Set.of(ActiveRun.STOPPED, ActiveRun.FAILED, ActiveRun.INTERRUPTED,
       HANDED_OFF);
   private static final Set<String> EFFORTS = Set.of("low", "medium", "high", "xhigh", "max");
@@ -351,6 +354,8 @@ public class RunService {
   private final Map<String, Object> locks = new ConcurrentHashMap<>();
   /** Runs whose work is being handed off now: no message starts a turn meanwhile. */
   private final Set<String> handingOff = ConcurrentHashMap.newKeySet();
+  /** Runs whose conversation in another app is being read now. */
+  private final Set<String> catchingUp = ConcurrentHashMap.newKeySet();
   /**
    * What the protected places of a run held when its turn began, by run, for an agent whose changes GateRook doesn't
    * see: Codex in Edit (its sandbox applies them), any agent with Bypass permissions.
@@ -1181,6 +1186,98 @@ public class RunService {
       }
     }
     return get(id);
+  }
+
+  /**
+   * Brings into a run that isn't running what was said meanwhile in its agent's conversation in another app, such as
+   * Codex in Cursor or VS Code: the agent's program reads the conversation without taking it over, then ends. It
+   * reads in the background, once at a time per run, and the page hears of the new items as of any change. A run that
+   * is running, has no conversation yet or whose agent GateRook can't read this way stays as it is.
+   */
+  public void catchUp(String id) {
+    if (!readable(verified(id)) || !catchingUp.add(id)) {
+      return;
+    }
+    Thread.ofVirtual().name("development-catch-up-" + id).start(() -> {
+      try {
+        synchronized (lock(id)) {
+          catchUpNow(id);
+        }
+      } finally {
+        catchingUp.remove(id);
+      }
+    });
+  }
+
+  private boolean readable(DevelopmentRunEntity row) {
+    return !active.containsKey(row.getId()) && RESUMABLE.contains(row.getState()) && row.getSessionId() != null
+        && AgentCatalog.find(row.getAgent()).filter(a -> CATCH_UP_PROTOCOL.equals(a.protocol())).isPresent();
+  }
+
+  /** Under the run's lock: a resume, hand-off or discard waits, and a resume then knows what this brought in. */
+  private void catchUpNow(String id) {
+    try {
+      DevelopmentRunEntity row = rows.get(id);
+      if (!rows.verified(row) || !readable(row)) {
+        return;
+      }
+      AgentSpec agent = AgentCatalog.find(row.getAgent()).orElseThrow();
+      AgentDetector.Detection found = programs.find(agent);
+      if (!runnable(found)) {
+        return;
+      }
+      AgentAccounts.Account account = runAccount(agent, row.getAccountId());
+      Map<String, String> accountEnv = AgentCatalog.launch(agent, found.program(), accounts.folderFor(account.id()),
+          System.getenv()).env();
+      // The program works in the run's private folder: it reads no project settings, and the worktree may be gone.
+      Path dir = runDir(id);
+      ItemWriter written = new ItemWriter(id, rows.maxSeq(id), items, transactions, masker, clock);
+      try (AgentSession reader = factories.get(agent.protocol()).create(new AgentSession.Spec(id, agent,
+          found.program(), dir, dir, accountEnv, new AgentSession.Settings(Mode.of(row.getMode()), row.getModel(),
+              row.getEffort()), List.of(), List.of(), row.getSessionId()), new Reader(written))) {
+        reader.catchUp();
+      }
+      if (written.flush()) {
+        long seq = written.seq();
+        DevelopmentRunEntity done = rows.update(id, r -> r.setLastSeq(seq));
+        events.changed(id, done.getState(), null, seq);
+      }
+    } catch (SessionException | IOException | RuntimeException e) {
+      LOG.info("Development run {}: its conversation in another app wasn't read: {}", id,
+          mask(String.valueOf(e.getMessage())).text());
+    }
+  }
+
+  /** What a run that isn't running hears while its conversation is read: items, and nothing it would have to decide. */
+  private record Reader(ItemWriter items) implements SessionSink {
+
+    @Override
+    public void item(RunItem item) {
+      items.write(item);
+    }
+
+    @Override
+    public boolean known(String itemId) {
+      return itemId != null && items.has(itemId);
+    }
+
+    @Override
+    public SessionSink.PermissionDecision permission(SessionSink.PermissionAsk ask) {
+      return SessionSink.PermissionDecision.deny(ask.options().stream().filter(o -> o.kind()
+          == SessionSink.PermissionOption.Kind.REJECT_ONCE).map(SessionSink.PermissionOption::id).findFirst()
+          .orElse(null), "The run isn't running.");
+    }
+
+    @Override
+    public String question(SessionSink.Question question) {
+      return null;
+    }
+
+    @Override
+    public void turnEnded(SessionSink.TurnEnd end) {}
+
+    @Override
+    public void exited(Integer exitCode, List<String> lastLines) {}
   }
 
   /**

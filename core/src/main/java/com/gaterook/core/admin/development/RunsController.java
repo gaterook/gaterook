@@ -174,6 +174,13 @@ class RunsController {
     return runs.resume(id);
   }
 
+  /** Reads, in the background, what was said in the run's conversation in another app while the run isn't running. */
+  @PostMapping("/api/development/runs/{id}/catch-up")
+  ResponseEntity<Void> catchUp(@PathVariable String id) {
+    runs.catchUp(id);
+    return ResponseEntity.accepted().build();
+  }
+
   /** {@code {confirm}}: the run's branch name, typed by the person. */
   @PostMapping("/api/development/runs/{id}/discard")
   RunService.RunView discard(@PathVariable String id, @RequestBody JsonNode body) {

@@ -442,6 +442,29 @@ class CodexAppServerSessionTest {
   }
 
   @Test
+  void aStoppedRunReadsTheTurnsTakenInAnotherAppWithoutOpeningTheThreadAndEnds() throws Exception {
+    sink.known.add("a-ours");
+    fake.script(INIT, "{'expect':'thread/read'},{'reply':'thread/read','result':{'thread':{'id':'th-old','turns':["
+        + "{'id':'t1','status':'completed','items':[{'type':'agentMessage','id':'a-ours','text':'I will check.'}]},"
+        + "{'id':'t2','status':'completed','items':[{'type':'userMessage','id':'u-ide','content':[{'type':'text',"
+        + "'text':'Which tools do you have?'}]},{'type':'agentMessage','id':'a-ide','text':'Jira through GateRook.'}]}"
+        + "]}}}");
+
+    session(new Settings(Mode.EDIT, null, null), "th-old").catchUp();
+
+    JsonNode read = fake.sent("thread/read").get("params");
+    assertThat(read.get("threadId").asString()).isEqualTo("th-old");
+    assertThat(read.get("includeTurns").asBoolean()).isTrue();
+    assertThat(fake.sent()).extracting(m -> m.path("method").asString("")).doesNotContain("thread/resume",
+        "thread/start", "turn/start");
+    assertThat(sink.items).extracting(RunItem::itemId).containsSubsequence("u-ide", "a-ide").doesNotContain("a-ours");
+    assertThat(sink.notices()).contains("went on in another app");
+    // The program ends once it has read: the other app keeps the conversation.
+    sink.awaitExit();
+    assertThat(session.alive()).isFalse();
+  }
+
+  @Test
   void aTurnCarriesItsMessagesItemSoThatAResumeKnowsItAsTheRuns() throws Exception {
     String done = note("turn/completed", "'turn':{'id':'tu-1','status':'completed','items':[]}");
     fake.script(INIT, START, TURN, done, TURN, done);

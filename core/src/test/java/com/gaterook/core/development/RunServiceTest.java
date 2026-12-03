@@ -5,21 +5,28 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.after;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.timeout;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.gaterook.core.development.internal.agents.AgentAccounts;
 import com.gaterook.core.development.internal.broker.PathPolicy;
 import com.gaterook.core.development.internal.broker.PermissionBroker;
 import com.gaterook.core.development.internal.persistence.DevelopmentRunEntity;
+import com.gaterook.core.development.internal.persistence.DevelopmentRunItemEntity;
 import com.gaterook.core.development.internal.persistence.DevelopmentRunItemRepository;
 import com.gaterook.core.development.internal.persistence.DevelopmentRunRepository;
 import com.gaterook.core.development.internal.run.ActiveRun;
 import com.gaterook.core.development.internal.run.ItemWriter;
 import com.gaterook.core.development.internal.run.RunEvents;
+import com.gaterook.core.development.internal.run.RunPrograms;
 import com.gaterook.core.development.internal.run.RunRows;
 import com.gaterook.core.development.internal.session.AgentSession;
 import com.gaterook.core.development.internal.session.RunItem;
 import com.gaterook.core.development.internal.session.SessionSink;
+import com.gaterook.core.platform.GatewayPaths;
 import com.gaterook.core.platform.IntegrityAlerts;
 import com.gaterook.core.platform.Masker;
 import com.gaterook.core.platform.RowMac;
@@ -28,8 +35,11 @@ import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -191,6 +201,112 @@ class RunServiceTest {
     } finally {
       threads.shutdownNow();
     }
+  }
+
+  @Test
+  void aStoppedCodexRunReadsWhatAnotherAppAddedOnceAndARunningOneIsLeftAlone() throws Exception {
+    OneWriter db = new OneWriter();
+    DevelopmentRunEntity row = row("codex", "edit");
+    row.setSessionId("th-old");
+    row.setState(ActiveRun.IDLE);
+    DevelopmentRunRepository runs = mock(DevelopmentRunRepository.class);
+    when(runs.findById(row.getId())).thenReturn(Optional.of(row));
+    when(runs.saveAndFlush(any())).thenAnswer(a -> a.getArgument(0));
+    RowMac mac = mock(RowMac.class);
+    when(mac.fields()).thenAnswer(a -> JsonNodeFactory.instance.objectNode());
+    when(mac.verify(any(), any(), anyLong(), any(), any())).thenReturn(true);
+    Map<DevelopmentRunItemEntity.Key, DevelopmentRunItemEntity> stored = new ConcurrentHashMap<>();
+    DevelopmentRunItemRepository items = mock(DevelopmentRunItemRepository.class);
+    when(items.save(any())).thenAnswer(a -> {
+      DevelopmentRunItemEntity e = a.getArgument(0);
+      stored.put(new DevelopmentRunItemEntity.Key(e.getRunId(), e.getItemId()), e);
+      return e;
+    });
+    when(items.findById(any())).thenAnswer(a -> Optional.ofNullable(stored.get(a.getArgument(0))));
+    when(items.existsById(any())).thenAnswer(a -> stored.containsKey(a.getArgument(0)));
+    Path codexHome = dir.resolve("codex-home");
+    AgentAccounts accounts = mock(AgentAccounts.class);
+    when(accounts.get("aa_1")).thenReturn(new AgentAccounts.Account("aa_1", "codex", "Usual", codexHome, true, true,
+        null, null, null, Instant.now(), 1, true));
+    when(accounts.folderFor("aa_1")).thenReturn(codexHome);
+    Path codex = Files.createFile(dir.resolve("codex"));
+    assertThat(codex.toFile().setExecutable(true)).isTrue();
+    GatewayPaths paths = mock(GatewayPaths.class);
+    when(paths.home()).thenReturn(Files.createDirectory(dir.resolve("home")));
+    RunEvents events = mock(RunEvents.class);
+    List<AgentSession.Spec> reads = new CopyOnWriteArrayList<>();
+    AgentSession.Factory codexReads = new AgentSession.Factory() {
+      @Override
+      public String protocol() {
+        return "codex-app-server";
+      }
+
+      @Override
+      public AgentSession create(AgentSession.Spec spec, SessionSink sink) {
+        reads.add(spec);
+        return new AgentSession() {
+          @Override
+          public String open() {
+            throw new UnsupportedOperationException();
+          }
+
+          @Override
+          public void catchUp() {
+            if (!sink.known("u-ide")) {
+              sink.item(new RunItem.UserText("u-ide", "Which tools do you have?"));
+            }
+          }
+
+          @Override
+          public void prompt(Prompt prompt) {
+            throw new UnsupportedOperationException();
+          }
+
+          @Override
+          public void cancel() {}
+
+          @Override
+          public boolean configure(Settings settings) {
+            return false;
+          }
+
+          @Override
+          public boolean alive() {
+            return false;
+          }
+
+          @Override
+          public void close() {}
+        };
+      }
+    };
+    RunService service = new RunService(null, null, accounts, new RunPrograms(null, Map.of("codex", codex)), null, null,
+        List.of(factory("claude-stream"), factory("acp"), codexReads), new RunRows(runs, items, mac,
+            mock(IntegrityAlerts.class), db, Clock.systemUTC()), items, null, null, mock(RunTickets.class), null, null,
+        Masker.standard(), events, paths, Clock.systemUTC(), db, dir, null, null);
+
+    // Running, its program holds the conversation: nothing to read.
+    service.catchUp(row.getId());
+    verify(events, after(200).never()).changed(any(), any(), any(), anyLong());
+    assertThat(reads).isEmpty();
+
+    row.setState(ActiveRun.STOPPED);
+    service.catchUp(row.getId());
+    verify(events, timeout(5_000)).changed(row.getId(), ActiveRun.STOPPED, null, 1L);
+    assertThat(reads).singleElement().satisfies(spec -> {
+      assertThat(spec.resumeId()).isEqualTo("th-old");
+      assertThat(spec.endpoints()).isEmpty();
+      assertThat(spec.accountEnv()).containsEntry("CODEX_HOME", codexHome.toString());
+      assertThat(spec.worktree()).isEqualTo(dir.resolve("home/agents/runs").resolve(row.getId()));
+    });
+    assertThat(stored.values()).singleElement().satisfies(i -> assertThat(i.getKind()).isEqualTo("user"));
+    assertThat(row.getLastSeq()).isEqualTo(1);
+
+    // Read again, it brings nothing in twice.
+    service.catchUp(row.getId());
+    verify(events, after(300).times(1)).changed(any(), any(), any(), anyLong());
+    assertThat(reads).hasSize(2);
+    assertThat(stored).hasSize(1);
   }
 
   @Test

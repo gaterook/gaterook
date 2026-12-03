@@ -197,6 +197,13 @@ public interface AgentSession extends AutoCloseable {
   /** Starts the program and opens or resumes the conversation; returns the agent's own conversation id. */
   String open() throws SessionException;
 
+  /**
+   * For a run that isn't running: reads the conversation {@link Spec#resumeId} without taking it over, reports the
+   * finished turns another app took in it (those {@link SessionSink#known} doesn't know) and stops the program. An
+   * agent whose conversation GateRook can't read while another app has it does nothing.
+   */
+  default void catchUp() throws SessionException {}
+
   /** Sends one turn and returns once the agent accepted it; the turn's end arrives as {@link SessionSink#turnEnded}. */
   void prompt(Prompt prompt) throws SessionException;
 
