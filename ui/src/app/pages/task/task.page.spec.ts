@@ -20,6 +20,7 @@ import { CoreStore } from '../../core/stores/core.store';
 import { DevelopmentStore } from '../../core/stores/development.store';
 import { TimeService } from '../../core/time/time.service';
 import { AriaDisabledGuard } from '../../kit/aria-disabled';
+import { ClipboardWriter } from '../../kit/clipboard';
 import { provideKitIcons } from '../../kit/icons';
 import { ToastService } from '../../kit/toast.service';
 import { GITHUB_SETTINGS, JIRA_SETTINGS } from '../tasks/run-settings.fixtures';
@@ -118,6 +119,7 @@ beforeEach(() => {
     runApprovals: vi.fn().mockResolvedValue([]),
     handOffPlan: vi.fn().mockResolvedValue(PLAN),
     handOff: vi.fn().mockResolvedValue(HANDED_OFF),
+    publishWithAgent: vi.fn(),
     accountModels: vi.fn().mockResolvedValue({ models: [], message: null }),
     scopeBranches: vi.fn().mockResolvedValue({ branches: ['main', 'master', 'release'], defaultBranch: 'main' }),
     recommendSkills: vi.fn().mockResolvedValue({ recommended: [] }),
@@ -205,10 +207,11 @@ async function open(url = '/tasks/task?connection=tc_1&key=PAY-311') {
   };
   const kv = (card: string) =>
     Object.fromEntries(
-      Array.from(el.querySelectorAll(`[aria-labelledby="${card}"] .gw-kv__row`)).map((r) => [
-        squash(r.querySelector('dt')!.textContent),
-        squash(r.querySelector('dd')!.textContent),
-      ]),
+      Array.from(el.querySelectorAll(`[aria-labelledby="${card}"] .gw-kv__row`)).map((r) => {
+        const value = r.querySelector('dd')!.cloneNode(true) as HTMLElement;
+        value.querySelectorAll('[role=tooltip]').forEach(tip => tip.remove());
+        return [squash(r.querySelector('dt')!.textContent), squash(value.textContent)];
+      }),
     );
   const steps = () =>
     Array.from(el.querySelectorAll('.gw-stepper__step')).map((s) => [
@@ -371,6 +374,25 @@ describe('Task: the agent at work', () => {
     expect(api['switchAgent']).not.toHaveBeenCalled();
     expect(api['interruptRun']).not.toHaveBeenCalled();
     expect(api['stopRun']).not.toHaveBeenCalled();
+  });
+
+  it('copies the chosen branch from the Run card and marks its badge only after the write succeeds', async () => {
+    const { el } = await open();
+    const clipboard = TestBed.inject(ClipboardWriter);
+    const write = vi.spyOn(clipboard, 'write').mockResolvedValueOnce(false).mockResolvedValue(true);
+    const source = el.querySelector<HTMLButtonElement>('button[aria-label="Copy branch gaterook/pay-311"]')!;
+    const base = el.querySelector<HTMLButtonElement>('button[aria-label="Copy branch main"]')!;
+    source.click();
+    await Promise.resolve();
+    expect(source.hasAttribute('data-copied')).toBe(false);
+    source.click();
+    await Promise.resolve();
+    expect(source.hasAttribute('data-copied')).toBe(true);
+    expect(source.nextElementSibling?.textContent).toBe('Branch copied');
+    expect(base.hasAttribute('data-copied')).toBe(false);
+    base.click();
+    await Promise.resolve();
+    expect(write.mock.calls.flat()).toEqual(['gaterook/pay-311', 'gaterook/pay-311', 'main']);
   });
 
   it('shows a question that waits: the stepper, the plan, the run and the answer box', async () => {
@@ -1073,6 +1095,86 @@ describe('Task: review and hand-off', () => {
       expect.objectContaining({ headSha: 'def456' }),
     );
     expect(api['runs']).toHaveBeenCalledTimes(2);
+  });
+
+  const originRepo = {
+    id: 'repo', folderDisplay: 'payments-api', branch: PLAN.branch, baseBranch: 'main',
+    repository: PLAN.repository, pullRequestVia: 'cli' as const, pullRequestUrl: null, changed: true,
+    pushDestinations: ['https://github.com/alex/payments-fork.git'], targetBranches: { main: 'abc123', 'release/v2': 'def123' },
+  };
+
+  it.each(['merge', 'pr'] as const)('sends the chosen %s target to the current agent and returns to Work', async action => {
+    api['handOffPlan'].mockResolvedValue({
+      ...PLAN, warnings: ['The diff masks a secret.'], repositories: [{ ...originRepo, pullRequestVia: null }],
+    });
+    api['runs'].mockResolvedValue([idle({ agentGeneration: 2 })]);
+    api['publishWithAgent'].mockResolvedValue({ run: idle({ state: 'working', agentGeneration: 2 }), warnings: [] });
+    const { el, click, button, text } = await open('/tasks/task?connection=tc_1&key=ORD-482');
+    const trigger = button(action === 'merge' ? 'Merge and push changes into' : 'Create PR into')!;
+    expect(text('#tk-agent-publish-t')).toBe('Publish with Claude Code');
+    await click(trigger);
+    const menu = el.querySelector<HTMLElement>('#' + trigger.getAttribute('aria-controls'))!;
+    expect(menu.hidden).toBe(false);
+    const details = text('.gw-menu__note', menu);
+    expect(details).toContain('Select a branch to ask Claude Code to ' + (action === 'pr' ? 'create a PR.' : 'merge and push.'));
+    expect(details).toContain('Push destination ' + originRepo.pushDestinations[0]);
+    if (action === 'pr') expect(details).toContain('PR base repository ' + originRepo.repository);
+    else expect(details).not.toContain('PR base repository');
+    expect(menu.textContent).toContain('The diff masks a secret.');
+    expect(api['publishWithAgent']).not.toHaveBeenCalled();
+    await click(button('release/v2', menu));
+    expect(api['publishWithAgent']).toHaveBeenCalledExactlyOnceWith('run_1', {
+      action, agentGeneration: 2, headSha: PLAN.headSha, treeSha: PLAN.treeSha,
+      targets: { repo: { branch: 'release/v2', sha: 'def123' } },
+    });
+    expect(api['handOff']).not.toHaveBeenCalled();
+    expect(el.querySelector('#tk-review')).toBeNull();
+    expect(document.activeElement?.id).toBe('tk-reply-text');
+  });
+
+  it('sends distinct merge targets for changed repositories and reads a fresh plan after a conflict', async () => {
+    api['handOffPlan'].mockResolvedValue({ ...PLAN, repositories: [originRepo, {
+      ...originRepo, id: 'web', repository: 'acme/web', targetBranches: { develop: 'def111' },
+    }, { ...originRepo, id: 'manual', changed: false, targetBranches: {} }] });
+    let reject!: (error: unknown) => void;
+    api['publishWithAgent'].mockImplementation(() => new Promise((_, no) => { reject = no; }));
+    const { el, click, button, settle, lastToast } = await open('/tasks/task?connection=tc_1&key=ORD-482');
+    const trigger = button('Merge and push changes into')!;
+    await click(trigger);
+    const panel = el.querySelector<HTMLElement>('#' + trigger.getAttribute('aria-controls'))!;
+    const send = button('Ask Claude Code to merge and push', panel) as HTMLButtonElement;
+    expect(send.disabled).toBe(true);
+    const selects = panel.querySelectorAll('select');
+    for (const [index, branch] of ['release/v2', 'develop'].entries()) {
+      selects[index].value = branch;
+      selects[index].dispatchEvent(new Event('change'));
+    }
+    await settle();
+    send.click();
+    send.click();
+    await settle();
+    expect(api['publishWithAgent']).toHaveBeenCalledExactlyOnceWith('run_1', {
+      action: 'merge', agentGeneration: 0, headSha: PLAN.headSha, treeSha: PLAN.treeSha,
+      targets: { repo: { branch: 'release/v2', sha: 'def123' }, web: { branch: 'develop', sha: 'def111' } },
+    });
+    expect(trigger.getAttribute('aria-disabled')).toBe('true');
+    reject(new ApiError('conflict', 409, { title: 'Branch changed', detail: 'Review the target again.' }));
+    await settle();
+    expect(lastToast()?.title).toBe('Branch changed');
+    expect(api['handOffPlan'].mock.calls.length).toBeGreaterThan(1);
+    expect(trigger.getAttribute('aria-disabled')).toBeNull();
+    expect(el.querySelector('#tk-review')).not.toBeNull();
+  });
+
+  it('keeps the agent publication actions unavailable in plan-only mode', async () => {
+    api['runs'].mockResolvedValue([idle({ mode: 'plan' })]);
+    api['handOffPlan'].mockResolvedValue({ ...PLAN, repositories: [originRepo] });
+    const { button, click } = await open('/tasks/task?connection=tc_1&key=ORD-482');
+    const trigger = button('Merge and push changes into')!;
+    await click(trigger);
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(trigger.getAttribute('title')).toContain('Plan only');
+    expect(api['publishWithAgent']).not.toHaveBeenCalled();
   });
 
   it('prepares the selected suggestion in the draft and opens the hand-off for publishing', async () => {

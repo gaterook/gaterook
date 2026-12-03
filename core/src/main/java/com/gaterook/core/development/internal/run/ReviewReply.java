@@ -36,9 +36,10 @@ public final class ReviewReply {
       configured base or the repository's known default branch and include the exact short branch name in the
       handoff action's optional "target" field. Omit the target and use a general hand-off label if the branch
       is unknown or differs across the changed repositories. The person selects the target during hand-off.
-      Leave committing, pushing and opening the pull request to GateRook's hand-off. These are suggestions for
-      the person to choose later. Give each a short button label (up to 80 characters) and a single-paragraph
-      instruction (up to 900 characters) grounded in this task. Finish with this fenced JSON array, replacing
+      Leave publication to GateRook's hand-off unless the person explicitly requests it in the task chat. Execute
+      that request and report the result. Use the suggestions for remaining work. Give each a short button label
+      (up to 80 characters) and a single-paragraph instruction (up to 900 characters) grounded in this task.
+      Finish with this fenced JSON array, replacing
       the placeholders and keeping the field names and kinds exactly as shown:
       ```gaterook-review
       [{"kind":"test","label":"...","prompt":"..."},{"kind":"demo","label":"...","prompt":"..."},{"kind":"handoff","label":"...","prompt":"...","target":"..."}]

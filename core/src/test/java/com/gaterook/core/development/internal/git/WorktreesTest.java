@@ -127,6 +127,10 @@ class WorktreesTest {
     git(project, "branch", "local-only");
     git(project, "update-ref", "refs/remotes/another/stage", "HEAD");
     git(project, "symbolic-ref", "refs/remotes/origin/alias", "refs/remotes/origin/demo");
+    git(project, "update-ref", "refs/remotes/origin/task", "HEAD");
+    git(project, "update-ref", "refs/remotes/origin/release/next", "HEAD");
+    assertThat(worktrees.reviewBranches(project, "task"))
+        .containsOnlyKeys("master", "demo", "release/next").containsEntry("release/next", head(project));
     Set<String> names = Set.of("master", "demo", "stage", "local-only", "--all", "alias");
     var targets = worktrees.pullRequestTargets(project, "task", "develop", names);
     assertThat(targets.defaultTarget()).isEqualTo("master");

@@ -66,7 +66,7 @@ describe('inline issue status', () => {
     await fixture.whenStable();
     trigger.click();
     expect(menu.hidden).toBe(true);
-    expect(api.transitionIssue).toHaveBeenCalledExactlyOnceWith('tc_1', 'PAY-13', '21', 'In Progress');
+    expect(api.transitionIssue).toHaveBeenCalledExactlyOnceWith('tc_1', 'PAY-13', '21', 'In Progress', 'Released');
     expect(changed).toHaveBeenCalledOnce();
     expect(trigger.textContent).toContain('In Progress');
     // The list may switch tabs before the tracker accepts the move.

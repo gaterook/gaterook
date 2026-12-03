@@ -36,7 +36,7 @@ class IssuesController {
   record Create(String connection, String scope, String type, String summary, String description, JsonNode descriptionDoc,
       List<Trackers.ImageInput> images, JsonNode fields) {}
 
-  record Transition(String connection, String key, String id, String fromStatus) {}
+  record Transition(String connection, String key, String id, String fromStatus, String toStatus) {}
 
   private final Trackers trackers;
 
@@ -106,7 +106,7 @@ class IssuesController {
 
   @PostMapping("/api/development/issue/transitions")
   IssueTransition transition(@RequestBody Transition request) {
-    return trackers.transition(request.connection(), request.key(), request.id(), request.fromStatus());
+    return trackers.transition(request.connection(), request.key(), request.id(), request.fromStatus(), request.toStatus());
   }
 
   @GetMapping("/api/development/create-meta")

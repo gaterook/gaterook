@@ -184,7 +184,15 @@
                     </ul>
                   </section>
                 }
+                <section class="gw-stack gw-stack--sm" aria-labelledby="tk-agent-publish-t">
+                  <h3 class="gw-text-h3" id="tk-agent-publish-t">Publish with {{ agentName() }}</h3>
+                  <div class="gw-card__actions">
+                    <gw-review-branch-action kind="merge" [plan]="plan()" [run]="r" [agent]="agentName()" [sending]="publicationPending()" (publish)="publishWithAgent($event)" />
+                    <gw-review-branch-action kind="pr" [plan]="plan()" [run]="r" [agent]="agentName()" [sending]="publicationPending()" (publish)="publishWithAgent($event)" />
+                  </div>
+                </section>
                 <gw-review-ticket-actions [ticketKey]="k" [summary]="itemsLoaded() && !itemsError() ? review().summary : ''"
+                  [reviewStatus]="trackerKind() === 'jira' ? handOffStatus() : undefined" [moves]="plan()?.moves ?? []"
                   [issue]="issue()" (statusChanged)="ticketStatusChanged($event)" />
               </div>
               <footer class="gw-card__footer gw-card__footer--split">
@@ -260,10 +268,10 @@
               }
               @if (multiRepo) {
                 @for (repo of r.repositories; track repo.id) {
-                  <div class="gw-kv__row"><dt class="gw-kv__key" [title]="repo.folder">{{ fileName(repo.worktree) }} task branch</dt><dd class="gw-kv__value"><span class="gw-mono">{{ repo.branch }}</span> from <span class="gw-mono">{{ repo.baseBranch }}</span></dd></div>
+                  <div class="gw-kv__row"><dt class="gw-kv__key" [title]="repo.folder">{{ fileName(repo.worktree) }} task branch</dt><dd class="gw-kv__value"><gw-branch-badge [branch]="repo.branch" /> from <gw-branch-badge [branch]="repo.baseBranch" /></dd></div>
                 }
               } @else {
-              <div class="gw-kv__row"><dt class="gw-kv__key">Task branch</dt><dd class="gw-kv__value"><span class="gw-mono">{{ r.branch }}</span>@if (r.baseBranch) { from <span class="gw-mono">{{ r.baseBranch }}</span>}</dd></div>
+              <div class="gw-kv__row"><dt class="gw-kv__key">Task branch</dt><dd class="gw-kv__value"><gw-branch-badge [branch]="r.branch" />@if (r.baseBranch) { from <gw-branch-badge [branch]="r.baseBranch" />}</dd></div>
               }
               @if (phase() === 'work') {
                 <div class="gw-kv__row"><dt class="gw-kv__key">Started</dt><dd class="gw-kv__value"><time [attr.datetime]="time.iso(r.createdAt)" [attr.title]="time.absolute(r.createdAt)">{{ time.relative(r.createdAt) }}</time></dd></div>

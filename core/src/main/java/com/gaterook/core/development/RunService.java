@@ -101,7 +101,7 @@ import tools.jackson.databind.node.ObjectNode;
  * person chose, sends the issue as the first message (masked) and then follows the conversation: the person's
  * messages and attachments, the agent's permission requests and questions, a change of mode, model or effort,
  * interrupting a turn, stopping and resuming the run. The person reviews what the run changed and hands it off
- * (GateRook commits, pushes, opens the pull request and updates the issue; the agent does none of it), or discards it.
+ * through GateRook, asks the current agent to merge or open a pull request in chat, or discards it.
  * Everything a request names is an id the core knows or a value it checks; paths come from the core's own records,
  * never from the request.
  */
@@ -265,7 +265,9 @@ public class RunService {
 
   public record RepositoryPlan(String id, String folderDisplay, String branch, String baseBranch, String repository,
       String pullRequestVia, String pullRequestUrl, boolean changed, List<String> pushDestinations,
-      String defaultTarget, List<String> suggestedTargets) {}
+      String defaultTarget, List<String> suggestedTargets, Map<String, String> targetBranches) {}
+
+  public record BranchTip(String branch, String sha) {}
 
   /** A durable per-repository result. A prepared commit is recorded before the first push. */
   public record RepositoryHandOff(String id, String folderDisplay, String branch, String commitSha,
@@ -373,6 +375,10 @@ public class RunService {
 
   private record Reviewed(RunRepository repo, Changes.Review changes, RepositoryHandOff previous,
       boolean newTree, String pushTarget, GitRemotes.Remote origin) {
+    String baseRepository() {
+      return origin == null ? null : origin.host() + "/" + origin.owner() + "/" + origin.repo();
+    }
+
     boolean needsPush() {
       return newTree || previous != null && !previous.pushed();
     }
@@ -1882,8 +1888,12 @@ public class RunService {
   }
 
   private static String digest(List<?> identities) {
+    return sha256(JSON.writeValueAsBytes(identities));
+  }
+
+  private static String sha256(byte[] bytes) {
     try {
-      return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(JSON.writeValueAsBytes(identities)));
+      return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
     } catch (NoSuchAlgorithmException e) {
       throw new IllegalStateException(e);
     }
@@ -2006,8 +2016,8 @@ public class RunService {
       String via = prUrl != null ? "open" : origin == null ? null : via(origin, row, repo);
       var targets = via == null ? Worktrees.PullRequestTargets.NONE : alternativePrTargets(t, partial, suggestions);
       plans.add(new RepositoryPlan(repo.id(), display(repo.folder()), repo.branch(), repo.baseBranch(),
-          origin == null ? null : origin.host() + "/" + origin.owner() + "/" + origin.repo(), via, prUrl, t.needsPush(),
-          pushDestinations(t), targets.defaultTarget(), targets.suggestedTargets()));
+          t.baseRepository(), via, prUrl, t.needsPush(),
+          pushDestinations(t), targets.defaultTarget(), targets.suggestedTargets(), publicationBranches(t)));
     }
     int secrets = diff.masked();
     if (secrets > 0) {
@@ -2039,6 +2049,88 @@ public class RunService {
         settings == null || !settings.offers().worklog() ? null : settings.worklog(),
         checked.size() == 1 ? pullRequestBody(row, checked.getFirst().origin(), summary, settings != null && settings.fixes())
             : Objects.toString(summary, ""), plans);
+  }
+
+  private Map<String, String> publicationBranches(Reviewed target) {
+    if (!target.needsPush() || pushDestinations(target).size() != 1) return Map.of();
+    try {
+      return new Worktrees(git).reviewBranches(Path.of(target.repo().worktree()), target.repo().branch());
+    } catch (GitException ignored) {
+      return Map.of();
+    }
+  }
+
+  /** Start an ordinary conversation turn with a user-selected publication request bound to this review. */
+  public Sent publishWithAgent(String id, String action, long generation, String headSha, String treeSha,
+      Map<String, BranchTip> targets) {
+    if (!Set.of("merge", "pr").contains(action)) {
+      throw ProblemException.unprocessable("Publication action", "Choose merge or pr.", "/action");
+    }
+    verified(id);
+    synchronized (lock(id)) {
+      rejectHandOff(id);
+      DevelopmentRunEntity row = verified(id);
+      if (generation != row.getAgentGeneration()) throw recipientChanged();
+      HandOffView previous = handoff(row);
+      requirePublicationMode(row);
+      if (previous != null && previous.partial()) {
+        throw ProblemException.conflict("Hand-off incomplete", "Finish the pending hand-off before asking the agent to publish.");
+      }
+      String connection = connectionProblem(row);
+      if (connection != null) throw ProblemException.conflict("Publication unavailable", connection);
+      ActiveRun run = active.get(id);
+      String state = run == null ? row.getState() : run.state();
+      if (!ActiveRun.IDLE.equals(state) && !ActiveRun.READY.equals(state)) throw publicationBusy();
+      List<Reviewed> checked = reviewed(row, true);
+      if (!fingerprint(checked, true).equals(headSha) || !fingerprint(checked, false).equals(treeSha)) throw stale();
+      List<AgentPublication.Repository> selected = new ArrayList<>();
+      for (Reviewed t : checked) {
+        if (!t.needsPush()) continue;
+        RunRepository repo = t.repo();
+        BranchTip target = targets.get(repo.id());
+        if (target == null || !target.sha().equals(publicationBranches(t).get(target.branch()))
+            || ("pr".equals(action) && t.origin() == null)) {
+          throw ProblemException.conflict("Target branch unavailable", "Refresh Review and choose a current target for each changed repository.");
+        }
+        // The agent starts inside this worktree, or at its parent in a multi-repository workspace.
+        String relativeTree = checked.size() == 1 ? "." : Path.of(repo.worktree()).getFileName().toString();
+        String destination = mask(pushDestinations(t).getFirst()).text();
+        selected.add(new AgentPublication.Repository(relativeTree, repo.branch(), t.changes().baseSha(),
+            t.changes().headSha(), t.changes().treeSha(), target.branch(), target.sha(), destination,
+            t.baseRepository(), sha256(t.pushTarget().getBytes(StandardCharsets.UTF_8))));
+      }
+      if (selected.isEmpty() || selected.size() != targets.size()) {
+        throw ProblemException.conflict("Branch selection changed", "Choose one target for every changed repository in this review.");
+      }
+      String instruction = AgentPublication.message(action, row.getIssueKey(), selected);
+      Masker.MaskedText masked = mask(instruction);
+      if (!instruction.equals(masked.text())) {
+        throw ProblemException.conflict("Publication details masked", "A repository name, path or branch contains sensitive data. Review its configuration before publishing.");
+      }
+      MessageDraft draft = new MessageDraft(text(instruction, MAX_MESSAGE, "/targets"), List.of());
+      boolean queued;
+      if (run == null) {
+        queued = deliverMessage(row, draft, generation, false, false);
+      } else {
+        synchronized (run) {
+          if (active.get(id) != run || !ActiveRun.IDLE.equals(run.state()) || !run.queue().isEmpty()) throw publicationBusy();
+          requirePublicationMode(verified(id));
+          queued = acceptMessage(run, draft, generation, false);
+        }
+      }
+      return new Sent(get(id), 0, List.of(), queued);
+    }
+  }
+
+  private static void requirePublicationMode(DevelopmentRunEntity row) {
+    Mode mode = Mode.of(row.getMode());
+    if (mode == null || mode == Mode.PLAN) {
+      throw ProblemException.conflict("Publication unavailable", "Choose a run mode that allows the agent to publish changes.");
+    }
+  }
+
+  private static ProblemException publicationBusy() {
+    return ProblemException.conflict("Agent unavailable", "Return to Review when the current turn has finished.");
   }
 
   private String pendingPushProblem(Reviewed target) {

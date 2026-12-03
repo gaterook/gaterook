@@ -2079,6 +2079,83 @@ class RunsApiIT {
   // ── Review and hand-off ─────────────────────────────────────────────────────────────────────────────────────
 
   @Test
+  void publicationActionsSendTheReviewedDestinationToTheAgentInTheSameConversation() throws Exception {
+    String initial = "write review.txt reviewed\nexit-after-reply";
+    JsonNode run = start(initial, "edit", "").get("run");
+    String id = run.get("id").asString();
+    String route = "/api/development/runs/" + id;
+    String publish = route + "/agent-publication";
+    Path tree = Path.of(run.get("worktree").asString());
+    try {
+      awaitRun(id, r -> "ready".equals(r.path("state").asString()), "the reviewable conversation to close");
+      Path bare = origin("https://github.com/acme/shop.git");
+      String target = "release/next";
+      String baseSha = TestRepos.head(tree);
+      TestRepos.git(repo, "push", "origin", baseSha + ":refs/heads/" + target);
+      JsonNode plan = plan(id);
+      JsonNode repository = plan.at("/repositories/0");
+      String repoId = repository.get("id").asString();
+      assertThat(repository.get("targetBranches").get(target).asString()).isEqualTo(baseSha);
+      var choice = JSON.createObjectNode().put("branch", target).put("sha", baseSha);
+      var request = JSON.createObjectNode().put("action", "merge").put("agentGeneration", run.get("agentGeneration").asLong())
+          .put("headSha", plan.get("headSha").asString()).put("treeSha", plan.get("treeSha").asString());
+      request.putObject("targets").set(repoId, choice);
+      assertThat(api.sendUnsigned(HttpMethod.POST, publish, request).status()).isEqualTo(401);
+      api.expect(422, HttpMethod.POST, publish, request.deepCopy().put("action", "discard"));
+      api.expect(409, HttpMethod.POST, publish, request.deepCopy().put("agentGeneration", 1));
+      choice.put("branch", "missing-target");
+      api.expect(409, HttpMethod.POST, publish, request);
+      choice.put("branch", target);
+      String trackingRef = "refs/remotes/origin/" + target;
+      String changedTip = TestRepos.git(repo, "commit-tree", "HEAD^{tree}", "-p", baseSha, "-m", "Moved destination");
+      TestRepos.git(repo, "update-ref", trackingRef, changedTip, baseSha);
+      api.expect(409, HttpMethod.POST, publish, request);
+      TestRepos.git(repo, "update-ref", trackingRef, baseSha, changedTip);
+      Path late = Files.writeString(tree.resolve("late.txt"), "New since review");
+      api.expect(409, HttpMethod.POST, publish, request);
+      Files.delete(late);
+      assertThat(said(id)).containsExactly(initial);
+      assertThat(lines(runDir(id).resolve("launches.jsonl"))).hasSize(1);
+
+      for (String action : List.of("merge", "pr")) {
+        request.put("action", action);
+        JsonNode sent = api.expect(200, HttpMethod.POST, publish, request);
+        assertThat(sent.at("/run/id").asString()).isEqualTo(id);
+        awaitRun(id, RunsApiIT::idle, "the agent to finish its publication turn");
+        String message = said(id).getLast();
+        assertThat(message).contains(target, run.get("branch").asString(), "Worktree \".\"", "Push URL SHA-256");
+        if ("pr".equals(action)) assertThat(message).contains("PR base repository \"github.com/acme/shop\"");
+        else assertThat(message).doesNotContain("PR base repository");
+        assertThat(message.toLowerCase(java.util.Locale.ROOT)).contains("merge".equals(action) ? "merge" : "pull request");
+        assertThat(lines(runDir(id).resolve("stdin.jsonl")).stream().filter(f -> "user".equals(f.path("type").asString()))
+            .map(f -> f.at("/message/content/0/text").asString())).last().asString().contains(message);
+      }
+      api.expect(200, HttpMethod.PATCH, route, "{\"mode\":\"plan\"}");
+      api.expect(409, HttpMethod.POST, publish, request);
+      assertThat(said(id)).hasSize(3);
+      api.expect(200, HttpMethod.PATCH, route, "{\"mode\":\"edit\"}");
+      api.expect(200, HttpMethod.POST, route + "/messages", "{\"text\":\"hold\"}");
+      awaitRun(id, r -> "working".equals(r.path("state").asString()), "the next turn to start");
+      api.expect(409, HttpMethod.POST, publish, request);
+      assertThat(run(id).get("queue")).isEmpty();
+      var launches = lines(runDir(id).resolve("launches.jsonl"));
+      assertThat(launches).hasSize(2);
+      assertThat(arg(launches.getLast(), "--resume")).isEqualTo(arg(launches.getFirst(), "--session-id"));
+      assertThat(run(id).get("handoff").isNull()).isTrue();
+      assertThat(TestRepos.git(bare, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads"))
+          .isEqualTo("refs/heads/" + target + " " + baseSha);
+      assertThat(TestRepos.head(tree)).isEqualTo(baseSha);
+      assertThat(TestRepos.git(tree, "status", "--porcelain")).contains("?? review.txt");
+    } finally {
+      noOrigin();
+      // A refused publication can leave this finished conversation waiting for review.
+      if ("ready".equals(run(id).path("state").asString())) {
+        api.expect(200, HttpMethod.POST, route + "/discard", Map.of("confirm", run.get("branch").asString()));
+      }
+    }
+  }
+
+  @Test
   void aTaskCanChatReviewAndHandOffFromAnotherBranchOrDetachedHead() throws Exception {
     JsonNode started = start("say ready", "edit", "").get("run");
     String id = started.get("id").asString();
@@ -2162,10 +2239,23 @@ class RunsApiIT {
       assertThat(previousDestination.toString()).doesNotContain("private@", "test-secret");
       // The web commit is prepared but its push will fail until this bare origin exists.
       TestRepos.git(web, "config", "remote.origin.pushurl", webOrigin.toString());
+      TestRepos.git(repo, "update-ref", "refs/remotes/origin/release/server", "HEAD");
+      TestRepos.git(web, "update-ref", "refs/remotes/origin/release/web", "HEAD");
       JsonNode plan = plan(id);
       assertThat(plan.get("repositories")).hasSize(2);
       assertThat(plan.get("files").valueStream().map(f -> f.get("path").asString()))
           .containsExactly("1-shop/fix.txt", "2-handoff-web/fix.txt");
+      String agentPublication = "/api/development/runs/" + id + "/agent-publication";
+      var publish = JSON.createObjectNode().put("action", "pr").put("agentGeneration", run.get("agentGeneration").asLong())
+          .put("headSha", plan.get("headSha").asString()).put("treeSha", plan.get("treeSha").asString());
+      var targets = publish.putObject("targets");
+      targets.putObject(repos.get(0).get("id").asString()).put("branch", "release/server").put("sha", TestRepos.head(repo));
+      api.expect(409, HttpMethod.POST, agentPublication, publish);
+      assertThat(said(id)).containsExactly("say Ready.");
+      targets.putObject(repos.get(1).get("id").asString()).put("branch", "release/web").put("sha", TestRepos.head(web));
+      api.expect(200, HttpMethod.POST, agentPublication, publish);
+      awaitRun(id, RunsApiIT::idle, "the agent to receive both publication destinations");
+      assertThat(said(id)).hasSize(2).last().asString().contains("release/server", "release/web");
       String route = "/api/development/runs/" + id + "/handoff";
       String options = ",\"comment\":\"Both fixes.\",\"moveId\":\"31\",\"worklog\":true";
       String request = handOff(plan, "PAY-311: Fix refunds", options);

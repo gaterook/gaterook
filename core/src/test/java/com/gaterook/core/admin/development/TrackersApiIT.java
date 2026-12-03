@@ -785,7 +785,8 @@ class TrackersApiIT {
     String target = "/rest/api/2/issue/10002/transitions";
     jira.json("GET", target, 200, actions);
     jira.on("POST", target, r -> TrackerServer.empty(204));
-    var request = Map.of("connection", connection, "key", "PAY-2", "id", "21", "fromStatus", "Open");
+    var request = Map.of("connection", connection, "key", "PAY-2", "id", "21", "fromStatus", "Open",
+        "toStatus", "Released");
 
     JsonNode offers = api.ok(path + "?connection=" + connection + "&key=PAY-2");
     assertThat(offers).hasSize(1);
@@ -800,6 +801,8 @@ class TrackersApiIT {
         "fromStatus", "In progress"));
     api.expect(409, HttpMethod.POST, path, Map.of("connection", connection, "key", "PAY-2", "id", "22",
         "fromStatus", "Open"));
+    api.expect(409, HttpMethod.POST, path, Map.of("connection", connection, "key", "PAY-2", "id", "21",
+        "fromStatus", "Open", "toStatus", "In Review"));
     assertThat(jira.to("POST", target)).isEmpty();
     assertThat(api.ok(cached).at("/items/0/status").asString()).isEqualTo("Open");
 
