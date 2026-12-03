@@ -4,6 +4,7 @@ import com.gaterook.connector.api.SecretResolver;
 import com.gaterook.connector.api.SecretUnavailableException;
 import com.gaterook.core.development.ConnectForm;
 import com.gaterook.core.development.ConnectionView;
+import com.gaterook.core.development.Trackers.Avatar;
 import com.gaterook.core.development.internal.persistence.DevelopmentScopeRepository;
 import com.gaterook.core.development.internal.persistence.TrackerConnectionEntity;
 import com.gaterook.core.development.internal.persistence.TrackerConnectionRepository;
@@ -133,6 +134,14 @@ public class TrackerConnections {
 
   /** A tracker with the link of one connection. */
   public record Opened(IssueTracker tracker, Link link) {}
+
+  public Avatar avatar(String connectionId, String id) {
+    Link link = open(connectionId).link();
+    if (link.oauth() && signIns.needsSignIn(connectionId)) {
+      return null;
+    }
+    return http.avatars().read(link, id);
+  }
 
   /**
    * The origin of connection {@code id}'s web pages, which Electron main checks a link against: 404 for an id that

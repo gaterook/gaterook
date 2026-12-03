@@ -47,6 +47,7 @@ import {
 } from '../task/task.data';
 import { IssueTone, groupIssues, issueKind, priorityMark, statusTone } from './issues.data';
 import { GwNewIssue } from './new-issue';
+import { GwIssueAssignee } from './issue-assignee';
 import { KIT_KINDS, kitKind, kitKindInfo, listOf, openTrackerPage, problem } from './trackers.data';
 
 /** How long typing waits before All issues asks the trackers. */
@@ -68,10 +69,10 @@ interface IssueRow {
   readonly issue: Issue;
   /** The tracker's mark, when more than one is connected. */
   readonly chip: { readonly icon: string; readonly label: string; readonly host: string } | null;
-  /** Its project and type, and in All issues whose it is. */
+  /** The issue's project and type. */
   readonly caption: string;
   readonly tone: IssueTone;
-  readonly priority: ReturnType<typeof priorityMark>;
+  readonly priority: NonNullable<ReturnType<typeof priorityMark>>;
   /** "in Jira", "on GitHub". */
   readonly where: string;
   /** Its task page. */
@@ -115,10 +116,35 @@ const plural = (n: number) => `${n} ${n === 1 ? 'issue' : 'issues'}`;
  */
 @Component({
   selector: 'gw-tasks-page',
-  imports: [RouterLink, GwIcon, GwMenu, GwMenuTrigger, GwClientMark, GwSearchClearButton, GwNewIssue],
+  imports: [RouterLink, GwIcon, GwMenu, GwMenuTrigger, GwClientMark, GwSearchClearButton, GwNewIssue, GwIssueAssignee],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'gw-page' },
   templateUrl: './tasks.page.html',
+  styles: `
+    .sprint-toggle {
+      width: 100%;
+      height: auto;
+      justify-content: flex-start;
+      flex-wrap: wrap;
+      padding: var(--gw-space-3) var(--gw-space-4);
+      gap: var(--gw-space-2);
+      white-space: normal;
+      text-align: start;
+      overflow-wrap: anywhere;
+    }
+    .sprint-site { margin-inline-start: auto; }
+    th.gw-table__cell--wrap { min-width: 14rem; overflow-wrap: anywhere; }
+    @media (min-width: 1280px) {
+      .sprint-issues { table-layout: fixed; }
+      .col-status { width: 12%; }
+      .col-agent { width: 16%; }
+      .col-created { width: 7rem; }
+      .col-assignee { width: 4.5rem; }
+      .sprint-issues th.gw-table__cell--optional { width: 4.5rem; }
+      .sprint-issues th.gw-table__cell--actions { width: 9.5rem; }
+      .sprint-issues td, .sprint-issues td .gw-badge { white-space: normal; overflow-wrap: anywhere; }
+    }
+  `,
 })
 export class TasksPage {
   protected readonly store = inject(DevelopmentStore);
@@ -221,9 +247,7 @@ export class TasksPage {
       )
       .map((issue) => this.row(issue, byId.get(issue.connectionId)));
   });
-  protected readonly groups = computed(() => groupIssues(this.rows(),
-    new Set(this.connections().filter((c) => c.kind === 'github').map((c) => c.id)),
-  ));
+  protected readonly groups = computed(() => groupIssues(this.rows()));
   protected readonly collapsed = signal<ReadonlySet<string>>(new Set());
   protected toggleGroup(id: string): void {
     const next = new Set(this.collapsed());
@@ -374,8 +398,6 @@ export class TasksPage {
   private row(issue: Issue, c: TrackerConnection | undefined): IssueRow {
     const kind = c ? kitKindInfo(kitKind(c)) : null;
     const run = runOfIssue(this.store.runs(), issue.connectionId, issue.key);
-    const mine =
-      !!issue.assignee && !!c && (issue.assignee === c.accountName || issue.assignee === c.login);
     return {
       id: `${issue.connectionId} ${issue.key}`,
       issue,
@@ -387,18 +409,11 @@ export class TasksPage {
               host: trackerHost(c.baseUrl),
             }
           : null,
-      caption: [
-        issueKind(issue),
-        this.scope() !== 'all'
-          ? ''
-          : issue.assignee
-            ? `assigned to ${mine ? 'you' : issue.assignee}`
-            : 'unassigned',
-      ]
-        .filter(Boolean)
-        .join(' · '),
+      caption: issueKind(issue),
       tone: statusTone(issue),
-      priority: issue.priority ? priorityMark(issue.priority) : null,
+      priority: priorityMark(issue.priority ?? '') ?? {
+        icon: issue.priority ? 'circle-dashed' : 'minus', tone: 'gw-fg-muted',
+      },
       where: kind?.kind === 'github' ? 'on GitHub' : 'in Jira',
       link: { connection: issue.connectionId, key: issue.key },
       run: run ? this.runCard(run) : null,

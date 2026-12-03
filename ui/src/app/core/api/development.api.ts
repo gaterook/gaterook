@@ -158,6 +158,8 @@ export interface Issue {
   readonly status: string;
   readonly priority: string | null;
   readonly assignee: string | null;
+  /** A local, connection-scoped raster image. Null when the tracker has no supported picture. */
+  readonly assigneeAvatar?: string | null;
   readonly url: string;
   readonly updatedAt: Iso | null;
   readonly createdAt?: Iso | null;

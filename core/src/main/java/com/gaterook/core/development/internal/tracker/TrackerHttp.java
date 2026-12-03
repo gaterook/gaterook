@@ -5,6 +5,7 @@ import com.gaterook.connector.api.ExecContext;
 import com.gaterook.connectors.support.egress.AddressPolicy;
 import com.gaterook.connectors.support.egress.EgressClients;
 import com.gaterook.connectors.support.egress.EgressSpec;
+import com.gaterook.core.development.Trackers;
 import com.gaterook.core.development.internal.tracker.TrackerException.Kind;
 import com.gaterook.core.platform.BuildFlags;
 import com.gaterook.core.platform.Bootstrap;
@@ -68,6 +69,7 @@ public class TrackerHttp {
   private final JsonMapper json;
   private final boolean loopback;
   private final Map<String, EgressSpec> specs = new ConcurrentHashMap<>();
+  private final TrackerAvatars avatars = new TrackerAvatars(this);
 
   public TrackerHttp(EgressClients egress, JsonMapper json, Bootstrap bootstrap,
       @Value("${gateway.development.allow-loopback:false}") boolean allowLoopback) {
@@ -83,9 +85,33 @@ public class TrackerHttp {
 
   /** Drops the sockets of a connection that changed or went away. */
   public void evict(String connectionId) {
+    avatars.evict(connectionId);
     for (String key : List.of(connectionId + ":public", connectionId + ":private")) {
       specs.remove(key);
       egress.evict(key);
+    }
+  }
+
+  public TrackerAvatars avatars() {
+    return avatars;
+  }
+
+  /** A previously validated tracker image. No credentials, cookies, redirects or upstream error bodies. */
+  Trackers.Avatar readAvatar(Link link, URI source) {
+    boolean privateSite = link.allowPrivate() && sameOrigin(URI.create(link.baseUrl()), source);
+    var request = new ExecContext.EgressRequest("GET", source, Map.of("Accept",
+        List.of("image/png,image/jpeg,image/webp,image/gif")), null, Duration.ofSeconds(5));
+    try {
+      var reply = egress.send(spec(link, privateSite), request, 64 * 1024);
+      if (reply.status() != 200 || reply.truncated() || reply.body() == null || reply.headers() == null) {
+        return null;
+      }
+      String mime = reply.headers().entrySet().stream().filter(h -> h.getKey().equalsIgnoreCase("Content-Type"))
+          .flatMap(h -> h.getValue().stream()).findFirst().orElse("").split(";", 2)[0].strip()
+          .toLowerCase(java.util.Locale.ROOT);
+      return Trackers.matches(mime, reply.body()) ? new Trackers.Avatar(mime, reply.body()) : null;
+    } catch (ConnectorException e) {
+      return null;
     }
   }
 
@@ -194,7 +220,7 @@ public class TrackerHttp {
     ExecContext.EgressRequest wire = new ExecContext.EgressRequest(request.method(), request.uri(), headers,
         request.body(), CALL);
     try {
-      ExecContext.EgressResponse r = egress.send(spec(link), wire, MAX_ANSWER);
+      ExecContext.EgressResponse r = egress.send(spec(link, link.allowPrivate()), wire, MAX_ANSWER);
       if (r.truncated()) {
         throw new TrackerException(Kind.INVALID, "The ticket system's answer is larger than GateRook reads (4 MiB).");
       }
@@ -213,8 +239,8 @@ public class TrackerHttp {
     }
   }
 
-  private EgressSpec spec(Link link) {
-    String key = link.connectionId() + (link.allowPrivate() ? ":private" : ":public");
+  private EgressSpec spec(Link link, boolean allowPrivate) {
+    String key = link.connectionId() + (allowPrivate ? ":private" : ":public");
     return specs.computeIfAbsent(key, k -> {
       AddressPolicy.Builder policy = AddressPolicy.builder().corePorts(egress.settings().corePorts().get());
       if (loopback) {
@@ -222,7 +248,7 @@ public class TrackerHttp {
       } else {
         policy.neverLoopback();
       }
-      if (link.allowPrivate()) {
+      if (allowPrivate) {
         policy.allowPrivate(PRIVATE_RANGES);
       }
       return EgressSpec.of(k, policy.build()).withTimeouts(CONNECT, CALL);

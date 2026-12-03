@@ -9,9 +9,12 @@ import com.gaterook.core.development.IssueSort;
 import com.gaterook.core.development.Trackers;
 import java.util.List;
 import org.springframework.aot.hint.annotation.RegisterReflectionForBinding;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -67,6 +70,16 @@ class IssuesController {
   @GetMapping("/api/development/issue")
   Issue issue(@RequestParam("connection") String connection, @RequestParam("key") String key) {
     return trackers.issue(connection, key);
+  }
+
+  @GetMapping("/api/development/connections/{connection}/avatars/{id:[a-f0-9]{64}}")
+  ResponseEntity<byte[]> avatar(@PathVariable String connection, @PathVariable String id) {
+    Trackers.Avatar image = trackers.avatar(connection, id);
+    if (image == null) {
+      return ResponseEntity.status(HttpStatus.NOT_FOUND).cacheControl(CacheControl.noStore()).build();
+    }
+    return ResponseEntity.ok().cacheControl(CacheControl.noStore()).header("X-Content-Type-Options", "nosniff")
+        .contentType(MediaType.parseMediaType(image.mimeType())).body(image.data());
   }
 
   @GetMapping("/api/development/create-meta")

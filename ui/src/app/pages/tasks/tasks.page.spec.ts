@@ -328,12 +328,15 @@ describe('Tasks: issues', () => {
     expect(text('th .gw-text-caption', ord)).toBe('Orders · Bug');
     expect(ord.querySelector('td .gw-badge')!.className).toContain('gw-badge--info');
     expect(text('td .gw-badge', ord)).toBe('In Progress');
-    expect(text('.gw-table__cell--optional', ord)).toBe('High');
+    const priority = ord.querySelector('.gw-table__cell--optional [role="img"]')!;
+    expect(priority.textContent!.trim()).toBe('');
+    expect(priority.getAttribute('tabindex')).toBe('0');
+    expect(text('#' + priority.getAttribute('aria-labelledby'), ord)).toBe('High');
     expect(
       ord.querySelector('.gw-table__cell--optional .gw-icon')!.getAttribute('class'),
     ).toContain('gw-fg-danger');
     expect(pay.querySelector('td .gw-badge')!.className).toContain('gw-badge--neutral');
-    expect(text('.gw-table__cell--optional', pay)).toBe('None');
+    expect(text('.gw-table__cell--optional [role="tooltip"]', pay)).toBe('No priority');
     // Not started: no default agent for ORD, and no account to choose from, so Start agent opens the start review.
     expect(text('td:nth-child(4)', ord)).toBe('Not started');
     expect(text('.gw-table__cell--actions', ord)).toBe('Start agent on ORD-482');
@@ -349,32 +352,77 @@ describe('Tasks: issues', () => {
     expect(openTrackerLink).toHaveBeenCalledWith('tc_1', 'https://acme.atlassian.net/browse/PAY-302');
   });
 
+  it('names each assignee avatar and falls back to initials or an unassigned icon', async () => {
+    const path = '/api/development/connections/' + JIRA.id + '/avatars/' + 'a'.repeat(64);
+    api['issues'].mockResolvedValue(page([
+      { ...ORD, assignee: 'Priya Nair', assigneeAvatar: path },
+      { ...PAY, assignee: 'Chris Lee', assigneeAvatar: 'https://other.example.test/portrait.png' },
+      { ...DONE, assignee: null, assigneeAvatar: path },
+    ]));
+    const { el, fixture } = await render();
+    const avatars = Array.from(el.querySelectorAll('gw-issue-assignee'));
+    expect(avatars.map(avatar => {
+      const graphic = avatar.querySelector('[role="img"][tabindex="0"]')!;
+      const tip = avatar.querySelector('[role="tooltip"]')!;
+      expect(graphic.getAttribute('aria-labelledby')).toBe(tip.id);
+      return tip.textContent?.trim();
+    })).toEqual(['Priya Nair', 'Chris Lee', 'Unassigned']);
+    const photo = avatars[0].querySelector('img')!;
+    expect(photo.getAttribute('src')).toBe(path);
+    photo.dispatchEvent(new Event('error'));
+    await settle(fixture);
+    expect(avatars[0].querySelector('.gw-avatar')?.textContent?.trim()).toBe('PN');
+    expect(avatars[1].querySelector('.gw-avatar')?.textContent?.trim()).toBe('CL');
+    expect(avatars[2].querySelector('.gw-avatar svg')).not.toBeNull();
+    expect(el.querySelector('gw-issue-assignee img')).toBeNull();
+  });
+
   it('groups issues by sprint, keeps active work first and shows the creation date', async () => {
     const current = { id: '8', name: 'October delivery', state: 'active', startDate: null, endDate: null } as const;
     const past = { ...current, id: '7', name: 'September delivery', state: 'closed' } as const;
     const future = { ...current, id: '9', name: 'Next delivery', state: 'future' } as const;
     const ordinary = { ...PAY, sprints: [past] };
+    api['connections'].mockResolvedValue([JIRA, GITHUB]);
     api['issues'].mockResolvedValue(page([
-      ordinary, { ...DONE, sprints: [past] }, issue('ORD-500', 'Next', { sprints: [future] }),
+      ordinary, { ...DONE, sprints: [past] }, WEB, issue('ORD-500', 'Next', { sprints: [future] }),
       { ...ORD, createdAt: '2026-10-01T17:15:00Z', sprints: [past, current] },
     ]));
     const { el, text, click } = await render();
-    const groups = Array.from(el.querySelectorAll('#tk-table tbody'));
-    expect(groups.map((group) => text('th[scope="rowgroup"]', group))).toEqual([
-      expect.stringContaining('October delivery Active sprint'),
-      expect.stringContaining('Next delivery Upcoming sprint'),
-      expect.stringContaining('September delivery Closed sprint'),
+    const groups = Array.from(el.querySelectorAll('#tk-table section'));
+    expect(groups.map((group) => text('h3 button', group))).toEqual([
+      expect.stringContaining('October delivery'),
+      expect.stringContaining('Next delivery'),
+      expect.stringContaining('September delivery'),
       expect.stringContaining('Backlog'),
     ]);
-    expect(groups.map((group) => text('th[scope="row"] .gw-mono', group)))
-      .toEqual(['ORD-482', 'ORD-500', 'PAY-302', 'PAY-311']);
+    expect(groups.map((group) => Array.from(group.querySelectorAll('table tbody tr'),
+      (row) => text('th[scope="row"] .gw-mono', row))))
+      .toEqual([['ORD-482'], ['ORD-500'], ['PAY-302'], ['PAY-311', 'acme/web#412']]);
+    for (const group of groups) {
+      expect(group.querySelector('table thead th[scope="col"]')?.textContent?.trim()).toBe('Issue');
+    }
     expect(groups[0].querySelector('td time')?.getAttribute('datetime')).toBe('2026-10-01T17:15:00Z');
-    const toggle = groups[0].querySelector('button')!;
+    const toggle = groups[0].querySelector<HTMLButtonElement>('h3 button')!;
     await click(toggle);
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
     expect(groups[0].querySelector('th[scope="row"]')).toBeNull();
     await click(toggle);
     expect(text('th[scope="row"] .gw-mono', groups[0])).toBe('ORD-482');
+  });
+
+  it('keeps sprints with the same ID on two Jira sites independently collapsible', async () => {
+    const other = { ...JIRA, id: 'tc_3', name: 'second-site', baseUrl: 'https://second.example.com' };
+    const sprint = { id: '12', name: 'October delivery', state: 'active', startDate: null, endDate: null } as const;
+    api['connections'].mockResolvedValue([JIRA, other]);
+    api['issues'].mockResolvedValue(page([
+      { ...ORD, sprints: [sprint] }, { ...PAY, connectionId: other.id, sprints: [sprint] },
+    ]));
+    const { el, click, text } = await render();
+    const groups = el.querySelectorAll('#tk-table section');
+    expect(groups).toHaveLength(2);
+    await click(groups[0].querySelector<HTMLButtonElement>('h3 button')!);
+    expect(groups[0].querySelector('tbody tr')).toBeNull();
+    expect(text('tbody th .gw-mono', groups[1])).toBe('PAY-311');
   });
 
   it('uses the saved Jira order only in the custom-filter list', async () => {
@@ -617,16 +665,13 @@ describe('Tasks: issues', () => {
     expect(text('#tk-count')).toBe('2 issues');
     // More to come: the total isn't known.
     expect(text('#tk-issues-t')).toBe('Issues');
-    expect(rows().map((r) => text('th .gw-text-caption', r))).toEqual([
-      'Orders · Bug · assigned to you',
-      'assigned to Priya Nair',
-    ]);
+    expect(rows().map((r) => text('gw-issue-assignee [role="tooltip"]', r))).toEqual([ORD.assignee, 'Priya Nair']);
 
     button('Load more issues').click();
     await settle(fixture);
     expect(api['issues']).toHaveBeenCalledWith({ connection: 'tc_1', scope: 'all', cursor: 'c1' });
     expect(rows().map((r) => text('th .gw-mono', r))).toEqual(['ORD-482', 'ORD-477', 'SUP-1179']);
-    expect(text('th .gw-text-caption', rows()[2])).toBe('unassigned');
+    expect(text('gw-issue-assignee [role="tooltip"]', rows()[2])).toBe('Unassigned');
     expect(button('Load more issues')).toBeUndefined();
     expect(text('#tk-issues-t')).toBe('Issues , 3 issues');
 
@@ -682,6 +727,10 @@ describe('Tasks: issues', () => {
       ),
     );
     const { el, text, rows, fixture } = await render();
+    const sections = el.querySelectorAll('#tk-table section');
+    expect(sections).toHaveLength(1);
+    expect(text('h3 button', sections[0])).toContain('Backlog');
+    expect(rows().map((r) => text('th .gw-mono', r))).toEqual(['ORD-482', 'acme/web#412']);
     expect(api['issues']).toHaveBeenCalledWith({ scope: 'mine' });
     expect(text('.gw-page-header__meta')).toContain('2 ticket systems connected');
     expect(text('#tk-issues-d')).toBe(
