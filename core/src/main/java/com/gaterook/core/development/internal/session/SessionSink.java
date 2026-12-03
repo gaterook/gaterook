@@ -11,6 +11,9 @@ public interface SessionSink {
   /** Something the agent said or did; an item with the same id updates the earlier one. */
   void item(RunItem item);
 
+  /** The provider can take more user input during this turn. Schedules pending delivery and returns. */
+  default void steerable() {}
+
   /** Whether the run already holds an item with this id: one the agent sent before, or the person's own message. */
   default boolean known(String itemId) {
     return false;

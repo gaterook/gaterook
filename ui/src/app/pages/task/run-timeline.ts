@@ -66,8 +66,15 @@ import {
       overflow-wrap: anywhere;
     }
     .gw-timeline__item--outgoing gw-chat-markdown,
-    .gw-timeline__item--outgoing .gw-tag-list {
+    .gw-timeline__item--outgoing .gw-tag-list,
+    .queued-actions {
       grid-column: 1 / -1;
+    }
+    .queued-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--gw-space-2);
     }
   `,
 })
@@ -88,6 +95,16 @@ export class GwRunTimeline {
   readonly calls = input<readonly ApprovalItem[]>([]);
   /** View diff of a step that changed files. */
   readonly diff = output<HTMLElement>();
+  readonly queueChanged = output<Run>();
+  readonly refresh = output<void>();
+  protected readonly queueAction = signal<string | null>(null);
+  protected readonly queueStatus = computed(() => {
+    switch (this.run().state) {
+      case 'starting': return `Queued · ${this.agent()} is starting`;
+      case 'idle': return 'Queued · Waiting for the next turn';
+      default: return 'Queued';
+    }
+  });
 
   protected readonly lines = lines;
   /** When the first of the waiting calls was made. */
@@ -110,6 +127,24 @@ export class GwRunTimeline {
   );
   /** The request or question being answered: its buttons wait. */
   protected readonly busy = signal<string | null>(null);
+
+  protected async changeQueued(id: string, action: 'send' | 'remove'): Promise<void> {
+    const run = this.run();
+    if (this.queueAction() || (action === 'send' && run.state === 'starting')) return;
+    this.queueAction.set(id);
+    try {
+      const updated = action === 'send'
+        ? await this.api.sendQueuedNow(run.id, id)
+        : await this.api.removeQueued(run.id, id);
+      this.queueChanged.emit(updated);
+    } catch (e) {
+      const p = problem(e, action === 'send' ? 'The message wasn’t sent' : 'The message wasn’t removed');
+      this.toasts.show({ tone: 'danger', title: p.title, body: p.detail });
+      this.refresh.emit();
+    } finally {
+      this.queueAction.set(null);
+    }
+  }
 
   protected async decide(itemId: string, option: PermissionOption): Promise<void> {
     if (this.busy()) return;
