@@ -76,6 +76,8 @@ class RunsApiIT {
   private static TestCore core;
   private static AdminMvc api;
   private static TrackerServer jira;
+  /** What Jira answers a move of PAY-311 while a test has it refuse; {@code null} for the usual 204. */
+  private static volatile MockResponse moveRefusal;
   private static TrackerServer github;
   private static String connection;
   private static Path repo;
@@ -115,7 +117,8 @@ class RunsApiIT {
     jira.json("GET", "/rest/api/2/issue/PAY-311/transitions", 200, "{\"transitions\":[{\"id\":\"21\",\"name\":"
         + "\"Start\",\"to\":{\"name\":\"In Progress\"}},{\"id\":\"31\",\"name\":\"Review\",\"to\":{\"name\":"
         + "\"In Review\"}}]}");
-    jira.on("POST", "/rest/api/2/issue/PAY-311/transitions", q -> TrackerServer.empty(204));
+    jira.on("POST", "/rest/api/2/issue/PAY-311/transitions", q -> moveRefusal != null ? moveRefusal
+        : TrackerServer.empty(204));
     jira.json("POST", "/rest/api/2/issue/PAY-311/comment", 201, "{\"id\":\"10001\"}");
     jira.json("POST", "/rest/api/2/issue/PAY-311/worklog", 201, "{\"id\":\"10100\"}");
     github = new TrackerServer();
@@ -671,6 +674,12 @@ class RunsApiIT {
     assertThat(got.get("fixes").asBoolean()).isFalse();
     assertThat(got.get("statuses").valueStream().map(JsonNode::asString)).containsExactly("Open", "In Progress",
         "In Review", "Done");
+    // The task page reads only what a start does: Jira isn't asked for its statuses.
+    int asked = jira.to("GET", "/rest/api/2/status").size();
+    JsonNode bare = api.ok(settings + "?statuses=false");
+    assertThat(bare.get("statuses").isEmpty()).isTrue();
+    assertThat(bare.get("handOffStatus").asString()).isEqualTo("In Review");
+    assertThat(jira.to("GET", "/rest/api/2/status")).hasSize(asked);
 
     try {
       // Only what Jira offers, in the shapes it takes; a refusal changes nothing.
@@ -803,9 +812,33 @@ class RunsApiIT {
       assertThat(warned.get("warnings").toString()).contains("GateRook could not move PAY-311 to Done");
       assertThat(items(warned.at("/run/id").asString(), "notice")).anySatisfy(n -> assertThat(n.at("/payload/level")
           .asString()).isEqualTo("warning"));
+      api.send(HttpMethod.POST, "/api/development/runs/" + warned.at("/run/id").asString() + "/stop", null);
+
+      // Jira refuses the move, or fails at it: the run works all the same, and says why.
+      api.expect(200, HttpMethod.PUT, settings, "{\"startStatus\":\"In Progress\"}");
+      startsAndWarns(TrackerServer.json(400, "{\"errorMessages\":[\"Resolution is required.\"],\"errors\":{}}"),
+          "The ticket system refused to move the issue (HTTP 400) (Resolution is required.).");
+      startsAndWarns(TrackerServer.empty(503), "The ticket system failed to move the issue (HTTP 503).");
+      assertThat(jira.to("POST", "/rest/api/2/issue/PAY-311/transitions")).hasSize(moves + 3);
     } finally {
+      moveRefusal = null;
       api.expect(200, HttpMethod.PUT, settings, "{\"startStatus\":null}");
     }
+  }
+
+  /** Starts a run of PAY-311 while Jira answers its move with {@code answer}: the agent works, and the run says why. */
+  private static void startsAndWarns(MockResponse answer, String why) {
+    moveRefusal = answer;
+    JsonNode sent = start("say Started anyway.", "edit", "");
+    String id = sent.at("/run/id").asString();
+    String warning = "GateRook could not move PAY-311 to In Progress: " + why;
+    assertThat(sent.get("warnings").valueStream().map(JsonNode::asString)).contains(warning);
+    assertThat(items(id, "notice")).anySatisfy(n -> {
+      assertThat(n.at("/payload/level").asString()).isEqualTo("warning");
+      assertThat(n.at("/payload/text").asString()).isEqualTo(warning);
+    });
+    awaitRun(id, RunsApiIT::idle, "the turn to end after the move failed");
+    api.send(HttpMethod.POST, "/api/development/runs/" + id + "/stop", null);
   }
 
   @Test

@@ -830,8 +830,10 @@ public class RunService {
         return;
       }
       why = "no move leads there" + (moved.from() == null ? "" : " from " + moved.from()) + ".";
-    } catch (ProblemException e) {
-      why = e.getMessage();
+    } catch (RuntimeException e) {
+      // Only the ticket system's own refusals are worded for the person; anything else is named by its kind.
+      why = e instanceof ProblemException ? e.getMessage() : "an unexpected error (" + e.getClass().getSimpleName()
+          + ").";
     }
     String warning = "GateRook could not move " + p.key() + " to " + p.startStatus() + ": " + why;
     run.notice(RunItem.Notice.Level.WARNING, warning);

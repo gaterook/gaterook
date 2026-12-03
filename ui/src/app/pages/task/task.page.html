@@ -335,6 +335,9 @@
               } @else if (status(); as s) {
                 <div class="gw-kv__row"><dt class="gw-kv__key">Status</dt><dd class="gw-kv__value">{{ s.text }}</dd></div>
               }
+              @if (onStart(); as o) {
+                <div class="gw-kv__row"><dt class="gw-kv__key">On start</dt><dd class="gw-kv__value">{{ o }}</dd></div>
+              }
               <div class="gw-kv__row"><dt class="gw-kv__key">On hand off</dt><dd class="gw-kv__value">What you check in Hand off</dd></div>
             </dl>
           </div>
