@@ -301,6 +301,8 @@ A message may carry up to 10 files and folders, each a one-time grant token that
 
 A Codex conversation can go on in another Codex app while the run is stopped, such as Codex in Cursor or VS Code after **Open in**. A resume brings in the finished turns of which the run holds no item, after a notice: the person's messages and what the agent said and did there. The run tells its own turns by their items and their `clientUserMessageId`. Codex lets one program at a time write a thread, so while the run's agent is running the other app can't continue the conversation, and while the other app has it open the resume is refused: the run then shows what was said there (`thread/read`) and stops with that reason instead of starting a new conversation. The person closes the conversation there and continues the run.
 
+The run doesn't wait for a resume to show those turns. While it isn't running, its task page asks for them when it opens and when the window gets the focus (`POST /api/development/runs/{id}/catch-up`): Codex's program starts in the run's private folder with the run's account, reads the thread with `thread/read`, which leaves the conversation to the other app, and ends. The finished turns the run doesn't hold come in as they would with a resume, one read at a time per run. A turn still running there comes in with a later read, and nothing comes in while the run's own agent is running.
+
 ## 7. Review and hand-off
 
 The hand-off is GateRook's, never the agent's. The run's page shows what the run changed and what a hand-off would do, and the person confirms it.
@@ -426,6 +428,7 @@ Development has no settings route of its own. At most 3 runs of one account are 
 | `PATCH /api/development/runs/{id}` `{mode, model, effort, confirm}` | A new mode, model or effort; Bypass needs `confirm` |
 | `POST /api/development/runs/{id}/interrupt`, `POST /api/development/runs/{id}/stop` | Stops the current turn; stops the run and keeps its worktree |
 | `POST /api/development/runs/{id}/resume` | Starts a stopped, failed, interrupted or handed-off run again on its conversation |
+| `POST /api/development/runs/{id}/catch-up` | `202`: in the background, brings into such a run the turns another Codex app took in its conversation (section 6.7); nothing for a running run or another agent |
 | `POST /api/development/runs/{id}/discard` `{confirm}` | Deletes the worktree and the branch; `confirm` is the run's branch name |
 | `GET /api/development/runs/{id}/diff` | What the run changed since its base, masked, each file with `protectedPlace`; 409 when the worktree no longer checks out or lists more changed files than GateRook reads |
 | `GET /api/development/runs/{id}/handoff/plan` | What a hand-off would do now, its warnings and what keeps it from happening |

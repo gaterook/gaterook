@@ -52,7 +52,7 @@
             <button class="gw-btn" type="button" aria-haspopup="dialog" aria-controls="tk-stop" (click)="askStop($any($event.currentTarget))"><svg lucideIcon="circle-stop" class="gw-icon"></svg> Stop run</button>
           }
           @case ('ended') {
-            @if (r.state === 'stopped' || r.state === 'interrupted' || r.state === 'failed' || r.state === 'handed-off') {
+            @if (resumable(r)) {
               <button class="gw-btn" type="button" [attr.aria-disabled]="busy() ? 'true' : null" [attr.aria-busy]="busy() === 'resume' ? 'true' : null" (click)="resume()"><svg lucideIcon="play" class="gw-icon"></svg> Continue run</button>
             }
             <button class="gw-btn gw-btn--danger-ghost" type="button" aria-haspopup="dialog" aria-controls="tk-discard" (click)="askDiscard($any($event.currentTarget))"><svg lucideIcon="trash-2" class="gw-icon"></svg> Discard run</button>

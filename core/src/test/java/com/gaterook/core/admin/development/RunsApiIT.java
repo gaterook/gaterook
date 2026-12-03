@@ -1338,6 +1338,9 @@ class RunsApiIT {
     String before = token(id, "default");
     api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/stop", null);
     api.expect(409, HttpMethod.POST, "/api/development/runs/" + id + "/messages", "{\"text\":\"say hi\"}");
+    // Only Codex's conversation is read from another app: Claude Code's program doesn't start for it (one launch).
+    api.expect(202, HttpMethod.POST, "/api/development/runs/" + id + "/catch-up", null);
+    api.expect(404, HttpMethod.POST, "/api/development/runs/dr_none/catch-up", null);
 
     assertThat(api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/resume", null).get("state")
         .asString()).isIn("starting", "idle");

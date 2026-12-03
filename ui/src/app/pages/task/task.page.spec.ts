@@ -112,6 +112,7 @@ beforeEach(() => {
     interruptRun: vi.fn().mockResolvedValue(run()),
     stopRun: vi.fn().mockResolvedValue(run({ state: 'stopped' })),
     resumeRun: vi.fn().mockResolvedValue(run()),
+    catchUpRun: vi.fn().mockResolvedValue(undefined),
     discardRun: vi.fn().mockResolvedValue(run({ state: 'discarded' })),
     answer: vi.fn(),
     decide: vi.fn(),
@@ -327,6 +328,13 @@ describe('Task: the agent at work', () => {
     first({ runId: 'run_1', items: ITEMS, seq: 9, more: false });
     await settle();
     expect(api['runItems']).toHaveBeenLastCalledWith('run_2', 0);
+  });
+
+  it('leaves the conversation of a running agent to it, also when the window gets focus', async () => {
+    const { settle } = await open();
+    window.dispatchEvent(new Event('focus'));
+    await settle();
+    expect(api['catchUpRun']).not.toHaveBeenCalled();
   });
 
   it('interrupts a working agent, and stops it after a confirmation', async () => {
@@ -581,6 +589,17 @@ describe('Task: a run that ended', () => {
       title: 'Run continued',
       body: 'Claude Code picks up the same conversation.',
     });
+  });
+
+  it('reads what another app said in a stopped run’s conversation when it opens and when the window gets focus', async () => {
+    api['runs'].mockResolvedValue([run({ state: 'stopped', endedAt: '2026-10-22T12:20:00Z' })]);
+    const { settle } = await open();
+    expect(api['catchUpRun']).toHaveBeenCalledTimes(1);
+    expect(api['catchUpRun']).toHaveBeenCalledWith('run_1');
+
+    window.dispatchEvent(new Event('focus'));
+    await settle();
+    expect(api['catchUpRun']).toHaveBeenCalledTimes(2);
   });
 
   it('a failed run says why, and can be continued or discarded', async () => {

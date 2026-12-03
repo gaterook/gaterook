@@ -58,6 +58,7 @@ import {
   paragraphs,
   phaseOf,
   planOf,
+  resumable,
   runOfIssue,
   startChoices,
   stepsOf,
@@ -177,6 +178,7 @@ export class TaskPage {
   private diffAgain = false;
   private bypassAnswer: ((yes: boolean) => void) | null = null;
 
+  protected readonly resumable = resumable;
   protected readonly keyText = computed(() => this.key() ?? '');
   protected readonly run = computed(() =>
     runOfIssue(this.store.runs(), this.connection() ?? '', this.keyText()),
@@ -439,6 +441,8 @@ export class TaskPage {
       // A call of the run's endpoints waits in Approvals, or was decided.
       this.events.on('approval.requested', () => void this.readCalls()),
       this.events.on('approval.resolved', () => void this.readCalls()),
+      // Back from another app (Codex in Cursor, say), which may have gone on with the conversation.
+      this.onFocus(() => this.catchUp()),
     ];
     inject(DestroyRef).onDestroy(() => offs.forEach((off) => off()));
     // `#tk-reply`, `#tk-waiting`, `#tk-review`: once, when what it names is there.
@@ -537,7 +541,20 @@ export class TaskPage {
     this.waitingCalls.set([]);
     this.seq = 0;
     if (id) void this.pull();
+    this.catchUp();
     if (this.run()?.approvals) void this.readCalls();
+  }
+
+  /** A run that isn't running brings in what another app said in its conversation meanwhile; the event reads it. */
+  private catchUp(): void {
+    const r = this.run();
+    if (r && r.id === this.following && resumable(r)) void this.api.catchUpRun(r.id).catch(() => undefined);
+  }
+
+  private onFocus(listener: () => void): () => void {
+    const win = this.doc.defaultView;
+    win?.addEventListener('focus', listener);
+    return () => win?.removeEventListener('focus', listener);
   }
 
   /** The calls of the run that wait in Approvals; a run that ended has none (its tokens are revoked). */
