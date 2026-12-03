@@ -228,7 +228,7 @@ export interface IssueDescriptionNode {
   readonly content?: readonly IssueDescriptionNode[];
   readonly text?: string;
   readonly marks?: readonly { readonly type: 'em' | 'strong' | 'code' }[];
-  readonly attrs?: { readonly index?: number; readonly order?: number; readonly level?: 1 | 2 };
+  readonly attrs?: { readonly index?: number; readonly order?: number; readonly level?: number };
 }
 
 export interface CreateIssue {

@@ -174,6 +174,9 @@ let api: Record<string, ReturnType<typeof vi.fn>>;
 let openTrackerLink: ReturnType<typeof vi.fn>;
 let navigate: ReturnType<typeof vi.fn>;
 
+// Load the deferred editor bundle before timing the form interactions.
+beforeAll(() => import('./issue-description'), 60_000);
+
 beforeEach(() => {
   api = {
     trackers: vi.fn().mockResolvedValue(KINDS),
@@ -759,9 +762,9 @@ describe('Tasks: New issue', () => {
     await settle(fixture);
     const dialog = el.querySelector<HTMLDialogElement>('#tk-new')!;
     expect(dialog.open).toBe(true);
-    const summary = dialog.querySelector<HTMLInputElement>('#tk-new-summary')!;
-    summary.value = 'Refund stays pending';
-    summary.dispatchEvent(new Event('input'));
+    const title = dialog.querySelector<HTMLInputElement>('#tk-new-title')!;
+    title.value = 'Refund stays pending';
+    title.dispatchEvent(new Event('input'));
     await settle(fixture);
     dialog.querySelector<HTMLButtonElement>('#tk-new-create')!.click();
     await settle(fixture);
@@ -770,19 +773,19 @@ describe('Tasks: New issue', () => {
     expect(api['issues']).toHaveBeenCalledTimes(2);
   });
 
-  it('carries the inline summary and selected tracker into creation and clears it after success', async () => {
+  it('carries the inline title and selected tracker into creation and clears it after success', async () => {
     api['connections'].mockResolvedValue([JIRA, GITHUB]);
     const { el, fixture, button, type } = await render();
     const tracker = el.querySelector<HTMLSelectElement>('#tk-conn')!;
     tracker.value = 'tc_2';
     tracker.dispatchEvent(new Event('change'));
     await settle(fixture);
-    const selector = 'input[aria-label="New issue summary"]';
+    const selector = 'input[aria-label="New issue title"]';
     await type(selector, 'Improve invoice search');
     button('New issue').click();
     await settle(fixture);
     expect(api['createIssue']).not.toHaveBeenCalled();
-    expect(el.querySelector<HTMLInputElement>('#tk-new-summary')!.value).toBe('Improve invoice search');
+    expect(el.querySelector<HTMLInputElement>('#tk-new-title')!.value).toBe('Improve invoice search');
     el.querySelector<HTMLButtonElement>('#tk-new-create')!.click();
     await settle(fixture);
     expect(api['createIssue']).toHaveBeenCalledWith(expect.objectContaining({

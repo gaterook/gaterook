@@ -25,8 +25,8 @@
     @if (inUse()) {
       <div class="gw-page-header__actions">
         <button class="gw-btn" type="button" (click)="sync()" [attr.aria-busy]="syncing() ? 'true' : null" [attr.aria-disabled]="syncing() ? 'true' : null">@if (syncing()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>} @else {<svg lucideIcon="refresh-cw" class="gw-icon"></svg>} Sync now</button>
-        <form class="gw-toolbar__start" (submit)="startDraft($event, summary)">
-          <input class="gw-input" #summary aria-label="New issue summary" placeholder="New issue summary" maxlength="255" autocomplete="off" [value]="draftSummary()" (input)="draftSummary.set(summary.value)">
+        <form class="gw-toolbar__start" (submit)="startDraft($event, titleField)">
+          <input class="gw-input" #titleField aria-label="New issue title" placeholder="New issue title" maxlength="255" autocomplete="off" [value]="draftTitle()" (input)="draftTitle.set(titleField.value)">
           <button class="gw-btn gw-btn--primary" type="submit" aria-haspopup="dialog" aria-describedby="tk-new-tip"><svg lucideIcon="file-plus-2" class="gw-icon"></svg> New issue</button>
         </form>
       </div>

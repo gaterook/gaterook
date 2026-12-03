@@ -66,7 +66,7 @@ class IssueDescriptionTest {
     String doc = """
         {"type":"doc","content":[
           {"type":"heading","attrs":{"level":1},"content":[{"type":"text","text":"Report"}]},
-          {"type":"heading","attrs":{"level":2},"content":[{"type":"text","text":"Observed"}]},
+          {"type":"heading","attrs":{"level":6},"content":[{"type":"text","text":"Observed"}]},
           {"type":"blockquote","content":[
             {"type":"paragraph","content":[{"type":"text","text":"First"},{"type":"hard_break"},
               {"type":"text","text":"line","marks":[{"type":"strong"}]}]},
@@ -74,16 +74,16 @@ class IssueDescriptionTest {
           {"type":"paragraph","content":[{"type":"text","text":"Outside"}]}]}
         """;
     assertThat(render(doc, true, 0).text())
-        .isEqualTo("h1. Report\n\nh2. Observed\n\n{quote}\nFirst\\\\\n*line*\n\nAgain\n{quote}\n\nOutside");
+        .isEqualTo("h1. Report\n\nh6. Observed\n\n{quote}\nFirst\\\\\n*line*\n\nAgain\n{quote}\n\nOutside");
     assertThat(render(doc, false, 0).text())
-        .isEqualTo("# Report\n\n## Observed\n\n> First  \n> **line**\n>\n> Again\n\nOutside");
+        .isEqualTo("# Report\n\n###### Observed\n\n> First  \n> **line**\n>\n> Again\n\nOutside");
   }
 
   @Test
   void rejectsUnsupportedHeadingLevelsAndInvalidQuoteContents() {
     String doc = "{\"type\":\"doc\",\"content\":[%s]}";
     for (String block : new String[] {"{\"type\":\"heading\"}",
-        "{\"type\":\"heading\",\"attrs\":{\"level\":3}}", "{\"type\":\"heading\",\"attrs\":{\"level\":\"1\"}}",
+        "{\"type\":\"heading\",\"attrs\":{\"level\":7}}", "{\"type\":\"heading\",\"attrs\":{\"level\":\"1\"}}",
         "{\"type\":\"blockquote\",\"content\":[{\"type\":\"text\",\"text\":\"outside a paragraph\"}]}",
         "{\"type\":\"blockquote\"}"}) {
       assertThatThrownBy(() -> render(doc.formatted(block), true, 0)).isInstanceOf(ProblemException.class);

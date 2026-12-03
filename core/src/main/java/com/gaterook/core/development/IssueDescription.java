@@ -54,7 +54,7 @@ final class IssueDescription {
       case "blockquote" -> quote(block, prefix, indent, inList);
       case "heading" -> {
         JsonNode level = block.path("attrs").path("level");
-        check(level.isIntegralNumber() && level.canConvertToInt() && (level.asInt() == 1 || level.asInt() == 2));
+        check(level.isIntegralNumber() && level.canConvertToInt() && level.asInt() >= 1 && level.asInt() <= 6);
         String marker = jira ? "h" + level.asInt() + ". " : "#".repeat(level.asInt()) + " ";
         textBlock(block, prefix + marker, indent, inList, null, "");
       }

@@ -158,7 +158,7 @@ export class TasksPage {
     { value: 'newest', label: 'Newest created' },
     { value: 'oldest', label: 'Oldest created' },
   ] as const;
-  protected readonly draftSummary = signal('');
+  protected readonly draftTitle = signal('');
   protected readonly scope = signal<Scope>('mine');
   protected readonly search = SEARCH;
   /** As typed. Mine filters with it here; All issues sends it to the trackers once typing stops. */
@@ -237,7 +237,7 @@ export class TasksPage {
   }
   protected startDraft(event: Event, opener: HTMLElement): void {
     event.preventDefault();
-    this.newIssue().open(opener, this.connectionId(), this.draftSummary().trim());
+    this.newIssue().open(opener, this.connectionId(), this.draftTitle().trim());
   }
 
   protected readonly total = computed(() => this.page()?.items.length ?? 0);
@@ -332,7 +332,7 @@ export class TasksPage {
   }
 
   protected onCreated(): void {
-    this.draftSummary.set('');
+    this.draftTitle.set('');
     void this.load(this.request(), true);
   }
 
