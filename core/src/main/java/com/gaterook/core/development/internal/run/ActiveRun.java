@@ -17,6 +17,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.regex.Pattern;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
@@ -28,6 +29,13 @@ import tools.jackson.databind.node.ObjectNode;
  * stores and announces them.
  */
 public final class ActiveRun implements SessionSink {
+
+  // Process diagnostics are terminal output. Remove styling before the item writer masks the text.
+  private static final Pattern TERMINAL_CONTROL = Pattern.compile(
+      "(?:\\x1b\\]|\\x9d)[^\\x07\\x1b\\x9c]*(?:\\x07|\\x1b\\\\|\\x9c|$)|(?:\\x1b\\[|\\x9b)[0-?]*[ -/]*[@-~]|[\\p{Cc}&&[^\\t]]");
+
+  public static final String SHUTDOWN_WARNING = "GateRook stopped while this run was active. Its worktree and "
+      + "conversation are kept.";
 
   /** States of a run. */
   public static final String STARTING = "starting";
@@ -42,6 +50,8 @@ public final class ActiveRun implements SessionSink {
 
   /** Where an active run reports its state. */
   public interface Host {
+
+    default boolean coreStopping() { return false; }
 
     /** The state, what the run waits for or its error changed. */
     void changed(ActiveRun run);
@@ -344,6 +354,15 @@ public final class ActiveRun implements SessionSink {
     endWaits(STOPPED.equals(endState) ? "The person stopped the run." : "GateRook stopped.");
   }
 
+  /** Both bean destruction and the process exit callback can see the same core shutdown. */
+  public synchronized String endForShutdown() {
+    if (endState == null) {
+      end(betweenTurns() ? READY : INTERRUPTED);
+      if (INTERRUPTED.equals(endState)) notice(RunItem.Notice.Level.WARNING, SHUTDOWN_WARNING);
+    }
+    return endState;
+  }
+
   // ── The session ───────────────────────────────────────────────────────────────────────────────────────────
 
   @Override
@@ -464,6 +483,7 @@ public final class ActiveRun implements SessionSink {
 
   @Override
   public void turnEnded(TurnEnd end) {
+    if (host.coreStopping()) return;
     if (endState == null && ("max_tokens".equals(end.stopReason()) || "usage_limit".equals(end.stopReason()))) {
       RunItem.Limit reported = end.usage() == null ? null : end.usage().status();
       boolean turnLimit = "max_tokens".equals(end.stopReason());
@@ -506,15 +526,23 @@ public final class ActiveRun implements SessionSink {
   public synchronized void exited(Integer exitCode, List<String> lastLines) {
     exited = true;
     try {
+      if (host.coreStopping()) endForShutdown();
       endWaits("The agent's program ended.");
       if (endState != null || betweenTurns() && !lastTurnFailed && Integer.valueOf(0).equals(exitCode)) {
         items.flush();
         state(endState != null ? endState : READY, null);
       } else {
-        String last = lastLines.isEmpty() ? null : lastLines.getLast();
-        String text = "The agent's program ended" + (exitCode == null ? "" : " with exit code " + exitCode)
-            + (last == null ? "." : ": " + last);
-        notice(RunItem.Notice.Level.ERROR, text);
+        String text = Integer.valueOf(130).equals(exitCode) ? "The agent was interrupted (exit code 130)."
+            : "The agent's program ended" + (exitCode == null ? "." : " with exit code " + exitCode + ".");
+        ObjectNode fields = JsonNodeFactory.instance.objectNode().put("level", "error").put("text", text);
+        for (String line : lastLines.reversed()) {
+          String detail = TERMINAL_CONTROL.matcher(line).replaceAll("").strip();
+          if (!detail.isEmpty()) {
+            fields.put("detail", detail);
+            break;
+          }
+        }
+        items.put(nextId("notice"), "notice", fields, true);
         items.flush();
         state(FAILED, text);
       }

@@ -105,6 +105,7 @@ class GwQuestionPicks {
       align-items: center;
       gap: var(--gw-space-2);
     }
+    .gw-timeline__diagnostic { white-space: pre-wrap; overflow-wrap: anywhere; }
   `,
 })
 export class GwRunTimeline {

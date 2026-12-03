@@ -22,8 +22,8 @@ import com.gaterook.core.development.internal.session.SessionSink.PermissionAsk;
 import com.gaterook.core.development.internal.session.SessionSink.PermissionDecision;
 import com.gaterook.core.development.internal.session.SessionSink.PermissionOption;
 import com.gaterook.core.development.internal.session.SessionSink.PermissionOption.Kind;
-import com.gaterook.core.development.internal.session.SessionSink.TurnEnd;
 import com.gaterook.core.development.internal.session.SessionSink.Question;
+import com.gaterook.core.development.internal.session.SessionSink.TurnEnd;
 import com.gaterook.core.platform.Masker;
 import com.gaterook.core.platform.ProblemException;
 import java.nio.file.Path;
@@ -63,6 +63,7 @@ class ActiveRunTest {
   private DevelopmentRunItemRepository repository;
   private PermissionBroker broker;
   private ActiveRun run;
+  private boolean closing;
 
   @BeforeEach
   void run() {
@@ -77,6 +78,9 @@ class ActiveRunTest {
         Masker.standard(), Clock.systemUTC());
     broker = new PermissionBroker(Mode.ASK, new PathPolicy(dir, List.of()));
     run = new ActiveRun("dr_1", items, broker, new ActiveRun.Host() {
+      @Override
+      public boolean coreStopping() { return closing; }
+
       @Override
       public void changed(ActiveRun r) {}
 
@@ -205,6 +209,41 @@ class ActiveRunTest {
     assertThat(broker.anyWaiting()).isFalse();
     run.items().flush();
     assertThat(stored("perm:toolu_2").get("state").asString()).isEqualTo("denied");
+  }
+
+  @Test
+  void anExitDuringCoreShutdownIsAnInterruptionEvenBeforeTheSessionIsClosed() {
+    closing = true;
+    run.turnEnded(new TurnEnd("error", "lost agent", null));
+    run.exited(130, List.of("earlier diagnostic"));
+    run.endForShutdown();
+    assertThat(run.state()).isEqualTo(ActiveRun.INTERRUPTED);
+    assertThat(run.error()).isNull();
+    assertThat(rows).hasSize(1);
+    JsonNode notice = JSON.readTree(rows.values().iterator().next().getPayload());
+    assertThat(notice.path("level").asString()).isEqualTo("warning");
+    assertThat(notice.path("text").asString()).contains("GateRook stopped");
+    assertThat(ended).hasValue(1);
+  }
+
+  @Test
+  void aProcessInterruptedDuringShutdownBetweenTurnsLeavesTheConversationReady() {
+    run.state(ActiveRun.IDLE, null);
+    closing = true;
+    run.exited(130, List.of("earlier diagnostic"));
+    assertThat(run.state()).isEqualTo(ActiveRun.READY);
+    assertThat(run.error()).isNull();
+    assertThat(rows).isEmpty();
+  }
+
+  @Test
+  void anInterruptReportsTheExitSeparatelyFromEarlierTerminalOutput() {
+    run.exited(130, List.of("\033[2mEarlier MCP failure\033[0m", "\033[0m"));
+    assertThat(run.error()).isEqualTo("The agent was interrupted (exit code 130).");
+    assertThat(run.state()).isEqualTo(ActiveRun.FAILED);
+    JsonNode notice = JSON.readTree(rows.values().iterator().next().getPayload());
+    assertThat(notice.path("text").asString()).isEqualTo(run.error());
+    assertThat(notice.path("detail").asString()).isEqualTo("Earlier MCP failure");
   }
 
   @Test

@@ -335,8 +335,6 @@ public class RunService {
   private static final String CATCH_UP_PROTOCOL = "codex-app-server";
   private static final Set<String> RESUMABLE = Set.of(ActiveRun.READY, ActiveRun.STOPPED, ActiveRun.FAILED,
       ActiveRun.INTERRUPTED, HANDED_OFF);
-  private static final String SHUTDOWN_WARNING = "GateRook stopped while this run was active. Its worktree and "
-      + "conversation are kept.";
   private static final Set<String> EFFORTS = Set.of("low", "medium", "high", "xhigh", "max");
   private static final Logger LOG = LoggerFactory.getLogger(RunService.class);
   private static final JsonMapper JSON = JsonMapper.builder().build();
@@ -418,6 +416,7 @@ public class RunService {
   private final Path userHome;
   private final DevelopmentRunItemRepository items;
   private final Map<String, Pending> previews = new ConcurrentHashMap<>();
+  private volatile boolean coreStopping;
   private final Map<String, ActiveRun> active = new ConcurrentHashMap<>();
   /** The account of each active run and of each start in progress; guarded by itself, with the two maps below. */
   private final Map<String, String> slots = new HashMap<>();
@@ -489,7 +488,7 @@ public class RunService {
   public void recover() {
     for (DevelopmentRunEntity r : rows.inStates(ActiveRun.UNFINISHED)) {
       if (rows.verified(r)) {
-        rows.recover(r.getId(), SHUTDOWN_WARNING);
+        rows.recover(r.getId(), ActiveRun.SHUTDOWN_WARNING);
         revoke(r, "GateRook stopped while the run was active.");
       }
     }
@@ -498,16 +497,20 @@ public class RunService {
     }
   }
 
+  /** Called as soon as this core's application context starts closing. */
+  public void coreStopping() {
+    coreStopping = true;
+  }
+
   /** Ends the programs and revokes their tokens, distinguishing an unfinished turn from an idle conversation. */
   public void shutdown() {
+    coreStopping();
     flusher.shutdownNow();
     for (ActiveRun run : List.copyOf(active.values())) {
       String endState;
       synchronized (run) {
         if (active.get(run.id()) != run || run.ending()) continue;
-        endState = run.betweenTurns() ? ActiveRun.READY : ActiveRun.INTERRUPTED;
-        if (ActiveRun.INTERRUPTED.equals(endState)) run.notice(RunItem.Notice.Level.WARNING, SHUTDOWN_WARNING);
-        run.end(endState);
+        endState = run.endForShutdown();
       }
       AgentSession s = run.session();
       if (s != null) {
@@ -2792,6 +2795,11 @@ public class RunService {
 
   ActiveRun.Host host() {
     return new ActiveRun.Host() {
+      @Override
+      public boolean coreStopping() {
+        return coreStopping;
+      }
+
       @Override
       public void changed(ActiveRun run) {
         RunService.this.changed(run);

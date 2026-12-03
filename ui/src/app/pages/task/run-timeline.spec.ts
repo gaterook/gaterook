@@ -113,6 +113,20 @@ async function render(setup: (h: Host) => void = () => undefined) {
 }
 
 describe('Conversation', () => {
+  it('keeps historical stderr out of the exit title and shows plain text on demand', async () => {
+    const { el, titles } = await render((h) => h.entries.set(conversation([
+      item(1, 'notice', { level: 'error', text: "The agent's program ended with exit code 130: \x1b[31mERROR\x1b[0m <b>MCP HTTP headers helper exited with status 2</b>" }),
+      item(2, 'notice', { level: 'error', text: "The agent's program ended with exit code 3.", detail: 'bad arguments' }),
+    ], 'edit', null)));
+    expect(titles()).toEqual(['The agent was interrupted (exit code 130).', "The agent's program ended with exit code 3."]);
+    const details = el.querySelectorAll('details');
+    expect(details[0].open).toBe(false);
+    expect(details[0].textContent).toContain('check the connection under AI apps');
+    expect(details[0].querySelector('pre')?.textContent).toBe('ERROR <b>MCP HTTP headers helper exited with status 2</b>');
+    expect(details[0].querySelector('b')).toBeNull();
+    expect(details[1].querySelector('pre')?.textContent).toBe('bad arguments');
+  });
+
   it('shows what you sent and what the agent said and did, and keeps raw HTML inert', async () => {
     const { el, titles, steps, button, host, settle, squash } = await render();
     expect(titles()).toEqual([

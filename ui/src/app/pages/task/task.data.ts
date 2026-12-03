@@ -764,7 +764,12 @@ export type Entry =
       /** As shown: the options picked together are comma-separated. */
       readonly answer: string;
     })
-  | (Base & { readonly kind: 'notice'; readonly level: string; readonly text: string })
+  | (Base & {
+      readonly kind: 'notice';
+      readonly level: string;
+      readonly text: string;
+      readonly detail?: string;
+    })
   | (Base & { readonly kind: 'agent-switch'; readonly text: string })
   | (Base & { readonly kind: 'finished' });
 
@@ -919,6 +924,9 @@ function conversationItems(items: readonly RunItem[], queue: readonly QueuedMess
   }
   return ordered.concat(followups.slice(next).map(f => f.item));
 }
+
+// Saved diagnostics may contain terminal hyperlinks (OSC), styling (CSI), and control characters.
+const TERMINAL_CONTROL = /(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c|$)|(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|[\x00-\x08\x0b-\x1f\x7f-\x9f]/g;
 
 /**
  * The run's items as the kit's conversation: the first message starts it, reads and changes in a row become one step,
@@ -1076,9 +1084,26 @@ export function conversation(
         });
         break;
       }
-      case 'notice':
-        out.push({ ...base, kind: 'notice', level: str(p, 'level'), text: str(p, 'text') });
+      case 'notice': {
+        const text = str(p, 'text');
+        // Older runs stored the last line of stderr inside the exit notice.
+        const legacy = /^The agent's program ended(?: with exit code (\d+))?: ([\s\S]+)$/.exec(text);
+        let summary = text;
+        if (legacy) {
+          summary = legacy[1] === '130'
+            ? 'The agent was interrupted (exit code 130).'
+            : text.slice(0, text.indexOf(':')) + '.';
+        }
+        const detail = str(p, 'detail') || legacy?.[2] || '';
+        out.push({
+          ...base,
+          kind: 'notice',
+          level: str(p, 'level'),
+          text: summary,
+          detail: detail.replace(TERMINAL_CONTROL, '').trim(),
+        });
         break;
+      }
       // plan, thinking and usage: not part of the conversation.
     }
   }
