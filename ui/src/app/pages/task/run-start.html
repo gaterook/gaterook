@@ -20,6 +20,29 @@
     <p class="gw-field__hint">Each account works on its own subscription. Two runs on one account share its limits. <a class="gw-link" routerLink="/agents">Agents and accounts</a></p>
   </fieldset>
 
+  <div class="gw-grid gw-grid--2">
+    <div class="gw-field">
+      <label class="gw-field__label" for="tk-model">Model</label>
+      <gw-model-picker controlId="tk-model" describedBy="tk-model-hint" [accountId]="p.accountId"
+        [options]="catalog.options()" [recentIds]="catalog.recentIds()" [value]="model()"
+        [loading]="catalog.loading()" (picked)="modelChoice.set($event)" />
+      <p class="gw-field__hint" id="tk-model-hint" role="status">{{ catalog.loading() ? 'Loading models for this account…' : catalog.message() || 'Models offered by the agent for this account.' }}</p>
+      @if (catalog.canRetry()) {
+        <div><button type="button" class="gw-btn gw-btn--sm" (click)="catalog.retry()">Refresh models</button></div>
+      }
+    </div>
+    <div class="gw-field">
+      <label class="gw-field__label" for="tk-effort">Effort</label>
+      <select class="gw-select" id="tk-effort" aria-describedby="tk-effort-hint" (change)="effort.set($any($event.target).value)">
+        <option value="" [selected]="effort() === ''">Default</option>
+        @for (e of efforts; track e.id) {
+          <option [value]="e.id" [selected]="e.id === effort()">{{ e.label }}</option>
+        }
+      </select>
+      <p class="gw-field__hint" id="tk-effort-hint">More effort thinks longer and spends the account's limits faster.</p>
+    </div>
+  </div>
+
   @if (p.folders.length) {
     <fieldset class="gw-field" aria-describedby="tk-folder-hint">
       <legend class="gw-field__label">Repositories for this run</legend>
@@ -92,28 +115,6 @@
       } @else if (worktree(); as w) {
         <p class="gw-field__hint" id="tk-branch-hint">The worktree goes to <span class="gw-mono">{{ w }}</span>.</p>
       }
-    </div>
-  </div>
-
-  <div class="gw-grid gw-grid--2">
-    <div class="gw-field">
-      <label class="gw-field__label" for="tk-model">Model</label>
-      <gw-model-picker controlId="tk-model" describedBy="tk-model-hint" [accountId]="p.accountId"
-        [options]="catalog.options()" [value]="model()" [loading]="catalog.loading()" (picked)="model.set($event)" />
-      <p class="gw-field__hint" id="tk-model-hint" role="status">{{ catalog.message() || 'Models offered by the agent for this account.' }}</p>
-      @if (catalog.canRetry()) {
-        <div><button type="button" class="gw-btn gw-btn--sm" (click)="catalog.retry()">Refresh models</button></div>
-      }
-    </div>
-    <div class="gw-field">
-      <label class="gw-field__label" for="tk-effort">Effort</label>
-      <select class="gw-select" id="tk-effort" aria-describedby="tk-effort-hint" (change)="effort.set($any($event.target).value)">
-        <option value="" [selected]="effort() === ''">Default</option>
-        @for (e of efforts; track e.id) {
-          <option [value]="e.id" [selected]="e.id === effort()">{{ e.label }}</option>
-        }
-      </select>
-      <p class="gw-field__hint" id="tk-effort-hint">More effort thinks longer and spends the account's limits faster.</p>
     </div>
   </div>
 
@@ -261,5 +262,5 @@
 </div>
 <footer class="gw-card__footer gw-card__footer--split">
   <a class="gw-btn" routerLink="/tasks">Cancel</a>
-  <button class="gw-btn gw-btn--primary" type="submit" [attr.aria-disabled]="blocked() ? 'true' : null" [attr.aria-busy]="starting() ? 'true' : null" [attr.aria-describedby]="missingFolder() ? 'tk-folder-hint' : branchError() ? 'tk-branch-hint' : p.problems.length ? 'tk-start-problems' : null">@if (starting()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>} @else {<svg lucideIcon="play" class="gw-icon"></svg>} Start agent</button>
+  <button class="gw-btn gw-btn--primary" type="submit" [attr.aria-disabled]="blocked() ? 'true' : null" [attr.aria-busy]="starting() ? 'true' : null" [attr.aria-describedby]="missingFolder() ? 'tk-folder-hint' : branchError() ? 'tk-branch-hint' : p.problems.length ? 'tk-start-problems' : waitingForModel() ? 'tk-model-hint' : null">@if (starting()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>} @else {<svg lucideIcon="play" class="gw-icon"></svg>} Start agent</button>
 </footer>

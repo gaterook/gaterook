@@ -283,27 +283,72 @@ describe('Start review', () => {
     expect(el.querySelector('#tk-model-hint')?.textContent).toContain('did not offer any models');
   });
 
+  it('starts with the last available model and preserves a manual quick pick when its preview refreshes', async () => {
+    api.accountModels.mockResolvedValue({
+      models: [{ id: 'recent', label: 'Recent model' }, { id: 'other', label: 'Other model' }],
+      recentModelIds: ['retired', 'recent', 'other'], message: null,
+    });
+    const { el, text, fixture, submit, host } = await render();
+    const account = el.querySelector('input[name="tk-agent"]')!.closest('fieldset')!;
+    expect(account.nextElementSibling?.querySelector('#tk-model')).toBeTruthy();
+    expect(text('#tk-model')).toBe('Recent model');
+    await submit();
+    expect(api.startRun.mock.lastCall?.[0].model).toBe('recent');
+
+    const shortcuts = el.querySelector('[aria-label="Recently used models"]')!;
+    shortcuts.querySelector<HTMLButtonElement>('[data-value="other"]')!.click();
+    host.preview.set(preview({ previewId: 'pv_updated' }));
+    await fixture.whenStable();
+    await submit();
+    expect(api.startRun.mock.lastCall?.[0].model).toBe('other');
+
+    api.accountModels.mockResolvedValue({ models: [{ id: 'other', label: 'Other model' }], recentModelIds: ['', 'other'] });
+    host.preview.set(preview({ accountId: 'ac_cc_2' }));
+    await fixture.whenStable();
+    expect(text('#tk-model')).toBe('Default');
+  });
+
   it('shows loading in the picker and ignores a late catalog from the previous account', async () => {
     const { el, fixture, host } = await render();
     let finishPrevious!: (models: AgentModelList) => void;
     const previous = new Promise<AgentModelList>(resolve => { finishPrevious = resolve; });
     api.accountModels.mockReturnValueOnce(previous).mockResolvedValueOnce({
-      models: [{ id: 'third', label: 'Third account model' }], message: null,
+      models: [{ id: 'third', label: 'Third account model' }], recentModelIds: ['third'], message: null,
     });
-    host.preview.set(preview({ accountId: 'ac_cc_2' }));
+    host.preview.set(preview({ accountId: 'ac_cc_2', model: 'remembered' }));
     TestBed.tick();
     const trigger = el.querySelector<HTMLButtonElement>('#tk-model')!;
+    expect(trigger.textContent).toContain('remembered');
+    expect(el.querySelector('[type="submit"]')?.getAttribute('aria-describedby')).toBe('tk-model-hint');
     expect(trigger.querySelector('.gw-spinner')).not.toBeNull();
     trigger.click();
     TestBed.tick();
     expect(el.querySelector('#tk-model-menu [data-value="sonnet"]')).toBeNull();
     host.preview.set(preview({ accountId: 'ac_cc_3' }));
     TestBed.tick();
-    finishPrevious({ models: [{ id: 'late', label: 'Late account model' }], message: null });
+    finishPrevious({ models: [{ id: 'late', label: 'Late account model' }], recentModelIds: ['late'], message: null });
     await fixture.whenStable();
     expect(trigger.querySelector('.gw-spinner')).toBeNull();
+    expect(trigger.textContent).toContain('Third account model');
     expect(el.querySelector('#tk-model-menu [data-value="third"]')).not.toBeNull();
     expect(el.querySelector('#tk-model-menu [data-value="late"]')).toBeNull();
+  });
+
+  it('can start with an explicit Default before a remembered model finishes loading', async () => {
+    const { el, fixture, host } = await render();
+    let finish!: (list: AgentModelList) => void;
+    api.accountModels.mockReturnValueOnce(new Promise<AgentModelList>(resolve => { finish = resolve; }));
+    host.preview.set(preview({ accountId: 'ac_cc_2', model: 'saved' }));
+    TestBed.tick();
+    el.querySelector<HTMLButtonElement>('#tk-model')!.click();
+    TestBed.tick();
+    el.querySelector<HTMLButtonElement>('#tk-model-menu [role="option"][data-value=""]')!.click();
+    TestBed.tick();
+    el.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    expect(api.startRun.mock.lastCall?.[0].model).toBe('');
+    finish({ models: [{ id: 'saved', label: 'Saved model' }], recentModelIds: ['saved'], message: null });
+    await fixture.whenStable();
+    expect(el.querySelector('#tk-model')!.textContent).toContain('Default');
   });
 
   it('starts with the chosen mode, model, effort and endpoints, and the message only when edited', async () => {

@@ -95,7 +95,14 @@ export class GwRunStart {
   private readonly searchingBases = signal<ReadonlySet<string>>(new Set());
   protected readonly chosen = computed(() => `${this.preview().agent}:${this.preview().accountId}`);
   protected readonly catalog = accountModels(() => this.preview().accountId);
-  protected readonly model = this.reviewChoice(p => p.model ?? '');
+  protected readonly modelChoice = this.reviewChoice<string | null>(() => null);
+  protected readonly waitingForModel = computed(() =>
+    this.catalog.loading() && !!(this.modelChoice() ?? this.preview().model));
+  protected readonly model = computed(() => {
+    if (this.catalog.loading()) return this.modelChoice() ?? this.preview().model ?? '';
+    const chosen = this.modelChoice() ?? this.catalog.recentIds()[0] ?? this.preview().model ?? '';
+    return this.catalog.options().some(m => m.id === chosen) ? chosen : '';
+  });
   protected readonly effort = this.reviewChoice(p => p.effort ?? '');
   protected readonly mode = this.reviewChoice(p => p.mode);
   protected readonly endpoints = this.reviewChoice<ReadonlySet<string>>(p => new Set(p.endpoints.map(e => e.slug)));
@@ -154,6 +161,7 @@ export class GwRunStart {
       this.starting() ||
       this.reading() ||
       this.previewFailed() ||
+      this.waitingForModel() ||
       this.missingFolder() ||
       this.folderIds().some(id => this.searchingBases().has(id)) ||
       (this.preview().folderSource === 'remote' && this.searchingBases().has('remote')) ||
@@ -245,7 +253,7 @@ export class GwRunStart {
         ...(this.branch() !== p.branch ? { branch: this.branch() } : {}),
         ...(this.edited() !== null ? { message: this.message() } : {}),
         mode: this.mode(),
-        ...(this.catalog.options().some(option => option.id === this.model()) ? { model: this.model() } : {}),
+        ...(this.model() || this.modelChoice() === '' ? { model: this.model() } : {}),
         ...(this.effort() ? { effort: this.effort() } : {}),
         // In the preview's order: the core takes the slugs as they come.
         endpoints: p.endpoints.map((x) => x.slug).filter((s) => this.endpoints().has(s)),

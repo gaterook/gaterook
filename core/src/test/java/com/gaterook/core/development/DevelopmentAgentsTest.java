@@ -91,6 +91,7 @@ class DevelopmentAgentsTest {
     when(accounts.get("isolated")).thenReturn(new AgentAccounts.Account("isolated", "cursor", "Isolated", dir, false,
         false, "stale@example.test", null, null, null, 1, true));
     when(accounts.folderFor("isolated")).thenReturn(dir);
+    when(accounts.recentModels("isolated")).thenReturn(List.of("removed", "auto", ""));
     var status = mock(AccountStatus.class);
     when(status.check(spec, program, Map.of())).thenReturn(AccountStatus.Result.NOT_CHECKED);
     var catalog = mock(AgentModelCatalog.class);
@@ -104,12 +105,12 @@ class DevelopmentAgentsTest {
       case LINUX -> dir.resolve(".config");
       case WINDOWS -> dir.resolve("AppData/Roaming");
     };
-    assertThat(service.models("usual")).isSameAs(cli);
+    assertThat(service.models("usual")).isEqualTo(cli);
     verifyNoInteractions(status);
     Files.createFile(Files.createDirectories(config.resolve("Cursor/User/globalStorage")).resolve("state.vscdb"));
-    assertThat(service.models("isolated")).isSameAs(cli);
+    assertThat(service.models("isolated").recentModelIds()).containsExactly("auto", "");
     verifyNoInteractions(status);
-    assertThat(service.models("usual")).isSameAs(cli);
+    assertThat(service.models("usual")).isEqualTo(cli);
     verify(status).check(spec, program, Map.of());
   }
 

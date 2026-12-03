@@ -25,6 +25,9 @@
     @if (loading() || note()) {
       <p class="gw-menu__note" role="status">{{ loading() ? 'Loading models…' : note() }}</p>
     }
+    @if (compact() && !query().trim()) {
+      <ng-container [ngTemplateOutlet]="recent" />
+    }
     <div class="model-list" role="listbox" aria-label="Models" [id]="controlId() + '-options'">
       @for (option of visible(); track option.id; let i = $index) {
         <button class="gw-menu__item" type="button" role="option" tabindex="-1" [id]="controlId() + '-option-' + i"
@@ -47,3 +50,20 @@
     }
   </div>
 </div>
+@if (!compact()) {
+  <ng-container [ngTemplateOutlet]="recent" />
+}
+
+<ng-template #recent>
+  @if (recentChoices().length) {
+    <div class="recent-models" role="group" aria-label="Recently used models">
+      <span class="gw-text-caption gw-fg-muted" aria-hidden="true">Recent</span>
+      @for (option of recentChoices(); track option.id) {
+        <button type="button" class="gw-btn gw-btn--sm" [attr.data-value]="option.id" [title]="option.label"
+          [attr.aria-pressed]="option.id === value()" (click)="choose(option.id)">
+          <span class="gw-truncate">{{ option.label }}</span>
+        </button>
+      }
+    </div>
+  }
+</ng-template>

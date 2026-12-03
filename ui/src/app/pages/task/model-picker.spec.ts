@@ -100,6 +100,44 @@ describe('Account model picker', () => {
     expect(rows()).toEqual(['']);
   });
 
+  it('offers up to three available, distinct recent models directly under the closed field', () => {
+    const { el, trigger, fixture, update, click, picked } = render(options, 'run-small');
+    const recent = () => [...el.querySelectorAll<HTMLButtonElement>('[aria-label="Recently used models"] button')];
+    expect(recent()).toEqual([]);
+    update('recentIds', ['missing', 'run-large', 'run-large', 'run-small', '', 'run-deep']);
+    fixture.detectChanges();
+    expect(recent().map(button => button.textContent?.trim())).toEqual(['Large', 'Small', 'Default']);
+    expect(recent().every(button => button.type === 'button' && !button.closest('[hidden]'))).toBe(true);
+    expect(recent()[1].getAttribute('aria-pressed')).toBe('true');
+    click(recent()[2]);
+    expect(picked).toHaveBeenCalledWith('');
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    update('recentIds', []);
+    fixture.detectChanges();
+    expect(el.querySelector('[aria-label="Recently used models"]')).toBeNull();
+  });
+
+  it('offers compact shortcuts inside the popup and searches each model once', () => {
+    const { el, fixture, trigger, update, click, picked, type, rows } = render();
+    update('compact', true);
+    update('recentIds', ['run-large', 'run-deep']);
+    fixture.detectChanges();
+    const recent = () => el.querySelector<HTMLElement>('[aria-label="Recently used models"]');
+    expect(recent()?.closest('[hidden]')).toBe(el.querySelector('[role="dialog"]'));
+    click(trigger);
+    expect(rows()).toEqual(['', 'run-deep']);
+    type('large');
+    expect(recent()).toBeNull();
+    expect(rows()).toEqual(['run-large']);
+    type('');
+    const shortcut = recent()!.querySelector<HTMLButtonElement>('button')!;
+    expect(shortcut.type).toBe('button');
+    click(shortcut);
+    expect(picked).toHaveBeenCalledExactlyOnceWith('run-large');
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(trigger);
+  });
+
   it('keeps the saved value visible while loading and offers Default during an error', () => {
     const { trigger, el, click, fixture, rows, update, picked } = render([], 'saved-model');
     update('loading', true);

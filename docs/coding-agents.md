@@ -188,6 +188,8 @@ The preview names an issue and can specify a set of project folders, an agent an
 
 The start form and conversation model picker read the selected account’s available models from its installed CLI. Codex uses app-server model discovery, Claude Code uses its initialization response, Cursor lists its models, and ACP agents use the model options in a new session. Discovery uses a temporary working directory, a time limit and bounded output. It sends no issue, conversation, endpoint credentials or prompts. When the CLI cannot supply a list, the picker offers **Default** and explains the result.
 
+Choose a model directly below **Agent and account** in the start form. The form selects the most recently used model still available to that account. Up to three recent choices appear below the field as shortcuts. The conversation keeps the run’s current model and offers the same shortcuts inside its model menu.
+
 Both pickers show a loading indicator while the account’s catalog opens. **Default**, the selected model and the agent’s preferred models appear first. When the agent supplies no preferences, the picker shows the first three models in its order. Open **Other models** to browse the rest, or search by name or ID across the whole list. Use the arrow keys to move between matches, Enter to select and Escape to close.
 
 For the usual Cursor account, GateRook uses the models enabled in Cursor Desktop when its sign-in matches the CLI account. A preferred variant appears when the CLI offers it. An isolated Cursor account, or one without matching desktop preferences, uses the CLI’s current and default models.
@@ -403,7 +405,7 @@ Development has no settings route of its own. At most 3 runs of one account are 
 | `POST /api/development/connections/{id}/scopes/branches` | Lists branches and the suggested default for a `scope` and either a saved folder `id` or a new `folderToken`. Reading branches keeps the picker grant available for the subsequent save. |
 | `GET /api/development/agents`, `POST /api/development/agents/scan` | The agents with their state, version, install methods and accounts, each with its sign-in state; look again |
 | `POST /api/development/agents/{agent}/accounts` `{name}`, `PATCH /api/development/agents/accounts/{id}` `{name, version}`, `DELETE /api/development/agents/accounts/{id}?version=`, `POST /api/development/agents/accounts/{id}/default` | Adding, renaming, removing and choosing the default account; removing answers 409 while a run uses the account |
-| `GET /api/development/agents/accounts/{id}/models` | Available model IDs and labels, a `favorite` flag when preferences are known, and a status message when discovery is unavailable |
+| `GET /api/development/agents/accounts/{id}/models` | Available model IDs and labels, a `favorite` flag when preferences are known, up to three `recentModelIds` in most-recent-first order (an empty ID selects **Default**), and a status message when discovery is unavailable |
 | `POST /api/development/agents/accounts/{id}/sign-in` | Runs the agent's own sign-in for the account: 202 with a `jobId` |
 | `GET` / `POST /api/development/skill-sets`, `DELETE /api/development/skill-sets/{id}` | List sets and skill metadata, import a set from `{name, files: [{path, content}]}`, or disconnect an imported set. Each path is relative to the chosen folder. |
 | `POST /api/development/skill-sets/github` `{name, url}` | Import a public GitHub repository or tree URL. Returns 201 with the connected set and its skill metadata. |

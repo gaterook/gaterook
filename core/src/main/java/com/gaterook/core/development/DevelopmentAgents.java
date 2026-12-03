@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 import tools.jackson.databind.node.JsonNodeFactory;
 
 /**
@@ -59,7 +60,11 @@ public class DevelopmentAgents {
 
   /** A null favorite means the CLI did not distinguish any primary models. */
   public record ModelOption(String id, String label, Boolean favorite) {}
-  public record ModelList(List<ModelOption> models, String message) {}
+  public record ModelList(List<ModelOption> models, String message, List<String> recentModelIds) {
+    public ModelList(List<ModelOption> models, String message) {
+      this(models, message, List.of());
+    }
+  }
 
   public record LineView(long seq, String text) {}
 
@@ -175,9 +180,13 @@ public class DevelopmentAgents {
     Map<String, String> env = coreEnv.get();
     AgentCatalog.Launch launch = AgentCatalog.launch(spec, program.program(), folder, env);
     return models.list(spec, launch, catalog -> {
-      if (!spec.id().equals("cursor") || !account.usual()) return catalog;
-      return CursorModelPreferences.apply(catalog, userHome, env,
-          () -> status.check(spec, launch.program(), launch.env()));
+      ModelList grouped = spec.id().equals("cursor") && account.usual()
+          ? CursorModelPreferences.apply(catalog, userHome, env, () -> status.check(spec, launch.program(), launch.env()))
+          : catalog;
+      var offered = grouped.models().stream().map(ModelOption::id).collect(Collectors.toSet());
+      List<String> recent = accounts.recentModels(account.id()).stream()
+          .filter(id -> id.isEmpty() || offered.contains(id)).toList();
+      return new ModelList(grouped.models(), grouped.message(), recent);
     });
   }
 

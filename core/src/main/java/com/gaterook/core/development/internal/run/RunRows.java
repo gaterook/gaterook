@@ -65,6 +65,11 @@ public final class RunRows {
     return readTx.execute(s -> runs.findAllByOrderByCreatedAtDescIdAsc());
   }
 
+  public List<String> recentModels(String accountId) {
+    return readTx.execute(s -> runs.recentModelRuns(accountId).stream().filter(this::verified)
+        .map(row -> row.getModel() == null ? "" : row.getModel()).toList());
+  }
+
   public List<DevelopmentRunEntity> inStates(List<String> states) {
     return readTx.execute(s -> runs.findByStateIn(states));
   }

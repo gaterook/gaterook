@@ -292,6 +292,8 @@ export interface AgentModelOption {
 export interface AgentModelList {
   readonly models: readonly AgentModelOption[];
   readonly message: string | null;
+  /** Most recently used first. An empty ID means the agent's Default. */
+  readonly recentModelIds?: readonly string[];
 }
 
 /** A coding agent of the core's catalog: `state` is ready, tooOld, missing or unknown; `methods`: install, update. */

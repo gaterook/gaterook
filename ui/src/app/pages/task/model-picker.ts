@@ -1,3 +1,4 @@
+import { NgTemplateOutlet } from '@angular/common';
 import {
   ChangeDetectionStrategy, Component, ElementRef, OnDestroy, afterRenderEffect, computed, inject,
   input, linkedSignal, output, viewChild,
@@ -12,7 +13,7 @@ const UNRANKED_PREVIEW_SIZE = 3;
 
 @Component({
   selector: 'gw-model-picker',
-  imports: [GwIcon, GwMenu, GwMenuTrigger],
+  imports: [GwIcon, GwMenu, GwMenuTrigger, NgTemplateOutlet],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './model-picker.html',
   styles: [`
@@ -24,6 +25,7 @@ const UNRANKED_PREVIEW_SIZE = 3;
     .gw-select + .gw-menu { width: 100%; }
     .gw-select + .gw-menu[popover] { position-anchor: --model-control; width: anchor-size(width, 320px); }
     .gw-search, .gw-menu__note, .other-models { flex: none; }
+    .recent-models { display: flex; flex-wrap: wrap; align-items: center; gap: var(--gw-space-1); padding-block-start: var(--gw-space-1); }
     .model-list { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
   `],
 })
@@ -32,6 +34,7 @@ export class GwModelPicker implements OnDestroy {
   readonly accountId = input.required<string>();
   readonly options = input.required<readonly AgentModelOption[]>();
   readonly value = input.required<string>();
+  readonly recentIds = input<readonly string[]>([]);
   readonly loading = input(false);
   readonly compact = input(false);
   readonly describedBy = input('');
@@ -47,6 +50,13 @@ export class GwModelPicker implements OnDestroy {
   protected readonly selectedLabel = computed(() =>
     this.options().find(option => option.id === this.value())?.label || this.value() || DEFAULT_MODEL.label,
   );
+
+  protected readonly recentChoices = computed(() => {
+    const options = new Map(this.options().map(option => [option.id, option]));
+    options.set(DEFAULT_MODEL.id, DEFAULT_MODEL);
+    return [...new Set(this.recentIds())].map(id => options.get(id))
+      .filter((option): option is AgentModelOption => option !== undefined).slice(0, 3);
+  });
 
   protected readonly groups = computed(() => {
     const options = this.options();
@@ -77,6 +87,7 @@ export class GwModelPicker implements OnDestroy {
     afterRenderEffect(() => {
       if (!this.popup()?.open) return;
       this.visible();
+      this.recentChoices();
       this.note();
       this.loading();
       this.menus.place();
@@ -87,6 +98,11 @@ export class GwModelPicker implements OnDestroy {
 
   ngOnDestroy(): void {
     this.popup()?.close(false);
+  }
+
+  protected choose(id: string): void {
+    this.picked.emit(id);
+    this.popup()?.close();
   }
 
   protected toggleOthers(): void {
@@ -105,10 +121,7 @@ export class GwModelPicker implements OnDestroy {
     } else if (event.key === 'Enter') {
       event.preventDefault();
       const option = this.visible()[this.active()];
-      if (option) {
-        this.picked.emit(option.id);
-        this.popup()?.close();
-      }
+      if (option) this.choose(option.id);
     } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       const count = this.visible().length;

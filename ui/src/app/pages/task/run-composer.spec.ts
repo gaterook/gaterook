@@ -226,6 +226,26 @@ describe('Message box', () => {
     ).toBe('Max');
   });
 
+  it('keeps the active run model and only promotes a shortcut after the agent accepts it', async () => {
+    api['accountModels'].mockResolvedValue({
+      models: [{ id: 'opus', label: 'Opus' }, { id: 'fast', label: 'Fast' }, { id: 'small', label: 'Small' }],
+      recentModelIds: ['fast', 'small', 'opus'], message: null,
+    });
+    const { el, click } = await render();
+    const trigger = el.querySelector<HTMLButtonElement>('#tk-reply-model')!;
+    const shortcuts = () => [...el.querySelectorAll<HTMLButtonElement>('[aria-label="Recently used models"] button')];
+    expect(trigger.textContent).toContain('Opus');
+    await click(trigger);
+    api['configureRun'].mockRejectedValueOnce(new Error('Model unavailable'));
+    await click(shortcuts()[1]);
+    expect(trigger.textContent).toContain('Opus');
+    await click(trigger);
+    expect(shortcuts().map(b => b.dataset['value'])).toEqual(['fast', 'small', 'opus']);
+    await click(shortcuts()[1]);
+    await click(trigger);
+    expect(shortcuts().map(b => b.dataset['value'])).toEqual(['small', 'fast', 'opus']);
+  });
+
   it('selects a search match with Enter while keeping the next message as a draft', async () => {
     const { el, box, type, click, settle } = await render();
     await type('A message for later.');

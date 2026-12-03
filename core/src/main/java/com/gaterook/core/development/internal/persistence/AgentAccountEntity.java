@@ -47,6 +47,11 @@ public class AgentAccountEntity {
   @Column(name = "limited_until")
   private Instant limitedUntil;
 
+  /** The three distinct most recently used model IDs, newline-separated. An empty ID selects the agent default. */
+  @OptimisticLock(excluded = true) // Picker activity does not invalidate an open account-management form.
+  @Column(name = "recent_models", length = 386)
+  private String recentModels;
+
   @Column(name = "created_at", nullable = false, updatable = false)
   private Instant createdAt;
 
@@ -117,6 +122,14 @@ public class AgentAccountEntity {
 
   public Instant getLimitedUntil() {
     return limitedUntil;
+  }
+
+  public String getRecentModels() {
+    return recentModels;
+  }
+
+  public void setRecentModels(String recentModels) {
+    this.recentModels = recentModels;
   }
 
   public Instant getCreatedAt() {

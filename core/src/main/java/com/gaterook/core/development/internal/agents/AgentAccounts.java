@@ -2,8 +2,11 @@ package com.gaterook.core.development.internal.agents;
 
 import com.gaterook.core.development.internal.persistence.AgentAccountEntity;
 import com.gaterook.core.development.internal.persistence.AgentAccountRepository;
+import com.gaterook.core.development.internal.run.RunRows;
+import com.gaterook.core.development.internal.session.AgentModelCatalog;
 import com.gaterook.core.platform.GatewayPaths;
 import com.gaterook.core.platform.IntegrityAlerts;
+import com.gaterook.core.platform.Masker;
 import com.gaterook.core.platform.ProblemException;
 import com.gaterook.core.platform.RowMac;
 import java.io.IOException;
@@ -15,6 +18,7 @@ import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -52,13 +56,18 @@ public class AgentAccounts {
   private final Supplier<Map<String, String>> env;
   private final Clock clock;
   private final TransactionTemplate tx;
+  private final RunRows runs;
+  private final Masker masker;
 
   public AgentAccounts(AgentAccountRepository repository, RowMac mac, IntegrityAlerts alerts, GatewayPaths paths,
-      Path userHome, Supplier<Map<String, String>> env, Clock clock, PlatformTransactionManager transactions) {
+      Path userHome, Supplier<Map<String, String>> env, Clock clock, PlatformTransactionManager transactions,
+      RunRows runs, Masker masker) {
     this.repository = repository;
     this.mac = mac;
     this.alerts = alerts;
     this.agentsHome = paths.home().resolve("agents");
+    this.runs = runs;
+    this.masker = masker;
     this.userHome = userHome;
     this.env = env;
     this.clock = clock;
@@ -85,6 +94,38 @@ public class AgentAccounts {
   /** The account, or a 404. */
   public Account get(String id) {
     return tx.execute(s -> view(row(id)));
+  }
+
+  /** The account's saved choices, most recent first. The empty ID means the provider default. */
+  public List<String> recentModels(String id) {
+    return tx.execute(s -> recentModels(trusted(id)));
+  }
+
+  private List<String> recentModels(AgentAccountEntity row) {
+    String saved = row.getRecentModels();
+    List<String> models = saved == null ? runs.recentModels(row.getId()) : List.of(saved.split("\n", -1));
+    return models.stream().filter(this::safeHistoryModel).limit(3).toList();
+  }
+
+  private boolean safeHistoryModel(String model) {
+    return model.isEmpty() || AgentModelCatalog.validModel(model) && masker.looksLikeSecret(model).isEmpty();
+  }
+
+  /** Called inside the transaction recording an accepted model selection on a run. */
+  public void rememberModel(String accountId, String model) {
+    String id = Objects.requireNonNullElse(model, "");
+    if (!safeHistoryModel(id)) return;
+    tx.executeWithoutResult(s -> {
+      AgentAccountEntity row = trusted(accountId);
+      var recent = new LinkedHashSet<String>();
+      recent.add(id);
+      recent.addAll(recentModels(row));
+      String saved = String.join("\n", recent.stream().limit(3).toList());
+      if (!saved.equals(row.getRecentModels())) {
+        row.setRecentModels(saved);
+        saveSigned(row);
+      }
+    });
   }
 
   /** Adds an account to {@code agent}: its folder is made, owner-only, under the gateway home. */
@@ -333,6 +374,7 @@ public class AgentAccounts {
     f.put("usual", row.isUsual());
     f.put("default", row.isDefault());
     f.put("createdAt", row.getCreatedAt().toEpochMilli());
+    if (row.getRecentModels() != null) f.put("recentModels", row.getRecentModels());
     return f;
   }
 
