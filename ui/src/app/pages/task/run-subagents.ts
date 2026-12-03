@@ -38,11 +38,7 @@ export class GwRunSubagents {
 
   protected readonly working = computed(() => this.subagents().filter((a) => running(a)));
   protected readonly finished = computed(() => this.subagents().filter((a) => !running(a)));
-  /** Stop shows only where it works: the agent stops one subagent alone, and the run is active. */
-  protected readonly stops = computed(
-    () =>
-      !!this.run().stopsSubagents && (this.run().state === 'working' || this.run().state === 'idle'),
-  );
+  protected readonly active = computed(() => this.run().state === 'working' || this.run().state === 'idle');
   protected readonly showFinished = signal(false);
   protected readonly open = signal<ReadonlySet<string>>(new Set());
   /** The subagent being stopped: its button waits. */

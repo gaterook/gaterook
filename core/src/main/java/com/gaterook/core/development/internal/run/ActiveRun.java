@@ -251,6 +251,11 @@ public final class ActiveRun implements SessionSink {
   }
 
   @Override
+  public void restoreSubagentOutcome(RunItem.ToolCall outcome) {
+    if (!ending()) items.restoreSubagentOutcome(outcome);
+  }
+
+  @Override
   public PermissionDecision permission(PermissionAsk offered) {
     long generation = broker.waitGeneration();
     // An "always" answer would change the agent's own rules: the page never sees one, and nothing picks one.

@@ -203,6 +203,33 @@ public final class ItemWriter {
             || repository.existsById(new DevelopmentRunItemEntity.Key(runId, id))));
   }
 
+  /** Adds a missing subagent outcome or finishes its existing row at its original position. */
+  public synchronized void restoreSubagentOutcome(RunItem.ToolCall outcome) {
+    if (outcome.kind() != RunItem.ToolKind.AGENT || (outcome.status() != RunItem.ToolStatus.COMPLETED
+        && outcome.status() != RunItem.ToolStatus.STOPPED)) return;
+    String id = agentId(outcome.itemId());
+    Entry e = entries.get(id);
+    if (e == null) {
+      DevelopmentRunItemEntity row = repository.findById(new DevelopmentRunItemEntity.Key(runId, id)).orElse(null);
+      if (row == null) {
+        write(outcome);
+        return;
+      }
+      if (row.isDone() || !"tool".equals(row.getKind())) return;
+      if (!(JSON.readTree(row.getPayload()) instanceof ObjectNode payload)
+          || !"tool".equals(payload.path("type").asString("")) || !"agent".equals(payload.path("kind").asString(""))) {
+        return;
+      }
+      e = entry(id, "tool");
+      e.raw.setAll(payload);
+      e.stored = true;
+    }
+    if (e.done || !"tool".equals(e.kind) || !"agent".equals(e.raw.path("kind").asString(""))) return;
+    e.raw.put("status", outcome.status().name().toLowerCase(Locale.ROOT));
+    e.done = true;
+    changed(e);
+  }
+
   /** The id an item is stored under. */
   public static String storedId(String itemId) {
     if (itemId != null && ID.matcher(itemId).matches()) {

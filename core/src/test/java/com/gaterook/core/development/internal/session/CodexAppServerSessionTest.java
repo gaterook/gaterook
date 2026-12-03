@@ -356,6 +356,71 @@ class CodexAppServerSessionTest {
   }
 
   @Test
+  void parentActivityReportsParallelSubagentsWithoutSpawnCallsOrChildThreads() throws Exception {
+    fake.script(INIT, START, TURN,
+        activity("a1", "child-a", "core", "started"),
+        activity("b1", "child-b", "ui", "started"),
+        activity("c1", "child-c", "links", "started"),
+        // A report is enough to show progress. It does not authorize requests from another thread.
+        "{'send':{'id':'foreign','method':'item/commandExecution/requestApproval','params':{'threadId':'child-a',"
+            + "'turnId':'tu-7','itemId':'c7','command':'make'}}}", "{'awaitResponse':'foreign'}",
+        child("item/completed", "'item':{'type':'subAgentActivity','id':'x','agentThreadId':'unrelated',"
+            + "'agentPath':'unrelated','kind':'started'}"),
+        "{'send':{'method':'item/completed','params':{'item':{'type':'subAgentActivity','id':'z',"
+            + "'agentThreadId':'unscoped','agentPath':'unscoped','kind':'started'}}}}",
+        activity("c2", "child-c", "links", "completed"),
+        activity("b2", "child-b", "ui", "interrupted"),
+        activity("a2", "child-a", "core", "interacted"),
+        activity("a3", "child-a", "core", "completed"),
+        note("turn/completed", "'turn':{'id':'tu-1','status':'completed','items':[]}"));
+    session(Mode.ASK).open();
+    session.prompt(new Prompt("Review the changes", List.of()));
+    sink.awaitTurnEnd(1);
+
+    List<ToolCall> calls = sink.items(ToolCall.class);
+    assertThat(calls).extracting(ToolCall::kind).containsOnly(ToolKind.AGENT);
+    assertThat(calls).extracting(ToolCall::itemId).containsExactly("subagent-child-a", "subagent-child-b",
+        "subagent-child-c", "subagent-child-c", "subagent-child-b", "subagent-child-a");
+    assertThat(calls).extracting(ToolCall::title).containsExactly("/root/core", "/root/ui", "/root/links",
+        "/root/links", "/root/ui", "/root/core");
+    assertThat(calls).extracting(ToolCall::status).containsExactly(ToolStatus.IN_PROGRESS, ToolStatus.IN_PROGRESS,
+        ToolStatus.IN_PROGRESS, ToolStatus.COMPLETED, ToolStatus.STOPPED, ToolStatus.COMPLETED);
+    assertThat(fake.answer("foreign").at("/error/code").asInt()).isEqualTo(-32602);
+    assertThat(sink.asks).isEmpty();
+    assertThatThrownBy(() -> session.stopSubagent("subagent-child-a"::equals)).isInstanceOf(SessionException.class);
+  }
+
+  @Test
+  void anActivityBeforeTheSpawnAnswerKeepsOneRowForTheChildAndItsTools() throws Exception {
+    String spawn = "'type':'collabAgentToolCall','id':'s1','tool':'spawnAgent','senderThreadId':'th-1',"
+        + "'prompt':'Check the UI'";
+    fake.script(INIT, START, TURN,
+        note("item/started", "'item':{" + spawn + ",'status':'inProgress','receiverThreadIds':[],'agentsStates':{}}"),
+        activity("one", "th-2", "ui", "started"),
+        note("item/completed", "'item':{" + spawn + ",'status':'completed','receiverThreadIds':['th-2'],"
+            + "'agentsStates':{}}"),
+        child("turn/started", "'turn':{'id':'tu-child','status':'inProgress','items':[]}"),
+        child("item/completed", "'item':{'type':'commandExecution','id':'c1','command':'ls','status':'completed'}"),
+        child("turn/completed", "'turn':{'id':'tu-child','status':'failed','error':{'message':'Failed'}}"),
+        activity("two", "th-2", "ui", "completed"),
+        note("turn/completed", "'turn':{'id':'tu-1','status':'completed','items':[]}"));
+    session(Mode.ASK).open();
+    session.prompt(new Prompt("Review the UI", List.of()));
+    sink.awaitTurnEnd(1);
+
+    List<ToolCall> calls = sink.items(ToolCall.class);
+    assertThat(calls).extracting(ToolCall::itemId).containsOnly("subagent-th-2", "c1");
+    assertThat(calls).filteredOn(c -> "c1".equals(c.itemId())).singleElement()
+        .satisfies(c -> assertThat(c.parent()).isEqualTo("subagent-th-2"));
+    assertThat(calls.getLast().status()).isEqualTo(ToolStatus.FAILED);
+  }
+
+  private static String activity(String id, String thread, String name, String kind) {
+    return note("item/completed", "'turnId':'tu-1','item':{'type':'subAgentActivity','id':'" + id
+        + "','agentThreadId':'" + thread + "','agentPath':'/root/" + name + "','kind':'" + kind + "'}");
+  }
+
+  @Test
   void aSubagentsThreadShowsUnderItsSpawnAsksLikeTheAgentAndStopsAlone() throws Exception {
     String spawn = "'type':'collabAgentToolCall','id':'s1','tool':'spawnAgent','senderThreadId':'th-1',"
         + "'prompt':'Find the tests\\nin src','model':null,'reasoningEffort':null";
@@ -367,6 +432,7 @@ class CodexAppServerSessionTest {
         child("turn/started", "'turn':{'id':'tu-9','status':'inProgress','items':[]}"),
         note("item/completed", "'turnId':'tu-1','item':{" + spawn + ",'status':'completed',"
             + "'receiverThreadIds':['th-2'],'agentsStates':{'th-2':{'status':'running','message':null}}}"),
+        activity("one", "th-2", "tests", "started"),
         child("item/started", "'turnId':'tu-9','item':{'type':'commandExecution','id':'c9','command':'rg retry',"
             + "'cwd':'/w','status':'inProgress','commandActions':[]}"),
         child("item/completed", "'turnId':'tu-9','item':{'type':'agentMessage','id':'m9','text':'Its own words'}"),
@@ -393,6 +459,7 @@ class CodexAppServerSessionTest {
     assertThat(interrupt.get("threadId").asString()).isEqualTo("th-2");
     assertThat(interrupt.get("turnId").asString()).isEqualTo("tu-9");
     List<RunItem.ToolCall> calls = sink.items(RunItem.ToolCall.class);
+    assertThat(calls).extracting(RunItem::itemId).doesNotContain("subagent-th-2");
     assertThat(calls.getFirst()).satisfies(c -> {
       assertThat(c.itemId()).isEqualTo("s1");
       assertThat(c.kind()).isEqualTo(ToolKind.AGENT);
@@ -557,6 +624,46 @@ class CodexAppServerSessionTest {
     // The program ends once it has read: the other app keeps the conversation.
     sink.awaitExit();
     assertThat(session.alive()).isFalse();
+  }
+
+  @Test
+  void readingAKnownTurnRecoversItsMissingFinishedSubagentsOnlyOnce() throws Exception {
+    sink.known.addAll(List.of("user-first", "legacy-spawn"));
+    fake.script(INIT, """
+        {'expect':'thread/read'},{'reply':'thread/read','result':{'thread':{'id':'th-old','turns':[
+          {'status':'completed','items':[
+            {'type':'userMessage','id':'u1','clientId':'user-first','content':[{'type':'text','text':'Review'}]},
+            {'type':'subAgentActivity','id':'a1','kind':'started','agentThreadId':'one','agentPath':'/root/core'},
+            {'type':'subAgentActivity','id':'a2','kind':'started','agentThreadId':'two','agentPath':'/root/ui'},
+            {'type':'subAgentActivity','id':'a3','kind':'started','agentThreadId':'three','agentPath':'/root/tests'},
+            {'type':'subAgentActivity','id':'a4','kind':'completed','agentThreadId':'three','agentPath':'/root/tests'},
+            {'type':'subAgentActivity','id':'a5','kind':'completed','agentThreadId':'two','agentPath':'/root/ui'},
+            {'type':'subAgentActivity','id':'a6','kind':'interacted','agentThreadId':'one','agentPath':'/root/core'},
+            {'type':'subAgentActivity','id':'a7','kind':'completed','agentThreadId':'one','agentPath':'/root/core'},
+            {'type':'collabAgentToolCall','id':'legacy-spawn','tool':'spawnAgent','receiverThreadIds':['other']},
+            {'type':'subAgentActivity','id':'a8','kind':'completed','agentThreadId':'other','agentPath':'/root/other'},
+            {'type':'subAgentActivity','id':'a9','kind':'started','agentThreadId':'pending','agentPath':'/root/new'}
+          ]},
+          {'status':'inProgress','items':[
+            {'type':'subAgentActivity','id':'b1','kind':'completed','agentThreadId':'pending','agentPath':'/root/new'}
+          ]}
+        ]}}}
+        """);
+
+    session(new Settings(Mode.EDIT, null, null), "th-old").catchUp();
+    sink.awaitExit();
+
+    List<ToolCall> agents = sink.items(ToolCall.class);
+    assertThat(agents).extracting(ToolCall::title).containsExactly("/root/core", "/root/ui", "/root/tests");
+    assertThat(agents).allSatisfy(agent -> {
+      assertThat(agent.kind()).isEqualTo(ToolKind.AGENT);
+      assertThat(agent.status()).isEqualTo(ToolStatus.COMPLETED);
+      sink.known.add(agent.itemId());
+    });
+    assertThat(sink.items).hasSize(3);
+
+    session(new Settings(Mode.EDIT, null, null), "th-old").catchUp();
+    assertThat(sink.items).hasSize(3);
   }
 
   @Test

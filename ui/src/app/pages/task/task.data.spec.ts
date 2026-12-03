@@ -415,6 +415,27 @@ describe('the conversation', () => {
     expect(agents[1].steps).toEqual([]);
   });
 
+  it('shows fresh activity from an earlier subagent under its task in the new turn', () => {
+    const agent = (id: number, title: string) =>
+      item(id, 'tool', { kind: 'agent', title, status: 'in_progress' });
+    const items = [
+      item(1, 'user', { text: 'Review the changes' }),
+      agent(2, 'Read the docs'),
+      agent(3, 'Find the tests'),
+      { ...agent(4, 'Check the API'), seq: 8 },
+      item(5, 'user', { text: 'Continue the review' }),
+      item(6, 'tool', { kind: 'execute', command: 'git status', status: 'completed' }),
+      item(7, 'tool', { kind: 'read', paths: ['retry.spec.ts'], parent: 'it_3', status: 'in_progress' }),
+    ];
+    expect(workingOf(items)).toEqual({
+      now: { text: 'Ran', code: 'git status' },
+      agents: [
+        { id: 'it_3', title: 'Find the tests', now: { text: 'Reading', code: 'retry.spec.ts' } },
+        { id: 'it_4', title: 'Check the API', now: null },
+      ],
+    });
+  });
+
   it('takes a request’s options, a question’s choices and what they mean as text, and drops malformed ones', () => {
     const [perm, question, described, uneven] = conversation(
       [

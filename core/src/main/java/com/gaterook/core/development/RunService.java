@@ -1600,6 +1600,11 @@ public class RunService {
     }
 
     @Override
+    public void restoreSubagentOutcome(RunItem.ToolCall outcome) {
+      items.restoreSubagentOutcome(outcome);
+    }
+
+    @Override
     public SessionSink.PermissionDecision permission(SessionSink.PermissionAsk ask) {
       return SessionSink.PermissionDecision.deny(ask.options().stream().filter(o -> o.kind()
           == SessionSink.PermissionOption.Kind.REJECT_ONCE).map(SessionSink.PermissionOption::id).findFirst()

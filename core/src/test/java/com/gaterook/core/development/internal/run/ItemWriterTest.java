@@ -309,6 +309,47 @@ class ItemWriterTest {
   }
 
   @Test
+  void historicalSubagentOutcomesUpdateOnlyMissingOrUnfinishedAgentRowsOfThisGeneration() {
+    writer.write(new RunItem.ToolCall("child", RunItem.ToolKind.AGENT, "Original title", RunItem.ToolStatus.IN_PROGRESS,
+        null, null, "Partial result"));
+    writer.write(new RunItem.ToolCall("other-tool", RunItem.ToolKind.READ, "Read a file", RunItem.ToolStatus.IN_PROGRESS,
+        null, null, null));
+    writer.write(new RunItem.UserText("user-row", "Continue."));
+    writer.flush();
+    long originalPosition = rows.get(new DevelopmentRunItemEntity.Key("dr_1", "child")).getPosition();
+    ItemWriter resumed = new ItemWriter("dr_1", writer.seq(), repository, mock(PlatformTransactionManager.class),
+        Masker.standard(), Clock.systemUTC());
+    for (String id : List.of("child", "other-tool", "user-row", "missing")) {
+      resumed.restoreSubagentOutcome(outcome(id));
+    }
+    assertThat(resumed.flush()).isTrue();
+    assertThat(rows).hasSize(4);
+    assertThat(rows.get(new DevelopmentRunItemEntity.Key("dr_1", "child")).getPosition()).isEqualTo(originalPosition);
+    assertThat(stored("child").path("title").asString()).isEqualTo("Original title");
+    assertThat(stored("child").path("output").asString()).isEqualTo("Partial result");
+    assertThat(stored("child").path("status").asString()).isEqualTo("completed");
+    assertThat(stored("other-tool").path("status").asString()).isEqualTo("in_progress");
+    assertThat(stored("user-row").path("text").asString()).isEqualTo("Continue.");
+    assertThat(stored("missing").path("title").asString()).isEqualTo("Recovered title");
+    resumed.restoreSubagentOutcome(outcome("child"));
+    assertThat(resumed.flush()).isFalse();
+    ItemWriter next = new ItemWriter("dr_1", resumed.seq(), repository, mock(PlatformTransactionManager.class),
+        Masker.standard(), Clock.systemUTC());
+    next.restoreSubagentOutcome(outcome("missing"));
+    assertThat(next.flush()).isFalse();
+    ItemWriter switched = new ItemWriter("dr_1", resumed.seq(), repository, mock(PlatformTransactionManager.class),
+        Masker.standard(), Clock.systemUTC(), 1);
+    switched.restoreSubagentOutcome(outcome("child"));
+    assertThat(switched.flush()).isTrue();
+    assertThat(stored(switched.agentId("child")).path("title").asString()).isEqualTo("Recovered title");
+  }
+
+  private static RunItem.ToolCall outcome(String id) {
+    return new RunItem.ToolCall(id, RunItem.ToolKind.AGENT, "Recovered title", RunItem.ToolStatus.COMPLETED,
+        null, null, null);
+  }
+
+  @Test
   void aSubagentsCallsKeepItsStoredIdAsTheirParentAndAStoppedSubagentIsDone() {
     writer.write(new RunItem.ToolCall("toolu_2", RunItem.ToolKind.AGENT, "Find the tests",
         RunItem.ToolStatus.IN_PROGRESS, null, null, null));
