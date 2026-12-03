@@ -14,19 +14,22 @@ import { run } from './task.fixtures';
   template: `<form
     gwRunComposer
     [run]="run()"
-    agent="Claude Code"
+    [agent]="agent()"
     [review]="review()"
     [question]="question()"
     [confirmBypass]="confirm"
     (sent)="sent = sent + 1"
+    (refreshRun)="refreshed = refreshed + 1"
   ></form>`,
 })
 class Host {
   readonly run = signal(run());
+  readonly agent = signal('Claude Code');
   readonly review = signal(false);
   readonly question = signal<string | null>(null);
   readonly confirm = vi.fn().mockResolvedValue(true);
   sent = 0;
+  refreshed = 0;
 }
 
 let api: Record<string, ReturnType<typeof vi.fn>>;
@@ -93,6 +96,78 @@ const waiting = (n: number, text: string, files = 0): QueuedMessage => ({
 });
 
 describe('Message box', () => {
+  it('continues the switched agent once and offers a retry if the core still needs the first message', async () => {
+    const target = run({ agent: 'codex', state: 'idle', needsContext: true, agentGeneration: 2 });
+    const { el, host, settle, click } = await render(h => {
+      h.run.set(target);
+      h.agent.set('Codex');
+    });
+    const send = el.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    expect(send.textContent?.trim()).toBe('Continue in Codex?');
+    expect(send.getAttribute('aria-disabled')).toBeNull();
+    expect(api['sendMessage']).not.toHaveBeenCalled();
+
+    let accepted!: () => void;
+    api['sendMessage'].mockReturnValueOnce(new Promise(resolve => {
+      accepted = () => resolve({ run: { ...target, state: 'working' }, masked: 0, warnings: [] });
+    }));
+    send.click();
+    send.click();
+    await settle();
+    expect(api['sendMessage']).toHaveBeenCalledExactlyOnceWith(
+      'run_1', 'Continue working on PAY-311 from the current worktree.', [], 2, true,
+    );
+    expect(send.getAttribute('aria-busy')).toBe('true');
+    accepted();
+    await settle();
+    expect(send.textContent?.trim()).toBe('');
+
+    host.run.set({ ...target, state: 'working' });
+    await settle();
+    expect(send.textContent?.trim()).toBe('');
+    host.run.set({ ...target, version: target.version + 2 });
+    await settle();
+    expect(send.textContent?.trim()).toBe('Continue in Codex?');
+    host.run.set({ ...target, needsContext: false });
+    await settle();
+    await click(send);
+    expect(api['sendMessage']).toHaveBeenCalledTimes(1);
+  });
+
+  it('honors drafts, attachments and pending questions after a switch', async () => {
+    const target = run({ state: 'idle', needsContext: true, agentGeneration: 1 });
+    const { el, host, type, click, settle, lastToast } = await render(h => h.run.set(target));
+    const send = el.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    host.question.set('it_7');
+    await settle();
+    expect(send.textContent?.trim()).toBe('');
+    expect(send.getAttribute('aria-disabled')).toBe('true');
+    host.question.set(null);
+    host.run.set({ ...target, state: 'starting' });
+    await settle();
+    expect(send.textContent?.trim()).toBe('');
+    host.run.set(target);
+    await settle();
+    expect(send.textContent?.trim()).toBe('Continue in Claude Code?');
+
+    await click(el.querySelector('[aria-label="Add files or a folder to your message"]'));
+    await click(el.querySelector('#tk-reply-add .gw-menu__item'));
+    api['sendMessage'].mockRejectedValueOnce(new ApiError('conflict', 409, { title: 'Agent changed' }));
+    await click(send);
+    expect(api['sendMessage']).toHaveBeenLastCalledWith('run_1', expect.any(String), ['gr_1'], 1, true);
+    expect(lastToast()).toMatchObject({ tone: 'danger', title: 'Agent changed' });
+    expect(el.querySelector('.gw-composer__added')).not.toBeNull();
+    expect(host.sent).toBe(0);
+    expect(host.refreshed).toBe(1);
+
+    await type('Finish the regression test first.');
+    expect(send.getAttribute('aria-label')).toBe('Send to Claude Code');
+    await click(send);
+    expect(api['sendMessage']).toHaveBeenLastCalledWith('run_1', 'Finish the regression test first.', ['gr_1'], 1);
+    expect(el.querySelector('.gw-composer__added')).toBeNull();
+    expect(send.getAttribute('aria-disabled')).toBe('true');
+  });
+
   it('clears a draft and its attachments when a different agent takes over the same run', async () => {
     const { el, host, box, type, click, settle } = await render();
     await type('Message for the original agent');

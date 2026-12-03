@@ -119,6 +119,7 @@ beforeEach(() => {
     stopRun: vi.fn().mockResolvedValue(run({ state: 'stopped' })),
     resumeRun: vi.fn().mockResolvedValue(run()),
     switchAgent: vi.fn(),
+    switchContext: vi.fn().mockResolvedValue({ text: '', digest: null }),
     catchUpRun: vi.fn().mockResolvedValue(undefined),
     discardRun: vi.fn().mockResolvedValue(run({ state: 'discarded' })),
     answer: vi.fn(),
@@ -570,23 +571,30 @@ describe('Task: the agent at work', () => {
     expect(main.scrollTop).toBe(840);
   });
 
-  it('reads the conversation of a run opened while it still read another one’s', async () => {
+  it('opens each conversation immediately and ignores a late reply from an earlier visit', async () => {
     api['runs'].mockResolvedValue([
       run({ waiting: 'question' }),
       run({ id: 'run_2', key: 'PAY-312' }),
     ]);
-    let first!: (page: unknown) => void;
-    api['runItems'].mockImplementation((id: string) =>
-      id === 'run_1'
-        ? new Promise((r) => (first = r))
-        : Promise.resolve({ runId: id, items: ITEMS, seq: 9, more: false }),
-    );
-    const { harness, settle } = await open();
+    let finishFirstRead!: (page: unknown) => void;
+    const page = (text: string) => ({ items: [item(1, 'text', { text })], seq: 1, more: false });
+    api['runItems']
+      .mockReturnValueOnce(new Promise(resolve => (finishFirstRead = resolve)))
+      .mockResolvedValueOnce(page('Second conversation'))
+      .mockResolvedValueOnce(page('First conversation after returning'));
+    const { harness, settle, text } = await open();
     await harness.navigateByUrl('/tasks/task?connection=tc_1&key=PAY-312', TaskPage);
     await settle();
-    first({ runId: 'run_1', items: ITEMS, seq: 9, more: false });
-    await settle();
     expect(api['runItems']).toHaveBeenLastCalledWith('run_2', 0);
+    expect(text('ol[gwRunTimeline]')).toContain('Second conversation');
+
+    await harness.navigateByUrl('/tasks/task?connection=tc_1&key=PAY-311', TaskPage);
+    await settle();
+    expect(api['runItems']).toHaveBeenLastCalledWith('run_1', 0);
+    finishFirstRead(page('Outdated conversation'));
+    await settle();
+    expect(text('ol[gwRunTimeline]')).toContain('First conversation after returning');
+    expect(text('ol[gwRunTimeline]')).not.toContain('Outdated conversation');
   });
 
   it('leaves the conversation of a running agent to it, also when the window gets focus', async () => {
@@ -792,6 +800,22 @@ describe('Task: review and hand-off', () => {
     api['runDiff'].mockResolvedValue(DIFF);
   });
 
+  it('clears the previous task’s review errors while the new review loads', async () => {
+    api['runs'].mockResolvedValue([idle(), idle({ id: 'run_2', key: 'ORD-483' })]);
+    const read = (id: string) => id === 'run_1'
+      ? Promise.reject(new Error('Worktree unavailable'))
+      : new Promise(() => undefined);
+    api['runDiff'].mockImplementation(read);
+    api['handOffPlan'].mockImplementation(read);
+    const { harness, el, settle } = await open('/tasks/task?connection=tc_1&key=ORD-482');
+    expect(el.querySelector('aside [role="alert"]')?.textContent).toContain('The changes didn’t load');
+    expect(el.textContent).toContain('The hand-off can’t be prepared');
+    await harness.navigateByUrl('/tasks/task?connection=tc_1&key=ORD-483', TaskPage);
+    await settle();
+    expect(el.textContent).not.toContain('The changes didn’t load');
+    expect(el.textContent).not.toContain('The hand-off can’t be prepared');
+  });
+
   it('marks a file in a protected place in the list and in its diff', async () => {
     const protectedFile = { ...DIFF.files[1], protectedPlace: true };
     api['runDiff'].mockResolvedValue({
@@ -944,6 +968,8 @@ describe('Task: review and hand-off', () => {
 describe('Task: a run that ended', () => {
   it('offers to switch after a reported limit and keeps the original conversation attributed to its author', async () => {
     const source = run({ state: 'failed' });
+    const summary = 'The refund test fails.\nNext step: check rounding in the webhook.';
+    api['switchContext'].mockResolvedValue({ text: summary, digest: 'previewed-summary' });
     const limited = [...ITEMS.slice(0, 6), item(8, 'usage', { limitReached: true, limitScope: 'account' })];
     api['runs'].mockResolvedValue([source]);
     api['runItems'].mockResolvedValue({ items: limited, seq: 8, more: false });
@@ -954,25 +980,33 @@ describe('Task: a run that ended', () => {
     await click(button('Choose another agent'));
     const dialog = el.querySelector<HTMLDialogElement>('#tk-switch')!;
     const choose = dialog.querySelector('select')!;
+    expect(dialog.querySelector<HTMLInputElement>('#tk-switch-include')!.checked).toBe(true);
+    const details = dialog.querySelector('details')!;
+    await click(details.querySelector('summary'));
+    expect(details.open).toBe(true);
+    expect(details.querySelector('p')!.textContent).toBe(summary);
     expect([...choose.options].map(o => o.value)).toEqual(['', 'ac_cc_1', 'ac_cx_1']);
     expect(button('Switch agent', dialog)!.getAttribute('aria-disabled')).toBe('true');
     await click(button('Cancel', dialog));
     expect(api['switchAgent']).not.toHaveBeenCalled();
-    await click(button('Switch agent'));
+    const opener = button('Choose another agent')!;
+    opener.focus();
+    await click(opener);
     const select = dialog.querySelector('select')!;
     select.value = 'ac_cx_1';
     select.dispatchEvent(new Event('change'));
     await settle();
-    const target = run({ state: 'idle', agent: 'codex', accountId: 'ac_cx_1', version: 4, agentGeneration: 1 });
+    const target = run({ state: 'idle', agent: 'codex', accountId: 'ac_cx_1', version: 4,
+      agentGeneration: 1, needsContext: true });
     api['switchAgent'].mockImplementation(async () => {
-      api['runs'].mockResolvedValue([target]);
+      api['runs'].mockRejectedValueOnce(new Error('Temporary refresh failure')).mockResolvedValue([target]);
       api['runItems'].mockResolvedValue({ seq: 9, more: false, items: [item(9, 'agent-switch', {
         fromAgent: source.agent, fromAccountId: source.accountId, agent: target.agent, accountId: target.accountId,
       })] });
       return target;
     });
     await click(button('Switch agent', dialog));
-    expect(api['switchAgent']).toHaveBeenCalledExactlyOnceWith(source, 'codex', 'ac_cx_1');
+    expect(api['switchAgent']).toHaveBeenCalledExactlyOnceWith(source, 'codex', 'ac_cx_1', 'previewed-summary');
     expect(dialog.open).toBe(false);
     expect(el.querySelector('#tk-usage-limit')).toBeNull();
     expect(el.querySelector('form[aria-label="Message Codex"]')).not.toBeNull();
@@ -981,6 +1015,105 @@ describe('Task: a run that ended', () => {
     const titles = [...el.querySelectorAll('.gw-timeline__title')].map(t => t.textContent?.trim());
     expect(titles).toContain('Claude Code');
     expect(titles).toContain('You switched to Codex · Work.');
+    const composer = el.querySelector('form[aria-label="Message Codex"]')!;
+    expect(opener.isConnected).toBe(false);
+    expect(document.activeElement).toBe(button('Continue in Codex?', composer));
+    expect(api['sendMessage']).not.toHaveBeenCalled();
+    const continued = { ...target, state: 'working', needsContext: false };
+    api['sendMessage'].mockResolvedValue({ run: continued, masked: 0, warnings: [], queued: false });
+    api['runs'].mockResolvedValue([continued]);
+    await click(button('Continue in Codex?', composer));
+    expect(api['sendMessage']).toHaveBeenCalledExactlyOnceWith(target.id, expect.any(String), [], 1, true);
+    await TestBed.inject(DevelopmentStore).refreshRuns();
+    await settle();
+    expect(button('Continue in Codex?')).toBeNull();
+  });
+
+  it('preserves a user’s focus when the new agent takes time to become ready', async () => {
+    const source = run({ state: 'stopped' });
+    const target = run({ state: 'starting', version: 4, accountId: 'ac_cc_1', agentGeneration: 1, needsContext: true });
+    api['runs'].mockResolvedValue([source]);
+    api['switchAgent'].mockImplementation(async () => {
+      api['runs'].mockResolvedValue([target]);
+      return target;
+    });
+    const { el, click, button, settle } = await open();
+    await click(button('Switch agent'));
+    const dialog = el.querySelector<HTMLDialogElement>('#tk-switch')!;
+    const select = dialog.querySelector('select')!;
+    select.value = target.accountId;
+    select.dispatchEvent(new Event('change'));
+    await settle();
+    await click(button('Switch agent', dialog));
+    expect(button('Continue in Claude Code?')).toBeNull();
+    const input = el.querySelector<HTMLTextAreaElement>('#tk-reply-text')!;
+    input.focus();
+    api['runs'].mockResolvedValue([{ ...target, state: 'idle', version: 5 }]);
+    await TestBed.inject(DevelopmentStore).refreshRuns();
+    await settle();
+    expect(button('Continue in Claude Code?')).not.toBeNull();
+    expect(document.activeElement).toBe(input);
+  });
+
+  it('reloads a changed summary for another confirmation and ignores late previews from a closed dialog', async () => {
+    const source = run({ state: 'stopped' });
+    api['runs'].mockResolvedValue([source]);
+    let finish!: (context: { text: string; digest: string }) => void;
+    api['switchContext'].mockReturnValueOnce(new Promise(resolve => finish = resolve))
+      .mockResolvedValueOnce({ text: 'First review', digest: 'first' })
+      .mockResolvedValueOnce({ text: 'New information', digest: 'updated' });
+    api['switchAgent'].mockRejectedValueOnce(new ApiError('conflict', 409, { title: 'Conversation changed' }))
+      .mockResolvedValueOnce(run());
+    const { el, click, button, settle } = await open();
+    await click(button('Switch agent'));
+    const dialog = el.querySelector<HTMLDialogElement>('#tk-switch')!;
+    await click(button('Cancel', dialog));
+    await click(button('Switch agent'));
+    finish({ text: 'Old dialog', digest: 'stale' });
+    await settle();
+    const choose = dialog.querySelector('select')!;
+    choose.value = 'ac_cc_1';
+    choose.dispatchEvent(new Event('change'));
+    await settle();
+    expect(dialog.querySelector('.switch-summary')?.textContent).toBe('First review');
+    await click(button('Switch agent', dialog));
+    expect(api['switchAgent']).toHaveBeenCalledExactlyOnceWith(source, 'claude-code', 'ac_cc_1', 'first');
+    expect(dialog.open).toBe(true);
+    expect(dialog.querySelector('.switch-summary')?.textContent).toBe('New information');
+    await click(button('Switch agent', dialog));
+    expect(api['switchAgent']).toHaveBeenLastCalledWith(source, 'claude-code', 'ac_cc_1', 'updated');
+  });
+
+  it('allows an explicit switch without context when a preview is unavailable', async () => {
+    const source = run({ state: 'stopped' });
+    api['runs'].mockResolvedValue([source]);
+    api['switchContext'].mockRejectedValue(new Error('Unavailable'));
+    api['switchAgent'].mockResolvedValue(run());
+    const { el, click, button, settle } = await open();
+    await click(button('Switch agent'));
+    const dialog = el.querySelector<HTMLDialogElement>('#tk-switch')!;
+    const choose = dialog.querySelector('select')!;
+    choose.value = 'ac_cc_1';
+    choose.dispatchEvent(new Event('change'));
+    await settle();
+    await click(button('Retry summary', dialog));
+    expect(api['switchContext']).toHaveBeenCalledTimes(2);
+    expect(button('Switch agent', dialog)!.getAttribute('aria-disabled')).toBe('true');
+    await click(button('Switch agent', dialog));
+    expect(api['switchAgent']).not.toHaveBeenCalled();
+    await click(dialog.querySelector('#tk-switch-include'));
+    await click(button('Switch agent', dialog));
+    expect(api['switchAgent']).toHaveBeenCalledExactlyOnceWith(source, 'claude-code', 'ac_cc_1', undefined);
+  });
+
+  it('opens the composer for a switched agent while the timeline still shows the previous agent’s question', async () => {
+    api['runs'].mockResolvedValue([run({ state: 'idle', agent: 'codex', accountId: 'ac_cx_1',
+      agentGeneration: 1, needsContext: true })]);
+    const { el, button } = await open();
+    const composer = el.querySelector('form[aria-label="Message Codex"]')!;
+    expect(button('Continue in Codex?', composer)).not.toBeNull();
+    expect(document.activeElement).not.toBe(button('Continue in Codex?', composer));
+    expect(api['sendMessage']).not.toHaveBeenCalled();
   });
 
   it('refuses a stale choice and exposes sign-in requirements in the account picker', async () => {

@@ -34,9 +34,11 @@ import tools.jackson.databind.JsonNode;
     RunService.EndpointChoice.class, RunService.RunView.class, RunService.QueuedView.class,
     RunService.QueuedAttachment.class, TaskSkills.Skill.class, RunService.SkillRecommendations.class,
     RunService.Sent.class, RunService.ItemView.class, RunService.ItemsPage.class, RunService.ChangedFile.class,
-    RunService.DiffView.class, RunService.FileDiffView.class, RunService.HandOffPlan.class, RunService.HandOffView.class,
+    RunService.DiffView.class, RunService.FileDiffView.class, RunService.DocumentView.class,
+    RunService.HandOffPlan.class, RunService.HandOffView.class,
     RunService.RepositoryPlan.class, RunService.RepositoryHandOff.class,
-    RunService.HandedOff.class, RunService.ApprovalRow.class, RunService.Summary.class,
+    RunService.HandedOff.class, RunService.ApprovalRow.class, RunService.Summary.class, RunService.ActiveTask.class,
+    RunService.SwitchContext.class,
     RunsController.WorktreePath.class, RunsController.ComparePage.class})
 class RunsController {
 
@@ -134,8 +136,9 @@ class RunsController {
   /** {@code {text, attachments?: [{token}]}}: tokens of the desktop app's agent-file and agent-folder choices. */
   @PostMapping("/api/development/runs/{id}/messages")
   RunService.Sent message(@PathVariable String id, @RequestBody JsonNode body) {
-    JsonNode b = StrictBody.object(body, Set.of("text", "attachments", "agentGeneration"));
-    return runs.message(id, StrictBody.text(b, "text"), attachments(b), agentGeneration(b));
+    JsonNode b = StrictBody.object(body, Set.of("text", "attachments", "agentGeneration", "onlyAfterSwitch"));
+    return runs.message(id, StrictBody.text(b, "text"), attachments(b), agentGeneration(b),
+        flag(b, "onlyAfterSwitch", false));
   }
 
   /** Sends a message that waits for the agent now: the turn in progress is interrupted for it. */
@@ -193,11 +196,18 @@ class RunsController {
     return runs.resume(id);
   }
 
+  @GetMapping("/api/development/runs/{id}/switch-context")
+  RunService.SwitchContext switchContext(@PathVariable String id) {
+    return runs.switchContext(id);
+  }
+
   @PostMapping("/api/development/runs/{id}/switch-agent")
   RunService.RunView switchAgent(@PathVariable String id, @RequestBody JsonNode body) {
-    JsonNode b = StrictBody.object(body, Set.of("agent", "accountId", "fromAgent", "fromAccountId", "version"));
+    JsonNode b = StrictBody.object(body, Set.of("agent", "accountId", "fromAgent", "fromAccountId", "version",
+        "contextDigest"));
     return runs.switchAgent(id, StrictBody.text(b, "agent"), StrictBody.text(b, "accountId"),
-        StrictBody.text(b, "fromAgent"), StrictBody.text(b, "fromAccountId"), StrictBody.number(b, "version"));
+        StrictBody.text(b, "fromAgent"), StrictBody.text(b, "fromAccountId"), StrictBody.number(b, "version"),
+        optional(b, "contextDigest"));
   }
 
   /** Reads, in the background, what was said in the run's conversation in another app while the run isn't running. */
@@ -222,6 +232,11 @@ class RunsController {
   @GetMapping("/api/development/runs/{id}/diff/file")
   RunService.FileDiffView fileDiff(@PathVariable String id, @RequestParam String path) {
     return runs.fileDiff(id, path);
+  }
+
+  @GetMapping("/api/development/runs/{id}/document")
+  RunService.DocumentView document(@PathVariable String id, @RequestParam String path) {
+    return runs.document(id, path);
   }
 
   @GetMapping("/api/development/runs/{id}/handoff/plan")

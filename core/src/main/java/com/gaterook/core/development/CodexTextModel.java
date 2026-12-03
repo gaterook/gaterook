@@ -12,10 +12,10 @@ import java.util.List;
 import tools.jackson.databind.json.JsonMapper;
 
 /** A text-only Codex model profile. Normal coding model metadata enables native tools even with shell access off. */
-final class CodexSkillClassifier {
+final class CodexTextModel {
 
   private static final JsonMapper JSON = JsonMapper.builder().build();
-  private CodexSkillClassifier() {}
+  private CodexTextModel() {}
 
   private static final Path MAC_SANDBOX = Path.of("/usr/bin/sandbox-exec");
   private static final String MAC_PROFILE = "(version 1)(allow default)(deny file-read* "
@@ -43,12 +43,12 @@ final class CodexSkillClassifier {
   static List<String> args(Path cwd, String model, String instructions) throws IOException {
     var catalog = JSON.createObjectNode();
     var profile = catalog.putArray("models").addObject();
-    profile.put("slug", model).put("display_name", model).put("description", "Task skill selection")
+    profile.put("slug", model).put("display_name", model).put("description", "Text-only inference")
         .put("base_instructions", instructions).put("default_reasoning_level", "low").put("shell_type", "disabled")
         .put("visibility", "list").put("priority", 0).put("supported_in_api", true).put("support_verbosity", false)
         .put("supports_search_tool", false).put("node_repl_disabled", true);
     profile.putArray("input_modalities").add("text");
-    profile.putArray("supported_reasoning_levels").addObject().put("effort", "low").put("description", "Quick classification");
+    profile.putArray("supported_reasoning_levels").addObject().put("effort", "low").put("description", "Low effort");
     profile.putArray("experimental_supported_tools");
     profile.putObject("truncation_policy").put("mode", "tokens").put("limit", 10000);
     Path metadata = Files.writeString(cwd.resolve("classifier-model.json"), catalog.toString());

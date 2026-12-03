@@ -28,6 +28,7 @@ import {
   RunDiff,
   RunItem,
   RunPreview,
+  SwitchContext,
 } from '../../core/api/development.api';
 import { Env } from '../../core/api/types';
 import { DesktopBridge, OpenInApp } from '../../core/desktop/desktop-bridge';
@@ -36,7 +37,7 @@ import { DevelopmentStore } from '../../core/stores/development.store';
 import { TimeService } from '../../core/time/time.service';
 import { GwDialog, GwDialogClose } from '../../kit/dialog';
 import { GwToggle } from '../../kit/disclosure';
-import { GwClientMark } from '../../kit/elements/shared/client-mark';
+import { clientName, GwClientMark } from '../../kit/elements/shared/client-mark';
 import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../../kit/menu';
 import { GwSearchClearButton } from '../../kit/search';
@@ -124,6 +125,7 @@ const DIFFS_PER_BATCH = 20;
     .review-actions { overflow-wrap: anywhere; }
     .review-actions .gw-btn { max-inline-size: 100%; height: auto; min-height: var(--gw-size-control-sm); white-space: normal; text-align: start; }
     .review-actions .gw-btn > span { min-inline-size: 0; }
+    .switch-summary { white-space: pre-wrap; }
     @media (min-width: 1280px) {
       .gw-split {
         grid-template-columns: minmax(0, var(--gw-split-detail)) minmax(0, var(--gw-split-list));
@@ -146,12 +148,12 @@ export class TaskPage {
   private readonly fragment = toSignal(inject(ActivatedRoute).fragment, { initialValue: null });
   private readonly stopDialog = viewChild.required<GwDialog>('stopDlg');
   private readonly switchDialog = viewChild.required<GwDialog>('switchDlg');
+  private readonly composer = viewChild(GwRunComposer);
   private readonly discardDialog = viewChild.required<GwDialog>('discardDlg');
   private readonly diffDialog = viewChild.required<GwDialog>('diffDlg');
   private readonly bypassDialog = viewChild.required<GwDialog>('bypassDlg');
   /** The conversation's column: it ends with the message box. */
   private readonly column = viewChild<ElementRef<HTMLElement>>('column');
-  private readonly reviewComposer = viewChild('reviewComposer', { read: GwRunComposer });
   private readonly handoffForm = viewChild(GwRunHandOff);
   private readonly head = viewChild.required<ElementRef<HTMLElement>>('head');
   private readonly pageEl: HTMLElement = inject(ElementRef).nativeElement;
@@ -199,12 +201,16 @@ export class TaskPage {
   protected readonly busy = signal<'interrupt' | 'stop' | 'discard' | 'resume' | 'switch' | null>(null);
   protected readonly switchReview = signal<Run | null>(null);
   protected readonly switchAccount = signal('');
+  protected readonly includeSummary = signal(true);
+  protected readonly switchContext = signal<SwitchContext | null>(null);
+  protected readonly switchContextError = signal(false);
+  private switchContextReads = 0;
+  private readonly focusAfterSwitch = signal<Run | null>(null);
 
   private seq = 0;
   private issueReads = 0;
   private following: string | null = null;
-  private pulling = false;
-  private again = false;
+  private itemRead: { again: boolean } | null = null;
   private arrived: string | null = null;
   /** The run whose conversation was taken to its newest entry when it showed. */
   private shownEnd: string | null = null;
@@ -225,8 +231,11 @@ export class TaskPage {
   );
   private readonly lastSwitch = computed(() => this.items().map(i => i.kind).lastIndexOf('agent-switch'));
   private readonly agentItems = computed(() => this.items().slice(this.lastSwitch() + 1));
-  protected readonly awaitingMessage = computed(() => this.run()?.state === 'idle' &&
-    this.lastSwitch() !== -1 && !this.agentItems().some(i => i.kind === 'user'));
+  protected readonly awaitingMessage = computed(() => {
+    const r = this.run();
+    return r?.state === 'idle' && (r.needsContext ??
+      (this.lastSwitch() !== -1 && !this.agentItems().some(i => i.kind === 'user')));
+  });
   /** Null until the runs are read. */
   protected readonly phase = computed(() =>
     this.store.runs() === null ? null : this.awaitingMessage() ? 'work' : phaseOf(this.run()),
@@ -270,7 +279,7 @@ export class TaskPage {
   protected readonly agentInfo = computed(
     () => this.store.agents()?.find((a) => a.id === this.run()?.agent) ?? null,
   );
-  protected readonly agentName = computed(() => this.agentInfo()?.name ?? this.run()?.agent ?? '');
+  protected readonly agentName = computed(() => this.agentInfo()?.name ?? clientName(this.run()?.agent ?? ''));
   protected readonly runAccount = computed(() => {
     const r = this.run();
     return r ? accountOf(this.store.agents(), r.agent, r.accountId) : null;
@@ -282,8 +291,9 @@ export class TaskPage {
     return conversation(this.items(), r.mode, this.phase() === 'review' ? r.updatedAt : null, this.store.agents());
   });
   protected readonly question = computed(() => {
-    const q = this.entries().find((e) => e.kind === 'question' && e.state === 'waiting');
-    return q?.kind === 'question' ? q.itemId : null;
+    if (this.awaitingMessage()) return null;
+    const q = this.agentItems().find(i => i.kind === 'question' && i.payload['state'] === 'waiting');
+    return q?.itemId ?? null;
   });
   /** The agent's requests and its calls in Approvals that wait for the person. */
   protected readonly approvals = computed(
@@ -429,6 +439,9 @@ export class TaskPage {
     const current = this.run();
     return !reviewed || current?.id !== reviewed.id || current.version !== reviewed.version;
   });
+  protected readonly switchBlocked = computed(() =>
+    !this.switchTarget() || this.switchStale() || !!this.busy() || (this.includeSummary() && !this.switchContext()),
+  );
   protected readonly host = computed(() => {
     try {
       const h = new URL(this.connectionInfo()?.baseUrl ?? '').host;
@@ -531,6 +544,24 @@ export class TaskPage {
       if (!end || (id === this.shownEnd && Math.abs(end.below) >= NEAR_END)) return;
       this.shownEnd = id;
       afterNextRender(() => this.toNewest(), { injector: this.injector });
+    });
+    effect(() => {
+      const target = this.focusAfterSwitch();
+      if (!target) return;
+      const run = this.run();
+      if (run?.id === target.id && run.agentGeneration === target.agentGeneration && run.state === 'starting') return;
+      this.focusAfterSwitch.set(null);
+      if (run?.id !== target.id || run.agentGeneration !== target.agentGeneration || !this.awaitingMessage()) return;
+      afterNextRender(() => {
+        const current = this.run();
+        const active = this.doc.activeElement;
+        const dialog = this.switchDialog().element;
+        if (current?.id === target.id && current.agentGeneration === target.agentGeneration && this.awaitingMessage()
+            && !dialog.open && (!active || active === this.doc.body || dialog.contains(active)
+              || active.matches('[aria-controls="tk-switch"]'))) {
+          this.composer()?.focusAfterSwitch();
+        }
+      }, { injector: this.injector });
     });
     // `#tk-reply`, `#tk-waiting`, `#tk-review`: once, when what it names is there.
     effect(() => {
@@ -675,11 +706,14 @@ export class TaskPage {
   private follow(id: string | null): void {
     if (id === this.following) return;
     this.following = id;
+    this.itemRead = null;
     this.items.set([]);
     this.itemsLoaded.set(false);
     this.itemsError.set(null);
     this.diff.set(null);
+    this.diffError.set(null);
     this.plan.set(null);
+    this.planError.set(null);
     this.waitingCalls.set([]);
     this.seq = 0;
     if (id) void this.pull();
@@ -735,19 +769,20 @@ export class TaskPage {
   protected async pull(): Promise<void> {
     const id = this.following;
     if (!id) return;
-    if (this.pulling) {
-      this.again = true;
+    if (this.itemRead) {
+      this.itemRead.again = true;
       return;
     }
-    this.pulling = true;
+    const read = { again: false };
+    this.itemRead = read;
     let changed = false;
     try {
       do {
-        this.again = false;
+        read.again = false;
         let more = true;
         while (more) {
           const page = await this.api.runItems(id, this.seq);
-          if (id !== this.following) return;
+          if (this.itemRead !== read) return;
           this.merge(page.items);
           changed ||= page.items.some(
             (i) => i.kind === 'tool' && CHANGES.has(String(i.payload['kind'])),
@@ -755,16 +790,14 @@ export class TaskPage {
           this.seq = Math.max(this.seq, page.seq);
           more = page.more && page.items.length > 0;
         }
-      } while (this.again);
+      } while (read.again);
       this.itemsLoaded.set(true);
       this.itemsError.set(null);
       if (changed) void this.readDiff(id);
     } catch (e) {
-      if (id === this.following) this.itemsError.set(problem(e, 'The conversation didn’t load'));
+      if (this.itemRead === read) this.itemsError.set(problem(e, 'The conversation didn’t load'));
     } finally {
-      this.pulling = false;
-      // The run changed while this read the last one's: read the one followed now.
-      if (this.following && this.following !== id) void this.pull();
+      if (this.itemRead === read) this.itemRead = null;
     }
   }
 
@@ -776,7 +809,7 @@ export class TaskPage {
   }
 
   /** One read at a time: changes while it reads ask for one more after it, not one each. */
-  private async readDiff(id: string): Promise<void> {
+  protected async readDiff(id: string): Promise<void> {
     if (this.diffing === id) {
       this.diffAgain = true;
       return;
@@ -918,28 +951,60 @@ export class TaskPage {
     if (!this.canSwitch() || this.busy()) return;
     this.switchReview.set(this.run());
     this.switchAccount.set('');
+    this.includeSummary.set(true);
+    void this.readSwitchContext();
     this.switchDialog().openAfterRender(opener);
+  }
+
+  protected closeSwitchReview(): void {
+    this.switchReview.set(null);
+    this.switchContext.set(null);
+  }
+
+  protected async readSwitchContext(): Promise<void> {
+    const review = this.switchReview();
+    if (!review || this.switchStale()) return;
+    const read = ++this.switchContextReads;
+    this.switchContext.set(null);
+    this.switchContextError.set(false);
+    const current = () => read === this.switchContextReads && this.switchReview() === review && !this.switchStale();
+    try {
+      const preview = await this.api.switchContext(review.id);
+      if (!current()) return;
+      if (preview.text && !preview.digest) this.switchContextError.set(true);
+      else this.switchContext.set(preview);
+    } catch {
+      if (current()) this.switchContextError.set(true);
+    }
   }
 
   protected async switchAgent(): Promise<void> {
     const r = this.switchReview();
     const target = this.switchTarget();
-    if (!r || !target || !this.canSwitch() || this.switchStale() || this.busy()) return;
+    if (!r || !target || !this.canSwitch() || this.switchBlocked()) return;
+    const preview = this.switchContext();
+    const digest = this.includeSummary() && preview?.text ? preview.digest : null;
     this.busy.set('switch');
     try {
-      const updated = await this.api.switchAgent(r, target.agent, target.accountId);
+      const updated = await this.api.switchAgent(r, target.agent, target.accountId, digest ?? undefined);
+      this.store.applySwitchedRun(updated);
       this.switchDialog().close('switched');
       if (updated.state === 'failed') {
         this.toasts.show({ tone: 'danger', title: `${target.agentName} couldn’t start`,
           body: updated.error ?? 'Check the account in AI agents and try again.' });
       } else {
+        this.focusAfterSwitch.set(updated);
+        this.shownEnd = null;
         this.toasts.show({ title: `Switched to ${target.agentName} · ${target.accountName}`,
-          body: 'Send a message to continue the task.' });
+          body: `Choose “Continue in ${target.agentName}?” in the message box or send your own instructions.` });
       }
       void this.pull();
     } catch (error) {
       const p = problem(error, 'The agent didn’t switch');
       this.toasts.show({ tone: 'danger', title: p.title, body: p.detail });
+      if (isApiError(error) && error.status === 409 && error.title === 'Conversation changed') {
+        void this.readSwitchContext();
+      }
       void this.store.refreshAgents();
     } finally {
       void this.store.refreshRuns();
@@ -1000,7 +1065,7 @@ export class TaskPage {
       this.handoffForm()?.suggestTarget(action.target);
       this.arrive('tk-handoff-review');
     } else {
-      this.reviewComposer()?.addSuggestion(action.prompt);
+      this.composer()?.addSuggestion(action.prompt);
     }
   }
 

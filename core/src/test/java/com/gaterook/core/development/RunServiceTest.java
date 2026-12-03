@@ -17,6 +17,7 @@ import com.gaterook.core.development.internal.broker.PermissionBroker;
 import com.gaterook.core.development.internal.persistence.DevelopmentRunEntity;
 import com.gaterook.core.development.internal.persistence.DevelopmentRunItemEntity;
 import com.gaterook.core.development.internal.persistence.DevelopmentRunItemRepository;
+import com.gaterook.core.development.internal.persistence.DevelopmentRunMemoryRepository;
 import com.gaterook.core.development.internal.persistence.DevelopmentRunRepository;
 import com.gaterook.core.development.internal.run.ActiveRun;
 import com.gaterook.core.development.internal.run.ItemWriter;
@@ -190,7 +191,8 @@ class RunServiceTest {
     when(mac.fields()).thenAnswer(a -> JsonNodeFactory.instance.objectNode());
     when(mac.verify(any(), any(), anyLong(), any(), any())).thenReturn(true);
     RunService service = new RunService(null, null, null, null, null, null, List.of(factory("claude-stream"),
-        factory("acp"), factory("codex-app-server")), new RunRows(runs, mock(DevelopmentRunItemRepository.class), mac,
+        factory("acp"), factory("codex-app-server")), new RunRows(runs, mock(DevelopmentRunItemRepository.class),
+        mock(DevelopmentRunMemoryRepository.class), mac,
         mock(IntegrityAlerts.class), db, Clock.systemUTC()), null, null, null, mock(RunTickets.class), null, null, Masker.standard(),
         mock(RunEvents.class), null, Clock.systemUTC(), db, dir, null, null);
     ItemWriter items = new ItemWriter(row.getId(), 0, mock(DevelopmentRunItemRepository.class), db,
@@ -302,7 +304,8 @@ class RunServiceTest {
       }
     };
     RunService service = new RunService(null, null, accounts, new RunPrograms(null, Map.of("codex", codex)), null, null,
-        List.of(factory("claude-stream"), factory("acp"), codexReads), new RunRows(runs, items, mac,
+        List.of(factory("claude-stream"), factory("acp"), codexReads), new RunRows(runs, items,
+            mock(DevelopmentRunMemoryRepository.class), mac,
             mock(IntegrityAlerts.class), db, Clock.systemUTC()), items, null, null, mock(RunTickets.class), null, null,
         Masker.standard(), events, paths, Clock.systemUTC(), db, dir, null, null);
 

@@ -20,6 +20,7 @@ import com.gaterook.core.development.internal.persistence.DevelopmentRunItemRepo
 import com.gaterook.core.development.internal.run.ActiveRun;
 import com.gaterook.core.development.internal.run.ItemWriter;
 import com.gaterook.core.development.internal.run.ProtectedPlaces;
+import com.gaterook.core.development.internal.run.RunDocument;
 import com.gaterook.core.development.internal.run.RunEvents;
 import com.gaterook.core.development.internal.run.RunPrograms;
 import com.gaterook.core.development.internal.run.RunRows;
@@ -35,6 +36,7 @@ import com.gaterook.core.development.internal.session.RunItem;
 import com.gaterook.core.development.internal.session.SessionSink;
 import com.gaterook.core.development.internal.tracker.TrackerScopes;
 import com.gaterook.core.endpoints.EndpointService;
+import com.gaterook.core.platform.CanonicalJson;
 import com.gaterook.core.platform.FileGrants;
 import com.gaterook.core.platform.GatewayPaths;
 import com.gaterook.core.platform.Ids;
@@ -162,7 +164,8 @@ public class RunService {
       int approvals, String mode, String model, String effort, String branch, String baseBranch, String baseSha,
       String worktree, String worktreeDisplay, List<String> endpoints, String error, String prUrl,
       HandOffView handoff, long seq, Instant createdAt, Instant updatedAt, Instant endedAt, long version,
-      List<RunRepository> repositories, PlanSummary plan, long agentGeneration, List<QueuedView> queue, boolean stopsSubagents) {}
+      List<RunRepository> repositories, PlanSummary plan, long agentGeneration, boolean needsContext,
+      List<QueuedView> queue, boolean stopsSubagents) {}
 
   /**
    * A message of the person that waits for the agent's turn to end: the start of its masked text (2,000 characters at
@@ -212,6 +215,9 @@ public class RunService {
 
   /** A repository's range of UTF-16 code units in the masked, bounded unified diff. */
   public record RepositoryPatch(String prefix, int offset, int length) {}
+
+  /** Masked contents of a Markdown document linked from a task conversation. */
+  public record DocumentView(String text) {}
 
   /**
    * What the run changed: the worktree as a commit of everything would make it, against the run's base commit.
@@ -288,8 +294,11 @@ public class RunService {
   public record ApprovalRow(String id, String tool, String endpoint, String env, String connection, String summary,
       Instant createdAt, Instant expiresAt) {}
 
-  /** {@code attention}: runs that wait for the person (a request, a question, an approval, a finished turn). */
-  public record Summary(int attention) {}
+  /** A task the sidebar can open by its ticket system and issue key. */
+  public record ActiveTask(String connectionId, String key, String title) {}
+
+  /** Runs that wait for the person and the distinct tasks with an active agent, newest first. */
+  public record Summary(int attention, List<ActiveTask> activeTasks) {}
 
   /** The confirmation a Bypass permissions run needs. */
   public static final String CONFIRM_BYPASS = "bypass-permissions";
@@ -643,7 +652,7 @@ public class RunService {
       String accountId = projectDefault ? project.defaultAccountId() : preview.accountId();
       var offered = new HashSet<>(preview.skills());
       var available = skills.snapshot().catalog().stream().filter(offered::contains).toList();
-      AgentCatalog.Launch launch = AgentCatalog.find(agentId).map(agent -> recommendationLaunch(
+      AgentCatalog.Launch launch = AgentCatalog.find(agentId).map(agent -> textModelLaunch(
           agent.id().equals(previewProgram.agent().id()) ? previewProgram : programs.find(agent), accountId)).orElse(null);
       return recommender.recommend(type, includesTitle(currentTemplate) ? title : "",
           currentTemplate.contains("{description}") ? description : "", agentId, launch, available);
@@ -654,7 +663,23 @@ public class RunService {
     return template.contains("{title}") || template.contains("{summary}");
   }
 
-  private AgentCatalog.Launch recommendationLaunch(AgentDetector.Detection found, String accountId) {
+  Map<String, Long> contextCandidates() {
+    Map<String, Long> snapshot = new HashMap<>();
+    active.forEach((id, run) -> snapshot.put(id, run.items().seq()));
+    return snapshot;
+  }
+
+  AgentCatalog.Launch contextLaunch(ContextWork work) {
+    synchronized (lock(work.id())) {
+      ActiveRun live = active.get(work.id());
+      if (live == null || live.ending() || live.items().generation() != work.generation()
+          || !contextWorkCurrent(work)) return null;
+      return AgentCatalog.find(work.agent())
+          .map(agent -> textModelLaunch(programs.find(agent), work.accountId())).orElse(null);
+    }
+  }
+
+  private AgentCatalog.Launch textModelLaunch(AgentDetector.Detection found, String accountId) {
     if (!runnable(found)) return null;
     try {
       AgentAccounts.Account account = account(found.agent(), accountId, accountId != null);
@@ -803,9 +828,12 @@ public class RunService {
     List<String> gitWarnings = prepared.warnings().stream().map(this::shown).toList();
     List<String> warnings = new ArrayList<>(gitWarnings);
     List<Path> roots = RunWorkspace.roots(prepared.repositories());
-    ActiveRun run = new ActiveRun(row.getId(), new ItemWriter(row.getId(), 0, items, transactions, masker, clock),
+    ActiveRun run = new ActiveRun(row.getId(), itemWriter(row.getId(), 0, 0),
         new PermissionBroker(mode, new PathPolicy(workingDirectory, List.of(), roots)), host());
     ObjectNode user = JsonNodeFactory.instance.objectNode().put("text", taskMessage);
+    if (!skillInstructions.isEmpty()) {
+      user.put("requestText", task.text());
+    }
     if (!images.isEmpty()) {
       ArrayNode list = user.putArray("attachments");
       images.forEach(i -> list.addObject().put("kind", "image").put("name", i.name()));
@@ -912,16 +940,28 @@ public class RunService {
         a.createdAt(), a.expiresAt())).toList();
   }
 
-  /** How many runs wait for the person: a request, a question, an approval or the end of a turn. */
+  /** The sidebar needs only the ticket identity and title of each active task. */
   public Summary summary() {
     Set<String> waiting = new HashSet<>();
+    List<String> running = new ArrayList<>();
     for (ActiveRun run : active.values()) {
+      if (ActiveRun.UNFINISHED.contains(run.state())) {
+        running.add(run.id());
+      }
       if (run.waiting() != null || ActiveRun.IDLE.equals(run.state())) {
         waiting.add(run.id());
       }
     }
     waiting.addAll(approvalCounts().keySet());
-    return new Summary(waiting.size());
+    Set<IssueRef> seen = new HashSet<>();
+    List<ActiveTask> tasks = new ArrayList<>();
+    for (DevelopmentRunEntity row : rows.verifiedByIds(running)) {
+      IssueRef issue = new IssueRef(row.getConnectionId(), row.getIssueKey());
+      if (ActiveRun.UNFINISHED.contains(row.getState()) && seen.add(issue)) {
+        tasks.add(new ActiveTask(issue.connectionId(), issue.key(), row.getIssueSummary()));
+      }
+    }
+    return new Summary(waiting.size(), List.copyOf(tasks));
   }
 
   /**
@@ -929,7 +969,10 @@ public class RunService {
    * with no link on the way; 404 for an unknown, discarded or changed run, 409 when the folder is no longer the run's.
    */
   public Path worktreeOf(String id) {
-    DevelopmentRunEntity row = internal(id);
+    return worktreeOf(internal(id));
+  }
+
+  private Path worktreeOf(DevelopmentRunEntity row) {
     if (row.getWorktree() == null || DISCARDED.equals(row.getState())) {
       throw ProblemException.notFound("No worktree", "This run has no worktree.");
     }
@@ -943,6 +986,12 @@ public class RunService {
     } catch (GitException e) {
       throw ProblemException.conflict("Worktree", shown(e.getMessage()));
     }
+  }
+
+  public DocumentView document(String id, String path) {
+    DevelopmentRunEntity row = internal(id);
+    Path workspace = worktreeOf(row);
+    return new DocumentView(mask(RunDocument.read(workspace, RunWorkspace.roots(repositories(row)), path)).text());
   }
 
   static List<RunRepository> repositories(DevelopmentRunEntity row) {
@@ -995,15 +1044,20 @@ public class RunService {
    * turn to end, ten at most. Files are copied into the run's private folder when the message is taken (pictures go to
    * the agent as pictures); folders are read-only for the run.
    */
-  public Sent message(String id, String text, List<String> attachmentTokens, long agentGeneration) {
+  public Sent message(String id, String text, List<String> attachmentTokens, long agentGeneration,
+      boolean onlyAfterSwitch) {
     ActiveRun run = active(id);
     String clean = text(text, MAX_MESSAGE, "/text");
     Masker.MaskedText masked = mask(clean);
     List<Chosen> chosen = chosen(attachmentTokens);
     boolean queued;
     synchronized (run) {
-      requireRecipient(run, verified(id), agentGeneration);
+      DevelopmentRunEntity row = verified(id);
+      requireRecipient(run, row, agentGeneration);
       queued = !ActiveRun.IDLE.equals(sendable(run));
+      if (onlyAfterSwitch && (queued || !row.needsContext() || run.switchContextClaimed())) {
+        throw ProblemException.conflict("Can't continue", "The agent is no longer waiting for its first message.");
+      }
       if (queued && run.queue().size() >= ActiveRun.MAX_QUEUED) {
         throw ProblemException.conflict("Too many waiting messages", "At most " + ActiveRun.MAX_QUEUED + " messages "
             + "wait for the agent at once. Send one of them now or remove one.");
@@ -1236,7 +1290,100 @@ public class RunService {
     return restart(id, null);
   }
 
-  private record AgentChange(String agent, String accountId, String fromAgent, String fromAccountId, long version) {
+  public record SwitchContext(String text, String digest) {}
+
+  public SwitchContext switchContext(String id) {
+    rows.get(id);
+    synchronized (lock(id)) {
+      return switchContext(verified(id));
+    }
+  }
+
+  private SwitchContext switchContext(DevelopmentRunEntity row) {
+    RunRows.Memory memory = rows.memory(row);
+    RunHandoffSummary history = new RunHandoffSummary(s -> mask(s).text());
+    rows.readHistory(row.getId(), row.getAgentGeneration(), RunHandoffSummary.KINDS, memory, history::accept);
+    String text = mask(summaryWithTail(memory.text(), history.text())).text();
+    String digest = CanonicalJson.sha256Hex(JSON.createArrayNode().add("switch-context-v1")
+        .add(row.getId()).add(row.getAgentGeneration()).add(row.getVersion()).add(text));
+    return new SwitchContext(text, digest);
+  }
+
+  private static String summaryWithTail(String memory, String tail) {
+    int max = RunContextCompressor.MAX_MEMORY_CHARS;
+    if (memory.isEmpty()) return cut(tail, max);
+    if (tail.isEmpty()) return memory;
+    String boundary = "\n\nConversation excerpts\n";
+    int room = max - boundary.length();
+    int tailRoom = Math.min(tail.length(), Math.max(room / 2, room - memory.length()));
+    return cut(memory, room - tailRoom) + boundary + cut(tail, tailRoom);
+  }
+
+  /** A bounded snapshot for the maintenance worker. Positions are change sequences, including edits to older items. */
+  public record ContextWork(String id, String agent, String accountId, long generation, String model,
+      long afterPosition, long throughPosition, String memory, List<String> chunks) {
+    public ContextWork { chunks = List.copyOf(chunks); }
+  }
+
+  public ContextWork contextWork(String id) {
+    DevelopmentRunEntity owner;
+    RunRows.Memory memory;
+    synchronized (lock(id)) {
+      owner = verified(id);
+      if (!TextOnlyAgent.supports(owner.getAgent()) || !ActiveRun.UNFINISHED.contains(owner.getState())) return null;
+      memory = rows.memory(owner);
+    }
+    long generation = owner.getAgentGeneration();
+    long threshold = ConversationSummaryInput.TOKEN_THRESHOLD;
+    // JSON bytes bound the token estimate from above. Avoid parsing or masking a short conversation on every turn.
+    if (rows.contextBytes(id, generation, memory.covered()) < threshold) return null;
+    List<String> chunks = new ArrayList<>();
+    ConversationSummaryInput input = new ConversationSummaryInput(s -> mask(s).text(), chunks::add);
+    long through = rows.readSource(id, generation, memory, item -> {
+      input.accept(item.getKind(), item.getPayload());
+      return input.estimatedTokens() < threshold;
+    });
+    if (input.estimatedTokens() < threshold) return null;
+    input.finish();
+    return new ContextWork(id, owner.getAgent(), owner.getAccountId(), generation, owner.getModel(),
+        memory.covered(), through, mask(memory.text()).text(), chunks);
+  }
+
+  public boolean contextWorkCurrent(ContextWork work) {
+    DevelopmentRunEntity owner = verified(work.id());
+    return sameContextOwner(owner, work) && rows.memory(owner).covered() == work.afterPosition();
+  }
+
+  public boolean saveContext(ContextWork work, String summary) {
+    if (summary == null || summary.isBlank() || summary.length() > RunContextCompressor.MAX_MEMORY_CHARS) return false;
+    String text = mask(summary).text();
+    if (text.length() > RunContextCompressor.MAX_MEMORY_CHARS) return false;
+    synchronized (lock(work.id())) {
+      ActiveRun live = active.get(work.id());
+      if (live != null && live.ending()) return false;
+      return rows.advanceMemory(work.id(), owner -> sameContextOwner(owner, work), work.afterPosition(),
+          work.throughPosition(), text);
+    }
+  }
+
+  private static boolean sameContextOwner(DevelopmentRunEntity row, ContextWork work) {
+    return ActiveRun.UNFINISHED.contains(row.getState()) && row.getAgentGeneration() == work.generation()
+        && Objects.equals(row.getAgent(), work.agent()) && Objects.equals(row.getAccountId(), work.accountId())
+        && Objects.equals(row.getModel(), work.model());
+  }
+
+  private String reviewedContext(DevelopmentRunEntity row, AgentChange change) {
+    if (change == null || change.contextDigest() == null) return null;
+    SwitchContext current = switchContext(row);
+    if (current.text().isEmpty() || !current.digest().equals(change.contextDigest())) {
+      throw ProblemException.conflict("Conversation changed", "Review the current conversation summary before "
+          + "sharing it with the new agent.");
+    }
+    return current.text();
+  }
+
+  private record AgentChange(String agent, String accountId, String fromAgent, String fromAccountId, long version,
+      String contextDigest) {
     void check(DevelopmentRunEntity row) {
       if (version != row.getVersion() || !fromAgent.equals(row.getAgent())
           || !Objects.equals(fromAccountId, row.getAccountId())) {
@@ -1249,8 +1396,12 @@ public class RunService {
   }
 
   public RunView switchAgent(String id, String agent, String accountId, String fromAgent, String fromAccountId,
-      long version) {
-    return restart(id, new AgentChange(agent, accountId, fromAgent, fromAccountId, version));
+      long version, String contextDigest) {
+    if (contextDigest != null && !contextDigest.matches("[0-9a-f]{64}")) {
+      throw ProblemException.unprocessable("Conversation summary", "Use the digest of the reviewed summary.",
+          "/contextDigest");
+    }
+    return restart(id, new AgentChange(agent, accountId, fromAgent, fromAccountId, version, contextDigest));
   }
 
   private RunView restart(String id, AgentChange change) {
@@ -1307,16 +1458,21 @@ public class RunService {
       try {
         accountEnv = AgentCatalog.launch(agent, found.program(), accounts.folderFor(account.id()),
             System.getenv()).env();
+        String context;
         if (previous != null) {
           synchronized (previous) {
-            change.check(verified(id));
+            DevelopmentRunEntity reviewed = verified(id);
+            change.check(reviewed);
             if (!ActiveRun.IDLE.equals(previous.state()) || previous.ending()) {
               throw ProblemException.conflict("Agent working", "Wait for the current turn to finish or interrupt it "
                   + "first.");
             }
+            context = reviewedContext(reviewed, change);
             previous.end(ActiveRun.STOPPED);
           }
           stopActive(previous);
+        } else {
+          context = reviewedContext(row, change);
         }
         // Verify the old tokens have been retired, including after a failed earlier revocation.
         if (change != null) {
@@ -1325,7 +1481,7 @@ public class RunService {
         issued = tokens.issue(id, Worktrees.slug(row.getIssueKey()), agent.id(), slugs);
         try {
           starting = rows.restart(id, JSON.writeValueAsString(issued.tokenIds()),
-              change == null ? null : agent.id(), account.id());
+              change == null ? null : agent.id(), account.id(), context);
         } catch (RuntimeException e) {
           tokens.revoke(issued.tokenIds(), "The run could not resume.");
           throw e;
@@ -1334,8 +1490,8 @@ public class RunService {
         release(slot);
         throw e;
       }
-      ActiveRun run = new ActiveRun(id, new ItemWriter(id, starting.getLastSeq(), items, transactions, masker, clock,
-          starting.getAgentGeneration()), broker, host());
+      ActiveRun run = new ActiveRun(id, itemWriter(id, starting.getLastSeq(), starting.getAgentGeneration()),
+          broker, host());
       adopt(run, slot, account.id(), issued.tokenIds());
       try {
         if (change == null) {
@@ -1413,7 +1569,7 @@ public class RunService {
           System.getenv()).env();
       // The program works in the run's private folder: it reads no project settings, and the worktree may be gone.
       Path dir = runDir(privateFolderId(id, row.getAgentGeneration()));
-      ItemWriter written = new ItemWriter(id, rows.maxSeq(id), items, transactions, masker, clock, row.getAgentGeneration());
+      ItemWriter written = itemWriter(id, rows.maxSeq(id), row.getAgentGeneration());
       try (AgentSession reader = factories.get(agent.protocol()).create(new AgentSession.Spec(id, agent,
           found.program(), dir, dir, accountEnv, new AgentSession.Settings(Mode.of(row.getMode()), row.getModel(),
               row.getEffort()), List.of(), List.of(), row.getSessionId()), new Reader(written))) {
@@ -2218,7 +2374,8 @@ public class RunService {
       String sessionId = run.session().open();
       synchronized (run) {
         if (active.get(run.id()) != run || run.ending()) return;
-        rows.update(run.id(), r -> r.setSessionId(sessionId));
+        var reopened = rows.update(run.id(), r -> r.setSessionId(sessionId));
+        if (!reopened.needsContext()) run.requestReviewReminder();
         // A message the person sent while the agent started is the one it would wait for.
         List<ActiveRun.Queued> waiting = run.queue();
         if (waiting.isEmpty()) {
@@ -2239,13 +2396,34 @@ public class RunService {
         return;
       }
       beforeTurn(run, row);
-      if (row.needsContext()) {
-        run.session().prompt(FirstMessage.afterSwitch(row.getIssueKey(), repositories(row), prompt));
+      if (row.needsContext() && run.claimSwitchContext()) {
+        try {
+          String summary = row.getSwitchContext();
+          if (summary != null && !summary.equals(mask(summary).text())) {
+            throw new SessionException("The reviewed summary contains newly protected information. Switch agents "
+                + "and review the updated summary before sharing it.");
+          }
+          run.session().prompt(FirstMessage.afterSwitch(row.getIssueKey(), repositories(row),
+              summary, prompt));
+        } catch (SessionException e) {
+          run.releaseSwitchContext();
+          throw e;
+        }
         rows.update(run.id(), r -> {
           if (r.getAgentGeneration() == row.getAgentGeneration()) r.contextSent();
         });
+      } else if (run.takeReviewReminder()) {
+        AgentSession.Prompt reminder = FirstMessage.continuation(prompt);
+        // The agent needs its original slash command. Keep the reminder for the next ordinary request.
+        if (reminder == prompt) run.requestReviewReminder();
+        try {
+          run.session().prompt(reminder);
+        } catch (SessionException e) {
+          run.requestReviewReminder();
+          throw e;
+        }
       } else {
-        run.session().prompt(FirstMessage.continuation(prompt));
+        run.session().prompt(prompt);
       }
     } catch (SessionException e) {
       if (run.session().alive()) {
@@ -2801,6 +2979,7 @@ public class RunService {
         verified ? r.getPrUrl() : null, verified ? handoff(r) : null,
         run != null ? Math.max(r.getLastSeq(), run.items().seq()) : r.getLastSeq(), r.getCreatedAt(),
         r.getUpdatedAt(), r.getEndedAt(), r.getVersion(), all, verified ? plan(r.getId()) : null, r.getAgentGeneration(),
+        verified && r.needsContext() && (run == null || !run.switchContextClaimed()),
         run == null ? List.of() : run.queue().stream().map(RunService::queued).toList(),
         run != null && run.session() != null && run.session().stopsSubagents());
   }
@@ -3298,7 +3477,15 @@ public class RunService {
     return masker.text(text, new Taint(), MaskPolicy.SECRETS_ONLY);
   }
 
+  private ItemWriter itemWriter(String id, long seq, long generation) {
+    return new ItemWriter(id, seq, items, transactions, masker, clock, generation,
+        item -> rows.signContextItem(item, generation));
+  }
+
   private static String cut(String text, int max) {
-    return text.length() <= max ? text : text.substring(0, max - 1) + "…";
+    if (text.length() <= max) return text;
+    int end = max - 1;
+    if (end > 0 && Character.isHighSurrogate(text.charAt(end - 1))) end--;
+    return text.substring(0, end) + "…";
   }
 }

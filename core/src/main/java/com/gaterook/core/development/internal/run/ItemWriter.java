@@ -16,6 +16,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.Consumer;
 import java.util.regex.Pattern;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -61,6 +62,7 @@ public final class ItemWriter {
   private final TransactionTemplate tx;
   private final Masker masker;
   private final Clock clock;
+  private final Consumer<DevelopmentRunItemEntity> signContextItem;
   private final Map<String, Entry> entries = new LinkedHashMap<>();
   private long seq;
   private boolean dirty;
@@ -73,6 +75,12 @@ public final class ItemWriter {
 
   public ItemWriter(String runId, long seq, DevelopmentRunItemRepository repository,
       PlatformTransactionManager transactions, Masker masker, Clock clock, long generation) {
+    this(runId, seq, repository, transactions, masker, clock, generation, item -> {});
+  }
+
+  public ItemWriter(String runId, long seq, DevelopmentRunItemRepository repository,
+      PlatformTransactionManager transactions, Masker masker, Clock clock, long generation,
+      Consumer<DevelopmentRunItemEntity> signContextItem) {
     this.runId = runId;
     this.generation = generation;
     this.seq = seq;
@@ -80,6 +88,7 @@ public final class ItemWriter {
     this.tx = new TransactionTemplate(transactions);
     this.masker = masker;
     this.clock = clock;
+    this.signContextItem = signContextItem;
   }
 
   public long generation() {
@@ -243,11 +252,16 @@ public final class ItemWriter {
           DevelopmentRunItemEntity row = repository.findById(new DevelopmentRunItemEntity.Key(runId, e.id))
               .orElse(null);
           if (row != null) {
+            if (!e.kind.equals(row.getKind())) throw RunRows.changedOutside();
             row.update(next[0], payloads.get(i), e.done, now);
+            signContextItem.accept(row);
             continue;
           }
         }
-        repository.save(new DevelopmentRunItemEntity(runId, e.id, next[0], e.kind, payloads.get(i), e.done, now));
+        DevelopmentRunItemEntity row = new DevelopmentRunItemEntity(runId, e.id, next[0], e.kind, payloads.get(i),
+            e.done, now);
+        signContextItem.accept(row);
+        repository.save(row);
       }
     });
     seq = next[0];
@@ -322,7 +336,7 @@ public final class ItemWriter {
   /** Masks the text fields; ids, kinds, states and numbers stay as they are. */
   private JsonNode masked(String field, JsonNode value) {
     boolean text = switch (field) {
-      case "text", "title", "command", "output", "limit", "answer", "reason", "label" -> true;
+      case "text", "requestText", "title", "command", "output", "limit", "answer", "reason", "label" -> true;
       default -> false;
     };
     if (value.isString()) {

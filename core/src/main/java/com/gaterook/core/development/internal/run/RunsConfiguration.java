@@ -1,6 +1,8 @@
 package com.gaterook.core.development.internal.run;
 
 import com.gaterook.core.approvals.ApprovalService;
+import com.gaterook.core.development.RunContextCompressor;
+import com.gaterook.core.development.RunContextMaintenance;
 import com.gaterook.core.development.RunService;
 import com.gaterook.core.development.RunTickets;
 import com.gaterook.core.development.TaskSkillRecommender;
@@ -13,6 +15,7 @@ import com.gaterook.core.development.internal.agents.AgentSpec;
 import com.gaterook.core.development.internal.git.GitRunner;
 import com.gaterook.core.development.internal.git.PullRequestHost;
 import com.gaterook.core.development.internal.persistence.DevelopmentRunItemRepository;
+import com.gaterook.core.development.internal.persistence.DevelopmentRunMemoryRepository;
 import com.gaterook.core.development.internal.persistence.DevelopmentRunRepository;
 import com.gaterook.core.development.internal.process.AgentProcessLauncher;
 import com.gaterook.core.development.internal.session.AgentSession;
@@ -59,9 +62,10 @@ class RunsConfiguration {
   }
 
   @Bean
-  RunRows developmentRunRows(DevelopmentRunRepository runs, DevelopmentRunItemRepository items, RowMac mac,
+  RunRows developmentRunRows(DevelopmentRunRepository runs, DevelopmentRunItemRepository items,
+      DevelopmentRunMemoryRepository memories, RowMac mac,
       IntegrityAlerts alerts, PlatformTransactionManager transactions, Clock clock) {
-    return new RunRows(runs, items, mac, alerts, transactions, clock);
+    return new RunRows(runs, items, memories, mac, alerts, transactions, clock);
   }
 
   /** In development only, never in a release, {@code gateway.development.test-program.<agent>} names its program. */
@@ -107,5 +111,12 @@ class RunsConfiguration {
         pullRequests, factories, rows, items, endpoints::list, tokens, tickets, grants, settings, masker, events, paths,
         clock, transactions, Path.of(userHome), skills,
         new TaskSkillRecommender(launcher, paths.tmp(), masker, TaskSkillRecommender.TIMEOUT));
+  }
+
+  @Bean(initMethod = "start", destroyMethod = "close")
+  RunContextMaintenance runContextMaintenance(RunService runs, AgentProcessLauncher launcher, GatewayPaths paths,
+      Masker masker, Clock clock) {
+    return new RunContextMaintenance(runs,
+        new RunContextCompressor(launcher, paths.tmp(), masker, RunContextCompressor.TIMEOUT), clock);
   }
 }

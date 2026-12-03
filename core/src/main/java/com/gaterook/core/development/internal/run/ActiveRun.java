@@ -15,6 +15,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
@@ -81,6 +82,8 @@ public final class ActiveRun implements SessionSink {
   private final List<Queued> queue = new ArrayList<>();
   /** The person asked for the first of them now: the end of the turn in progress sends it, however that turn ends. */
   private boolean sendNow;
+  private final AtomicBoolean switchContextClaimed = new AtomicBoolean();
+  private final AtomicBoolean reviewReminder = new AtomicBoolean();
   private volatile AgentSession session;
   private volatile String state = STARTING;
   private volatile String error;
@@ -112,6 +115,28 @@ public final class ActiveRun implements SessionSink {
 
   public void session(AgentSession session) {
     this.session = session;
+  }
+
+  /** A provider can finish its turn before the dispatch thread records that the switch context was sent. */
+  public boolean switchContextClaimed() {
+    return switchContextClaimed.get();
+  }
+
+  public boolean claimSwitchContext() {
+    return switchContextClaimed.compareAndSet(false, true);
+  }
+
+  public void releaseSwitchContext() {
+    switchContextClaimed.set(false);
+  }
+
+  /** A restored conversation may predate Review. Its first ordinary prompt includes the final-reply format. */
+  public void requestReviewReminder() {
+    reviewReminder.set(true);
+  }
+
+  public boolean takeReviewReminder() {
+    return reviewReminder.getAndSet(false);
   }
 
   public String state() {

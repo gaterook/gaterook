@@ -86,6 +86,17 @@
                 @for (link of group.links; track link.route) {
                   <li>
                     <a class="gw-nav__item" [routerLink]="link.route" [attr.aria-current]="current(link) ? 'page' : null"><svg [lucideIcon]="link.icon" class="gw-icon gw-nav__icon"></svg><span class="gw-nav__label" [attr.id]="link.route === '/teams' ? 'gw-nav-enterprise' : null">{{ link.label }}</span>@if (waiting(link.route); as n) {<span class="gw-nav__counter gw-counter gw-counter--attention"><span class="gw-sr-only">, </span>{{ n }}<span class="gw-sr-only">{{ link.route === '/tasks' ? ' waiting for you' : ' waiting' }}</span></span>}</a>
+                    @if (link.route === '/tasks' && activeTasks().length) {
+                      <ul class="gw-nav__list gw-nav__list--nested" aria-label="Active tasks">
+                        @for (task of activeTasks(); track task.connectionId + '/' + task.key) {
+                          <li><a class="gw-nav__item" routerLink="/tasks/task" [queryParams]="{ connection: task.connectionId, key: task.key }"
+                            [attr.aria-current]="task === currentTask() ? 'page' : null" [title]="task.title ? task.key + ' · ' + task.title : task.key">
+                            <svg lucideIcon="list-todo" class="gw-icon gw-nav__icon"></svg>
+                            <span class="gw-nav__label">{{ task.key }}@if (task.title) {<br><span class="gw-text-caption">{{ task.title }}</span>}</span>
+                          </a></li>
+                        }
+                      </ul>
+                    }
                     @if (link.pages) {
                       <ul class="gw-nav__list gw-nav__list--nested gw-nav__list--section">
                         @for (page of link.pages; track page.route) {

@@ -3,6 +3,8 @@ package com.gaterook.core.development.internal.run;
 import com.gaterook.core.development.internal.persistence.DevelopmentRunEntity;
 import com.gaterook.core.development.internal.persistence.DevelopmentRunItemEntity;
 import com.gaterook.core.development.internal.persistence.DevelopmentRunItemRepository;
+import com.gaterook.core.development.internal.persistence.DevelopmentRunMemory;
+import com.gaterook.core.development.internal.persistence.DevelopmentRunMemoryRepository;
 import com.gaterook.core.development.internal.persistence.DevelopmentRunRepository;
 import com.gaterook.core.platform.IntegrityAlerts;
 import com.gaterook.core.platform.ProblemException;
@@ -11,7 +13,10 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.core.JacksonException;
@@ -34,16 +39,19 @@ public final class RunRows {
 
   private final DevelopmentRunRepository runs;
   private final DevelopmentRunItemRepository items;
+  private final DevelopmentRunMemoryRepository memories;
   private final RowMac mac;
   private final IntegrityAlerts alerts;
   private final Clock clock;
   private final TransactionTemplate tx;
   private final TransactionTemplate readTx;
 
-  public RunRows(DevelopmentRunRepository runs, DevelopmentRunItemRepository items, RowMac mac,
+  public RunRows(DevelopmentRunRepository runs, DevelopmentRunItemRepository items, DevelopmentRunMemoryRepository memories,
+      RowMac mac,
       IntegrityAlerts alerts, PlatformTransactionManager transactions, Clock clock) {
     this.runs = runs;
     this.items = items;
+    this.memories = memories;
     this.mac = mac;
     this.alerts = alerts;
     this.clock = clock;
@@ -63,6 +71,12 @@ public final class RunRows {
 
   public List<DevelopmentRunEntity> all() {
     return readTx.execute(s -> runs.findAllByOrderByCreatedAtDescIdAsc());
+  }
+
+  /** Only the requested rows, verified and in the same order as the full run list. */
+  public List<DevelopmentRunEntity> verifiedByIds(List<String> ids) {
+    return ids.isEmpty() ? List.of() : readTx.execute(s -> runs.findByIdInOrderByCreatedAtDescIdAsc(ids)
+        .stream().filter(this::verified).toList());
   }
 
   public List<String> recentModels(String accountId) {
@@ -101,6 +115,108 @@ public final class RunRows {
     return readTx.execute(s -> items.findTop500ByRunIdAndSeqGreaterThanOrderBySeqAsc(id, after));
   }
 
+  /** Read the eligible dialogue in conversation order from one consistent snapshot, a bounded page at a time. */
+  public void readHistory(String id, long generation, List<String> kinds, Memory memory,
+      BiConsumer<String, String> accept) {
+    readTx.executeWithoutResult(tx -> {
+      long position = memory.start();
+      var limit = PageRequest.of(0, 64);
+      while (true) {
+        var page = items.reviewHistory(id, kinds, generation, position, memory.covered(), limit);
+        if (page.isEmpty()) return;
+        page.forEach(i -> accept.accept(i.getKind(), i.getPayload()));
+        position = page.getLast().getPosition();
+      }
+    });
+  }
+
+  public record Memory(long start, long covered, String text) {}
+
+  /** A missing checkpoint is expected on an original or legacy run. A new switch always writes one with its row. */
+  public Memory memory(DevelopmentRunEntity owner) {
+    var stored = memories.findById(owner.getId()).orElse(null);
+    if (stored == null && owner.getSwitchPosition() == null) return new Memory(0, 0, "");
+    if (stored == null || stored.getGeneration() != owner.getAgentGeneration()
+        || (owner.getSwitchPosition() != null && stored.getStart() != owner.getSwitchPosition())
+        || !mac.verify("development_run_memory", owner.getId(), stored.getCovered(),
+            memoryFields(owner, stored.getStart(), stored.getSummary()), stored.getMac())) {
+      throw changedOutside();
+    }
+    return new Memory(stored.getStart(), stored.getCovered(), stored.getSummary());
+  }
+
+  private JsonNode memoryFields(DevelopmentRunEntity owner, long start, String text) {
+    return mac.fields().put("generation", owner.getAgentGeneration()).put("agent", owner.getAgent())
+        .put("account", owner.getAccountId()).put("start", start).put("text", text);
+  }
+
+  private void writeMemory(DevelopmentRunEntity owner, long start, long covered, String text) {
+    byte[] signature = mac.sign("development_run_memory", owner.getId(), covered, memoryFields(owner, start, text));
+    memories.saveAndFlush(new DevelopmentRunMemory(owner.getId(), owner.getAgentGeneration(), start, covered,
+        text, signature));
+  }
+
+  /** Recheck the recipient and source checkpoint in the same transaction that publishes the model's answer. */
+  public boolean advanceMemory(String id, Predicate<DevelopmentRunEntity> current, long after, long through,
+      String text) {
+    return Boolean.TRUE.equals(tx.execute(s -> {
+      DevelopmentRunEntity run = row(id);
+      if (!verified(run)) throw changedOutside();
+      if (!current.test(run)) return false;
+      Memory before = memory(run);
+      if (before.covered() != after || through <= after) return false;
+      writeMemory(run, before.start(), through, text);
+      return true;
+    }));
+  }
+
+  /** Only content the core wrote for this recipient is eligible for unattended transfer to that provider. */
+  public void signContextItem(DevelopmentRunItemEntity item, long generation) {
+    if (!eligibleSource(item.getKind(), item.isDone())) return;
+    JsonNode fields = itemFields(item.getItemId(), generation, item.getPosition(), item.getKind(), item.getPayload(),
+        item.isDone());
+    item.signContext(generation, mac.sign("development_run_item", item.getRunId(), item.getSeq(), fields));
+  }
+
+  private static boolean eligibleSource(String kind, boolean done) {
+    return switch (kind) {
+      case "text" -> done;
+      case "user", "plan", "question" -> true;
+      default -> false;
+    };
+  }
+
+  private JsonNode itemFields(String id, long generation, long position, String kind, String payload, boolean done) {
+    return mac.fields().put("item", id).put("generation", generation).put("position", position)
+        .put("kind", kind).put("payload", payload).put("done", done);
+  }
+
+  public long contextBytes(String id, long generation, long after) {
+    return items.contextBytes(id, generation, after);
+  }
+
+  /** Returns the last consumed change sequence. A new version of a prior dialogue item has a new sequence. */
+  public long readSource(String id, long generation, Memory memory,
+      Predicate<DevelopmentRunItemRepository.HistoryItem> accept) {
+    return readTx.execute(tx -> {
+      long cursor = memory.covered();
+      while (true) {
+        var page = items.findTop64ByRunIdAndContextGenerationAndContextMacIsNotNullAndSeqGreaterThanOrderBySeqAsc(
+            id, generation, cursor);
+        if (page.isEmpty()) return cursor;
+        for (var item : page) {
+          if (item.getPosition() <= memory.start() || !eligibleSource(item.getKind(), item.isDone())
+              || !mac.verify("development_run_item", id, item.getSeq(), itemFields(item.getItemId(), generation,
+                  item.getPosition(), item.getKind(), item.getPayload(), item.isDone()), item.getContextMac())) {
+            throw changedOutside();
+          }
+          cursor = item.getSeq();
+          if (!accept.test(item)) return cursor;
+        }
+      }
+    });
+  }
+
   /**
    * A run the last core left unfinished: what waited for the person ends, the conversation says why, and the run is
    * {@code interrupted}. A row that doesn't verify is left as it is.
@@ -115,6 +231,11 @@ public final class RunRows {
       long seq = items.maxSeq(id);
       for (DevelopmentRunItemEntity i : items.findByRunIdAndKindInAndDoneFalse(id, List.of("permission",
           "question"))) {
+        long generation = row.getAgentGeneration();
+        boolean trusted = i.getContextGeneration() != null && i.getContextGeneration() == generation
+            && eligibleSource(i.getKind(), i.isDone()) && mac.verify("development_run_item", id, i.getSeq(),
+                itemFields(i.getItemId(), generation, i.getPosition(), i.getKind(), i.getPayload(), i.isDone()),
+                i.getContextMac());
         ObjectNode payload;
         try {
           payload = JSON.readTree(i.getPayload()) instanceof ObjectNode o ? o : JSON.createObjectNode();
@@ -123,6 +244,7 @@ public final class RunRows {
         }
         payload.put("state", "ended").put("reason", "GateRook stopped while this waited.").put("done", true);
         i.update(++seq, JSON.writeValueAsString(payload), true, now);
+        if (trusted) signContextItem(i, generation);
       }
       ObjectNode notice = JSON.createObjectNode().put("type", "notice").put("level", "warning").put("text", text)
           .put("done", true);
@@ -151,15 +273,16 @@ public final class RunRows {
   }
 
   /** Records the selected agent and its place in the chat together with the new run credentials. */
-  public DevelopmentRunEntity restart(String id, String tokenIds, String agent, String accountId) {
+  public DevelopmentRunEntity restart(String id, String tokenIds, String agent, String accountId, String switchContext) {
     return update(id, row -> {
       long seq = items.maxSeq(id);
       if (agent != null) {
         ObjectNode change = JSON.createObjectNode().put("type", "agent-switch").put("fromAgent", row.getAgent())
             .put("fromAccountId", row.getAccountId()).put("agent", agent).put("accountId", accountId)
             .put("done", true);
-        row.switchAgent(agent, accountId);
         seq++;
+        row.switchAgent(agent, accountId, switchContext, seq);
+        writeMemory(row, seq, seq, switchContext == null ? "" : switchContext);
         items.save(new DevelopmentRunItemEntity(id, "switch@" + row.getAgentGeneration(), seq, "agent-switch",
             JSON.writeValueAsString(change), true, clock.instant()));
       }
@@ -224,6 +347,12 @@ public final class RunRows {
     if (r.getAgentGeneration() != 0 || r.needsContext()) {
       f.put("agentGeneration", r.getAgentGeneration());
       f.put("needsContext", r.needsContext());
+    }
+    if (r.getSwitchContext() != null) {
+      f.put("switchContext", r.getSwitchContext());
+    }
+    if (r.getSwitchPosition() != null) {
+      f.put("switchPosition", r.getSwitchPosition());
     }
     f.put("endpoints", r.getEndpoints());
     f.put("tokenIds", r.getTokenIds());

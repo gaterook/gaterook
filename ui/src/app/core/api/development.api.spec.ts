@@ -35,6 +35,17 @@ describe('DevelopmentApi', () => {
     ]);
   });
 
+  it('reads a switch summary locally and confirms the reviewed digest for the selected destination', async () => {
+    const run = { id: 'run/1', agent: 'claude-code', accountId: 'a1', version: 4 };
+    http.get.mockResolvedValue({ text: 'Recovered conversation context', digest: 'approved' });
+    const context = await api.switchContext(run.id);
+    expect(http.get).toHaveBeenCalledExactlyOnceWith('/api/development/runs/run%2F1/switch-context');
+    await api.switchAgent(run, 'codex', 'b2', context.digest!);
+    expect(http.post).toHaveBeenCalledExactlyOnceWith('/api/development/runs/run%2F1/switch-agent', {
+      fromAgent: 'claude-code', fromAccountId: 'a1', version: 4, agent: 'codex', accountId: 'b2', contextDigest: 'approved',
+    });
+  });
+
   it('connects with the token in the fields, replaces it and disconnects', async () => {
     await api.connect({
       kind: 'jira',
@@ -225,6 +236,7 @@ describe('DevelopmentApi', () => {
 
     await api.sendMessage('run_1', 'Use 3 retries');
     await api.sendMessage('run_1', 'See the log', ['gr_1', 'gr_2'], 2);
+    await api.sendMessage('run_1', 'Continue the task', [], 2, true);
     await api.answer('run_1', 'it_7', '3 times');
     await api.decide('run_1', 'it/8', 'allow_once');
     await api.interruptRun('run_1');
@@ -242,6 +254,7 @@ describe('DevelopmentApi', () => {
         '/api/development/runs/run_1/messages',
         { text: 'See the log', agentGeneration: 2, attachments: [{ token: 'gr_1' }, { token: 'gr_2' }] },
       ],
+      ['/api/development/runs/run_1/messages', { text: 'Continue the task', agentGeneration: 2, onlyAfterSwitch: true }],
       ['/api/development/runs/run_1/answers', { itemId: 'it_7', text: '3 times' }],
       ['/api/development/runs/run_1/permissions/it%2F8', { optionId: 'allow_once' }],
       ['/api/development/runs/run_1/interrupt'],
@@ -266,6 +279,7 @@ describe('DevelopmentApi', () => {
   it('reads a run’s diff, approvals and hand-off plan, hands it off with the plan’s head and tree, and reads the summary', async () => {
     await api.runDiff('run_1');
     await api.runFileDiff('run_1', 'server/src/notes #2.txt');
+    await api.runDocument('run/1', 'ai/first plan.md');
     await api.runApprovals('run_1');
     await api.handOffPlan('run_1');
     await api.summary();
@@ -280,6 +294,7 @@ describe('DevelopmentApi', () => {
     expect(http.get.mock.calls).toEqual([
       ['/api/development/runs/run_1/diff'],
       ['/api/development/runs/run_1/diff/file', { path: 'server/src/notes #2.txt' }],
+      ['/api/development/runs/run%2F1/document', { path: 'ai/first plan.md' }],
       ['/api/development/runs/run_1/approvals'],
       ['/api/development/runs/run_1/handoff/plan'],
       ['/api/development/summary'],

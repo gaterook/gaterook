@@ -231,7 +231,7 @@ class ItemWriterTest {
     when(repository.findFirstByRunIdAndKindNotInOrderByPositionDesc("dr_1", reporting)).thenAnswer(a -> rows.values()
         .stream().filter(i -> !reporting.contains(i.getKind()))
         .max(Comparator.comparingLong(DevelopmentRunItemEntity::getPosition)));
-    var run = new RunRows(null, repository, null, null, mock(PlatformTransactionManager.class), Clock.systemUTC());
+    var run = new RunRows(null, repository, null, null, null, mock(PlatformTransactionManager.class), Clock.systemUTC());
     writer.write(new RunItem.AgentText("done", "Refunds round half up.", true));
     writer.flush();
     assertThat(run.reviewSummary("dr_1")).contains("Refunds round half up.");
