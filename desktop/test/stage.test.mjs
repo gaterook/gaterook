@@ -53,8 +53,11 @@ describe('stage.mjs', () => {
   it('stages the UI, the native core with its SQLite library, the bridge, placeholders and the icon', async () => {
     const { sources } = fakes();
     const out = join(dir, 'out-native');
+    const licenseText = 'Bundled UI dependency licenses\n';
+    writeFileSync(join(sources.uiDist, '..', '3rdpartylicenses.txt'), licenseText);
     const report = await stage({ out, platform: 'darwin-arm64', core: null, jar: false, jre: null, skipCloudflared: true }, sources);
     assert.ok(existsSync(join(out, 'ui', 'index.html')));
+    assert.equal(readFileSync(join(out, 'ui', '3rdpartylicenses.txt'), 'utf8'), licenseText);
     assert.equal(readFileSync(join(out, 'core', 'gaterook-core'), 'utf8'), 'native core');
     if (process.platform !== 'win32') assert.equal(statSync(join(out, 'core', 'gaterook-core')).mode & 0o111, 0o111);
     assert.equal(readFileSync(join(out, 'core', 'libsqlitejdbc.dylib'), 'utf8'), 'sqlite');

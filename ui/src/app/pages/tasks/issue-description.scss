@@ -1,0 +1,50 @@
+gw-issue-description {
+  display: block;
+  min-width: 0;
+  .issue-description-box {
+    --ds-text: var(--gw-color-text-primary);
+    --ds-text-subtle: var(--gw-color-text-secondary);
+    --ds-text-subtlest: var(--gw-color-text-muted);
+    --ds-text-selected: var(--gw-color-text-primary);
+    --ds-icon: var(--gw-color-text-secondary);
+    --ds-surface: var(--gw-color-bg-field);
+    --ds-background-input: var(--gw-color-bg-field);
+    --ds-surface-raised: var(--gw-color-bg-raised);
+    --ds-surface-overlay: var(--gw-color-bg-overlay);
+    --ds-background-neutral: var(--gw-color-bg-sunken);
+    --ds-background-neutral-subtle-hovered: var(--gw-color-bg-hover);
+    --ds-background-selected: var(--gw-color-bg-selected);
+    --ds-border: var(--gw-color-border-default);
+    --ds-border-input: var(--gw-color-border-input);
+    --ds-border-focused: var(--gw-color-border-focus);
+    color: var(--gw-color-text-primary);
+    background: var(--gw-color-bg-field);
+  }
+  .ProseMirror {
+    overflow-wrap: anywhere;
+    font-family: var(--gw-font-family-sans);
+    font-size: var(--gw-font-size-md);
+    ul {
+      list-style: disc;
+    }
+    ol {
+      list-style: decimal;
+    }
+    ul,
+    ol {
+      padding-inline-start: var(--gw-space-6);
+    }
+    img {
+      max-width: 100%;
+      max-height: 12rem;
+      object-fit: contain;
+    }
+    .ProseMirror-selectednode {
+      outline: var(--gw-focus-width) solid var(--gw-color-border-focus);
+    }
+    code,
+    pre {
+      font-family: var(--gw-font-family-mono);
+    }
+  }
+}

@@ -146,7 +146,7 @@ const created = (key: string, more: Partial<CreatedIssue> = {}): CreatedIssue =>
 
 @Component({
   imports: [GwNewIssue],
-  template: `<button id="opener" type="button">New issue</button
+  template: `<button id="opener" type="button">New ticket</button
     ><gw-new-issue (created)="made.push($event)" />`,
 })
 class Host {
@@ -155,6 +155,9 @@ class Host {
 }
 
 let api: Record<string, ReturnType<typeof vi.fn>>;
+
+// Load the deferred editor bundle before timing the form interactions.
+beforeAll(() => import('./issue-description'), 60_000);
 
 beforeEach(() => {
   kinds = [
@@ -226,13 +229,35 @@ async function open(where: string | null = null) {
     input.dispatchEvent(new Event('input'));
     await settle(fixture);
   };
+  const destination = dialog.querySelector<HTMLSelectElement>('#tk-new-destination')!;
+  const selectedDestination = () => destination.selectedOptions[0]?.textContent?.trim();
+  const chooseDestination = async (label: RegExp) => {
+    const option = Array.from(destination.options).find((o) => label.test(o.textContent ?? ''));
+    expect(option, `A destination matching ${label}`).toBeDefined();
+    destination.value = option!.value;
+    destination.dispatchEvent(new Event('change'));
+    await settle(fixture);
+  };
   const create = () => dialog.querySelector<HTMLButtonElement>('#tk-new-create')!;
   const submit = async () => {
     create().click();
     await settle(fixture);
   };
   const lastToast = () => TestBed.inject(ToastService).toasts().at(-1);
-  return { fixture, el, dialog, text, shows, pick, type, create, submit, lastToast };
+  return {
+    fixture,
+    dialog,
+    text,
+    shows,
+    pick,
+    type,
+    destination,
+    selectedDestination,
+    chooseDestination,
+    create,
+    submit,
+    lastToast,
+  };
 }
 
 /** A paste into the description: text, or files as a screenshot is. */
@@ -258,30 +283,30 @@ async function paste(
 const png = (bytes = 4) =>
   new File([new Uint8Array(bytes).fill(7)], 'shot.png', { type: 'image/png' });
 
-describe('New issue: Jira', () => {
-  it('starts on the first ticket system and project, with the Jira fields its capabilities allow', async () => {
-    const { dialog, text, shows, create } = await open();
+describe('New ticket: Jira', () => {
+  it('opens on the requested tracker, with the ticket type next to the title and the available Jira fields', async () => {
+    const { dialog, text, shows, selectedDestination, create } = await open('jira');
     expect(dialog.open).toBe(true);
-    expect(text('#tk-new-t')).toBe('New issue');
-    expect(shows('tk-new-conn')).toBe('Jira · acme.atlassian.net');
-    expect(shows('tk-new-project')).toBe('PAY · Payments');
+    expect(text('#tk-new-t')).toBe('New ticket');
+    expect(selectedDestination()).toMatch(/Jira.*acme\.atlassian\.net.*PAY.*Payments/);
     expect(shows('tk-new-type')).toBe('Bug');
+    expect(dialog.querySelector('#tk-new-type')!.getAttribute('aria-label')).toBe('Ticket type');
     expect(api['createMeta']).toHaveBeenCalledWith('tc_1', 'PAY');
-    expect(text('label[for="tk-new-summary"]')).toBe('Summary');
-    expect(text('#tk-new-summary-hint')).toBe("Required: the issue's title in Jira.");
-    expect(document.activeElement?.id).toBe('tk-new-summary');
+    expect(text('label[for="tk-new-title"]')).toBe('Title');
+    const titleGroup = dialog.querySelector('#tk-new-title')!.closest('.gw-input-group');
+    expect(titleGroup?.querySelector('[aria-controls="tk-new-type"]')).toBeTruthy();
+    expect(document.activeElement?.id).toBe('tk-new-title');
     const editor = dialog.querySelector('#tk-new-desc')!;
     expect(editor.getAttribute('role')).toBe('textbox');
     expect(editor.getAttribute('contenteditable')).toBe('true');
-    expect(text('#tk-new-desc-hint')).toBe('Paste or drop screenshots into the text.');
+    expect(text('#tk-new-desc-hint')).toContain('Paste or drop screenshots into the text.');
     expect(
       Array.from(
-        dialog.querySelectorAll('[aria-label="Fields of the Jira issue"] [data-gw-menu-value]'),
+        dialog.querySelectorAll('[aria-label="Fields of the Jira ticket"] [data-gw-menu-value]'),
       ).map((v) => v.textContent!.trim()),
     ).toEqual(['Sprint', 'Automatic', 'Priority', 'Components', 'Fix versions']);
     expect(text('#tk-new-sprint .gw-menu__note')).toBe("PAY's sprints");
     expect(create().getAttribute('aria-disabled')).toBe('true');
-    expect(create().getAttribute('aria-describedby')).toBe('tk-new-summary-hint');
   });
 
   it('shows only the pickers the ticket system can fill', async () => {
@@ -292,23 +317,33 @@ describe('New issue: Jira', () => {
         capabilities: { ...CAPS(true), sprints: false, components: false },
       },
     ] as unknown as TrackerKind[];
-    const { dialog } = await open();
+    const { dialog } = await open('jira');
     expect(dialog.querySelector('[aria-controls="tk-new-sprint"]')).toBeNull();
     expect(dialog.querySelector('[aria-controls="tk-new-components"]')).toBeNull();
     expect(dialog.querySelector('[aria-controls="tk-new-priority"]')).not.toBeNull();
   });
 
-  it('creates the issue with its fields and the pasted screenshot, and Create another keeps the form', async () => {
-    const { fixture, dialog, shows, pick, type, submit, lastToast } = await open();
-    await pick('tk-new-project', 'ORD · Orders');
+  it('creates the ticket with its fields and the pasted screenshot, and Create another keeps the form', async () => {
+    const {
+      fixture,
+      dialog,
+      shows,
+      pick,
+      type,
+      selectedDestination,
+      chooseDestination,
+      submit,
+      lastToast,
+    } = await open();
+    await chooseDestination(/Jira.*ORD.*Orders/);
     expect(api['createMeta']).toHaveBeenLastCalledWith('tc_1', 'ORD');
     await pick('tk-new-type', 'Bug');
-    await type('#tk-new-summary', '  Refund stays pending  ');
+    await type('#tk-new-title', '  Refund stays pending  ');
     const editor = dialog.querySelector<HTMLElement>('#tk-new-desc')!;
     const event = await paste(fixture, editor, { text: 'The money is back.\nStill pending.' });
     expect(event.defaultPrevented).toBe(true);
     await paste(fixture, editor, { files: [png()] });
-    const img = editor.querySelector('img')!;
+    const img = editor.querySelector('img[alt^="Screenshot"]')!;
     expect(img.getAttribute('src')).toMatch(/^data:image\/png;base64,/);
     expect(img.getAttribute('alt')).toBe('Screenshot 1');
     await pick('tk-new-sprint', 'PAY Sprint 15');
@@ -327,6 +362,19 @@ describe('New issue: Jira', () => {
       type: '10004',
       summary: 'Refund stays pending',
       description: 'The money is back.\nStill pending.',
+      descriptionDoc: {
+        type: 'doc',
+        content: [
+          { type: 'paragraph', content: [{ type: 'text', text: 'The money is back.' }] },
+          {
+            type: 'paragraph',
+            content: [
+              { type: 'text', text: 'Still pending.' },
+              { type: 'screenshot', attrs: { index: 0 } },
+            ],
+          },
+        ],
+      },
       images: [{ mimeType: 'image/png', data: btoa(String.fromCharCode(7, 7, 7, 7)) }],
       fields: { sprint: '15', assignee: 'acc-alex', priority: '2', components: ['c1', 'c2'] },
     });
@@ -338,16 +386,17 @@ describe('New issue: Jira', () => {
     expect(fixture.componentInstance.made.map((c) => c.ref.key)).toEqual(['ORD-490']);
     // The next one goes to the same place with the same fields.
     expect(dialog.open).toBe(true);
-    expect(dialog.querySelector<HTMLInputElement>('#tk-new-summary')!.value).toBe('');
-    expect(editor.textContent).toBe('');
-    expect(editor.querySelector('img')).toBeNull();
-    expect(shows('tk-new-project')).toBe('ORD · Orders');
+    expect(dialog.querySelector<HTMLInputElement>('#tk-new-title')!.value).toBe('');
+    const nextDescription = dialog.querySelector<HTMLElement>('#tk-new-desc')!;
+    expect(nextDescription.textContent).toBe('');
+    expect(nextDescription.querySelector('img')).toBeNull();
+    expect(selectedDestination()).toMatch(/Jira.*ORD.*Orders/);
     expect(shows('tk-new-priority')).toBe('High');
-    expect(document.activeElement?.id).toBe('tk-new-summary');
+    expect(document.activeElement?.id).toBe('tk-new-title');
   });
 
   it('takes no HTML from a paste, and refuses a screenshot over 5 MiB', async () => {
-    const { fixture, dialog, text } = await open();
+    const { fixture, dialog, text } = await open('jira');
     const editor = dialog.querySelector<HTMLElement>('#tk-new-desc')!;
     await paste(fixture, editor, { text: '<img src=x onerror=alert(1)><b>bold</b>' });
     expect(editor.querySelector('img, b')).toBeNull();
@@ -357,47 +406,55 @@ describe('New issue: Jira', () => {
     expect(text('#tk-new-images-note')).toBe('A screenshot can be at most 5 MiB.');
   });
 
-  it('says what the ticket system answered when the issue wasn’t created, and keeps what was typed', async () => {
+  it('says what the ticket system answered when the ticket wasn’t created, and keeps what was typed', async () => {
     api['createIssue'].mockRejectedValue(
       new ApiError('unprocessable', 422, {
         title: 'Jira refused the issue',
         detail: 'Priority is required.',
       }),
     );
-    const { dialog, text, type, submit } = await open();
-    await type('#tk-new-summary', 'Refund stays pending');
+    const { dialog, text, type, submit } = await open('jira');
+    await type('#tk-new-title', 'Refund stays pending');
     await submit();
     expect(text('#tk-new-error .gw-alert__title')).toBe('Jira refused the issue');
     expect(text('#tk-new-error .gw-alert__body')).toBe('Priority is required.');
     expect(dialog.open).toBe(true);
-    expect(dialog.querySelector<HTMLInputElement>('#tk-new-summary')!.value).toBe(
+    expect(dialog.querySelector<HTMLInputElement>('#tk-new-title')!.value).toBe(
       'Refund stays pending',
     );
   });
 });
 
-describe('New issue: GitHub', () => {
-  it('has a Markdown description without screenshots, labels, assignees and a milestone', async () => {
+describe('New ticket: GitHub', () => {
+  it('creates a GitHub ticket with a formatted description, labels, assignees and a milestone', async () => {
     api['createIssue'].mockResolvedValue({
       ...created('acme/web#419'),
       warnings: ['GitHub left out the labels: you can’t triage acme/web.'],
     });
-    const { fixture, dialog, text, shows, pick, type, submit, lastToast } = await open('github');
-    expect(shows('tk-new-conn')).toBe('GitHub · github.com');
-    expect(shows('tk-new-repo')).toBe('acme/web');
-    expect(dialog.querySelector('[aria-controls="tk-new-project"]')).toBeNull();
-    expect(text('label[for="tk-new-summary"]')).toBe('Title');
-    expect(text('#tk-new-summary-hint')).toBe("Required: the issue's title on GitHub.");
-    expect(dialog.querySelector('#tk-new-desc')).toBeNull();
-    expect(text('#tk-new-md-hint')).toBe('Markdown, as GitHub shows it.');
+    const { fixture, dialog, text, shows, pick, type, selectedDestination, submit, lastToast } =
+      await open('github');
+    expect(selectedDestination()).toMatch(/GitHub.*github\.com.*acme\/web/);
+    expect(dialog.querySelector('[aria-controls="tk-new-type"]')).toBeNull();
+    expect(text('label[for="tk-new-title"]')).toBe('Title');
+    const editor = dialog.querySelector<HTMLElement>('#tk-new-desc')!;
+    expect(editor.getAttribute('contenteditable')).toBe('true');
+    expect(dialog.querySelector('#tk-new-file')).toBeNull();
     expect(text('#tk-new-md-images')).toBe(
-      "GitHub doesn't accept image uploads from apps: add screenshots on GitHub once the issue exists.",
+      "You can add screenshots on GitHub after creating the ticket.",
     );
     expect(text('#tk-new-labels .gw-menu__note')).toBe('Labels of acme/web');
     expect(text('#tk-new-assignees .gw-menu__item .gw-menu__hint')).toBe('You');
 
-    await type('#tk-new-summary', 'Refund badge is missing on phones');
-    await type('#tk-new-md', '**Steps**\n1. Open the account page');
+    await type('#tk-new-title', 'Refund badge is missing on phones');
+    editor.focus();
+    const bold = await vi.waitFor(() => {
+      const button = dialog.querySelector<HTMLButtonElement>('button[aria-label^="Bold"]');
+      expect(button).toBeTruthy();
+      return button!;
+    });
+    bold.click();
+    await paste(fixture, editor, { text: 'Open the account page' });
+    expect(editor.querySelector('strong')?.textContent).toBe('Open the account page');
     await pick('tk-new-labels', 'bug');
     await pick('tk-new-labels', 'mobile');
     expect(shows('tk-new-labels')).toBe('bug, mobile');
@@ -410,7 +467,16 @@ describe('New issue: GitHub', () => {
       scope: 'acme/web',
       type: 'issue',
       summary: 'Refund badge is missing on phones',
-      description: '**Steps**\n1. Open the account page',
+      description: 'Open the account page',
+      descriptionDoc: {
+        type: 'doc',
+        content: [
+          {
+            type: 'paragraph',
+            content: [{ type: 'text', text: 'Open the account page', marks: [{ type: 'strong' }] }],
+          },
+        ],
+      },
       images: [],
       fields: { labels: ['bug', 'mobile'], assignees: ['alex-acme'], milestone: '3' },
     });
@@ -418,7 +484,7 @@ describe('New issue: GitHub', () => {
     expect(toasts.at(-2)).toMatchObject({
       tone: 'success',
       title: 'acme/web#419 created on GitHub',
-      body: 'Your issue list will refresh.',
+      body: 'Your ticket list will refresh.',
     });
     expect(lastToast()).toMatchObject({
       tone: 'warning',
@@ -428,12 +494,125 @@ describe('New issue: GitHub', () => {
     expect(dialog.open).toBe(false);
     expect(fixture.componentInstance.made).toHaveLength(1);
   });
+});
 
-  it('switches ticket systems from the Ticket system picker', async () => {
-    const { shows, pick } = await open();
-    await pick('tk-new-conn', 'GitHub · github.com');
-    expect(api['scopes']).toHaveBeenLastCalledWith('tc_2');
-    expect(shows('tk-new-repo')).toBe('acme/web');
-    expect(api['createMeta']).toHaveBeenLastCalledWith('tc_2', 'acme/web');
+describe('New ticket destination', () => {
+  it('requires a choice when more than one project or repository is available', async () => {
+    const { destination, chooseDestination, type, submit, create } = await open();
+    expect(destination.labels?.[0]?.textContent?.trim()).toBe('Ticket system');
+    expect(destination.value).toBe('');
+    expect(api['createMeta']).not.toHaveBeenCalled();
+    await type('#tk-new-title', 'Check refund');
+    expect(create().getAttribute('aria-disabled')).toBe('true');
+    await submit();
+    expect(api['createIssue']).not.toHaveBeenCalled();
+
+    await chooseDestination(/GitHub.*acme\/orders-service/);
+    expect(api['createMeta']).toHaveBeenLastCalledWith('tc_2', 'acme/orders-service');
+    await submit();
+    expect(api['createIssue']).toHaveBeenCalledWith(
+      expect.objectContaining({
+        connection: 'tc_2',
+        scope: 'acme/orders-service',
+        type: 'issue',
+        summary: 'Check refund',
+      }),
+    );
+  });
+
+  it('keeps the user’s choice when another system finishes listing its projects', async () => {
+    let finishGitHub!: (scopes: TrackerScope[]) => void;
+    api['scopes'].mockImplementation((id: string) =>
+      id === JIRA.id
+        ? Promise.resolve([scope('PAY', 'Payments')])
+        : new Promise<TrackerScope[]>((resolve) => {
+            finishGitHub = resolve;
+          }),
+    );
+    const { fixture, destination, selectedDestination, chooseDestination } = await open();
+    expect(destination.value).toBe('');
+    expect(api['createMeta']).not.toHaveBeenCalled();
+    await chooseDestination(/Jira.*PAY/);
+    finishGitHub([scope('acme/web', 'acme/web')]);
+    await settle(fixture);
+    expect(Array.from(destination.options).some((o) => o.textContent?.includes('acme/web'))).toBe(
+      true,
+    );
+    expect(selectedDestination()).toMatch(/Jira.*PAY/);
+    expect(api['createMeta']).toHaveBeenCalledExactlyOnceWith('tc_1', 'PAY');
+  });
+
+  it('distinguishes the same project on two connections to one Jira site', async () => {
+    const partner = { ...JIRA, id: 'tc_partner', name: 'Partner Jira' };
+    api['connections'].mockResolvedValue([JIRA, partner]);
+    api['scopes'].mockResolvedValue([scope('PAY', 'Payments')]);
+    api['createMeta'].mockResolvedValue(JIRA_META);
+    const { chooseDestination, selectedDestination, pick, type, submit } = await open();
+    await chooseDestination(/Partner Jira/);
+    expect(selectedDestination()).toMatch(/PAY.*Payments/);
+    expect(api['createMeta']).toHaveBeenLastCalledWith('tc_partner', 'PAY');
+    await pick('tk-new-type', 'Task');
+    await type('#tk-new-title', 'Trace refund');
+    await submit();
+    expect(api['createIssue']).toHaveBeenCalledWith(
+      expect.objectContaining({
+        connection: 'tc_partner',
+        scope: 'PAY',
+        type: '10002',
+        summary: 'Trace refund',
+      }),
+    );
+  });
+
+  it('keeps the draft and asks to remove Jira screenshots before submitting to GitHub', async () => {
+    const { fixture, dialog, type, chooseDestination, create, submit } = await open('jira');
+    await type('#tk-new-title', 'Trace refund');
+    const editor = dialog.querySelector<HTMLElement>('#tk-new-desc')!;
+    await paste(fixture, editor, { text: 'Refund pending' });
+    await paste(fixture, editor, { files: [png()] });
+    await chooseDestination(/GitHub.*acme\/web/);
+    expect(create().getAttribute('aria-disabled')).toBe('true');
+    await submit();
+    expect(api['createIssue']).not.toHaveBeenCalled();
+    const remove = Array.from(dialog.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Remove screenshots',
+    );
+    expect(remove).toBeDefined();
+    remove!.click();
+    await settle(fixture);
+    await submit();
+    expect(api['createIssue']).toHaveBeenCalledWith(
+      expect.objectContaining({
+        connection: 'tc_2',
+        scope: 'acme/web',
+        description: 'Refund pending',
+        images: [],
+      }),
+    );
+  });
+
+  it('uses only the current destination’s metadata after a late response', async () => {
+    let finishJira!: (meta: CreateMeta) => void;
+    api['createMeta'].mockImplementationOnce(
+      () =>
+        new Promise<CreateMeta>((resolve) => {
+          finishJira = resolve;
+        }),
+    );
+    const { fixture, chooseDestination, type, create, submit } = await open();
+    await type('#tk-new-title', 'Trace refund');
+    await chooseDestination(/Jira.*ORD.*Orders/);
+    expect(create().getAttribute('aria-disabled')).toBe('true');
+    await chooseDestination(/GitHub.*acme\/web/);
+    finishJira(JIRA_META);
+    await settle(fixture);
+    await submit();
+    expect(api['createIssue']).toHaveBeenCalledWith(
+      expect.objectContaining({
+        connection: 'tc_2',
+        scope: 'acme/web',
+        type: 'issue',
+      }),
+    );
   });
 });
