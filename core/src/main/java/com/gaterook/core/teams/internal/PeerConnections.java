@@ -280,12 +280,12 @@ public class PeerConnections implements ConnectionRemovalParticipant {
       }
       connections.getObject().recordMetadata(grant.connectionId(), metadata);
       connections.getObject().recordHealth(grant.connectionId(), com.gaterook.connector.api.HealthResult.State.HEALTHY,
-          0L, sessions.connected(grant.id()) ? null : "Connects to " + RemoteSessions.who(grant)
-              + "'s GateRook on the next call");
+          0L, sessions.connected(grant.id()) ? null : "Waiting to connect to " + RemoteSessions.who(grant)
+              + "'s GateRook");
     });
   }
 
-  /** Recover approvals received before an upgrade and retry catalogs when a host comes back online. */
+  /** Recover approvals and their background sessions when this home starts or the transport comes back. */
   @EventListener(ApplicationReadyEvent.class)
   public void ready() {
     retry.scheduleWithFixedDelay(() -> prepareReceived(false), 0, 60, TimeUnit.SECONDS);
@@ -322,7 +322,7 @@ public class PeerConnections implements ConnectionRemovalParticipant {
   }
 
   private void prepare(TeamGrantEntity grant, boolean reconnected) {
-    if (!"remote".equals(grant.mode()) || !store.usable(grant) || !accounts.active()
+    if (!"recipient".equals(grant.role()) || !"remote".equals(grant.mode()) || !store.usable(grant) || !accounts.active()
         || !accounts.key().id().equals(grants.recipientDevice(grant))) {
       return;
     }
@@ -344,11 +344,13 @@ public class PeerConnections implements ConnectionRemovalParticipant {
       }
       if (!assigned) grants.followApprovedOrganization(grant);
       if (grants.sourced(grant)) {
-        if (reconnected || catalogs.of(grant).isEmpty()) {
+        // A new session verifies the catalog before becoming usable. An existing one may have missed a notice.
+        if (reconnected && sessions.connected(grant.id())) {
           sessions.refreshSoon(grant);
         } else {
           sessions.retryCatalog(grant);
         }
+        sessions.maintain(grant, reconnected);
       }
     } catch (RuntimeException e) {
       log.warn("The endpoint of received grant {} could not be prepared: {}", grant.id(), e.toString());

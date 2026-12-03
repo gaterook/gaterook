@@ -15,6 +15,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
@@ -95,6 +96,7 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
     volatile String org;
     volatile String team;
     volatile String route;
+    final AtomicReference<PathPreference> selectedPath = new AtomicReference<>(PathPreference.AUTO);
     volatile boolean routeClosed;
 
     Pending(String session, String grant, String peerDevice, boolean initiator, boolean host, Instant expiresAt) {
@@ -158,6 +160,11 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
     this.config = config;
     this.transfers = transfers;
     remote.carrier(this);
+    transport.onResumed(() -> sweeper.execute(() -> {
+      events.resumed();
+      remote.checkChannels();
+      hostSessions.checkChannels();
+    }));
     transfers.carrier(this::openTransfer);
     events.on("signal", this::signal);
     events.on("peer-session.requested", this::requested);
@@ -173,7 +180,12 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
   /** The recipient's side: asks the Team Service for a rendezvous with the host and opens its channel. */
   @Override
   public Channel open(TeamGrantEntity grant, Duration timeout) {
-    return initiate(grant, "remote", timeout);
+    return open(grant, timeout, PathPreference.AUTO);
+  }
+
+  @Override
+  public Channel open(TeamGrantEntity grant, Duration timeout, PathPreference preference) {
+    return initiate(grant, "remote", timeout, preference);
   }
 
   /**
@@ -184,11 +196,16 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
     if (!"source".equals(grant.role()) || !"copy".equals(grant.mode())) {
       throw new PeerUnavailable("failed", "Only the source of a copy sends its package.");
     }
-    return initiate(grant, "transfer", timeout);
+    return initiate(grant, "transfer", timeout, PathPreference.AUTO);
   }
 
-  private Channel initiate(TeamGrantEntity grant, String purpose, Duration timeout) {
+  private Channel initiate(TeamGrantEntity grant, String purpose, Duration timeout, PathPreference preference) {
+    Duration budget = timeout.compareTo(OPENING) < 0 ? timeout : OPENING;
+    long deadline = System.nanoTime() + budget.toNanos();
     String who = RemoteSessions.who(grant);
+    if (!budget.isPositive() || Thread.currentThread().isInterrupted()) {
+      throw new PeerUnavailable("not-sent", "The connection request ended before it left this computer.");
+    }
     if (!transport.attached()) {
       throw new PeerUnavailable("no-transport", "Reaching " + who + "'s GateRook takes the GateRook desktop app on "
           + "this computer.");
@@ -224,18 +241,29 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
       throw new PeerUnavailable("team-service", "GateRook's team service answered with a rendezvous this computer "
           + "can't use.");
     }
+    if (deadline - System.nanoTime() <= 0 || Thread.currentThread().isInterrupted()) {
+      pending.remove(session, p);
+      decline(session, "cancelled");
+      throw new PeerUnavailable("team-service", "The connection request ended while GateRook's team service was "
+          + "arranging it. Try again.");
+    }
     try {
-      openTransport(p, grant, view, true);
+      openTransport(p, grant, view, preference);
     } catch (IllegalStateException e) {
-      pending.remove(session);
+      pending.remove(session, p);
+      decline(session, "failed");
       throw new PeerUnavailable("no-transport", "This computer's transport can't open another connection now: "
           + e.getMessage() + ".");
     }
-    Duration wait = timeout.compareTo(OPENING) < 0 ? timeout : OPENING;
     try {
-      return p.opened.get(wait.toMillis(), TimeUnit.MILLISECONDS);
+      long left = deadline - System.nanoTime();
+      if (left <= 0) throw new TimeoutException();
+      return p.opened.get(left, TimeUnit.NANOSECONDS);
     } catch (TimeoutException e) {
       give(p, "timeout");
+      if (p.remoteDescription) {
+        throw new PeerUnavailable("host-offline", who + "'s GateRook answered, but the data channel didn't open in time.");
+      }
       throw new PeerUnavailable("host-offline", who + "'s GateRook didn't answer. It may be offline, or closed.");
     } catch (ExecutionException e) {
       String declined = p.declinedBecause;
@@ -314,7 +342,7 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
       }
     }, answerers);
     try {
-      openTransport(p, grant.orElseThrow(), data, false);
+      openTransport(p, grant.orElseThrow(), data, PathPreference.AUTO);
     } catch (IllegalStateException e) {
       pending.remove(session);
       decline(session, "busy");
@@ -383,15 +411,17 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
       public void open(String localDtls, String remoteDtls, boolean relayed, PeerLink link) {
         // The session that runs over the link takes its closing from here on. A path through the relay lasts as
         // long as the rendezvous' credentials: whoever uses the channel replaces it before then.
-        if (!allowsPath(p, relayed, transport.path(p.session))) {
+        String path = transport.path(p.session);
+        if (!allowsPath(p, relayed, path)) {
           p.opened.completeExceptionally(new IllegalStateException("The selected path violates the signed transport policy"));
           link.close("The selected path violates the signed transport policy");
           pending.remove(p.session);
           return;
         }
+        p.selectedPath.set(selectedPath(path));
         open.put(p.session, new Open(p.session, p.grant, p.initiator, p.host, relayed, clock.instant()));
         if (!p.opened.complete(new Channel(p.session, new Watched(link, p.session), localDtls, remoteDtls,
-            relayed ? p.expiresAt : null))) {
+            relayed ? p.expiresAt : null, p.selectedPath::get))) {
           open.remove(p.session);
           link.close("Nobody waited for this connection any more");
           decline(p.session, "closed");
@@ -401,6 +431,7 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
       @Override
       public boolean pathChanged(boolean relayed, String path) {
         if (!allowsPath(p, relayed, path)) return false;
+        p.selectedPath.set(selectedPath(path));
         open.computeIfPresent(p.session, (id, c) -> new Open(id, c.grant(), c.initiator(), c.host(), relayed, c.since()));
         return true;
       }
@@ -413,12 +444,12 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
     };
   }
 
-  /** When a rendezvous runs out, as the service says it; a time it doesn't say, or one out of range, is ten minutes. */
+  /** A missing or unreasonably distant expiry defaults to ten minutes. An already expired relay stays expired. */
   private Instant expiry(JsonNode view) {
     Instant now = clock.instant();
     try {
       Instant at = Instant.parse(view.path("expiresAt").asString(""));
-      if (at.isAfter(now) && at.isBefore(now.plus(Duration.ofHours(24)))) {
+      if (at.isBefore(now.plus(Duration.ofHours(24)))) {
         return at;
       }
     } catch (java.time.format.DateTimeParseException e) {
@@ -438,7 +469,9 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
       log.info("Peer {} timed out opening a data channel (local SDP sent: {}, remote SDP received: {})",
           p.initiator ? "initiator" : "responder", p.localDescription, p.remoteDescription);
     }
+    p.opened.completeExceptionally(new IllegalStateException("The connection wasn't set up"));
     pending.remove(p.session);
+    open.remove(p.session);
     transport.close(p.session, "The connection wasn't set up in time");
     decline(p.session, reason);
   }
@@ -506,7 +539,15 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
     }
   }
 
-  private void openTransport(Pending pending, TeamGrantEntity grant, JsonNode rendezvous, boolean initiator) {
+  private static PathPreference selectedPath(String path) {
+    return switch (path) {
+      case "direct" -> PathPreference.DIRECT;
+      case "relay" -> PathPreference.RELAY;
+      default -> PathPreference.AUTO;
+    };
+  }
+
+  private void openTransport(Pending pending, TeamGrantEntity grant, JsonNode rendezvous, PathPreference preference) {
     pending.org = grant.orgId();
     pending.team = CopyLeases.team(grant);
     String reported = rendezvous.path("transport").asString("");
@@ -515,16 +556,33 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
       throw new IllegalStateException("The rendezvous disagrees with the signed transport policy");
     }
     ArrayNode servers = iceServers(rendezvous.path("iceServers"));
-    if ("direct-only".equals(reported)) {
+    // A retry changes only this side's candidate gathering under auto. The responder can still use its own relay.
+    boolean auto = "auto".equals(reported);
+    boolean expired = !clock.instant().isBefore(pending.expiresAt);
+    if (expired && "relay-only".equals(reported)) throw new IllegalStateException("The relay credentials expired");
+    if (expired || "direct-only".equals(reported) || auto && preference == PathPreference.DIRECT) {
       for (JsonNode server : servers) {
         ((ArrayNode) server.get("urls")).removeIf(url -> !url.asString().startsWith("stun:"));
+        ((ObjectNode) server).remove("username");
+        ((ObjectNode) server).remove("credential");
       }
       servers.removeIf(server -> server.path("urls").isEmpty());
     }
+    boolean relayOnly = "relay-only".equals(reported)
+        || auto && preference == PathPreference.RELAY && hasRelay(servers);
     synchronized (pending) {
       if (pending.routeClosed || !routeAllowed(pending)) throw new IllegalStateException("The transport policy changed");
-      transport.open(pending.session, initiator, servers, "relay-only".equals(reported), listener(pending));
+      transport.open(pending.session, pending.initiator, servers, relayOnly, listener(pending));
     }
+  }
+
+  private static boolean hasRelay(ArrayNode servers) {
+    for (JsonNode server : servers) {
+      for (JsonNode url : server.path("urls")) {
+        if (!url.asString().startsWith("stun:")) return true;
+      }
+    }
+    return false;
   }
 
   /**
@@ -549,14 +607,18 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
           urls.add(url.asString());
         }
       }
+      String username = server.path("username").asString("");
+      String credential = server.path("credential").asString("");
+      boolean credentials = !username.isEmpty() && username.length() <= 256
+          && !credential.isEmpty() && credential.length() <= 256;
+      // WebRTC rejects the whole ICE configuration when a TURN URL lacks credentials. Keep usable STUN entries.
+      if (!credentials) urls.removeIf(url -> !url.asString().startsWith("stun:"));
       if (urls.isEmpty()) {
         continue;
       }
       ObjectNode entry = out.addObject();
       entry.set("urls", urls);
-      String username = server.path("username").asString("");
-      String credential = server.path("credential").asString("");
-      if (!username.isEmpty() && username.length() <= 256 && credential.length() <= 256) {
+      if (credentials) {
         entry.put("username", username).put("credential", credential);
       }
     }

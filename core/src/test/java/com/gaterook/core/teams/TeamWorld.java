@@ -150,6 +150,8 @@ final class TeamWorld implements AutoCloseable {
   volatile int openSessionLimit = Integer.MAX_VALUE;
   /** Transport policy returned for new rendezvous. */
   volatile String peerTransport = "auto";
+  /** Optional ICE configuration for the initiator alone. Both sides otherwise receive the fixture servers. */
+  volatile ArrayNode initiatorIceServers;
   /** How long a rendezvous, and with it its TURN credentials, lasts. */
   volatile Duration peerSessionLife = Duration.ofMinutes(10);
   /** While set, the service takes no rendezvous: the account has too many open. */
@@ -610,6 +612,7 @@ final class TeamWorld implements AutoCloseable {
           .put("expiresAt", expires).put("transport", peerTransport);
       mine.set("iceServers", ice);
       ObjectNode theirs = mine.deepCopy().put("peerDevice", proof.jkt()).put("role", "responder");
+      if (initiatorIceServers != null) mine.set("iceServers", initiatorIceServers);
       push(responder, "peer-session.requested", theirs);
       return json(201, mine);
     }

@@ -70,7 +70,8 @@ public class TeamEvents implements DisposableBean {
       new java.util.concurrent.ArrayBlockingQueue<>(MAX_WAITING), Thread.ofVirtual().name("team-events-dispatch")
           .factory());
   private final Object sending = new Object();
-  private volatile WebSocket socket;
+  private record Channel(WebSocket socket, CompletableFuture<Integer> closed) {}
+  private volatile Channel channel;
   private volatile boolean running;
   /** Which loop may hold the channel: one that was stopped never comes back, whatever it was waiting for. */
   private volatile int generation;
@@ -99,7 +100,8 @@ public class TeamEvents implements DisposableBean {
   }
 
   public boolean connected() {
-    return socket != null;
+    Channel active = channel;
+    return active != null && !active.closed().isDone();
   }
 
   /**
@@ -160,6 +162,14 @@ public class TeamEvents implements DisposableBean {
     wake.release();
   }
 
+  /** Reopen signaling after sleep, including half-open sockets. Established peer data channels stay independent. */
+  void resumed() {
+    if (!running) return;
+    Channel active = channel;
+    if (active != null && active.closed().complete(0)) active.socket().abort();
+    wake.release();
+  }
+
   public synchronized void start() {
     if (running) {
       return;
@@ -172,10 +182,10 @@ public class TeamEvents implements DisposableBean {
   public synchronized void stop() {
     running = false;
     generation++;
-    WebSocket ws = socket;
-    socket = null;
-    if (ws != null) {
-      ws.abort();
+    Channel active = channel;
+    channel = null;
+    if (active != null) {
+      active.socket().abort();
     }
     if (loop != null) {
       loop.interrupt();
@@ -201,7 +211,7 @@ public class TeamEvents implements DisposableBean {
     while (current(mine) && !Thread.currentThread().isInterrupted()) {
       wake.drainPermits();
       CompletableFuture<Integer> closed = new CompletableFuture<>();
-      WebSocket own = null;
+      Channel own = null;
       try {
         if (!accounts.active()) {
           // Nobody to connect as: a sign-in starts the channel again.
@@ -215,13 +225,15 @@ public class TeamEvents implements DisposableBean {
         long after = lastEventId;
         // log=1: this application reads organizations from their signed logs; the service tells any other to update.
         WebSocket ws = accounts.socket("/v1/events?log=1" + (after > 0 ? "&after=" + after : ""), new Listener(closed));
-        own = ws;
-        if (!current(mine)) {
-          // Stopped while connecting: the service keeps one channel per device, and this one isn't it any more.
-          ws.abort();
-          return;
+        synchronized (this) {
+          if (!current(mine)) {
+            // Stopped while connecting: the service keeps one channel per device, and this one isn't it any more.
+            ws.abort();
+            return;
+          }
+          own = new Channel(ws, closed);
+          channel = own;
         }
-        socket = ws;
         long connectedAt = System.currentTimeMillis();
         lastHeard = connectedAt;
         heard = false;
@@ -257,8 +269,8 @@ public class TeamEvents implements DisposableBean {
         log.debug("The Team Service's realtime channel failed: {}", e.toString());
       } finally {
         // Only this loop's own socket: a loop that started meanwhile (a new sign-in) keeps the one it opened.
-        if (own != null && socket == own) {
-          socket = null;
+        synchronized (this) {
+          if (channel == own) channel = null;
         }
       }
       try {
@@ -304,10 +316,11 @@ public class TeamEvents implements DisposableBean {
   }
 
   private void send(ObjectNode message) {
-    WebSocket ws = socket;
-    if (ws == null) {
+    Channel active = channel;
+    if (active == null || active.closed().isDone()) {
       throw new IllegalStateException("The Team Service's realtime channel is down");
     }
+    WebSocket ws = active.socket();
     String text = TeamsJson.MAPPER.writeValueAsString(message);
     // One send at a time: the socket takes a message only after the one before it left.
     synchronized (sending) {

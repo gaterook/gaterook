@@ -16,6 +16,7 @@ import com.gaterook.core.connectors.CallContext;
 import com.gaterook.core.connectors.CallContexts;
 import com.gaterook.core.connectors.CallListener;
 import com.gaterook.core.connectors.ConnectorRegistry;
+import com.gaterook.core.connectors.PeerEndpoints;
 import com.gaterook.core.invocation.internal.ApprovedContext;
 import com.gaterook.core.platform.ConnectorCaller;
 import com.gaterook.core.platform.MaskPolicy;
@@ -254,29 +255,44 @@ public class ConnectorInvoker {
       case EXECUTE -> callTimeout(connector, r, approval != null && approval.approvalId() != null);
       case READ_RESOURCE, QUERY -> r.limits().toolTimeout();
     };
-    CallContext call = context(r, taint, timeout, listener);
+    PeerEndpoints.SessionSetup peer = kind == Kind.EXECUTE && connector instanceof PeerEndpoints.SessionSetup setup
+        ? setup : null;
+    CallContext call = context(r, taint, peer == null ? timeout : PeerEndpoints.SESSION_SETUP_TIMEOUT, listener);
     listener.started(call::cancel);
-    ExecContext ctx = approval == null ? call
-        : new ApprovedContext(call, approval.approvalId(), approval.preparedState(), approval.payload());
     ResourceTimer resource = new ResourceTimer();
     try (var resolver = secrets.resolver(r.cfg(), taint)) {
-      // A teammate's share queues its calls: its first calls wait for the session between the two computers, and an
-      // agent sends calls in parallel, so a call waits its turn instead of being refused at once.
-      Duration queue = com.gaterook.core.connectors.PeerEndpoints.is(r.cfg().type()) ? ToolGuard.queueWait(timeout)
-          : null;
-      ToolResult raw = guard.run(r.cfg().id(), r.cfg().name(), connector.maxConcurrency(), timeout, queue,
-          kind == Kind.EXECUTE && queryControl(r, connector), call,
-          () -> {
-        // Check after waiting for connector capacity, immediately before any resource operation.
+      ToolGuard.ConnectorCall<ToolResult> execute = () -> {
+        CallContext execution = call;
+        if (peer != null) {
+          execution = context(r, taint, timeout, listener);
+          call.onCancel(execution::cancel);
+          if (execution.cancelled()) throw ConnectorException.unavailable("The call was cancelled before dispatch.", null);
+        }
         checkExecutionAllowed(r);
+        ExecContext ctx = approval == null ? execution
+            : new ApprovedContext(execution, approval.approvalId(), approval.preparedState(), approval.payload());
         ConnectionConfig cfg = forCall(r, resolver);
-        resource.start();
+        if (peer == null) resource.start();
         try {
           return invoke(connector, kind, argument, query, r, cfg, resolver, ctx);
         } finally {
           resource.stop();
         }
-      });
+      };
+      ToolResult raw;
+      if (peer != null) {
+        raw = guard.runWithSetup(r.cfg().id(), r.cfg().name(), connector.maxConcurrency(),
+            PeerEndpoints.SESSION_SETUP_TIMEOUT, timeout, call, () -> {
+              checkExecutionAllowed(r);
+              resource.start();
+              peer.connectForCall(call.remaining());
+              return null;
+            }, execute);
+      } else {
+        Duration queue = PeerEndpoints.is(r.cfg().type()) ? ToolGuard.queueWait(timeout) : null;
+        raw = guard.run(r.cfg().id(), r.cfg().name(), connector.maxConcurrency(), timeout, queue,
+            kind == Kind.EXECUTE && queryControl(r, connector), call, execute);
+      }
       long resourceMs = resource.elapsedMs();
       if (raw == null) {
         raw = ToolResult.text("No result.");

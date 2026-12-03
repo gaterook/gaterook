@@ -35,6 +35,7 @@ final class FakeDesktop implements AutoCloseable {
     private final Map<String, FakeDesktop[]> sides = new ConcurrentHashMap<>();
     /** Every frame that crossed, as the transport saw it. */
     final List<byte[]> frames = new CopyOnWriteArrayList<>();
+    final Map<String, List<byte[]>> framesBySession = new ConcurrentHashMap<>();
 
     FakeDesktop other(String session, FakeDesktop me) {
       FakeDesktop[] pair = sides.get(session);
@@ -55,10 +56,13 @@ final class FakeDesktop implements AutoCloseable {
   private final Thread reader;
   /** The ICE servers each rendezvous was opened with, as the core handed them over. */
   final Map<String, JsonNode> iceServers = new ConcurrentHashMap<>();
+  final Map<String, Boolean> relayOnly = new ConcurrentHashMap<>();
   private volatile InputStream stream;
   private volatile boolean closed;
   /** While set, the fake drops frames instead of carrying them: a link that broke. */
   volatile boolean broken;
+  /** Silently drops frames from this side of one old path, while replacement paths still work. */
+  volatile String brokenSession;
   /** What the fake says about the path of the channels it opens: through the relay, or not. */
   volatile boolean relayed;
 
@@ -100,6 +104,7 @@ final class FakeDesktop implements AutoCloseable {
     String session = c.path("session").asString("");
     switch (c.path("t").asString("")) {
       case "open" -> {
+        relayOnly.put(session, c.path("relayOnly").asBoolean());
         iceServers.put(session, c.path("iceServers"));
         boolean initiator = "initiator".equals(c.path("role").asString(""));
         air.sides.compute(session, (k, pair) -> {
@@ -125,8 +130,9 @@ final class FakeDesktop implements AutoCloseable {
       case "frame" -> {
         byte[] data = Base64.getDecoder().decode(c.path("data").asString(""));
         air.frames.add(data);
+        air.framesBySession.computeIfAbsent(session, id -> new CopyOnWriteArrayList<>()).add(data);
         FakeDesktop other = air.other(session, this);
-        if (other != null && !broken) {
+        if (other != null && !broken && !session.equals(brokenSession)) {
           other.report(TeamsJson.object().put("t", "frame").put("session", session)
               .put("data", Base64.getEncoder().encodeToString(data)));
         }
@@ -148,6 +154,19 @@ final class FakeDesktop implements AutoCloseable {
     var other = air.other(session, this);
     report(TeamsJson.object().put("t", "open").put("session", session).put("localDtls", fingerprint)
         .put("remoteDtls", other.fingerprint).put("relayed", relay).put("path", relay ? "relay" : "direct"));
+  }
+
+  /** Both transports report that the network path went down. */
+  void disconnect(String session) {
+    FakeDesktop other = air.other(session, this);
+    air.sides.remove(session);
+    ObjectNode closed = TeamsJson.object().put("t", "closed").put("session", session).put("reason", "Network lost");
+    report(closed);
+    if (other != null) other.report(closed);
+  }
+
+  void resume() {
+    report(TeamsJson.object().put("t", "resumed"));
   }
 
   /** Reports one message to this desktop's core, after the ones reported before it. */

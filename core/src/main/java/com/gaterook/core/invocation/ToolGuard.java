@@ -15,11 +15,13 @@ import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -200,6 +202,18 @@ public class ToolGuard implements DisposableBean {
   /** A local SQL connection has one bounded control request in addition to ordinary JDBC calls. */
   <T> T run(String connectionId, String connectionName, int maxConcurrency, Duration timeout, Duration queueWait,
       boolean control, CallContext ctx, ConnectorCall<T> call) throws ConnectorException {
+    return run(connectionId, connectionName, maxConcurrency, timeout, queueWait, control, ctx, null, call);
+  }
+
+  /** A peer call holds one place from connection setup through execution. Waiting for the place uses setup time. */
+  <T> T runWithSetup(String connectionId, String connectionName, int maxConcurrency, Duration setupTimeout,
+      Duration timeout, CallContext ctx, ConnectorCall<Void> setup, ConnectorCall<T> call) throws ConnectorException {
+    return run(connectionId, connectionName, maxConcurrency, timeout, setupTimeout, false, ctx,
+        new Setup(setup, setupTimeout), call);
+  }
+
+  private <T> T run(String connectionId, String connectionName, int maxConcurrency, Duration timeout,
+      Duration queueWait, boolean control, CallContext ctx, Setup setup, ConnectorCall<T> call) throws ConnectorException {
     CircuitBreaker breaker = breakers.computeIfAbsent(connectionId, id -> CircuitBreaker.of(id, breakerConfig));
     long timeoutNanos = Math.max(1, timeout.toMillis()) * 1_000_000L;
     long submitted = System.nanoTime();
@@ -213,9 +227,12 @@ public class ToolGuard implements DisposableBean {
         throw new CancellationException("past the deadline");
       }
       try {
+        if (setup != null) setup.prepare(connectionName, ctx, timeoutNanos);
         T result = call.call();
+        long deadline = setup == null ? submitted + timeoutNanos : setup.deadline();
+        if (setup != null && System.nanoTime() - deadline >= 0) throw timedOut(connectionName, timeout);
         if (settlement.settle()) {
-          if (System.nanoTime() - submitted > timeoutNanos) {
+          if (System.nanoTime() - deadline > 0) {
             breaker.onError(System.nanoTime() - started, TimeUnit.NANOSECONDS, new TimeoutException());
           } else {
             breaker.onSuccess(System.nanoTime() - started, TimeUnit.NANOSECONDS);
@@ -224,7 +241,8 @@ public class ToolGuard implements DisposableBean {
         return result;
       } catch (Throwable t) {
         if (settlement.settle()) {
-          Throwable outcome = System.nanoTime() - submitted > timeoutNanos ? new TimeoutException() : t;
+          long deadline = setup == null ? submitted + timeoutNanos : setup.deadline();
+          Throwable outcome = System.nanoTime() - deadline > 0 ? new TimeoutException() : t;
           breaker.onError(System.nanoTime() - started, TimeUnit.NANOSECONDS, outcome);
         }
         throw t;
@@ -250,8 +268,22 @@ public class ToolGuard implements DisposableBean {
         }
       };
     }
-    Future<T> future = calls.submit(placed);
+    FutureTask<T> future = new FutureTask<>(placed) {
+      @Override protected void done() {
+        // Refusal, failure or cancellation before execution also wakes the caller waiting for setup.
+        if (setup != null) setup.executionStarted.complete(false);
+      }
+    };
+    if (setup != null && ctx != null) {
+      ctx.onCancel(() -> {
+        setup.executionStarted.complete(false);
+        if (settlement.settleUnfinished()) breaker.releasePermission();
+        future.cancel(true);
+      });
+    }
+    calls.execute(future);
     try {
+      if (setup != null) return setup.await(future);
       return future.get(Math.max(1, timeout.toMillis()), TimeUnit.MILLISECONDS);
     } catch (TimeoutException e) {
       if (settlement.settleUnfinished()) {
@@ -261,8 +293,10 @@ public class ToolGuard implements DisposableBean {
       if (ctx != null) {
         ctx.cancel();
       }
-      throw ConnectorException.timeout("No answer from " + connectionName + " within " + seconds(timeout) + ".");
+      if (setup != null && !setup.started()) throw setup.timedOut(connectionName);
+      throw timedOut(connectionName, timeout);
     } catch (InterruptedException e) {
+      if (setup != null) setup.executionStarted.complete(false);
       if (settlement.settleUnfinished()) {
         // Not the resource's fault: its permission goes back without a verdict.
         breaker.releasePermission();
@@ -272,6 +306,10 @@ public class ToolGuard implements DisposableBean {
         ctx.cancel();
       }
       Thread.currentThread().interrupt();
+      if (setup != null && !setup.started()) throw setupCancelled(connectionName);
+      throw new ConnectorException(ConnectorException.Kind.INTERNAL, "The call was cancelled.", e);
+    } catch (CancellationException e) {
+      if (setup != null && !setup.started()) throw setupCancelled(connectionName);
       throw new ConnectorException(ConnectorException.Kind.INTERNAL, "The call was cancelled.", e);
     } catch (ExecutionException e) {
       Throwable cause = e.getCause();
@@ -287,6 +325,65 @@ public class ToolGuard implements DisposableBean {
             + "again later.", null);
       }
       throw new ConnectorException(ConnectorException.Kind.INTERNAL, "Internal error in the connector", cause);
+    }
+  }
+
+  private static ConnectorException timedOut(String name, Duration timeout) {
+    return ConnectorException.timeout("No answer from " + name + " within " + seconds(timeout) + ".");
+  }
+
+  private static ConnectorException setupCancelled(String name) {
+    return ConnectorException.unavailable("The call to " + name + " was cancelled before execution.", null);
+  }
+
+  /** Only the worker can start execution. A caller that gives up wins the same transition and prevents a late start. */
+  private static final class Setup {
+    final ConnectorCall<Void> prepare;
+    final long setupBy;
+    final CompletableFuture<Boolean> executionStarted = new CompletableFuture<>();
+    private long executeBy;
+
+    Setup(ConnectorCall<Void> prepare, Duration timeout) {
+      this.prepare = prepare;
+      this.setupBy = System.nanoTime() + timeout.toNanos();
+    }
+
+    void prepare(String name, CallContext ctx, long executionNanos) throws ConnectorException {
+      if (System.nanoTime() - setupBy >= 0) throw timedOut(name);
+      if (ctx != null && ctx.cancelled()) throw setupCancelled(name);
+      try {
+        prepare.call();
+      } catch (ConnectorException e) {
+        if (e.kind() == ConnectorException.Kind.TIMEOUT) throw timedOut(name);
+        throw e;
+      }
+      long now = System.nanoTime();
+      if (now - setupBy >= 0) throw timedOut(name);
+      executeBy = now + executionNanos;
+      if (Thread.currentThread().isInterrupted() || ctx != null && ctx.cancelled()
+          || !executionStarted.complete(true)) throw setupCancelled(name);
+    }
+
+    boolean started() {
+      return executionStarted.getNow(false);
+    }
+
+    long deadline() {
+      return started() ? executeBy : setupBy;
+    }
+
+    ConnectorException timedOut(String name) {
+      return ConnectorException.unavailable("The connection to " + name + " wasn't ready in time. Nothing ran.", null);
+    }
+
+    <T> T await(Future<T> result) throws ExecutionException, InterruptedException, TimeoutException {
+      try {
+        executionStarted.get(setupBy - System.nanoTime(), TimeUnit.NANOSECONDS);
+      } catch (TimeoutException e) {
+        // A setup that finished just as the wait ended may already have started the execution clock.
+        if (executionStarted.complete(false)) throw e;
+      }
+      return started() ? result.get(executeBy - System.nanoTime(), TimeUnit.NANOSECONDS) : result.get();
     }
   }
 

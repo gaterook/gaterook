@@ -1,9 +1,11 @@
 package com.gaterook.core.connectors;
 
+import com.gaterook.connector.api.ConnectorException;
 import com.gaterook.connector.api.ConnectorManifest;
 import com.gaterook.connector.api.ToolDefinition;
 import com.gaterook.connector.api.ToolDefinition.Mode;
 import com.gaterook.core.platform.CanonicalJson;
+import java.time.Duration;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -23,6 +25,14 @@ public final class PeerEndpoints {
 
   /** The connector type id. */
   public static final String TYPE = "peer-endpoint";
+
+  /** The recipient's time for admission, opening the channel, authenticating the host and verifying its catalog. */
+  public static final Duration SESSION_SETUP_TIMEOUT = Duration.ofSeconds(30);
+
+  /** Implemented by a local connector backed by a received grant and its verified catalog. */
+  public interface SessionSetup {
+    void connectForCall(Duration timeout) throws ConnectorException;
+  }
 
   /**
    * The member of {@link ToolDefinition#declared()} that marks a peer tool and says who approves a call of it that

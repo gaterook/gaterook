@@ -5,14 +5,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.time.Duration;
 import org.junit.jupiter.api.Test;
 
-/**
- * How long a call waits for a session with a teammate's computer to open (docs/teams.md §10): never its whole time,
- * so that what went wrong is said in GateRook's words before the call's deadline ends it with none.
- */
+/** Catalog probes and other peer requests with a single deadline reserve time for their reply. */
 class SessionOpeningTest {
 
   @Test
-  void openingTakesAtMostTwelveSecondsAndLeavesTheCallItsLastSeconds() {
+  void aRequestWithOneDeadlineReservesTimeForTheReply() {
     assertThat(RemoteSessions.openingWait(Duration.ofSeconds(60))).isEqualTo(Duration.ofSeconds(12));
     assertThat(RemoteSessions.openingWait(Duration.ofSeconds(30))).isEqualTo(Duration.ofSeconds(12));
     assertThat(RemoteSessions.openingWait(Duration.ofSeconds(10))).isEqualTo(Duration.ofSeconds(7));
