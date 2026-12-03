@@ -43,8 +43,10 @@ import { GwSearchClearButton } from '../../kit/search';
 import { ToastService } from '../../kit/toast.service';
 import { issueKind, priorityMark, statusTone } from '../tasks/issues.data';
 import { openTrackerPage, problem } from '../tasks/trackers.data';
+import { GwBranchBadge } from './branch-badge';
 import { GwRunComposer } from './run-composer';
 import { fullQueue } from './full-queue';
+import { GwReviewBranchAction, ReviewBranches } from './review-branch-action';
 import { GwReviewTicketActions } from './review-ticket-actions';
 import { ReviewAction, reviewOf } from './run-review';
 import { GwRunChanges } from './run-changes';
@@ -106,9 +108,11 @@ const DIFFS_PER_BATCH = 20;
     GwDialogClose,
     GwSearchClearButton,
     GwClientMark,
+    GwBranchBadge,
     GwRunTimeline,
     GwChatMarkdown,
     GwRunComposer,
+    GwReviewBranchAction,
     GwReviewTicketActions,
     GwRunStart,
     GwRunHandOff,
@@ -172,6 +176,7 @@ export class TaskPage {
   protected readonly issueReadAt = signal<string | null>(null);
   /** The In Jira card's On start row, as the connection's settings for runs say; none for a tracker without statuses. */
   protected readonly onStart = signal<string | null>(null);
+  protected readonly handOffStatus = signal<string | null>(null);
   protected readonly items = signal<readonly RunItem[]>([]);
   protected readonly itemsLoaded = signal(false);
   protected readonly itemsError = signal<{
@@ -198,6 +203,8 @@ export class TaskPage {
   /** The conversation opens on what was said; Everything adds the agent's steps. */
   protected readonly messagesOnly = signal(true);
   protected readonly busy = signal<'interrupt' | 'stop' | 'discard' | 'resume' | 'switch' | null>(null);
+  private readonly publishing = signal<readonly string[]>([]);
+  protected readonly publicationPending = computed(() => this.publishing().includes(this.run()?.id ?? ''));
   protected readonly switchReview = signal<Run | null>(null);
   protected readonly switchAccount = signal('');
   protected readonly includeSummary = signal(true);
@@ -644,10 +651,12 @@ export class TaskPage {
   /** What starting a run does to the ticket, from the connection's settings for runs; the row stays out unread. */
   private async readStart(connection: string | undefined): Promise<void> {
     this.onStart.set(null);
+    this.handOffStatus.set(null);
     if (!connection) return;
     try {
       const s = await this.api.runSettings(connection, false);
       if (connection !== this.connection() || !s.offers.statuses) return;
+      this.handOffStatus.set(s.handOffStatus);
       this.onStart.set(s.startStatus ? `Moves the ticket to ${s.startStatus}` : 'Leaves the status as it is');
     } catch {
       // The In Jira card leaves the row out.
@@ -1087,6 +1096,28 @@ export class TaskPage {
     const id = this.run()?.id;
     if (id) void this.readDiff(id);
     this.diffDialog().open(opener);
+  }
+
+  protected async publishWithAgent(request: ReviewBranches): Promise<void> {
+    const run = this.run();
+    if (!run || this.busy() || this.publicationPending() || this.phase() !== 'review') return;
+    const current = () => !this.destroyRef.destroyed && this.run()?.id === run.id &&
+      (this.run()?.agentGeneration ?? 0) === (run.agentGeneration ?? 0);
+    this.publishing.update(ids => [...ids, run.id]);
+    try {
+      const sent = await this.api.publishWithAgent(run.id, { ...request, agentGeneration: run.agentGeneration ?? 0 });
+      if (!current()) return;
+      this.messageChanged(sent.run);
+      this.arrive('tk-reply');
+      if (sent.warnings.length) this.toasts.show({ tone: 'warning', title: 'Agent request sent', body: sent.warnings.join(' ') });
+    } catch (error) {
+      if (!current()) return;
+      const p = problem(error, 'The agent request wasn’t sent');
+      this.toasts.show({ tone: 'danger', title: p.title, body: p.detail });
+      if (isApiError(error) && error.status === 409) await this.refreshHandOff(run.id);
+    } finally {
+      this.publishing.update(ids => ids.filter(id => id !== run.id));
+    }
   }
 
   protected chooseReviewAction(action: ReviewAction): void {

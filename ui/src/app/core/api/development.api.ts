@@ -682,7 +682,16 @@ export interface HandOffPlan {
     /** The locally known origin default when it offers another target for a new PR. */
     readonly defaultTarget?: string | null;
     readonly suggestedTargets?: readonly string[];
+    readonly targetBranches?: Readonly<Record<string, string>>;
   }[];
+}
+
+export interface AgentPublicationRequest {
+  readonly action: 'merge' | 'pr';
+  readonly headSha: string;
+  readonly treeSha: string;
+  readonly targets: Readonly<Record<string, { readonly branch: string; readonly sha: string }>>;
+  readonly agentGeneration: number;
 }
 
 export interface HandOff {
@@ -901,8 +910,8 @@ export class DevelopmentApi {
     return this.api.get('/api/development/issue/transitions', { connection, key });
   }
 
-  transitionIssue(connection: string, key: string, id: string, fromStatus: string): Promise<IssueTransition> {
-    return this.api.post('/api/development/issue/transitions', { connection, key, id, fromStatus });
+  transitionIssue(connection: string, key: string, id: string, fromStatus: string, toStatus: string): Promise<IssueTransition> {
+    return this.api.post('/api/development/issue/transitions', { connection, key, id, fromStatus, toStatus });
   }
 
   createMeta(connection: string, scope: string): Promise<CreateMeta> {
@@ -1140,6 +1149,10 @@ export class DevelopmentApi {
 
   handOffPlan(id: string): Promise<HandOffPlan> {
     return this.api.get(ApiClient.path`/api/development/runs/${id}/handoff/plan`);
+  }
+
+  publishWithAgent(id: string, request: AgentPublicationRequest): Promise<RunSent> {
+    return this.api.post(ApiClient.path`/api/development/runs/${id}/agent-publication`, request);
   }
 
   handOff(id: string, request: HandOff): Promise<HandedOff> {

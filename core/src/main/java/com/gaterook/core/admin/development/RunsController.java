@@ -241,6 +241,22 @@ class RunsController {
     return runs.document(id, path);
   }
 
+  @PostMapping("/api/development/runs/{id}/agent-publication")
+  RunService.Sent publishWithAgent(@PathVariable String id, @RequestBody JsonNode body) {
+    JsonNode b = StrictBody.object(body, Set.of("action", "agentGeneration", "headSha", "treeSha", "targets"));
+    JsonNode targets = b.get("targets");
+    if (targets == null || !targets.isObject()) {
+      throw ProblemException.unprocessable("Branch selection", "Send target branches by repository ID.", "/targets");
+    }
+    Map<String, RunService.BranchTip> choices = new HashMap<>();
+    for (String repo : targets.propertyNames()) {
+      JsonNode choice = StrictBody.object(targets.get(repo), Set.of("branch", "sha"));
+      choices.put(repo, new RunService.BranchTip(StrictBody.text(choice, "branch"), StrictBody.text(choice, "sha")));
+    }
+    return runs.publishWithAgent(id, StrictBody.text(b, "action"), StrictBody.number(b, "agentGeneration"),
+        StrictBody.text(b, "headSha"), StrictBody.text(b, "treeSha"), choices);
+  }
+
   @GetMapping("/api/development/runs/{id}/handoff/plan")
   RunService.HandOffPlan handOffPlan(@PathVariable String id) {
     return runs.handOffPlan(id);

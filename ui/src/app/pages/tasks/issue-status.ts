@@ -2,7 +2,7 @@ import {
   ChangeDetectionStrategy, Component, DestroyRef, afterRenderEffect, computed, inject,
   input, output, resource, signal, viewChild,
 } from '@angular/core';
-import { DevelopmentApi, Issue } from '../../core/api/development.api';
+import { DevelopmentApi, HandOffMove, Issue } from '../../core/api/development.api';
 import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../../kit/menu';
 import { MenuService } from '../../kit/menu.service';
@@ -13,14 +13,20 @@ import { problem } from './trackers.data';
 @Component({
   selector: 'gw-issue-status',
   imports: [GwIcon, GwMenu, GwMenuTrigger],
+  host: { '[class.review-actions]': 'reviewMove() !== undefined' },
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
+    @let chooseReview = reviewMove() === null;
+    @if (chooseReview) {
+      <span [class]="'gw-badge gw-badge--' + tone()">{{ issue().status }}</span>
+    }
     <div class="gw-menu-host">
-      <button type="button" [class]="'gw-badge gw-badge--' + tone()"
+      <button type="button" #statusButton [class]="chooseReview ? 'gw-btn gw-btn--sm' : 'gw-badge gw-badge--' + tone()"
         aria-haspopup="menu" [gwMenuTrigger]="menu" [attr.aria-disabled]="saving() || null"
-        [attr.aria-busy]="saving() || null" [attr.aria-label]="'Change status for ' + issue().key + ', ' + issue().status"
+        [attr.aria-busy]="saving() || null"
+        [attr.aria-label]="(chooseReview ? 'Choose review status for ' : 'Change status for ') + issue().key + ', ' + issue().status"
         (click)="focusLast = false" (keydown.arrowdown)="focusLast = false" (keydown.arrowup)="focusLast = true">
-        {{ issue().status }}
+        {{ chooseReview ? 'Choose review status' : issue().status }}
         @if (saving()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}
         @else {<svg lucideIcon="chevron-down" class="gw-icon gw-badge__icon" aria-hidden="true"></svg>}
       </button>
@@ -45,10 +51,16 @@ import { problem } from './trackers.data';
         }
       </div>
     </div>
+    @if (reviewMove(); as move) {
+      <button type="button" class="gw-btn gw-btn--sm" [disabled]="saving()" (click)="moveToReview(statusButton)">
+        Move to {{ move.status }}
+      </button>
+    }
     @if (saveError(); as message) {<p class="gw-text-caption gw-fg-danger" role="alert">{{ message }}</p>}
   `,
   styles: `
     :host { display: block; }
+    :host(.review-actions) { display: contents; }
     .gw-menu-host { max-width: 100%; }
     button.gw-badge { cursor: pointer; min-height: var(--gw-size-target-min); white-space: normal; overflow-wrap: anywhere; }
     [role="alert"], .gw-menu__label { white-space: normal; overflow-wrap: anywhere; }
@@ -57,6 +69,8 @@ import { problem } from './trackers.data';
 export class GwIssueStatus {
   readonly issue = input.required<Issue>();
   readonly menuId = input.required<string>();
+  /** A confirmed destination from the Jira workflow, null to choose one, undefined for the regular status menu. */
+  readonly reviewMove = input<HandOffMove | null>();
   /** The page can follow a submitted change across tab switches that remove this row. */
   readonly changed = output<Promise<Issue | null>>();
   private readonly api = inject(DevelopmentApi);
@@ -89,15 +103,23 @@ export class GwIssueStatus {
   }
 
   protected change(id: string): void {
-    if (this.saving() || !this.choices.hasValue() || !this.choices.value().some(move => move.id === id)) return;
-    this.changed.emit(this.save(this.issue(), id));
+    if (this.saving() || !this.choices.hasValue()) return;
+    const move = this.choices.value().find(option => option.id === id);
+    if (move) this.changed.emit(this.save(this.issue(), move.id, move.status));
   }
 
-  private async save(issue: Issue, id: string): Promise<Issue | null> {
+  protected moveToReview(statusButton: HTMLButtonElement): void {
+    const move = this.reviewMove();
+    if (!move?.status || this.saving()) return;
+    statusButton.focus();
+    this.changed.emit(this.save(this.issue(), move.id, move.status));
+  }
+
+  private async save(issue: Issue, id: string, toStatus: string): Promise<Issue | null> {
     this.saving.set(true);
     this.saveError.set('');
     try {
-      const move = await this.api.transitionIssue(issue.connectionId, issue.key, id, issue.status);
+      const move = await this.api.transitionIssue(issue.connectionId, issue.key, id, issue.status, toStatus);
       this.toasts.show({ tone: 'success', title: `${issue.key} moved to ${move.status}` });
       return { ...issue, status: move.status, statusCategory: move.statusCategory };
     } catch (err) {

@@ -11,6 +11,7 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -137,6 +138,25 @@ public final class Worktrees {
 
   /** The local and origin-tracking branches a run can start from, without contacting the remote. */
   public record Branches(List<String> branches, String defaultBranch) {}
+
+  /** Exact tips the person can select for publication. Local branches and symbolic aliases are not destinations. */
+  public Map<String, String> reviewBranches(Path worktree, String runBranch) throws GitException {
+    String prefix = "refs/remotes/origin/";
+    GitRunner.Result refs = git.run(worktree, "--no-replace-objects", "for-each-ref", "--sort=refname",
+        "--format=%(refname) %(objecttype) %(objectname) %(symref)", prefix);
+    if (!refs.ok() || refs.cut()) {
+      throw new GitException("Could not list the target branches for review.");
+    }
+    Map<String, String> branches = new LinkedHashMap<>();
+    for (String line : refs.out().lines().toList()) {
+      String[] fields = line.split(" ", -1);
+      if (fields.length != 4 || !fields[0].startsWith(prefix) || !fields[1].equals("commit")
+          || !fields[3].isEmpty()) continue;
+      String name = fields[0].substring(prefix.length());
+      if (validRunBranch(name) && !name.equals(runBranch)) branches.put(name, fields[2]);
+    }
+    return branches;
+  }
 
   public record PullRequestTargets(String defaultTarget, List<String> suggestedTargets) {
     public static final PullRequestTargets NONE = new PullRequestTargets(null, List.of());

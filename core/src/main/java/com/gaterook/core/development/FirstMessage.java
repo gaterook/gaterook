@@ -32,7 +32,8 @@ final class FirstMessage {
       + "each step in progress when you start it and completed when it is done.";
 
   private static final String WORKTREE_GUIDANCE = "You may work on any branch or a detached HEAD inside the task "
-      + "worktree. GateRook handles the hand-off commit, push and pull request.";
+      + "worktree. GateRook normally handles the hand-off commit, push and pull request. When the person explicitly "
+      + "asks you in the task chat to publish reviewed changes, execute the selected action within the run's permissions.";
 
   private FirstMessage() {}
 

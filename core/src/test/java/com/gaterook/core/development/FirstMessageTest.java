@@ -55,7 +55,8 @@ class FirstMessageTest {
     var message = new AgentSession.Prompt("Check the refunds in the demo.", List.of(), "user-2");
     var turn = FirstMessage.continuation(message);
     assertThat(turn.text()).contains("any branch or a detached HEAD", "the checks you", "```gaterook-review",
-        "\"test\"", "\"demo\"", "\"handoff\"").endsWith(message.text());
+        "\"test\"", "\"demo\"", "\"handoff\"", "execute the selected action within the run's permissions",
+        "unless the person explicitly requests it in the task chat").endsWith(message.text());
     assertThat(turn.itemId()).isEqualTo(message.itemId());
     var command = new AgentSession.Prompt("  /logout", List.of(), "user-3");
     assertThat(FirstMessage.continuation(command)).isSameAs(command);

@@ -363,9 +363,9 @@ public class Trackers {
     return call(connectionId, (tracker, link) -> tracker.statusChoices(link, key).transitions());
   }
 
-  public IssueTransition transition(String connectionId, String key, String id, String fromStatus) {
+  public IssueTransition transition(String connectionId, String key, String id, String fromStatus, String toStatus) {
     if (id == null || id.isBlank() || id.length() > 64 || fromStatus == null || fromStatus.isBlank()
-        || fromStatus.length() > 64) {
+        || fromStatus.length() > 64 || (toStatus != null && (toStatus.isBlank() || toStatus.length() > 64))) {
       throw ProblemException.unprocessable("Invalid transition", "Choose a transition for the current status.", null);
     }
     return call(connectionId, (tracker, link) -> {
@@ -376,6 +376,9 @@ public class Trackers {
       IssueTransition choice = choices.transitions().stream().filter(t -> id.equals(t.id())).findFirst()
           .orElseThrow(() -> ProblemException.conflict("Transition unavailable",
               "The ticket system no longer offers this transition. Choose another status."));
+      if (toStatus != null && !toStatus.equals(choice.status())) {
+        throw ProblemException.conflict("Transition changed", "The destination changed. Choose a status again.");
+      }
       tracker.applyStatus(link, choices.target(), choice);
       issueCache.statusChanged(connectionId, key, choice);
       return choice;
