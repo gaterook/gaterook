@@ -202,6 +202,12 @@ beforeEach(() => {
 });
 afterEach(() => (document.body.innerHTML = ''));
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => { resolve = res; });
+  return { promise, resolve };
+}
+
 async function settle(fixture: ComponentFixture<TasksPage>): Promise<void> {
   for (let i = 0; i < 4; i++) {
     await fixture.whenStable();
@@ -247,6 +253,23 @@ async function render(inputs: Record<string, string> = {}) {
 
 describe('Tasks: before any ticket system', () => {
   beforeEach(() => api['connections'].mockResolvedValue([]));
+
+  it('replaces a connection error with the loading card while trying again', async () => {
+    api['connections'].mockRejectedValueOnce(new Error('Ticket systems unavailable'));
+    const { el, text, click, button, fixture } = await render();
+    expect(text('[role="alert"] .gw-alert__title')).toBe('The ticket systems didn’t load');
+    expect(text('#tk-loading')).toBeNull();
+
+    const connections = deferred<TrackerConnection[]>();
+    api['connections'].mockReturnValueOnce(connections.promise);
+    await click(button('Try again'));
+    expect(text('#tk-loading[role="status"]')).toBe('Loading tickets');
+    expect(el.querySelector('[role="alert"]')).toBeNull();
+    connections.resolve([]);
+    await settle(fixture);
+    expect(text('#tk-loading')).toBeNull();
+    expect(text('#tk-first-t')).toBe('Connect a ticket system to see your issues');
+  });
 
   it('offers the four kinds of ticket system and lists the agents on this computer', async () => {
     const { el, text } = await render();
@@ -301,6 +324,28 @@ describe('Tasks: before any ticket system', () => {
 });
 
 describe('Tasks: issues', () => {
+  it('shows a loading card while discovering ticket systems and until their issues arrive', async () => {
+    const connections = deferred<TrackerConnection[]>();
+    const issues = deferred<IssuePage>();
+    api['connections'].mockReturnValueOnce(connections.promise);
+    api['issues'].mockReturnValueOnce(issues.promise);
+    const { el, fixture, text, rows } = await render();
+    const status = '#tk-loading[role="status"]';
+    expect(text(status)).toBe('Loading tickets');
+    expect(el.querySelector(status + ' .gw-spinner[aria-hidden="true"]')).not.toBeNull();
+    expect(el.querySelector('#tk-first-t')).toBeNull();
+
+    connections.resolve([JIRA]);
+    await settle(fixture);
+    expect(text(status)).toBe('Loading tickets');
+    expect(text('#tk-none')).toBeNull();
+
+    issues.resolve(page([ORD]));
+    await settle(fixture);
+    expect(text('#tk-loading')).toBeNull();
+    expect(rows().map((r) => text('th .gw-mono', r))).toEqual(['ORD-482']);
+  });
+
   it('lists your issues with their status and priority, and opens one in the browser', async () => {
     api['issues'].mockResolvedValue(page([ORD, PAY, DONE]));
     const { el, text, rows, click, href } = await render();
@@ -618,6 +663,7 @@ describe('Tasks: issues', () => {
 
     await type('#tk-q', 'nothing like it');
     expect(el.querySelector('#tk-table')).toBeNull();
+    expect(text('#tk-loading')).toBeNull();
     expect(text('#tk-none .gw-empty__title')).toBe('No issues match these filters');
     expect(text('#tk-none .gw-empty__text')).toBe(
       'Clear the filters, or look in All issues: Mine holds only the open issues assigned to you.',
@@ -629,25 +675,21 @@ describe('Tasks: issues', () => {
   });
 
   it('searches All issues in the ticket system and pages on with its cursor', async () => {
-    api['issues'].mockImplementation((q: { scope: string; q?: string; cursor?: string }) =>
+    api['issues'].mockImplementation((q: { scope: string; q?: string }) =>
       Promise.resolve(
         q.scope === 'mine'
           ? page([ORD, PAY])
           : q.q
             ? page([PAY])
-            : q.cursor
-              ? page([
-                  issue('SUP-1179', 'Customer can’t download the invoice PDF', { assignee: null }),
-                ])
-              : page(
-                  [
-                    ORD,
-                    issue('ORD-477', 'Order export times out for big shops', {
-                      assignee: 'Priya Nair',
-                    }),
-                  ],
-                  'c1',
-                ),
+            : page(
+                [
+                  ORD,
+                  issue('ORD-477', 'Order export times out for big shops', {
+                    assignee: 'Priya Nair',
+                  }),
+                ],
+                'c1',
+              ),
       ),
     );
     const { el, text, rows, scope, type, button, fixture } = await render();
@@ -664,9 +706,15 @@ describe('Tasks: issues', () => {
     expect(text('#tk-issues-t')).toBe('Issues');
     expect(rows().map((r) => text('gw-issue-assignee [role="tooltip"]', r))).toEqual([ORD.assignee, 'Priya Nair']);
 
+    const next = deferred<IssuePage>();
+    api['issues'].mockReturnValueOnce(next.promise);
     button('Load more issues').click();
     await settle(fixture);
     expect(api['issues']).toHaveBeenCalledWith({ connection: 'tc_1', scope: 'all', cursor: 'c1' });
+    expect(button('Load more issues').getAttribute('aria-busy')).toBe('true');
+    expect(text('#tk-loading')).toBeNull();
+    next.resolve(page([issue('SUP-1179', 'Customer can’t download the invoice PDF', { assignee: null })]));
+    await settle(fixture);
     expect(rows().map((r) => text('th .gw-mono', r))).toEqual(['ORD-482', 'ORD-477', 'SUP-1179']);
     expect(text('gw-issue-assignee [role="tooltip"]', rows()[2])).toBe('Unassigned');
     expect(button('Load more issues')).toBeUndefined();
@@ -770,17 +818,36 @@ describe('Tasks: issues', () => {
     const { el, text, button, rows, fixture } = await render();
     expect(text('[role="alert"] .gw-alert__title')).toBe('The issues didn’t load');
     expect(text('[role="alert"] .gw-alert__body')).toBe('acme.atlassian.net timed out.');
+    expect(text('#tk-loading')).toBeNull();
+    const recovered = deferred<IssuePage>();
+    api['issues'].mockReturnValueOnce(recovered.promise);
     button('Try again').click();
     await settle(fixture);
-    expect(api['issues']).toHaveBeenCalledTimes(2);
+    expect(text('#tk-loading[role="status"]')).toBe('Loading tickets');
     expect(el.querySelector('[role="alert"]')).toBeNull();
+    recovered.resolve(page([ORD, PAY]));
+    await settle(fixture);
+    expect(api['issues']).toHaveBeenCalledTimes(2);
+    expect(text('#tk-loading')).toBeNull();
     expect(rows()).toHaveLength(2);
   });
 
   it('Sync now reads the ticket systems again and says what came', async () => {
-    const { button, lastToast, fixture } = await render();
+    const { button, lastToast, fixture, text, rows } = await render();
+    const connections = deferred<TrackerConnection[]>();
+    const issues = deferred<IssuePage>();
+    api['connections'].mockReturnValueOnce(connections.promise);
+    api['issues'].mockReturnValueOnce(issues.promise);
     button('Sync now').click();
     await settle(fixture);
+    expect(text('#tk-loading[role="status"]')).toBe('Loading tickets');
+    connections.resolve([JIRA]);
+    await settle(fixture);
+    expect(text('#tk-loading[role="status"]')).toBe('Loading tickets');
+    expect(rows().map((r) => text('th .gw-mono', r))).toEqual(['ORD-482', 'PAY-311']);
+    issues.resolve(page([ORD, PAY]));
+    await settle(fixture);
+    expect(text('#tk-loading')).toBeNull();
     expect(api['connections']).toHaveBeenCalledTimes(2);
     expect(api['issues']).toHaveBeenCalledTimes(2);
     expect(lastToast()).toMatchObject({
@@ -794,6 +861,7 @@ describe('Tasks: issues', () => {
     api['issues'].mockResolvedValue(page([]));
     const { text } = await render();
     expect(text('#tk-none .gw-empty__title')).toBe('No open issues assigned to you');
+    expect(text('#tk-loading')).toBeNull();
     expect(text('#tk-count')).toBe('0 issues');
   });
 });
