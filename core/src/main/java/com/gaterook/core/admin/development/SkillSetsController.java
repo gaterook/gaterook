@@ -1,5 +1,6 @@
 package com.gaterook.core.admin.development;
 
+import com.gaterook.core.development.GitHubSkillImport;
 import com.gaterook.core.development.TaskSkills;
 import com.gaterook.core.platform.ProblemException;
 import java.util.ArrayList;
@@ -20,10 +21,13 @@ import tools.jackson.databind.JsonNode;
 @RegisterReflectionForBinding({TaskSkills.Skill.class, TaskSkills.SkillSet.class})
 class SkillSetsController {
   static final String PATH = "/api/development/skill-sets";
+  static final String GITHUB = PATH + "/github";
   private final TaskSkills skills;
+  private final GitHubSkillImport github;
 
-  SkillSetsController(TaskSkills skills) {
+  SkillSetsController(TaskSkills skills, GitHubSkillImport github) {
     this.skills = skills;
+    this.github = github;
   }
 
   @GetMapping(PATH)
@@ -44,6 +48,14 @@ class SkillSetsController {
       documents.add(new TaskSkills.File(StrictBody.text(file, "path"), StrictBody.text(file, "content")));
     }
     return ResponseEntity.status(201).body(skills.connect(StrictBody.text(request, "name"), documents));
+  }
+
+  @PostMapping(GITHUB)
+  ResponseEntity<TaskSkills.SkillSet> connectGitHub(@RequestBody JsonNode request) {
+    StrictBody.object(request, Set.of("name", "url"));
+    String name = StrictBody.text(request, "name");
+    skills.checkNewName(name);
+    return ResponseEntity.status(201).body(skills.connect(name, github.read(StrictBody.text(request, "url"))));
   }
 
   @DeleteMapping(PATH + "/{id}")

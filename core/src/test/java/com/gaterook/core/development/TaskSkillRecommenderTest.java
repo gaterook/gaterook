@@ -9,12 +9,14 @@ import com.gaterook.core.platform.Masker;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.databind.json.JsonMapper;
 
 class TaskSkillRecommenderTest {
   private static final String BUG = "/ecc:orch-fix-defect";
@@ -44,6 +46,26 @@ class TaskSkillRecommenderTest {
     assertThat(service.recommend(null, "Investigate options", "", null, null, CATALOG)).isEmpty();
     assertThat(service.recommend(null, "Review authentication", "", null, null, CATALOG)).containsExactly(IMPORTED);
     assertThat(service.recommend("Bug", "A crash", "", null, null, List.of(CATALOG.getLast()))).isEmpty();
+  }
+
+  @Test
+  void everySkillIsAddressableInOneModelRequestAndInTheLocalFallback() throws Exception {
+    var catalog = new ArrayList<>(EccCatalog.load().stream().map(EccCatalog.Entry::skill).toList());
+    var last = new TaskSkills.Skill("/team:redis-tuning", "Team", "Redis tuning", "Diagnose Redis latency with slowlog.");
+    catalog.add(last);
+    var service = service(Duration.ofSeconds(1));
+    var request = JsonMapper.builder().build().readTree(service.prompt("Task", "Investigate slowlog", "", catalog));
+    assertThat(request.get("providers").valueStream().map(n -> n.asString())).containsExactly("ECC", "Team");
+    var rows = request.get("skills");
+    assertThat(rows.size()).isEqualTo(catalog.size());
+    for (int i = 0; i < catalog.size(); i++) {
+      assertThat(rows.get(i).get(0).asInt()).isEqualTo(i);
+      assertThat(rows.get(i).get(2).asString()).isEqualTo(catalog.get(i).name());
+    }
+    assertThat(TaskSkillRecommender.decode("[327,328]", catalog, List.of()))
+        .containsExactly("/ecc:yoruba-localization-testing", last.id());
+    assertThat(service.recommend("Task", "Investigate slowlog", "", null, null, catalog)).containsExactly(last.id());
+    assertThat(service.recommend("Task", "Slowlog", "Redis memory use", null, null, catalog)).contains(last.id());
   }
 
   @Test

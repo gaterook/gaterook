@@ -112,6 +112,25 @@ describe('Start review', () => {
     return { promise, resolve };
   }
 
+  it('selects skills beyond the first page and keeps them when a new search hides them', async () => {
+    const skills = Array.from({ length: 330 }, (_, i) => ({ id: '/ecc:test-' + i, name: 'Test ' + i, description: 'Run checks.', provider: 'ECC' }));
+    const { el, fixture, submit } = await render(preview({ skills }));
+    browse(el);
+    await fixture.whenStable();
+    expect(el.querySelectorAll('input[name=tk-skills]')).toHaveLength(12);
+    const query = el.querySelector<HTMLInputElement>('#tk-skill-search')!;
+    query.value = 'ecc 329';
+    query.dispatchEvent(new Event('input'));
+    await fixture.whenStable();
+    skillBox(el, '/ecc:test-329')!.click();
+    query.value = '';
+    query.dispatchEvent(new Event('input'));
+    await fixture.whenStable();
+    expect(skillBox(el, '/ecc:test-329')).toBeNull();
+    await submit();
+    expect(api.startRun.mock.lastCall?.[0].skills).toEqual(['/ecc:test-329']);
+  });
+
   it('selects the recommended skill, searches the catalog and remembers a manual choice for this issue', async () => {
     api.recommendSkills.mockResolvedValue({ recommended: [bug] });
     const { el, fixture, host, submit } = await render();

@@ -250,11 +250,15 @@ Endpoints keep their own tool modes, policies and approvals in every run mode, B
 
 #### Task skills
 
-Open **Agents → Skill sets** to see the connected sets and their skills. ECC ships with workflows for defect fixes, new features, feature changes, refactoring and MVPs. To connect your own set, choose a folder and name the set. Each skill needs a `SKILL.md` with YAML front matter containing a unique lowercase `name` and a `description`, followed by its Markdown instructions. GateRook imports a local copy of those documents. Use self-contained instructions. Updating a folder on disk takes effect after disconnecting and reconnecting it.
+Open **Agents → Skill sets** to browse the 328 skills bundled from ECC 2.2.3 and any sets you connect. For example, search for `/ecc:python-testing` for pytest, or `/ecc:orch-fix-defect` for the defect workflow. The bundled catalog is available offline.
+
+To connect another set, paste a public GitHub repository link or a link to a folder on a branch, tag or commit. Review the set name and choose **Connect skill set**. You can also select a folder on your computer. Each skill needs a `SKILL.md` with YAML front matter containing a unique lowercase `name` and a `description`, followed by its Markdown instructions. GateRook copies the documents into its local store. A GitHub import reads from one resolved commit and verifies the downloaded files. Disconnect and reconnect the set to pick up changes.
+
+An imported set can contain up to 64 self-contained skill documents, at most 16 KiB each and 512 KiB in total. For a larger repository, use a GitHub link to the folder containing the desired set.
 
 Opening the start form requests recommendations in the background. GateRook uses the project's default agent and account when configured, otherwise the account in the preview. Claude Code uses Haiku. Codex uses a lightweight model listed by the account when its CLI supports isolated text-only requests. The model receives the issue type, masked excerpts of the title and description permitted by the first-message template, and a short description of each connected skill. Other agents, an unavailable model or an eight-second timeout use local matching. Starting before the recommendations arrive reuses the same analysis. Choose **Browse all skills** to add other workflows, or clear the checked boxes to start without one.
 
-The first message includes the selected skill IDs and their instructions alongside the task. The run's `list_skills` and `get_skill` MCP tools give agents with HTTP MCP support read-only access to the current catalog. Disconnecting a set ends future reads of its instructions, including by active runs. Instructions already delivered remain in the conversation. Each request uses the live run's authorization. Access to connect or disconnect sets belongs to the desktop admin API.
+The first message includes the selected skill IDs and their instructions alongside the task. Agents with HTTP MCP support can search the connected catalog with `list_skills` and its optional `query`. To read an instruction document, call `get_skill` with the skill ID. For a bundled skill with separate reference documents, pass one of its listed paths in the optional `reference` argument. Disconnecting a set ends future reads of its instructions, including by active runs. Instructions already delivered remain in the conversation. Each request uses the live run's authorization. Access to connect or disconnect sets belongs to the desktop admin API.
 
 #### Task text
 
@@ -393,6 +397,7 @@ Development has no settings route of its own. At most 3 runs of one account are 
 | `GET /api/development/agents/accounts/{id}/models` | Available model IDs and labels reported by the account’s CLI, with a status message when discovery is unavailable |
 | `POST /api/development/agents/accounts/{id}/sign-in` | Runs the agent's own sign-in for the account: 202 with a `jobId` |
 | `GET` / `POST /api/development/skill-sets`, `DELETE /api/development/skill-sets/{id}` | List sets and skill metadata, import a set from `{name, files: [{path, content}]}`, or disconnect an imported set. Each path is relative to the chosen folder. |
+| `POST /api/development/skill-sets/github` `{name, url}` | Import a public GitHub repository or tree URL. Returns 201 with the connected set and its skill metadata. |
 | `GET /api/development/agents/{agent}/install/plan?method=install\|update` | Downloads and hashes the installer: `{agent, methodId, command, script, source, redirects, sha256, bytes, confirmDigest, explanation, vendorCommand, installsTo, elevation, accepts, osUser}`; nothing runs |
 | `POST /api/development/agents/{agent}/install` `{methodId, confirmDigest}` | Runs the planned installer whose digest is `confirmDigest`: 202 with a `jobId`, or 409 and nothing runs |
 | `GET /api/development/jobs/{id}?after=`, `POST /api/development/jobs/{id}/cancel` | A job's state and its masked output lines after a sequence number; cancel |

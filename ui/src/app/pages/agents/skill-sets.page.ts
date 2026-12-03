@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, ElementRef, inject, resource, signal, viewChild } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, ElementRef, inject, linkedSignal, resource, signal, viewChild } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { isApiError } from '../../core/api/api-error';
 import { DevelopmentApi, SkillSet } from '../../core/api/development.api';
@@ -6,6 +6,7 @@ import { GwDialog, GwDialogClose } from '../../kit/dialog';
 import { GwIcon } from '../../kit/icons';
 import { ToastService } from '../../kit/toast.service';
 import { problem } from '../tasks/trackers.data';
+import { matchingSkills, SKILLS_PER_PAGE } from './skill-search';
 
 @Component({
   selector: 'gw-skill-sets-page',
@@ -18,6 +19,19 @@ export class SkillSetsPage {
   private readonly api = inject(DevelopmentApi);
   private readonly toasts = inject(ToastService);
   protected readonly sets = resource({ loader: () => this.api.skillSets() });
+  protected readonly query = signal('');
+  private readonly limits = linkedSignal({ source: this.query, computation: () => new Map<string, number>() });
+  private readonly disclosures = linkedSignal({ source: this.query, computation: () => new Map<string, boolean>() });
+  protected readonly groups = computed(() => {
+    if (!this.sets.hasValue()) return [];
+    return this.sets.value().map(set => {
+      const matches = matchingSkills(set.skills, this.query());
+      const limit = this.limits().get(set.id) ?? SKILLS_PER_PAGE;
+      return { set, visible: matches.slice(0, limit), count: matches.length };
+    }).filter(group => group.count || !this.query().trim());
+  });
+  protected readonly source = signal<'github' | 'folder'>('github');
+  protected readonly url = signal('');
   protected readonly name = signal('');
   protected readonly files = signal<readonly File[]>([]);
   protected readonly error = signal('');
@@ -25,6 +39,47 @@ export class SkillSetsPage {
   protected readonly removing = signal<SkillSet | null>(null);
   private readonly removeDialog = viewChild.required(GwDialog);
   private readonly listHeading = viewChild<ElementRef<HTMLElement>>('listHeading');
+  private suggestedName = '';
+  protected readonly canConnect = computed(() => !this.busy() && !this.sets.isLoading() && !!this.name().trim()
+    && (this.source() === 'github' ? !!this.url().trim() : this.files().length > 0));
+
+  protected showMore(id: string): void {
+    this.limits.update(limits => new Map(limits).set(id, (limits.get(id) ?? SKILLS_PER_PAGE) + SKILLS_PER_PAGE));
+  }
+
+  protected isExpanded(set: SkillSet): boolean {
+    return this.disclosures().get(set.id) ?? (set.bundled || !!this.query().trim());
+  }
+
+  protected toggleSet(set: SkillSet, open: boolean): void {
+    if (this.isExpanded(set) !== open) this.disclosures.update(values => new Map(values).set(set.id, open));
+  }
+
+  protected changeSource(source: 'github' | 'folder'): void {
+    this.source.set(source);
+    this.error.set('');
+    this.suggestName();
+  }
+
+  protected changeUrl(value: string): void {
+    this.url.set(value);
+    this.error.set('');
+    this.suggestName();
+  }
+
+  private suggestName(): void {
+    let suggestion = this.files()[0]?.webkitRelativePath.split('/')[0] ?? '';
+    if (this.source() === 'github') {
+      suggestion = '';
+      try {
+        const url = new URL(this.url().trim());
+        if (url.origin === 'https://github.com') suggestion = url.pathname.split('/')[2]?.replace(/\.git$/, '') ?? '';
+      } catch { /* A partial URL has no suggested name yet. */ }
+    }
+    const next = Array.from(suggestion.normalize('NFC')).slice(0, 48).join('');
+    if (!this.name().trim() || this.name() === this.suggestedName) this.name.set(next);
+    this.suggestedName = next;
+  }
 
   protected choose(input: HTMLInputElement): void {
     this.files.set([]);
@@ -37,17 +92,19 @@ export class SkillSetsPage {
       this.error.set('Choose up to 64 skill files, each up to 16 KiB and up to 512 KiB in total.');
     } else {
       this.files.set(selected);
-      if (!this.name().trim()) {
-        const folderName = selected[0].webkitRelativePath.split('/')[0].normalize('NFC');
-        this.name.set(Array.from(folderName).slice(0, 48).join(''));
-      }
+      this.suggestName();
     }
     input.value = '';
   }
 
   protected async connect(event: Event): Promise<void> {
     event.preventDefault();
-    if (this.busy() || this.sets.isLoading() || !this.files().length || !this.name().trim()) return;
+    if (!this.canConnect()) return;
+    const url = this.url().trim();
+    if (this.source() === 'github' && !/^https:\/\/github\.com\/[^?#\\\s]+$/i.test(url)) {
+      this.error.set('Enter a public github.com link without credentials, query parameters or a fragment.');
+      return;
+    }
     const name = this.name().trim().normalize('NFC');
     if (Array.from(name).length > 48 || /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(name)) {
       this.error.set('Use a single line of up to 48 characters without control or formatting characters.');
@@ -56,22 +113,30 @@ export class SkillSetsPage {
     this.busy.set(true);
     this.error.set('');
     try {
-      // Only the selected skill documents leave the picker. Paths are relative to the chosen folder.
-      const files = await Promise.all(this.files().map(async file => ({
-        path: file.webkitRelativePath.split('/').slice(1).join('/') || file.name,
-        content: await file.text(),
-      })));
-      const set = await this.api.connectSkillSet(name, files);
+      const set = this.source() === 'github'
+        ? await this.api.connectGithubSkillSet(name, url)
+        : await this.importFolder(name);
       this.name.set('');
       this.files.set([]);
+      this.url.set('');
+      this.suggestedName = '';
       this.sets.reload();
       this.listHeading()?.nativeElement.focus();
       this.toasts.show({ title: `${set.name} connected`, body: 'Its skills are available to task agents.' });
     } catch (err) {
-      this.error.set(isApiError(err) ? err.detail : 'Could not import these skills. Check the files and try again.');
+      this.error.set(isApiError(err) ? err.detail : 'Could not import these skills. Check the source and try again.');
     } finally {
       this.busy.set(false);
     }
+  }
+
+  private async importFolder(name: string): Promise<SkillSet> {
+    // Only the selected skill documents leave the picker. Paths are relative to the chosen folder.
+    const files = await Promise.all(this.files().map(async file => ({
+      path: file.webkitRelativePath.split('/').slice(1).join('/') || file.name,
+      content: await file.text(),
+    })));
+    return this.api.connectSkillSet(name, files);
   }
 
   protected reviewDisconnect(set: SkillSet, opener: HTMLElement): void {
@@ -89,7 +154,7 @@ export class SkillSetsPage {
       this.removeDialog().close();
       this.sets.reload();
       this.listHeading()?.nativeElement.focus();
-      this.toasts.show({ title: `${set.name} disconnected`, body: 'You can connect the folder again at any time.' });
+      this.toasts.show({ title: `${set.name} disconnected`, body: 'You can connect the set again at any time.' });
     } catch (err) {
       const p = problem(err, 'The skill set could not be disconnected');
       this.toasts.show({ tone: 'danger', title: p.title, body: p.detail });

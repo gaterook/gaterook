@@ -354,7 +354,7 @@ class RunsApiIT {
       String previewId = p.get("previewId").asString();
       String recommendations = "/api/development/runs/preview/" + previewId + "/skills";
       assertThat(p.path("skills").valueStream().map(s -> s.path("id").asString())).contains(skill,
-          "/ecc:orch-fix-defect", "/ecc:orch-add-feature");
+          "/ecc:orch-fix-defect", "/ecc:orch-add-feature", "/ecc:python-testing", "/ecc:angular-developer");
       assertThat(api.sendUnsigned(HttpMethod.POST, recommendations, null).status()).isEqualTo(401);
       assertThat(api.expect(200, HttpMethod.POST, recommendations, null).get("recommended"))
           .extracting(JsonNode::asString).containsExactly(skill);
@@ -376,12 +376,23 @@ class RunsApiIT {
           .contains(instructions);
       assertThat(ticketCall(url, bearer, "get_skill", Map.of("id", "/ecc:orch-fix-defect"))
           .at("/structuredContent/instructions").asString()).contains("/ecc:orch-fix-defect");
+      assertThat(ticketCall(url, bearer, "list_skills", Map.of("query", "/ecc:python-testing"))
+          .at("/structuredContent/skills").valueStream().map(s -> s.path("id").asString()))
+          .containsExactly("/ecc:python-testing");
+      assertThat(ticketCall(url, bearer, "get_skill", Map.of("id", "/ecc:angular-developer",
+          "reference", "references/components.md")).at("/structuredContent/instructions").asString()).contains("component");
+      assertThat(ticketCall(url, bearer, "get_skill", Map.of("id", "/ecc:python-testing",
+          "reference", "../angular-developer/references/components.md")).path("isError").asBoolean()).isTrue();
       api.expect(409, HttpMethod.POST, recommendations, null);
 
       // Explicitly clearing recommendations also works with a custom first message.
       String manual = start("say no skills", "plan", ",\"skills\":[]").at("/run/id").asString();
       awaitRun(manual, RunsApiIT::idle, "the run with no skills to start");
       assertThat(items(manual, "user").getFirst().at("/payload/text").asString()).isEqualTo("say no skills");
+      String python = start("Review the test suite", "plan", ",\"skills\":[\"/ecc:python-testing\"]")
+          .at("/run/id").asString();
+      awaitRun(python, RunsApiIT::idle, "the manually selected ECC skill to reach the agent");
+      assertThat(Files.readString(runDir(python).resolve("stdin.jsonl"))).contains("/ecc:python-testing", "pytest");
       JsonNode old = preview();
       api.expect(204, HttpMethod.DELETE, setUrl, null);
       assertThat(ticketCall(url, bearer, "get_skill", Map.of("id", skill)).path("isError").asBoolean()).isTrue();

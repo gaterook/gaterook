@@ -568,7 +568,8 @@ public class RunService {
       boolean projectDefault = project != null && project.defaultAgent() != null;
       String agentId = projectDefault ? project.defaultAgent() : preview.agent();
       String accountId = projectDefault ? project.defaultAccountId() : preview.accountId();
-      var available = skills.snapshot().catalog().stream().filter(preview.skills()::contains).toList();
+      var offered = new HashSet<>(preview.skills());
+      var available = skills.snapshot().catalog().stream().filter(offered::contains).toList();
       AgentCatalog.Launch launch = AgentCatalog.find(agentId).map(agent -> recommendationLaunch(
           agent.id().equals(previewProgram.agent().id()) ? previewProgram : programs.find(agent), accountId)).orElse(null);
       return recommender.recommend(type, includesTitle(currentTemplate) ? title : "",

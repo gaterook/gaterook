@@ -899,6 +899,10 @@ export class DevelopmentApi {
     return this.api.post('/api/development/skill-sets', { name, files });
   }
 
+  connectGithubSkillSet(name: string, url: string): Promise<SkillSet> {
+    return this.api.post('/api/development/skill-sets/github', { name, url });
+  }
+
   disconnectSkillSet(id: string): Promise<void> {
     return this.api.delete(ApiClient.path`/api/development/skill-sets/${id}`);
   }

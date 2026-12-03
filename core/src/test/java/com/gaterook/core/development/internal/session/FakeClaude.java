@@ -68,7 +68,7 @@ public final class FakeClaude {
       var choice = JSON.createArrayNode();
       if (request.at("/issue/title").asString("").contains("Refunds")) {
         for (JsonNode skill : request.path("skills")) {
-          if ("refund-review".equals(skill.path("name").asString())) choice.add(skill.get("index"));
+          if ("refund-review".equals(skill.path(2).asString())) choice.add(skill.get(0));
         }
       }
       OUT.println(choice);

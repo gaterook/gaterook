@@ -20,7 +20,7 @@ class BodyLimitTest {
   void aBodySentInChunksIsRefusedAndAnEmptyOrDeclaredOneIsNot() {
     MockHttpServletRequest chunked = post();
     chunked.addHeader("Transfer-Encoding", "Chunked");
-    assertThat(catchThrowableOfType(ApiRequestException.class, () -> BodyLimit.check(chunked, false)).status())
+    assertThat(catchThrowableOfType(ApiRequestException.class, () -> BodyLimit.check(chunked, BodyLimit.MAX_BODY)).status())
         .isEqualTo(HttpStatus.LENGTH_REQUIRED);
 
     MockHttpServletRequest large = new MockHttpServletRequest("POST", "/api/development/issues") {
@@ -29,16 +29,16 @@ class BodyLimitTest {
         return BodyLimit.MAX_BODY + 1;
       }
     };
-    assertThat(catchThrowableOfType(ApiRequestException.class, () -> BodyLimit.check(large, false)).status())
+    assertThat(catchThrowableOfType(ApiRequestException.class, () -> BodyLimit.check(large, BodyLimit.MAX_BODY)).status())
         .isEqualTo(HttpStatus.CONTENT_TOO_LARGE);
 
     MockHttpServletRequest declared = post();
     declared.setContent("{\"title\":\"Totals overflow\"}".getBytes());
-    assertThatCode(() -> BodyLimit.check(declared, false)).doesNotThrowAnyException();
-    assertThatCode(() -> BodyLimit.check(post(), false)).as("an empty POST").doesNotThrowAnyException();
+    assertThatCode(() -> BodyLimit.check(declared, BodyLimit.MAX_BODY)).doesNotThrowAnyException();
+    assertThatCode(() -> BodyLimit.check(post(), BodyLimit.MAX_BODY)).as("an empty POST").doesNotThrowAnyException();
     MockHttpServletRequest read = new MockHttpServletRequest("GET", "/api/development/issues");
     read.addHeader("Transfer-Encoding", "chunked");
-    assertThatCode(() -> BodyLimit.check(read, false)).doesNotThrowAnyException();
+    assertThatCode(() -> BodyLimit.check(read, BodyLimit.MAX_BODY)).doesNotThrowAnyException();
   }
 
   @Test
@@ -46,7 +46,16 @@ class BodyLimitTest {
     MockHttpServletRequest large = new MockHttpServletRequest("POST", SkillSetsController.PATH) {
       @Override public long getContentLengthLong() { return 2L * 1024 * 1024 + 1; }
     };
-    assertThat(catchThrowableOfType(ApiRequestException.class, () -> BodyLimit.check(large, true)).status())
+    assertThat(catchThrowableOfType(ApiRequestException.class, () -> BodyLimit.check(large, BodyLimit.FILES_BODY)).status())
         .isEqualTo(HttpStatus.CONTENT_TOO_LARGE);
   }
+
+  @Test
+  void aGitHubLinkHasAnEightKiBRequestLimit() {
+    MockHttpServletRequest request = new MockHttpServletRequest("POST", SkillSetsController.GITHUB);
+    request.setContent(new byte[(int) BodyLimit.GITHUB_BODY + 1]);
+    assertThat(catchThrowableOfType(ApiRequestException.class, () -> BodyLimit.check(request, BodyLimit.GITHUB_BODY)).status())
+        .isEqualTo(HttpStatus.CONTENT_TOO_LARGE);
+  }
+
 }

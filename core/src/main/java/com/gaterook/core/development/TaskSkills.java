@@ -4,10 +4,6 @@ import com.gaterook.core.platform.IntegrityAlerts;
 import com.gaterook.core.platform.Masker;
 import com.gaterook.core.platform.ProblemException;
 import com.gaterook.core.platform.SettingStore;
-import java.io.IOException;
-import java.io.InputStream;
-import java.io.UncheckedIOException;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
@@ -15,6 +11,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Supplier;
 import org.springframework.aot.hint.annotation.RegisterReflectionForBinding;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.json.JsonMapper;
@@ -35,25 +32,21 @@ public final class TaskSkills {
     @Override public String toString() { return "Skill file"; }
   }
 
-  private record Workflow(Skill skill, String sharedInstructions, String instructions) {}
+  private record Workflow(Skill skill, Supplier<String> instructions, EccCatalog.Entry bundled) {}
 
-  // Adapted from the ECC 2.2.3 orch family. See the bundled ECC notice for the upstream revision and license.
-  private static final String ECC_PIPELINE = """
-      ECC workflow in GateRook
-      Use the shared pipeline below for the selected operations, respecting the issue scope and current run mode.
-      Perform a phase directly when its named helper is unavailable. The instructions are bundled here.
-      GateRook handles the commit gate, pushes and pull requests in hand-off. Present the diff and verification
-      results there and leave those actions to GateRook.
+  private static final String HOST_GUIDE = """
+      ECC skills run within the current GateRook task and its permissions. Use the workflow for the requested scope.
+      Use available tools or perform phases directly. Examples of helpers, paths, services, commands or scripts
+      describe the upstream environment. The GateRook bundle provides Markdown instructions and references.
+      Read other bundled skills through get_skill using /ecc:<skill-name>. GateRook handles commits, pushes and
+      pull requests in hand-off. Present the diff and verification results there.
+      """;
+  private static final Set<String> ORCHESTRATED = Set.of("orch-add-feature", "orch-build-mvp", "orch-change-feature",
+      "orch-fix-defect", "orch-refine-code");
+  private static final List<Workflow> WORKFLOWS = EccCatalog.load().stream()
+      .map(entry -> new Workflow(entry.skill(), entry::instructions, entry)).toList();
 
-      """ + resource("orch-pipeline");
-
-  private static final List<Workflow> WORKFLOWS = List.of(
-      ecc("orch-fix-defect", "Fix a defect", "Diagnose and correct a bug, crash or regression."),
-      ecc("orch-add-feature", "Add a feature", "Build a new capability and test it end to end."),
-      ecc("orch-change-feature", "Change a feature", "Alter a working feature to match new requirements."),
-      ecc("orch-refine-code", "Refactor code", "Improve the structure of code while preserving its behavior."),
-      ecc("orch-build-mvp", "Build an MVP", "Turn a product or design specification into a working prototype."));
-
+  private static final int MAX_INSTRUCTION_CHARS = 160 * 1024;
   static final String SETTING = "development.skill-sets";
   public static final int MAX_SKILLS = WORKFLOWS.size() + SkillDocuments.MAX_IMPORTED_SKILLS;
   private final SettingStore settings;
@@ -66,20 +59,6 @@ public final class TaskSkills {
     this.masker = masker;
     this.alerts = alerts;
     this.json = json;
-  }
-
-  private static Workflow ecc(String slug, String name, String description) {
-    return new Workflow(new Skill("/ecc:" + slug, "ECC", name, description), ECC_PIPELINE, resource(slug));
-  }
-
-  // Only the built-in definitions above supply resource names.
-  private static String resource(String name) {
-    try (InputStream stream = TaskSkills.class.getResourceAsStream("skills/" + name + ".md")) {
-      if (stream == null) throw new IllegalStateException("Missing bundled ECC skill: " + name);
-      return new String(stream.readAllBytes(), StandardCharsets.UTF_8).strip();
-    } catch (IOException e) {
-      throw new UncheckedIOException(e);
-    }
   }
 
   private record Stored(long version, List<SkillDocuments.Pack> packs) {}
@@ -100,13 +79,22 @@ public final class TaskSkills {
     return new Snapshot(stored().packs(), masker);
   }
 
+  /** Reject an invalid or occupied name before downloading a set. The save checks availability again. */
+  public void checkNewName(String name) {
+    checkName(SkillDocuments.displayName(name, masker), stored());
+  }
+
+  private static void checkName(String name, Stored stored) {
+    if (name.equalsIgnoreCase("ECC") || stored.packs().stream()
+        .anyMatch(existing -> existing.name().equalsIgnoreCase(name))) {
+      throw ProblemException.unprocessable("Skill set name in use", "Choose a different name for the skill set.", "/name");
+    }
+  }
+
   public synchronized SkillSet connect(String name, List<File> files) {
     Stored stored = stored();
     SkillDocuments.Pack pack = SkillDocuments.parse(name, files, masker);
-    if (pack.name().equalsIgnoreCase("ECC") || stored.packs().stream()
-        .anyMatch(existing -> existing.name().equalsIgnoreCase(pack.name()))) {
-      throw ProblemException.unprocessable("Skill set name in use", "Choose a different name for the skill set.", "/name");
-    }
+    checkName(pack.name(), stored);
     List<SkillDocuments.Pack> next = new ArrayList<>(stored.packs());
     next.add(pack);
     SkillDocuments.checkCapacity(next);
@@ -141,7 +129,7 @@ public final class TaskSkills {
         String name = masker.log(pack.name());
         List<Workflow> skills = pack.documents().stream().filter(doc -> doc.slug().equals(masker.log(doc.slug())))
             .map(doc -> new Workflow(new Skill("/" + pack.id() + ":" + doc.slug(), name, doc.slug(),
-                masker.log(doc.description())), "", doc.instructions())).toList();
+                masker.log(doc.description())), doc::instructions, null)).toList();
         groups.add(group(pack.id(), name, false, skills, byId));
       }
       this.sets = List.copyOf(groups);
@@ -179,6 +167,16 @@ public final class TaskSkills {
       return List.copyOf(selected);
     }
 
+    /** Resolve only a declared Markdown reference of an exact connected skill. */
+    public String reference(String id, String reference) {
+      Workflow workflow = id == null ? null : workflows.get(id);
+      if (workflow == null || workflow.bundled() == null || reference == null
+          || !workflow.bundled().references().contains(reference)) {
+        throw ProblemException.unprocessable("Unknown skill reference", "Choose a reference listed by this skill.", "/reference");
+      }
+      return masker.log(workflow.bundled().reference(reference));
+    }
+
     /** Use only the connected instructions even if the agent has no corresponding local plugin. */
     public String prompt(List<String> ids) {
       List<Workflow> selected = validate(ids).stream().map(workflows::get).toList();
@@ -187,14 +185,17 @@ public final class TaskSkills {
       }
       StringBuilder prompt = new StringBuilder("Use the selected task skills for the applicable parts of this issue. "
           + "Follow these instructions within the run's permissions.");
-      selected.stream().map(Workflow::sharedInstructions).filter(guide -> !guide.isEmpty()).distinct()
-          .forEach(guide -> prompt.append("\n\n").append(guide));
-      for (Workflow workflow : selected) {
-        prompt.append("\n\n").append(workflow.skill().id()).append("\n").append(masker.log(workflow.instructions()));
+      if (selected.stream().anyMatch(workflow -> workflow.bundled() != null)) prompt.append("\n\n").append(HOST_GUIDE);
+      if (selected.stream().anyMatch(workflow -> workflow.bundled() != null && ORCHESTRATED.contains(workflow.bundled().slug()))
+          && !ids.contains("/ecc:orch-pipeline")) {
+        prompt.append("\n\n").append(EccCatalog.markdown("ecc/orch-pipeline/SKILL.md"));
       }
-      if (prompt.length() > 64 * 1024) {
-        throw ProblemException.unprocessable("Task skill selection too large",
-            "Select fewer skills to keep the instructions under 65,536 characters.", "/skills");
+      for (Workflow workflow : selected) {
+        prompt.append("\n\n").append(workflow.skill().id()).append("\n").append(masker.log(workflow.instructions().get()));
+        if (prompt.length() > MAX_INSTRUCTION_CHARS) {
+          throw ProblemException.unprocessable("Task skill selection too large",
+              "Select fewer skills to keep the instructions within 163,840 characters.", "/skills");
+        }
       }
       return prompt.toString();
     }

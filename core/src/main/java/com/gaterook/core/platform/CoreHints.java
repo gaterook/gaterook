@@ -23,6 +23,7 @@ public final class CoreHints implements RuntimeHintsRegistrar {
     hints.resources().registerPattern("com/gaterook/core/connectors/plugin-runtimes.json");
     // ECC skill instructions and their license in native distributions.
     hints.resources().registerPattern("com/gaterook/core/development/skills/*");
+    hints.resources().registerPattern("com/gaterook/core/development/skills/ecc/**");
     // The core's policy sections (Masking, Limits, Approvals).
     hints.resources().registerPattern("com/gaterook/core/policy/*.schema.json");
     // GW_DEMO=1: the kit's demo world (admin.demo.DemoSeed); a non-release image needs it at run time.

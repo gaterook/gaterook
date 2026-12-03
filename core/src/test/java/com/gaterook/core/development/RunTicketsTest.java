@@ -48,8 +48,9 @@ class RunTicketsTest {
     when(clock.instant()).thenReturn(start);
     tickets.close(run);
     assertThatThrownBy(() -> current.list(null, null)).isInstanceOf(ProblemException.class);
-    assertThatThrownBy(current::listSkills).isInstanceOf(ProblemException.class);
-    assertThatThrownBy(() -> current.skillInstructions("/ecc:orch-add-feature")).isInstanceOf(ProblemException.class);
+    assertThatThrownBy(() -> current.listSkills("")).isInstanceOf(ProblemException.class);
+    assertThatThrownBy(() -> current.skillInstructions("/ecc:orch-add-feature", null)).isInstanceOf(ProblemException.class);
+    assertThatThrownBy(() -> current.skillInstructions("/ecc:orch-add-feature", "notes.md")).isInstanceOf(ProblemException.class);
     verifyNoInteractions(rows, trackers, skills);
   }
 
@@ -103,7 +104,7 @@ class RunTicketsTest {
     var row = mock(DevelopmentRunEntity.class);
     when(rows.get("run")).thenReturn(row);
     when(rows.verified(row)).thenReturn(false);
-    assertThatThrownBy(access::listSkills).isInstanceOf(ProblemException.class);
+    assertThatThrownBy(() -> access.listSkills("")).isInstanceOf(ProblemException.class);
     assertThatThrownBy(() -> access.get("PAY-1")).isInstanceOf(ProblemException.class);
     assertThatThrownBy(() -> access.comment("PAY-1", "Done", "1")).isInstanceOf(ProblemException.class);
     when(rows.verified(row)).thenReturn(true);
