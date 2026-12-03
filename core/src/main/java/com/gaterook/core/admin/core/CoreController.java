@@ -88,6 +88,10 @@ class CoreController {
       new String[] {"activity", "Activity", "/activity", "audit log calls traces setup changes"},
       new String[] {"insights", "Insights", "/insights", "charts latency usage"},
       new String[] {"teams", "Teams", "/teams", "share team company group people members invite access"},
+      new String[] {"tasks", "Tasks", "/tasks", "issues jira github work development"},
+      new String[] {"agents", "Agents", "/agents", "coding claude codex cursor copilot antigravity development"},
+      new String[] {"trackers", "Trackers", "/tasks/trackers", "jira github issue tracker connect token projects "
+          + "repositories"},
       new String[] {"settings", "Settings", "/settings/general", "preferences port backup audit retention"});
 
   private static final List<String[]> ACTIONS = List.of(
@@ -96,7 +100,8 @@ class CoreController {
       new String[] {"test-all", "Test all connections", "/connections#test-all", "health check"},
       new String[] {"back-up-key", "Back up master key", "/secrets#master-key", "backup export key"},
       new String[] {"back-up-db", "Back up the database now", "/settings/backup", "backup copy database"},
-      new String[] {"connect-client", "Connect a client", "/clients", "claude codex cursor"});
+      new String[] {"connect-client", "Connect a client", "/clients", "claude codex cursor"},
+      new String[] {"new-issue", "New issue", "/tasks?dialog=new-issue", "create task jira github ticket"});
 
   private final Bootstrap bootstrap;
   private final LocalListener listener;

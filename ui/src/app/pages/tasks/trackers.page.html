@@ -1,0 +1,376 @@
+<header class="gw-page-header">
+  <nav class="gw-breadcrumb gw-page-header__breadcrumb" aria-label="Breadcrumb">
+    <ol>
+      <li><a routerLink="/tasks">Tasks</a></li>
+      <li><svg lucideIcon="chevron-right" class="gw-icon"></svg><span aria-current="page">Trackers</span></li>
+    </ol>
+  </nav>
+  <div class="gw-page-header__row">
+    <div class="gw-page-header__heading">
+      <h1 class="gw-page-header__title">Trackers</h1>
+      <p class="gw-page-header__description">The issue trackers Tasks lists issues from: which issues, where their code is, what an agent gets from an issue and what GateRook writes back.</p>
+    </div>
+  </div>
+</header>
+
+@if (loadError(); as e) {
+  <div class="gw-alert gw-alert--danger" role="alert">
+    <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
+    <div class="gw-alert__content">
+      <p class="gw-alert__title">The trackers didn’t load</p>
+      <p class="gw-alert__body">{{ e.detail }}</p>
+      <div class="gw-alert__actions">
+        <button class="gw-btn gw-btn--sm" type="button" (click)="retry()" [attr.aria-busy]="retrying() ? 'true' : null" [attr.aria-disabled]="retrying() ? 'true' : null">@if (retrying()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}Try again</button>
+      </div>
+    </div>
+  </div>
+}
+
+@if (firstRun()) {
+  <section class="gw-card" aria-labelledby="tr-first-t">
+    <div class="gw-card__body gw-stack">
+      <div class="gw-empty">
+        <span class="gw-empty__icon gw-icon-tile--brand"><svg lucideIcon="plug-zap" class="gw-icon"></svg></span>
+        <h2 class="gw-empty__title" id="tr-first-t">Connect a tracker</h2>
+        <p class="gw-empty__text">Tasks lists the issues assigned to you there. GateRook keeps your sign-in or token encrypted on this computer and never gives it to an agent.</p>
+      </div>
+      <ul class="gw-grid gw-grid--2" role="list" aria-label="Trackers you can connect">
+        @for (k of kinds; track k.id) {
+          <li class="gw-card gw-card--interactive gw-status-tile">
+            <span class="gw-icon-tile gw-icon-tile--neutral" aria-hidden="true"><svg [lucideIcon]="k.icon" class="gw-icon"></svg></span>
+            <div class="gw-status-tile__main">
+              <h3 class="gw-status-tile__title gw-text-ui"><button class="gw-card__link" type="button" aria-haspopup="dialog" (click)="openConnect(k.id, $event.currentTarget)">{{ k.title }}</button></h3>
+              <p class="gw-text-caption gw-fg-muted">{{ k.description }}</p>
+            </div>
+            <div class="gw-status-tile__end"><svg lucideIcon="chevron-right" class="gw-icon gw-fg-muted"></svg></div>
+          </li>
+        }
+      </ul>
+    </div>
+  </section>
+} @else if (rows().length) {
+  <section class="gw-section" id="tr-conns" aria-labelledby="tr-conns-t">
+    <header class="gw-section__header">
+      <h2 class="gw-section__title" id="tr-conns-t">Connections <span class="gw-counter"><span class="gw-sr-only">, </span>{{ rows().length }}</span></h2>
+      <p class="gw-section__description">GateRook reads and writes issues as you: signed in with Atlassian or GitHub, or with a token you create in the tracker. Both are encrypted on this computer and never given to an agent.</p>
+      <div class="gw-section__actions">
+        <button class="gw-btn gw-btn--sm" type="button" aria-haspopup="dialog" (click)="openConnect(null, $event.currentTarget)"><svg lucideIcon="plus" class="gw-icon gw-icon--sm"></svg> Connect a tracker</button>
+      </div>
+    </header>
+    @if (store.trackersError(); as err) {
+      <div class="gw-alert gw-alert--warning gw-alert--compact" role="status">
+        <svg lucideIcon="triangle-alert" class="gw-icon gw-alert__icon"></svg>
+        <div class="gw-alert__content">
+          <p class="gw-alert__title">This list may be out of date.</p>
+          <p class="gw-alert__body">{{ errorText(err) }}</p>
+        </div>
+        <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" (click)="retry()" [attr.aria-busy]="retrying() ? 'true' : null" [attr.aria-disabled]="retrying() ? 'true' : null">Try again</button></div>
+      </div>
+    }
+    <div class="gw-table-wrap" role="region" aria-labelledby="tr-conns-cap" tabindex="0">
+      <table class="gw-table">
+        <caption class="gw-sr-only" id="tr-conns-cap">Connected trackers</caption>
+        <thead>
+          <tr>
+            <th scope="col">Tracker</th>
+            <th scope="col" class="gw-table__cell--optional">Access</th>
+            <th scope="col">Status</th>
+            <th scope="col" class="gw-table__cell--actions"><span class="gw-sr-only">Actions</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          @for (r of rows(); track r.c.id) {
+            <tr>
+              <th scope="row">
+                <span class="gw-mono">{{ r.host }}</span>
+                <div class="gw-text-caption gw-fg-muted"><svg [lucideIcon]="r.kind.icon" class="gw-icon gw-icon--xs"></svg> {{ r.kind.name }}</div>
+              </th>
+              <td class="gw-table__cell--optional">
+                <div>{{ r.access }}</div>
+                <div class="gw-text-caption gw-fg-muted"><svg lucideIcon="lock-keyhole" class="gw-icon gw-icon--xs gw-fg-success"></svg> @if (r.c.login) {{{ r.c.login }} · encrypted} @else {Encrypted} · since <time [attr.datetime]="time.iso(r.c.connectedAt)" [attr.title]="time.absolute(r.c.connectedAt)">{{ time.date(r.c.connectedAt, true) }}</time></div>
+              </td>
+              <td>
+                @if (r.c.state === 'changed') {
+                  <span class="gw-status gw-status--warning"><span class="gw-status__dot" aria-hidden="true"></span><span class="gw-status__label">Changed outside GateRook</span></span>
+                } @else if (r.c.state === 'needs-sign-in') {
+                  <span class="gw-status gw-status--warning"><span class="gw-status__dot" aria-hidden="true"></span><span class="gw-status__label">Sign-in needed</span></span>
+                } @else {
+                  <span class="gw-status gw-status--success"><span class="gw-status__dot" aria-hidden="true"></span><span class="gw-status__label">Connected</span></span>
+                }
+              </td>
+              <td class="gw-table__cell--actions">
+                @if (r.oauth) {
+                  <!-- Laid out until the desktop can open a tracker's sign-in page: then it starts signInAgain(r). -->
+                  <button class="gw-btn gw-btn--sm" type="button" (click)="signInAgain(r)" [attr.aria-busy]="starting() === r.c.id ? 'true' : null" [attr.aria-disabled]="starting() === r.c.id ? 'true' : null">@if (starting() === r.c.id) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>} @else {<svg lucideIcon="log-in" class="gw-icon gw-icon--sm"></svg>} Sign in again<span class="gw-sr-only"> to {{ r.host }}</span></button>
+                } @else {
+                  <button class="gw-btn gw-btn--sm" type="button" aria-haspopup="dialog" (click)="openReplace(r, $event.currentTarget)"><svg lucideIcon="key-round" class="gw-icon gw-icon--sm"></svg> Replace token<span class="gw-sr-only"> of {{ r.host }}</span></button>
+                }
+                <button class="gw-btn gw-btn--danger-ghost gw-btn--sm" type="button" aria-haspopup="dialog" (click)="openDisconnect(r, $event.currentTarget)">Disconnect<span class="gw-sr-only"> {{ r.host }}</span></button>
+              </td>
+            </tr>
+          }
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="gw-section" id="tr-settings" aria-labelledby="tr-settings-t">
+    <header class="gw-section__header">
+      <h2 class="gw-section__title" id="tr-settings-t">Settings</h2>
+      <p class="gw-section__description">Each connection has its own. They apply when you save them.</p>
+    </header>
+    <div class="gw-tabs">
+      <div class="gw-tabs__list" role="tablist" aria-label="Settings of each connection" gwTabs [gwTabsSelected]="'tr-tab-' + current()?.c.name" (selectedChange)="onTab($event)">
+        @for (r of rows(); track r.c.id) {
+          <button class="gw-tabs__tab" type="button" role="tab" [id]="'tr-tab-' + r.c.name" [attr.aria-selected]="r === current()" [attr.aria-controls]="'tr-' + r.c.name" [attr.tabindex]="r === current() ? null : -1"><svg [lucideIcon]="r.kind.icon" class="gw-icon"></svg>{{ r.host }}</button>
+        }
+      </div>
+
+      @for (r of rows(); track r.c.id) {
+        <div class="gw-tabs__panel" role="tabpanel" [id]="'tr-' + r.c.name" [attr.aria-labelledby]="'tr-tab-' + r.c.name" tabindex="0" [hidden]="r !== current()">
+          <form gwRunSettings [connectionId]="r.c.id" [host]="r.host" [jira]="r.jira" [oauth]="r.oauth" [active]="r === current()">
+            <fieldset class="gw-form__section">
+              <legend class="gw-form__legend">Issues in Tasks</legend>
+              @if (r.jira) {
+                <p class="gw-form__description">Which issues of {{ r.host }} Tasks lists. GateRook only reads them to list them.</p>
+              } @else {
+                <p class="gw-form__description">Which issues of {{ r.host }} Tasks lists, in the repositories GateRook can read. GateRook only reads them to list them.</p>
+              }
+              <div class="gw-form__rows">
+                <fieldset class="gw-field">
+                  <legend class="gw-field__label">Show</legend>
+                  <div class="gw-stack gw-stack--sm">
+                    <label class="gw-radio"><input class="gw-radio__input" type="radio" [name]="'tr-which-' + r.c.name" value="mine" checked><span class="gw-radio__control" aria-hidden="true"></span><span class="gw-radio__label">{{ r.jira ? filters.jira.choice : filters.github.choice }}</span></label>
+                  </div>
+                </fieldset>
+                @if (r.jira) {
+                  <div class="gw-field">
+                    <label class="gw-field__label" [for]="'tr-jql-' + r.c.name">Filter (JQL)</label>
+                    <textarea class="gw-textarea gw-textarea--code gw-textarea--wrap" [id]="'tr-jql-' + r.c.name" rows="2" spellcheck="false" autocapitalize="off" readonly [attr.aria-describedby]="'tr-jql-' + r.c.name + '-hint'" [value]="filters.jira.query"></textarea>
+                    <p class="gw-field__hint" [id]="'tr-jql-' + r.c.name + '-hint'">The search for the choice above, as Jira runs it.</p>
+                  </div>
+                } @else {
+                  <div class="gw-field">
+                    <label class="gw-field__label" [for]="'tr-query-' + r.c.name">Search</label>
+                    <input class="gw-input gw-input--mono" [id]="'tr-query-' + r.c.name" [value]="filters.github.query" spellcheck="false" autocapitalize="off" autocomplete="off" readonly [attr.aria-describedby]="'tr-query-' + r.c.name + '-hint'">
+                    <p class="gw-field__hint" [id]="'tr-query-' + r.c.name + '-hint'">GitHub's issue search, as GitHub runs it. Pull requests are never listed.</p>
+                  </div>
+                }
+              </div>
+            </fieldset>
+
+            <section class="gw-form__section" [attr.aria-labelledby]="'tr-scopes-' + r.c.name + '-t'">
+              <header class="gw-form__section-header">
+                <h3 class="gw-form__legend" [id]="'tr-scopes-' + r.c.name + '-t'">{{ r.jira ? 'Projects' : 'Repositories' }}</h3>
+                @if (r.jira) {
+                  <p class="gw-form__description">Where each project's code is on this computer, the branch a run starts from and the agent that starts by default.</p>
+                } @else {
+                  <p class="gw-form__description">The repositories GateRook can read, where each one's code is on this computer, the branch a run starts from and the agent that starts by default.</p>
+                }
+              </header>
+              <div class="gw-form__rows">
+                @if (scopeError(r.c.id); as err) {
+                  <div class="gw-alert gw-alert--danger gw-alert--compact" role="alert">
+                    <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
+                    <div class="gw-alert__content">
+                      <p class="gw-alert__title">{{ r.jira ? 'The projects didn’t load' : 'The repositories didn’t load' }}</p>
+                      <p class="gw-alert__body">{{ err.detail }}</p>
+                    </div>
+                    <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" (click)="loadScopes(r.c.id)">Try again</button></div>
+                  </div>
+                } @else {
+                  <div class="gw-table-wrap" role="region" [attr.aria-labelledby]="'tr-scopes-' + r.c.name + '-cap'" tabindex="0">
+                    <table class="gw-table">
+                      <caption class="gw-sr-only" [id]="'tr-scopes-' + r.c.name + '-cap'">{{ r.jira ? 'Jira projects, their folders and default agents' : 'GitHub repositories, their folders and default agents' }}</caption>
+                      <thead><tr><th scope="col">{{ r.jira ? 'Project' : 'Repository' }}</th><th scope="col">Folder</th><th scope="col">Default agent</th><th scope="col" class="gw-table__cell--actions"><span class="gw-sr-only">Actions</span></th></tr></thead>
+                      <tbody [attr.aria-busy]="scopeItems(r.c.id) ? null : 'true'">
+                        @if (scopeItems(r.c.id); as items) {
+                          @for (s of items; track s.key) {
+                            <tr>
+                              @if (r.jira) {
+                                <th scope="row"><span class="gw-mono">{{ s.key }}</span> {{ s.name }}</th>
+                              } @else {
+                                <th scope="row"><span class="gw-mono">{{ s.key }}</span></th>
+                              }
+                              <td>
+                                @if (s.folder) {
+                                  <div class="gw-mono">{{ s.folderDisplay }}</div>
+                                } @else {
+                                  <button class="gw-btn gw-btn--sm" type="button" aria-haspopup="dialog" (click)="openEdit(r, s, $event.currentTarget)"><svg lucideIcon="folder-open" class="gw-icon"></svg> Choose folder<span class="gw-sr-only"> for {{ r.jira ? 'project' : 'repository' }} {{ s.key }}</span></button>
+                                  <div class="gw-text-caption gw-fg-warning"><svg lucideIcon="folder-x" class="gw-icon gw-icon--xs"></svg> No folder yet</div>
+                                }
+                                @if (s.baseBranch) {
+                                  <div class="gw-text-caption gw-fg-muted">Base branch <span class="gw-mono">{{ s.baseBranch }}</span></div>
+                                }
+                              </td>
+                              @if (defaultAgent(s); as agent) {
+                                <td><span [gwClientMark]="s.defaultAgent!" size="sm"></span> {{ agent }}</td>
+                              } @else {
+                                <td class="gw-fg-muted">None</td>
+                              }
+                              <td class="gw-table__cell--actions"><button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" aria-haspopup="dialog" (click)="openEdit(r, s, $event.currentTarget)">Edit<span class="gw-sr-only"> {{ r.jira ? 'project' : 'repository' }} {{ s.key }}</span></button></td>
+                            </tr>
+                          } @empty {
+                            <tr><td colspan="4" class="gw-fg-muted">{{ r.jira ? 'No projects' : 'No repositories' }}</td></tr>
+                          }
+                        } @else {
+                          @for (n of [1, 2]; track n) {
+                            <tr aria-hidden="true"><td colspan="4"><span class="gw-skeleton gw-skeleton--text"></span></td></tr>
+                          }
+                        }
+                      </tbody>
+                    </table>
+                  </div>
+                  @if (r.jira) {
+                    <p class="gw-text-caption gw-fg-muted">An issue of a project without a folder can't start a run. Each run gets its worktree in the folder's <span class="gw-mono">.worktrees</span>.</p>
+                  } @else if (!r.oauth) {
+                    <p class="gw-text-caption gw-fg-muted">To list another repository, give the token access to it on GitHub.</p>
+                  }
+                }
+              </div>
+            </section>
+          </form>
+        </div>
+      }
+    </div>
+  </section>
+}
+
+<gw-tracker-connect [kinds]="store.kinds()" [taken]="names()" [hosts]="hosts()" (connected)="onConnected($event)" (closed)="onConnectClosed()" />
+
+<!-- Replace token: the kind's token again, checked by the core before it replaces the stored one. Focus on the token. -->
+<dialog class="gw-dialog gw-dialog--md" gwDialog gwDialogStatic #replaceDlg="gwDialog" id="tr-replace" aria-labelledby="tr-replace-t" aria-describedby="tr-replace-d" (closed)="newToken.set('')">
+  <form method="dialog" novalidate (submit)="replace($event)">
+    <header class="gw-dialog__header">
+      <span class="gw-icon-tile gw-icon-tile--brand"><svg lucideIcon="key-round" class="gw-icon"></svg></span>
+      <h2 class="gw-dialog__title" id="tr-replace-t">Replace the token of {{ replacing()?.host }}</h2>
+      <p class="gw-dialog__description" id="tr-replace-d">GateRook checks the new one before it replaces it; until then the connection keeps working.</p>
+      <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close" type="button" aria-label="Close" gwDialogClose><svg lucideIcon="x" class="gw-icon"></svg></button>
+    </header>
+    @if (replacing(); as r) {
+      <div class="gw-dialog__body gw-stack">
+        <div class="gw-field">
+          <label class="gw-field__label" for="tr-rp-token">{{ tokenWords[r.kind.id].label }}</label>
+          <div class="gw-secret" data-state="empty">
+            <div class="gw-input-group">
+              <input class="gw-input" id="tr-rp-token" type="password" autocomplete="new-password" autofocus [value]="newToken()" (input)="typeToken($any($event.target).value)"
+                [attr.aria-invalid]="replaceError() ? 'true' : null" [attr.aria-describedby]="replaceError() ? 'tr-replace-error tr-rp-token-hint' : 'tr-rp-token-hint'">
+              <button class="gw-input-group__addon" type="button" aria-label="Show the token while you type it" aria-controls="tr-rp-token" gwReveal><svg lucideIcon="eye" class="gw-icon"></svg><svg lucideIcon="eye-off" class="gw-icon"></svg></button>
+            </div>
+          </div>
+          @if (replaceLink(); as link) {
+            <p class="gw-field__hint" id="tr-rp-token-hint">Create one on <a class="gw-link" [href]="link.url" (click)="openPage($event, link.url)">{{ link.text }}<span class="gw-sr-only"> (opens in your browser)</span></a>{{ replaceHint() }}</p>
+          } @else {
+            <p class="gw-field__hint" id="tr-rp-token-hint">{{ replaceHint() }}</p>
+          }
+        </div>
+        @if (r.kind.id === 'github') {
+          <div class="gw-card gw-card--muted">
+            <div class="gw-card__body gw-stack gw-stack--sm">
+              <p class="gw-text-small gw-text-ui" id="tr-rp-perms-t">Repository permissions it needs</p>
+              <dl class="gw-kv gw-kv--dense" aria-labelledby="tr-rp-perms-t">
+                <div class="gw-kv__row"><dt class="gw-kv__key">Issues</dt><dd class="gw-kv__value">Read and write</dd></div>
+                <div class="gw-kv__row"><dt class="gw-kv__key">Pull requests</dt><dd class="gw-kv__value">Read and write</dd></div>
+                <div class="gw-kv__row"><dt class="gw-kv__key">Metadata</dt><dd class="gw-kv__value">Read, which GitHub adds by itself</dd></div>
+              </dl>
+            </div>
+          </div>
+        }
+        @if (replaceError(); as err) {
+          <div class="gw-alert gw-alert--danger" id="tr-replace-error" role="alert">
+            <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
+            <div class="gw-alert__content">
+              <p class="gw-alert__title">{{ err.title }}</p>
+              <p class="gw-alert__body">{{ err.detail }}</p>
+            </div>
+          </div>
+        }
+      </div>
+    }
+    <footer class="gw-dialog__footer">
+      <button class="gw-btn" type="button" gwDialogClose>Cancel</button>
+      <button class="gw-btn gw-btn--primary" type="submit" [attr.aria-disabled]="newToken().trim() && !replaceBusy() ? null : 'true'" [attr.aria-busy]="replaceBusy() ? 'true' : null">@if (replaceBusy()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span> }Check and replace</button>
+    </footer>
+  </form>
+</dialog>
+
+<!-- Disconnect: deletes the stored sign-in or token and stops reading and writing the tracker. Danger confirmation,
+     Cancel focused. -->
+<dialog class="gw-dialog gw-dialog--sm gw-dialog--danger" gwDialog #disconnectDlg="gwDialog" id="tr-disconnect" aria-labelledby="tr-disconnect-t" aria-describedby="tr-disconnect-d">
+  @if (disconnecting(); as r) {
+    <header class="gw-dialog__header">
+      <span class="gw-icon-tile gw-icon-tile--danger"><svg lucideIcon="unplug" class="gw-icon"></svg></span>
+      <h2 class="gw-dialog__title" id="tr-disconnect-t">Disconnect {{ r.host }}?</h2>
+      @if (r.oauth) {
+        <p class="gw-dialog__description" id="tr-disconnect-d">GateRook deletes its sign-in from this computer and stops reading and writing these issues. To connect again, you sign in again.</p>
+      } @else {
+        <p class="gw-dialog__description" id="tr-disconnect-d">GateRook deletes its token from this computer and stops reading and writing these issues. To connect again, you give it a token again.</p>
+      }
+      <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close" type="button" aria-label="Close" gwDialogClose><svg lucideIcon="x" class="gw-icon"></svg></button>
+    </header>
+    <div class="gw-dialog__body">
+      @if (!r.oauth) {
+        <p class="gw-text-small gw-fg-secondary">The token itself stays valid until you delete it {{ tokenWords[r.kind.id].where }}.</p>
+      } @else if (r.jira) {
+        <p class="gw-text-small gw-fg-secondary">Atlassian keeps listing GateRook among your account's connected apps until you remove it there.</p>
+      } @else {
+        <p class="gw-text-small gw-fg-secondary">GitHub keeps listing GateRook among your authorized OAuth apps until you revoke it there.</p>
+      }
+    </div>
+    <footer class="gw-dialog__footer">
+      <button class="gw-btn" type="button" gwDialogClose autofocus>Cancel</button>
+      <button class="gw-btn gw-btn--danger" type="button" (click)="disconnect()" [attr.aria-disabled]="disconnectBusy() ? 'true' : null" [attr.aria-busy]="disconnectBusy() ? 'true' : null">@if (disconnectBusy()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span> }Disconnect {{ r.host }}</button>
+    </footer>
+  }
+</dialog>
+
+<!-- Edit a project or a repository: the branch runs start from (initial focus) and the default agent. -->
+<dialog class="gw-dialog gw-dialog--md" gwDialog gwDialogStatic #editDlg="gwDialog" id="tr-edit" aria-labelledby="tr-edit-t" (closed)="editFolder.set(null)">
+  <form method="dialog" novalidate (submit)="save($event)">
+    @if (editing(); as ed) {
+      <header class="gw-dialog__header">
+        <h2 class="gw-dialog__title" id="tr-edit-t">@if (ed.row.jira) {Project {{ ed.scope.key }} · {{ ed.scope.name }}} @else {Repository {{ ed.scope.key }}}</h2>
+        <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close" type="button" aria-label="Close" gwDialogClose><svg lucideIcon="x" class="gw-icon"></svg></button>
+      </header>
+      <div class="gw-dialog__body gw-stack">
+        <!-- The folder comes only from the desktop's dialog: the core gets its grant, never a typed path. -->
+        <div class="gw-field">
+          <label class="gw-field__label" for="tr-ed-folder">Folder</label>
+          <div class="gw-input-group">
+            <input class="gw-input gw-input--mono" id="tr-ed-folder" readonly spellcheck="false" autocapitalize="off" autofocus aria-describedby="tr-ed-folder-hint" [value]="editFolder()?.display ?? ed.scope.folderDisplay ?? ''">
+            <button class="gw-input-group__addon" type="button" [attr.aria-label]="'Choose the folder of ' + (ed.row.jira ? 'project ' : '') + ed.scope.key + fileManager" [attr.aria-disabled]="folderPicker ? null : 'true'" aria-describedby="tr-ed-folder-hint" (click)="chooseFolder()"><svg lucideIcon="folder-open" class="gw-icon"></svg></button>
+          </div>
+          <p class="gw-field__hint" id="tr-ed-folder-hint">{{ folderPicker ? 'A git repository on this computer.' : 'A git repository on this computer, chosen in the GateRook desktop app.' }}</p>
+        </div>
+        <div class="gw-field">
+          <label class="gw-field__label" for="tr-ed-base">Base branch</label>
+          <input class="gw-input gw-input--mono" id="tr-ed-base" spellcheck="false" autocapitalize="off" autocomplete="off" aria-describedby="tr-ed-base-hint" [value]="editBranch()" (input)="editBranch.set($any($event.target).value)">
+          <p class="gw-field__hint" id="tr-ed-base-hint">Each run's branch starts from it, and its pull request goes into it.</p>
+        </div>
+        <div class="gw-field">
+          <label class="gw-field__label" for="tr-ed-agent">Agent for new runs</label>
+          <select class="gw-select" id="tr-ed-agent" aria-describedby="tr-ed-agent-hint" (change)="editAgent.set($any($event.target).value)">
+            <option value="" [selected]="editAgent() === ''">None</option>
+            @for (o of agentChoices(); track o.value) {
+              <option [value]="o.value" [selected]="editAgent() === o.value">{{ o.label }}</option>
+            }
+          </select>
+          <p class="gw-field__hint" id="tr-ed-agent-hint">Start agent on an issue of {{ ed.scope.key }} picks this one; you can choose another before it starts.</p>
+        </div>
+        @if (editError(); as err) {
+          <div class="gw-alert gw-alert--danger" role="alert">
+            <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
+            <div class="gw-alert__content">
+              <p class="gw-alert__title">{{ err.title }}</p>
+              <p class="gw-alert__body">{{ err.detail }}</p>
+            </div>
+          </div>
+        }
+      </div>
+      <footer class="gw-dialog__footer">
+        <button class="gw-btn" type="button" gwDialogClose>Cancel</button>
+        <button class="gw-btn gw-btn--primary" type="submit" [attr.aria-disabled]="editBusy() ? 'true' : null" [attr.aria-busy]="editBusy() ? 'true' : null">@if (editBusy()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span> }{{ ed.row.jira ? 'Save project' : 'Save repository' }}</button>
+      </footer>
+    }
+  </form>
+</dialog>

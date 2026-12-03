@@ -59,7 +59,7 @@ export async function teamSignInUrl(core: CoreEndpoint | null, id: unknown, allo
 }
 
 /** What the page shows for a failed call to the core: the core's own words, never an error class or a socket's. */
-function coreProblem(e: unknown, unanswered: string): string {
+export function coreProblem(e: unknown, unanswered: string): string {
   if (e instanceof CoreCallError) return e.status === 0 ? unanswered : e.message;
   return e instanceof Error ? e.message : String(e);
 }

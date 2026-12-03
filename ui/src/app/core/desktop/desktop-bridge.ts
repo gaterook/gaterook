@@ -135,6 +135,18 @@ export interface OverviewPromotion {
   readonly endsAt: string;
 }
 
+/** A path the person chose in the desktop's dialog, granted to the core: the one-time token to send, and the path to show. */
+export interface GrantedPath {
+  readonly token: string;
+  readonly display: string;
+}
+
+/** An app a run's worktree opens in ({@link GwDesktop.listOpenInApps}): the id main takes, and the name to show. */
+export interface OpenInApp {
+  readonly id: string;
+  readonly name: string;
+}
+
 /** What Electron's preload exposes as `window.gwDesktop` (§7.1): no secrets; paths only from explicit selection. */
 export interface GwDesktop {
   readonly multiTeamInvitations?: boolean;
@@ -164,6 +176,15 @@ export interface GwDesktop {
    * (`files: {"/auth/file": token}`) and the chosen path to show. The renderer never reads the file.
    */
   chooseVaultTokenFile?(): Promise<{ readonly token: string; readonly path: string } | null>;
+  /**
+   * Shows the native picker for a Development project's folder and grants it to the core: the one-time token to send
+   * and the chosen path to show. The renderer never reads the folder.
+   */
+  chooseProjectFolder?(): Promise<GrantedPath | null>;
+  /** As {@link chooseProjectFolder}, for up to 20 files an agent may use, granted all or none. */
+  chooseAgentFiles?(): Promise<readonly GrantedPath[] | null>;
+  /** As {@link chooseProjectFolder}, for a folder an agent may use. */
+  chooseAgentFolder?(): Promise<GrantedPath | null>;
   /** Runs the fixed Google ADC sign-in flow in main; no command, token or credential crosses IPC. */
   signInToGoogle(): Promise<void>;
   openMcpb(linkId: string): Promise<void>;
@@ -174,6 +195,28 @@ export interface GwDesktop {
   openMcpSignIn?(id: string): Promise<void>;
   /** Opens a GateRook Teams sign-in at Google or Microsoft; main asks the core for the page by the sign-in's id. */
   openTeamSignIn?(id: string): Promise<void>;
+  /**
+   * Opens a tracker sign-in (Development › Trackers) at Atlassian or GitHub; main asks the core for the page by the
+   * sign-in's id, so the page never sees the address or its state.
+   */
+  openDevelopmentSignIn?(flowId: string): Promise<void>;
+  /**
+   * The apps a run's worktree opens in on this computer: the AI editors found here (Cursor, VS Code, Windsurf, Zed),
+   * then a terminal and the file manager, named as the OS names them (Finder, File Explorer, Files).
+   */
+  listOpenInApps?(): Promise<readonly OpenInApp[]>;
+  /**
+   * Opens run `runId`'s worktree in `app`, an id of {@link listOpenInApps}, while the GateRook window has the focus.
+   * Main asks the core for the folder, so no path crosses IPC.
+   */
+  openWorktree?(runId: string, app: string): Promise<void>;
+  /** Opens the page comparing run `runId`'s changes in the browser; main asks the core for its address. */
+  openCompareUrl?(runId: string): Promise<void>;
+  /**
+   * Opens a link of a tracker connection's site in the browser: an issue on Jira Cloud or Data Center, GitHub or GitHub
+   * Enterprise Server. Main opens it only at the origin the core keeps for that connection.
+   */
+  openTrackerLink?(connectionId: string, url: string): Promise<void>;
   /**
    * Runs a team action that gives someone access or widens it (approving a request, opening access, resuming or
    * loosening a share, sharing more tools, accepting a proxy role). Main asks the core what the action will do, shows
@@ -354,6 +397,9 @@ export class DesktopBridge {
   readonly databasePickerAvailable = typeof this.desktop?.chooseDatabaseFile === 'function';
   readonly repositoryPickerAvailable = typeof this.desktop?.chooseRepository === 'function';
   readonly vaultTokenPickerAvailable = typeof this.desktop?.chooseVaultTokenFile === 'function';
+  readonly projectFolderPickerAvailable = typeof this.desktop?.chooseProjectFolder === 'function';
+  readonly agentFilesPickerAvailable = typeof this.desktop?.chooseAgentFiles === 'function';
+  readonly agentFolderPickerAvailable = typeof this.desktop?.chooseAgentFolder === 'function';
   readonly promotionsAvailable = typeof this.desktop?.getPromotions === 'function' && typeof this.desktop?.openPromotion === 'function';
   readonly aiPromptAvailable = typeof this.desktop?.openAiPrompt === 'function';
   readonly googleSignInAvailable = typeof this.desktop?.signInToGoogle === 'function';
@@ -415,6 +461,21 @@ export class DesktopBridge {
     return this.desktop.chooseVaultTokenFile();
   }
 
+  async chooseProjectFolder(): Promise<GrantedPath | null> {
+    if (!this.desktop?.chooseProjectFolder) throw new Error('Choosing a project folder needs the GateRook desktop app.');
+    return this.desktop.chooseProjectFolder();
+  }
+
+  async chooseAgentFiles(): Promise<readonly GrantedPath[] | null> {
+    if (!this.desktop?.chooseAgentFiles) throw new Error('Choosing files for an agent needs the GateRook desktop app.');
+    return this.desktop.chooseAgentFiles();
+  }
+
+  async chooseAgentFolder(): Promise<GrantedPath | null> {
+    if (!this.desktop?.chooseAgentFolder) throw new Error('Choosing a folder for an agent needs the GateRook desktop app.');
+    return this.desktop.chooseAgentFolder();
+  }
+
   async signInToGoogle(): Promise<void> {
     if (!this.desktop?.signInToGoogle) throw new Error('Google sign-in is available in the desktop app. Run gcloud auth application-default login in a terminal, then test again.');
     await this.desktop.signInToGoogle();
@@ -440,6 +501,50 @@ export class DesktopBridge {
       await this.desktop.openTeamSignIn(id);
     } catch (e) {
       throw new Error(desktopErrorText(e, 'GateRook could not open the sign-in page. Try again.'));
+    }
+  }
+
+  async openDevelopmentSignIn(flowId: string): Promise<void> {
+    if (!this.desktop?.openDevelopmentSignIn) throw new Error('Sign in with Atlassian or GitHub in the GateRook desktop app.');
+    try {
+      await this.desktop.openDevelopmentSignIn(flowId);
+    } catch (e) {
+      throw new Error(desktopErrorText(e, 'GateRook could not open the sign-in page. Try again.'));
+    }
+  }
+
+  /** The apps a run's worktree opens in; none in a browser tab or an older desktop app. */
+  async listOpenInApps(): Promise<readonly OpenInApp[]> {
+    return (await this.desktop?.listOpenInApps?.()) ?? [];
+  }
+
+  async openWorktree(runId: string, app: string): Promise<void> {
+    if (!this.desktop?.openWorktree)
+      throw new Error('Open a run’s worktree from the GateRook desktop app.');
+    try {
+      await this.desktop.openWorktree(runId, app);
+    } catch (e) {
+      throw new Error(desktopErrorText(e, 'GateRook could not open the worktree. Try again.'));
+    }
+  }
+
+  async openCompareUrl(runId: string): Promise<void> {
+    if (!this.desktop?.openCompareUrl)
+      throw new Error('Compare a run’s changes from the GateRook desktop app.');
+    try {
+      await this.desktop.openCompareUrl(runId);
+    } catch (e) {
+      throw new Error(desktopErrorText(e, 'GateRook could not open the comparison. Try again.'));
+    }
+  }
+
+  async openTrackerLink(connectionId: string, url: string): Promise<void> {
+    if (!this.desktop?.openTrackerLink)
+      throw new Error('Open the link from the GateRook desktop app.');
+    try {
+      await this.desktop.openTrackerLink(connectionId, url);
+    } catch (e) {
+      throw new Error(desktopErrorText(e, 'GateRook could not open the link. Try again.'));
     }
   }
 

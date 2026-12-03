@@ -1,0 +1,272 @@
+import { TestBed } from '@angular/core/testing';
+import { ApiClient } from './api-client';
+import { DevelopmentApi, trackerHost } from './development.api';
+
+describe('DevelopmentApi', () => {
+  let http: {
+    get: ReturnType<typeof vi.fn>;
+    post: ReturnType<typeof vi.fn>;
+    put: ReturnType<typeof vi.fn>;
+    patch: ReturnType<typeof vi.fn>;
+    delete: ReturnType<typeof vi.fn>;
+  };
+  let api: DevelopmentApi;
+
+  beforeEach(() => {
+    http = {
+      get: vi.fn().mockResolvedValue([]),
+      post: vi.fn().mockResolvedValue({}),
+      put: vi.fn().mockResolvedValue({}),
+      patch: vi.fn().mockResolvedValue({}),
+      delete: vi.fn().mockResolvedValue(null),
+    };
+    TestBed.configureTestingModule({ providers: [{ provide: ApiClient, useValue: http }] });
+    api = TestBed.inject(DevelopmentApi);
+  });
+
+  it('reads the kinds of tracker, the connections and their projects', async () => {
+    await api.trackers();
+    await api.connections();
+    await api.scopes('tc_1/x');
+    expect(http.get.mock.calls).toEqual([
+      ['/api/development/trackers'],
+      ['/api/development/connections'],
+      ['/api/development/connections/tc_1%2Fx/scopes'],
+    ]);
+  });
+
+  it('connects with the token in the fields, replaces it and disconnects', async () => {
+    await api.connect({
+      kind: 'jira',
+      name: 'acme-atlassian-net',
+      baseUrl: 'https://acme.atlassian.net',
+      fields: { email: 'alex@acme.example', token: 't0k' },
+    });
+    await api.replaceToken('tc_1', 'n3w');
+    await api.disconnect('tc_1');
+    expect(http.post).toHaveBeenCalledWith('/api/development/connections', {
+      kind: 'jira',
+      name: 'acme-atlassian-net',
+      baseUrl: 'https://acme.atlassian.net',
+      fields: { email: 'alex@acme.example', token: 't0k' },
+    });
+    expect(http.put).toHaveBeenCalledWith('/api/development/connections/tc_1/credential', {
+      token: 'n3w',
+    });
+    expect(http.delete).toHaveBeenCalledWith('/api/development/connections/tc_1');
+  });
+
+  it('starts a sign-in in the browser, follows it, chooses a site and cancels it', async () => {
+    await api.startSignIn('jira');
+    await api.signInAgain('tc_1');
+    await api.signInFlow('f/1');
+    await api.chooseSite('f1', 'cloud-2');
+    await api.cancelSignIn('f1');
+    expect(http.post.mock.calls).toEqual([
+      ['/api/development/connections/sign-in', { kind: 'jira' }],
+      ['/api/development/connections/tc_1/sign-in'],
+      ['/api/development/sign-ins/f1/site', { cloudId: 'cloud-2' }],
+    ]);
+    expect(http.get).toHaveBeenCalledWith('/api/development/sign-ins/f%2F1');
+    expect(http.delete).toHaveBeenCalledWith('/api/development/sign-ins/f1');
+  });
+
+  it('saves a project with the version it read', async () => {
+    await api.saveScope('tc_1', {
+      scope: 'PAY',
+      baseBranch: 'main',
+      defaultAgent: 'codex',
+      defaultAccountId: null,
+      version: 3,
+    });
+    expect(http.put).toHaveBeenCalledWith('/api/development/connections/tc_1/scopes', {
+      scope: 'PAY',
+      baseBranch: 'main',
+      defaultAgent: 'codex',
+      defaultAccountId: null,
+      version: 3,
+    });
+  });
+
+  it('lists issues by connection, scope, search and cursor, and creates one', async () => {
+    await api.issues({ scope: 'mine' });
+    await api.issues({ connection: 'tc_1', scope: 'all', q: 'refund', cursor: 'c.1' });
+    await api.createMeta('tc_1', 'PAY');
+    expect(http.get.mock.calls).toEqual([
+      [
+        '/api/development/issues',
+        { connection: undefined, scope: 'mine', q: undefined, cursor: undefined },
+      ],
+      ['/api/development/issues', { connection: 'tc_1', scope: 'all', q: 'refund', cursor: 'c.1' }],
+      ['/api/development/create-meta', { connection: 'tc_1', scope: 'PAY' }],
+    ]);
+    const request = {
+      connection: 'tc_1',
+      scope: 'PAY',
+      type: '10004',
+      summary: 'Refund stays pending',
+      description: 'Text',
+      images: [],
+      fields: { priority: '3' },
+    };
+    await api.createIssue(request);
+    expect(http.post).toHaveBeenCalledWith('/api/development/issues', request);
+  });
+
+  it('reads and scans agents and changes their accounts', async () => {
+    await api.agents();
+    await api.scan();
+    await api.addAccount('claude-code', 'Work');
+    await api.renameAccount('aa_1', 'Personal', 2);
+    await api.removeAccount('aa_1', 3);
+    await api.makeDefault('aa_1');
+    await api.signIn('aa_1');
+    expect(http.get).toHaveBeenCalledWith('/api/development/agents');
+    expect(http.post.mock.calls).toEqual([
+      ['/api/development/agents/scan'],
+      ['/api/development/agents/claude-code/accounts', { name: 'Work' }],
+      ['/api/development/agents/accounts/aa_1/default'],
+      ['/api/development/agents/accounts/aa_1/sign-in'],
+    ]);
+    expect(http.patch).toHaveBeenCalledWith('/api/development/agents/accounts/aa_1', {
+      name: 'Personal',
+      version: 2,
+    });
+    expect(http.delete).toHaveBeenCalledWith('/api/development/agents/accounts/aa_1', undefined, {
+      version: 3,
+    });
+  });
+
+  it('plans an install, confirms it by its digest and follows the job', async () => {
+    await api.installPlan('copilot', 'update');
+    await api.install('copilot', 'update', 'ab'.repeat(32));
+    await api.job('job_1', 12);
+    await api.cancelJob('job_1');
+    expect(http.get.mock.calls).toEqual([
+      ['/api/development/agents/copilot/install/plan', { method: 'update' }],
+      ['/api/development/jobs/job_1', { after: 12 }],
+    ]);
+    expect(http.post.mock.calls).toEqual([
+      [
+        '/api/development/agents/copilot/install',
+        { methodId: 'update', confirmDigest: 'ab'.repeat(32) },
+      ],
+      ['/api/development/jobs/job_1/cancel'],
+    ]);
+  });
+
+  it('previews a run, starts it, and sends Bypass permissions only with its confirmation', async () => {
+    await api.previewRun('tc_1', 'PAY-311');
+    await api.previewRun('tc_1', 'PAY-311', 'codex', 'ac_2');
+    await api.startRun({ previewId: 'pv_1', mode: 'edit', endpoints: ['default'] });
+    await api.startRun({ previewId: 'pv_1', mode: 'bypass', model: 'opus', endpoints: [], images: [] });
+    expect(http.post.mock.calls).toEqual([
+      ['/api/development/runs/preview', { connection: 'tc_1', key: 'PAY-311' }],
+      [
+        '/api/development/runs/preview',
+        { connection: 'tc_1', key: 'PAY-311', agent: 'codex', accountId: 'ac_2' },
+      ],
+      ['/api/development/runs', { previewId: 'pv_1', mode: 'edit', endpoints: ['default'] }],
+      [
+        '/api/development/runs',
+        {
+          previewId: 'pv_1',
+          mode: 'bypass',
+          model: 'opus',
+          endpoints: [],
+          images: [],
+          confirm: 'bypass-permissions',
+        },
+      ],
+    ]);
+  });
+
+  it('reads runs and their items, talks to a run and changes it', async () => {
+    await api.runs();
+    await api.run('run/1');
+    await api.runItems('run_1', 42);
+    expect(http.get.mock.calls).toEqual([
+      ['/api/development/runs'],
+      ['/api/development/runs/run%2F1'],
+      ['/api/development/runs/run_1/items', { after: 42 }],
+    ]);
+
+    await api.sendMessage('run_1', 'Use 3 retries');
+    await api.sendMessage('run_1', 'See the log', ['gr_1', 'gr_2']);
+    await api.answer('run_1', 'it_7', '3 times');
+    await api.decide('run_1', 'it/8', 'allow_once');
+    await api.interruptRun('run_1');
+    await api.stopRun('run_1');
+    await api.resumeRun('run_1');
+    await api.discardRun('run_1', 'gaterook/pay-311');
+    expect(http.post.mock.calls).toEqual([
+      ['/api/development/runs/run_1/messages', { text: 'Use 3 retries' }],
+      [
+        '/api/development/runs/run_1/messages',
+        { text: 'See the log', attachments: [{ token: 'gr_1' }, { token: 'gr_2' }] },
+      ],
+      ['/api/development/runs/run_1/answers', { itemId: 'it_7', text: '3 times' }],
+      ['/api/development/runs/run_1/permissions/it%2F8', { optionId: 'allow_once' }],
+      ['/api/development/runs/run_1/interrupt'],
+      ['/api/development/runs/run_1/stop'],
+      ['/api/development/runs/run_1/resume'],
+      ['/api/development/runs/run_1/discard', { confirm: 'gaterook/pay-311' }],
+    ]);
+
+    await api.configureRun('run_1', { model: 'opus', effort: 'high' });
+    await api.configureRun('run_1', { mode: 'bypass' });
+    expect(http.patch.mock.calls).toEqual([
+      ['/api/development/runs/run_1', { model: 'opus', effort: 'high' }],
+      ['/api/development/runs/run_1', { mode: 'bypass', confirm: 'bypass-permissions' }],
+    ]);
+  });
+
+  it('reads a run’s diff, approvals and hand-off plan, hands it off with the plan’s head and tree, and reads the summary', async () => {
+    await api.runDiff('run_1');
+    await api.runApprovals('run_1');
+    await api.handOffPlan('run_1');
+    await api.summary();
+    await api.handOff('run_1', {
+      headSha: 'abc123',
+      treeSha: 'def456',
+      commitMessage: 'Fix it',
+      pullRequest: true,
+      draft: false,
+      comment: 'Retries the cache reads.',
+    });
+    expect(http.get.mock.calls).toEqual([
+      ['/api/development/runs/run_1/diff'],
+      ['/api/development/runs/run_1/approvals'],
+      ['/api/development/runs/run_1/handoff/plan'],
+      ['/api/development/summary'],
+    ]);
+    expect(http.post).toHaveBeenCalledWith('/api/development/runs/run_1/handoff', {
+      headSha: 'abc123',
+      treeSha: 'def456',
+      commitMessage: 'Fix it',
+      pullRequest: true,
+      draft: false,
+      comment: 'Retries the cache reads.',
+    });
+  });
+
+  it('reads and saves a connection’s settings for runs', async () => {
+    await api.runSettings('tc/1');
+    await api.saveRunSettings('tc_1', { parts: { comments: false }, startStatus: null });
+    expect(http.get).toHaveBeenCalledWith('/api/development/connections/tc%2F1/settings');
+    expect(http.put).toHaveBeenCalledWith('/api/development/connections/tc_1/settings', {
+      parts: { comments: false },
+      startStatus: null,
+    });
+  });
+});
+
+describe('trackerHost', () => {
+  it('names a connection by the host people open it at', () => {
+    expect(trackerHost('https://acme.atlassian.net')).toBe('acme.atlassian.net');
+    expect(trackerHost('https://api.github.com')).toBe('github.com');
+    expect(trackerHost('https://github.acme.example/api/v3')).toBe('github.acme.example');
+    expect(trackerHost('https://jira.acme.internal:8443/jira')).toBe('jira.acme.internal:8443');
+    expect(trackerHost('not a url')).toBe('not a url');
+  });
+});

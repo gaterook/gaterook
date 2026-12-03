@@ -12,6 +12,7 @@ import { ApprovalsStore } from './core/stores/approvals.store';
 import { ConsentStore } from './core/stores/consent.store';
 import { ConnectionImportsStore } from './core/stores/connection-imports.store';
 import { BANNER_REFRESH_MS, CoreStore } from './core/stores/core.store';
+import { DevelopmentStore } from './core/stores/development.store';
 import { SettingsStore } from './core/stores/settings.store';
 import { TeamsStore } from './core/stores/teams.store';
 import { UpdatesStore } from './core/stores/updates.store';
@@ -63,6 +64,14 @@ const NAV: readonly NavGroup[] = [
     label: 'Teamwork',
     links: [
       { label: 'Overview', route: '/teams', icon: 'house' },
+    ],
+  },
+  {
+    id: 'gw-nav-development',
+    label: 'Development',
+    links: [
+      { label: 'Tasks', route: '/tasks', icon: 'list-todo' },
+      { label: 'Agents', route: '/agents', icon: 'bot' },
     ],
   },
   {
@@ -160,6 +169,7 @@ export class App {
   protected readonly history = inject(NavigationHistory);
   protected readonly updates = inject(UpdatesStore);
   protected readonly teams = inject(TeamsStore);
+  private readonly development = inject(DevelopmentStore);
 
   protected readonly nav = NAV;
   protected readonly importTasks = computed(() => this.imports.tasks().map(task => {
@@ -234,10 +244,11 @@ export class App {
 
   protected readonly pending = this.approvals.pendingCount;
 
-  /** What waits for the person behind a nav link: approvals, and decisions about teammates on Teams. */
+  /** What waits for the person behind a nav link: approvals, decisions about teammates on Teams, agents' runs. */
   protected waiting(route: string): number {
     if (route === '/approvals') return this.pending();
     if (route === '/teams') return this.teams.waiting();
+    if (route === '/tasks') return this.development.attention() ?? 0;
     return 0;
   }
 
@@ -267,6 +278,7 @@ export class App {
         this.approvals.start();
         this.consents.start();
         this.noticeToasts.start();
+        this.development.followRuns();
         if (again) this.reload();
         else void this.settings.load();
       });
@@ -326,6 +338,7 @@ export class App {
     void this.approvals.refresh();
     void this.consents.refresh();
     void this.settings.load();
+    void this.development.refreshSummary();
   }
 
   /**

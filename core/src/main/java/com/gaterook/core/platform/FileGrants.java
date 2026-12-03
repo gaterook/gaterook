@@ -26,17 +26,32 @@ public final class FileGrants {
   /** What a granted path may be used for. */
   public enum Purpose {
     MASTER_KEY_BACKUP(true), MASTER_KEY_RESTORE(false), DB_BACKUP(true), AUDIT_EXPORT(true), PLUGIN(false),
-    OPENAPI(false), VAULT_TOKEN(false);
+    OPENAPI(false), VAULT_TOKEN(false),
+    /** The folder of a project's code (Development). */
+    PROJECT_FOLDER(false, true),
+    /** A folder or a file a person gives a coding agent to read. */
+    AGENT_FOLDER(false, true), AGENT_FILE(false);
 
     private final boolean save;
+    private final boolean directory;
 
     Purpose(boolean save) {
+      this(save, false);
+    }
+
+    Purpose(boolean save, boolean directory) {
       this.save = save;
+      this.directory = directory;
     }
 
     /** A file to write ({@code saveToken}) rather than one to read ({@code openToken}). */
     public boolean save() {
       return save;
+    }
+
+    /** An existing folder rather than a file. */
+    public boolean directory() {
+      return directory;
     }
 
     /** {@code master-key-backup} → {@link #MASTER_KEY_BACKUP}. */
@@ -59,7 +74,8 @@ public final class FileGrants {
    * Registers a path chosen by the person.
    *
    * @throws IllegalArgumentException when the path isn't absolute, a file to open doesn't exist or isn't a regular
-   *                                  file, or a file to save has no existing parent folder
+   *                                  file, a folder isn't an existing folder, or a file to save has no existing parent
+   *                                  folder
    */
   public String grant(Path path, Purpose purpose) {
     Objects.requireNonNull(purpose, "purpose");
@@ -74,6 +90,10 @@ public final class FileGrants {
       }
       if (Files.isDirectory(normalized)) {
         throw new IllegalArgumentException(normalized + " is a folder");
+      }
+    } else if (purpose.directory()) {
+      if (!Files.isDirectory(normalized)) {
+        throw new IllegalArgumentException(normalized + " is not a folder");
       }
     } else if (!Files.isRegularFile(normalized)) {
       throw new IllegalArgumentException(normalized + " is not a file");

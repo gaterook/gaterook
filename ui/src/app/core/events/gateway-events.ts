@@ -111,6 +111,14 @@ export interface GatewayEvents {
   /** What this computer received from teammates changed: an approval was taken, a share ended, a session opened. */
   'team.received': Record<string, never>;
   'clients.drift': { readonly client: string; readonly [key: string]: unknown };
+  /** A tracker connection changed (connected, token replaced, disconnected): read the connections again. */
+  'development.trackers': { readonly changed: boolean; readonly connectionId?: string };
+  /** Agents or their accounts changed (a scan, an install, a sign-in); never what changed. */
+  'development.agents': { readonly changed: boolean };
+  /** A tracker sign-in in the browser moved on: read the flow again. */
+  'development.sign-in': { readonly flowId: string; readonly state: string };
+  /** A run changed (at most every 250 ms): its state, what it waits for and its latest item; read `items?after=`. */
+  'development.run': { readonly runId: string; readonly state: string; readonly waiting: string | null; readonly seq: number };
 }
 
 export type GatewayEventType = keyof GatewayEvents;

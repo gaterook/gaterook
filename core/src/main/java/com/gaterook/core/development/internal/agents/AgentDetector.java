@@ -1,0 +1,206 @@
+package com.gaterook.core.development.internal.agents;
+
+import com.gaterook.connectors.support.LocalPrograms;
+import com.gaterook.core.development.internal.process.AgentProcess;
+import com.gaterook.core.development.internal.process.AgentProcessLauncher;
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * Finds an agent's program the way a terminal would ({@link LocalPrograms}) and asks it {@code --version}, 5 s at most,
+ * in the same environment a run gets. The answer is one of four states: ready, too old for what GateRook runs, missing,
+ * or unknown (found, but it didn't answer with a version).
+ */
+public final class AgentDetector {
+
+  /** What was found. {@link #id()} is what the API says. */
+  public enum State {
+    READY("ready"), TOO_OLD("tooOld"), MISSING("missing"), UNKNOWN("unknown");
+
+    private final String id;
+
+    State(String id) {
+      this.id = id;
+    }
+
+    public String id() {
+      return id;
+    }
+  }
+
+  /** The result for one agent; {@code program} and {@code version} are {@code null} when not known. */
+  public record Detection(AgentSpec agent, State state, Path program, String version) {}
+
+  /** Finds a program by name; tests look in a folder of their own. */
+  @FunctionalInterface
+  public interface Finder {
+    Optional<Path> find(String name);
+  }
+
+  static final Duration TIMEOUT = Duration.ofSeconds(5);
+  /** A version line is short: the rest of the output is read and thrown away. */
+  private static final int HEAD = 4096;
+  private static final Pattern VERSION = Pattern.compile("(?<![\\d.])(\\d{1,9}(?:\\.\\d{1,9})+)(?![\\d])");
+
+  private final Finder finder;
+  private final AgentProcessLauncher launcher;
+  private final Path workDir;
+  private final Duration timeout;
+
+  public AgentDetector(Finder finder, AgentProcessLauncher launcher, Path workDir, Duration timeout) {
+    this.finder = finder;
+    this.launcher = launcher;
+    this.workDir = workDir;
+    this.timeout = timeout;
+  }
+
+  /** The detector of this computer: the core's {@code PATH}, the folders installers use, then the login shell's. */
+  public static AgentDetector forThisComputer(AgentProcessLauncher launcher, Path workDir) {
+    List<Path> usual = usualDirs(windows(), System.getenv(), Path.of(System.getProperty("user.home")));
+    return new AgentDetector(name -> LocalPrograms.find(name, usual), launcher, workDir, TIMEOUT);
+  }
+
+  /** A detector that looks only in {@code folder}: the fake agents of a development core's tests. */
+  public static AgentDetector inFolder(Path folder, AgentProcessLauncher launcher, Path workDir) {
+    return new AgentDetector(name -> Optional.of(folder.resolve(name)).filter(Files::isExecutable), launcher, workDir,
+        TIMEOUT);
+  }
+
+  public Detection detect(AgentSpec agent) {
+    for (String name : agent.programs()) {
+      Optional<Path> program = finder.find(name);
+      if (program.isPresent()) {
+        return probe(agent, program.get());
+      }
+    }
+    return new Detection(agent, State.MISSING, null, null);
+  }
+
+  private Detection probe(AgentSpec agent, Path program) {
+    // Found but it doesn't start, end or answer 0: unknown.
+    Answer answer = ask(launcher, program, List.of("--version"), workDir, Map.of(), timeout, HEAD);
+    String version = answer != null && answer.exit() == 0 ? version(answer.text()) : null;
+    if (version == null) {
+      return new Detection(agent, State.UNKNOWN, program, null);
+    }
+    boolean old = agent.minimum() != null && compare(version, agent.minimum()) < 0;
+    return new Detection(agent, old ? State.TOO_OLD : State.READY, program, version);
+  }
+
+  /** What a program answered: its exit code and the start of what it printed, stdout and stderr together. */
+  record Answer(int exit, String text) {}
+
+  /**
+   * Runs {@code program args} with no stdin and the launcher's minimal environment plus {@code env}, for
+   * {@code timeout} at most. The first {@code limit} characters it prints are kept, the rest is read and thrown away.
+   * {@code null} when it can't start or doesn't end in time (then it is stopped with its children).
+   */
+  static Answer ask(AgentProcessLauncher launcher, Path program, List<String> args, Path workDir,
+      Map<String, String> env, Duration timeout, int limit) {
+    AgentProcess process;
+    try {
+      process = launcher.start(program, args, workDir, env);
+    } catch (IOException e) {
+      return null;
+    }
+    CompletableFuture<String> head = CompletableFuture.supplyAsync(() -> head(process.output(), limit),
+        task -> Thread.ofVirtual().start(task));
+    try {
+      Optional<Integer> exit = process.waitFor(timeout);
+      if (exit.isEmpty()) {
+        process.stop();
+        return null;
+      }
+      return new Answer(exit.get(), head.get(2, TimeUnit.SECONDS));
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      process.stop();
+      return null;
+    } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException e) {
+      process.stop();
+      return null;
+    }
+  }
+
+  private static String head(BufferedReader out, int limit) {
+    StringBuilder text = new StringBuilder();
+    char[] buffer = new char[1024];
+    try {
+      int n;
+      while ((n = out.read(buffer)) != -1) {
+        if (text.length() < limit) {
+          text.append(buffer, 0, Math.min(n, limit - text.length()));
+        }
+      }
+    } catch (IOException e) {
+      // What was read counts.
+    }
+    return text.toString();
+  }
+
+  /** The first dotted number in {@code text} ({@code 0.162.1} in {@code codex-cli 0.162.1}), or {@code null}. */
+  static String version(String text) {
+    if (text == null) {
+      return null;
+    }
+    Matcher m = VERSION.matcher(text);
+    return m.find() ? m.group(1) : null;
+  }
+
+  /** Numbers compared segment by segment, a missing segment counting as 0. */
+  static int compare(String a, String b) {
+    String[] x = a.split("\\.");
+    String[] y = b.split("\\.");
+    for (int i = 0; i < Math.max(x.length, y.length); i++) {
+      long p = i < x.length ? Long.parseLong(x[i]) : 0;
+      long q = i < y.length ? Long.parseLong(y[i]) : 0;
+      if (p != q) {
+        return Long.compare(p, q);
+      }
+    }
+    return 0;
+  }
+
+  /**
+   * Where the vendors' installers put a program, searched after the {@code PATH}: a desktop app doesn't inherit the
+   * shell's. On Windows the login shell isn't asked, so these are all there is besides the core's own {@code PATH}.
+   */
+  static List<Path> usualDirs(boolean windows, Map<String, String> env, Path userHome) {
+    List<Path> dirs = new ArrayList<>();
+    Path profile = windows && env.get("USERPROFILE") != null ? Path.of(env.get("USERPROFILE")) : userHome;
+    dirs.add(profile.resolve(".local").resolve("bin"));
+    dirs.add(profile.resolve(".claude").resolve("local"));
+    if (windows) {
+      String local = env.get("LOCALAPPDATA");
+      if (local != null && !local.isBlank()) {
+        dirs.add(Path.of(local).resolve("Programs").resolve("OpenAI").resolve("Codex").resolve("bin"));
+        dirs.add(Path.of(local).resolve("agy").resolve("bin"));
+        dirs.add(Path.of(local).resolve("cursor-agent"));
+      }
+      String roaming = env.get("APPDATA");
+      if (roaming != null && !roaming.isBlank()) {
+        dirs.add(Path.of(roaming).resolve("npm"));
+      }
+    } else {
+      dirs.add(Path.of("/opt/homebrew/bin"));
+      dirs.add(Path.of("/usr/local/bin"));
+    }
+    return List.copyOf(dirs);
+  }
+
+  private static boolean windows() {
+    return System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("windows");
+  }
+}

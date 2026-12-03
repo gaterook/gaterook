@@ -1,0 +1,74 @@
+package com.gaterook.core.admin.development;
+
+import com.gaterook.core.admin.ApiRequestException;
+import com.gaterook.core.development.CreateMeta;
+import com.gaterook.core.development.Issue;
+import com.gaterook.core.development.IssuePage;
+import com.gaterook.core.development.IssueRef;
+import com.gaterook.core.development.Trackers;
+import java.util.List;
+import org.springframework.aot.hint.annotation.RegisterReflectionForBinding;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+import tools.jackson.databind.JsonNode;
+
+/**
+ * The issues of the connected trackers. Keys, search text and cursors come from the renderer and are checked by the
+ * tracker that uses them; a key is a query parameter, never a path segment.
+ */
+@RestController
+@RegisterReflectionForBinding({IssuePage.class, Issue.class, IssueRef.class, CreateMeta.class,
+    CreateMeta.FieldMeta.class, CreateMeta.IssueType.class, CreateMeta.Option.class, Trackers.Created.class,
+    Trackers.ImageInput.class, IssuesController.Create.class})
+class IssuesController {
+
+  /** The pictures are base64 in the JSON: at most 5, 5 MiB each, 15 MiB in all (checked by {@link Trackers}). */
+  record Create(String connection, String scope, String type, String summary, String description,
+      List<Trackers.ImageInput> images, JsonNode fields) {}
+
+  private final Trackers trackers;
+
+  IssuesController(Trackers trackers) {
+    this.trackers = trackers;
+  }
+
+  /**
+   * {@code connection} empty: every connection, merged by time of change. {@code scope}: {@code mine}, {@code all} or
+   * {@code unassigned} (open issues nobody is assigned to, matching {@code q}).
+   */
+  @GetMapping("/api/development/issues")
+  IssuePage issues(@RequestParam(name = "connection", required = false) String connection,
+      @RequestParam(name = "scope", defaultValue = "mine") String scope,
+      @RequestParam(name = "q", required = false) String q,
+      @RequestParam(name = "cursor", required = false) String cursor) {
+    Trackers.IssueList list = switch (scope) {
+      case "mine" -> Trackers.IssueList.MINE;
+      case "all" -> Trackers.IssueList.ALL;
+      case "unassigned" -> Trackers.IssueList.UNASSIGNED;
+      default -> throw ApiRequestException.unprocessable("Unknown list", "Choose mine, all or unassigned.", "/scope");
+    };
+    return trackers.issues(connection, list, q, cursor);
+  }
+
+  @GetMapping("/api/development/issue")
+  Issue issue(@RequestParam("connection") String connection, @RequestParam("key") String key) {
+    return trackers.issue(connection, key);
+  }
+
+  @GetMapping("/api/development/create-meta")
+  CreateMeta createMeta(@RequestParam("connection") String connection, @RequestParam("scope") String scope) {
+    return trackers.createMeta(connection, scope);
+  }
+
+  @PostMapping("/api/development/issues")
+  ResponseEntity<Trackers.Created> create(@RequestBody Create request) {
+    Trackers.Created made = trackers.create(request.connection(), request.scope(), request.type(), request.summary(),
+        request.description(), request.images(), request.fields());
+    return ResponseEntity.status(HttpStatus.CREATED).body(made);
+  }
+}

@@ -102,7 +102,8 @@ class MasterKeyController {
     SecretService.Protection protection = secrets.protection();
     Map<String, List<String>> owners = new LinkedHashMap<>();
     Map<String, Integer> counts = new LinkedHashMap<>();
-    for (String kind : List.of("connection", "mcp-server", "store", "notification", "tunnel", "audit-export")) {
+    for (String kind : List.of("connection", "mcp-server", "store", "notification", "tunnel", "audit-export",
+        "tracker")) {
       owners.put(kind, new ArrayList<>());
       counts.put(kind, 0);
     }
@@ -139,6 +140,7 @@ class MasterKeyController {
       case NOTIFICATION -> "notification";
       case TUNNEL -> "tunnel";
       case AUDIT_EXPORT -> "audit-export";
+      case TRACKER -> "tracker";
     };
   }
 

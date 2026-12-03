@@ -1,0 +1,126 @@
+<ng-content />
+
+@if (loadError(); as err) {
+  <div class="gw-alert gw-alert--danger gw-alert--compact" role="alert">
+    <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
+    <div class="gw-alert__content">
+      <p class="gw-alert__title">{{ err.title }}</p>
+      <p class="gw-alert__body">{{ err.detail }}</p>
+    </div>
+    <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" (click)="load()">Try again</button></div>
+  </div>
+}
+
+@if (saved(); as s) {
+  @let tracker = jira() ? 'Jira' : 'GitHub';
+  <section class="gw-form__section" [id]="uid + '-prompt'" [attr.aria-labelledby]="uid + '-prompt-t'">
+    <header class="gw-form__section-header">
+      <h3 class="gw-form__legend" [id]="uid + '-prompt-t'">What agents get</h3>
+      <p class="gw-form__description">The parts of an issue an agent gets, and the first message they make. You see it and can change it before each run starts.</p>
+    </header>
+    <div class="gw-form__rows">
+      <fieldset class="gw-field" [attr.aria-describedby]="jira() ? null : uid + '-images-note'">
+        <legend class="gw-field__label">From the issue</legend>
+        <div class="gw-stack gw-stack--sm">
+          <label class="gw-checkbox"><input class="gw-checkbox__input" type="checkbox" checked disabled><span class="gw-checkbox__control" aria-hidden="true"></span><span class="gw-checkbox__label">{{ jira() ? 'Summary and description, always' : 'Title and description, always' }}</span></label>
+          @for (part of parts(); track part.id) {
+            @if (part.id === 'images') {
+              <div class="gw-checkbox">
+                <input class="gw-checkbox__input" type="checkbox" [id]="uid + '-images'" [checked]="part.on" [attr.aria-describedby]="uid + '-images-hint'" (change)="togglePart(part.id, $any($event.target).checked)">
+                <span class="gw-checkbox__control" aria-hidden="true"></span>
+                <label class="gw-checkbox__label" [for]="uid + '-images'">{{ part.label }}</label>
+                <p class="gw-checkbox__hint" [id]="uid + '-images-hint'">GateRook can't mask a secret inside an image, so the start review shows each one and you can leave them out.</p>
+              </div>
+            } @else {
+              <label class="gw-checkbox"><input class="gw-checkbox__input" type="checkbox" [checked]="part.on" (change)="togglePart(part.id, $any($event.target).checked)"><span class="gw-checkbox__control" aria-hidden="true"></span><span class="gw-checkbox__label">{{ part.label }}</span></label>
+            }
+          }
+          @if (jira()) {
+            <div class="gw-checkbox">
+              <input class="gw-checkbox__input" type="checkbox" [id]="uid + '-attach'" disabled [attr.aria-describedby]="uid + '-attach-hint'">
+              <span class="gw-checkbox__control" aria-hidden="true"></span>
+              <label class="gw-checkbox__label" [for]="uid + '-attach'">Other attachments</label>
+              <p class="gw-checkbox__hint" [id]="uid + '-attach-hint'">Other files stay in Jira: GateRook can't check a file for secrets before an agent opens it.</p>
+            </div>
+          }
+        </div>
+        @if (!jira()) {
+          <p class="gw-field__hint" [id]="uid + '-images-note'">Images in an issue stay on GitHub; the description keeps their links.</p>
+        }
+      </fieldset>
+      <div class="gw-field">
+        <label class="gw-field__label" [for]="uid + '-template'">First message</label>
+        <textarea class="gw-textarea gw-textarea--code gw-textarea--wrap" [id]="uid + '-template'" [rows]="jira() ? 12 : 11" maxlength="10000" spellcheck="false" autocapitalize="off" [attr.aria-describedby]="uid + '-template-hint'" [value]="template()" (input)="template.set($any($event.target).value)"></textarea>
+        <p class="gw-field__hint" [id]="uid + '-template-hint'">Parts in braces are filled from the issue and the run. Leave one out and the agent doesn't get it.</p>
+      </div>
+      <div class="gw-alert gw-alert--info gw-alert--compact">
+        <svg lucideIcon="eye-off" class="gw-icon gw-alert__icon"></svg>
+        <div class="gw-alert__content"><p class="gw-alert__body">Before an agent gets any of this, GateRook replaces values that look like passwords, keys or tokens with <code class="gw-code gw-code--secret">‹masked›</code>, and says how many.</p></div>
+      </div>
+      <p class="gw-text-caption gw-fg-muted"><svg lucideIcon="lock-keyhole" class="gw-icon gw-icon--xs gw-fg-success"></svg> Never the {{ oauth() ? 'sign-in' : 'token' }}: agents get no access to {{ tracker }} through GateRook{{ jira() ? '' : ', and git never gets it either' }}.</p>
+    </div>
+  </section>
+
+  <section class="gw-form__section" [id]="uid + '-updates'" [attr.aria-labelledby]="uid + '-updates-t'">
+    <header class="gw-form__section-header">
+      <h3 class="gw-form__legend" [id]="uid + '-updates-t'">Updates to {{ tracker }}</h3>
+      @if (jira()) {
+        <p class="gw-form__description">What GateRook writes to the issue of a run. GateRook writes to Jira itself, never the agent, and only when you create an issue, or start or hand off a run.</p>
+      } @else {
+        <p class="gw-form__description">What GateRook writes to the issue of a run. GateRook writes to GitHub itself, never the agent, and only when you create an issue or hand off a run; starting one changes nothing there.</p>
+      }
+    </header>
+    <div class="gw-form__rows">
+      @if (s.offers.statuses) {
+        <div class="gw-form__row">
+          <label class="gw-checkbox"><input class="gw-checkbox__input" type="checkbox" [checked]="startOn()" (change)="startOn.set($any($event.target).checked)"><span class="gw-checkbox__control" aria-hidden="true"></span><span class="gw-checkbox__label">When a run starts, move the issue to</span></label>
+          <label class="gw-sr-only" [for]="uid + '-start-status'">Status when a run starts</label>
+          <select class="gw-select gw-select--sm" [id]="uid + '-start-status'" [disabled]="!startOn()" (change)="startStatus.set($any($event.target).value)">
+            @for (st of statuses(); track st) {
+              <option [value]="st" [selected]="st === startStatus()">{{ st }}</option>
+            }
+          </select>
+        </div>
+      }
+      @if (s.offers.fixes) {
+        <div class="gw-checkbox">
+          <input class="gw-checkbox__input" type="checkbox" [id]="uid + '-fixes'" [checked]="fixes()" [attr.aria-describedby]="uid + '-fixes-hint'" (change)="fixes.set($any($event.target).checked)">
+          <span class="gw-checkbox__control" aria-hidden="true"></span>
+          <label class="gw-checkbox__label" [for]="uid + '-fixes'">On hand off, write “Fixes #&lt;number&gt;” in the pull request's description</label>
+          <p class="gw-checkbox__hint" [id]="uid + '-fixes-hint'">When the pull request is merged into the repository's default branch, GitHub closes the issue.</p>
+        </div>
+      }
+      <label class="gw-checkbox"><input class="gw-checkbox__input" type="checkbox" [checked]="comment()" (change)="comment.set($any($event.target).checked)"><span class="gw-checkbox__control" aria-hidden="true"></span><span class="gw-checkbox__label">On hand off, comment with the agent's summary and the link to the pull request</span></label>
+      @if (s.offers.statuses) {
+        <div class="gw-form__row">
+          <label class="gw-checkbox"><input class="gw-checkbox__input" type="checkbox" [checked]="handOffOn()" (change)="handOffOn.set($any($event.target).checked)"><span class="gw-checkbox__control" aria-hidden="true"></span><span class="gw-checkbox__label">On hand off, move the issue to</span></label>
+          <label class="gw-sr-only" [for]="uid + '-handoff-status'">Status on hand off</label>
+          <select class="gw-select gw-select--sm" [id]="uid + '-handoff-status'" [disabled]="!handOffOn()" (change)="handOffStatus.set($any($event.target).value)">
+            @for (st of statuses(); track st) {
+              <option [value]="st" [selected]="st === handOffStatus()">{{ st }}</option>
+            }
+          </select>
+        </div>
+      }
+      @if (s.offers.worklog) {
+        <label class="gw-checkbox"><input class="gw-checkbox__input" type="checkbox" [checked]="worklog()" (change)="worklog.set($any($event.target).checked)"><span class="gw-checkbox__control" aria-hidden="true"></span><span class="gw-checkbox__label">On hand off, log the run's time as work on the issue</span></label>
+      }
+      <p class="gw-text-caption gw-fg-muted">@if (s.offers.statuses) {The hand off shows these as its defaults; you can change the status there. }A comment says it came from GateRook and names the agent and account; the agent's summary in it is marked unverified.</p>
+    </div>
+  </section>
+
+  @if (saveError(); as err) {
+    <div class="gw-alert gw-alert--danger gw-alert--compact" role="alert">
+      <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
+      <div class="gw-alert__content">
+        <p class="gw-alert__title">{{ err.title }}</p>
+        <p class="gw-alert__body">{{ err.detail }}</p>
+      </div>
+    </div>
+  }
+  <div class="gw-form__actions" [hidden]="!dirty()">
+    <p class="gw-form__note" role="status"><svg lucideIcon="circle-dot" class="gw-icon"></svg>Unsaved changes</p>
+    <button class="gw-btn" type="reset">Discard</button>
+    <button class="gw-btn gw-btn--primary" type="submit" [attr.aria-busy]="busy() ? 'true' : null" [attr.aria-disabled]="busy() ? 'true' : null">@if (busy()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}Save settings</button>
+  </div>
+}

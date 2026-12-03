@@ -144,6 +144,18 @@ Inspect calls, approval decisions, execution outcomes, and configuration changes
 
 ![GateRook Activity page showing a filterable history of AI tool calls and execution outcomes.](docs/images/gaterook-activity.png)
 
+## Hand issues to coding agents
+
+The **Development** pages connect your issue tracker to the coding agents on your computer.
+
+| Page | What it does |
+| --- | --- |
+| **Tasks** | Lists the Jira and GitHub issues assigned to you, all issues or the unassigned ones, and creates new ones. Pick an issue, choose an agent and an account, and the agent works on it in a git worktree of its own while you follow it, send it files and folders, answer its questions, and decide what it may do. Review its changes, then hand them off or discard the run. |
+| **Trackers** | Connects Jira Cloud and github.com with **Sign in with Atlassian** or **Sign in with GitHub**, and Jira Data Center and GitHub Enterprise Server with a token. Choose each project's folder on your computer and the branch work starts from. |
+| **Agents** | Finds Claude Code, Codex, Cursor, GitHub Copilot and Antigravity on your computer, installs or updates them with their maker's installer after you review it, and keeps several accounts of an agent apart, each signed in with the agent's own sign-in. |
+
+Each run has a mode: **Plan only**, **Ask me**, **Edit in its worktree** (the default) or **Bypass permissions**. GateRook answers the agent's permission requests by that mode and asks you about the rest. The GateRook endpoints you give a run get tokens of that run's own, which end with it, and their approvals still apply. Tracker tokens never reach the agent or git, and GateRook never sees an agent's password or token. When the work is done, GateRook, not the agent, commits it, pushes the branch, opens the pull request and updates the issue. Run agents only on repositories you trust: an agent can do whatever your account can, Claude Code loads the project's own settings and hooks, and the project's git hooks run when GateRook pushes, except a hooks folder inside the agent's worktree. See [coding agents](docs/coding-agents.md).
+
 ## More control as your setup grows
 
 - **Share reviewed setups:** export a passphrase-encrypted endpoint file, with secrets excluded by default. Recipients review what to import; client grants and tokens do not transfer. [Endpoint sharing](docs/development.md#endpoint-sharing).
@@ -209,6 +221,7 @@ See the [development guide](docs/development.md), [IntelliJ IDEA setup](docs/dev
 | [Architecture](docs/ARCHITECTURE.md) | Processes, modules, execution flow, persistence, UI, and extension contracts. |
 | [Development](docs/development.md) | Local builds, tests, backups, endpoint sharing, and troubleshooting. |
 | [External MCP servers](docs/mcp-servers.md) | Registry discovery, verified cloud profiles, local and remote servers, OAuth, and cloud credentials. |
+| [Coding agents](docs/coding-agents.md) | Development's trackers, agents and accounts, installers, runs, modes and hand-off. |
 | [Writing a connector module](https://github.com/gaterook/gaterook-plugins/blob/main/docs/module-architecture.md) | The parts, the package, the connector API in use and an example module, in the [modules repository](https://github.com/gaterook/gaterook-plugins). |
 | [Connector guides](#connect-your-stack) | Credentials, permissions, limits, and reviewed changes for the connectors linked in the connector table. |
 | [AI connection import](docs/ai-connection-import.md) / [OpenAPI import](docs/http-api-import.md) | Reviewable setup flows for repositories and HTTP APIs. |

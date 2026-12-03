@@ -1,0 +1,253 @@
+import { Component, signal } from '@angular/core';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
+import { ApiError } from '../../core/api/api-error';
+import { ApprovalItem } from '../../core/api/approvals.api';
+import { DevelopmentApi } from '../../core/api/development.api';
+import { TimeService } from '../../core/time/time.service';
+import { AriaDisabledGuard } from '../../kit/aria-disabled';
+import { provideKitIcons } from '../../kit/icons';
+import { ToastService } from '../../kit/toast.service';
+import { GwRunTimeline } from './run-timeline';
+import { Entry, conversation } from './task.data';
+import { ITEMS, item, run } from './task.fixtures';
+
+const PERMISSION = item(8, 'permission', {
+  kind: 'execute',
+  state: 'waiting',
+  command: 'curl https://billing.acme.example/health',
+  options: [
+    { id: 'allow_once', label: 'Allow once', kind: 'allow_once' },
+    { id: 'reject_once', label: 'Deny', kind: 'reject_once' },
+  ],
+});
+
+@Component({
+  imports: [GwRunTimeline],
+  template: `<ol
+    gwRunTimeline
+    [entries]="entries()"
+    [run]="run"
+    agent="Claude Code"
+    account="Personal"
+    [messagesOnly]="messagesOnly()"
+    [calls]="calls()"
+    (diff)="diffs = diffs + 1"
+  ></ol>`,
+})
+class Host {
+  readonly entries = signal<readonly Entry[]>(conversation(ITEMS, 'edit', null));
+  readonly run = run({ waiting: 'question' });
+  readonly messagesOnly = signal(false);
+  readonly calls = signal<readonly ApprovalItem[]>([]);
+  diffs = 0;
+}
+
+let api: Record<string, ReturnType<typeof vi.fn>>;
+
+beforeEach(() => {
+  api = { answer: vi.fn().mockResolvedValue(run()), decide: vi.fn().mockResolvedValue(run()) };
+  TestBed.configureTestingModule({
+    providers: [
+      provideRouter([]),
+      provideKitIcons(),
+      { provide: DevelopmentApi, useValue: api },
+      {
+        provide: TimeService,
+        useValue: {
+          clock: (t: string) => t?.slice(11, 16) ?? '',
+          iso: (t: string) => t,
+          absolute: (t: string) => t,
+          secondsUntil: () => 180,
+        },
+      },
+    ],
+  });
+  TestBed.inject(AriaDisabledGuard).install();
+});
+afterEach(() => (document.body.innerHTML = ''));
+
+async function render(setup: (h: Host) => void = () => undefined) {
+  const fixture: ComponentFixture<Host> = TestBed.createComponent(Host);
+  setup(fixture.componentInstance);
+  document.body.appendChild(fixture.nativeElement);
+  const settle = async () => {
+    for (let i = 0; i < 3; i++) {
+      await fixture.whenStable();
+      await new Promise((r) => setTimeout(r));
+    }
+  };
+  await settle();
+  const el = fixture.nativeElement as HTMLElement;
+  const squash = (s: string | null | undefined) => s?.replace(/\s+/g, ' ').trim() ?? '';
+  const titles = () =>
+    Array.from(
+      el.querySelectorAll('.gw-timeline__item > .gw-timeline__content > .gw-timeline__title'),
+    ).map((t) => squash(t.textContent));
+  const button = (label: string) =>
+    Array.from(el.querySelectorAll<HTMLButtonElement>('button')).find(
+      (b) => squash(b.textContent) === label,
+    )!;
+  return { fixture, el, settle, titles, button, squash, host: fixture.componentInstance };
+}
+
+describe('Conversation', () => {
+  it('shows what you sent and what the agent said and did, as plain text', async () => {
+    const { el, titles, host, settle, squash } = await render();
+    expect(titles()).toEqual([
+      'You started the run',
+      'Read 2 files',
+      'Changed 1 file',
+      'Ran a command in its worktree',
+      'Claude Code',
+      'Claude Code asks you',
+    ]);
+    expect(squash(el.querySelector('.gw-timeline__meta')!.textContent)).toBe(
+      'Claude Code · Personal, here in GateRook, from PAY-311 in Jira',
+    );
+    el.querySelector<HTMLButtonElement>('.gw-timeline__meta .gw-btn--link')!.click();
+    expect(host.diffs).toBe(1);
+
+    // Markup in a message stays text.
+    host.entries.set([
+      { id: 'x', at: '2026-10-22T12:00:00Z', kind: 'agent', text: '<img src=x onerror=alert(1)>' },
+    ]);
+    await settle();
+    expect(el.querySelector('img')).toBeNull();
+    expect(el.querySelector('.gw-text-body')!.textContent).toBe('<img src=x onerror=alert(1)>');
+
+    host.entries.set(conversation(ITEMS, 'edit', null));
+    host.messagesOnly.set(true);
+    await settle();
+    expect(titles()).toEqual(['You started the run', 'Claude Code', 'Claude Code asks you']);
+  });
+
+  it('lists what went with your message, and ends with the calls that wait in Approvals', async () => {
+    const { el, squash } = await render((h) => {
+      h.entries.set(
+        conversation(
+          [
+            item(1, 'user', { text: 'Work on SUP-1182' }),
+            item(2, 'user', {
+              text: 'See the log',
+              attachments: [
+                { kind: 'file', name: 'error.log' },
+                { kind: 'folder', name: '~/code/shared' },
+              ],
+            }),
+          ],
+          'edit',
+          null,
+        ),
+      );
+      h.calls.set([
+        {
+          id: 'ap_1',
+          tool: 'sql_execute',
+          connection: 'orders-db',
+          env: 'dev',
+          endpoint: 'default',
+          client: 'claude-code',
+          tokenLabel: null,
+          requestedAt: '2026-10-22T12:28:00Z',
+          expiresAt: '2026-10-22T12:33:00Z',
+          status: 'pending',
+          summary: 'UPDATE orders SET state = 1',
+          decidedVia: null,
+          decidedAt: null,
+          commentPolicy: 'optional',
+        },
+      ]);
+    });
+    const added = el.querySelector('[aria-label="Added to your message"]')!;
+    expect(Array.from(added.querySelectorAll('li')).map((l) => squash(l.textContent))).toEqual([
+      'error.log',
+      '~/code/shared · read only',
+    ]);
+    const waiting = el.querySelector('#tk-waiting')!;
+    expect(waiting.getAttribute('aria-current')).toBe('step');
+    expect(squash(waiting.querySelector('.gw-timeline__title')!.textContent)).toBe(
+      'Waiting for your approval',
+    );
+    expect(squash(waiting.querySelector('.gw-timeline__meta')!.textContent)).toBe(
+      "Claude Code can't go on until you decide. A request you don't answer is denied when its timer runs out.",
+    );
+    expect(
+      waiting
+        .querySelector('[aria-label="Requests of this run in Approvals, 1"] a')!
+        .getAttribute('href'),
+    ).toBe('/approvals/ap_1');
+    // The run is the agent's: its rows don't repeat who asked.
+    expect(squash(waiting.querySelector('.gw-approval-request__title')!.textContent)).toBe(
+      'sql_execute on orders-db environment dev',
+    );
+    expect(waiting.querySelector('time')!.textContent).toBe('12:28');
+  });
+
+  it('answers a question with one of its suggested answers', async () => {
+    const { el, button, settle } = await render();
+    const asked = el.querySelector('#tk-waiting')!;
+    expect(asked.getAttribute('aria-current')).toBe('step');
+    expect(asked.textContent).toContain('Retry 3 times or 5 times?');
+    button('3 times').click();
+    await settle();
+    expect(api['answer']).toHaveBeenCalledWith('run_1', 'it_7', '3 times');
+    expect(TestBed.inject(ToastService).toasts().at(-1)).toMatchObject({
+      title: 'Answer sent',
+      body: 'Claude Code goes on with your answer.',
+    });
+  });
+
+  it('decides a request with the options the agent offered, and says a refusal as it comes', async () => {
+    api['decide'].mockRejectedValueOnce(
+      new ApiError('conflict', 409, { title: 'Already decided', detail: 'The request ended.' }),
+    );
+    const { el, button, settle } = await render((h) =>
+      h.entries.set(conversation([...ITEMS.slice(0, 6), PERMISSION], 'edit', null)),
+    );
+    expect(el.querySelector('#tk-waiting')!.textContent).toContain(
+      'Asks to run a command outside its worktree',
+    );
+    expect(el.querySelector('[role="group"]')!.getAttribute('aria-label')).toBe(
+      'Your decision on the request of Claude Code',
+    );
+    button('Allow once').click();
+    await settle();
+    expect(api['decide']).toHaveBeenCalledWith('run_1', 'it_8', 'allow_once');
+    expect(TestBed.inject(ToastService).toasts().at(-1)).toMatchObject({
+      tone: 'danger',
+      title: 'Already decided',
+    });
+  });
+
+  it('shows how a request ended: decided by you, denied by the mode, or not answered', async () => {
+    const options = [
+      { id: 'allow_always', label: 'Always allow', kind: 'allow_always' },
+      { id: 'reject_once', label: 'Deny', kind: 'reject_once' },
+    ];
+    const decided = (seq: number, more: Record<string, unknown>) =>
+      item(seq, 'permission', { kind: 'edit', options, ...more });
+    const { el, squash } = await render((h) =>
+      h.entries.set(
+        conversation(
+          [
+            decided(1, { state: 'allowed', answer: 'Always allow' }),
+            decided(2, { state: 'denied', by: 'mode' }),
+            decided(3, { state: 'ended', reason: 'the run stopped' }),
+          ],
+          'ask',
+          '2026-10-22T12:30:00Z',
+        ),
+      ),
+    );
+    const items = Array.from(el.querySelectorAll('.gw-timeline__item')).map((i) =>
+      squash(i.textContent),
+    );
+    expect(items).toEqual([
+      'Asked to change files Always allowed by you 12:06',
+      'Asked to change files Denied by the mode 12:07',
+      'Asked to change files Not answered: the run stopped 12:08',
+      'Claude Code finished Its summary is in the review above 12:30',
+    ]);
+  });
+});

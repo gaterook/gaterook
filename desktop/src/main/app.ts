@@ -24,8 +24,10 @@ import { planFileKey } from './file-key.ts';
 import { FileKeyUnlock } from './file-key-unlock.ts';
 import { NativeUnlockClient } from './native-unlock.ts';
 import { OsFileKey } from './os-file-key.ts';
-import { chooseDatabaseFile, chooseFile, choosePrivateKeyFile, chooseRepository, chooseVaultTokenFile, openClientConfig, openMcpb, reveal, type FilesOptions } from './files.ts';
+import { chooseAgentFiles, chooseAgentFolder, chooseDatabaseFile, chooseFile, choosePrivateKeyFile, chooseProjectFolder, chooseRepository, chooseVaultTokenFile, openClientConfig, openMcpb, reveal, type FilesOptions } from './files.ts';
 import { databaseKind } from './database-file-picker.ts';
+import { developmentCompareUrl, developmentTrackerLink, openInApps, openWorktree } from './development-runs.ts';
+import { developmentSignInEnded, developmentSignInUrl } from './development-sign-in.ts';
 import { mcpSignInPage, signInEnded } from './mcp-sign-in.ts';
 import { VerificationGate, runTeamAction, teamSignInUrl, type DetailedKind } from './team-sign-in.ts';
 import { isTrustedSender } from './ipc-guard.ts';
@@ -496,6 +498,10 @@ export class Desktop {
         // The person signed in to an MCP server in the browser: GateRook comes back to the front with the result.
         if (signInEnded(e.type, e.data)) this.showWindow();
         break;
+      case 'development.sign-in':
+        // A tracker sign-in came back from the browser: GateRook comes forward with the result, or the sites to choose.
+        if (developmentSignInEnded(e.type, e.data)) this.showWindow();
+        break;
       case 'ui.open': {
         // "Open in app" in Slack or Telegram (§7.4 `ui.open {path}`): the window comes forward on that path, through
         // the allowlist a notification's Review uses; any other path only brings the window forward.
@@ -860,6 +866,18 @@ export class Desktop {
       if (args.length) throw new Error('Choosing a Vault token file does not accept arguments.');
       return chooseVaultTokenFile(files);
     });
+    handle(IPC.chooseProjectFolder, (...args) => {
+      if (args.length) throw new Error('Choosing a project folder does not accept arguments.');
+      return chooseProjectFolder(files);
+    });
+    handle(IPC.chooseAgentFiles, (...args) => {
+      if (args.length) throw new Error('Choosing files for an agent does not accept arguments.');
+      return chooseAgentFiles(files);
+    });
+    handle(IPC.chooseAgentFolder, (...args) => {
+      if (args.length) throw new Error('Choosing a folder for an agent does not accept arguments.');
+      return chooseAgentFolder(files);
+    });
     handle(IPC.signInToGoogle, (...args) => {
       if (args.length) throw new Error('Google sign-in does not accept arguments.');
       return this.googleSignIn.signIn();
@@ -871,6 +889,29 @@ export class Desktop {
     handle(IPC.openTeamSignIn, async (id) => {
       // Only a development build has a sign-in page on this computer (the test provider).
       await shell.openExternal(await teamSignInUrl(this.supervisor.endpoint(), id, DEV_BUILD && !app.isPackaged));
+    });
+    handle(IPC.openDevelopmentSignIn, async (...args) => {
+      if (args.length !== 1) throw new Error('Opening a sign-in takes its id only.');
+      // Only a development build opens a page on this computer: a stand-in provider of the tests.
+      await shell.openExternal(await developmentSignInUrl(this.supervisor.endpoint(), args[0], DEV_BUILD && !app.isPackaged));
+    });
+    handle(IPC.listOpenInApps, (...args) => {
+      if (args.length) throw new Error('Listing the apps for a worktree does not accept arguments.');
+      return openInApps();
+    });
+    handle(IPC.openWorktree, (...args) => {
+      if (args.length !== 2) throw new Error('Opening a worktree takes a run and an app only.');
+      // It starts another program on the run's files: only for someone at GateRook's own window.
+      if (!this.window?.win.isFocused()) throw new Error('Choose this from the GateRook window.');
+      return openWorktree(this.supervisor.endpoint(), args[0], args[1], { openPath: (dir) => shell.openPath(dir) });
+    });
+    handle(IPC.openCompareUrl, async (...args) => {
+      if (args.length !== 1) throw new Error('Opening a comparison takes a run only.');
+      await shell.openExternal(await developmentCompareUrl(this.supervisor.endpoint(), args[0]));
+    });
+    handle(IPC.openTrackerLink, async (...args) => {
+      if (args.length !== 2) throw new Error('Opening a tracker link takes a connection and a link only.');
+      await shell.openExternal(await developmentTrackerLink(this.supervisor.endpoint(), args[0], args[1]));
     });
     handle(IPC.teamAction, (action) =>
       runTeamAction(this.supervisor.endpoint(), (reason) => this.verification.verify(reason), action, undefined,

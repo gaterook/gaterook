@@ -10,6 +10,9 @@ const MARKS: Record<string, { readonly kind: string; readonly text: string; read
   'microsoft-copilot': { kind: 'generic', text: 'Cp', name: 'Microsoft Copilot' },
   'claude-ai': { kind: 'claudeai', text: 'ai', name: 'claude.ai' },
   inspector: { kind: 'inspector', text: 'In', name: 'MCP Inspector' },
+  // Coding agents (Development › Agents), as the kit marks them.
+  'claude-code': { kind: 'claude', text: 'CC', name: 'Claude Code' },
+  copilot: { kind: 'generic', text: 'Cp', name: 'GitHub Copilot CLI' },
 };
 
 /** The display name of a client id ("claude-desktop" → "Claude Desktop"); unknown ids are shown as they are. */

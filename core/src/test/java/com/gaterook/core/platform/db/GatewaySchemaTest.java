@@ -36,7 +36,8 @@ class GatewaySchemaTest {
       "tool_call", "setup_change", "trace", "audit_export", "notification_channel", "notify_link",
       "notify_delivery", "notify_pairing", "manual_client", "team_device", "team_account", "team_pin", "team_share",
       "team_grant", "team_org", "team_org_entry", "team_request", "team_catalog", "team_copy", "team_peer_usage",
-      "team_pending_statement");
+      "team_pending_statement", "tracker_connection", "development_scope", "agent_account", "development_run",
+      "development_run_item");
 
   @DynamicPropertySource
   static void gateway(DynamicPropertyRegistry registry) {
@@ -80,7 +81,7 @@ class GatewaySchemaTest {
     // V2 and V3 (M1 range V1–V9): the template row's MAC, the audit's index of approval requests. Later steps add
     // migrations in their own ranges (§4), so the M1 ones are checked by number, not as the latest.
     assertThat(jdbc.queryForList("select version from flyway_schema_history where success = 1", String.class))
-        .contains("1", "2", "3", "88", "103", "107");
+        .contains("1", "2", "3", "88", "103", "107", "110", "111", "112", "113", "114");
     // V30 (notifications, K2): the MACs of linked accounts and of the channels' settings.
     assertThat(jdbc.queryForList("select name from pragma_table_info('notify_link')", String.class)).contains("mac");
     assertThat(jdbc.queryForList("select name from pragma_table_info('notification_channel')", String.class))

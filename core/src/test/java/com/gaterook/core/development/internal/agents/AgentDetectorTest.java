@@ -1,0 +1,142 @@
+package com.gaterook.core.development.internal.agents;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.gaterook.core.development.internal.process.AgentProcessLauncher;
+import com.gaterook.core.development.internal.process.ProcessReaper;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.api.io.TempDir;
+
+/** Fake programs in a temporary folder: ready, too old, missing, a hang, and output nobody can read a version from. */
+class AgentDetectorTest {
+
+  @TempDir
+  Path dir;
+
+  private AgentDetector detector(Duration timeout) {
+    return new AgentDetector(name -> Optional.of(dir.resolve(name)).filter(Files::isExecutable),
+        new AgentProcessLauncher(new ProcessReaper(dir.resolve("run/p.json")), System::getenv, p -> "/usr/bin:/bin",
+            Duration.ofMillis(200)), dir, timeout);
+  }
+
+  private void cli(String name, String body) throws Exception {
+    Path p = Files.writeString(dir.resolve(name), "#!/bin/sh\n" + body + "\n");
+    p.toFile().setExecutable(true);
+  }
+
+  private AgentDetector.Detection detect(String agent, Duration timeout) {
+    return detector(timeout).detect(AgentCatalog.find(agent).orElseThrow());
+  }
+
+  @Test
+  @DisabledOnOs(OS.WINDOWS)
+  void aProgramAtOrAboveTheMinimumIsReadyAndItsVersionIsTheOneItPrints() throws Exception {
+    cli("codex", "echo 'codex-cli 0.162.1'");
+
+    AgentDetector.Detection d = detect("codex", Duration.ofSeconds(5));
+
+    assertThat(d.state()).isEqualTo(AgentDetector.State.READY);
+    assertThat(d.version()).isEqualTo("0.162.1");
+    assertThat(d.program()).isEqualTo(dir.resolve("codex"));
+    assertThat(d.state().id()).isEqualTo("ready");
+  }
+
+  @Test
+  @DisabledOnOs(OS.WINDOWS)
+  void aProgramBelowTheMinimumIsTooOld() throws Exception {
+    cli("codex", "echo 'codex-cli 0.135.9'");
+    cli("agy", "echo 'agy 1.5.4'");
+
+    assertThat(detect("codex", Duration.ofSeconds(5)).state()).isEqualTo(AgentDetector.State.TOO_OLD);
+    assertThat(detect("antigravity", Duration.ofSeconds(5)).state().id()).isEqualTo("tooOld");
+  }
+
+  @Test
+  @DisabledOnOs(OS.WINDOWS)
+  void dateVersionsAndAnAgentWithoutAMinimumAreReadyAndTheSecondProgramNameIsFound() throws Exception {
+    cli("agent", "echo '2026.05.20-abc1234'");
+    cli("claude", "echo '2.1.332 (Claude Code)'");
+    cli("copilot", "echo 'GitHub Copilot CLI 1.0.88.'");
+
+    AgentDetector.Detection cursor = detect("cursor", Duration.ofSeconds(5));
+    assertThat(cursor.state()).isEqualTo(AgentDetector.State.READY);
+    assertThat(cursor.version()).isEqualTo("2026.05.20");
+    assertThat(cursor.program()).isEqualTo(dir.resolve("agent"));
+    assertThat(detect("claude-code", Duration.ofSeconds(5)).state()).isEqualTo(AgentDetector.State.READY);
+    assertThat(detect("copilot", Duration.ofSeconds(5)).version()).isEqualTo("1.0.88");
+  }
+
+  @Test
+  void noProgramIsMissing() {
+    AgentDetector.Detection d = detect("codex", Duration.ofSeconds(5));
+
+    assertThat(d.state()).isEqualTo(AgentDetector.State.MISSING);
+    assertThat(d.program()).isNull();
+    assertThat(d.version()).isNull();
+  }
+
+  @Test
+  @DisabledOnOs(OS.WINDOWS)
+  void aProgramThatHangsIsStoppedAtTheTimeoutAndIsUnknown() throws Exception {
+    cli("codex", "sleep 300 &\necho $! > " + dir.resolve("child.pid") + "\nwait");
+
+    long started = System.nanoTime();
+    AgentDetector.Detection d = detect("codex", Duration.ofMillis(500));
+
+    assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(5));
+    assertThat(d.state()).isEqualTo(AgentDetector.State.UNKNOWN);
+    assertThat(d.program()).isEqualTo(dir.resolve("codex"));
+    long child = Long.parseLong(Files.readString(dir.resolve("child.pid")).strip());
+    assertThat(ProcessHandle.of(child).filter(ProcessHandle::isAlive)).isEmpty();
+  }
+
+  @Test
+  @DisabledOnOs(OS.WINDOWS)
+  void outputWithoutAVersionOrAFailingProgramIsUnknown() throws Exception {
+    cli("codex", "echo 'something went wrong, no number here'");
+    cli("agy", "echo 'agy 1.9.9' >&2; exit 3");
+    cli("copilot", "head -c 100000 /dev/zero | tr '\\0' 'x'");
+
+    assertThat(detect("codex", Duration.ofSeconds(5)).state()).isEqualTo(AgentDetector.State.UNKNOWN);
+    assertThat(detect("antigravity", Duration.ofSeconds(5)).state()).isEqualTo(AgentDetector.State.UNKNOWN);
+    assertThat(detect("copilot", Duration.ofSeconds(5)).state()).isEqualTo(AgentDetector.State.UNKNOWN);
+  }
+
+  @Test
+  void versionsAreComparedNumberBySegment() {
+    assertThat(AgentDetector.version("v10.2.0-beta")).isEqualTo("10.2.0");
+    assertThat(AgentDetector.version("no digits")).isNull();
+    assertThat(AgentDetector.version("12345678901.1")).isNull();
+    assertThat(AgentDetector.compare("0.9.0", "0.10.0")).isNegative();
+    assertThat(AgentDetector.compare("2026.05.20", "2026.5.20")).isZero();
+    assertThat(AgentDetector.compare("1.0", "1.0.0")).isZero();
+    assertThat(AgentDetector.compare("1.5.5", "1.5.4")).isPositive();
+  }
+
+  @Test
+  void onWindowsTheVendorInstallFoldersAreSearched() {
+    Path home = Path.of("C:\\Users\\u");
+    Map<String, String> env = Map.of("LOCALAPPDATA", "C:\\Users\\u\\AppData\\Local", "APPDATA",
+        "C:\\Users\\u\\AppData\\Roaming", "USERPROFILE", "C:\\Users\\u");
+
+    List<Path> dirs = AgentDetector.usualDirs(true, env, home);
+
+    assertThat(dirs).contains(Path.of("C:\\Users\\u").resolve(".local").resolve("bin"),
+        Path.of("C:\\Users\\u\\AppData\\Local").resolve("Programs").resolve("OpenAI").resolve("Codex")
+            .resolve("bin"),
+        Path.of("C:\\Users\\u\\AppData\\Local").resolve("agy").resolve("bin"),
+        Path.of("C:\\Users\\u\\AppData\\Local").resolve("cursor-agent"),
+        Path.of("C:\\Users\\u\\AppData\\Roaming").resolve("npm"));
+    assertThat(AgentDetector.usualDirs(true, Map.of(), home)).contains(home.resolve(".local").resolve("bin"));
+    assertThat(AgentDetector.usualDirs(false, env, Path.of("/home/u"))).contains(Path.of("/home/u/.local/bin"),
+        Path.of("/home/u/.claude/local"));
+  }
+}

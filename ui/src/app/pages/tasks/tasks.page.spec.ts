@@ -1,0 +1,731 @@
+import { signal } from '@angular/core';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { Router, provideRouter } from '@angular/router';
+import { ApiError } from '../../core/api/api-error';
+import {
+  DevelopmentAgent,
+  DevelopmentApi,
+  Issue,
+  IssuePage,
+  Run,
+  TrackerConnection,
+  TrackerKind,
+} from '../../core/api/development.api';
+import { DesktopBridge } from '../../core/desktop/desktop-bridge';
+import { EventStream } from '../../core/events/event-stream';
+import { TimeService } from '../../core/time/time.service';
+import { AriaDisabledGuard } from '../../kit/aria-disabled';
+import { provideKitIcons } from '../../kit/icons';
+import { ToastService } from '../../kit/toast.service';
+import { TasksPage } from './tasks.page';
+
+const NOW = Date.parse('2026-10-22T12:30:00Z');
+const now = signal(NOW);
+const fakeTime: Partial<TimeService> = {
+  now,
+  minute: now,
+  relative: () => '2 min ago',
+  absolute: (t) => (t ? `abs ${t}` : ''),
+  iso: (t) => t ?? '',
+  date: (t) => (t ? 'Oct 14, 2026' : ''),
+  clock: (t) => (t ? '14:28' : ''),
+};
+
+const KINDS = [
+  { kind: 'jira', label: 'Jira', connectForm: { fields: [] } },
+  { kind: 'github', label: 'GitHub', connectForm: { fields: [] } },
+] as unknown as TrackerKind[];
+
+const JIRA: TrackerConnection = {
+  id: 'tc_1',
+  kind: 'jira',
+  label: 'Jira',
+  name: 'acme-atlassian-net',
+  baseUrl: 'https://acme.atlassian.net',
+  deployment: 'cloud',
+  login: 'alex@acme.example',
+  accountName: 'Alex Morgan',
+  allowPrivate: false,
+  settings: {},
+  connectedAt: '2026-10-14T08:20:00Z',
+  version: 4,
+  auth: 'token',
+  state: 'connected',
+};
+const GITHUB: TrackerConnection = {
+  ...JIRA,
+  id: 'tc_2',
+  kind: 'github',
+  label: 'GitHub',
+  name: 'github-com',
+  baseUrl: 'https://api.github.com',
+  login: 'alex-acme',
+  accountName: 'alex-acme',
+};
+
+const issue = (key: string, title: string, more: Partial<Issue> = {}): Issue => ({
+  connectionId: 'tc_1',
+  key,
+  title,
+  status: 'In Progress',
+  priority: 'High',
+  assignee: 'Alex Morgan',
+  url: `https://acme.atlassian.net/browse/${key}`,
+  updatedAt: '2026-10-22T12:00:00Z',
+  ...more,
+});
+const ORD = issue('ORD-482', 'Fix failing order sync', {
+  projectKey: 'ORD',
+  projectName: 'Orders',
+  type: 'Bug',
+  statusCategory: 'indeterminate',
+});
+const PAY = issue('PAY-311', 'Retry failed refund webhooks', {
+  status: 'To Do',
+  statusCategory: 'new',
+  priority: null,
+});
+const WEB = issue('acme/web#412', 'Order history shows times in UTC', {
+  connectionId: 'tc_2',
+  status: 'Open',
+  priority: null,
+  assignee: 'alex-acme',
+  url: 'https://github.com/acme/web/issues/412',
+});
+const DONE = issue('PAY-302', 'Duplicate refund emails', {
+  status: 'Done',
+  statusCategory: 'done',
+  priority: 'Low',
+});
+const run = (key: string, more: Partial<Run> = {}): Run => ({
+  id: `run_${key}`,
+  connectionId: 'tc_1',
+  trackerKind: 'jira',
+  key,
+  title: `Title of ${key}`,
+  url: null,
+  scope: key.split('-')[0],
+  folder: null,
+  folderDisplay: null,
+  agent: 'claude-code',
+  accountId: 'ac_1',
+  state: 'working',
+  waiting: null,
+  mode: 'edit',
+  model: null,
+  effort: null,
+  branch: `gaterook/${key.toLowerCase()}`,
+  baseBranch: 'main',
+  baseSha: null,
+  worktree: null,
+  worktreeDisplay: null,
+  endpoints: [],
+  approvals: 0,
+  prUrl: null,
+  handoff: null,
+  error: null,
+  seq: 1,
+  createdAt: '2026-10-22T12:10:00Z',
+  updatedAt: '2026-10-22T12:20:00Z',
+  endedAt: null,
+  version: 1,
+  ...more,
+});
+const ORDERS = {
+  key: 'ORD',
+  name: 'Orders',
+  folder: '/Users/alex/code/orders',
+  folderDisplay: '~/code/orders',
+  baseBranch: null,
+  defaultAgent: null,
+  defaultAccountId: null,
+  version: 1,
+};
+const page = (items: Issue[], next: string | null = null, failed: string[] = []): IssuePage => ({
+  items,
+  next,
+  failed,
+});
+
+const signedIn = {
+  id: 'ac_1',
+  name: 'Work',
+  isDefault: true,
+  signIn: 'signedIn',
+  signedInAs: 'alex@acme.example',
+};
+const AGENTS = [
+  { id: 'claude-code', name: 'Claude Code', state: 'ready', methods: [], accounts: [signedIn] },
+  { id: 'cursor', name: 'Cursor', state: 'ready', methods: [], accounts: [] },
+  {
+    id: 'copilot',
+    name: 'GitHub Copilot',
+    state: 'tooOld',
+    version: '1.0.71',
+    minimum: '1.0.88',
+    methods: ['update'],
+    accounts: [],
+  },
+  { id: 'antigravity', name: 'Antigravity', state: 'missing', methods: ['install'], accounts: [] },
+] as unknown as DevelopmentAgent[];
+
+let api: Record<string, ReturnType<typeof vi.fn>>;
+let openTrackerLink: ReturnType<typeof vi.fn>;
+let navigate: ReturnType<typeof vi.fn>;
+
+beforeEach(() => {
+  api = {
+    trackers: vi.fn().mockResolvedValue(KINDS),
+    connections: vi.fn().mockResolvedValue([JIRA]),
+    agents: vi.fn().mockResolvedValue(AGENTS),
+    issues: vi.fn().mockResolvedValue(page([ORD, PAY])),
+    scopes: vi.fn().mockResolvedValue([ORDERS]),
+    runs: vi.fn().mockResolvedValue([]),
+    summary: vi.fn().mockResolvedValue({ attention: 0 }),
+    createMeta: vi.fn().mockResolvedValue({ scope: 'ORD', types: [{ id: '10004', name: 'Bug', fields: [] }], assignees: [], sprints: [] }),
+    createIssue: vi.fn().mockResolvedValue({ ref: { connectionId: 'tc_1', key: 'ORD-490' }, url: '', masked: 0, warnings: [] }),
+  };
+  openTrackerLink = vi.fn().mockResolvedValue(undefined);
+  TestBed.configureTestingModule({
+    providers: [
+      provideRouter([]),
+      provideKitIcons(),
+      { provide: DevelopmentApi, useValue: api },
+      { provide: TimeService, useValue: fakeTime },
+      { provide: DesktopBridge, useValue: { openTrackerLink } },
+      { provide: EventStream, useValue: { on: () => () => undefined } },
+    ],
+  });
+  TestBed.inject(AriaDisabledGuard).install();
+  navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true) as never;
+});
+afterEach(() => (document.body.innerHTML = ''));
+
+async function settle(fixture: ComponentFixture<TasksPage>): Promise<void> {
+  for (let i = 0; i < 4; i++) {
+    await fixture.whenStable();
+    await new Promise((r) => setTimeout(r));
+  }
+  await fixture.whenStable();
+}
+
+async function render(inputs: Record<string, string> = {}) {
+  const fixture = TestBed.createComponent(TasksPage);
+  for (const [k, v] of Object.entries(inputs)) fixture.componentRef.setInput(k, v);
+  document.body.appendChild(fixture.nativeElement);
+  await settle(fixture);
+  const el = fixture.nativeElement as HTMLElement;
+  const text = (sel: string, within: ParentNode = el) =>
+    within.querySelector(sel)?.textContent?.replace(/\s+/g, ' ').trim() ?? null;
+  const click = async (sel: string | HTMLElement) => {
+    (typeof sel === 'string' ? el.querySelector<HTMLElement>(sel)! : sel).click();
+    await settle(fixture);
+  };
+  const type = async (sel: string, value: string) => {
+    const input = el.querySelector<HTMLInputElement>(sel)!;
+    input.value = value;
+    input.dispatchEvent(new Event('input'));
+    await settle(fixture);
+  };
+  const button = (label: string) =>
+    Array.from(el.querySelectorAll<HTMLButtonElement>('button')).find(
+      (b) => b.textContent!.replace(/\s+/g, ' ').trim() === label,
+    )!;
+  const rows = () => Array.from(el.querySelectorAll<HTMLTableRowElement>('#tk-table tbody tr'));
+  const scope = async (value: 'mine' | 'all' | 'unassigned') => {
+    const radio = el.querySelector<HTMLInputElement>(`input[name="tk-scope"][value="${value}"]`)!;
+    radio.checked = true;
+    radio.dispatchEvent(new Event('change'));
+    await settle(fixture);
+  };
+  const lastToast = () => TestBed.inject(ToastService).toasts().at(-1);
+  const href = (sel: string, within: ParentNode = el) =>
+    within.querySelector(sel)?.getAttribute('href') ?? null;
+  return { fixture, el, text, click, type, button, rows, scope, lastToast, href };
+}
+
+describe('Tasks: before any tracker', () => {
+  beforeEach(() => api['connections'].mockResolvedValue([]));
+
+  it('offers the four kinds of tracker and lists the agents on this computer', async () => {
+    const { el, text } = await render();
+    expect(text('.gw-page-header__description')).toBe(
+      'Start an AI agent on an issue from your tracker, follow its work and answer it here, then hand the result back to the tracker. It starts with your issues.',
+    );
+    expect(text('#tk-first-t')).toBe('Connect a tracker to see your issues');
+    const kinds = Array.from(
+      el.querySelectorAll<HTMLAnchorElement>('[aria-label="Trackers you can connect"] a'),
+    );
+    expect(kinds.map((a) => [a.textContent!.trim(), a.getAttribute('href')])).toEqual([
+      ['Jira Cloud', '/tasks/trackers?connect=jira-cloud'],
+      ['Jira Data Center or Server', '/tasks/trackers?connect=jira-dc'],
+      ['GitHub', '/tasks/trackers?connect=github'],
+      ['GitHub Enterprise Server', '/tasks/trackers?connect=ghes'],
+    ]);
+
+    const tiles = Array.from(el.querySelectorAll('[aria-label="Agents on this computer"] li'));
+    const tile = (i: number) => ({
+      title: text('.gw-status-tile__title', tiles[i]),
+      caption: text('.gw-text-caption', tiles[i]),
+      status: text('.gw-status__label', tiles[i]),
+      link: tiles[i].querySelector('a')?.getAttribute('href') ?? null,
+    });
+    expect(tile(0)).toEqual({
+      title: 'Claude Code',
+      caption: 'Signed in as alex@acme.example',
+      status: 'Ready',
+      link: '/agents#ag-claude-code-t',
+    });
+    expect(tile(1)).toMatchObject({
+      caption: 'Found on this computer, not signed in yet',
+      status: 'Sign-in needed',
+    });
+    expect(tile(2)).toEqual({
+      title: 'GitHub Copilot CLI',
+      caption: 'Version 1.0.71 found, 1.0.88 or later needed',
+      status: 'Update needed',
+      link: '/agents?dialog=install&agent=copilot',
+    });
+    expect(text('.gw-btn', tiles[3])).toBe('Install Antigravity');
+    expect(tiles[3].querySelector('a')!.getAttribute('href')).toBe(
+      '/agents?dialog=install&agent=antigravity',
+    );
+
+    expect(el.querySelector('#tk-issues-t')).toBeNull();
+    expect(
+      Array.from(el.querySelectorAll('button')).some((b) => b.textContent!.includes('New issue')),
+    ).toBe(false);
+    expect(api['issues']).not.toHaveBeenCalled();
+  });
+});
+
+describe('Tasks: issues', () => {
+  it('lists your issues with their status and priority, and opens one in the browser', async () => {
+    api['issues'].mockResolvedValue(page([ORD, PAY, DONE]));
+    const { el, text, rows, click, href } = await render();
+    expect(api['issues']).toHaveBeenCalledWith({ connection: 'tc_1', scope: 'mine' });
+    expect(text('.gw-page-header__meta')).toBe(
+      '1 tracker connected Synced 2 min ago Trackers Agents and accounts',
+    );
+    expect(el.querySelector('#tk-runs-t')).toBeNull();
+    expect(text('#tk-issues-t')).toBe('Issues , 3 issues');
+    expect(text('#tk-issues-d')).toBe(
+      'Yours: open and assigned to you on acme.atlassian.net. All issues searches every issue there.',
+    );
+    expect(text('#tk-count')).toBe('3 issues');
+    // One tracker: no chip and no Tracker filter.
+    expect(el.querySelector('#tk-conn')).toBeNull();
+    expect(el.querySelector('#tk-table tbody .gw-badge--outline')).toBeNull();
+
+    const [ord, pay, done] = rows();
+    expect(text('th > div', ord)).toBe('ORD-482 Fix failing order sync');
+    expect(text('th .gw-mono', ord)).toBe('ORD-482');
+    expect(href('th a', ord)).toBe('/tasks/task?connection=tc_1&key=ORD-482');
+    expect(text('th .gw-text-caption', ord)).toBe('Orders · Bug');
+    expect(ord.querySelector('td .gw-badge')!.className).toContain('gw-badge--info');
+    expect(text('td .gw-badge', ord)).toBe('In Progress');
+    expect(text('.gw-table__cell--optional', ord)).toBe('High');
+    expect(
+      ord.querySelector('.gw-table__cell--optional .gw-icon')!.getAttribute('class'),
+    ).toContain('gw-fg-danger');
+    expect(pay.querySelector('td .gw-badge')!.className).toContain('gw-badge--neutral');
+    expect(text('.gw-table__cell--optional', pay)).toBe('None');
+    // Not started: no default agent for ORD, and no account to choose from, so Start agent opens the start review.
+    expect(text('td:nth-child(4)', ord)).toBe('Not started');
+    expect(text('.gw-table__cell--actions', ord)).toBe('Start agent on ORD-482');
+    expect(href('.gw-table__cell--actions a', ord)).toBe('/tasks/task?connection=tc_1&key=ORD-482');
+
+    // Done in Jira: no run to start, and its key opens nothing here.
+    expect(done.querySelector('td .gw-badge')!.className).toContain('gw-badge--success');
+    expect(done.querySelector('th a')).toBeNull();
+    expect(text('td:nth-child(4)', done)).toBe('No run in GateRook');
+    const open = done.querySelector<HTMLElement>('.gw-table__cell--actions .gw-btn')!;
+    expect(open.getAttribute('aria-label')).toBe('Open PAY-302 in Jira (opens in your browser)');
+    await click(open);
+    expect(openTrackerLink).toHaveBeenCalledWith('tc_1', 'https://acme.atlassian.net/browse/PAY-302');
+  });
+
+  it('lists the agents at work, those that need you first, each with the step that moves it on', async () => {
+    api['runs'].mockResolvedValue([
+      run('ORD-477', { createdAt: '2026-10-22T12:25:00Z' }),
+      run('SUP-1182', { waiting: 'permission' }),
+      run('PAY-311', { waiting: 'question' }),
+      run('ORD-482', { state: 'idle' }),
+      run('WEB-90', { state: 'stopped' }),
+    ]);
+    const { el, text, rows, href } = await render();
+    expect(text('.gw-page-header__meta')).toBe(
+      '1 tracker connected Synced 2 min ago Trackers 4 runs, 3 need you Agents and accounts',
+    );
+    expect(text('#tk-runs-t')).toBe('Agents at work , 3 need you');
+    const section = el.querySelector('[aria-labelledby="tk-runs-t"]')!;
+    expect(text('.gw-section__description', section)).toBe(
+      "An agent that asks something stops until you answer. Those come first; the others keep working while you're away.",
+    );
+    expect(href('.gw-section__actions a', section)).toBe('/activity?q=client:claude-code');
+    expect(section.querySelector('ul')!.getAttribute('aria-label')).toBe(
+      'Runs, 4, the 3 that need you first',
+    );
+    const cards = Array.from(section.querySelectorAll('article')).map((c) => ({
+      key: text('.gw-card__title a', c),
+      link: href('.gw-card__title a', c),
+      description: text('.gw-card__description', c),
+      status: text('.gw-card__actions', c),
+      action: text('.gw-card__footer .gw-btn:not(.gw-btn--link)', c),
+      to: href('.gw-card__footer .gw-btn:not(.gw-btn--link)', c),
+    }));
+    expect(cards).toEqual([
+      {
+        key: 'SUP-1182',
+        link: '/tasks/task?connection=tc_1&key=SUP-1182',
+        description: 'Claude Code · Work · here in GateRook · started 2 min ago',
+        status: 'Waiting for approval',
+        action: 'Review requests of SUP-1182',
+        to: '/tasks/task?connection=tc_1&key=SUP-1182#tk-waiting',
+      },
+      {
+        key: 'PAY-311',
+        link: '/tasks/task?connection=tc_1&key=PAY-311',
+        description: 'Claude Code · Work · here in GateRook · started 2 min ago',
+        status: 'Asked a question',
+        action: 'Answer Claude Code on PAY-311',
+        to: '/tasks/task?connection=tc_1&key=PAY-311#tk-reply',
+      },
+      {
+        key: 'ORD-482',
+        link: '/tasks/task?connection=tc_1&key=ORD-482',
+        description: 'Claude Code · Work · here in GateRook · finished 2 min ago',
+        status: 'Ready for review',
+        action: 'Review changes of ORD-482',
+        to: '/tasks/task?connection=tc_1&key=ORD-482#tk-review',
+      },
+      {
+        key: 'ORD-477',
+        link: '/tasks/task?connection=tc_1&key=ORD-477',
+        description: 'Claude Code · Work · here in GateRook · started 2 min ago',
+        status: 'Working',
+        action: null,
+        to: null,
+      },
+    ]);
+    expect(text('.gw-card__footer .gw-btn--link', section)).toBe('Open task SUP-1182');
+
+    // The issues with a run say whose it is and what it waits for, and open its task.
+    const [ord, pay] = rows();
+    expect(text('td:nth-child(4)', ord)).toBe('CC Claude Code · Work Ready for review');
+    expect(ord.querySelector('td:nth-child(4) .gw-text-caption')!.className).toContain('gw-fg-success');
+    expect(text('.gw-table__cell--actions', ord)).toBe('Open ORD-482');
+    expect(href('.gw-table__cell--actions a', ord)).toBe('/tasks/task?connection=tc_1&key=ORD-482');
+    expect(text('td:nth-child(4)', pay)).toBe('CC Claude Code · Work Asked a question');
+    expect(pay.querySelector('td:nth-child(4) .gw-text-caption')!.className).toContain('gw-fg-warning');
+  });
+
+  it('starts the project’s default agent from Start agent, and another account from its menu', async () => {
+    api['agents'].mockResolvedValue([
+      {
+        id: 'claude-code',
+        name: 'Claude Code',
+        state: 'ready',
+        methods: [],
+        accounts: [
+          { ...signedIn, verified: true },
+          {
+            id: 'ac_2',
+            name: 'Personal',
+            signIn: 'signedIn',
+            signedInAs: 'alex@mail.example',
+            verified: true,
+            limitedUntil: '2026-10-22T14:00:00Z',
+          },
+        ],
+      },
+      {
+        id: 'codex',
+        name: 'Codex',
+        state: 'ready',
+        methods: [],
+        accounts: [
+          { id: 'ac_3', name: 'Work', signIn: 'notSignedIn', verified: true },
+          { id: 'ac_4', name: 'Personal', signIn: 'unknown', verified: true },
+        ],
+      },
+    ]);
+    api['scopes'].mockResolvedValue([
+      { ...ORDERS, defaultAgent: 'claude-code', defaultAccountId: 'ac_1' },
+    ]);
+    const { el, text, rows, click, scope, href } = await render();
+    let [ord] = rows();
+    expect(text('td:nth-child(4)', ord)).toBe('Not started Default: Claude Code · Work');
+    const group = ord.querySelector('.gw-btn-group')!;
+    expect(group.getAttribute('aria-label')).toBe('Start an agent on ORD-482');
+    expect(text('a', group)).toBe('Start agent on ORD-482 with Claude Code, account Work');
+    expect(href('a', group)).toBe('/tasks/task?connection=tc_1&key=ORD-482');
+
+    await click(ord.querySelector<HTMLElement>('[aria-label="Start ORD-482 with another agent or account"]')!);
+    const menu = ord.querySelector<HTMLElement>('.gw-menu')!;
+    expect(menu.hidden).toBe(false);
+    expect(text('.gw-menu__note', menu)).toBe('Start ORD-482 with');
+    const items = Array.from(menu.querySelectorAll<HTMLElement>('.gw-menu__item')).map((i) => [
+      i.querySelector('.gw-menu__label')!.firstChild!.textContent!.trim(),
+      text('.gw-menu__hint', i),
+      i.getAttribute('href'),
+      i.getAttribute('aria-disabled'),
+    ]);
+    expect(items).toEqual([
+      ['Claude Code · Work', 'Default for Orders', '/tasks/task?connection=tc_1&key=ORD-482', null],
+      ['Claude Code · Personal', 'Usage limit, back at 14:28', null, 'true'],
+      ['Codex · Work', 'Sign-in needed', null, 'true'],
+      [
+        'Codex · Personal',
+        'Free now',
+        '/tasks/task?connection=tc_1&key=ORD-482&agent=codex&account=ac_4',
+        null,
+      ],
+      ['Agents and accounts', null, '/agents', null],
+    ]);
+    expect(el.querySelectorAll('.gw-menu:not([hidden])')).toHaveLength(1);
+
+    // All issues: Start agent opens the start review with the default; no menu.
+    await scope('all');
+    [ord] = rows();
+    expect(ord.querySelector('.gw-btn-group')).toBeNull();
+    expect(text('.gw-table__cell--actions', ord)).toBe('Start agent on ORD-482');
+  });
+
+  it('says a Jira project without a folder can’t start yet, and where to choose one', async () => {
+    api['scopes'].mockResolvedValue([{ ...ORDERS, folder: null, folderDisplay: null }]);
+    const { rows, text, href } = await render();
+    const [ord] = rows();
+    expect(text('td:nth-child(4)', ord)).toBe("Can't start yet ORD has no folder: choose one");
+    expect(href('td:nth-child(4) a', ord)).toBe('/tasks/trackers#tr-settings');
+    const start = ord.querySelector<HTMLButtonElement>('.gw-table__cell--actions button')!;
+    expect(start.getAttribute('aria-disabled')).toBe('true');
+    expect(text('.gw-table__cell--actions', ord)).toBe('Start agent on ORD-482');
+    expect(document.getElementById(start.getAttribute('aria-describedby')!)!.textContent).toContain(
+      'ORD has no folder',
+    );
+  });
+
+  it('finds your issues by key or summary on this computer, and Clear filters brings them back', async () => {
+    const { el, text, type, rows, button } = await render();
+    await type('#tk-q', 'order');
+    expect(rows().map((r) => text('th .gw-mono', r))).toEqual(['ORD-482']);
+    expect(text('#tk-count')).toBe('1 of 2 issues');
+    await type('#tk-q', 'pay-3');
+    expect(rows().map((r) => text('th .gw-mono', r))).toEqual(['PAY-311']);
+    expect(api['issues']).toHaveBeenCalledTimes(1);
+
+    await type('#tk-q', 'nothing like it');
+    expect(el.querySelector('#tk-table')).toBeNull();
+    expect(text('#tk-none .gw-empty__title')).toBe('No issues match these filters');
+    expect(text('#tk-none .gw-empty__text')).toBe(
+      'Clear the filters, or look in All issues: Mine holds only the open issues assigned to you.',
+    );
+    button('Clear filters').click();
+    await new Promise((r) => setTimeout(r));
+    expect(el.querySelector<HTMLInputElement>('#tk-q')!.value).toBe('');
+    expect(document.activeElement?.id).toBe('tk-q');
+  });
+
+  it('searches All issues in the tracker and pages on with its cursor', async () => {
+    api['issues'].mockImplementation((q: { scope: string; q?: string; cursor?: string }) =>
+      Promise.resolve(
+        q.scope === 'mine'
+          ? page([ORD, PAY])
+          : q.q
+            ? page([PAY])
+            : q.cursor
+              ? page([
+                  issue('SUP-1179', 'Customer can’t download the invoice PDF', { assignee: null }),
+                ])
+              : page(
+                  [
+                    ORD,
+                    issue('ORD-477', 'Order export times out for big shops', {
+                      assignee: 'Priya Nair',
+                    }),
+                  ],
+                  'c1',
+                ),
+      ),
+    );
+    const { el, text, rows, scope, type, button, fixture } = await render();
+    await scope('all');
+    expect(api['issues']).toHaveBeenLastCalledWith({ connection: 'tc_1', scope: 'all' });
+    const q = el.querySelector<HTMLInputElement>('#tk-q')!;
+    expect(q.placeholder).toBe('Search all issues');
+    expect(q.getAttribute('aria-label')).toBe('Search all issues by key, summary or text');
+    expect(text('#tk-issues-d')).toBe(
+      'Every issue on acme.atlassian.net, recently updated first. Search finds them by key, summary or text.',
+    );
+    expect(text('#tk-count')).toBe('Recently updated, 2 issues');
+    // More to come: the total isn't known.
+    expect(text('#tk-issues-t')).toBe('Issues');
+    expect(rows().map((r) => text('th .gw-text-caption', r))).toEqual([
+      'Orders · Bug · assigned to you',
+      'assigned to Priya Nair',
+    ]);
+
+    button('Load more issues').click();
+    await settle(fixture);
+    expect(api['issues']).toHaveBeenCalledWith({ connection: 'tc_1', scope: 'all', cursor: 'c1' });
+    expect(rows().map((r) => text('th .gw-mono', r))).toEqual(['ORD-482', 'ORD-477', 'SUP-1179']);
+    expect(text('th .gw-text-caption', rows()[2])).toBe('unassigned');
+    expect(button('Load more issues')).toBeUndefined();
+    expect(text('#tk-issues-t')).toBe('Issues , 3 issues');
+
+    await type('#tk-q', 'refund');
+    await new Promise((r) => setTimeout(r, 350));
+    await settle(fixture);
+    expect(api['issues']).toHaveBeenLastCalledWith({
+      connection: 'tc_1',
+      scope: 'all',
+      q: 'refund',
+    });
+    expect(rows().map((r) => text('th .gw-mono', r))).toEqual(['PAY-311']);
+    expect(text('#tk-count')).toBe('1 found');
+  });
+
+  it('lists the unassigned issues with their own cursor, and searches them in the tracker', async () => {
+    api['issues'].mockImplementation((q: { scope: string; cursor?: string }) =>
+      Promise.resolve(
+        q.scope === 'all'
+          ? page([ORD], 'all-1')
+          : q.scope === 'unassigned'
+            ? page([issue('SUP-1179', 'Customer can’t download the invoice PDF', { assignee: null, projectName: 'Support', type: 'Task' })], q.cursor ? null : 'un-1')
+            : page([ORD, PAY]),
+      ),
+    );
+    const { el, text, rows, scope, type, button, fixture } = await render();
+    await scope('all');
+    await scope('unassigned');
+    expect(api['issues']).toHaveBeenLastCalledWith({ connection: 'tc_1', scope: 'unassigned' });
+    expect(text('#tk-issues-d')).toBe(
+      'Issues assigned to nobody on acme.atlassian.net, recently updated first. Search finds them by key, summary or text.',
+    );
+    expect(el.querySelector<HTMLInputElement>('#tk-q')!.placeholder).toBe('Search unassigned issues');
+    expect(rows().map((r) => text('th .gw-text-caption', r))).toEqual(['Support · Task']);
+
+    button('Load more issues').click();
+    await settle(fixture);
+    expect(api['issues']).toHaveBeenLastCalledWith({ connection: 'tc_1', scope: 'unassigned', cursor: 'un-1' });
+
+    await type('#tk-q', 'invoice');
+    await new Promise((r) => setTimeout(r, 350));
+    await settle(fixture);
+    expect(api['issues']).toHaveBeenLastCalledWith({ connection: 'tc_1', scope: 'unassigned', q: 'invoice' });
+  });
+
+  it('with more than one tracker, marks each issue with its tracker and offers a Tracker filter', async () => {
+    api['connections'].mockResolvedValue([JIRA, GITHUB]);
+    api['issues'].mockImplementation((q: { connection?: string }) =>
+      Promise.resolve(
+        q.connection === 'tc_2'
+          ? page([WEB])
+          : page([ORD, { ...WEB, status: 'Closed', statusCategory: 'done' }], null, ['github-com']),
+      ),
+    );
+    const { el, text, rows, fixture } = await render();
+    expect(api['issues']).toHaveBeenCalledWith({ scope: 'mine' });
+    expect(text('.gw-page-header__meta')).toContain('2 trackers connected');
+    expect(text('#tk-issues-d')).toBe(
+      'Yours: open and assigned to you on acme.atlassian.net and github.com. All issues searches every issue there.',
+    );
+    const chips = rows().map((r) => r.querySelector('th .gw-badge--outline')!);
+    expect(chips.map((c) => [c.textContent!.trim(), c.getAttribute('title')])).toEqual([
+      ['Jira', 'acme.atlassian.net'],
+      ['GitHub', 'github.com'],
+    ]);
+    expect(
+      rows()[1].querySelector('.gw-table__cell--actions .gw-btn')!.getAttribute('aria-label'),
+    ).toBe('Open acme/web#412 on GitHub (opens in your browser)');
+    expect(text('#tk-failed')).toContain('github.com didn’t answer');
+
+    const select = el.querySelector<HTMLSelectElement>('#tk-conn')!;
+    expect(Array.from(select.options).map((o) => o.textContent!.trim())).toEqual([
+      'All trackers',
+      'Jira · acme.atlassian.net',
+      'GitHub · github.com',
+    ]);
+    select.value = 'tc_2';
+    select.dispatchEvent(new Event('change'));
+    await settle(fixture);
+    expect(api['issues']).toHaveBeenLastCalledWith({ connection: 'tc_2', scope: 'mine' });
+    expect(rows().map((r) => text('th .gw-mono', r))).toEqual(['acme/web#412']);
+    expect(text('#tk-issues-d')).toBe(
+      'Yours: open and assigned to you on github.com. All issues searches every issue there.',
+    );
+    expect(el.querySelector('#tk-failed')).toBeNull();
+  });
+
+  it('says why the issues didn’t load, and tries again', async () => {
+    api['issues'].mockRejectedValueOnce(
+      new ApiError('server', 502, {
+        title: 'Jira didn’t answer',
+        detail: 'acme.atlassian.net timed out.',
+      }),
+    );
+    const { el, text, button, rows, fixture } = await render();
+    expect(text('[role="alert"] .gw-alert__title')).toBe('The issues didn’t load');
+    expect(text('[role="alert"] .gw-alert__body')).toBe('acme.atlassian.net timed out.');
+    button('Try again').click();
+    await settle(fixture);
+    expect(api['issues']).toHaveBeenCalledTimes(2);
+    expect(el.querySelector('[role="alert"]')).toBeNull();
+    expect(rows()).toHaveLength(2);
+  });
+
+  it('Sync now reads the trackers again and says what came', async () => {
+    const { button, lastToast, fixture } = await render();
+    button('Sync now').click();
+    await settle(fixture);
+    expect(api['connections']).toHaveBeenCalledTimes(2);
+    expect(api['issues']).toHaveBeenCalledTimes(2);
+    expect(lastToast()).toMatchObject({
+      tone: 'success',
+      title: 'Trackers synced',
+      body: '2 issues from acme.atlassian.net, nothing new since 14:28.',
+    });
+  });
+
+  it('says when you have no open issues, and points to All issues', async () => {
+    api['issues'].mockResolvedValue(page([]));
+    const { text } = await render();
+    expect(text('#tk-none .gw-empty__title')).toBe('No open issues assigned to you');
+    expect(text('#tk-count')).toBe('0 issues');
+  });
+});
+
+describe('Tasks: New issue', () => {
+  it('opens from its button, and a created issue reads the list again', async () => {
+    const { el, fixture, button } = await render();
+    const open = button('New issue');
+    expect(open.getAttribute('aria-describedby')).toBe('tk-new-tip');
+    expect(el.querySelector('#tk-new-tip')!.textContent).toBe('Also from anywhere: New issue in the command palette.');
+    open.click();
+    await settle(fixture);
+    const dialog = el.querySelector<HTMLDialogElement>('#tk-new')!;
+    expect(dialog.open).toBe(true);
+    const summary = dialog.querySelector<HTMLInputElement>('#tk-new-summary')!;
+    summary.value = 'Refund stays pending';
+    summary.dispatchEvent(new Event('input'));
+    await settle(fixture);
+    dialog.querySelector<HTMLButtonElement>('#tk-new-create')!.click();
+    await settle(fixture);
+    expect(api['createIssue']).toHaveBeenCalled();
+    expect(dialog.open).toBe(false);
+    expect(api['issues']).toHaveBeenCalledTimes(2);
+  });
+
+  it('?dialog=new-issue opens it, on GitHub with &where=github, and clears the address', async () => {
+    api['connections'].mockResolvedValue([JIRA, GITHUB]);
+    const { el } = await render({ dialog: 'new-issue', where: 'github' });
+    expect(el.querySelector<HTMLDialogElement>('#tk-new')!.open).toBe(true);
+    expect(api['scopes']).toHaveBeenCalledWith('tc_2');
+    expect(navigate).toHaveBeenCalledWith([], {
+      queryParams: { dialog: null, where: null },
+      queryParamsHandling: 'merge',
+      replaceUrl: true,
+    });
+  });
+});

@@ -109,6 +109,18 @@ export interface GeneralSettings {
   readonly startHidden?: boolean;
 }
 
+/** A path the person chose in main's dialog and main granted to the core: the one-time token, and the path to show. */
+export interface GrantedPath {
+  readonly token: string;
+  readonly display: string;
+}
+
+/** An app a run's worktree opens in: the id main takes, and the name to show. */
+export interface OpenInApp {
+  readonly id: string;
+  readonly name: string;
+}
+
 export interface EndpointShareFile { readonly fileName: string }
 export interface EndpointShareExport {
   readonly endpointSlug: string;
@@ -152,10 +164,18 @@ export const IPC = {
   chooseDatabaseFile: 'gw:choose-database-file',
   chooseRepository: 'gw:choose-repository',
   chooseVaultTokenFile: 'gw:choose-vault-token-file',
+  chooseProjectFolder: 'gw:choose-project-folder',
+  chooseAgentFiles: 'gw:choose-agent-files',
+  chooseAgentFolder: 'gw:choose-agent-folder',
   signInToGoogle: 'gw:sign-in-to-google',
   openMcpb: 'gw:open-mcpb',
   openMcpSignIn: 'gw:open-mcp-sign-in',
   openTeamSignIn: 'gw:open-team-sign-in',
+  openDevelopmentSignIn: 'gw:open-development-sign-in',
+  listOpenInApps: 'gw:list-open-in-apps',
+  openWorktree: 'gw:open-worktree',
+  openCompareUrl: 'gw:open-compare-url',
+  openTrackerLink: 'gw:open-tracker-link',
   teamAction: 'gw:team-action',
   incomingConnections: 'gw:incoming-connections',
   incomingChanged: 'gw:incoming-changed',

@@ -9,7 +9,7 @@
 @ApplicationModule(displayName = "Admin API", allowedDependencies = {
         "platform", "settings", "secrets", "audit", "connectors", "connections", "templates", "mcpservers",
         "policy", "endpoints", "invocation", "approvals", "mcp", "playground", "clients", "tunnel", "oauth",
-        "notifications", "insights", "teams"})
+        "notifications", "insights", "teams", "development"})
 package com.gaterook.core.admin;
 
 import org.springframework.modulith.ApplicationModule;

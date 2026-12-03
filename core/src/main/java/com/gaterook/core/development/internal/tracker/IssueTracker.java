@@ -1,0 +1,134 @@
+package com.gaterook.core.development.internal.tracker;
+
+import com.gaterook.core.development.Capabilities;
+import com.gaterook.core.development.ConnectForm;
+import com.gaterook.core.development.CreateMeta;
+import com.gaterook.core.development.CreateRequest;
+import com.gaterook.core.development.CreateResult;
+import com.gaterook.core.development.HandOffMove;
+import com.gaterook.core.development.Issue;
+import com.gaterook.core.development.IssueContext;
+import com.gaterook.core.development.IssuePage;
+import com.gaterook.core.development.TrackerScope;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.Set;
+
+/**
+ * An issue tracker, as the Development module sees it: one class per tracker, found by Spring (a bean of this type)
+ * and kept by {@link TrackerRegistry}. Nothing outside this package and its subpackages for a tracker ({@code jira},
+ * {@code github}) knows which trackers exist, so adding one needs no change to the runs, sessions or hand-off.
+ *
+ * <p>Every call takes the {@link Link} of the connection it is for: the address, the settings and the credential of
+ * that connection only. A provider never stores a token; it opens the link's credential for the request it builds and
+ * closes it. Keys are validated by the provider before they go into a URL, and what the renderer typed (text, cursors,
+ * field values) is never trusted as markup, a URL or a query.
+ */
+public interface IssueTracker {
+
+  /** {@code jira}, {@code github}: lower case, stored in {@code tracker_connection.kind}. */
+  String kind();
+
+  /** The name people read ({@code Jira}). */
+  String label();
+
+  Capabilities capabilities();
+
+  ConnectForm connectForm();
+
+  /** The address as stored: checked and normalized, or a {@link TrackerException}. {@code typed} may be blank. */
+  String baseUrl(String typed, boolean loopbackAllowed);
+
+  /**
+   * The origin of the tracker's web pages for {@code baseUrl}, an address this tracker stored: what a browser's
+   * {@code new URL(link).origin} gives for the links of its issues. A {@link TrackerException} when it isn't https.
+   */
+  default String webOrigin(String baseUrl) {
+    return TrackerUrls.origin(baseUrl);
+  }
+
+  /** What a sign-in found out about its account. */
+  record Identity(String accountId, String name, String deployment) {}
+
+  /**
+   * Tests the sign-in: the tracker's version, then the account behind the token. Called before anything is stored, with
+   * the typed token, and again when the token is replaced.
+   */
+  Identity connect(Link link);
+
+  /** The open issues assigned to the account, newest change first; {@code cursor} is a sealed one or {@code null}. */
+  IssuePage myIssues(Link link, String cursor);
+
+  /** Open issues matching {@code text} (may be blank). */
+  IssuePage search(Link link, String text, String cursor);
+
+  /**
+   * Open issues nobody is assigned to, among those {@link #search} would list, matching {@code text} (may be blank),
+   * newest change first; {@code cursor} is a sealed one of this list or {@code null}. A tracker that can't list them
+   * says so.
+   */
+  default IssuePage unassigned(Link link, String text, String cursor) {
+    throw new TrackerException(TrackerException.Kind.INVALID, label() + " can't list unassigned issues.");
+  }
+
+  Issue get(Link link, String key);
+
+  /** Projects or repositories the account can see. */
+  List<TrackerScope> scopes(Link link);
+
+  /**
+   * The key of the project or repository an issue lives in ({@code PAY} for {@code PAY-311}, {@code acme/api} for
+   * {@code acme/api#12}), or {@code null} when {@code key} is not an issue key of this tracker.
+   */
+  default String scopeOf(String key) {
+    return null;
+  }
+
+  CreateMeta createMeta(Link link, String scopeKey);
+
+  /**
+   * Makes the issue. {@code request} has been masked; its pictures were checked. A provider that can't take pictures
+   * is not given any: the facade refuses them first.
+   */
+  CreateResult create(Link link, CreateRequest request);
+
+  void comment(Link link, String key, String markdown);
+
+  /** What a finished run may do to the issue; the first {@link HandOffMove#preferred() preferred} one is the default. */
+  List<HandOffMove> handOffMoves(Link link, String key);
+
+  void applyMove(Link link, String key, String moveId);
+
+  /** What runs of this tracker's issues may get from an issue and write back to it, with the defaults. */
+  default RunOptions runOptions() {
+    return RunOptions.BASIC;
+  }
+
+  /**
+   * The parts of an issue an agent may get besides its title and description: only those named in {@code parts} (ids
+   * of {@link #runOptions()}'s parts) are read, so nothing asked for reads nothing.
+   */
+  default IssueContext context(Link link, String key, Set<String> parts) {
+    return IssueContext.NONE;
+  }
+
+  /** The names of the statuses issues can have, to choose moves from; empty for a tracker without statuses. */
+  default List<String> statuses(Link link) {
+    return List.of();
+  }
+
+  /** Logs {@code spent} as work on the issue, begun at {@code started}. Only a tracker that offers work logs can. */
+  default void logWork(Link link, String key, Instant started, Duration spent, String comment) {
+    throw new TrackerException(TrackerException.Kind.INVALID, label() + " doesn't log work.");
+  }
+
+  /**
+   * Opens a pull request of {@code head} into {@code base} in {@code repository} ({@code owner/repo}) and returns its
+   * https address. Only a tracker that hosts the code can; the others refuse.
+   */
+  default String openPullRequest(Link link, String repository, String head, String base, String title, String body,
+      boolean draft) {
+    throw new TrackerException(TrackerException.Kind.INVALID, label() + " can't open pull requests.");
+  }
+}

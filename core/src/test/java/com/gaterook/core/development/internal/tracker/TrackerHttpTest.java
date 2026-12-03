@@ -1,0 +1,165 @@
+package com.gaterook.core.development.internal.tracker;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.gaterook.connectors.support.egress.EgressClients;
+import com.gaterook.connectors.support.egress.HostResolver;
+import com.gaterook.core.development.TrackerHarness;
+import com.gaterook.core.development.TrackerServer;
+import com.gaterook.core.development.internal.tracker.TrackerException.Kind;
+import com.gaterook.core.platform.Bootstrap;
+import com.gaterook.core.platform.TestGateway;
+import java.net.URI;
+import java.util.Map;
+import java.util.Set;
+import mockwebserver3.MockResponse;
+import org.junit.jupiter.api.Test;
+
+/** The network policy: what a tracker's address may reach, what a reply may be, and what the messages say. */
+class TrackerHttpTest {
+
+  private static Link link(String base, boolean allowPrivate) {
+    return new Link("tk_httptest00001", "t", base, "server", null, Map.of(), allowPrivate,
+        Credential.of("secret-token-value-123".toCharArray()));
+  }
+
+  private static TrackerHttp.Request get(String url) {
+    return new TrackerHttp.Request("GET", URI.create(url), Map.of(), null);
+  }
+
+  private static TrackerHttp http(boolean loopbackFlag, boolean dev, Set<Integer> corePorts, EgressClients[] holder) {
+    EgressClients egress = new EgressClients(new EgressClients.Settings("GateRook/test", corePorts, HostResolver.SYSTEM));
+    holder[0] = egress;
+    Bootstrap b = new Bootstrap(TestGateway.launchSecret(), "instance-nonce-0001", null, "off", 7465, 7466, dev);
+    return new TrackerHttp(egress, TrackerHarness.JSON, b, loopbackFlag);
+  }
+
+  @Test
+  void loopbackIsBlockedUnlessADevelopmentCoreAllowsIt() {
+    try (TrackerServer s = new TrackerServer()) {
+      s.json("GET", "/", 200, "{}");
+      for (boolean[] c : new boolean[][] {{false, true}, {true, false}, {false, false}}) {
+        EgressClients[] h = new EgressClients[1];
+        TrackerHttp http = http(c[0], c[1], Set.of(), h);
+        try {
+          assertThat(http.loopbackAllowed()).isFalse();
+          assertThatThrownBy(() -> http.send(link(s.address(), false), get(s.address() + "/x"), false))
+              .isInstanceOfSatisfying(TrackerException.class, e -> assertThat(e.kind()).isEqualTo(Kind.BLOCKED));
+        } finally {
+          h[0].close();
+        }
+      }
+      assertThat(s.requests()).isEmpty();
+    }
+  }
+
+  @Test
+  void aCorePortIsBlockedEvenWhenLoopbackIsAllowed() {
+    try (TrackerServer s = new TrackerServer()) {
+      s.json("GET", "/", 200, "{}");
+      try (TrackerHarness h = new TrackerHarness(Set.of(s.port()))) {
+        assertThat(h.http.loopbackAllowed()).isTrue();
+        assertThatThrownBy(() -> h.http.send(link(s.address(), true), get(s.address() + "/x"), false))
+            .isInstanceOfSatisfying(TrackerException.class, e -> assertThat(e.kind()).isEqualTo(Kind.BLOCKED));
+      }
+      assertThat(s.requests()).isEmpty();
+    }
+  }
+
+  @Test
+  void privateAndMetadataAddressLiteralsAreBlockedForAPublicConnection() {
+    try (TrackerHarness h = new TrackerHarness()) {
+      for (String url : new String[] {"https://10.0.0.5/x", "https://192.168.1.1/x", "https://169.254.169.254/latest",
+          "https://[fd00::1]/x", "https://100.64.0.1/x", "https://[::ffff:10.0.0.5]/x"}) {
+        assertThatThrownBy(() -> h.http.send(link("https://x.test", false), get(url), false)).as(url)
+            .isInstanceOfSatisfying(TrackerException.class, e -> assertThat(e.kind()).isEqualTo(Kind.BLOCKED));
+      }
+      // The metadata address stays blocked for a private tracker too.
+      assertThatThrownBy(() -> h.http.send(link("https://x.test", true), get("https://169.254.169.254/latest"), false))
+          .isInstanceOfSatisfying(TrackerException.class, e -> assertThat(e.kind()).isEqualTo(Kind.BLOCKED));
+    }
+  }
+
+  @Test
+  void aRedirectIsNeverFollowedWithoutTheOptIn() {
+    try (TrackerHarness h = new TrackerHarness(); TrackerServer s = new TrackerServer(); TrackerServer t = new TrackerServer()) {
+      s.on("GET", "/m", r -> new MockResponse.Builder().code(301).addHeader("Location", s.address() + "/ok").build());
+      s.json("GET", "/ok", 200, "{}");
+      for (int code : new int[] {301, 307, 308}) {
+        s.on("GET", "/c" + code, r -> new MockResponse.Builder().code(code).addHeader("Location", t.address()).build());
+        assertThatThrownBy(() -> h.http.send(link(s.address(), false), get(s.address() + "/c" + code), true))
+            .isInstanceOfSatisfying(TrackerException.class, e -> assertThat(e.kind()).isEqualTo(Kind.MOVED));
+      }
+      assertThatThrownBy(() -> h.http.send(link(s.address(), false), get(s.address() + "/m"), false))
+          .isInstanceOfSatisfying(TrackerException.class, e -> assertThat(e.kind()).isEqualTo(Kind.MOVED));
+      assertThat(h.http.send(link(s.address(), false), get(s.address() + "/m"), true).status()).isEqualTo(200);
+      assertThat(t.requests()).isEmpty();
+    }
+  }
+
+  @Test
+  void anAddressInAnErrorKeepsNoUserQueryOrFragment() {
+    // A sign-in's code and state, and many tokens, travel in an address: none of it reaches the person's page.
+    try (TrackerHarness h = new TrackerHarness(); TrackerServer s = new TrackerServer()) {
+      s.on("GET", "/m", r -> new MockResponse.Builder().code(308).addHeader("Location",
+          "https://agent:pass-5c2e@jira.example.test:8443/rest?state=st-81f2&code=cd-0b7d#top").build());
+      assertThatThrownBy(() -> h.http.send(link(s.address(), false), get(s.address() + "/m"), true))
+          .isInstanceOfSatisfying(TrackerException.class, e -> assertThat(e.getMessage()).isEqualTo("The tracker's "
+              + "address has moved to https://jira.example.test:8443/rest. Connect it again with its new address."));
+      s.json("GET", "/e", 400, "{\"message\":\"Redirect to http://127.0.0.1:47465/callback?code=cd-0b7d&state=st-81f2 "
+          + "failed\"}");
+      TrackerHttp.Reply reply = h.http.send(link(s.address(), false), get(s.address() + "/e"), false);
+      assertThat(h.http.failure(reply, "sign in").getMessage()).isEqualTo("The tracker refused to sign in (HTTP 400) "
+          + "(Redirect to http://127.0.0.1:47465/callback failed).");
+    }
+    assertThat(TrackerHttp.clean("See https://agent:pass-5c2e@jira.example.test/x?token=t-1#a and HTTPS://h.test/y."))
+        .isEqualTo("See https://jira.example.test/x and HTTPS://h.test/y.");
+  }
+
+  @Test
+  void statusesBecomeTheErrorsAPersonCanActOn() {
+    try (TrackerHarness h = new TrackerHarness(); TrackerServer s = new TrackerServer()) {
+      s.json("GET", "/401", 401, "{\"message\":\"Bad credentials\"}");
+      s.json("GET", "/403", 403, "{\"message\":\"Forbidden\"}");
+      s.on("GET", "/429", r -> new MockResponse.Builder().code(429).addHeader("Retry-After", "30").body("{}").build());
+      s.on("GET", "/403rate", r -> new MockResponse.Builder().code(403).addHeader("X-RateLimit-Remaining", "0")
+          .body("{}").build());
+      s.json("GET", "/404", 404, "{}");
+      s.json("GET", "/502", 502, "<html>bad gateway</html>");
+      s.json("GET", "/400", 400, "{\"errorMessages\":[\"Field 'x' is required\"]}");
+      Map<String, Kind> expected = Map.of("/401", Kind.REJECTED, "/403", Kind.REJECTED, "/429", Kind.LIMITED,
+          "/403rate", Kind.LIMITED, "/404", Kind.NOT_FOUND, "/502", Kind.UNAVAILABLE, "/400", Kind.INVALID);
+      expected.forEach((path, kind) -> {
+        TrackerHttp.Reply reply = h.http.send(link(s.address(), false), get(s.address() + path), false);
+        assertThat(h.http.failure(reply, "do it").kind()).as(path).isEqualTo(kind);
+      });
+      TrackerHttp.Reply bad = h.http.send(link(s.address(), false), get(s.address() + "/400"), false);
+      assertThat(h.http.failure(bad, "do it").getMessage()).contains("Field 'x' is required");
+    }
+  }
+
+  @Test
+  void anAnswerOverTheCapIsRefusedAndTextIsCleanedAndMasked() {
+    try (TrackerHarness h = new TrackerHarness(); TrackerServer s = new TrackerServer()) {
+      s.on("GET", "/big", r -> TrackerServer.json(200, "\"" + "a".repeat(5 * 1024 * 1024) + "\""));
+      assertThatThrownBy(() -> h.http.send(link(s.address(), false), get(s.address() + "/big"), false))
+          .isInstanceOfSatisfying(TrackerException.class, e -> assertThat(e.kind()).isEqualTo(Kind.INVALID));
+    }
+    String cleaned = TrackerHttp.clean("line one\n\u0000line two AKIAIOSFODNN7EXAMPLE " + "x".repeat(1000));
+    assertThat(cleaned).doesNotContain("\n").doesNotContain("\u0000").doesNotContain("AKIAIOSFODNN7EXAMPLE");
+    assertThat(cleaned.length()).isLessThan(400);
+    assertThat(TrackerHttp.clean(null)).isEmpty();
+  }
+
+  @Test
+  void aTokenEchoedByAnErrorPageIsRemovedFromItsText() {
+    try (TrackerHarness h = new TrackerHarness(); TrackerServer s = new TrackerServer()) {
+      s.json("GET", "/e", 400, "{\"message\":\"bad token secret-token-value-123 here\"}");
+
+      TrackerHttp.Reply reply = h.http.send(link(s.address(), false), get(s.address() + "/e"), false);
+
+      assertThat(h.http.failure(reply, "x").getMessage()).doesNotContain("secret-token-value-123");
+    }
+  }
+}

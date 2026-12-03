@@ -12,7 +12,7 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
-import { NavigationStart, Router, RouterLink } from '@angular/router';
+import { NavigationStart, Router, RouterLink, UrlTree } from '@angular/router';
 import { filter } from 'rxjs';
 import { CoreApi, SearchResult } from '../../../core/api/core.api';
 import { ApprovalsStore } from '../../../core/stores/approvals.store';
@@ -73,12 +73,16 @@ const PAGES: Record<string, { readonly label: string; readonly icon: string; rea
   activity: { label: 'Activity', icon: 'activity', hint: 'Observe', keywords: 'log audit calls events traces' },
   insights: { label: 'Insights', icon: 'chart-column', hint: 'Observe', keywords: 'analytics charts latency errors' },
   teams: { label: 'Overview', icon: 'house', hint: 'Teamwork', keywords: 'teamwork gaterook team enterprise share teams company group people members invite access requests' },
+  tasks: { label: 'Tasks', icon: 'list-todo', hint: 'Development', keywords: 'development jira github issues tickets trackers sprint runs agents worktree pull request' },
+  agents: { label: 'Agents', icon: 'bot', hint: 'Development', keywords: 'development claude code codex cursor github copilot antigravity accounts subscriptions sign in install update ide' },
+  trackers: { label: 'Trackers', icon: 'plug-zap', hint: 'Development', keywords: 'development jira github enterprise server data center issue trackers tokens connect projects repositories folders jql' },
   settings: { label: 'Settings', icon: 'settings', hint: null, keywords: 'preferences notifications authorization appearance' },
 };
 
-/** The core's actions in the kit's words (verb + object), icon, hint and keywords. */
+/** The core's actions in the kit's words (verb + object), icon, hint and keywords, in the kit's order. */
 const ACTIONS: Record<string, { readonly label: string; readonly icon: string; readonly hint: string; readonly keywords: string }> = {
   'add-connection': { label: 'Add connection', icon: 'plus', hint: 'Database, SSH, logs, cluster', keywords: 'new resource postgres mysql oracle sqlserver sqlite dynamodb bigquery spanner snowflake firestore firebase sql server cassandra cql scylla keyspaces neo4j graph cypher cosmos cosmosdb azure athena trino presto databricks redshift influxdb prometheus alertmanager alerts silences pinecone qdrant milvus zilliz weaviate chroma vector algolia meilisearch typesense mongodb redis kubernetes cloudflare s3 r2 minio object storage bucket' },
+  'new-issue': { label: 'New issue', icon: 'file-plus-2', hint: 'From a user\'s report', keywords: 'jira github bug report ticket issue task create screenshot support customer' },
   'create-endpoint': { label: 'Create endpoint', icon: 'square-plus', hint: 'New MCP URL', keywords: 'new mcp url' },
   'test-all': { label: 'Test all connections', icon: 'activity', hint: 'Check every connection', keywords: 'health check' },
   'back-up-key': { label: 'Back up master key', icon: 'key-round', hint: 'Master key', keywords: 'backup export key' },
@@ -104,7 +108,9 @@ export function paletteOptions(result: SearchResult, opts: { readonly pending: n
       keywords: p.keywords,
     });
   }
-  for (const a of result.actions) {
+  const order = Object.keys(ACTIONS);
+  const rank = (id: string) => (order.includes(id) ? order.indexOf(id) : order.length);
+  for (const a of [...result.actions].sort((x, y) => rank(x.id) - rank(y.id))) {
     const meta = ACTIONS[a.id] ?? { label: a.label, icon: 'circle-dot', hint: '', keywords: '' };
     out.push({ id: a.id, group: 'actions', label: meta.label, icon: meta.icon, hint: meta.hint, route: a.route, keywords: meta.keywords });
   }
@@ -222,6 +228,10 @@ export class GwCommandPalette implements OnInit {
     return result ? paletteOptions(result, { pending: this.pending() ?? this.approvals.pendingCount(), address: this.address() }) : [];
   });
   protected readonly visible = computed(() => this.options().filter((o) => matches(o, this.query())));
+  /** Each row's route as a URL tree: a route may carry a query (`/tasks?dialog=new-issue`) or a fragment. */
+  protected readonly links = computed(
+    () => new Map<string, UrlTree>(this.options().flatMap((o) => (o.route ? [[o.id, this.router.parseUrl(o.route)] as const] : []))),
+  );
   protected readonly visibleIds = computed(() => new Set(this.visible().map((o) => o.id)));
   protected readonly status = computed(() => {
     const q = this.query().trim();

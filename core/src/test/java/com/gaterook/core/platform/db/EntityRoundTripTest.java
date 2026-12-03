@@ -83,6 +83,14 @@ import com.gaterook.core.secrets.internal.persistence.SecretEntity;
 import com.gaterook.core.secrets.internal.persistence.SecretKind;
 import com.gaterook.core.secrets.internal.persistence.SecretLeaseEntity;
 import com.gaterook.core.secrets.internal.persistence.SecretLeaseRepository;
+import com.gaterook.core.development.internal.persistence.DevelopmentRunEntity;
+import com.gaterook.core.development.internal.persistence.DevelopmentRunItemEntity;
+import com.gaterook.core.development.internal.persistence.DevelopmentRunItemRepository;
+import com.gaterook.core.development.internal.persistence.DevelopmentRunRepository;
+import com.gaterook.core.development.internal.persistence.DevelopmentScopeEntity;
+import com.gaterook.core.development.internal.persistence.DevelopmentScopeRepository;
+import com.gaterook.core.development.internal.persistence.TrackerConnectionEntity;
+import com.gaterook.core.development.internal.persistence.TrackerConnectionRepository;
 import com.gaterook.core.secrets.internal.persistence.SecretOwnerKind;
 import com.gaterook.core.secrets.internal.persistence.SecretRepository;
 import com.gaterook.core.secrets.internal.persistence.SecretVersionEntity;
@@ -168,6 +176,10 @@ class EntityRoundTripTest {
   @Autowired NotifyLinkRepository links;
   @Autowired NotifyDeliveryRepository deliveries;
   @Autowired NotifyPairingRepository pairings;
+  @Autowired TrackerConnectionRepository trackerConnections;
+  @Autowired DevelopmentScopeRepository developmentScopes;
+  @Autowired DevelopmentRunRepository developmentRuns;
+  @Autowired DevelopmentRunItemRepository runItems;
 
   private <T> T tx(java.util.function.Supplier<T> work) {
     return new TransactionTemplate(transactions).execute(s -> work.get());
@@ -405,6 +417,69 @@ class EntityRoundTripTest {
         .window(now.minusSeconds(600), now.minusSeconds(300)).build()));
     assertThat(tx(() -> approvals.transitionBeforeExpiry(late.getId(), ApprovalStatus.PENDING,
         ApprovalStatus.RUNNING, now))).as("an expired request can't be approved").isZero();
+
+    // Development: a tracker connection with its scope settings and the token's secret, owned by the tracker ──────
+    TrackerConnectionEntity tracker = tx(() -> trackerConnections.saveAndFlush(new TrackerConnectionEntity(
+        "tk_roundtrip001", "jira", "acme-jira", "https://acme.atlassian.net", "cloud", "ada@example.test", "5b10a2",
+        "Ada Lovelace", Map.of("allowPrivate", false, "handOffLabel", "in-review"), now)));
+    tx(() -> {
+      DevelopmentScopeEntity scope = new DevelopmentScopeEntity(tracker.getId(), "PAY");
+      scope.set("main", "claude", "work");
+      return developmentScopes.saveAndFlush(scope);
+    });
+    SecretEntity trackerToken = tx(() -> secrets.save(new SecretEntity("tracker/acme-jira/token", SecretKind.LOCAL,
+        SecretOwnerKind.TRACKER, tracker.getId(), "token", now)));
+    TrackerConnectionEntity trackerBack = readOnly(() -> trackerConnections.findById("tk_roundtrip001")
+        .orElseThrow());
+    assertThat(trackerBack.getSettings()).containsEntry("allowPrivate", false).containsEntry("handOffLabel",
+        "in-review");
+    assertThat(trackerBack.getConnectedAt()).isEqualTo(now);
+    assertThat(readOnly(() -> developmentScopes.findById(new DevelopmentScopeEntity.Key("tk_roundtrip001", "PAY"))
+        .orElseThrow().getBaseBranch())).isEqualTo("main");
+    assertThat(readOnly(() -> secrets.findByOwnerKindAndOwnerIdAndField(SecretOwnerKind.TRACKER, tracker.getId(),
+        "token").orElseThrow().getId())).isEqualTo(trackerToken.getId());
+    assertThat(jdbc.queryForObject("select owner_kind from secret where id = ?", String.class, trackerToken.getId()))
+        .isEqualTo("tracker");
+    // Deleting the connection takes its scope settings with it (the secret goes by its owner, in the service).
+    tx(() -> {
+      secrets.delete(secrets.findById(trackerToken.getId()).orElseThrow());
+      developmentScopes.deleteByConnectionId(tracker.getId());
+      trackerConnections.delete(trackerConnections.findById(tracker.getId()).orElseThrow());
+      return null;
+    });
+    assertThat(jdbc.queryForObject("select count(*) from development_scope", Integer.class)).isZero();
+    assertThat(jdbc.queryForObject("select count(*) from tracker_connection", Integer.class)).isZero();
+
+    // Development: a run outlives its connection; an item updated in place keeps its position; the run takes its items
+    DevelopmentRunEntity run = tx(() -> developmentRuns.saveAndFlush(new DevelopmentRunEntity("tk_roundtrip001",
+        "jira", "PAY-311", "https://acme.atlassian.net/browse/PAY-311", "Refund rounding", "PAY", "/work/shop",
+        "claude-code", "aa_roundtrip001", "edit", "sonnet", "high", "gaterook/pay-311", "main", "[\"ep_1\"]", now)));
+    tx(() -> runItems.saveAndFlush(new DevelopmentRunItemEntity(run.getId(), "msg_1:0", 1, "text",
+        "{\"text\":\"Hi\"}", false, now)));
+    tx(() -> {
+      DevelopmentRunItemEntity item = runItems.findById(new DevelopmentRunItemEntity.Key(run.getId(), "msg_1:0"))
+          .orElseThrow();
+      item.update(2, "{\"text\":\"Hi there\"}", true, now);
+      return runItems.saveAndFlush(item);
+    });
+    DevelopmentRunItemEntity itemBack = readOnly(() -> runItems.findTop500ByRunIdAndSeqGreaterThanOrderBySeqAsc(
+        run.getId(), 1).getFirst());
+    assertThat(readOnly(() -> runItems.maxSeq(run.getId()))).isEqualTo(2);
+    assertThat(readOnly(() -> runItems.findByRunIdAndKindInAndDoneFalse(run.getId(), List.of("text")))).isEmpty();
+    assertThat(itemBack.getPosition()).isEqualTo(1);
+    assertThat(itemBack.getSeq()).isEqualTo(2);
+    assertThat(itemBack.isDone()).isTrue();
+    assertThat(itemBack.getPayload()).contains("Hi there");
+    DevelopmentRunEntity runBack = readOnly(() -> developmentRuns.findById(run.getId()).orElseThrow());
+    assertThat(runBack.getState()).isEqualTo("starting");
+    assertThat(runBack.getTokenIds()).isEqualTo("[]");
+    assertThat(runBack.getEndpoints()).isEqualTo("[\"ep_1\"]");
+    assertThat(runBack.getCreatedAt()).isEqualTo(now);
+    tx(() -> {
+      developmentRuns.delete(developmentRuns.findById(run.getId()).orElseThrow());
+      return null;
+    });
+    assertThat(jdbc.queryForObject("select count(*) from development_run_item", Integer.class)).isZero();
 
     // CHECK constraints are the last line behind the services ─────────────────────────────────────────────────
     assertThatThrownBy(() -> tx(() -> endpoints.saveAndFlush(new EndpointEntity("Bad_Slug", Env.DEV,

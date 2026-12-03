@@ -197,6 +197,32 @@ export const routes: Routes = [
         loadComponent: () => import('./pages/teams/teams.page').then((m) => m.TeamsPage),
       },
       {
+        // ?dialog=new-issue opens New issue (the palette's action), as the kit's tasks.html?dialog=new-issue.
+        path: 'tasks',
+        title: 'Tasks',
+        data: data('Tasks'),
+        loadComponent: () => import('./pages/tasks/tasks.page').then((m) => m.TasksPage),
+      },
+      {
+        path: 'tasks/trackers',
+        title: 'Trackers',
+        data: data('Tasks'),
+        loadComponent: () => import('./pages/tasks/trackers.page').then((m) => m.TrackersPage),
+      },
+      {
+        // `?connection=&key=`: an issue's key may hold a slash (acme/web#412), which a path segment can't.
+        path: 'tasks/task',
+        title: 'Task',
+        data: data('Tasks'),
+        loadComponent: () => import('./pages/task/task.page').then((m) => m.TaskPage),
+      },
+      {
+        path: 'agents',
+        title: 'Agents',
+        data: data('Agents'),
+        loadComponent: () => import('./pages/agents/agents.page').then((m) => m.AgentsPage),
+      },
+      {
         path: 'request-map',
         title: 'Request map',
         data: data('Request map'),

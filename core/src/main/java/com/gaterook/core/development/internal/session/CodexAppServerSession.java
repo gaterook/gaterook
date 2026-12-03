@@ -1,0 +1,567 @@
+package com.gaterook.core.development.internal.session;
+
+import com.gaterook.core.development.internal.process.AgentProcessLauncher;
+import com.gaterook.core.development.internal.session.RunItem.Notice;
+import com.gaterook.core.development.internal.session.RunItem.ToolKind;
+import com.gaterook.core.development.internal.session.RunItem.ToolStatus;
+import com.gaterook.core.development.internal.session.SessionSink.PermissionDecision;
+import com.gaterook.core.development.internal.session.SessionSink.PermissionOption;
+import com.gaterook.plugin.protocol.GppJson;
+import com.gaterook.plugin.protocol.JsonRpcPeer.Incoming;
+import com.gaterook.plugin.protocol.RpcException;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
+
+/**
+ * A conversation with {@code codex app-server} (protocol v2, openai/codex {@code codex-rs/app-server-protocol}):
+ * {@code initialize} and {@code initialized}, a thread ({@code thread/start} or {@code thread/resume}) in the
+ * worktree, a {@code turn/start} per turn and {@code turn/interrupt} to stop one.
+ *
+ * <p>Approvals of commands, file changes and MCP tool calls come to GateRook ({@code approvalsReviewer: user}, never
+ * Codex's automatic reviewer) and go to the sink; a request to widen the sandbox gets nothing. The run's mode sets
+ * Codex's sandbox and approval policy on every turn: Plan reads only and never escalates, Ask asks before commands
+ * and edits, Edit writes in the worktree alone and asks for the rest, and Bypass, given only to a run in Bypass, has
+ * full access and never asks.
+ *
+ * <p>GateRook's endpoints go in the thread's {@code config} as streamable HTTP MCP servers with their
+ * {@code Authorization} header: request overrides that Codex keeps in memory, never in its rollouts or
+ * {@code config.toml}. The worktree and its repository are marked untrusted for the thread: Codex then loads no
+ * project settings from them (they can start programs outside the sandbox), and, finding a trust level, saves none.
+ */
+final class CodexAppServerSession extends JsonRpcAgentSession {
+
+  private static final Logger log = LoggerFactory.getLogger(CodexAppServerSession.class);
+
+  private volatile String threadId;
+  private volatile String turnId;
+  private volatile Settings settings;
+  /** The files of each file change, for its approval. */
+  private final Map<String, List<String>> changes = new ConcurrentHashMap<>();
+  /** Items whose text came as deltas: their completion only closes them. */
+  private final Set<String> streamed = ConcurrentHashMap.newKeySet();
+  private volatile Long inputTokens;
+  private volatile Long outputTokens;
+  private volatile String limit;
+
+  CodexAppServerSession(Spec spec, SessionSink sink, AgentProcessLauncher launcher) {
+    super(spec, sink, launcher);
+    this.settings = spec.settings();
+  }
+
+  // ── Opening ─────────────────────────────────────────────────────────────────────────────────────────────────
+
+  @Override
+  public String open() throws SessionException {
+    try {
+      startProgram();
+      ObjectNode init = GppJson.object();
+      init.putObject("clientInfo").put("name", "gaterook").put("title", "GateRook").put("version", version());
+      call("initialize", init, HANDSHAKE);
+      notifyAgent("initialized", null);
+      if (spec.resumeId() != null) {
+        ObjectNode resume = threadParams().put("threadId", spec.resumeId());
+        try {
+          threadId = id(call("thread/resume", resume, SETUP), spec.resumeId());
+        } catch (SessionException e) {
+          if (!alive()) {
+            throw e;
+          }
+          log.info("Run {}: Codex couldn't resume its thread: {}", spec.runId(), e.getMessage());
+          notice(Notice.Level.WARNING, "Codex can't reopen its earlier conversation: this run starts a new "
+              + "conversation in the same worktree.");
+        }
+      }
+      if (threadId == null) {
+        threadId = id(call("thread/start", threadParams(), SETUP), null);
+      }
+      if (threadId == null) {
+        throw new SessionException("Codex opened no thread (its answer had no thread id).");
+      }
+      return threadId;
+    } catch (SessionException e) {
+      close();
+      throw e;
+    }
+  }
+
+  private static String id(JsonNode answer, String otherwise) {
+    String id = answer == null ? null : text(answer.at("/thread/id"));
+    return id != null ? id : otherwise;
+  }
+
+  /** What {@code thread/start} and {@code thread/resume} share: folder, model, policies and the request config. */
+  private ObjectNode threadParams() {
+    Settings s = settings;
+    Mode mode = mode(s);
+    ObjectNode p = GppJson.object().put("cwd", spec.worktree().toString());
+    if (s.model() != null) {
+      p.put("model", s.model());
+    }
+    p.put("approvalPolicy", approvalPolicy(mode)).put("approvalsReviewer", "user").put("sandbox", sandbox(mode));
+    ObjectNode config = p.putObject("config");
+    for (Endpoint e : spec.endpoints()) {
+      ObjectNode server = config.putObject("mcp_servers." + e.name().replaceAll("[^A-Za-z0-9_-]", "-"));
+      server.put("url", e.url()).putObject("http_headers").put("Authorization", "Bearer " + e.token());
+    }
+    // Keys with dots are split into tables: the folders go in the value.
+    ObjectNode projects = config.putObject("projects");
+    for (String folder : untrustedFolders(spec.worktree())) {
+      projects.putObject(folder).put("trust_level", "untrusted");
+    }
+    config.putArray("project_root_markers");
+    return p;
+  }
+
+  /** The worktree and its repository, as typed and resolved: the keys Codex may look its trust up under. */
+  static List<String> untrustedFolders(Path worktree) {
+    Set<String> folders = new LinkedHashSet<>();
+    folders.add(worktree.toString());
+    try {
+      folders.add(worktree.toRealPath().toString());
+      Path dotGit = worktree.resolve(".git");
+      if (Files.isRegularFile(dotGit)) {
+        String line = Files.readString(dotGit, StandardCharsets.UTF_8).strip();
+        if (line.startsWith("gitdir:")) {
+          // <repository>/.git/worktrees/<name>
+          Path gitDir = worktree.resolve(line.substring("gitdir:".length()).strip()).normalize();
+          Path repository = gitDir.getParent() == null || gitDir.getParent().getParent() == null ? null
+              : gitDir.getParent().getParent().getParent();
+          if (repository != null && Files.isDirectory(repository)) {
+            folders.add(repository.toString());
+            folders.add(repository.toRealPath().toString());
+          }
+        }
+      }
+    } catch (IOException | RuntimeException e) {
+      // The folder as typed is still there.
+    }
+    return List.copyOf(folders);
+  }
+
+  private static Mode mode(Settings s) {
+    return s == null || s.mode() == null ? Mode.ASK : s.mode();
+  }
+
+  static String approvalPolicy(Mode mode) {
+    return switch (mode) {
+      // Plan reads only and every escalation is refused; Bypass has full access and nothing left to ask.
+      case PLAN, BYPASS -> "never";
+      case ASK -> "untrusted";
+      case EDIT -> "on-request";
+    };
+  }
+
+  static String sandbox(Mode mode) {
+    return switch (mode) {
+      case PLAN -> "read-only";
+      case ASK, EDIT -> "workspace-write";
+      case BYPASS -> "danger-full-access";
+    };
+  }
+
+  /** The turn's sandbox: writes in the worktree alone (no temporary folders), no network without asking. */
+  private ObjectNode sandboxPolicy(Mode mode) {
+    ObjectNode policy = GppJson.object();
+    switch (mode) {
+      case PLAN -> policy.put("type", "readOnly").put("networkAccess", false);
+      case ASK, EDIT -> {
+        policy.put("type", "workspaceWrite");
+        policy.putArray("writableRoots").add(spec.worktree().toString());
+        policy.put("networkAccess", false).put("excludeTmpdirEnvVar", true).put("excludeSlashTmp", true);
+      }
+      case BYPASS -> policy.put("type", "dangerFullAccess");
+    }
+    return policy;
+  }
+
+  @Override
+  public boolean configure(Settings settings) {
+    if (!alive() || settings == null) {
+      return false;
+    }
+    // Codex takes them with the next turn/start, which keeps them for the turns after it.
+    this.settings = settings;
+    return true;
+  }
+
+  // ── Turns ───────────────────────────────────────────────────────────────────────────────────────────────────
+
+  @Override
+  public void prompt(Prompt prompt) throws SessionException {
+    Settings s = settings;
+    Mode mode = mode(s);
+    ObjectNode params = GppJson.object().put("threadId", threadId);
+    ArrayNode input = params.putArray("input");
+    StringBuilder text = new StringBuilder(prompt.text());
+    List<Path> images = new ArrayList<>();
+    for (Attachment a : prompt.attachments()) {
+      if (a.kind() == Attachment.Kind.IMAGE) {
+        images.add(a.path());
+      } else {
+        text.append(text.isEmpty() ? "" : "\n\n").append(a.kind() == Attachment.Kind.FOLDER
+            ? "Attached folder (read only): " : "Attached file: ").append(a.path());
+      }
+    }
+    input.addObject().put("type", "text").put("text", text.toString());
+    images.forEach(i -> input.addObject().put("type", "localImage").put("path", i.toString()));
+    params.put("approvalPolicy", approvalPolicy(mode)).put("approvalsReviewer", "user");
+    params.set("sandboxPolicy", sandboxPolicy(mode));
+    if (s.model() != null) {
+      params.put("model", s.model());
+    }
+    if (s.effort() != null) {
+      params.put("effort", s.effort());
+    }
+    Turn turn = beginTurn();
+    inputTokens = null;
+    outputTokens = null;
+    try {
+      String id = text(call("turn/start", params, SETUP).at("/turn/id"));
+      if (id != null) {
+        turnId = id;
+      }
+    } catch (SessionException e) {
+      dropTurn(turn);
+      throw e;
+    }
+  }
+
+  @Override
+  public void cancel() {
+    Turn turn = currentTurn();
+    if (turn == null) {
+      return;
+    }
+    turn.cancelled = true;
+    withdrawAsks(key -> true);
+    String id = turnId;
+    if (id == null) {
+      return;
+    }
+    try {
+      send("turn/interrupt", GppJson.object().put("threadId", threadId).put("turnId", id)).future()
+          .whenComplete((answer, error) -> {
+            if (error != null) {
+              log.info("Run {}: Codex didn't interrupt its turn: {}", spec.runId(), clean(error.getMessage()));
+            }
+          });
+    } catch (SessionException e) {
+      // The program is gone: its end ends the turn.
+    }
+  }
+
+  // ── What Codex sends ────────────────────────────────────────────────────────────────────────────────────────
+
+  @Override
+  protected void onNotification(String method, JsonNode params) {
+    JsonNode p = params == null ? GppJson.object() : params;
+    String thread = text(p.get("threadId"));
+    if (thread != null && !thread.equals(threadId)) {
+      return;
+    }
+    Turn turn = currentTurn();
+    int number = turn == null ? 0 : turn.number;
+    switch (method) {
+      case "turn/started" -> {
+        String id = text(p.at("/turn/id"));
+        if (id != null) {
+          turnId = id;
+        }
+      }
+      case "turn/completed" -> {
+        if (turn != null) {
+          endTurn(turn, end(number, p.path("turn")));
+        }
+      }
+      case "item/started" -> item(p.path("item"), false);
+      case "item/completed" -> item(p.path("item"), true);
+      case "item/agentMessage/delta", "item/plan/delta" -> delta(p, false);
+      case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta" -> delta(p, true);
+      case "turn/plan/updated" -> {
+        List<RunItem.Plan.Step> steps = new ArrayList<>();
+        for (JsonNode s : p.path("plan")) {
+          String step = text(s.get("step"));
+          if (step != null) {
+            steps.add(new RunItem.Plan.Step(step, AcpUpdates.status(s.path("status").asString(""))));
+          }
+        }
+        emit(new RunItem.Plan("t" + number + "-plan", steps));
+      }
+      case "thread/tokenUsage/updated" -> {
+        JsonNode last = p.at("/tokenUsage/last");
+        if (last.isObject()) {
+          inputTokens = last.path("inputTokens").asLong();
+          outputTokens = last.path("outputTokens").asLong();
+        }
+      }
+      case "account/rateLimits/updated" -> limit = limits(p.path("rateLimits"));
+      case "error" -> {
+        String message = text(p.at("/error/message"));
+        if (message != null) {
+          notice(p.path("willRetry").asBoolean(false) ? Notice.Level.WARNING : Notice.Level.ERROR, message);
+        }
+      }
+      case "warning", "configWarning" -> {
+        String message = text(p.get("message")) != null ? text(p.get("message")) : text(p.get("summary"));
+        if (message != null) {
+          notice(Notice.Level.WARNING, message);
+        }
+      }
+      case "serverRequest/resolved" -> {
+        // Codex settled a request itself (its turn ended): a permission still waiting for it is withdrawn.
+        String id = p.path("requestId").asString("");
+        withdrawAsks(key -> String.valueOf(key).equals(id));
+      }
+      default -> {
+        // Other notifications (thread status, MCP startup, diffs) aren't part of the conversation.
+      }
+    }
+  }
+
+  private SessionSink.TurnEnd end(int number, JsonNode turn) {
+    RunItem.Usage usage = inputTokens == null && limit == null ? null
+        : new RunItem.Usage("t" + number + "-usage", inputTokens, outputTokens, null, limit);
+    return switch (turn.path("status").asString("")) {
+      case "interrupted" -> new SessionSink.TurnEnd("cancelled", null, usage);
+      case "failed" -> new SessionSink.TurnEnd("error", text(turn.at("/error/message")) != null
+          ? text(turn.at("/error/message")) : "Codex failed the turn.", usage);
+      default -> new SessionSink.TurnEnd("end_turn", null, usage);
+    };
+  }
+
+  private void delta(JsonNode p, boolean thinking) {
+    String id = text(p.get("itemId"));
+    String delta = p.path("delta").asString("");
+    if (id == null || delta.isEmpty()) {
+      return;
+    }
+    streamed.add(id);
+    emit(thinking ? new RunItem.Thinking(id, delta, false) : new RunItem.AgentText(id, delta, false));
+  }
+
+  private void item(JsonNode item, boolean completed) {
+    String id = text(item.get("id"));
+    if (id == null) {
+      return;
+    }
+    switch (item.path("type").asString("")) {
+      case "agentMessage", "plan" -> {
+        if (completed) {
+          emit(new RunItem.AgentText(id, streamed.remove(id) ? "" : item.path("text").asString(""), true));
+        }
+      }
+      case "reasoning" -> {
+        if (completed) {
+          List<String> parts = new ArrayList<>();
+          item.path("summary").forEach(s -> parts.add(s.asString("")));
+          item.path("content").forEach(s -> parts.add(s.asString("")));
+          emit(new RunItem.Thinking(id, streamed.remove(id) ? "" : String.join("\n", parts), true));
+        }
+      }
+      case "commandExecution" -> emit(new RunItem.ToolCall(id, ToolKind.EXECUTE, text(item.get("command")),
+          status(item), text(item.get("command")), null, completed ? trim(text(item.get("aggregatedOutput"))) : null));
+      case "fileChange" -> {
+        List<String> paths = new ArrayList<>();
+        boolean deletes = item.path("changes").size() > 0;
+        for (JsonNode c : item.path("changes")) {
+          String path = text(c.get("path"));
+          if (path != null) {
+            paths.add(path);
+          }
+          deletes &= "delete".equals(c.at("/kind/type").asString(""));
+        }
+        changes.put(id, List.copyOf(paths));
+        emit(new RunItem.ToolCall(id, deletes ? ToolKind.DELETE : ToolKind.EDIT,
+            "Change " + paths.size() + (paths.size() == 1 ? " file" : " files"), status(item), null, paths, null));
+        if (completed) {
+          changes.remove(id);
+        }
+      }
+      case "mcpToolCall" -> emit(new RunItem.ToolCall(id, ToolKind.MCP,
+          item.path("server").asString("") + ": " + item.path("tool").asString(""), status(item), null, null,
+          completed ? trim(mcpOutput(item)) : null));
+      case "dynamicToolCall" -> emit(new RunItem.ToolCall(id, ToolKind.OTHER, text(item.get("tool")), status(item),
+          null, null, null));
+      case "webSearch" -> emit(new RunItem.ToolCall(id, ToolKind.FETCH, "Search: " + item.path("query").asString(""),
+          completed ? ToolStatus.COMPLETED : ToolStatus.IN_PROGRESS, null, null, null));
+      case "imageView" -> emit(new RunItem.ToolCall(id, ToolKind.READ, "View an image",
+          completed ? ToolStatus.COMPLETED : ToolStatus.IN_PROGRESS, null,
+          text(item.get("path")) == null ? null : List.of(text(item.get("path"))), null));
+      case "contextCompaction" -> {
+        if (completed) {
+          notice(Notice.Level.INFO, "Codex compacted the conversation to stay within its context.");
+        }
+      }
+      default -> {
+        // The person's own message and items the run doesn't show.
+      }
+    }
+  }
+
+  private static ToolStatus status(JsonNode item) {
+    return switch (item.path("status").asString("")) {
+      case "completed" -> ToolStatus.COMPLETED;
+      case "failed", "declined" -> ToolStatus.FAILED;
+      case "inProgress" -> ToolStatus.IN_PROGRESS;
+      default -> ToolStatus.PENDING;
+    };
+  }
+
+  private static String mcpOutput(JsonNode item) {
+    String error = text(item.at("/error/message"));
+    if (error != null) {
+      return error;
+    }
+    for (JsonNode c : item.at("/result/content")) {
+      String t = "text".equals(c.path("type").asString("")) ? text(c.get("text")) : null;
+      if (t != null) {
+        return t;
+      }
+    }
+    return null;
+  }
+
+  /** "42% of the 5 h limit used; 8% of the 168 h limit used". */
+  static String limits(JsonNode rateLimits) {
+    List<String> parts = new ArrayList<>();
+    for (String window : List.of("primary", "secondary")) {
+      JsonNode w = rateLimits.get(window);
+      if (w != null && w.has("usedPercent")) {
+        long minutes = w.path("windowDurationMins").asLong(0);
+        String span = minutes == 0 ? "" : minutes % 60 == 0 ? " " + minutes / 60 + " h" : " " + minutes + " min";
+        parts.add(Math.round(w.get("usedPercent").asDouble()) + "% of the" + span + " limit used");
+      }
+    }
+    return parts.isEmpty() ? null : String.join("; ", parts);
+  }
+
+  @Override
+  protected Object onRequest(String method, JsonNode params, Incoming call) throws RpcException {
+    JsonNode p = params == null ? GppJson.object() : params;
+    return switch (method) {
+      case "item/commandExecution/requestApproval" -> approval(call.id(), p, ToolKind.EXECUTE);
+      case "item/fileChange/requestApproval" -> approval(call.id(), p, ToolKind.EDIT);
+      case "item/permissions/requestApproval" -> {
+        notice(Notice.Level.WARNING, "Codex asked for more permissions than the run's sandbox gives; GateRook "
+            + "granted none. Choose another mode for the run if it needs them.");
+        ObjectNode none = GppJson.object();
+        none.putObject("permissions");
+        yield none.put("scope", "turn");
+      }
+      case "mcpServer/elicitation/request" -> elicitation(call.id(), p);
+      default -> throw unknown(method);
+    };
+  }
+
+  private static final List<PermissionOption> MCP_OPTIONS = List.of(
+      new PermissionOption("accept", "Allow once", PermissionOption.Kind.ALLOW_ONCE),
+      new PermissionOption("acceptForSession", "Allow for this conversation", PermissionOption.Kind.ALLOW_ALWAYS),
+      new PermissionOption("cancel", "Deny", PermissionOption.Kind.REJECT_ONCE));
+
+  private static final List<PermissionOption> OPTIONS = List.of(
+      new PermissionOption("accept", "Allow once", PermissionOption.Kind.ALLOW_ONCE),
+      new PermissionOption("acceptForSession", "Allow for this conversation", PermissionOption.Kind.ALLOW_ALWAYS),
+      new PermissionOption("decline", "Deny", PermissionOption.Kind.REJECT_ONCE),
+      new PermissionOption("cancel", "Deny and stop the turn", PermissionOption.Kind.REJECT_ONCE));
+
+  private JsonNode approval(Object requestId, JsonNode p, ToolKind kind) throws RpcException {
+    if (!String.valueOf(threadId).equals(p.path("threadId").asString(""))) {
+      throw new RpcException(-32602, "Unknown thread");
+    }
+    flushEvents();
+    String itemId = text(p.get("itemId")) != null ? text(p.get("itemId")) : "ask-" + requestId;
+    List<String> paths = new ArrayList<>();
+    String command = null;
+    String title = text(p.get("reason"));
+    if (kind == ToolKind.EXECUTE) {
+      command = text(p.get("command"));
+      if (text(p.get("cwd")) != null) {
+        paths.add(text(p.get("cwd")));
+      }
+      title = title != null ? title : "Run a command";
+    } else {
+      paths.addAll(changes.getOrDefault(itemId, List.of()));
+      if (text(p.get("grantRoot")) != null) {
+        paths.add(text(p.get("grantRoot")));
+      }
+      title = title != null ? title : "Change files";
+    }
+    SessionSink.PermissionAsk ask = new SessionSink.PermissionAsk(itemId, kind, title, command, paths, OPTIONS);
+    PermissionDecision d = askPermission(requestId, ask);
+    return GppJson.object().put("decision", decision(d));
+  }
+
+  /** {@code cancel} when the turn stopped first; an option Codex didn't offer, or a mismatched one, declines. */
+  static String decision(PermissionDecision d) {
+    return decision(d, OPTIONS, "decline");
+  }
+
+  private static String decision(PermissionDecision d, List<PermissionOption> options, String otherwise) {
+    if (d == null) {
+      return "cancel";
+    }
+    for (PermissionOption o : options) {
+      boolean allows = o.kind() == PermissionOption.Kind.ALLOW_ONCE || o.kind() == PermissionOption.Kind.ALLOW_ALWAYS;
+      if (o.id().equals(d.optionId()) && allows == d.allowed()) {
+        return o.id();
+      }
+    }
+    return otherwise;
+  }
+
+  /**
+   * An MCP server's request through Codex. Codex's approval of an MCP tool call (a form without fields, marked
+   * {@code mcp_tool_call}) goes to the sink and is answered as Codex's own client answers it; any other form asks the
+   * person for input GateRook doesn't collect, and is declined.
+   */
+  private JsonNode elicitation(Object requestId, JsonNode p) {
+    JsonNode schema = p.get("requestedSchema");
+    boolean approval = String.valueOf(threadId).equals(p.path("threadId").asString(""))
+        && "mcp_tool_call".equals(p.at("/_meta/codex_approval_kind").asString(""))
+        && "form".equals(p.path("mode").asString("form"))
+        && (schema == null || schema.isNull() || schema.path("properties").isObject()
+            && schema.path("properties").isEmpty());
+    if (!approval) {
+      notice(Notice.Level.WARNING, "An MCP server asked Codex for input; GateRook declined it.");
+      return GppJson.object().put("action", "decline");
+    }
+    flushEvents();
+    JsonNode persist = p.at("/_meta/persist");
+    boolean forSession = persist.isArray() ? persist.valueStream().anyMatch(v -> "session".equals(v.asString("")))
+        : "session".equals(persist.asString(""));
+    List<PermissionOption> options = forSession ? MCP_OPTIONS
+        : List.of(MCP_OPTIONS.getFirst(), MCP_OPTIONS.getLast());
+    String message = text(p.get("message"));
+    SessionSink.PermissionAsk ask = new SessionSink.PermissionAsk("ask-" + requestId, ToolKind.MCP,
+        message != null ? message : "Run an MCP tool", null, List.of(), options);
+    String decision = decision(askPermission(requestId, ask), options, "cancel");
+    ObjectNode answer = GppJson.object().put("action", decision.equals("cancel") ? "cancel" : "accept");
+    answer.putNull("content");
+    if (decision.equals("acceptForSession")) {
+      answer.putObject("_meta").put("persist", "session");
+    } else if (decision.equals("cancel")) {
+      answer.putObject("_meta").put("codex_approval_cancellation_reason", "user");
+    } else {
+      answer.putNull("_meta");
+    }
+    return answer;
+  }
+
+  private static String version() {
+    String v = CodexAppServerSession.class.getPackage().getImplementationVersion();
+    return v == null ? "dev" : v;
+  }
+}
