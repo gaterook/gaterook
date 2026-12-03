@@ -24,9 +24,10 @@ import { GwIcon } from '../../kit/icons';
 import { ToastService } from '../../kit/toast.service';
 import { problem } from '../tasks/trackers.data';
 import { accountModels } from './account-models';
+import { GwRunBaseBranch } from './run-base-branch';
 import { EFFORTS, MODES, StartChoice, trackerName } from './task.data';
 
-/** Where a run's worktree goes: `.worktrees` in the folder, named as the branch without GateRook's prefix. */
+/** Worktree directories use the server's generated name, even when the person edits the Git branch. */
 export function worktreeOf(folder: string, branch: string): string {
   const sep = folder.includes('\\') && !folder.includes('/') ? '\\' : '/';
   return `${folder.replace(/[\\/]+$/, '')}${sep}.worktrees${sep}${branch.slice(branch.lastIndexOf('/') + 1)}`;
@@ -48,7 +49,7 @@ export function pictureSrc(image: Pick<RunPreviewImage, 'mimeType' | 'data'>): s
  */
 @Component({
   selector: 'form[gwRunStart]',
-  imports: [RouterLink, GwIcon, GwClientMark],
+  imports: [RouterLink, GwIcon, GwClientMark, GwRunBaseBranch],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     class: 'gw-card',
@@ -72,7 +73,10 @@ export class GwRunStart {
   /** A new preview is being read (another account chosen). */
   readonly reading = input(false);
   readonly previewFailed = input(false);
-  readonly chooseFolder = output<string | undefined>();
+  readonly requestedFolders = input<readonly string[]>();
+  readonly chooseFolders = output<readonly string[]>();
+  readonly requestedBases = input<Readonly<Record<string, string>>>({});
+  readonly chooseBase = output<{ id: string; branch: string }>();
   /** Asks the person before Bypass permissions; true once they confirmed. Without it nothing is bypassed. */
   readonly confirmBypass = input<() => Promise<boolean>>(() => Promise.resolve(false));
   /** Another account was chosen: the page asks for its preview. */
@@ -84,9 +88,10 @@ export class GwRunStart {
   protected readonly modes = MODES;
   protected readonly efforts = EFFORTS;
 
-  protected readonly folderChoice = linkedSignal(() => this.preview().folderId);
+  protected readonly folderIds = computed(() => this.requestedFolders() ?? this.preview().folderIds);
+  protected readonly missingFolder = computed(() => this.preview().folders.length > 0 && !this.folderIds().length);
+  private readonly searchingBases = signal<ReadonlySet<string>>(new Set());
   protected readonly chosen = computed(() => `${this.preview().agent}:${this.preview().accountId}`);
-  protected readonly allFolders = computed(() => this.preview().folders.length > 1 && !this.preview().folderId);
   protected readonly catalog = accountModels(() => this.preview().accountId);
   protected readonly model = this.reviewChoice(p => p.model ?? '');
   protected readonly effort = this.reviewChoice(p => p.effort ?? '');
@@ -101,11 +106,7 @@ export class GwRunStart {
     this.recommendations.hasValue() ? this.recommendations.value().recommended : [],
   ));
   /** A person's choice, including no skills, stays with the issue across account and folder changes. */
-  private readonly manualSkills = linkedSignal<RunPreview, ReadonlySet<string> | null>({
-    source: this.preview,
-    computation: (next, previous) => previous?.source.connectionId === next.connectionId
-      && previous.source.key === next.key ? previous.value : null,
-  });
+  private readonly manualSkills = this.issueDraft<ReadonlySet<string>>();
   protected readonly skills = computed(() => this.manualSkills() ?? this.recommended());
   protected readonly browsingSkills = signal(false);
   protected readonly skillSearch = signal('');
@@ -116,23 +117,61 @@ export class GwRunStart {
       : this.skills().has(skill.id) || this.recommended().has(skill.id));
   });
   /** The first message as the person edited it; null while it is the suggested one. */
-  protected readonly edited = signal<string | null>(null);
-  protected readonly message = computed(() => this.edited() ?? this.preview().message);
+  protected readonly edited = this.issueDraft<string>();
+  protected readonly editedBranch = this.issueDraft<string>();
+  protected readonly branch = computed(() => this.editedBranch() ?? this.preview().branch);
+  protected readonly branchError = computed(() => {
+    const branch = this.branch();
+    if (!branch) return 'Enter a new branch name.';
+    if (!/^[A-Za-z0-9._/-]{1,255}$/.test(branch)) return 'Use up to 255 letters, numbers, dots, underscores, slashes or hyphens.';
+    if (/^HEAD$|^refs\//i.test(branch) || /^[-./]|[./]$|\.\.|\/\/|\/\.|\.lock(?:\/|$)/.test(branch)) {
+      return 'Choose a valid Git branch name.';
+    }
+    const p = this.preview();
+    const taken = p.folders.some(f => this.folderIds().includes(f.id) && this.baseBranchFor(f.id, f.baseBranch) === branch)
+      || (p.folderSource === 'remote' && this.baseBranchFor('remote', p.baseBranch) === branch);
+    if (taken) return 'Choose a new branch name that differs from the base branch.';
+    return null;
+  });
+  protected readonly message = computed(() => {
+    const p = this.preview();
+    const branch = this.branch();
+    const edited = this.edited();
+    if (edited !== null) return edited;
+    if (branch === p.branch || this.branchError()) return p.message;
+    // Match the core's replacement of the generated branch, preserving longer branch names in the ticket.
+    const proposal = p.branch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return p.message.replace(new RegExp(proposal + '(?![\\w/-])', 'g'), () => branch);
+  });
   protected readonly starting = signal(false);
   protected readonly blocked = computed(
     () =>
       this.starting() ||
       this.reading() ||
       this.previewFailed() ||
-      this.folderChoice() !== this.preview().folderId ||
+      this.missingFolder() ||
+      this.folderIds().some(id => this.searchingBases().has(id)) ||
+      (this.preview().folderSource === 'remote' && this.searchingBases().has('remote')) ||
+      this.folderIds().length !== this.preview().folderIds.length ||
+      this.folderIds().some(id => !this.preview().folderIds.includes(id)) ||
+      !!this.branchError() ||
       this.preview().problems.length > 0 ||
       !this.message().trim(),
   );
   protected readonly tracker = computed(() => trackerName(this.preview().trackerKind));
   protected readonly worktree = computed(() => {
     const p = this.preview();
-    return p.folderDisplay && !this.allFolders() ? worktreeOf(p.folderDisplay, p.branch) : null;
+    return p.folderDisplay && !this.missingFolder() && !this.reading() && !this.previewFailed() && p.folderIds.length <= 1
+      ? worktreeOf(p.folderDisplay, p.branch) : null;
   });
+
+  private issueDraft<T>() {
+    return linkedSignal<RunPreview, T | null>({
+      source: this.preview,
+      computation: (next, previous) => previous?.source.connectionId === next.connectionId
+        && previous.source.key === next.key ? previous.value : null,
+    });
+  }
 
   /** A folder change or a retry must preserve what the person selected or excluded for this run. */
   private reviewChoice<T>(initial: (preview: RunPreview) => T) {
@@ -147,9 +186,22 @@ export class GwRunStart {
     });
   }
 
-  protected pickFolder(id: string): void {
-    this.folderChoice.set(id || null);
-    this.chooseFolder.emit(id || undefined);
+  protected toggleFolder(id: string, checked: boolean): void {
+    const selected = toggled(new Set(this.folderIds()), id, checked);
+    if (!checked) this.setBaseSearching(id, false);
+    this.chooseFolders.emit(this.preview().folders.map(f => f.id).filter(folder => selected.has(folder)));
+  }
+
+  protected baseBranchFor(id: string, fallback: string | null): string | null {
+    return this.requestedBases()[id] ?? fallback;
+  }
+
+  protected pickBaseBranch(id: string, branch: string): void {
+    this.chooseBase.emit({ id, branch });
+  }
+
+  protected setBaseSearching(id: string, searching: boolean): void {
+    this.searchingBases.update(current => toggled(current, id, searching));
   }
 
   protected pick(c: StartChoice): void {
@@ -185,6 +237,7 @@ export class GwRunStart {
     try {
       const sent = await this.api.startRun({
         previewId: p.previewId,
+        ...(this.branch() !== p.branch ? { branch: this.branch() } : {}),
         ...(this.edited() !== null ? { message: this.message() } : {}),
         mode: this.mode(),
         ...(this.catalog.options().some(option => option.id === this.model()) ? { model: this.model() } : {}),

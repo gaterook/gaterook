@@ -105,6 +105,7 @@ beforeEach(() => {
     handOffPlan: vi.fn().mockResolvedValue(PLAN),
     handOff: vi.fn().mockResolvedValue(HANDED_OFF),
     accountModels: vi.fn().mockResolvedValue({ models: [], message: null }),
+    scopeBranches: vi.fn().mockResolvedValue({ branches: ['main', 'master', 'release'], defaultBranch: 'main' }),
     recommendSkills: vi.fn().mockResolvedValue({ recommended: [] }),
     previewRun: vi.fn().mockResolvedValue(preview({ key: 'ORD-485' })),
     startRun: vi.fn(),
@@ -629,7 +630,7 @@ describe('Task: not started', () => {
       description: 'Stock stays reserved.\n\n<script>x</script>',
     });
     const { el, text, steps } = await open('/tasks/task?connection=tc_1&key=ORD-485');
-    expect(api['previewRun']).toHaveBeenCalledWith('tc_1', 'ORD-485', undefined, undefined, undefined);
+    expect(api['previewRun']).toHaveBeenCalledWith('tc_1', 'ORD-485', undefined, undefined, undefined, undefined);
     expect(el.querySelector('.gw-stepper')!.getAttribute('aria-label')).toBe('Task, not started');
     expect(steps()[0]).toEqual(['current', 'Choose the agent and what it gets']);
     expect(el.querySelector('form#tk-start')).not.toBeNull();
@@ -643,52 +644,93 @@ describe('Task: not started', () => {
     expect(el.querySelector('.gw-page-header__actions')).toBeNull();
   });
 
-  it('previews the chosen repository before starting and retries the same folder after a failure', async () => {
+  it('previews two of three folders, retains the edited branch and retries the same selection', async () => {
     api['startRun'].mockResolvedValue({ run: run(), masked: 0, warnings: [] });
     const apiFolder = preview().folders[0];
     const web = { id: 'pf_web', folder: '/code/web', folderDisplay: '/code/web', baseBranch: 'master' };
-    const folders = [apiFolder, web];
+    const docs = { id: 'pf_docs', folder: '/code/docs', folderDisplay: '/code/docs', baseBranch: 'release' };
+    const folders = [apiFolder, web, docs];
+    const selected = [apiFolder.id, docs.id];
     api['previewRun']
-      .mockResolvedValueOnce(preview({ folders, folderId: null }))
+      .mockResolvedValueOnce(preview({ folders, folderId: null, folderIds: folders.map(f => f.id) }))
       .mockRejectedValueOnce(new Error('Folder unavailable.'))
-      .mockResolvedValueOnce(preview({ folders, folderId: web.id, baseBranch: web.baseBranch,
-        folder: web.folder, folderDisplay: web.folderDisplay, previewId: 'pv_web' }));
-    const { el, click, button, settle } = await open('/tasks/task?connection=tc_1&key=PAY-311');
-    const folder = el.querySelector<HTMLSelectElement>('select#tk-folder')!;
-    expect(Array.from(folder.options).map(o => o.textContent?.trim())).toEqual(['All project folders', apiFolder.folderDisplay, web.folderDisplay]);
-    expect(folder.value).toBe('');
-    expect(el.querySelector('form#tk-start table')?.textContent).toContain(web.folderDisplay);
-    expect(el.querySelector('form#tk-start table')?.textContent).toContain(web.baseBranch);
-    expect(el.querySelector('#tk-base')).toBeNull();
-    folder.value = web.id;
-    folder.dispatchEvent(new Event('change'));
-    await settle();
-    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', web.id);
-    el.querySelector<HTMLFormElement>('form#tk-start')!.dispatchEvent(new Event('submit', { cancelable: true }));
+      .mockResolvedValueOnce(preview({ folders, folderId: null, folderIds: selected, previewId: 'pv_subset', branch: 'gaterook/new' }));
+    const { el, click, button, settle } = await open();
+    const boxes = [...el.querySelectorAll<HTMLInputElement>('input[name="tk-folders"]')];
+    expect(boxes.map(b => b.checked)).toEqual([true, true, true]);
+    expect(el.querySelector('select#tk-folder')).toBeNull();
+    expect(boxes.map(b => b.labels?.[0].textContent?.trim())).toEqual(folders.map(f => f.folderDisplay));
+    const branch = el.querySelector<HTMLInputElement>('#tk-branch')!;
+    branch.value = 'feature/payment-retries';
+    branch.dispatchEvent(new Event('input'));
+    await click(boxes[1]);
+    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', selected, undefined);
+    el.querySelector('form#tk-start')!.dispatchEvent(new Event('submit', { cancelable: true }));
     await settle();
     expect(api['startRun']).not.toHaveBeenCalled();
     await click(button('Try again'));
-    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', web.id);
-    expect(el.querySelector<HTMLInputElement>('#tk-base')?.value).toBe('master');
-    expect(el.querySelector('#tk-branch-hint')?.textContent).toContain('/code/web/.worktrees/');
-    el.querySelector<HTMLFormElement>('form#tk-start')!.dispatchEvent(new Event('submit', { cancelable: true }));
-    await settle();
-    expect(api['startRun']).toHaveBeenCalledWith(expect.objectContaining({ previewId: 'pv_web' }));
+    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', selected, undefined);
+    expect(boxes.map(b => b.checked)).toEqual([true, false, true]);
+    expect(branch.value).toBe('feature/payment-retries');
+    await click(button('Start agent'));
+    expect(api['startRun']).toHaveBeenCalledWith(expect.objectContaining({ previewId: 'pv_subset', branch: branch.value }));
   });
 
-  it('can switch back to all project folders before starting', async () => {
-    const web = { id: 'pf_web', folder: '/code/web', folderDisplay: '/code/web', baseBranch: 'master' };
-    const folders = [...preview().folders, web];
-    api['previewRun'].mockResolvedValueOnce(preview({ folders, folderId: web.id }))
-      .mockResolvedValueOnce(preview({ folders, folderId: null }));
-    const { el, settle } = await open('/tasks/task?connection=tc_1&key=PAY-311');
-    const folder = el.querySelector<HTMLSelectElement>('#tk-folder')!;
-    expect(folder.value).toBe(web.id);
-    folder.value = '';
-    folder.dispatchEvent(new Event('change'));
+  it('keeps the last preview from starting with an empty selection and lets the user reselect a folder', async () => {
+    const folder = preview().folders[0];
+    const { el, click } = await open();
+    const box = el.querySelector<HTMLInputElement>('input[name="tk-folders"]')!;
+    const start = el.querySelector('button[type="submit"]')!;
+    await click(box);
+    expect(start.getAttribute('aria-disabled')).toBe('true');
+    expect(el.querySelector('#tk-folder-hint')?.textContent).toContain('Select at least one folder');
+    expect(api['previewRun']).toHaveBeenCalledTimes(1);
+    el.querySelector('form#tk-start')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    expect(api['startRun']).not.toHaveBeenCalled();
+    await click(box);
+    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', [folder.id], undefined);
+    expect(start.getAttribute('aria-disabled')).toBeNull();
+  });
+
+  it('uses the selected base branch for this run and remembers it when a folder is reselected', async () => {
+    const folder = preview().folders[0];
+    const docs = { id: 'pf_docs', folder: '/code/docs', folderDisplay: '/code/docs', baseBranch: 'main' };
+    const folders = [folder, docs];
+    const all = folders.map(f => f.id);
+    api['previewRun'].mockImplementation((_c, _k, _a, _account, ids: readonly string[] = all, bases: Record<string, string> = {}) =>
+      Promise.resolve(preview({ folders: folders.map(f => ({ ...f, baseBranch: bases[f.id] ?? f.baseBranch })),
+        folderIds: ids, folderId: ids.length === 1 ? ids[0] : null, previewId: 'pv_bases' })));
+    const { el, click, settle } = await open();
+    const row = el.querySelector('form#tk-start tbody tr')!;
+    const search = row.querySelector<HTMLInputElement>('[role="combobox"]')!;
+    const checkbox = row.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    search.value = 'rel';
+    search.dispatchEvent(new Event('input'));
     await settle();
-    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', undefined);
-    expect(el.querySelectorAll('form#tk-start table tbody tr')).toHaveLength(2);
+    expect(el.querySelector('button[type="submit"]')?.getAttribute('aria-disabled')).toBe('true');
+    await click(row.querySelector('[role="option"][data-value="release"]'));
+    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', undefined, { [folder.id]: 'release' });
+    expect(search.value).toBe('release');
+    await click(checkbox);
+    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', [docs.id], undefined);
+    await click(checkbox);
+    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', all, { [folder.id]: 'release' });
+    expect(el.querySelector('button[type="submit"]')?.getAttribute('aria-disabled')).toBeNull();
+  });
+
+  it('uses the branches of a GitHub clone found by its remote when there are no configured folders', async () => {
+    const p = preview({ trackerKind: 'github', folderSource: 'remote', folders: [], folderIds: [], folderId: null,
+      baseBranch: 'main', remoteBranches: ['main', 'release'] });
+    api['previewRun'].mockResolvedValueOnce(p).mockResolvedValueOnce({ ...p, baseBranch: 'release' });
+    const { el, click } = await open();
+    expect(el.querySelector('input[name="tk-folders"]')).toBeNull();
+    const search = el.querySelector<HTMLInputElement>('#tk-start [role="combobox"]')!;
+    expect(search.value).toBe('main');
+    await click(search);
+    await click(el.querySelector('[role="option"][data-value="release"]'));
+    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', undefined, { remote: 'release' });
+    expect(search.value).toBe('release');
+    expect(api['scopeBranches']).not.toHaveBeenCalled();
   });
 
   it('shows the pictures the agent gets after the description, and only images it can show', async () => {
@@ -730,7 +772,7 @@ describe('Task: not started', () => {
     expect(text('#tk-start-t')).toBe('Start an agent on ORD-485');
     await harness.navigateByUrl('/tasks/task?connection=tc_1&key=ORD-486', TaskPage);
     await settle();
-    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'ORD-486', undefined, undefined, undefined);
+    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'ORD-486', undefined, undefined, undefined, undefined);
     expect(text('#tk-start-t')).toBe('Start an agent on ORD-486');
   });
 
@@ -761,7 +803,7 @@ describe('Task: not started', () => {
 
   it('starts with the agent and account Tasks asked for', async () => {
     await open('/tasks/task?connection=tc_1&key=ORD-485&agent=codex&account=ac_cx_1');
-    expect(api['previewRun']).toHaveBeenCalledWith('tc_1', 'ORD-485', 'codex', 'ac_cx_1', undefined);
+    expect(api['previewRun']).toHaveBeenCalledWith('tc_1', 'ORD-485', 'codex', 'ac_cx_1', undefined, undefined);
   });
 
   it('falls back to an available account when the project has no usable default', async () => {
@@ -773,7 +815,7 @@ describe('Task: not started', () => {
       } as never),
     );
     await open('/tasks/task?connection=tc_1&key=ORD-485');
-    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'ORD-485', 'claude-code', 'ac_cc_1', undefined);
+    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'ORD-485', 'claude-code', 'ac_cc_1', undefined, undefined);
   });
 
   it('says why the run can’t be prepared, and tries again', async () => {

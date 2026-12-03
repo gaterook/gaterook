@@ -29,6 +29,7 @@ public final class Changes {
   public static final Duration HOOK_TIMEOUT = Duration.ofMinutes(5);
 
   private static final Pattern SHA = Pattern.compile("[0-9a-f]{40,64}");
+  private static final Pattern SINGLE_PARENT = Pattern.compile("tree " + SHA + "\nparent (" + SHA + ")\n(?!parent )");
 
   /**
    * A changed file.
@@ -103,19 +104,20 @@ public final class Changes {
   /**
    * Hands the reviewed tree off: one commit of {@code tree} on {@code parent} with the person's message, identity
    * and signing (no commit hook runs), the branch moved to it only from {@code reviewedHead}, the worktree's index
-   * reset to it, and {@code git push -u origin <branch>}. When the project's hooks are inside the worktree, git uses
+   * reset to it, and a push to the run's branch on origin. When the project's hooks are inside the worktree, git uses
    * the repository's own hooks folder instead.
    *
-   * @param parent       the last commit GateRook pushed for the run, else the run's base
+   * @param baseSha      the run's recorded base commit
+   * @param parent       the last commit GateRook pushed for the run, else its base commit
    * @param reviewedHead the branch's commit when the person reviewed
    * @param messageFile  a private file with the message, cleaned up as {@link #message} does
    * @return the new commit
    * @throws Stale when the branch moved since the review; nothing was changed or pushed
    */
-  public String handOff(Path worktree, String branch, String tree, String parent, String reviewedHead,
+  public String handOff(Path worktree, String branch, String tree, String baseSha, String parent, String reviewedHead,
       Path messageFile) throws GitException, Stale {
     String commit = commit(worktree, branch, tree, parent, reviewedHead, messageFile);
-    push(worktree, branch, commit);
+    push(worktree, branch, commit, baseSha);
     return commit;
   }
 
@@ -156,16 +158,32 @@ public final class Changes {
     return commit;
   }
 
-  /** Pushes only the recorded SHA. Repeating this after an interrupted push leaves the same remote commit. */
-  public void push(Path worktree, String branch, String commit) throws GitException, Stale {
-    if (!Worktrees.validBranch(branch) || !SHA.matcher(commit).matches()
-        || !sha(worktree, "refs/heads/" + branch).equals(commit)) {
+  /** Creates the remote branch or advances it from the run's last pushed commit. A retry may already be at commit. */
+  public void push(Path worktree, String branch, String commit, String baseSha) throws GitException, Stale {
+    String ref = "refs/heads/" + branch;
+    if (!Worktrees.validBranch(branch) || commit == null || !SHA.matcher(commit).matches()
+        || baseSha == null || !SHA.matcher(baseSha).matches() || !sha(worktree, ref).equals(commit)) {
       throw new Stale();
     }
+    // The recorded commit binds its single parent even across a restart. Read the raw object so local replace
+    // refs and grafts cannot change the expected remote tip. The first hand-off must create a new branch.
+    GitRunner.Result object = git.run(worktree, "--no-replace-objects", "cat-file", "commit", commit);
+    var header = SINGLE_PARENT.matcher(object.out());
+    if (!object.ok() || !header.lookingAt()) {
+      throw new GitException("Could not verify the parent of the prepared hand-off commit.");
+    }
+    String parent = header.group(1);
+    String expected = parent.equals(baseSha) ? "" : parent;
     List<String> push = new ArrayList<>(ownHooks(worktree));
-    push.addAll(List.of("push", "origin", commit + ":refs/heads/" + branch));
-    GitRunner.Result pushed = git.run(worktree, HOOK_TIMEOUT, push.toArray(String[]::new));
+    push.addAll(List.of("push", "--porcelain", "--force-with-lease=" + ref + ":" + expected, "origin",
+        commit + ":" + ref));
+    GitRunner.Result pushed = git.run(worktree, HOOK_TIMEOUT, Map.of("LC_ALL", "C"), push.toArray(String[]::new));
     if (!pushed.ok()) {
+      if (pushed.out().lines().anyMatch(line -> line.startsWith("!\t") && line.endsWith("[rejected] (stale info)"))) {
+        throw new GitException("git could not push " + branch + (expected.isEmpty()
+            ? ": the remote branch already exists. Start a run with another branch name or hand off manually."
+            : ": the remote branch changed since the last hand-off. Check it before retrying."));
+      }
       throw new GitException("git could not push " + branch + ": " + pushed.problem());
     }
     // A SHA source has no local branch for git push -u to configure.

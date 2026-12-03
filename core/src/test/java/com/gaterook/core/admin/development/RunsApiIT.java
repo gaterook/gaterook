@@ -553,6 +553,94 @@ class RunsApiIT {
   }
 
   @Test
+  void aSubsetOfFoldersGetsItsReviewedBasesAndExactNewBranch() throws Exception {
+    String scopes = "/api/development/connections/" + connection + "/scopes";
+    JsonNode previous = pay(scopes);
+    String keep = "{\"id\":" + previous.at("/folders/0/id") + ",\"baseBranch\":\"main\"}";
+    Path web = TestRepos.init(userHome.resolve("code/pay-ui"));
+    Path design = TestRepos.init(userHome.resolve("code/pay-design"));
+    TestRepos.git(web, "switch", "-c", "release/web");
+    TestRepos.commit(web, "version", "web", "Prepare web release");
+    TestRepos.git(web, "switch", "main");
+    TestRepos.git(design, "switch", "-c", "release/design");
+    TestRepos.commit(design, "version", "design", "Prepare design release");
+    TestRepos.git(design, "switch", "main");
+    TestRepos.git(design, "branch", "feature/taken");
+    var save = JSON.createObjectNode().put("scope", "PAY").put("version", previous.get("version").asLong());
+    var folders = save.putArray("folders");
+    folders.add(JSON.readTree(keep));
+    for (Path path : List.of(web, design)) {
+      String grant = core.bean(FileGrants.class).grant(path, FileGrants.Purpose.PROJECT_FOLDER);
+      folders.addObject().put("folderToken", grant).put("baseBranch", "main");
+    }
+    JsonNode saved = api.expect(200, HttpMethod.PUT, scopes, save.toString());
+    try {
+      String webId = saved.at("/folders/1/id").asString(), designId = saved.at("/folders/2/id").asString();
+      String previews = "/api/development/runs/preview", starts = "/api/development/runs";
+      var selection = JSON.createObjectNode().put("connection", connection).put("key", "PAY-311")
+          .put("agent", "claude-code");
+      for (List<String> invalid : List.of(List.<String>of(), List.of("unknown"), List.of(webId, webId))) {
+        invalid.forEach(selection.putArray("folderIds")::add);
+        api.expect(422, HttpMethod.POST, previews, selection.toString());
+      }
+      selection.putArray("folderIds").add(designId).add(webId);
+      api.expect(422, HttpMethod.POST, previews, selection.deepCopy().put("folderId", webId).toString());
+      var overrides = selection.putObject("baseBranches");
+      overrides.put(previous.at("/folders/0/id").asString(), "main");
+      api.expect(422, HttpMethod.POST, previews, selection.toString());
+      overrides.removeAll();
+      overrides.put(webId, "release/design");
+      api.expect(422, HttpMethod.POST, previews, selection.toString());
+      overrides.put(webId, "release/web").put(designId, "release/design");
+      JsonNode preview = api.expect(200, HttpMethod.POST, previews, selection.toString());
+      assertThat(preview.get("folders")).hasSize(3);
+      assertThat(preview.get("folderIds")).extracting(JsonNode::asString).containsExactly(webId, designId);
+      assertThat(preview.get("baseBranch").asString()).isEqualTo("release/web");
+      assertThat(preview.at("/folders/2/baseBranch").asString()).isEqualTo("release/design");
+      assertThat(preview.get("message").asString()).contains("repository pay-ui, pay-design on the branch");
+      var start = JSON.createObjectNode().put("previewId", preview.get("previewId").asString());
+      for (String invalid : List.of("", "HEAD", "refs/heads/topic", "../escape", "-option")) {
+        api.expect(422, HttpMethod.POST, starts, start.put("branch", invalid).toString());
+      }
+      api.expect(409, HttpMethod.POST, starts, start.put("branch", "feature/taken").toString());
+      assertThat(TestRepos.git(web, "branch", "--list", "feature/taken")).isEmpty();
+      assertThat(TestRepos.git(design, "branch", "--list", "feature/taken")).isNotBlank();
+      String branch = "feature/refund";
+      JsonNode run = api.expect(201, HttpMethod.POST, starts, start.put("branch", branch).toString()).get("run");
+      String id = run.get("id").asString();
+      awaitRun(id, RunsApiIT::idle, "the selected repositories to open");
+      assertThat(run.path("repositories").valueStream().map(r -> r.path("id").asString()))
+          .containsExactly(webId, designId);
+      assertThat(run.path("repositories").valueStream().map(r -> r.path("baseBranch").asString()))
+          .containsExactly("release/web", "release/design");
+      for (JsonNode r : run.path("repositories")) {
+        Path worktree = Path.of(r.path("worktree").asString());
+        assertThat(TestRepos.git(worktree, "branch", "--show-current")).isEqualTo(branch);
+        assertThat(worktree.resolve("version")).hasContent(r.path("id").asString().equals(webId) ? "web" : "design");
+      }
+      assertThat(items(id, "user").getFirst().at("/payload/text").asString()).contains("on the branch " + branch)
+          .doesNotContain(preview.path("branch").asString());
+      assertThat(TestRepos.git(repo, "branch", "--list", branch)).isEmpty();
+      assertThat(pay(scopes).get("folders")).allMatch(f -> f.get("baseBranch").asString().equals("main"));
+      api.expect(200, HttpMethod.POST, starts + "/" + id + "/discard", "{\"confirm\":\"" + branch + "\"}");
+      assertThat(TestRepos.git(web, "branch", "--list", branch)).isEmpty();
+      assertThat(TestRepos.git(design, "branch", "--list", branch)).isEmpty();
+
+      JsonNode stale = api.expect(200, HttpMethod.POST, previews, selection.toString());
+      var changed = JSON.createObjectNode().put("scope", "PAY").put("version", saved.get("version").asLong());
+      var retained = changed.putArray("folders");
+      retained.add(JSON.readTree(keep));
+      retained.addObject().put("id", webId).put("baseBranch", "release/web");
+      retained.addObject().put("id", designId).put("baseBranch", "main");
+      api.expect(200, HttpMethod.PUT, scopes, changed.toString());
+      api.expect(409, HttpMethod.POST, starts, start.put("previewId", stale.get("previewId").asString()).toString());
+    } finally {
+      api.expect(200, HttpMethod.PUT, scopes, "{\"scope\":\"PAY\",\"folders\":[" + keep + "],\"version\":"
+          + pay(scopes).get("version") + "}");
+    }
+  }
+
+  @Test
   void aConnectionsRunSettingsChooseWhatAgentsGetAndWhatAStartAndAHandOffWriteBack() throws Exception {
     String settings = "/api/development/connections/" + connection + "/settings";
     JsonNode got = api.ok(settings);
@@ -1560,13 +1648,31 @@ class RunsApiIT {
     String gitHub = api.expect(201, HttpMethod.POST, "/api/development/connections", "{\"kind\":\"github\",\"name\":"
         + "\"work-github\",\"baseUrl\":\"" + github.address() + "\",\"fields\":{\"token\":\"" + GITHUB_TOKEN + "\"}}")
         .get("id").asString();
-    api.expect(200, HttpMethod.PUT, "/api/development/connections/" + gitHub + "/scopes", "{\"scope\":\"acme/shop\","
-        + "\"folderToken\":\"" + core.bean(FileGrants.class).grant(repo, FileGrants.Purpose.PROJECT_FOLDER)
-        + "\",\"baseBranch\":\"main\"}");
     github.json("GET", "/api/v3/repos/acme/shop/issues/12", 200, "{\"number\":12,\"title\":\"Refunds round the "
         + "wrong way\",\"state\":\"open\",\"body\":\"Round half up.\",\"html_url\":\"https://x.test/12\","
         + "\"repository_url\":\"" + github.address() + "/api/v3/repos/acme/shop\",\"updated_at\":"
         + "\"2026-12-02T10:00:00Z\"}");
+    String host = URI.create(github.address()).getHost();
+    // Without an explicit project binding, a matching origin offers only that repository's branches.
+    TestRepos.git(repo, "branch", "release/remote");
+    origin("https://" + host + "/acme/shop.git");
+    JsonNode matched;
+    try {
+      var request = JSON.createObjectNode().put("connection", gitHub).put("key", "acme/shop#12")
+          .put("agent", "claude-code");
+      request.putObject("baseBranches").put("remote", "release/remote");
+      matched = api.expect(200, HttpMethod.POST, "/api/development/runs/preview", request.toString());
+      assertThat(matched.get("folderSource").asString()).isEqualTo("remote");
+      assertThat(matched.path("remoteBranches")).extracting(JsonNode::asString).contains("release/remote", "main");
+      assertThat(matched.get("baseBranch").asString()).isEqualTo("release/remote");
+    } finally {
+      noOrigin();
+      TestRepos.git(repo, "branch", "-d", "release/remote");
+    }
+    api.expect(409, HttpMethod.POST, "/api/development/runs", "{\"previewId\":" + matched.get("previewId") + "}");
+    api.expect(200, HttpMethod.PUT, "/api/development/connections/" + gitHub + "/scopes", "{\"scope\":\"acme/shop\","
+        + "\"folderToken\":\"" + core.bean(FileGrants.class).grant(repo, FileGrants.Purpose.PROJECT_FOLDER)
+        + "\",\"baseBranch\":\"main\"}");
     github.json("POST", "/api/v3/repos/acme/shop/pulls", 403, "{\"message\":\"Resource not accessible by "
         + "integration\"}");
     github.json("POST", "/api/v3/repos/acme/shop/issues/12/comments", 201, "{\"id\":1}");
@@ -1597,7 +1703,6 @@ class RunsApiIT {
     awaitRun(id, RunsApiIT::idle, "the turn to end");
 
     // The project's origin is on the connection's own host.
-    String host = URI.create(github.address()).getHost();
     Path bare = origin("https://" + host + "/acme/shop.git");
     Path fails = Files.writeString(base.resolve("bin/gh-fails"), "");
     try {

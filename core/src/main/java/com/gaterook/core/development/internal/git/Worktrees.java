@@ -19,7 +19,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * The git worktree of a run: {@code <project>/.worktrees/<slug>-<suffix>} on {@code gaterook/<slug>-<suffix>} from the
+ * The git worktree of a run: {@code <project>/.worktrees/<slug>-<suffix>} on a new branch from the
  * project's base branch, fetched from {@code origin} first. {@code .worktrees/} goes into the repository's own
  * {@code info/exclude}, never into a {@code .gitignore} the project shares. Nothing is made through a link: a
  * {@code .worktrees} that is a link is refused, and only a worktree under {@code .worktrees} whose {@code .git} file
@@ -29,7 +29,7 @@ public final class Worktrees {
 
   /** The folder of the worktrees, in the project's top folder. */
   public static final String FOLDER = ".worktrees";
-  /** The prefix of every run's branch. */
+  /** The prefix of generated branch names. */
   public static final String BRANCH_PREFIX = "gaterook/";
 
   private static final Pattern BRANCH = Pattern.compile("[A-Za-z0-9._/-]{1,255}");
@@ -71,6 +71,11 @@ public final class Worktrees {
     return name != null && BRANCH.matcher(name).matches() && !name.startsWith("-") && !name.startsWith("/")
         && !name.endsWith("/") && !name.endsWith(".") && !name.endsWith(".lock") && !name.contains("..")
         && !name.contains("//") && !name.contains("/.") && !name.contains(".lock/") && !name.startsWith(".");
+  }
+
+  /** A short branch name for a new worktree, distinct from HEAD and a fully qualified reference. */
+  public static boolean validRunBranch(String name) {
+    return validBranch(name) && !name.equalsIgnoreCase("HEAD") && !name.regionMatches(true, 0, "refs/", 0, 5);
   }
 
   /**
@@ -163,8 +168,15 @@ public final class Worktrees {
 
   /** A directory or branch was taken before the run could claim it. */
   public static final class NameTaken extends GitException {
-    private NameTaken(String name) {
-      super("The run name " + name + " is already in use.");
+    private final boolean branch;
+
+    private NameTaken(String name, boolean branch) {
+      super((branch ? "The branch " : "The worktree directory ") + name + " is already in use.");
+      this.branch = branch;
+    }
+
+    public boolean isBranch() {
+      return branch;
     }
   }
 
@@ -187,8 +199,13 @@ public final class Worktrees {
 
   /** Create a single repository's worktree at the exact proposed branch and directory. */
   public Created create(Path project, String baseBranch, String branch) throws GitException {
+    return create(project, baseBranch, branch, branch);
+  }
+
+  public Created create(Path project, String baseBranch, String branch, String proposedBranch) throws GitException {
+    issueSlug(proposedBranch);
     Path root = project(project);
-    return createIn(root, baseBranch, branch, worktreesFolder(root), null);
+    return createIn(root, baseBranch, branch, worktreesFolder(root), proposedBranch.substring(BRANCH_PREFIX.length()));
   }
 
   /** An empty, exclusive workspace under the first repository's ignored worktrees folder. */
@@ -203,17 +220,19 @@ public final class Worktrees {
     try {
       return Files.createDirectory(path);
     } catch (FileAlreadyExistsException e) {
-      throw new NameTaken(path.toString());
+      throw new NameTaken(path.toString(), false);
     } catch (IOException e) {
       throw new GitException("GateRook could not create " + path + ": " + e.getMessage());
     }
   }
 
-  /** Create a member in the workspace GateRook created, on the same task branch in its own repository. */
-  public Created createIn(Path root, String baseBranch, String branch, Path folder, String member) throws GitException {
+  /** Create a worktree at a server-generated directory name, independently of its Git branch name. */
+  public Created createIn(Path root, String baseBranch, String branch, Path folder, String directory) throws GitException {
     recordedProject(root);
-    issueSlug(branch);
-    if (member != null && !member.matches("[1-9][0-9]*-[a-z0-9][a-z0-9-]{0,59}")) {
+    if (!validRunBranch(branch)) {
+      throw new GitException("Choose a valid new Git branch name.");
+    }
+    if (directory == null || !directory.matches("[a-z0-9][a-z0-9-]{0,79}")) {
       throw new GitException("Invalid repository folder in the run workspace.");
     }
     canonicalDirectory(folder);
@@ -221,15 +240,14 @@ public final class Worktrees {
       throw new GitException("The base branch " + baseBranch + " is not a branch name git takes.");
     }
     List<String> warnings = new ArrayList<>();
-    if (member == null || folder.startsWith(root.resolve(FOLDER))) {
+    if (folder.startsWith(root.resolve(FOLDER))) {
       exclude(commonDir(root), warnings);
     }
-    if (branchExists(root, branch) || git.run(root, "show-ref", "--verify", "--quiet",
-        "refs/remotes/origin/" + branch).ok()) {
-      throw new NameTaken(branch);
+    if (branch.equals(baseBranch) || branchExists(root, branch) || refExists(root, "refs/remotes/origin/" + branch)) {
+      throw new NameTaken(branch, true);
     }
     String start = startPoint(root, baseBranch, warnings);
-    Path worktree = reserve(folder.resolve(member == null ? branch.substring(BRANCH_PREFIX.length()) : member));
+    Path worktree = reserve(folder.resolve(directory));
     GitRunner.Result added = git.run(root, GitRunner.FETCH_TIMEOUT, Map.of("LC_ALL", "C"), "worktree", "add",
         "--no-track", "-b", branch, worktree.toString(), start);
     if (!added.ok()) {
@@ -242,7 +260,7 @@ public final class Worktrees {
       }
       if (added.problem().equals("fatal: a branch named '" + branch + "' already exists")
           || added.problem().equals("fatal: cannot lock ref 'refs/heads/" + branch + "': reference already exists")) {
-        throw new NameTaken(branch);
+        throw new NameTaken(branch, true);
       }
       throw new GitException("git could not make the worktree: " + added.problem());
     }
@@ -298,18 +316,14 @@ public final class Worktrees {
     }
   }
 
-  /**
-   * Deletes a run's branch with whatever commits it has: only a {@code gaterook/} branch, and nothing when it is gone
-   * already. git refuses a branch another worktree has checked out.
-   */
-  public void deleteBranch(Path project, String branch) throws GitException {
-    if (!validBranch(branch) || !branch.startsWith(BRANCH_PREFIX) || branch.length() == BRANCH_PREFIX.length()) {
+  /** Remove the recorded worktree and its checked-out branch together, after verifying both still belong to the run. */
+  public void discard(Path root, Path worktree, Path folder, String branch) throws GitException {
+    if (!validRunBranch(branch)) {
       throw new GitException(branch + " is not a branch GateRook made; GateRook leaves it alone.");
     }
-    Path root = project(project);
-    if (!branchExists(root, branch)) {
-      return;
-    }
+    recordedProject(root);
+    checkIn(root, worktree, folder, branch);
+    removeIn(root, worktree, folder);
     GitRunner.Result deleted = git.run(root, "branch", "-D", "--", branch);
     if (!deleted.ok()) {
       throw new GitException("git could not delete the branch " + branch + ": " + deleted.problem());
@@ -317,12 +331,16 @@ public final class Worktrees {
   }
 
   public boolean branchExists(Path root, String branch) throws GitException {
-    GitRunner.Result ref = git.run(root, "show-ref", "--verify", "--quiet", "refs/heads/" + branch);
+    return refExists(root, "refs/heads/" + branch);
+  }
+
+  private boolean refExists(Path root, String name) throws GitException {
+    GitRunner.Result ref = git.run(root, "show-ref", "--verify", "--quiet", name);
     if (ref.exit() == 1) {
       return false;
     }
     if (!ref.ok()) {
-      throw new GitException("Could not check the branch " + branch + ": " + ref.problem());
+      throw new GitException("Could not check " + name + ": " + ref.problem());
     }
     return true;
   }

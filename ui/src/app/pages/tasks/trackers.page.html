@@ -314,7 +314,7 @@
               [attr.aria-label]="'Add folder' + fileManager" [attr.aria-disabled]="!folderPicker || pickingFolder() ? 'true' : null"
               (click)="chooseFolder()"><svg lucideIcon="folder-plus" class="gw-icon"></svg> Add folder</button>
           </div>
-          <p class="gw-field__hint" id="tr-ed-folders-hint">{{ folderPicker ? 'Runs use all folders by default. You can choose one at launch.' : 'Open GateRook on your desktop to add a Git repository.' }}</p>
+          <p class="gw-field__hint" id="tr-ed-folders-hint">{{ folderPicker ? 'Runs use all folders by default. You can choose which folders and base branches to use at launch.' : 'Open GateRook on your desktop to add a Git repository.' }}</p>
           @if (editFolders().length) {
             <div class="folder-list">
               <div class="folder-grid folder-head gw-text-caption gw-fg-muted" aria-hidden="true">

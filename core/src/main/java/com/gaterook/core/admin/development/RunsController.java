@@ -2,8 +2,11 @@ package com.gaterook.core.admin.development;
 
 import com.gaterook.core.development.RunService;
 import com.gaterook.core.development.TaskSkills;
+import com.gaterook.core.platform.ProblemException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.springframework.aot.hint.annotation.RegisterReflectionForBinding;
 import org.springframework.http.HttpStatus;
@@ -21,9 +24,9 @@ import tools.jackson.databind.JsonNode;
  * Runs of Development › Tasks: preview and start a run of an issue, read its items, and the person's part in it
  * (messages with attachments, answers, permission decisions, mode, interrupt, stop, resume, discard), the review of its
  * changes and the hand-off. Requests name a preview, a run, an item, an option and a move by id, and carry texts, a
- * mode, a model, an effort, endpoint slugs, file-choice tokens and the reviewed commit and tree; folders, branches,
- * remotes and programs are the core's. Two routes serve the desktop app's main process only: a run's worktree to open
- * and its compare page.
+ * mode, a model, an effort, branch choices, endpoint slugs, file-choice tokens and the reviewed commit and tree.
+ * Folders, remotes and programs are the core's. Two routes serve the desktop app's main process only: a run's
+ * worktree to open and its compare page.
  */
 @RestController
 @RegisterReflectionForBinding({RunService.Preview.class, RunService.PreviewImage.class,
@@ -47,26 +50,54 @@ class RunsController {
     this.runs = runs;
   }
 
-  /** {@code {connection, key, agent?, accountId?, folderId?}}. */
+  /** An omitted folder selection uses the project defaults. Earlier clients may name one {@code folderId}. */
   @PostMapping("/api/development/runs/preview")
   RunService.Preview preview(@RequestBody JsonNode body) {
-    JsonNode b = StrictBody.object(body, Set.of("connection", "key", "agent", "accountId", "folderId"));
+    JsonNode b = StrictBody.object(body, Set.of("connection", "key", "agent", "accountId", "folderId", "folderIds",
+        "baseBranches"));
+    String legacyId = optional(b, "folderId");
+    List<String> ids = b.has("folderIds") ? texts(b, "folderIds") : null;
+    if (legacyId != null) {
+      if (ids != null) {
+        throw ProblemException.unprocessable("Project folders", "Send only one folder selection.", "/folderIds");
+      }
+      ids = List.of(legacyId);
+    }
     return runs.preview(StrictBody.text(b, "connection"), StrictBody.text(b, "key"), optional(b, "agent"),
-        optional(b, "accountId"), optional(b, "folderId"));
+        optional(b, "accountId"), ids, baseBranches(b));
+  }
+
+  private static Map<String, String> baseBranches(JsonNode body) {
+    JsonNode choices = body.get("baseBranches");
+    if (choices == null) return Map.of();
+    if (!choices.isObject()) {
+      throw ProblemException.unprocessable("Base branches", "Send the selected folders and their base branches.",
+          "/baseBranches");
+    }
+    Map<String, String> branches = new HashMap<>();
+    for (String id : choices.propertyNames()) {
+      JsonNode branch = choices.get(id);
+      if (!branch.isString()) {
+        throw ProblemException.unprocessable("Base branches", "Choose a branch name for each selected folder.",
+            "/baseBranches");
+      }
+      branches.put(id, branch.asString());
+    }
+    return branches;
   }
 
   /**
-   * {@code {previewId, message?, mode?, model?, effort?, endpoints?, images?, confirm?, skills?}}; {@code images} names the
+   * {@code {previewId, branch?, message?, mode?, model?, effort?, endpoints?, images?, confirm?, skills?}}; {@code images} names the
    * preview's pictures the agent gets (all of them when absent, none for {@code []}).
    */
   @PostMapping("/api/development/runs")
   ResponseEntity<RunService.Sent> start(@RequestBody JsonNode body) {
     JsonNode b = StrictBody.object(body, Set.of("previewId", "message", "mode", "model", "effort", "endpoints",
-        "images", "confirm", "skills"));
+        "images", "confirm", "skills", "branch"));
     return ResponseEntity.status(HttpStatus.CREATED).body(runs.start(StrictBody.text(b, "previewId"),
         optional(b, "message"), optional(b, "mode"), optional(b, "model"), optional(b, "effort"), texts(b,
             "endpoints"), b.get("images") == null || b.get("images").isNull() ? null : texts(b, "images"),
-        optional(b, "confirm"), skillIds(b)));
+        optional(b, "confirm"), skillIds(b), optional(b, "branch")));
   }
 
   @PostMapping("/api/development/runs/preview/{previewId}/skills")
