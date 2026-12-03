@@ -2,7 +2,6 @@ package com.gaterook.core.development;
 
 import com.gaterook.connectors.support.LocalPrograms;
 import com.gaterook.core.development.internal.DisplayPaths;
-import com.gaterook.core.development.internal.session.AgentModelCatalog;
 import com.gaterook.core.development.internal.agents.AccountLogin;
 import com.gaterook.core.development.internal.agents.AccountStatus;
 import com.gaterook.core.development.internal.agents.AgentAccounts;
@@ -11,6 +10,8 @@ import com.gaterook.core.development.internal.agents.AgentDetector;
 import com.gaterook.core.development.internal.agents.AgentSpec;
 import com.gaterook.core.development.internal.agents.Jobs;
 import com.gaterook.core.development.internal.install.AgentInstaller;
+import com.gaterook.core.development.internal.session.AgentModelCatalog;
+import com.gaterook.core.development.internal.session.CursorModelPreferences;
 import com.gaterook.core.platform.EventBus;
 import com.gaterook.core.platform.ProblemException;
 import java.nio.file.Path;
@@ -20,6 +21,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 import tools.jackson.databind.node.JsonNodeFactory;
 
 /**
@@ -56,8 +58,13 @@ public class DevelopmentAgents {
   public record JobView(String id, String kind, String subject, String state, Integer exitCode,
       List<LineView> lines, long last, Instant startedAt, Instant endedAt) {}
 
-  public record ModelOption(String id, String label) {}
-  public record ModelList(List<ModelOption> models, String message) {}
+  /** A null favorite means the CLI did not distinguish any primary models. */
+  public record ModelOption(String id, String label, Boolean favorite) {}
+  public record ModelList(List<ModelOption> models, String message, List<String> recentModelIds) {
+    public ModelList(List<ModelOption> models, String message) {
+      this(models, message, List.of());
+    }
+  }
 
   public record LineView(long seq, String text) {}
 
@@ -170,7 +177,17 @@ public class DevelopmentAgents {
     if (program.program() == null || program.state() == AgentDetector.State.TOO_OLD) {
       return new ModelList(List.of(), "Install or update " + spec.name() + " to list its models.");
     }
-    return models.list(spec, AgentCatalog.launch(spec, program.program(), folder, coreEnv.get()));
+    Map<String, String> env = coreEnv.get();
+    AgentCatalog.Launch launch = AgentCatalog.launch(spec, program.program(), folder, env);
+    return models.list(spec, launch, catalog -> {
+      ModelList grouped = spec.id().equals("cursor") && account.usual()
+          ? CursorModelPreferences.apply(catalog, userHome, env, () -> status.check(spec, launch.program(), launch.env()))
+          : catalog;
+      var offered = grouped.models().stream().map(ModelOption::id).collect(Collectors.toSet());
+      List<String> recent = accounts.recentModels(account.id()).stream()
+          .filter(id -> id.isEmpty() || offered.contains(id)).toList();
+      return new ModelList(grouped.models(), grouped.message(), recent);
+    });
   }
 
   public AccountView addAccount(String agent, String name) {

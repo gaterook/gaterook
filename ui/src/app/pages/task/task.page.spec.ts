@@ -724,7 +724,7 @@ describe('Task: not started', () => {
     api['previewRun'].mockResolvedValueOnce(p).mockResolvedValueOnce({ ...p, baseBranch: 'release' });
     const { el, click } = await open();
     expect(el.querySelector('input[name="tk-folders"]')).toBeNull();
-    const search = el.querySelector<HTMLInputElement>('#tk-start [role="combobox"]')!;
+    const search = el.querySelector<HTMLInputElement>('#tk-start gw-run-base-branch [role="combobox"]')!;
     expect(search.value).toBe('main');
     await click(search);
     await click(el.querySelector('[role="option"][data-value="release"]'));

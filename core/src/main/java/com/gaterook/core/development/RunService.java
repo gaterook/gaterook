@@ -545,9 +545,11 @@ public class RunService {
         f.folder(), f.folderDisplay(), resolvedBranches.getOrDefault(f.id(), f.baseBranch()))).toList();
     Instant expires = clock.instant().plus(PREVIEW_TTL);
     String id = Ids.next("rp_");
+    String recentModel = accounts.recentModels(account.id()).stream().findFirst().filter(value -> !value.isEmpty())
+        .orElse(null);
     Preview view = new Preview(id, connectionId, connection.kind(), issue.key(), issue.title(), issue.url(), scope,
         folder == null ? null : folder.toString(), DisplayPaths.display(folder, userHome), source, base, branch,
-        agent.id(), agent.name(), account.id(), account.name(), Mode.EDIT.id(), null, null, message.text(),
+        agent.id(), agent.name(), account.id(), account.name(), Mode.EDIT.id(), recentModel, null, message.text(),
         message.outcome().fields(), endpointChoices(), List.copyOf(problems), expires, settings.startStatus(),
         List.copyOf(warnings), context.images().stream().map(i -> new PreviewImage(i.id(), i.name(), i.mimeType(),
             i.data().length, i.data())).toList(), choices, selected.size() == 1 ? selected.getFirst().id() : null,
@@ -1009,22 +1011,25 @@ public class RunService {
    */
   public RunView configure(String id, String modeId, String model, String effort, String confirm) {
     ActiveRun run = active(id);
-    DevelopmentRunEntity row = rows.get(id);
-    Mode was = Mode.of(row.getMode());
-    Mode mode = modeId == null ? was : mode(modeId);
-    String nextModel = model == null ? row.getModel() : model(model);
-    String nextEffort = effort == null ? row.getEffort() : effort(effort);
-    if (mode == Mode.BYPASS && was != Mode.BYPASS && !CONFIRM_BYPASS.equals(confirm)) {
-      throw ProblemException.unprocessable("Confirm Bypass permissions", "Bypass permissions lets the agent act "
-          + "without asking, outside its worktree too. Confirm it to switch.", "/confirm");
-    }
+    Mode was;
+    Mode mode;
     synchronized (run) {
+      DevelopmentRunEntity row = verified(id);
+      was = Mode.of(row.getMode());
+      mode = modeId == null ? was : mode(modeId);
+      String nextModel = model == null ? row.getModel() : model(model);
+      String nextEffort = effort == null ? row.getEffort() : effort(effort);
+      if (mode == Mode.BYPASS && was != Mode.BYPASS && !CONFIRM_BYPASS.equals(confirm)) {
+        throw ProblemException.unprocessable("Confirm Bypass permissions", "Bypass permissions lets the agent act "
+            + "without asking, outside its worktree too. Confirm it to switch.", "/confirm");
+      }
       AgentSession session = run.session();
       if (session == null || !session.configure(new AgentSession.Settings(mode, nextModel, nextEffort))) {
         throw ProblemException.conflict("Can't change now", "This agent can't take that change now.");
       }
       run.broker().mode(mode);
       rows.update(id, r -> {
+        if (model != null) accounts.rememberModel(r.getAccountId(), nextModel);
         r.setMode(mode.id());
         r.setModel(nextModel);
         r.setEffort(nextEffort);
@@ -1829,7 +1834,10 @@ public class RunService {
   private void open(ActiveRun run, String first, List<Attachment> attachments, List<String> skillIds) {
     try {
       String sessionId = run.session().open();
-      rows.update(run.id(), r -> r.setSessionId(sessionId));
+      rows.update(run.id(), r -> {
+        accounts.rememberModel(r.getAccountId(), r.getModel());
+        r.setSessionId(sessionId);
+      });
       run.state(ActiveRun.WORKING, null);
       beforeTurn(run);
       // A set may have been disconnected while fetching a base branch or opening the agent session.

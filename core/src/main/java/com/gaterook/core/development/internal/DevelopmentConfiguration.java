@@ -15,6 +15,7 @@ import com.gaterook.core.development.internal.install.InstallCatalog;
 import com.gaterook.core.development.internal.persistence.AgentAccountRepository;
 import com.gaterook.core.development.internal.process.AgentProcessLauncher;
 import com.gaterook.core.development.internal.process.ProcessReaper;
+import com.gaterook.core.development.internal.run.RunRows;
 import com.gaterook.core.development.internal.session.AgentModelCatalog;
 import com.gaterook.core.platform.Bootstrap;
 import com.gaterook.core.platform.BuildFlags;
@@ -71,9 +72,10 @@ class DevelopmentConfiguration {
 
   @Bean
   AgentAccounts agentAccounts(AgentAccountRepository repository, RowMac mac, IntegrityAlerts alerts,
-      GatewayPaths paths, Clock clock, PlatformTransactionManager transactions,
+      GatewayPaths paths, Clock clock, PlatformTransactionManager transactions, RunRows runs, Masker masker,
       @Value("${gateway.development.user-home:${user.home}}") String userHome) {
-    return new AgentAccounts(repository, mac, alerts, paths, Path.of(userHome), System::getenv, clock, transactions);
+    return new AgentAccounts(repository, mac, alerts, paths, Path.of(userHome), System::getenv, clock, transactions,
+        runs, masker);
   }
 
   @Bean

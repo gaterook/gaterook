@@ -17,6 +17,7 @@ import { GwMenu, GwMenuTrigger } from '../../kit/menu';
 import { ToastService } from '../../kit/toast.service';
 import { problem } from '../tasks/trackers.data';
 import { accountModels } from './account-models';
+import { GwModelPicker } from './model-picker';
 import { EFFORTS, MODES, effortLabel, modeLabel } from './task.data';
 
 /** A file or a folder added to the next message: its grant goes with it once, its display shows here. */
@@ -32,7 +33,7 @@ interface Added extends GrantedPath {
  */
 @Component({
   selector: 'form[gwRunComposer]',
-  imports: [GwIcon, GwMenu, GwMenuTrigger],
+  imports: [GwIcon, GwMenu, GwMenuTrigger, GwModelPicker],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     class: 'gw-composer',
@@ -72,9 +73,13 @@ export class GwRunComposer {
   protected readonly modes = MODES;
   protected readonly efforts = EFFORTS;
   protected readonly catalog = accountModels(() => this.run().accountId);
-  protected readonly modelLabel = computed(() =>
-    this.catalog.options().find(option => option.id === this.model())?.label || this.model() || 'Default',
-  );
+  private readonly modelChanges = linkedSignal({
+    source: () => this.run().id,
+    computation: (): { id: string; version: number }[] => [],
+  });
+  protected readonly recentModelIds = computed(() => [
+    ...new Set([...this.modelChanges().map(m => m.id), ...this.catalog.recentIds()]),
+  ].slice(0, 3));
   protected readonly effortLabel = effortLabel;
   protected readonly modeLabel = modeLabel;
 
@@ -194,6 +199,7 @@ export class GwRunComposer {
 
   /** A new model, effort or mode: the run changes at once; the picker goes back when the core refuses. */
   protected async change(field: 'model' | 'effort' | 'mode', value: string): Promise<void> {
+    const runId = this.run().id;
     const slot = field === 'model' ? this.model : field === 'effort' ? this.effort : this.mode;
     const was = slot();
     if (value === was) return;
@@ -206,17 +212,25 @@ export class GwRunComposer {
       return;
     }
     try {
-      await this.api.configureRun(
-        this.run().id,
+      const changed = await this.api.configureRun(
+        runId,
         field === 'model'
           ? { model: value }
           : field === 'effort'
             ? { effort: value }
             : { mode: value as RunMode },
       );
+      if (field === 'model' && this.run().id === runId) {
+        // The core's versions keep successful changes in order even if replies arrive out of order.
+        this.modelChanges.update(changes =>
+          [{ id: value, version: changed.version }, ...changes]
+            .sort((a, b) => b.version - a.version)
+            .filter((entry, index, sorted) => sorted.findIndex(m => m.id === entry.id) === index)
+            .slice(0, 3));
+      }
     } catch (e) {
       // A newer pick stays.
-      if (slot() === value) slot.set(was);
+      if (this.run().id === runId && slot() === value) slot.set(was);
       const p = problem(e, 'The change wasn’t made');
       this.toasts.show({ tone: 'danger', title: p.title, body: p.detail });
     }

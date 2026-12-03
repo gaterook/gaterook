@@ -35,16 +35,9 @@
   </div>
 </div>
 <div class="gw-composer__options" role="group" [attr.aria-label]="'How ' + agent() + ' goes on'">
-  <div class="gw-menu-host">
-    <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" aria-haspopup="listbox" [gwMenuTrigger]="modelMenu"><svg lucideIcon="sparkles" class="gw-icon gw-icon--sm"></svg><span class="gw-sr-only">Model: </span><span data-gw-menu-value>{{ modelLabel() }}</span><svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg></button>
-    <div class="gw-menu gw-menu--wide" gwMenu #modelMenu="gwMenu" id="tk-reply-model" role="listbox" aria-label="Model" hidden (picked)="change('model', $event.value)">
-      <p class="gw-menu__note" role="status">{{ catalog.message() || 'For the next message' }}</p>
-      <button class="gw-menu__item" type="button" role="option" tabindex="-1" [attr.aria-selected]="!model()" data-value=""><svg lucideIcon="check" class="gw-icon gw-menu__check"></svg><span class="gw-menu__label">Default</span></button>
-      @for (m of catalog.options(); track m.id) {
-        <button class="gw-menu__item" type="button" role="option" tabindex="-1" [attr.aria-selected]="m.id === model()" [attr.data-value]="m.id"><svg lucideIcon="check" class="gw-icon gw-menu__check"></svg><span class="gw-menu__label">{{ m.label }}</span></button>
-      }
-    </div>
-  </div>
+  <gw-model-picker controlId="tk-reply-model" [compact]="true" [accountId]="run().accountId"
+    [options]="catalog.options()" [recentIds]="recentModelIds()" [value]="model()" [loading]="catalog.loading()"
+    [note]="catalog.message() || 'For the next message'" (picked)="change('model', $event)" />
   <div class="gw-menu-host">
     <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" aria-haspopup="listbox" [gwMenuTrigger]="effortMenu"><svg lucideIcon="gauge" class="gw-icon gw-icon--sm"></svg><span class="gw-sr-only">Effort: </span><span data-gw-menu-value>{{ effortLabel(effort()) }}</span><svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg></button>
     <div class="gw-menu gw-menu--wide" gwMenu #effortMenu="gwMenu" id="tk-reply-effort" role="listbox" aria-label="Effort" hidden (picked)="change('effort', $event.value)">

@@ -966,6 +966,21 @@ class RunsApiIT {
   }
 
   @Test
+  void previewRemembersTheOpenedModelAndOnlyAcceptedModelChanges() throws Exception {
+    String id = start("wait", "edit", ",\"model\":\"sonnet\"").at("/run/id").asString();
+    awaitItem(id, "text", t -> t.at("/payload/text").asString().equals("waiting"));
+    assertThat(preview().path("model").asString()).isEqualTo("sonnet");
+    String path = "/api/development/runs/" + id;
+    api.expect(200, HttpMethod.PATCH, path, "{\"model\":\"opus\"}");
+    api.expect(200, HttpMethod.PATCH, path, "{\"effort\":\"high\"}");
+    api.expect(422, HttpMethod.PATCH, path, "{\"model\":\"--invalid\"}");
+    assertThat(preview().path("model").asString()).isEqualTo("opus");
+    api.expect(200, HttpMethod.PATCH, path, "{\"model\":\"\"}");
+    assertThat(preview().path("model").isNull()).isTrue();
+    api.expect(200, HttpMethod.POST, path + "/stop", null);
+  }
+
+  @Test
   void aTurnIsInterruptedAndAStoppedRunTakesNoMoreMessages() throws Exception {
     String id = start("wait", "edit", "").at("/run/id").asString();
     awaitItem(id, "text", t -> t.at("/payload/text").asString().equals("waiting"));

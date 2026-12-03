@@ -4,11 +4,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.gaterook.core.development.DevelopmentAgents;
+import com.gaterook.core.development.internal.persistence.DevelopmentRunEntity;
+import com.gaterook.core.development.internal.run.RunRows;
 import com.gaterook.core.platform.ProblemException;
 import com.gaterook.testfixtures.TestCore;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Instant;
 import java.util.List;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -71,6 +74,39 @@ class AgentAccountsIT {
     assertThat(kind(() -> accounts.remove(a.id(), a.version()))).isEqualTo(ProblemException.Kind.UNPROCESSABLE);
     assertThat(usual.resolve("credentials")).hasContent("mine");
     assertThat(accounts.folderFor(a.id())).isNull();
+  }
+
+  @Test
+  void modelHistoryStartsFromIntactOpenedRunsAndKeepsTheLatestThreeDistinctChoicesPerAccount() {
+    var account = accounts.add("cursor", "Model history");
+    var other = accounts.add("cursor", "Separate history");
+    try {
+      RunRows runs = core.bean(RunRows.class);
+      for (int i = 0; i < 5; i++) {
+        String model = List.of("alpha", "beta", "alpha", "unopened", "changed").get(i);
+        var run = new DevelopmentRunEntity("tracker", "jira", "BUG-1", null, "Example", "BUG", userHome.toString(),
+            "cursor", account.id(), "edit", model, null, "work", "main", "[]", Instant.ofEpochSecond(i + 1));
+        if (!model.equals("unopened")) run.setSessionId("session");
+        runs.insert(run);
+        if (model.equals("changed")) {
+          core.jdbc().update("UPDATE development_run SET model='forged' WHERE id=?", run.getId());
+        }
+      }
+      assertThat(accounts.recentModels(account.id())).containsExactly("alpha", "beta");
+      accounts.rememberModel(account.id(), "gamma");
+      accounts.rememberModel(account.id(), null);
+      accounts.rememberModel(account.id(), "alpha");
+      accounts.rememberModel(account.id(), "sk-proj-abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789");
+      assertThat(accounts.recentModels(account.id())).containsExactly("alpha", "", "gamma");
+      assertThat(accounts.get(account.id()).version()).isEqualTo(account.version());
+      assertThat(accounts.recentModels(other.id())).isEmpty();
+      core.jdbc().update("UPDATE agent_account SET recent_models=? WHERE id=?", "forged", account.id());
+      assertThat(kind(() -> accounts.recentModels(account.id()))).isEqualTo(ProblemException.Kind.CONFLICT);
+    } finally {
+      core.jdbc().update("DELETE FROM development_run WHERE account_id=?", account.id());
+      accounts.remove(account.id(), account.version());
+      accounts.remove(other.id(), other.version());
+    }
   }
 
   @Test
