@@ -81,6 +81,12 @@ public class RestrictedEndpoints {
     return resolve(source, share, false);
   }
 
+  /** Catalogs can be computed for a proposed edit that still has the persisted row's version. */
+  Optional<EndpointSnapshot> forCatalog(TeamShareEntity share) {
+    return share.endpointId() == null ? Optional.empty()
+        : snapshots.get(share.endpointId()).flatMap(source -> describe(source, share));
+  }
+
   private Optional<EndpointSnapshot> resolve(EndpointSnapshot source, TeamShareEntity share, boolean cacheForCalls) {
     var assignment = ShareAssignments.offer(share);
     if (assignment != null && assignment.parentGrant() == null && !share.id().equals(assignment.root())) {
