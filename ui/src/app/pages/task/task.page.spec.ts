@@ -6,6 +6,7 @@ import { ApiError } from '../../core/api/api-error';
 import {
   ChangedFile,
   DevelopmentApi,
+  HandOffPlan,
   HandedOff,
   Run,
   RunDiff,
@@ -849,10 +850,12 @@ describe('Task: review and hand-off', () => {
   });
 
   it('prepares the selected suggestion in the draft and opens the hand-off for publishing', async () => {
+    let providePlan!: (plan: HandOffPlan) => void;
+    api['handOffPlan'].mockImplementation(() => new Promise<HandOffPlan>(resolve => { providePlan = resolve; }));
     const actions = [
       { kind: 'test', label: 'Test refund retries', prompt: 'Run npm test -- refunds and report failures.' },
       { kind: 'demo', label: 'Try a failed refund', prompt: 'Walk through a failed refund in the payments demo.' },
-      { kind: 'handoff', label: 'Prepare the refund PR', prompt: 'Review the pull request target and refund changes.' },
+      { kind: 'handoff', label: 'Prepare the refund PR', prompt: 'Review the pull request into master.', target: 'master' },
     ];
     api['runItems'].mockResolvedValue({ runId: 'run_1', items: [
       ...finished, item(8, 'user', { text: 'Check the retry cap.' }),
@@ -860,7 +863,7 @@ describe('Task: review and hand-off', () => {
       item(10, 'usage', { inputTokens: 150 }),
       item(11, 'plan', { steps: [{ text: 'Check retry cap', status: 'completed' }] }),
     ], seq: 11, more: false });
-    const { el, text, button, click } = await open('/tasks/task?connection=tc_1&key=ORD-482');
+    const { el, text, button, click, settle } = await open('/tasks/task?connection=tc_1&key=ORD-482');
     expect(text('#tk-review blockquote')).toBe('The cap is three.');
     expect(text('#tk-next-steps-t')).toBe('Next steps from Claude Code');
     const draft = el.querySelector<HTMLTextAreaElement>('#tk-reply-text')!;
@@ -872,8 +875,16 @@ describe('Task: review and hand-off', () => {
     expect(draft.value).toBe('Use the test account.\n\n' + actions[0].prompt);
     await click(button('Try a failed refund'));
     expect(draft.value).toContain(actions[1].prompt);
+    expect((button('Prepare the refund PR') as HTMLButtonElement).disabled).toBe(true);
+    providePlan({ ...PLAN, repositories: [{
+      id: 'repo', folderDisplay: 'payments-api', branch: PLAN.branch, baseBranch: 'develop',
+      repository: PLAN.repository, pullRequestVia: 'cli', pullRequestUrl: null, changed: true, defaultTarget: 'master',
+    }] });
+    await settle();
+    expect((button('Prepare the refund PR') as HTMLButtonElement).disabled).toBe(false);
     await click(button('Prepare the refund PR'));
     expect(document.activeElement?.id).toBe('tk-handoff-review');
+    expect(el.querySelector<HTMLSelectElement>('form[gwRunHandOff] label.gw-field select')!.value).toBe('master');
     expect(api['sendMessage']).not.toHaveBeenCalled();
     expect(api['handOff']).not.toHaveBeenCalled();
   });

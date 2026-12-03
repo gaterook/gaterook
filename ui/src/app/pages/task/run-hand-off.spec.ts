@@ -1,4 +1,4 @@
-import { Component, signal } from '@angular/core';
+import { Component, signal, viewChild } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ApiError } from '../../core/api/api-error';
 import {
@@ -27,6 +27,7 @@ import { PLAN, run } from './task.fixtures';
   ></form>`,
 })
 class Host {
+  readonly handoff = viewChild.required(GwRunHandOff);
   readonly run = signal<Run>(run({ state: 'idle' }));
   readonly plan = signal<HandOffPlan>(PLAN);
   result: HandedOff | null = null;
@@ -193,6 +194,27 @@ describe('Hand off', () => {
     await submit();
     expect(api.handOff.mock.calls[0][1]).toMatchObject({ pullRequest: true, pullRequestTargets: { two: 'master' } });
     expect(api.handOff.mock.calls[0][1]).not.toHaveProperty('pullRequestBody');
+  });
+
+  it('preselects an offered PR target only and still waits for submission', async () => {
+    const { el, host, settle, submit } = await render({
+      ...PLAN,
+      baseBranch: 'develop',
+      repositories: [{ id: 'web', folderDisplay: 'web', branch: PLAN.branch, baseBranch: 'develop',
+        defaultTarget: 'master', repository: PLAN.repository, changed: true, pullRequestVia: 'cli', pullRequestUrl: null }],
+    });
+    const select = el.querySelector<HTMLSelectElement>('select:has(option[value="master"])')!;
+    host.handoff().suggestTarget('missing');
+    await settle();
+    expect(select.value).toBe('develop');
+    expect(el.querySelector('[role="status"]')?.textContent).toContain('missing');
+    host.handoff().suggestTarget('master');
+    await settle();
+    expect(el.querySelector('[role="status"]')).toBeNull();
+    expect(select.value).toBe('master');
+    expect(api.handOff).not.toHaveBeenCalled();
+    await submit();
+    expect(api.handOff.mock.calls[0][1].pullRequestTargets).toEqual({ web: 'master' });
   });
 
   it('offers the compare page when GateRook can’t open the pull request, and leaves the ticket as it is when asked', async () => {

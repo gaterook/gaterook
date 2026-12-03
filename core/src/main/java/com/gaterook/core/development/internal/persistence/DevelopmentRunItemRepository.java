@@ -23,4 +23,6 @@ public interface DevelopmentRunItemRepository
 
   /** The most recent item of any of the specified kinds in conversation order. */
   Optional<DevelopmentRunItemEntity> findFirstByRunIdAndKindInOrderByPositionDesc(String runId, Collection<String> kinds);
+
+  Optional<DevelopmentRunItemEntity> findFirstByRunIdAndKindNotInOrderByPositionDesc(String runId, Collection<String> kinds);
 }

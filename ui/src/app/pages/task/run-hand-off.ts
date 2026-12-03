@@ -47,15 +47,13 @@ export class GwRunHandOff {
 
   protected readonly github = computed(() => this.run().trackerKind === 'github');
   protected readonly multi = computed(() => (this.plan().repositories?.length ?? 0) > 1);
-  private readonly prRoutes = computed(() => {
-    const plan = this.plan();
+  private readonly pendingPrs = computed(() => {
     const previous = this.run().handoff;
-    const targets = this.multi()
-      ? plan.repositories!.filter((repo) => repo.changed ||
-          (previous?.partial && previous.repositories?.some((result) => result.id === repo.id)))
-      : [plan];
-    return targets.filter((repo) => repo.repository).map((repo) => repo.pullRequestVia);
+    return (this.plan().repositories ?? []).filter(repo => repo.repository && (repo.changed ||
+      previous?.partial && previous.repositories?.some(result => result.id === repo.id)));
   });
+  private readonly prRoutes = computed(() => this.multi() ? this.pendingPrs().map(repo => repo.pullRequestVia) :
+    this.plan().repository ? [this.plan().pullRequestVia] : []);
   protected readonly prStep = computed(() =>
     this.prRoutes().some((route) => route === 'connection' || route === 'cli' || route === 'page'),
   );
@@ -79,7 +77,29 @@ export class GwRunHandOff {
     source: this.plan,
     computation: (): Record<string, string> => ({}),
   });
+  protected readonly unavailableTarget = linkedSignal({
+    source: this.plan,
+    computation: (): string | null => null,
+  });
+
+  /** Prepare only targets offered for this run. The person still reviews and submits the form. */
+  suggestTarget(target?: string): void {
+    this.unavailableTarget.set(null);
+    if (!target) return;
+    const plan = this.plan();
+    const repos = this.pendingPrs().filter(repo => repo.pullRequestVia && repo.pullRequestVia !== 'open');
+    const supported = repos.length ? repos.every(r => target === r.baseBranch || target === r.defaultTarget)
+      : !plan.repositories?.length && this.prStep() && target === plan.baseBranch;
+    if (!supported) {
+      this.unavailableTarget.set(target);
+      return;
+    }
+    this.pullRequest.set(true);
+    this.selectedTargets.set(Object.fromEntries(repos.filter(r => r.defaultTarget === target).map(r => [r.id, target])));
+  }
+
   protected chooseTarget(id: string, branch: string): void {
+    this.unavailableTarget.set(null);
     this.selectedTargets.update(current => {
       const next = { ...current };
       if (this.targetChoices().find(r => r.id === id)?.defaultTarget === branch) next[id] = branch;

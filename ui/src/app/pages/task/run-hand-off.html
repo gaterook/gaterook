@@ -7,6 +7,9 @@
   </div>
 </header>
 <div class="gw-card__body gw-stack gw-stack--sm">
+  @if (unavailableTarget(); as target) {
+    <p class="gw-text-small" role="status">The suggested pull request target <code class="gw-code">{{ target }}</code> is unavailable for this hand-off. Review the available steps below.</p>
+  }
   @if (p.problems.length) {
     <div class="gw-alert gw-alert--warning gw-alert--compact" id="tk-ho-problems" role="status">
       <svg lucideIcon="triangle-alert" class="gw-icon gw-alert__icon"></svg>
@@ -71,6 +74,9 @@
                 <option [value]="repo.defaultTarget" [selected]="selectedTargets()[repo.id] === repo.defaultTarget">{{ repo.defaultTarget }} (default branch)</option>
               </select>
             </label>
+            @if (selectedTargets()[repo.id]) {
+              <p class="gw-field__hint">Review shows changes since <code class="gw-code">{{ repo.baseBranch }}</code>. The pull request also includes any changes from that branch missing in <code class="gw-code">{{ repo.defaultTarget }}</code>.</p>
+            }
           }
         }
         @if (canDraft()) {

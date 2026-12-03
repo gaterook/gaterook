@@ -1,5 +1,6 @@
 package com.gaterook.core.development.internal.run;
 
+import com.gaterook.core.development.internal.git.Worktrees;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.function.UnaryOperator;
@@ -26,19 +27,21 @@ public final class ReviewReply {
       For "test", suggest the most relevant specific test or check. For "demo", suggest a hands-on or integration
       check with its expected result. Name a preview or integration branch only if the repository uses it.
       For "handoff", suggest reviewing a push or pull request in GateRook. If naming a target, use the actual
-      configured base or the repository's known default branch. The person selects the target during hand-off.
+      configured base or the repository's known default branch and include the exact short branch name in the
+      handoff action's optional "target" field. Omit the target and use a general hand-off label if the branch
+      is unknown or differs across the changed repositories. The person selects the target during hand-off.
       Leave committing, pushing and opening the pull request to GateRook's hand-off. These are suggestions for
       the person to choose later. Give each a short button label (up to 80 characters) and a single-paragraph
       instruction (up to 900 characters) grounded in this task. Finish with this fenced JSON array, replacing
       the placeholders and keeping the field names and kinds exactly as shown:
       ```gaterook-review
-      [{"kind":"test","label":"...","prompt":"..."},{"kind":"demo","label":"...","prompt":"..."},{"kind":"handoff","label":"...","prompt":"..."}]
+      [{"kind":"test","label":"...","prompt":"..."},{"kind":"demo","label":"...","prompt":"..."},{"kind":"handoff","label":"...","prompt":"...","target":"..."}]
       ```""";
 
   private ReviewReply() {}
 
   static boolean standalone(CharSequence text) {
-    return CharSequence.compare(text.subSequence(0, Math.min(text.length(), FENCE.length())), FENCE) == 0;
+    return text.length() >= FENCE.length() && FENCE.contentEquals(text.subSequence(0, FENCE.length()));
   }
 
   /** Only a trailing, explicitly marked block in agent text supplies suggestions. Other prose stays in the message. */
@@ -67,6 +70,7 @@ public final class ReviewReply {
   static String summary(String payload, boolean requireActions) {
     try {
       JsonNode reply = JSON.readTree(payload);
+      if (reply == null || !reply.path("text").isString()) return null;
       if (requireActions && actions(reply.path("reviewActions"), UnaryOperator.identity()) == null) return null;
       return reply.path("text").asString("").strip();
     } catch (JacksonException malformed) {
@@ -83,7 +87,13 @@ public final class ReviewReply {
       String label = field(item, "label", 80);
       String prompt = field(item, "prompt", 900);
       if (!KINDS.contains(kind) || !seen.add(kind) || label == null || prompt == null) return null;
-      actions.addObject().put("kind", kind).put("label", mask.apply(label)).put("prompt", mask.apply(prompt));
+      ObjectNode action = actions.addObject().put("kind", kind).put("label", mask.apply(label))
+          .put("prompt", mask.apply(prompt));
+      if (kind.equals("handoff") && item.has("target")) {
+        String target = item.path("target").isString() ? item.get("target").asString() : null;
+        if (!Worktrees.validRunBranch(target) || !target.equals(mask.apply(target))) return null;
+        action.put("target", target);
+      }
     }
     return actions;
   }

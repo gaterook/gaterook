@@ -121,6 +121,9 @@ const DIFFS_PER_BATCH = 20;
   templateUrl: './task.page.html',
   styles: `
     .diff-search { width: auto; margin: 0 var(--gw-space-5) var(--gw-space-2); }
+    .review-actions { overflow-wrap: anywhere; }
+    .review-actions .gw-btn { max-inline-size: 100%; height: auto; min-height: var(--gw-size-control-sm); white-space: normal; text-align: start; }
+    .review-actions .gw-btn > span { min-inline-size: 0; }
     @media (min-width: 1280px) {
       .gw-split {
         grid-template-columns: minmax(0, var(--gw-split-detail)) minmax(0, var(--gw-split-list));
@@ -149,6 +152,7 @@ export class TaskPage {
   /** The conversation's column: it ends with the message box. */
   private readonly column = viewChild<ElementRef<HTMLElement>>('column');
   private readonly reviewComposer = viewChild('reviewComposer', { read: GwRunComposer });
+  private readonly handoffForm = viewChild(GwRunHandOff);
   private readonly head = viewChild.required<ElementRef<HTMLElement>>('head');
   private readonly pageEl: HTMLElement = inject(ElementRef).nativeElement;
   private readonly destroyRef = inject(DestroyRef);
@@ -992,8 +996,12 @@ export class TaskPage {
   }
 
   protected chooseReviewAction(action: ReviewAction): void {
-    if (action.kind === 'handoff') this.arrive('tk-handoff-review');
-    else this.reviewComposer()?.addSuggestion(action.prompt);
+    if (action.kind === 'handoff') {
+      this.handoffForm()?.suggestTarget(action.target);
+      this.arrive('tk-handoff-review');
+    } else {
+      this.reviewComposer()?.addSuggestion(action.prompt);
+    }
   }
 
   protected showMoreDiffs(): void {

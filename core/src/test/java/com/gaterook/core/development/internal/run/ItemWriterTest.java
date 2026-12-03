@@ -10,6 +10,8 @@ import com.gaterook.core.development.internal.persistence.DevelopmentRunItemRepo
 import com.gaterook.core.development.internal.session.RunItem;
 import com.gaterook.core.platform.Masker;
 import java.time.Clock;
+import java.util.Comparator;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
@@ -33,7 +35,7 @@ class ItemWriterTest {
       ```gaterook-review
       [{"kind":"test","label":"Test refunds","prompt":"Run the refund suite."},
        {"kind":"demo","label":"Preview a refund","prompt":"Refund 0.005 in the demo shop."},
-       {"kind":"handoff","label":"Review a draft PR","prompt":"Review the changes for the stable branch."}]
+       {"kind":"handoff","label":"Review a draft PR","prompt":"Review the changes for the stable branch.","target":"stable"}]
       ```""";
 
   private final Map<DevelopmentRunItemEntity.Key, DevelopmentRunItemEntity> rows = new ConcurrentHashMap<>();
@@ -185,12 +187,14 @@ class ItemWriterTest {
     assertThat(item.at("/reviewActions/0/label").asString()).startsWith("Check ");
     assertThat(item.at("/reviewActions/1/prompt").asString()).isEqualTo("Refund 0.005 in the demo shop.");
     assertThat(item.at("/reviewActions/2/kind").asString()).isEqualTo("handoff");
+    assertThat(item.at("/reviewActions/2/target").asString()).isEqualTo("stable");
   }
 
   @Test
   void invalidSuggestionsAndQuotedBlocksCannotSupplyReviewActions() {
     for (String message : java.util.List.of(REVIEW.replace("\"demo\"", "\"test\""), REVIEW.replace("\"test\"", "\"shell\""),
         REVIEW.replace("Test refunds", "x".repeat(81)), REVIEW.replace("[{", "[garbled{"),
+        REVIEW.replace("\"stable\"", "\"refs/heads/private\""), REVIEW.replace("\"stable\"", "\"" + LEAKED + "\""),
         REVIEW.substring(0, REVIEW.length() - 3))) {
       writer.write(new RunItem.AgentText("bad-" + message.hashCode(), message, true));
       writer.flush();
@@ -216,6 +220,47 @@ class ItemWriterTest {
     writer.write(new RunItem.AgentText("long", prefix + REVIEW + "\nMore to follow.", true));
     writer.flush();
     assertThat(stored("long").has("reviewActions")).isFalse();
+  }
+
+  @Test
+  void theLastTurnsSummaryAndActionsSurviveSplitAssistantBlocksAndLateMetadata() {
+    var turns = List.of("text", "user", "agent-switch");
+    var reporting = List.of("usage", "notice");
+    when(repository.findFirstByRunIdAndKindInOrderByPositionDesc("dr_1", turns)).thenAnswer(a -> rows.values().stream()
+        .filter(i -> turns.contains(i.getKind())).max(Comparator.comparingLong(DevelopmentRunItemEntity::getPosition)));
+    when(repository.findFirstByRunIdAndKindNotInOrderByPositionDesc("dr_1", reporting)).thenAnswer(a -> rows.values()
+        .stream().filter(i -> !reporting.contains(i.getKind()))
+        .max(Comparator.comparingLong(DevelopmentRunItemEntity::getPosition)));
+    var run = new RunRows(null, repository, null, null, mock(PlatformTransactionManager.class), Clock.systemUTC());
+    writer.write(new RunItem.AgentText("done", "Refunds round half up.", true));
+    writer.flush();
+    assertThat(run.reviewSummary("dr_1")).contains("Refunds round half up.");
+    writer.write(new RunItem.AgentText("actions", REVIEW.substring(REVIEW.indexOf("```")), true));
+    writer.write(new RunItem.Plan("late-plan", List.of()));
+    writer.flush();
+    assertThat(stored("done").path("reviewActions")).hasSize(3);
+    assertThat(rows).hasSize(2);
+    assertThat(run.reviewSummary("dr_1")).contains("Refunds round half up.");
+
+    writer.write(new RunItem.UserText("new-turn", "Check one more refund."));
+    writer.flush();
+    assertThat(run.reviewSummary("dr_1")).isEmpty();
+    writer.write(new RunItem.AgentText("progress", "Checking the new refund.", true));
+    writer.write(new RunItem.ToolCall("call", RunItem.ToolKind.READ, "Read", RunItem.ToolStatus.COMPLETED, null,
+        List.of("refund.java"), null));
+    writer.flush();
+    assertThat(run.reviewSummary("dr_1")).isEmpty();
+    writer.write(new RunItem.AgentText("result", "It rounds up. ", false));
+    writer.flush();
+    assertThat(run.reviewSummary("dr_1")).isEmpty();
+    writer.write(new RunItem.AgentText("result", "", true));
+    writer.notice("extra-notice", RunItem.Notice.Level.INFO, "Reported after the reply.");
+    writer.flush();
+    assertThat(run.reviewSummary("dr_1")).contains("It rounds up.");
+    writer.put("switch", "agent-switch", JSON.createObjectNode(), true);
+    writer.write(new RunItem.Plan("next-plan", List.of()));
+    writer.flush();
+    assertThat(run.reviewSummary("dr_1")).isEmpty();
   }
 
   @Test

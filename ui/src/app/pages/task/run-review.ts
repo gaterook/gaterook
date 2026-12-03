@@ -4,9 +4,12 @@ export interface ReviewAction {
   readonly kind: 'test' | 'demo' | 'handoff';
   readonly label: string;
   readonly prompt: string;
+  readonly target?: string;
 }
 
-export function reviewOf(items: readonly RunItem[], plan: HandOffPlan | null) {
+export function reviewOf(items: readonly RunItem[], plan: HandOffPlan | null): {
+  readonly summary: string; readonly actions: readonly ReviewAction[]; readonly generated: boolean;
+} {
   const reply = finalReply(items);
   if (reply?.actions) return { summary: reply.summary, actions: reply.actions, generated: true };
 
@@ -45,7 +48,8 @@ function reportedActions(raw: unknown): ReviewAction[] | null {
   for (const kind of ['test', 'demo', 'handoff'] as const) {
     const entry = raw.find(item => item?.kind === kind);
     if (!singleLine(entry?.label, 80) || !singleLine(entry.prompt, 900)) return null;
-    actions.push({ kind, label: entry.label.trim(), prompt: entry.prompt.trim() });
+    const target = kind === 'handoff' && singleLine(entry.target, 255) ? entry.target : undefined;
+    actions.push({ kind, label: entry.label.trim(), prompt: entry.prompt.trim(), target });
   }
   return actions;
 }

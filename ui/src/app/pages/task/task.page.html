@@ -178,14 +178,15 @@
                   </section>
                   <section class="gw-stack gw-stack--sm" aria-labelledby="tk-next-steps-t">
                     <h3 class="gw-text-h3" id="tk-next-steps-t">{{ result.generated ? 'Next steps from ' + agentName() : 'Next steps' }}</h3>
-                    <p class="gw-text-caption gw-fg-muted">Choose a test or walkthrough to draft a message. Hand off opens the publishing options.</p>
-                    <ul class="gw-stack" aria-labelledby="tk-next-steps-t">
+                    <p class="gw-text-caption gw-fg-muted">Choose a test or walkthrough to draft a message. In Hand off, review the pull request target before publishing.</p>
+                    <ul class="gw-stack review-actions" aria-labelledby="tk-next-steps-t">
                       @for (action of result.actions; track action.kind) {
                         <li class="gw-stack gw-stack--sm">
                           <div><button class="gw-btn gw-btn--sm" type="button" (click)="chooseReviewAction(action)"
+                            [disabled]="action.kind === 'handoff' && !!action.target && !plan()"
                             [attr.aria-describedby]="'tk-next-' + action.kind">
                             <svg [lucideIcon]="action.kind === 'test' ? 'flask-conical' : action.kind === 'demo' ? 'play' : 'git-pull-request'" class="gw-icon gw-icon--sm"></svg>
-                            {{ action.label }}
+                            <span>{{ action.label }}</span>
                           </button></div>
                           <p class="gw-text-small gw-fg-secondary" [id]="'tk-next-' + action.kind">{{ action.prompt }}</p>
                         </li>

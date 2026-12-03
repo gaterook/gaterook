@@ -78,10 +78,22 @@ public final class RunRows {
     return readTx.execute(s -> items.maxSeq(id));
   }
 
-  /** The current agent's latest item of this kind. Earlier agents' plans and summaries stay in the transcript. */
+  /** The current agent's latest item of this kind. Earlier agents' plans stay in the transcript. */
   public Optional<DevelopmentRunItemEntity> lastItem(String id, String kind) {
     return readTx.execute(s -> items.findFirstByRunIdAndKindInOrderByPositionDesc(id, List.of(kind, "agent-switch"))
         .filter(item -> kind.equals(item.getKind())));
+  }
+
+  /** A final reply of the latest turn. A marked reply can be followed by late tool or plan updates. */
+  public Optional<String> reviewSummary(String id) {
+    return readTx.execute(s -> {
+      var boundaries = List.of("text", "user", "agent-switch");
+      var last = items.findFirstByRunIdAndKindNotInOrderByPositionDesc(id, List.of("usage", "notice"));
+      boolean lateActivity = last.isPresent() && !boundaries.contains(last.get().getKind());
+      var candidate = lateActivity ? items.findFirstByRunIdAndKindInOrderByPositionDesc(id, boundaries) : last;
+      return candidate.filter(i -> i.isDone() && i.getKind().equals("text"))
+          .map(i -> ReviewReply.summary(i.getPayload(), lateActivity)).filter(text -> !text.isBlank());
+    });
   }
 
   /** The first {@link #PAGE} item changes after {@code after}, in the order they were written. */
