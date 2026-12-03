@@ -34,8 +34,13 @@ export function signInOf(account: AgentAccount): 'signedIn' | 'notSignedIn' | 'u
 
 /** The account an agent works as: the default one if it is signed in, else any signed-in one. */
 export function signedInAccount(agent: DevelopmentAgent): AgentAccount | null {
-  const ok = (a: AgentAccount) => signInOf(a) === 'signedIn' && !!a.signedInAs;
+  const ok = (a: AgentAccount) => signInOf(a) === 'signedIn';
   return agent.accounts.find((a) => a.isDefault && ok(a)) ?? agent.accounts.find(ok) ?? null;
+}
+
+/** A status check can confirm a sign-in without naming the current user. */
+export function signedInLabel(account: AgentAccount): string {
+  return account.signedInAsVerified && account.signedInAs ? `Signed in as ${account.signedInAs}` : 'Signed in';
 }
 
 export function agentStatus(agent: DevelopmentAgent): AgentStatus {
@@ -44,7 +49,7 @@ export function agentStatus(agent: DevelopmentAgent): AgentStatus {
     case 'ready': {
       const account = signedInAccount(agent);
       if (account)
-        return { tone: 'success', label: 'Ready', caption: `Signed in as ${account.signedInAs}`, action: null };
+        return { tone: 'success', label: 'Ready', caption: signedInLabel(account), action: null };
       // An account the agent can't check isn't a problem: only one it says is signed out needs a sign-in.
       const unknown = agent.accounts.filter((a) => signInOf(a) === 'unknown');
       if (unknown.length) {

@@ -272,7 +272,7 @@ describe('Sign in again', () => {
     expect(lastToast()).toMatchObject({
       tone: 'warning',
       title: 'Sign-in stopped',
-      body: "Sign in again from the menu of Work when you're ready.",
+      body: 'You can restart sign-in from the Work account row.',
     });
   });
 

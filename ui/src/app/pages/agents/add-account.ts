@@ -126,8 +126,14 @@ export class GwAddAccount {
     this.account.set(account);
     this.agent.set(agent);
     this.job.set(null);
-    this.dialog().openAfterRender(opener);
-    void this.startSignIn(read);
+    afterNextRender(
+      () => {
+        if (read !== this.reads) return;
+        this.dialog().open(opener);
+        void this.startSignIn(read);
+      },
+      { injector: this.injector },
+    );
   }
 
   protected typeName(value: string): void {
@@ -178,7 +184,7 @@ export class GwAddAccount {
       this.toasts.show({
         tone: 'warning',
         title: 'Sign-in stopped',
-        body: `Sign in again from the menu of ${account.name} when you're ready.`,
+        body: `You can restart sign-in from the ${account.name} account row.`,
       });
     } catch (e) {
       const p = problem(e, "The sign-in didn't stop");
@@ -265,7 +271,10 @@ export class GwAddAccount {
   /** Each step's first control: Stop the sign-in, Close. */
   private focusStep(): void {
     afterNextRender(
-      () => this.dialog().element.querySelector<HTMLElement>('[data-ag-focus]')?.focus(),
+      () => {
+        const dialog = this.dialog().element;
+        if (dialog.open) dialog.querySelector<HTMLElement>('[data-ag-focus]')?.focus();
+      },
       { injector: this.injector },
     );
   }

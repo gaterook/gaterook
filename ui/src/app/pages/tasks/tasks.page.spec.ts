@@ -153,6 +153,7 @@ const signedIn = {
   isDefault: true,
   signIn: 'signedIn',
   signedInAs: 'alex@acme.example',
+  signedInAsVerified: true,
 };
 const AGENTS = [
   { id: 'claude-code', name: 'Claude Code', state: 'ready', methods: [], accounts: [signedIn] },
