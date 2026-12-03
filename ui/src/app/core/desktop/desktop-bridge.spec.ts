@@ -324,3 +324,50 @@ describe('DesktopBridge: ticket system links', () => {
     );
   });
 });
+
+describe('DesktopBridge: links in a conversation', () => {
+  const host = window as unknown as { gwDesktop?: unknown };
+  const bridge = (desktop: Record<string, unknown> | undefined): DesktopBridge => {
+    host.gwDesktop = desktop;
+    TestBed.resetTestingModule();
+    return TestBed.inject(DesktopBridge);
+  };
+  const link = 'http://localhost:4200/orders';
+
+  afterEach(() => {
+    delete host.gwDesktop;
+    vi.restoreAllMocks();
+  });
+
+  it('hands main the link, which asks the person, and tells whether they opened it', async () => {
+    const asked: unknown[][] = [];
+    const answer = (opened: boolean) => (...args: unknown[]) => {
+      asked.push(args);
+      return Promise.resolve(opened);
+    };
+    expect(await bridge({ platform: 'darwin', openChatLink: answer(true) }).openChatLink(link)).toBe(true);
+    expect(await bridge({ platform: 'darwin', openChatLink: answer(false) }).openChatLink(link)).toBe(false);
+    expect(asked).toEqual([[link], [link]]);
+    const refused = bridge({
+      platform: 'darwin',
+      openChatLink: () =>
+        Promise.reject(
+          new Error(
+            "Error invoking remote method 'gw:open-chat-link': Error: GateRook opens only http and https links from a conversation.",
+          ),
+        ),
+    });
+    await expect(refused.openChatLink('file:///etc/hosts')).rejects.toThrow(
+      /^GateRook opens only http and https links from a conversation\.$/,
+    );
+  });
+
+  it('opens the page in a browser tab, and asks an older desktop app for nothing', async () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null);
+    expect(await bridge(undefined).openChatLink(link)).toBe(true);
+    expect(open).toHaveBeenCalledWith(link, '_blank', 'noopener,noreferrer');
+    await expect(bridge({ platform: 'darwin' }).openChatLink(link)).rejects.toThrow(
+      'Open the link from the current GateRook desktop app.',
+    );
+  });
+});

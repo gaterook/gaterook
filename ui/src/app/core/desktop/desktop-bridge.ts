@@ -223,6 +223,11 @@ export interface GwDesktop {
    */
   openTrackerLink?(connectionId: string, url: string): Promise<void>;
   /**
+   * Opens an http or https link of a run's conversation in the browser once the person confirms its address in
+   * main's dialog; false when they don't.
+   */
+  openChatLink?(url: string): Promise<boolean>;
+  /**
    * Runs a team action that gives someone access or widens it (approving a request, opening access, resuming or
    * loosening a share, sharing more tools, accepting a proxy role). Main asks the core what the action will do, shows
    * those words in a prompt the page can't answer (Touch ID where the Mac has it, otherwise main's own dialog), and
@@ -555,6 +560,21 @@ export class DesktopBridge {
       throw new Error('Open the link from the GateRook desktop app.');
     try {
       await this.desktop.openTrackerLink(connectionId, url);
+    } catch (e) {
+      throw new Error(desktopErrorText(e, 'GateRook could not open the link. Try again.'));
+    }
+  }
+
+  /** A link the agent wrote: main asks the person before it opens; a browser tab opens it as a page would. */
+  async openChatLink(url: string): Promise<boolean> {
+    if (!this.desktop) {
+      window.open(url, '_blank', 'noopener,noreferrer');
+      return true;
+    }
+    if (!this.desktop.openChatLink)
+      throw new Error('Open the link from the current GateRook desktop app.');
+    try {
+      return await this.desktop.openChatLink(url);
     } catch (e) {
       throw new Error(desktopErrorText(e, 'GateRook could not open the link. Try again.'));
     }

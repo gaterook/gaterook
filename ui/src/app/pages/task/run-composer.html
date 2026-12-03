@@ -1,7 +1,7 @@
 <div class="gw-card gw-composer__box">
-  @if (added().length) {
-    <ul class="gw-tag-list gw-composer__added" [attr.aria-label]="'Added to your ' + noun()">
-      @for (a of added(); track a) {
+  @if (attachments().length) {
+    <ul class="gw-tag-list gw-composer__added" aria-label="Added to your message">
+      @for (a of attachments(); track a) {
         <li class="gw-tag">
           @if (a.folder) {
             <svg lucideIcon="folder" class="gw-icon"></svg><span class="gw-tag__label"><span class="gw-mono">{{ a.display }}</span> · read only</span><button class="gw-tag__remove" type="button" [attr.aria-label]="'Remove the folder ' + a.display" (click)="remove(a)"><svg lucideIcon="x" class="gw-icon"></svg></button>
@@ -15,13 +15,14 @@
   @if (tooMany()) {
     <p class="gw-text-caption gw-fg-danger" id="tk-reply-limit" role="status">A message takes at most 10 files.</p>
   }
+  <label class="gw-text-caption gw-truncate" [class.gw-sr-only]="!replyContext()" [attr.title]="replyContext() || null" for="tk-reply-text">{{ replyContext() || fieldLabel() }}</label>
   <div class="gw-composer__row" [class.continue-row]="offerContinuation()">
     @if (canAdd()) {
       <div class="gw-menu-host">
-        <button class="gw-btn gw-btn--ghost gw-btn--icon" type="button" [attr.aria-label]="'Add files or a folder to your ' + noun()" aria-haspopup="menu" [gwMenuTrigger]="addMenu"><svg lucideIcon="plus" class="gw-icon"></svg></button>
-        <div class="gw-menu gw-menu--wide" gwMenu #addMenu="gwMenu" id="tk-reply-add" role="menu" [attr.aria-label]="'Add to your ' + noun()" hidden>
+        <button class="gw-btn gw-btn--ghost gw-btn--icon" type="button" aria-label="Add files or a folder to your message" aria-haspopup="menu" [gwMenuTrigger]="addMenu"><svg lucideIcon="plus" class="gw-icon"></svg></button>
+        <div class="gw-menu gw-menu--wide" gwMenu #addMenu="gwMenu" id="tk-reply-add" role="menu" aria-label="Add to your message" hidden>
           @if (desktop.agentFilesPickerAvailable) {
-            <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" (click)="addFiles()"><svg lucideIcon="file-plus-2" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Files<span class="gw-menu__hint">Sent with your {{ noun() }}</span></span></button>
+            <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" (click)="addFiles()"><svg lucideIcon="file-plus-2" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Files<span class="gw-menu__hint">Sent with your message</span></span></button>
           }
           @if (desktop.agentFolderPickerAvailable) {
             <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" (click)="addFolder()"><svg lucideIcon="folder-plus" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Folder<span class="gw-menu__hint">{{ agent() }} may read it for this run, not change it</span></span></button>
@@ -29,8 +30,7 @@
         </div>
       </div>
     }
-    <label class="gw-sr-only" for="tk-reply-text">{{ fieldLabel() }}</label>
-    <textarea class="gw-composer__input" id="tk-reply-text" rows="1" [attr.maxlength]="question() ? 10000 : 100000" [placeholder]="label()" aria-describedby="tk-reply-keys" [value]="text()" (input)="text.set($any($event.target).value)" (keydown)="key($event)" (paste)="paste($event)"></textarea>
+    <textarea class="gw-composer__input" id="tk-reply-text" rows="1" [attr.maxlength]="question() || refusing() ? 10000 : 100000" [placeholder]="label()" aria-describedby="tk-reply-keys" [value]="text()" (input)="writeDraft($any($event.target).value)" (keydown)="key($event)" (paste)="paste($event)"></textarea>
     <button class="gw-btn" [class.gw-btn--icon]="!offerContinuation()" [class.gw-btn--primary]="!review() || offerContinuation()" [class.gw-btn--secondary]="review() && !offerContinuation()" type="submit" [attr.aria-label]="offerContinuation() ? null : 'Send to ' + agent()" [attr.aria-disabled]="blocked() ? 'true' : null" [attr.aria-busy]="busy() ? 'true' : null" [attr.aria-describedby]="tooMany() ? 'tk-reply-keys tk-reply-limit' : 'tk-reply-keys'">
       @if (busy()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}
       @if (offerContinuation()) {Continue in {{ agent() }}?}

@@ -371,6 +371,21 @@ class ItemWriterTest {
   }
 
   @Test
+  void headersDescriptionsRequestedChangesAndThePersonsNoteAreMaskedToo() {
+    var question = JsonNodeFactory.instance.objectNode().put("text", "Which key?").put("header", "Key " + LEAKED);
+    question.putArray("descriptions").add("The token " + LEAKED).add("");
+    writer.put("question:toolu_3:q0", "question", question, false);
+    writer.put("perm:toolu_4", "permission", JsonNodeFactory.instance.objectNode().put("state", "denied")
+        .put("detail", "+token = " + LEAKED).put("message", "Don't print " + LEAKED), true);
+    writer.flush();
+
+    JsonNode asked = stored("question:toolu_3:q0");
+    assertThat(asked.toString()).doesNotContain(LEAKED);
+    assertThat(asked.get("descriptions")).hasSize(2);
+    assertThat(stored("perm:toolu_4").toString()).doesNotContain(LEAKED).contains("Don't print");
+  }
+
+  @Test
   void anIdThatIsntPlainIsStoredAsAHashAndAReusedIdOfAnotherKindIsAnItemOfItsOwn() {
     assertThat(ItemWriter.storedId("toolu_01AbC:2")).isEqualTo("toolu_01AbC:2");
     assertThat(ItemWriter.storedId("../../etc/passwd")).matches("h[0-9a-f]{24}");

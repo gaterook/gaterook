@@ -213,6 +213,14 @@ class PermissionBrokerTest {
   }
 
   @Test
+  void aPlanWaitsForThePersonShortOfBypass() {
+    assertThat(auto(Mode.PLAN, ask(ToolKind.SWITCH_MODE))).as("Plan only shows the plan, never refuses it").isEmpty();
+    assertThat(auto(Mode.ASK, ask(ToolKind.SWITCH_MODE))).isEmpty();
+    assertThat(auto(Mode.EDIT, ask(ToolKind.SWITCH_MODE))).isEmpty();
+    assertThat(auto(Mode.BYPASS, ask(ToolKind.SWITCH_MODE))).contains(PermissionDecision.allow("allow"));
+  }
+
+  @Test
   void aReadOrSearchThatNamesNoPathIsAskedUnlessItIsASearchOfTheWholeWorktree() {
     for (Mode mode : List.of(Mode.PLAN, Mode.EDIT)) {
       assertThat(auto(mode, ask(ToolKind.READ))).as(mode + ": a read without paths").isEmpty();
@@ -321,6 +329,61 @@ class PermissionBrokerTest {
     assertThatThrownBy(() -> broker.answer("ask-1", "allow")).as("a stale answer")
         .isInstanceOfSatisfying(ProblemException.class,
             e -> assertThat(e.kind()).isEqualTo(ProblemException.Kind.CONFLICT));
+  }
+
+  @Test
+  void aRefusalTakesThePersonsNoteToTheAgentAndOnlyARefusalDoes() throws Exception {
+    PermissionBroker broker = new PermissionBroker(Mode.PLAN, paths);
+    PermissionAsk plan = new PermissionAsk("toolu_p", ToolKind.SWITCH_MODE, "Plan", null, List.of(), List.of(
+        new PermissionOption("approve-edit", "Approve, edit in its worktree", Kind.ALLOW_ONCE, Mode.EDIT),
+        new PermissionOption("keep-planning", "Keep planning", Kind.REJECT_ONCE)));
+    CompletableFuture<PermissionBroker.Answer> waited = CompletableFuture.supplyAsync(
+        () -> broker.await("perm-1", plan));
+    awaitWaiting(broker, "perm-1");
+    List<PermissionOption> chosen = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+    assertThatThrownBy(() -> broker.answer("perm-1", "approve-edit", "and add tests", chosen::add))
+        .as("a note with an allow").isInstanceOfSatisfying(ProblemException.class,
+            e -> assertThat(e.kind()).isEqualTo(ProblemException.Kind.UNPROCESSABLE));
+    assertThat(chosen).as("nothing runs for an answer that isn't taken").isEmpty();
+    assertThat(broker.waiting("perm-1")).isTrue();
+    broker.answer("perm-1", "keep-planning", "Split the migration first", chosen::add);
+
+    PermissionBroker.Answer answer = waited.get(5, TimeUnit.SECONDS);
+    assertThat(answer.decision().allowed()).isFalse();
+    assertThat(answer.decision().message()).isEqualTo("The person refused this and wrote: Split the migration first");
+    assertThat(answer.note()).isEqualTo("Split the migration first");
+    assertThat(answer.optionLabel()).isEqualTo("Keep planning");
+    assertThat(chosen).extracting(PermissionOption::id).containsExactly("keep-planning");
+  }
+
+  @Test
+  void whatAnAnswerDoesRunsOnlyForTheAnswerThatWinsAndAFailureRefusesTheAgent() throws Exception {
+    PermissionBroker broker = new PermissionBroker(Mode.PLAN, paths);
+    PermissionAsk plan = new PermissionAsk("toolu_p", ToolKind.SWITCH_MODE, "Plan", null, List.of(), List.of(
+        new PermissionOption("approve-edit", "Approve, edit in its worktree", Kind.ALLOW_ONCE, Mode.EDIT),
+        new PermissionOption("keep-planning", "Keep planning", Kind.REJECT_ONCE)));
+    List<Mode> switched = new java.util.concurrent.CopyOnWriteArrayList<>();
+    CompletableFuture<PermissionBroker.Answer> first = CompletableFuture.supplyAsync(() -> broker.await("p-1", plan));
+    awaitWaiting(broker, "p-1");
+
+    broker.answer("p-1", "approve-edit", null, o -> switched.add(o.mode()));
+    assertThatThrownBy(() -> broker.answer("p-1", "approve-edit", null, o -> switched.add(o.mode())))
+        .isInstanceOfSatisfying(ProblemException.class,
+            e -> assertThat(e.kind()).isEqualTo(ProblemException.Kind.CONFLICT));
+    assertThat(first.get(5, TimeUnit.SECONDS).decision().allowed()).isTrue();
+    assertThat(switched).as("the late answer switches nothing").containsExactly(Mode.EDIT);
+
+    CompletableFuture<PermissionBroker.Answer> second = CompletableFuture.supplyAsync(() -> broker.await("p-2", plan));
+    awaitWaiting(broker, "p-2");
+    assertThatThrownBy(() -> broker.answer("p-2", "approve-edit", null, o -> {
+      throw ProblemException.conflict("Can't change now", "This agent can't take that change now.");
+    })).isInstanceOfSatisfying(ProblemException.class,
+        e -> assertThat(e.kind()).isEqualTo(ProblemException.Kind.CONFLICT));
+    PermissionBroker.Answer refused = second.get(5, TimeUnit.SECONDS);
+    assertThat(refused.decision().allowed()).as("the agent doesn't go on as if the mode had changed").isFalse();
+    assertThat(refused.byPerson()).isFalse();
+    assertThat(broker.waiting("p-2")).isFalse();
   }
 
   @Test

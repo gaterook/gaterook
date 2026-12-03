@@ -27,6 +27,8 @@ import tools.jackson.databind.node.ObjectNode;
  * A stand-in for Claude Code's stream-json mode, run as a program by the tests. Each line of the person's message is a
  * command: {@code say <text>}, {@code write <file> <text>} (asks, then writes in its working folder), {@code bash
  * <command>}, {@code read <path>} and {@code grep <pattern>} (ask), {@code ask <question>} (AskUserQuestion),
+ * {@code survey} (two questions at once, one of several picks), {@code edit <file> <old>|<new>} (an Edit that asks;
+ * {@code \n} for a new line), {@code plan <text>} (ExitPlanMode),
  * {@code todo}, {@code subagent} (text of a subagent), {@code agent <description>} (a subagent that reads a file and
  * finishes), {@code agentwait <description>} (a subagent that works until GateRook stops its task),
  * {@code half <text>} (text that never ends its block),
@@ -235,6 +237,46 @@ public final class FakeClaude {
           }
           say("allow".equals(answer.get("behavior").asString())
               ? "answer: " + answer.get("updatedInput").get("answers").get(rest).asString() : "no answer");
+        }
+        case "edit" -> {
+          String file = rest.substring(0, rest.indexOf(' '));
+          String[] change = rest.substring(rest.indexOf(' ') + 1).replace("\\n", "\n").split("\\|", 2);
+          JsonNode answer = tool("Edit", object().put("file_path", file).put("old_string", change[0])
+              .put("new_string", change[1]), null);
+          if (answer == null) {
+            cancelled();
+            return;
+          }
+          boolean allowed = "allow".equals(answer.get("behavior").asString());
+          result(last(), allowed ? "edited" : answer.get("message").asString(), !allowed);
+        }
+        case "plan" -> {
+          JsonNode answer = tool("ExitPlanMode", object().put("plan", rest.replace("\\n", "\n")), null);
+          if (answer == null) {
+            cancelled();
+            return;
+          }
+          boolean allowed = "allow".equals(answer.get("behavior").asString());
+          result(last(), allowed ? "Plan approved" : answer.get("message").asString(), !allowed);
+          say(allowed ? "plan approved" : "plan sent back: " + answer.get("message").asString());
+        }
+        case "survey" -> {
+          ObjectNode input = object();
+          ArrayNode questions = input.putArray("questions");
+          ObjectNode db = questions.addObject().put("question", "Which database?").put("header", "Database")
+              .put("multiSelect", false);
+          db.putArray("options").add(object().put("label", "PostgreSQL").put("description", "Relational, durable"))
+              .add(object().put("label", "Redis").put("description", "In memory"));
+          ObjectNode checks = questions.addObject().put("question", "Which checks?").put("header", "Checks")
+              .put("multiSelect", true);
+          checks.putArray("options").add(object().put("label", "Lint")).add(object().put("label", "Tests"));
+          JsonNode answer = tool("AskUserQuestion", input, null);
+          if (answer == null) {
+            cancelled();
+            return;
+          }
+          say("allow".equals(answer.get("behavior").asString())
+              ? "answers: " + JSON.writeValueAsString(answer.get("updatedInput").get("answers")) : "no answer");
         }
         case "todo" -> {
           ObjectNode input = object();

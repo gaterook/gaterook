@@ -12,6 +12,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 
 /**
  * Decides a run's permission requests: what the mode answers alone ({@link ModeProfile} over the run's
@@ -21,8 +22,11 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public final class PermissionBroker {
 
-  /** How a request that waited ended: the decision for the agent, and whether the person made it. */
-  public record Answer(PermissionDecision decision, boolean byPerson, String optionLabel) {}
+  /**
+   * How a request that waited ended: the decision for the agent, whether the person made it, and the note they gave
+   * the agent with a refusal, if any.
+   */
+  public record Answer(PermissionDecision decision, boolean byPerson, String optionLabel, String note) {}
 
   private record Pending(PermissionAsk ask, CompletableFuture<Answer> answer) {}
 
@@ -125,6 +129,16 @@ public final class PermissionBroker {
    *                          option the request did not offer
    */
   public Answer answer(String id, String optionId) {
+    return answer(id, optionId, null, chosen -> {});
+  }
+
+  /**
+   * The person's answer, with {@code note} for the agent when they refuse (Claude Desktop's "tell Claude what to do
+   * instead"); 422 for a note with an answer that allows. {@code chosen} runs with the option of the answer that ends
+   * the request, before the agent hears it (an approved plan switches the run's mode); when it fails, the agent is
+   * refused and the failure is thrown.
+   */
+  public Answer answer(String id, String optionId, String note, Consumer<PermissionOption> chosen) {
     Pending p = pending.get(id);
     if (p == null) {
       if (ended.contains(id)) {
@@ -138,12 +152,22 @@ public final class PermissionBroker {
             + "offered.", "/optionId"));
     boolean allow = option.kind() == PermissionOption.Kind.ALLOW_ONCE
         || option.kind() == PermissionOption.Kind.ALLOW_ALWAYS;
+    if (allow && note != null) {
+      throw ProblemException.unprocessable("Note", "A note goes to the agent only with a refusal.", "/message");
+    }
     Answer answer = new Answer(allow ? PermissionDecision.allow(option.id())
-        : PermissionDecision.deny(option.id(), "The person refused this."), true, option.label());
+        : PermissionDecision.deny(option.id(), note == null ? "The person refused this."
+            : "The person refused this and wrote: " + note), true, option.label(), note);
     if (!pending.remove(id, p)) {
       throw ProblemException.conflict("Already decided", "This request was already decided or is no longer waiting.");
     }
     ended.add(id);
+    try {
+      chosen.accept(option);
+    } catch (RuntimeException e) {
+      p.answer().complete(refused(p.ask(), "GateRook could not carry out the person's answer."));
+      throw e;
+    }
     p.answer().complete(answer);
     return answer;
   }
@@ -167,7 +191,7 @@ public final class PermissionBroker {
   /** A refusal not made by the person: the one-time refusal when offered. */
   private static Answer refused(PermissionAsk ask, String reason) {
     String option = option(ask, PermissionOption.Kind.REJECT_ONCE).map(PermissionOption::id).orElse(null);
-    return new Answer(PermissionDecision.deny(option, reason), false, null);
+    return new Answer(PermissionDecision.deny(option, reason), false, null, null);
   }
 
   private static Optional<PermissionOption> option(PermissionAsk ask, PermissionOption.Kind kind) {

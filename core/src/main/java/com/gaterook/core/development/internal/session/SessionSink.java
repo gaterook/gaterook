@@ -42,10 +42,19 @@ public interface SessionSink {
    */
   void exited(Integer exitCode, List<String> lastLines);
 
-  /** One answer the agent offers. GateRook never picks an "always" option on its own: those can change its rules. */
-  record PermissionOption(String id, String label, Kind kind) {
+  /**
+   * One answer the agent offers. GateRook never picks an "always" option on its own: those can change its rules.
+   *
+   * @param mode the run's mode the person switches to with this answer, set only by GateRook's own session for an
+   *             approved plan; {@code null} for every answer an agent offers
+   */
+  record PermissionOption(String id, String label, Kind kind, AgentSession.Mode mode) {
 
     public enum Kind { ALLOW_ONCE, ALLOW_ALWAYS, REJECT_ONCE, REJECT_ALWAYS }
+
+    public PermissionOption(String id, String label, Kind kind) {
+      this(id, label, kind, null);
+    }
   }
 
   /**
@@ -59,13 +68,21 @@ public interface SessionSink {
    * @param options the answers the agent accepts, in its order
    * @param wholeWorktree the action names no path because it covers the worktree, the agent's working folder: only
    *                Claude's Grep, Glob and LS without a path say so; any other request without paths is asked
+   * @param detail  what a file change would write, as the hunks of a unified diff ({@code @@} headers and
+   *                {@code ' '}, {@code -}, {@code +} lines) numbered from the start of the change, not of the file;
+   *                {@code null} when the agent doesn't say
    */
   record PermissionAsk(String itemId, RunItem.ToolKind kind, String title, String command, List<String> paths,
-      List<PermissionOption> options, boolean wholeWorktree) {
+      List<PermissionOption> options, boolean wholeWorktree, String detail) {
 
     public PermissionAsk {
       paths = List.copyOf(paths);
       options = List.copyOf(options);
+    }
+
+    public PermissionAsk(String itemId, RunItem.ToolKind kind, String title, String command, List<String> paths,
+        List<PermissionOption> options, boolean wholeWorktree) {
+      this(itemId, kind, title, command, paths, options, wholeWorktree, null);
     }
 
     public PermissionAsk(String itemId, RunItem.ToolKind kind, String title, String command, List<String> paths,
@@ -89,22 +106,29 @@ public interface SessionSink {
   /**
    * A question of the agent, with the choices it offers (empty for a free answer).
    *
-   * @param descriptions what each choice means, in the choices' order and {@code ""} where the agent said nothing;
-   *                     empty when the agent describes no choice
+   * @param multiple     several choices may be picked: the person's answer names one per line
+   * @param header       the agent's short label for the question, or {@code null}
+   * @param descriptions what each choice means, in the order of {@code choices} ({@code ""} for none); empty when the
+   *                     agent describes none
+   * @param position     the question's place, from 1, among the {@code count} the agent asked at once
    */
-  record Question(String itemId, String text, List<String> choices, List<String> descriptions, boolean multiple) {
+  record Question(String itemId, String text, List<String> choices, boolean multiple, String header,
+      List<String> descriptions, int position, int count) {
 
     public Question {
       choices = List.copyOf(choices);
       descriptions = List.copyOf(descriptions);
       if (!descriptions.isEmpty() && descriptions.size() != choices.size()) {
-        throw new IllegalArgumentException("A question describes each of its choices or none");
+        throw new IllegalArgumentException("A description for each choice, or none");
       }
     }
 
-    /** A question whose choices come without descriptions. */
+    public Question(String itemId, String text, List<String> choices, List<String> descriptions, boolean multiple) {
+      this(itemId, text, choices, multiple, null, descriptions, 1, 1);
+    }
+
     public Question(String itemId, String text, List<String> choices, boolean multiple) {
-      this(itemId, text, choices, List.of(), multiple);
+      this(itemId, text, choices, multiple, null, List.of(), 1, 1);
     }
   }
 

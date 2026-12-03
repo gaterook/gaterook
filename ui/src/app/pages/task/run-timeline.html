@@ -18,7 +18,7 @@
     @case ('you') {
       <li class="gw-timeline__item gw-timeline__item--outgoing">
         <div class="gw-timeline__content">
-          <p class="gw-timeline__title"><svg lucideIcon="message-square" class="gw-icon gw-icon--sm gw-fg-brand"></svg> You</p>
+          <p class="gw-timeline__title"><svg lucideIcon="message-square" class="gw-icon gw-icon--sm gw-fg-brand"></svg> You&ngsp;<button class="gw-btn gw-btn--ghost gw-btn--sm gw-btn--icon" type="button" [gwCopy]="e.text" aria-label="Copy your message" title="Copy your message"><span class="gw-btn__copy"><svg lucideIcon="copy" class="gw-icon gw-icon--sm"></svg></span><span class="gw-btn__copied"><svg lucideIcon="check" class="gw-icon gw-icon--sm"></svg></span></button></p>
           <time class="gw-timeline__time" [attr.datetime]="time.iso(e.at)" [attr.title]="time.absolute(e.at)">{{ time.clock(e.at) }}</time>
           <gw-chat-markdown [text]="e.text" [run]="run()" />
           @if (e.attachments.length) {
@@ -51,7 +51,7 @@
       <li class="gw-timeline__item">
         <span class="gw-timeline__marker"><svg lucideIcon="bot" class="gw-icon gw-icon--sm"></svg></span>
         <div class="gw-timeline__content">
-          <p class="gw-timeline__title">{{ name }}</p>
+          <p class="gw-timeline__title">{{ name }}&ngsp;<button class="gw-btn gw-btn--ghost gw-btn--sm gw-btn--icon" type="button" [gwCopy]="e.text" [attr.aria-label]="'Copy the message of ' + name" title="Copy the message"><span class="gw-btn__copy"><svg lucideIcon="copy" class="gw-icon gw-icon--sm"></svg></span><span class="gw-btn__copied"><svg lucideIcon="check" class="gw-icon gw-icon--sm"></svg></span></button></p>
           <gw-chat-markdown [text]="e.text" [run]="run()" />
         </div>
         <time class="gw-timeline__time" [attr.datetime]="time.iso(e.at)" [attr.title]="time.absolute(e.at)">{{ time.clock(e.at) }}</time>
@@ -157,13 +157,18 @@
             } @else if (e.command) {
               <p class="gw-timeline__meta"><code class="gw-code">{{ e.command }}</code></p>
             }
-            @if (e.paths.length) {
+            @if (e.change) {
+              <div gwRunDiff [file]="e.change" [numbered]="false"></div>
+            } @else if (e.paths.length) {
               <p class="gw-timeline__meta">@for (f of e.paths; track f) {<span class="gw-mono">{{ f }}</span>@if (!$last) {, }}</p>
             }
             <p class="gw-timeline__meta">{{ name }} can't go on until you decide.</p>
             <div class="gw-btn-group" role="group" [attr.aria-label]="'Your decision on the request of ' + name">
               @for (o of e.options; track o.id) {
                 <button class="gw-btn gw-btn--sm" type="button" [attr.aria-disabled]="busy() ? 'true' : null" [attr.aria-busy]="busy() === e.itemId ? 'true' : null" (click)="decide(e.itemId, o)">{{ o.label }}</button>
+              }
+              @if (replyChoices().includes(e.itemId)) {
+                <button class="gw-btn gw-btn--sm" type="button" aria-controls="tk-reply-text" (click)="reply.emit(e.itemId)">Write a refusal note</button>
               }
             </div>
           </div>
@@ -194,6 +199,9 @@
             } @else {
               <p class="gw-timeline__meta"><span class="gw-badge gw-badge--sm gw-badge--danger"><svg lucideIcon="user-x" class="gw-icon gw-badge__icon"></svg>{{ decisionLabel(e) }}</span> by you</p>
             }
+            @if (e.message) {
+              <p class="gw-timeline__meta">Your note: {{ e.message }}</p>
+            }
           </div>
           <time class="gw-timeline__time" [attr.datetime]="time.iso(e.at)" [attr.title]="time.absolute(e.at)">{{ time.clock(e.at) }}</time>
         </li>
@@ -208,16 +216,37 @@
             <div class="gw-alert gw-alert--warning">
               <div class="gw-alert__content">
                 <div class="gw-stack gw-stack--sm">
+                  @if (questionMeta(e); as meta) {
+                    <p class="gw-timeline__meta">{{ meta }}</p>
+                  }
                   <gw-chat-markdown [text]="e.text" [run]="run()" />
-                  @if (e.choices.length) {
+                  @if (e.multiple && e.options.length) {
+                    <fieldset gwQuestionPicks #picks="gwQuestionPicks" class="gw-stack gw-stack--sm">
+                      <legend class="gw-sr-only">Pick any of the answers {{ name }} suggests</legend>
+                      @for (o of e.options; track $index; let i = $index) {
+                        @let choice = choiceOf(o.label);
+                        <div class="gw-checkbox">
+                          <input class="gw-checkbox__input" type="checkbox" [id]="e.id + '-o' + i" [checked]="picks.labels().has(o.label)" [attr.aria-describedby]="o.description ? e.id + '-o' + i + '-d' : null" (change)="picks.pick(o.label, $any($event.target).checked)">
+                          <span class="gw-checkbox__control" aria-hidden="true"></span>
+                          <label class="gw-checkbox__label" [for]="e.id + '-o' + i">{{ choice.label }}@if (choice.recommended) { <span class="gw-badge gw-badge--success gw-badge--sm">Recommended</span>}</label>
+                          @if (o.description) {
+                            <p class="gw-checkbox__hint" [id]="e.id + '-o' + i + '-d'">{{ o.description }}</p>
+                          }
+                        </div>
+                      }
+                    </fieldset>
+                    <div>
+                      <button class="gw-btn gw-btn--sm gw-btn--primary" type="button" [attr.aria-disabled]="busy() || !picks.labels().size ? 'true' : null" [attr.aria-busy]="busy() === e.itemId ? 'true' : null" (click)="sendPicked(e.itemId, e.options, picks.labels())">Send answers</button>
+                    </div>
+                  } @else if (e.options.length) {
                     <ul class="gw-stack gw-stack--sm" role="list" [attr.aria-label]="'Suggested answers from ' + name">
-                      @for (c of e.choices; track c; let i = $index) {
-                        @let choice = choiceOf(c);
-                        @let note = e.descriptions[i];
+                      @for (o of e.options; track $index; let i = $index) {
+                        @let choice = choiceOf(o.label);
+                        @let note = o.description;
                         <li class="gw-card gw-card--interactive" [class.gw-card--muted]="busy()">
                           <div class="gw-card__header">
                             <div class="gw-card__heading">
-                              <button class="gw-card__link gw-text-ui" type="button" [attr.aria-describedby]="note ? 'tk-' + e.id + '-a' + i : null" [attr.aria-disabled]="busy() ? 'true' : null" (click)="choose(e.itemId, c)">{{ choice.label }}@if (choice.recommended) { <span class="gw-badge gw-badge--success gw-badge--sm">Recommended</span>}</button>
+                              <button class="gw-card__link gw-text-ui" type="button" [attr.aria-describedby]="note ? 'tk-' + e.id + '-a' + i : null" [attr.aria-disabled]="busy() ? 'true' : null" (click)="choose(e.itemId, o.label)">{{ choice.label }}@if (choice.recommended) { <span class="gw-badge gw-badge--success gw-badge--sm">Recommended</span>}</button>
                               @if (note) {
                                 <p class="gw-card__description" [attr.id]="'tk-' + e.id + '-a' + i">{{ note }}</p>
                               }
@@ -228,7 +257,11 @@
                       }
                     </ul>
                   }
-                  <p class="gw-text-caption gw-fg-muted">{{ e.choices.length ? 'Or write your own answer below.' : 'Write your answer below.' }}</p>
+                  @if (replyChoices().includes(e.itemId)) {
+                    <div><button class="gw-btn gw-btn--link gw-btn--sm" type="button" aria-controls="tk-reply-text" (click)="reply.emit(e.itemId)">Write your own answer</button></div>
+                  } @else {
+                    <p class="gw-text-caption gw-fg-muted">{{ e.options.length ? 'Or write your own answer below.' : 'Write your answer below.' }}</p>
+                  }
                 </div>
               </div>
             </div>
@@ -240,6 +273,9 @@
           <span class="gw-timeline__marker" [class.gw-timeline__marker--success]="e.state === 'answered'"><svg lucideIcon="message-circle-question" class="gw-icon gw-icon--sm"></svg></span>
           <div class="gw-timeline__content">
             <p class="gw-timeline__title">{{ name }} asked you</p>
+            @if (questionMeta(e); as meta) {
+              <p class="gw-timeline__meta">{{ meta }}</p>
+            }
             <gw-chat-markdown [text]="e.text" [run]="run()" />
             @if (e.state === 'answered') {
               <p class="gw-timeline__meta">Your answer</p>

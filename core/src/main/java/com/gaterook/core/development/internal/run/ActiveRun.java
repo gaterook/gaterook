@@ -367,11 +367,14 @@ public final class ActiveRun implements SessionSink {
     // An "always" answer would change the agent's own rules: the page never sees one, and nothing picks one.
     PermissionAsk ask = new PermissionAsk(offered.itemId(), offered.kind(), offered.title(), offered.command(),
         offered.paths(), offered.options().stream().filter(o -> o.kind() == PermissionOption.Kind.ALLOW_ONCE
-            || o.kind() == PermissionOption.Kind.REJECT_ONCE).toList(), offered.wholeWorktree());
+            || o.kind() == PermissionOption.Kind.REJECT_ONCE).toList(), offered.wholeWorktree(), offered.detail());
     String itemId = permissionId(ask.itemId());
     ObjectNode fields = JsonNodeFactory.instance.objectNode().put("toolItemId", items.agentId(ask.itemId()))
         .put("kind", ask.kind() == null ? "other" : ask.kind().name().toLowerCase(Locale.ROOT))
         .put("title", ask.title()).put("command", ask.command());
+    if (ask.detail() != null) {
+      fields.put("detail", ask.detail());
+    }
     ArrayNode paths = fields.putArray("paths");
     ask.paths().forEach(paths::add);
     ArrayNode options = fields.putArray("options");
@@ -404,6 +407,9 @@ public final class ActiveRun implements SessionSink {
     if (!answer.byPerson()) {
       end.put("reason", answer.decision().message());
     }
+    if (answer.note() != null) {
+      end.put("message", answer.note());
+    }
     items.put(itemId, "permission", end, true);
     items.flush();
     host.changed(this);
@@ -417,9 +423,15 @@ public final class ActiveRun implements SessionSink {
         .put("multiple", question.multiple()).put("state", "waiting");
     ArrayNode choices = fields.putArray("choices");
     question.choices().forEach(choices::add);
+    if (question.header() != null) {
+      fields.put("header", question.header());
+    }
     if (!question.descriptions().isEmpty()) {
       ArrayNode descriptions = fields.putArray("descriptions");
       question.descriptions().forEach(descriptions::add);
+    }
+    if (question.count() > 1) {
+      fields.put("position", question.position()).put("count", question.count());
     }
     CompletableFuture<String> answer = new CompletableFuture<>();
     if (endState != null || questions.putIfAbsent(itemId, answer) != null) {

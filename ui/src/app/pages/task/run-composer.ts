@@ -36,6 +36,14 @@ function pngBytes(data: string): number {
   return data.length * 3 / 4 - padding;
 }
 
+/** A request that waits, and its one-time refusal: the text refuses it and tells the agent what to do instead. */
+export interface Refusal {
+  readonly itemId: string;
+  readonly optionId: string;
+  /** The agent's plan: the text says what to change in it. */
+  readonly plan: boolean;
+}
+
 /**
  * Composes the next message with file grants and pasted screenshots, or answers the agent’s pending question.
  * Enter submits and Shift+Enter starts a new line.
@@ -73,16 +81,27 @@ export class GwRunComposer {
   readonly review = input(false);
   /** The question that waits for an answer: the text answers it. */
   readonly question = input<string | null>(null);
+  /** A request that waits; when no question does, the text refuses it with a note, as in Claude Desktop. */
+  readonly refusal = input<Refusal | null>(null);
+  /** Identifies the item addressed by this text box when several are waiting. */
+  readonly replyContext = input('');
   /** Asks the person before Bypass permissions; true once they confirmed. Without it nothing is bypassed. */
   readonly confirmBypass = input<() => Promise<boolean>>(() => Promise.resolve(false));
   readonly sent = output<Run>();
   readonly refreshRun = output<void>();
 
   private readonly recipient = computed(() => `${this.run().id}/${this.run().agentGeneration ?? 0}`);
-  protected readonly text = linkedSignal({ source: this.recipient, computation: () => '' });
-  protected readonly added = linkedSignal({ source: this.recipient, computation: (): readonly Added[] => [] });
+  /** Keep the next message (null key) while a question or permission request uses the same text box. */
+  private readonly drafts = linkedSignal({
+    source: this.recipient,
+    computation: (): ReadonlyMap<string | null, string> => new Map(),
+  });
+  private readonly added = linkedSignal({
+    source: this.recipient,
+    computation: (): readonly Added[] => [],
+  });
   private readonly pendingPastes = linkedSignal({
-    source: () => [this.recipient(), this.question()],
+    source: () => [this.recipient(), this.question() ?? this.refusal()?.itemId],
     computation: (): readonly { count: number }[] => [],
   });
   private readonly sending = signal(false);
@@ -105,32 +124,45 @@ export class GwRunComposer {
   protected readonly effortLabel = effortLabel;
   protected readonly modeLabel = modeLabel;
 
-  protected readonly noun = computed(() => (this.question() ? 'answer' : 'message'));
+  /** The request the text refuses: none while a question waits, which is answered first. */
+  protected readonly refusing = computed(() => (this.question() ? null : this.refusal()));
+  private readonly replyItem = computed(() => this.question() ?? this.refusing()?.itemId ?? null);
+  protected readonly text = computed(() => this.drafts().get(this.replyItem()) ?? '');
+  protected readonly attachments = computed(() => (this.replyItem() ? [] : this.added()));
+  private readonly instead = computed(() =>
+    this.refusing()?.plan
+      ? `Tell ${this.agent()} what to change in its plan`
+      : `Tell ${this.agent()} what to do instead`,
+  );
   protected readonly label = computed(() =>
     this.question()
       ? `Answer ${this.agent()}`
-      : this.review()
-        ? `Ask ${this.agent()} for changes`
-        : `Message ${this.agent()}`,
+      : this.refusing()
+        ? this.instead()
+        : this.review()
+          ? `Ask ${this.agent()} for changes`
+          : `Message ${this.agent()}`,
   );
   protected readonly fieldLabel = computed(() =>
     this.question()
       ? `Your answer to ${this.agent()}`
-      : this.review()
-        ? `Ask ${this.agent()} for changes`
-        : `Message to ${this.agent()}`,
+      : this.refusing()
+        ? this.instead()
+        : this.review()
+          ? `Ask ${this.agent()} for changes`
+          : `Message to ${this.agent()}`,
   );
-  /** Answers carry text only; files and folders go with a message. */
+  /** Answers and notes carry text only; files and folders go with a message. */
   protected readonly canAdd = computed(
     () =>
-      !this.question() &&
+      !this.replyItem() &&
       (this.desktop.agentFilesPickerAvailable || this.desktop.agentFolderPickerAvailable),
   );
   /** The core takes at most 10 files and folders with a message. */
-  protected readonly tooMany = computed(() => this.added().length > MAX_ATTACHMENTS);
+  protected readonly tooMany = computed(() => this.attachments().length > MAX_ATTACHMENTS);
   private readonly needsContinuation = linkedSignal(() => this.run().needsContext === true);
   protected readonly offerContinuation = computed(() =>
-    this.needsContinuation() && this.run().state === 'idle' && !this.run().waiting && !this.question()
+    this.needsContinuation() && this.run().state === 'idle' && !this.run().waiting && !this.replyItem()
       && !this.run().queue?.length && !this.text().trim(),
   );
   protected readonly blocked = computed(
@@ -145,11 +177,11 @@ export class GwRunComposer {
   /** A review suggestion is an editable message. Keep anything the person has already drafted. */
   addSuggestion(prompt: string): void {
     if (!this.review() || this.sending()) return;
-    this.text.update(draft => {
-      if (!draft.trim()) return prompt;
-      if (draft === prompt || draft.endsWith('\n\n' + prompt)) return draft;
-      return draft + '\n\n' + prompt;
-    });
+    const draft = this.text();
+    if (!draft.trim()) this.writeDraft(prompt);
+    else if (draft !== prompt && !draft.endsWith('\n\n' + prompt)) {
+      this.writeDraft(draft + '\n\n' + prompt);
+    }
     this.focus();
   }
 
@@ -161,6 +193,15 @@ export class GwRunComposer {
     }
   }
 
+  protected writeDraft(text: string, item = this.replyItem()): void {
+    this.drafts.update((drafts) => {
+      const next = new Map(drafts);
+      if (text) next.set(item, text);
+      else next.delete(item);
+      return next;
+    });
+  }
+
   protected key(e: KeyboardEvent): void {
     if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
     e.preventDefault();
@@ -168,7 +209,7 @@ export class GwRunComposer {
   }
 
   protected async paste(event: ClipboardEvent): Promise<void> {
-    if (this.question() || !event.clipboardData?.files.length) return;
+    if (this.replyItem() || !event.clipboardData?.files.length) return;
     event.preventDefault();
     const batch = { count: event.clipboardData.files.length };
     this.pendingPastes.update(pending => [...pending, batch]);
@@ -201,7 +242,9 @@ export class GwRunComposer {
     const run = this.run();
     const recipient = this.recipient();
     const question = this.question();
-    const added = this.added();
+    const refusal = this.refusing();
+    const item = this.replyItem();
+    const added = this.attachments();
     try {
       let updated: Run;
       if (question) {
@@ -210,6 +253,13 @@ export class GwRunComposer {
         this.toasts.show({
           title: 'Answer sent',
           body: `${this.agent()} goes on with your answer.`,
+        });
+      } else if (refusal) {
+        updated = await this.api.decide(run.id, refusal.itemId, refusal.optionId, draft);
+        if (this.recipient() !== recipient) return;
+        this.toasts.show({
+          title: refusal.plan ? 'Plan sent back' : 'Request denied',
+          body: `${this.agent()} gets your note.`,
         });
       } else {
         const attachments = added.map(a => a.attachment);
@@ -238,11 +288,18 @@ export class GwRunComposer {
         }
       }
       // What was typed or attached while sending stays for the next message.
-      if (this.text().trim() === draft) this.text.set('');
+      if (this.drafts().get(item)?.trim() === draft) this.writeDraft('', item);
       this.added.update((now) => now.filter((a) => !added.includes(a)));
       this.sent.emit(updated);
     } catch (err) {
-      const p = problem(err, question ? 'The answer wasn’t sent' : 'The message wasn’t sent');
+      const p = problem(
+        err,
+        question
+          ? 'The answer wasn’t sent'
+          : refusal
+            ? 'The note wasn’t sent'
+            : 'The message wasn’t sent',
+      );
       this.toasts.show({ tone: 'danger', title: p.title, body: p.detail });
       if (continuing && err instanceof ApiError && err.status === 409) this.refreshRun.emit();
     } finally {

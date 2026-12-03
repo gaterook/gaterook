@@ -26,7 +26,7 @@ import { NativeUnlockClient } from './native-unlock.ts';
 import { OsFileKey } from './os-file-key.ts';
 import { chooseAgentFiles, chooseAgentFolder, chooseDatabaseFile, chooseFile, choosePrivateKeyFile, chooseProjectFolder, chooseRepository, chooseVaultTokenFile, openClientConfig, openMcpb, pasteAgentFiles, reveal, type FilesOptions } from './files.ts';
 import { databaseKind } from './database-file-picker.ts';
-import { developmentCompareUrl, developmentTrackerLink, openInApps, openWorktree } from './development-runs.ts';
+import { developmentCompareUrl, developmentTrackerLink, openChatLink, openInApps, openWorktree } from './development-runs.ts';
 import { developmentSignInEnded, developmentSignInUrl } from './development-sign-in.ts';
 import { mcpSignInPage, signInEnded } from './mcp-sign-in.ts';
 import { VerificationGate, runTeamAction, teamSignInUrl, type DetailedKind } from './team-sign-in.ts';
@@ -916,6 +916,18 @@ export class Desktop {
     handle(IPC.openTrackerLink, async (...args) => {
       if (args.length !== 2) throw new Error('Opening a ticket system link takes a connection and a link only.');
       await shell.openExternal(await developmentTrackerLink(this.supervisor.endpoint(), args[0], args[1]));
+    });
+    handle(IPC.openChatLink, (...args) => {
+      if (args.length !== 1) throw new Error('Opening a link from a conversation takes the link only.');
+      return openChatLink(args[0], {
+        confirm: async (page) => {
+          const options = { type: 'question' as const, title: 'Open link', message: 'Open this link in your browser?',
+            detail: page, buttons: ['Cancel', 'Open'], defaultId: 0, cancelId: 0 };
+          const answer = this.window ? await dialog.showMessageBox(this.window.win, options) : await dialog.showMessageBox(options);
+          return answer.response === 1;
+        },
+        open: (page) => shell.openExternal(page),
+      });
     });
     handle(IPC.teamAction, (action) =>
       runTeamAction(this.supervisor.endpoint(), (reason) => this.verification.verify(reason), action, undefined,

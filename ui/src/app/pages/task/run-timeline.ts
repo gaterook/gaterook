@@ -1,6 +1,7 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  Directive,
   computed,
   inject,
   input,
@@ -11,24 +12,43 @@ import { ApprovalItem } from '../../core/api/approvals.api';
 import { DevelopmentApi, Run } from '../../core/api/development.api';
 import { TimeService } from '../../core/time/time.service';
 import { GwCodeBlock } from '../../code/code-block';
+import { GwCopy } from '../../kit/copy';
 import { GwToggle } from '../../kit/disclosure';
 import { GwApprovalRequestCompact } from '../../kit/elements/approval-request/approval-request-compact';
 import { GwIcon } from '../../kit/icons';
 import { ToastService } from '../../kit/toast.service';
 import { problem } from '../tasks/trackers.data';
 import { GwChatMarkdown } from './chat-markdown';
+import { GwRunDiff } from './run-diff';
 import {
   Entry,
   PermissionOption,
   Working,
+  QuestionOption,
   choiceOf,
   decisionLabel,
   folded,
   isStep,
   lines,
+  questionMeta,
   trackerName,
   trackerWhere,
 } from './task.data';
+
+/** Each waiting question keeps its own choices until its fieldset leaves the conversation. */
+@Directive({ selector: 'fieldset[gwQuestionPicks]', exportAs: 'gwQuestionPicks' })
+class GwQuestionPicks {
+  readonly labels = signal<ReadonlySet<string>>(new Set());
+
+  pick(label: string, on: boolean): void {
+    this.labels.update((now) => {
+      const next = new Set(now);
+      if (on) next.add(label);
+      else next.delete(label);
+      return next;
+    });
+  }
+}
 
 /**
  * A run's conversation (kit task.html, `gw-timeline`): what the person sent, what the agent said and did, and what it
@@ -39,7 +59,16 @@ import {
  */
 @Component({
   selector: 'ol[gwRunTimeline]',
-  imports: [GwIcon, GwToggle, GwCodeBlock, GwApprovalRequestCompact, GwChatMarkdown],
+  imports: [
+    GwIcon,
+    GwToggle,
+    GwCopy,
+    GwCodeBlock,
+    GwApprovalRequestCompact,
+    GwQuestionPicks,
+    GwChatMarkdown,
+    GwRunDiff,
+  ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'gw-timeline' },
   templateUrl: './run-timeline.html',
@@ -93,6 +122,9 @@ export class GwRunTimeline {
   readonly working = input<Working | null>(null);
   /** The run's calls of its endpoints that wait in Approvals. */
   readonly calls = input<readonly ApprovalItem[]>([]);
+  /** Waiting items to choose from when the message box can reply to several. */
+  readonly replyChoices = input<readonly string[]>([]);
+  readonly reply = output<string>();
   /** View diff of a step that changed files. */
   readonly diff = output<HTMLElement>();
   readonly queueChanged = output<Run>();
@@ -127,6 +159,13 @@ export class GwRunTimeline {
   );
   /** The request or question being answered: its buttons wait. */
   protected readonly busy = signal<string | null>(null);
+  protected readonly questionMeta = questionMeta;
+
+  /** The picks in the order the agent offered them, one per line. */
+  protected sendPicked(itemId: string, options: readonly QuestionOption[], selected: ReadonlySet<string>): void {
+    const picks = options.filter((o) => selected.has(o.label)).map((o) => o.label);
+    if (picks.length) void this.choose(itemId, picks.join('\n'));
+  }
 
   protected async changeQueued(id: string, action: 'send' | 'remove'): Promise<void> {
     const run = this.run();

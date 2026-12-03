@@ -39,6 +39,7 @@ final class ClaudeFrames {
   private final JsonMapper json;
   private final Set<String> streamed = new HashSet<>();
   private final Set<String> tools = new HashSet<>();
+  private final Set<String> plans = new HashSet<>();
   private final Map<Integer, Block> blocks = new HashMap<>();
   private final Map<String, Integer> wholeBlocks = new HashMap<>();
   /** Claude's task id of each subagent call, as its {@code task_started} frame said. */
@@ -309,7 +310,8 @@ final class ClaudeFrames {
       sink.item(new RunItem.Plan("plan", ClaudeTools.steps(input)));
     } else if (ClaudeTools.EXIT_PLAN.equals(name)) {
       String plan = ClaudeTools.text(input, "plan");
-      if (plan != null) {
+      // The call comes streamed and then whole; text appends, so its plan is said once.
+      if (plan != null && plans.add(id)) {
         sink.item(new AgentText(id, plan, true));
       }
     } else if (shown(name)) {

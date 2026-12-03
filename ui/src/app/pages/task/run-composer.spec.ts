@@ -6,7 +6,7 @@ import { DesktopBridge, GrantedPath, PastedAgentFile } from '../../core/desktop/
 import { AriaDisabledGuard } from '../../kit/aria-disabled';
 import { provideKitIcons } from '../../kit/icons';
 import { ToastService } from '../../kit/toast.service';
-import { GwRunComposer } from './run-composer';
+import { GwRunComposer, Refusal } from './run-composer';
 import { run } from './task.fixtures';
 
 @Component({
@@ -17,6 +17,7 @@ import { run } from './task.fixtures';
     [agent]="agent()"
     [review]="review()"
     [question]="question()"
+    [refusal]="refusal()"
     [confirmBypass]="confirm"
     (sent)="sent = sent + 1"
     (refreshRun)="refreshed = refreshed + 1"
@@ -27,6 +28,7 @@ class Host {
   readonly agent = signal('Claude Code');
   readonly review = signal(false);
   readonly question = signal<string | null>(null);
+  readonly refusal = signal<Refusal | null>(null);
   readonly confirm = vi.fn().mockResolvedValue(true);
   sent = 0;
   refreshed = 0;
@@ -40,6 +42,7 @@ beforeEach(() => {
     accountModels: vi.fn().mockResolvedValue({ models: [{ id: 'account-model', label: 'My model' }], message: null }),
     sendMessage: vi.fn().mockResolvedValue({ run: run(), masked: 0, warnings: [] }),
     answer: vi.fn().mockResolvedValue(run()),
+    decide: vi.fn().mockResolvedValue(run()),
     configureRun: vi.fn().mockResolvedValue(run()),
   };
   desktop = {
@@ -356,6 +359,35 @@ describe('Message box', () => {
     expect(lastToast()).toMatchObject({ tone: 'danger', body: 'The pasted file is unavailable.' });
   });
 
+  it('while a request waits, refuses it with your note on what to do instead', async () => {
+    const { el, box, type, click, host, settle, lastToast } = await render((h) =>
+      h.refusal.set({ itemId: 'it_8', optionId: 'deny', plan: false }),
+    );
+    expect(el.querySelector('form')!.getAttribute('aria-label')).toBe(
+      'Tell Claude Code what to do instead',
+    );
+    expect(el.querySelector('[aria-label^="Add files"]')).toBeNull();
+    expect(box.maxLength).toBe(10000);
+    await type('Run the unit tests only');
+    await click(el.querySelector('button[type="submit"]'));
+    expect(api['decide']).toHaveBeenCalledWith('run_1', 'it_8', 'deny', 'Run the unit tests only');
+    expect(api['sendMessage']).not.toHaveBeenCalled();
+    expect(lastToast()).toMatchObject({
+      title: 'Request denied',
+      body: 'Claude Code gets your note.',
+    });
+
+    host.refusal.set({ itemId: 'it_9', optionId: 'keep-planning', plan: true });
+    await settle();
+    expect(el.querySelector('form')!.getAttribute('aria-label')).toBe(
+      'Tell Claude Code what to change in its plan',
+    );
+    // A question that waits too is answered first.
+    host.question.set('it_7');
+    await settle();
+    expect(el.querySelector('form')!.getAttribute('aria-label')).toBe('Answer Claude Code');
+  });
+
   it('in a review asks for changes, doesn’t stick, and keeps the text when sending fails', async () => {
     api['sendMessage'].mockRejectedValueOnce(
       new ApiError('conflict', 409, {
@@ -378,11 +410,11 @@ describe('Message box', () => {
     });
   });
 
-  it('won’t send more than 10 files and folders, and says so next to the add button', async () => {
+  it('applies the attachment limit to the message and keeps its draft while replying to the agent', async () => {
     (desktop['chooseAgentFiles'] as ReturnType<typeof vi.fn>).mockResolvedValueOnce(
       Array.from({ length: 10 }, (_, i) => ({ token: `gr_${i + 10}`, display: `log-${i}.txt` })),
     );
-    const { el, type, click } = await render();
+    const { el, box, type, click, host, settle } = await render();
     const add = async (item: number) => {
       await click(el.querySelector('[aria-label="Add files or a folder to your message"]'));
       await click(el.querySelectorAll('#tk-reply-add .gw-menu__item')[item]);
@@ -402,6 +434,29 @@ describe('Message box', () => {
     await click(send);
     expect(api['sendMessage']).not.toHaveBeenCalled();
 
+    host.run.update((r) => ({ ...r, version: r.version + 1 }));
+    host.refusal.set({ itemId: 'p', optionId: 'deny', plan: false });
+    await settle();
+    expect(box.value).toBe('');
+    expect(el.querySelector('.gw-composer__added')).toBeNull();
+    expect(el.querySelector('#tk-reply-limit')).toBeNull();
+    await type('Leave the files alone');
+    host.question.set('q');
+    await settle();
+    expect(box.value).toBe('');
+    await type('Unit tests');
+    await click(send);
+    expect(api['answer']).toHaveBeenCalledWith('run_1', 'q', 'Unit tests');
+    host.question.set(null);
+    await settle();
+    expect(box.value).toBe('Leave the files alone');
+    await click(send);
+    expect(api['decide']).toHaveBeenCalledWith('run_1', 'p', 'deny', 'Leave the files alone');
+    host.refusal.set(null);
+    await settle();
+    expect(box.value).toBe('See the logs');
+    expect(el.querySelectorAll('.gw-composer__added .gw-tag')).toHaveLength(11);
+    expect(send.getAttribute('aria-disabled')).toBe('true');
     await click(el.querySelector('[aria-label="Remove the folder ~/code/shared"]'));
     expect(el.querySelector('#tk-reply-limit')).toBeNull();
     await click(send);

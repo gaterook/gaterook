@@ -36,10 +36,11 @@
             } @else if ('document' in target) {
               <button #opener type="button" class="gw-btn gw-btn--link" [title]="target.document" aria-haspopup="dialog" (click)="openDocument(target.document, opener)"><ng-container *ngTemplateOutlet="nodes; context: children"></ng-container></button>
             } @else {
-              <a class="gw-link" [href]="target.page.href" [title]="target.page.href" target="_blank" rel="noopener noreferrer" (click)="openPage($event, target.page)"><ng-container *ngTemplateOutlet="nodes; context: children"></ng-container></a>
+              <a class="gw-link" [href]="target.page.href" [title]="target.page.href" target="_blank" rel="noopener noreferrer"
+                (click)="openPage($event, target.page)" (auxclick)="openPage($event, target.page)"><ng-container *ngTemplateOutlet="nodes; context: children"></ng-container></a>
             }
           } @else {
-            {{ t.raw }}
+            <span [title]="t.href"><ng-container *ngTemplateOutlet="nodes; context: children"></ng-container></span>
           }
         }
         @case ('table') {

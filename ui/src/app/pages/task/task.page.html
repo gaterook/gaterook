@@ -232,7 +232,9 @@
       @if (conversationRun(); as chatRun) {
         <ng-container [ngTemplateOutlet]="chat" [ngTemplateOutletContext]="{ $implicit: chatRun }" />
         @if (r && (phase() === 'work' || phase() === 'review' || resumable(r))) {
-          <form gwRunComposer [run]="r" [agent]="agentName()" [question]="phase() === 'work' ? question() : null"
+          @let target = replyTarget();
+          <form gwRunComposer [run]="r" [agent]="agentName()" [question]="target?.refusal ? null : target?.itemId ?? null"
+            [refusal]="target?.refusal ?? null" [replyContext]="replyChoices().length ? target?.label ?? '' : ''"
             [review]="phase() === 'review'" [confirmBypass]="confirmBypass" (sent)="messageChanged($event); toNewest()" (refreshRun)="store.refreshRuns()"></form>
         }
       }
@@ -441,7 +443,7 @@
             </div>
           </div>
         }
-        <ol gwRunTimeline [entries]="entries()" [calls]="chatRun.state === 'working' ? waitingCalls() : []" [working]="working()" [run]="chatRun" [agent]="agentName()" [account]="runAccount()?.name ?? ''" [messagesOnly]="messagesOnly()" [attr.aria-label]="'Conversation of the run on ' + k" (diff)="openDiff($event)"
+        <ol gwRunTimeline [entries]="entries()" [calls]="chatRun.state === 'working' ? waitingCalls() : []" [working]="working()" [run]="chatRun" [agent]="agentName()" [account]="runAccount()?.name ?? ''" [messagesOnly]="messagesOnly()" [replyChoices]="replyChoices()" (reply)="selectReply($event)" [attr.aria-label]="'Conversation of the run on ' + k" (diff)="openDiff($event)"
           (queueChanged)="messageChanged($event)" (refresh)="store.refreshRuns(); pull()"></ol>
       </div>
     }

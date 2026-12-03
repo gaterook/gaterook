@@ -167,11 +167,12 @@ class RunsController {
     return runs.answer(id, StrictBody.text(b, "itemId"), StrictBody.text(b, "text"));
   }
 
-  /** {@code {optionId}}: one of the options the request offered. */
+  /** {@code {optionId, message?}}: one of the options the request offered; a refusal may carry a note to the agent. */
   @PostMapping("/api/development/runs/{id}/permissions/{itemId}")
   RunService.RunView permission(@PathVariable String id, @PathVariable String itemId, @RequestBody JsonNode body) {
-    JsonNode b = StrictBody.object(body, Set.of("optionId"));
-    return runs.permission(id, itemId, StrictBody.text(b, "optionId"));
+    JsonNode b = StrictBody.object(body, Set.of("optionId", "message"));
+    return runs.permission(id, itemId, StrictBody.text(b, "optionId"),
+        b.has("message") ? StrictBody.text(b, "message") : null);
   }
 
   /** {@code {mode?, model?, effort?, confirm?}}: an absent field stays; a blank model or effort is the default. */

@@ -23,6 +23,7 @@ import com.gaterook.core.development.internal.session.SessionSink.PermissionDeci
 import com.gaterook.core.development.internal.session.SessionSink.PermissionOption;
 import com.gaterook.core.development.internal.session.SessionSink.PermissionOption.Kind;
 import com.gaterook.core.development.internal.session.SessionSink.TurnEnd;
+import com.gaterook.core.development.internal.session.SessionSink.Question;
 import com.gaterook.core.platform.Masker;
 import com.gaterook.core.platform.ProblemException;
 import java.nio.file.Path;
@@ -152,6 +153,43 @@ class ActiveRunTest {
             e -> assertThat(e.kind()).isEqualTo(ProblemException.Kind.UNPROCESSABLE));
     broker.answer("perm:toolu_1", "allow");
     assertThat(decided.get(5, TimeUnit.SECONDS)).isEqualTo(PermissionDecision.allow("allow"));
+  }
+
+  @Test
+  void aRequestShowsTheChangeItAsksForAndKeepsThePersonsNote() throws Exception {
+    PermissionAsk ask = new PermissionAsk("toolu_5", RunItem.ToolKind.EDIT, "Edit app.js", null, List.of("app.js"),
+        List.of(new PermissionOption("allow", "Allow", Kind.ALLOW_ONCE),
+            new PermissionOption("deny", "Deny", Kind.REJECT_ONCE)), false, "@@ -1 +1 @@\n-a\n+b");
+    CompletableFuture<PermissionDecision> decided = CompletableFuture.supplyAsync(() -> run.permission(ask));
+    for (int i = 0; i < 500 && !broker.waiting("perm:toolu_5"); i++) {
+      Thread.sleep(10);
+    }
+
+    assertThat(stored("perm:toolu_5").get("detail").asString()).isEqualTo("@@ -1 +1 @@\n-a\n+b");
+    broker.answer("perm:toolu_5", "deny", "Keep a", chosen -> {});
+    assertThat(decided.get(5, TimeUnit.SECONDS).message()).endsWith("Keep a");
+    JsonNode ended = stored("perm:toolu_5");
+    assertThat(ended.get("message").asString()).isEqualTo("Keep a");
+    assertThat(ended.get("state").asString()).isEqualTo("denied");
+  }
+
+  @Test
+  void aQuestionShowsItsHeaderDescriptionsAndPlaceAndWaitsForTheAnswer() throws Exception {
+    Question asked = new Question("toolu_9:q1", "Which checks?", List.of("Lint", "Tests"), true, "Checks",
+        List.of("", "Unit and integration"), 2, 3);
+    CompletableFuture<String> answered = CompletableFuture.supplyAsync(() -> run.question(asked));
+    String itemId = ItemWriter.storedId("question:toolu_9:q1");
+    for (int i = 0; i < 500 && !rows.containsKey(new DevelopmentRunItemEntity.Key("dr_1", itemId)); i++) {
+      Thread.sleep(10);
+    }
+
+    JsonNode stored = stored(itemId);
+    assertThat(stored.get("header").asString()).isEqualTo("Checks");
+    assertThat(stored.get("multiple").asBoolean()).isTrue();
+    assertThat(stored.get("descriptions")).extracting(JsonNode::asString).containsExactly("", "Unit and integration");
+    assertThat(List.of(stored.get("position").asInt(), stored.get("count").asInt())).containsExactly(2, 3);
+    run.answer(itemId, "Lint\nTests");
+    assertThat(answered.get(5, TimeUnit.SECONDS)).isEqualTo("Lint\nTests");
   }
 
   @Test

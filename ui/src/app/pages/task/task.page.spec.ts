@@ -298,7 +298,7 @@ describe('Task: the agent at work', () => {
     const row = el.querySelector('ol[gwRunTimeline] > .gw-timeline__item--outgoing')!;
     expect(text('gw-chat-markdown', row)).toBe(message.text);
     expect(row.textContent).toContain('Sending…');
-    for (const button of row.querySelectorAll('button')) {
+    for (const button of row.querySelectorAll('.queued-actions button')) {
       expect(button.getAttribute('aria-disabled')).toBe('true');
       await click(button);
     }
@@ -393,6 +393,56 @@ describe('Task: the agent at work', () => {
     base.click();
     await Promise.resolve();
     expect(write.mock.calls.flat()).toEqual(['gaterook/pay-311', 'gaterook/pay-311', 'main']);
+  });
+
+  it('addresses a custom answer or refusal to the chosen item and returns to the remaining question', async () => {
+    const permission = item(8, 'permission', {
+      kind: 'execute', command: 'npm test', state: 'waiting',
+      options: [{ id: 'deny', label: 'Deny', kind: 'reject_once' }],
+    });
+    api['answer'].mockResolvedValue(run({ waiting: 'question' }));
+    api['decide'].mockResolvedValue(run({ waiting: 'question' }));
+    const local = item(9, 'question', { text: 'Which checks run locally?', state: 'waiting' });
+    const ci = item(10, 'question', { text: 'Which checks run in CI?', state: 'waiting' });
+    const page = (items: RunItem[], seq: number) => ({ runId: 'run_1', items, seq, more: false });
+    api['runItems']
+      .mockResolvedValueOnce(page([permission, local, ci], 10))
+      .mockResolvedValueOnce(page([item(10, 'question', { ...ci.payload, state: 'answered', answer: 'All checks' })], 11))
+      .mockResolvedValueOnce(page([item(8, 'permission', { ...permission.payload, state: 'denied' })], 12))
+      .mockResolvedValue(page([], 12));
+    const { el, click, text, button, settle } = await open();
+    const box = el.querySelector<HTMLTextAreaElement>('#tk-reply-text')!;
+    const type = async (value: string) => {
+      box.value = value;
+      box.dispatchEvent(new Event('input'));
+      await settle();
+    };
+    const send = () => click(el.querySelector('#tk-reply button[type=submit]'));
+    const label = () => text('label[for="tk-reply-text"]');
+    expect(label()).toBe('Answering “Which checks run locally?”');
+    await type('Lint');
+
+    const questions = el.querySelectorAll('.gw-timeline .gw-alert');
+    await click(button('Write your own answer', questions[1]));
+    expect(document.activeElement).toBe(box);
+    expect(label()).toBe('Answering “Which checks run in CI?”');
+    expect(box.value).toBe('');
+    await type('All checks');
+    await send();
+    expect(api['answer']).toHaveBeenCalledWith('run_1', 'it_10', 'All checks');
+    expect(label()).toBe('Answering “Which checks run locally?”');
+    expect(box.value).toBe('Lint');
+
+    await click(button('Write a refusal note'));
+    expect(label()).toBe('Refusal note for “npm test”');
+    await type('Use the CI runner');
+    await send();
+    expect(api['decide']).toHaveBeenCalledWith('run_1', 'it_8', 'deny', 'Use the CI runner');
+    expect(label()).toBe('Your answer to Claude Code');
+    expect(button('Write your own answer')).toBeNull();
+    expect(box.value).toBe('Lint');
+    await send();
+    expect(api['answer']).toHaveBeenLastCalledWith('run_1', 'it_9', 'Lint');
   });
 
   it('shows a question that waits: the stepper, the plan, the run and the answer box', async () => {
@@ -1482,6 +1532,7 @@ describe('Task: a run that ended', () => {
     'keeps the draft and sends a follow-up directly to the same %s run', async state => {
       const source = run({ agentGeneration: 2 });
       api['runs'].mockResolvedValue([source]);
+      api['runItems'].mockResolvedValue({ runId: source.id, items: ITEMS.filter(i => i.kind !== 'question'), seq: 9, more: false });
       const { el, steps, text, settle, lastToast } = await open();
       const box = el.querySelector<HTMLTextAreaElement>('#tk-reply-text')!;
       box.value = 'Test the follow-up.';

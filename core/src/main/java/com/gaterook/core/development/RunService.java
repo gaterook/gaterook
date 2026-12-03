@@ -1239,10 +1239,20 @@ public class RunService {
     return get(id);
   }
 
-  /** The person's decision on the permission request {@code itemId}: one of the options it offered. */
-  public RunView permission(String id, String itemId, String optionId) {
+  /**
+   * The person's decision on the permission request {@code itemId}: one of the options it offered, with a note for the
+   * agent when they refuse ({@code message}, masked). An answer that approves the agent's plan switches the run to the
+   * mode it names, once it has won the request and before the agent goes on, so the agent's next requests are decided
+   * that way; when the run can't switch, the agent is refused and the person sees why.
+   */
+  public RunView permission(String id, String itemId, String optionId, String message) {
     ActiveRun run = active(id);
-    run.broker().answer(itemId == null ? "" : itemId, optionId);
+    String note = message == null ? null : mask(text(message, MAX_ANSWER, "/message")).text();
+    run.broker().answer(itemId == null ? "" : itemId, optionId, note, chosen -> {
+      if (chosen.mode() != null) {
+        configure(id, chosen.mode().id(), null, null, null, run.items().generation());
+      }
+    });
     return get(id);
   }
 

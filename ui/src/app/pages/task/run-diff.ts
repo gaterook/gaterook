@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, computed, input, linkedSignal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, booleanAttribute, computed, input, linkedSignal } from '@angular/core';
 import { GwIcon } from '../../kit/icons';
 import { FileDiff, diffLines } from './task.data';
 
@@ -31,13 +31,19 @@ const LINES_PER_BATCH = 500;
       @for (l of visibleLines(); track $index) {
         @switch (l.kind) {
           @case ('hunk') {
-            <div class="gw-diff__line gw-diff__line--hunk">
-              <span class="gw-diff__text">{{ l.text }}</span>
-            </div>
+            @if (numbered()) {
+              <div class="gw-diff__line gw-diff__line--hunk">
+                <span class="gw-diff__text">{{ l.text }}</span>
+              </div>
+            } @else if (!$first) {
+              <div class="gw-diff__line gw-diff__line--hunk">
+                <span class="gw-diff__text">…</span>
+              </div>
+            }
           }
           @case ('del') {
             <div class="gw-diff__line gw-diff__line--del">
-              <span class="gw-diff__gutter" aria-hidden="true">{{ l.old }}</span
+              <span class="gw-diff__gutter" aria-hidden="true">{{ numbered() ? l.old : '' }}</span
               ><span class="gw-diff__gutter" aria-hidden="true"></span
               ><span class="gw-diff__marker" aria-hidden="true">−</span
               ><span class="gw-sr-only">Removed: </span
@@ -47,7 +53,7 @@ const LINES_PER_BATCH = 500;
           @case ('add') {
             <div class="gw-diff__line gw-diff__line--add">
               <span class="gw-diff__gutter" aria-hidden="true"></span
-              ><span class="gw-diff__gutter" aria-hidden="true">{{ l.new }}</span
+              ><span class="gw-diff__gutter" aria-hidden="true">{{ numbered() ? l.new : '' }}</span
               ><span class="gw-diff__marker" aria-hidden="true">+</span
               ><span class="gw-sr-only">Added: </span
               ><span class="gw-diff__text">{{ l.text }}</span>
@@ -55,8 +61,8 @@ const LINES_PER_BATCH = 500;
           }
           @default {
             <div class="gw-diff__line gw-diff__line--context">
-              <span class="gw-diff__gutter" aria-hidden="true">{{ l.old }}</span
-              ><span class="gw-diff__gutter" aria-hidden="true">{{ l.new }}</span
+              <span class="gw-diff__gutter" aria-hidden="true">{{ numbered() ? l.old : '' }}</span
+              ><span class="gw-diff__gutter" aria-hidden="true">{{ numbered() ? l.new : '' }}</span
               ><span class="gw-diff__marker" aria-hidden="true"></span
               ><span class="gw-diff__text">{{ l.text }}</span>
             </div>
@@ -93,6 +99,8 @@ const LINES_PER_BATCH = 500;
 export class GwRunDiff {
   readonly file = input.required<FileDiff>();
   readonly showHeader = input(true);
+  /** Off for a change the agent asks to make: its lines are numbered from the change, not the file. */
+  readonly numbered = input(true, { transform: booleanAttribute });
   protected readonly lines = computed(() => diffLines(this.file().patch));
   private readonly limit = linkedSignal({ source: () => this.file().path, computation: () => LINES_PER_BATCH });
   protected readonly visibleLines = computed(() => this.lines().slice(0, this.limit()));

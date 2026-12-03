@@ -44,7 +44,7 @@ import { ToastService } from '../../kit/toast.service';
 import { issueKind, priorityMark, statusTone } from '../tasks/issues.data';
 import { openTrackerPage, problem } from '../tasks/trackers.data';
 import { GwBranchBadge } from './branch-badge';
-import { GwRunComposer } from './run-composer';
+import { GwRunComposer, Refusal } from './run-composer';
 import { fullQueue } from './full-queue';
 import { GwReviewBranchAction, ReviewBranches } from './review-branch-action';
 import { GwReviewTicketActions } from './review-ticket-actions';
@@ -85,6 +85,12 @@ const READ_ONLY_TOOLS = new Set(['read', 'search', 'fetch', 'think']);
 /** How close to its end, in pixels, the page still counts as showing the newest entry. */
 const NEAR_END = 80;
 const DIFFS_PER_BATCH = 20;
+
+interface ReplyTarget {
+  readonly itemId: string;
+  readonly label: string;
+  readonly refusal?: Refusal;
+}
 
 /**
  * A task (kit task.html): one issue and the agent run on it, from the start review to the hand-off. The stepper says
@@ -151,10 +157,10 @@ export class TaskPage {
   private readonly fragment = toSignal(inject(ActivatedRoute).fragment, { initialValue: null });
   private readonly stopDialog = viewChild.required<GwDialog>('stopDlg');
   private readonly switchDialog = viewChild.required<GwDialog>('switchDlg');
-  private readonly composer = viewChild(GwRunComposer);
   private readonly discardDialog = viewChild.required<GwDialog>('discardDlg');
   private readonly diffDialog = viewChild.required<GwDialog>('diffDlg');
   private readonly bypassDialog = viewChild.required<GwDialog>('bypassDlg');
+  private readonly composer = viewChild(GwRunComposer);
   /** The conversation's column: it ends with the message box. */
   private readonly column = viewChild<ElementRef<HTMLElement>>('column');
   private readonly handoffForm = viewChild(GwRunHandOff);
@@ -305,10 +311,36 @@ export class TaskPage {
     const finished = this.phase() === 'review' ? (r.endedAt ?? r.updatedAt) : null;
     return conversation(this.items(), r.mode, finished, this.store.agents(), this.queue(), r.state === 'working');
   });
-  protected readonly question = computed(() => {
-    if (this.run()?.state !== 'working') return null;
-    const q = this.agentItems().find(i => i.kind === 'question' && i.payload['state'] === 'waiting');
-    return q?.itemId ?? null;
+  private readonly selectedReply = signal<string | null>(null);
+  private readonly replyTargets = computed(() => {
+    const targets: ReplyTarget[] = [];
+    if (this.run()?.state !== 'working') return targets;
+    for (const e of this.entries()) {
+      if (e.kind === 'agent-switch') {
+        targets.length = 0;
+      } else if (e.kind === 'question' && e.state === 'waiting') {
+        targets.push({ itemId: e.itemId, label: `Answering “${e.text}”` });
+      } else if (e.kind === 'permission' && e.state === 'waiting') {
+        const deny = e.options.find(o => o.kind === 'reject_once');
+        if (deny) {
+          targets.push({
+            itemId: e.itemId,
+            label: `Refusal note for “${e.mcpAction || e.command || e.paths.join(', ') || e.title}”`,
+            refusal: { itemId: e.itemId, optionId: deny.id, plan: e.action === 'switch_mode' },
+          });
+        }
+      }
+    }
+    return targets;
+  });
+  /** Questions take priority until the person chooses another waiting item. */
+  protected readonly replyTarget = computed<ReplyTarget | undefined>(() => {
+    const targets = this.replyTargets();
+    return targets.find(t => t.itemId === this.selectedReply()) ?? targets.find(t => !t.refusal) ?? targets[0];
+  });
+  protected readonly replyChoices = computed(() => {
+    const targets = this.replyTargets();
+    return targets.length > 1 ? targets.map(t => t.itemId) : [];
   });
   /** The agent's requests and its calls in Approvals that wait for the person. */
   protected readonly approvals = computed(
@@ -320,7 +352,7 @@ export class TaskPage {
   protected readonly working = computed<Working | null>(() => {
     const r = this.run();
     if (!r || (r.state !== 'starting' && r.state !== 'working')) return null;
-    if (r.waiting || r.approvals || this.approvals() || this.question()) return null;
+    if (r.waiting || r.approvals || this.approvals() || this.replyTarget()) return null;
     if (r.state === 'starting') return { starting: true, now: null, agents: [] };
     return { starting: false, ...workingOf(this.agentItems()) };
   });
@@ -744,6 +776,7 @@ export class TaskPage {
     this.itemRead = null;
     this.diffRead = null;
     this.initialSeq = this.run()?.seq ?? 0;
+    this.selectedReply.set(null);
     this.items.set([]);
     this.itemsLoaded.set(false);
     this.itemsError.set(null);
@@ -1152,6 +1185,11 @@ export class TaskPage {
   /** Ask for changes: the message box, with the keyboard in it. */
   protected askForChanges(): void {
     this.arrive('tk-reply');
+  }
+
+  protected selectReply(itemId: string): void {
+    this.selectedReply.set(itemId);
+    afterNextRender(() => this.composer()?.focus(), { injector: this.injector });
   }
 
   /** Takes the view and the keyboard to `id`, as a native anchor would: the router doesn't. */

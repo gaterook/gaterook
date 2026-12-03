@@ -8,6 +8,7 @@ import { DesktopBridge } from '../../core/desktop/desktop-bridge';
 import { CoreStore } from '../../core/stores/core.store';
 import { TimeService } from '../../core/time/time.service';
 import { AriaDisabledGuard } from '../../kit/aria-disabled';
+import { ClipboardWriter } from '../../kit/clipboard';
 import { provideKitIcons } from '../../kit/icons';
 import { ToastService } from '../../kit/toast.service';
 import { GwRunTimeline } from './run-timeline';
@@ -48,7 +49,12 @@ class Host {
 }
 
 let api: Record<string, ReturnType<typeof vi.fn>>;
-const desktop = { available: true, openTrackerLink: vi.fn(), openExternal: vi.fn() };
+const desktop = {
+  available: true,
+  openTrackerLink: vi.fn(),
+  openExternal: vi.fn(),
+  openChatLink: vi.fn().mockResolvedValue(true),
+};
 
 function pendingDocument() {
   let resolve!: (document: { text: string }) => void;
@@ -238,7 +244,73 @@ describe('Conversation', () => {
     links[1].click();
     expect(desktop.openTrackerLink).toHaveBeenCalledWith('tc_1', links[1].href);
     links[2].click();
-    expect(desktop.openExternal).toHaveBeenCalledWith(links[2].href);
+    expect(desktop.openChatLink).toHaveBeenLastCalledWith(links[2].href);
+    expect(desktop.openExternal).not.toHaveBeenCalled();
+  });
+
+  it('opens any web link once main has the person confirm it, and shows a file link as its name', async () => {
+    const text = [
+      '[Preview](http://localhost:4200/orders)',
+      'The PR: https://github.com/acme/web/pull/7',
+      '[Comment](https://acme.atlassian.net/browse/PAY-311#comment-7)',
+      '[task.data.ts:42](ui/src/app/pages/task/task.data.ts#L42)',
+    ].join('\n\n');
+    const { el, settle, squash } = await render((h) =>
+      h.entries.set([{ id: 'one', at: '', kind: 'agent', text }]),
+    );
+    const links = Array.from(el.querySelectorAll<HTMLAnchorElement>('a'));
+    expect(links.map((a) => a.textContent)).toEqual([
+      'Preview',
+      'https://github.com/acme/web/pull/7',
+      'Comment',
+    ]);
+    expect(links[0].title).toBe('http://localhost:4200/orders');
+    links[0].click();
+    expect(desktop.openChatLink).toHaveBeenLastCalledWith('http://localhost:4200/orders');
+    const middleClick = new MouseEvent('auxclick', { button: 1, bubbles: true, cancelable: true });
+    links[1].dispatchEvent(middleClick);
+    expect(middleClick.defaultPrevented).toBe(true);
+    expect(desktop.openChatLink).toHaveBeenLastCalledWith(links[1].href);
+    const calls = desktop.openChatLink.mock.calls.length;
+    const rightClick = new MouseEvent('auxclick', { button: 2, bubbles: true, cancelable: true });
+    links[1].dispatchEvent(rightClick);
+    expect(rightClick.defaultPrevented).toBe(false);
+    expect(desktop.openChatLink).toHaveBeenCalledTimes(calls);
+    links[2].click();
+    expect(desktop.openChatLink).toHaveBeenLastCalledWith('https://acme.atlassian.net/browse/PAY-311#comment-7');
+    const file = el.querySelector('span[title="ui/src/app/pages/task/task.data.ts#L42"]');
+    expect(file?.textContent).toBe('task.data.ts:42');
+    expect(squash(el.textContent)).not.toContain('](');
+
+    desktop.openChatLink.mockRejectedValueOnce(
+      new Error('GateRook could not open the link. Try again.'),
+    );
+    links[1].click();
+    await settle();
+    expect(TestBed.inject(ToastService).toasts().at(-1)).toMatchObject({
+      tone: 'danger',
+      title: 'The page didn’t open',
+      body: 'GateRook could not open the link. Try again.',
+    });
+  });
+
+  it('copies a message as its Markdown, yours and the agent’s', async () => {
+    const write = vi.spyOn(TestBed.inject(ClipboardWriter), 'write').mockResolvedValue(true);
+    const { el, settle } = await render((h) =>
+      h.entries.set([
+        { id: 'one', at: '', kind: 'you', text: 'Use **3** retries', attachments: [] },
+        { id: 'two', at: '', kind: 'agent', text: 'Done: see `retry.ts`.' },
+      ]),
+    );
+    const copies = Array.from(el.querySelectorAll<HTMLButtonElement>('button[aria-label^="Copy"]'));
+    expect(copies.map((b) => b.getAttribute('aria-label'))).toEqual([
+      'Copy your message',
+      'Copy the message of Claude Code',
+    ]);
+    copies[1].click();
+    await settle();
+    expect(write).toHaveBeenCalledWith('Done: see `retry.ts`.');
+    expect(copies[1].hasAttribute('data-copied')).toBe(true);
   });
 
   it('keeps active markup, images, unsafe schemes and other local instances inert', async () => {
@@ -407,14 +479,20 @@ describe('Conversation', () => {
     expect(answers()).toEqual(['3 times', '5 times']);
     expect(callout.querySelector('ul')!.getAttribute('aria-label')).toBe('Suggested answers from Claude Code');
 
-    const question = { id: 'q', itemId: 'q', at: '2026-10-22T12:12:00Z', kind: 'question', text: 'Which one?', choices: [], descriptions: [] } as const;
+    const question = {
+      id: 'q', itemId: 'q', at: '2026-10-22T12:12:00Z', kind: 'question', text: 'Which one?', header: '', options: [],
+      multiple: false, position: 0, count: 0,
+    } as const;
     host.entries.set([{ ...question, state: 'waiting', answer: '' }]);
     await settle();
     expect(squash(el.querySelector('.gw-alert')!.textContent)).toBe('Which one? Write your answer below.');
     // The agent's own pick carries a badge, and the answer that goes back is the agent's text.
-    host.entries.set([
-      { ...question, choices: ['Now (Recommended)', 'Later'], descriptions: ['Starts today', ''], state: 'waiting', answer: '' },
-    ]);
+    host.entries.set([{
+      ...question,
+      options: [{ label: 'Now (Recommended)', description: 'Starts today' }, { label: 'Later', description: '' }],
+      state: 'waiting',
+      answer: '',
+    }]);
     await settle();
     expect(answers()).toEqual(['Now Recommended Starts today', 'Later']);
     expect(el.querySelector('.gw-card .gw-badge')!.textContent).toBe('Recommended');
@@ -443,6 +521,106 @@ describe('Conversation', () => {
     });
   });
 
+  it('shows a question’s header, its place and what each answer means', async () => {
+    const asked = item(9, 'question', {
+      text: 'Which database?',
+      header: 'Database',
+      choices: ['PostgreSQL', 'Redis'],
+      descriptions: ['Relational, durable', ''],
+      position: 1,
+      count: 2,
+      state: 'waiting',
+    });
+    const { el, button, settle, squash } = await render((h) =>
+      h.entries.set(conversation([asked], 'edit', null)),
+    );
+    const waiting = el.querySelector('#tk-waiting')!;
+    expect(squash(waiting.querySelector('.gw-timeline__meta')!.textContent)).toBe(
+      'Database · Question 1 of 2',
+    );
+    const pg = button('PostgreSQL');
+    expect(document.getElementById(pg.getAttribute('aria-describedby')!)?.textContent).toBe(
+      'Relational, durable',
+    );
+    expect(button('Redis').hasAttribute('aria-describedby')).toBe(false);
+    pg.click();
+    await settle();
+    expect(api['answer']).toHaveBeenCalledWith('run_1', 'it_9', 'PostgreSQL');
+  });
+
+  it('lets you pick several answers and sends them together, in the order offered', async () => {
+    const asked = item(9, 'question', {
+      text: 'Which checks?',
+      choices: ['Lint', 'Tests', 'Docs'],
+      descriptions: ['', 'Unit and integration', ''],
+      multiple: true,
+      state: 'waiting',
+    });
+    const { el, button, settle, host } = await render((h) =>
+      h.entries.set(conversation([asked], 'edit', null)),
+    );
+    const boxes = Array.from(
+      el.querySelectorAll<HTMLInputElement>('#tk-waiting input[type=checkbox]'),
+    );
+    expect(boxes.map((b) => el.querySelector(`label[for="${b.id}"]`)?.textContent)).toEqual([
+      'Lint',
+      'Tests',
+      'Docs',
+    ]);
+    expect(document.getElementById(boxes[1].getAttribute('aria-describedby')!)?.textContent).toBe(
+      'Unit and integration',
+    );
+    button('Send answers').click();
+    await settle();
+    expect(api['answer']).not.toHaveBeenCalled();
+
+    boxes[2].click();
+    boxes[1].click();
+    await settle();
+    button('Send answers').click();
+    await settle();
+    expect(api['answer']).toHaveBeenCalledWith('run_1', 'it_9', 'Tests\nDocs');
+
+    host.entries.set(
+      conversation(
+        [item(9, 'question', { ...asked.payload, state: 'answered', answer: 'Tests\nDocs' })],
+        'edit',
+        null,
+      ),
+    );
+    await settle();
+    expect(el.querySelector('.gw-timeline__comment')?.textContent).toBe('Tests, Docs');
+  });
+
+  it('keeps the picks of simultaneous questions separate when one is answered', async () => {
+    const payload = { choices: ['Lint', 'Tests'], multiple: true, state: 'waiting' };
+    const first = item(9, 'question', { ...payload, text: 'Which checks run locally?' });
+    const second = item(10, 'question', { ...payload, text: 'Which checks run in CI?' });
+    const { el, host, settle } = await render((h) =>
+      h.entries.set(conversation([first, second], 'edit', null)),
+    );
+    const [local, ci] = el.querySelectorAll<HTMLElement>('.gw-alert');
+    const localChecks = local.querySelectorAll<HTMLInputElement>('input');
+    const ciChecks = ci.querySelectorAll<HTMLInputElement>('input');
+    localChecks[0].click();
+    await settle();
+    expect(ciChecks[0].checked).toBe(false);
+    expect(ci.querySelector('button')!.getAttribute('aria-disabled')).toBe('true');
+
+    ciChecks[1].click();
+    await settle();
+    local.querySelector('button')!.click();
+    await settle();
+    expect(api['answer']).toHaveBeenCalledWith('run_1', 'it_9', 'Lint');
+    const answered = item(9, 'question', { ...first.payload, state: 'answered', answer: 'Lint' });
+    host.entries.set(conversation([answered, second], 'edit', null));
+    await settle();
+    expect(ciChecks[1].checked).toBe(true);
+    ci.querySelector('button')!.click();
+    await settle();
+    expect(api['answer']).toHaveBeenLastCalledWith('run_1', 'it_10', 'Tests');
+  });
+
   it('decides a request with the options the agent offered, and says a refusal as it comes', async () => {
     api['decide'].mockRejectedValueOnce(
       new ApiError('conflict', 409, { title: 'Already decided', detail: 'The request ended.' }),
@@ -463,6 +641,73 @@ describe('Conversation', () => {
       tone: 'danger',
       title: 'Already decided',
     });
+  });
+
+  it('asks you to approve a plan with the modes to go on in, and says how you decided', async () => {
+    const plan = (more: Record<string, unknown>) =>
+      item(9, 'permission', {
+        kind: 'switch_mode',
+        options: [
+          { id: 'approve-edit', label: 'Approve, edit in its worktree', kind: 'allow_once' },
+          { id: 'approve-ask', label: 'Approve, ask me first', kind: 'allow_once' },
+          { id: 'keep-planning', label: 'Keep planning', kind: 'reject_once' },
+        ],
+        ...more,
+      });
+    const { el, button, settle, squash, host } = await render((h) =>
+      h.entries.set(conversation([plan({ state: 'waiting' })], 'plan', null)),
+    );
+    expect(squash(el.querySelector('#tk-waiting .gw-timeline__title')!.textContent)).toBe(
+      'Asks you to approve its plan',
+    );
+    button('Approve, edit in its worktree').click();
+    await settle();
+    expect(api['decide']).toHaveBeenCalledWith('run_1', 'it_9', 'approve-edit');
+
+    host.entries.set(
+      conversation(
+        [
+          plan({
+            state: 'denied',
+            by: 'person',
+            answer: 'Keep planning',
+            message: 'Split the migration first',
+          }),
+        ],
+        'plan',
+        null,
+      ),
+    );
+    await settle();
+    expect(squash(el.querySelector('.gw-timeline__item')!.textContent)).toBe(
+      'Asked you to approve its plan Sent back by you Your note: Split the migration first 12:14',
+    );
+  });
+
+  it('shows the change a request would make, without line numbers of the file', async () => {
+    const asked = item(9, 'permission', {
+      kind: 'edit',
+      state: 'waiting',
+      paths: ['src/retry.ts'],
+      detail: '@@ -1,2 +1,2 @@\n const tries = 3;\n-retry(tries);\n+retry(tries, backoff);',
+      options: [
+        { id: 'allow', label: 'Allow', kind: 'allow_once' },
+        { id: 'deny', label: 'Deny', kind: 'reject_once' },
+      ],
+    });
+    const { el, squash } = await render((h) => h.entries.set(conversation([asked], 'ask', null)));
+    const diff = el.querySelector('#tk-waiting .gw-diff')!;
+    expect(squash(diff.querySelector('.gw-diff__header')!.textContent)).toBe('src/retry.ts +1 −1');
+    expect(
+      Array.from(
+        diff.querySelectorAll(
+          '.gw-diff__line--del .gw-diff__text, .gw-diff__line--add .gw-diff__text',
+        ),
+      ).map((t) => t.textContent),
+    ).toEqual(['retry(tries);', 'retry(tries, backoff);']);
+    expect(
+      Array.from(diff.querySelectorAll('.gw-diff__gutter')).every((g) => g.textContent === ''),
+    ).toBe(true);
   });
 
   it('shows how a request ended: decided by you, denied by the mode, or not answered', async () => {

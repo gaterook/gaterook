@@ -8,7 +8,7 @@ import { DesktopBridge } from '../../core/desktop/desktop-bridge';
 import { CoreStore } from '../../core/stores/core.store';
 import { GwDialog, GwDialogClose } from '../../kit/dialog';
 import { ToastService } from '../../kit/toast.service';
-import { openOutside, openTrackerPage, problem } from '../tasks/trackers.data';
+import { openTrackerPage, problem } from '../tasks/trackers.data';
 
 type ChatLink = { readonly approval: string } | { readonly page: URL } | { readonly document: string };
 interface DocumentPreview {
@@ -33,12 +33,18 @@ function documentLink(href: string): ChatLink | null {
   return { document: path };
 }
 
-/** Only a review route in this instance navigates inside the renderer. Opening a page never decides an approval. */
+/**
+ * Only a review route in this instance navigates inside the renderer; another instance's review stays text. Any
+ * other http or https page opens in the browser after main shows its address. Opening a page never decides an
+ * approval.
+ */
 function chatLink(href: string, address: string): ChatLink | null {
   if (href.length > 8192) return null;
-  const review = /^(?:http:\/\/(127\.0\.0\.1|localhost):([0-9]+))?\/approvals\/(ap_[a-z0-9]{12})$/.exec(href);
-  if (review && (!review[1] || address === '127.0.0.1:' + review[2])) return { approval: review[3] };
-  if (!/^https:\/\//i.test(href)) return documentLink(href);
+  const review =
+    /^(?:http:\/\/(127\.0\.0\.1|localhost):([0-9]+))?\/approvals\/(ap_[a-z0-9]{12})$/.exec(href);
+  if (review)
+    return !review[1] || address === '127.0.0.1:' + review[2] ? { approval: review[3] } : null;
+  if (!/^https?:\/\//i.test(href)) return documentLink(href);
   if (/[\s\\]/.test(href)) return null;
   try {
     const page = new URL(href);
@@ -99,12 +105,21 @@ export class GwChatMarkdown {
   }
 
   protected openPage(event: MouseEvent, page: URL): void {
+    if (event.type === 'auxclick' && event.button !== 1) return;
     event.preventDefault();
     const run = this.run();
-    if (this.desktop.available && run.url && URL.canParse(run.url) && page.origin === new URL(run.url).origin) {
+    // Tracker links accept HTTPS pages without fragments. Comment and line anchors use the chat link dialog.
+    if (this.desktop.available && page.protocol === 'https:' && !page.hash &&
+        run.url && URL.canParse(run.url) && page.origin === new URL(run.url).origin) {
       void openTrackerPage(this.desktop, this.toasts, run.connectionId, page.href);
     } else {
-      void openOutside(this.desktop, this.toasts, page.href);
+      this.desktop.openChatLink(page.href).catch((e: unknown) =>
+        this.toasts.show({
+          tone: 'danger',
+          title: 'The page didn’t open',
+          body: e instanceof Error ? e.message : String(e),
+        }),
+      );
     }
   }
 }

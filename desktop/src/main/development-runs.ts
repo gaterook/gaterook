@@ -187,6 +187,40 @@ export function httpsPage(raw: unknown): string | null {
   return url.toString();
 }
 
+/**
+ * A web page a run's conversation links to, normalized, or null: http or https, without credentials, at most 8 KB.
+ * `http` stays: agents link to the servers they start on this computer (`http://localhost:4200`).
+ */
+export function chatLinkPage(raw: unknown): string | null {
+  if (typeof raw !== 'string' || raw.length > 8192) return null;
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return null;
+  }
+  if ((url.protocol !== 'https:' && url.protocol !== 'http:') || url.username !== '' || url.password !== '') return null;
+  return url.toString();
+}
+
+export interface ChatLinkDeps {
+  /** Main's own dialog naming the page; true when the person chose to open it. */
+  readonly confirm: (page: string) => Promise<boolean>;
+  readonly open: (page: string) => Promise<void>;
+}
+
+/**
+ * Opens a link of a run's conversation in the browser once the person confirms the address in main's dialog, since
+ * the agent wrote it and its text can name another page; false when they don't.
+ */
+export async function openChatLink(raw: unknown, deps: ChatLinkDeps): Promise<boolean> {
+  const page = chatLinkPage(raw);
+  if (!page) throw new Error('GateRook opens only http and https links from a conversation.');
+  if (!(await deps.confirm(page))) return false;
+  await deps.open(page);
+  return true;
+}
+
 /** The page comparing run `runId`'s changes, as the core names it and as {@link httpsPage} allows it. */
 export async function developmentCompareUrl(core: CoreEndpoint | null, runId: unknown,
     folderId?: unknown, kind: unknown = 'compare'): Promise<string> {

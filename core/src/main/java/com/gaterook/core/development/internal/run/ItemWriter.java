@@ -363,7 +363,8 @@ public final class ItemWriter {
   /** Masks the text fields; ids, kinds, states and numbers stay as they are. */
   private JsonNode masked(String field, JsonNode value) {
     boolean text = switch (field) {
-      case "text", "requestText", "title", "command", "output", "limit", "answer", "reason", "label" -> true;
+      case "text", "requestText", "title", "command", "output", "limit", "answer", "reason", "label", "header", "detail",
+          "message" -> true;
       default -> false;
     };
     if (value.isString()) {

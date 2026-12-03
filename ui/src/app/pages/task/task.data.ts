@@ -527,6 +527,8 @@ const str = (p: Readonly<Record<string, unknown>>, k: string): string =>
   typeof p[k] === 'string' ? (p[k] as string) : '';
 const strs = (p: Readonly<Record<string, unknown>>, k: string): readonly string[] =>
   Array.isArray(p[k]) ? (p[k] as unknown[]).filter((v): v is string => typeof v === 'string') : [];
+const num = (p: Readonly<Record<string, unknown>>, k: string): number =>
+  typeof p[k] === 'number' && Number.isInteger(p[k]) ? (p[k] as number) : 0;
 
 const fileName = (path: string): string => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 
@@ -534,6 +536,23 @@ export interface PermissionOption {
   readonly id: string;
   readonly label: string;
   readonly kind: string;
+}
+
+/** An answer the agent suggests, with what it means when the agent says. */
+export interface QuestionOption {
+  readonly label: string;
+  readonly description: string;
+}
+
+/** "Checks · Question 2 of 3": a question's header and its place among those asked at once, either alone, or ''. */
+export function questionMeta(q: {
+  readonly header: string;
+  readonly position: number;
+  readonly count: number;
+}): string {
+  return [q.header, q.count > 1 ? `Question ${q.position} of ${q.count}` : '']
+    .filter(Boolean)
+    .join(' · ');
 }
 
 interface Base {
@@ -711,24 +730,36 @@ export type Entry =
   | (Base & {
       readonly kind: 'permission';
       readonly itemId: string;
+      /** What the request does, as the core names it: `edit`, `execute`, `switch_mode` (a plan to approve)… */
+      readonly action: string;
       readonly title: string;
       readonly mcpAction: string;
       readonly command: string;
       readonly paths: readonly string[];
+      /** What a file change would write, numbered from the change, not the file; null when the agent didn't say. */
+      readonly change: FileDiff | null;
       readonly options: readonly PermissionOption[];
       readonly state: string;
       readonly by: string;
       readonly answer: string;
       readonly reason: string;
+      /** The note the person gave the agent with a refusal, or ''. */
+      readonly message: string;
     })
   | (Base & {
       readonly kind: 'question';
       readonly itemId: string;
       readonly text: string;
-      readonly choices: readonly string[];
-      /** What each choice means, by its place; empty when the agent describes none. */
-      readonly descriptions: readonly string[];
+      /** The agent's short label for the question, or ''. */
+      readonly header: string;
+      readonly options: readonly QuestionOption[];
+      /** Several options may go together: the answer names one per line. */
+      readonly multiple: boolean;
+      /** Its place among the questions asked at once (`position` of `count`); 0 when it was asked alone. */
+      readonly position: number;
+      readonly count: number;
       readonly state: string;
+      /** As shown: the options picked together are comma-separated. */
       readonly answer: string;
     })
   | (Base & { readonly kind: 'notice'; readonly level: string; readonly text: string })
@@ -824,6 +855,8 @@ const ASKS: Readonly<Record<string, string>> = {
 
 /** "Asks to run a command outside its worktree" while it waits, "Asked to …" once decided. */
 export function permissionTitle(kind: string, waiting: boolean, mode: string): string {
+  if (kind === 'switch_mode')
+    return waiting ? 'Asks you to approve its plan' : 'Asked you to approve its plan';
   const what = ASKS[kind];
   if (!what) return waiting ? 'Asks for your permission' : 'Asked for your permission';
   return `${waiting ? 'Asks' : 'Asked'} to ${what}${mode === 'edit' ? ' outside its worktree' : ''}`;
@@ -838,10 +871,12 @@ const DECIDED: Readonly<Record<string, string>> = {
 
 /** "Allowed once", "Always denied": the decision on a request, by the kind of the option chosen. */
 export function decisionLabel(e: {
+  readonly action?: string;
   readonly options: readonly PermissionOption[];
   readonly answer: string;
   readonly state: string;
 }): string {
+  if (e.action === 'switch_mode') return e.state === 'allowed' ? 'Approved' : 'Sent back';
   const kind = e.options.find((o) => o.label === e.answer)?.kind;
   return (kind && DECIDED[kind]) || e.answer || (e.state === 'allowed' ? 'Allowed' : 'Denied');
 }
@@ -981,14 +1016,18 @@ export function conversation(
       }
       case 'permission': {
         const state = !acceptsAnswers && p['state'] === 'waiting' ? 'ended' : str(p, 'state');
+        const action = str(p, 'kind');
+        const paths = strs(p, 'paths');
         out.push({
           ...base,
           kind: 'permission',
           itemId: item.itemId,
-          title: permissionTitle(str(p, 'kind'), state === 'waiting', mode),
-          mcpAction: p['kind'] === 'mcp' ? str(p, 'title') : '',
+          action,
+          title: permissionTitle(action, state === 'waiting', mode),
+          mcpAction: action === 'mcp' ? str(p, 'title') : '',
           command: str(p, 'command'),
-          paths: strs(p, 'paths'),
+          paths,
+          change: changeOf(str(p, 'detail'), paths[0] ?? ''),
           options: Array.isArray(p['options'])
             ? (p['options'] as Record<string, unknown>[])
                 .filter((o) => o && typeof o === 'object')
@@ -999,22 +1038,39 @@ export function conversation(
           by: str(p, 'by'),
           answer: str(p, 'answer'),
           reason: str(p, 'reason'),
+          message: str(p, 'message'),
         });
         break;
       }
       case 'question': {
-        const choices = strs(p, 'choices');
-        const descriptions = strs(p, 'descriptions');
+        const multiple = p['multiple'] === true;
+        const choices = Array.isArray(p['choices']) ? (p['choices'] as unknown[]) : [];
+        const descriptions = Array.isArray(p['descriptions']) && p['descriptions'].length === choices.length
+          ? (p['descriptions'] as unknown[])
+          : [];
         out.push({
           ...base,
           kind: 'question',
           itemId: item.itemId,
           text: str(p, 'text'),
-          choices,
-          // One for each choice or none: a list of another length can't be told apart by place.
-          descriptions: descriptions.length === choices.length ? descriptions : [],
+          header: str(p, 'header'),
+          // A description belongs to the choice at its index, also when another choice is malformed.
+          options: choices.flatMap((label, i) =>
+            typeof label === 'string'
+              ? [{ label, description: typeof descriptions[i] === 'string' ? descriptions[i] : '' }]
+              : [],
+          ),
+          multiple,
+          position: num(p, 'position'),
+          count: num(p, 'count'),
           state: !acceptsAnswers && p['state'] === 'waiting' ? 'ended' : str(p, 'state'),
-          answer: str(p, 'answer'),
+          answer: multiple
+            ? str(p, 'answer')
+                .split('\n')
+                .map((l) => l.trim())
+                .filter(Boolean)
+                .join(', ')
+            : str(p, 'answer'),
         });
         break;
       }
@@ -1055,6 +1111,22 @@ export function planOf(
 }
 
 // ── Diffs ──────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/** A request's change as a file's diff, with the lines it adds and removes. */
+function changeOf(detail: string, path: string): FileDiff | null {
+  if (!detail) return null;
+  const lines = diffLines(detail);
+  return {
+    path,
+    from: null,
+    status: 'modified',
+    binary: false,
+    protectedPlace: false,
+    patch: detail,
+    insertions: lines.filter((l) => l.kind === 'add').length,
+    deletions: lines.filter((l) => l.kind === 'del').length,
+  };
+}
 
 /** A changed file with its part of the run's unified diff; null when the diff was cut before it. */
 export interface FileDiff extends ChangedFile {

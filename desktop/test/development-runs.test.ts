@@ -5,8 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import type { CoreEndpoint } from '../src/main/proxy.ts';
-import { developmentCompareUrl, developmentRunId, developmentTrackerLink, httpsPage, openInApps, openWorktree, start,
-  trackerConnectionId, type OpenWorktreeDeps } from '../src/main/development-runs.ts';
+import { chatLinkPage, developmentCompareUrl, developmentRunId, developmentTrackerLink, httpsPage, openChatLink,
+  openInApps, openWorktree, start, trackerConnectionId, type OpenWorktreeDeps } from '../src/main/development-runs.ts';
 
 const RUN = 'dr_abc123def456';
 const LOCAL = 'C:\\Users\\example\\AppData\\Local';
@@ -173,6 +173,41 @@ test('the compare page is an https page at any host, without credentials or a fr
     `${COMPARE}#diff`, '/acme/web/compare/main...x', 'github.com/acme/web', `${COMPARE}?${'x'.repeat(8200)}`, 42, null]) {
     assert.equal(httpsPage(raw), null, String(raw).slice(0, 80));
   }
+});
+
+test('a link in a conversation is an http or https page without credentials', () => {
+  for (const page of ['https://github.com/acme/web/pull/7#discussion_r1', 'http://localhost:4200/',
+    'https://docs.example.com/guide?section=2']) {
+    assert.equal(chatLinkPage(page), page);
+  }
+  assert.equal(chatLinkPage('HTTPS://GitHub.com:443/acme'), 'https://github.com/acme');
+  for (const raw of ['javascript:alert(1)', 'file:///etc/hosts', 'data:text/html,x', 'vscode://file/etc/hosts',
+    'mailto:someone@example.com', 'https://user:pw@github.com/', 'https://user@github.com/', '//github.com/acme',
+    'github.com/acme', '/approvals/ap_0123456789ab', `https://example.com/?${'x'.repeat(8200)}`, 42, null]) {
+    assert.equal(chatLinkPage(raw), null, String(raw).slice(0, 80));
+  }
+});
+
+test('a link in a conversation opens only after the person confirms its address', async () => {
+  const shown: string[] = [];
+  const opened: string[] = [];
+  const deps = (yes: boolean) => ({
+    confirm: (page: string) => {
+      shown.push(page);
+      return Promise.resolve(yes);
+    },
+    open: (page: string) => {
+      opened.push(page);
+      return Promise.resolve();
+    },
+  });
+  assert.equal(await openChatLink('https://GitHub.com/acme/web/pull/7', deps(false)), false);
+  assert.deepEqual(opened, []);
+  assert.equal(await openChatLink('http://localhost:4200', deps(true)), true);
+  assert.deepEqual(shown, ['https://github.com/acme/web/pull/7', 'http://localhost:4200/']);
+  assert.deepEqual(opened, ['http://localhost:4200/']);
+  await assert.rejects(openChatLink('file:///etc/hosts', deps(true)), /^Error: GateRook opens only http and https/);
+  assert.deepEqual(shown.length, 2, 'a refused link is never shown for confirmation');
 });
 
 test('the compare page comes from the core, for a run id main accepts', async (t) => {

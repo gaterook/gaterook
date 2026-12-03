@@ -60,6 +60,12 @@ public final class ClaudeStreamSession implements AgentSession {
   private static final List<PermissionOption> OPTIONS = List.of(
       new PermissionOption("allow", "Allow", PermissionOption.Kind.ALLOW_ONCE),
       new PermissionOption("deny", "Deny", PermissionOption.Kind.REJECT_ONCE));
+  /** Claude Desktop's answers to a plan: approving switches the run's mode first, as the person chooses. */
+  private static final List<PermissionOption> PLAN_OPTIONS = List.of(
+      new PermissionOption("approve-edit", "Approve, edit in its worktree", PermissionOption.Kind.ALLOW_ONCE,
+          Mode.EDIT),
+      new PermissionOption("approve-ask", "Approve, ask me first", PermissionOption.Kind.ALLOW_ONCE, Mode.ASK),
+      new PermissionOption("keep-planning", "Keep planning", PermissionOption.Kind.REJECT_ONCE));
 
   /** Makes Claude Code sessions; {@code sandbox} says whether Claude's sandbox works on this computer. */
   public static final class Factory implements AgentSession.Factory {
@@ -128,6 +134,7 @@ public final class ClaudeStreamSession implements AgentSession {
   private volatile boolean interrupted;
   private volatile boolean closing;
   private volatile Settings next;
+  /** What Claude runs with now; read by the threads that answer its requests. */
   private volatile Settings current;
   private String sessionId;
   private boolean spoken;
@@ -641,8 +648,10 @@ public final class ClaudeStreamSession implements AgentSession {
       title = ClaudeTools.text(request, "description");
     }
     PermissionDecision d = sink.permission(new PermissionAsk(itemId, ClaudeTools.kind(tool),
-        title == null ? ClaudeTools.title(tool, input) : title, ClaudeTools.command(tool, input), paths, OPTIONS,
-        paths.isEmpty() && ClaudeTools.wholeWorktree(tool, input)));
+        title == null ? ClaudeTools.title(tool, input) : title, ClaudeTools.command(tool, input), paths,
+        // Only a plan made in Plan only may switch the mode: elsewhere it is allowed or refused like any request.
+        ClaudeTools.EXIT_PLAN.equals(tool) && current.mode() == Mode.PLAN ? PLAN_OPTIONS : OPTIONS,
+        paths.isEmpty() && ClaudeTools.wholeWorktree(tool, input), ClaudeTools.change(tool, input)));
     return d != null && d.allowed() ? allow(input) : deny(d == null || d.message() == null
         ? "The person refused this." : d.message());
   }
@@ -668,17 +677,20 @@ public final class ClaudeStreamSession implements AgentSession {
           String label = ClaudeTools.text(o, "label");
           if (label != null) {
             choices.add(label);
-            String description = ClaudeTools.text(o, "description");
-            descriptions.add(description == null ? "" : description);
+            descriptions.add(Objects.requireNonNullElse(ClaudeTools.text(o, "description"), ""));
           }
         }
       }
       boolean multiple = q.get("multiSelect") != null && q.get("multiSelect").asBoolean(false);
-      String answer = sink.question(new Question(itemId + ":q" + n++, text, choices, descriptions, multiple));
+      String answer = sink.question(new Question(itemId + ":q" + n, text, choices, multiple,
+          ClaudeTools.text(q, "header"), descriptions, n + 1, questions.size()));
+      n++;
       if (answer == null) {
         return deny("The person did not answer.");
       }
-      answers.put(text, answer);
+      // The page names the picks one per line; Claude Desktop sends them to Claude comma-separated.
+      answers.put(text, multiple ? String.join(", ", answer.lines().map(String::strip).filter(s -> !s.isEmpty())
+          .toList()) : answer);
     }
     ObjectNode updated = ((ObjectNode) input).deepCopy();
     updated.set("answers", answers);

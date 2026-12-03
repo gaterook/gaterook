@@ -12,10 +12,10 @@ public sealed interface RunItem {
   String itemId();
 
   /**
-   * What a tool call does; ACP's kinds plus MCP (a call to a GateRook endpoint) and AGENT (a subagent the agent
+   * What a tool call does; ACP's kinds plus MCP (a call to a GateRook endpoint), SWITCH_MODE (plan approval) and AGENT (a subagent the agent
    * started: its title is what it was asked to do, and its own calls name it as their {@code parent}).
    */
-  enum ToolKind { READ, EDIT, DELETE, MOVE, SEARCH, EXECUTE, THINK, FETCH, MCP, AGENT, OTHER }
+  enum ToolKind { READ, EDIT, DELETE, MOVE, SEARCH, EXECUTE, THINK, FETCH, SWITCH_MODE, MCP, AGENT, OTHER }
 
   /** {@code STOPPED}: a subagent that was stopped before it finished. */
   enum ToolStatus { PENDING, IN_PROGRESS, COMPLETED, FAILED, STOPPED }

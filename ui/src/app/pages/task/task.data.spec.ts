@@ -24,6 +24,7 @@ import {
   phaseOf,
   planOf,
   usageLimit,
+  questionMeta,
   runOfIssue,
   runStatus,
   scopeOf,
@@ -495,10 +496,107 @@ describe('the conversation', () => {
       title: 'Asks to run a command outside its worktree',
       options: [{ id: 'allow_once', label: 'Allow once', kind: 'allow_once' }],
     });
-    expect(question).toMatchObject({ kind: 'question', itemId: 'it_2', choices: ['3', '5'], descriptions: [] });
-    expect(described).toMatchObject({ choices: ['Yes', 'No'], descriptions: ['Starts today', ''] });
-    // One for each choice or none.
-    expect(uneven).toMatchObject({ choices: ['Yes', 'No'], descriptions: [] });
+    expect(question).toMatchObject({
+      kind: 'question',
+      itemId: 'it_2',
+      options: [
+        { label: '3', description: '' },
+        { label: '5', description: '' },
+      ],
+      header: '',
+      multiple: false,
+    });
+    expect(described).toMatchObject({ options: [{ label: 'Yes', description: 'Starts today' }, { label: 'No', description: '' }] });
+    expect(uneven).toMatchObject({ options: [{ label: 'Yes', description: '' }, { label: 'No', description: '' }] });
+  });
+
+  it('shows the change a request would make, the note you gave with a refusal, and a plan to approve', () => {
+    const [edit, plan] = conversation(
+      [
+        item(1, 'permission', {
+          kind: 'edit',
+          state: 'denied',
+          by: 'person',
+          answer: 'Deny',
+          paths: ['src/retry.ts'],
+          detail: '@@ -1,2 +1,2 @@\n const tries = 3;\n-retry(tries);\n+retry(tries, backoff);',
+          message: 'Keep the old call',
+          options: [{ id: 'deny', label: 'Deny', kind: 'reject_once' }],
+        }),
+        item(2, 'permission', {
+          kind: 'switch_mode',
+          state: 'waiting',
+          options: [
+            { id: 'approve-edit', label: 'Approve, edit in its worktree', kind: 'allow_once' },
+            { id: 'keep-planning', label: 'Keep planning', kind: 'reject_once' },
+          ],
+        }),
+      ],
+      'plan',
+      null,
+    );
+    expect(edit).toMatchObject({
+      action: 'edit',
+      message: 'Keep the old call',
+      change: { path: 'src/retry.ts', insertions: 1, deletions: 1, status: 'modified' },
+    });
+    expect(edit.kind === 'permission' && edit.change?.patch).toContain('+retry(tries, backoff);');
+    expect(plan).toMatchObject({
+      action: 'switch_mode',
+      title: 'Asks you to approve its plan',
+      change: null,
+    });
+    expect(permissionTitle('switch_mode', false, 'plan')).toBe('Asked you to approve its plan');
+    expect(
+      decisionLabel({
+        action: 'switch_mode',
+        options: [],
+        answer: 'Keep planning',
+        state: 'denied',
+      }),
+    ).toBe('Sent back');
+    expect(
+      decisionLabel({
+        action: 'switch_mode',
+        options: [],
+        answer: 'Approve, ask me first',
+        state: 'allowed',
+      }),
+    ).toBe('Approved');
+  });
+
+  it('keeps a question’s header, what each choice means, whether several go together, and its place', () => {
+    const [question] = conversation(
+      [
+        item(1, 'question', {
+          text: 'Which checks?',
+          header: 'Checks',
+          choices: ['Lint', 7, 'Tests'],
+          descriptions: ['Style only', 'x', 'Unit and integration'],
+          multiple: true,
+          position: 2,
+          count: 3,
+          state: 'waiting',
+        }),
+      ],
+      'edit',
+      null,
+    );
+    expect(question).toMatchObject({
+      header: 'Checks',
+      multiple: true,
+      position: 2,
+      count: 3,
+      options: [
+        { label: 'Lint', description: 'Style only' },
+        { label: 'Tests', description: 'Unit and integration' },
+      ],
+    });
+    expect(questionMeta({ header: 'Checks', position: 2, count: 3 })).toBe(
+      'Checks · Question 2 of 3',
+    );
+    expect(questionMeta({ header: '', position: 2, count: 3 })).toBe('Question 2 of 3');
+    expect(questionMeta({ header: 'Checks', position: 0, count: 0 })).toBe('Checks');
   });
 
   it('lists what went with your message by kind and name, and drops malformed ones', () => {

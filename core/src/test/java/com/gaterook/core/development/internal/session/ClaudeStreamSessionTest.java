@@ -547,6 +547,82 @@ class ClaudeStreamSessionTest {
   }
 
   @Test
+  void aFileChangeAsksWithTheChangeItWouldMake() throws Exception {
+    sink.permission = a -> PermissionDecision.deny("deny", "Keep two as it is");
+    open(Mode.ASK);
+    session.prompt(new Prompt("edit notes.txt one\\ntwo\\nthree|one\\nTWO\\nthree\nwrite new.txt hello", List.of()));
+    sink.turn();
+
+    assertThat(sink.asks).hasSize(2);
+    List<String> edit = sink.asks.getFirst().detail().lines().toList();
+    assertThat(edit.getFirst()).startsWith("@@ ");
+    assertThat(edit.subList(1, edit.size())).containsExactly(" one", "-two", "+TWO", " three");
+    assertThat(sink.asks.get(1).detail().lines().skip(1).toList()).containsExactly("+hello");
+    assertThat(lines("stdin.jsonl")).filteredOn(l -> "control_response".equals(l.get("type").asString()))
+        .first().satisfies(r -> assertThat(r.at("/response/response/message").asString())
+            .isEqualTo("Keep two as it is"));
+  }
+
+  @Test
+  void aPlanWaitsForApprovalWithTheModesGateRookOffersAndIsNeverWidened() throws Exception {
+    sink.permission = a -> PermissionDecision.allow("approve-edit");
+    open(Mode.PLAN);
+    session.prompt(new Prompt("plan 1. Retry webhooks\\n2. Test them", List.of()));
+    sink.turn();
+
+    PermissionAsk plan = sink.asks.getFirst();
+    assertThat(plan.kind()).isEqualTo(RunItem.ToolKind.SWITCH_MODE);
+    assertThat(plan.options()).extracting(PermissionOption::id)
+        .containsExactly("approve-edit", "approve-ask", "keep-planning");
+    assertThat(plan.options()).extracting(PermissionOption::mode).containsExactly(Mode.EDIT, Mode.ASK, null);
+    assertThat(plan.options()).extracting(PermissionOption::kind).containsExactly(PermissionOption.Kind.ALLOW_ONCE,
+        PermissionOption.Kind.ALLOW_ONCE, PermissionOption.Kind.REJECT_ONCE);
+    assertThat(sink.texts().values()).contains("1. Retry webhooks\n2. Test them", "plan approved");
+    assertThat(lines("stdin.jsonl")).filteredOn(l -> "control_response".equals(l.get("type").asString()))
+        .singleElement().satisfies(r -> {
+          assertThat(r.at("/response/response/behavior").asString()).isEqualTo("allow");
+          assertThat(r.toString()).doesNotContain("updatedPermissions", "setMode");
+        });
+  }
+
+  @Test
+  void aPlanOutsidePlanOnlyCantSwitchTheMode() throws Exception {
+    sink.permission = a -> PermissionDecision.deny("deny", "No");
+    open(Mode.ASK);
+    session.prompt(new Prompt("plan Edit everything", List.of()));
+    sink.turn();
+
+    PermissionAsk plan = sink.asks.getFirst();
+    assertThat(plan.kind()).isEqualTo(RunItem.ToolKind.SWITCH_MODE);
+    assertThat(plan.options()).extracting(PermissionOption::id).containsExactly("allow", "deny");
+    assertThat(plan.options()).extracting(PermissionOption::mode).containsOnlyNulls();
+  }
+
+  @Test
+  void questionsAskedAtOnceKeepTheirHeadersAndDescriptionsAndPicksGoBackAsClaudeDesktopSendsThem()
+      throws Exception {
+    sink.answer = q -> q.multiple() ? "Lint\nTests\n" : "PostgreSQL";
+    open(Mode.EDIT);
+    session.prompt(new Prompt("survey", List.of()));
+    sink.turn();
+
+    assertThat(sink.questions).hasSize(2);
+    Question db = sink.questions.getFirst();
+    assertThat(db.header()).isEqualTo("Database");
+    assertThat(db.choices()).containsExactly("PostgreSQL", "Redis");
+    assertThat(db.descriptions()).containsExactly("Relational, durable", "In memory");
+    assertThat(db.multiple()).isFalse();
+    assertThat(List.of(db.position(), db.count())).containsExactly(1, 2);
+    Question checks = sink.questions.get(1);
+    assertThat(checks.multiple()).isTrue();
+    assertThat(checks.descriptions()).containsExactly("", "");
+    assertThat(List.of(checks.position(), checks.count())).containsExactly(2, 2);
+    assertThat(checks.itemId()).isEqualTo(db.itemId().replace(":q0", ":q1"));
+    assertThat(sink.texts().values()).contains(
+        "answers: {\"Which database?\":\"PostgreSQL\",\"Which checks?\":\"Lint, Tests\"}");
+  }
+
+  @Test
   void cancelInterruptsTheTurn() throws Exception {
     open(Mode.ASK);
     session.prompt(new Prompt("wait", List.of()));

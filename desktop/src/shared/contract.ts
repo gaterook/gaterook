@@ -177,6 +177,7 @@ export const IPC = {
   openWorktree: 'gw:open-worktree',
   openCompareUrl: 'gw:open-compare-url',
   openTrackerLink: 'gw:open-tracker-link',
+  openChatLink: 'gw:open-chat-link',
   teamAction: 'gw:team-action',
   incomingConnections: 'gw:incoming-connections',
   incomingChanged: 'gw:incoming-changed',

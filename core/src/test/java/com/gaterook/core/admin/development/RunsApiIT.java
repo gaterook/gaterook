@@ -974,6 +974,54 @@ class RunsApiIT {
   }
 
   @Test
+  void aRefusalTakesThePersonsNoteToTheAgent() throws Exception {
+    String id = start("write asked.txt x", "ask", "").at("/run/id").asString();
+    String item = awaitItem(id, "permission", i -> "waiting".equals(i.at("/payload/state").asString()))
+        .get("itemId").asString();
+
+    api.expect(422, HttpMethod.POST, "/api/development/runs/" + id + "/permissions/" + item,
+        "{\"optionId\":\"allow\",\"message\":\"go ahead\"}");
+    api.expect(422, HttpMethod.POST, "/api/development/runs/" + id + "/permissions/" + item,
+        "{\"optionId\":\"deny\",\"message\":\"" + "x".repeat(10_001) + "\"}");
+    api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/permissions/" + item,
+        "{\"optionId\":\"deny\",\"message\":\"Write it under docs/ instead\"}");
+
+    JsonNode done = awaitRun(id, x -> "idle".equals(x.get("state").asString()), "the turn to end");
+    assertThat(Path.of(done.get("worktree").asString()).resolve("asked.txt")).doesNotExist();
+    JsonNode decided = items(id, "permission").getFirst();
+    assertThat(decided.at("/payload/state").asString()).isEqualTo("denied");
+    assertThat(decided.at("/payload/message").asString()).isEqualTo("Write it under docs/ instead");
+    assertThat(items(id, "tool")).anySatisfy(t -> assertThat(t.at("/payload/output").asString())
+        .isEqualTo("The person refused this and wrote: Write it under docs/ instead"));
+    api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/stop", null);
+  }
+
+  @Test
+  void aPlanWaitsForApprovalAndApprovingSwitchesTheModeBeforeClaudeGoesOn() throws Exception {
+    String id = start("plan 1. Write the file\nwrite approved.txt yes", "plan", "").at("/run/id").asString();
+    JsonNode ask = awaitItem(id, "permission", i -> "waiting".equals(i.at("/payload/state").asString()));
+    assertThat(ask.at("/payload/kind").asString()).isEqualTo("switch_mode");
+    assertThat(ask.at("/payload/options").valueStream().map(o -> o.get("label").asString())).containsExactly(
+        "Approve, edit in its worktree", "Approve, ask me first", "Keep planning");
+    assertThat(text(id)).contains("1. Write the file");
+
+    JsonNode run = api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/permissions/"
+        + ask.get("itemId").asString(), "{\"optionId\":\"approve-edit\"}");
+    assertThat(run.get("mode").asString()).isEqualTo("edit");
+
+    JsonNode done = awaitRun(id, x -> "idle".equals(x.get("state").asString()), "the turn to end");
+    assertThat(Path.of(done.get("worktree").asString()).resolve("approved.txt")).as("Edit allowed the change")
+        .hasContent("yes");
+    assertThat(text(id)).contains("plan approved");
+    JsonNode decided = items(id, "permission").getFirst();
+    assertThat(decided.at("/payload/state").asString()).isEqualTo("allowed");
+    assertThat(decided.at("/payload/answer").asString()).isEqualTo("Approve, edit in its worktree");
+    assertThat(items(id, "notice")).anySatisfy(n -> assertThat(n.at("/payload/text").asString())
+        .startsWith("Mode: Edit in its worktree."));
+    api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/stop", null);
+  }
+
+  @Test
   void planOnlyRefusesChangesAndQuestionsReachThePerson() throws Exception {
     String id = start("write plan.txt nope\nask Ship it?", "plan", "").at("/run/id").asString();
 
@@ -1056,7 +1104,7 @@ class RunsApiIT {
 
   @Test
   void previewRemembersTheOpenedModelAndOnlyAcceptedModelChanges() throws Exception {
-    String id = start("wait", "edit", ",\"model\":\"sonnet\"").at("/run/id").asString();
+    String id = start("wait", "edit", ",\"model\":\"sonnet\",\"skills\":[]").at("/run/id").asString();
     awaitItem(id, "text", t -> t.at("/payload/text").asString().equals("waiting"));
     assertThat(preview().path("model").asString()).isEqualTo("sonnet");
     String path = "/api/development/runs/" + id;

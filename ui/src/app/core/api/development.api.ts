@@ -1088,11 +1088,15 @@ export class DevelopmentApi {
     return this.api.post(ApiClient.path`/api/development/runs/${id}/answers`, { itemId, text });
   }
 
-  /** The decision on the agent's request `itemId`: one of the options it offered. */
-  decide(id: string, itemId: string, optionId: string): Promise<Run> {
-    return this.api.post(ApiClient.path`/api/development/runs/${id}/permissions/${itemId}`, {
-      optionId,
-    });
+  /**
+   * The decision on the agent's request `itemId`: one of the options it offered; `message`, with a refusal only, tells
+   * the agent what to do instead.
+   */
+  decide(id: string, itemId: string, optionId: string, message?: string): Promise<Run> {
+    return this.api.post(
+      ApiClient.path`/api/development/runs/${id}/permissions/${itemId}`,
+      message === undefined ? { optionId } : { optionId, message },
+    );
   }
 
   /** A new mode, model or effort; a blank model or effort is the agent's default. */

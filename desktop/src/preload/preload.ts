@@ -132,6 +132,14 @@ const gwDesktop = {
   openTrackerLink(connectionId: string, url: string): Promise<void> {
     return ipcRenderer.invoke(IPC.openTrackerLink, String(connectionId), String(url));
   },
+  openChatLink(url: string): Promise<boolean> {
+    // Only right after the person clicked a link in this window: a page can't put the dialog in front of them alone.
+    const activation = (navigator as Navigator & { userActivation?: { isActive: boolean } }).userActivation;
+    if (activation && !activation.isActive) {
+      return Promise.reject(new Error('Open the link from the GateRook window.'));
+    }
+    return ipcRenderer.invoke(IPC.openChatLink, String(url));
+  },
   teamAction(action: unknown): Promise<unknown> {
     // A confirmation follows something the person just did in this window. A page that asks by itself, with nobody
     // at it, gets no prompt to put in front of them.
