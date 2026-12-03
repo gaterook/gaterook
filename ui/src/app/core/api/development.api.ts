@@ -1107,6 +1107,10 @@ export class DevelopmentApi {
     return this.api.get(ApiClient.path`/api/development/runs/${id}/diff/file`, { path });
   }
 
+  runDocument(id: string, path: string): Promise<{ readonly text: string }> {
+    return this.api.get(ApiClient.path`/api/development/runs/${id}/document`, { path });
+  }
+
   handOffPlan(id: string): Promise<HandOffPlan> {
     return this.api.get(ApiClient.path`/api/development/runs/${id}/handoff/plan`);
   }

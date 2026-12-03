@@ -279,7 +279,7 @@ Every run starts with a plan. The instructions ask the agent to make a short pla
 
 The task is the connection's template filled from the issue and the run (section 2.7). Only the parts that are on and whose placeholder the template uses are read from the ticket system; when GateRook can't read more than the title and description, the preview says so. The description is cut at 20,000 characters. Values in the task that look like secrets are masked (`MaskPolicy.SECRETS_ONLY`). The preview shows the task and how many values were masked; the person may edit it, and an edited task is masked again. The issue's pictures go with the first message unless the person leaves them out: GateRook can't mask a secret in a picture.
 
-The task conversation renders messages as Markdown, including lists, code and links. A link to an approval on this GateRook instance opens its review page. What the agent says and does is masked before it is stored or shown. `development.run` events carry a run's state, what it waits for and its latest item sequence, never the conversation's text.
+The task conversation renders messages as Markdown, including lists, code and links. A link to an approval on this GateRook instance opens its review page. A relative Markdown link such as `[Open plan](ai/plan.md)` opens a read-only preview from the run's working directory, including files that Git ignores. GateRook masks the preview before showing it. It also masks the agent's messages and actions before storing or showing them. `development.run` events carry a run's state, what it waits for and its latest item sequence, never the conversation's text.
 
 ### 6.6 Each agent's protocol
 
@@ -452,6 +452,7 @@ Development has no settings route of its own. At most 3 runs of one account are 
 | `POST /api/development/runs/{id}/discard` `{confirm}` | Deletes the worktree and the branch; `confirm` is the run's branch name |
 | `GET /api/development/runs/{id}/diff` | What the run changed since its base, masked, each file with `protectedPlace`; 409 when the worktree no longer checks out or lists more changed files than GateRook reads |
 | `GET /api/development/runs/{id}/diff/file?path=` | The changed file and its masked patch, with its own truncation flag and masked value count. Pass the exact path from the run’s changed files, including its worktree prefix for a multi-repository run. A file outside that list returns 404. |
+| `GET /api/development/runs/{id}/document?path=` | Returns `{text}` with the masked contents of a UTF-8 `.md` file up to 256 KiB. The path is relative to the verified working directory of this run. On macOS and Linux, the preview uses the system Perl at `/usr/bin/perl`. |
 | `GET /api/development/runs/{id}/handoff/plan` | What a hand-off would do now, its warnings and what keeps it from happening |
 | `POST /api/development/runs/{id}/handoff` `{headSha, treeSha, commitMessage, pullRequest, draft, pullRequestBody, comment, moveId, worklog}` | Hands the work off as confirmed; 409 when the worktree or the branch changed since the plan, or nothing is new |
 | `GET /api/development/runs/{id}/approvals` | The run's endpoint calls that wait for a person: `{id, tool, endpoint, env, connection, summary, createdAt, expiresAt}` |

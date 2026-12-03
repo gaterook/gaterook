@@ -34,7 +34,8 @@ import tools.jackson.databind.JsonNode;
     RunService.EndpointChoice.class, RunService.RunView.class, RunService.QueuedView.class,
     RunService.QueuedAttachment.class, TaskSkills.Skill.class, RunService.SkillRecommendations.class,
     RunService.Sent.class, RunService.ItemView.class, RunService.ItemsPage.class, RunService.ChangedFile.class,
-    RunService.DiffView.class, RunService.FileDiffView.class, RunService.HandOffPlan.class, RunService.HandOffView.class,
+    RunService.DiffView.class, RunService.FileDiffView.class, RunService.DocumentView.class,
+    RunService.HandOffPlan.class, RunService.HandOffView.class,
     RunService.RepositoryPlan.class, RunService.RepositoryHandOff.class,
     RunService.HandedOff.class, RunService.ApprovalRow.class, RunService.Summary.class, RunService.ActiveTask.class,
     RunService.SwitchContext.class,
@@ -232,6 +233,11 @@ class RunsController {
   @GetMapping("/api/development/runs/{id}/diff/file")
   RunService.FileDiffView fileDiff(@PathVariable String id, @RequestParam String path) {
     return runs.fileDiff(id, path);
+  }
+
+  @GetMapping("/api/development/runs/{id}/document")
+  RunService.DocumentView document(@PathVariable String id, @RequestParam String path) {
+    return runs.document(id, path);
   }
 
   @GetMapping("/api/development/runs/{id}/handoff/plan")

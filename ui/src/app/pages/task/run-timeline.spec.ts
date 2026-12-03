@@ -50,6 +50,12 @@ class Host {
 let api: Record<string, ReturnType<typeof vi.fn>>;
 const desktop = { available: true, openTrackerLink: vi.fn(), openExternal: vi.fn() };
 
+function pendingDocument() {
+  let resolve!: (document: { text: string }) => void;
+  const promise = new Promise<{ text: string }>(done => { resolve = done; });
+  return { promise, resolve };
+}
+
 beforeEach(() => {
   api = { answer: vi.fn().mockResolvedValue(run()), decide: vi.fn().mockResolvedValue(run()) };
   TestBed.configureTestingModule({
@@ -240,11 +246,71 @@ describe('Conversation', () => {
       '[Action](javascript:alert(1))', '[File](file:///tmp/x)', '[Auth](https://user:password@github.com)',
       '[Wrong port](http://127.0.0.1:7465/approvals/ap_0123456789ab)', '[Private](/api/settings)',
       '[Fake](//other.example/approvals/ap_0123456789ab)', '![pixel](https://other.example/pixel)',
+      ...['../plan.md', '/plan.md', 'file:///tmp/plan.md', 'https:plan.md', 'docs/%2e%2e/plan.md',
+        'docs%2fplan.md', 'docs/%5cplan.md', '.git/plan.md', 'NUL.md', 'a.md?x.md', 'a.md#b.md', 'notes.txt',
+      ].map(path => '[File](' + path + ')'),
       '<script>bad()</script>',
     ].join('\n\n');
     const { el } = await render((h) => h.entries.set([{ id: 'one', at: '', kind: 'you', text, attachments: [] }]));
-    expect(el.querySelector('a,img,script')).toBeNull();
+    expect(el.querySelector('a,img,script,button[aria-haspopup="dialog"]')).toBeNull();
     expect(el.textContent).toContain('<script>bad()</script>');
+  });
+
+  it('opens the plan from a chat message in its run, preserving its label and surrounding text', async () => {
+    const text = '[Open plan GR-4](ai/gr4-plan.md). All tests passed.';
+    const { el, button, settle } = await render(h => h.entries.set([{ id: 'one', at: '', kind: 'agent', text }]));
+    const opener = button('Open plan GR-4');
+    expect(opener.parentElement?.textContent).toBe('Open plan GR-4. All tests passed.');
+    const read = pendingDocument();
+    api['runDocument'] = vi.fn().mockReturnValue(read.promise);
+    opener.click();
+    await settle();
+    expect(api['runDocument']).toHaveBeenCalledWith('run_1', 'ai/gr4-plan.md');
+    const dialog = el.querySelector<HTMLDialogElement>('dialog[open]')!;
+    expect(dialog.getAttribute('aria-label')).toBe('ai/gr4-plan.md');
+    expect(dialog.querySelector('[role=status]')?.textContent).toContain('Loading');
+    read.resolve({ text: '# GR-4\n\n- [x] Check the plan\n\n<script>no()</script>\n\n![external](https://other.example/image)\n\n[Another file](other.md)' });
+    await settle();
+    expect(dialog.querySelector('[role=heading]')?.textContent).toBe('GR-4');
+    expect(dialog.querySelector<HTMLInputElement>('li input')?.checked).toBe(true);
+    expect(dialog.textContent).toContain('<script>no()</script>');
+    expect(dialog.querySelector('a,script,img,button[aria-haspopup]')).toBeNull();
+    dialog.querySelector<HTMLButtonElement>('[gwDialogClose]')!.click();
+    await settle();
+    expect(el.querySelector('dialog')).toBeNull();
+    expect(document.activeElement).toBe(opener);
+  });
+
+  it('reopens a document after an error and discards replies from a closed dialog or a previous run', async () => {
+    const text = '[First](./docs/first%20plan.md) [Second](second.md)';
+    const { el, button, host, settle } = await render(h => h.entries.set([{ id: 'one', at: '', kind: 'agent', text }]));
+    const late = pendingDocument();
+    const previousRun = pendingDocument();
+    api['runDocument'] = vi.fn()
+      .mockReturnValueOnce(late.promise)
+      .mockRejectedValueOnce(new ApiError('not-found', 404, { title: 'Document unavailable', detail: 'The file was removed.' }))
+      .mockReturnValueOnce(previousRun.promise);
+    button('First').click();
+    await settle();
+    expect(api['runDocument']).toHaveBeenCalledWith('run_1', 'docs/first plan.md');
+    button('Close').click();
+    await settle();
+    button('Second').click();
+    await settle();
+    late.resolve({ text: 'Stale document' });
+    await settle();
+    expect(el.querySelector('dialog [role=alert]')?.textContent).toContain('The file was removed.');
+    expect(el.textContent).not.toContain('Stale document');
+    button('Close').click();
+    await settle();
+    button('Second').click();
+    await settle();
+    host.run.set(run({ id: 'run_other' }));
+    await settle();
+    previousRun.resolve({ text: 'Previous run' });
+    await settle();
+    expect(el.querySelector('dialog')).toBeNull();
+    expect(el.textContent).not.toContain('Previous run');
   });
 
   it('lists what went with your message, and ends with the calls that wait in Approvals', async () => {
