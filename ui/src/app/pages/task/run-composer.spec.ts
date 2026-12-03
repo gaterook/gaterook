@@ -1,7 +1,7 @@
 import { Component, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ApiError } from '../../core/api/api-error';
-import { DevelopmentApi } from '../../core/api/development.api';
+import { DevelopmentApi, QueuedMessage } from '../../core/api/development.api';
 import { DesktopBridge } from '../../core/desktop/desktop-bridge';
 import { AriaDisabledGuard } from '../../kit/aria-disabled';
 import { provideKitIcons } from '../../kit/icons';
@@ -38,6 +38,8 @@ beforeEach(() => {
     sendMessage: vi.fn().mockResolvedValue({ run: run(), masked: 0, warnings: [] }),
     answer: vi.fn().mockResolvedValue(run()),
     configureRun: vi.fn().mockResolvedValue(run()),
+    sendQueuedNow: vi.fn().mockResolvedValue(run()),
+    removeQueued: vi.fn().mockResolvedValue(run()),
   };
   desktop = {
     agentFilesPickerAvailable: true,
@@ -79,8 +81,16 @@ async function render(setup: (h: Host) => void = () => undefined) {
     await settle();
   };
   const lastToast = () => TestBed.inject(ToastService).toasts().at(-1);
-  return { fixture, el, box, type, click, settle, host: fixture.componentInstance, lastToast };
+  const squash = (s: string | null | undefined) => s?.replace(/\s+/g, ' ').trim() ?? '';
+  return { fixture, el, box, type, click, settle, host: fixture.componentInstance, lastToast, squash };
 }
+
+const waiting = (n: number, text: string, files = 0): QueuedMessage => ({
+  id: `queued-${n}`,
+  text,
+  attachments: Array.from({ length: files }, (_, i) => ({ kind: 'file', name: `log-${i}.txt` })),
+  at: '2026-10-22T12:20:00Z',
+});
 
 describe('Message box', () => {
   it('clears a draft and its attachments when a different agent takes over the same run', async () => {
@@ -97,6 +107,77 @@ describe('Message box', () => {
     await click(el.querySelector('button[type="submit"]'));
     expect(api['sendMessage']).toHaveBeenCalledWith('run_1', 'Work from the existing changes', [], 1);
   });
+
+  it('queues a message sent while the agent works, and sends a waiting one now', async () => {
+    const first = waiting(1, 'Also add a test', 2);
+    api['sendMessage'].mockResolvedValueOnce({ run: run({ queue: [first] }), masked: 0, warnings: [], queued: true });
+    const { el, type, click, host, lastToast, squash } = await render();
+    expect(el.querySelector('.queue')).toBeNull();
+
+    await type('Also add a test');
+    await click(el.querySelector('button[type="submit"]'));
+    expect(lastToast()).toMatchObject({
+      title: 'Message queued',
+      body: 'Claude Code gets it when its turn ends. Send now interrupts the turn.',
+    });
+    // The core's answer shows at once, before the run is read again.
+    expect(squash(el.querySelector('#tk-queue-t')!.textContent)).toBe(
+      '1 message waits for Claude Code to finish its turn',
+    );
+    const row = el.querySelector('.queue__row')!;
+    expect(row.querySelector('.gw-truncate')!.textContent).toBe('Also add a test');
+    expect(squash(row.querySelector('.gw-badge')!.textContent)).toBe('2 files and folders added');
+
+    const sent = host.sent;
+    await click(row.querySelector('[aria-label="Send now: Also add a test"]'));
+    expect(api['sendQueuedNow']).toHaveBeenCalledWith('run_1', 'queued-1');
+    expect(el.querySelector('.queue')).toBeNull();
+    expect(host.sent).toBe(sent + 1);
+  });
+
+  it('removes a waiting message, keeps the list when the core refuses, and can’t interrupt an agent that starts', async () => {
+    const [first, second] = [waiting(1, 'Also add a test'), waiting(2, 'And the README')];
+    api['removeQueued'].mockResolvedValueOnce(run({ state: 'starting', queue: [second] }));
+    const { el, click, lastToast, squash } = await render((h) => {
+      h.run.set(run({ state: 'starting', queue: [first, second] }));
+    });
+    expect(squash(el.querySelector('#tk-queue-t')!.textContent)).toBe(
+      '2 messages wait for Claude Code to finish its turn',
+    );
+    const now = el.querySelector('[aria-label="Send now: Also add a test"]')!;
+    expect(now.getAttribute('aria-disabled')).toBe('true');
+    expect(el.querySelector(`#${now.getAttribute('aria-describedby')}`)!.textContent).toBe(
+      'Nothing to interrupt yet: Claude Code is starting.',
+    );
+    await click(now);
+    expect(api['sendQueuedNow']).not.toHaveBeenCalled();
+
+    await click(el.querySelector('[aria-label="Remove the waiting message: Also add a test"]'));
+    expect(api['removeQueued']).toHaveBeenCalledWith('run_1', 'queued-1');
+    expect(Array.from(el.querySelectorAll('.queue__row .gw-truncate')).map((t) => t.textContent)).toEqual([
+      'And the README',
+    ]);
+
+    api['removeQueued'].mockRejectedValueOnce(
+      new ApiError('not-found', 404, { title: 'No such message', detail: 'This message no longer waits: it was sent or removed.' }),
+    );
+    await click(el.querySelector('[aria-label="Remove the waiting message: And the README"]'));
+    expect(lastToast()).toMatchObject({ tone: 'danger', title: 'No such message' });
+    expect(el.querySelectorAll('.queue__row')).toHaveLength(1);
+  });
+
+  it('in a review says that the waiting messages weren’t sent, and sends one at once', async () => {
+    const { el, click, squash } = await render((h) => {
+      h.review.set(true);
+      h.run.set(run({ state: 'idle', queue: [waiting(1, 'Also add a test')] }));
+    });
+    expect(squash(el.querySelector('#tk-queue-t')!.textContent)).toBe(
+      '1 message waits: the last turn didn’t end on its own. Send one now, or they go after Claude Code’s next turn.',
+    );
+    await click(el.querySelector('[aria-label="Send now: Also add a test"]'));
+    expect(api['sendQueuedNow']).toHaveBeenCalledWith('run_1', 'queued-1');
+  });
+
   it('sends the next message with the files and folders added, once, on Enter', async () => {
     const { el, box, type, click, settle, host, lastToast } = await render();
     const form = el.querySelector('form')!;

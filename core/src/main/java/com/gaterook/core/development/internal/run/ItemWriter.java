@@ -109,7 +109,11 @@ public final class ItemWriter {
         putText(e.raw, "title", t.title());
         if (t.status() != null) {
           e.raw.put("status", t.status().name().toLowerCase(Locale.ROOT));
-          e.done = t.status() == RunItem.ToolStatus.COMPLETED || t.status() == RunItem.ToolStatus.FAILED;
+          e.done = t.status() == RunItem.ToolStatus.COMPLETED || t.status() == RunItem.ToolStatus.FAILED
+              || t.status() == RunItem.ToolStatus.STOPPED;
+        }
+        if (t.parent() != null) {
+          e.raw.put("parent", agentId(t.parent()));
         }
         putText(e.raw, "command", t.command());
         if (t.paths() != null) {

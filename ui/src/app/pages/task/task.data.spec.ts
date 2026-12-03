@@ -17,6 +17,7 @@ import {
   filesOf,
   folded,
   handOffText,
+  isStep,
   modelLine,
   needsYou,
   paragraphs,
@@ -30,8 +31,10 @@ import {
   spent,
   startChoices,
   stepsOf,
+  subagentsOf,
   summaryOf,
   took,
+  workingOf,
 } from './task.data';
 
 const run = (more: Partial<Run> = {}): Run =>
@@ -328,6 +331,94 @@ describe('the conversation', () => {
     expect(choiceOf('Use it (recommended) ')).toEqual({ label: 'Use it', recommended: true });
     expect(choiceOf('Not (Recommended) here')).toEqual({ label: 'Not (Recommended) here', recommended: false });
     expect(choiceOf('(Recommended)')).toEqual({ label: '(Recommended)', recommended: false });
+  });
+
+  it('shows a subagent as one step that counts its own, and leaves it out of Messages only', () => {
+    const entries = conversation(
+      [
+        item(1, 'user', { text: 'Work on PAY-311' }),
+        item(2, 'tool', { kind: 'agent', title: 'Find the tests', status: 'completed' }),
+        item(3, 'tool', { kind: 'read', paths: ['src/refunds/retry.test.ts'], parent: 'it_2', status: 'completed' }),
+        item(4, 'tool', { kind: 'execute', command: 'npm test', parent: 'it_2', status: 'failed' }),
+        item(5, 'tool', { kind: 'read', paths: ['README.md'], parent: 'it_unknown' }),
+        item(6, 'text', { text: 'The tests are in retry.test.ts.' }),
+      ],
+      'edit',
+      null,
+    );
+    expect(entries.map((e) => e.kind)).toEqual(['start', 'subagent', 'read', 'agent']);
+    expect(entries[1]).toMatchObject({
+      title: 'Find the tests',
+      status: 'completed',
+      steps: 2,
+      last: { text: 'Ran', code: 'npm test' },
+    });
+    expect(isStep(entries[1])).toBe(true);
+    // A step whose subagent the run doesn't know is the agent's own.
+    expect(entries[2]).toMatchObject({ files: ['README.md'] });
+    expect(checksOf(entries)).toEqual([]);
+  });
+
+  it('says what a working agent does now: its latest step, or that it thinks or writes', () => {
+    const turn = [item(1, 'user', { text: 'Work on PAY-311' }), item(2, 'tool', { kind: 'execute', command: 'ls', status: 'completed' }), item(3, 'user', { text: 'Go on' })];
+    expect(workingOf(turn)).toEqual({ now: null, agents: [] });
+    const now = (kind: string, payload: Record<string, unknown>, done = true) =>
+      workingOf([...turn, { ...item(4, kind, payload), done }]).now;
+
+    expect(now('tool', { kind: 'execute', command: 'npm test', status: 'in_progress' })).toEqual({ text: 'Running', code: 'npm test' });
+    expect(now('tool', { kind: 'execute', command: 'npm test', status: 'failed' })).toEqual({ text: 'Ran', code: 'npm test' });
+    expect(now('tool', { kind: 'read', paths: ['src/a.ts', 'src/b.ts', 'c.ts'], status: 'pending' })).toEqual({ text: 'Reading', code: 'a.ts and 2 more' });
+    expect(now('tool', { kind: 'edit', paths: ['src/a.ts'], status: 'completed' })).toEqual({ text: 'Changed', code: 'a.ts' });
+    expect(now('tool', { kind: 'delete', paths: ['old.ts'], status: 'in_progress' })).toEqual({ text: 'Deleting', code: 'old.ts' });
+    expect(now('tool', { kind: 'move', paths: ['old.ts'], status: 'completed' })).toEqual({ text: 'Moved', code: 'old.ts' });
+    expect(now('tool', { kind: 'search', title: 'Search for retry', status: 'completed' })).toEqual({ text: 'Search for retry', code: '' });
+    expect(now('tool', { kind: 'read', status: 'completed' })).toEqual({ text: 'A tool call', code: '' });
+    expect(now('thinking', { text: 'Hm' }, false)).toEqual({ text: 'Thinking', code: '' });
+    expect(now('text', { text: 'I will' }, false)).toEqual({ text: 'Writing a message', code: '' });
+    // What it finished saying leaves the last step in place.
+    expect(workingOf([...turn, item(4, 'tool', { kind: 'execute', command: 'npm test', status: 'completed' }), item(5, 'text', { text: 'Passed.' })]).now).toEqual({ text: 'Ran', code: 'npm test' });
+  });
+
+  it('lists the subagents that still work, each with its own latest step', () => {
+    const working = workingOf([
+      item(1, 'user', { text: 'Work on PAY-311' }),
+      item(2, 'tool', { kind: 'read', paths: ['a.ts'], status: 'completed' }),
+      item(3, 'tool', { kind: 'agent', title: 'Find the tests', status: 'in_progress' }),
+      item(4, 'tool', { kind: 'agent', title: 'Read the docs', status: 'completed' }),
+      item(5, 'tool', { kind: 'execute', command: 'rg retry', parent: 'it_3', status: 'in_progress' }),
+      item(6, 'tool', { kind: 'read', paths: ['docs/a.md'], parent: 'it_4', status: 'completed' }),
+      item(7, 'tool', { kind: 'agent', status: 'pending' }),
+    ]);
+    expect(working.agents).toEqual([
+      { id: 'it_3', title: 'Find the tests', now: { text: 'Running', code: 'rg retry' } },
+      { id: 'it_7', title: 'A task', now: null },
+    ]);
+    // Its own line is empty while the latest thing it did was to start a subagent that still works.
+    expect(working.now).toBeNull();
+    expect(
+      workingOf([item(1, 'user', { text: 'Go' }), item(2, 'tool', { kind: 'agent', title: 'Read the docs', status: 'completed' })]).now,
+    ).toEqual({ text: 'Heard from its subagent: Read the docs', code: '' });
+  });
+
+  it('lists every subagent with its own steps and its answer', () => {
+    const agents = subagentsOf([
+      item(1, 'user', { text: 'Work on PAY-311' }),
+      item(2, 'tool', { kind: 'agent', title: 'Find the tests', status: 'in_progress' }),
+      item(3, 'tool', { kind: 'read', paths: ['src/a.ts', 'src/b.ts'], parent: 'it_2', status: 'completed' }),
+      item(4, 'tool', { kind: 'execute', command: 'rg retry', parent: 'it_2', status: 'in_progress' }),
+      item(5, 'tool', { kind: 'execute', command: 'npm test', status: 'completed' }),
+      item(6, 'tool', { kind: 'agent', status: 'stopped', output: 'Stopped early.' }),
+      item(7, 'tool', { kind: 'read', paths: ['x.ts'], parent: 'it_9', status: 'completed' }),
+    ]);
+    expect(agents.map((a) => [a.id, a.title, a.status, a.output])).toEqual([
+      ['it_2', 'Find the tests', 'in_progress', ''],
+      ['it_6', 'A task', 'stopped', 'Stopped early.'],
+    ]);
+    expect(agents[0].steps).toEqual([
+      { text: 'Read', code: 'a.ts and 1 more' },
+      { text: 'Running', code: 'rg retry' },
+    ]);
+    expect(agents[1].steps).toEqual([]);
   });
 
   it('takes a request’s options, a question’s choices and what they mean as text, and drops malformed ones', () => {

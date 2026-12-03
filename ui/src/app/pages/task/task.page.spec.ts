@@ -318,18 +318,15 @@ describe('Task: the agent at work', () => {
     expect(el.querySelector('#tk-plan-n .gw-spinner')).toBeNull();
   });
 
-  it('reads only the items after the last one when the run changes, and Messages only leaves the steps out', async () => {
+  it('reads only the items after the last one when the run changes; the conversation opens on the messages and says what the agent does now', async () => {
     const { el, emit, settle, squash, click } = await open();
     const titles = () =>
       Array.from(
         el.querySelectorAll('ol[gwRunTimeline] > li > .gw-timeline__content > .gw-timeline__title'),
       ).map((t) => squash(t.textContent));
-    expect(titles()).toEqual([
-      'You started the run',
-      'Read 2 files, changed a file and ran a command',
-      'Claude Code',
-      'Claude Code asks you',
-    ]);
+    expect(el.querySelector<HTMLInputElement>('input[name="tk-show"][value="messages"]')!.checked).toBe(true);
+    // The question waits for the person: nothing says that the agent works.
+    expect(titles()).toEqual(['You started the run', 'Claude Code', 'Claude Code asks you']);
     api['runItems'].mockResolvedValueOnce({
       runId: 'run_1',
       items: [
@@ -342,15 +339,48 @@ describe('Task: the agent at work', () => {
       seq: 10,
       more: false,
     });
+    // The person answered: the run no longer waits.
+    api['runs'].mockResolvedValue([run()]);
+    await TestBed.inject(DevelopmentStore).refreshRuns();
     emit('development.run', { runId: 'run_1', state: 'working', waiting: null, seq: 10 });
     emit('development.run', { runId: 'run_9', state: 'working', waiting: null, seq: 3 });
     await settle();
     expect(api['runItems']).toHaveBeenLastCalledWith('run_1', 9);
     expect(api['runItems']).toHaveBeenCalledTimes(2);
-    expect(titles().at(-1)).toBe('Claude Code asked you');
+    expect(titles()).toEqual([
+      'You started the run',
+      'Claude Code',
+      'Claude Code asked you',
+      'Claude Code is working',
+    ]);
+    expect(squash(el.querySelector('#tk-working .gw-timeline__meta')!.textContent)).toBe('Ran npm test -- refunds');
+    expect(el.querySelector('#tk-working .gw-spinner')).not.toBeNull();
 
-    await click(el.querySelector('input[name="tk-show"][value="messages"]'));
-    expect(titles()).toEqual(['You started the run', 'Claude Code', 'Claude Code asked you']);
+    await click(el.querySelector('input[name="tk-show"][value="all"]'));
+    expect(titles()).toEqual([
+      'You started the run',
+      'Read 2 files, changed a file and ran a command',
+      'Claude Code',
+      'Claude Code asked you',
+      'Claude Code is working',
+    ]);
+  });
+
+  it('says the agent works only while its turn goes on and it waits for nobody', async () => {
+    api['runItems'].mockResolvedValue({ runId: 'run_1', items: ITEMS.filter((i) => i.kind !== 'question'), seq: 9, more: false });
+    const { el, settle } = await open();
+    const store = TestBed.inject(DevelopmentStore);
+    const shows = async (r: Run) => {
+      api['runs'].mockResolvedValue([r]);
+      await store.refreshRuns();
+      await settle();
+      return el.querySelector('#tk-working .gw-timeline__title')?.textContent?.trim() ?? null;
+    };
+    expect(await shows(run({ waiting: null }))).toBe('Claude Code is working');
+    for (const waits of [run({ waiting: 'permission' }), run({ waiting: null, approvals: 1 }), run({ state: 'idle', waiting: null })]) {
+      expect(await shows(waits)).toBeNull();
+    }
+    expect(await shows(run({ state: 'starting', waiting: null }))).toBe('Claude Code is starting');
   });
 
   it('opens a working run at its newest entry and follows it, unless you scrolled up to read', async () => {
