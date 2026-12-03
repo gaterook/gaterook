@@ -250,8 +250,12 @@ describe('Agents', () => {
         .map((c) => squash(c.textContent)),
     );
     expect(rows).toEqual([
-      ['Work Default', 'alex@acme.example Team plan', '~/.claude'],
-      ['Personal', 'alex.morgan@mail.example Max plan', '~/.gaterook/agents/claude-code/personal'],
+      ['Work Default', 'Signed in as alex@acme.example Team plan', '~/.claude'],
+      [
+        'Personal',
+        'Signed in as alex.morgan@mail.example Max plan',
+        '~/.gaterook/agents/claude-code/personal',
+      ],
     ]);
     expect(text('.gw-alert--info', claude)).toBe(
       'Each sign-in stays in its own folder, readable by your OS account only: it is protected from other users and copied files, not from programs you run, including agents with a terminal.',
@@ -279,7 +283,7 @@ describe('Agents', () => {
     expect(button('Install Antigravity', antigravity)).not.toBeNull();
   });
 
-  it('says an account needs a sign-in only when its agent says so, and offers it there', async () => {
+  it('keeps an unknown sign-in distinct from a signed-out account', async () => {
     const unknown = { signIn: 'unknown', signedInAsVerified: false } as const;
     api['agents'].mockResolvedValue([
       {
@@ -296,24 +300,40 @@ describe('Agents', () => {
       Array.from(el.querySelectorAll('.gw-page-header__meta > span')).map((s) => squash(s.textContent));
     expect(meta()).toEqual(['1 agent ready', '1 needs a sign-in', '3 accounts']);
 
-    // Not known: nothing alarming, the stored name not checked, and no sign-in offered.
     const claude = card('claude-code');
     expect(squash(claude.querySelector('.gw-client-card__row')!.textContent)).toBe('CC Claude Code2 accounts Ready');
     await click(claude.querySelector<HTMLElement>('.gw-client-card__row'));
-    const cells = Array.from(claude.querySelectorAll('tbody tr td:first-of-type')).map((c) => squash(c.textContent));
-    expect(cells).toEqual(['alex@acme.example (not checked) Team plan', 'Not known yet Max plan']);
-    expect(claude.querySelector('tbody .gw-status')).toBeNull();
-    expect(button('Sign in again to Claude Code account Work', claude)).toBeNull();
-
-    // Signed out: Sign-in needed, and Sign in again right there.
-    const codex = card('codex');
-    await click(codex.querySelector<HTMLElement>('.gw-client-card__row'));
-    expect(squash(codex.querySelector('tbody td')!.textContent)).toBe(
-      'Sign-in needed Sign in again to Codex account Usual',
-    );
-    await click(button('Sign in again to Codex account Usual', codex));
-    expect(api['signIn']).toHaveBeenCalledWith('ac_cx_1');
+    const [work, personal] = claude.querySelectorAll('tbody tr td:first-of-type');
+    expect(squash(work.textContent)).toBe('alex@acme.example (not checked) Team plan');
+    expect(work.querySelector('button')).toBeNull();
+    expect(personal.textContent).toContain('Not known yet');
+    expect(button('Sign in to Claude Code account Personal', personal)).not.toBeNull();
+    expect(claude.querySelector('tbody')!.textContent).not.toContain('Sign-in needed');
   });
+
+  it.each([null, 'last-login@example.test'])(
+    'refreshes the account row after sign-in when Codex reports no identity (stored name %s)',
+    async (storedName) => {
+      api['agents'].mockResolvedValue([CODEX]);
+      const { text, button, click, card } = await render();
+      const codex = card('codex');
+      await click(codex.querySelector<HTMLElement>('.gw-client-card__row'));
+      const cell = codex.querySelector('tbody td')!;
+      expect(text('.gw-status__label', cell)).toBe('Sign-in needed');
+
+      api['agents'].mockResolvedValue([
+        { ...CODEX, accounts: [{ ...CODEX.accounts[0], signIn: 'signedIn', signedInAs: storedName }] },
+      ]);
+      api['job'].mockResolvedValue({ state: 'succeeded', lines: [], last: 0 });
+      await click(button('Sign in to Codex account Usual', cell));
+      expect(api['signIn']).toHaveBeenCalledWith('ac_cx_1');
+      expect(text('tbody td', codex)).toBe('Signed in');
+      expect(document.querySelector<HTMLDialogElement>('#ag-add')!.open).toBe(false);
+      expect(document.activeElement).toBe(cell);
+      expect(cell.querySelector('button')).toBeNull();
+      expect(text('.gw-client-card__row .gw-status__label', codex)).toBe('Ready');
+    },
+  );
 
   it('says what runs on each account now, and when a usage limit ends', async () => {
     const run = (key: string, accountId: string, more: Partial<Run> = {}) =>
@@ -348,7 +368,7 @@ describe('Agents', () => {
     await click(claude.querySelector<HTMLElement>('.gw-client-card__row'));
     expect(
       Array.from(claude.querySelectorAll('thead th')).map((t) => squash(t.textContent)),
-    ).toEqual(['Account', 'Signed in as', 'Sign-in kept in', 'Runs now', 'Actions']);
+    ).toEqual(['Account', 'Sign-in status', 'Sign-in kept in', 'Runs now', 'Actions']);
     const now = Array.from(claude.querySelectorAll('tbody tr td:nth-of-type(3)'));
     expect(now.map((c) => squash(c.textContent))).toEqual(['0', '2 · PAY-311, ORD-482']);
     expect(
@@ -385,9 +405,13 @@ describe('Agents', () => {
       ['Remove account', null],
     ]);
 
+    await click(card('codex').querySelector<HTMLElement>('.gw-client-card__row'));
+    expect(items(await menu('ac_cx_1'))).toContainEqual(['Sign in', null]);
+
     await click(card('cursor').querySelector<HTMLElement>('.gw-client-card__row'));
     const old = el.querySelector('#ag-ac_cu_2-menu')!.closest('tr')!;
     expect(squash(old.querySelector('th')!.textContent)).toBe('Old Changed outside GateRook');
+    expect(old.querySelector('td:first-of-type button')).toBeNull();
     expect(items(await menu('ac_cu_2'))).toEqual([['Remove account', null]]);
   });
 
