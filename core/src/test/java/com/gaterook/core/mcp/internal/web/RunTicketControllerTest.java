@@ -55,12 +55,12 @@ class RunTicketControllerTest {
   }
 
   @Test
-  void legacyAndModernClientsDiscoverOnlyTheTicketTools() throws Exception {
+  void legacyAndModernClientsDiscoverTheTaskTools() throws Exception {
     JsonNode init = post(rpc("initialize"));
     assertThat(init.at("/result/protocolVersion").asString()).isEqualTo(Era.LEGACY_VERSION);
     assertThat(init.at("/result/capabilities").propertyNames()).containsExactly("tools");
     assertThat(post(rpc("tools/list")).at("/result/tools")).extracting(t -> t.path("name").asString())
-        .containsExactly("list_tickets", "get_ticket", "add_comment");
+        .containsExactly("list_tickets", "get_ticket", "add_comment", "list_skills", "get_skill");
     ObjectNode discover = rpc("server/discover");
     ObjectNode meta = discover.putObject("params").putObject("_meta");
     meta.put(EraResolver.META_VERSION, Era.MODERN_VERSION);

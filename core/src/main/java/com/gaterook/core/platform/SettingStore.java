@@ -37,10 +37,11 @@ public class SettingStore {
    * without any record); {@code catalog.last-good} and {@code catalog.sequence}, the catalog's last good index and the
    * highest sequence the core accepted (an edit could lower what counts as a rollback); {@code teams.invite-roles},
    * the roles admins gave invitations, which this computer signs by itself once their people join (an edit could
-   * make it sign a host role or the admin role for somebody nobody named).
+   * make it sign a host role or the admin role for somebody nobody named); {@code development.skill-sets}, the
+   * user-connected Markdown instructions a coding agent may receive.
    */
   public static final Set<String> SIGNED = Set.of("audit", "catalog.last-good", "catalog.sequence",
-      "modules.last-good", "modules.sequence", "teams.invite-roles");
+      "modules.last-good", "modules.sequence", "teams.invite-roles", "development.skill-sets");
 
   /** The kind of the integrity alert of a signed key whose row doesn't verify; its id is the key. */
   public static final String ALERT_KIND = "setting";

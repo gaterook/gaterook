@@ -128,6 +128,52 @@
   }
 
   <div class="gw-stack gw-stack--sm">
+    @if (p.skills.length) {
+      <fieldset class="gw-field gw-wrap-anywhere" aria-describedby="tk-skill-source">
+        <legend class="gw-field__label">Task skills</legend>
+        <p class="gw-field__hint" id="tk-skill-source">GateRook asks the project’s default agent account, or the selected account if no default is set. It uses local rules when the model is unavailable.</p>
+        <p class="gw-field__hint" role="status">
+          @if (recommendations.isLoading()) {
+            Finding skills for this task…
+          } @else if (recommendations.error()) {
+            Skill recommendations are unavailable. You can still choose skills for this run.
+          } @else if (!recommended().size) {
+            No skills recommended for this task. You can choose your own.
+          } @else {
+            {{ recommended().size === 1 ? '1 skill recommended' : recommended().size + ' skills recommended' }} for this task.
+          }
+        </p>
+        <div class="gw-card__actions">
+          <button type="button" class="gw-btn gw-btn--sm" [attr.aria-expanded]="browsingSkills()" aria-controls="tk-skill-list"
+            (click)="browsingSkills.set(!browsingSkills())">{{ browsingSkills() ? 'Show selected and recommended' : 'Browse all skills (' + p.skills.length + ')' }}</button>
+          <a class="gw-link" routerLink="/agents/skills">Manage skill sets</a>
+        </div>
+        <div id="tk-skill-list" class="gw-stack gw-stack--sm">
+          @if (browsingSkills()) {
+            <div class="gw-field">
+              <label class="gw-field__label" for="tk-skill-search">Find skills</label>
+              <input id="tk-skill-search" class="gw-input" type="search" placeholder="Name, skill set or description"
+                [value]="skillSearch()" (input)="skillSearch.set($any($event.target).value)">
+            </div>
+          }
+          @for (skill of visibleSkills(); track skill.id) {
+            <div class="gw-checkbox">
+              <input class="gw-checkbox__input" type="checkbox" name="tk-skills" [id]="'tk-skill-' + $index"
+                [value]="skill.id" [checked]="skills().has(skill.id)" [disabled]="starting()"
+                [attr.aria-describedby]="'tk-skill-hint-' + $index" (change)="toggleSkill(skill.id, $any($event.target).checked)">
+              <span class="gw-checkbox__control" aria-hidden="true"></span>
+              <label class="gw-checkbox__label" [for]="'tk-skill-' + $index">
+                {{ skill.name }} <span class="gw-text-caption gw-fg-muted">· {{ skill.provider }}</span>
+                @if (recommended().has(skill.id)) { <span class="gw-badge gw-badge--success gw-badge--sm">Recommended</span> }
+              </label>
+              <p class="gw-checkbox__hint" [id]="'tk-skill-hint-' + $index"><code class="gw-code">{{ skill.id }}</code> · {{ skill.description }}</p>
+            </div>
+          } @empty {
+            @if (browsingSkills()) { <p class="gw-field__hint" role="status">No matching skills.</p> }
+          }
+        </div>
+      </fieldset>
+    }
     @if (p.images.length) {
       <fieldset class="gw-field">
         <legend class="gw-field__label">What the agent gets from {{ tracker() }}</legend>
@@ -146,7 +192,7 @@
     <div class="gw-field">
       <label class="gw-field__label" for="tk-prompt">First message</label>
       <textarea class="gw-textarea gw-textarea--code gw-textarea--wrap" id="tk-prompt" rows="16" spellcheck="false" maxlength="100000" [attr.aria-describedby]="p.masked ? 'tk-prompt-hint tk-prompt-masked' : 'tk-prompt-hint'" [value]="message()" (input)="edited.set($any($event.target).value)"></textarea>
-      <p class="gw-field__hint" id="tk-prompt-hint">Exactly what the agent gets first. Edits apply to this run; the template is in <a class="gw-link" routerLink="/tasks/trackers" fragment="tr-settings">Ticket systems</a>.</p>
+      <p class="gw-field__hint" id="tk-prompt-hint">GateRook includes the selected skills in the agent’s first message. Edits apply to this run. The template is in <a class="gw-link" routerLink="/tasks/trackers" fragment="tr-settings">Ticket systems</a>.</p>
     </div>
     @if (p.masked) {
       <div class="gw-alert gw-alert--info gw-alert--compact" id="tk-prompt-masked">

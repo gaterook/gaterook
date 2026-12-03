@@ -349,6 +349,21 @@ export interface RunPreviewImage {
   readonly data: string;
 }
 
+/** A workflow GateRook can include in the agent's first message. */
+export interface TaskSkill {
+  readonly id: string;
+  readonly provider: string;
+  readonly name: string;
+  readonly description: string;
+}
+
+export interface SkillSet {
+  readonly id: string;
+  readonly name: string;
+  readonly bundled: boolean;
+  readonly skills: readonly TaskSkill[];
+}
+
 /**
  * `POST /runs/preview`: what a run of an issue would be, with the agent and account chosen or the defaults.
  * `folderSource` is `scope` (the project's folder in Trackers) or `remote` (a clone of the issue's repository), shown
@@ -385,6 +400,7 @@ export interface RunPreview {
   readonly startStatus: string | null;
   readonly warnings: readonly string[];
   readonly images: readonly RunPreviewImage[];
+  readonly skills: readonly TaskSkill[];
 }
 
 /**
@@ -454,6 +470,8 @@ export interface StartRun {
   readonly endpoints: readonly string[];
   /** The preview's pictures the agent gets: absent for all of them, empty for none. */
   readonly images?: readonly string[];
+  /** Omit to use the preview's recommendations. An empty array starts without skills. */
+  readonly skills?: readonly string[];
 }
 
 /** A run started or a message sent: the run, how many secrets were masked in the text, and git's warnings. */
@@ -856,6 +874,22 @@ export class DevelopmentApi {
       ...(accountId ? { accountId } : {}),
       ...(folderId ? { folderId } : {}),
     });
+  }
+
+  recommendSkills(previewId: string): Promise<{ readonly recommended: readonly string[] }> {
+    return this.api.post(ApiClient.path`/api/development/runs/preview/${previewId}/skills`);
+  }
+
+  skillSets(): Promise<readonly SkillSet[]> {
+    return this.api.get('/api/development/skill-sets');
+  }
+
+  connectSkillSet(name: string, files: readonly { path: string; content: string }[]): Promise<SkillSet> {
+    return this.api.post('/api/development/skill-sets', { name, files });
+  }
+
+  disconnectSkillSet(id: string): Promise<void> {
+    return this.api.delete(ApiClient.path`/api/development/skill-sets/${id}`);
   }
 
   /** Starts the previewed run; Bypass permissions goes with its confirmation. */

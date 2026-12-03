@@ -13,6 +13,7 @@
       }
     </div>
     <div class="gw-page-header__actions">
+      <a class="gw-btn" routerLink="/agents/skills"><svg lucideIcon="library" class="gw-icon"></svg> Skill sets</a>
       <button class="gw-btn" type="button" [attr.aria-busy]="scanning() ? 'true' : null" [attr.aria-disabled]="scanning() ? 'true' : null" (click)="scan()">@if (scanning()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>} @else {<svg lucideIcon="refresh-cw" class="gw-icon"></svg>} Scan again</button>
       <button class="gw-btn gw-btn--primary" type="button" aria-haspopup="dialog" (click)="openAdd(null, $event.currentTarget)"><svg lucideIcon="user-plus" class="gw-icon"></svg> Add account</button>
     </div>

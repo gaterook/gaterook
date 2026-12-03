@@ -166,6 +166,10 @@ describe('the Development group of the sidebar', () => {
       'Agents',
       { section: 'Agents', shell: 'app' },
     ]);
+    expect([route('agents/skills').title, route('agents/skills').data]).toEqual([
+      'Skill sets',
+      { section: 'Agents', shell: 'app' },
+    ]);
   });
 });
 

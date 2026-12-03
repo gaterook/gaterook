@@ -63,10 +63,14 @@ class Host {
   expired = false;
 }
 
-let api: { startRun: ReturnType<typeof vi.fn>; accountModels: ReturnType<typeof vi.fn> };
+let api: { startRun: ReturnType<typeof vi.fn>; accountModels: ReturnType<typeof vi.fn>; recommendSkills: ReturnType<typeof vi.fn> };
 
 beforeEach(() => {
-  api = { accountModels: vi.fn().mockResolvedValue({ models: [{ id: 'sonnet', label: 'Account Sonnet' }], message: null }), startRun: vi.fn().mockResolvedValue({ run: run(), masked: 0, warnings: [] }) };
+  api = {
+    accountModels: vi.fn().mockResolvedValue({ models: [{ id: 'sonnet', label: 'Account Sonnet' }], message: null }),
+    startRun: vi.fn().mockResolvedValue({ run: run(), masked: 0, warnings: [] }),
+    recommendSkills: vi.fn().mockResolvedValue({ recommended: [] }),
+  };
   TestBed.configureTestingModule({
     providers: [
       provideRouter([]),
@@ -97,6 +101,90 @@ async function render(p: RunPreview = preview()) {
 }
 
 describe('Start review', () => {
+  const bug = '/ecc:orch-fix-defect';
+  const feature = '/ecc:orch-add-feature';
+  const skillBox = (el: HTMLElement, id: string) =>
+    el.querySelector<HTMLInputElement>(`input[name="tk-skills"][value="${id}"]`);
+  const browse = (el: HTMLElement) => el.querySelector<HTMLButtonElement>('button[aria-controls="tk-skill-list"]')!.click();
+  function pendingRecommendations() {
+    let resolve!: (result: { recommended: string[] }) => void;
+    const promise = new Promise<{ recommended: string[] }>(r => { resolve = r; });
+    return { promise, resolve };
+  }
+
+  it('selects the recommended skill, searches the catalog and remembers a manual choice for this issue', async () => {
+    api.recommendSkills.mockResolvedValue({ recommended: [bug] });
+    const { el, fixture, host, submit } = await render();
+    expect(api.recommendSkills).toHaveBeenCalledWith('pv_1');
+    expect(skillBox(el, bug)?.checked).toBe(true);
+    expect(skillBox(el, feature)).toBeNull();
+    expect(el.querySelector('#tk-skill-list label')?.textContent).toContain('Recommended');
+    await submit();
+    expect(api.startRun.mock.lastCall?.[0].skills).toEqual([bug]);
+    skillBox(el, bug)!.click();
+    browse(el);
+    await fixture.whenStable();
+    const search = el.querySelector<HTMLInputElement>('#tk-skill-search')!;
+    search.value = 'capability';
+    search.dispatchEvent(new Event('input'));
+    await fixture.whenStable();
+    expect(skillBox(el, bug)).toBeNull();
+    skillBox(el, feature)!.click();
+    host.preview.set(preview({ previewId: 'pv_2', accountId: 'ac_cc_2' }));
+    await fixture.whenStable();
+    await submit();
+    expect(api.startRun.mock.lastCall?.[0].skills).toEqual([feature]);
+    skillBox(el, feature)!.click();
+    await submit();
+    expect(api.startRun.mock.lastCall?.[0].skills).toEqual([]);
+    host.preview.set(preview({ previewId: 'pv_3', key: 'PAY-312' }));
+    await fixture.whenStable();
+    await submit();
+    expect(api.startRun.mock.lastCall?.[0].skills).toEqual([bug]);
+  });
+
+  it('lets the core finish a fast start and keeps a manual choice when suggestions arrive late', async () => {
+    const pending = pendingRecommendations();
+    api.recommendSkills.mockReturnValueOnce(pending.promise);
+    const fixture = TestBed.createComponent(Host);
+    const el = fixture.nativeElement as HTMLElement;
+    fixture.detectChanges();
+    await Promise.resolve();
+    const form = el.querySelector('form')!;
+    form.dispatchEvent(new Event('submit'));
+    expect(api.startRun.mock.lastCall?.[0]).not.toHaveProperty('skills');
+    await Promise.resolve();
+    browse(el);
+    fixture.detectChanges();
+    skillBox(el, feature)!.click();
+    pending.resolve({ recommended: [bug] });
+    await fixture.whenStable();
+    expect(skillBox(el, bug)?.checked).toBe(false);
+    expect(skillBox(el, feature)?.checked).toBe(true);
+    form.dispatchEvent(new Event('submit'));
+    expect(api.startRun.mock.lastCall?.[0].skills).toEqual([feature]);
+  });
+
+  it('discards recommendations from a previous task, and keeps manual choices available on errors', async () => {
+    const pending = pendingRecommendations();
+    api.recommendSkills.mockReturnValueOnce(pending.promise).mockRejectedValueOnce(new Error());
+    const fixture = TestBed.createComponent(Host);
+    const el = fixture.nativeElement as HTMLElement;
+    fixture.detectChanges();
+    await Promise.resolve();
+    fixture.componentInstance.preview.set(preview({ previewId: 'pv_2', key: 'OTHER-2' }));
+    fixture.detectChanges();
+    pending.resolve({ recommended: [bug] });
+    await fixture.whenStable();
+    expect(el.textContent).toContain('Skill recommendations are unavailable');
+    browse(el);
+    await fixture.whenStable();
+    expect(skillBox(el, bug)?.checked).toBe(false);
+    skillBox(el, feature)!.click();
+    el.querySelector('form')!.dispatchEvent(new Event('submit'));
+    expect(api.startRun.mock.lastCall?.[0].skills).toEqual([feature]);
+  });
+
   it('shows what the selected mode lets the agent do with project tickets', async () => {
     const { el, text, fixture } = await render();
     expect(text('#tk-ticket-access')).toContain('search and read tickets in PAY without asking');
@@ -166,6 +254,7 @@ describe('Start review', () => {
       model: 'sonnet',
       effort: 'high',
       endpoints: ['default'],
+      skills: [],
     });
     expect(host.started?.id).toBe('run_1');
     expect(TestBed.inject(ToastService).toasts().at(-1)).toMatchObject({
@@ -189,7 +278,7 @@ describe('Start review', () => {
     host.preview.set({ ...refreshed, endpoints: [...refreshed.endpoints, { slug: 'new', env: 'dev', description: null }] });
     await fixture.whenStable();
     await submit();
-    expect(api.startRun).toHaveBeenCalledWith({ previewId: 'pv_web', mode: 'ask', endpoints: ['default'] });
+    expect(api.startRun).toHaveBeenCalledWith({ previewId: 'pv_web', mode: 'ask', endpoints: ['default'], skills: [] });
   });
 
   it('takes Bypass permissions only once the person confirms it, and puts the mode back if not', async () => {

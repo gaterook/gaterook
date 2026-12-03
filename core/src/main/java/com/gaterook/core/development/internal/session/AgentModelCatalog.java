@@ -180,6 +180,44 @@ public final class AgentModelCatalog {
     return List.copyOf(models.values());
   }
 
+  /** A lightweight model on a standard Codex account whose classifier can run with user configuration disabled. */
+  public record ClassificationModel(String id, Path accountHome) {}
+
+  public static ClassificationModel classificationModel(InputStream in, OutputStream out) throws IOException {
+    Exchange exchange = new Exchange(in, out);
+    ObjectNode init = GppJson.object();
+    init.putObject("clientInfo").put("name", "gaterook").put("version", "1");
+    init.putObject("capabilities").put("experimentalApi", true);
+    JsonNode ready = exchange.call(1, "initialize", init);
+    String home = ready.path("codexHome").asString("");
+    if (home.isEmpty() || !Path.of(home).isAbsolute()) return null;
+    exchange.send(GppJson.object().put("jsonrpc", "2.0").put("method", "initialized"));
+    JsonNode providers = exchange.call(2, "modelProvider/list", GppJson.object());
+    if (!"openai".equals(providers.path("defaultProviderId").asString(""))) return null;
+    boolean standard = false;
+    for (JsonNode provider : providers.path("data")) {
+      if ("openai".equals(provider.path("id").asString(""))
+          && "openai".equals(provider.at("/settings/type").asString("")) && provider.path("baseUrl").isNull()) {
+        standard = true;
+      }
+    }
+    if (!standard) return null;
+    // Ignoring custom login settings could select a different account, organization or ChatGPT service. Only the
+    // origin map is needed. No settings values, credentials or file contents are used or returned to the caller.
+    JsonNode origins = exchange.call(3, "config/read", GppJson.object().put("includeLayers", false)).path("origins");
+    if (!origins.isObject() || List.of("chatgpt_base_url", "cli_auth_credentials_store", "forced_login_method",
+        "forced_chatgpt_workspace_id").stream().anyMatch(origins::has)) return null;
+    JsonNode models = exchange.call(4, "model/list", GppJson.object().put("limit", 100).put("includeHidden", false));
+    for (JsonNode entry : models.path("data")) {
+      String model = entry.path("model").asString("");
+      if (!entry.path("hidden").asBoolean(false) && validModel(model)
+          && model.matches("gpt-[A-Za-z0-9.-]+-(luna|mini|nano|spark)(-[0-9-]+)?")) {
+        return new ClassificationModel(model, Path.of(home));
+      }
+    }
+    return null;
+  }
+
   private static void add(LinkedHashMap<String, ModelOption> models, String value, String label, Masker masker) {
     if (!validModel(value) || models.size() >= MAX_MODELS || masker.looksLikeSecret(value).isPresent()) return;
     String name = label.isBlank() || label.length() > 128 || label.codePoints().anyMatch(c ->
