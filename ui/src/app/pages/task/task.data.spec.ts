@@ -455,6 +455,20 @@ describe('the conversation', () => {
     });
   });
 
+  it('keeps the current work visible when a follow-up is delivered in the same turn', () => {
+    const items = [
+      item(1, 'user', { text: 'Review the changes' }),
+      item(2, 'tool', { kind: 'agent', title: 'Read the docs', status: 'in_progress' }),
+      item(3, 'tool', { kind: 'execute', command: 'git status', status: 'completed' }),
+    ];
+    const followup = { text: 'Check the examples too', afterSeq: 3 };
+    expect(workingOf([...items, item(4, 'user', { ...followup, steered: true })])).toEqual({
+      now: { text: 'Ran', code: 'git status' },
+      agents: [{ id: 'it_2', title: 'Read the docs', now: null }],
+    });
+    expect(workingOf([...items, item(4, 'user', followup)])).toEqual({ now: null, agents: [] });
+  });
+
   it('takes a request’s options, a question’s choices and what they mean as text, and drops malformed ones', () => {
     const [perm, question, described, uneven] = conversation(
       [

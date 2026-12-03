@@ -289,6 +289,7 @@ class ActiveRunTest {
     assertThat(run.state()).isEqualTo(ActiveRun.WORKING);
     assertThat(stored(message.id()).get("text").asString()).isEqualTo(message.text());
     assertThat(stored(message.id()).get("afterSeq").asLong()).isEqualTo(message.afterSeq());
+    assertThat(stored(message.id()).path("steered").asBoolean()).isTrue();
     verify(session, times(2)).steer(message.prompt());
     run.turnEnded(end("end_turn"));
     assertThat(sent).isEmpty();

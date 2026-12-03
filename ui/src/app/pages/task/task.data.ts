@@ -616,7 +616,8 @@ export interface Working {
  * its status, or that it thinks or writes), and each subagent that still works with its own latest step.
  */
 export function workingOf(items: readonly RunItem[]): Omit<Working, 'starting'> {
-  const turnStart = items.reduce((start, item) => item.kind === 'user' ? item.position : start, 0);
+  const turnStart = items.reduce((start, item) =>
+    item.kind === 'user' && item.payload['steered'] !== true ? item.position : start, 0);
   const agents = new Map<string, { title: string; now: Activity | null; going: boolean; reported: boolean }>();
   let now: Activity | null = null;
   for (const item of items) {

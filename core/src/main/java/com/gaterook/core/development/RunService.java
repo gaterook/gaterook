@@ -1180,7 +1180,7 @@ public class RunService {
 
   /** Starts a turn with the person's message: it joins the conversation and goes to the agent. Under the run's lock. */
   private void send(ActiveRun run, ActiveRun.Queued message) {
-    run.recordSent(message);
+    run.recordSent(message, false);
     // Persist the turn boundary before the provider can update an existing quota item.
     run.items().flush();
     run.state(ActiveRun.WORKING, null);
