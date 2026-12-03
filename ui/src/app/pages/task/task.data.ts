@@ -562,6 +562,7 @@ const attachmentsOf = (attachments: unknown): readonly Attachment[] =>
 export interface Activity {
   readonly text: string;
   readonly code: string;
+  readonly isCommand?: boolean;
 }
 
 export const going = (p: Readonly<Record<string, unknown>>): boolean =>
@@ -573,10 +574,11 @@ function stepOf(p: Readonly<Record<string, unknown>>): Activity {
   const paths = strs(p, 'paths').map(fileName);
   const files = paths.length > 1 ? `${paths[0]} and ${paths.length - 1} more` : (paths[0] ?? '');
   const title = str(p, 'title');
+  const command = str(p, 'command');
   switch (str(p, 'kind')) {
     case 'execute':
-      if (str(p, 'command') || title)
-        return { text: now ? 'Running' : 'Ran', code: str(p, 'command') || title };
+      if (command || title)
+        return { text: now ? 'Running' : 'Ran', code: command || title, isCommand: true };
       break;
     case 'read':
       if (files) return { text: now ? 'Reading' : 'Read', code: files };
@@ -593,7 +595,7 @@ function stepOf(p: Readonly<Record<string, unknown>>): Activity {
     case 'agent':
       return { text: `${now ? 'Waiting for' : 'Heard from'} its subagent: ${title || 'a task'}`, code: '' };
   }
-  return { text: title || 'A tool call', code: str(p, 'command') };
+  return { text: title || 'A tool call', code: command, isCommand: !!command };
 }
 
 /** A subagent that works now: what it was asked to do and its latest step. */

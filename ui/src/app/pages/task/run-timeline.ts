@@ -47,6 +47,13 @@ import {
     /* The steps of an opened row stand clear of its summary. */
     :host .gw-timeline { margin-block-start: var(--gw-space-3); }
 
+    .command-preview {
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+      overflow: hidden;
+    }
+
     /* Carry the timeline past a message whose icon is inside the bubble. */
     .gw-timeline__item--outgoing:not(:last-child)::before {
       top: calc(-1 * var(--gw-space-1));

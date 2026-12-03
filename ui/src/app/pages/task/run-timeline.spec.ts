@@ -170,7 +170,7 @@ describe('Conversation', () => {
 
     host.working.set({
       starting: false,
-      now: { text: 'Running', code: 'npm test' },
+      now: { text: 'Running', code: 'npm test', isCommand: true },
       agents: [
         { id: 'it_3', title: 'Find the tests', now: { text: 'Reading', code: 'retry.test.ts' } },
         { id: 'it_7', title: 'Read the docs', now: null },
@@ -183,7 +183,10 @@ describe('Conversation', () => {
       'Subagent: Find the tests · Reading retry.test.ts',
       'Subagent: Read the docs',
     ]);
-    expect(el.querySelector('#tk-working code.gw-code')!.textContent).toBe('npm test');
+    const previews = el.querySelectorAll('#tk-working .command-preview');
+    expect(previews).toHaveLength(1);
+    expect(previews[0].getAttribute('title')).toBe('npm test');
+    expect(previews[0].querySelector('code')!.textContent).toBe('npm test');
 
     host.working.set(null);
     await settle();
@@ -198,7 +201,7 @@ describe('Conversation', () => {
       title: 'Find the tests',
       status,
       steps,
-      last: steps ? { text: 'Ran', code: 'rg retry' } : null,
+      last: steps ? { text: 'Ran', code: 'rg retry', isCommand: true } : null,
     });
     const { el, titles, host, settle, squash } = await render((h) =>
       h.entries.set([subagent('in_progress', 2), subagent('completed', 1), subagent('failed', 0), subagent('pending', 0)]),
