@@ -1,10 +1,10 @@
-<ng-container *ngTemplateOutlet="nodes; context: { $implicit: tokens(), depth: 0 }"></ng-container>
-<ng-template #nodes let-items let-depth="depth">
+<ng-container *ngTemplateOutlet="nodes; context: { $implicit: tokens(), depth: 0, inDocument: false }"></ng-container>
+<ng-template #nodes let-items let-depth="depth" let-inDocument="inDocument">
   @for (t of items; track $index) {
     @if (depth >= 32) {
       {{ t.raw }}
     } @else {
-      @let children = { $implicit: t.tokens, depth: depth + 1 };
+      @let children = { $implicit: t.tokens, depth: depth + 1, inDocument };
       @switch (t.type) {
         @case ('paragraph') {<p><ng-container *ngTemplateOutlet="nodes; context: children"></ng-container></p>}
         @case ('heading') {<div role="heading" [attr.aria-level]="t.depth + 2" class="gw-text-h3"><ng-container *ngTemplateOutlet="nodes; context: children"></ng-container></div>}
@@ -13,7 +13,7 @@
         @case ('del') {<del><ng-container *ngTemplateOutlet="nodes; context: children"></ng-container></del>}
         @case ('blockquote') {<blockquote><ng-container *ngTemplateOutlet="nodes; context: children"></ng-container></blockquote>}
         @case ('list') {
-          @let list = { $implicit: t.items, depth: depth + 1 };
+          @let list = { $implicit: t.items, depth: depth + 1, inDocument };
           @if (t.ordered) {
             <ol [attr.start]="t.start"><ng-container *ngTemplateOutlet="nodes; context: list"></ng-container></ol>
           } @else {
@@ -28,9 +28,13 @@
         @case ('br') {<br>}
         @case ('hr') {<hr>}
         @case ('link') {
-          @if (link(t.href); as target) {
+          @if (inDocument) {
+            <ng-container *ngTemplateOutlet="nodes; context: children"></ng-container>
+          } @else if (link(t.href); as target) {
             @if ('approval' in target) {
               <a class="gw-link" [routerLink]="['/approvals', target.approval]"><ng-container *ngTemplateOutlet="nodes; context: children"></ng-container></a>
+            } @else if ('document' in target) {
+              <button #opener type="button" class="gw-btn gw-btn--link" [title]="target.document" aria-haspopup="dialog" (click)="openDocument(target.document, opener)"><ng-container *ngTemplateOutlet="nodes; context: children"></ng-container></button>
             } @else {
               <a class="gw-link" [href]="target.page.href" [title]="target.page.href" target="_blank" rel="noopener noreferrer" (click)="openPage($event, target.page)"><ng-container *ngTemplateOutlet="nodes; context: children"></ng-container></a>
             }
@@ -41,10 +45,10 @@
         @case ('table') {
           <div class="gw-table-wrap" role="region" tabindex="0" aria-label="Table in message">
             <table class="gw-table"><thead><tr>@for (c of t.header; track $index) {
-              <th scope="col"><ng-container *ngTemplateOutlet="nodes; context: { $implicit: c.tokens, depth: depth + 1 }"></ng-container></th>
+              <th scope="col"><ng-container *ngTemplateOutlet="nodes; context: { $implicit: c.tokens, depth: depth + 1, inDocument }"></ng-container></th>
             }</tr></thead><tbody>@for (row of t.rows; track $index) {
               <tr>@for (c of row; track $index) {
-                <td><ng-container *ngTemplateOutlet="nodes; context: { $implicit: c.tokens, depth: depth + 1 }"></ng-container></td>
+                <td><ng-container *ngTemplateOutlet="nodes; context: { $implicit: c.tokens, depth: depth + 1, inDocument }"></ng-container></td>
               }</tr>
             }</tbody></table>
           </div>
@@ -60,3 +64,22 @@
     }
   }
 </ng-template>
+@if (preview(); as doc) {
+  <dialog class="gw-dialog gw-dialog--lg" gwDialog [attr.aria-label]="doc.path" (closed)="preview.set(null)">
+    <header class="gw-dialog__header">
+      <h2 class="gw-dialog__title">{{ doc.path }}</h2>
+      <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm gw-dialog__close" gwDialogClose autofocus>Close</button>
+    </header>
+    <div class="gw-dialog__body gw-text-body gw-stack gw-stack--sm">
+      @if (doc.error; as error) {
+        <div role="alert" class="gw-alert gw-alert--danger">
+          <div class="gw-alert__content"><p class="gw-alert__title">{{ error.title }}</p><p class="gw-alert__body">{{ error.detail }}</p></div>
+        </div>
+      } @else if (doc.tokens) {
+        <ng-container *ngTemplateOutlet="nodes; context: { $implicit: doc.tokens, depth: 0, inDocument: true }"></ng-container>
+      } @else {
+        <p role="status">Loading document…</p>
+      }
+    </div>
+  </dialog>
+}

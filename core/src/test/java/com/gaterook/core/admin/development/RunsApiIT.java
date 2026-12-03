@@ -1284,6 +1284,7 @@ class RunsApiIT {
     api.expect(409, HttpMethod.POST, "/api/development/runs/" + tampered + "/discard", "{\"confirm\":\"x\"}");
     api.expect(409, HttpMethod.GET, "/api/development/runs/" + tampered + "/handoff/plan", null);
     api.expect(404, HttpMethod.GET, "/internal/development-runs/" + tampered + "/worktree", null);
+    api.expect(404, HttpMethod.GET, "/api/development/runs/" + tampered + "/document?path=README.md", null);
     assertThat(Path.of("/etc")).isDirectory();
   }
 
@@ -1786,6 +1787,7 @@ class RunsApiIT {
     api.expect(409, HttpMethod.GET, "/api/development/runs/" + id + "/handoff/plan", null);
     api.expect(409, HttpMethod.POST, discard, "{\"confirm\":\"" + branch + "\"}");
     api.expect(404, HttpMethod.GET, "/internal/development-runs/" + id + "/worktree", null);
+    api.expect(404, HttpMethod.GET, "/api/development/runs/" + id + "/document?path=README.md", null);
   }
 
   @Test
@@ -1797,6 +1799,13 @@ class RunsApiIT {
     String route = "/internal/development-runs/" + id + "/worktree";
     assertThat(api.ok(route).get("path").asString()).isEqualTo(worktree.toRealPath().toString());
 
+    Files.writeString(worktree.resolve(".gitignore"), "/ai/\n");
+    Path notes = Files.createDirectory(worktree.resolve("ai"));
+    Files.writeString(notes.resolve("gr4-plan.md"), "# Work plan\n" + LEAKED);
+    String document = "/api/development/runs/" + id + "/document?path=ai%2Fgr4-plan.md";
+    assertThat(api.sendUnsigned(HttpMethod.GET, document, null).status()).isEqualTo(401);
+    assertThat(api.ok(document).get("text").asString()).isEqualTo("# Work plan\n‹masked›");
+
     // .worktrees became a link to a folder elsewhere, as a branch that tracks one would make it.
     Path folder = repo.resolve(".worktrees");
     Path moved = Files.move(folder, base.resolve("worktrees-elsewhere"));
@@ -1804,6 +1813,7 @@ class RunsApiIT {
     try {
       assertThat(api.expect(409, HttpMethod.GET, route, null).get("detail").asString())
           .contains("no longer a folder in");
+      api.expect(409, HttpMethod.GET, document, null);
     } finally {
       Files.delete(folder);
       Files.move(moved, folder);
