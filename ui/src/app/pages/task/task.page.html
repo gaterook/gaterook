@@ -1,70 +1,84 @@
 @let r = run();
 @let k = keyText();
 @let multiRepo = (r?.repositories?.length ?? 0) > 1;
-<header class="gw-page-header">
-  <nav class="gw-breadcrumb gw-page-header__breadcrumb" aria-label="Breadcrumb">
-    <ol>
-      <li><a routerLink="/tasks">Tasks</a></li>
-      <li><svg lucideIcon="chevron-right" class="gw-icon"></svg><span aria-current="page" class="gw-mono">{{ k }}</span></li>
-    </ol>
-  </nav>
-  <div class="gw-page-header__row">
-    <div class="gw-page-header__heading">
-      <h1 class="gw-page-header__title">{{ title() }}</h1>
-      <div class="gw-page-header__meta">
-        <span class="gw-mono">{{ k }}</span>
-        @if (status(); as s) {
-          <span [class]="'gw-badge gw-badge--' + s.tone">{{ s.text }}</span>
-        }
-        @if (priority(); as p) {
-          <span class="gw-text-small">@if (p.mark; as m) {<svg [lucideIcon]="m.icon" [class]="'gw-icon gw-icon--sm ' + m.tone"></svg> }{{ p.text }}<span class="gw-sr-only"> priority</span></span>
-        }
-        @if (kind()) {
-          <span class="gw-text-small gw-fg-muted">{{ kind() }}</span>
-        }
-        @if (issueUrl(); as url) {
-          <a class="gw-link" [href]="url" (click)="openIssue($event, url)">{{ trackerKind() === 'github' ? 'Open on GitHub' : 'Open in Jira' }}<span class="gw-sr-only"> (opens in your browser)</span></a>
-        }
+<div class="gw-page__head" #head [attr.data-away]="away() ? '' : null">
+  <header class="gw-page-header">
+    <nav class="gw-breadcrumb gw-page-header__breadcrumb" aria-label="Breadcrumb">
+      <ol>
+        <li><a routerLink="/tasks">Tasks</a></li>
+        <li><svg lucideIcon="chevron-right" class="gw-icon"></svg><span aria-current="page" class="gw-mono">{{ k }}</span></li>
+      </ol>
+    </nav>
+    <div class="gw-page-header__row">
+      <div class="gw-page-header__heading">
+        <h1 class="gw-page-header__title">{{ title() }}</h1>
+        <div class="gw-page-header__meta">
+          <span class="gw-mono">{{ k }}</span>
+          @if (status(); as s) {
+            <span [class]="'gw-badge gw-badge--' + s.tone">{{ s.text }}</span>
+          }
+          @if (priority(); as p) {
+            <span class="gw-text-small">@if (p.mark; as m) {<svg [lucideIcon]="m.icon" [class]="'gw-icon gw-icon--sm ' + m.tone"></svg> }{{ p.text }}<span class="gw-sr-only"> priority</span></span>
+          }
+          @if (kind()) {
+            <span class="gw-text-small gw-fg-muted">{{ kind() }}</span>
+          }
+          @if (issueUrl(); as url) {
+            <a class="gw-link" [href]="url" (click)="openIssue($event, url)">{{ trackerKind() === 'github' ? 'Open on GitHub' : 'Open in Jira' }}<span class="gw-sr-only"> (opens in your browser)</span></a>
+          }
+        </div>
       </div>
-    </div>
-    @if (r && r.state !== 'changed') {
-      <div class="gw-page-header__actions">
-        @if (openIn(); as o) {
-          @if (phase() !== 'work') {
-            <button class="gw-btn" type="button" (click)="openWorktree(o.first)"><svg [lucideIcon]="appIcon(o.first.id)" class="gw-icon"></svg> Open in {{ o.first.name }}</button>
-          } @else {
-          <div class="gw-menu-host">
-            <div class="gw-btn-group" role="group" aria-label="Open the worktree">
+      @if (r && r.state !== 'changed') {
+        <div class="gw-page-header__actions">
+          @if (openIn(); as o) {
+            @if (phase() !== 'work') {
               <button class="gw-btn" type="button" (click)="openWorktree(o.first)"><svg [lucideIcon]="appIcon(o.first.id)" class="gw-icon"></svg> Open in {{ o.first.name }}</button>
-              <button class="gw-btn gw-btn--icon" type="button" aria-label="Open the worktree in another app" aria-haspopup="menu" [gwMenuTrigger]="openMenu"><svg lucideIcon="chevron-down" class="gw-icon gw-btn__chevron"></svg></button>
+            } @else {
+            <div class="gw-menu-host">
+              <div class="gw-btn-group" role="group" aria-label="Open the worktree">
+                <button class="gw-btn" type="button" (click)="openWorktree(o.first)"><svg [lucideIcon]="appIcon(o.first.id)" class="gw-icon"></svg> Open in {{ o.first.name }}</button>
+                <button class="gw-btn gw-btn--icon" type="button" aria-label="Open the worktree in another app" aria-haspopup="menu" [gwMenuTrigger]="openMenu"><svg lucideIcon="chevron-down" class="gw-icon gw-btn__chevron"></svg></button>
+              </div>
+              <div class="gw-menu gw-menu--right" gwMenu #openMenu="gwMenu" id="tk-open-menu" role="menu" aria-label="Open the worktree in" hidden>
+                @for (a of o.all; track a.id) {
+                  <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" (click)="openWorktree(a)"><svg [lucideIcon]="appIcon(a.id)" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">{{ a.name }}</span></button>
+                }
+              </div>
             </div>
-            <div class="gw-menu gw-menu--right" gwMenu #openMenu="gwMenu" id="tk-open-menu" role="menu" aria-label="Open the worktree in" hidden>
-              @for (a of o.all; track a.id) {
-                <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" (click)="openWorktree(a)"><svg [lucideIcon]="appIcon(a.id)" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">{{ a.name }}</span></button>
-              }
-            </div>
-          </div>
-          }
-        }
-        @switch (phase()) {
-          @case ('work') {
-            <button class="gw-btn" type="button" [attr.aria-disabled]="interruptWhy() || busy() ? 'true' : null" [attr.aria-describedby]="interruptWhy() ? 'tk-interrupt-why' : null" [attr.aria-busy]="busy() === 'interrupt' ? 'true' : null" (click)="interrupt()"><svg lucideIcon="circle-pause" class="gw-icon"></svg> Interrupt</button>
-            <button class="gw-btn" type="button" aria-haspopup="dialog" aria-controls="tk-stop" (click)="askStop($any($event.currentTarget))"><svg lucideIcon="circle-stop" class="gw-icon"></svg> Stop run</button>
-          }
-          @case ('ended') {
-            @if (resumable(r)) {
-              <button class="gw-btn" type="button" [attr.aria-disabled]="busy() ? 'true' : null" [attr.aria-busy]="busy() === 'resume' ? 'true' : null" (click)="resume()"><svg lucideIcon="play" class="gw-icon"></svg> Continue run</button>
             }
-            <button class="gw-btn gw-btn--danger-ghost" type="button" aria-haspopup="dialog" aria-controls="tk-discard" (click)="askDiscard($any($event.currentTarget))"><svg lucideIcon="trash-2" class="gw-icon"></svg> Discard run</button>
           }
-          @case ('review') {
-            <button class="gw-btn gw-btn--danger-ghost" type="button" aria-haspopup="dialog" aria-controls="tk-discard" (click)="askDiscard($any($event.currentTarget))"><svg lucideIcon="trash-2" class="gw-icon"></svg> Discard run</button>
+          @switch (phase()) {
+            @case ('work') {
+              <button class="gw-btn" type="button" [attr.aria-disabled]="interruptWhy() || busy() ? 'true' : null" [attr.aria-describedby]="interruptWhy() ? 'tk-interrupt-why' : null" [attr.aria-busy]="busy() === 'interrupt' ? 'true' : null" (click)="interrupt()"><svg lucideIcon="circle-pause" class="gw-icon"></svg> Interrupt</button>
+              <button class="gw-btn" type="button" aria-haspopup="dialog" aria-controls="tk-stop" (click)="askStop($any($event.currentTarget))"><svg lucideIcon="circle-stop" class="gw-icon"></svg> Stop run</button>
+            }
+            @case ('ended') {
+              @if (resumable(r)) {
+                <button class="gw-btn" type="button" [attr.aria-disabled]="busy() ? 'true' : null" [attr.aria-busy]="busy() === 'resume' ? 'true' : null" (click)="resume()"><svg lucideIcon="play" class="gw-icon"></svg> Continue run</button>
+              }
+              <button class="gw-btn gw-btn--danger-ghost" type="button" aria-haspopup="dialog" aria-controls="tk-discard" (click)="askDiscard($any($event.currentTarget))"><svg lucideIcon="trash-2" class="gw-icon"></svg> Discard run</button>
+            }
+            @case ('review') {
+              <button class="gw-btn gw-btn--danger-ghost" type="button" aria-haspopup="dialog" aria-controls="tk-discard" (click)="askDiscard($any($event.currentTarget))"><svg lucideIcon="trash-2" class="gw-icon"></svg> Discard run</button>
+            }
           }
-        }
-      </div>
-    }
-  </div>
-</header>
+        </div>
+      }
+    </div>
+  </header>
+  @if (phase() !== null) {
+    <ol class="gw-stepper" [attr.aria-label]="r ? 'Task ' + k : 'Task, not started'">
+      @for (s of steps(); track s.label) {
+        @let parts = s.text.split('{branch}');
+        <li class="gw-stepper__step" [attr.data-state]="s.state" [attr.aria-current]="s.state === 'current' || s.state === 'error' ? 'step' : null">
+          <span class="gw-stepper__marker" aria-hidden="true">@if (s.state === 'complete') {<svg lucideIcon="check" class="gw-icon gw-icon--sm"></svg>} @else {{{ $index + 1 }}}</span>
+          <span class="gw-stepper__label">{{ s.label }}@if (s.state === 'complete') {<span class="gw-sr-only">, completed</span>}</span>
+          <span class="gw-stepper__description">@if (s.branch) {{{ parts[0] }}<span class="gw-mono">{{ s.branch }}</span>{{ parts[1] }}} @else {{{ s.text }}}</span>
+        </li>
+      }
+    </ol>
+  }
+</div>
 
 @if (interruptWhy(); as why) {
   <p class="gw-sr-only" id="tk-interrupt-why">{{ why }}</p>
@@ -84,17 +98,6 @@
     <p class="gw-status gw-status--checking" role="status"><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span><span class="gw-status__label">Reading {{ k }}…</span></p>
   }
 } @else {
-  <ol class="gw-stepper" [attr.aria-label]="r ? 'Task ' + k : 'Task, not started'">
-    @for (s of steps(); track s.label) {
-      @let parts = s.text.split('{branch}');
-      <li class="gw-stepper__step" [attr.data-state]="s.state" [attr.aria-current]="s.state === 'current' || s.state === 'error' ? 'step' : null">
-        <span class="gw-stepper__marker" aria-hidden="true">@if (s.state === 'complete') {<svg lucideIcon="check" class="gw-icon gw-icon--sm"></svg>} @else {{{ $index + 1 }}}</span>
-        <span class="gw-stepper__label">{{ s.label }}@if (s.state === 'complete') {<span class="gw-sr-only">, completed</span>}</span>
-        <span class="gw-stepper__description">@if (s.branch) {{{ parts[0] }}<span class="gw-mono">{{ s.branch }}</span>{{ parts[1] }}} @else {{{ s.text }}}</span>
-      </li>
-    }
-  </ol>
-
   <div class="gw-split gw-split--sticky">
     <div class="gw-split__detail">
       @if (!r) {
@@ -120,7 +123,7 @@
         @switch (phase()) {
           @case ('work') {
             <ng-container [ngTemplateOutlet]="chat" />
-            <form gwRunComposer [run]="r" [agent]="agentName()" [question]="question()" [confirmBypass]="confirmBypass" (sent)="pull()"></form>
+            <form gwRunComposer [run]="r" [agent]="agentName()" [question]="question()" [confirmBypass]="confirmBypass" (sent)="sent()"></form>
           }
           @case ('review') {
             <section class="gw-card" id="tk-review" aria-labelledby="tk-review-t">

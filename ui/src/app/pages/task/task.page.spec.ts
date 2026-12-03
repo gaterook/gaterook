@@ -157,7 +157,10 @@ afterEach(() => (document.body.innerHTML = ''));
 
 async function open(url = '/tasks/task?connection=tc_1&key=PAY-311') {
   const harness = await RouterTestingHarness.create();
-  document.body.appendChild(harness.fixture.nativeElement);
+  // As in the shell: the page scrolls in main.
+  const main = document.body.appendChild(document.createElement('main'));
+  main.className = 'gw-shell__main';
+  main.appendChild(harness.fixture.nativeElement);
   const settle = async () => {
     for (let i = 0; i < 8; i++) {
       await new Promise((r) => setTimeout(r));
@@ -415,6 +418,136 @@ describe('Task: the agent at work', () => {
     });
     const { steps } = await open('/tasks/task?connection=tc_1&key=SUP-1182#tk-waiting');
     expect(steps()[1]).toEqual(['current', 'Claude Code waits for your approval']);
+    expect(document.activeElement?.id).toBe('tk-waiting');
+  });
+});
+
+describe('Task: scrolling', () => {
+  /** Says that what a ResizeObserver of the page watches changed size. */
+  let resize: (target: Element) => void;
+  beforeEach(() => {
+    const observed = new Map<Element, () => void>();
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(private readonly changed: ResizeObserverCallback) {}
+        observe(target: Element) {
+          observed.set(target, () => this.changed([], this as unknown as ResizeObserver));
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    resize = (target) => observed.get(target)!();
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  /** Main's layout, which jsdom doesn't have: 800px of window over `content.height`. Returns a scroll by the person. */
+  function layout(main: HTMLElement, content: { height: number }) {
+    let top = 0;
+    Object.defineProperties(main, {
+      clientHeight: { configurable: true, get: () => 800 },
+      scrollHeight: { configurable: true, get: () => content.height },
+      scrollTop: {
+        configurable: true,
+        get: () => top,
+        set: (y: number) => (top = Math.max(0, Math.min(y, content.height - 800))),
+      },
+    });
+    return (y: number) => {
+      main.scrollTop = y;
+      main.dispatchEvent(new Event('scroll'));
+    };
+  }
+
+  it('opens a run at work at the end of its conversation and stays there as it grows, until you scroll up', async () => {
+    const { el, settle, click } = await open();
+    const main = el.closest('main')!;
+    const content = { height: 2000 };
+    const scroll = layout(main, content);
+    resize(el);
+    expect(main.scrollTop).toBe(1200);
+
+    scroll(400);
+    content.height = 2600;
+    resize(el);
+    expect(main.scrollTop).toBe(400);
+
+    scroll(1800);
+    content.height = 3000;
+    resize(el);
+    expect(main.scrollTop).toBe(2200);
+
+    // Sending from the box takes the page back to the end, and it follows again.
+    scroll(100);
+    const box = el.querySelector<HTMLTextAreaElement>('.gw-composer__input')!;
+    box.value = '3 times';
+    box.dispatchEvent(new Event('input'));
+    await settle();
+    await click(el.querySelector('form.gw-composer [type="submit"]'));
+    expect(api['answer']).toHaveBeenCalled();
+    expect(main.scrollTop).toBe(2200);
+    content.height = 3400;
+    resize(el);
+    expect(main.scrollTop).toBe(2600);
+  });
+
+  it('moves the header and the stepper away while the page scrolls down and back as soon as it scrolls up', async () => {
+    const { el, settle } = await open();
+    const head = el.querySelector<HTMLElement>(':scope > .gw-page__head')!;
+    expect(head.firstElementChild?.classList).toContain('gw-page-header');
+    expect(head.lastElementChild?.classList).toContain('gw-stepper');
+    const scroll = layout(el.closest('main')!, { height: 3000 });
+    Object.defineProperty(head, 'offsetHeight', { configurable: true, get: () => 200 });
+    resize(head);
+    await settle();
+    // The sticky sidebar stays under them while they show.
+    expect(el.style.getPropertyValue('--gw-page-head-size')).toBe('200px');
+
+    const away = async (y: number) => {
+      scroll(y);
+      await settle();
+      return head.hasAttribute('data-away');
+    };
+    expect(await away(150)).toBe(false); // they haven't scrolled by yet
+    expect(await away(600)).toBe(true);
+    expect(await away(598)).toBe(true); // 2px is no direction
+    expect(await away(500)).toBe(false);
+    expect(await away(900)).toBe(true);
+    expect(await away(0)).toBe(false);
+  });
+
+  it('leaves a run in review where it is: nothing new arrives there', async () => {
+    api['runs'].mockResolvedValue([run({ key: 'ORD-482', state: 'idle' })]);
+    const { el } = await open('/tasks/task?connection=tc_1&key=ORD-482');
+    expect(el.querySelector('#tk-review')).not.toBeNull();
+    const main = el.closest('main')!;
+    const content = { height: 2000 };
+    const scroll = layout(main, content);
+    resize(el);
+    expect(main.scrollTop).toBe(0);
+    scroll(1200);
+    content.height = 2600; // the conversation opens at the end
+    resize(el);
+    expect(main.scrollTop).toBe(1200);
+  });
+
+  it('keeps the request that #tk-waiting names in view instead of going to the end', async () => {
+    api['runs'].mockResolvedValue([run({ key: 'SUP-1182', waiting: 'permission' })]);
+    api['runItems'].mockResolvedValue({
+      runId: 'run_1',
+      items: [
+        ...ITEMS.slice(0, 6),
+        item(8, 'permission', { kind: 'execute', state: 'waiting', command: 'curl https://billing.acme.example/health', options: [] }),
+      ],
+      seq: 9,
+      more: false,
+    });
+    const { el } = await open('/tasks/task?connection=tc_1&key=SUP-1182#tk-waiting');
+    const main = el.closest('main')!;
+    layout(main, { height: 2000 });
+    resize(el);
+    expect(main.scrollTop).toBe(0);
     expect(document.activeElement?.id).toBe('tk-waiting');
   });
 });
