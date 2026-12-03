@@ -16,6 +16,7 @@ function render(models = options, selected = '') {
   const fixture = TestBed.createComponent(GwModelPicker);
   const update = (name: string, value: unknown) => fixture.componentRef.setInput(name, value);
   update('controlId', 'model');
+  update('agent', 'acp');
   update('accountId', 'account-a');
   update('options', models);
   update('value', selected);
@@ -43,6 +44,69 @@ function render(models = options, selected = '') {
 
 describe('Account model picker', () => {
   afterEach(() => { document.body.replaceChildren(); });
+
+  it('offers the newest available Astra, Sol, Terra and Luna and keeps older picks searchable', () => {
+    const ids = ['gpt-8.9-sol', 'gpt-7-luna', 'gpt-8.10-sol', 'gpt-8-astra', 'gpt-8-terra', 'gpt-8-mini'];
+    const models = ids.map(id => ({ id, label: id, favorite: id === 'gpt-8.9-sol' }));
+    const { trigger, el, fixture, update, rows, others, click, type, key, field, picked } = render(models, ids[0]);
+    update('agent', 'codex');
+    update('recentIds', [ids[0]]);
+    fixture.detectChanges();
+
+    const expected = ['gpt-8-astra', 'gpt-8.10-sol', 'gpt-8-terra', 'gpt-7-luna'];
+    const shortcuts = () => [...el.querySelectorAll<HTMLElement>('[aria-label="Latest models"] button')];
+    expect(shortcuts().map(button => button.dataset['value'])).toEqual(expected);
+    expect(trigger.textContent).toContain(ids[0]);
+    click(trigger);
+    expect(rows()).toEqual(['', ...expected]);
+    click(others()!);
+    expect(rows()).toEqual(['', ...expected, ids[0], 'gpt-8-mini']);
+    expect(el.querySelector('[role="option"][aria-selected="true"]')?.textContent).toContain(ids[0]);
+    type('8.9');
+    key(field, 'Enter');
+    expect(picked).toHaveBeenCalledWith(ids[0]);
+
+    update('options', [{ id: 'gpt-9-sol', label: 'Sol 9' }]);
+    fixture.detectChanges();
+    expect(shortcuts().map(button => button.textContent?.trim())).toEqual(['Sol 9']);
+    click(shortcuts()[0]);
+    expect(picked).toHaveBeenLastCalledWith('gpt-9-sol');
+  });
+
+  it('ranks Claude aliases by their displayed versions alongside pinned models', () => {
+    const { trigger, fixture, update, rows, others, click } = render([
+      { id: 'haiku', label: 'Haiku 7' },
+      { id: 'claude-opus-6-9-20261001', label: 'Opus 6.9' },
+      { id: 'sonnet', label: 'Sonnet 6.9', favorite: true },
+      { id: 'fable', label: 'Fable 7.1' },
+      { id: 'opus', label: 'Opus 6.10' },
+      { id: 'claude-sonnet-6-10', label: 'Sonnet 6.10' },
+      { id: 'unrelated', label: 'Alternative', favorite: true },
+    ]);
+    update('agent', 'claude-code');
+    fixture.detectChanges();
+    click(trigger);
+    expect(rows()).toEqual(['', 'fable', 'opus', 'claude-sonnet-6-10', 'haiku']);
+    click(others()!);
+    expect(rows().slice(5)).toEqual(['claude-opus-6-9-20261001', 'sonnet', 'unrelated']);
+  });
+
+  it('offers one Cursor variant per family and uses preferences within the newest version', () => {
+    const { trigger, fixture, update, rows, others, click } = render([
+      { id: 'auto', label: 'Auto', favorite: true },
+      { id: 'composer-2', label: 'Composer 2', favorite: true },
+      { id: 'claude-4.6-sonnet-high', label: 'Claude 4.6 Sonnet' },
+      { id: 'composer-3', label: 'Composer 3' },
+      { id: 'claude-sonnet-5-5-medium', label: 'Claude Sonnet 5.5' },
+      { id: 'claude-sonnet-5-5-high', label: 'Claude Sonnet 5.5 High', favorite: true },
+    ]);
+    update('agent', 'cursor');
+    fixture.detectChanges();
+    click(trigger);
+    expect(rows()).toEqual(['', 'composer-3', 'claude-sonnet-5-5-high']);
+    click(others()!);
+    expect(rows().slice(3)).toEqual(['auto', 'composer-2', 'claude-4.6-sonnet-high', 'claude-sonnet-5-5-medium']);
+  });
 
   it('shows favorites, Default and the current selection first, and reveals other models on demand', () => {
     const { trigger, el, field, rows, others, click, picked } = render(options, 'run-large');

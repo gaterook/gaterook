@@ -25,8 +25,8 @@
     @if (loading() || note()) {
       <p class="gw-menu__note" role="status">{{ loading() ? 'Loading models…' : note() }}</p>
     }
-    @if (compact() && !query().trim()) {
-      <ng-container [ngTemplateOutlet]="recent" />
+    @if (compact() && latest() === null && !query().trim()) {
+      <ng-container [ngTemplateOutlet]="shortcutButtons" />
     }
     <div class="model-list" role="listbox" aria-label="Models" [id]="controlId() + '-options'">
       @for (option of visible(); track option.id; let i = $index) {
@@ -51,14 +51,14 @@
   </div>
 </div>
 @if (!compact()) {
-  <ng-container [ngTemplateOutlet]="recent" />
+  <ng-container [ngTemplateOutlet]="shortcutButtons" />
 }
 
-<ng-template #recent>
-  @if (recentChoices().length) {
-    <div class="recent-models" role="group" aria-label="Recently used models">
-      <span class="gw-text-caption gw-fg-muted" aria-hidden="true">Recent</span>
-      @for (option of recentChoices(); track option.id) {
+<ng-template #shortcutButtons>
+  @if (shortcuts().length) {
+    <div class="model-shortcuts" role="group" [attr.aria-label]="latest() === null ? 'Recently used models' : 'Latest models'">
+      <span class="gw-text-caption gw-fg-muted" aria-hidden="true">{{ latest() === null ? 'Recent' : 'Latest' }}</span>
+      @for (option of shortcuts(); track option.id) {
         <button type="button" class="gw-btn gw-btn--sm" [attr.data-value]="option.id" [title]="option.label"
           [attr.aria-pressed]="option.id === value()" (click)="choose(option.id)">
           <span class="gw-truncate">{{ option.label }}</span>

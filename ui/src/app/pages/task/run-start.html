@@ -23,7 +23,7 @@
   <div class="gw-grid gw-grid--2">
     <div class="gw-field">
       <label class="gw-field__label" for="tk-model">Model</label>
-      <gw-model-picker controlId="tk-model" describedBy="tk-model-hint" [accountId]="p.accountId"
+      <gw-model-picker controlId="tk-model" describedBy="tk-model-hint" [agent]="p.agent" [accountId]="p.accountId"
         [options]="catalog.options()" [recentIds]="catalog.recentIds()" [value]="model()"
         [loading]="catalog.loading()" (picked)="modelChoice.set($event)" />
       <p class="gw-field__hint" id="tk-model-hint" role="status">{{ catalog.loading() ? 'Loading models for this account…' : catalog.message() || 'Models offered by the agent for this account.' }}</p>

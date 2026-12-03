@@ -35,7 +35,7 @@
   </div>
 </div>
 <div class="gw-composer__options" role="group" [attr.aria-label]="'How ' + agent() + ' goes on'">
-  <gw-model-picker controlId="tk-reply-model" [compact]="true" [accountId]="run().accountId"
+  <gw-model-picker controlId="tk-reply-model" [compact]="true" [agent]="run().agent" [accountId]="run().accountId"
     [options]="catalog.options()" [recentIds]="recentModelIds()" [value]="model()" [loading]="catalog.loading()"
     [note]="catalog.message() || 'For the next message'" (picked)="change('model', $event)" />
   <div class="gw-menu-host">

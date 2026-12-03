@@ -7,6 +7,7 @@ import type { AgentModelOption } from '../../core/api/development.api';
 import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../../kit/menu';
 import { MenuService } from '../../kit/menu.service';
+import { latestModels } from './latest-models';
 
 const DEFAULT_MODEL: AgentModelOption = { id: '', label: 'Default' };
 const UNRANKED_PREVIEW_SIZE = 3;
@@ -25,12 +26,13 @@ const UNRANKED_PREVIEW_SIZE = 3;
     .gw-select + .gw-menu { width: 100%; }
     .gw-select + .gw-menu[popover] { position-anchor: --model-control; width: anchor-size(width, 320px); }
     .gw-search, .gw-menu__note, .other-models { flex: none; }
-    .recent-models { display: flex; flex-wrap: wrap; align-items: center; gap: var(--gw-space-1); padding-block-start: var(--gw-space-1); }
+    .model-shortcuts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--gw-space-1); padding-block-start: var(--gw-space-1); }
     .model-list { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
   `],
 })
 export class GwModelPicker implements OnDestroy {
   readonly controlId = input.required<string>();
+  readonly agent = input.required<string>();
   readonly accountId = input.required<string>();
   readonly options = input.required<readonly AgentModelOption[]>();
   readonly value = input.required<string>();
@@ -51,7 +53,10 @@ export class GwModelPicker implements OnDestroy {
     this.options().find(option => option.id === this.value())?.label || this.value() || DEFAULT_MODEL.label,
   );
 
-  protected readonly recentChoices = computed(() => {
+  protected readonly latest = computed(() => latestModels(this.agent(), this.options()));
+  protected readonly shortcuts = computed(() => {
+    const latest = this.latest();
+    if (latest !== null) return latest;
     const options = new Map(this.options().map(option => [option.id, option]));
     options.set(DEFAULT_MODEL.id, DEFAULT_MODEL);
     return [...new Set(this.recentIds())].map(id => options.get(id))
@@ -60,6 +65,11 @@ export class GwModelPicker implements OnDestroy {
 
   protected readonly groups = computed(() => {
     const options = this.options();
+    const latest = this.latest();
+    if (latest !== null) {
+      const ids = new Set(latest.map(model => model.id));
+      return { primary: [DEFAULT_MODEL, ...latest], others: options.filter(model => !ids.has(model.id)) };
+    }
     const ranked = options.some(option => typeof option.favorite === 'boolean');
     const primary = [DEFAULT_MODEL];
     const others: AgentModelOption[] = [];
@@ -87,7 +97,7 @@ export class GwModelPicker implements OnDestroy {
     afterRenderEffect(() => {
       if (!this.popup()?.open) return;
       this.visible();
-      this.recentChoices();
+      this.shortcuts();
       this.note();
       this.loading();
       this.menus.place();

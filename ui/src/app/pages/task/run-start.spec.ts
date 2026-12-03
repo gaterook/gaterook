@@ -283,29 +283,36 @@ describe('Start review', () => {
     expect(el.querySelector('#tk-model-hint')?.textContent).toContain('did not offer any models');
   });
 
-  it('starts with the last available model and preserves a manual quick pick when its preview refreshes', async () => {
+  it('starts with the last used model and keeps a newer family shortcut after the preview refreshes', async () => {
     api.accountModels.mockResolvedValue({
-      models: [{ id: 'recent', label: 'Recent model' }, { id: 'other', label: 'Other model' }],
-      recentModelIds: ['retired', 'recent', 'other'], message: null,
+      models: [
+        { id: 'claude-sonnet-4-6', label: 'Sonnet 4.6', favorite: true },
+        { id: 'claude-sonnet-4-10', label: 'Sonnet 4.10' },
+      ],
+      recentModelIds: ['retired', 'claude-sonnet-4-6'], message: null,
     });
     const { el, text, fixture, submit, host } = await render();
     const account = el.querySelector('input[name="tk-agent"]')!.closest('fieldset')!;
     expect(account.nextElementSibling?.querySelector('#tk-model')).toBeTruthy();
-    expect(text('#tk-model')).toBe('Recent model');
+    expect(text('#tk-model')).toBe('Sonnet 4.6');
     await submit();
-    expect(api.startRun.mock.lastCall?.[0].model).toBe('recent');
+    expect(api.startRun.mock.lastCall?.[0].model).toBe('claude-sonnet-4-6');
 
-    const shortcuts = el.querySelector('[aria-label="Recently used models"]')!;
-    shortcuts.querySelector<HTMLButtonElement>('[data-value="other"]')!.click();
+    const shortcuts = el.querySelector('[aria-label="Latest models"]')!;
+    expect(shortcuts.querySelectorAll('button')).toHaveLength(1);
+    shortcuts.querySelector<HTMLButtonElement>('[data-value="claude-sonnet-4-10"]')!.click();
     host.preview.set(preview({ previewId: 'pv_updated' }));
     await fixture.whenStable();
     await submit();
-    expect(api.startRun.mock.lastCall?.[0].model).toBe('other');
+    expect(api.startRun.mock.lastCall?.[0].model).toBe('claude-sonnet-4-10');
 
-    api.accountModels.mockResolvedValue({ models: [{ id: 'other', label: 'Other model' }], recentModelIds: ['', 'other'] });
-    host.preview.set(preview({ accountId: 'ac_cc_2' }));
+    api.accountModels.mockResolvedValue({
+      models: [{ id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol' }], recentModelIds: ['', 'gpt-6.2-sol'],
+    });
+    host.preview.set(preview({ agent: 'codex', accountId: 'ac_cx_1' }));
     await fixture.whenStable();
     expect(text('#tk-model')).toBe('Default');
+    expect(text('[aria-label="Latest models"] button')).toBe('GPT-6.2 Sol');
   });
 
   it('shows loading in the picker and ignores a late catalog from the previous account', async () => {
@@ -313,7 +320,7 @@ describe('Start review', () => {
     let finishPrevious!: (models: AgentModelList) => void;
     const previous = new Promise<AgentModelList>(resolve => { finishPrevious = resolve; });
     api.accountModels.mockReturnValueOnce(previous).mockResolvedValueOnce({
-      models: [{ id: 'third', label: 'Third account model' }], recentModelIds: ['third'], message: null,
+      models: [{ id: 'opus', label: 'Third account Opus' }], recentModelIds: ['opus'], message: null,
     });
     host.preview.set(preview({ accountId: 'ac_cc_2', model: 'remembered' }));
     TestBed.tick();
@@ -326,12 +333,12 @@ describe('Start review', () => {
     expect(el.querySelector('#tk-model-menu [data-value="sonnet"]')).toBeNull();
     host.preview.set(preview({ accountId: 'ac_cc_3' }));
     TestBed.tick();
-    finishPrevious({ models: [{ id: 'late', label: 'Late account model' }], recentModelIds: ['late'], message: null });
+    finishPrevious({ models: [{ id: 'haiku', label: 'Late account Haiku' }], recentModelIds: ['haiku'], message: null });
     await fixture.whenStable();
     expect(trigger.querySelector('.gw-spinner')).toBeNull();
-    expect(trigger.textContent).toContain('Third account model');
-    expect(el.querySelector('#tk-model-menu [data-value="third"]')).not.toBeNull();
-    expect(el.querySelector('#tk-model-menu [data-value="late"]')).toBeNull();
+    expect(trigger.textContent).toContain('Third account Opus');
+    expect(el.querySelector('#tk-model-menu [data-value="opus"]')).not.toBeNull();
+    expect(el.querySelector('#tk-model-menu [data-value="haiku"]')).toBeNull();
   });
 
   it('can start with an explicit Default before a remembered model finishes loading', async () => {

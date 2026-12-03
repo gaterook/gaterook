@@ -22,7 +22,7 @@ import { run } from './task.fixtures';
   ></form>`,
 })
 class Host {
-  readonly run = run();
+  run = run();
   readonly review = signal(false);
   readonly question = signal<string | null>(null);
   readonly confirm = vi.fn().mockResolvedValue(true);
@@ -201,6 +201,7 @@ describe('Message box', () => {
       await click(el.querySelector(`#${menu} [data-value="${value}"]`));
     };
     await click(el.querySelector('#tk-reply-model'));
+    await click(el.querySelector('#tk-reply-model-menu .other-models'));
     await click(el.querySelector('#tk-reply-model-menu [data-value="account-model"]'));
     expect(api['configureRun']).toHaveBeenLastCalledWith('run_1', { model: 'account-model' });
     expect(el.querySelector('#tk-reply-model')!.textContent).toContain('My model');
@@ -226,12 +227,35 @@ describe('Message box', () => {
     ).toBe('Max');
   });
 
-  it('keeps the active run model and only promotes a shortcut after the agent accepts it', async () => {
+  it('offers the latest family model while a run uses an older one and restores the selection on refusal', async () => {
+    api['accountModels'].mockResolvedValue({
+      models: [
+        { id: 'claude-opus-4-6', label: 'Opus 4.6', favorite: true },
+        { id: 'claude-opus-4-9', label: 'Opus 4.9' },
+      ],
+      recentModelIds: ['claude-opus-4-6'], message: null,
+    });
+    const { el, click } = await render(h => { h.run = run({ model: 'claude-opus-4-6' }); });
+    const trigger = el.querySelector<HTMLButtonElement>('#tk-reply-model')!;
+    const latest = () => el.querySelector('#tk-reply-model-menu [role="option"][data-value="claude-opus-4-9"]');
+    expect(trigger.textContent).toContain('Opus 4.6');
+    await click(trigger);
+    expect(el.querySelector('#tk-reply-model-menu [data-value="claude-opus-4-6"]')).toBeNull();
+    api['configureRun'].mockRejectedValueOnce(new Error('Model unavailable'));
+    await click(latest());
+    expect(trigger.textContent).toContain('Opus 4.6');
+    await click(trigger);
+    await click(latest());
+    expect(api['configureRun']).toHaveBeenLastCalledWith('run_1', { model: 'claude-opus-4-9' });
+    expect(trigger.textContent).toContain('Opus 4.9');
+  });
+
+  it('keeps the active ACP run model and only promotes a recent shortcut after the agent accepts it', async () => {
     api['accountModels'].mockResolvedValue({
       models: [{ id: 'opus', label: 'Opus' }, { id: 'fast', label: 'Fast' }, { id: 'small', label: 'Small' }],
       recentModelIds: ['fast', 'small', 'opus'], message: null,
     });
-    const { el, click } = await render();
+    const { el, click } = await render(h => { h.run = run({ agent: 'copilot' }); });
     const trigger = el.querySelector<HTMLButtonElement>('#tk-reply-model')!;
     const shortcuts = () => [...el.querySelectorAll<HTMLButtonElement>('[aria-label="Recently used models"] button')];
     expect(trigger.textContent).toContain('Opus');
