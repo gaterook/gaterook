@@ -22,7 +22,8 @@ import { GwClientMark } from '../../kit/elements/shared/client-mark';
 import { GwIcon } from '../../kit/icons';
 import { ToastService } from '../../kit/toast.service';
 import { problem } from '../tasks/trackers.data';
-import { EFFORTS, MODES, StartChoice, modelLabel, modelsOf, trackerName } from './task.data';
+import { accountModels } from './account-models';
+import { EFFORTS, MODES, StartChoice, trackerName } from './task.data';
 
 /** Where a run's worktree goes: `.worktrees` in the folder, named as the branch without GateRook's prefix. */
 export function worktreeOf(folder: string, branch: string): string {
@@ -69,6 +70,8 @@ export class GwRunStart {
   readonly host = input('');
   /** A new preview is being read (another account chosen). */
   readonly reading = input(false);
+  readonly previewFailed = input(false);
+  readonly chooseFolder = output<string | undefined>();
   /** Asks the person before Bypass permissions; true once they confirmed. Without it nothing is bypassed. */
   readonly confirmBypass = input<() => Promise<boolean>>(() => Promise.resolve(false));
   /** Another account was chosen: the page asks for its preview. */
@@ -79,20 +82,16 @@ export class GwRunStart {
 
   protected readonly modes = MODES;
   protected readonly efforts = EFFORTS;
-  protected readonly modelLabel = modelLabel;
 
+  protected readonly folderChoice = linkedSignal(() => this.preview().folderId);
   protected readonly chosen = computed(() => `${this.preview().agent}:${this.preview().accountId}`);
-  protected readonly models = computed(() => modelsOf(this.preview().agent, this.preview().model));
-  protected readonly model = linkedSignal(() => this.preview().model ?? '');
-  protected readonly effort = linkedSignal(() => this.preview().effort ?? '');
-  protected readonly mode = linkedSignal<RunMode>(() => this.preview().mode);
-  protected readonly endpoints = linkedSignal<ReadonlySet<string>>(
-    () => new Set(this.preview().endpoints.map((e) => e.slug)),
-  );
-  /** The issue's pictures the agent gets: all of them until some are left out. */
-  protected readonly images = linkedSignal<ReadonlySet<string>>(
-    () => new Set(this.preview().images.map((i) => i.id)),
-  );
+  protected readonly allFolders = computed(() => this.preview().folders.length > 1 && !this.preview().folderId);
+  protected readonly catalog = accountModels(() => this.preview().accountId);
+  protected readonly model = this.reviewChoice(p => p.model ?? '');
+  protected readonly effort = this.reviewChoice(p => p.effort ?? '');
+  protected readonly mode = this.reviewChoice(p => p.mode);
+  protected readonly endpoints = this.reviewChoice<ReadonlySet<string>>(p => new Set(p.endpoints.map(e => e.slug)));
+  protected readonly images = this.reviewChoice<ReadonlySet<string>>(p => new Set(p.images.map(i => i.id)));
   /** The first message as the person edited it; null while it is the suggested one. */
   protected readonly edited = signal<string | null>(null);
   protected readonly message = computed(() => this.edited() ?? this.preview().message);
@@ -101,14 +100,34 @@ export class GwRunStart {
     () =>
       this.starting() ||
       this.reading() ||
+      this.previewFailed() ||
+      this.folderChoice() !== this.preview().folderId ||
       this.preview().problems.length > 0 ||
       !this.message().trim(),
   );
   protected readonly tracker = computed(() => trackerName(this.preview().trackerKind));
   protected readonly worktree = computed(() => {
     const p = this.preview();
-    return p.folderDisplay ? worktreeOf(p.folderDisplay, p.branch) : null;
+    return p.folderDisplay && !this.allFolders() ? worktreeOf(p.folderDisplay, p.branch) : null;
   });
+
+  /** A folder change or a retry must preserve what the person selected or excluded for this run. */
+  private reviewChoice<T>(initial: (preview: RunPreview) => T) {
+    return linkedSignal<RunPreview, T>({
+      source: this.preview,
+      computation: (next, previous) => {
+        const last = previous?.source;
+        return last && last.connectionId === next.connectionId && last.key === next.key
+          && last.agent === next.agent && last.accountId === next.accountId
+          ? previous.value : initial(next);
+      },
+    });
+  }
+
+  protected pickFolder(id: string): void {
+    this.folderChoice.set(id || null);
+    this.chooseFolder.emit(id || undefined);
+  }
 
   protected pick(c: StartChoice): void {
     if (`${c.agent}:${c.accountId}` !== this.chosen()) this.choose.emit(c);
@@ -141,7 +160,7 @@ export class GwRunStart {
         previewId: p.previewId,
         ...(this.edited() !== null ? { message: this.message() } : {}),
         mode: this.mode(),
-        ...(this.model() ? { model: this.model() } : {}),
+        ...(this.catalog.options().some(option => option.id === this.model()) ? { model: this.model() } : {}),
         ...(this.effort() ? { effort: this.effort() } : {}),
         // In the preview's order: the core takes the slugs as they come.
         endpoints: p.endpoints.map((x) => x.slug).filter((s) => this.endpoints().has(s)),

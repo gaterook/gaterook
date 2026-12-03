@@ -1964,13 +1964,13 @@
         @if (shareStep() === 1) {
         <div class="gw-grid gw-grid--2">
             <div class="gw-field">
-              <gw-share-audience-select [id]="'tm-share-endpoint'" label="Local endpoint" placeholder="Find an endpoint" icon="waypoints" [autofocus]="true"
+              <gw-search-select [id]="'tm-share-endpoint'" label="Local endpoint" placeholder="Find an endpoint" icon="waypoints" [autofocus]="true"
                 [options]="shareEndpointOptions()" [selected]="[shareEndpoint()]" (selectedChange)="pickEndpoint($event[0])" (unresolvedChange)="unresolvedEndpoint.set($event)"
                 [invalid]="!!(tried && errors.endpoint)" [describedBy]="tried && errors.endpoint ? 'tm-share-endpoint-err' : ''" />
               @if (tried && errors.endpoint) {<p class="gw-field__error" id="tm-share-endpoint-err" role="alert">{{ errors.endpoint }}</p>}
             </div>
             <div class="gw-field">
-              <gw-share-audience-select [id]="'tm-share-org'" [label]="shareIn()?.kind === 'group' ? 'Company or group' : 'Company'" placeholder="Find a company or group" icon="building-2"
+              <gw-search-select [id]="'tm-share-org'" [label]="shareIn()?.kind === 'group' ? 'Company or group' : 'Company'" placeholder="Find a company or group" icon="building-2"
                 [options]="shareCompanyOptions()" [selected]="[shareOrg()]" (selectedChange)="pickShareOrg($event[0])" (unresolvedChange)="unresolvedCompany.set($event)"
                 [invalid]="!!(tried && errors.org)" [describedBy]="tried && errors.org ? 'tm-share-org-err' : ''" />
               @if (tried && errors.org) {<p class="gw-field__error" id="tm-share-org-err" role="alert">{{ errors.org }}</p>}
@@ -2000,10 +2000,10 @@
             </div>
           </fieldset>
           @if (audienceKind() === 'teams') {
-            <gw-share-audience-select [id]="'tm-share-teams'" label="Teams" placeholder="Search teams" [multiple]="true"
+            <gw-search-select [id]="'tm-share-teams'" label="Teams" placeholder="Search teams" [multiple]="true"
               [options]="audienceTeamOptions()" [(selected)]="audienceTeams" />
           } @else if (audienceKind() === 'people') {
-            <gw-share-audience-select [id]="'tm-share-people'" label="People" placeholder="Search names or email addresses" [multiple]="true"
+            <gw-search-select [id]="'tm-share-people'" label="People" placeholder="Search names or email addresses" [multiple]="true"
               [options]="audiencePersonOptions()" [(selected)]="audiencePeople" />
           }
           @if (audienceKind() === 'organization') {

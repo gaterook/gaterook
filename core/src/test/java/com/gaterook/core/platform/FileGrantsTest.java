@@ -25,7 +25,8 @@ class FileGrantsTest {
     for (FileGrants.Purpose purpose : new FileGrants.Purpose[] {FileGrants.Purpose.PROJECT_FOLDER,
         FileGrants.Purpose.AGENT_FOLDER}) {
       assertThat(purpose.directory()).isTrue();
-      assertThat(grants.take(grants.grant(folder, purpose), purpose)).isEqualTo(folder);
+      assertThat(grants.take(grants.grant(folder, purpose), purpose))
+          .isEqualTo(purpose == FileGrants.Purpose.PROJECT_FOLDER ? folder.toRealPath() : folder);
       assertThatThrownBy(() -> grants.grant(file, purpose)).isInstanceOf(IllegalArgumentException.class)
           .hasMessageContaining("not a folder");
       assertThatThrownBy(() -> grants.grant(dir.resolve("missing"), purpose))

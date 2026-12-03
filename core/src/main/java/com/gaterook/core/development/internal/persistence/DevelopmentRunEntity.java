@@ -77,6 +77,10 @@ public class DevelopmentRunEntity {
   @Column(name = "worktree", length = 1024)
   private String worktree;
 
+  /** Signed repository snapshots for a shared workspace. Single-repository runs use the original columns. */
+  @Column(name = "repositories", columnDefinition = "TEXT")
+  private String repositories;
+
   /** The agent's own conversation id, for a resume. */
   @Column(name = "session_id", length = 128)
   private String sessionId;
@@ -251,6 +255,14 @@ public class DevelopmentRunEntity {
 
   public void setWorktree(String worktree) {
     this.worktree = worktree;
+  }
+
+  public String getRepositories() {
+    return repositories;
+  }
+
+  public void setRepositories(String repositories) {
+    this.repositories = repositories;
   }
 
   public String getSessionId() {

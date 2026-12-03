@@ -439,6 +439,24 @@ describe('the plan and the diff', () => {
     ]);
     expect(filesOf(null)).toEqual([]);
   });
+
+  it('keeps same-name files in separate repositories when patch content resembles a section header', () => {
+    const header = 'diff --git a/README b/README\n--- a/README\n+++ b/README\n@@ -0,0 +1 @@\n';
+    const api = header + '+Repository 2-web 🐙\n';
+    const web = header + '+web only\n';
+    const first = 'Repository 1-api\n';
+    const second = 'Repository 2-web\n';
+    const diff = {
+      files: [{ path: '1-api/README' }, { path: '2-web/README' }, { path: '3-cut/README' }],
+      diff: first + api + second + web,
+      repositoryPatches: [
+        { prefix: '1-api', offset: first.length, length: api.length },
+        { prefix: '2-web', offset: first.length + api.length + second.length, length: web.length },
+        { prefix: '3-cut', offset: first.length + api.length + second.length + web.length, length: 0 },
+      ],
+    } as unknown as RunDiff;
+    expect(filesOf(diff).map((f) => f.patch)).toEqual([api, web, null]);
+  });
 });
 
 describe('the hand-off toast', () => {

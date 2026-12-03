@@ -1,6 +1,7 @@
 package com.gaterook.core.development;
 
 import com.gaterook.core.development.internal.DisplayPaths;
+import com.gaterook.core.development.internal.git.Worktrees;
 import com.gaterook.core.development.internal.tracker.IssueTracker;
 import com.gaterook.core.development.internal.tracker.Problems;
 import com.gaterook.core.development.internal.tracker.RunOptions;
@@ -18,7 +19,6 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
-import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -51,7 +51,14 @@ public class Trackers {
    * until the first save.
    */
   public record ScopeView(String key, String name, String folder, String baseBranch, String defaultAgent,
-      String defaultAccountId, Long version, String folderDisplay) {}
+      String defaultAccountId, Long version, String folderDisplay, List<FolderView> folders) {}
+
+  public record FolderView(String id, String folder, String folderDisplay, String baseBranch) {}
+
+  /** Exactly one of a saved folder id in this scope and a new native picker grant. */
+  public record FolderChoice(String id, String folderToken, String baseBranch) {}
+
+  public record BranchList(List<String> branches, String defaultBranch) {}
 
   /** A picture as the renderer sends it: base64 of the file. */
   public record ImageInput(String mimeType, String data) {
@@ -166,25 +173,37 @@ public class Trackers {
     List<ScopeView> out = new ArrayList<>();
     for (TrackerScope scope : listed) {
       TrackerScopes.Settings s = set.get(scope.key());
-      out.add(s == null ? new ScopeView(scope.key(), scope.name(), null, null, null, null, null, null)
-          : new ScopeView(scope.key(), scope.name(), s.folder(), s.baseBranch(), s.defaultAgent(),
-              s.defaultAccountId(), s.version(), display(s.folder())));
+      out.add(scopeView(scope.key(), scope.name(), s));
     }
     return out;
   }
 
   /** @param folderToken a grant of the folder the person picked ({@code project-folder}); {@code null} keeps it */
   public ScopeView saveScope(String connectionId, String scope, String folderToken, String baseBranch,
-      String defaultAgent, String defaultAccountId, Long version) {
+      String defaultAgent, String defaultAccountId, Long version, List<FolderChoice> folders) {
     connections.open(connectionId);
     TrackerScopes.Settings s = scopes.save(connectionId, scope, folderToken, baseBranch, defaultAgent,
-        defaultAccountId, version);
-    return new ScopeView(s.scopeKey(), s.scopeKey(), s.folder(), s.baseBranch(), s.defaultAgent(),
-        s.defaultAccountId(), s.version(), display(s.folder()));
+        defaultAccountId, version, folders);
+    return scopeView(s.scopeKey(), s.scopeKey(), s);
   }
 
-  private String display(String folder) {
-    return folder == null ? null : DisplayPaths.display(Path.of(folder), userHome);
+  private ScopeView scopeView(String key, String name, TrackerScopes.Settings set) {
+    List<FolderView> folders = folderViews(set);
+    FolderView primary = folders.isEmpty() ? null : folders.getFirst();
+    return set == null ? new ScopeView(key, name, null, null, null, null, null, null, List.of())
+        : new ScopeView(key, name, primary == null ? null : primary.folder(), set.baseBranch(), set.defaultAgent(),
+            set.defaultAccountId(), set.version(), primary == null ? null : primary.folderDisplay(), folders);
+  }
+
+  List<FolderView> folderViews(TrackerScopes.Settings set) {
+    return set == null ? List.of() : set.folders().stream().map(f -> new FolderView(f.id(), f.path(),
+        DisplayPaths.display(Path.of(f.path()), userHome), f.baseBranch())).toList();
+  }
+
+  public BranchList branches(String connectionId, String scope, String id, String token) {
+    connections.open(connectionId);
+    Worktrees.Branches list = scopes.branches(connectionId, scope, id, token);
+    return new BranchList(list.branches(), list.defaultBranch());
   }
 
   /** The project or repository an issue of the connection lives in ({@code PAY} for {@code PAY-311}), or null. */
@@ -204,9 +223,9 @@ public class Trackers {
     UNASSIGNED
   }
 
-  /** {@link #issues(String, IssueList, String, String)} of {@link IssueList#MINE} or {@link IssueList#ALL}. */
+  /** {@link #issues(String, IssueList, String, String, IssueSort)} of {@link IssueList#MINE} or {@link IssueList#ALL}. */
   public IssuePage issues(String connectionId, boolean mine, String query, String cursor) {
-    return issues(connectionId, mine ? IssueList.MINE : IssueList.ALL, query, cursor);
+    return issues(connectionId, mine ? IssueList.MINE : IssueList.ALL, query, cursor, IssueSort.UPDATED);
   }
 
   /**
@@ -215,13 +234,13 @@ public class Trackers {
    * @param connectionId one connection, or {@code null} for every connection, merged by time of change (no cursor)
    * @param list         which issues ({@code query} is ignored for {@link IssueList#MINE})
    */
-  public IssuePage issues(String connectionId, IssueList list, String query, String cursor) {
+  public IssuePage issues(String connectionId, IssueList list, String query, String cursor, IssueSort sort) {
     String text = query == null ? "" : query.strip();
     if (text.length() > MAX_QUERY) {
       throw ProblemException.unprocessable("Search too long", "Search for at most 200 characters.", "/q");
     }
     if (connectionId != null && !connectionId.isBlank()) {
-      return call(connectionId, (tracker, link) -> page(tracker, link, list, text, blank(cursor)));
+      return call(connectionId, (tracker, link) -> page(tracker, link, list, text, blank(cursor), sort));
     }
     if (cursor != null && !cursor.isBlank()) {
       throw ProblemException.unprocessable("Choose a connection", "A list of every connection has no next page.",
@@ -231,22 +250,35 @@ public class Trackers {
     List<String> failed = new ArrayList<>();
     for (String id : connections.ids()) {
       try {
-        all.addAll(call(id, (tracker, link) -> page(tracker, link, list, text, null)).items());
+        all.addAll(call(id, (tracker, link) -> page(tracker, link, list, text, null, sort)).items());
       } catch (ProblemException e) {
         failed.add(connections.get(id).name());
       }
     }
-    all.sort(Comparator.comparing(Issue::updatedAt, Comparator.nullsLast(Comparator.reverseOrder())));
+    all.sort(sort.byDate());
     return new IssuePage(all, null, failed);
   }
 
   private static IssuePage page(IssueTracker tracker, com.gaterook.core.development.internal.tracker.Link link,
-      IssueList list, String text, String cursor) {
+      IssueList list, String text, String cursor, IssueSort sort) {
     return switch (list) {
-      case MINE -> tracker.myIssues(link, cursor);
-      case ALL -> tracker.search(link, text, cursor);
-      case UNASSIGNED -> tracker.unassigned(link, text, cursor);
+      case MINE -> tracker.myIssues(link, cursor, sort);
+      case ALL -> tracker.search(link, text, cursor, sort);
+      case UNASSIGNED -> tracker.unassigned(link, text, cursor, sort);
     };
+  }
+
+  public ConnectionView saveIssueFilter(String id, long version, String jql) {
+    String filter = jql == null ? null : jql.strip();
+    if (filter != null && (filter.isEmpty() || filter.length() > 2000
+        || filter.chars().anyMatch(c -> Character.isISOControl(c) && c != '\n' && c != '\r' && c != '\t'))) {
+      throw ProblemException.unprocessable("Invalid JQL", "Enter a query of up to 2,000 characters.", "/jql");
+    }
+    call(id, (tracker, link) -> {
+      tracker.validateIssueFilter(link, filter);
+      return null;
+    });
+    return connections.saveIssueFilter(id, version, filter);
   }
 
   public Issue issue(String connectionId, String key) {

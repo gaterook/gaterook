@@ -46,16 +46,22 @@ export class GwRunHandOff {
   readonly stale = output<void>();
 
   protected readonly github = computed(() => this.run().trackerKind === 'github');
-  /** GateRook opens the pull request (or the compare page for it); none when one is open already or none can be. */
-  protected readonly prStep = computed(() => {
-    const p = this.plan();
-    return (
-      !!p.repository &&
-      (p.pullRequestVia === 'connection' ||
-        p.pullRequestVia === 'cli' ||
-        p.pullRequestVia === 'page')
-    );
+  protected readonly multi = computed(() => (this.plan().repositories?.length ?? 0) > 1);
+  private readonly prRoutes = computed(() => {
+    const plan = this.plan();
+    const previous = this.run().handoff;
+    const targets = this.multi()
+      ? plan.repositories!.filter((repo) => repo.changed ||
+          (previous?.partial && previous.repositories?.some((result) => result.id === repo.id)))
+      : [plan];
+    return targets.filter((repo) => repo.repository).map((repo) => repo.pullRequestVia);
   });
+  protected readonly prStep = computed(() =>
+    this.prRoutes().some((route) => route === 'connection' || route === 'cli' || route === 'page'),
+  );
+  protected readonly canDraft = computed(() =>
+    this.prRoutes().some((route) => route === 'connection' || route === 'cli'),
+  );
   /** The moves to a status: leaving the issue as it is is the unchecked box. GitHub's issue closes with the pull request. */
   protected readonly moves = computed(() =>
     this.github() ? [] : this.plan().moves.filter((m) => m.id !== 'leave'),
@@ -71,8 +77,7 @@ export class GwRunHandOff {
   /** The comment links the pull request open already, or the one GateRook opens; the compare page opens none yet. */
   protected readonly commentLinks = computed(
     () =>
-      this.plan().pullRequestVia === 'open' ||
-      (this.prStep() && this.pullRequest() && this.plan().pullRequestVia !== 'page'),
+      this.prRoutes().includes('open') || (this.pullRequest() && this.canDraft()),
   );
   protected readonly draft = signal(false);
   protected readonly comment = linkedSignal(
@@ -96,14 +101,15 @@ export class GwRunHandOff {
     const plan = this.plan();
     const move = this.move() ? this.moves().find((m) => m.id === this.moveId()) : undefined;
     const pullRequest = this.prStep() && this.pullRequest();
-    const body = this.github() && pullRequest ? this.body() : null;
+    const editedBody = !this.multi() || this.body() !== plan.pullRequestBody;
+    const body = this.github() && pullRequest && editedBody ? this.body() : null;
     try {
       const done = await this.api.handOff(run.id, {
         headSha: plan.headSha,
         treeSha: plan.treeSha,
         commitMessage: this.commitMessage().trim(),
         pullRequest,
-        draft: pullRequest && this.draft(),
+        draft: pullRequest && this.canDraft() && this.draft(),
         ...(body !== null ? { pullRequestBody: body } : {}),
         ...(this.comment() && plan.summary?.trim() ? { comment: plan.summary } : {}),
         ...(move ? { moveId: move.id } : {}),
@@ -115,11 +121,11 @@ export class GwRunHandOff {
         ? ` GateRook masked ${done.masked} ${done.masked === 1 ? 'value' : 'values'} that looked like a card number, password or key.`
         : '';
       this.toasts.show({
-        tone: 'success',
-        title: `${run.key} handed off`,
+        tone: h.partial ? 'warning' : 'success',
+        title: h.partial ? `Hand-off of ${run.key} is incomplete` : `${run.key} handed off`,
         body: `${handOffText(run.key, h, move ? (move.status ?? move.label) : null, fixes)}${masked}`,
         // No pull request from GateRook: the person opens it on the compare page of the run's branch.
-        ...(!h.pullRequestUrl && h.compareUrl
+        ...(!this.multi() && !h.pullRequestUrl && h.compareUrl
           ? { actions: [{ label: 'Open the compare page', onClick: () => this.compare(run.id) }] }
           : {}),
       });
@@ -130,6 +136,7 @@ export class GwRunHandOff {
           body: h.warnings.join(' '),
         });
       this.handedOff.emit(done);
+      if (h.partial) this.stale.emit();
     } catch (err) {
       const p = problem(err, `${run.key} wasn’t handed off`);
       this.toasts.show({ tone: 'danger', title: p.title, body: p.detail });

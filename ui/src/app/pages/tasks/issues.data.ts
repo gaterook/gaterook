@@ -1,4 +1,4 @@
-import { Issue } from '../../core/api/development.api';
+import { Issue, IssueSprint } from '../../core/api/development.api';
 
 /** A status's badge tone, as the kit colours them. */
 export type IssueTone = 'neutral' | 'info' | 'success';
@@ -28,4 +28,57 @@ export function priorityMark(name: string): { readonly icon: string; readonly to
   if (/^(low|minor)$/.test(p)) return { icon: 'chevron-down', tone: 'gw-fg-info' };
   if (/^(lowest|trivial)$/.test(p)) return { icon: 'chevrons-down', tone: 'gw-fg-info' };
   return null;
+}
+
+const SPRINT_ORDER = { active: 0, future: 1, closed: 2 };
+
+function compareSprints(a: IssueSprint, b: IssueSprint): number {
+  const state = SPRINT_ORDER[a.state] - SPRINT_ORDER[b.state];
+  if (state) return state;
+  const closed = a.state === 'closed';
+  const first = closed ? a.endDate : a.startDate;
+  const second = closed ? b.endDate : b.startDate;
+  if (first && second) {
+    const date = Date.parse(first) - Date.parse(second);
+    if (date) return closed ? -date : date;
+  } else if (first || second) {
+    return first ? -1 : 1;
+  }
+  return a.name.localeCompare(b.name, undefined, { numeric: true }) || a.id.localeCompare(b.id);
+}
+
+interface SprintGroup<T> {
+  readonly id: string;
+  readonly sprint: IssueSprint | null;
+  readonly label: string;
+  readonly rows: T[];
+}
+
+/** An open issue carried out of a closed sprint belongs in the backlog until it joins another sprint. */
+export function groupIssues<T extends { issue: Issue }>(
+  rows: readonly T[], github: ReadonlySet<string>,
+): SprintGroup<T>[] {
+  const groups = new Map<string, SprintGroup<T>>();
+  for (const row of rows) {
+    const issue = row.issue;
+    const sprint = (issue.sprints ?? [])
+      .filter((s) => s.state !== 'closed' || issue.statusCategory === 'done')
+      .sort(compareSprints)[0] ?? null;
+    const githubIssue = github.has(issue.connectionId);
+    const id = sprint ? JSON.stringify([issue.connectionId, sprint.id]) : githubIssue ? 'github' : 'backlog';
+    let group = groups.get(id);
+    if (!group) {
+      group = { id, sprint, label: sprint?.name ?? (githubIssue ? 'GitHub issues' : 'Backlog'), rows: [] };
+      groups.set(id, group);
+    }
+    group.rows.push(row);
+  }
+  if (![...groups.values()].some((g) => g.sprint)) {
+    return [{ id: 'issues', sprint: null, label: '', rows: [...rows] }];
+  }
+  return [...groups.values()].sort((a, b) => {
+    if (a.sprint && b.sprint) return compareSprints(a.sprint, b.sprint);
+    if (a.sprint || b.sprint) return a.sprint ? -1 : 1;
+    return a.label.localeCompare(b.label);
+  });
 }

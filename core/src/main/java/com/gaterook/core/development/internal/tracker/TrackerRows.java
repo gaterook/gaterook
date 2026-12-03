@@ -92,6 +92,10 @@ public class TrackerRows {
     f.put("connectionId", row.getConnectionId());
     f.put("scopeKey", row.getScopeKey());
     f.put("folder", row.getFolder());
+    // A single-folder row retains the exact MAC input it had before additional folders were supported.
+    if (row.getAdditionalFolders() != null) {
+      f.put("additionalFolders", row.getAdditionalFolders());
+    }
     f.put("baseBranch", row.getBaseBranch());
     f.put("defaultAgent", row.getDefaultAgent());
     f.put("defaultAccountId", row.getDefaultAccountId());

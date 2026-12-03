@@ -100,11 +100,27 @@ export interface SignInFlow {
   readonly accountName?: string | null;
 }
 
+export interface ProjectFolder {
+  readonly id: string;
+  readonly folder: string;
+  readonly folderDisplay: string;
+  readonly baseBranch: string | null;
+}
+
+/** A saved folder of this project or the grant from a new desktop folder selection. */
+export type ProjectFolderRef = { readonly id: string } | { readonly folderToken: string };
+
+export interface ProjectBranches {
+  readonly branches: readonly string[];
+  readonly defaultBranch: string | null;
+}
+
 /** A Jira project or GitHub repository with what was set for it; `version` is null until the first save. */
 export interface TrackerScope {
   readonly key: string;
   readonly name: string;
-  /** The folder its runs start in; null: none chosen yet. Shown only as `folderDisplay`. */
+  readonly folders: readonly ProjectFolder[];
+  /** The first folder its runs start in; null: none chosen yet. Shown only as `folderDisplay`. */
   readonly folder: string | null;
   /** The folder shortened for display (`~/code/api`). */
   readonly folderDisplay?: string | null;
@@ -116,13 +132,23 @@ export interface TrackerScope {
 
 export interface SaveScope {
   readonly scope: string;
-  /** The grant of the folder picked in the desktop's dialog; absent keeps the folder. */
-  readonly folderToken?: string;
+  readonly folders: readonly (ProjectFolderRef & { readonly baseBranch: string | null })[];
+  /** The fallback branch for a GitHub repository matched by its remote. */
   readonly baseBranch: string | null;
   readonly defaultAgent: string | null;
   readonly defaultAccountId: string | null;
   readonly version: number | null;
 }
+
+export interface IssueSprint {
+  readonly id: string;
+  readonly name: string;
+  readonly state: 'active' | 'future' | 'closed';
+  readonly startDate: Iso | null;
+  readonly endDate: Iso | null;
+}
+
+export type IssueSort = 'filter' | 'updated' | 'newest' | 'oldest';
 
 /** An issue as a list shows it; `description` is the tracker's own text, filled only for one issue. */
 export interface Issue {
@@ -134,6 +160,8 @@ export interface Issue {
   readonly assignee: string | null;
   readonly url: string;
   readonly updatedAt: Iso | null;
+  readonly createdAt?: Iso | null;
+  readonly sprints?: readonly IssueSprint[];
   readonly description?: string | null;
   /** Jira's key prefix (`PAY`) or GitHub's repository (`acme/api`). */
   readonly projectKey?: string | null;
@@ -156,6 +184,7 @@ export interface IssueQuery {
   /** Empty: every connection, merged by time of change (no cursor then). */
   readonly connection?: string;
   readonly scope: 'mine' | 'all' | 'unassigned';
+  readonly sort?: IssueSort;
   readonly q?: string;
   readonly cursor?: string;
 }
@@ -242,6 +271,11 @@ export interface AgentAccount {
   readonly createdAt: Iso;
   readonly version: number;
   readonly verified: boolean;
+}
+
+export interface AgentModelList {
+  readonly models: readonly { readonly id: string; readonly label: string }[];
+  readonly message: string | null;
 }
 
 /** A coding agent of the core's catalog: `state` is ready, tooOld, missing or unknown; `methods`: install, update. */
@@ -340,6 +374,8 @@ export interface RunPreview {
   readonly scope: string | null;
   readonly folder: string | null;
   readonly folderDisplay: string | null;
+  readonly folders: readonly ProjectFolder[];
+  readonly folderId: string | null;
   readonly folderSource: 'scope' | 'remote' | null;
   readonly baseBranch: string | null;
   readonly branch: string;
@@ -402,6 +438,14 @@ export interface Run {
   /** The pull request a hand-off opened. */
   readonly prUrl: string | null;
   readonly handoff: HandOffDone | null;
+  readonly repositories?: readonly {
+    readonly id: string;
+    readonly folder: string;
+    readonly worktree: string;
+    readonly branch: string;
+    readonly baseBranch: string;
+    readonly baseSha: string;
+  }[];
   readonly seq: number;
   readonly createdAt: Iso;
   readonly updatedAt: Iso;
@@ -475,6 +519,8 @@ export interface RunDiff {
   readonly insertions: number;
   readonly deletions: number;
   readonly diff: string;
+  /** Worktree name and UTF-16 range of its masked patch in a multi-repository diff. */
+  readonly repositoryPatches?: readonly { prefix: string; offset: number; length: number }[];
   readonly truncated: boolean;
   readonly masked: number;
   readonly uncommitted: boolean;
@@ -519,6 +565,17 @@ export interface HandOffPlan {
   readonly comment: boolean;
   readonly worklog: boolean | null;
   readonly pullRequestBody: string;
+  readonly repositories?: readonly {
+    readonly id: string;
+    readonly folderDisplay: string;
+    readonly branch: string;
+    readonly baseBranch: string;
+    readonly repository: string | null;
+    readonly pullRequestVia: HandOffPlan['pullRequestVia'];
+    readonly pullRequestUrl: string | null;
+    readonly changed: boolean;
+    readonly pushDestinations?: readonly string[];
+  }[];
 }
 
 export interface HandOff {
@@ -549,6 +606,17 @@ export interface HandOffDone {
   readonly warnings: readonly string[];
   readonly at: Iso;
   readonly loggedSeconds: number | null;
+  readonly partial?: boolean;
+  readonly repositories?: readonly {
+    readonly id: string;
+    readonly folderDisplay: string;
+    readonly branch: string;
+    readonly commitSha: string | null;
+    readonly pullRequestUrl: string | null;
+    readonly compareUrl: string | null;
+    readonly via: string | null;
+    readonly pushed: boolean;
+  }[];
 }
 
 export interface HandedOff {
@@ -674,6 +742,14 @@ export class DevelopmentApi {
     return this.api.get(ApiClient.path`/api/development/connections/${id}/scopes`);
   }
 
+  scopeBranches(id: string, scope: string, folder: ProjectFolderRef): Promise<ProjectBranches> {
+    return this.api.post(ApiClient.path`/api/development/connections/${id}/scopes/branches`, { scope, ...folder });
+  }
+
+  saveIssueFilter(id: string, jql: string | null, version: number): Promise<TrackerConnection> {
+    return this.api.put(ApiClient.path`/api/development/connections/${id}/issue-filter`, { jql, version });
+  }
+
   saveScope(id: string, scope: SaveScope): Promise<TrackerScope> {
     return this.api.put(ApiClient.path`/api/development/connections/${id}/scopes`, scope);
   }
@@ -691,6 +767,7 @@ export class DevelopmentApi {
     return this.api.get('/api/development/issues', {
       connection: query.connection,
       scope: query.scope,
+      sort: query.sort,
       q: query.q,
       cursor: query.cursor,
     });
@@ -707,6 +784,10 @@ export class DevelopmentApi {
 
   createIssue(request: CreateIssue): Promise<CreatedIssue> {
     return this.api.post('/api/development/issues', request);
+  }
+
+  accountModels(accountId: string): Promise<AgentModelList> {
+    return this.api.get(ApiClient.path`/api/development/agents/accounts/${accountId}/models`);
   }
 
   agents(): Promise<DevelopmentAgent[]> {
@@ -775,12 +856,14 @@ export class DevelopmentApi {
     key: string,
     agent?: string,
     accountId?: string,
+    folderId?: string,
   ): Promise<RunPreview> {
     return this.api.post('/api/development/runs/preview', {
       connection,
       key,
       ...(agent ? { agent } : {}),
       ...(accountId ? { accountId } : {}),
+      ...(folderId ? { folderId } : {}),
     });
   }
 

@@ -1,5 +1,6 @@
 package com.gaterook.core.platform;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.SecureRandom;
@@ -97,6 +98,13 @@ public final class FileGrants {
       }
     } else if (!Files.isRegularFile(normalized)) {
       throw new IllegalArgumentException(normalized + " is not a file");
+    }
+    if (purpose == Purpose.PROJECT_FOLDER) {
+      try {
+        normalized = normalized.toRealPath();
+      } catch (IOException e) {
+        throw new IllegalArgumentException("The chosen project folder is no longer available.");
+      }
     }
     sweep();
     byte[] bytes = new byte[24];

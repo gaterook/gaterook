@@ -53,6 +53,20 @@ class PermissionBrokerTest {
     paths = new PathPolicy(worktree, List.of(attached));
   }
 
+  @Test
+  void aSharedWorkspaceProtectsEveryRepositoryAndDoesNotGrantItsContainerForEdits() throws Exception {
+    Path api = Files.createDirectory(worktree.resolve("server"));
+    Path web = Files.createDirectory(worktree.resolve("client"));
+    var shared = new PathPolicy(worktree, List.of(attached), List.of(api, web));
+    assertThat(shared.place("server/new-file")).isEqualTo(Place.WORKTREE);
+    assertThat(shared.place("client/src/component")).isEqualTo(Place.WORKTREE);
+    assertThat(shared.place("server/.git")).isEqualTo(Place.PROTECTED);
+    assertThat(shared.place("client/.github/workflows/build")).isEqualTo(Place.PROTECTED);
+    assertThat(shared.place("extra/settings")).isEqualTo(Place.READ_ONLY);
+    Files.createSymbolicLink(web.resolve("redirect"), outside);
+    assertThat(shared.place("client/redirect/secrets.env")).isEqualTo(Place.OUTSIDE);
+  }
+
   private static PermissionAsk ask(ToolKind kind, String... paths) {
     return new PermissionAsk("toolu_1", kind, "title", kind == ToolKind.EXECUTE ? "ls" : null, List.of(paths),
         OPTIONS);

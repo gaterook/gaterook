@@ -9,6 +9,7 @@ import com.gaterook.core.development.HandOffMove;
 import com.gaterook.core.development.Issue;
 import com.gaterook.core.development.IssueContext;
 import com.gaterook.core.development.IssuePage;
+import com.gaterook.core.development.IssueSort;
 import com.gaterook.core.development.TrackerScope;
 import java.time.Duration;
 import java.time.Instant;
@@ -58,10 +59,18 @@ public interface IssueTracker {
   Identity connect(Link link);
 
   /** The open issues assigned to the account, newest change first; {@code cursor} is a sealed one or {@code null}. */
-  IssuePage myIssues(Link link, String cursor);
+  default IssuePage myIssues(Link link, String cursor) {
+    return myIssues(link, cursor, IssueSort.UPDATED);
+  }
+
+  IssuePage myIssues(Link link, String cursor, IssueSort sort);
 
   /** Open issues matching {@code text} (may be blank). */
-  IssuePage search(Link link, String text, String cursor);
+  default IssuePage search(Link link, String text, String cursor) {
+    return search(link, text, cursor, IssueSort.UPDATED);
+  }
+
+  IssuePage search(Link link, String text, String cursor, IssueSort sort);
 
   /**
    * Open issues nobody is assigned to, among those {@link #search} would list, matching {@code text} (may be blank),
@@ -69,7 +78,15 @@ public interface IssueTracker {
    * says so.
    */
   default IssuePage unassigned(Link link, String text, String cursor) {
+    return unassigned(link, text, cursor, IssueSort.UPDATED);
+  }
+
+  default IssuePage unassigned(Link link, String text, String cursor, IssueSort sort) {
     throw new TrackerException(TrackerException.Kind.INVALID, label() + " can't list unassigned issues.");
+  }
+
+  default void validateIssueFilter(Link link, String filter) {
+    throw new TrackerException(TrackerException.Kind.INVALID, label() + " does not support JQL filters.");
   }
 
   Issue get(Link link, String key);

@@ -9,6 +9,7 @@ import com.gaterook.core.development.CreateResult;
 import com.gaterook.core.development.Issue;
 import com.gaterook.core.development.IssueContext;
 import com.gaterook.core.development.IssuePage;
+import com.gaterook.core.development.IssueSort;
 import com.gaterook.core.development.RunSettings;
 import com.gaterook.core.development.TrackerHarness;
 import com.gaterook.core.development.TrackerServer;
@@ -182,9 +183,179 @@ class JiraTrackerTest {
     assertThat(sent.getUrl().queryParameter("nextPageToken")).isEqualTo("tok/+=1");
     assertThat(sent.getUrl().queryParameter("jql")).startsWith("assignee = currentUser()");
     assertThat(sent.getUrl().queryParameter("fields"))
-        .isEqualTo("summary,status,priority,assignee,updated,project,issuetype");
+        .isEqualTo("summary,status,priority,assignee,updated,created,project,issuetype");
     assertThat(server.requests()).as("not Data Center's search")
         .noneMatch(r -> r.getUrl().encodedPath().equals("/rest/api/2/search"));
+  }
+
+  @Test
+  void anIssueCarriesItsCreationTimeAndMembershipsFromTheSitesOwnSprintField() {
+    server.json("GET", "/rest/api/2/field", 200, """
+        [{"id":"customfield_9","name":"Sprint","schema":{"type":"string"}},
+         {"id":"customfield_321","schema":{"custom":"com.pyxis.greenhopper.jira:gh-sprint"}}]
+        """);
+    server.json("GET", "/rest/api/2/issue/PAY-1", 200, """
+        {"key":"PAY-1","fields":{"created":"2026-11-02T12:30:00.000+0100","customfield_9":"Something else",
+          "customfield_321":[{"id":7,"name":"October","state":"closed"},
+            {"id":8,"name":"November","state":"active","startDate":"2026-11-01T00:00:00Z","endDate":"invalid"},
+            {"id":8,"name":"Duplicate","state":"active"},{"name":"No id","state":"active"},
+            {"id":9,"state":"unknown","name":"Unknown"}]}}
+        """);
+
+    Issue issue = jira.get(cloud(EMAIL), "PAY-1");
+
+    assertThat(issue.createdAt()).isEqualTo(Instant.parse("2026-11-02T11:30:00Z"));
+    assertThat(issue.sprints()).containsExactly(new Issue.Sprint("7", "October", "closed", null, null),
+        new Issue.Sprint("8", "November", "active", Instant.parse("2026-11-01T00:00:00Z"), null));
+    assertThat(server.to("GET", "/rest/api/2/issue/PAY-1").getFirst().getUrl().queryParameter("fields"))
+        .contains("created", "customfield_321").doesNotContain("customfield_9");
+  }
+
+  @Test
+  void dataCenterSprintStringsKeepTheNameAndNormalizeTheStateAndDates() {
+    Link link = TrackerHarness.link("tk_jiratest0002", server.address(), "datacenter", null, TOKEN.toCharArray());
+    server.json("GET", "/rest/api/2/field", 200, """
+        [{"id":"customfield_771","schema":{"custom":"com.pyxis.greenhopper.jira:gh-sprint"}}]
+        """);
+    server.json("GET", "/rest/api/2/issue/PAY-1", 200, "{\"key\":\"PAY-1\",\"fields\":{\"customfield_771\":["
+        + "\"com.atlassian.greenhopper.service.sprint.Sprint@2aba[id=19,rapidViewId=5,state=FUTURE,"
+        + "name=Next, Payments,goal=Checkout,startDate=<null>,endDate=2026-12-18T12:00:00.000+0100,"
+        + "sequence=19]\",\"not a sprint\"]}}");
+
+    Issue issue = jira.get(link, "PAY-1");
+
+    assertThat(issue.sprints()).containsExactly(new Issue.Sprint("19", "Next, Payments", "future", null,
+        Instant.parse("2026-12-18T11:00:00Z")));
+    assertThat(issue.createdAt()).isNull();
+  }
+
+  @Test
+  void anActiveCloudPageContinuesInTheSameSortAndTheLastActivePageAlsoShowsTheBacklog() {
+    sprintField();
+    server.on("GET", "/rest/api/2/search/jql", r -> {
+      String jql = r.getUrl().queryParameter("jql");
+      String token = r.getUrl().queryParameter("nextPageToken");
+      if (jql.contains(" NOT IN ")) {
+        return asCloud(r, token == null ? """
+            {"issues":[{"key":"PAY-3"}],"nextPageToken":"other"}
+            """ : """
+            {"issues":[{"key":"PAY-4"}],"isLast":true}
+            """);
+      }
+      return asCloud(r, token == null ? """
+          {"issues":[{"key":"PAY-1","fields":{"customfield_321":[{"id":8,"state":"active","name":"Now"}]}}],
+           "nextPageToken":"active"}
+          """ : """
+          {"issues":[{"key":"PAY-2"}],"isLast":true}
+          """);
+    });
+
+    IssuePage first = jira.myIssues(cloud(EMAIL), null, IssueSort.OLDEST);
+    assertThat(first.items().getFirst().sprints()).containsExactly(new Issue.Sprint("8", "Now", "active", null, null));
+    assertThatThrownBy(() -> jira.myIssues(cloud(EMAIL), first.next(), IssueSort.NEWEST))
+        .isInstanceOf(TrackerException.class);
+    IssuePage second = jira.myIssues(cloud(EMAIL), first.next(), IssueSort.OLDEST);
+    IssuePage third = jira.myIssues(cloud(EMAIL), second.next(), IssueSort.OLDEST);
+
+    assertThat(second.items()).extracting(Issue::key).containsExactly("PAY-2", "PAY-3");
+    assertThat(third.items()).extracting(Issue::key).containsExactly("PAY-4");
+    assertThat(third.next()).isNull();
+    List<RecordedRequest> asks = server.to("GET", "/rest/api/2/search/jql");
+    assertThat(asks).extracting(r -> r.getUrl().queryParameter("maxResults")).containsExactly("25", "25", "24", "25");
+    assertThat(asks).extracting(r -> r.getUrl().queryParameter("nextPageToken"))
+        .containsExactly(null, "active", null, "other");
+    String active = Jql.MINE + " AND cf[321] IN openSprints() ORDER BY created ASC";
+    String other = Jql.MINE + " AND (cf[321] NOT IN openSprints() OR cf[321] is EMPTY) ORDER BY created ASC";
+    assertThat(asks).extracting(r -> r.getUrl().queryParameter("jql")).containsExactly(active, active, other, other);
+    assertThat(server.to("GET", "/rest/api/2/field")).hasSize(1);
+  }
+
+  @Test
+  void aFullLastActiveDataCenterPageStartsTheRemainingSearchAtTheBeginning() {
+    sprintField();
+    Link link = TrackerHarness.link("tk_jiratest0002", server.address(), "datacenter", null, TOKEN.toCharArray());
+    String issues = java.util.stream.IntStream.rangeClosed(1, 25).mapToObj(i -> "{\"key\":\"PAY-" + i + "\"}")
+        .collect(java.util.stream.Collectors.joining(","));
+    server.on("GET", "/rest/api/2/search", r -> {
+      if (!r.getUrl().queryParameter("jql").contains(" NOT IN ")) {
+        return TrackerServer.json(200, "{\"issues\":[" + issues + "],\"startAt\":0,\"total\":25}");
+      }
+      boolean next = "1".equals(r.getUrl().queryParameter("startAt"));
+      return TrackerServer.json(200, next ? """
+          {"issues":[{"key":"PAY-27"}],"startAt":1,"total":2}
+          """ : """
+          {"issues":[{"key":"PAY-26"}],"startAt":0,"total":2}
+          """);
+    });
+
+    IssuePage first = jira.unassigned(link, "checkout", null, IssueSort.NEWEST);
+    IssuePage second = jira.unassigned(link, "checkout", first.next(), IssueSort.NEWEST);
+    IssuePage third = jira.unassigned(link, "checkout", second.next(), IssueSort.NEWEST);
+
+    assertThat(first.items()).hasSize(25);
+    assertThat(second.items()).extracting(Issue::key).containsExactly("PAY-26");
+    assertThat(third.items()).extracting(Issue::key).containsExactly("PAY-27");
+    assertThat(third.next()).isNull();
+    assertThat(server.to("GET", "/rest/api/2/search")).extracting(r -> r.getUrl().queryParameter("startAt"))
+        .containsExactly(null, null, "1");
+  }
+
+  @Test
+  void aSiteThatCannotSearchBySprintStillPagesInTheChosenOrder() {
+    sprintField();
+    server.on("GET", "/rest/api/2/search/jql", r -> {
+      String jql = r.getUrl().queryParameter("jql");
+      if (jql.contains("openSprints()")) {
+        return TrackerServer.json(400, "{}");
+      }
+      return asCloud(r, r.getUrl().queryParameter("nextPageToken") == null ? """
+          {"issues":[{"key":"PAY-1"}],"nextPageToken":"next"}
+          """ : """
+          {"issues":[{"key":"PAY-2"}],"isLast":true}
+          """);
+    });
+
+    IssuePage first = jira.search(cloud(EMAIL), "", null, IssueSort.NEWEST);
+    IssuePage second = jira.search(cloud(EMAIL), "", first.next(), IssueSort.NEWEST);
+
+    assertThat(second.items()).extracting(Issue::key).containsExactly("PAY-2");
+    assertThat(second.next()).isNull();
+    assertThat(server.to("GET", "/rest/api/2/search/jql")).extracting(r -> r.getUrl().queryParameter("jql"))
+        .containsExactly("cf[321] IN openSprints() ORDER BY created DESC",
+            "created <= now() ORDER BY created DESC", "created <= now() ORDER BY created DESC");
+  }
+
+  private void sprintField() {
+    server.json("GET", "/rest/api/2/field", 200, """
+        [{"id":"customfield_321","schema":{"custom":"com.pyxis.greenhopper.jira:gh-sprint"}}]
+        """);
+  }
+
+  @Test
+  void aSavedFilterIntersectsEachSprintPhaseAndItsOrderAndTextAreBoundToTheCursor() {
+    sprintField();
+    String predicate = "project = PAY OR summary ~ \"order by\"";
+    Link account = cloud(EMAIL);
+    Link custom = new Link(account.connectionId(), account.name(), account.baseUrl(), account.deployment(),
+        account.login(), java.util.Map.of("issueJql", predicate + " ORDER BY priority DESC"), account.allowPrivate(),
+        account.credential());
+    server.on("GET", "/rest/api/2/search/jql", r -> {
+      String page = r.getUrl().queryParameter("nextPageToken");
+      String filter = r.getUrl().queryParameter("jql");
+      if (filter.contains(" NOT IN ")) return asCloud(r, "{\"issues\":[],\"isLast\":true}");
+      return asCloud(r, page == null ? "{\"issues\":[{\"key\":\"PAY-1\"}],\"nextPageToken\":\"more\"}"
+          : "{\"issues\":[{\"key\":\"PAY-2\"}],\"isLast\":true}");
+    });
+    IssuePage first = jira.myIssues(custom, null, IssueSort.FILTER);
+    assertThatThrownBy(() -> jira.myIssues(custom, first.next(), IssueSort.OLDEST)).isInstanceOf(TrackerException.class);
+    assertThatThrownBy(() -> jira.myIssues(account, first.next(), IssueSort.FILTER)).isInstanceOf(TrackerException.class);
+    assertThat(jira.myIssues(custom, first.next(), IssueSort.FILTER).next()).isNull();
+    jira.myIssues(custom, null, IssueSort.NEWEST);
+    String active = "(" + predicate + ") AND cf[321] IN openSprints()";
+    String remaining = "(" + predicate + ") AND (cf[321] NOT IN openSprints() OR cf[321] is EMPTY)";
+    assertThat(server.to("GET", "/rest/api/2/search/jql")).extracting(r -> r.getUrl().queryParameter("jql"))
+        .containsExactly(active + " ORDER BY priority DESC", active + " ORDER BY priority DESC",
+            remaining + " ORDER BY priority DESC", active + " ORDER BY created DESC");
   }
 
   @Test
@@ -219,8 +390,8 @@ class JiraTrackerTest {
     assertThat(sent.get(0).getUrl().queryParameter("jql"))
         .isEqualTo("assignee is EMPTY AND resolution = Unresolved ORDER BY updated DESC");
     assertThat(sent.get(1).getUrl().queryParameter("jql"))
-        .isEqualTo("assignee is EMPTY AND resolution = Unresolved AND " + Jql.search("pay-12"));
-    assertThat(Jql.search("pay-12")).startsWith("(key = \"PAY-12\" OR text ~ ").endsWith(" ORDER BY updated DESC");
+        .isEqualTo("assignee is EMPTY AND resolution = Unresolved AND (key = \"PAY-12\" OR text ~ \"pay\\\\-12\")"
+            + " ORDER BY updated DESC");
   }
 
   @Test

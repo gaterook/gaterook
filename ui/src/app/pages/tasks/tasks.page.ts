@@ -19,6 +19,7 @@ import {
   Issue,
   IssuePage,
   IssueQuery,
+  IssueSort,
   Run,
   TrackerConnection,
   TrackerScope,
@@ -44,7 +45,7 @@ import {
   runStatus,
   startChoices,
 } from '../task/task.data';
-import { IssueTone, issueKind, priorityMark, statusTone } from './issues.data';
+import { IssueTone, groupIssues, issueKind, priorityMark, statusTone } from './issues.data';
 import { GwNewIssue } from './new-issue';
 import { KIT_KINDS, kitKind, kitKindInfo, listOf, openTrackerPage, problem } from './trackers.data';
 
@@ -151,6 +152,13 @@ export class TasksPage {
     this.connections().map((c) => ({ id: c.id, label: `${c.label} · ${trackerHost(c.baseUrl)}` })),
   );
 
+  private readonly chosenSort = signal<IssueSort>('filter');
+  private readonly dateOptions = [
+    { value: 'updated', label: 'Recently updated' },
+    { value: 'newest', label: 'Newest created' },
+    { value: 'oldest', label: 'Oldest created' },
+  ] as const;
+  protected readonly draftSummary = signal('');
   protected readonly scope = signal<Scope>('mine');
   protected readonly search = SEARCH;
   /** As typed. Mine filters with it here; All issues sends it to the trackers once typing stops. */
@@ -164,11 +172,25 @@ export class TasksPage {
     if (all.length === 1) return all[0].id;
     return all.some((c) => c.id === this.chosen()) ? this.chosen() : '';
   });
+  protected readonly customFilter = computed(() => {
+    const id = this.connectionId();
+    return this.connections().some((c) => (!id || id === c.id) && c.kind === 'jira' && !!c.settings['issueJql']);
+  });
+  protected readonly mineLabel = computed(() =>
+    this.customFilter() ? this.connectionId() ? 'Custom filter' : 'My filters' : 'Mine',
+  );
+  private readonly filterOrder = computed(() => this.scope() === 'mine' && this.customFilter() && !!this.connectionId());
+  protected readonly sortOptions = computed(() => this.filterOrder()
+    ? [{ value: 'filter' as const, label: 'Filter order' }, ...this.dateOptions] : this.dateOptions);
+  protected readonly sort = computed(() =>
+    this.chosenSort() === 'filter' && !this.filterOrder() ? 'updated' : this.chosenSort(),
+  );
   private readonly request = computed<IssueQuery>(() => {
     const q = this.scope() !== 'mine' ? this.asked() : '';
     return {
       ...(this.connectionId() ? { connection: this.connectionId() } : {}),
       scope: this.scope(),
+      ...(this.sort() === 'updated' ? {} : { sort: this.sort() }),
       ...(q ? { q } : {}),
     };
   });
@@ -199,6 +221,25 @@ export class TasksPage {
       )
       .map((issue) => this.row(issue, byId.get(issue.connectionId)));
   });
+  protected readonly groups = computed(() => groupIssues(this.rows(),
+    new Set(this.connections().filter((c) => c.kind === 'github').map((c) => c.id)),
+  ));
+  protected readonly collapsed = signal<ReadonlySet<string>>(new Set());
+  protected toggleGroup(id: string): void {
+    const next = new Set(this.collapsed());
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    this.collapsed.set(next);
+  }
+  protected setSort(value: string): void {
+    const match = this.sortOptions().find((option) => option.value === value);
+    if (match) this.chosenSort.set(match.value);
+  }
+  protected startDraft(event: Event, opener: HTMLElement): void {
+    event.preventDefault();
+    this.newIssue().open(opener, this.connectionId(), this.draftSummary().trim());
+  }
+
   protected readonly total = computed(() => this.page()?.items.length ?? 0);
   /** The section's counter: only when the whole list is here. */
   protected readonly counter = computed(() =>
@@ -209,7 +250,7 @@ export class TasksPage {
     const shown = this.rows().length;
     if (this.scope() === 'mine')
       return this.query().trim() ? `${shown} of ${plural(this.total())}` : plural(this.total());
-    return this.asked() ? `${shown} found` : `Recently updated, ${plural(shown)}`;
+    return this.asked() ? `${shown} found` : plural(shown);
   });
   protected readonly filtered = computed(
     () => !!this.query().trim() || !!(this.multi() && this.connectionId()),
@@ -290,8 +331,8 @@ export class TasksPage {
     });
   }
 
-  /** A new issue is at the top of the list: it is read again. */
   protected onCreated(): void {
+    this.draftSummary.set('');
     void this.load(this.request(), true);
   }
 

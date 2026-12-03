@@ -29,6 +29,7 @@ import tools.jackson.databind.JsonNode;
     RunService.EndpointChoice.class, RunService.RunView.class,
     RunService.Sent.class, RunService.ItemView.class, RunService.ItemsPage.class, RunService.ChangedFile.class,
     RunService.DiffView.class, RunService.HandOffPlan.class, RunService.HandOffView.class,
+    RunService.RepositoryPlan.class, RunService.RepositoryHandOff.class,
     RunService.HandedOff.class, RunService.ApprovalRow.class, RunService.Summary.class,
     RunsController.WorktreePath.class, RunsController.ComparePage.class})
 class RunsController {
@@ -45,12 +46,12 @@ class RunsController {
     this.runs = runs;
   }
 
-  /** {@code {connection, key, agent?, accountId?}}. */
+  /** {@code {connection, key, agent?, accountId?, folderId?}}. */
   @PostMapping("/api/development/runs/preview")
   RunService.Preview preview(@RequestBody JsonNode body) {
-    JsonNode b = StrictBody.object(body, Set.of("connection", "key", "agent", "accountId"));
+    JsonNode b = StrictBody.object(body, Set.of("connection", "key", "agent", "accountId", "folderId"));
     return runs.preview(StrictBody.text(b, "connection"), StrictBody.text(b, "key"), optional(b, "agent"),
-        optional(b, "accountId"));
+        optional(b, "accountId"), optional(b, "folderId"));
   }
 
   /**
@@ -177,8 +178,13 @@ class RunsController {
 
   /** The desktop app's main process opens the compare page a hand-off left; 404 when there is none. */
   @GetMapping("/internal/development-runs/{runId}/compare-url")
-  ComparePage compareUrl(@PathVariable String runId) {
-    return new ComparePage(runs.compareUrlOf(runId));
+  ComparePage compareUrl(@PathVariable String runId, @RequestParam(required = false) String folderId) {
+    return new ComparePage(runs.handOffUrl(runId, folderId, false));
+  }
+
+  @GetMapping("/internal/development-runs/{runId}/pull-request-url")
+  ComparePage pullRequestUrl(@PathVariable String runId, @RequestParam(required = false) String folderId) {
+    return new ComparePage(runs.handOffUrl(runId, folderId, true));
   }
 
   /** A yes or no that may be absent. */

@@ -102,6 +102,13 @@ class TrackersController {
     return trackers.update(id, request.version(), request.name(), request.allowPrivate(), request.fields());
   }
 
+  @PutMapping("/api/development/connections/{id}/issue-filter")
+  ConnectionView issueFilter(@PathVariable String id, @RequestBody JsonNode request) {
+    JsonNode body = StrictBody.object(request, Set.of("jql", "version"));
+    String jql = body.has("jql") && body.get("jql").isNull() ? null : StrictBody.text(body, "jql");
+    return trackers.saveIssueFilter(id, StrictBody.number(body, "version"), jql);
+  }
+
   @PutMapping("/api/development/connections/{id}/credential")
   ConnectionView replaceCredential(@PathVariable String id, @RequestBody NewToken request) {
     String reason = Reasons.check(request.reason());

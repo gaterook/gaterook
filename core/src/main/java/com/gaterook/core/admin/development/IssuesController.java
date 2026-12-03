@@ -5,6 +5,7 @@ import com.gaterook.core.development.CreateMeta;
 import com.gaterook.core.development.Issue;
 import com.gaterook.core.development.IssuePage;
 import com.gaterook.core.development.IssueRef;
+import com.gaterook.core.development.IssueSort;
 import com.gaterook.core.development.Trackers;
 import java.util.List;
 import org.springframework.aot.hint.annotation.RegisterReflectionForBinding;
@@ -22,7 +23,7 @@ import tools.jackson.databind.JsonNode;
  * tracker that uses them; a key is a query parameter, never a path segment.
  */
 @RestController
-@RegisterReflectionForBinding({IssuePage.class, Issue.class, IssueRef.class, CreateMeta.class,
+@RegisterReflectionForBinding({IssuePage.class, Issue.class, Issue.Sprint.class, IssueRef.class, CreateMeta.class,
     CreateMeta.FieldMeta.class, CreateMeta.IssueType.class, CreateMeta.Option.class, Trackers.Created.class,
     Trackers.ImageInput.class, IssuesController.Create.class})
 class IssuesController {
@@ -45,14 +46,22 @@ class IssuesController {
   IssuePage issues(@RequestParam(name = "connection", required = false) String connection,
       @RequestParam(name = "scope", defaultValue = "mine") String scope,
       @RequestParam(name = "q", required = false) String q,
-      @RequestParam(name = "cursor", required = false) String cursor) {
+      @RequestParam(name = "cursor", required = false) String cursor,
+      @RequestParam(name = "sort", defaultValue = "updated") String sort) {
     Trackers.IssueList list = switch (scope) {
       case "mine" -> Trackers.IssueList.MINE;
       case "all" -> Trackers.IssueList.ALL;
       case "unassigned" -> Trackers.IssueList.UNASSIGNED;
       default -> throw ApiRequestException.unprocessable("Unknown list", "Choose mine, all or unassigned.", "/scope");
     };
-    return trackers.issues(connection, list, q, cursor);
+    IssueSort order = switch (sort) {
+      case "filter" -> IssueSort.FILTER;
+      case "updated" -> IssueSort.UPDATED;
+      case "newest" -> IssueSort.NEWEST;
+      case "oldest" -> IssueSort.OLDEST;
+      default -> throw ApiRequestException.unprocessable("Unknown issue order", "Choose filter, updated, newest or oldest.", "/sort");
+    };
+    return trackers.issues(connection, list, q, cursor, order);
   }
 
   @GetMapping("/api/development/issue")

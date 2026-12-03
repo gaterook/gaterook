@@ -28,6 +28,23 @@
       </div>
     </div>
   }
+  @if (multi()) {
+    <dl class="gw-kv gw-kv--dense" aria-label="Repository changes">
+      @for (repo of p.repositories; track repo.id) {
+        <div class="gw-kv__row">
+          <dt class="gw-kv__key gw-mono">{{ repo.repository ?? repo.folderDisplay }}</dt>
+          <dd class="gw-kv__value">
+            @if (repo.changed) {
+              <span class="gw-mono">{{ repo.branch }}</span> into <span class="gw-mono">{{ repo.baseBranch }}</span>
+              @for (target of repo.pushDestinations; track $index) {
+                <div class="gw-text-caption gw-mono">{{ target }}</div>
+              }
+            } @else {No pending changes}
+          </dd>
+        </div>
+      }
+    </dl>
+  }
   <div class="gw-field">
     <label class="gw-field__label" for="tk-commit">Commit message</label>
     <input class="gw-input" id="tk-commit" required maxlength="10000" [value]="commitMessage()" (input)="commitMessage.set($any($event.target).value)">
@@ -42,15 +59,15 @@
   <fieldset class="gw-field">
     <legend class="gw-field__label">Steps</legend>
     <div class="gw-stack gw-stack--sm">
-      <label class="gw-checkbox"><input class="gw-checkbox__input" type="checkbox" id="tk-ho-push" checked disabled><span class="gw-checkbox__control" aria-hidden="true"></span><span class="gw-checkbox__label">Commit and push <span class="gw-mono">{{ p.branch }}</span> to <span class="gw-mono">origin</span></span></label>
+      <label class="gw-checkbox"><input class="gw-checkbox__input" type="checkbox" id="tk-ho-push" checked disabled><span class="gw-checkbox__control" aria-hidden="true"></span><span class="gw-checkbox__label">@if (multi()) {Commit and push each changed repository to its origin} @else {Commit and push <span class="gw-mono">{{ p.branch }}</span> to <span class="gw-mono">origin</span>}</span></label>
       @if (prStep()) {
-        <label class="gw-checkbox"><input class="gw-checkbox__input" type="checkbox" id="tk-ho-pr" [checked]="pullRequest()" (change)="pullRequest.set($any($event.target).checked)"><span class="gw-checkbox__control" aria-hidden="true"></span><span class="gw-checkbox__label">Open a pull request into <span class="gw-mono">{{ p.baseBranch }}</span> on <span class="gw-mono">{{ p.repository }}</span></span></label>
-        @if (p.pullRequestVia !== 'page') {
+        <label class="gw-checkbox"><input class="gw-checkbox__input" type="checkbox" id="tk-ho-pr" [checked]="pullRequest()" (change)="pullRequest.set($any($event.target).checked)"><span class="gw-checkbox__control" aria-hidden="true"></span><span class="gw-checkbox__label">@if (multi()) {Open a pull request for each changed repository that supports it} @else {Open a pull request into <span class="gw-mono">{{ p.baseBranch }}</span> on <span class="gw-mono">{{ p.repository }}</span>}</span></label>
+        @if (canDraft()) {
           <label class="gw-checkbox"><input class="gw-checkbox__input" type="checkbox" id="tk-ho-draft" [checked]="draft()" [disabled]="!pullRequest()" (change)="draft.set($any($event.target).checked)"><span class="gw-checkbox__control" aria-hidden="true"></span><span class="gw-checkbox__label">As a draft</span></label>
         }
       }
       @if (p.summary?.trim()) {
-        <label class="gw-checkbox"><input class="gw-checkbox__input" type="checkbox" id="tk-ho-comment" [checked]="comment()" (change)="comment.set($any($event.target).checked)"><span class="gw-checkbox__control" aria-hidden="true"></span><span class="gw-checkbox__label">Comment on {{ r.key }} with the summary{{ commentLinks() ? ' and the link to the pull request' : '' }}</span></label>
+        <label class="gw-checkbox"><input class="gw-checkbox__input" type="checkbox" id="tk-ho-comment" [checked]="comment()" (change)="comment.set($any($event.target).checked)"><span class="gw-checkbox__control" aria-hidden="true"></span><span class="gw-checkbox__label">Comment on {{ r.key }} with the summary{{ commentLinks() ? (multi() ? ' and pull request links' : ' and the link to the pull request') : '' }}</span></label>
       }
       @if (moves().length) {
         <div class="gw-grid gw-grid--auto" [style.--gw-grid-min]="'160px'">
@@ -70,7 +87,9 @@
   </fieldset>
 </div>
 <footer class="gw-card__footer gw-card__footer--split">
-  @if (github()) {
+  @if (multi()) {
+    <p class="gw-text-caption gw-fg-muted">GateRook updates {{ r.key }} once after pushing the changed repositories.</p>
+  } @else if (github()) {
     <p class="gw-text-caption gw-fg-muted">{{ r.key }} stays open until the pull request is merged. The worktree stays until then, or until you discard the run.</p>
   } @else {
     <p class="gw-text-caption gw-fg-muted">The worktree stays until the pull request is merged or you discard the run.</p>

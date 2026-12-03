@@ -9,6 +9,7 @@ import com.gaterook.core.development.HandOffMove;
 import com.gaterook.core.development.Issue;
 import com.gaterook.core.development.IssueContext;
 import com.gaterook.core.development.IssuePage;
+import com.gaterook.core.development.IssueSort;
 import com.gaterook.core.development.IssueRef;
 import com.gaterook.core.development.RunSettings;
 import com.gaterook.core.development.TrackerScope;
@@ -164,32 +165,33 @@ public class GitHubTracker implements IssueTracker {
   // ── Issues ──────────────────────────────────────────────────────────────────────────────────────────────────
 
   @Override
-  public IssuePage myIssues(Link link, String cursor) {
-    String request = "mine";
+  public IssuePage myIssues(Link link, String cursor, IssueSort sort) {
+    String request = sort.cursorKey("mine");
     if (cursor != null && !cursor.isBlank()) {
       JsonNode at = cursors.open("github-issues", link.connectionId(), request, cursor);
       return pageOf(link, request, openUrl(link, at), "issues".equals(at.path("m").asString("")));
     }
-    Reply reply = fetch(link, uri(link, "/issues?filter=assigned&state=open&per_page=" + PAGE));
+    Reply reply = fetch(link, uri(link, "/issues?filter=assigned&state=open&sort=" + sort.field() + "&direction="
+        + sort.direction() + "&per_page=" + PAGE));
     if (reply.status() == 403 || reply.status() == 404 || reply.status() == 422) {
       // A token whose type /issues refuses (fine-grained tokens on some servers): the search finds the same issues.
       return pageOf(link, request, uri(link, "/search/issues?q=" + enc("is:issue is:open assignee:@me")
-          + "&sort=updated&order=desc&per_page=" + PAGE), false);
+          + searchOrder(sort) + "&per_page=" + PAGE), false);
     }
     return pageFrom(link, request, http.require(reply, "list your issues"), true);
   }
 
   @Override
-  public IssuePage search(Link link, String text, String cursor) {
+  public IssuePage search(Link link, String text, String cursor, IssueSort sort) {
     String typed = typed(text);
-    return searchPage(link, "all:" + typed, typed.isEmpty() ? "is:issue involves:@me" : typed + " is:issue", cursor);
+    return searchPage(link, "all:" + typed, typed.isEmpty() ? "is:issue involves:@me" : typed + " is:issue", cursor, sort);
   }
 
   @Override
-  public IssuePage unassigned(Link link, String text, String cursor) {
+  public IssuePage unassigned(Link link, String text, String cursor, IssueSort sort) {
     String typed = typed(text);
     return searchPage(link, "unassigned:" + typed, typed.isEmpty() ? "is:issue is:open no:assignee involves:@me"
-        : typed + " is:issue is:open no:assignee", cursor);
+        : typed + " is:issue is:open no:assignee", cursor, sort);
   }
 
   /** What was typed, as one line of at most 200 characters. */
@@ -198,12 +200,17 @@ public class GitHubTracker implements IssueTracker {
     return typed.length() > 200 ? typed.substring(0, 200) : typed;
   }
 
-  private IssuePage searchPage(Link link, String request, String query, String cursor) {
+  private static String searchOrder(IssueSort sort) {
+    return "&sort=" + sort.field() + "&order=" + sort.direction();
+  }
+
+  private IssuePage searchPage(Link link, String scope, String query, String cursor, IssueSort sort) {
+    String request = sort.cursorKey(scope);
     if (cursor != null && !cursor.isBlank()) {
       return pageOf(link, request, openUrl(link, cursors.open("github-issues", link.connectionId(), request, cursor)),
           false);
     }
-    return pageOf(link, request, uri(link, "/search/issues?q=" + enc(query) + "&sort=updated&order=desc&per_page="
+    return pageOf(link, request, uri(link, "/search/issues?q=" + enc(query) + searchOrder(sort) + "&per_page="
         + PAGE), false);
   }
 
@@ -264,7 +271,7 @@ public class GitHubTracker implements IssueTracker {
     return Optional.of(new Issue(link.connectionId(), repo + "#" + number, cut(n.path("title").asString(""), 512),
         status, null, assignee.isEmpty() ? null : assignee, web(link) + "/" + repo + "/issues/" + number,
         instant(n.path("updated_at").asString("")), withBody ? cut(n.path("body").asString(""), 20_000) : null, repo,
-        repo, null, "closed".equals(state) ? "done" : "new"));
+        repo, null, "closed".equals(state) ? "done" : "new", instant(n.path("created_at").asString("")), List.of()));
   }
 
   // ── Repositories, create meta ───────────────────────────────────────────────────────────────────────────────
@@ -572,8 +579,10 @@ public class GitHubTracker implements IssueTracker {
       url = "";
     }
     // The address the person opens must be the pull request on this connection's own site.
-    if (!url.startsWith(web(link) + "/" + m.group(1) + "/" + m.group(2) + "/pull/") || url.length() > 2_048
-        || url.chars().anyMatch(c -> c <= 0x20 || c >= 0x7f)) {
+    String prefix = web(link) + "/" + m.group(1) + "/" + m.group(2);
+    if (url.length() > 2048 || url.chars().anyMatch(c -> c <= 0x20 || c >= 0x7f)
+        || !url.regionMatches(true, 0, prefix, 0, prefix.length())
+        || !url.substring(prefix.length()).matches("/pull/[1-9][0-9]{0,9}")) {
       throw new TrackerException(Kind.INVALID, "GitHub answered without the pull request's address.");
     }
     return url;

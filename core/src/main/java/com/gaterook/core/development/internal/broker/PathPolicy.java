@@ -26,13 +26,19 @@ public final class PathPolicy {
 
   private final Path worktree;
   private final List<Path> readOnly;
+  private final List<Path> repositories;
 
   /**
    * @param worktree the run's worktree, a real path
    * @param readOnly the folders the person attached, real paths
    */
   public PathPolicy(Path worktree, List<Path> readOnly) {
+    this(worktree, readOnly, List.of(worktree));
+  }
+
+  public PathPolicy(Path worktree, List<Path> readOnly, List<Path> repositories) {
     this.worktree = worktree;
+    this.repositories = List.copyOf(repositories);
     this.readOnly = new CopyOnWriteArrayList<>(readOnly);
   }
 
@@ -57,8 +63,14 @@ public final class PathPolicy {
     if (resolved == null) {
       return Place.OUTSIDE;
     }
+    for (Path repository : repositories) {
+      if (resolved.startsWith(repository)) {
+        return guarded(repository.relativize(resolved)) ? Place.PROTECTED : Place.WORKTREE;
+      }
+    }
     if (resolved.startsWith(worktree)) {
-      return guarded(worktree.relativize(resolved)) ? Place.PROTECTED : Place.WORKTREE;
+      // The shared directory is only a container. Only the checked-out repositories are editable.
+      return Place.READ_ONLY;
     }
     for (Path folder : readOnly) {
       if (resolved.startsWith(folder)) {

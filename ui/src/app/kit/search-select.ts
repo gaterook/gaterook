@@ -1,15 +1,15 @@
 import { ChangeDetectionStrategy, Component, ElementRef, computed, inject, input, linkedSignal, model, output, signal, viewChild } from '@angular/core';
-import { GwIcon } from '../../kit/icons';
+import { GwIcon } from './icons';
 
-export interface AudienceOption {
+export interface SearchOption {
   readonly value: string;
   readonly label: string;
   readonly detail?: string;
 }
 
-/** A searchable directory picker. Only an option in the supplied directory can become a selection. */
+/** A searchable picker for single or multiple values from a supplied list. */
 @Component({
-  selector: 'gw-share-audience-select',
+  selector: 'gw-search-select',
   imports: [GwIcon],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { '(focusout)': 'leave($event)' },
@@ -75,11 +75,11 @@ export interface AudienceOption {
     </div>
   `,
 })
-export class ShareAudienceSelect {
+export class GwSearchSelect {
   readonly id = input.required<string>();
   readonly label = input.required<string>();
   readonly placeholder = input.required<string>();
-  readonly options = input.required<readonly AudienceOption[]>();
+  readonly options = input.required<readonly SearchOption[]>();
   readonly multiple = input(false);
   readonly requireSearchSelection = input(false);
   readonly icon = input('search');
@@ -145,7 +145,7 @@ export class ShareAudienceSelect {
     this.selected.update(old => old.filter(item => item !== value));
   }
 
-  protected choose(option: AudienceOption): void {
+  protected choose(option: SearchOption): void {
     if (this.multiple()) {
       if (this.selected().includes(option.value)) this.remove(option.value);
       else this.selected.update(old => [...old, option.value]);

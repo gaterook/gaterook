@@ -128,37 +128,8 @@
 
       @for (r of rows(); track r.c.id) {
         <div class="gw-tabs__panel" role="tabpanel" [id]="'tr-' + r.c.name" [attr.aria-labelledby]="'tr-tab-' + r.c.name" tabindex="0" [hidden]="r !== current()">
+          <form gwIssueFilter [connection]="r.c"></form>
           <form gwRunSettings [connectionId]="r.c.id" [host]="r.host" [jira]="r.jira" [oauth]="r.oauth" [active]="r === current()">
-            <fieldset class="gw-form__section">
-              <legend class="gw-form__legend">Issues in Tasks</legend>
-              @if (r.jira) {
-                <p class="gw-form__description">Which issues of {{ r.host }} Tasks lists. GateRook only reads them to list them.</p>
-              } @else {
-                <p class="gw-form__description">Which issues of {{ r.host }} Tasks lists, in the repositories GateRook can read. GateRook only reads them to list them.</p>
-              }
-              <div class="gw-form__rows">
-                <fieldset class="gw-field">
-                  <legend class="gw-field__label">Show</legend>
-                  <div class="gw-stack gw-stack--sm">
-                    <label class="gw-radio"><input class="gw-radio__input" type="radio" [name]="'tr-which-' + r.c.name" value="mine" checked><span class="gw-radio__control" aria-hidden="true"></span><span class="gw-radio__label">{{ r.jira ? filters.jira.choice : filters.github.choice }}</span></label>
-                  </div>
-                </fieldset>
-                @if (r.jira) {
-                  <div class="gw-field">
-                    <label class="gw-field__label" [for]="'tr-jql-' + r.c.name">Filter (JQL)</label>
-                    <textarea class="gw-textarea gw-textarea--code gw-textarea--wrap" [id]="'tr-jql-' + r.c.name" rows="2" spellcheck="false" autocapitalize="off" readonly [attr.aria-describedby]="'tr-jql-' + r.c.name + '-hint'" [value]="filters.jira.query"></textarea>
-                    <p class="gw-field__hint" [id]="'tr-jql-' + r.c.name + '-hint'">The search for the choice above, as Jira runs it.</p>
-                  </div>
-                } @else {
-                  <div class="gw-field">
-                    <label class="gw-field__label" [for]="'tr-query-' + r.c.name">Search</label>
-                    <input class="gw-input gw-input--mono" [id]="'tr-query-' + r.c.name" [value]="filters.github.query" spellcheck="false" autocapitalize="off" autocomplete="off" readonly [attr.aria-describedby]="'tr-query-' + r.c.name + '-hint'">
-                    <p class="gw-field__hint" [id]="'tr-query-' + r.c.name + '-hint'">GitHub's issue search, as GitHub runs it. Pull requests are never listed.</p>
-                  </div>
-                }
-              </div>
-            </fieldset>
-
             <section class="gw-form__section" [attr.aria-labelledby]="'tr-scopes-' + r.c.name + '-t'">
               <header class="gw-form__section-header">
                 <h3 class="gw-form__legend" [id]="'tr-scopes-' + r.c.name + '-t'">{{ r.jira ? 'Projects' : 'Repositories' }}</h3>
@@ -182,7 +153,7 @@
                   <div class="gw-table-wrap" role="region" [attr.aria-labelledby]="'tr-scopes-' + r.c.name + '-cap'" tabindex="0">
                     <table class="gw-table">
                       <caption class="gw-sr-only" [id]="'tr-scopes-' + r.c.name + '-cap'">{{ r.jira ? 'Jira projects, their folders and default agents' : 'GitHub repositories, their folders and default agents' }}</caption>
-                      <thead><tr><th scope="col">{{ r.jira ? 'Project' : 'Repository' }}</th><th scope="col">Folder</th><th scope="col">Default agent</th><th scope="col" class="gw-table__cell--actions"><span class="gw-sr-only">Actions</span></th></tr></thead>
+                      <thead><tr><th scope="col">{{ r.jira ? 'Project' : 'Repository' }}</th><th scope="col">Folders</th><th scope="col">Default agent</th><th scope="col" class="gw-table__cell--actions"><span class="gw-sr-only">Actions</span></th></tr></thead>
                       <tbody [attr.aria-busy]="scopeItems(r.c.id) ? null : 'true'">
                         @if (scopeItems(r.c.id); as items) {
                           @for (s of items; track s.key) {
@@ -193,14 +164,17 @@
                                 <th scope="row"><span class="gw-mono">{{ s.key }}</span></th>
                               }
                               <td>
-                                @if (s.folder) {
-                                  <div class="gw-mono">{{ s.folderDisplay }}</div>
-                                } @else {
+                                @for (folder of s.folders; track folder.id) {
+                                  <div class="gw-mono">{{ folder.folderDisplay }}</div>
+                                  @if (folder.baseBranch) {
+                                    <div class="gw-text-caption gw-fg-muted">Base branch <span class="gw-mono">{{ folder.baseBranch }}</span></div>
+                                  }
+                                } @empty {
                                   <button class="gw-btn gw-btn--sm" type="button" aria-haspopup="dialog" (click)="openEdit(r, s, $event.currentTarget)"><svg lucideIcon="folder-open" class="gw-icon"></svg> Choose folder<span class="gw-sr-only"> for {{ r.jira ? 'project' : 'repository' }} {{ s.key }}</span></button>
                                   <div class="gw-text-caption gw-fg-warning"><svg lucideIcon="folder-x" class="gw-icon gw-icon--xs"></svg> No folder yet</div>
-                                }
-                                @if (s.baseBranch) {
-                                  <div class="gw-text-caption gw-fg-muted">Base branch <span class="gw-mono">{{ s.baseBranch }}</span></div>
+                                  @if (s.baseBranch) {
+                                    <div class="gw-text-caption gw-fg-muted">Base branch <span class="gw-mono">{{ s.baseBranch }}</span></div>
+                                  }
                                 }
                               </td>
                               @if (defaultAgent(s); as agent) {
@@ -222,7 +196,7 @@
                     </table>
                   </div>
                   @if (r.jira) {
-                    <p class="gw-text-caption gw-fg-muted">An issue of a project without a folder can't start a run. Each run gets its worktree in the folder's <span class="gw-mono">.worktrees</span>.</p>
+                    <p class="gw-text-caption gw-fg-muted">Add at least one folder to start a run on a project’s issues.</p>
                   } @else if (!r.oauth) {
                     <p class="gw-text-caption gw-fg-muted">To list another repository, give the token access to it on GitHub.</p>
                   }
@@ -324,8 +298,8 @@
   }
 </dialog>
 
-<!-- Edit a project or a repository: the branch runs start from (initial focus) and the default agent. -->
-<dialog class="gw-dialog gw-dialog--md" gwDialog gwDialogStatic #editDlg="gwDialog" id="tr-edit" aria-labelledby="tr-edit-t" (closed)="editFolder.set(null)">
+<!-- The desktop grants new folders. Existing folders are addressed by their project-scoped ids. -->
+<dialog class="gw-dialog gw-dialog--md" gwDialog gwDialogStatic #editDlg="gwDialog" id="tr-edit" aria-labelledby="tr-edit-t" (closed)="editing.set(null); editFolders.set([])">
   <form method="dialog" novalidate (submit)="save($event)">
     @if (editing(); as ed) {
       <header class="gw-dialog__header">
@@ -333,23 +307,61 @@
         <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close" type="button" aria-label="Close" gwDialogClose><svg lucideIcon="x" class="gw-icon"></svg></button>
       </header>
       <div class="gw-dialog__body gw-stack">
-        <!-- The folder comes only from the desktop's dialog: the core gets its grant, never a typed path. -->
-        <div class="gw-field">
-          <label class="gw-field__label" for="tr-ed-folder">Folder</label>
-          <div class="gw-input-group">
-            <input class="gw-input gw-input--mono" id="tr-ed-folder" readonly spellcheck="false" autocapitalize="off" autofocus aria-describedby="tr-ed-folder-hint" [value]="editFolder()?.display ?? ed.scope.folderDisplay ?? ''">
-            <button class="gw-input-group__addon" type="button" [attr.aria-label]="'Choose the folder of ' + (ed.row.jira ? 'project ' : '') + ed.scope.key + fileManager" [attr.aria-disabled]="folderPicker ? null : 'true'" aria-describedby="tr-ed-folder-hint" (click)="chooseFolder()"><svg lucideIcon="folder-open" class="gw-icon"></svg></button>
+        <fieldset class="gw-field" [disabled]="editBusy()" aria-describedby="tr-ed-folders-hint">
+          <legend class="gw-field__label">Project folders</legend>
+          <p class="gw-field__hint" id="tr-ed-folders-hint">{{ folderPicker ? 'Runs use all connected repositories by default. You can choose a single folder when starting a run.' : 'Open GateRook on your desktop to add a Git repository.' }}</p>
+          @for (folder of editFolders(); track folder.key; let first = $first) {
+            <fieldset class="gw-card gw-card--muted">
+              <legend class="gw-sr-only">{{ folder.display }}</legend>
+              <div class="gw-card__body gw-stack gw-stack--sm">
+                <div class="gw-field">
+                  <label class="gw-field__label" [for]="'tr-ed-folder-' + folder.key">Folder</label>
+                  <div class="gw-input-group">
+                    <input class="gw-input gw-input--mono" [id]="'tr-ed-folder-' + folder.key" readonly [attr.autofocus]="first ? '' : null" [value]="folder.display">
+                    <button class="gw-input-group__addon" type="button" [attr.aria-label]="'Remove ' + folder.display" (click)="removeFolder(folder.key); addFolder.focus()"><svg lucideIcon="x" class="gw-icon"></svg></button>
+                  </div>
+                </div>
+                @if (folder.loading) {
+                  <p class="gw-field__hint" role="status">Loading branches…</p>
+                } @else if (folder.error) {
+                  <div class="gw-stack gw-stack--sm">
+                    <p class="gw-field__error" role="alert">{{ folder.error }}</p>
+                    @if (folder.baseBranch && !folder.needsPicker) {
+                      <p class="gw-field__hint">Saved base branch <span class="gw-mono">{{ folder.baseBranch }}</span></p>
+                    }
+                    <div>
+                      @if (folder.needsPicker) {
+                        <button type="button" class="gw-btn gw-btn--sm" [disabled]="!folderPicker || pickingFolder()" (click)="chooseFolder(folder)">Choose folder again</button>
+                      } @else {
+                        <button type="button" class="gw-btn gw-btn--sm" (click)="loadBranches(folder)">Try again</button>
+                      }
+                    </div>
+                  </div>
+                } @else {
+                  <gw-search-select [id]="'tr-ed-base-' + folder.key" label="Base branch" placeholder="Search branches" icon="git-branch"
+                    [options]="folder.options" [selected]="folder.baseBranch ? [folder.baseBranch] : []"
+                    (selectedChange)="updateFolder(folder.key, {baseBranch: $event[0]})"
+                    (unresolvedChange)="updateFolder(folder.key, {searching: $event})"
+                    [describedBy]="'tr-ed-base-hint-' + folder.key" />
+                  <p class="gw-field__hint" [id]="'tr-ed-base-hint-' + folder.key">{{ folder.searching || !folder.baseBranch ? 'Select a branch from the list.' : 'Runs in this folder start from this branch.' }}</p>
+                }
+              </div>
+            </fieldset>
+          }
+          <div><button #addFolder class="gw-btn gw-btn--sm" type="button" [attr.autofocus]="!editFolders().length ? '' : null"
+            [attr.aria-label]="'Add folder' + fileManager" [attr.aria-disabled]="!folderPicker || pickingFolder() ? 'true' : null"
+            (click)="chooseFolder()"><svg lucideIcon="folder-plus" class="gw-icon"></svg> Add folder</button></div>
+        </fieldset>
+        @if (!ed.row.jira && !editFolders().length) {
+          <div class="gw-field">
+            <label class="gw-field__label" for="tr-ed-remote-base">Base branch for an automatically matched clone</label>
+            <input class="gw-input gw-input--mono" id="tr-ed-remote-base" [disabled]="editBusy()" spellcheck="false" autocapitalize="off" autocomplete="off"
+              [value]="remoteBranch()" (input)="remoteBranch.set($any($event.target).value)">
           </div>
-          <p class="gw-field__hint" id="tr-ed-folder-hint">{{ folderPicker ? 'A git repository on this computer.' : 'A git repository on this computer, chosen in the GateRook desktop app.' }}</p>
-        </div>
-        <div class="gw-field">
-          <label class="gw-field__label" for="tr-ed-base">Base branch</label>
-          <input class="gw-input gw-input--mono" id="tr-ed-base" spellcheck="false" autocapitalize="off" autocomplete="off" aria-describedby="tr-ed-base-hint" [value]="editBranch()" (input)="editBranch.set($any($event.target).value)">
-          <p class="gw-field__hint" id="tr-ed-base-hint">Each run's branch starts from it, and its pull request goes into it.</p>
-        </div>
+        }
         <div class="gw-field">
           <label class="gw-field__label" for="tr-ed-agent">Agent for new runs</label>
-          <select class="gw-select" id="tr-ed-agent" aria-describedby="tr-ed-agent-hint" (change)="editAgent.set($any($event.target).value)">
+          <select class="gw-select" id="tr-ed-agent" [disabled]="editBusy()" aria-describedby="tr-ed-agent-hint" (change)="editAgent.set($any($event.target).value)">
             <option value="" [selected]="editAgent() === ''">None</option>
             @for (o of agentChoices(); track o.value) {
               <option [value]="o.value" [selected]="editAgent() === o.value">{{ o.label }}</option>
@@ -369,7 +381,7 @@
       </div>
       <footer class="gw-dialog__footer">
         <button class="gw-btn" type="button" gwDialogClose>Cancel</button>
-        <button class="gw-btn gw-btn--primary" type="submit" [attr.aria-disabled]="editBusy() ? 'true' : null" [attr.aria-busy]="editBusy() ? 'true' : null">@if (editBusy()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span> }{{ ed.row.jira ? 'Save project' : 'Save repository' }}</button>
+        <button class="gw-btn gw-btn--primary" type="submit" [attr.aria-disabled]="cannotSave() ? 'true' : null" [attr.aria-busy]="editBusy() ? 'true' : null">@if (editBusy()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span> }{{ ed.row.jira ? 'Save project' : 'Save repository' }}</button>
       </footer>
     }
   </form>

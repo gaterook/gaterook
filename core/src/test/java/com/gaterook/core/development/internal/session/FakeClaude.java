@@ -70,6 +70,7 @@ public final class FakeClaude {
     ObjectNode launch = object();
     launch.set("argv", JSON.valueToTree(argv));
     launch.put("cwd", Path.of("").toAbsolutePath().toString());
+    launch.put("gitCeiling", System.getenv("GIT_CEILING_DIRECTORIES"));
     launch.put("configDir", System.getenv("CLAUDE_CONFIG_DIR"));
     launch.put("apiKey", System.getenv("ANTHROPIC_API_KEY") != null);
     launch.put("pid", ProcessHandle.current().pid());
