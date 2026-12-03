@@ -514,6 +514,24 @@ class TrackersApiIT {
   }
 
   @Test
+  void theReleasedListMergesJiraWorkflowResultsAndLeavesGitHubIssuesOut() {
+    connectJira("release-jira");
+    connectGitHub("gh");
+    jira.json("GET", "/rest/api/2/status", 200, "[{\"name\":\"Released\"}]");
+    jira.json("GET", "/rest/api/2/search", 200, """
+        {"issues":[{"key":"PAY-10","fields":{"summary":"Refund","status":{"name":"Released"}}}],"total":1}
+        """);
+
+    JsonNode result = api.ok("/api/development/issues?scope=released&q=refund");
+
+    assertThat(result.path("items")).extracting(i -> i.path("key").asString()).containsExactly("PAY-10");
+    assertThat(result.path("failed").size()).isZero();
+    assertThat(github.to("GET", "/api/v3/search/issues")).isEmpty();
+    assertThat(jira.to("GET", "/rest/api/2/search").getFirst().getUrl().queryParameter("jql"))
+        .isEqualTo("status = \"Released\" AND text ~ \"refund\" ORDER BY updated DESC");
+  }
+
+  @Test
   void theUnassignedListAsksEachTrackerForOpenIssuesWithoutAnAssigneeAndItemsSayProjectTypeAndCategory() {
     String jr = connectJira("work-jira").path("id").asString();
     connectGitHub("gh");
@@ -570,6 +588,86 @@ class TrackersApiIT {
     assertThat(jira.to("GET", "/rest/api/2/issue/SEC-1")).isEmpty();
     assertThat(jira.to("POST", "/rest/api/2/issue/PAY-3/comment")).isEmpty();
     assertThat(jira.to("POST", "/rest/api/2/issue/SEC-1/comment")).isEmpty();
+  }
+
+  @Test
+  void statusChangesUseFreshJiraTransitionsAndTheVerifiedIssueId() {
+    String connection = connectJira("team-jira").path("id").asString();
+    String path = "/api/development/issue/transitions";
+    String issue = """
+        {"id":"10002","key":"PAY-2","fields":{"project":{"key":"PAY"},"status":{"name":"Open"}}}
+        """;
+    String actions = """
+        {"transitions":[{"id":"21","name":"Publish","to":{"name":"Released","statusCategory":{"key":"done"}}},
+          {"id":"22","name":"Blocked","isAvailable":false,"to":{"name":"Blocked"}}]}
+        """;
+    jira.json("GET", "/rest/api/2/issue/PAY-2", 200, issue);
+    jira.json("GET", "/rest/api/2/issue/OLD-1", 200, issue);
+    jira.json("GET", "/rest/api/2/issue/PAY-5", 200, """
+        {"id":"10005","key":"PAY-5","fields":{"project":{"key":"PAY"}}}
+        """);
+    String target = "/rest/api/2/issue/10002/transitions";
+    jira.json("GET", target, 200, actions);
+    jira.on("POST", target, r -> TrackerServer.empty(204));
+    var request = Map.of("connection", connection, "key", "PAY-2", "id", "21", "fromStatus", "Open");
+
+    JsonNode offers = api.ok(path + "?connection=" + connection + "&key=PAY-2");
+    assertThat(offers).hasSize(1);
+    assertThat(offers.get(0)).isEqualTo(JSON.valueToTree(Map.of("id", "21", "label", "Publish",
+        "status", "Released", "statusCategory", "done")));
+    assertThat(api.sendUnsigned(HttpMethod.POST, path, request).status()).isEqualTo(401);
+    api.expect(422, HttpMethod.POST, path, Map.of("connection", connection, "key", "PAY-5", "id", "21",
+        "fromStatus", "Open"));
+    api.expect(404, HttpMethod.POST, path, Map.of("connection", connection, "key", "OLD-1", "id", "21",
+        "fromStatus", "Open"));
+    api.expect(409, HttpMethod.POST, path, Map.of("connection", connection, "key", "PAY-2", "id", "21",
+        "fromStatus", "In progress"));
+    api.expect(409, HttpMethod.POST, path, Map.of("connection", connection, "key", "PAY-2", "id", "22",
+        "fromStatus", "Open"));
+    assertThat(jira.to("POST", target)).isEmpty();
+
+    assertThat(api.expect(200, HttpMethod.POST, path, request)).isEqualTo(offers.get(0));
+    assertThat(jira.to("POST", target)).singleElement().satisfies(r ->
+        assertThat(JSON.readTree(r.getBody().utf8()).at("/transition/id").asString()).isEqualTo("21"));
+    api.expect(204, HttpMethod.DELETE, "/api/development/connections/" + connection, Map.of("reason", "Disconnect"));
+    api.expect(404, HttpMethod.POST, path, request);
+    assertThat(jira.to("POST", target)).hasSize(1);
+  }
+
+  @Test
+  void githubStatusChangesAllowCloseAndReopenAndRefusePullRequests() {
+    String connection = connectGitHub("team-github").path("id").asString();
+    String path = "/api/development/issue/transitions";
+    String target = "/api/v3/repos/acme/api/issues/";
+    String repo = github.address() + "/api/v3/repos/acme/api";
+    github.json("GET", target + "2", 200, JSON.writeValueAsString(Map.of("number", 2, "repository_url", repo,
+        "state", "open")));
+    github.json("GET", target + "3", 200, JSON.writeValueAsString(Map.of("number", 3, "repository_url", repo,
+        "state", "closed")));
+    github.json("GET", target + "4", 200, JSON.writeValueAsString(Map.of("number", 4, "repository_url", repo,
+        "state", "open", "pull_request", Map.of())));
+    github.json("GET", target + "5", 200, JSON.writeValueAsString(Map.of("number", 5, "repository_url", repo)));
+    github.json("PATCH", target + "2", 200, """
+        {"state":"closed","state_reason":"completed"}
+        """);
+    github.json("PATCH", target + "3", 200, """
+        {"state":"open","state_reason":"reopened"}
+        """);
+
+    assertThat(api.ok(path + "?connection=" + connection + "&key=acme%2Fapi%232").at("/0/status").asString())
+        .isEqualTo("Closed");
+    api.expect(200, HttpMethod.POST, path, Map.of("connection", connection, "key", "acme/api#2", "id", "close",
+        "fromStatus", "Open"));
+    api.expect(200, HttpMethod.POST, path, Map.of("connection", connection, "key", "acme/api#3", "id", "reopen",
+        "fromStatus", "Closed"));
+    api.expect(422, HttpMethod.POST, path, Map.of("connection", connection, "key", "acme/api#5", "id", "close",
+        "fromStatus", "Open"));
+    api.expect(409, HttpMethod.POST, path, Map.of("connection", connection, "key", "acme/api#2", "id", "label:test",
+        "fromStatus", "Open"));
+    api.expect(404, HttpMethod.POST, path, Map.of("connection", connection, "key", "acme/api#4", "id", "close",
+        "fromStatus", "Open"));
+    assertThat(github.to("PATCH", target)).extracting(r -> JSON.readTree(r.getBody().utf8()).get("state").asString())
+        .containsExactly("closed", "open");
   }
 
   @Test

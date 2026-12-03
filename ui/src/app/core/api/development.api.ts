@@ -182,10 +182,17 @@ export interface IssuePage {
   readonly failed: readonly string[];
 }
 
+export interface IssueTransition {
+  readonly id: string;
+  readonly label: string;
+  readonly status: string;
+  readonly statusCategory: NonNullable<Issue['statusCategory']> | null;
+}
+
 export interface IssueQuery {
   /** Empty: every connection, merged by time of change (no cursor then). */
   readonly connection?: string;
-  readonly scope: 'mine' | 'all' | 'unassigned';
+  readonly scope: 'mine' | 'all' | 'unassigned' | 'released';
   readonly sort?: IssueSort;
   readonly q?: string;
   readonly cursor?: string;
@@ -806,6 +813,14 @@ export class DevelopmentApi {
   /** One issue with its description, as its tracker has it. */
   issue(connection: string, key: string): Promise<Issue> {
     return this.api.get('/api/development/issue', { connection, key });
+  }
+
+  issueTransitions(connection: string, key: string): Promise<readonly IssueTransition[]> {
+    return this.api.get('/api/development/issue/transitions', { connection, key });
+  }
+
+  transitionIssue(connection: string, key: string, id: string, fromStatus: string): Promise<IssueTransition> {
+    return this.api.post('/api/development/issue/transitions', { connection, key, id, fromStatus });
   }
 
   createMeta(connection: string, scope: string): Promise<CreateMeta> {

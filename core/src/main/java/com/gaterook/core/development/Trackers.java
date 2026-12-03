@@ -228,7 +228,9 @@ public class Trackers {
     /** The issues matching the query. */
     ALL,
     /** The open issues nobody is assigned to, matching the query. */
-    UNASSIGNED
+    UNASSIGNED,
+    /** Issues whose workflow status is Released. */
+    RELEASED
   }
 
   /** {@link #issues(String, IssueList, String, String, IssueSort)} of {@link IssueList#MINE} or {@link IssueList#ALL}. */
@@ -278,6 +280,7 @@ public class Trackers {
       case MINE -> tracker.myIssues(link, cursor, sort);
       case ALL -> tracker.search(link, text, cursor, sort);
       case UNASSIGNED -> tracker.unassigned(link, text, cursor, sort);
+      case RELEASED -> tracker.released(link, text, cursor, sort);
     };
   }
 
@@ -296,6 +299,28 @@ public class Trackers {
 
   public Issue issue(String connectionId, String key) {
     return call(connectionId, (tracker, link) -> tracker.get(link, key));
+  }
+
+  public List<IssueTransition> transitions(String connectionId, String key) {
+    return call(connectionId, (tracker, link) -> tracker.statusChoices(link, key).transitions());
+  }
+
+  public IssueTransition transition(String connectionId, String key, String id, String fromStatus) {
+    if (id == null || id.isBlank() || id.length() > 64 || fromStatus == null || fromStatus.isBlank()
+        || fromStatus.length() > 64) {
+      throw ProblemException.unprocessable("Invalid transition", "Choose a transition for the current status.", null);
+    }
+    return call(connectionId, (tracker, link) -> {
+      IssueTracker.StatusChoices choices = tracker.statusChoices(link, key);
+      if (!fromStatus.equals(choices.currentStatus())) {
+        throw ProblemException.conflict("The issue status has changed", "Refresh the list and choose a transition again.");
+      }
+      IssueTransition choice = choices.transitions().stream().filter(t -> id.equals(t.id())).findFirst()
+          .orElseThrow(() -> ProblemException.conflict("Transition unavailable",
+              "The ticket system no longer offers this transition. Choose another status."));
+      tracker.applyStatus(link, choices.target(), choice);
+      return choice;
+    });
   }
 
   /** The run's own project, supplied by its caller from the authorized run record. */
