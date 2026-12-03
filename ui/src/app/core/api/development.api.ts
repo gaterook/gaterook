@@ -446,7 +446,7 @@ export interface RunPlan {
 }
 
 /**
- * A run: `state` is starting, working, idle (its turn ended, it waits for a message), stopped, failed, interrupted,
+ * A run: `state` is starting, working, idle (waiting for a message), ready (the agent exited between turns), stopped, failed, interrupted,
  * handed-off, discarded, or changed when its row was changed outside GateRook; `waiting` is permission or question;
  * `approvals` counts its endpoint calls that wait in Approvals; `seq` its latest item. Paths show only as `*Display`.
  */
@@ -470,6 +470,7 @@ export interface Run {
     | 'starting'
     | 'working'
     | 'idle'
+    | 'ready'
     | 'stopped'
     | 'failed'
     | 'interrupted'
@@ -1046,11 +1047,12 @@ export class DevelopmentApi {
     text: string,
     attachments: readonly (string | ClipboardPng)[] = [],
     agentGeneration = 0,
-    onlyAfterSwitch = false,
+    options: { onlyAfterSwitch?: boolean; resumeIfNeeded?: boolean } = {},
   ): Promise<RunSent> {
     return this.api.post(ApiClient.path`/api/development/runs/${id}/messages`, {
       text, agentGeneration,
-      ...(onlyAfterSwitch ? { onlyAfterSwitch: true } : {}),
+      ...(options.onlyAfterSwitch ? { onlyAfterSwitch: true } : {}),
+      ...(options.resumeIfNeeded ? { resumeIfNeeded: true } : {}),
       ...(attachments.length ? {
         attachments: attachments.map(item => typeof item === 'string' ? { token: item } : { clipboardPng: item.clipboardPng }),
       } : {}),

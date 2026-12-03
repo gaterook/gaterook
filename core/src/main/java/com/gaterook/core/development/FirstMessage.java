@@ -31,6 +31,9 @@ final class FirstMessage {
       + "your plan or to-do tool, so the person can follow your progress in GateRook. Keep it current as you work: mark "
       + "each step in progress when you start it and completed when it is done.";
 
+  private static final String WORKTREE_GUIDANCE = "You may work on any branch or a detached HEAD inside the task "
+      + "worktree. GateRook handles the hand-off commit, push and pull request.";
+
   private FirstMessage() {}
 
   /** GateRook's own part of the first message: where to work, that GateRook commits, and the plan to make first. */
@@ -45,12 +48,12 @@ final class FirstMessage {
       String folders = repos.stream().map(r -> Path.of(r.worktree()).getFileName() + " (" + r.branch()
           + " from " + r.baseBranch() + ")").collect(Collectors.joining(", "));
       return "You are working on " + issueKey + " in one workspace with these repository worktrees: " + folders
-          + ". Work inside these folders. GateRook handles commits, pushes and pull requests." + ticketTools;
+          + ". Work inside these folders. " + WORKTREE_GUIDANCE + ticketTools;
     }
     return "You are working on " + issueKey + " for the person using GateRook. Your working folder is a git worktree "
-        + "GateRook made for this issue: " + made.worktree() + ". The task branch is " + made.branch() + " from "
-        + made.baseBranch() + ". Change files only inside it. Don't commit, push or switch branches: GateRook "
-        + "commits and pushes your changes when the person hands the work off." + ticketTools;
+        + "GateRook made for this issue: " + made.worktree() + ". GateRook created the hand-off branch "
+        + made.branch() + " from " + made.baseBranch() + ". Change files only inside the task worktree. "
+        + WORKTREE_GUIDANCE + ticketTools;
   }
 
   /** The new provider receives the ticket and worktree instructions, any reviewed history and the new message. */
@@ -70,7 +73,8 @@ final class FirstMessage {
   static AgentSession.Prompt continuation(AgentSession.Prompt next) {
     // Agents interpret slash commands themselves, and ACP checks the first word before sending one.
     if (next.text().stripLeading().startsWith("/")) return next;
-    return new AgentSession.Prompt(ReviewReply.INSTRUCTIONS + "\n\n" + next.text(), next.attachments(), next.itemId());
+    return new AgentSession.Prompt(WORKTREE_GUIDANCE + "\n\n" + ReviewReply.INSTRUCTIONS + "\n\n" + next.text(),
+        next.attachments(), next.itemId());
   }
 
   /** {@code template} with the placeholders in {@code values} filled. */

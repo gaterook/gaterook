@@ -136,9 +136,10 @@ class RunsController {
   /** A message may include one-time file or folder grants and pasted PNG screenshots. */
   @PostMapping("/api/development/runs/{id}/messages")
   RunService.Sent message(@PathVariable String id, @RequestBody JsonNode body) {
-    JsonNode b = StrictBody.object(body, Set.of("text", "attachments", "agentGeneration", "onlyAfterSwitch"));
+    JsonNode b = StrictBody.object(body, Set.of("text", "attachments", "agentGeneration", "onlyAfterSwitch",
+        "resumeIfNeeded"));
     return runs.message(id, StrictBody.text(b, "text"), attachments(b), agentGeneration(b),
-        flag(b, "onlyAfterSwitch", false));
+        flag(b, "onlyAfterSwitch", false), flag(b, "resumeIfNeeded", false));
   }
 
   /** Sends a message that waits for the agent now: the turn in progress is interrupted for it. */

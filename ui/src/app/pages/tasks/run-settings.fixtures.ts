@@ -6,7 +6,7 @@ import { RunSettings } from '../../core/api/development.api';
  */
 
 const AFTER =
-  '\n\nWork in the repository {repository} on the branch {branch}. Run the tests before you finish, then summarize ' +
+  '\n\nWork in the repository {repository}. The hand-off branch is {branch}. Run the tests before you finish, then summarize ' +
   'what you changed and why.';
 
 export const JIRA_SETTINGS: RunSettings = {

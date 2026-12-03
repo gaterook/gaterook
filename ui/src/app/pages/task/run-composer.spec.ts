@@ -114,7 +114,7 @@ describe('Message box', () => {
     send.click();
     await settle();
     expect(api['sendMessage']).toHaveBeenCalledExactlyOnceWith(
-      'run_1', 'Continue working on PAY-311 from the current worktree.', [], 2, true,
+      'run_1', 'Continue working on PAY-311 from the current worktree.', [], 2, { onlyAfterSwitch: true, resumeIfNeeded: false },
     );
     expect(send.getAttribute('aria-busy')).toBe('true');
     accepted();
@@ -153,7 +153,7 @@ describe('Message box', () => {
     await click(el.querySelector('#tk-reply-add .gw-menu__item'));
     api['sendMessage'].mockRejectedValueOnce(new ApiError('conflict', 409, { title: 'Agent changed' }));
     await click(send);
-    expect(api['sendMessage']).toHaveBeenLastCalledWith('run_1', expect.any(String), ['gr_1'], 1, true);
+    expect(api['sendMessage']).toHaveBeenLastCalledWith('run_1', expect.any(String), ['gr_1'], 1, { onlyAfterSwitch: true, resumeIfNeeded: false });
     expect(lastToast()).toMatchObject({ tone: 'danger', title: 'Agent changed' });
     expect(el.querySelector('.gw-composer__added')).not.toBeNull();
     expect(host.sent).toBe(0);
@@ -162,7 +162,7 @@ describe('Message box', () => {
     await type('Finish the regression test first.');
     expect(send.getAttribute('aria-label')).toBe('Send to Claude Code');
     await click(send);
-    expect(api['sendMessage']).toHaveBeenLastCalledWith('run_1', 'Finish the regression test first.', ['gr_1'], 1);
+    expect(api['sendMessage']).toHaveBeenLastCalledWith('run_1', 'Finish the regression test first.', ['gr_1'], 1, { onlyAfterSwitch: false, resumeIfNeeded: false });
     expect(el.querySelector('.gw-composer__added')).toBeNull();
     expect(send.getAttribute('aria-disabled')).toBe('true');
   });
@@ -179,7 +179,7 @@ describe('Message box', () => {
     expect(box.value).toBe('');
     await type('Work from the existing changes');
     await click(el.querySelector('button[type="submit"]'));
-    expect(api['sendMessage']).toHaveBeenCalledWith('run_1', 'Work from the existing changes', [], 1);
+    expect(api['sendMessage']).toHaveBeenCalledWith('run_1', 'Work from the existing changes', [], 1, { onlyAfterSwitch: false, resumeIfNeeded: false });
   });
 
   it('sends the next message with the files and folders added, once, on Enter', async () => {
@@ -205,7 +205,7 @@ describe('Message box', () => {
     expect(api['sendMessage']).not.toHaveBeenCalled();
     box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
     await settle();
-    expect(api['sendMessage']).toHaveBeenCalledWith('run_1', 'Use 3 retries', ['gr_1', 'gr_2'], 0);
+    expect(api['sendMessage']).toHaveBeenCalledWith('run_1', 'Use 3 retries', ['gr_1', 'gr_2'], 0, { onlyAfterSwitch: false, resumeIfNeeded: false });
     expect(lastToast()).toMatchObject({
       title: 'Message sent',
       body: 'Claude Code goes on with your message.',
@@ -230,8 +230,11 @@ describe('Message box', () => {
     expect(api['sendMessage']).not.toHaveBeenCalled();
   });
 
-  it('attaches pasted files in Review and waits for every pending paste before sending', async () => {
-    const { el, box, type, settle } = await render(h => h.review.set(true));
+  it.each(['idle', 'ready'] as const)('waits for pasted files before sending from %s in Review', async state => {
+    const { el, box, type, settle } = await render(h => {
+      h.run.set(run({ state }));
+      h.review.set(true);
+    });
     let resolve!: (grants: GrantedPath[]) => void;
     const grant = desktop['pasteAgentFiles'] as ReturnType<typeof vi.fn>;
     grant.mockReturnValueOnce(new Promise<GrantedPath[]>(done => resolve = done));
@@ -255,6 +258,7 @@ describe('Message box', () => {
     await settle();
     expect(api['sendMessage']).toHaveBeenCalledExactlyOnceWith(
       'run_1', 'Review these files', expect.arrayContaining(['gr_trace', 'gr_debug', 'gr_paste']), 0,
+      { onlyAfterSwitch: false, resumeIfNeeded: state === 'ready' },
     );
     expect(el.querySelector('.gw-composer__added')).toBeNull();
   });
@@ -269,7 +273,10 @@ describe('Message box', () => {
   });
 
   it('removes one of two identical screenshots and keeps the remaining one with file grants on retry', async () => {
-    const { box, el, type, click, settle } = await render(h => h.review.set(true));
+    const { box, el, type, click, settle } = await render(h => {
+      h.run.set(run({ state: 'ready' }));
+      h.review.set(true);
+    });
     const png = { clipboardPng: 'iVBORw0KGgo=' };
     const image = new File([], 'image.png', { type: 'image/png' });
     const grant = desktop['pasteAgentFiles'] as ReturnType<typeof vi.fn>;
@@ -288,7 +295,8 @@ describe('Message box', () => {
     await click(send);
     expect(screenshots()).toHaveLength(1);
     await click(send);
-    const request = ['run_1', 'Compare the log and screenshot', ['gr_log', png, 'gr_2'], 0];
+    const request = ['run_1', 'Compare the log and screenshot', ['gr_log', png, 'gr_2'], 0,
+      { onlyAfterSwitch: false, resumeIfNeeded: true }];
     expect(api['sendMessage'].mock.calls).toEqual([request, request]);
     expect(screenshots()).toHaveLength(0);
   });

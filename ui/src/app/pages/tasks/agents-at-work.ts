@@ -6,7 +6,7 @@ import { TimeService } from '../../core/time/time.service';
 import { GwClientMark } from '../../kit/elements/shared/client-mark';
 import { GwIcon } from '../../kit/icons';
 import { agentName } from '../agents/agents.data';
-import { RunStatus, accountOf, active, byUrgency, needsYou, runStatus } from '../task/task.data';
+import { RunStatus, accountOf, inProgress, byUrgency, needsYou, runStatus } from '../task/task.data';
 
 /** A run as Tasks and Overview show it: its agent and account by name, its status, and where its next step is. */
 export interface RunCard {
@@ -35,7 +35,9 @@ export function runCard(run: Run, agents: readonly DevelopmentAgent[] | null): R
     account: accountOf(agents, run.agent, run.accountId)?.name ?? '',
     status,
     link: { connection: run.connectionId, key: run.key },
-    action: status.fragment && active(run) ? ACTIONS[status.fragment](run.key, agent) : null,
+    action: status.fragment === 'tk-reply' && run.needsContext
+      ? { label: 'Send a message', sr: ` to ${agent} on ${run.key}` }
+      : status.fragment ? ACTIONS[status.fragment](run.key, agent) : null,
   };
 }
 
@@ -72,7 +74,8 @@ export function planLine(run: Pick<Run, 'plan' | 'state'>): string {
         </header>
         <ul class="gw-card" role="list" [attr.aria-label]="'Runs, ' + working().length + (needYou() ? ', the ' + needYou() + ' that need you first' : '')">
           @for (w of working(); track w.run.id) {
-            @let at = w.run.state === 'idle' ? w.run.updatedAt : w.run.createdAt;
+            @let finished = w.status.fragment === 'tk-review';
+            @let at = finished ? (w.run.endedAt ?? w.run.updatedAt) : w.run.createdAt;
             <li>
               @if (!$first) {<hr class="gw-divider" aria-hidden="true">}
               <div class="gw-client-card__row">
@@ -87,7 +90,7 @@ export function planLine(run: Pick<Run, 'plan' | 'state'>): string {
                     }
                   </div>
                   <p class="gw-text-small gw-fg-secondary">{{ plan(w.run) }}</p>
-                  <p class="gw-text-caption gw-fg-muted">{{ w.agent }}@if (w.account) { · {{ w.account }}} · here in GateRook · {{ w.run.state === 'idle' ? 'finished' : 'started' }} <time [attr.datetime]="time.iso(at)" [attr.title]="time.absolute(at)">{{ time.relative(at) }}</time></p>
+                  <p class="gw-text-caption gw-fg-muted">{{ w.agent }}@if (w.account) { · {{ w.account }}} · here in GateRook · {{ finished ? 'finished' : 'started' }} <time [attr.datetime]="time.iso(at)" [attr.title]="time.absolute(at)">{{ time.relative(at) }}</time></p>
                 </div>
                 <div class="gw-client-card__actions">
                   @if (w.action; as a) {
@@ -114,7 +117,7 @@ export class GwAgentsAtWork {
 
   protected readonly working = computed(() =>
     (this.store.runs() ?? [])
-      .filter(active)
+      .filter(inProgress)
       .sort(byUrgency)
       .map((r) => runCard(r, this.store.agents())),
   );

@@ -393,19 +393,6 @@ public final class Worktrees {
   }
 
   public void checkIn(Path root, Path worktree, Path folder, String branch) throws GitException {
-    checkIn(root, worktree, folder, branch, false);
-  }
-
-  /** An agent may continue at the detached task tip or in an unfinished merge of that tip into detached HEAD. */
-  public void checkForAgent(Path root, Path worktree, Path folder, String branch) throws GitException {
-    if (!validRunBranch(branch)) {
-      throw new GitException("The run does not identify a valid task branch.");
-    }
-    checkIn(root, worktree, folder, branch, true);
-  }
-
-  private void checkIn(Path root, Path worktree, Path folder, String branch, boolean allowDetachedTask)
-      throws GitException {
     Path w = worktree.toAbsolutePath().normalize();
     if (Files.isSymbolicLink(folder) || w.getParent() == null || !w.getParent().equals(folder)
         || Files.isSymbolicLink(w) || !Files.isDirectory(w, LinkOption.NOFOLLOW_LINKS)) {
@@ -438,26 +425,12 @@ public final class Worktrees {
     }
     if (branch != null) {
       GitRunner.Result head = git.run(w, "symbolic-ref", "--quiet", "HEAD");
-      if (allowDetachedTask && head.exit() == 1 && detachedTask(w, record, branch)) {
-        return;
-      }
       if (!head.ok() || !head.line().equals("refs/heads/" + branch)) {
         throw new GitException("The worktree is on " + (head.ok() ? head.line().replaceFirst("^refs/heads/", "")
             : "a detached commit") + " now, not on the run's branch " + branch + ". Switch it back to " + branch
             + " first.");
       }
     }
-  }
-
-  private boolean detachedTask(Path worktree, Path record, String branch) throws GitException {
-    GitRunner.Result tip = git.run(worktree, "show-ref", "--verify", "--hash", "refs/heads/" + branch);
-    GitRunner.Result head = git.run(worktree, "rev-parse", "--verify", "HEAD^{commit}");
-    if (!tip.ok() || !head.ok()) {
-      return false;
-    }
-    return tip.line().equals(head.line())
-        || (tip.line().equals(oneLine(record.resolve("MERGE_HEAD")))
-            && head.line().equals(oneLine(record.resolve("ORIG_HEAD"))));
   }
 
   public static void canonicalDirectory(Path folder) throws GitException {
@@ -571,18 +544,23 @@ public final class Worktrees {
     }
   }
 
-  /**
-   * {@code origin}'s base branch, fetched now; the local branch when there is no {@code origin} or the fetch fails,
-   * with a warning.
-   */
+  /** Use the fetched base or a local tip that already includes it. */
   private String startPoint(Path root, String base, List<String> warnings) throws GitException {
     String local = "refs/heads/" + base;
     if (git.run(root, "remote", "get-url", "origin").ok()) {
       String remote = "refs/remotes/origin/" + base;
       GitRunner.Result fetched = git.run(root, GitRunner.FETCH_TIMEOUT, "fetch", "--no-tags", "origin",
           "+" + local + ":" + remote);
-      if (fetched.ok() && commit(root, remote)) {
-        return remote;
+      if (fetched.ok()) {
+        GitRunner.Result upstream = git.run(root, "rev-parse", "--verify", "--quiet", remote + "^{commit}");
+        if (upstream.ok()) {
+          GitRunner.Result here = git.run(root, "rev-parse", "--verify", "--quiet", local + "^{commit}");
+          if (here.ok() && !upstream.line().equals(here.line())
+              && git.run(root, "merge-base", "--is-ancestor", upstream.line(), here.line()).ok()) {
+            return here.line();
+          }
+          return upstream.line();
+        }
       }
       warnings.add("GateRook could not fetch " + base + " from origin (" + (fetched.ok() ? "no such branch there"
           : fetched.problem()) + "), so the worktree starts from the local " + base + ".");

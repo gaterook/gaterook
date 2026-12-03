@@ -30,7 +30,8 @@ import tools.jackson.databind.node.ObjectNode;
  * {@code todo}, {@code subagent} (text of a subagent), {@code agent <description>} (a subagent that reads a file and
  * finishes), {@code agentwait <description>} (a subagent that works until GateRook stops its task),
  * {@code half <text>} (text that never ends its block),
- * {@code wait} (until interrupted), {@code hold} (the same, silently), {@code die} (exit 3), {@code closeout} (closes
+ * {@code wait} (until interrupted), {@code hold} (the same, silently), {@code die} (exit 3),
+ * {@code exit-after-reply} (exit 0 after reporting the turn result), {@code closeout} (closes
  * its output and goes on running), {@code mode} and {@code model} (say them). It records every start
  * ({@code launches.jsonl}) and everything GateRook wrote to it ({@code stdin.jsonl}) in the folder of its
  * {@code --settings} file.
@@ -191,6 +192,7 @@ public final class FakeClaude {
           return;
         }
         case "say" -> say(rest);
+        case "exit-after-reply" -> TURNS.add(NullNode.instance);
         case "mode" -> say("mode " + mode);
         case "model" -> say("model " + model);
         case "write" -> {

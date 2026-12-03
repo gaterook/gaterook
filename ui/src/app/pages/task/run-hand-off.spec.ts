@@ -138,7 +138,7 @@ describe('Hand off', () => {
     expect(
       Array.from(el.querySelectorAll('.gw-checkbox__label')).map((l) => squash(l.textContent)),
     ).toEqual([
-      'Commit and push gaterook/pay-311 to origin',
+      'Commit the reviewed changes and push to origin/gaterook/pay-311',
       'Open a pull request into main on acme/payments-api',
       'As a draft',
       'Comment on PAY-311 with the summary and the link to the pull request',

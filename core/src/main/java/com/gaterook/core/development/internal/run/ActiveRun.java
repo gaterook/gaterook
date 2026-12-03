@@ -33,6 +33,8 @@ public final class ActiveRun implements SessionSink {
   public static final String STARTING = "starting";
   public static final String WORKING = "working";
   public static final String IDLE = "idle";
+  /** The agent's program ended between turns. The conversation can resume on the next message. */
+  public static final String READY = "ready";
   public static final String STOPPED = "stopped";
   public static final String FAILED = "failed";
   public static final String INTERRUPTED = "interrupted";
@@ -104,6 +106,8 @@ public final class ActiveRun implements SessionSink {
   private volatile String error;
   private volatile String endState;
   private volatile boolean exited;
+  /** A session reports an unfinished turn as an error just before reporting the program's exit. */
+  private boolean lastTurnFailed;
 
   public ActiveRun(String id, ItemWriter items, PermissionBroker broker, Host host) {
     this.id = id;
@@ -169,6 +173,11 @@ public final class ActiveRun implements SessionSink {
   /** What the run waits for: {@code permission}, {@code question} or {@code null}. */
   public String waiting() {
     return broker.anyWaiting() ? "permission" : questions.isEmpty() ? null : "question";
+  }
+
+  /** The provider has no active turn, even if a final steering acknowledgment is still outstanding. */
+  public synchronized boolean betweenTurns() {
+    return IDLE.equals(state) || deferredEnd != null;
   }
 
   /** Whether GateRook is ending the run (stopped by the person, or the core stops). */
@@ -456,10 +465,10 @@ public final class ActiveRun implements SessionSink {
       host.turnEnded(this);
     }
     items.flush();
-    if (endState == null) {
-      // Decided under the run's lock, as a message checks the state: one sent meanwhile either waits here already or
-      // finds the run idle. A turn that was interrupted or failed leaves the waiting messages to the person.
-      synchronized (this) {
+    // Shutdown and new messages share this lock with the steering acknowledgment and the next turn.
+    synchronized (this) {
+      if (!ending()) {
+        lastTurnFailed = "error".equals(end.stopReason());
         if (steering == null) nextTurn(end);
         else deferredEnd = end;
       }
@@ -476,13 +485,13 @@ public final class ActiveRun implements SessionSink {
   }
 
   @Override
-  public void exited(Integer exitCode, List<String> lastLines) {
+  public synchronized void exited(Integer exitCode, List<String> lastLines) {
     exited = true;
     try {
       endWaits("The agent's program ended.");
-      if (endState != null) {
+      if (endState != null || betweenTurns() && !lastTurnFailed && Integer.valueOf(0).equals(exitCode)) {
         items.flush();
-        state(endState, null);
+        state(endState != null ? endState : READY, null);
       } else {
         String last = lastLines.isEmpty() ? null : lastLines.getLast();
         String text = "The agent's program ended" + (exitCode == null ? "" : " with exit code " + exitCode)

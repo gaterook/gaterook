@@ -47,20 +47,14 @@
             </div>
             }
           }
-          @switch (phase()) {
-            @case ('work') {
-              <button class="gw-btn" type="button" [attr.aria-disabled]="interruptWhy() || busy() ? 'true' : null" [attr.aria-describedby]="interruptWhy() ? 'tk-interrupt-why' : null" [attr.aria-busy]="busy() === 'interrupt' ? 'true' : null" (click)="interrupt()"><svg lucideIcon="circle-pause" class="gw-icon"></svg> Interrupt</button>
-              <button class="gw-btn" type="button" aria-haspopup="dialog" aria-controls="tk-stop" (click)="askStop($any($event.currentTarget))"><svg lucideIcon="circle-stop" class="gw-icon"></svg> Stop run</button>
+          @if (phase() === 'work' && r.state !== 'ready') {
+            <button class="gw-btn" type="button" [attr.aria-disabled]="interruptWhy() || busy() ? 'true' : null" [attr.aria-describedby]="interruptWhy() ? 'tk-interrupt-why' : null" [attr.aria-busy]="busy() === 'interrupt' ? 'true' : null" (click)="interrupt()"><svg lucideIcon="circle-pause" class="gw-icon"></svg> Interrupt</button>
+            <button class="gw-btn" type="button" aria-haspopup="dialog" aria-controls="tk-stop" (click)="askStop($any($event.currentTarget))"><svg lucideIcon="circle-stop" class="gw-icon"></svg> Stop run</button>
+          } @else {
+            @if (phase() === 'ended' && resumable(r)) {
+              <button class="gw-btn" type="button" [attr.aria-disabled]="busy() ? 'true' : null" [attr.aria-busy]="busy() === 'resume' ? 'true' : null" (click)="resume()"><svg lucideIcon="play" class="gw-icon"></svg> Continue run</button>
             }
-            @case ('ended') {
-              @if (resumable(r)) {
-                <button class="gw-btn" type="button" [attr.aria-disabled]="busy() ? 'true' : null" [attr.aria-busy]="busy() === 'resume' ? 'true' : null" (click)="resume()"><svg lucideIcon="play" class="gw-icon"></svg> Continue run</button>
-              }
-              <button class="gw-btn gw-btn--danger-ghost" type="button" aria-haspopup="dialog" aria-controls="tk-discard" (click)="askDiscard($any($event.currentTarget))"><svg lucideIcon="trash-2" class="gw-icon"></svg> Discard run</button>
-            }
-            @case ('review') {
-              <button class="gw-btn gw-btn--danger-ghost" type="button" aria-haspopup="dialog" aria-controls="tk-discard" (click)="askDiscard($any($event.currentTarget))"><svg lucideIcon="trash-2" class="gw-icon"></svg> Discard run</button>
-            }
+            <button class="gw-btn gw-btn--danger-ghost" type="button" aria-haspopup="dialog" aria-controls="tk-discard" (click)="askDiscard($any($event.currentTarget))"><svg lucideIcon="trash-2" class="gw-icon"></svg> Discard run</button>
           }
         </div>
       }
@@ -142,10 +136,6 @@
           </div>
         }
         @switch (phase()) {
-          @case ('work') {
-            <ng-container [ngTemplateOutlet]="chat" />
-            <form gwRunComposer [run]="r" [agent]="agentName()" [question]="question()" [confirmBypass]="confirmBypass" (sent)="messageChanged($event); toNewest()" (refreshRun)="store.refreshRuns()"></form>
-          }
           @case ('review') {
             <section class="gw-card" id="tk-review" aria-labelledby="tk-review-t">
               <header class="gw-card__header">
@@ -209,23 +199,6 @@
               }
               <ng-container [ngTemplateOutlet]="handoff" />
             </div>
-
-            <section class="gw-card" aria-labelledby="tk-chat-t">
-              <header class="gw-card__header">
-                <div class="gw-card__heading">
-                  <h2 class="gw-card__title" id="tk-chat-t">Conversation</h2>
-                  <p class="gw-card__description">{{ entries().length }} {{ entries().length === 1 ? 'entry' : 'entries' }} from {{ time.clock(r.createdAt) }} to {{ time.clock(ended()) }}</p>
-                </div>
-                <div class="gw-card__actions">
-                  <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" gwToggle [expanded]="!!r.queue?.length" aria-controls="tk-log">Show the conversation <svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg></button>
-                </div>
-              </header>
-              <div class="gw-card__body" id="tk-log" [hidden]="!r.queue?.length">
-                <ol gwRunTimeline [entries]="entries()" [run]="r" [agent]="agentName()" [account]="runAccount()?.name ?? ''" [attr.aria-label]="'Conversation of the run on ' + k" (diff)="openDiff($event)" (queueChanged)="messageChanged($event)" (refresh)="store.refreshRuns(); pull()"></ol>
-              </div>
-            </section>
-
-            <form gwRunComposer [run]="r" [agent]="agentName()" [review]="true" [confirmBypass]="confirmBypass" (sent)="messageChanged($event)" (refreshRun)="store.refreshRuns()"></form>
           }
           @case ('ended') {
             @if (endNote(); as n) {
@@ -245,10 +218,14 @@
             @if (r.handoff?.partial && r.state !== 'discarded' && r.state !== 'changed') {
               <ng-container [ngTemplateOutlet]="handoff" />
             }
-            @if (r.state !== 'changed') {
-              <ng-container [ngTemplateOutlet]="chat" />
-            }
           }
+        }
+      }
+      @if (conversationRun(); as chatRun) {
+        <ng-container [ngTemplateOutlet]="chat" [ngTemplateOutletContext]="{ $implicit: chatRun }" />
+        @if (r && (phase() === 'work' || phase() === 'review' || resumable(r))) {
+          <form gwRunComposer [run]="r" [agent]="agentName()" [question]="phase() === 'work' ? question() : null"
+            [review]="phase() === 'review'" [confirmBypass]="confirmBypass" (sent)="messageChanged($event); toNewest()" (refreshRun)="store.refreshRuns()"></form>
         }
       }
     </div>
@@ -279,10 +256,10 @@
               }
               @if (multiRepo) {
                 @for (repo of r.repositories; track repo.id) {
-                  <div class="gw-kv__row"><dt class="gw-kv__key" [title]="repo.folder">{{ fileName(repo.worktree) }}</dt><dd class="gw-kv__value"><span class="gw-mono">{{ repo.branch }}</span> from <span class="gw-mono">{{ repo.baseBranch }}</span></dd></div>
+                  <div class="gw-kv__row"><dt class="gw-kv__key" [title]="repo.folder">{{ fileName(repo.worktree) }} task branch</dt><dd class="gw-kv__value"><span class="gw-mono">{{ repo.branch }}</span> from <span class="gw-mono">{{ repo.baseBranch }}</span></dd></div>
                 }
               } @else {
-              <div class="gw-kv__row"><dt class="gw-kv__key">Branch</dt><dd class="gw-kv__value"><span class="gw-mono">{{ r.branch }}</span>@if (r.baseBranch) { from <span class="gw-mono">{{ r.baseBranch }}</span>}</dd></div>
+              <div class="gw-kv__row"><dt class="gw-kv__key">Task branch</dt><dd class="gw-kv__value"><span class="gw-mono">{{ r.branch }}</span>@if (r.baseBranch) { from <span class="gw-mono">{{ r.baseBranch }}</span>}</dd></div>
               }
               @if (phase() === 'work') {
                 <div class="gw-kv__row"><dt class="gw-kv__key">Started</dt><dd class="gw-kv__value"><time [attr.datetime]="time.iso(r.createdAt)" [attr.title]="time.absolute(r.createdAt)">{{ time.relative(r.createdAt) }}</time></dd></div>
@@ -428,12 +405,14 @@
 </ng-template>
 
 <!-- The conversation while the agent works, and of a run that ended. -->
-<ng-template #chat>
+<ng-template #chat let-chatRun>
   <section class="gw-card" aria-labelledby="tk-chat-t">
     <header class="gw-card__header">
       <div class="gw-card__heading">
-        <h2 class="gw-card__title" id="tk-chat-t">Conversation</h2>
-        <p class="gw-card__description">@if (messagesOnly()) {Messages in this run, newest last.} @else {Messages and actions in this run, newest last.}</p>
+        <h2 class="gw-card__title" id="tk-chat-t">{{ chatRun.state === 'discarded' ? 'Conversation from the discarded run' : 'Conversation' }}</h2>
+        <p class="gw-card__description">@if (phase() === 'review' && itemsLoaded()) {
+          {{ entries().length }} {{ entries().length === 1 ? 'entry' : 'entries' }} from {{ time.clock(chatRun.createdAt) }} to {{ time.clock(ended()) }}
+        } @else if (messagesOnly()) {Messages in this run, newest last.} @else {Messages and actions in this run, newest last.}</p>
       </div>
       <div class="gw-card__actions">
         <fieldset class="gw-segmented gw-segmented--sm">
@@ -443,18 +422,21 @@
         </fieldset>
       </div>
     </header>
-    <div class="gw-card__body">
-      @if (itemsError(); as e) {
-        <div class="gw-alert gw-alert--danger gw-alert--compact" role="alert">
-          <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
-          <div class="gw-alert__content">
-            <p class="gw-alert__body">{{ e.detail }}</p>
-            <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" (click)="pull()">Try again</button></div>
+    @if (itemsError() || entries().length || working() || (chatRun.state === 'working' && waitingCalls().length)) {
+      <div class="gw-card__body">
+        @if (itemsError(); as e) {
+          <div class="gw-alert gw-alert--danger gw-alert--compact" role="alert">
+            <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
+            <div class="gw-alert__content">
+              <p class="gw-alert__body">{{ e.detail }}</p>
+              <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" (click)="pull()">Try again</button></div>
+            </div>
           </div>
-        </div>
-      }
-      <ol gwRunTimeline [entries]="entries()" [calls]="waitingCalls()" [working]="working()" [run]="r!" [agent]="agentName()" [account]="runAccount()?.name ?? ''" [messagesOnly]="messagesOnly()" [attr.aria-label]="'Conversation of the run on ' + k" (diff)="openDiff($event)" (queueChanged)="messageChanged($event)" (refresh)="store.refreshRuns(); pull()"></ol>
-    </div>
+        }
+        <ol gwRunTimeline [entries]="entries()" [calls]="chatRun.state === 'working' ? waitingCalls() : []" [working]="working()" [run]="chatRun" [agent]="agentName()" [account]="runAccount()?.name ?? ''" [messagesOnly]="messagesOnly()" [attr.aria-label]="'Conversation of the run on ' + k" (diff)="openDiff($event)"
+          (queueChanged)="messageChanged($event)" (refresh)="store.refreshRuns(); pull()"></ol>
+      </div>
+    }
   </section>
 </ng-template>
 

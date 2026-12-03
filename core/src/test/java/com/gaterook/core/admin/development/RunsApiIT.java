@@ -447,7 +447,7 @@ class RunsApiIT {
     assertThat(p.get("message").asString()).startsWith("You are working on Jira issue PAY-311: Refunds round the "
         + "wrong way.\nRefunds of 0.005 round down. The sandbox key is ").contains("\nAcceptance criteria:\nHalf a "
         + "cent rounds up.\nComments, the 1 newest:\n- Grace, 2026-11-30: Try the key ").endsWith("\nWork in the "
-        + "repository shop on the branch " + branch + ". Run the tests before you finish, then summarize what you "
+        + "repository shop. The hand-off branch is " + branch + ". Run the tests before you finish, then summarize what you "
         + "changed and why.").doesNotContain(LEAKED, LEAKED_IN_COMMENT, "Linked issues", "PAY-300");
     assertThat(p.get("masked").asInt()).isPositive();
     assertThat(p.toString()).doesNotContain(LEAKED, LEAKED_IN_COMMENT, JIRA_TOKEN);
@@ -546,6 +546,7 @@ class RunsApiIT {
       try {
         assertThat(run(teamId).get("state").asString()).isEqualTo("changed");
         api.expect(409, HttpMethod.POST, teamPath + "/resume", null);
+        api.expect(409, HttpMethod.POST, teamPath + "/messages", "{\"text\":\"say hi\",\"resumeIfNeeded\":true}");
         api.expect(409, HttpMethod.GET, teamPath + "/diff/file?path=2-web/client.txt", null);
         api.expect(409, HttpMethod.POST, teamPath + "/discard", confirm);
         assertThat(workspace.resolve("2-web/client.txt")).exists();
@@ -636,7 +637,7 @@ class RunsApiIT {
       assertThat(preview.get("folderIds")).extracting(JsonNode::asString).containsExactly(webId, designId);
       assertThat(preview.get("baseBranch").asString()).isEqualTo("release/web");
       assertThat(preview.at("/folders/2/baseBranch").asString()).isEqualTo("release/design");
-      assertThat(preview.get("message").asString()).contains("repository pay-ui, pay-design on the branch");
+      assertThat(preview.get("message").asString()).contains("repository pay-ui, pay-design. The hand-off branch is");
       var start = JSON.createObjectNode().put("previewId", preview.get("previewId").asString());
       for (String invalid : List.of("", "HEAD", "refs/heads/topic", "../escape", "-option")) {
         api.expect(422, HttpMethod.POST, starts, start.put("branch", invalid).toString());
@@ -657,7 +658,7 @@ class RunsApiIT {
         assertThat(TestRepos.git(worktree, "branch", "--show-current")).isEqualTo(branch);
         assertThat(worktree.resolve("version")).hasContent(r.path("id").asString().equals(webId) ? "web" : "design");
       }
-      assertThat(items(id, "user").getFirst().at("/payload/text").asString()).contains("on the branch " + branch)
+      assertThat(items(id, "user").getFirst().at("/payload/text").asString()).contains("The hand-off branch is " + branch)
           .doesNotContain(preview.path("branch").asString());
       assertThat(TestRepos.git(repo, "branch", "--list", branch)).isEmpty();
       assertThat(pay(scopes).get("folders")).allMatch(f -> f.get("baseBranch").asString().equals("main"));
@@ -1062,7 +1063,7 @@ class RunsApiIT {
   }
 
   @Test
-  void aTurnIsInterruptedAndAStoppedRunTakesNoMoreMessages() throws Exception {
+  void aTurnIsInterruptedAndAStoppedRunRequiresAnIntentionalResume() throws Exception {
     String id = start("wait", "edit", "").at("/run/id").asString();
     awaitItem(id, "text", t -> t.at("/payload/text").asString().equals("waiting"));
 
@@ -1277,20 +1278,24 @@ class RunsApiIT {
   }
 
   @Test
-  void aRestartInterruptsUnfinishedRunsAndLeavesATamperedOneAlone() throws Exception {
+  void aRestartKeepsIdleChatsReadyInterruptsUnfinishedRunsAndLeavesATamperedOneAlone() throws Exception {
     String left = start("wait", "ask", "").at("/run/id").asString();
     awaitItem(left, "text", t -> t.at("/payload/text").asString().equals("waiting"));
     String tampered = start("wait", "ask", "").at("/run/id").asString();
     awaitItem(tampered, "text", t -> t.at("/payload/text").asString().equals("waiting"));
+    String finished = start("say Finished the review.", "ask", "").at("/run/id").asString();
+    JsonNode idle = awaitRun(finished, RunsApiIT::idle, "the agent to finish its turn");
 
-    // The core stops with both running: they are interrupted.
     Path home = core.home();
     core.close();
     open(home);
     assertThat(run(left).get("state").asString()).isEqualTo("interrupted");
+    assertThat(run(finished).get("state").asString()).isEqualTo("ready");
+    assertThat(run(finished).get("endedAt")).isEqualTo(idle.get("updatedAt"));
 
     // A crash left a run working with a request waiting: the next start interrupts it and ends the request.
     RunRows rows = core.bean(RunRows.class);
+    rows.update(finished, r -> r.setState("idle"));
     rows.update(left, r -> r.setState("working"));
     core.bean(DevelopmentRunItemRepository.class).save(new DevelopmentRunItemEntity(left, "perm:toolu_left",
         rows.maxSeq(left) + 1, "permission", "{\"type\":\"permission\",\"state\":\"waiting\"}", false,
@@ -1300,6 +1305,11 @@ class RunsApiIT {
 
     core.bean(RunService.class).recover();
 
+    assertThat(run(finished).get("state").asString()).isEqualTo("ready");
+    assertThat(items(finished, "notice")).noneMatch(n -> n.at("/payload/text").asString()
+        .contains("GateRook stopped while this run was active"));
+    api.expect(200, HttpMethod.POST, "/api/development/runs/" + finished + "/discard",
+        "{\"confirm\":" + idle.get("branch") + "}");
     assertThat(run(left).get("state").asString()).isEqualTo("interrupted");
     JsonNode ended = items(left, "permission").getFirst();
     assertThat(ended.at("/payload/state").asString()).isEqualTo("ended");
@@ -1321,6 +1331,23 @@ class RunsApiIT {
     api.expect(404, HttpMethod.GET, "/internal/development-runs/" + tampered + "/worktree", null);
     api.expect(404, HttpMethod.GET, "/api/development/runs/" + tampered + "/document?path=README.md", null);
     assertThat(Path.of("/etc")).isDirectory();
+  }
+
+  @Test
+  void theNextMessageReopensTheSameChatAfterTheAgentFinishesAndExits() throws Exception {
+    String id = start("say First reply\nexit-after-reply", "ask", "").at("/run/id").asString();
+    JsonNode ready = awaitRun(id, r -> "ready".equals(r.path("state").asString()), "the agent to exit normally");
+    assertThat(ready.get("error").isNull()).isTrue();
+    assertThat(api.ok("/api/development/summary").path("activeTasks").valueStream()
+        .map(task -> task.get("key").asString())).contains("PAY-311");
+
+    api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/messages", "{\"text\":\"say Second reply\"}");
+    awaitItem(id, "text", item -> "Second reply".equals(item.at("/payload/text").asString()));
+    awaitRun(id, RunsApiIT::idle, "the follow-up to finish");
+    assertThat(text(id)).contains("First reply", "Second reply");
+    List<JsonNode> launches = lines(runDir(id).resolve("launches.jsonl"));
+    assertThat(launches).hasSize(2);
+    assertThat(arg(launches.get(1), "--resume")).isEqualTo(arg(launches.getFirst(), "--session-id"));
   }
 
   @Test
@@ -1645,6 +1672,14 @@ class RunsApiIT {
       assertThat(prompt.get(i).at("/source/media_type").asString()).isEqualTo("image/png");
       assertThat(prompt.get(i).at("/source/data").asString()).isEqualTo(png);
     }
+    api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/stop", null);
+    api.expect(200, HttpMethod.POST, url, Map.of("text", "say resumed", "resumeIfNeeded", true,
+        "agentGeneration", 0, "attachments", List.of(image)));
+    awaitItem(id, "text", t -> "resumed".equals(t.at("/payload/text").asString()));
+    JsonNode resumed = lines(runDir(id).resolve("stdin.jsonl")).stream().filter(f -> "user".equals(f.path("type")
+        .asString())).toList().getLast().at("/message/content/1/source");
+    assertThat(resumed.get("media_type").asString()).isEqualTo("image/png");
+    assertThat(resumed.get("data").asString()).isEqualTo(png);
   }
 
   // ── How many runs at once, resume ───────────────────────────────────────────────────────────────────────────
@@ -1898,19 +1933,26 @@ class RunsApiIT {
     api.expect(202, HttpMethod.POST, "/api/development/runs/" + id + "/catch-up", null);
     api.expect(404, HttpMethod.POST, "/api/development/runs/dr_none/catch-up", null);
 
-    assertThat(api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/resume", null).get("state")
-        .asString()).isIn("starting", "idle");
-    awaitRun(id, RunsApiIT::idle, "the resumed run to wait for a message");
+    String messages = "/api/development/runs/" + id + "/messages";
+    String next = "{\"text\":\"say second turn\",\"resumeIfNeeded\":true,\"agentGeneration\":0}";
+    assertThat(api.sendUnsigned(HttpMethod.POST, messages, next).status()).isEqualTo(401);
+    api.expect(409, HttpMethod.POST, messages, "{\"text\":\"stale draft\",\"resumeIfNeeded\":true,\"agentGeneration\":1}");
+    api.expect(422, HttpMethod.POST, messages, "{\"text\":\" \",\"resumeIfNeeded\":true}");
+    api.expect(422, HttpMethod.POST, messages, "{\"text\":\"invalid grant\",\"resumeIfNeeded\":true,"
+        + "\"attachments\":[{\"token\":\"fg_unknown\"}]}");
+    assertThat(run(id).get("state").asString()).isEqualTo("stopped");
+    assertThat(lines(runDir(id).resolve("launches.jsonl"))).hasSize(1);
+
+    api.expect(200, HttpMethod.POST, messages, next);
+    awaitItem(id, "text", t -> t.at("/payload/text").asString().equals("second turn"));
+    awaitRun(id, RunsApiIT::idle, "the second turn to end");
+    assertThat(said(id)).containsExactly("say first turn", "say second turn");
     assertThat(run(id).get("endedAt").isNull()).isTrue();
     api.expect(409, HttpMethod.POST, "/api/development/runs/" + id + "/resume", null);
     String after = token(id, "default");
     assertThat(after).isNotEqualTo(before);
     assertThat(initialize(url, before)).isEqualTo(401);
     assertThat(initialize(url, after)).isEqualTo(200);
-
-    api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/messages", "{\"text\":\"say second turn\"}");
-    awaitItem(id, "text", t -> t.at("/payload/text").asString().equals("second turn"));
-    awaitRun(id, RunsApiIT::idle, "the second turn to end");
 
     // The program started again on the same conversation.
     List<JsonNode> launches = lines(runDir(id).resolve("launches.jsonl"));
@@ -1928,6 +1970,26 @@ class RunsApiIT {
             || t.startsWith("The run was resumed")).toList();
     assertThat(said).containsExactly("first turn", "The run was resumed: Claude Code continues its conversation.",
         "second turn");
+  }
+
+  @Test
+  void concurrentFollowUpsReopenOneSessionAndEachReachTheAgentOnce() throws Exception {
+    String id = start("say initial", "edit", "").at("/run/id").asString();
+    String url = "/api/development/runs/" + id;
+    awaitRun(id, RunsApiIT::idle, "the first turn to finish");
+    api.expect(200, HttpMethod.POST, url + "/stop", null);
+    CompletableFuture<Void> startSending = new CompletableFuture<>();
+    var requests = List.of("first", "second").stream().map(word -> startSending.thenRunAsync(() ->
+        api.expect(200, HttpMethod.POST, url + "/messages", JSON.createObjectNode().put("text", "say " + word)
+            .put("resumeIfNeeded", true)))).toList();
+    startSending.complete(null);
+    for (var request : requests) request.get(30, TimeUnit.SECONDS);
+    for (String reply : List.of("first", "second")) {
+      awaitItem(id, "text", t -> reply.equals(t.at("/payload/text").asString()));
+    }
+    awaitRun(id, RunsApiIT::idle, "both follow-ups to finish");
+    assertThat(lines(runDir(id).resolve("launches.jsonl"))).hasSize(2);
+    assertThat(said(id)).containsExactlyInAnyOrder("say initial", "say first", "say second");
   }
 
   // ── Discard ─────────────────────────────────────────────────────────────────────────────────────────────────
@@ -1961,6 +2023,8 @@ class RunsApiIT {
     assertThat(TestRepos.head(repo)).isEqualTo(r.get("baseSha").asString());
     // The conversation stays; nothing more happens to the run.
     assertThat(items(id, "user")).hasSize(1);
+    api.expect(409, HttpMethod.POST, "/api/development/runs/" + id + "/messages",
+        "{\"text\":\"say hi\",\"resumeIfNeeded\":true}");
     api.expect(409, HttpMethod.POST, "/api/development/runs/" + id + "/resume", null);
     api.expect(409, HttpMethod.GET, "/api/development/runs/" + id + "/diff", null);
     api.expect(409, HttpMethod.GET, "/api/development/runs/" + id + "/diff/file?path=gone.txt", null);
@@ -1985,6 +2049,7 @@ class RunsApiIT {
     String document = "/api/development/runs/" + id + "/document?path=ai%2Fgr4-plan.md";
     assertThat(api.sendUnsigned(HttpMethod.GET, document, null).status()).isEqualTo(401);
     assertThat(api.ok(document).get("text").asString()).isEqualTo("# Work plan\n‹masked›");
+    api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/stop", null);
 
     // .worktrees became a link to a folder elsewhere, as a branch that tracks one would make it.
     Path folder = repo.resolve(".worktrees");
@@ -1994,6 +2059,9 @@ class RunsApiIT {
       assertThat(api.expect(409, HttpMethod.GET, route, null).get("detail").asString())
           .contains("no longer a folder in");
       api.expect(409, HttpMethod.GET, document, null);
+      api.expect(409, HttpMethod.POST, "/api/development/runs/" + id + "/messages",
+          "{\"text\":\"say hi\",\"resumeIfNeeded\":true}");
+      assertThat(run(id).get("state").asString()).isEqualTo("stopped");
     } finally {
       Files.delete(folder);
       Files.move(moved, folder);
@@ -2002,6 +2070,53 @@ class RunsApiIT {
   }
 
   // ── Review and hand-off ─────────────────────────────────────────────────────────────────────────────────────
+
+  @Test
+  void aTaskCanChatReviewAndHandOffFromAnotherBranchOrDetachedHead() throws Exception {
+    JsonNode started = start("say ready", "edit", "").get("run");
+    String id = started.get("id").asString();
+    String url = "/api/development/runs/" + id;
+    Path tree = Path.of(started.get("worktree").asString());
+    String target = started.get("branch").asString();
+    awaitRun(id, RunsApiIT::idle, "the first turn to finish");
+    TestRepos.git(tree, "switch", "-c", "other-checkout");
+    TestRepos.commit(tree, "feature.txt", "Feature work\n", "Start another feature");
+    String source = TestRepos.head(tree);
+    api.expect(200, HttpMethod.POST, url + "/messages", "{\"text\":\"write result.txt reviewed changes\"}");
+    awaitRun(id, RunsApiIT::idle, "the follow-up on the feature branch");
+    assertThat(tree.resolve("result.txt")).hasContent("reviewed changes");
+    TestRepos.git(tree, "add", "feature.txt", "result.txt");
+    String index = TestRepos.git(tree, "write-tree");
+    String publish = ",\"pullRequest\":false,\"worklog\":false";
+    Path bare = origin("https://github.com/acme/shop.git");
+    try {
+      JsonNode onBranch = plan(id);
+      assertThat(onBranch.get("problems")).isEmpty();
+      assertThat(onBranch.get("branch").asString()).isEqualTo(target);
+      TestRepos.git(tree, "switch", "--detach");
+      api.expect(409, HttpMethod.POST, url + "/handoff", handOff(onBranch, "Previous review", publish));
+      api.expect(200, HttpMethod.POST, url + "/stop", null);
+      api.expect(200, HttpMethod.POST, url + "/messages",
+          "{\"text\":\"say ready to publish\",\"resumeIfNeeded\":true}");
+      awaitItem(id, "text", t -> "ready to publish".equals(t.at("/payload/text").asString()));
+      awaitRun(id, RunsApiIT::idle, "the follow-up on the detached commit");
+      JsonNode detached = plan(id);
+      assertThat(detached.get("problems")).isEmpty();
+      JsonNode result = api.expect(200, HttpMethod.POST, url + "/handoff",
+          handOff(detached, "Reviewed feature changes", publish));
+      String published = result.at("/handoff/commitSha").asString();
+      assertThat(TestRepos.git(bare, "rev-parse", "refs/heads/" + target)).isEqualTo(published);
+      assertThat(TestRepos.git(bare, "rev-parse", published + "^{tree}")).isEqualTo(index);
+      assertThat(TestRepos.git(bare, "for-each-ref", "--format=%(refname)", "refs/heads")).isEqualTo("refs/heads/" + target);
+      assertThat(TestRepos.head(tree)).isEqualTo(source);
+      assertThat(TestRepos.git(tree, "branch", "--show-current")).isEmpty();
+      assertThat(TestRepos.git(tree, "rev-parse", "refs/heads/other-checkout")).isEqualTo(source);
+      assertThat(TestRepos.git(tree, "rev-parse", "refs/heads/" + target)).isEqualTo(started.get("baseSha").asString());
+      assertThat(TestRepos.git(tree, "write-tree")).isEqualTo(index);
+    } finally {
+      noOrigin();
+    }
+  }
 
   @Test
   void multiRepositoryHandOffReviewsEveryTreeAndRetriesTheUnfinishedPushBeforeUpdatingTheIssue() throws Exception {
@@ -2135,7 +2250,7 @@ class RunsApiIT {
 
       JsonNode plan = plan(id);
       assertThat(plan.get("problems")).isEmpty();
-      assertThat(plan.get("headSha").asString()).isEqualTo(r.get("baseSha").asString());
+      assertThat(diff.get("headSha").asString()).isEqualTo(r.get("baseSha").asString());
       assertThat(plan.get("treeSha").asString()).isEqualTo(diff.get("treeSha").asString());
       assertThat(plan.get("branch").asString()).isEqualTo(branch);
       assertThat(plan.get("baseBranch").asString()).isEqualTo("main");
@@ -2256,6 +2371,9 @@ class RunsApiIT {
       assertThat(again.get("commitsAhead").asInt()).isEqualTo(1);
       assertThat(again.get("problems").toString()).contains("Nothing to hand off: the worktree has no changes since "
           + "the last hand-off.");
+      api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/messages",
+          "{\"text\":\"say following up\",\"resumeIfNeeded\":true}");
+      awaitItem(id, "text", t -> t.at("/payload/text").asString().equals("following up"));
     } finally {
       noOrigin();
       TestRepos.git(repo, "config", "core.hooksPath", hooks.toString());
@@ -2312,7 +2430,7 @@ class RunsApiIT {
         + "\",\"key\":\"acme/shop#12\",\"agent\":\"claude-code\"}");
     assertThat(p.get("problems")).isEmpty();
     assertThat(p.get("message").asString()).isEqualTo("You are working on GitHub issue acme/shop#12: Refunds round "
-        + "the wrong way.\nRound half up.\nWork in the repository acme/shop on the branch " + p.get("branch")
+        + "the wrong way.\nRound half up.\nWork in the repository acme/shop. The hand-off branch is " + p.get("branch")
         .asString() + ". Run the tests before you finish, then summarize what you changed and why.");
     String account = p.get("accountName").asString();
     JsonNode r = api.expect(201, HttpMethod.POST, "/api/development/runs", "{\"previewId\":\""

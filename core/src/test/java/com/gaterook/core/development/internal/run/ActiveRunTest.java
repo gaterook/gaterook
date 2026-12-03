@@ -180,6 +180,24 @@ class ActiveRunTest {
   }
 
   @Test
+  void aZeroExitDuringAnUnfinishedTurnIsStillAFailure() {
+    run.state(ActiveRun.WORKING, null);
+    run.turnEnded(new TurnEnd("error", "The agent stopped during the turn.", null));
+    run.exited(0, List.of());
+
+    assertThat(run.state()).isEqualTo(ActiveRun.FAILED);
+  }
+
+  @Test
+  void aNonzeroExitAfterAFinishedTurnIsStillAFailure() {
+    run.turnEnded(end("end_turn"));
+    run.exited(3, List.of("fatal: boom"));
+
+    assertThat(run.state()).isEqualTo(ActiveRun.FAILED);
+    assertThat(run.error()).contains("fatal: boom");
+  }
+
+  @Test
   void aTurnThatEndsOnItsOwnSendsTheOldestWaitingMessage() {
     run.state(ActiveRun.WORKING, null);
     ActiveRun.Queued first = waiting("Also add a test");
@@ -299,6 +317,28 @@ class ActiveRunTest {
         assertThat(sent).containsExactly(message);
         sent.clear();
       }
+    }
+  }
+
+  @Test
+  void aCleanExitAfterTurnEndKeepsTheChatReadyWhileDeliveryIsUnconfirmed() throws Exception {
+    AgentSession session = steeringSession();
+    CompletableFuture<Boolean> receipt = new CompletableFuture<>();
+    when(session.steer(any())).thenAnswer(a -> receipt.get(10, TimeUnit.SECONDS));
+    ActiveRun.Queued message = waiting("Check the result");
+    awaitQueueChange();
+    try {
+      assertThat(run.betweenTurns()).isFalse();
+      run.turnEnded(end("end_turn"));
+      assertThat(run.betweenTurns()).isTrue();
+      run.exited(0, List.of());
+      assertThat(run.state()).isEqualTo(ActiveRun.READY);
+      assertThat(run.dropQueue()).isEmpty();
+      run.items().flush();
+      assertThat(stored(message.id()).get("text").asString()).contains("could not confirm delivery", message.text());
+      assertThat(sent).isEmpty();
+    } finally {
+      receipt.complete(false);
     }
   }
 

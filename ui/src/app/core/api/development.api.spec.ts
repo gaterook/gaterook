@@ -244,7 +244,8 @@ describe('DevelopmentApi', () => {
     await api.sendMessage('run_1', 'Use 3 retries');
     await api.sendMessage('run_1', 'See the log', ['gr_1', 'gr_2'], 2);
     await api.sendMessage('run_1', 'Compare the screenshot to the logs', ['gr_1', { clipboardPng: 'iVBORw0KGgo=' }, 'gr_2'], 2);
-    await api.sendMessage('run_1', 'Continue the task', [], 2, true);
+    await api.sendMessage('run_1', 'Continue the task', [], 2, { onlyAfterSwitch: true });
+    await api.sendMessage('run_1', 'Follow up', ['gr_1'], 2, { resumeIfNeeded: true });
     await api.answer('run_1', 'it_7', '3 times');
     await api.decide('run_1', 'it/8', 'allow_once');
     await api.interruptRun('run_1');
@@ -267,6 +268,7 @@ describe('DevelopmentApi', () => {
         attachments: [{ token: 'gr_1' }, { clipboardPng: 'iVBORw0KGgo=' }, { token: 'gr_2' }],
       }],
       ['/api/development/runs/run_1/messages', { text: 'Continue the task', agentGeneration: 2, onlyAfterSwitch: true }],
+      ['/api/development/runs/run_1/messages', { text: 'Follow up', agentGeneration: 2, resumeIfNeeded: true, attachments: [{ token: 'gr_1' }] }],
       ['/api/development/runs/run_1/answers', { itemId: 'it_7', text: '3 times' }],
       ['/api/development/runs/run_1/permissions/it%2F8', { optionId: 'allow_once' }],
       ['/api/development/runs/run_1/interrupt'],

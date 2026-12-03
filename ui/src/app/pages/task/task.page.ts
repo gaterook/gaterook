@@ -36,7 +36,6 @@ import { EventStream } from '../../core/events/event-stream';
 import { DevelopmentStore } from '../../core/stores/development.store';
 import { TimeService } from '../../core/time/time.service';
 import { GwDialog, GwDialogClose } from '../../kit/dialog';
-import { GwToggle } from '../../kit/disclosure';
 import { clientName, GwClientMark } from '../../kit/elements/shared/client-mark';
 import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../../kit/menu';
@@ -105,7 +104,6 @@ const DIFFS_PER_BATCH = 20;
     GwMenuTrigger,
     GwDialog,
     GwDialogClose,
-    GwToggle,
     GwSearchClearButton,
     GwClientMark,
     GwRunTimeline,
@@ -230,12 +228,19 @@ export class TaskPage {
   protected readonly run = computed(() =>
     runOfIssue(this.store.runs(), this.connection() ?? '', this.keyText()),
   );
+  /** Discard removes the worktree but keeps the conversation alongside the next run's setup. */
+  protected readonly conversationRun = computed(() => {
+    const current = this.run();
+    if (current) return current.state === 'changed' ? null : current;
+    return this.store.runs()?.filter(r => r.connectionId === this.connection() && r.key === this.key()
+      && r.state === 'discarded').sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0] ?? null;
+  });
   private readonly queue = fullQueue(this.run);
   private readonly lastSwitch = computed(() => this.items().map(i => i.kind).lastIndexOf('agent-switch'));
   private readonly agentItems = computed(() => this.items().slice(this.lastSwitch() + 1));
   protected readonly awaitingMessage = computed(() => {
     const r = this.run();
-    return r?.state === 'idle' && (r.needsContext ??
+    return (r?.state === 'idle' || r?.state === 'ready') && (r.needsContext ??
       (this.lastSwitch() !== -1 && !this.agentItems().some(i => i.kind === 'user')));
   });
   /** Null until the runs are read. */
@@ -279,21 +284,22 @@ export class TaskPage {
     return p ? { text: p, mark: priorityMark(p) } : null;
   });
   protected readonly agentInfo = computed(
-    () => this.store.agents()?.find((a) => a.id === this.run()?.agent) ?? null,
+    () => this.store.agents()?.find((a) => a.id === this.conversationRun()?.agent) ?? null,
   );
-  protected readonly agentName = computed(() => this.agentInfo()?.name ?? clientName(this.run()?.agent ?? ''));
+  protected readonly agentName = computed(() => this.agentInfo()?.name ?? clientName(this.conversationRun()?.agent ?? ''));
   protected readonly runAccount = computed(() => {
-    const r = this.run();
+    const r = this.conversationRun();
     return r ? accountOf(this.store.agents(), r.agent, r.accountId) : null;
   });
   protected readonly entries = computed(() => {
-    const r = this.run();
+    const r = this.conversationRun();
     if (!r) return [];
-    // The end of its turn closes the conversation in the review.
-    return conversation(this.items(), r.mode, this.phase() === 'review' ? r.updatedAt : null, this.store.agents(), this.queue());
+    // A finished turn appears at the end of its conversation during review.
+    const finished = this.phase() === 'review' ? (r.endedAt ?? r.updatedAt) : null;
+    return conversation(this.items(), r.mode, finished, this.store.agents(), this.queue(), r.state === 'working');
   });
   protected readonly question = computed(() => {
-    if (this.awaitingMessage()) return null;
+    if (this.run()?.state !== 'working') return null;
     const q = this.agentItems().find(i => i.kind === 'question' && i.payload['state'] === 'waiting');
     return q?.itemId ?? null;
   });
@@ -371,17 +377,17 @@ export class TaskPage {
         return { tone: 'danger', icon: 'circle-alert', title: 'The run failed', body: r.error };
       case 'interrupted':
         return {
-          tone: 'warning',
-          icon: 'triangle-alert',
-          title: 'The run was interrupted',
-          body: 'Continue run picks up the same conversation.',
+          tone: 'info',
+          icon: 'info',
+          title: 'The agent session ended',
+          body: 'Send a message to continue this conversation.',
         };
       case 'stopped':
         return {
           tone: 'info',
           icon: 'info',
           title: 'You stopped the run',
-          body: 'The worktree and the conversation are kept. Continue run picks it up again.',
+          body: 'Send a message to continue in the same worktree.',
         };
       case 'changed':
         return {
@@ -463,7 +469,7 @@ export class TaskPage {
   });
   /** The agent the Bypass permissions warning names: the run's, or the one the start review chose. */
   protected readonly bypassAgent = computed(
-    () => this.agentName() || this.preview()?.agentName || 'The agent',
+    () => (this.run() ? this.agentName() : this.preview()?.agentName) || 'The agent',
   );
 
   /** Bypass permissions never asks, outside the worktree too: the person confirms it in a warning first. */
@@ -492,7 +498,7 @@ export class TaskPage {
     });
     // The run's items: all of them for another run, then those after the last one read.
     effect(() => {
-      const id = this.run()?.id ?? null;
+      const id = this.conversationRun()?.id ?? null;
       untracked(() => this.follow(id));
     });
     // Not started: the preview of the agent and account asked for, or the project's defaults. The page stays when only
@@ -518,16 +524,16 @@ export class TaskPage {
     // What the run changed, and the hand-off's plan once its turn ended.
     effect(() => {
       const r = this.run();
-      const [id, state] = [r?.id, r?.state];
+      const id = r?.id;
       untracked(() => {
-        if (!id) return;
+        if (!id || r?.state === 'changed') return;
         void this.readDiff(id);
-        if (state === 'idle' || r?.handoff?.partial) void this.readPlan(id);
+        if (phaseOf(r) === 'review' || r?.handoff?.partial) void this.readPlan(id);
       });
     });
     const offs = [
       this.events.on('development.run', (e) => {
-        if (e.runId === this.run()?.id) void this.pull();
+        if (e.runId === this.conversationRun()?.id) void this.pull();
       }),
       // A call of the run's endpoints waits in Approvals, or was decided.
       this.events.on('approval.requested', () => void this.readCalls()),
@@ -802,7 +808,7 @@ export class TaskPage {
       } while (read.again);
       this.itemsLoaded.set(true);
       this.itemsError.set(null);
-      if (changed) void this.readDiff(id);
+      if (changed && this.run()?.id === id) void this.readDiff(id);
     } catch (e) {
       if (this.itemRead === read) this.itemsError.set(problem(e, 'The conversation didn’t load'));
     } finally {
@@ -942,7 +948,7 @@ export class TaskPage {
     if (ok)
       this.toasts.show({
         title: 'Run stopped',
-        body: 'The worktree and the conversation are kept. Continue run picks it up again.',
+        body: 'Send a message to continue in the same worktree.',
       });
   }
 

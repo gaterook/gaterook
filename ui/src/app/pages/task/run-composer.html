@@ -38,6 +38,7 @@
     </button>
   </div>
 </div>
+@if (canConfigure()) {
 <div class="gw-composer__options" role="group" [attr.aria-label]="'How ' + agent() + ' goes on'">
   <gw-model-picker controlId="tk-reply-model" [compact]="true" [agent]="run().agent" [accountId]="run().accountId"
     [options]="catalog.options()" [recentIds]="recentModelIds()" [value]="model()" [loading]="catalog.loading()"
@@ -62,4 +63,5 @@
     </div>
   </div>
 </div>
+}
 <p class="gw-sr-only" id="tk-reply-keys">Enter sends, Shift+Enter starts a new line. @if (!question()) { @if (desktop.agentFilePasteAvailable) {Paste files here to attach them. }{{ agent() }} has read-only access to an attached folder for the rest of this run. }</p>

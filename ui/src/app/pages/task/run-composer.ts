@@ -19,7 +19,7 @@ import { ToastService } from '../../kit/toast.service';
 import { problem } from '../tasks/trackers.data';
 import { accountModels } from './account-models';
 import { GwModelPicker } from './model-picker';
-import { EFFORTS, MODES, effortLabel, modeLabel } from './task.data';
+import { EFFORTS, MODES, active, effortLabel, modeLabel, resumable } from './task.data';
 
 interface Added {
   readonly attachment: string | ClipboardPng;
@@ -93,7 +93,8 @@ export class GwRunComposer {
 
   protected readonly modes = MODES;
   protected readonly efforts = EFFORTS;
-  protected readonly catalog = accountModels(() => this.run().accountId);
+  protected readonly canConfigure = computed(() => active(this.run()));
+  protected readonly catalog = accountModels(() => this.canConfigure() ? this.run().accountId : undefined);
   private readonly modelChanges = linkedSignal({
     source: this.recipient,
     computation: (): { id: string; version: number }[] => [],
@@ -213,17 +214,21 @@ export class GwRunComposer {
       } else {
         const attachments = added.map(a => a.attachment);
         const generation = run.agentGeneration ?? 0;
-        const sent = continuing
-          ? await this.api.sendMessage(
-              run.id, `Continue working on ${run.key} from the current worktree.`, attachments, generation, true,
-            )
-          : await this.api.sendMessage(run.id, draft, attachments, generation);
+        const sent = await this.api.sendMessage(
+          run.id, continuing ? `Continue working on ${run.key} from the current worktree.` : draft, attachments, generation,
+          { onlyAfterSwitch: continuing, resumeIfNeeded: resumable(run) },
+        );
         if (this.recipient() !== recipient) return;
         if (this.run() === run) {
           this.needsContinuation.set(sent.run.state === 'idle' && sent.run.needsContext === true);
         }
         updated = sent.run;
-        if (!sent.queued) {
+        if (sent.queued && resumable(run)) {
+          this.toasts.show({
+            title: 'Message queued',
+            body: `${this.agent()} is continuing ${run.key} with your message.`,
+          });
+        } else if (!sent.queued) {
           this.toasts.show({
             title: 'Message sent',
             body: this.review()
