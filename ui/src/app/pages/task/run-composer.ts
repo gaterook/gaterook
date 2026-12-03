@@ -18,20 +18,24 @@ import { GwMenu, GwMenuTrigger } from '../../kit/menu';
 import { ToastService } from '../../kit/toast.service';
 import { problem } from '../tasks/trackers.data';
 import { accountModels } from './account-models';
+import { GwAttachmentImage } from './attachment-image';
 import { GwModelPicker } from './model-picker';
+import { pictureSrc } from './run-start';
 import { EFFORTS, MODES, active, effortLabel, modeLabel, resumable } from './task.data';
 
 interface Added {
   readonly attachment: string | ClipboardPng;
   readonly display: string;
   readonly folder: boolean;
+  readonly preview: string | null;
+  readonly diskPreviewBytes?: number;
 }
 
 const MAX_ATTACHMENTS = 10;
 const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 const ATTACHMENT_LIMIT = 'A message takes at most 10 files. Remove an attachment or paste fewer files.';
 
-function pngBytes(data: string): number {
+function base64Bytes(data: string): number {
   const padding = data.endsWith('==') ? 2 : Number(data.endsWith('='));
   return data.length * 3 / 4 - padding;
 }
@@ -50,7 +54,7 @@ export interface Refusal {
  */
 @Component({
   selector: 'form[gwRunComposer]',
-  imports: [GwIcon, GwMenu, GwMenuTrigger, GwModelPicker],
+  imports: [GwIcon, GwMenu, GwMenuTrigger, GwModelPicker, GwAttachmentImage],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     class: 'gw-composer',
@@ -65,6 +69,7 @@ export interface Refusal {
     .continue-row { display: grid; grid-template-columns: auto minmax(0, 1fr); }
     .continue-row textarea { grid-column: 2; }
     .continue-row button[type=submit] { grid-column: 1 / -1; justify-self: end; }
+    .image-remove { margin: 0; }
   `,
 })
 export class GwRunComposer {
@@ -337,15 +342,21 @@ export class GwRunComposer {
 
   private add(files: readonly PastedAgentFile[], folder = false): void {
     const next = [...this.added()];
+    let remainingPreviewBytes = MAX_ATTACHMENT_BYTES - next.reduce((size, a) => size + (a.diskPreviewBytes ?? 0), 0);
     for (const file of files) {
       if ('clipboardPng' in file) {
-        next.push({ attachment: file, display: 'Screenshot.png', folder: false });
+        next.push({ attachment: file, display: 'Screenshot.png', folder: false,
+          preview: pictureSrc({ mimeType: 'image/png', data: file.clipboardPng }) });
       } else if (!next.some(item => item.attachment === file.token)) {
-        next.push({ attachment: file.token, display: file.display, folder });
+        const bytes = file.preview ? base64Bytes(file.preview.data) : 0;
+        const preview = !folder && file.preview && next.length < MAX_ATTACHMENTS && bytes <= remainingPreviewBytes
+          ? pictureSrc(file.preview) : null;
+        next.push({ attachment: file.token, display: file.display, folder, preview, diskPreviewBytes: preview ? bytes : 0 });
+        if (preview) remainingPreviewBytes -= bytes;
       }
     }
     const bytes = next.reduce((size, { attachment }) =>
-      size + (typeof attachment === 'string' ? 0 : pngBytes(attachment.clipboardPng)), 0);
+      size + (typeof attachment === 'string' ? 0 : base64Bytes(attachment.clipboardPng)), 0);
     if (bytes > MAX_ATTACHMENT_BYTES) {
       throw new Error('A message takes at most 25 MiB of attachments. Remove a screenshot or paste a smaller one.');
     }

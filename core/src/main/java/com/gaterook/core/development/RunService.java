@@ -177,7 +177,9 @@ public class RunService {
       boolean truncated, boolean sending) {}
 
   /** A file, a picture or a folder that goes with a waiting message: {@code file}, {@code image} or {@code folder}. */
-  public record QueuedAttachment(String kind, String name) {}
+  public record QueuedAttachment(String kind, String name, boolean preview) {}
+
+  public record AttachmentImage(String mimeType, byte[] data) {}
 
   /**
    * A plan as the agent reported it, unverified: how many of its steps are done, how many it has, and the step it is
@@ -878,10 +880,6 @@ public class RunService {
     if (!skillInstructions.isEmpty()) {
       user.put("requestText", task.text());
     }
-    if (!images.isEmpty()) {
-      ArrayNode list = user.putArray("attachments");
-      images.forEach(i -> list.addObject().put("kind", "image").put("name", i.name()));
-    }
     String userItem = run.nextId("user");
     run.items().put(userItem, "user", user, true);
     for (String warning : gitWarnings) {
@@ -895,6 +893,10 @@ public class RunService {
         runDir = runDir(row.getId());
         run.broker().paths().attach(attachmentsDir(row.getId()));
         pictures = pictures(row.getId(), images);
+        if (!pictures.isEmpty()) {
+          ActiveRun.recordAttachments(user, pictures);
+          run.items().put(userItem, "user", user, true);
+        }
       } catch (IOException e) {
         fail(run, "GateRook could not make the run's private folders: " + e.getMessage());
         return new Sent(view(rows.get(row.getId())), masked, gitWarnings);
@@ -969,10 +971,71 @@ public class RunService {
       } catch (JacksonException e) {
         payload = JsonNodeFactory.instance.objectNode();
       }
+      var attachments = payload.path("attachments");
+      if (attachments.isArray() && attachments.valueStream().anyMatch(a -> a.has("preview"))) {
+        boolean trusted = !DISCARDED.equals(row.getState()) && "user".equals(i.getKind()) && rows.verifiedContextItem(i);
+        for (JsonNode a : attachments) {
+          if (a instanceof ObjectNode entry && entry.has("preview")) {
+            boolean available = trusted && "image".equals(entry.path("kind").asString("")) && entry.get("preview").isObject();
+            entry.remove("preview");
+            if (available) entry.put("preview", true);
+          }
+        }
+      }
       out.add(new ItemView(i.getItemId(), i.getSeq(), i.getPosition(), i.getKind(), payload, i.isDone(), i.getAt()));
     }
     out.sort(Comparator.comparingLong(ItemView::position));
     return new ItemsPage(id, out, seq, changed.size() == RunRows.PAGE);
+  }
+
+  /** Only copies bound to this queue entry or signed user message can be displayed. */
+  public AttachmentImage attachmentImage(String id, String itemId, int index) {
+    var row = verified(id);
+    if (DISCARDED.equals(row.getState()) || index < 0 || index >= MAX_ATTACHMENTS) throw imageUnavailable();
+    ActiveRun run = active.get(id);
+    if (run != null && run.items().generation() == row.getAgentGeneration()) {
+      for (var message : run.queue()) {
+        if (!message.id().equals(itemId)) continue;
+        if (index >= message.attachments().size()) throw imageUnavailable();
+        Attachment a = message.attachments().get(index);
+        if (a.kind() != Attachment.Kind.IMAGE || a.previewDigest() == null) throw imageUnavailable();
+        return readImage(row.getId(), run.items().generation(), a.path().getParent().getFileName().toString(),
+            a.path().getFileName().toString(), a.previewDigest());
+      }
+    }
+    var item = items.findById(new DevelopmentRunItemEntity.Key(row.getId(), itemId)).orElseThrow(RunService::imageUnavailable);
+    if (!"user".equals(item.getKind()) || !item.isDone() || !rows.verifiedContextItem(item)) throw imageUnavailable();
+    long generation = item.getContextGeneration();
+    if (generation < 0 || generation > row.getAgentGeneration()) throw imageUnavailable();
+    JsonNode a = JSON.readTree(item.getPayload()).path("attachments").path(index);
+    if (!"image".equals(a.path("kind").asString(""))) throw imageUnavailable();
+    JsonNode ref = a.path("preview");
+    return readImage(row.getId(), generation, ref.path("folder").asString(""), ref.path("file").asString(""),
+        ref.path("sha256").asString(""));
+  }
+
+  private AttachmentImage readImage(String id, long generation, String folder, String file, String digest) {
+    if (!folder.matches("m[0-9]{1,20}") || !file.matches("[A-Za-z0-9_-][A-Za-z0-9._-]{0,110}")
+        || !digest.matches("[0-9a-f]{64}")) throw imageUnavailable();
+    try {
+      Path parent = privateParent(paths.home(), "attachments", false);
+      Path run = checkedPrivateDirectory(parent.resolve(privateFolderId(id, generation)), false);
+      Path copy = checkedPrivateDirectory(run.resolve(folder), false).resolve(file);
+      if (!Files.isRegularFile(copy, LinkOption.NOFOLLOW_LINKS) || !copy.toRealPath().equals(copy)) throw imageUnavailable();
+      try (InputStream in = Files.newInputStream(copy, LinkOption.NOFOLLOW_LINKS)) {
+        byte[] bytes = in.readNBytes((int) MAX_ATTACHMENT + 1);
+        if (bytes.length > MAX_ATTACHMENT || !sha256(bytes).equals(digest)) throw imageUnavailable();
+        String mime = imageType(bytes);
+        if (mime == null) throw imageUnavailable();
+        return new AttachmentImage(mime, bytes);
+      }
+    } catch (IOException e) {
+      throw imageUnavailable();
+    }
+  }
+
+  private static ProblemException imageUnavailable() {
+    return ProblemException.notFound("Image unavailable", "The original attachment preview is unavailable.");
   }
 
   /** The requests of the run's endpoint tokens that wait for a person on Approvals, the closest to its end first. */
@@ -1910,8 +1973,12 @@ public class RunService {
   }
 
   private static String sha256(byte[] bytes) {
+    return HexFormat.of().formatHex(sha256Digest().digest(bytes));
+  }
+
+  private static MessageDigest sha256Digest() {
     try {
-      return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+      return MessageDigest.getInstance("SHA-256");
     } catch (NoSuchAlgorithmException e) {
       throw new IllegalStateException(e);
     }
@@ -3129,14 +3196,17 @@ public class RunService {
           if (png.bytes().length > limit) throw attachmentTooLarge(name);
           Files.write(copy, png.bytes(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
           total += png.bytes().length;
-          out.add(new Attachment(Attachment.Kind.IMAGE, copy, copy.getFileName().toString(), "image/png"));
+          out.add(new Attachment(Attachment.Kind.IMAGE, copy, copy.getFileName().toString(), "image/png",
+              sha256(png.bytes())));
           continue;
         }
-        long size = copyAtMost(((Chosen) selection).path(), copy, limit);
+        MessageDigest digest = sha256Digest();
+        long size = copyAtMost(((Chosen) selection).path(), copy, limit, digest);
         if (size < 0) throw attachmentTooLarge(name);
         total += size;
         String image = imageType(copy);
-        out.add(new Attachment(image == null ? Attachment.Kind.FILE : Attachment.Kind.IMAGE, copy, name, image));
+        out.add(new Attachment(image == null ? Attachment.Kind.FILE : Attachment.Kind.IMAGE, copy, name, image,
+            image == null ? null : HexFormat.of().formatHex(digest.digest())));
       } catch (IOException | RuntimeException e) {
         deleteTree(into); // the message isn't sent: none of its copies stay and none of its folders is attached
         throw e instanceof IOException ? ProblemException.conflict("Attachment", "GateRook could not copy " + name
@@ -3151,7 +3221,7 @@ public class RunService {
    * Copies at most {@code max} bytes; -1, with nothing left behind, for a larger file. {@code from} is the real path
    * checked before: a link put in its place since is not followed.
    */
-  private static long copyAtMost(Path from, Path to, long max) throws IOException {
+  private static long copyAtMost(Path from, Path to, long max, MessageDigest digest) throws IOException {
     long n = 0;
     boolean larger = false;
     try (InputStream in = Files.newInputStream(from, LinkOption.NOFOLLOW_LINKS);
@@ -3164,6 +3234,7 @@ public class RunService {
           larger = true;
           break;
         }
+        digest.update(buffer, 0, r);
         out.write(buffer, 0, r);
       }
     }
@@ -3193,18 +3264,20 @@ public class RunService {
     for (IssueContext.Image image : images) {
       Path copy = unique(into, safeName(image.name()));
       Files.write(copy, image.data(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
-      out.add(new Attachment(Attachment.Kind.IMAGE, copy, image.name(), image.mimeType()));
+      out.add(new Attachment(Attachment.Kind.IMAGE, copy, image.name(), image.mimeType(), sha256(image.data())));
     }
     return out;
   }
 
   /** The kind of a PNG, JPEG, GIF or WebP picture from its first bytes, else {@code null}. */
   static String imageType(Path file) throws IOException {
-    byte[] head = new byte[12];
-    int n;
-    try (InputStream in = Files.newInputStream(file)) {
-      n = in.readNBytes(head, 0, head.length);
+    try (InputStream in = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
+      return imageType(in.readNBytes(12));
     }
+  }
+
+  private static String imageType(byte[] head) {
+    int n = head.length;
     if (n >= 8 && (head[0] & 0xff) == 0x89 && head[1] == 'P' && head[2] == 'N' && head[3] == 'G') {
       return "image/png";
     }
@@ -3273,7 +3346,7 @@ public class RunService {
   private static QueuedView queued(ActiveRun.Queued q, boolean preview, boolean sending) {
     String text = preview ? cut(q.text(), 2000) : q.text();
     return new QueuedView(q.id(), text, q.attachments().stream().map(a -> new QueuedAttachment(
-        a.kind().name().toLowerCase(Locale.ROOT), a.name())).toList(), q.at(), q.afterSeq(),
+        a.kind().name().toLowerCase(Locale.ROOT), a.name(), a.previewDigest() != null)).toList(), q.at(), q.afterSeq(),
         text.length() < q.text().length(), sending);
   }
 

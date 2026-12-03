@@ -45,7 +45,7 @@ export class ClipboardWriter {
     area.value = text;
     topLayer(this.doc).appendChild(area);
     try {
-      area.focus();
+      area.focus({ preventScroll: true });
       area.select();
       area.setSelectionRange(0, text.length);
       return this.doc.execCommand('copy');

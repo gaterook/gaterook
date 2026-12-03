@@ -270,12 +270,21 @@ public final class ActiveRun implements SessionSink {
     ObjectNode fields = JsonNodeFactory.instance.objectNode().put("text", message.text())
         .put("submittedAt", message.at().toString()).put("afterSeq", message.afterSeq());
     if (steered) fields.put("steered", true);
-    if (!message.attachments().isEmpty()) {
-      ArrayNode list = fields.putArray("attachments");
-      message.attachments().forEach(a -> list.addObject().put("kind", a.kind().name().toLowerCase(Locale.ROOT))
-          .put("name", a.name()));
-    }
+    recordAttachments(fields, message.attachments());
     items.put(message.id(), "user", fields, true);
+  }
+
+  /** Only the core creates these bindings, from the bytes it copied. ItemWriter signs them with their message. */
+  public static void recordAttachments(ObjectNode fields, List<AgentSession.Attachment> attachments) {
+    if (attachments.isEmpty()) return;
+    ArrayNode list = fields.putArray("attachments");
+    for (var a : attachments) {
+      var entry = list.addObject().put("kind", a.kind().name().toLowerCase(Locale.ROOT)).put("name", a.name());
+      if (a.previewDigest() != null) {
+        entry.putObject("preview").put("folder", a.path().getParent().getFileName().toString())
+            .put("file", a.path().getFileName().toString()).put("sha256", a.previewDigest());
+      }
+    }
   }
 
   private void unconfirmed(Queued message) {

@@ -109,9 +109,7 @@ public final class RunRows {
       long generation = owner.getAgentGeneration();
       if (!verified(owner) || item.getContextGeneration() == null || item.getContextGeneration() != generation
           || (owner.getSwitchPosition() != null && item.getPosition() <= owner.getSwitchPosition())
-          || item.getContextMac() == null || !mac.verify("development_run_item", id, item.getSeq(),
-              itemFields(item.getItemId(), generation, item.getPosition(), item.getKind(), item.getPayload(), item.isDone()),
-              item.getContextMac())) throw changedOutside();
+          || !verifiedContextItem(item)) throw changedOutside();
       return reply.content().targets();
     });
   }
@@ -193,6 +191,14 @@ public final class RunRows {
     JsonNode fields = itemFields(item.getItemId(), generation, item.getPosition(), item.getKind(), item.getPayload(),
         item.isDone());
     item.signContext(generation, mac.sign("development_run_item", item.getRunId(), item.getSeq(), fields));
+  }
+
+  public boolean verifiedContextItem(DevelopmentRunItemEntity item) {
+    Long generation = item.getContextGeneration();
+    return generation != null && item.getContextMac() != null
+        && mac.verify("development_run_item", item.getRunId(), item.getSeq(),
+            itemFields(item.getItemId(), generation, item.getPosition(), item.getKind(), item.getPayload(), item.isDone()),
+            item.getContextMac());
   }
 
   private static boolean eligibleSource(String kind, boolean done) {

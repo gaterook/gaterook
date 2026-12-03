@@ -113,6 +113,8 @@ export interface GeneralSettings {
 export interface GrantedPath {
   readonly token: string;
   readonly display: string;
+  /** A bounded raster image for the draft, from an explicitly selected agent file. */
+  readonly preview?: { readonly mimeType: string; readonly data: string };
 }
 
 /** An app a run's worktree opens in: the id main takes, and the name to show. */

@@ -5,6 +5,7 @@ import { lstat, realpath } from 'node:fs/promises';
 import { isAbsolute, join, sep } from 'node:path';
 import { dialog, shell, type BrowserWindow } from 'electron';
 import type { GrantedPath } from '../shared/contract.ts';
+import { withAgentImagePreviews } from './agent-image-preview.ts';
 import { openInClaudeDesktop } from './claude-launcher.ts';
 import { callCore, callCoreOk } from './core-client.ts';
 import { clientId, defaultFileName, filePurpose, linkId, openableConfig, revealableFolder, revealKind } from './file-purposes.ts';
@@ -67,11 +68,13 @@ export async function chooseProjectFolder(o: FilesOptions): Promise<GrantedPath 
 export async function chooseAgentFiles(o: FilesOptions): Promise<readonly GrantedPath[] | null> {
   const grant = coreGrant(o);
   const win = o.window();
-  return chooseAgentFilePaths((options) => win ? dialog.showOpenDialog(win, options) : dialog.showOpenDialog(options), grant);
+  const chosen = await chooseAgentFilePaths((options) => win ? dialog.showOpenDialog(win, options) : dialog.showOpenDialog(options), grant);
+  return chosen && withAgentImagePreviews(chosen, o.home);
 }
 
-export function pasteAgentFiles(o: FilesOptions, paths: unknown): Promise<readonly GrantedPath[]> {
-  return grantAgentFiles(paths, coreGrant(o));
+export async function pasteAgentFiles(o: FilesOptions, paths: unknown): Promise<readonly GrantedPath[]> {
+  const chosen = await grantAgentFiles(paths, coreGrant(o));
+  return withAgentImagePreviews(chosen, o.home);
 }
 
 /** A folder an agent may use, granted to the core as a project's folder is. */

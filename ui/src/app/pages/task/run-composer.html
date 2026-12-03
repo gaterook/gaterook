@@ -2,8 +2,12 @@
   @if (attachments().length) {
     <ul class="gw-tag-list gw-composer__added" aria-label="Added to your message">
       @for (a of attachments(); track a) {
-        <li class="gw-tag">
-          @if (a.folder) {
+        <li [class.gw-tag]="!a.preview">
+          @if (a.preview; as src) {
+            <gw-attachment-image [src]="src" [name]="a.display">
+              <button class="gw-tag__remove image-remove" type="button" [attr.aria-label]="'Remove ' + a.display" (click)="remove(a)"><svg lucideIcon="x" class="gw-icon"></svg></button>
+            </gw-attachment-image>
+          } @else if (a.folder) {
             <svg lucideIcon="folder" class="gw-icon"></svg><span class="gw-tag__label"><span class="gw-mono">{{ a.display }}</span> · read only</span><button class="gw-tag__remove" type="button" [attr.aria-label]="'Remove the folder ' + a.display" (click)="remove(a)"><svg lucideIcon="x" class="gw-icon"></svg></button>
           } @else {
             <svg lucideIcon="file-text" class="gw-icon"></svg><span class="gw-tag__label">{{ a.display }}</span><button class="gw-tag__remove" type="button" [attr.aria-label]="'Remove ' + a.display" (click)="remove(a)"><svg lucideIcon="x" class="gw-icon"></svg></button>
