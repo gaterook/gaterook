@@ -142,11 +142,11 @@ describe('DesktopBridge: Development pickers', () => {
   });
 
   it('requests the current paste without supplying any file names or paths', async () => {
-    const grants = [{ token: 'ft_notes', display: 'notes.md' }];
-    const pasteAgentFiles = vi.fn().mockResolvedValue(grants);
+    const files = [{ token: 'ft_notes', display: 'notes.md' }, { clipboardPng: 'iVBORw0KGgo=' }];
+    const pasteAgentFiles = vi.fn().mockResolvedValue(files);
     const b = bridge({ platform: 'darwin', pasteAgentFiles });
     expect(b.agentFilePasteAvailable).toBe(true);
-    expect(await b.pasteAgentFiles()).toEqual(grants);
+    expect(await b.pasteAgentFiles()).toEqual(files);
     expect(pasteAgentFiles).toHaveBeenCalledExactlyOnceWith();
   });
 });

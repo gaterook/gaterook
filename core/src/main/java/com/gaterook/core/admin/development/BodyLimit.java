@@ -14,7 +14,8 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
  * The server accepts a JSON body of any size, so the request that carries pictures ({@code POST
  * /api/development/issues}: up to 15 MiB of pictures as base64, a little over 20 MiB) is refused by its declared length
  * before the body is read; one sent in chunks, of no declared length, is refused as well (411). The pictures' own
- * counts and sizes are checked when it is decoded. Markdown uploads allow up to 2 MiB of JSON and GitHub links 8 KiB.
+ * counts and sizes are checked when it is decoded. Run messages allow 35 MiB for base64 screenshots and text.
+ * Markdown uploads allow up to 2 MiB of JSON and GitHub links 8 KiB.
  */
 @Configuration
 class BodyLimit implements WebMvcConfigurer {
@@ -22,12 +23,14 @@ class BodyLimit implements WebMvcConfigurer {
   /** 15 MiB of pictures as base64 plus the text of an issue. */
   static final long MAX_BODY = 21L * 1024 * 1024 + 512 * 1024;
 
+  static final long MESSAGE_BODY = 35L * 1024 * 1024;
   static final long FILES_BODY = 2L * 1024 * 1024;
   static final long GITHUB_BODY = 8L * 1024;
 
   @Override
   public void addInterceptors(InterceptorRegistry registry) {
     registry.addInterceptor(limit(MAX_BODY)).addPathPatterns("/api/development/issues");
+    registry.addInterceptor(limit(MESSAGE_BODY)).addPathPatterns("/api/development/runs/{id}/messages");
     registry.addInterceptor(limit(FILES_BODY)).addPathPatterns(SkillSetsController.PATH);
     registry.addInterceptor(limit(GITHUB_BODY)).addPathPatterns(SkillSetsController.GITHUB);
   }
@@ -42,7 +45,7 @@ class BodyLimit implements WebMvcConfigurer {
     };
   }
 
-  /** Checks the wire size before JSON decoding. Both skill import routes require a declared length. */
+  /** Checks the wire size before JSON decoding. */
   static void check(HttpServletRequest request, long maximum) {
     if (!"POST".equals(request.getMethod())) {
       return;
@@ -54,7 +57,10 @@ class BodyLimit implements WebMvcConfigurer {
           "Send the request with its length (Content-Length).", null);
     }
     if (request.getContentLengthLong() <= maximum) return;
-    if (maximum == GITHUB_BODY) {
+    if (maximum == MESSAGE_BODY) {
+      throw new ApiRequestException(HttpStatus.CONTENT_TOO_LARGE, "Message too large",
+          "Send at most 25 MiB of attachments in one message.", "/attachments");
+    } else if (maximum == GITHUB_BODY) {
       throw new ApiRequestException(HttpStatus.CONTENT_TOO_LARGE, "GitHub link too large",
           "Send at most 8 KiB of JSON with the skill set name and GitHub link.", "/url");
     } else if (maximum == FILES_BODY) {
