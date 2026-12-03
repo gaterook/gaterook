@@ -32,14 +32,22 @@ export async function chooseAgentFilePaths(showDialog: ShowDialog, grant: Grant)
     properties: ['openFile', 'multiSelections'],
   });
   if (result.canceled || !result.filePaths.length) return null;
-  if (result.filePaths.length > MAX_AGENT_FILES) throw new Error(`Choose at most ${MAX_AGENT_FILES} files at a time.`);
-  for (const path of result.filePaths) {
-    if (!plainPath(path) || !(await lstat(path).catch(() => null))?.isFile()) {
+  return grantAgentFiles(result.filePaths, grant);
+}
+
+/** Checks the complete selection from the dialog or the isolated preload before issuing any grant. */
+export async function grantAgentFiles(paths: unknown, grant: Grant): Promise<readonly GrantedPath[]> {
+  if (!Array.isArray(paths) || !paths.length) throw new Error('Choose one or more files.');
+  if (paths.length > MAX_AGENT_FILES) throw new Error(`Choose at most ${MAX_AGENT_FILES} files at a time.`);
+  const files: string[] = [];
+  for (const path of paths) {
+    if (typeof path !== 'string' || !plainPath(path) || !(await lstat(path).catch(() => null))?.isFile()) {
       throw new Error('Choose existing files, not folders or links.');
     }
+    files.push(path);
   }
   const granted: GrantedPath[] = [];
-  for (const path of result.filePaths) granted.push({ token: await grant(path, 'agent-file'), display: path });
+  for (const path of files) granted.push({ token: await grant(path, 'agent-file'), display: path });
   return granted;
 }
 

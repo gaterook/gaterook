@@ -24,7 +24,7 @@ import { planFileKey } from './file-key.ts';
 import { FileKeyUnlock } from './file-key-unlock.ts';
 import { NativeUnlockClient } from './native-unlock.ts';
 import { OsFileKey } from './os-file-key.ts';
-import { chooseAgentFiles, chooseAgentFolder, chooseDatabaseFile, chooseFile, choosePrivateKeyFile, chooseProjectFolder, chooseRepository, chooseVaultTokenFile, openClientConfig, openMcpb, reveal, type FilesOptions } from './files.ts';
+import { chooseAgentFiles, chooseAgentFolder, chooseDatabaseFile, chooseFile, choosePrivateKeyFile, chooseProjectFolder, chooseRepository, chooseVaultTokenFile, openClientConfig, openMcpb, pasteAgentFiles, reveal, type FilesOptions } from './files.ts';
 import { databaseKind } from './database-file-picker.ts';
 import { developmentCompareUrl, developmentTrackerLink, openInApps, openWorktree } from './development-runs.ts';
 import { developmentSignInEnded, developmentSignInUrl } from './development-sign-in.ts';
@@ -873,6 +873,10 @@ export class Desktop {
     handle(IPC.chooseAgentFiles, (...args) => {
       if (args.length) throw new Error('Choosing files for an agent does not accept arguments.');
       return chooseAgentFiles(files);
+    });
+    handle(IPC.pasteAgentFiles, (...args) => {
+      if (args.length !== 1 || !this.window?.win.isFocused()) throw new Error('Paste files in the GateRook window.');
+      return pasteAgentFiles(files, args[0]);
     });
     handle(IPC.chooseAgentFolder, (...args) => {
       if (args.length) throw new Error('Choosing a folder for an agent does not accept arguments.');

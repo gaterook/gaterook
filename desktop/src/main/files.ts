@@ -1,6 +1,5 @@
-// Files and folders on the renderer's behalf, without ever taking a path from it (ARCHITECTURE.md §7.1 "Preload",
-// §6): a save or open dialog in main whose path goes to the core as a one-time token; the `.mcpb` of a client link
-// and the config file of a client, both looked up at the core by id and checked here; the logs and backups folders.
+// Files and folders on the renderer's behalf (ARCHITECTURE.md §6 and §7.1). Local paths come from a native dialog,
+// a native file paste captured by the isolated preload, or an ID resolved by the core.
 import { execFile } from 'node:child_process';
 import { lstat, realpath } from 'node:fs/promises';
 import { isAbsolute, join, sep } from 'node:path';
@@ -12,7 +11,7 @@ import { clientId, defaultFileName, filePurpose, linkId, openableConfig, reveala
 import type { Logger } from './log.ts';
 import type { CoreEndpoint } from './proxy.ts';
 import { chooseDatabasePath, type DatabaseKind } from './database-file-picker.ts';
-import { chooseAgentFilePaths, chooseAgentFolderPath, chooseProjectFolderPath } from './development-pickers.ts';
+import { chooseAgentFilePaths, chooseAgentFolderPath, chooseProjectFolderPath, grantAgentFiles } from './development-pickers.ts';
 import { choosePrivateKeyPath } from './private-key-picker.ts';
 import { chooseRepositoryPath } from './repository-picker.ts';
 import { chooseVaultTokenPath, type VaultTokenFile } from './vault-token-picker.ts';
@@ -71,6 +70,10 @@ export async function chooseAgentFiles(o: FilesOptions): Promise<readonly Grante
   return chooseAgentFilePaths((options) => win ? dialog.showOpenDialog(win, options) : dialog.showOpenDialog(options), grant);
 }
 
+export function pasteAgentFiles(o: FilesOptions, paths: unknown): Promise<readonly GrantedPath[]> {
+  return grantAgentFiles(paths, coreGrant(o));
+}
+
 /** A folder an agent may use, granted to the core as a project's folder is. */
 export async function chooseAgentFolder(o: FilesOptions): Promise<GrantedPath | null> {
   const grant = coreGrant(o);
@@ -78,7 +81,7 @@ export async function chooseAgentFolder(o: FilesOptions): Promise<GrantedPath | 
   return chooseAgentFolderPath((options) => win ? dialog.showOpenDialog(win, options) : dialog.showOpenDialog(options), grant);
 }
 
-/** `/internal/files/grant` for a path main's dialog chose: only the one-time token goes on to the renderer. */
+/** Registers the selected path with the core and returns its one-time token. */
 function coreGrant(o: FilesOptions): (path: string, purpose: string) => Promise<string> {
   const core = requireCore(o);
   return async (path, purpose) => {

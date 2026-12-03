@@ -181,8 +181,10 @@ export interface GwDesktop {
    * and the chosen path to show. The renderer never reads the folder.
    */
   chooseProjectFolder?(): Promise<GrantedPath | null>;
-  /** As {@link chooseProjectFolder}, for up to 20 files an agent may use, granted all or none. */
+  /** As {@link chooseProjectFolder}, for up to 10 files an agent may use. */
   chooseAgentFiles?(): Promise<readonly GrantedPath[] | null>;
+  /** Grants files supplied by a paste into the run's message box. */
+  pasteAgentFiles?(): Promise<readonly GrantedPath[]>;
   /** As {@link chooseProjectFolder}, for a folder an agent may use. */
   chooseAgentFolder?(): Promise<GrantedPath | null>;
   /** Runs the fixed Google ADC sign-in flow in main; no command, token or credential crosses IPC. */
@@ -399,6 +401,7 @@ export class DesktopBridge {
   readonly vaultTokenPickerAvailable = typeof this.desktop?.chooseVaultTokenFile === 'function';
   readonly projectFolderPickerAvailable = typeof this.desktop?.chooseProjectFolder === 'function';
   readonly agentFilesPickerAvailable = typeof this.desktop?.chooseAgentFiles === 'function';
+  readonly agentFilePasteAvailable = typeof this.desktop?.pasteAgentFiles === 'function';
   readonly agentFolderPickerAvailable = typeof this.desktop?.chooseAgentFolder === 'function';
   readonly promotionsAvailable = typeof this.desktop?.getPromotions === 'function' && typeof this.desktop?.openPromotion === 'function';
   readonly aiPromptAvailable = typeof this.desktop?.openAiPrompt === 'function';
@@ -469,6 +472,11 @@ export class DesktopBridge {
   async chooseAgentFiles(): Promise<readonly GrantedPath[] | null> {
     if (!this.desktop?.chooseAgentFiles) throw new Error('Choosing files for an agent needs the GateRook desktop app.');
     return this.desktop.chooseAgentFiles();
+  }
+
+  async pasteAgentFiles(): Promise<readonly GrantedPath[]> {
+    if (!this.desktop?.pasteAgentFiles) throw new Error('Pasting files for an agent needs the GateRook desktop app.');
+    return this.desktop.pasteAgentFiles();
   }
 
   async chooseAgentFolder(): Promise<GrantedPath | null> {
