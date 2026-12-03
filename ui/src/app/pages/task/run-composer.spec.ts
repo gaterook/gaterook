@@ -115,7 +115,7 @@ describe('Message box', () => {
     send.click();
     await settle();
     expect(api['sendMessage']).toHaveBeenCalledExactlyOnceWith(
-      'run_1', 'Continue working on PAY-311 from the current worktree.', [], 2, true,
+      'run_1', 'Continue working on PAY-311 from the current worktree.', [], 2, { onlyAfterSwitch: true, resumeIfNeeded: false },
     );
     expect(send.getAttribute('aria-busy')).toBe('true');
     accepted();
@@ -154,7 +154,7 @@ describe('Message box', () => {
     await click(el.querySelector('#tk-reply-add .gw-menu__item'));
     api['sendMessage'].mockRejectedValueOnce(new ApiError('conflict', 409, { title: 'Agent changed' }));
     await click(send);
-    expect(api['sendMessage']).toHaveBeenLastCalledWith('run_1', expect.any(String), ['gr_1'], 1, true);
+    expect(api['sendMessage']).toHaveBeenLastCalledWith('run_1', expect.any(String), ['gr_1'], 1, { onlyAfterSwitch: true, resumeIfNeeded: false });
     expect(lastToast()).toMatchObject({ tone: 'danger', title: 'Agent changed' });
     expect(el.querySelector('.gw-composer__added')).not.toBeNull();
     expect(host.sent).toBe(0);
@@ -163,7 +163,7 @@ describe('Message box', () => {
     await type('Finish the regression test first.');
     expect(send.getAttribute('aria-label')).toBe('Send to Claude Code');
     await click(send);
-    expect(api['sendMessage']).toHaveBeenLastCalledWith('run_1', 'Finish the regression test first.', ['gr_1'], 1);
+    expect(api['sendMessage']).toHaveBeenLastCalledWith('run_1', 'Finish the regression test first.', ['gr_1'], 1, { onlyAfterSwitch: false, resumeIfNeeded: false });
     expect(el.querySelector('.gw-composer__added')).toBeNull();
     expect(send.getAttribute('aria-disabled')).toBe('true');
   });
@@ -180,7 +180,7 @@ describe('Message box', () => {
     expect(box.value).toBe('');
     await type('Work from the existing changes');
     await click(el.querySelector('button[type="submit"]'));
-    expect(api['sendMessage']).toHaveBeenCalledWith('run_1', 'Work from the existing changes', [], 1);
+    expect(api['sendMessage']).toHaveBeenCalledWith('run_1', 'Work from the existing changes', [], 1, { onlyAfterSwitch: false, resumeIfNeeded: false });
   });
 
   it('queues a message sent while the agent works, and sends a waiting one now', async () => {
@@ -276,7 +276,7 @@ describe('Message box', () => {
     expect(api['sendMessage']).not.toHaveBeenCalled();
     box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
     await settle();
-    expect(api['sendMessage']).toHaveBeenCalledWith('run_1', 'Use 3 retries', ['gr_1', 'gr_2'], 0);
+    expect(api['sendMessage']).toHaveBeenCalledWith('run_1', 'Use 3 retries', ['gr_1', 'gr_2'], 0, { onlyAfterSwitch: false, resumeIfNeeded: false });
     expect(lastToast()).toMatchObject({
       title: 'Message sent',
       body: 'Claude Code goes on with your message.',

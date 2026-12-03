@@ -14,6 +14,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** The review of a worktree, and the commit and push of a hand-off, in real repositories. */
 @DisabledOnOs(OS.WINDOWS)
@@ -138,7 +140,7 @@ class ChangesTest {
     Path message = Files.writeString(scratch.resolve("message"), Changes.message("PAY-311: Round refunds half up  "
         + "\n\n\n\nDetails.\n\n"));
 
-    String sha = changes.handOff(worktree, branch, r.treeSha(), base, base, r.headSha(), message);
+    String sha = changes.handOff(worktree, branch, r, base, base, message);
 
     assertThat(git(worktree, "rev-parse", sha + "^{tree}")).isEqualTo(r.treeSha());
     assertThat(git(worktree, "rev-parse", sha + "^@")).as("the run's base is its only parent").isEqualTo(base);
@@ -156,7 +158,7 @@ class ChangesTest {
     // Resumed, the agent changes more: the next hand-off builds on the last one and pushes a fast-forward.
     Files.writeString(worktree.resolve("app.js"), "fixed twice\n");
     Changes.Review again = changes.review(worktree, base, scratch);
-    String next = changes.handOff(worktree, branch, again.treeSha(), base, sha, again.headSha(), message);
+    String next = changes.handOff(worktree, branch, again, base, sha, message);
 
     assertThat(git(worktree, "rev-parse", next + "^@")).isEqualTo(sha);
     assertThat(git(remote, "rev-parse", "refs/heads/" + branch)).isEqualTo(next);
@@ -172,7 +174,7 @@ class ChangesTest {
     Files.writeString(worktree.resolve("app.js"), "first fix\n");
     Path message = Files.writeString(scratch.resolve("message"), "Fix\n");
     Changes.Review first = changes.review(worktree, base, scratch);
-    String sha = changes.commit(worktree, branch, first.treeSha(), base, first.headSha(), message);
+    String sha = changes.commit(worktree, branch, first, base, message);
 
     assertThatThrownBy(() -> changes.push(worktree, branch, sha, base))
         .isInstanceOf(GitRunner.GitException.class).hasMessageContaining("remote branch already exists");
@@ -184,7 +186,7 @@ class ChangesTest {
 
     Files.writeString(worktree.resolve("app.js"), "second fix\n");
     Changes.Review second = changes.review(worktree, base, scratch);
-    String next = changes.commit(worktree, branch, second.treeSha(), sha, second.headSha(), message);
+    String next = changes.commit(worktree, branch, second, sha, message);
     // Even a fast-forward is refused when someone else moved the branch, with a fresh tracking ref.
     git(remote, "update-ref", ref, base, sha);
     git(worktree, "fetch", "origin");
@@ -209,11 +211,70 @@ class ChangesTest {
     git(worktree, "commit", "-q", "-m", "late");
     String moved = changes.sha(worktree, "HEAD");
 
-    assertThatThrownBy(() -> changes.handOff(worktree, branch, r.treeSha(), base, base, r.headSha(), message))
+    assertThatThrownBy(() -> changes.handOff(worktree, branch, r, base, base, message))
         .isInstanceOf(Changes.Stale.class);
     assertThat(changes.sha(worktree, "HEAD")).isEqualTo(moved);
     assertThat(TestRepos.GIT.run(remote, "rev-parse", "--verify", "--quiet", "refs/heads/" + branch).ok())
         .isFalse();
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void aHandOffFromAnotherCheckoutPreservesBothIndexesAndPublishesOnlyTheSnapshot(boolean detached) throws Exception {
+    Path remote = origin();
+    git(worktree, "switch", "-c", "topic");
+    commit(worktree, "topic.txt", "Topic work\n", "Topic commit");
+    if (detached) git(worktree, "switch", "--detach");
+    String head = TestRepos.head(worktree);
+    Path elsewhere = dir.resolve("another-checkout");
+    git(worktree, "worktree", "add", elsewhere.toString(), branch);
+    Files.writeString(elsewhere.resolve("notes"), "Staged in the other checkout\n");
+    git(elsewhere, "add", "notes");
+    Files.writeString(worktree.resolve("app.js"), "staged\n");
+    git(worktree, "add", "app.js");
+    Files.writeString(worktree.resolve("app.js"), "reviewed\n");
+    String index = git(worktree, "write-tree");
+    String otherIndex = git(elsewhere, "write-tree");
+    Changes.Review review = changes.review(worktree, base, scratch);
+    Path message = Files.writeString(scratch.resolve("message"), "Hand off the reviewed snapshot\n");
+
+    String sha = changes.commit(worktree, branch, review, base, message);
+    changes.push(worktree, branch, sha, base);
+    changes.push(worktree, branch, sha, base);
+
+    assertThat(git(remote, "rev-parse", "refs/heads/" + branch)).isEqualTo(sha);
+    assertThat(git(remote, "rev-parse", sha + "^{tree}")).isEqualTo(review.treeSha());
+    assertThat(git(remote, "rev-parse", sha + "^@")).isEqualTo(base);
+    assertThat(TestRepos.head(worktree)).isEqualTo(head);
+    assertThat(git(worktree, "branch", "--show-current")).isEqualTo(detached ? "" : "topic");
+    assertThat(git(worktree, "write-tree")).isEqualTo(index);
+    assertThat(TestRepos.head(elsewhere)).isEqualTo(base);
+    assertThat(git(elsewhere, "write-tree")).isEqualTo(otherIndex);
+    assertThat(TestRepos.GIT.run(elsewhere, "config", "--get", "branch." + branch + ".remote").ok()).isFalse();
+  }
+
+  @Test
+  void changingTheCheckoutAtTheSameCommitInvalidatesTheReview() throws Exception {
+    Changes.Review review = changes.review(worktree, base, scratch);
+    Path message = Files.writeString(scratch.resolve("message"), "Fix\n");
+    git(worktree, "switch", "--detach");
+    assertThatThrownBy(() -> changes.commit(worktree, branch, review, base, message)).isInstanceOf(Changes.Stale.class);
+    assertThat(TestRepos.head(worktree)).isEqualTo(base);
+  }
+
+  @Test
+  void aCompetingCheckoutLockKeepsTheOriginalBranchAndIndex() throws Exception {
+    Files.writeString(worktree.resolve("app.js"), "local edit\n");
+    Changes.Review review = changes.review(worktree, base, scratch);
+    Path message = Files.writeString(scratch.resolve("message"), "Fix\n");
+    Path index = Path.of(git(worktree, "rev-parse", "--path-format=absolute", "--git-path", "index"));
+    byte[] before = Files.readAllBytes(index);
+    Path lock = Files.writeString(index.resolveSibling("index.lock"), "held by another git command");
+    assertThatThrownBy(() -> changes.commit(worktree, branch, review, base, message)).isInstanceOf(GitRunner.GitException.class)
+        .hasMessageContaining("index lock");
+    assertThat(TestRepos.head(worktree)).isEqualTo(base);
+    assertThat(Files.readAllBytes(index)).isEqualTo(before);
+    assertThat(lock).hasContent("held by another git command");
   }
 
   @Test
@@ -232,7 +293,7 @@ class ChangesTest {
 
     Changes.Review r = changes.review(worktree, base, scratch);
     assertThat(r.hooks()).isEqualTo(worktree.resolve(".husky"));
-    String sha = changes.handOff(worktree, branch, r.treeSha(), base, base, r.headSha(), message);
+    String sha = changes.handOff(worktree, branch, r, base, base, message);
 
     assertThat(Files.readAllLines(marks)).as("the worktree's hooks never ran, not even in the review")
         .containsExactly("own pre-push");
@@ -245,7 +306,7 @@ class ChangesTest {
     Files.writeString(worktree.resolve("app.js"), "fixed twice\n");
     Changes.Review again = changes.review(worktree, base, scratch);
     assertThat(again.hooks()).isNull();
-    changes.handOff(worktree, branch, again.treeSha(), base, sha, again.headSha(), message);
+    changes.handOff(worktree, branch, again, base, sha, message);
     assertThat(Files.readAllLines(marks)).containsExactly("my pre-push");
   }
 
@@ -261,9 +322,9 @@ class ChangesTest {
     Files.writeString(worktree.resolve("app.js"), "fixed\n");
     Changes.Review r = changes.review(worktree, base, scratch);
     Path message = Files.writeString(scratch.resolve("message"), "PAY-311: Fix\n");
-    assertThatThrownBy(() -> changes.handOff(worktree, branch, r.treeSha(), base, base, r.headSha(), message))
+    assertThatThrownBy(() -> changes.handOff(worktree, branch, r, base, base, message))
         .isInstanceOf(GitRunner.GitException.class).hasMessageContaining("could not push");
-    assertThatThrownBy(() -> changes.handOff(worktree, "--force", r.treeSha(), base, base, r.headSha(), message))
+    assertThatThrownBy(() -> changes.handOff(worktree, "--force", r, base, base, message))
         .hasMessageContaining("not a branch name");
   }
 

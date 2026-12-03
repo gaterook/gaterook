@@ -51,6 +51,14 @@ describe('Agents at work on Overview', () => {
     expect(host.querySelector('li .gw-text-small')!.textContent).toBe('Step 3 of 5: Run the web tests');
   });
 
+  it('keeps a finished conversation available for review after the agent exits', () => {
+    const host = mount([run({ state: 'ready' })]);
+    expect(host.querySelector('.gw-counter')?.textContent).toContain('1 need you');
+    expect(host.querySelector('li .gw-badge')?.textContent).toContain('Ready for review');
+    expect(host.querySelector('.gw-client-card__actions a')?.getAttribute('href')).toContain('#tk-review');
+    expect(host.querySelector('li .gw-text-caption')?.textContent).toContain('finished');
+  });
+
   it('is left out while no agent is at work', () => {
     const host = mount([run({ state: 'stopped' })]);
     expect(host.querySelector('section')).toBeNull();

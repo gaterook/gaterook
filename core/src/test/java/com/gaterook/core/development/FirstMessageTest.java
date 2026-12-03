@@ -44,7 +44,8 @@ class FirstMessageTest {
     var first = FirstMessage.afterSwitch("PAY-311", repositories, null, message);
 
     assertThat(first.text()).contains("PAY-311", "1-shop (pay-311 from main)", "2-tax (pay-311 from stable)",
-        "preserve the work already done", "```gaterook-review").endsWith("\n\nFinish the rounding tests.");
+        "any branch or a detached HEAD", "preserve the work already done", "```gaterook-review")
+        .endsWith("\n\nFinish the rounding tests.");
     assertThat(first.attachments()).containsExactly(file);
     assertThat(first.itemId()).isEqualTo("user-message");
   }
@@ -53,8 +54,8 @@ class FirstMessageTest {
   void aContinuedConversationReceivesTheReviewFormatAndKeepsProviderCommandsIntact() {
     var message = new AgentSession.Prompt("Check the refunds in the demo.", List.of(), "user-2");
     var turn = FirstMessage.continuation(message);
-    assertThat(turn.text()).contains("the checks you", "```gaterook-review", "\"test\"", "\"demo\"", "\"handoff\"")
-        .endsWith(message.text());
+    assertThat(turn.text()).contains("any branch or a detached HEAD", "the checks you", "```gaterook-review",
+        "\"test\"", "\"demo\"", "\"handoff\"").endsWith(message.text());
     assertThat(turn.itemId()).isEqualTo(message.itemId());
     var command = new AgentSession.Prompt("  /logout", List.of(), "user-3");
     assertThat(FirstMessage.continuation(command)).isSameAs(command);

@@ -151,17 +151,13 @@ public final class RunWorkspace {
     }
   }
 
-  public enum Checkout { REGISTERED, RUN_BRANCH, AGENT }
+  public enum Checkout { REGISTERED, RUN_BRANCH }
 
   public static void check(Worktrees git, RunRepository repo, Path workspace, Checkout checkout) throws GitException {
     Path project = git.recordedProject(Path.of(repo.folder()));
     Path folder = workspace == null ? project.resolve(Worktrees.FOLDER) : workspace;
     Path tree = Path.of(repo.worktree());
-    if (checkout == Checkout.AGENT) {
-      git.checkForAgent(project, tree, folder, repo.branch());
-    } else {
-      git.checkIn(project, tree, folder, checkout == Checkout.RUN_BRANCH ? repo.branch() : null);
-    }
+    git.checkIn(project, tree, folder, checkout == Checkout.RUN_BRANCH ? repo.branch() : null);
   }
 
   /** Check every surviving member before removing any. A partial discard can be retried. */

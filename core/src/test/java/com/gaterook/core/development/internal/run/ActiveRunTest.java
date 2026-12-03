@@ -165,6 +165,24 @@ class ActiveRunTest {
   }
 
   @Test
+  void aZeroExitDuringAnUnfinishedTurnIsStillAFailure() {
+    run.state(ActiveRun.WORKING, null);
+    run.turnEnded(new TurnEnd("error", "The agent stopped during the turn.", null));
+    run.exited(0, List.of());
+
+    assertThat(run.state()).isEqualTo(ActiveRun.FAILED);
+  }
+
+  @Test
+  void aNonzeroExitAfterAFinishedTurnIsStillAFailure() {
+    run.turnEnded(end("end_turn"));
+    run.exited(3, List.of("fatal: boom"));
+
+    assertThat(run.state()).isEqualTo(ActiveRun.FAILED);
+    assertThat(run.error()).contains("fatal: boom");
+  }
+
+  @Test
   void aTurnThatEndsOnItsOwnSendsTheOldestWaitingMessage() {
     run.state(ActiveRun.WORKING, null);
     ActiveRun.Queued first = waiting("Also add a test");

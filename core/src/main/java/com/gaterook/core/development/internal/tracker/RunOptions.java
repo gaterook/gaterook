@@ -22,8 +22,8 @@ public record RunOptions(List<RunSettings.Part> parts, String template, RunSetti
   public static final String IMAGES = "images";
 
   /** The end of every tracker's first message. */
-  public static final String CLOSING = "Work in the repository {repository} on the branch {branch}. Run the tests "
-      + "before you finish, then summarize what you changed and why.";
+  public static final String CLOSING = "Work in the repository {repository}. The hand-off branch is {branch}. "
+      + "Run the tests before you finish, then summarize what you changed and why.";
 
   /** A tracker that offers an agent the title and description only, and writes nothing back but a comment. */
   public static final RunOptions BASIC = new RunOptions(List.of(), "You are working on issue {key}: {title}.\n"

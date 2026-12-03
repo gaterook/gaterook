@@ -33,6 +33,8 @@ public final class ActiveRun implements SessionSink {
   public static final String STARTING = "starting";
   public static final String WORKING = "working";
   public static final String IDLE = "idle";
+  /** The agent's program ended between turns. The conversation can resume on the next message. */
+  public static final String READY = "ready";
   public static final String STOPPED = "stopped";
   public static final String FAILED = "failed";
   public static final String INTERRUPTED = "interrupted";
@@ -89,6 +91,8 @@ public final class ActiveRun implements SessionSink {
   private volatile String error;
   private volatile String endState;
   private volatile boolean exited;
+  /** A session reports an unfinished turn as an error just before reporting the program's exit. */
+  private boolean lastTurnFailed;
 
   public ActiveRun(String id, ItemWriter items, PermissionBroker broker, Host host) {
     this.id = id;
@@ -360,10 +364,10 @@ public final class ActiveRun implements SessionSink {
       host.turnEnded(this);
     }
     items.flush();
-    if (endState == null) {
-      // Decided under the run's lock, as a message checks the state: one sent meanwhile either waits here already or
-      // finds the run idle. A turn that was interrupted or failed leaves the waiting messages to the person.
-      synchronized (this) {
+    // A concurrent message either already waits here or finds the run idle. Shutdown may also have claimed it.
+    synchronized (this) {
+      if (!ending()) {
+        lastTurnFailed = "error".equals(end.stopReason());
         Queued next = !queue.isEmpty() && (sendNow || "end_turn".equals(end.stopReason())) ? queue.removeFirst()
             : null;
         sendNow = false;
@@ -377,13 +381,13 @@ public final class ActiveRun implements SessionSink {
   }
 
   @Override
-  public void exited(Integer exitCode, List<String> lastLines) {
+  public synchronized void exited(Integer exitCode, List<String> lastLines) {
     exited = true;
     try {
       endWaits("The agent's program ended.");
-      if (endState != null) {
+      if (endState != null || IDLE.equals(state) && !lastTurnFailed && Integer.valueOf(0).equals(exitCode)) {
         items.flush();
-        state(endState, null);
+        state(endState != null ? endState : READY, null);
       } else {
         String last = lastLines.isEmpty() ? null : lastLines.getLast();
         String text = "The agent's program ended" + (exitCode == null ? "" : " with exit code " + exitCode)

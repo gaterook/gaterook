@@ -67,7 +67,7 @@
                     <span class="gw-timeline__marker"></span>
                     <div class="gw-timeline__content">
                       <p class="gw-timeline__title">Changed {{ s.files.length }} {{ s.files.length === 1 ? 'file' : 'files' }}</p>
-                      <p class="gw-timeline__meta">@for (f of s.files; track f) {<span class="gw-mono">{{ f }}</span>@if (!$last) {, }} · <button class="gw-btn gw-btn--link gw-btn--sm" type="button" aria-haspopup="dialog" (click)="diff.emit($any($event.currentTarget))">View diff</button></p>
+                      <p class="gw-timeline__meta">@for (f of s.files; track f) {<span class="gw-mono">{{ f }}</span>@if (!$last) {, }}@if (run().state !== 'discarded') { · <button class="gw-btn gw-btn--link gw-btn--sm" type="button" aria-haspopup="dialog" (click)="diff.emit($any($event.currentTarget))">View diff</button>}</p>
                     </div>
                     <time class="gw-timeline__time" [attr.datetime]="time.iso(s.at)" [attr.title]="time.absolute(s.at)">{{ time.clock(s.at) }}</time>
                   </li>

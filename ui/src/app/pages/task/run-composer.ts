@@ -19,7 +19,7 @@ import { ToastService } from '../../kit/toast.service';
 import { problem } from '../tasks/trackers.data';
 import { accountModels } from './account-models';
 import { GwModelPicker } from './model-picker';
-import { EFFORTS, MODES, effortLabel, modeLabel } from './task.data';
+import { EFFORTS, MODES, active, effortLabel, modeLabel, resumable } from './task.data';
 
 /** A file or a folder added to the next message: its grant goes with it once, its display shows here. */
 interface Added extends GrantedPath {
@@ -90,7 +90,8 @@ export class GwRunComposer {
 
   protected readonly modes = MODES;
   protected readonly efforts = EFFORTS;
-  protected readonly catalog = accountModels(() => this.run().accountId);
+  protected readonly canConfigure = computed(() => active(this.run()));
+  protected readonly catalog = accountModels(() => this.canConfigure() ? this.run().accountId : undefined);
   private readonly modelChanges = linkedSignal({
     source: this.recipient,
     computation: (): { id: string; version: number }[] => [],
@@ -196,11 +197,10 @@ export class GwRunComposer {
       } else {
         const grants = added.map((a) => a.token);
         const generation = run.agentGeneration ?? 0;
-        const sent = continuing
-          ? await this.api.sendMessage(
-              run.id, `Continue working on ${run.key} from the current worktree.`, grants, generation, true,
-            )
-          : await this.api.sendMessage(run.id, draft, grants, generation);
+        const sent = await this.api.sendMessage(
+          run.id, continuing ? `Continue working on ${run.key} from the current worktree.` : draft, grants, generation,
+          { onlyAfterSwitch: continuing, resumeIfNeeded: resumable(run) },
+        );
         if (this.recipient() !== recipient) return;
         if (this.run() === run) {
           this.needsContinuation.set(sent.run.state === 'idle' && sent.run.needsContext === true);
@@ -210,7 +210,9 @@ export class GwRunComposer {
           sent.queued
             ? {
                 title: 'Message queued',
-                body: `${this.agent()} gets it when its turn ends. Send now interrupts the turn.`,
+                body: resumable(run)
+                  ? `${this.agent()} is continuing ${run.key} with your message.`
+                  : `${this.agent()} gets it when its turn ends. Send now interrupts the turn.`,
               }
             : {
                 title: 'Message sent',

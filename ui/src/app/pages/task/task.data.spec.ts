@@ -100,7 +100,9 @@ describe('a run’s status', () => {
     const old = run({ id: 'old', state: 'stopped', createdAt: '2026-10-22T13:00:00Z' });
     const live = run({ id: 'live', state: 'idle', createdAt: '2026-10-22T10:00:00Z' });
     const other = run({ id: 'other', key: 'PAY-312' });
-    expect(runOfIssue([old, live, other], 'tc_1', 'PAY-311')?.id).toBe('live');
+    const ready = run({ id: 'ready', state: 'ready', createdAt: '2026-10-22T11:00:00Z' });
+    expect(runOfIssue([old, ready, live, other], 'tc_1', 'PAY-311')?.id).toBe('live');
+    expect(runOfIssue([old, ready], 'tc_1', 'PAY-311')?.id).toBe('ready');
     expect(runOfIssue([old], 'tc_1', 'PAY-311')?.id).toBe('old');
     expect(runOfIssue([old], 'tc_2', 'PAY-311')).toBeNull();
     expect(runOfIssue(null, 'tc_1', 'PAY-311')).toBeNull();

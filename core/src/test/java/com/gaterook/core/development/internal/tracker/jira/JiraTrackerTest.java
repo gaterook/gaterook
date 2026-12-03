@@ -790,7 +790,7 @@ class JiraTrackerTest {
     assertThat(options.startStatus()).isEqualTo("In Progress");
     assertThat(options.handOffStatus()).isEqualTo("In Review");
     assertThat(options.template()).startsWith("You are working on Jira issue {key}: {summary}.\n{description}\n")
-        .endsWith("on the branch {branch}. Run the tests before you finish, then summarize what you changed and why.");
+        .endsWith("The hand-off branch is {branch}. Run the tests before you finish, then summarize what you changed and why.");
   }
 
   // ── Errors ──────────────────────────────────────────────────────────────────────────────────────────────────

@@ -62,7 +62,7 @@
   <fieldset class="gw-field">
     <legend class="gw-field__label">Steps</legend>
     <div class="gw-stack gw-stack--sm">
-      <label class="gw-checkbox"><input class="gw-checkbox__input" type="checkbox" id="tk-ho-push" checked disabled><span class="gw-checkbox__control" aria-hidden="true"></span><span class="gw-checkbox__label">@if (multi()) {Commit and push each changed repository to its origin} @else {Commit and push <span class="gw-mono">{{ p.branch }}</span> to <span class="gw-mono">origin</span>}</span></label>
+      <label class="gw-checkbox"><input class="gw-checkbox__input" type="checkbox" id="tk-ho-push" checked disabled><span class="gw-checkbox__control" aria-hidden="true"></span><span class="gw-checkbox__label">@if (multi()) {Commit the reviewed changes and push each repository’s task branch to its origin} @else {Commit the reviewed changes and push to <span class="gw-mono">origin/{{ p.branch }}</span>}</span></label>
       @if (prStep()) {
         <label class="gw-checkbox"><input class="gw-checkbox__input" type="checkbox" id="tk-ho-pr" [checked]="pullRequest()" (change)="pullRequest.set($any($event.target).checked)"><span class="gw-checkbox__control" aria-hidden="true"></span><span class="gw-checkbox__label">@if (multi()) {Open a pull request for each changed repository that supports it} @else {Open a pull request into <span class="gw-mono">{{ selectedTargets()[p.repositories?.[0]?.id ?? ''] ?? p.baseBranch }}</span> on <span class="gw-mono">{{ p.repository }}</span>}</span></label>
         @if (pullRequest()) {

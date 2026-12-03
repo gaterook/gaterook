@@ -115,7 +115,12 @@ export function active(run: Pick<Run, 'state'>): boolean {
   return UNFINISHED.has(run.state);
 }
 
-const RESUMABLE = new Set(['stopped', 'interrupted', 'failed', 'handed-off']);
+/** Runs shown under Tasks while the agent works or the result awaits review. */
+export function inProgress(run: Pick<Run, 'state'>): boolean {
+  return active(run) || run.state === 'ready';
+}
+
+const RESUMABLE = new Set(['ready', 'stopped', 'interrupted', 'failed', 'handed-off']);
 
 /** Whether Continue run starts a run's agent again on its conversation. */
 export function resumable(run: Pick<Run, 'state'>): boolean {
@@ -144,11 +149,11 @@ export function usageLimit(items: readonly RunItem[], now: number): 'account' | 
 }
 
 /** What a run's status depends on; `approvals` counts its endpoint calls that wait in Approvals. */
-type RunState = Pick<Run, 'state' | 'waiting'> & { readonly approvals?: number };
+type RunState = Pick<Run, 'state' | 'waiting' | 'needsContext'> & { readonly approvals?: number };
 
 /** A run that waits for the person: a question, a request, a call in Approvals, or a finished turn to review. */
 export function needsYou(run: RunState): boolean {
-  return active(run) && (run.waiting !== null || !!run.approvals || run.state === 'idle');
+  return phaseOf(run) === 'review' || (active(run) && (run.waiting !== null || !!run.approvals));
 }
 
 /** The runs on an account now: the ones whose agent still runs. */
@@ -191,8 +196,18 @@ export function runStatus(run: RunState): RunStatus {
       fragment: 'tk-reply',
       rank: 1,
     };
+  if ((run.state === 'idle' || run.state === 'ready') && run.needsContext)
+    return {
+      label: 'Ready for your message',
+      tone: 'info',
+      icon: 'message-square',
+      badge: true,
+      fragment: 'tk-reply',
+      rank: 1,
+    };
   switch (run.state) {
     case 'idle':
+    case 'ready':
       return {
         label: 'Ready for review',
         tone: 'success',
@@ -223,8 +238,8 @@ export function runStatus(run: RunState): RunStatus {
       };
     case 'interrupted':
       return {
-        label: 'Interrupted',
-        tone: 'warning',
+        label: 'Session ended',
+        tone: 'neutral',
         icon: null,
         badge: false,
         fragment: null,
@@ -274,7 +289,7 @@ export function byUrgency(a: Run, b: Run): number {
   return runStatus(a).rank - runStatus(b).rank || b.createdAt.localeCompare(a.createdAt);
 }
 
-/** The run of an issue: one still running before any that ended, the newest of each; a discarded one is gone. */
+/** Prefer a live run, then one awaiting review, then the most recent run that ended. */
 export function runOfIssue(
   runs: readonly Run[] | null,
   connectionId: string,
@@ -285,7 +300,8 @@ export function runOfIssue(
   );
   return (
     mine.sort(
-      (a, b) => Number(active(b)) - Number(active(a)) || b.createdAt.localeCompare(a.createdAt),
+      (a, b) => Number(active(b)) - Number(active(a)) || Number(inProgress(b)) - Number(inProgress(a))
+        || b.createdAt.localeCompare(a.createdAt),
     )[0] ?? null
   );
 }
@@ -388,7 +404,7 @@ export type Phase = 'start' | 'work' | 'review' | 'ended';
 export function phaseOf(run: Pick<Run, 'state'> | null): Phase {
   if (!run) return 'start';
   if (run.state === 'starting' || run.state === 'working') return 'work';
-  return run.state === 'idle' ? 'review' : 'ended';
+  return run.state === 'idle' || run.state === 'ready' ? 'review' : 'ended';
 }
 
 export interface Step {
@@ -486,7 +502,7 @@ export function stepsOf(
         ];
       const ended: Readonly<Record<string, string>> = {
         failed: `Failed at ${ctx.clock(end)}`,
-        interrupted: `Interrupted at ${ctx.clock(end)}`,
+        interrupted: `Session ended at ${ctx.clock(end)}`,
         changed: 'Changed outside GateRook',
       };
       const error = run.state === 'failed' || run.state === 'changed';
@@ -829,6 +845,7 @@ export function conversation(
   mode: string,
   finished: string | null,
   agents?: readonly DevelopmentAgent[] | null,
+  acceptsAnswers = true,
 ): readonly Entry[] {
   const out: Entry[] = [];
   /** Where each subagent's entry is in `out`. */
@@ -910,7 +927,7 @@ export function conversation(
         break;
       }
       case 'permission': {
-        const state = str(p, 'state');
+        const state = !acceptsAnswers && p['state'] === 'waiting' ? 'ended' : str(p, 'state');
         out.push({
           ...base,
           kind: 'permission',
@@ -943,7 +960,7 @@ export function conversation(
           choices,
           // One for each choice or none: a list of another length can't be told apart by place.
           descriptions: descriptions.length === choices.length ? descriptions : [],
-          state: str(p, 'state'),
+          state: !acceptsAnswers && p['state'] === 'waiting' ? 'ended' : str(p, 'state'),
           answer: str(p, 'answer'),
         });
         break;

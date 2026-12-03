@@ -89,7 +89,7 @@ class RunContextIT {
         .doesNotContain("界", "competing outdated summary");
     assertThat(runs().contextWork(id)).isNull();
     threshold(id, tail + 1, 0);
-    assertThat(rows().get(id).getState()).isEqualTo("interrupted");
+    assertThat(rows().get(id).getState()).isEqualTo("ready");
     assertThat(runs().contextWork(id)).isNull();
     rows().restart(id, "[]", null, null, null);
     rows().update(id, r -> r.setState("idle"));
