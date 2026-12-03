@@ -1,3 +1,4 @@
+import { NgTemplateOutlet } from '@angular/common';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -116,7 +117,7 @@ const plural = (n: number) => `${n} ${n === 1 ? 'ticket' : 'tickets'}`;
  */
 @Component({
   selector: 'gw-tasks-page',
-  imports: [RouterLink, GwIcon, GwMenu, GwMenuTrigger, GwClientMark, GwSearchClearButton, GwNewIssue, GwIssueAssignee],
+  imports: [NgTemplateOutlet, RouterLink, GwIcon, GwMenu, GwMenuTrigger, GwClientMark, GwSearchClearButton, GwNewIssue, GwIssueAssignee],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'gw-page' },
   templateUrl: './tasks.page.html',
@@ -264,7 +265,7 @@ export class TasksPage {
     this.page() && !this.page()!.next && !this.loading() ? this.total() : null,
   );
   protected readonly countText = computed(() => {
-    if (!this.page()) return this.loading() ? 'Loading tickets…' : '';
+    if (!this.page()) return '';
     const shown = this.rows().length;
     if (this.scope() === 'mine')
       return this.query().trim() ? `${shown} of ${plural(this.total())}` : plural(this.total());
@@ -417,12 +418,12 @@ export class TasksPage {
   private async load(request: IssueQuery, keep: boolean): Promise<IssuePage | null> {
     const read = ++this.reads;
     this.loading.set(true);
+    this.error.set(null);
     if (!keep) this.page.set(null);
     try {
       const page = await this.api.issues(request);
       if (read !== this.reads) return null;
       this.page.set(page);
-      this.error.set(null);
       this.syncedAt.set(new Date(this.time.now()).toISOString());
       return page;
     } catch (e) {

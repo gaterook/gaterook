@@ -49,6 +49,7 @@ export class DevelopmentStore {
 
   async refreshTrackers(): Promise<void> {
     const read = ++this.trackersRead;
+    if (this.connections() === null) this.trackersError.set(null);
     try {
       const [kinds, connections] = await Promise.all([
         this.kinds() ?? this.api.trackers(),
