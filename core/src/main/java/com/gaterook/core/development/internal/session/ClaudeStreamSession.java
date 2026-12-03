@@ -521,17 +521,20 @@ public final class ClaudeStreamSession implements AgentSession {
         return deny("A question had no text.");
       }
       List<String> choices = new ArrayList<>();
+      List<String> descriptions = new ArrayList<>();
       JsonNode options = q.get("options");
       if (options != null && options.isArray()) {
         for (JsonNode o : options) {
           String label = ClaudeTools.text(o, "label");
           if (label != null) {
             choices.add(label);
+            String description = ClaudeTools.text(o, "description");
+            descriptions.add(description == null ? "" : description);
           }
         }
       }
       boolean multiple = q.get("multiSelect") != null && q.get("multiSelect").asBoolean(false);
-      String answer = sink.question(new Question(itemId + ":q" + n++, text, choices, multiple));
+      String answer = sink.question(new Question(itemId + ":q" + n++, text, choices, descriptions, multiple));
       if (answer == null) {
         return deny("The person did not answer.");
       }

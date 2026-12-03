@@ -176,11 +176,17 @@
                   <gw-chat-markdown [text]="e.text" [run]="run()" />
                   @if (e.choices.length) {
                     <ul class="gw-stack gw-stack--sm" role="list" [attr.aria-label]="'Suggested answers from ' + agent()">
-                      @for (c of e.choices; track c) {
+                      @for (c of e.choices; track c; let i = $index) {
                         @let choice = choiceOf(c);
+                        @let note = e.descriptions[i];
                         <li class="gw-card gw-card--interactive" [class.gw-card--muted]="busy()">
                           <div class="gw-card__header">
-                            <button class="gw-card__link gw-text-ui" type="button" [attr.aria-disabled]="busy() ? 'true' : null" (click)="choose(e.itemId, c)">{{ choice.label }}@if (choice.recommended) { <span class="gw-badge gw-badge--success gw-badge--sm">Recommended</span>}</button>
+                            <div class="gw-card__heading">
+                              <button class="gw-card__link gw-text-ui" type="button" [attr.aria-describedby]="note ? 'tk-' + e.id + '-a' + i : null" [attr.aria-disabled]="busy() ? 'true' : null" (click)="choose(e.itemId, c)">{{ choice.label }}@if (choice.recommended) { <span class="gw-badge gw-badge--success gw-badge--sm">Recommended</span>}</button>
+                              @if (note) {
+                                <p class="gw-card__description" [attr.id]="'tk-' + e.id + '-a' + i">{{ note }}</p>
+                              }
+                            </div>
                             <svg lucideIcon="corner-down-left" class="gw-icon gw-icon--sm gw-fg-muted"></svg>
                           </div>
                         </li>

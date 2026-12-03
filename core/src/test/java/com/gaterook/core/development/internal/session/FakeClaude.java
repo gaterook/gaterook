@@ -198,7 +198,8 @@ public final class FakeClaude {
           ObjectNode input = object();
           ObjectNode q = input.putArray("questions").addObject().put("question", rest).put("header", "Q")
               .put("multiSelect", false);
-          q.putArray("options").add(object().put("label", "Yes")).add(object().put("label", "No"));
+          q.putArray("options").add(object().put("label", "Yes").put("description", "Go on"))
+              .add(object().put("label", "No"));
           JsonNode answer = tool("AskUserQuestion", input, null);
           if (answer == null) {
             cancelled();

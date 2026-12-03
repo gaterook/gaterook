@@ -295,15 +295,22 @@ describe('Conversation', () => {
     expect(answers()).toEqual(['3 times', '5 times']);
     expect(callout.querySelector('ul')!.getAttribute('aria-label')).toBe('Suggested answers from Claude Code');
 
-    const question = { id: 'q', itemId: 'q', at: '2026-10-22T12:12:00Z', kind: 'question', text: 'Which one?', choices: [] } as const;
+    const question = { id: 'q', itemId: 'q', at: '2026-10-22T12:12:00Z', kind: 'question', text: 'Which one?', choices: [], descriptions: [] } as const;
     host.entries.set([{ ...question, state: 'waiting', answer: '' }]);
     await settle();
     expect(squash(el.querySelector('.gw-alert')!.textContent)).toBe('Which one? Write your answer below.');
     // The agent's own pick carries a badge, and the answer that goes back is the agent's text.
-    host.entries.set([{ ...question, choices: ['Now (Recommended)', 'Later'], state: 'waiting', answer: '' }]);
+    host.entries.set([
+      { ...question, choices: ['Now (Recommended)', 'Later'], descriptions: ['Starts today', ''], state: 'waiting', answer: '' },
+    ]);
     await settle();
-    expect(answers()).toEqual(['Now Recommended', 'Later']);
+    expect(answers()).toEqual(['Now Recommended Starts today', 'Later']);
     expect(el.querySelector('.gw-card .gw-badge')!.textContent).toBe('Recommended');
+    // What an answer means stands under it and describes its button.
+    const means = el.querySelectorAll('.gw-card__description');
+    expect(Array.from(means).map((m) => [m.id, m.textContent])).toEqual([['tk-q-a0', 'Starts today']]);
+    expect(button('Now Recommended').getAttribute('aria-describedby')).toBe('tk-q-a0');
+    expect(button('Later').hasAttribute('aria-describedby')).toBe(false);
     button('Now Recommended').click();
     await settle();
     expect(api['answer']).toHaveBeenCalledWith('run_1', 'q', 'Now (Recommended)');
