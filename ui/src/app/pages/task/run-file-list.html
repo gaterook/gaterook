@@ -1,0 +1,38 @@
+<div class="gw-search gw-search--sm changes-search">
+  <svg lucideIcon="search" class="gw-icon gw-search__icon"></svg>
+  <input #search class="gw-search__input" type="search" placeholder="Find a file" aria-label="Find a file by path"
+    [attr.aria-controls]="resultsId()" spellcheck="false" autocomplete="off" [value]="query()" (input)="query.set(search.value)">
+  <button class="gw-search__clear" type="button" aria-label="Clear file search"><svg lucideIcon="x" class="gw-icon gw-icon--sm"></svg></button>
+</div>
+<div [id]="resultsId()">
+  @if (!picker() || query()) {
+    <ul class="changes-files" role="list" [attr.aria-label]="picker() ? 'Matching files' : 'Changed files'">
+      @for (file of visible(); track file.path) {
+        @let slash = file.path.lastIndexOf('/');
+        <li>
+          <button #row type="button" class="gw-btn gw-btn--ghost changes-file" [title]="file.path"
+            [attr.aria-haspopup]="picker() ? null : 'dialog'" [attr.aria-controls]="picker() ? null : 'tk-file-diff'" (click)="choose(file, row)">
+            <span class="gw-sr-only">{{ file.path }}</span>
+            <span class="changes-path" aria-hidden="true">
+              <span class="gw-truncate gw-mono gw-fg-primary">{{ file.path.slice(slash + 1) }}</span>
+              @if (slash >= 0) {<span class="gw-truncate gw-text-caption gw-fg-muted">{{ file.path.slice(0, slash) }}</span>}
+            </span>
+            @if (file.protectedPlace) {
+              <span class="gw-badge gw-badge--warning gw-badge--sm">Protected</span>
+            }
+            <span class="changes-counts gw-tabular">
+              @if (file.insertions) {<span class="gw-fg-success">+{{ file.insertions }}</span>}
+              @if (file.deletions) {<span class="gw-fg-danger">−{{ file.deletions }}</span>}
+            </span>
+          </button>
+        </li>
+      } @empty {<li class="changes-empty gw-text-small gw-fg-muted"><span role="status">No matching files.</span></li>}
+    </ul>
+    @if (visible().length < matches().length) {
+      <div class="changes-more">
+        <span class="gw-text-caption gw-fg-muted">{{ visible().length }} of {{ matches().length }}</span>
+        <button class="gw-btn gw-btn--sm" type="button" (click)="showMore()">Show more files</button>
+      </div>
+    }
+  }
+</div>

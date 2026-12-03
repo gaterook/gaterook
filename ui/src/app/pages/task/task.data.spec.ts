@@ -531,6 +531,7 @@ describe('the plan and the diff', () => {
       ' keep',
       '-old',
       '+new',
+      ' ',
       '\\ No newline at end of file',
       '',
     ].join('\n');
@@ -539,8 +540,36 @@ describe('the plan and the diff', () => {
       { kind: 'context', old: 10, new: 10, text: 'keep' },
       { kind: 'del', old: 11, new: null, text: 'old' },
       { kind: 'add', old: null, new: 11, text: 'new' },
+      { kind: 'context', old: 12, new: 12, text: '' },
     ]);
     expect(diffLines(null)).toEqual([]);
+  });
+
+  it('starts numbering again after the second file header of a type change', () => {
+    const patch = [
+      'diff --git a/current b/current',
+      'deleted file mode 120000',
+      '--- a/current',
+      '+++ /dev/null',
+      '@@ -1 +0,0 @@',
+      '-previous',
+      '\\ No newline at end of file',
+      'diff --git a/current b/current',
+      'new file mode 100644',
+      '--- /dev/null',
+      '+++ b/current',
+      '@@ -0,0 +1,2 @@',
+      '+first',
+      '+second',
+      '',
+    ].join('\n');
+    expect(diffLines(patch)).toEqual([
+      { kind: 'hunk', old: null, new: null, text: '@@ -1 +0,0 @@' },
+      { kind: 'del', old: 1, new: null, text: 'previous' },
+      { kind: 'hunk', old: null, new: null, text: '@@ -0,0 +1,2 @@' },
+      { kind: 'add', old: null, new: 1, text: 'first' },
+      { kind: 'add', old: null, new: 2, text: 'second' },
+    ]);
   });
 
   it('splits the run’s diff by file: renames, deletions, mode changes and paths with spaces', () => {

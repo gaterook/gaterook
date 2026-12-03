@@ -83,6 +83,33 @@ class ChangesTest {
   }
 
   @Test
+  void aSelectedFileGetsItsOwnOutputLimitAndLiteralRenamePaths() throws Exception {
+    Files.writeString(worktree.resolve("app.js"), "very long change\n".repeat(300));
+    String name = "report [v2]\tΩ.txt";
+    Files.move(worktree.resolve("old.txt"), worktree.resolve(name));
+    Files.writeString(worktree.resolve(name), "a\nb\nc\nd\ne\nnew line\n");
+    Changes capped = new Changes(TestRepos.GIT.withMaxOutput(600));
+    assertThat(capped.review(worktree, base, scratch).diff()).doesNotContain("+new line");
+
+    Changes.Review selected = capped.review(worktree, base, scratch, name);
+    assertThat(selected.files()).extracting(Changes.File::path).containsExactly(name);
+    assertThat(selected.files().getFirst().from()).isEqualTo("old.txt");
+    assertThat(selected.diff()).contains("rename from old.txt", "+new line").doesNotContain("very long change");
+    assertThat(selected.truncated()).isFalse();
+    assertThat(capped.review(worktree, base, scratch, "app.js").truncated()).isTrue();
+    assertThat(capped.review(worktree, base, scratch, ":(glob)**").files()).isEmpty();
+  }
+
+  @Test
+  void selectingAFileReplacedByAFolderDoesNotIncludeItsNewDescendants() throws Exception {
+    Files.delete(worktree.resolve("app.js"));
+    Files.writeString(Files.createDirectory(worktree.resolve("app.js")).resolve("nested"), "another change\n");
+    Changes.Review selected = changes.review(worktree, base, scratch, "app.js");
+    assertThat(selected.diff()).contains("-one").doesNotContain("nested", "another change");
+    assertThat(selected.truncated()).isFalse();
+  }
+
+  @Test
   void aReviewOfMoreChangedFilesThanGitsOutputHoldsSaysSoInsteadOfListingSome() throws Exception {
     for (int i = 0; i < 20; i++) {
       Files.writeString(worktree.resolve("generated-bundle-with-a-long-name-" + i + ".js"), "x\n");

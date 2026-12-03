@@ -226,6 +226,9 @@ public class RunService {
       int insertions, int deletions, String diff, boolean truncated, int masked, boolean uncommitted,
       int commitsAhead, List<RepositoryPatch> repositoryPatches) {}
 
+  /** One changed file and its masked patch, bounded independently of the combined review. */
+  public record FileDiffView(ChangedFile file, String diff, boolean truncated, int masked) {}
+
   /**
    * What a hand-off would do, for the person to check and confirm with {@code headSha} and {@code treeSha}.
    *
@@ -1512,11 +1515,40 @@ public class RunService {
 
   /** What the run changed since its base, as a hand-off would commit it; the diff is masked. */
   public DiffView diff(String id) {
+    DevelopmentRunEntity row = reviewable(id);
+    return diff(row, reviewed(row, false));
+  }
+
+  private DevelopmentRunEntity reviewable(String id) {
     DevelopmentRunEntity row = verified(id);
     if (DISCARDED.equals(row.getState())) {
       throw discarded();
     }
-    return diff(row, reviewed(row, false));
+    return row;
+  }
+
+  public FileDiffView fileDiff(String id, String path) {
+    DevelopmentRunEntity row = reviewable(id);
+    List<RunRepository> repos = repositories(row);
+    for (RunRepository repo : repos) {
+      String label = repositoryLabel(repo, repos.size() > 1);
+      String prefix = label.isEmpty() ? "" : label + "/";
+      if (path.startsWith(prefix)) {
+        Changes.Review r = review(row, repo, false, path.substring(prefix.length()));
+        if (!r.files().isEmpty()) {
+          Masker.MaskedText safe = mask(r.diff());
+          boolean truncated = r.truncated() || safe.text().length() > Changes.MAX_DIFF;
+          return new FileDiffView(files(r, label).getFirst(), cut(safe.text(), Changes.MAX_DIFF), truncated,
+              safe.outcome().fields());
+        }
+        break;
+      }
+    }
+    throw ProblemException.notFound("Changed file not found", "This file is no longer in the run's changes.");
+  }
+
+  private static String repositoryLabel(RunRepository repo, boolean multi) {
+    return multi ? Path.of(repo.worktree()).getFileName().toString() : "";
   }
 
   private DiffView diff(DevelopmentRunEntity row, List<Reviewed> checked) {
@@ -1528,7 +1560,7 @@ public class RunService {
     boolean truncated = false, uncommitted = false;
     for (Reviewed target : checked) {
       Changes.Review r = target.changes();
-      String label = multi ? Path.of(target.repo().worktree()).getFileName().toString() : "";
+      String label = repositoryLabel(target.repo(), multi);
       files.addAll(files(r, label));
       Masker.MaskedText safe = mask(r.diff());
       String header = multi && !safe.text().isEmpty() ? "Repository " + label + "\n" : "";
@@ -2866,6 +2898,10 @@ public class RunService {
 
   /** The worktree reviewed as a hand-off would commit it, after checking it is still the run's. */
   private Changes.Review review(DevelopmentRunEntity row, RunRepository repo, boolean onBranch) {
+    return review(row, repo, onBranch, null);
+  }
+
+  private Changes.Review review(DevelopmentRunEntity row, RunRepository repo, boolean onBranch, String selectedPath) {
     if (git == null) {
       throw gitMissing();
     }
@@ -2874,7 +2910,7 @@ public class RunService {
     try {
       checkRepository(row, repo, onBranch);
       scratch = Files.createTempDirectory(runDir(row.getId()), "review-");
-      return changes.review(worktree, repo.baseSha(), scratch);
+      return changes.review(worktree, repo.baseSha(), scratch, selectedPath);
     } catch (GitException e) {
       throw ProblemException.conflict("Worktree", shown(e.getMessage()));
     } catch (IOException e) {

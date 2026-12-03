@@ -1008,6 +1008,11 @@ export interface FileDiff extends ChangedFile {
   readonly patch: string | null;
 }
 
+export function matchingFiles<T extends ChangedFile>(files: readonly T[], query: string): readonly T[] {
+  const path = query.toLowerCase();
+  return path ? files.filter(file => file.path.toLowerCase().includes(path)) : files;
+}
+
 /** The run's unified diff cut into its files, matched to the core's list by path. */
 export function filesOf(diff: RunDiff | null): readonly FileDiff[] {
   if (!diff) return [];
@@ -1055,24 +1060,29 @@ export interface DiffLine {
 /** A unified diff's lines with their numbers; the file headers are left out. */
 export function diffLines(patch: string | null | undefined): readonly DiffLine[] {
   const out: DiffLine[] = [];
+  const lines = (patch ?? '').split('\n');
+  if (lines.at(-1) === '') lines.pop();
+  let inHunk = false;
   let oldNo = 0;
   let newNo = 0;
-  for (const line of (patch ?? '').split('\n')) {
+  for (const line of lines) {
+    if (line.startsWith('diff --git ')) {
+      inHunk = false;
+      continue;
+    }
     const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
     if (hunk) {
+      inHunk = true;
       oldNo = Number(hunk[1]);
       newNo = Number(hunk[2]);
       out.push({ kind: 'hunk', old: null, new: null, text: line });
-    } else if (!out.length || line.startsWith('\\')) {
-      // Before the first hunk (diff --git, index, ---, +++) and "\ No newline at end of file".
+    } else if (!inHunk || line.startsWith('\\')) {
+      continue;
     } else if (line.startsWith('-'))
       out.push({ kind: 'del', old: oldNo++, new: null, text: line.slice(1) });
     else if (line.startsWith('+'))
       out.push({ kind: 'add', old: null, new: newNo++, text: line.slice(1) });
     else out.push({ kind: 'context', old: oldNo++, new: newNo++, text: line.slice(1) });
   }
-  // A patch ends with a newline: no context line for the empty string after it.
-  if (out.at(-1)?.kind === 'context' && out.at(-1)?.text === '' && (patch ?? '').endsWith('\n'))
-    out.pop();
   return out;
 }
