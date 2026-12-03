@@ -1,5 +1,6 @@
 import { Injectable, inject, signal } from '@angular/core';
 import {
+  ActiveTask,
   DevelopmentAgent,
   DevelopmentApi,
   Run,
@@ -33,6 +34,8 @@ export class DevelopmentStore {
   readonly runsError = signal<unknown>(null);
   /** How many runs wait for the person: the sidebar's Tasks counter; null until the core said. */
   readonly attention = signal<number | null>(null);
+  readonly activeTasks = signal<readonly ActiveTask[]>([]);
+  private summaryRead = 0;
   private runsRead = 0;
   private following = false;
   private later: ReturnType<typeof setTimeout> | undefined;
@@ -105,19 +108,24 @@ export class DevelopmentStore {
     }
   }
 
-  /** The sidebar's counter; it stays as it was when the core doesn't answer. */
+  /** Keep the last sidebar summary while the next one loads. */
   async refreshSummary(): Promise<void> {
+    const read = ++this.summaryRead;
     try {
-      this.attention.set((await this.api.summary()).attention);
+      const summary = await this.api.summary();
+      if (read !== this.summaryRead) return;
+      this.attention.set(summary.attention);
+      this.activeTasks.set(summary.activeTasks ?? []);
     } catch {
-      // The counter stays as it was.
+      // Keep the last successful read.
     }
   }
 
   /** One read for a burst of run events: what changed, a new run, one that ended, the counter. */
   private runChanged(): void {
-    clearTimeout(this.later);
+    if (this.later !== undefined) return;
     this.later = setTimeout(() => {
+      this.later = undefined;
       if (this.runs()) void this.refreshRuns();
       void this.refreshSummary();
     }, RUNS_LATER_MS);

@@ -12,7 +12,7 @@ GateRook runs no model. An agent is its maker's own program (Claude Code, Codex,
 4. The agent works in the selected repositories. On a wide screen its conversation is on the left, with the run details and ticket system information on the right. On smaller screens the conversation comes first. What the run's mode doesn't decide waits for the person in the run's conversation, and so do the agent's questions. The person sends more messages, with files and folders attached, and may stop, resume or discard the run.
 5. The person reviews the changes and hands them off. GateRook, never the agent, commits, pushes, opens the pull request, comments on the issue, logs the work and moves the issue (section 7).
 
-The sidebar's Tasks counter shows how many runs wait for the person. The command palette finds **Tasks**, **AI agents**, **Ticket systems** and **New ticket**.
+Select an issue under **Tasks** in the sidebar to open its conversation from any page. The sidebar lists issues while a run is starting, working or waiting for review, including runs waiting for an answer or approval. The Tasks counter shows how many runs wait for the person. The command palette finds **Tasks**, **AI agents**, **Ticket systems** and **New ticket**.
 
 ## 2. Ticket systems
 
@@ -447,7 +447,7 @@ Development has no settings route of its own. At most 3 runs of one account are 
 | `GET /api/development/runs/{id}/handoff/plan` | What a hand-off would do now, its warnings and what keeps it from happening |
 | `POST /api/development/runs/{id}/handoff` `{headSha, treeSha, commitMessage, pullRequest, draft, pullRequestBody, comment, moveId, worklog}` | Hands the work off as confirmed; 409 when the worktree or the branch changed since the plan, or nothing is new |
 | `GET /api/development/runs/{id}/approvals` | The run's endpoint calls that wait for a person: `{id, tool, endpoint, env, connection, summary, createdAt, expiresAt}` |
-| `GET /api/development/summary` | `{attention}`: how many runs wait for the person, with a request, a question, an approval or a finished turn |
+| `GET /api/development/summary` | `attention` counts runs waiting for the person. `activeTasks` lists each active issue once with its `connectionId`, `key` and `title`, newest active run first. |
 | `GET /internal/development-runs/{id}/worktree`, `GET /internal/development-runs/{id}/compare-url`, `GET /internal/development-runs/{id}/pull-request-url` | Electron main only: `{path}`, the run's worktree once it checks out (section 6.2), 404 for an unknown, discarded or changed run and 409 for a folder that is no longer the run's; `{url}`, the hand-off page for the selected `folderId`, 404 when there is none |
 
 The event stream `/api/events` carries `development.trackers` (`changed`, `connectionId`) when a connection changes, `development.agents` (`changed`) when agents or accounts do, `development.sign-in` (`flowId`, `state`) as a sign-in moves on, `development.job` (`jobId`, `state`) as a job does, and `development.run` (`runId`, `state`, `waiting`, `seq`) at most once every 250 milliseconds per run, the last change always sent. No event carries a token, a program's output or the conversation's text: a page reads the items after the `seq` it last saw.

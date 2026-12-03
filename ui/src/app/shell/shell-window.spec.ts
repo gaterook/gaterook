@@ -179,6 +179,49 @@ describe('the sidebar’s sections', () => {
     expect(el.querySelector('a.gw-nav__item[href="/tasks"] .gw-counter')).toBeNull();
   });
 
+  it('opens active tasks from Overview and keeps the current ticket selected as the list changes', async () => {
+    const { fixture, http, el } = await runningApp();
+    const router = TestBed.inject(Router);
+    await router.navigateByUrl('/overview');
+    const key = 'example/web#42';
+    const first = { connectionId: 'tc_one', key, title: 'Fix rendering' };
+    const second = { connectionId: 'tc_two', key, title: 'Add keyboard shortcuts' };
+    const summary = '/api/development/summary';
+    http.expectOne(summary).flush({ attention: 0, activeTasks: [first, second] });
+    await fixture.whenStable();
+
+    const tasks = el.querySelector<HTMLAnchorElement>('nav a[href="/tasks"]')!;
+    const list = tasks.parentElement!.querySelector('ul[aria-label="Active tasks"]')!;
+    expect(list.closest('.gw-nav__list--section')).toBeNull();
+    const links = Array.from(list.querySelectorAll<HTMLAnchorElement>('a'));
+    expect(links).toHaveLength(2);
+    for (const [index, task] of [first, second].entries()) {
+      const link = links[index];
+      expect(text(link)).toContain(key);
+      expect(text(link)).toContain(task.title);
+      const target = new URL(link.href);
+      expect(target.pathname).toBe('/tasks/task');
+      expect(target.searchParams.get('connection')).toBe(task.connectionId);
+      expect(target.searchParams.get('key')).toBe(key);
+      link.click();
+      await vi.waitFor(() => expect(router.url).toBe(target.pathname + target.search));
+      await fixture.whenStable();
+      expect(current(el)).toEqual([text(link)]);
+    }
+
+    const detail = router.url + '&tab=activity#tk-review';
+    await router.navigateByUrl(detail);
+    await fixture.whenStable();
+    expect(current(el)).toEqual([text(links[1])]);
+    TestBed.inject(EventStream).emit('development.run', { runId: 'run_two', state: 'stopped', waiting: null, seq: 5 });
+    await vi.waitFor(() => http.expectOne(summary).flush({ attention: 0, activeTasks: [first] }));
+    await fixture.whenStable();
+    expect(list.querySelectorAll('a')).toHaveLength(1);
+    expect(text(list)).toContain(first.title);
+    expect(current(el)).toEqual(['Tasks']);
+    expect(router.url).toBe(detail);
+  });
+
   it('routes the sections with the kit’s window titles and section names', () => {
     const pages = routes.find((r) => r.children)!.children!;
     const route = (path: string) => pages.find((r) => r.path === path)!;

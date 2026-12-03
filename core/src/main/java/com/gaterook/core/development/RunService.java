@@ -284,8 +284,11 @@ public class RunService {
   public record ApprovalRow(String id, String tool, String endpoint, String env, String connection, String summary,
       Instant createdAt, Instant expiresAt) {}
 
-  /** {@code attention}: runs that wait for the person (a request, a question, an approval, a finished turn). */
-  public record Summary(int attention) {}
+  /** A task the sidebar can open by its ticket system and issue key. */
+  public record ActiveTask(String connectionId, String key, String title) {}
+
+  /** Runs that wait for the person and the distinct tasks with an active agent, newest first. */
+  public record Summary(int attention, List<ActiveTask> activeTasks) {}
 
   /** The confirmation a Bypass permissions run needs. */
   public static final String CONFIRM_BYPASS = "bypass-permissions";
@@ -908,16 +911,28 @@ public class RunService {
         a.createdAt(), a.expiresAt())).toList();
   }
 
-  /** How many runs wait for the person: a request, a question, an approval or the end of a turn. */
+  /** The sidebar needs only the ticket identity and title of each active task. */
   public Summary summary() {
     Set<String> waiting = new HashSet<>();
+    List<String> running = new ArrayList<>();
     for (ActiveRun run : active.values()) {
+      if (ActiveRun.UNFINISHED.contains(run.state())) {
+        running.add(run.id());
+      }
       if (run.waiting() != null || ActiveRun.IDLE.equals(run.state())) {
         waiting.add(run.id());
       }
     }
     waiting.addAll(approvalCounts().keySet());
-    return new Summary(waiting.size());
+    Set<IssueRef> seen = new HashSet<>();
+    List<ActiveTask> tasks = new ArrayList<>();
+    for (DevelopmentRunEntity row : rows.verifiedByIds(running)) {
+      IssueRef issue = new IssueRef(row.getConnectionId(), row.getIssueKey());
+      if (ActiveRun.UNFINISHED.contains(row.getState()) && seen.add(issue)) {
+        tasks.add(new ActiveTask(issue.connectionId(), issue.key(), row.getIssueSummary()));
+      }
+    }
+    return new Summary(waiting.size(), List.copyOf(tasks));
   }
 
   /**

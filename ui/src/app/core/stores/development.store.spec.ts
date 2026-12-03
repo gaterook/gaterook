@@ -139,6 +139,19 @@ describe('DevelopmentStore', () => {
     await vi.waitFor(() => expect(store.runs()?.[0].approvals).toBe(0));
   });
 
+  it('keeps a newer sidebar summary when an older request arrives after a task ended', async () => {
+    const task = { connectionId: 'tc_1', key: 'PAY-1', title: 'Update payment view' };
+    let finish!: (value: { attention: number; activeTasks: (typeof task)[] }) => void;
+    api.summary.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce({ attention: 0, activeTasks: [] });
+    const earlier = store.refreshSummary();
+    await store.refreshSummary();
+    finish({ attention: 1, activeTasks: [task] });
+    await earlier;
+    expect(store.activeTasks()).toEqual([]);
+    expect(store.attention()).toBe(0);
+  });
+
   it('says why the runs didn’t load, and keeps the counter hidden while the core has no summary', async () => {
     const down = new ApiError('network', 0, {});
     api.runs.mockRejectedValue(down);

@@ -10,6 +10,8 @@ public interface DevelopmentRunRepository extends JpaRepository<DevelopmentRunEn
 
   List<DevelopmentRunEntity> findAllByOrderByCreatedAtDescIdAsc();
 
+  List<DevelopmentRunEntity> findByIdInOrderByCreatedAtDescIdAsc(Collection<String> ids);
+
   /** The newest opened run per model for a pre-history account. Only those three signed rows leave SQLite. */
   @Query(value = """
       SELECT r.* FROM development_run r JOIN (

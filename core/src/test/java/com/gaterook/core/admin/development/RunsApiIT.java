@@ -166,8 +166,12 @@ class RunsApiIT {
   }
 
   private static JsonNode preview() {
+    return preview("PAY-311");
+  }
+
+  private static JsonNode preview(String key) {
     return api.expect(200, HttpMethod.POST, "/api/development/runs/preview", "{\"connection\":\"" + connection
-        + "\",\"key\":\"PAY-311\",\"agent\":\"claude-code\"}");
+        + "\",\"key\":\"" + key + "\",\"agent\":\"claude-code\"}");
   }
 
   private static JsonNode start(String message, String mode, String extra) {
@@ -1280,6 +1284,50 @@ class RunsApiIT {
     api.expect(409, HttpMethod.GET, "/api/development/runs/" + tampered + "/handoff/plan", null);
     api.expect(404, HttpMethod.GET, "/internal/development-runs/" + tampered + "/worktree", null);
     assertThat(Path.of("/etc")).isDirectory();
+  }
+
+  @Test
+  void sidebarListsTheNewestVerifiedActiveRunOfEachTask() throws Exception {
+    String first = start("say first", "edit", "").at("/run/id").asString();
+    awaitRun(first, RunsApiIT::idle, "the first turn to end");
+    String summary = "/api/development/summary";
+    jira.json("GET", "/rest/api/2/issue/PAY-312", 200, "{\"key\":\"PAY-312\",\"fields\":{\"summary\":\"Refund limits\","
+        + "\"project\":{\"key\":\"PAY\",\"name\":\"Payments\"}}}");
+    JsonNode otherPreview = preview("PAY-312");
+    String other = api.expect(201, HttpMethod.POST, "/api/development/runs", "{\"previewId\":"
+        + otherPreview.get("previewId") + ",\"message\":\"say other\",\"mode\":\"edit\"}").at("/run/id").asString();
+    awaitRun(other, RunsApiIT::idle, "the other ticket's turn to end");
+    assertThat(api.ok(summary).get("activeTasks").valueStream().map(task -> task.get("key").asString()))
+        .containsExactly("PAY-312", "PAY-311");
+    api.expect(200, HttpMethod.POST, "/api/development/runs/" + other + "/stop", null);
+
+    String second = start("say second", "edit", "").at("/run/id").asString();
+    awaitRun(second, RunsApiIT::idle, "the second turn to end");
+    RunRows rows = core.bean(RunRows.class);
+    rows.update(second, row -> row.setIssueSummary("Updated refund title"));
+
+    JsonNode tasks = api.ok(summary).get("activeTasks");
+    assertThat(tasks).hasSize(1);
+    assertThat(tasks.get(0).propertyNames()).containsExactlyInAnyOrder("connectionId", "key", "title");
+    assertThat(tasks.get(0).get("connectionId").asString()).isEqualTo(connection);
+    assertThat(tasks.get(0).get("key").asString()).isEqualTo("PAY-311");
+    assertThat(tasks.get(0).get("title").asString()).isEqualTo("Updated refund title");
+
+    core.jdbc().update("update development_run set issue_key = 'PAY-999' where id = ?", second);
+    try {
+      JsonNode verified = api.ok(summary).get("activeTasks");
+      assertThat(verified).hasSize(1);
+      assertThat(verified.get(0).get("key").asString()).isEqualTo("PAY-311");
+      assertThat(verified.get(0).get("title").asString()).isEqualTo(rows.get(first).getIssueSummary());
+      assertThat(core.bean(IntegrityAlerts.class).has("development-run", second)).isTrue();
+    } finally {
+      core.jdbc().update("update development_run set issue_key = 'PAY-311' where id = ?", second);
+      core.bean(IntegrityAlerts.class).resolve("development-run", second);
+    }
+
+    api.expect(200, HttpMethod.POST, "/api/development/runs/" + first + "/stop", null);
+    api.expect(200, HttpMethod.POST, "/api/development/runs/" + second + "/stop", null);
+    assertThat(api.ok(summary).get("activeTasks")).isEmpty();
   }
 
   // ── Endpoint tokens and approvals ───────────────────────────────────────────────────────────────────────────
