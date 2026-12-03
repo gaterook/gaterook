@@ -214,9 +214,9 @@ describe('the sidebar’s sections', () => {
     await fixture.whenStable();
     expect(current(el)).toEqual([text(links[1])]);
     TestBed.inject(EventStream).emit('development.run', { runId: 'run_two', state: 'stopped', waiting: null, seq: 5 });
-    await vi.waitFor(() => http.expectOne(summary).flush({ attention: 0, activeTasks: [first] }));
-    await fixture.whenStable();
-    expect(list.querySelectorAll('a')).toHaveLength(1);
+    const refresh = await vi.waitFor(() => http.expectOne(summary));
+    refresh.flush({ attention: 0, activeTasks: [first] });
+    await vi.waitFor(() => expect(list.querySelectorAll('a')).toHaveLength(1));
     expect(text(list)).toContain(first.title);
     expect(current(el)).toEqual(['Tasks']);
     expect(router.url).toBe(detail);
