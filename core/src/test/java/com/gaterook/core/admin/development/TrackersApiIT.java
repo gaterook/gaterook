@@ -476,6 +476,54 @@ class TrackersApiIT {
   }
 
   @Test
+  void jiraShowsTheFormattedDescriptionThenPutsTheConfirmedUploadAtItsPosition() {
+    String id = connectJira("work-jira").path("id").asString();
+    jira.json("POST", "/rest/api/2/issue", 201, "{\"key\":\"PAY-9\"}");
+    jira.json("POST", "/rest/api/2/issue/PAY-9/attachments", 200, "[{\"filename\":\"screenshot-1.png\"}]");
+    jira.on("PUT", "/rest/api/2/issue/PAY-9", r -> TrackerServer.empty(204));
+    var request = JSON.createObjectNode();
+    request.put("connection", id).put("scope", "PAY").put("type", "10001").put("summary", "Failure")
+        .put("description", "Unused fallback");
+    request.set("descriptionDoc", JSON.readTree("""
+        {"type":"doc","content":[{"type":"paragraph","content":[
+          {"type":"text","text":"Before","marks":[{"type":"strong"}]},
+          {"type":"screenshot","attrs":{"index":0}},{"type":"text","text":"After"}]}]}
+        """));
+    request.putArray("images").add(JSON.readTree(image(PNG, "image/png")));
+
+    api.expect(201, HttpMethod.POST, "/api/development/issues", request.toString());
+
+    assertThat(JSON.readTree(jira.to("POST", "/rest/api/2/issue").getFirst().getBody().utf8())
+        .at("/fields/description").asString()).isEqualTo("*Before*After");
+    assertThat(JSON.readTree(jira.to("PUT", "/rest/api/2/issue/PAY-9").getFirst().getBody().utf8())
+        .at("/fields/description").asString()).isEqualTo("*Before*!screenshot-1.png|thumbnail!After");
+  }
+
+  @Test
+  void githubReceivesMarkdownAndOnlyTheMaskedTextOfTheValidatedDocument() {
+    String id = connectGitHub("gh").path("id").asString();
+    github.json("POST", "/api/v3/repos/acme/api/issues", 201, "{\"number\":9}");
+    var request = JSON.createObjectNode();
+    request.put("connection", id).put("scope", "acme/api").put("summary", "Failure")
+        .put("description", "Unused fallback");
+    request.set("descriptionDoc", JSON.readTree("""
+        {"type":"doc","content":[{"type":"paragraph","content":[
+          {"type":"text","text":"Test","marks":[{"type":"strong"}]}]},
+          {"type":"paragraph","content":[{"type":"text","text":"AKIAIOSF"},
+            {"type":"text","text":"ODNN7EXAMPLE","marks":[{"type":"em"}]}]}]}
+        """));
+
+    JsonNode result = api.expect(201, HttpMethod.POST, "/api/development/issues", request.toString());
+
+    assertThat(result.path("masked").asInt()).isEqualTo(1);
+    assertThat(JSON.readTree(github.to("POST", "/api/v3/repos/acme/api/issues").getFirst().getBody().utf8())
+        .path("body").asString()).isEqualTo("**Test**\n\n‹masked›");
+    request.set("descriptionDoc", JSON.readTree("{\"type\":\"html\",\"text\":\"unsupported\"}"));
+    api.expect(422, HttpMethod.POST, "/api/development/issues", request.toString());
+    assertThat(github.to("POST", "/api/v3/repos/acme/api/issues")).hasSize(1);
+  }
+
+  @Test
   void picturesFollowTheRulesOfTheTrackerAndOfTheCore() {
     String gh = connectGitHub("gh").path("id").asString();
     String jr = connectJira("work-jira").path("id").asString();

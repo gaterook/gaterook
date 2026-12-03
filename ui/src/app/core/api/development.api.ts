@@ -192,12 +192,23 @@ export interface IssueImage {
   readonly data: string;
 }
 
+/** The rich-text nodes accepted by issue creation. Screenshot indices refer to the request's images. */
+export interface IssueDescriptionNode {
+  readonly type: 'doc' | 'paragraph' | 'heading' | 'blockquote' | 'bullet_list' | 'ordered_list' | 'list_item' | 'code_block'
+    | 'text' | 'hard_break' | 'screenshot';
+  readonly content?: readonly IssueDescriptionNode[];
+  readonly text?: string;
+  readonly marks?: readonly { readonly type: 'em' | 'strong' | 'code' }[];
+  readonly attrs?: { readonly index?: number; readonly order?: number; readonly level?: 1 | 2 };
+}
+
 export interface CreateIssue {
   readonly connection: string;
   readonly scope: string;
   readonly type: string;
   readonly summary: string;
   readonly description: string;
+  readonly descriptionDoc?: IssueDescriptionNode;
   readonly images: readonly IssueImage[];
   readonly fields: Readonly<Record<string, string | readonly string[]>>;
 }
