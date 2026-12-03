@@ -119,7 +119,7 @@ const DIFFS_PER_BATCH = 20;
   host: { class: 'gw-page', '[style.--gw-page-head-size]': 'headSize()' },
   templateUrl: './task.page.html',
   styles: `
-    .diff-search { margin: 0 var(--gw-space-5) var(--gw-space-2); }
+    .diff-search { width: auto; margin: 0 var(--gw-space-5) var(--gw-space-2); }
     @media (min-width: 1280px) {
       .gw-split {
         grid-template-columns: minmax(0, var(--gw-split-detail)) minmax(0, var(--gw-split-list));
