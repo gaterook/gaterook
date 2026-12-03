@@ -64,6 +64,7 @@ class ClaudeStreamSessionTest {
     final List<PermissionAsk> asks = new ArrayList<>();
     final List<Question> questions = new ArrayList<>();
     final BlockingQueue<TurnEnd> turns = new LinkedBlockingQueue<>();
+    final CountDownLatch steerable = new CountDownLatch(1);
     final CompletableFuture<List<Object>> exit = new CompletableFuture<>();
     volatile Function<PermissionAsk, PermissionDecision> permission = a -> PermissionDecision.allow("allow");
     volatile Function<Question, String> answer = q -> "Yes";
@@ -92,6 +93,11 @@ class ClaudeStreamSessionTest {
     @Override
     public void turnEnded(TurnEnd end) {
       turns.add(end);
+    }
+
+    @Override
+    public void steerable() {
+      steerable.countDown();
     }
 
     @Override
@@ -324,6 +330,49 @@ class ClaudeStreamSessionTest {
     assertThat(content.get(1).at("/source/media_type").asString()).isEqualTo("image/png");
     assertThat(java.util.Base64.getDecoder().decode(content.get(1).at("/source/data").asString())).isEqualTo(png);
     assertThat(sink.texts().values()).contains("look");
+  }
+
+  @Test
+  void sendsAFollowupBetweenToolsAndKeepsTheCurrentSettings() throws Exception {
+    open(Mode.ASK);
+    session.prompt(new Prompt("steer-join", List.of()));
+    assertThat(sink.steerable.await(10, TimeUnit.SECONDS)).isTrue();
+    session.configure(new Settings(Mode.PLAN, null, null));
+    assertThat(session.steer(new Prompt("For the next mode", List.of()))).isFalse();
+    session.configure(new Settings(Mode.ASK, null, null));
+    assertThat(session.steer(new Prompt("Check the logs", List.of()))).isTrue();
+    assertThat(sink.turn().stopReason()).isEqualTo("end_turn");
+    assertThat(sink.texts().values()).contains("Received Check the logs");
+    assertThat(lines("stdin.jsonl")).filteredOn(f -> "next".equals(f.path("priority").asString("")))
+        .singleElement().satisfies(f -> assertThat(f.at("/origin/kind").asString()).isEqualTo("human"));
+    assertThat(lines("stdin.jsonl")).noneMatch(f -> "interrupt".equals(f.at("/request/subtype").asString("")));
+  }
+
+  @Test
+  void reportsAFollowupClaudeDiscardsAfterConfirmingReceipt() throws Exception {
+    open(Mode.ASK);
+    session.prompt(new Prompt("steer-discard", List.of()));
+    assertThat(sink.steerable.await(10, TimeUnit.SECONDS)).isTrue();
+    assertThat(session.steer(new Prompt("Check the logs", List.of()))).isTrue();
+    assertThat(sink.turn().stopReason()).isEqualTo("end_turn");
+    assertThat(sink.items()).filteredOn(RunItem.Notice.class::isInstance).map(RunItem.Notice.class::cast)
+        .anyMatch(notice -> notice.text().contains("discarded a follow-up message"));
+  }
+
+  @Test
+  void staysWorkingWhenClaudeTakesAQueuedFollowupInItsOwnTurn() throws Exception {
+    open(Mode.ASK);
+    CompletableFuture<Boolean> asked = new CompletableFuture<>();
+    CompletableFuture<PermissionDecision> decision = new CompletableFuture<>();
+    sink.permission = ask -> { asked.complete(true); return decision.join(); };
+    session.prompt(new Prompt("steer-next", List.of()));
+    assertThat(sink.steerable.await(10, TimeUnit.SECONDS)).isTrue();
+    assertThat(session.steer(new Prompt("Check the logs", List.of()))).isTrue();
+    assertThat(asked.get(10, TimeUnit.SECONDS)).isTrue();
+    assertThat(sink.turns).isEmpty();
+    decision.complete(PermissionDecision.allow("allow"));
+    assertThat(sink.turn().stopReason()).isEqualTo("end_turn");
+    assertThat(sink.texts().values()).contains("Received Check the logs");
   }
 
   @Test

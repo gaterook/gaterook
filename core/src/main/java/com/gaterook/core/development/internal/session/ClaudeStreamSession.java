@@ -18,6 +18,7 @@ import java.io.Reader;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -115,13 +116,19 @@ public final class ClaudeStreamSession implements AgentSession {
   private final Map<String, CompletableFuture<JsonNode>> controls = new ConcurrentHashMap<>();
   private final Map<String, Thread> asks = new ConcurrentHashMap<>();
   private final Set<String> withdrawn = ConcurrentHashMap.newKeySet();
+  private final Object turns = new Object();
+  /** Claude may fold these prompts into the current response or consume them in a following turn. */
+  private final Map<String, CompletableFuture<Boolean>> followups = new HashMap<>();
+  private String firstUuid;
+  private volatile boolean steering;
+  private TurnEnd deferredEnd;
 
   private volatile Program program;
   private volatile boolean turn;
   private volatile boolean interrupted;
   private volatile boolean closing;
   private volatile Settings next;
-  private Settings current;
+  private volatile Settings current;
   private String sessionId;
   private boolean spoken;
 
@@ -152,14 +159,13 @@ public final class ClaudeStreamSession implements AgentSession {
       throw new SessionException("Claude Code is still working on the last message.");
     }
     apply(next);
-    ObjectNode message = object().put("role", "user");
-    message.set("content", content(prompt));
-    ObjectNode frame = object().put("type", "user");
-    frame.set("message", message);
-    frame.putNull("parent_tool_use_id");
-    frame.put("session_id", sessionId);
-    interrupted = false;
-    turn = true;
+    ObjectNode frame = userFrame(prompt);
+    synchronized (turns) {
+      firstUuid = frame.path("uuid").asString();
+      steering = false;
+      interrupted = false;
+      turn = true;
+    }
     try {
       send(frame);
     } catch (SessionException e) {
@@ -167,6 +173,50 @@ public final class ClaudeStreamSession implements AgentSession {
       throw e;
     }
     spoken = true;
+  }
+
+  private ObjectNode userFrame(Prompt prompt) throws SessionException {
+    ObjectNode message = object().put("role", "user");
+    message.set("content", content(prompt));
+    ObjectNode frame = object().put("type", "user").put("uuid", UUID.randomUUID().toString());
+    frame.set("message", message);
+    frame.putNull("parent_tool_use_id");
+    frame.put("session_id", sessionId);
+    return frame;
+  }
+
+  @Override
+  public boolean supportsSteering() {
+    return steering && turn && !interrupted && !closing && Objects.equals(next, current);
+  }
+
+  @Override
+  public boolean steer(Prompt prompt) throws SessionException {
+    if (!supportsSteering()) return false;
+    ObjectNode frame = userFrame(prompt).put("priority", "next");
+    frame.putObject("origin").put("kind", "human");
+    String uuid = frame.path("uuid").asString();
+    CompletableFuture<Boolean> accepted = new CompletableFuture<>();
+    synchronized (turns) {
+      if (!supportsSteering()) return false;
+      followups.put(uuid, accepted);
+    }
+    try {
+      send(frame);
+      return accepted.get(CONTROL.toMillis(), TimeUnit.MILLISECONDS);
+    } catch (ExecutionException | TimeoutException e) {
+      throw new SessionException("Claude Code did not confirm receipt of the message.", e);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new SessionException("Interrupted while waiting for Claude Code to receive the message.", e);
+    } finally {
+      if (!accepted.isDone()) {
+        synchronized (turns) {
+          followups.remove(uuid);
+        }
+        finishDeferred();
+      }
+    }
   }
 
   /**
@@ -235,6 +285,7 @@ public final class ClaudeStreamSession implements AgentSession {
       return false;
     }
     next = settings;
+    if (supportsSteering()) sink.steerable();
     return true;
   }
 
@@ -298,6 +349,7 @@ public final class ClaudeStreamSession implements AgentSession {
       throw new SessionException("Claude Code could not start: " + e.getMessage(), e);
     }
     Program p = new Program(process);
+    steering = false;
     program = p;
     p.reader = Thread.ofVirtual().name("claude-" + spec.runId()).start(() -> read(p));
     if (closing) {
@@ -404,14 +456,74 @@ public final class ClaudeStreamSession implements AgentSession {
       }
       case "control_request" -> request(ClaudeTools.text(f, "request_id"), f.get("request"));
       case "control_cancel_request" -> withdraw(ClaudeTools.text(f, "request_id"));
-      case "result" -> {
-        boolean stopped = interrupted;
-        turn = false;
-        interrupted = false;
-        sink.turnEnded(frames.result(f, stopped));
-      }
+      case "command_lifecycle" -> lifecycle(f);
+      case "result" -> result(f);
       default -> frames.frame(f);
     }
+  }
+
+  private void lifecycle(JsonNode frame) {
+    String id = ClaudeTools.text(frame, "command_uuid");
+    String state = frame.path("state").asString("");
+    boolean ready;
+    boolean lost = false;
+    synchronized (turns) {
+      // Older CLIs have no lifecycle receipts. Only advertise steering once this program acknowledges our prompt.
+      ready = turn && id != null && id.equals(firstUuid) && "started".equals(state);
+      if (ready) steering = true;
+      CompletableFuture<Boolean> receipt = followups.get(id);
+      if (receipt != null) {
+        switch (state) {
+          case "queued" -> receipt.complete(true);
+          case "started" -> {
+            receipt.complete(true);
+            // A prompt that started after a previous result has a new response to wait for.
+            deferredEnd = null;
+          }
+          case "completed", "refused", "discarded" -> {
+            boolean completed = "completed".equals(state);
+            lost = !receipt.complete(completed) && !completed;
+            followups.remove(id);
+          }
+          case "cancelled" -> {
+            lost = !receipt.completeExceptionally(new SessionException("Claude Code cancelled the message."));
+            followups.remove(id);
+          }
+        }
+      }
+    }
+    if (lost) sink.item(new RunItem.Notice("delivery-" + id, RunItem.Notice.Level.WARNING,
+        "Claude Code " + state + " a follow-up message after accepting it. Check its response before sending it again."));
+    if (ready) sink.steerable();
+    finishDeferred();
+  }
+
+  private void result(JsonNode frame) {
+    TurnEnd end = frames.result(frame, interrupted);
+    synchronized (turns) {
+      JsonNode answered = frame.path("user_message_uuids");
+      for (JsonNode id : answered) acknowledgeResult(id.asString(""));
+      acknowledgeResult(ClaudeTools.text(frame, "user_message_uuid"));
+      deferredEnd = end;
+    }
+    finishDeferred();
+  }
+
+  private void acknowledgeResult(String id) {
+    CompletableFuture<Boolean> receipt = followups.remove(id);
+    if (receipt != null) receipt.complete(true);
+  }
+
+  private void finishDeferred() {
+    TurnEnd end;
+    synchronized (turns) {
+      if (deferredEnd == null || !followups.isEmpty()) return;
+      end = deferredEnd;
+      deferredEnd = null;
+      turn = false;
+      interrupted = false;
+    }
+    sink.turnEnded(end);
   }
 
   private void ended(Program p) {
@@ -429,6 +541,18 @@ public final class ClaudeStreamSession implements AgentSession {
       return;
     }
     controls.values().forEach(c -> c.completeExceptionally(new SessionException("Claude Code ended.")));
+    List<String> unconfirmed = new ArrayList<>();
+    synchronized (turns) {
+      followups.forEach((id, receipt) -> {
+        if (!receipt.completeExceptionally(new SessionException("Claude Code ended."))) unconfirmed.add(id);
+      });
+      followups.clear();
+      deferredEnd = null;
+    }
+    for (String id : unconfirmed) {
+      sink.item(new RunItem.Notice("delivery-" + id, RunItem.Notice.Level.WARNING,
+          "Claude Code ended after accepting a follow-up message. Check its response before sending it again."));
+    }
     asks.forEach((id, thread) -> {
       withdrawn.add(id);
       thread.interrupt();

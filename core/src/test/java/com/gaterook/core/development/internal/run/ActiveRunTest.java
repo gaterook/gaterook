@@ -6,12 +6,15 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.gaterook.core.development.internal.broker.PathPolicy;
 import com.gaterook.core.development.internal.broker.PermissionBroker;
 import com.gaterook.core.development.internal.persistence.DevelopmentRunItemEntity;
 import com.gaterook.core.development.internal.persistence.DevelopmentRunItemRepository;
+import com.gaterook.core.development.internal.session.AgentSession;
 import com.gaterook.core.development.internal.session.AgentSession.Mode;
 import com.gaterook.core.development.internal.session.RunItem;
 import com.gaterook.core.development.internal.session.SessionSink;
@@ -31,6 +34,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.BeforeEach;
@@ -54,6 +58,7 @@ class ActiveRunTest {
   private final Map<DevelopmentRunItemEntity.Key, DevelopmentRunItemEntity> rows = new ConcurrentHashMap<>();
   private final AtomicInteger ended = new AtomicInteger();
   private final List<ActiveRun.Queued> sent = new ArrayList<>();
+  private final LinkedBlockingQueue<Boolean> queueChanges = new LinkedBlockingQueue<>();
   private DevelopmentRunItemRepository repository;
   private PermissionBroker broker;
   private ActiveRun run;
@@ -84,11 +89,21 @@ class ActiveRunTest {
         sent.add(message);
         r.state(ActiveRun.WORKING, null);
       }
+
+      @Override
+      public boolean steer(ActiveRun r, ActiveRun.Queued message) throws AgentSession.SessionException {
+        return r.session().steer(message.prompt());
+      }
+
+      @Override
+      public void queueChanged(ActiveRun r) {
+        queueChanges.add(true);
+      }
     });
   }
 
   private ActiveRun.Queued waiting(String text) {
-    ActiveRun.Queued message = new ActiveRun.Queued(run.nextId("queued"), text, List.of(), Instant.EPOCH);
+    ActiveRun.Queued message = new ActiveRun.Queued(run.nextId("user"), text, List.of(), Instant.EPOCH, run.items().seq());
     run.enqueue(message);
     return message;
   }
@@ -243,5 +258,103 @@ class ActiveRunTest {
     assertThat(run.unqueue("queued-none")).isNull();
     assertThat(run.dropQueue()).containsExactly(message);
     assertThat(run.queue()).isEmpty();
+  }
+
+  private AgentSession steeringSession() {
+    AgentSession session = mock(AgentSession.class);
+    when(session.supportsSteering()).thenReturn(true);
+    run.session(session);
+    run.state(ActiveRun.WORKING, null);
+    return session;
+  }
+
+  private void awaitQueueChange() throws InterruptedException {
+    assertThat(queueChanges.poll(5, TimeUnit.SECONDS)).as("the queue reports the delivery state change").isTrue();
+  }
+
+  @Test
+  void anUnavailableSteerRetriesAtTheNextInputWindowDuringTheSameTurn() throws Exception {
+    AgentSession session = steeringSession();
+    when(session.steer(any())).thenReturn(false, true);
+    ActiveRun.Queued message = waiting("Continue with these details");
+    awaitQueueChange();
+    awaitQueueChange();
+    assertThat(run.queue()).containsExactly(message);
+
+    run.steerable();
+    awaitQueueChange();
+    awaitQueueChange();
+
+    assertThat(run.queue()).isEmpty();
+    assertThat(run.state()).isEqualTo(ActiveRun.WORKING);
+    assertThat(stored(message.id()).get("text").asString()).isEqualTo(message.text());
+    assertThat(stored(message.id()).get("afterSeq").asLong()).isEqualTo(message.afterSeq());
+    verify(session, times(2)).steer(message.prompt());
+    run.turnEnded(end("end_turn"));
+    assertThat(sent).isEmpty();
+  }
+
+  @Test
+  void aTurnEndingDuringDeliverySendsOnlyADefinitelyUnacceptedMessageAgain() throws Exception {
+    for (boolean accepted : List.of(false, true)) {
+      AgentSession session = steeringSession();
+      CompletableFuture<Boolean> receipt = new CompletableFuture<>();
+      when(session.steer(any())).thenAnswer(a -> receipt.get(10, TimeUnit.SECONDS));
+      ActiveRun.Queued message = waiting("Add tests");
+      awaitQueueChange();
+      assertThatThrownBy(() -> run.unqueue(message.id())).isInstanceOf(ProblemException.class);
+
+      run.turnEnded(end("end_turn"));
+      assertThat(sent).isEmpty();
+      receipt.complete(accepted);
+      awaitQueueChange();
+
+      assertThat(run.queue()).isEmpty();
+      if (accepted) {
+        assertThat(sent).isEmpty();
+        assertThat(stored(message.id()).get("text").asString()).isEqualTo(message.text());
+      } else {
+        assertThat(sent).containsExactly(message);
+        sent.clear();
+      }
+    }
+  }
+
+  @Test
+  void aCleanExitAfterTurnEndKeepsTheChatReadyWhileDeliveryIsUnconfirmed() throws Exception {
+    AgentSession session = steeringSession();
+    CompletableFuture<Boolean> receipt = new CompletableFuture<>();
+    when(session.steer(any())).thenAnswer(a -> receipt.get(10, TimeUnit.SECONDS));
+    ActiveRun.Queued message = waiting("Check the result");
+    awaitQueueChange();
+    try {
+      assertThat(run.betweenTurns()).isFalse();
+      run.turnEnded(end("end_turn"));
+      assertThat(run.betweenTurns()).isTrue();
+      run.exited(0, List.of());
+      assertThat(run.state()).isEqualTo(ActiveRun.READY);
+      assertThat(run.dropQueue()).isEmpty();
+      run.items().flush();
+      assertThat(stored(message.id()).get("text").asString()).contains("could not confirm delivery", message.text());
+      assertThat(sent).isEmpty();
+    } finally {
+      receipt.complete(false);
+    }
+  }
+
+  @Test
+  void unconfirmedDeliveryIsKeptWithItsTextAndNeverRetried() throws Exception {
+    AgentSession session = steeringSession();
+    when(session.steer(any())).thenThrow(new AgentSession.SessionException("Timeout"));
+    ActiveRun.Queued message = waiting("Work on the new file");
+    awaitQueueChange();
+    awaitQueueChange();
+
+    assertThat(run.queue()).isEmpty();
+    assertThat(stored(message.id()).get("text").asString()).contains("could not confirm delivery", message.text());
+    run.steerable();
+    run.turnEnded(end("end_turn"));
+    verify(session).steer(message.prompt());
+    assertThat(sent).isEmpty();
   }
 }

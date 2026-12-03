@@ -170,6 +170,64 @@ class RunServiceTest {
         "main", "[]", Instant.now());
   }
 
+  private RunService service(RunRows rows) {
+    return new RunService(null, null, null, null, null, null, List.of(factory("claude-stream"),
+        factory("acp"), factory("codex-app-server")), rows, null, null, null, null, null, null, null, null, null,
+        Clock.systemUTC(), null, dir, null, null);
+  }
+
+  @Test
+  void theFirstAcceptedOrdinaryFollowupCarriesTheRestoredReviewReminder() throws Exception {
+    DevelopmentRunEntity row = row("codex", "edit");
+    RunRows rows = mock(RunRows.class);
+    when(rows.get(row.getId())).thenReturn(row);
+    when(rows.verified(row)).thenReturn(true);
+    RunService service = service(rows);
+    ActiveRun run = new ActiveRun(row.getId(), mock(ItemWriter.class),
+        new PermissionBroker(AgentSession.Mode.EDIT, new PathPolicy(dir, List.of())), service.host());
+    AgentSession session = mock(AgentSession.class);
+    run.session(session);
+    service.adopt(run, row.getId(), row.getAccountId(), List.of());
+    run.requestReviewReminder();
+    var slash = new ActiveRun.Queued("user-1", "/status", List.of(), Instant.EPOCH, 0);
+    var ordinary = new ActiveRun.Queued("user-2", "Continue", List.of(), Instant.EPOCH, 0);
+    var reminder = FirstMessage.continuation(ordinary.prompt());
+    when(session.steer(slash.prompt())).thenReturn(true);
+    when(session.steer(reminder)).thenReturn(false, true);
+    when(session.steer(ordinary.prompt())).thenReturn(true);
+
+    assertThat(service.host().steer(run, slash)).isTrue();
+    assertThat(service.host().steer(run, ordinary)).isFalse();
+    assertThat(run.reviewReminderPending()).isTrue();
+    assertThat(service.host().steer(run, ordinary)).isTrue();
+    assertThat(run.reviewReminderPending()).isFalse();
+    assertThat(service.host().steer(run, ordinary)).isTrue();
+    verify(session).steer(ordinary.prompt());
+  }
+
+  @Test
+  void aRunSnapshotCannotShowAnotherAgentGenerationsWaitingMessages() {
+    DevelopmentRunEntity old = row("codex", "edit");
+    old.setState(ActiveRun.STOPPED);
+    RunRows rows = mock(RunRows.class);
+    when(rows.get(old.getId())).thenReturn(old);
+    when(rows.all()).thenReturn(List.of(old));
+    when(rows.verified(old)).thenReturn(true);
+    RunService service = service(rows);
+    ItemWriter items = mock(ItemWriter.class);
+    when(items.generation()).thenReturn(old.getAgentGeneration() + 1);
+    ActiveRun next = new ActiveRun(old.getId(), items, new PermissionBroker(AgentSession.Mode.EDIT,
+        new PathPolicy(dir, List.of())), service.host());
+    next.enqueue(new ActiveRun.Queued("user-new", "For the new agent", List.of(), Instant.EPOCH, 10));
+    service.adopt(next, old.getId(), "aa_2", List.of());
+
+    assertThat(List.of(service.get(old.getId()), service.list().getFirst())).allSatisfy(view -> {
+      assertThat(view.queue()).isEmpty();
+      assertThat(view.state()).isEqualTo(ActiveRun.STOPPED);
+      assertThat(view.agentGeneration()).isEqualTo(old.getAgentGeneration());
+    });
+  }
+
   @Test
   void aRunsStateIsStoredWithoutWaitingForItsItemsInsideATransaction() throws Exception {
     OneWriter db = new OneWriter();

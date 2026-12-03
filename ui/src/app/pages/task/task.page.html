@@ -225,7 +225,7 @@
         <ng-container [ngTemplateOutlet]="chat" [ngTemplateOutletContext]="{ $implicit: chatRun }" />
         @if (r && (phase() === 'work' || phase() === 'review' || resumable(r))) {
           <form gwRunComposer [run]="r" [agent]="agentName()" [question]="phase() === 'work' ? question() : null"
-            [review]="phase() === 'review'" [confirmBypass]="confirmBypass" (sent)="toNewest(); pull()" (refreshRun)="store.refreshRuns()"></form>
+            [review]="phase() === 'review'" [confirmBypass]="confirmBypass" (sent)="messageChanged($event); toNewest()" (refreshRun)="store.refreshRuns()"></form>
         }
       }
     </div>
@@ -433,7 +433,8 @@
             </div>
           </div>
         }
-        <ol gwRunTimeline [entries]="entries()" [calls]="chatRun.state === 'working' ? waitingCalls() : []" [working]="working()" [run]="chatRun" [agent]="agentName()" [account]="runAccount()?.name ?? ''" [messagesOnly]="messagesOnly()" [attr.aria-label]="'Conversation of the run on ' + k" (diff)="openDiff($event)"></ol>
+        <ol gwRunTimeline [entries]="entries()" [calls]="chatRun.state === 'working' ? waitingCalls() : []" [working]="working()" [run]="chatRun" [agent]="agentName()" [account]="runAccount()?.name ?? ''" [messagesOnly]="messagesOnly()" [attr.aria-label]="'Conversation of the run on ' + k" (diff)="openDiff($event)"
+          (queueChanged)="messageChanged($event)" (refresh)="store.refreshRuns(); pull()"></ol>
       </div>
     }
   </section>

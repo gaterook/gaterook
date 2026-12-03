@@ -11,7 +11,7 @@ import {
   signal,
 } from '@angular/core';
 import { ApiError } from '../../core/api/api-error';
-import { DevelopmentApi, QueuedMessage, Run, RunMode } from '../../core/api/development.api';
+import { DevelopmentApi, Run, RunMode } from '../../core/api/development.api';
 import { DesktopBridge, GrantedPath, desktopErrorText } from '../../core/desktop/desktop-bridge';
 import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../../kit/menu';
@@ -27,12 +27,8 @@ interface Added extends GrantedPath {
 }
 
 /**
- * The message box of a run (kit task.html, `gw-composer`): the answer to the agent's question when one waits, else
- * the next message, with pasted files or files and folders chosen in the desktop's dialogs. Only their grants go to
- * the core, once. A message sent while the agent works waits for its turn to end: above the box, each waiting message has
- * Send now, which interrupts the turn for it, and Remove. Under the box the model, effort and mode, which change the
- * run at once. Enter sends, Shift+Enter starts a new line. In a review it asks for changes and doesn't stick to the
- * window's edge.
+ * Composes the next message or answers the agent's pending question. Pasting files or choosing files and
+ * folders in the desktop picker attaches their grants to the next message. Enter submits and Shift+Enter starts a new line.
  */
 @Component({
   selector: 'form[gwRunComposer]',
@@ -48,10 +44,6 @@ interface Added extends GrantedPath {
   },
   templateUrl: './run-composer.html',
   styles: `
-    .queue { gap: var(--gw-space-1); padding: var(--gw-space-2) var(--gw-space-3); }
-    .queue__list { display: flex; flex-direction: column; gap: var(--gw-space-1); margin: 0; padding: 0; list-style: none; }
-    .queue__row { display: flex; align-items: center; gap: var(--gw-space-2); min-width: 0; }
-    .queue__row > .gw-truncate { flex: 1 1 auto; }
     .continue-row { display: grid; grid-template-columns: auto minmax(0, 1fr); }
     .continue-row textarea { grid-column: 2; }
     .continue-row button[type=submit] { grid-column: 1 / -1; justify-self: end; }
@@ -73,7 +65,7 @@ export class GwRunComposer {
   readonly question = input<string | null>(null);
   /** Asks the person before Bypass permissions; true once they confirmed. Without it nothing is bypassed. */
   readonly confirmBypass = input<() => Promise<boolean>>(() => Promise.resolve(false));
-  readonly sent = output<void>();
+  readonly sent = output<Run>();
   readonly refreshRun = output<void>();
 
   private readonly recipient = computed(() => `${this.run().id}/${this.run().agentGeneration ?? 0}`);
@@ -85,10 +77,6 @@ export class GwRunComposer {
   });
   private readonly sending = signal(false);
   protected readonly busy = computed(() => this.sending() || this.pendingPastes().length > 0);
-  /** The messages that wait for the agent: the core's answer shows before the run's next read does. */
-  protected readonly queue = linkedSignal<readonly QueuedMessage[]>(() => this.run().queue ?? []);
-  /** The waiting message being sent now or removed: the buttons wait. */
-  protected readonly acting = signal<string | null>(null);
   protected readonly model = linkedSignal(() => this.run().model ?? '');
   protected readonly effort = linkedSignal(() => this.run().effort ?? '');
   protected readonly mode = linkedSignal<string>(() => this.run().mode);
@@ -122,18 +110,6 @@ export class GwRunComposer {
         ? `Ask ${this.agent()} for changes`
         : `Message to ${this.agent()}`,
   );
-  /** "2 messages wait for Claude Code to finish its turn"; after a turn that didn't end on its own, what to do. */
-  protected readonly queueNote = computed(() => {
-    const n = this.queue().length;
-    const wait = n === 1 ? '1 message waits' : `${n} messages wait`;
-    return this.review()
-      ? `${wait}: the last turn didn’t end on its own. Send one now, or they go after ${this.agent()}’s next turn.`
-      : `${wait} for ${this.agent()} to finish its turn`;
-  });
-  /** Why Send now is unavailable, or null. */
-  protected readonly sendNowWhy = computed(() =>
-    this.run().state === 'starting' ? `Nothing to interrupt yet: ${this.agent()} is starting.` : null,
-  );
   /** Answers carry text only; files and folders go with a message. */
   protected readonly canAdd = computed(
     () =>
@@ -145,7 +121,7 @@ export class GwRunComposer {
   private readonly needsContinuation = linkedSignal(() => this.run().needsContext === true);
   protected readonly offerContinuation = computed(() =>
     this.needsContinuation() && this.run().state === 'idle' && !this.run().waiting && !this.question()
-      && !this.queue().length && !this.text().trim(),
+      && !this.run().queue?.length && !this.text().trim(),
   );
   protected readonly blocked = computed(
     () => (!this.text().trim() && !this.offerContinuation()) || this.busy() || this.tooMany(),
@@ -213,8 +189,9 @@ export class GwRunComposer {
     const question = this.question();
     const added = this.added();
     try {
+      let updated: Run;
       if (question) {
-        await this.api.answer(run.id, question, draft);
+        updated = await this.api.answer(run.id, question, draft);
         if (this.recipient() !== recipient) return;
         this.toasts.show({
           title: 'Answer sent',
@@ -231,65 +208,31 @@ export class GwRunComposer {
         if (this.run() === run) {
           this.needsContinuation.set(sent.run.state === 'idle' && sent.run.needsContext === true);
         }
-        this.queue.set(sent.run.queue ?? []);
-        this.toasts.show(
-          sent.queued
-            ? {
-                title: 'Message queued',
-                body: resumable(run)
-                  ? `${this.agent()} is continuing ${run.key} with your message.`
-                  : `${this.agent()} gets it when its turn ends. Send now interrupts the turn.`,
-              }
-            : {
-                title: 'Message sent',
-                body: this.review()
-                  ? `${this.agent()} continues ${run.key} with your message. The task is back in Work.`
-                  : `${this.agent()} goes on with your message.`,
-              },
-        );
+        updated = sent.run;
+        if (sent.queued && resumable(run)) {
+          this.toasts.show({
+            title: 'Message queued',
+            body: `${this.agent()} is continuing ${run.key} with your message.`,
+          });
+        } else if (!sent.queued) {
+          this.toasts.show({
+            title: 'Message sent',
+            body: this.review()
+              ? `${this.agent()} continues ${run.key} with your message. The task is back in Work.`
+              : `${this.agent()} goes on with your message.`,
+          });
+        }
       }
       // The grants were sent once: nothing keeps them. What was typed or added meanwhile stays for the next one.
       if (this.text().trim() === draft) this.text.set('');
       this.added.update((now) => now.filter((a) => !added.includes(a)));
-      this.sent.emit();
+      this.sent.emit(updated);
     } catch (err) {
       const p = problem(err, question ? 'The answer wasn’t sent' : 'The message wasn’t sent');
       this.toasts.show({ tone: 'danger', title: p.title, body: p.detail });
       if (continuing && err instanceof ApiError && err.status === 409) this.refreshRun.emit();
     } finally {
       this.sending.set(false);
-    }
-  }
-
-  /** Send now: the turn in progress is interrupted and the message starts the next one. */
-  protected sendNow(m: QueuedMessage): Promise<void> {
-    return this.act(m, (runId) => this.api.sendQueuedNow(runId, m.id), 'The message wasn’t sent');
-  }
-
-  /** Remove: the message is never sent. */
-  protected unqueue(m: QueuedMessage): Promise<void> {
-    return this.act(m, (runId) => this.api.removeQueued(runId, m.id), 'The message wasn’t removed');
-  }
-
-  private async act(
-    m: QueuedMessage,
-    call: (runId: string) => Promise<Run>,
-    failed: string,
-  ): Promise<void> {
-    if (this.acting()) return;
-    const runId = this.run().id;
-    const recipient = this.recipient();
-    this.acting.set(m.id);
-    try {
-      const run = await call(runId);
-      if (this.recipient() === recipient) this.queue.set(run.queue ?? []);
-    } catch (e) {
-      const p = problem(e, failed);
-      this.toasts.show({ tone: 'danger', title: p.title, body: p.detail });
-    } finally {
-      this.acting.set(null);
-      // The conversation and the run are read again: a message that went meanwhile shows there, not here.
-      this.sent.emit();
     }
   }
 

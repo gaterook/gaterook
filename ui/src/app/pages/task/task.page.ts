@@ -44,6 +44,7 @@ import { ToastService } from '../../kit/toast.service';
 import { issueKind, priorityMark, statusTone } from '../tasks/issues.data';
 import { openTrackerPage, problem } from '../tasks/trackers.data';
 import { GwRunComposer } from './run-composer';
+import { fullQueue } from './full-queue';
 import { GwReviewTicketActions } from './review-ticket-actions';
 import { ReviewAction, reviewOf } from './run-review';
 import { GwRunChanges } from './run-changes';
@@ -234,6 +235,7 @@ export class TaskPage {
     return this.store.runs()?.filter(r => r.connectionId === this.connection() && r.key === this.key()
       && r.state === 'discarded').sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0] ?? null;
   });
+  private readonly queue = fullQueue(this.run);
   private readonly lastSwitch = computed(() => this.items().map(i => i.kind).lastIndexOf('agent-switch'));
   private readonly agentItems = computed(() => this.items().slice(this.lastSwitch() + 1));
   protected readonly awaitingMessage = computed(() => {
@@ -294,7 +296,7 @@ export class TaskPage {
     if (!r) return [];
     // A finished turn appears at the end of its conversation during review.
     const finished = this.phase() === 'review' ? (r.endedAt ?? r.updatedAt) : null;
-    return conversation(this.items(), r.mode, finished, this.store.agents(), r.state === 'working');
+    return conversation(this.items(), r.mode, finished, this.store.agents(), this.queue(), r.state === 'working');
   });
   protected readonly question = computed(() => {
     if (this.run()?.state !== 'working') return null;
@@ -707,6 +709,13 @@ export class TaskPage {
     void this.readIssue(this.connection(), this.key());
     await this.store.refreshRuns();
     if (!this.run()) this.store.runs.update((runs) => [...(runs ?? []), run]);
+  }
+
+  protected messageChanged(updated: Run): void {
+    const current = this.run();
+    if (current?.id !== updated.id || (current.agentGeneration ?? 0) !== (updated.agentGeneration ?? 0)) return;
+    this.store.setRun(updated);
+    void this.pull();
   }
 
   private follow(id: string | null): void {
