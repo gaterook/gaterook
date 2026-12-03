@@ -22,6 +22,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import tools.jackson.databind.JsonNode;
 
@@ -116,10 +117,13 @@ class TrackersController {
         reason);
   }
 
-  /** The connection's settings for runs of its issues, with the statuses its tracker has to choose moves from. */
+  /**
+   * The connection's settings for runs of its issues, with the statuses its tracker has to choose moves from; with
+   * {@code statuses=false} the tracker isn't asked and the list is empty.
+   */
   @GetMapping("/api/development/connections/{id}/settings")
-  RunSettings runSettings(@PathVariable String id) {
-    return trackers.runSettings(id, true);
+  RunSettings runSettings(@PathVariable String id, @RequestParam(defaultValue = "true") boolean statuses) {
+    return trackers.runSettings(id, statuses);
   }
 
   /**

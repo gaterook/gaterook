@@ -249,7 +249,7 @@
             </div>
           } @else {
             <div class="gw-card__body">
-              <p class="gw-text-small gw-fg-muted" id="tk-plan-n">@if (r.state === 'starting' || r.state === 'working') {{{ agentName() }} is making a plan. Its steps show here and are marked as it works through them.} @else {{{ agentName() }} didn’t report a plan.}</p>
+              <p class="gw-text-small gw-fg-muted" id="tk-plan-n">@if (r.state === 'starting' || r.state === 'working') {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span> {{ agentName() }} is making a plan. Its steps show here and are marked as it works through them.} @else {{{ agentName() }} didn’t report a plan.}</p>
             </div>
           }
         </section>
@@ -334,6 +334,9 @@
                 <div class="gw-kv__row"><dt class="gw-kv__key">So far</dt><dd class="gw-kv__value">Nothing written: starting a run changes nothing on GitHub</dd></div>
               } @else if (status(); as s) {
                 <div class="gw-kv__row"><dt class="gw-kv__key">Status</dt><dd class="gw-kv__value">{{ s.text }}</dd></div>
+              }
+              @if (onStart(); as o) {
+                <div class="gw-kv__row"><dt class="gw-kv__key">On start</dt><dd class="gw-kv__value">{{ o }}</dd></div>
               }
               <div class="gw-kv__row"><dt class="gw-kv__key">On hand off</dt><dd class="gw-kv__value">What you check in Hand off</dd></div>
             </dl>

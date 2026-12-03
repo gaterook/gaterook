@@ -93,6 +93,9 @@ class AgentCatalogTest {
     AgentCatalog.Launch claude = AgentCatalog.launch(AgentCatalog.find("claude-code").orElseThrow(), program,
         Path.of("/gw/agents/claude-code/x"), Map.of());
     assertThat(claude.args()).contains("-p", "--output-format", "stream-json", "--input-format");
+    // Whatever the model, Claude Code has TodoWrite to report the run's plan with.
+    assertThat(claude.env()).containsEntry("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1")
+        .containsEntry("CLAUDE_CODE_ENABLE_TASKS", "0").containsEntry("CLAUDE_CONFIG_DIR", "/gw/agents/claude-code/x");
   }
 
   @Test

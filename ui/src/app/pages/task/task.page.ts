@@ -136,6 +136,8 @@ export class TaskPage {
 
   protected readonly issue = signal<Issue | null>(null);
   protected readonly issueReadAt = signal<string | null>(null);
+  /** The In Jira card's On start row, as the connection's settings for runs say; none for a tracker without statuses. */
+  protected readonly onStart = signal<string | null>(null);
   protected readonly items = signal<readonly RunItem[]>([]);
   protected readonly itemsError = signal<{
     readonly title: string;
@@ -164,6 +166,7 @@ export class TaskPage {
   protected readonly shownFile = signal<string | null>(null);
 
   private seq = 0;
+  private issueReads = 0;
   private following: string | null = null;
   private pulling = false;
   private again = false;
@@ -397,7 +400,11 @@ export class TaskPage {
 
     effect(() => {
       const [c, k] = [this.connection(), this.key()];
-      untracked(() => void this.readIssue(c, k));
+      untracked(() => {
+        this.issue.set(null);
+        void this.readIssue(c, k);
+        void this.readStart(c);
+      });
     });
     // The run's items: all of them for another run, then those after the last one read.
     effect(() => {
@@ -453,16 +460,30 @@ export class TaskPage {
   }
 
   private async readIssue(connection: string | undefined, key: string | undefined): Promise<void> {
-    this.issue.set(null);
+    const read = ++this.issueReads;
     if (!connection || !key) return;
     try {
       const issue = await this.api.issue(connection, key);
-      if (connection === this.connection() && key === this.key()) {
+      // The last read wins: another ticket opened, or a start moved this one, while it was read.
+      if (read === this.issueReads) {
         this.issue.set(issue);
         this.issueReadAt.set(new Date(this.time.now()).toISOString());
       }
     } catch {
       // The header falls back to the run's or the preview's title; the From card says nothing.
+    }
+  }
+
+  /** What starting a run does to the ticket, from the connection's settings for runs; the row stays out unread. */
+  private async readStart(connection: string | undefined): Promise<void> {
+    this.onStart.set(null);
+    if (!connection) return;
+    try {
+      const s = await this.api.runSettings(connection, false);
+      if (connection !== this.connection() || !s.offers.statuses) return;
+      this.onStart.set(s.startStatus ? `Moves the ticket to ${s.startStatus}` : 'Leaves the status as it is');
+    } catch {
+      // The In Jira card leaves the row out.
     }
   }
 
@@ -527,6 +548,8 @@ export class TaskPage {
 
   protected async started(run: Run): Promise<void> {
     this.preview.set(null);
+    // The start may have moved the ticket: the header and the In Jira card show its status without a reload.
+    void this.readIssue(this.connection(), this.key());
     await this.store.refreshRuns();
     if (!this.run()) this.store.runs.update((runs) => [...(runs ?? []), run]);
   }

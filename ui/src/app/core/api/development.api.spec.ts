@@ -284,8 +284,10 @@ describe('DevelopmentApi', () => {
 
   it('reads and saves a connection’s settings for runs', async () => {
     await api.runSettings('tc/1');
+    await api.runSettings('tc_1', false);
     await api.saveRunSettings('tc_1', { parts: { comments: false }, startStatus: null });
     expect(http.get).toHaveBeenCalledWith('/api/development/connections/tc%2F1/settings');
+    expect(http.get).toHaveBeenCalledWith('/api/development/connections/tc_1/settings', { statuses: false });
     expect(http.put).toHaveBeenCalledWith('/api/development/connections/tc_1/settings', {
       parts: { comments: false },
       startStatus: null,

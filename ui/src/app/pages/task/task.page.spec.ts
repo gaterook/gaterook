@@ -18,6 +18,7 @@ import { TimeService } from '../../core/time/time.service';
 import { AriaDisabledGuard } from '../../kit/aria-disabled';
 import { provideKitIcons } from '../../kit/icons';
 import { ToastService } from '../../kit/toast.service';
+import { GITHUB_SETTINGS, JIRA_SETTINGS } from '../tasks/run-settings.fixtures';
 import { TaskPage } from './task.page';
 import { AGENTS, ISSUE, ITEMS, JIRA, PLAN, item, preview, run } from './task.fixtures';
 
@@ -99,6 +100,7 @@ beforeEach(() => {
     runs: vi.fn().mockResolvedValue([run({ waiting: 'question' })]),
     summary: vi.fn().mockResolvedValue({ attention: 1 }),
     issue: vi.fn().mockResolvedValue(ISSUE),
+    runSettings: vi.fn().mockResolvedValue(JIRA_SETTINGS),
     runItems: vi.fn().mockResolvedValue({ runId: 'run_1', items: ITEMS, seq: 9, more: false }),
     runDiff: vi.fn().mockResolvedValue(ONE_FILE),
     runApprovals: vi.fn().mockResolvedValue([]),
@@ -234,8 +236,11 @@ describe('Task: the agent at work', () => {
     });
     expect(kv('tk-tracker-t')).toEqual({
       Status: 'In Progress',
+      'On start': 'Moves the ticket to In Progress',
       'On hand off': 'What you check in Hand off',
     });
+    // Only what a start does: the ticket system isn't asked for its statuses.
+    expect(api['runSettings']).toHaveBeenCalledWith('tc_1', false);
     expect(api['runItems']).toHaveBeenCalledWith('run_1', 0);
     expect(api['handOffPlan']).not.toHaveBeenCalled();
 
@@ -263,6 +268,19 @@ describe('Task: the agent at work', () => {
     );
   });
 
+  it('says a start leaves the status as it is when the connection names no move', async () => {
+    api['runSettings'].mockResolvedValue({ ...JIRA_SETTINGS, startStatus: null });
+    const { kv } = await open();
+    expect(kv('tk-tracker-t')['On start']).toBe('Leaves the status as it is');
+  });
+
+  it('names no start move on GitHub, whose issues have no status to move', async () => {
+    api['runs'].mockResolvedValue([run({ trackerKind: 'github' })]);
+    api['runSettings'].mockResolvedValue(GITHUB_SETTINGS);
+    const { kv } = await open();
+    expect(kv('tk-tracker-t')).not.toHaveProperty('On start');
+  });
+
   it('shows the Plan card from the start, while the agent makes its plan before changing files', async () => {
     api['runItems'].mockResolvedValue({ runId: 'run_1', items: ITEMS.filter((i) => i.kind !== 'plan'), seq: 9, more: false });
     api['runs'].mockResolvedValue([run({ state: 'working', waiting: null })]);
@@ -272,13 +290,15 @@ describe('Task: the agent at work', () => {
       'Claude Code is making a plan. Its steps show here and are marked as it works through them.',
     );
     expect(el.querySelector('[aria-labelledby="tk-plan-t"] [role="progressbar"]')).toBeNull();
+    expect(el.querySelector('#tk-plan-n .gw-spinner')).not.toBeNull();
   });
 
   it('says so on a run that ended without a plan', async () => {
     api['runItems'].mockResolvedValue({ runId: 'run_1', items: ITEMS.filter((i) => i.kind !== 'plan'), seq: 9, more: false });
     api['runs'].mockResolvedValue([run({ state: 'stopped', endedAt: '2026-10-22T12:20:00Z' })]);
-    const { text } = await open();
+    const { el, text } = await open();
     expect(text('#tk-plan-n')).toBe('Claude Code didn’t report a plan.');
+    expect(el.querySelector('#tk-plan-n .gw-spinner')).toBeNull();
   });
 
   it('reads only the items after the last one when the run changes, and Messages only leaves the steps out', async () => {
@@ -679,6 +699,25 @@ describe('Task: not started', () => {
     ).toEqual(['Stock stays reserved.', '<script>x</script>']);
     expect(el.querySelector('script')).toBeNull();
     expect(el.querySelector('.gw-page-header__actions')).toBeNull();
+  });
+
+  it('reads the ticket again once the run started, so the status the start moved it to shows without a reload', async () => {
+    api['previewRun'].mockResolvedValue(preview({ startStatus: 'In Progress' }));
+    api['issue'].mockResolvedValueOnce({ ...ISSUE, status: 'To Do', statusCategory: 'new' });
+    api['startRun'].mockImplementation(async () => {
+      api['runs'].mockResolvedValue([run()]);
+      return { run: run(), masked: 0, warnings: [] };
+    });
+    const { text, kv, click, button } = await open();
+    expect(text('.gw-page-header__meta .gw-badge')).toBe('To Do');
+    await click(button('Start agent'));
+    expect(api['issue']).toHaveBeenCalledTimes(2);
+    expect(text('.gw-page-header__meta .gw-badge')).toBe('In Progress');
+    expect(kv('tk-tracker-t')).toEqual({
+      Status: 'In Progress',
+      'On start': 'Moves the ticket to In Progress',
+      'On hand off': 'What you check in Hand off',
+    });
   });
 
   it('previews two of three folders, retains the edited branch and retries the same selection', async () => {
