@@ -230,8 +230,9 @@ class RunsController {
   }
 
   @GetMapping("/api/development/runs/{id}/diff/file")
-  RunService.FileDiffView fileDiff(@PathVariable String id, @RequestParam String path) {
-    return runs.fileDiff(id, path);
+  RunService.FileDiffView fileDiff(@PathVariable String id, @RequestParam String path,
+      @RequestParam(required = false) String treeSha) {
+    return runs.fileDiff(id, path, treeSha);
   }
 
   @GetMapping("/api/development/runs/{id}/document")

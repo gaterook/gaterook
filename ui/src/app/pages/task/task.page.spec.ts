@@ -340,6 +340,27 @@ describe('Task: the agent at work', () => {
     expect(api['sendQueuedNow']).toHaveBeenCalledWith('run_1', message.id);
   });
 
+  it('scans once on opening and refreshes after a new command or an edit in another app', async () => {
+    const { emit, settle } = await open();
+    expect(api['runDiff']).toHaveBeenCalledTimes(1);
+
+    const store = TestBed.inject(DevelopmentStore);
+    store.runs.update(runs => runs?.map(r => ({ ...r, seq: r.seq + 1 })) ?? []);
+    api['runItems'].mockResolvedValue({ items: [item(10, 'text', { text: 'Still working.' })], seq: 10, more: false });
+    emit('development.run', { runId: 'run_1' });
+    await settle();
+    expect(api['runDiff']).toHaveBeenCalledTimes(1);
+
+    api['runItems'].mockResolvedValue({ items: [item(11, 'tool', { kind: 'execute' })], seq: 11, more: false });
+    emit('development.run', { runId: 'run_1' });
+    await settle();
+    expect(api['runDiff']).toHaveBeenCalledTimes(2);
+
+    window.dispatchEvent(new Event('focus'));
+    await settle();
+    expect(api['runDiff']).toHaveBeenCalledTimes(3);
+  });
+
   it('shows a reported usage limit during an active turn without stopping or switching automatically', async () => {
     api['runs'].mockResolvedValue([run()]);
     api['runItems'].mockResolvedValue({ items: [item(1, 'usage', { limitReached: true, limitScope: 'turn' })], seq: 1, more: false });
@@ -452,7 +473,7 @@ describe('Task: the agent at work', () => {
     expect(opener.textContent).toContain('−1');
     expect(api['runFileDiff']).not.toHaveBeenCalled();
     await click(opener);
-    expect(api['runFileDiff']).toHaveBeenCalledWith('run_1', selected.path);
+    expect(api['runFileDiff']).toHaveBeenCalledWith('run_1', selected.path, DIFF.treeSha);
     const dialog = el.querySelector<HTMLDialogElement>('dialog[open]')!;
     expect(dialog.id).toBe(opener.getAttribute('aria-controls'));
     expect(text('#' + dialog.getAttribute('aria-labelledby'), dialog)).toContain(selected.path);
@@ -464,6 +485,10 @@ describe('Task: the agent at work', () => {
     expect(dialog.open).toBe(false);
     expect(document.activeElement).toBe(opener);
 
+    await click(opener);
+    expect(text('.gw-diff__line--add .gw-diff__text', dialog)).toBe('b');
+    expect(api['runFileDiff']).toHaveBeenCalledTimes(1);
+    await click(dialog.querySelector('button[aria-label="Close"]'));
     await click(toggle);
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
     expect(list()).toBeNull();
@@ -487,7 +512,7 @@ describe('Task: the agent at work', () => {
     const results = dialog.querySelectorAll('ul[aria-label="Matching files"] button');
     expect(results).toHaveLength(1);
     await click(results[0]);
-    expect(api['runFileDiff']).toHaveBeenLastCalledWith('run_1', selected.path);
+    expect(api['runFileDiff']).toHaveBeenLastCalledWith('run_1', selected.path, DIFF.treeSha);
     expect(el.querySelector('dialog[open]')).toBe(dialog);
     expect(dialog.querySelector<HTMLInputElement>('input[type="search"]')!.value).toBe('');
     expect(text('#' + dialog.getAttribute('aria-labelledby'), dialog)).toContain(selected.path);
@@ -513,7 +538,7 @@ describe('Task: the agent at work', () => {
     await searchFiles(panel, 'src/refunds/');
     expect(rows().map((row) => row.title)).toEqual([selected.path]);
     await click(rows()[0]);
-    expect(api['runFileDiff']).toHaveBeenCalledWith('run_1', selected.path);
+    expect(api['runFileDiff']).toHaveBeenCalledWith('run_1', selected.path, DIFF.treeSha);
     expect(panel.querySelector('dialog[open]')?.textContent).toContain(selected.path);
   });
 
@@ -529,12 +554,60 @@ describe('Task: the agent at work', () => {
     await click(rows[0]);
     const dialog = el.querySelector<HTMLDialogElement>('#tk-file-diff')!;
     await click(dialog.querySelector('button[aria-label="Close"]'));
+    await click(rows[0]);
+    expect(api['runFileDiff']).toHaveBeenCalledTimes(1);
+    await click(dialog.querySelector('button[aria-label="Close"]'));
     await click(rows[1]);
     completeFirst({ file: DIFF.files[0], diff: RETRY_PATCH, truncated: false, masked: 0 });
     await settle();
     expect(dialog.open).toBe(true);
     expect(text('.gw-diff__line--add .gw-diff__text', dialog)).toBe('b');
     expect(dialog.textContent).not.toContain('retry(limit)');
+  });
+
+  it('reloads an open file when an edit produces a new summary and ignores an older pending read', async () => {
+    let finishOld!: (value: RunFileDiff) => void;
+    const file = ONE_FILE.files[0];
+    const latest = { file, diff: RETRY_PATCH.replace('retry(limit)', 'retry(42)'), truncated: false, masked: 0 };
+    api['runFileDiff'].mockReturnValueOnce(new Promise<RunFileDiff>(resolve => finishOld = resolve))
+      .mockResolvedValueOnce(latest);
+    const { el, click, emit, settle, text } = await open();
+    await click(el.querySelector('aside [gwRunChanges] button[aria-expanded]'));
+    const row = el.querySelector('[aria-label="Changed files"] button')!;
+    await click(row);
+    api['runDiff'].mockResolvedValue({ ...ONE_FILE, treeSha: 'next-tree' });
+    api['runItems'].mockResolvedValueOnce({
+      runId: 'run_1', items: [item(10, 'tool', { kind: 'edit', paths: [file.path] })], seq: 10, more: false,
+    });
+    emit('development.run', { runId: 'run_1', state: 'working', seq: 10 });
+    await settle();
+    expect(api['runFileDiff']).toHaveBeenLastCalledWith('run_1', file.path, 'next-tree');
+    finishOld({ ...latest, diff: RETRY_PATCH });
+    await settle();
+    const dialog = el.querySelector('dialog[open]')!;
+    expect(text('.gw-diff__line--add .gw-diff__text', dialog)).toBe('retry(42);');
+    await click(dialog.querySelector('button[aria-label="Close"]'));
+    await click(row);
+    expect(text('.gw-diff__line--add .gw-diff__text', dialog)).toBe('retry(42);');
+    expect(api['runFileDiff']).toHaveBeenCalledTimes(2);
+  });
+
+  it('retries a failed file read and refreshes the summary before retrying an expired snapshot', async () => {
+    const file = ONE_FILE.files[0];
+    api['runFileDiff'].mockRejectedValueOnce(new Error('Temporary read error'))
+      .mockRejectedValueOnce(new ApiError('conflict', 409, { title: 'Changes moved', field: '/treeSha' }))
+      .mockResolvedValueOnce({ file, diff: RETRY_PATCH, truncated: false, masked: 0 });
+    const { el, click, button, text } = await open();
+    await click(el.querySelector('aside [gwRunChanges] button[aria-expanded]'));
+    await click(el.querySelector('[aria-label="Changed files"] button'));
+    const dialog = el.querySelector('dialog[open]')!;
+    await click(button('Try again', dialog));
+    expect(text('[role="alert"] .gw-alert__title', dialog)).toBe('Changes moved');
+    api['runDiff'].mockResolvedValue({ ...ONE_FILE, treeSha: 'newer-tree' });
+    await click(button('Refresh changes', dialog));
+    expect(api['runFileDiff']).toHaveBeenLastCalledWith('run_1', file.path, 'newer-tree');
+    expect(text('.gw-diff__line--add .gw-diff__text', dialog)).toBe('retry(limit);');
+    expect(api['runFileDiff']).toHaveBeenCalledTimes(3);
   });
 
   it('keeps the whole-run diff available from an edit in the timeline', async () => {
@@ -958,7 +1031,7 @@ describe('Task: review and hand-off', () => {
     expect(row.textContent).toContain('Protected');
     await click(row);
     expect(panel.querySelector('dialog[open]')?.textContent).toContain('Protected');
-    expect(api['runFileDiff']).toHaveBeenCalledWith('run_1', protectedFile.path);
+    expect(api['runFileDiff']).toHaveBeenCalledWith('run_1', protectedFile.path, DIFF.treeSha);
   });
 
   it('shows the latest summary, three next steps and the separate hand-off form', async () => {

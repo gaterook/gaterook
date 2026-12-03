@@ -101,6 +101,18 @@ class ChangesTest {
   }
 
   @Test
+  void aReviewedFileComesFromItsImmutableTreeEvenIfTheWorktreeAndGitReplacementsChange() throws Exception {
+    Files.writeString(worktree.resolve("app.js"), "reviewed\n");
+    Changes.Review before = changes.review(worktree, base, scratch);
+    Files.writeString(worktree.resolve("app.js"), "changed since\n");
+    Changes.Review after = changes.review(worktree, base, scratch);
+    git(worktree, "replace", before.treeSha(), after.treeSha());
+    Changes.Patch patch = changes.patch(worktree, base, before.treeSha(), before.files().getFirst());
+    assertThat(patch.text()).contains("+reviewed").doesNotContain("changed since");
+    assertThat(patch.truncated()).isFalse();
+  }
+
+  @Test
   void selectingAFileReplacedByAFolderDoesNotIncludeItsNewDescendants() throws Exception {
     Files.delete(worktree.resolve("app.js"));
     Files.writeString(Files.createDirectory(worktree.resolve("app.js")).resolve("nested"), "another change\n");

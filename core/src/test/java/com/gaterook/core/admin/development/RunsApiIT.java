@@ -534,10 +534,14 @@ class RunsApiIT {
         String filename = part.get("prefix").asString().equals("1-shop") ? "server.txt" : "client.txt";
         assertThat(patch).startsWith("diff --git a/" + filename + " b/" + filename);
       }
-      JsonNode client = api.ok(teamPath + "/diff/file?path=2-web/client.txt");
+      String pinned = teamPath + "/diff/file?path=2-web/client.txt&treeSha=" + diff.get("treeSha").asString();
+      Files.delete(workspace.resolve("2-web/client.txt"));
+      JsonNode client = api.ok(pinned);
       assertThat(client.at("/file/path").asString()).isEqualTo("2-web/client.txt");
       assertThat(client.get("diff").asString()).contains("+changed").doesNotContain("server.txt");
-      api.expect(404, HttpMethod.GET, teamPath + "/diff/file?path=1-shop/client.txt", null);
+      api.expect(404, HttpMethod.GET, teamPath + "/diff/file?path=2-web/client.txt", null);
+      api.expect(404, HttpMethod.GET, pinned.replace("2-web/client.txt", "1-shop/client.txt"), null);
+      Files.writeString(workspace.resolve("2-web/client.txt"), "changed");
       api.expect(200, HttpMethod.POST, teamPath + "/stop", null);
       String confirm = "{\"confirm\":" + teamRun.get("branch") + "}";
       String signed = core.jdbc().queryForObject("select repositories from development_run where id = ?",
@@ -546,19 +550,21 @@ class RunsApiIT {
       try {
         assertThat(run(teamId).get("state").asString()).isEqualTo("changed");
         api.expect(409, HttpMethod.POST, teamPath + "/resume", null);
-        api.expect(409, HttpMethod.GET, teamPath + "/diff/file?path=2-web/client.txt", null);
+        api.expect(409, HttpMethod.GET, pinned, null);
         api.expect(409, HttpMethod.POST, teamPath + "/discard", confirm);
         assertThat(workspace.resolve("2-web/client.txt")).exists();
       } finally {
         core.jdbc().update("update development_run set repositories = ? where id = ?", signed, teamId);
       }
       Path loose = Files.writeString(workspace.resolve("unsorted.txt"), "Keep this");
+      api.expect(409, HttpMethod.GET, pinned, null);
       api.expect(409, HttpMethod.POST, teamPath + "/discard", confirm);
       assertThat(loose).exists();
       Files.delete(loose);
       api.expect(200, HttpMethod.POST, teamPath + "/resume", null);
       awaitRun(teamId, RunsApiIT::idle, "the shared workspace to reopen");
       api.expect(200, HttpMethod.POST, teamPath + "/discard", confirm);
+      api.expect(409, HttpMethod.GET, pinned, null);
       assertThat(workspace).doesNotExist();
       api.expect(422, HttpMethod.POST, branches, branchLookup);
       String picked = saved.at("/folders/1/id").asString();
@@ -2035,6 +2041,24 @@ class RunsApiIT {
   }
 
   @Test
+  void aLegacyRunWithoutAFixedBaseIdentifiesEachReviewedBaseline() throws Exception {
+    JsonNode run = start("write notes.txt reviewed", "edit", "").get("run");
+    String id = run.get("id").asString();
+    awaitRun(id, RunsApiIT::idle, "the turn to end");
+    core.bean(RunRows.class).update(id, row -> row.setBaseSha(null));
+    String path = "/api/development/runs/" + id + "/diff";
+    String before = api.ok(path).get("treeSha").asString();
+    Path worktree = Path.of(run.get("worktree").asString());
+    TestRepos.git(worktree, "add", "notes.txt");
+    TestRepos.git(worktree, "commit", "-qm", "Keep the same tree");
+    String after = api.ok(path).get("treeSha").asString();
+    assertThat(after).isNotEqualTo(before);
+    assertThat(api.ok(path + "/file?path=notes.txt&treeSha=" + before).get("diff").asString()).contains("+reviewed");
+    api.expect(404, HttpMethod.GET, path + "/file?path=notes.txt&treeSha=" + after, null);
+    api.expect(422, HttpMethod.GET, path + "/file?path=notes.txt&treeSha=HEAD", null);
+  }
+
+  @Test
   void aHandOffCommitsWhatThePersonReviewedPushesItOpensThePullRequestAndMovesTheIssue() throws Exception {
     int comments = jira.to("POST", "/rest/api/2/issue/PAY-311/comment").size();
     int transitions = jira.to("POST", "/rest/api/2/issue/PAY-311/transitions").size();
@@ -2050,7 +2074,11 @@ class RunsApiIT {
     String token = token(id, "default");
     // A value that looks like a secret, as an agent might leave one.
     Files.writeString(worktree.resolve("config.txt"), "token=" + LEAKED + "\n");
-    assertThat(plan(id).get("problems").toString()).contains("no remote named origin");
+    JsonNode initialPlan = plan(id);
+    assertThat(initialPlan.get("problems").toString()).contains("no remote named origin");
+    // The plan checked the same tree without caching a diff summary. Rebuild and verify a missing snapshot.
+    assertThat(api.ok("/api/development/runs/" + id + "/diff/file?path=config.txt&treeSha="
+        + initialPlan.get("treeSha").asString()).get("masked").asInt()).isEqualTo(1);
 
     Path bare = origin("https://github.com/acme/shop.git");
     TestRepos.git(repo, "update-ref", "refs/remotes/origin/master", "HEAD");
@@ -2073,12 +2101,22 @@ class RunsApiIT {
       assertThat(diff.get("diff").asString()).contains("+round half up");
       assertThat(diff.toString()).doesNotContain(LEAKED);
       String selected = "/api/development/runs/" + id + "/diff/file?path=";
-      assertThat(api.sendUnsigned(HttpMethod.GET, selected + "config.txt", null).status()).isEqualTo(401);
-      JsonNode config = api.ok(selected + "config.txt");
+      String pin = "&treeSha=" + diff.get("treeSha").asString();
+      assertThat(api.sendUnsigned(HttpMethod.GET, selected + "config.txt" + pin, null).status()).isEqualTo(401);
+      JsonNode config = api.ok(selected + "config.txt" + pin);
       assertThat(config.get("masked").asInt()).isEqualTo(1);
       assertThat(config.get("diff").asString()).contains("+token=").doesNotContain(LEAKED, "round half up");
-      assertThat(api.ok(selected + ".vscode/tasks.json").at("/file/protectedPlace").asBoolean()).isTrue();
-      api.expect(404, HttpMethod.GET, selected + "../unlisted", null);
+      assertThat(api.ok(selected + ".vscode/tasks.json" + pin).at("/file/protectedPlace").asBoolean()).isTrue();
+      api.expect(404, HttpMethod.GET, selected + "../unlisted" + pin, null);
+      assertThat(api.expect(409, HttpMethod.GET, selected + "config.txt&treeSha=" + r.get("baseSha").asString(), null)
+          .path("field").asString()).isEqualTo("/treeSha");
+      Files.writeString(worktree.resolve("fix.txt"), "later change\n");
+      JsonNode nextReview = api.ok("/api/development/runs/" + id + "/diff");
+      assertThat(api.ok(selected + "fix.txt&treeSha=" + nextReview.path("treeSha").asString()).path("diff").asString())
+          .contains("+later change");
+      assertThat(api.ok(selected + "fix.txt" + pin).path("diff").asString()).contains("+round half up")
+          .doesNotContain("later change");
+      Files.writeString(worktree.resolve("fix.txt"), "round half up");
 
       JsonNode plan = plan(id);
       assertThat(plan.get("problems")).isEmpty();
