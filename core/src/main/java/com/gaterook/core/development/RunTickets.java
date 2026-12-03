@@ -19,6 +19,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
@@ -163,14 +164,19 @@ public final class RunTickets {
       return trackers.runIssue(row.getConnectionId(), row.getScopeKey(), key);
     }
 
-    public List<TaskSkills.Skill> listSkills() {
+    public List<TaskSkills.Skill> listSkills(String query) {
       verifiedRun();
-      return skills.snapshot().catalog();
+      var catalog = skills.snapshot().catalog();
+      if (query.isBlank()) return catalog;
+      String term = query.strip().toLowerCase(Locale.ROOT);
+      return catalog.stream().filter(skill -> List.of(skill.name(), skill.id(), skill.provider(), skill.description()).stream()
+          .anyMatch(text -> text.toLowerCase(Locale.ROOT).contains(term))).toList();
     }
 
-    public String skillInstructions(String id) {
+    public String skillInstructions(String id, String reference) {
       verifiedRun();
-      return skills.snapshot().prompt(List.of(id));
+      var catalog = skills.snapshot();
+      return reference == null ? catalog.prompt(List.of(id)) : catalog.reference(id, reference);
     }
 
     public void cancelComment(String requestId) {

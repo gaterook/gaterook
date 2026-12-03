@@ -8,7 +8,9 @@ import com.gaterook.core.platform.IntegrityAlerts;
 import com.gaterook.core.platform.Masker;
 import com.gaterook.core.platform.ProblemException;
 import com.gaterook.core.platform.SettingStore;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.json.JsonMapper;
@@ -23,7 +25,7 @@ class TaskSkillsTest {
 
   @Test
   void catalogOffersProviderQualifiedIdsAndAnExecutableWorkflowForEach() {
-    assertThat(skills.catalog()).extracting(TaskSkills.Skill::id).contains(FIX, ADD).doesNotHaveDuplicates();
+    assertThat(skills.catalog()).hasSize(328).extracting(TaskSkills.Skill::id).contains(FIX, ADD).doesNotHaveDuplicates();
     for (var skill : skills.catalog()) {
       assertThat(skill.provider()).isNotBlank();
       assertThat(skill.name()).isNotBlank();
@@ -31,6 +33,37 @@ class TaskSkillsTest {
       assertThat(skills.prompt(List.of(skill.id()))).contains(skill.id() + "\n").doesNotEndWith(skill.id());
     }
     assertThat(skills.prompt(List.of(FIX))).contains("regression test").doesNotContain(ADD);
+  }
+
+  @Test
+  void exposesOnlyTheMarkdownReferencesDeclaredForTheRequestedSkill() {
+    var catalog = EccCatalog.load();
+    assertThat(catalog.stream().mapToInt(entry -> entry.references().size()).sum()).isEqualTo(139);
+    for (var entry : catalog) {
+      for (String path : entry.references()) {
+        assertThat(skills.reference(entry.skill().id(), path)).isNotBlank();
+      }
+    }
+    String id = "/ecc:angular-developer";
+    String ref = "references/signal-forms.md";
+    assertThat(skills.prompt(List.of(id))).contains("get_skill", ref, "Signal");
+    assertThat(skills.reference(id, ref)).contains("form(");
+    for (String other : Arrays.asList(null, "SKILL.md", "../security-bounty-hunter/SKILL.md", "/" + ref)) {
+      assertThatThrownBy(() -> skills.reference(id, other)).isInstanceOf(ProblemException.class);
+    }
+    assertThatThrownBy(() -> skills.reference(FIX, ref)).isInstanceOf(ProblemException.class);
+    assertThatThrownBy(() -> skills.reference("/unknown:unknown", ref)).isInstanceOf(ProblemException.class);
+  }
+
+  @Test
+  void automaticRecommendationFitsTheThreeLargestSkillsAndManualSelectionRemainsBounded() {
+    var largest = new ArrayList<>(skills.catalog());
+    var sizes = new java.util.HashMap<String, Integer>();
+    for (var skill : largest) sizes.put(skill.id(), skills.prompt(List.of(skill.id())).length());
+    largest.sort(Comparator.comparingInt((TaskSkills.Skill skill) -> sizes.get(skill.id())).reversed());
+    var ids = largest.stream().map(TaskSkills.Skill::id).toList();
+    assertThat(skills.prompt(ids.subList(0, 3)).length()).isGreaterThan(65_536);
+    assertThatThrownBy(() -> skills.prompt(ids)).isInstanceOf(ProblemException.class);
   }
 
   @Test

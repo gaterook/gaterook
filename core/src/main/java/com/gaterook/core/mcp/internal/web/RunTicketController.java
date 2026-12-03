@@ -48,9 +48,11 @@ class RunTicketController {
     ObjectNode comment = tool("add_comment", "Append a comment to a ticket in this run's project.", false);
     string(comment, "key", 160, true);
     string(comment, "body", RunTickets.MAX_COMMENT, true);
-    ObjectNode skills = tool("list_skills", "List skill IDs, providers and descriptions connected to GateRook.", true);
-    ObjectNode skill = tool("get_skill", "Read the instructions for a connected skill by its exact ID.", true);
+    ObjectNode skills = tool("list_skills", "List connected skills. Search by name, ID, provider or description to narrow the catalog.", true);
+    string(skills, "query", 160, false);
+    ObjectNode skill = tool("get_skill", "Read a connected skill by ID, or an exact reference listed in its instructions.", true);
     string(skill, "id", 256, true);
+    string(skill, "reference", 512, false);
     tools = List.of(search, get, comment, skills, skill);
   }
 
@@ -143,9 +145,9 @@ class RunTicketController {
       data = switch (name) {
         case "list_tickets" -> page(access.list(args.path("query").asString(null), args.path("cursor").asString(null)));
         case "get_ticket" -> ticket(access.get(key));
-        case "list_skills" -> json.createObjectNode().set("skills", json.valueToTree(access.listSkills()));
+        case "list_skills" -> json.createObjectNode().set("skills", json.valueToTree(access.listSkills(args.path("query").asString(""))));
         case "get_skill" -> json.createObjectNode().put("id", args.get("id").asString())
-            .put("instructions", access.skillInstructions(args.get("id").asString()));
+            .put("instructions", access.skillInstructions(args.get("id").asString(), args.path("reference").asString(null)));
         case "add_comment" -> json.createObjectNode().put("added", true)
             .put("masked", access.comment(key, args.get("body").asString(), env.id().toString()));
         default -> throw new IllegalStateException("Task tool is missing its handler.");

@@ -26,7 +26,8 @@ final class SkillDocuments {
   private static final int KIB = 1024;
   static final int MAX_FILES = 64;
   static final int MAX_IMPORTED_SKILLS = 128;
-  private static final int MAX_FILE_BYTES = 16 * KIB;
+  static final int MAX_FILE_BYTES = 16 * KIB;
+  static final int MAX_SET_BYTES = 512 * KIB;
   private static final Pattern NAME_EDGES = Pattern.compile("^\\p{Zs}+|\\p{Zs}+$");
   private static final Pattern SKILL_NAME = Pattern.compile("[a-z0-9]+(?:-[a-z0-9]+)*");
   private static final Pattern PATH = Pattern.compile("(?:[^/\\\\:\\p{Cntrl}]+/)*SKILL\\.md");
@@ -41,7 +42,7 @@ final class SkillDocuments {
 
   private SkillDocuments() {}
 
-  static Pack parse(String name, List<TaskSkills.File> files, Masker masker) {
+  static String displayName(String name, Masker masker) {
     // Limit the input before normalization. Display names are independent of skill IDs and paths.
     String display = name == null || name.length() > 1024 ? ""
         : Normalizer.normalize(NAME_EDGES.matcher(name).replaceAll(""), Normalizer.Form.NFC);
@@ -50,6 +51,11 @@ final class SkillDocuments {
       throw ProblemException.unprocessable("Skill set name",
           "Use a name with 1 to 48 printable characters and leave out secrets.", "/name");
     }
+    return display;
+  }
+
+  static Pack parse(String name, List<TaskSkills.File> files, Masker masker) {
+    String display = displayName(name, masker);
     if (files == null || files.isEmpty() || files.size() > MAX_FILES) {
       throw invalid("Select a folder containing between 1 and 64 SKILL.md documents.");
     }
@@ -68,7 +74,7 @@ final class SkillDocuments {
         throw invalid("Each SKILL.md must be at most 16 KiB.");
       }
       bytes += size(content);
-      if (bytes > 512 * KIB) {
+      if (bytes > MAX_SET_BYTES) {
         throw invalid("The selected Markdown documents exceed 512 KiB.");
       }
       if (content.codePoints().anyMatch(c -> Character.isISOControl(c) && c != '\n' && c != '\r' && c != '\t')

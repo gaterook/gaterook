@@ -32,6 +32,11 @@ class SkillSetsApiIT {
       var skills = core.bean(TaskSkills.class);
       var form = Map.of("name", "Team", "files", List.of(Map.of("path", "acceptance/SKILL.md", "content", DOCUMENT)));
       assertThat(api.sendUnsigned(HttpMethod.POST, URL, form).status()).isEqualTo(401);
+      var gitHubForm = Map.of("name", "Team", "url", "https://other.example/owner/repo");
+      assertThat(api.sendUnsigned(HttpMethod.POST, URL + "/github", gitHubForm).status()).isEqualTo(401);
+      api.expect(422, HttpMethod.POST, URL + "/github", gitHubForm);
+      api.expect(413, HttpMethod.POST, URL + "/github", Map.of("name", "Team", "url", "x".repeat(8192)));
+      api.expect(422, HttpMethod.POST, URL + "/github", Map.of("name", "ECC", "url", "https://github.com/example/example"));
       var added = api.expect(201, HttpMethod.POST, URL, form);
       String set = added.path("id").asString();
       String skill = added.at("/skills/0/id").asString();

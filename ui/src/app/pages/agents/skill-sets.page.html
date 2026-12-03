@@ -16,26 +16,37 @@
       <h2 #listHeading id="ag-skill-sets" tabindex="-1" class="gw-section__title">Connected sets</h2>
     </header>
     @if (sets.hasValue()) {
+      <div class="gw-field">
+        <label for="ag-skill-search" class="gw-field__label">Find skills</label>
+        <input id="ag-skill-search" class="gw-input" type="search" placeholder="Name, skill set or description" [value]="query()" (input)="query.set($any($event.target).value)">
+      </div>
       <ul class="gw-stack gw-stack--sm" aria-label="Connected skill sets">
-        @for (set of sets.value(); track set.id) {
+        @for (group of groups(); track group.set.id) {
+          @let set = group.set;
           <li class="gw-card">
             <div class="gw-card__header">
-              <details class="gw-stack gw-stack--sm" [open]="set.bundled">
-                <summary class="gw-text-ui">{{ set.name }} · {{ set.skills.length }} {{ set.skills.length === 1 ? 'skill' : 'skills' }}
+              <details #disclosure class="gw-stack gw-stack--sm" [open]="isExpanded(set)" (toggle)="toggleSet(set, disclosure.open)">
+                <summary class="gw-text-ui">{{ set.name }} · {{ group.count }} {{ query().trim() ? (group.count === 1 ? 'match' : 'matches') : (group.count === 1 ? 'skill' : 'skills') }}
                   @if (set.bundled) { <span class="gw-badge gw-badge--sm">Built in</span> }
                 </summary>
                 <ul class="gw-stack gw-stack--sm">
-                  @for (skill of set.skills; track skill.id) {
+                  @for (skill of group.visible; track skill.id) {
                     <li class="gw-text-small"><strong>{{ skill.name }}</strong> · <code class="gw-code">{{ skill.id }}</code><p class="gw-fg-muted">{{ skill.description }}</p></li>
                   }
                 </ul>
+                @if (group.count > group.visible.length) {
+                  <div class="gw-card__actions">
+                    <button type="button" class="gw-btn gw-btn--sm" (click)="showMore(set.id)">Show more skills<span class="gw-sr-only"> in {{ set.name }}</span></button>
+                    <span class="gw-text-caption gw-fg-muted" role="status">Showing {{ group.visible.length }} of {{ group.count }}</span>
+                  </div>
+                }
               </details>
               @if (!set.bundled) {
                 <button #disconnectButton type="button" class="gw-btn gw-btn--sm" aria-haspopup="dialog" [disabled]="busy() || sets.isLoading()" (click)="reviewDisconnect(set, disconnectButton)">Disconnect<span class="gw-sr-only"> {{ set.name }}</span></button>
               }
             </div>
           </li>
-        }
+        } @empty { <li class="gw-field__hint" role="status">No matching skills.</li> }
       </ul>
     } @else if (sets.error()) {
       <p class="gw-field__error" role="alert">The skill sets could not be loaded. <button class="gw-btn gw-btn--link gw-btn--sm" type="button" (click)="sets.reload()">Try again</button></p>
@@ -49,15 +60,29 @@
         <h2 class="gw-card__title" id="ag-connect-skills">Connect a skill set</h2>
       </header>
       <div class="gw-card__body gw-stack">
-        <div class="gw-field">
-          <span class="gw-field__label">Skill folder</span>
-          <div class="gw-card__actions">
-            <input type="file" #folder hidden webkitdirectory multiple (change)="choose(folder)">
-            <button type="button" class="gw-btn gw-btn--sm" [disabled]="busy()" (click)="folder.click()"><svg lucideIcon="folder-open" class="gw-icon gw-icon--sm"></svg>Choose folder</button>
-            @if (files().length; as n) { <span class="gw-text-small" role="status">{{ n }} {{ n === 1 ? 'skill file selected' : 'skill files selected' }}</span> }
+        <fieldset class="gw-segmented" [disabled]="busy()">
+          <legend class="gw-sr-only">Skill set source</legend>
+          <label class="gw-segmented__option"><input class="gw-segmented__input" type="radio" name="skill-source" value="github" [checked]="source() === 'github'" (change)="changeSource('github')"><span class="gw-segmented__label">GitHub</span></label>
+          <label class="gw-segmented__option"><input class="gw-segmented__input" type="radio" name="skill-source" value="folder" [checked]="source() === 'folder'" (change)="changeSource('folder')"><span class="gw-segmented__label">Folder</span></label>
+        </fieldset>
+        @if (source() === 'github') {
+          <div class="gw-field">
+            <label class="gw-field__label" for="ag-skill-url">GitHub URL</label>
+            <input class="gw-input gw-input--mono" id="ag-skill-url" type="url" required spellcheck="false" autocomplete="off"
+              placeholder="https://github.com/owner/repository" aria-describedby="ag-skill-url-hint" [disabled]="busy()" [value]="url()" (input)="changeUrl($any($event.target).value)">
+            <p class="gw-field__hint" id="ag-skill-url-hint">Paste a public github.com repository or folder link. GateRook imports its SKILL.md files.</p>
           </div>
-          <p class="gw-field__hint">Choose a folder of skills you trust. GateRook imports a copy of each SKILL.md file.</p>
-        </div>
+        } @else {
+          <div class="gw-field">
+            <span class="gw-field__label">Skill folder</span>
+            <div class="gw-card__actions">
+              <input type="file" #folder hidden webkitdirectory multiple (change)="choose(folder)">
+              <button type="button" class="gw-btn gw-btn--sm" [disabled]="busy()" (click)="folder.click()"><svg lucideIcon="folder-open" class="gw-icon gw-icon--sm"></svg>Choose folder</button>
+              @if (files().length; as n) { <span class="gw-text-small" role="status">{{ n }} {{ n === 1 ? 'skill file selected' : 'skill files selected' }}</span> }
+            </div>
+            <p class="gw-field__hint">Choose a folder of skills you trust. GateRook imports a copy of each SKILL.md file.</p>
+          </div>
+        }
         <div class="gw-field">
           <label for="ag-skill-set-name" class="gw-field__label">Set name</label>
           <input id="ag-skill-set-name" class="gw-input" required [disabled]="busy()" [value]="name()" (input)="name.set($any($event.target).value)">
@@ -65,7 +90,7 @@
         @if (error(); as e) { <p class="gw-field__error" role="alert">{{ e }}</p> }
       </div>
       <footer class="gw-card__footer">
-        <button type="submit" class="gw-btn gw-btn--primary" [disabled]="busy() || sets.isLoading() || !name().trim() || !files().length">Connect skill set</button>
+        <button type="submit" class="gw-btn gw-btn--primary" [disabled]="!canConnect()" [attr.aria-busy]="busy() && !removing()">{{ busy() && !removing() ? 'Connecting…' : 'Connect skill set' }}</button>
       </footer>
     </form>
   </aside>
@@ -74,7 +99,7 @@
   @if (removing(); as set) {
     <header class="gw-dialog__header">
       <h2 class="gw-dialog__title" id="ag-disconnect-t">Disconnect {{ set.name }}?</h2>
-      <p class="gw-dialog__description" id="ag-disconnect-d">This set will disappear from task recommendations and skill lookups. You can connect the original folder again.</p>
+      <p class="gw-dialog__description" id="ag-disconnect-d">This set will disappear from task recommendations and skill lookups. You can connect it again from the original source.</p>
     </header>
     <footer class="gw-dialog__footer">
       <button type="button" class="gw-btn" gwDialogClose autofocus>Cancel</button>

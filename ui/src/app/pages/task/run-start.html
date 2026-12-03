@@ -190,6 +190,12 @@
           } @empty {
             @if (browsingSkills()) { <p class="gw-field__hint" role="status">No matching skills.</p> }
           }
+          @if (browsingSkills() && matching().length > skillLimit()) {
+            <div class="gw-card__actions">
+              <button type="button" class="gw-btn gw-btn--sm" (click)="showMoreSkills()">Show more skills</button>
+              <span class="gw-text-caption gw-fg-muted" role="status">Showing {{ skillLimit() }} of {{ matching().length }}</span>
+            </div>
+          }
         </div>
       </fieldset>
     }

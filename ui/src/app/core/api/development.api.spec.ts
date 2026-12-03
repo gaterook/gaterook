@@ -194,9 +194,11 @@ describe('DevelopmentApi', () => {
     const files = [{ path: 'review/SKILL.md', content: 'A skill document.' }];
     await api.skillSets();
     await api.connectSkillSet('Team', files);
+    await api.connectGithubSkillSet('Team', 'https://github.com/example/skills');
     await api.disconnectSkillSet('ss/a');
     expect(http.get).toHaveBeenCalledWith('/api/development/skill-sets');
     expect(http.post).toHaveBeenCalledWith('/api/development/skill-sets', { name: 'Team', files });
+    expect(http.post).toHaveBeenCalledWith('/api/development/skill-sets/github', { name: 'Team', url: 'https://github.com/example/skills' });
     expect(http.delete).toHaveBeenCalledWith('/api/development/skill-sets/ss%2Fa');
   });
 

@@ -22,6 +22,7 @@ import { TimeService } from '../../core/time/time.service';
 import { GwClientMark } from '../../kit/elements/shared/client-mark';
 import { GwIcon } from '../../kit/icons';
 import { ToastService } from '../../kit/toast.service';
+import { matchingSkills, SKILLS_PER_PAGE } from '../agents/skill-search';
 import { problem } from '../tasks/trackers.data';
 import { accountModels } from './account-models';
 import { GwModelPicker } from './model-picker';
@@ -111,12 +112,15 @@ export class GwRunStart {
   protected readonly skills = computed(() => this.manualSkills() ?? this.recommended());
   protected readonly browsingSkills = signal(false);
   protected readonly skillSearch = signal('');
-  protected readonly visibleSkills = computed(() => {
-    const query = this.skillSearch().trim().toLowerCase();
-    return this.preview().skills.filter(skill => this.browsingSkills()
-      ? !query || [skill.provider, skill.name, skill.id, skill.description].some(text => text.toLowerCase().includes(query))
-      : this.skills().has(skill.id) || this.recommended().has(skill.id));
-  });
+  protected readonly skillLimit = linkedSignal({ source: this.skillSearch, computation: () => SKILLS_PER_PAGE });
+  protected readonly matching = computed(() => matchingSkills(this.preview().skills, this.skillSearch()));
+  protected readonly visibleSkills = computed(() => this.browsingSkills()
+    ? this.matching().slice(0, this.skillLimit())
+    : this.preview().skills.filter(skill => this.skills().has(skill.id) || this.recommended().has(skill.id)));
+
+  protected showMoreSkills(): void {
+    this.skillLimit.update(limit => limit + SKILLS_PER_PAGE);
+  }
   /** The first message as the person edited it; null while it is the suggested one. */
   protected readonly edited = this.issueDraft<string>();
   protected readonly editedBranch = this.issueDraft<string>();
