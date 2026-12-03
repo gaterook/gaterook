@@ -207,11 +207,13 @@
                           </th>
                           <td><span class="gw-badge" [class]="'gw-badge gw-badge--' + r.tone">{{ r.issue.status }}</span></td>
                           <td class="gw-table__cell--optional">
-                            @if (r.issue.priority) {
-                              <span class="gw-text-small issue-priority">@if (r.priority; as p) {<svg [lucideIcon]="p.icon" [class]="'gw-icon gw-icon--sm ' + p.tone"></svg>}{{ r.issue.priority }}</span>
-                            } @else {
-                              <span class="gw-text-small gw-fg-muted">None</span>
-                            }
+                            @let priorityId = 'tk-priority-' + groupIndex + '-' + $index;
+                            <span class="gw-tooltip">
+                              <span role="img" tabindex="0" [attr.aria-labelledby]="priorityId">
+                                <svg [lucideIcon]="r.priority.icon" [class]="'gw-icon gw-icon--sm ' + r.priority.tone" aria-hidden="true"></svg>
+                              </span>
+                              <span class="gw-tooltip__bubble" role="tooltip" [id]="priorityId">{{ r.issue.priority || 'No priority' }}</span>
+                            </span>
                           </td>
                           <td>
                             @if (r.run; as w) {

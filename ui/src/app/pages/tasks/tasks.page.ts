@@ -72,7 +72,7 @@ interface IssueRow {
   /** The issue's project and type. */
   readonly caption: string;
   readonly tone: IssueTone;
-  readonly priority: ReturnType<typeof priorityMark>;
+  readonly priority: NonNullable<ReturnType<typeof priorityMark>>;
   /** "in Jira", "on GitHub". */
   readonly where: string;
   /** Its task page. */
@@ -133,7 +133,6 @@ const plural = (n: number) => `${n} ${n === 1 ? 'issue' : 'issues'}`;
       overflow-wrap: anywhere;
     }
     .sprint-site { margin-inline-start: auto; }
-    .issue-priority { display: inline-flex; align-items: center; gap: var(--gw-space-1); }
     th.gw-table__cell--wrap { min-width: 14rem; overflow-wrap: anywhere; }
     @media (min-width: 1280px) {
       .sprint-issues { table-layout: fixed; }
@@ -141,7 +140,7 @@ const plural = (n: number) => `${n} ${n === 1 ? 'issue' : 'issues'}`;
       .col-agent { width: 16%; }
       .col-created { width: 7rem; }
       .col-assignee { width: 4.5rem; }
-      .sprint-issues th.gw-table__cell--optional { width: 6.5rem; }
+      .sprint-issues th.gw-table__cell--optional { width: 4.5rem; }
       .sprint-issues th.gw-table__cell--actions { width: 9.5rem; }
       .sprint-issues td, .sprint-issues td .gw-badge { white-space: normal; overflow-wrap: anywhere; }
     }
@@ -412,7 +411,9 @@ export class TasksPage {
           : null,
       caption: issueKind(issue),
       tone: statusTone(issue),
-      priority: issue.priority ? priorityMark(issue.priority) : null,
+      priority: priorityMark(issue.priority ?? '') ?? {
+        icon: issue.priority ? 'circle-dashed' : 'minus', tone: 'gw-fg-muted',
+      },
       where: kind?.kind === 'github' ? 'on GitHub' : 'in Jira',
       link: { connection: issue.connectionId, key: issue.key },
       run: run ? this.runCard(run) : null,

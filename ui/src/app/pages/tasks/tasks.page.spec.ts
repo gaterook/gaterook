@@ -325,12 +325,15 @@ describe('Tasks: issues', () => {
     expect(text('th .gw-text-caption', ord)).toBe('Orders · Bug');
     expect(ord.querySelector('td .gw-badge')!.className).toContain('gw-badge--info');
     expect(text('td .gw-badge', ord)).toBe('In Progress');
-    expect(text('.gw-table__cell--optional', ord)).toBe('High');
+    const priority = ord.querySelector('.gw-table__cell--optional [role="img"]')!;
+    expect(priority.textContent!.trim()).toBe('');
+    expect(priority.getAttribute('tabindex')).toBe('0');
+    expect(text('#' + priority.getAttribute('aria-labelledby'), ord)).toBe('High');
     expect(
       ord.querySelector('.gw-table__cell--optional .gw-icon')!.getAttribute('class'),
     ).toContain('gw-fg-danger');
     expect(pay.querySelector('td .gw-badge')!.className).toContain('gw-badge--neutral');
-    expect(text('.gw-table__cell--optional', pay)).toBe('None');
+    expect(text('.gw-table__cell--optional [role="tooltip"]', pay)).toBe('No priority');
     // Not started: no default agent for ORD, and no account to choose from, so Start agent opens the start review.
     expect(text('td:nth-child(4)', ord)).toBe('Not started');
     expect(text('.gw-table__cell--actions', ord)).toBe('Start agent on ORD-482');
