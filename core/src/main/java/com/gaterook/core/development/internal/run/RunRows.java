@@ -1,0 +1,188 @@
+package com.gaterook.core.development.internal.run;
+
+import com.gaterook.core.development.internal.persistence.DevelopmentRunEntity;
+import com.gaterook.core.development.internal.persistence.DevelopmentRunItemEntity;
+import com.gaterook.core.development.internal.persistence.DevelopmentRunItemRepository;
+import com.gaterook.core.development.internal.persistence.DevelopmentRunRepository;
+import com.gaterook.core.platform.IntegrityAlerts;
+import com.gaterook.core.platform.ProblemException;
+import com.gaterook.core.platform.RowMac;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+import java.util.function.Consumer;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
+
+/**
+ * Run rows with their MAC: what decides where a run works and what it may do (issue, folder, worktree, branches, base
+ * commit, agent and account, mode, endpoints, tokens, state) is signed, so an edit of the database outside GateRook
+ * can't point a run, its hand-off or its removal somewhere else. A row that doesn't verify is reported and never
+ * signed again.
+ */
+public final class RunRows {
+
+  static final String TABLE = "development_run";
+  /** Items in one page of {@link #items}. */
+  public static final int PAGE = 500;
+  private static final JsonMapper JSON = JsonMapper.builder().build();
+
+  private final DevelopmentRunRepository runs;
+  private final DevelopmentRunItemRepository items;
+  private final RowMac mac;
+  private final IntegrityAlerts alerts;
+  private final Clock clock;
+  private final TransactionTemplate tx;
+  private final TransactionTemplate readTx;
+
+  public RunRows(DevelopmentRunRepository runs, DevelopmentRunItemRepository items, RowMac mac,
+      IntegrityAlerts alerts, PlatformTransactionManager transactions, Clock clock) {
+    this.runs = runs;
+    this.items = items;
+    this.mac = mac;
+    this.alerts = alerts;
+    this.clock = clock;
+    this.tx = new TransactionTemplate(transactions);
+    this.readTx = new TransactionTemplate(transactions);
+    this.readTx.setReadOnly(true);
+  }
+
+  public DevelopmentRunEntity insert(DevelopmentRunEntity row) {
+    return tx.execute(s -> saveSigned(row));
+  }
+
+  /** The row; 404 when there is none. */
+  public DevelopmentRunEntity get(String id) {
+    return readTx.execute(s -> row(id));
+  }
+
+  public List<DevelopmentRunEntity> all() {
+    return readTx.execute(s -> runs.findAllByOrderByCreatedAtDescIdAsc());
+  }
+
+  public List<DevelopmentRunEntity> inStates(List<String> states) {
+    return readTx.execute(s -> runs.findByStateIn(states));
+  }
+
+  public long maxSeq(String id) {
+    return readTx.execute(s -> items.maxSeq(id));
+  }
+
+  /** The run's last item of {@code kind} in the conversation. */
+  public Optional<DevelopmentRunItemEntity> lastItem(String id, String kind) {
+    return readTx.execute(s -> items.findFirstByRunIdAndKindOrderByPositionDesc(id, kind));
+  }
+
+  /** The first {@link #PAGE} item changes after {@code after}, in the order they were written. */
+  public List<DevelopmentRunItemEntity> items(String id, long after) {
+    return readTx.execute(s -> items.findTop500ByRunIdAndSeqGreaterThanOrderBySeqAsc(id, after));
+  }
+
+  /**
+   * A run the last core left unfinished: what waited for the person ends, the conversation says why, and the run is
+   * {@code interrupted}. A row that doesn't verify is left as it is.
+   */
+  public void interrupt(String id, String text) {
+    tx.executeWithoutResult(s -> {
+      DevelopmentRunEntity row = row(id);
+      if (!verified(row)) {
+        return;
+      }
+      Instant now = clock.instant();
+      long seq = items.maxSeq(id);
+      for (DevelopmentRunItemEntity i : items.findByRunIdAndKindInAndDoneFalse(id, List.of("permission",
+          "question"))) {
+        ObjectNode payload;
+        try {
+          payload = JSON.readTree(i.getPayload()) instanceof ObjectNode o ? o : JSON.createObjectNode();
+        } catch (JacksonException e) {
+          payload = JSON.createObjectNode();
+        }
+        payload.put("state", "ended").put("reason", "GateRook stopped while this waited.").put("done", true);
+        i.update(++seq, JSON.writeValueAsString(payload), true, now);
+      }
+      ObjectNode notice = JSON.createObjectNode().put("type", "notice").put("level", "warning").put("text", text)
+          .put("done", true);
+      items.save(new DevelopmentRunItemEntity(id, "notice-restart-" + now.toEpochMilli(), ++seq, "notice",
+          JSON.writeValueAsString(notice), true, now));
+      row.setState(ActiveRun.INTERRUPTED);
+      row.setWaiting(null);
+      row.setEndedAt(now);
+      row.setLastSeq(seq);
+      row.setUpdatedAt(now);
+      saveSigned(row);
+    });
+  }
+
+  /** Changes a verified row and signs it again; 409 when it doesn't verify. */
+  public DevelopmentRunEntity update(String id, Consumer<DevelopmentRunEntity> change) {
+    return tx.execute(s -> {
+      DevelopmentRunEntity row = row(id);
+      if (!verified(row)) {
+        throw changedOutside();
+      }
+      change.accept(row);
+      row.setUpdatedAt(clock.instant());
+      return saveSigned(row);
+    });
+  }
+
+  /** Whether the row's MAC holds; a row that fails is reported once per check. */
+  public boolean verified(DevelopmentRunEntity row) {
+    boolean ok = mac.verify(TABLE, row.getId(), row.getVersion(), fields(row), row.getMac());
+    if (!ok) {
+      alerts.report("development-run", row.getId(), row.getIssueKey() + " (" + row.getAgent() + ")",
+          "development run row");
+    }
+    return ok;
+  }
+
+  public static ProblemException changedOutside() {
+    return ProblemException.conflict("Changed outside GateRook", "This run was changed outside GateRook, so GateRook "
+        + "doesn't act on it. Its worktree stays where it is.");
+  }
+
+  private DevelopmentRunEntity row(String id) {
+    return runs.findById(id == null ? "" : id).orElseThrow(() -> ProblemException.notFound("Run not found",
+        "There is no such run."));
+  }
+
+  private DevelopmentRunEntity saveSigned(DevelopmentRunEntity row) {
+    DevelopmentRunEntity saved = runs.saveAndFlush(row);
+    saved.setMac(mac.sign(TABLE, saved.getId(), saved.getVersion(), fields(saved)));
+    return runs.saveAndFlush(saved);
+  }
+
+  private JsonNode fields(DevelopmentRunEntity r) {
+    ObjectNode f = mac.fields();
+    f.put("connectionId", r.getConnectionId());
+    f.put("trackerKind", r.getTrackerKind());
+    f.put("issueKey", r.getIssueKey());
+    f.put("issueUrl", r.getIssueUrl());
+    f.put("scopeKey", r.getScopeKey());
+    f.put("folder", r.getFolder());
+    f.put("agent", r.getAgent());
+    f.put("accountId", r.getAccountId());
+    f.put("state", r.getState());
+    f.put("mode", r.getMode());
+    f.put("model", r.getModel());
+    f.put("effort", r.getEffort());
+    f.put("branch", r.getBranch());
+    f.put("baseBranch", r.getBaseBranch());
+    f.put("baseSha", r.getBaseSha());
+    f.put("worktree", r.getWorktree());
+    f.put("sessionId", r.getSessionId());
+    f.put("endpoints", r.getEndpoints());
+    f.put("tokenIds", r.getTokenIds());
+    f.put("prUrl", r.getPrUrl());
+    f.put("handoff", r.getHandoff());
+    f.put("createdAt", r.getCreatedAt().toEpochMilli());
+    f.put("endedAt", r.getEndedAt() == null ? null : r.getEndedAt().toEpochMilli());
+    return f;
+  }
+}

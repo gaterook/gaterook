@@ -1,0 +1,131 @@
+import { Injectable, inject, signal } from '@angular/core';
+import {
+  DevelopmentAgent,
+  DevelopmentApi,
+  Run,
+  TrackerConnection,
+  TrackerKind,
+} from '../api/development.api';
+import { EventStream } from '../events/event-stream';
+
+/** How long a run's events wait before the list is read again: the core sends one at most every 250 ms per run. */
+const RUNS_LATER_MS = 300;
+
+/**
+ * The Development tab's shared state: the kinds of tracker, the connected trackers, the coding agents of this computer
+ * and the runs (Tasks, Trackers, Agents, a task). The core's `development.trackers`, `development.agents` and
+ * `development.run` events say when to read them again; an answer that arrives after a newer one is dropped.
+ */
+@Injectable({ providedIn: 'root' })
+export class DevelopmentStore {
+  private readonly api = inject(DevelopmentApi);
+  private readonly events = inject(EventStream);
+  private started = false;
+  private trackersRead = 0;
+  private agentsRead = 0;
+
+  readonly kinds = signal<readonly TrackerKind[] | null>(null);
+  readonly connections = signal<readonly TrackerConnection[] | null>(null);
+  readonly agents = signal<readonly DevelopmentAgent[] | null>(null);
+  readonly trackersError = signal<unknown>(null);
+  readonly agentsError = signal<unknown>(null);
+  readonly runs = signal<readonly Run[] | null>(null);
+  readonly runsError = signal<unknown>(null);
+  /** How many runs wait for the person: the sidebar's Tasks counter; null until the core said. */
+  readonly attention = signal<number | null>(null);
+  private runsRead = 0;
+  private following = false;
+  private later: ReturnType<typeof setTimeout> | undefined;
+
+  /** Reads everything, and from the first call on follows the core's events. */
+  async load(): Promise<void> {
+    if (!this.started) {
+      this.started = true;
+      this.events.on('development.trackers', () => void this.refreshTrackers());
+      this.events.on('development.agents', () => void this.refreshAgents());
+    }
+    await Promise.all([this.refreshTrackers(), this.refreshAgents()]);
+  }
+
+  async refreshTrackers(): Promise<void> {
+    const read = ++this.trackersRead;
+    try {
+      const [kinds, connections] = await Promise.all([
+        this.kinds() ?? this.api.trackers(),
+        this.api.connections(),
+      ]);
+      if (read !== this.trackersRead) return;
+      this.kinds.set(kinds);
+      this.connections.set(connections);
+      this.trackersError.set(null);
+    } catch (e) {
+      if (read === this.trackersRead) this.trackersError.set(e);
+    }
+  }
+
+  async refreshAgents(): Promise<void> {
+    const read = ++this.agentsRead;
+    try {
+      const agents = await this.api.agents();
+      if (read !== this.agentsRead) return;
+      this.agents.set(agents);
+      this.agentsError.set(null);
+    } catch (e) {
+      if (read === this.agentsRead) this.agentsError.set(e);
+    }
+  }
+
+  /** From the shell's start: the runs' events keep the list and the sidebar's counter current. */
+  followRuns(): void {
+    if (this.following) return;
+    this.following = true;
+    this.events.on('development.run', () => this.runChanged());
+    // A call of a run's endpoints that waits in Approvals counts for the run and the counter.
+    this.events.on('approval.requested', () => this.runChanged());
+    this.events.on('approval.resolved', () => this.runChanged());
+    void this.refreshSummary();
+  }
+
+  /** Reads the runs, and from the first call on follows their events. */
+  async loadRuns(): Promise<void> {
+    this.followRuns();
+    await this.refreshRuns();
+  }
+
+  async refreshRuns(): Promise<void> {
+    const read = ++this.runsRead;
+    try {
+      const runs = await this.api.runs();
+      if (read !== this.runsRead) return;
+      this.runs.set(runs);
+      this.runsError.set(null);
+    } catch (e) {
+      if (read === this.runsRead) this.runsError.set(e);
+    }
+  }
+
+  /** The sidebar's counter; it stays as it was when the core doesn't answer. */
+  async refreshSummary(): Promise<void> {
+    try {
+      this.attention.set((await this.api.summary()).attention);
+    } catch {
+      // The counter stays as it was.
+    }
+  }
+
+  /** One read for a burst of run events: what changed, a new run, one that ended, the counter. */
+  private runChanged(): void {
+    clearTimeout(this.later);
+    this.later = setTimeout(() => {
+      if (this.runs()) void this.refreshRuns();
+      void this.refreshSummary();
+    }, RUNS_LATER_MS);
+  }
+
+  /** The list a scan answered with: newer than any read under way. */
+  setAgents(agents: readonly DevelopmentAgent[]): void {
+    ++this.agentsRead;
+    this.agents.set(agents);
+    this.agentsError.set(null);
+  }
+}

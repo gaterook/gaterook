@@ -5,7 +5,7 @@
 // coerced to the types main expects; main checks them again,
 // and checks that the call comes from this window's top frame on app://gw/.
 import { contextBridge, ipcRenderer } from 'electron';
-import { IPC, type DesktopCoreState, type EndpointShareExport, type EndpointShareFile, type EndpointShareImport, type GeneralSettings, type Promotion, type RelayedEvent, type UpdateState } from '../shared/contract.ts';
+import { IPC, type DesktopCoreState, type EndpointShareExport, type EndpointShareFile, type EndpointShareImport, type GeneralSettings, type GrantedPath, type OpenInApp, type Promotion, type RelayedEvent, type UpdateState } from '../shared/contract.ts';
 
 type Off = () => void;
 
@@ -65,6 +65,15 @@ const gwDesktop = {
   chooseVaultTokenFile(): Promise<{ readonly token: string; readonly path: string } | null> {
     return ipcRenderer.invoke(IPC.chooseVaultTokenFile);
   },
+  chooseProjectFolder(): Promise<GrantedPath | null> {
+    return ipcRenderer.invoke(IPC.chooseProjectFolder);
+  },
+  chooseAgentFiles(): Promise<readonly GrantedPath[] | null> {
+    return ipcRenderer.invoke(IPC.chooseAgentFiles);
+  },
+  chooseAgentFolder(): Promise<GrantedPath | null> {
+    return ipcRenderer.invoke(IPC.chooseAgentFolder);
+  },
   signInToGoogle(): Promise<void> {
     return ipcRenderer.invoke(IPC.signInToGoogle);
   },
@@ -76,6 +85,21 @@ const gwDesktop = {
   },
   openTeamSignIn(id: string): Promise<void> {
     return ipcRenderer.invoke(IPC.openTeamSignIn, String(id));
+  },
+  openDevelopmentSignIn(flowId: string): Promise<void> {
+    return ipcRenderer.invoke(IPC.openDevelopmentSignIn, String(flowId));
+  },
+  listOpenInApps(): Promise<readonly OpenInApp[]> {
+    return ipcRenderer.invoke(IPC.listOpenInApps);
+  },
+  openWorktree(runId: string, app: string): Promise<void> {
+    return ipcRenderer.invoke(IPC.openWorktree, String(runId), String(app));
+  },
+  openCompareUrl(runId: string): Promise<void> {
+    return ipcRenderer.invoke(IPC.openCompareUrl, String(runId));
+  },
+  openTrackerLink(connectionId: string, url: string): Promise<void> {
+    return ipcRenderer.invoke(IPC.openTrackerLink, String(connectionId), String(url));
   },
   teamAction(action: unknown): Promise<unknown> {
     // A confirmation follows something the person just did in this window. A page that asks by itself, with nobody

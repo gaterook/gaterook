@@ -80,6 +80,9 @@ export const CORE_ENV_ALLOWLIST: readonly string[] = [
   'ComSpec', 'PATHEXT', 'windir', 'ProgramFiles', 'ProgramFiles(x86)', 'ProgramData',
   // Network settings MCP servers inherit (the core itself never uses a proxy for its own egress).
   'HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', 'https_proxy', 'http_proxy', 'no_proxy', 'NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE',
+  // Coding agents and git need the SSH agent; on Linux the desktop session lets a sign-in open the browser and reach the keyring.
+  // Only the core's agent launcher and git pass these on: MCP servers, plugins and the tunnel get environments of their own.
+  'SSH_AUTH_SOCK', 'DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'DBUS_SESSION_BUS_ADDRESS',
 ];
 
 /** Development builds pass these on too (the demo world). */

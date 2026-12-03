@@ -19,6 +19,9 @@ public interface ApprovalRepository extends JpaRepository<ApprovalEntity, String
 
   long countByPrincipalIdAndStatus(String principalId, ApprovalStatus status);
 
+  List<ApprovalEntity> findByPrincipalIdInAndStatusOrderByExpiresAtAsc(java.util.Collection<String> principalIds,
+      ApprovalStatus status);
+
   List<ApprovalEntity> findByStatusAndExpiresAtBefore(ApprovalStatus status, Instant now);
 
   List<ApprovalEntity> findByConnectionIdAndStatus(String connectionId, ApprovalStatus status);

@@ -1,0 +1,468 @@
+@let r = run();
+@let k = keyText();
+<header class="gw-page-header">
+  <nav class="gw-breadcrumb gw-page-header__breadcrumb" aria-label="Breadcrumb">
+    <ol>
+      <li><a routerLink="/tasks">Tasks</a></li>
+      <li><svg lucideIcon="chevron-right" class="gw-icon"></svg><span aria-current="page" class="gw-mono">{{ k }}</span></li>
+    </ol>
+  </nav>
+  <div class="gw-page-header__row">
+    <div class="gw-page-header__heading">
+      <h1 class="gw-page-header__title">{{ title() }}</h1>
+      <div class="gw-page-header__meta">
+        <span class="gw-mono">{{ k }}</span>
+        @if (status(); as s) {
+          <span [class]="'gw-badge gw-badge--' + s.tone">{{ s.text }}</span>
+        }
+        @if (priority(); as p) {
+          <span class="gw-text-small">@if (p.mark; as m) {<svg [lucideIcon]="m.icon" [class]="'gw-icon gw-icon--sm ' + m.tone"></svg> }{{ p.text }}<span class="gw-sr-only"> priority</span></span>
+        }
+        @if (kind()) {
+          <span class="gw-text-small gw-fg-muted">{{ kind() }}</span>
+        }
+        @if (issueUrl(); as url) {
+          <a class="gw-link" [href]="url" (click)="openIssue($event, url)">{{ trackerKind() === 'github' ? 'Open on GitHub' : 'Open in Jira' }}<span class="gw-sr-only"> (opens in your browser)</span></a>
+        }
+      </div>
+    </div>
+    @if (r && r.state !== 'changed') {
+      <div class="gw-page-header__actions">
+        @if (openIn(); as o) {
+          @if (phase() !== 'work') {
+            <button class="gw-btn" type="button" (click)="openWorktree(o.first)"><svg [lucideIcon]="appIcon(o.first.id)" class="gw-icon"></svg> Open in {{ o.first.name }}</button>
+          } @else {
+          <div class="gw-menu-host">
+            <div class="gw-btn-group" role="group" aria-label="Open the worktree">
+              <button class="gw-btn" type="button" (click)="openWorktree(o.first)"><svg [lucideIcon]="appIcon(o.first.id)" class="gw-icon"></svg> Open in {{ o.first.name }}</button>
+              <button class="gw-btn gw-btn--icon" type="button" aria-label="Open the worktree in another app" aria-haspopup="menu" [gwMenuTrigger]="openMenu"><svg lucideIcon="chevron-down" class="gw-icon gw-btn__chevron"></svg></button>
+            </div>
+            <div class="gw-menu gw-menu--right" gwMenu #openMenu="gwMenu" id="tk-open-menu" role="menu" aria-label="Open the worktree in" hidden>
+              @for (a of o.all; track a.id) {
+                <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" (click)="openWorktree(a)"><svg [lucideIcon]="appIcon(a.id)" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">{{ a.name }}</span></button>
+              }
+            </div>
+          </div>
+          }
+        }
+        @switch (phase()) {
+          @case ('work') {
+            <button class="gw-btn" type="button" [attr.aria-disabled]="interruptWhy() || busy() ? 'true' : null" [attr.aria-describedby]="interruptWhy() ? 'tk-interrupt-why' : null" [attr.aria-busy]="busy() === 'interrupt' ? 'true' : null" (click)="interrupt()"><svg lucideIcon="circle-pause" class="gw-icon"></svg> Interrupt</button>
+            <button class="gw-btn" type="button" aria-haspopup="dialog" aria-controls="tk-stop" (click)="askStop($any($event.currentTarget))"><svg lucideIcon="circle-stop" class="gw-icon"></svg> Stop run</button>
+          }
+          @case ('ended') {
+            @if (r.state === 'stopped' || r.state === 'interrupted' || r.state === 'failed' || r.state === 'handed-off') {
+              <button class="gw-btn" type="button" [attr.aria-disabled]="busy() ? 'true' : null" [attr.aria-busy]="busy() === 'resume' ? 'true' : null" (click)="resume()"><svg lucideIcon="play" class="gw-icon"></svg> Continue run</button>
+            }
+            <button class="gw-btn gw-btn--danger-ghost" type="button" aria-haspopup="dialog" aria-controls="tk-discard" (click)="askDiscard($any($event.currentTarget))"><svg lucideIcon="trash-2" class="gw-icon"></svg> Discard run</button>
+          }
+          @case ('review') {
+            <button class="gw-btn gw-btn--danger-ghost" type="button" aria-haspopup="dialog" aria-controls="tk-discard" (click)="askDiscard($any($event.currentTarget))"><svg lucideIcon="trash-2" class="gw-icon"></svg> Discard run</button>
+          }
+        }
+      </div>
+    }
+  </div>
+</header>
+
+@if (interruptWhy(); as why) {
+  <p class="gw-sr-only" id="tk-interrupt-why">{{ why }}</p>
+}
+
+@if (phase() === null) {
+  @if (runsError(); as e) {
+    <div class="gw-alert gw-alert--danger" role="alert">
+      <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
+      <div class="gw-alert__content">
+        <p class="gw-alert__title">{{ e.title }}</p>
+        <p class="gw-alert__body">{{ e.detail }}</p>
+        <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" (click)="store.refreshRuns()">Try again</button></div>
+      </div>
+    </div>
+  } @else {
+    <p class="gw-status gw-status--checking" role="status"><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span><span class="gw-status__label">Reading {{ k }}…</span></p>
+  }
+} @else {
+  <ol class="gw-stepper" [attr.aria-label]="r ? 'Task ' + k : 'Task, not started'">
+    @for (s of steps(); track s.label) {
+      @let parts = s.text.split('{branch}');
+      <li class="gw-stepper__step" [attr.data-state]="s.state" [attr.aria-current]="s.state === 'current' || s.state === 'error' ? 'step' : null">
+        <span class="gw-stepper__marker" aria-hidden="true">@if (s.state === 'complete') {<svg lucideIcon="check" class="gw-icon gw-icon--sm"></svg>} @else {{{ $index + 1 }}}</span>
+        <span class="gw-stepper__label">{{ s.label }}@if (s.state === 'complete') {<span class="gw-sr-only">, completed</span>}</span>
+        <span class="gw-stepper__description">@if (s.branch) {{{ parts[0] }}<span class="gw-mono">{{ s.branch }}</span>{{ parts[1] }}} @else {{{ s.text }}}</span>
+      </li>
+    }
+  </ol>
+
+  <div class="gw-split gw-split--sticky">
+    <!-- Left: the run's state, or the issue as its tracker has it. -->
+    <div class="gw-split__list">
+      @if (r) {
+        @if (planned(); as pl) {
+          <section class="gw-card" aria-labelledby="tk-plan-t">
+            <header class="gw-card__header">
+              <div class="gw-card__heading">
+                <h2 class="gw-card__title" id="tk-plan-t">Plan</h2>
+                <p class="gw-card__description">As reported by {{ agentName() }}, unverified</p>
+              </div>
+            </header>
+            <div class="gw-card__body gw-stack gw-stack--sm">
+              <p class="gw-text-small" id="tk-plan-n">{{ pl.done === pl.steps.length ? 'All ' + pl.steps.length + ' steps done' : pl.done + ' of ' + pl.steps.length + ' steps done' }}</p>
+              <div class="gw-progress gw-progress--sm" [class.gw-progress--success]="pl.done === pl.steps.length" role="progressbar" aria-labelledby="tk-plan-n" aria-valuemin="0" [attr.aria-valuemax]="pl.steps.length" [attr.aria-valuenow]="pl.done" [style.--gw-progress]="pl.done / pl.steps.length"><div class="gw-progress__bar"></div></div>
+              <ol class="gw-stack gw-stack--sm" [attr.aria-label]="'Steps of ' + agentName() + '\'s plan'">
+                @for (st of pl.steps; track $index) {
+                  @if (st.status === 'done') {
+                    <li class="gw-text-small"><svg lucideIcon="circle-check" class="gw-icon gw-icon--sm gw-fg-success"></svg> {{ st.text }}<span class="gw-sr-only">, done</span></li>
+                  } @else if (st.status === 'current') {
+                    <li class="gw-text-small" aria-current="step">@if (r.waiting === 'question') {<svg lucideIcon="message-circle-question" class="gw-icon gw-icon--sm gw-fg-warning"></svg> <strong>{{ st.text }}</strong><span class="gw-sr-only">, waiting for your answer</span>} @else if (r.waiting === 'permission' || r.approvals) {<svg lucideIcon="hourglass" class="gw-icon gw-icon--sm gw-fg-warning"></svg> <strong>{{ st.text }}</strong><span class="gw-sr-only">, waiting for your approval</span>} @else {<svg lucideIcon="circle-dot" class="gw-icon gw-icon--sm gw-fg-info"></svg> <strong>{{ st.text }}</strong><span class="gw-sr-only">, in progress</span>}</li>
+                  } @else {
+                    <li class="gw-text-small gw-fg-muted"><svg lucideIcon="circle-dashed" class="gw-icon gw-icon--sm"></svg> {{ st.text }}<span class="gw-sr-only">, not done yet</span></li>
+                  }
+                }
+              </ol>
+            </div>
+          </section>
+        }
+
+        @if (phase() === 'work' && files().length) {
+          <section class="gw-card" aria-labelledby="tk-changes-t">
+            <header class="gw-card__header">
+              <div class="gw-card__heading">
+                <h2 class="gw-card__title" id="tk-changes-t">Changes so far</h2>
+                <p class="gw-card__description">In the worktree, not committed: {{ changesText() }}</p>
+              </div>
+              <div class="gw-card__actions">
+                <button class="gw-btn gw-btn--sm" type="button" aria-haspopup="dialog" aria-controls="tk-diff" (click)="openDiff($any($event.currentTarget))"><svg lucideIcon="file-diff" class="gw-icon gw-icon--sm"></svg> View diff</button>
+              </div>
+            </header>
+            <div class="gw-card__body">
+              <ul class="gw-stack gw-stack--sm" aria-label="Changed files">
+                @for (f of files(); track f.path) {
+                  <li class="gw-text-small gw-truncate" [title]="f.path">@if (f.protectedPlace) {<span class="gw-badge gw-badge--warning gw-badge--sm"><svg lucideIcon="shield-alert" class="gw-icon gw-badge__icon"></svg>Protected</span> }<span class="gw-mono">{{ shortPath(f.path) }}</span>@if (f.insertions) { <span class="gw-fg-success gw-tabular">+{{ f.insertions }}</span>}@if (f.deletions) { <span class="gw-fg-danger gw-tabular">−{{ f.deletions }}</span>}</li>
+                }
+              </ul>
+            </div>
+          </section>
+        }
+
+        <section class="gw-card" aria-labelledby="tk-run-t">
+          <header class="gw-card__header">
+            <div class="gw-card__heading">
+              <h2 class="gw-card__title" id="tk-run-t">Run</h2>
+            </div>
+          </header>
+          <div class="gw-card__body">
+            <dl class="gw-kv gw-kv--dense">
+              <div class="gw-kv__row"><dt class="gw-kv__key">Agent</dt><dd class="gw-kv__value"><span [gwClientMark]="r.agent" size="sm"></span> {{ agentName() }}</dd></div>
+              <div class="gw-kv__row"><dt class="gw-kv__key">Account</dt><dd class="gw-kv__value"><a class="gw-link" routerLink="/agents" [fragment]="'ag-' + r.agent + '-t'">{{ runAccount()?.name ?? r.accountId }}</a>@if (runAccount()?.signedInAs; as who) { · {{ who }}}</dd></div>
+              <div class="gw-kv__row"><dt class="gw-kv__key">Follow it</dt><dd class="gw-kv__value">Here in GateRook</dd></div>
+              @if (r.worktreeDisplay) {
+                <div class="gw-kv__row"><dt class="gw-kv__key">Worktree</dt><dd class="gw-kv__value gw-mono">{{ r.worktreeDisplay }}</dd></div>
+              }
+              <div class="gw-kv__row"><dt class="gw-kv__key">Branch</dt><dd class="gw-kv__value"><span class="gw-mono">{{ r.branch }}</span>@if (r.baseBranch) { from <span class="gw-mono">{{ r.baseBranch }}</span>}</dd></div>
+              @if (phase() === 'work') {
+                <div class="gw-kv__row"><dt class="gw-kv__key">Started</dt><dd class="gw-kv__value"><time [attr.datetime]="time.iso(r.createdAt)" [attr.title]="time.absolute(r.createdAt)">{{ time.relative(r.createdAt) }}</time></dd></div>
+              } @else if (ended(); as end) {
+                <div class="gw-kv__row"><dt class="gw-kv__key">Ran</dt><dd class="gw-kv__value"><time [attr.datetime]="time.iso(r.createdAt)" [attr.title]="time.absolute(r.createdAt)">{{ time.clock(r.createdAt) }}</time> to <time [attr.datetime]="time.iso(end)" [attr.title]="time.absolute(end)">{{ time.clock(end) }}</time>, {{ ranFor() }}</dd></div>
+              }
+              <div class="gw-kv__row"><dt class="gw-kv__key">Model</dt><dd class="gw-kv__value">{{ modelText() }}</dd></div>
+              <div class="gw-kv__row"><dt class="gw-kv__key">Mode</dt><dd class="gw-kv__value">{{ modeSentence() }}</dd></div>
+              <div class="gw-kv__row"><dt class="gw-kv__key">Endpoints</dt><dd class="gw-kv__value">@for (x of r.endpoints; track x) {<span class="gw-mono">{{ x }}</span>@if (!$last) {{{ $index === r.endpoints.length - 2 ? ' and ' : ', ' }}}} @empty {None}</dd></div>
+            </dl>
+          </div>
+        </section>
+
+        <section class="gw-card" aria-labelledby="tk-tracker-t">
+          <header class="gw-card__header">
+            <div class="gw-card__heading">
+              <h2 class="gw-card__title" id="tk-tracker-t">{{ trackerKind() === 'github' ? 'On GitHub' : 'In Jira' }}</h2>
+            </div>
+            <div class="gw-card__actions"><a class="gw-btn gw-btn--ghost gw-btn--sm" routerLink="/tasks/trackers" fragment="tr-settings">Tracker settings</a></div>
+          </header>
+          <div class="gw-card__body">
+            <dl class="gw-kv gw-kv--dense">
+              @if (trackerKind() === 'github') {
+                @if (issueLine()) {
+                  <div class="gw-kv__row"><dt class="gw-kv__key">Issue</dt><dd class="gw-kv__value">{{ issueLine() }}</dd></div>
+                }
+                <div class="gw-kv__row"><dt class="gw-kv__key">So far</dt><dd class="gw-kv__value">Nothing written: starting a run changes nothing on GitHub</dd></div>
+              } @else if (status(); as s) {
+                <div class="gw-kv__row"><dt class="gw-kv__key">Status</dt><dd class="gw-kv__value">{{ s.text }}</dd></div>
+              }
+              <div class="gw-kv__row"><dt class="gw-kv__key">On hand off</dt><dd class="gw-kv__value">What you check in Hand off</dd></div>
+            </dl>
+          </div>
+        </section>
+      } @else if (issue(); as i) {
+        <section class="gw-card" aria-labelledby="tk-issue-t">
+          <header class="gw-card__header">
+            <div class="gw-card__heading">
+              <h2 class="gw-card__title" id="tk-issue-t">From {{ tracker() }}</h2>
+              <p class="gw-card__description">Read <time [attr.datetime]="time.iso(issueReadAt())" [attr.title]="time.absolute(issueReadAt())">{{ time.relative(issueReadAt()) }}</time>.</p>
+            </div>
+          </header>
+          <div class="gw-card__body gw-stack">
+            <section class="gw-stack gw-stack--sm" aria-labelledby="tk-issue-desc-t">
+              <h3 class="gw-text-h3" id="tk-issue-desc-t">Description</h3>
+              <div class="gw-stack gw-stack--sm">
+                @for (para of description(); track $index) {
+                  <p class="gw-text-body-read">@for (l of para; track $index) {@if (!$first) {<br>}{{ l }}}</p>
+                } @empty {
+                  <p class="gw-text-body-read gw-fg-muted">No description.</p>
+                }
+                @for (pic of pictures(); track pic.id) {
+                  <img [src]="pic.src" [alt]="pic.name">
+                }
+              </div>
+            </section>
+          </div>
+        </section>
+      }
+    </div>
+
+    <!-- Right: the work. The message box is a direct child, so that it sticks to the window's edge. -->
+    <div class="gw-split__detail">
+      @if (!r) {
+        @if (preview(); as p) {
+          <form gwRunStart [preview]="p" [choices]="choices()" [host]="host()" [reading]="reading()" [confirmBypass]="confirmBypass" (choose)="chooseAccount($event)" (started)="started($event)" (expired)="readPreview(p.agent, p.accountId)"></form>
+        } @else if (previewError(); as e) {
+          <div class="gw-alert gw-alert--danger" role="alert">
+            <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
+            <div class="gw-alert__content">
+              <p class="gw-alert__title">{{ e.title }}</p>
+              <p class="gw-alert__body">{{ e.detail }}</p>
+              <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" (click)="readPreview(agent(), account())">Try again</button></div>
+            </div>
+          </div>
+        } @else {
+          <p class="gw-status gw-status--checking" role="status"><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span><span class="gw-status__label">Preparing the run…</span></p>
+        }
+      } @else {
+        @switch (phase()) {
+          @case ('work') {
+            <ng-container [ngTemplateOutlet]="chat" />
+            <form gwRunComposer [run]="r" [agent]="agentName()" [question]="question()" [confirmBypass]="confirmBypass" (sent)="pull()"></form>
+          }
+          @case ('review') {
+            <section class="gw-card" id="tk-review" aria-labelledby="tk-review-t">
+              <header class="gw-card__header">
+                <div class="gw-card__heading">
+                  <h2 class="gw-card__title" id="tk-review-t" tabindex="-1">Review the result</h2>
+                  <p class="gw-card__description">{{ agentName() }} finished at {{ time.clock(ended()) }}. Check what it changed before anything leaves this computer.</p>
+                </div>
+              </header>
+              <div class="gw-card__body gw-stack">
+                @if (summaryParagraphs().length) {
+                  <section class="gw-stack gw-stack--sm" aria-labelledby="tk-review-sum-t">
+                    <h3 class="gw-text-h3" id="tk-review-sum-t">{{ agentName() }}'s summary · unverified</h3>
+                    <blockquote class="gw-card gw-card--muted gw-card__body">
+                      @for (para of summaryParagraphs(); track $index) {
+                        <p class="gw-text-body-read">@for (l of para; track $index) {@if (!$first) {<br>}{{ l }}}</p>
+                      }
+                    </blockquote>
+                  </section>
+                }
+                <section class="gw-stack gw-stack--sm" aria-labelledby="tk-review-checks-t">
+                  <h3 class="gw-text-h3" id="tk-review-checks-t">Checks from the run</h3>
+                  <ul class="gw-stack gw-stack--sm" aria-labelledby="tk-review-checks-t">
+                    @for (c of checks(); track c.command) {
+                      <li class="gw-text-small">@if (c.status === 'failed') {<svg lucideIcon="circle-x" class="gw-icon gw-icon--sm gw-fg-danger"></svg> <code class="gw-code">{{ c.command }}</code> failed} @else if (c.status === 'completed') {<svg lucideIcon="circle-check" class="gw-icon gw-icon--sm gw-fg-success"></svg> <code class="gw-code">{{ c.command }}</code> passed} @else {<svg lucideIcon="circle-dashed" class="gw-icon gw-icon--sm gw-fg-muted"></svg> <code class="gw-code">{{ c.command }}</code> didn't finish} · {{ time.clock(c.at) }}</li>
+                    } @empty {
+                      <li class="gw-text-small gw-fg-muted">{{ agentName() }} ran no commands.</li>
+                    }
+                  </ul>
+                  <p class="gw-text-caption gw-fg-muted">Results of the commands {{ agentName() }} ran in its worktree, as GateRook saw them run.</p>
+                </section>
+                <section class="gw-stack gw-stack--sm" aria-labelledby="tk-review-diff-t">
+                  <h3 class="gw-text-h3" id="tk-review-diff-t">Changes{{ diff() ? ' · ' + changesText() : '' }}</h3>
+                  @if (diffError(); as e) {
+                    <p class="gw-text-small gw-fg-muted">{{ e.title }}. {{ e.detail }}</p>
+                  } @else if (reviewFile(); as f) {
+                    <div gwRunDiff id="tk-review-diff" [file]="f"></div>
+                    @if (files().length > 1) {
+                      <ul class="gw-stack gw-stack--sm" aria-label="Other changed files">
+                        @for (o of files(); track o.path) {
+                          @if (o.path !== f.path) {
+                            <li class="gw-text-small">@if (o.protectedPlace) {<span class="gw-badge gw-badge--warning gw-badge--sm"><svg lucideIcon="shield-alert" class="gw-icon gw-badge__icon"></svg>Protected</span> }<span class="gw-mono">{{ o.path }}</span>@if (o.insertions) { <span class="gw-fg-success gw-tabular">+{{ o.insertions }}</span>}@if (o.deletions) { <span class="gw-fg-danger gw-tabular">−{{ o.deletions }}</span>} · <button class="gw-btn gw-btn--link gw-btn--sm" type="button" (click)="showFile(o.path)">Show diff<span class="gw-sr-only"> of {{ fileName(o.path) }}</span></button></li>
+                          }
+                        }
+                      </ul>
+                    }
+                  } @else if (diff()) {
+                    <p class="gw-text-small gw-fg-muted">{{ agentName() }} changed no files.</p>
+                  }
+                </section>
+              </div>
+              <footer class="gw-card__footer gw-card__footer--split">
+                <p class="gw-text-caption gw-fg-muted">Not what you wanted? Ask {{ agentName() }} for changes below; the task goes back to Work.</p>
+                <button class="gw-btn gw-btn--sm" type="button" (click)="askForChanges()"><svg lucideIcon="message-square" class="gw-icon gw-icon--sm"></svg> Ask for changes</button>
+              </footer>
+            </section>
+
+            @if (plan(); as hp) {
+              <form gwRunHandOff [run]="r" [plan]="hp" [agent]="agentName()" (handedOff)="handedOff()" (stale)="readPlan(r.id)"></form>
+            } @else if (planError(); as e) {
+              <div class="gw-alert gw-alert--warning" role="status">
+                <svg lucideIcon="triangle-alert" class="gw-icon gw-alert__icon"></svg>
+                <div class="gw-alert__content">
+                  <p class="gw-alert__title">{{ e.title }}</p>
+                  <p class="gw-alert__body">{{ e.detail }}</p>
+                  <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" (click)="readPlan(r.id)">Try again</button></div>
+                </div>
+              </div>
+            }
+
+            <section class="gw-card" aria-labelledby="tk-chat-t">
+              <header class="gw-card__header">
+                <div class="gw-card__heading">
+                  <h2 class="gw-card__title" id="tk-chat-t">Conversation</h2>
+                  <p class="gw-card__description">{{ entries().length }} {{ entries().length === 1 ? 'entry' : 'entries' }} from {{ time.clock(r.createdAt) }} to {{ time.clock(ended()) }}</p>
+                </div>
+                <div class="gw-card__actions">
+                  <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" gwToggle aria-controls="tk-log">Show the conversation <svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg></button>
+                </div>
+              </header>
+              <div class="gw-card__body" id="tk-log" hidden>
+                <ol gwRunTimeline [entries]="entries()" [run]="r" [agent]="agentName()" [account]="runAccount()?.name ?? ''" [attr.aria-label]="'Conversation of the run on ' + k" (diff)="openDiff($event)"></ol>
+              </div>
+            </section>
+
+            <form gwRunComposer [run]="r" [agent]="agentName()" [review]="true" [confirmBypass]="confirmBypass" (sent)="pull()"></form>
+          }
+          @case ('ended') {
+            @if (endNote(); as n) {
+              <div [class]="'gw-alert gw-alert--' + n.tone" role="status">
+                <svg [lucideIcon]="n.icon" class="gw-icon gw-alert__icon"></svg>
+                <div class="gw-alert__content">
+                  <p class="gw-alert__title">{{ n.title }}</p>
+                  @if (n.body) {
+                    <p class="gw-alert__body">{{ n.body }}</p>
+                  }
+                  @if (n.compare) {
+                    <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" (click)="openCompare()">Open the compare page</button></div>
+                  }
+                </div>
+              </div>
+            }
+            @if (r.state !== 'changed') {
+              <ng-container [ngTemplateOutlet]="chat" />
+            }
+          }
+        }
+      }
+    </div>
+  </div>
+}
+
+<!-- The conversation while the agent works, and of a run that ended. -->
+<ng-template #chat>
+  <section class="gw-card" aria-labelledby="tk-chat-t">
+    <header class="gw-card__header">
+      <div class="gw-card__heading">
+        <h2 class="gw-card__title" id="tk-chat-t">Conversation</h2>
+        <p class="gw-card__description">Everything {{ agentName() }} said and did in this run, newest last.</p>
+      </div>
+      <div class="gw-card__actions">
+        <fieldset class="gw-segmented gw-segmented--sm">
+          <legend class="gw-sr-only">Show in the conversation of {{ k }}</legend>
+          <label class="gw-segmented__option"><input class="gw-segmented__input" type="radio" name="tk-show" value="all" [checked]="!messagesOnly()" (change)="messagesOnly.set(false)"><span class="gw-segmented__label">Everything</span></label>
+          <label class="gw-segmented__option"><input class="gw-segmented__input" type="radio" name="tk-show" value="messages" [checked]="messagesOnly()" (change)="messagesOnly.set(true)"><span class="gw-segmented__label">Messages only</span></label>
+        </fieldset>
+      </div>
+    </header>
+    <div class="gw-card__body">
+      @if (itemsError(); as e) {
+        <div class="gw-alert gw-alert--danger gw-alert--compact" role="alert">
+          <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
+          <div class="gw-alert__content">
+            <p class="gw-alert__body">{{ e.detail }}</p>
+            <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" (click)="pull()">Try again</button></div>
+          </div>
+        </div>
+      }
+      <ol gwRunTimeline [entries]="entries()" [calls]="waitingCalls()" [run]="r!" [agent]="agentName()" [account]="runAccount()?.name ?? ''" [messagesOnly]="messagesOnly()" [attr.aria-label]="'Conversation of the run on ' + k" (diff)="openDiff($event)"></ol>
+    </div>
+  </section>
+</ng-template>
+
+<dialog class="gw-dialog gw-dialog--sm gw-dialog--warning" gwDialog #bypassDlg="gwDialog" id="tk-bypass" aria-labelledby="tk-bypass-t" aria-describedby="tk-bypass-d" (closed)="bypassClosed($event)">
+  <header class="gw-dialog__header">
+    <span class="gw-icon-tile gw-icon-tile--warning"><svg lucideIcon="shield-off" class="gw-icon"></svg></span>
+    <h2 class="gw-dialog__title" id="tk-bypass-t">Bypass permissions?</h2>
+    <p class="gw-dialog__description" id="tk-bypass-d">{{ bypassAgent() }} stops asking before it acts outside its worktree: in other folders, on the network, in containers. Your services keep their approvals, policies and limits.</p>
+    <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close" type="button" aria-label="Close" gwDialogClose><svg lucideIcon="x" class="gw-icon"></svg></button>
+  </header>
+  <div class="gw-dialog__body">
+    <p class="gw-text-small gw-fg-secondary">You can switch back from the message box at any time.</p>
+  </div>
+  <footer class="gw-dialog__footer">
+    <button class="gw-btn" type="button" gwDialogClose autofocus>Cancel</button>
+    <button class="gw-btn" type="button" gwDialogClose="bypass">Bypass permissions</button>
+  </footer>
+</dialog>
+
+<dialog class="gw-dialog gw-dialog--sm gw-dialog--warning" gwDialog #stopDlg="gwDialog" id="tk-stop" aria-labelledby="tk-stop-t" aria-describedby="tk-stop-d">
+  <header class="gw-dialog__header">
+    <span class="gw-icon-tile gw-icon-tile--warning"><svg lucideIcon="circle-stop" class="gw-icon"></svg></span>
+    <h2 class="gw-dialog__title" id="tk-stop-t">Stop this run?</h2>
+    <p class="gw-dialog__description" id="tk-stop-d">The agent stops now. Its worktree, changes and conversation stay on this computer@if (issue(); as i) {, and the issue stays {{ i.status }} {{ trackerKind() === 'github' ? 'on GitHub' : 'in Jira' }}}.</p>
+    <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close" type="button" aria-label="Close" gwDialogClose><svg lucideIcon="x" class="gw-icon"></svg></button>
+  </header>
+  <div class="gw-dialog__body">
+    <p class="gw-text-small gw-fg-secondary">Continue run picks up the same conversation later. Requests of this run that wait in Approvals are denied.</p>
+  </div>
+  <footer class="gw-dialog__footer">
+    <button class="gw-btn" type="button" gwDialogClose autofocus>Cancel</button>
+    <button class="gw-btn" type="button" [attr.aria-disabled]="busy() ? 'true' : null" [attr.aria-busy]="busy() === 'stop' ? 'true' : null" (click)="stop()">@if (busy() === 'stop') {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span> }Stop run</button>
+  </footer>
+</dialog>
+
+<dialog class="gw-dialog gw-dialog--sm gw-dialog--danger" gwDialog #discardDlg="gwDialog" id="tk-discard" aria-labelledby="tk-discard-t" aria-describedby="tk-discard-d">
+  @if (r) {
+    <header class="gw-dialog__header">
+      <span class="gw-icon-tile gw-icon-tile--danger"><svg lucideIcon="trash-2" class="gw-icon"></svg></span>
+      <h2 class="gw-dialog__title" id="tk-discard-t">Discard the run on {{ r.key }}?</h2>
+      <p class="gw-dialog__description" id="tk-discard-d">Deletes @if (r.worktreeDisplay) {the worktree <span class="gw-mono">{{ r.worktreeDisplay }}</span> and }the branch <span class="gw-mono">{{ r.branch }}</span>@if (files().length) { with its {{ files().length }} changed {{ files().length === 1 ? 'file' : 'files' }}}. This can't be undone.</p>
+      <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close" type="button" aria-label="Close" gwDialogClose><svg lucideIcon="x" class="gw-icon"></svg></button>
+    </header>
+    <div class="gw-dialog__body">
+      @if (r.state === 'handed-off') {
+        <p class="gw-text-small gw-fg-secondary"><span class="gw-mono">{{ r.branch }}</span> stays on <span class="gw-mono">origin</span>@if (r.prUrl) {, and its pull request stays as it is}. The calls of the run stay in Activity.</p>
+      } @else if (r.trackerKind === 'github') {
+        <p class="gw-text-small gw-fg-secondary">Nothing was pushed, so nothing changes on GitHub: {{ r.key }} stays open. The calls of the run stay in Activity.</p>
+      } @else {
+        <p class="gw-text-small gw-fg-secondary">Nothing was pushed. {{ r.key }} stays {{ issue()?.status ?? 'as it is' }} in Jira, and the calls of the run stay in Activity.</p>
+      }
+    </div>
+    <footer class="gw-dialog__footer">
+      <button class="gw-btn" type="button" gwDialogClose autofocus>Cancel</button>
+      <button class="gw-btn gw-btn--danger" type="button" [attr.aria-disabled]="busy() ? 'true' : null" [attr.aria-busy]="busy() === 'discard' ? 'true' : null" (click)="discard()">@if (busy() === 'discard') {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span> }Discard run on {{ r.key }}</button>
+    </footer>
+  }
+</dialog>
+
+<dialog class="gw-drawer gw-drawer--lg" gwDialog #diffDlg="gwDialog" id="tk-diff" aria-labelledby="tk-diff-t">
+  <header class="gw-dialog__header">
+    <h2 class="gw-dialog__title" id="tk-diff-t">Changes so far · {{ k }}</h2>
+    @if (files().length) {
+      <p class="gw-dialog__description">In the worktree, not committed: {{ changesText() }}</p>
+    } @else if (diff()) {
+      <p class="gw-dialog__description">Nothing changed in the worktree yet.</p>
+    }
+    <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close" type="button" aria-label="Close" gwDialogClose autofocus><svg lucideIcon="x" class="gw-icon"></svg></button>
+  </header>
+  <div class="gw-dialog__body gw-stack">
+    @if (diffError(); as e) {
+      <div class="gw-alert gw-alert--danger" role="alert">
+        <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
+        <div class="gw-alert__content">
+          <p class="gw-alert__title">{{ e.title }}</p>
+          <p class="gw-alert__body">{{ e.detail }}</p>
+        </div>
+      </div>
+    }
+    @for (f of files(); track f.path) {
+      <div gwRunDiff [file]="f"></div>
+    }
+  </div>
+</dialog>

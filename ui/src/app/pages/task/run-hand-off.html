@@ -1,0 +1,79 @@
+@let r = run();
+@let p = plan();
+<header class="gw-card__header">
+  <div class="gw-card__heading">
+    <h2 class="gw-card__title" id="tk-handoff-t">Hand off</h2>
+    <p class="gw-card__description">Exactly what GateRook does when you hand off {{ r.key }}. The agent does none of it.</p>
+  </div>
+</header>
+<div class="gw-card__body gw-stack gw-stack--sm">
+  @if (p.problems.length) {
+    <div class="gw-alert gw-alert--warning gw-alert--compact" id="tk-ho-problems" role="status">
+      <svg lucideIcon="triangle-alert" class="gw-icon gw-alert__icon"></svg>
+      <div class="gw-alert__content">
+        <p class="gw-alert__title">{{ r.key }} can't be handed off yet</p>
+        @for (x of p.problems; track x) {
+          <p class="gw-alert__body">{{ x }}</p>
+        }
+      </div>
+    </div>
+  }
+  @if (p.warnings.length) {
+    <div class="gw-alert gw-alert--warning gw-alert--compact" role="status">
+      <svg lucideIcon="triangle-alert" class="gw-icon gw-alert__icon"></svg>
+      <div class="gw-alert__content">
+        @for (x of p.warnings; track x) {
+          <p class="gw-alert__body">{{ x }}</p>
+        }
+      </div>
+    </div>
+  }
+  <div class="gw-field">
+    <label class="gw-field__label" for="tk-commit">Commit message</label>
+    <input class="gw-input" id="tk-commit" required maxlength="10000" [value]="commitMessage()" (input)="commitMessage.set($any($event.target).value)">
+  </div>
+  @if (github() && prStep() && pullRequest()) {
+    <div class="gw-field">
+      <label class="gw-field__label" for="tk-gh-pr">Pull request description</label>
+      <textarea class="gw-textarea" id="tk-gh-pr" rows="5" maxlength="65000" aria-describedby="tk-gh-pr-hint" [value]="body()" (input)="body.set($any($event.target).value)"></textarea>
+      <p class="gw-field__hint" id="tk-gh-pr-hint">Markdown, from {{ agent() }}'s summary.@if (fixes(); as f) { <code class="gw-code">Fixes {{ f }}</code> closes the issue when the pull request is merged into <span class="gw-mono">{{ p.baseBranch }}</span>.}</p>
+    </div>
+  }
+  <fieldset class="gw-field">
+    <legend class="gw-field__label">Steps</legend>
+    <div class="gw-stack gw-stack--sm">
+      <label class="gw-checkbox"><input class="gw-checkbox__input" type="checkbox" id="tk-ho-push" checked disabled><span class="gw-checkbox__control" aria-hidden="true"></span><span class="gw-checkbox__label">Commit and push <span class="gw-mono">{{ p.branch }}</span> to <span class="gw-mono">origin</span></span></label>
+      @if (prStep()) {
+        <label class="gw-checkbox"><input class="gw-checkbox__input" type="checkbox" id="tk-ho-pr" [checked]="pullRequest()" (change)="pullRequest.set($any($event.target).checked)"><span class="gw-checkbox__control" aria-hidden="true"></span><span class="gw-checkbox__label">Open a pull request into <span class="gw-mono">{{ p.baseBranch }}</span> on <span class="gw-mono">{{ p.repository }}</span></span></label>
+        @if (p.pullRequestVia !== 'page') {
+          <label class="gw-checkbox"><input class="gw-checkbox__input" type="checkbox" id="tk-ho-draft" [checked]="draft()" [disabled]="!pullRequest()" (change)="draft.set($any($event.target).checked)"><span class="gw-checkbox__control" aria-hidden="true"></span><span class="gw-checkbox__label">As a draft</span></label>
+        }
+      }
+      @if (p.summary?.trim()) {
+        <label class="gw-checkbox"><input class="gw-checkbox__input" type="checkbox" id="tk-ho-comment" [checked]="comment()" (change)="comment.set($any($event.target).checked)"><span class="gw-checkbox__control" aria-hidden="true"></span><span class="gw-checkbox__label">Comment on {{ r.key }} with the summary{{ commentLinks() ? ' and the link to the pull request' : '' }}</span></label>
+      }
+      @if (moves().length) {
+        <div class="gw-grid gw-grid--auto" [style.--gw-grid-min]="'160px'">
+          <label class="gw-checkbox"><input class="gw-checkbox__input" type="checkbox" id="tk-ho-status" [checked]="move()" (change)="move.set($any($event.target).checked)"><span class="gw-checkbox__control" aria-hidden="true"></span><span class="gw-checkbox__label">Move {{ r.key }} to</span></label>
+          <label class="gw-sr-only" for="tk-ho-status-to">Status of {{ r.key }} after the hand off</label>
+          <select class="gw-select gw-select--sm" id="tk-ho-status-to" [disabled]="!move()" (change)="moveId.set($any($event.target).value)">
+            @for (m of moves(); track m.id) {
+              <option [value]="m.id" [selected]="m.id === moveId()">{{ m.status ?? m.label }}</option>
+            }
+          </select>
+        </div>
+      }
+      @if (p.worklog !== null) {
+        <label class="gw-checkbox"><input class="gw-checkbox__input" type="checkbox" id="tk-ho-worklog" [checked]="worklog()" (change)="worklog.set($any($event.target).checked)"><span class="gw-checkbox__control" aria-hidden="true"></span><span class="gw-checkbox__label">Log the run's time as work on {{ r.key }}</span></label>
+      }
+    </div>
+  </fieldset>
+</div>
+<footer class="gw-card__footer gw-card__footer--split">
+  @if (github()) {
+    <p class="gw-text-caption gw-fg-muted">{{ r.key }} stays open until the pull request is merged. The worktree stays until then, or until you discard the run.</p>
+  } @else {
+    <p class="gw-text-caption gw-fg-muted">The worktree stays until the pull request is merged or you discard the run.</p>
+  }
+  <button class="gw-btn gw-btn--primary" type="submit" [attr.aria-disabled]="blocked() ? 'true' : null" [attr.aria-busy]="sending() ? 'true' : null" [attr.aria-describedby]="p.problems.length ? 'tk-ho-problems' : null">@if (sending()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>} @else {<svg lucideIcon="git-pull-request" class="gw-icon"></svg>} Hand off {{ r.key }}</button>
+</footer>

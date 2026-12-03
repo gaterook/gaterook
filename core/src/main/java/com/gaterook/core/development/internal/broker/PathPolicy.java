@@ -1,0 +1,153 @@
+package com.gaterook.core.development.internal.broker;
+
+import com.gaterook.core.development.internal.session.AgentSession;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+/**
+ * Where a path an agent names really is: inside the run's worktree, in a protected place of it, inside a folder the
+ * person attached (read only), or outside all of them. A path is resolved the way the system will: relative to the
+ * worktree, links followed as far as something exists, so a link out of the worktree, a dangling link and {@code ..}
+ * after a missing folder are all outside, and a link into a protected place is protected. The protected places are
+ * {@link AgentSession#PROTECTED}: the worktree's {@code .git} file (changing it would point git at another repository),
+ * what configures the agents, the editors, git hooks and CI; their names match in any case, as on a file system that
+ * ignores case.
+ */
+public final class PathPolicy {
+
+  /** Where a path is. */
+  public enum Place { WORKTREE, PROTECTED, READ_ONLY, OUTSIDE }
+
+  private final Path worktree;
+  private final List<Path> readOnly;
+
+  /**
+   * @param worktree the run's worktree, a real path
+   * @param readOnly the folders the person attached, real paths
+   */
+  public PathPolicy(Path worktree, List<Path> readOnly) {
+    this.worktree = worktree;
+    this.readOnly = new CopyOnWriteArrayList<>(readOnly);
+  }
+
+  public Path worktree() {
+    return worktree;
+  }
+
+  /** A folder the person attached while the run works: the agent may read it from now on. */
+  public void attach(Path folder) {
+    if (!readOnly.contains(folder)) {
+      readOnly.add(folder);
+    }
+  }
+
+  /** The folders the agent may read, in the order they were attached. */
+  public List<Path> readOnly() {
+    return List.copyOf(readOnly);
+  }
+
+  public Place place(String path) {
+    Path resolved = resolve(path);
+    if (resolved == null) {
+      return Place.OUTSIDE;
+    }
+    if (resolved.startsWith(worktree)) {
+      return guarded(worktree.relativize(resolved)) ? Place.PROTECTED : Place.WORKTREE;
+    }
+    for (Path folder : readOnly) {
+      if (resolved.startsWith(folder)) {
+        return Place.READ_ONLY;
+      }
+    }
+    return Place.OUTSIDE;
+  }
+
+  /** Every path is in one of {@code allowed}; {@code false} for no paths. */
+  public boolean allIn(List<String> paths, Place... allowed) {
+    if (paths.isEmpty()) {
+      return false;
+    }
+    for (String p : paths) {
+      Place place = place(p);
+      boolean ok = false;
+      for (Place a : allowed) {
+        ok |= a == place;
+      }
+      if (!ok) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /** Some path is in {@code place}. */
+  public boolean anyIn(List<String> paths, Place place) {
+    return paths.stream().anyMatch(p -> place(p) == place);
+  }
+
+  /**
+   * Whether {@code inside}, a path from the worktree's top folder, is or is under one of
+   * {@link AgentSession#PROTECTED}. Names compare without case and without trailing dots and spaces, which Windows
+   * drops.
+   */
+  public static boolean guarded(Path inside) {
+    for (String p : AgentSession.PROTECTED) {
+      String[] parts = p.split("/");
+      boolean match = inside.getNameCount() >= parts.length;
+      for (int i = 0; match && i < parts.length; i++) {
+        match = inside.getName(i).toString().toLowerCase(Locale.ROOT).replaceAll("[. ]+$", "")
+            .equals(parts[i].toLowerCase(Locale.ROOT));
+      }
+      if (match) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * The real path {@code text} names: the deepest part that exists (a link must lead somewhere), real, and the rest
+   * appended; {@code null} when it can't be known.
+   */
+  Path resolve(String text) {
+    if (text == null || text.isBlank() || text.indexOf('\0') >= 0) {
+      return null;
+    }
+    Path p;
+    try {
+      p = Path.of(text.startsWith("~/") ? System.getProperty("user.home") + text.substring(1) : text);
+    } catch (InvalidPathException e) {
+      return null;
+    }
+    if (!p.isAbsolute()) {
+      p = worktree.resolve(p);
+    }
+    Path existing = p;
+    while (existing != null && !Files.exists(existing, LinkOption.NOFOLLOW_LINKS)) {
+      existing = existing.getParent();
+    }
+    if (existing == null) {
+      return null;
+    }
+    Path rest = existing.relativize(p);
+    for (Path part : rest) {
+      if (part.toString().equals("..")) {
+        return null;
+      }
+    }
+    try {
+      if (Files.isSymbolicLink(existing) && !Files.exists(existing)) {
+        return null;
+      }
+      return existing.toRealPath().resolve(rest).normalize();
+    } catch (IOException e) {
+      return null;
+    }
+  }
+}

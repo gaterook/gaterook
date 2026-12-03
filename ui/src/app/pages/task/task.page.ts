@@ -1,0 +1,787 @@
+import { DOCUMENT, NgTemplateOutlet } from '@angular/common';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  DestroyRef,
+  Injector,
+  afterNextRender,
+  computed,
+  effect,
+  inject,
+  input,
+  signal,
+  untracked,
+  viewChild,
+} from '@angular/core';
+import { toSignal } from '@angular/core/rxjs-interop';
+import { ActivatedRoute, RouterLink } from '@angular/router';
+import { isApiError } from '../../core/api/api-error';
+import { ApprovalItem } from '../../core/api/approvals.api';
+import {
+  DevelopmentApi,
+  HandOffPlan,
+  Issue,
+  Run,
+  RunApproval,
+  RunDiff,
+  RunItem,
+  RunPreview,
+} from '../../core/api/development.api';
+import { Env } from '../../core/api/types';
+import { DesktopBridge, OpenInApp } from '../../core/desktop/desktop-bridge';
+import { EventStream } from '../../core/events/event-stream';
+import { DevelopmentStore } from '../../core/stores/development.store';
+import { TimeService } from '../../core/time/time.service';
+import { GwDialog, GwDialogClose } from '../../kit/dialog';
+import { GwToggle } from '../../kit/disclosure';
+import { GwClientMark } from '../../kit/elements/shared/client-mark';
+import { GwIcon } from '../../kit/icons';
+import { GwMenu, GwMenuTrigger } from '../../kit/menu';
+import { ToastService } from '../../kit/toast.service';
+import { issueKind, priorityMark, statusTone } from '../tasks/issues.data';
+import { openTrackerPage, problem } from '../tasks/trackers.data';
+import { GwRunComposer } from './run-composer';
+import { GwRunDiff } from './run-diff';
+import { GwRunHandOff } from './run-hand-off';
+import { GwRunStart, pictureSrc } from './run-start';
+import { GwRunTimeline } from './run-timeline';
+import {
+  MODES,
+  StartChoice,
+  accountOf,
+  checksOf,
+  conversation,
+  filesOf,
+  handOffText,
+  modelLine,
+  paragraphs,
+  phaseOf,
+  planOf,
+  runOfIssue,
+  startChoices,
+  stepsOf,
+  summaryOf,
+  took,
+  trackerName,
+} from './task.data';
+
+/** Tool calls that change files: the diff is read again after them. */
+const CHANGES = new Set(['edit', 'delete', 'move']);
+
+/**
+ * A task (kit task.html): one issue and the agent run on it, from the start review to the hand-off. The stepper says
+ * where it is; the left column holds the run's state (plan, changes, run, the issue in its tracker), the right one the
+ * work (the start review, the conversation and its message box, or the review and Hand off). The whole page scrolls:
+ * the plan column stays in view and the message box on the window's edge. The run's events say when to read its new
+ * items; no text comes with them.
+ *
+ * Route: `/tasks/task?connection=&key=` (an issue key may hold a slash or a `#`), `&agent=&account=` from Tasks' Start
+ * menu; `#tk-reply`, `#tk-waiting` and `#tk-review` take the keyboard to the answer, the request or the review.
+ */
+@Component({
+  selector: 'gw-task-page',
+  imports: [
+    NgTemplateOutlet,
+    RouterLink,
+    GwIcon,
+    GwMenu,
+    GwMenuTrigger,
+    GwDialog,
+    GwDialogClose,
+    GwToggle,
+    GwClientMark,
+    GwRunTimeline,
+    GwRunComposer,
+    GwRunStart,
+    GwRunHandOff,
+    GwRunDiff,
+  ],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  host: { class: 'gw-page' },
+  templateUrl: './task.page.html',
+})
+export class TaskPage {
+  private readonly api = inject(DevelopmentApi);
+  protected readonly store = inject(DevelopmentStore);
+  private readonly desktop = inject(DesktopBridge);
+  private readonly toasts = inject(ToastService);
+  protected readonly time = inject(TimeService);
+  private readonly events = inject(EventStream);
+  private readonly doc = inject(DOCUMENT);
+  private readonly injector = inject(Injector);
+  private readonly fragment = toSignal(inject(ActivatedRoute).fragment, { initialValue: null });
+  private readonly stopDialog = viewChild.required<GwDialog>('stopDlg');
+  private readonly discardDialog = viewChild.required<GwDialog>('discardDlg');
+  private readonly diffDialog = viewChild.required<GwDialog>('diffDlg');
+  private readonly bypassDialog = viewChild.required<GwDialog>('bypassDlg');
+
+  readonly connection = input<string | undefined>();
+  readonly key = input<string | undefined>();
+  /** Start with this agent and account: Tasks' Start agent menu. */
+  readonly agent = input<string | undefined>();
+  readonly account = input<string | undefined>();
+
+  protected readonly issue = signal<Issue | null>(null);
+  protected readonly issueReadAt = signal<string | null>(null);
+  protected readonly items = signal<readonly RunItem[]>([]);
+  protected readonly itemsError = signal<{
+    readonly title: string;
+    readonly detail: string;
+  } | null>(null);
+  protected readonly preview = signal<RunPreview | null>(null);
+  protected readonly previewError = signal<{
+    readonly title: string;
+    readonly detail: string;
+  } | null>(null);
+  protected readonly reading = signal(false);
+  protected readonly diff = signal<RunDiff | null>(null);
+  protected readonly diffError = signal<{ readonly title: string; readonly detail: string } | null>(
+    null,
+  );
+  protected readonly plan = signal<HandOffPlan | null>(null);
+  protected readonly planError = signal<{ readonly title: string; readonly detail: string } | null>(
+    null,
+  );
+  protected readonly apps = signal<readonly OpenInApp[]>([]);
+  /** The run's endpoint calls that wait in Approvals. */
+  protected readonly waitingCalls = signal<readonly ApprovalItem[]>([]);
+  protected readonly messagesOnly = signal(false);
+  protected readonly busy = signal<'interrupt' | 'stop' | 'discard' | 'resume' | null>(null);
+  /** The file the review shows; the first one until another is chosen. */
+  protected readonly shownFile = signal<string | null>(null);
+
+  private seq = 0;
+  private following: string | null = null;
+  private pulling = false;
+  private again = false;
+  private arrived: string | null = null;
+  /** The issue the start review's state belongs to, and its reads: the last one wins. */
+  private previewOf = '';
+  private previewReads = 0;
+  /** The run whose diff is being read, and whether a change asked for one more read after it. */
+  private diffing: string | null = null;
+  private diffAgain = false;
+  private bypassAnswer: ((yes: boolean) => void) | null = null;
+
+  protected readonly keyText = computed(() => this.key() ?? '');
+  protected readonly run = computed(() =>
+    runOfIssue(this.store.runs(), this.connection() ?? '', this.keyText()),
+  );
+  /** Null until the runs are read. */
+  protected readonly phase = computed(() =>
+    this.store.runs() === null ? null : phaseOf(this.run()),
+  );
+  private readonly connectionInfo = computed(
+    () => this.store.connections()?.find((c) => c.id === this.connection()) ?? null,
+  );
+  protected readonly trackerKind = computed(
+    () =>
+      this.run()?.trackerKind ??
+      this.preview()?.trackerKind ??
+      this.connectionInfo()?.kind ??
+      'jira',
+  );
+  protected readonly tracker = computed(() => trackerName(this.trackerKind()));
+  protected readonly title = computed(
+    () => this.issue()?.title ?? this.run()?.title ?? this.preview()?.title ?? this.keyText(),
+  );
+  protected readonly issueUrl = computed(
+    () => this.issue()?.url ?? this.run()?.url ?? this.preview()?.url ?? null,
+  );
+  protected readonly status = computed(() => {
+    const i = this.issue();
+    return i?.status ? { text: i.status, tone: statusTone(i) } : null;
+  });
+  /** "Payments · Bug". */
+  protected readonly kind = computed(() => {
+    const i = this.issue();
+    return i ? issueKind(i) : '';
+  });
+  /** GitHub's Issue row: "Open, assigned to alex". */
+  protected readonly issueLine = computed(() => {
+    const i = this.issue();
+    return !i ? '' : i.assignee ? `${i.status}, assigned to ${i.assignee}` : i.status;
+  });
+  protected readonly description = computed(() => paragraphs(this.issue()?.description));
+  protected readonly priority = computed(() => {
+    const p = this.issue()?.priority;
+    return p ? { text: p, mark: priorityMark(p) } : null;
+  });
+  protected readonly agentInfo = computed(
+    () => this.store.agents()?.find((a) => a.id === this.run()?.agent) ?? null,
+  );
+  protected readonly agentName = computed(() => this.agentInfo()?.name ?? this.run()?.agent ?? '');
+  protected readonly runAccount = computed(() => {
+    const r = this.run();
+    return r ? accountOf(this.store.agents(), r.agent, r.accountId) : null;
+  });
+  protected readonly entries = computed(() => {
+    const r = this.run();
+    if (!r) return [];
+    // The end of its turn closes the conversation in the review.
+    return conversation(this.items(), r.mode, r.state === 'idle' ? r.updatedAt : null);
+  });
+  protected readonly question = computed(() => {
+    const q = this.entries().find((e) => e.kind === 'question' && e.state === 'waiting');
+    return q?.kind === 'question' ? q.itemId : null;
+  });
+  /** The agent's requests and its calls in Approvals that wait for the person. */
+  protected readonly approvals = computed(
+    () =>
+      this.entries().filter((e) => e.kind === 'permission' && e.state === 'waiting').length +
+      this.waitingCalls().length,
+  );
+  protected readonly planned = computed(() => planOf(this.items()));
+  protected readonly checks = computed(() => checksOf(this.entries()));
+  protected readonly summary = computed(() => summaryOf(this.entries()));
+  protected readonly summaryParagraphs = computed(() => paragraphs(this.summary()));
+  protected readonly files = computed(() => filesOf(this.diff()));
+  /** "2 files, +34 −6". */
+  protected readonly changesText = computed(() => {
+    const d = this.diff();
+    const n = this.files().length;
+    return `${n} ${n === 1 ? 'file' : 'files'}, +${d?.insertions ?? 0} −${d?.deletions ?? 0}`;
+  });
+  /** The issue's pictures the start review offers, as the From card shows them. */
+  protected readonly pictures = computed(() =>
+    (this.preview()?.images ?? []).flatMap((i) => {
+      const src = pictureSrc(i);
+      return src ? [{ id: i.id, name: i.name, src }] : [];
+    }),
+  );
+  protected readonly reviewFile = computed(() => {
+    const f = this.files();
+    return f.find((x) => x.path === this.shownFile()) ?? f[0] ?? null;
+  });
+  protected readonly steps = computed(() =>
+    stepsOf(this.run(), {
+      agent: this.agentName(),
+      tracker: this.tracker(),
+      clock: (iso) => this.time.clock(iso),
+      approvals: this.approvals(),
+      changed: this.diff() ? this.files().length : null,
+    }),
+  );
+  protected readonly modeSentence = computed(
+    () => MODES.find((m) => m.id === this.run()?.mode)?.sentence ?? this.run()?.mode ?? '',
+  );
+  protected readonly modelText = computed(() => {
+    const r = this.run();
+    return r ? modelLine(r) : '';
+  });
+  protected readonly ended = computed(() => {
+    const r = this.run();
+    return r ? (r.endedAt ?? r.updatedAt) : null;
+  });
+  protected readonly ranFor = computed(() => {
+    const r = this.run();
+    return r && this.ended() ? took(r.createdAt, this.ended()!) : '';
+  });
+  /** What a run that ended says above its conversation. */
+  protected readonly endNote = computed<{
+    readonly tone: string;
+    readonly icon: string;
+    readonly title: string;
+    readonly body: string | null;
+    readonly compare?: boolean;
+  } | null>(() => {
+    const r = this.run();
+    switch (r?.state) {
+      case 'failed':
+        return { tone: 'danger', icon: 'circle-alert', title: 'The run failed', body: r.error };
+      case 'interrupted':
+        return {
+          tone: 'warning',
+          icon: 'triangle-alert',
+          title: 'The run was interrupted',
+          body: 'Continue run picks up the same conversation.',
+        };
+      case 'stopped':
+        return {
+          tone: 'info',
+          icon: 'info',
+          title: 'You stopped the run',
+          body: 'The worktree and the conversation are kept. Continue run picks it up again.',
+        };
+      case 'changed':
+        return {
+          tone: 'danger',
+          icon: 'shield-alert',
+          title: 'Changed outside GateRook',
+          body: "This run was changed outside GateRook, so GateRook doesn't act on it. Its worktree stays where it is.",
+        };
+      case 'handed-off':
+        return {
+          tone: 'success',
+          icon: 'git-pull-request',
+          title: 'Handed off',
+          body: r.handoff ? handOffText(r.key, r.handoff, null, null) : null,
+          // No pull request from GateRook: the compare page it left opens from here too.
+          compare: !!r.handoff?.compareUrl && !r.handoff.pullRequestUrl,
+        };
+      default:
+        return null;
+    }
+  });
+  /** Why Interrupt is unavailable, or null while the agent works. */
+  protected readonly interruptWhy = computed(() => {
+    const r = this.run();
+    if (r?.waiting || r?.approvals) return 'Nothing to interrupt: the agent is waiting for you.';
+    return r?.state === 'starting' ? 'Nothing to interrupt yet: the agent is starting.' : null;
+  });
+  /** The apps the worktree opens in, as the desktop lists them: the first one is the button's. */
+  protected readonly openIn = computed(() => {
+    const apps = this.apps();
+    return apps.length ? { first: apps[0], all: apps } : null;
+  });
+  protected readonly choices = computed(() =>
+    startChoices(
+      this.store.agents(),
+      this.store.runs(),
+      (iso) => this.time.clock(iso),
+      this.time.minute(),
+    ),
+  );
+  protected readonly host = computed(() => {
+    try {
+      const h = new URL(this.connectionInfo()?.baseUrl ?? '').host;
+      return h === 'api.github.com' ? 'github.com' : h;
+    } catch {
+      return '';
+    }
+  });
+  /** What a fragment names is there: the start review, or the run's conversation. */
+  protected readonly ready = computed(() => {
+    const p = this.phase();
+    return p === 'start' ? this.preview() !== null : p !== null && this.items().length > 0;
+  });
+  protected readonly runsError = computed(() => {
+    const e = this.store.runsError();
+    return e ? problem(e, 'The task didn’t load') : null;
+  });
+  /** The agent the Bypass permissions warning names: the run's, or the one the start review chose. */
+  protected readonly bypassAgent = computed(
+    () => this.agentName() || this.preview()?.agentName || 'The agent',
+  );
+
+  /** Bypass permissions never asks, outside the worktree too: the person confirms it in a warning first. */
+  protected readonly confirmBypass = (): Promise<boolean> =>
+    new Promise<boolean>((resolve) => {
+      this.bypassAnswer?.(false);
+      this.bypassAnswer = resolve;
+      this.bypassDialog().open();
+    });
+
+  constructor() {
+    void this.store.load();
+    void this.store.loadRuns();
+    this.desktop.listOpenInApps().then(
+      (apps) => this.apps.set(apps),
+      () => undefined,
+    );
+
+    effect(() => {
+      const [c, k] = [this.connection(), this.key()];
+      untracked(() => void this.readIssue(c, k));
+    });
+    // The run's items: all of them for another run, then those after the last one read.
+    effect(() => {
+      const id = this.run()?.id ?? null;
+      untracked(() => this.follow(id));
+    });
+    // Not started: the preview of the agent and account asked for, or the project's defaults. The page stays when only
+    // its query changes, so another issue starts with nothing of the last one's start review.
+    effect(() => {
+      const of = `${this.connection()}\n${this.key()}`;
+      const [phase, agent, account] = [this.phase(), this.agent(), this.account()];
+      this.store.agents();
+      untracked(() => {
+        if (of !== this.previewOf) {
+          this.previewOf = of;
+          ++this.previewReads;
+          this.preview.set(null);
+          this.previewError.set(null);
+          this.reading.set(false);
+        }
+        if (phase === 'start' && !this.preview() && !this.reading())
+          void this.readPreview(agent, account);
+      });
+    });
+    // What the run changed, and the hand-off's plan once its turn ended.
+    effect(() => {
+      const r = this.run();
+      const [id, state] = [r?.id, r?.state];
+      untracked(() => {
+        if (!id) return;
+        void this.readDiff(id);
+        if (state === 'idle') void this.readPlan(id);
+      });
+    });
+    const offs = [
+      this.events.on('development.run', (e) => {
+        if (e.runId === this.run()?.id) void this.pull();
+      }),
+      // A call of the run's endpoints waits in Approvals, or was decided.
+      this.events.on('approval.requested', () => void this.readCalls()),
+      this.events.on('approval.resolved', () => void this.readCalls()),
+    ];
+    inject(DestroyRef).onDestroy(() => offs.forEach((off) => off()));
+    // `#tk-reply`, `#tk-waiting`, `#tk-review`: once, when what it names is there.
+    effect(() => {
+      const [f, ready] = [this.fragment(), this.ready()];
+      if (f && ready && f !== this.arrived) untracked(() => this.arrive(f));
+    });
+  }
+
+  private async readIssue(connection: string | undefined, key: string | undefined): Promise<void> {
+    this.issue.set(null);
+    if (!connection || !key) return;
+    try {
+      const issue = await this.api.issue(connection, key);
+      if (connection === this.connection() && key === this.key()) {
+        this.issue.set(issue);
+        this.issueReadAt.set(new Date(this.time.now()).toISOString());
+      }
+    } catch {
+      // The header falls back to the run's or the preview's title; the From card says nothing.
+    }
+  }
+
+  /** The preview, with a ready agent when the project has no default one. */
+  protected async readPreview(agent?: string, account?: string): Promise<void> {
+    const [c, k] = [this.connection(), this.key()];
+    if (!c || !k) return;
+    // The last read wins: another account, or another issue, chosen while one was read.
+    const read = ++this.previewReads;
+    this.reading.set(true);
+    this.previewError.set(null);
+    try {
+      let preview: RunPreview;
+      try {
+        preview = await this.api.previewRun(c, k, agent, account);
+      } catch (e) {
+        const first = this.choices().find((x) => !x.unavailable);
+        if (agent || !first || !isApiError(e) || (e.field !== '/agent' && e.kind !== 'conflict'))
+          throw e;
+        preview = await this.api.previewRun(c, k, first.agent, first.accountId);
+      }
+      if (read === this.previewReads) this.preview.set(preview);
+    } catch (e) {
+      if (read === this.previewReads) this.previewError.set(problem(e, 'The run can’t be prepared'));
+    } finally {
+      if (read === this.previewReads) this.reading.set(false);
+    }
+  }
+
+  protected chooseAccount(c: StartChoice): void {
+    void this.readPreview(c.agent, c.accountId);
+  }
+
+  protected async started(run: Run): Promise<void> {
+    this.preview.set(null);
+    await this.store.refreshRuns();
+    if (!this.run()) this.store.runs.update((runs) => [...(runs ?? []), run]);
+  }
+
+  private follow(id: string | null): void {
+    if (id === this.following) return;
+    this.following = id;
+    this.items.set([]);
+    this.itemsError.set(null);
+    this.diff.set(null);
+    this.plan.set(null);
+    this.waitingCalls.set([]);
+    this.seq = 0;
+    if (id) void this.pull();
+    if (this.run()?.approvals) void this.readCalls();
+  }
+
+  /** The calls of the run that wait in Approvals; a run that ended has none (its tokens are revoked). */
+  private async readCalls(): Promise<void> {
+    const r = this.run();
+    if (!r || r.id !== this.following) return;
+    try {
+      const rows = await this.api.runApprovals(r.id);
+      if (r.id === this.following) this.waitingCalls.set(rows.map((a) => this.callOf(a, r)));
+    } catch {
+      // Tasks still counts them; Approvals lists them.
+    }
+  }
+
+  /** A call as Approvals' compact row takes it: asked through the run's own endpoint token, so by its agent. */
+  private callOf(a: RunApproval, r: Run): ApprovalItem {
+    return {
+      id: a.id,
+      tool: a.tool,
+      connection: a.connection,
+      env: a.env as Env,
+      endpoint: a.endpoint,
+      client: r.agent,
+      tokenLabel: null,
+      requestedAt: a.createdAt,
+      expiresAt: a.expiresAt,
+      status: 'pending',
+      summary: a.summary,
+      decidedVia: null,
+      decidedAt: null,
+      commentPolicy: 'optional',
+    };
+  }
+
+  /** The items after the last one read, page by page; an event while reading reads once more after. */
+  protected async pull(): Promise<void> {
+    const id = this.following;
+    if (!id) return;
+    if (this.pulling) {
+      this.again = true;
+      return;
+    }
+    this.pulling = true;
+    let changed = false;
+    try {
+      do {
+        this.again = false;
+        let more = true;
+        while (more) {
+          const page = await this.api.runItems(id, this.seq);
+          if (id !== this.following) return;
+          this.merge(page.items);
+          changed ||= page.items.some(
+            (i) => i.kind === 'tool' && CHANGES.has(String(i.payload['kind'])),
+          );
+          this.seq = Math.max(this.seq, page.seq);
+          more = page.more && page.items.length > 0;
+        }
+      } while (this.again);
+      this.itemsError.set(null);
+      if (changed) void this.readDiff(id);
+    } catch (e) {
+      if (id === this.following) this.itemsError.set(problem(e, 'The conversation didn’t load'));
+    } finally {
+      this.pulling = false;
+      // The run changed while this read the last one's: read the one followed now.
+      if (this.following && this.following !== id) void this.pull();
+    }
+  }
+
+  private merge(items: readonly RunItem[]): void {
+    if (!items.length) return;
+    const byId = new Map(this.items().map((i) => [i.itemId, i]));
+    for (const i of items) byId.set(i.itemId, i);
+    this.items.set([...byId.values()].sort((a, b) => a.position - b.position));
+  }
+
+  /** One read at a time: changes while it reads ask for one more after it, not one each. */
+  private async readDiff(id: string): Promise<void> {
+    if (this.diffing === id) {
+      this.diffAgain = true;
+      return;
+    }
+    this.diffing = id;
+    try {
+      do {
+        this.diffAgain = false;
+        try {
+          const diff = await this.api.runDiff(id);
+          if (id !== this.following) return;
+          this.diff.set(diff);
+          this.diffError.set(null);
+        } catch (e) {
+          if (id === this.following) this.diffError.set(problem(e, 'The changes didn’t load'));
+        }
+      } while (this.diffAgain && id === this.following);
+    } finally {
+      if (this.diffing === id) this.diffing = null;
+    }
+  }
+
+  protected async readPlan(id: string): Promise<void> {
+    try {
+      const plan = await this.api.handOffPlan(id);
+      if (id !== this.following) return;
+      this.plan.set(plan);
+      this.planError.set(null);
+    } catch (e) {
+      if (id === this.following) this.planError.set(problem(e, 'The hand-off can’t be prepared'));
+    }
+  }
+
+  protected bypassClosed(value: string): void {
+    const answer = this.bypassAnswer;
+    this.bypassAnswer = null;
+    answer?.(value === 'bypass');
+  }
+
+  protected handedOff(): void {
+    void this.store.refreshRuns();
+  }
+
+  /** Straight from the click: the desktop opens the page only for a window that has the focus. */
+  protected openCompare(): void {
+    const id = this.run()?.id;
+    if (!id) return;
+    this.desktop.openCompareUrl(id).catch((e: unknown) =>
+      this.toasts.show({
+        tone: 'danger',
+        title: 'The page didn’t open',
+        body: e instanceof Error ? e.message : String(e),
+      }),
+    );
+  }
+
+  /** Straight from the click: the desktop opens the worktree only for a window that has the focus. */
+  protected openWorktree(app: OpenInApp): void {
+    const r = this.run();
+    if (!r) return;
+    const body =
+      app.id === 'terminal'
+        ? `${app.name} opens in the worktree of this run.`
+        : app.id === 'files'
+          ? `${app.name} shows the worktree of this run.`
+          : this.phase() === 'work'
+            ? `${app.name} opens the worktree of this run. Edits you make there are part of the run's changes.`
+            : `${app.name} opens the worktree of ${r.key} with ${this.agentName()}'s changes.`;
+    this.desktop.openWorktree(r.id, app.id).then(
+      () => this.toasts.show({ title: `Opening ${app.name}`, body }),
+      (e: unknown) =>
+        this.toasts.show({
+          tone: 'danger',
+          title: 'The worktree didn’t open',
+          body: e instanceof Error ? e.message : String(e),
+        }),
+    );
+  }
+
+  protected fileName(path: string): string {
+    return path.split(/[\\/]/).pop() ?? path;
+  }
+
+  /** The file and its folder, as the kit lists changes so far; the row's title has the whole path. */
+  protected shortPath(path: string): string {
+    return path.split(/[\\/]/).slice(-2).join('/');
+  }
+
+  protected appIcon(id: string): string {
+    return id === 'terminal'
+      ? 'square-terminal'
+      : id === 'files'
+        ? 'folder-open'
+        : 'app-window-mac';
+  }
+
+  protected openIssue(e: Event, url: string): void {
+    e.preventDefault();
+    const c = this.run()?.connectionId ?? this.connection();
+    if (c) void openTrackerPage(this.desktop, this.toasts, c, url);
+  }
+
+  protected async interrupt(): Promise<void> {
+    const r = this.run();
+    if (!r || this.interruptWhy() || this.busy()) return;
+    await this.act('interrupt', () => this.api.interruptRun(r.id), 'The run wasn’t interrupted');
+  }
+
+  protected askStop(opener: HTMLElement): void {
+    this.stopDialog().open(opener);
+  }
+
+  protected async stop(): Promise<void> {
+    const r = this.run();
+    if (!r || this.busy()) return;
+    const ok = await this.act('stop', () => this.api.stopRun(r.id), 'The run didn’t stop');
+    this.stopDialog().close(ok ? 'stopped' : '');
+    if (ok)
+      this.toasts.show({
+        title: 'Run stopped',
+        body: 'The worktree and the conversation are kept. Continue run picks it up again.',
+      });
+  }
+
+  protected async resume(): Promise<void> {
+    const r = this.run();
+    if (!r || this.busy()) return;
+    if (await this.act('resume', () => this.api.resumeRun(r.id), 'The run didn’t continue'))
+      this.toasts.show({
+        title: 'Run continued',
+        body: `${this.agentName()} picks up the same conversation.`,
+      });
+  }
+
+  protected askDiscard(opener: HTMLElement): void {
+    this.discardDialog().open(opener);
+  }
+
+  protected async discard(): Promise<void> {
+    const r = this.run();
+    if (!r || this.busy()) return;
+    const ok = await this.act(
+      'discard',
+      () => this.api.discardRun(r.id, r.branch),
+      `The run on ${r.key} wasn’t discarded`,
+    );
+    this.discardDialog().close(ok ? 'discarded' : '');
+    if (ok)
+      this.toasts.show({
+        title: `Run on ${r.key} discarded`,
+        body: 'The worktree and the branch are deleted.',
+      });
+  }
+
+  /** Runs `call`, then reads the runs again; false (with a toast) when the core refused. */
+  private async act(
+    what: 'interrupt' | 'stop' | 'discard' | 'resume',
+    call: () => Promise<unknown>,
+    failed: string,
+  ): Promise<boolean> {
+    this.busy.set(what);
+    try {
+      await call();
+      void this.store.refreshRuns();
+      return true;
+    } catch (e) {
+      const p = problem(e, failed);
+      this.toasts.show({ tone: 'danger', title: p.title, body: p.detail });
+      return false;
+    } finally {
+      this.busy.set(null);
+    }
+  }
+
+  protected openDiff(opener: HTMLElement): void {
+    const id = this.run()?.id;
+    if (id) void this.readDiff(id);
+    this.diffDialog().open(opener);
+  }
+
+  protected showFile(path: string): void {
+    this.shownFile.set(path);
+    afterNextRender(
+      () => this.doc.querySelector<HTMLElement>('#tk-review-diff .gw-diff__body')?.focus(),
+      { injector: this.injector },
+    );
+  }
+
+  /** Ask for changes: the message box, with the keyboard in it. */
+  protected askForChanges(): void {
+    this.arrive('tk-reply');
+  }
+
+  /** Takes the view and the keyboard to `id`, as a native anchor would: the router doesn't. */
+  private arrive(id: string): void {
+    this.arrived = id;
+    afterNextRender(
+      () => {
+        const target =
+          id === 'tk-reply'
+            ? this.doc.getElementById('tk-reply-text')
+            : id === 'tk-review'
+              ? this.doc.getElementById('tk-review-t')
+              : this.doc.getElementById(id);
+        if (!target) return;
+        target.scrollIntoView?.({ block: id === 'tk-reply' ? 'nearest' : 'start' });
+        target.focus({ preventScroll: true });
+      },
+      { injector: this.injector },
+    );
+  }
+}

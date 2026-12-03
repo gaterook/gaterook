@@ -98,6 +98,14 @@ describe('starting the core', () => {
     assert.equal(coreEnv({ PATH: '/p', GW_DEMO: '1' }, true)['GW_DEMO'], '1', 'development passes the demo switch');
     for (const name of CORE_ENV_ALLOWLIST) assert.doesNotMatch(name, /SECRET|TOKEN|PASSWORD|KEY|OPTIONS/);
   });
+
+  it('passes on the SSH agent and the desktop session, never an API key', () => {
+    const session = { SSH_AUTH_SOCK: '/run/user/1000/ssh-agent.socket', DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0',
+      XAUTHORITY: '/home/example/.Xauthority', DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus' };
+    const env = coreEnv({ PATH: '/usr/bin', LANG: 'en_US.UTF-8', ...session, ANTHROPIC_API_KEY: 'k', OPENAI_API_KEY: 'k',
+      GITHUB_TOKEN: 't', CLAUDE_CODE_OAUTH_TOKEN: 't' }, false);
+    assert.deepEqual(env, { PATH: '/usr/bin', LANG: 'en_US.UTF-8', ...session });
+  });
 });
 
 describe('layout', () => {

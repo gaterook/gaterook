@@ -1,0 +1,96 @@
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  inject,
+  input,
+  output,
+  signal,
+} from '@angular/core';
+import { ApprovalItem } from '../../core/api/approvals.api';
+import { DevelopmentApi, Run } from '../../core/api/development.api';
+import { TimeService } from '../../core/time/time.service';
+import { GwCodeBlock } from '../../code/code-block';
+import { GwToggle } from '../../kit/disclosure';
+import { GwApprovalRequestCompact } from '../../kit/elements/approval-request/approval-request-compact';
+import { GwIcon } from '../../kit/icons';
+import { ToastService } from '../../kit/toast.service';
+import { problem } from '../tasks/trackers.data';
+import { Entry, PermissionOption, decisionLabel, isStep, lines, trackerName, trackerWhere } from './task.data';
+
+/**
+ * A run's conversation (kit task.html, `gw-timeline`): what the person sent, what the agent said and did, and what it
+ * asks, with the answers the person gives right here; last, its calls that wait in Approvals, each with Review there.
+ * Every text is the core's masked copy, shown as plain text.
+ */
+@Component({
+  selector: 'ol[gwRunTimeline]',
+  imports: [GwIcon, GwToggle, GwCodeBlock, GwApprovalRequestCompact],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  host: { class: 'gw-timeline' },
+  templateUrl: './run-timeline.html',
+})
+export class GwRunTimeline {
+  private readonly api = inject(DevelopmentApi);
+  private readonly toasts = inject(ToastService);
+  protected readonly time = inject(TimeService);
+
+  readonly entries = input.required<readonly Entry[]>();
+  readonly run = input.required<Run>();
+  readonly agent = input.required<string>();
+  readonly account = input('');
+  /** Messages only: the agent's steps stay out. */
+  readonly messagesOnly = input(false);
+  /** The run's calls of its endpoints that wait in Approvals. */
+  readonly calls = input<readonly ApprovalItem[]>([]);
+  /** View diff of a step that changed files. */
+  readonly diff = output<HTMLElement>();
+
+  protected readonly lines = lines;
+  /** When the first of the waiting calls was made. */
+  protected readonly callsAt = computed(
+    () => this.calls().map((c) => c.requestedAt).sort()[0] ?? null,
+  );
+  protected readonly decisionLabel = decisionLabel;
+  protected readonly shown = computed(() =>
+    this.messagesOnly() ? this.entries().filter((e) => !isStep(e)) : this.entries(),
+  );
+  protected readonly tracker = computed(() => trackerName(this.run().trackerKind));
+  protected readonly where = computed(() => trackerWhere(this.run().trackerKind));
+  /** The first request or question that waits: `#tk-waiting` takes the person there. */
+  protected readonly waiting = computed(
+    () =>
+      this.entries().find(
+        (e) => (e.kind === 'permission' || e.kind === 'question') && e.state === 'waiting',
+      )?.id ?? null,
+  );
+  /** The request or question being answered: its buttons wait. */
+  protected readonly busy = signal<string | null>(null);
+
+  protected async decide(itemId: string, option: PermissionOption): Promise<void> {
+    if (this.busy()) return;
+    this.busy.set(itemId);
+    try {
+      await this.api.decide(this.run().id, itemId, option.id);
+    } catch (e) {
+      const p = problem(e, 'The answer wasn’t sent');
+      this.toasts.show({ tone: 'danger', title: p.title, body: p.detail });
+    } finally {
+      this.busy.set(null);
+    }
+  }
+
+  protected async choose(itemId: string, choice: string): Promise<void> {
+    if (this.busy()) return;
+    this.busy.set(itemId);
+    try {
+      await this.api.answer(this.run().id, itemId, choice);
+      this.toasts.show({ title: 'Answer sent', body: `${this.agent()} goes on with your answer.` });
+    } catch (e) {
+      const p = problem(e, 'The answer wasn’t sent');
+      this.toasts.show({ tone: 'danger', title: p.title, body: p.detail });
+    } finally {
+      this.busy.set(null);
+    }
+  }
+}

@@ -40,7 +40,9 @@ public final class TestCore implements AutoCloseable {
   public static TestCore reopen(Path home, String... extraArgs) {
     List<String> args = new ArrayList<>(List.of("--gateway.home=" + home, "--gateway.dev=true",
         "--gateway.dev.launch-secret=" + TestGateway.LAUNCH_SECRET, "--server.port=0",
-        "--gateway.connections.health-interval=0s"));
+        "--gateway.connections.health-interval=0s",
+        // Trackers on a loopback server (MockWebServer): honoured only by a development core.
+        "--gateway.development.allow-loopback=true"));
     // Clients are looked for in a home of the test's own (Overview reads the Clients cards): never this user's.
     if (java.util.Arrays.stream(extraArgs).noneMatch(a -> a.startsWith("--gateway.clients.user-home="))) {
       args.add("--gateway.clients.user-home=" + home.resolve("user-home"));

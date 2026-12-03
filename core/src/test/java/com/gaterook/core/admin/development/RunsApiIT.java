@@ -1,0 +1,1341 @@
+package com.gaterook.core.admin.development;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.gaterook.core.admin.AdminMvc;
+import com.gaterook.core.development.RunService;
+import com.gaterook.core.development.TrackerServer;
+import com.gaterook.core.development.internal.git.TestRepos;
+import com.gaterook.core.development.internal.persistence.DevelopmentRunItemEntity;
+import com.gaterook.core.development.internal.persistence.DevelopmentRunItemRepository;
+import com.gaterook.core.development.internal.run.RunRows;
+import com.gaterook.core.development.internal.session.FakeClaude;
+import com.gaterook.core.endpoints.EndpointService;
+import com.gaterook.core.platform.EventBus;
+import com.gaterook.core.platform.FileGrants;
+import com.gaterook.core.platform.GatewayPaths;
+import com.gaterook.core.platform.IntegrityAlerts;
+import com.gaterook.core.platform.LocalListener;
+import com.gaterook.core.platform.SettingStore;
+import com.gaterook.core.platform.TestGateway;
+import com.gaterook.testfixtures.TestCore;
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.List;
+import java.util.Optional;
+import java.util.OptionalLong;
+import java.util.Set;
+import java.util.function.Predicate;
+import java.util.stream.Stream;
+import mockwebserver3.MockResponse;
+import mockwebserver3.RecordedRequest;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.OS;
+import org.springframework.http.HttpMethod;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+/**
+ * Runs end to end through the admin API: a mock Jira and GitHub, a real git repository and a fake Claude Code and
+ * GitHub CLI. Preview, start, the worktree, items in order, permissions and questions with the person, stale answers,
+ * modes, interrupt, stop, restart, tampering and masking; endpoint tokens and approvals, attachments, how many runs at
+ * once, resume, discard, the review and the hand-off.
+ */
+@DisabledOnOs(OS.WINDOWS)
+class RunsApiIT {
+
+  private static final JsonMapper JSON = JsonMapper.builder().build();
+  private static final String JIRA_TOKEN = "jira-pat-6f2b8c1d9e4a7305";
+  private static final String LEAKED = "ghp_" + "Zq81LmN0pR4sT7uV2wX5yA9bC3dE6fG1hJ4k";
+  private static final String LEAKED_IN_COMMENT = "ghp_" + "Yx72KmP1qS5tU8vW3xZ6yB0cD4eF7gH2iJ5m";
+  private static final String GITHUB_TOKEN = "github_pat_11RUNSAPI0abcdefghij1234567890zz";
+  private static final byte[] PNG = {(byte) 0x89, 'P', 'N', 'G', 13, 10, 26, 10, 0, 0, 0, 13, 'I', 'H', 'D', 'R'};
+  private static final Set<String> UNFINISHED = Set.of("starting", "working", "idle");
+  private static final HttpClient HTTP = HttpClient.newHttpClient();
+
+  private static Path base;
+  private static Path claude;
+  private static Path userHome;
+  private static TestCore core;
+  private static AdminMvc api;
+  private static TrackerServer jira;
+  private static TrackerServer github;
+  private static String connection;
+  private static Path repo;
+  private static Path gh;
+  private static Path hooks;
+
+  @BeforeAll
+  static void start() throws Exception {
+    base = Files.createTempDirectory("gw-runs-it-").toRealPath();
+    claude = FakeClaude.install(base.resolve("bin"));
+    userHome = Files.createDirectories(base.resolve("user"));
+    gh = fakeGh(base.resolve("bin"));
+    // The project lives under the person's home folder, as the pages show it from ~.
+    repo = TestRepos.init(Files.createDirectories(userHome.resolve("code/shop")));
+    // The person's identity, no signing and no hooks of this computer's own: hand-offs commit the same anywhere.
+    hooks = Files.createDirectories(base.resolve("hooks"));
+    for (String[] setting : new String[][] {{"user.name", "Ada Lovelace"}, {"user.email", "ada@example.test"},
+        {"commit.gpgsign", "false"}, {"push.gpgSign", "false"}, {"core.hooksPath", hooks.toString()}}) {
+      TestRepos.git(repo, "config", setting[0], setting[1]);
+    }
+    jira = new TrackerServer();
+    jira.json("GET", "/rest/api/2/serverInfo", 200, "{\"deploymentType\":\"Server\"}");
+    jira.json("GET", "/rest/api/2/myself", 200, "{\"key\":\"JIRAUSER1\",\"displayName\":\"Ada\"}");
+    jira.json("GET", "/rest/api/2/project", 200, "[{\"key\":\"PAY\",\"name\":\"Payments\"}]");
+    jira.json("GET", "/rest/api/2/issue/PAY-311", 200, "{\"key\":\"PAY-311\",\"fields\":{\"summary\":\"Refunds round "
+        + "the wrong way\",\"status\":{\"name\":\"Open\"},\"updated\":\"2026-11-30T10:00:00.000+0000\","
+        + "\"description\":\"Refunds of 0.005 round down. The sandbox key is " + LEAKED + ".\","
+        + "\"customfield_10042\":\"Half a cent rounds up.\",\"issuelinks\":[{\"type\":{\"outward\":\"blocks\"},"
+        + "\"outwardIssue\":{\"key\":\"PAY-300\",\"fields\":{\"summary\":\"Release 4.2\"}}}]}}");
+    // What a run may get besides the description, the statuses, and what a start or a hand-off writes back.
+    jira.json("GET", "/rest/api/2/field", 200, "[{\"id\":\"customfield_10042\",\"name\":\"Acceptance criteria\"}]");
+    jira.json("GET", "/rest/api/2/issue/PAY-311/comment", 200, "{\"comments\":[{\"author\":{\"displayName\":"
+        + "\"Grace\"},\"created\":\"2026-11-30T09:00:00.000+0000\",\"body\":\"Try the key " + LEAKED_IN_COMMENT
+        + "\"}]}");
+    jira.json("GET", "/rest/api/2/status", 200, "[{\"name\":\"Open\"},{\"name\":\"In Progress\"},{\"name\":"
+        + "\"In Review\"},{\"name\":\"Done\"}]");
+    jira.json("GET", "/rest/api/2/issue/PAY-311/transitions", 200, "{\"transitions\":[{\"id\":\"21\",\"name\":"
+        + "\"Start\",\"to\":{\"name\":\"In Progress\"}},{\"id\":\"31\",\"name\":\"Review\",\"to\":{\"name\":"
+        + "\"In Review\"}}]}");
+    jira.on("POST", "/rest/api/2/issue/PAY-311/transitions", q -> TrackerServer.empty(204));
+    jira.json("POST", "/rest/api/2/issue/PAY-311/comment", 201, "{\"id\":\"10001\"}");
+    jira.json("POST", "/rest/api/2/issue/PAY-311/worklog", 201, "{\"id\":\"10100\"}");
+    github = new TrackerServer();
+    github.on("GET", "/api/v3/user", r -> ("Bearer " + GITHUB_TOKEN).equals(r.getHeaders().get("Authorization"))
+        ? TrackerServer.json(200, "{\"login\":\"ada\",\"name\":\"Ada\"}") : TrackerServer.json(401, "{}"));
+    open(TestGateway.newHome("runs-api"));
+  }
+
+  @AfterAll
+  static void stop() {
+    core.close();
+    jira.close();
+    github.close();
+  }
+
+  /** Whatever a test left running stops, so the next one starts within the runs an account may have at once. */
+  @AfterEach
+  void stopWhatStillRuns() {
+    for (JsonNode r : api.ok("/api/development/runs")) {
+      if (UNFINISHED.contains(r.path("state").asString())) {
+        api.send(HttpMethod.POST, "/api/development/runs/" + r.path("id").asString() + "/stop", null);
+      }
+    }
+  }
+
+  /**
+   * Starts a core on {@code home} with the fake Claude Code as the program of runs, no Codex whatever this computer
+   * has, and the fake GitHub CLI: no test reaches a real agent or GitHub.
+   */
+  private static void open(Path home) {
+    core = TestCore.reopen(home, "--gateway.development.user-home=" + userHome,
+        "--gateway.development.test-program.claude-code=" + claude,
+        "--gateway.development.test-program.codex=" + base.resolve("bin/no-codex"),
+        "--gateway.development.test-program.gh=" + gh);
+    api = new AdminMvc(core.context(), core.bean(LocalListener.class).port());
+    if (connection == null) {
+      connection = api.expect(201, HttpMethod.POST, "/api/development/connections", "{\"kind\":\"jira\",\"name\":"
+          + "\"work-jira\",\"baseUrl\":\"" + jira.address() + "\",\"fields\":{\"token\":\"" + JIRA_TOKEN + "\"}}")
+          .get("id").asString();
+      String token = core.bean(FileGrants.class).grant(repo, FileGrants.Purpose.PROJECT_FOLDER);
+      api.expect(200, HttpMethod.PUT, "/api/development/connections/" + connection + "/scopes",
+          "{\"scope\":\"PAY\",\"folderToken\":\"" + token + "\",\"baseBranch\":\"main\"}");
+    }
+  }
+
+  private static JsonNode preview() {
+    return api.expect(200, HttpMethod.POST, "/api/development/runs/preview", "{\"connection\":\"" + connection
+        + "\",\"key\":\"PAY-311\",\"agent\":\"claude-code\"}");
+  }
+
+  private static JsonNode start(String message, String mode, String extra) {
+    JsonNode p = preview();
+    return api.expect(201, HttpMethod.POST, "/api/development/runs", "{\"previewId\":\"" + p.get("previewId")
+        .asString() + "\",\"message\":" + JSON.writeValueAsString(message) + ",\"mode\":\"" + mode + "\"" + extra
+        + "}");
+  }
+
+  private static JsonNode run(String id) {
+    return api.ok("/api/development/runs/" + id);
+  }
+
+  private static JsonNode awaitRun(String id, Predicate<JsonNode> condition, String what) {
+    JsonNode[] last = {null};
+    long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+    while (System.nanoTime() < deadline) {
+      last[0] = run(id);
+      if (condition.test(last[0])) {
+        return last[0];
+      }
+      sleep(50);
+    }
+    throw new AssertionError("Timed out waiting for " + what + "; last: " + last[0]);
+  }
+
+  private static List<JsonNode> items(String id) {
+    List<JsonNode> all = new ArrayList<>();
+    api.ok("/api/development/runs/" + id + "/items?after=0").get("items").forEach(all::add);
+    return all;
+  }
+
+  private static List<JsonNode> items(String id, String kind) {
+    return items(id).stream().filter(i -> kind.equals(i.get("kind").asString())).toList();
+  }
+
+  private static String text(String id) {
+    StringBuilder all = new StringBuilder();
+    items(id, "text").forEach(i -> all.append(i.at("/payload/text").asString()).append('\n'));
+    return all.toString();
+  }
+
+  private static JsonNode awaitItem(String id, String kind, Predicate<JsonNode> condition) {
+    long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+    while (System.nanoTime() < deadline) {
+      Optional<JsonNode> found = items(id, kind).stream().filter(condition).findFirst();
+      if (found.isPresent()) {
+        return found.get();
+      }
+      sleep(50);
+    }
+    throw new AssertionError("Timed out waiting for a " + kind + " item of " + id + ": " + items(id));
+  }
+
+  /**
+   * A gh that records its arguments, environment and description and opens pull request 42, or fails while
+   * {@code gh-fails} is there.
+   */
+  private static Path fakeGh(Path bin) throws IOException {
+    Path program = Files.createDirectories(bin).resolve("gh");
+    Files.writeString(program, """
+        #!/bin/sh
+        here=$(dirname "$0")
+        printf '%s\\n' "$@" > "$here/gh-args.txt"
+        env > "$here/gh-env.txt"
+        for a in "$@"; do case "$a" in --body-file=*) cat "${a#--body-file=}" > "$here/gh-body.txt";; esac; done
+        if [ -e "$here/gh-fails" ]; then
+          echo "To get started with GitHub CLI, please run:  gh auth login" >&2; exit 4
+        fi
+        echo "https://github.com/acme/shop/pull/42"
+        """);
+    Files.setPosixFilePermissions(program, PosixFilePermissions.fromString("rwx------"));
+    return program;
+  }
+
+  /** origin of the project: {@code url} as runs see it, while pushes go to a new bare repository here. */
+  private static Path origin(String url) throws Exception {
+    Path bare = Files.createTempDirectory(base, "origin-").resolve("shop.git");
+    TestRepos.git(base, "init", "-q", "--bare", bare.toString());
+    TestRepos.git(repo, "remote", "add", "origin", url);
+    TestRepos.git(repo, "config", "remote.origin.pushurl", bare.toString());
+    return bare;
+  }
+
+  private static void noOrigin() throws Exception {
+    TestRepos.GIT.run(repo, "remote", "remove", "origin");
+  }
+
+  private static Path runDir(String id) {
+    return core.bean(GatewayPaths.class).home().resolve("agents").resolve("runs").resolve(id);
+  }
+
+  private static List<JsonNode> lines(Path jsonl) throws IOException {
+    return Files.readAllLines(jsonl).stream().filter(l -> !l.isBlank()).map(JSON::readTree).toList();
+  }
+
+  /** The value after {@code name} in a launch of the fake Claude Code. */
+  private static String arg(JsonNode launch, String name) {
+    List<String> argv = launch.get("argv").valueStream().map(JsonNode::asString).toList();
+    int i = argv.indexOf(name);
+    return i < 0 || i + 1 >= argv.size() ? null : argv.get(i + 1);
+  }
+
+  /** The token the run's agent got for {@code endpoint}, read from its private MCP configuration. */
+  private static String token(String id, String endpoint) throws IOException {
+    return JSON.readTree(Files.readString(runDir(id).resolve("mcp.json"))).at("/mcpServers/" + endpoint
+        + "/headers/Authorization").asString().substring("Bearer ".length());
+  }
+
+  private static String mcpUrl(String id, String endpoint) throws IOException {
+    return JSON.readTree(Files.readString(runDir(id).resolve("mcp.json"))).at("/mcpServers/" + endpoint + "/url")
+        .asString();
+  }
+
+  /** The status of MCP's initialize at {@code url} with {@code token}; -1 when it couldn't be sent. */
+  private static int initialize(String url, String token) {
+    HttpRequest request = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(20))
+        .header("Content-Type", "application/json").header("Accept", "application/json, text/event-stream")
+        .header("Authorization", "Bearer " + token)
+        .POST(HttpRequest.BodyPublishers.ofString("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\","
+            + "\"params\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"clientInfo\":{\"name\":"
+            + "\"runs-it\",\"version\":\"1\"}}}"))
+        .build();
+    try {
+      return HTTP.send(request, HttpResponse.BodyHandlers.ofString()).statusCode();
+    } catch (IOException e) {
+      return -1;
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      return -1;
+    }
+  }
+
+  private static JsonNode plan(String id) {
+    return api.ok("/api/development/runs/" + id + "/handoff/plan");
+  }
+
+  private static String handOff(JsonNode plan, String message, String extra) {
+    return "{\"headSha\":\"" + plan.get("headSha").asString() + "\",\"treeSha\":\"" + plan.get("treeSha").asString()
+        + "\",\"commitMessage\":" + JSON.writeValueAsString(message) + extra + "}";
+  }
+
+  private static String attach(String text, String... tokens) {
+    StringBuilder list = new StringBuilder();
+    for (String t : tokens) {
+      list.append(list.isEmpty() ? "" : ",").append("{\"token\":\"").append(t).append("\"}");
+    }
+    return "{\"text\":" + JSON.writeValueAsString(text) + ",\"attachments\":[" + list + "]}";
+  }
+
+  /** The bodies of the moves sent to PAY-311 after the first {@code before}. */
+  private static List<String> transitionsSince(int before) {
+    List<RecordedRequest> all = jira.to("POST", "/rest/api/2/issue/PAY-311/transitions");
+    return all.subList(before, all.size()).stream().map(q -> q.getBody().utf8()).toList();
+  }
+
+  private static long worktrees() throws Exception {
+    return TestRepos.GIT.run(repo, "worktree", "list").out().lines().count();
+  }
+
+  private static boolean idle(JsonNode run) {
+    return "idle".equals(run.get("state").asString());
+  }
+
+  private static void sleep(long millis) {
+    try {
+      Thread.sleep(millis);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new AssertionError(e);
+    }
+  }
+
+  @Test
+  void thePreviewSuggestsTheProjectsFolderTheBranchesAndAMaskedFirstMessage() throws Exception {
+    JsonNode p = preview();
+
+    assertThat(p.get("folder").asString()).isEqualTo(repo.toString());
+    assertThat(p.get("folderDisplay").asString()).isEqualTo("~/code/shop");
+    assertThat(p.get("folderSource").asString()).isEqualTo("scope");
+    assertThat(p.get("baseBranch").asString()).isEqualTo("main");
+    assertThat(p.get("branch").asString()).isEqualTo("gaterook/pay-311");
+    assertThat(p.get("agent").asString()).isEqualTo("claude-code");
+    assertThat(p.get("accountId").asString()).startsWith("aa_");
+    assertThat(p.get("mode").asString()).isEqualTo("edit");
+    assertThat(p.get("problems")).isEmpty();
+    assertThat(p.get("warnings")).isEmpty();
+    assertThat(p.get("startStatus").isNull()).isTrue();
+    // The connection's first message, made from the issue, its acceptance criteria and newest comment, then masked.
+    assertThat(p.get("message").asString()).startsWith("You are working on Jira issue PAY-311: Refunds round the "
+        + "wrong way.\nRefunds of 0.005 round down. The sandbox key is ").contains("\nAcceptance criteria:\nHalf a "
+        + "cent rounds up.\nComments, the 1 newest:\n- Grace, 2026-11-30: Try the key ").endsWith("\nWork in the "
+        + "repository shop on the branch gaterook/pay-311. Run the tests before you finish, then summarize what you "
+        + "changed and why.").doesNotContain(LEAKED, LEAKED_IN_COMMENT, "Linked issues", "PAY-300");
+    assertThat(p.get("masked").asInt()).isPositive();
+    assertThat(p.toString()).doesNotContain(LEAKED, LEAKED_IN_COMMENT, JIRA_TOKEN);
+    // The scope shows the folder it keeps; a grant works once.
+    JsonNode scopes = api.ok("/api/development/connections/" + connection + "/scopes");
+    assertThat(scopes.toString()).contains(repo.toString());
+    String token = core.bean(FileGrants.class).grant(repo, FileGrants.Purpose.PROJECT_FOLDER);
+    String save = "{\"scope\":\"PAY\",\"folderToken\":\"" + token + "\",\"baseBranch\":\"main\",\"version\":"
+        + scopes.valueStream().filter(s -> "PAY".equals(s.path("key").asString())).findFirst().map(s -> s.path(
+            "version").asLong()).orElse(0L) + "}";
+    api.expect(200, HttpMethod.PUT, "/api/development/connections/" + connection + "/scopes", save);
+    api.expect(422, HttpMethod.PUT, "/api/development/connections/" + connection + "/scopes", save);
+    // Only the fields it names; an agent or account the core doesn't know is refused.
+    api.expect(422, HttpMethod.POST, "/api/development/runs/preview", "{\"connection\":\"" + connection
+        + "\",\"key\":\"PAY-311\",\"folder\":\"/etc\"}");
+    api.expect(422, HttpMethod.POST, "/api/development/runs/preview", "{\"connection\":\"" + connection
+        + "\",\"key\":\"PAY-311\",\"agent\":\"../claude\"}");
+    api.expect(422, HttpMethod.POST, "/api/development/runs/preview", "{\"connection\":\"" + connection
+        + "\",\"key\":\"PAY-311\",\"agent\":\"claude-code\",\"accountId\":\"aa_nobody\"}");
+    assertThat(api.sendUnsigned(HttpMethod.POST, "/api/development/runs/preview", "{}").status()).isEqualTo(401);
+  }
+
+  @Test
+  void aConnectionsRunSettingsChooseWhatAgentsGetAndWhatAStartAndAHandOffWriteBack() throws Exception {
+    String settings = "/api/development/connections/" + connection + "/settings";
+    JsonNode got = api.ok(settings);
+    assertThat(got.get("kind").asString()).isEqualTo("jira");
+    assertThat(got.get("parts").valueStream().map(p -> p.get("id").asString() + "=" + p.get("on").asBoolean()))
+        .containsExactly("acceptanceCriteria=true", "comments=true", "images=true", "linked=false");
+    assertThat(got.get("parts").get(2).get("placeholder").isNull()).as("pictures go with the message").isTrue();
+    assertThat(got.get("template").asString()).isEqualTo(got.get("defaultTemplate").asString())
+        .startsWith("You are working on Jira issue {key}: {summary}.");
+    assertThat(got.get("placeholders").valueStream().map(JsonNode::asString)).contains("key", "summary",
+        "description", "repository", "branch", "acceptance criteria", "comments", "linked issues");
+    assertThat(got.get("offers").toString()).isEqualTo("{\"statuses\":true,\"worklog\":true,\"fixes\":false}");
+    assertThat(got.get("startStatus").isNull()).isTrue();
+    assertThat(got.get("handOffComment").asBoolean()).isTrue();
+    assertThat(got.get("handOffStatus").asString()).isEqualTo("In Review");
+    assertThat(got.get("worklog").asBoolean()).isFalse();
+    assertThat(got.get("fixes").asBoolean()).isFalse();
+    assertThat(got.get("statuses").valueStream().map(JsonNode::asString)).containsExactly("Open", "In Progress",
+        "In Review", "Done");
+
+    try {
+      // Only what Jira offers, in the shapes it takes; a refusal changes nothing.
+      for (String[] bad : new String[][] {{"{\"parts\":{\"labels\":true}}", "/parts/labels"},
+          {"{\"parts\":{\"comments\":\"yes\"}}", "/parts/comments"}, {"{\"parts\":[\"comments\"]}", "/parts"},
+          {"{\"template\":\"" + "x".repeat(10_001) + "\"}", "/template"}, {"{\"template\":7}", "/template"},
+          {"{\"startStatus\":\"In\\nProgress\"}", "/startStatus"}, {"{\"handOffStatus\":7}", "/handOffStatus"},
+          {"{\"startStatus\":\"" + "x".repeat(65) + "\"}", "/startStatus"}, {"{\"fixes\":true}", "/fixes"},
+          {"{\"worklog\":\"yes\"}", "/worklog"}}) {
+        assertThat(api.expect(422, HttpMethod.PUT, settings, bad[0]).get("field").asString()).as(bad[0])
+            .isEqualTo(bad[1]);
+      }
+      api.expect(422, HttpMethod.PUT, settings, "{\"agent\":\"codex\"}");
+      assertThat(api.sendUnsigned(HttpMethod.PUT, settings, "{\"worklog\":true}").status()).isEqualTo(401);
+      assertThat(api.sendUnsigned(HttpMethod.GET, settings, null).status()).isEqualTo(401);
+      api.expect(404, HttpMethod.GET, "/api/development/connections/tk_000000000000/settings", null);
+      assertThat(api.ok(settings).get("worklog").asBoolean()).isFalse();
+
+      JsonNode saved = api.expect(200, HttpMethod.PUT, settings, "{\"parts\":{\"linked\":true,\"comments\":false},"
+          + "\"template\":\"Fix {key}: {summary}\\n{linked issues}\\n{comments}\\nIn {repository}.\",\"startStatus\":"
+          + "\"In Progress\",\"handOffComment\":false,\"handOffStatus\":\"Done\",\"worklog\":true}");
+      assertThat(saved.get("parts").valueStream().map(p -> p.get("id").asString() + "=" + p.get("on").asBoolean()))
+          .containsExactly("acceptanceCriteria=true", "comments=false", "images=true", "linked=true");
+      assertThat(saved.get("startStatus").asString()).isEqualTo("In Progress");
+      assertThat(saved.get("handOffStatus").asString()).isEqualTo("Done");
+      assertThat(saved.get("handOffComment").asBoolean()).isFalse();
+      assertThat(saved.get("worklog").asBoolean()).isTrue();
+      // A field left out stays as it was.
+      assertThat(api.expect(200, HttpMethod.PUT, settings, "{\"handOffComment\":true}").get("startStatus")
+          .asString()).isEqualTo("In Progress");
+      // They are the connection's own: its page shows none of them as an answer of its form.
+      assertThat(api.ok("/api/development/connections").valueStream().filter(c -> connection.equals(c.path("id")
+          .asString())).findFirst().orElseThrow().get("settings").toString()).doesNotContain("In Progress",
+              "template", "run");
+
+      // The preview composes the saved template and says where the start moves the issue.
+      JsonNode p = preview();
+      assertThat(p.get("message").asString()).isEqualTo("Fix PAY-311: Refunds round the wrong way\nLinked issues:\n"
+          + "- blocks PAY-300: Release 4.2\nIn shop.");
+      assertThat(p.get("startStatus").asString()).isEqualTo("In Progress");
+      assertThat(p.get("masked").asInt()).isZero();
+    } finally {
+      api.expect(200, HttpMethod.PUT, settings, "{\"parts\":{\"linked\":false,\"comments\":true},\"template\":null,"
+          + "\"startStatus\":null,\"handOffComment\":true,\"handOffStatus\":\"In Review\",\"worklog\":false}");
+    }
+    JsonNode back = api.ok(settings);
+    assertThat(back.get("template").asString()).isEqualTo(back.get("defaultTemplate").asString());
+    assertThat(back.get("startStatus").isNull()).isTrue();
+  }
+
+  @Test
+  void theIssuesPicturesReachTheAgentWithTheFirstMessageUnlessThePersonLeavesThemOut() throws Exception {
+    jira.json("GET", "/rest/api/2/issue/PAY-312", 200, "{\"key\":\"PAY-312\",\"fields\":{\"summary\":\"Totals "
+        + "overflow\",\"status\":{\"name\":\"Open\"},\"description\":\"See the screenshot.\",\"attachment\":["
+        + "{\"id\":\"10001\",\"filename\":\"screen shot.png\",\"mimeType\":\"image/png\",\"size\":16},"
+        + "{\"id\":\"10002\",\"filename\":\"fake.png\",\"mimeType\":\"image/png\",\"size\":4},"
+        + "{\"id\":\"10003\",\"filename\":\"notes.txt\",\"mimeType\":\"text/plain\",\"size\":5}]}}");
+    jira.json("GET", "/rest/api/2/issue/PAY-312/comment", 200, "{\"comments\":[]}");
+    jira.on("GET", "/secure/attachment/10001/", q -> new MockResponse.Builder().code(200)
+        .addHeader("Content-Type", "image/png").body(new okio.Buffer().write(PNG)).build());
+    // Says it is a PNG and isn't one: left out.
+    jira.on("GET", "/secure/attachment/10002/", q -> new MockResponse.Builder().code(200)
+        .addHeader("Content-Type", "image/png").body("nope").build());
+    String previewOf312 = "{\"connection\":\"" + connection + "\",\"key\":\"PAY-312\",\"agent\":\"claude-code\"}";
+
+    JsonNode p = api.expect(200, HttpMethod.POST, "/api/development/runs/preview", previewOf312);
+    assertThat(p.get("images").valueStream().map(i -> i.get("id").asString() + " " + i.get("name").asString() + " "
+        + i.get("mimeType").asString() + " " + i.get("size").asInt())).containsExactly(
+            "10001 screen shot.png image/png 16");
+    assertThat(Base64.getDecoder().decode(p.at("/images/0/data").asString())).isEqualTo(PNG);
+    assertThat(jira.to("GET", "/secure/attachment/10003/")).as("only pictures are read").isEmpty();
+    assertThat(p.get("warnings").valueStream().map(JsonNode::asString)).containsExactly("The agent won't get these "
+        + "pictures of PAY-312: fake.png. It gets at most 5 PNG, JPEG, GIF or WebP pictures that GateRook could read, "
+        + "each what it says it is and within the size limits. Attach one to your message yourself if the agent needs "
+        + "it.");
+    // Only the preview's own pictures, as a list.
+    String runs = "/api/development/runs";
+    String previewId = p.get("previewId").asString();
+    assertThat(api.expect(422, HttpMethod.POST, runs, "{\"previewId\":\"" + previewId + "\",\"images\":[\"10002\"]}")
+        .get("field").asString()).isEqualTo("/images");
+    api.expect(422, HttpMethod.POST, runs, "{\"previewId\":\"" + previewId + "\",\"images\":\"10001\"}");
+
+    String id = api.expect(201, HttpMethod.POST, runs, "{\"previewId\":\"" + previewId + "\",\"message\":\"say "
+        + "Seen.\"}").at("/run/id").asString();
+    awaitRun(id, RunsApiIT::idle, "the first turn to end");
+    assertThat(items(id, "user").getFirst().at("/payload/attachments").valueStream().map(a -> a.get("kind")
+        .asString() + " " + a.get("name").asString())).containsExactly("image screen shot.png");
+    JsonNode first = lines(runDir(id).resolve("stdin.jsonl")).stream().filter(f -> "user".equals(f.path("type")
+        .asString())).findFirst().orElseThrow().at("/message/content");
+    assertThat(first.get(1).at("/source/media_type").asString()).isEqualTo("image/png");
+    assertThat(Base64.getDecoder().decode(first.get(1).at("/source/data").asString())).isEqualTo(PNG);
+    api.send(HttpMethod.POST, runs + "/" + id + "/stop", null);
+
+    // Left out: the agent gets the text alone.
+    JsonNode again = api.expect(200, HttpMethod.POST, "/api/development/runs/preview", previewOf312);
+    String bare = api.expect(201, HttpMethod.POST, runs, "{\"previewId\":\"" + again.get("previewId").asString()
+        + "\",\"message\":\"say Unseen.\",\"images\":[]}").at("/run/id").asString();
+    awaitRun(bare, RunsApiIT::idle, "the first turn to end");
+    assertThat(items(bare, "user").getFirst().at("/payload").has("attachments")).isFalse();
+    assertThat(lines(runDir(bare).resolve("stdin.jsonl")).stream().filter(f -> "user".equals(f.path("type")
+        .asString())).findFirst().orElseThrow().toString()).doesNotContain("media_type");
+  }
+
+  @Test
+  void aStartMovesTheIssueOnlyWhenTheSettingsSaySoAndAMoveThatFailsOnlyWarns() throws Exception {
+    String settings = "/api/development/connections/" + connection + "/settings";
+    int moves = jira.to("POST", "/rest/api/2/issue/PAY-311/transitions").size();
+    String quiet = start("say Nothing moves.", "edit", "").at("/run/id").asString();
+    awaitRun(quiet, RunsApiIT::idle, "the turn to end");
+    assertThat(jira.to("POST", "/rest/api/2/issue/PAY-311/transitions")).as("a start writes nothing by default")
+        .hasSize(moves);
+    api.send(HttpMethod.POST, "/api/development/runs/" + quiet + "/stop", null);
+
+    try {
+      api.expect(200, HttpMethod.PUT, settings, "{\"startStatus\":\"in progress\"}");
+      JsonNode sent = start("say Moved.", "edit", "");
+      String id = sent.at("/run/id").asString();
+      List<RecordedRequest> posted = jira.to("POST", "/rest/api/2/issue/PAY-311/transitions");
+      assertThat(posted).hasSize(moves + 1);
+      assertThat(posted.getLast().getBody().utf8()).isEqualTo("{\"transition\":{\"id\":\"21\"}}");
+      assertThat(sent.get("warnings").toString()).doesNotContain("could not move");
+      assertThat(items(id, "notice")).anySatisfy(n -> assertThat(n.at("/payload/text").asString())
+          .isEqualTo("GateRook moved PAY-311 to In Progress."));
+      api.send(HttpMethod.POST, "/api/development/runs/" + id + "/stop", null);
+
+      // No move leads there from the issue's status: the run starts anyway and says so.
+      api.expect(200, HttpMethod.PUT, settings, "{\"startStatus\":\"Done\"}");
+      JsonNode warned = start("say Not moved.", "edit", "");
+      assertThat(jira.to("POST", "/rest/api/2/issue/PAY-311/transitions")).hasSize(moves + 1);
+      assertThat(warned.get("warnings").toString()).contains("GateRook could not move PAY-311 to Done");
+      assertThat(items(warned.at("/run/id").asString(), "notice")).anySatisfy(n -> assertThat(n.at("/payload/level")
+          .asString()).isEqualTo("warning"));
+    } finally {
+      api.expect(200, HttpMethod.PUT, settings, "{\"startStatus\":null}");
+    }
+  }
+
+  @Test
+  void aRunMakesItsWorktreeTalksToTheAgentAndStoresItsItemsInOrder() throws Exception {
+    try (EventBus.Subscription events = core.bean(EventBus.class).subscribe(OptionalLong.empty())) {
+      JsonNode sent = start("say Hello from the run\nwrite notes.txt hi\nKey: " + LEAKED, "edit", "");
+
+      assertThat(sent.get("masked").asInt()).isEqualTo(1);
+      JsonNode r = sent.get("run");
+      String id = r.get("id").asString();
+      Path worktree = Path.of(r.get("worktree").asString());
+      assertThat(worktree.getParent()).isEqualTo(repo.resolve(".worktrees"));
+      assertThat(r.get("folderDisplay").asString()).isEqualTo("~/code/shop");
+      assertThat(r.get("worktreeDisplay").asString()).isEqualTo("~/code/shop/.worktrees/" + worktree.getFileName());
+      assertThat(r.get("branch").asString()).startsWith("gaterook/pay-311");
+      assertThat(r.get("baseSha").asString()).isEqualTo(TestRepos.head(repo));
+
+      awaitRun(id, x -> "idle".equals(x.get("state").asString()), "the run to finish its turn");
+      assertThat(Files.readString(worktree.resolve("notes.txt"))).isEqualTo("hi");
+      assertThat(text(id)).contains("Hello from the run");
+      assertThat(items(id, "user").getFirst().at("/payload/text").asString()).contains("say Hello")
+          .doesNotContain(LEAKED);
+      assertThat(items(id, "tool")).anySatisfy(t -> {
+        assertThat(t.at("/payload/kind").asString()).isEqualTo("edit");
+        assertThat(t.at("/payload/status").asString()).isEqualTo("completed");
+      });
+      // Edit in its worktree allowed the write itself: nothing waited for the person.
+      assertThat(items(id, "permission")).isEmpty();
+      JsonNode page = api.ok("/api/development/runs/" + id + "/items?after=0");
+      List<Long> positions = page.get("items").valueStream().map(i -> i.get("position").asLong()).toList();
+      assertThat(positions).isSorted();
+      // Streamed deltas are one row per item.
+      assertThat(page.get("items").valueStream().map(i -> i.get("itemId").asString())).doesNotHaveDuplicates();
+      long seq = page.get("seq").asLong();
+      assertThat(seq).isEqualTo(run(id).get("seq").asLong());
+      assertThat(api.ok("/api/development/runs/" + id + "/items?after=" + seq).get("items")).isEmpty();
+      assertThat(AdminMvc.secretLookingValues(page)).isEmpty();
+      assertThat(page.toString()).doesNotContain(LEAKED);
+
+      List<EventBus.GatewayEvent> seen = new ArrayList<>();
+      Optional<EventBus.GatewayEvent> e;
+      while ((e = events.next(Duration.ofMillis(300))).isPresent()) {
+        if ("development.run".equals(e.get().type())) {
+          seen.add(e.get());
+        }
+      }
+      assertThat(seen).isNotEmpty().allSatisfy(ev -> assertThat(ev.data().propertyNames())
+          .containsExactlyInAnyOrder("runId", "state", "waiting", "seq"));
+      api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/stop", null);
+    }
+  }
+
+  @Test
+  void aRequestTheModeLeavesToThePersonWaitsAndIsAnsweredOnceWithAnOfferedOption() throws Exception {
+    String id = start("write asked.txt x", "ask", "").at("/run/id").asString();
+
+    JsonNode ask = awaitItem(id, "permission", i -> "waiting".equals(i.at("/payload/state").asString()));
+    assertThat(awaitRun(id, x -> "permission".equals(x.path("waiting").asString()), "the run to wait")
+        .get("state").asString()).isEqualTo("working");
+    String item = ask.get("itemId").asString();
+    assertThat(ask.at("/payload/options").valueStream().map(o -> o.get("kind").asString()))
+        .containsExactly("allow_once", "reject_once");
+    api.expect(422, HttpMethod.POST, "/api/development/runs/" + id + "/permissions/" + item,
+        "{\"optionId\":\"always\"}");
+    api.expect(404, HttpMethod.POST, "/api/development/runs/" + id + "/permissions/perm:nothing",
+        "{\"optionId\":\"allow\"}");
+    api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/permissions/" + item,
+        "{\"optionId\":\"allow\"}");
+    api.expect(409, HttpMethod.POST, "/api/development/runs/" + id + "/permissions/" + item,
+        "{\"optionId\":\"deny\"}");
+
+    JsonNode done = awaitRun(id, x -> "idle".equals(x.get("state").asString()), "the turn to end");
+    assertThat(Path.of(done.get("worktree").asString()).resolve("asked.txt")).hasContent("x");
+    JsonNode decided = items(id, "permission").getFirst();
+    assertThat(decided.at("/payload/state").asString()).isEqualTo("allowed");
+    assertThat(decided.at("/payload/by").asString()).isEqualTo("person");
+    api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/stop", null);
+  }
+
+  @Test
+  void planOnlyRefusesChangesAndQuestionsReachThePerson() throws Exception {
+    String id = start("write plan.txt nope\nask Ship it?", "plan", "").at("/run/id").asString();
+
+    JsonNode question = awaitItem(id, "question", i -> "waiting".equals(i.at("/payload/state").asString()));
+    assertThat(question.at("/payload/choices").valueStream().map(JsonNode::asString)).containsExactly("Yes", "No");
+    JsonNode refused = items(id, "permission").getFirst();
+    assertThat(refused.at("/payload/state").asString()).isEqualTo("denied");
+    assertThat(refused.at("/payload/by").asString()).isEqualTo("mode");
+    api.expect(404, HttpMethod.POST, "/api/development/runs/" + id + "/answers", "{\"itemId\":\"question:x\","
+        + "\"text\":\"Yes\"}");
+    api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/answers", "{\"itemId\":\""
+        + question.get("itemId").asString() + "\",\"text\":\"Yes\"}");
+    api.expect(409, HttpMethod.POST, "/api/development/runs/" + id + "/answers", "{\"itemId\":\""
+        + question.get("itemId").asString() + "\",\"text\":\"No\"}");
+
+    JsonNode r = awaitRun(id, x -> "idle".equals(x.get("state").asString()), "the turn to end");
+    assertThat(Path.of(r.get("worktree").asString()).resolve("plan.txt")).doesNotExist();
+    assertThat(text(id)).contains("answer: Yes");
+
+    // Bypass permissions only when confirmed; the agent follows it from the next message.
+    api.expect(422, HttpMethod.PATCH, "/api/development/runs/" + id, "{\"mode\":\"bypass\"}");
+    assertThat(api.expect(200, HttpMethod.PATCH, "/api/development/runs/" + id, "{\"mode\":\"bypass\","
+        + "\"confirm\":\"bypass-permissions\"}").get("mode").asString()).isEqualTo("bypass");
+    assertThat(items(id, "notice")).anySatisfy(n -> assertThat(n.at("/payload/text").asString())
+        .contains("Bypass permissions"));
+    api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/messages", "{\"text\":\"mode\\nwrite "
+        + "Jenkinsfile pipeline {}\"}");
+    awaitItem(id, "text", t -> t.at("/payload/text").asString().equals("mode bypassPermissions"));
+    awaitRun(id, x -> "idle".equals(x.get("state").asString()), "the second turn to end");
+    // What the agent changed in protected places without asking is named after its turn, once.
+    Predicate<JsonNode> unseen = n -> n.at("/payload/text").asString().contains("changed protected places");
+    assertThat(items(id, "notice").stream().filter(unseen)).singleElement().satisfies(n -> {
+      assertThat(n.at("/payload/level").asString()).isEqualTo("warning");
+      assertThat(n.at("/payload/text").asString()).isEqualTo("Claude Code changed protected places without asking: "
+          + "Jenkinsfile. With Bypass permissions GateRook can't stop that; check them in the diff before you "
+          + "continue the run, open the worktree or hand off.");
+    });
+    api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/messages", "{\"text\":\"say done\"}");
+    awaitItem(id, "text", t -> t.at("/payload/text").asString().equals("done"));
+    awaitRun(id, x -> "idle".equals(x.get("state").asString()), "the third turn to end");
+    assertThat(items(id, "notice").stream().filter(unseen)).hasSize(1);
+    api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/stop", null);
+  }
+
+  @Test
+  void anAccountWithARunInProgressIsntRemovedAndProjectsThatTookItForgetIt() throws Exception {
+    JsonNode work = api.expect(201, HttpMethod.POST, "/api/development/agents/claude-code/accounts",
+        "{\"name\":\"Work\"}");
+    String account = work.get("id").asString();
+    String scopes = "/api/development/connections/" + connection + "/scopes";
+    api.expect(200, HttpMethod.PUT, scopes, "{\"scope\":\"PAY\",\"baseBranch\":\"main\",\"defaultAgent\":"
+        + "\"claude-code\",\"defaultAccountId\":\"" + account + "\",\"version\":" + pay(scopes).get("version")
+        .asLong() + "}");
+    JsonNode p = preview();
+    assertThat(p.get("accountId").asString()).isEqualTo(account);
+    String id = api.expect(201, HttpMethod.POST, "/api/development/runs", "{\"previewId\":\"" + p.get("previewId")
+        .asString() + "\",\"message\":\"wait\",\"mode\":\"edit\"}").at("/run/id").asString();
+    awaitItem(id, "text", t -> t.at("/payload/text").asString().equals("waiting"));
+    String remove = "/api/development/agents/accounts/" + account + "?version=" + work.get("version").asLong();
+
+    assertThat(api.expect(409, HttpMethod.DELETE, remove, null).get("detail").asString()).isEqualTo("This account "
+        + "has a run in progress: stop it first.");
+    assertThat(pay(scopes).get("defaultAccountId").asString()).isEqualTo(account);
+
+    api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/stop", null);
+    api.expect(204, HttpMethod.DELETE, remove, null);
+    assertThat(pay(scopes).get("defaultAccountId").isNull()).isTrue();
+    assertThat(preview().get("accountId").asString()).isNotEqualTo(account);
+    api.expect(200, HttpMethod.PUT, scopes, "{\"scope\":\"PAY\",\"baseBranch\":\"main\",\"version\":"
+        + pay(scopes).get("version").asLong() + "}");
+  }
+
+  /** The PAY project's settings. */
+  private static JsonNode pay(String scopes) {
+    return api.ok(scopes).valueStream().filter(s -> "PAY".equals(s.path("key").asString())).findFirst()
+        .orElseThrow();
+  }
+
+  @Test
+  void aTurnIsInterruptedAndAStoppedRunTakesNoMoreMessages() throws Exception {
+    String id = start("wait", "edit", "").at("/run/id").asString();
+    awaitItem(id, "text", t -> t.at("/payload/text").asString().equals("waiting"));
+    api.expect(409, HttpMethod.POST, "/api/development/runs/" + id + "/messages", "{\"text\":\"say hi\"}");
+
+    api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/interrupt", null);
+
+    awaitRun(id, x -> "idle".equals(x.get("state").asString()), "the interrupted turn to end");
+    assertThat(items(id, "notice")).anySatisfy(n -> assertThat(n.at("/payload/text").asString())
+        .contains("interrupted"));
+    api.expect(409, HttpMethod.POST, "/api/development/runs/" + id + "/interrupt", null);
+    assertThat(api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/stop", null).get("state")
+        .asString()).isEqualTo("stopped");
+    api.expect(409, HttpMethod.POST, "/api/development/runs/" + id + "/messages", "{\"text\":\"say hi\"}");
+    api.expect(409, HttpMethod.POST, "/api/development/runs/" + id + "/stop", null);
+    assertThat(run(id).get("endedAt").isNull()).isFalse();
+  }
+
+  @Test
+  void aStartIsRefusedForWhatTheCoreCantDoOrThePersonDidntConfirm() {
+    JsonNode p = preview();
+    String previewId = p.get("previewId").asString();
+    api.expect(422, HttpMethod.POST, "/api/development/runs", "{\"previewId\":\"" + previewId
+        + "\",\"mode\":\"bypass\"}");
+    api.expect(422, HttpMethod.POST, "/api/development/runs", "{\"previewId\":\"" + previewId
+        + "\",\"mode\":\"edit\",\"model\":\"--dangerously-skip-permissions\"}");
+    api.expect(422, HttpMethod.POST, "/api/development/runs", "{\"previewId\":\"" + previewId
+        + "\",\"mode\":\"edit\",\"endpoints\":[\"not-an-endpoint\"]}");
+    api.expect(422, HttpMethod.POST, "/api/development/runs", "{\"previewId\":\"" + previewId
+        + "\",\"worktree\":\"/tmp/x\"}");
+    api.expect(409, HttpMethod.POST, "/api/development/runs", "{\"previewId\":\"rp_unknown\"}");
+    // Every agent GateRook knows has a session of its protocol (RunServiceTest); one this computer lacks is refused.
+    JsonNode codex = api.expect(200, HttpMethod.POST, "/api/development/runs/preview", "{\"connection\":\""
+        + connection + "\",\"key\":\"PAY-311\",\"agent\":\"codex\"}");
+    assertThat(codex.get("problems").toString()).contains("Codex isn't installed on this computer.");
+    assertThat(api.expect(422, HttpMethod.POST, "/api/development/runs", "{\"previewId\":\"" + codex.get("previewId")
+        .asString() + "\"}").get("title").asString()).isEqualTo("Not installed");
+  }
+
+  @Test
+  void aRestartInterruptsUnfinishedRunsAndLeavesATamperedOneAlone() throws Exception {
+    String left = start("wait", "ask", "").at("/run/id").asString();
+    awaitItem(left, "text", t -> t.at("/payload/text").asString().equals("waiting"));
+    String tampered = start("wait", "ask", "").at("/run/id").asString();
+    awaitItem(tampered, "text", t -> t.at("/payload/text").asString().equals("waiting"));
+
+    // The core stops with both running: they are interrupted.
+    Path home = core.home();
+    core.close();
+    open(home);
+    assertThat(run(left).get("state").asString()).isEqualTo("interrupted");
+
+    // A crash left a run working with a request waiting: the next start interrupts it and ends the request.
+    RunRows rows = core.bean(RunRows.class);
+    rows.update(left, r -> r.setState("working"));
+    core.bean(DevelopmentRunItemRepository.class).save(new DevelopmentRunItemEntity(left, "perm:toolu_left",
+        rows.maxSeq(left) + 1, "permission", "{\"type\":\"permission\",\"state\":\"waiting\"}", false,
+        Instant.now()));
+    rows.update(tampered, r -> r.setState("working"));
+    core.jdbc().update("update development_run set worktree = '/etc' where id = ?", tampered);
+
+    core.bean(RunService.class).recover();
+
+    assertThat(run(left).get("state").asString()).isEqualTo("interrupted");
+    JsonNode ended = items(left, "permission").getFirst();
+    assertThat(ended.at("/payload/state").asString()).isEqualTo("ended");
+    assertThat(items(left, "notice")).anySatisfy(n -> assertThat(n.at("/payload/text").asString())
+        .contains("GateRook stopped while this run was active"));
+    assertThat(run(tampered).get("state").asString()).isEqualTo("changed");
+    assertThat(core.jdbc().queryForObject("select state from development_run where id = ?", String.class, tampered))
+        .isEqualTo("working");
+    assertThat(core.bean(IntegrityAlerts.class).has("development-run", tampered)).isTrue();
+    api.expect(409, HttpMethod.GET, "/api/development/runs/" + tampered + "/items?after=0", null);
+    api.expect(409, HttpMethod.POST, "/api/development/runs/" + tampered + "/stop", null);
+    // Nothing acts on it: no resume, no discard that would delete what its row names, no folder to open.
+    api.expect(409, HttpMethod.POST, "/api/development/runs/" + tampered + "/resume", null);
+    api.expect(409, HttpMethod.POST, "/api/development/runs/" + tampered + "/discard", "{\"confirm\":\"x\"}");
+    api.expect(409, HttpMethod.GET, "/api/development/runs/" + tampered + "/handoff/plan", null);
+    api.expect(404, HttpMethod.GET, "/internal/development-runs/" + tampered + "/worktree", null);
+    assertThat(Path.of("/etc")).isDirectory();
+  }
+
+  // ── Endpoint tokens and approvals ───────────────────────────────────────────────────────────────────────────
+
+  @Test
+  void aRunsEndpointTokenIsNamedAfterItWorksWhileItRunsAndEndsWithIt() throws Exception {
+    JsonNode r = start("say ready", "edit", ",\"endpoints\":[\"default\"]").get("run");
+    String id = r.get("id").asString();
+    assertThat(r.get("endpoints").valueStream().map(JsonNode::asString)).containsExactly("default");
+    awaitRun(id, RunsApiIT::idle, "the first turn to end");
+
+    Path mcp = runDir(id).resolve("mcp.json");
+    assertThat(PosixFilePermissions.toString(Files.getPosixFilePermissions(mcp))).isEqualTo("rw-------");
+    String url = mcpUrl(id, "default");
+    String token = token(id, "default");
+    assertThat(token).startsWith("gwt_");
+    assertThat(initialize(url, token)).isEqualTo(200);
+    // The endpoint's Tokens list (and so Activity) names the run's token after its issue and agent.
+    JsonNode row = api.ok("/api/endpoints/default/tokens").valueStream()
+        .filter(t -> t.path("name").asString().startsWith("pay-311-claude-code-")
+            && "active".equals(t.path("state").asString())).findFirst().orElseThrow();
+    String tokenId = row.get("id").asString();
+
+    // A request of the run's token that waits for a person shows on the run and counts for its attention.
+    String endpointId = core.bean(EndpointService.class).get("default").id();
+    String approval = core.pendingApproval(endpointId, "default", null, "shop-db", "sql_execute", tokenId);
+    JsonNode approvals = api.ok("/api/development/runs/" + id + "/approvals");
+    assertThat(approvals).hasSize(1);
+    assertThat(approvals.get(0).get("id").asString()).isEqualTo(approval);
+    assertThat(approvals.get(0).get("tool").asString()).isEqualTo("sql_execute");
+    assertThat(approvals.get(0).get("endpoint").asString()).isEqualTo("default");
+    assertThat(approvals.get(0).get("connection").asString()).isEqualTo("shop-db");
+    assertThat(run(id).get("approvals").asInt()).isEqualTo(1);
+    assertThat(api.ok("/api/development/runs").valueStream().filter(x -> id.equals(x.get("id").asString()))
+        .findFirst().orElseThrow().get("approvals").asInt()).isEqualTo(1);
+    assertThat(api.ok("/api/development/summary").get("attention").asInt()).isEqualTo(1);
+
+    api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/stop", null);
+
+    // Stopped: the token no longer works and what it waited for is rejected.
+    TestCore.await(() -> initialize(url, token) == 401, "the run's token to be revoked");
+    assertThat(core.jdbc().queryForObject("select status from approval where id = ?", String.class, approval))
+        .isEqualTo("rejected");
+    assertThat(api.ok("/api/development/runs/" + id + "/approvals")).isEmpty();
+    assertThat(run(id).get("approvals").asInt()).isZero();
+    assertThat(api.ok("/api/development/summary").get("attention").asInt()).isZero();
+    assertThat(api.ok("/api/endpoints/default/tokens").valueStream().filter(t -> tokenId.equals(t.get("id")
+        .asString())).findFirst().orElseThrow().get("state").asString()).isEqualTo("revoked");
+    // The value went to the program alone: no answer, item or launch carries it.
+    assertThat(api.answers()).noneMatch(a -> a.body() != null && a.body().contains(token));
+    assertThat(core.jdbc().queryForList("select payload from development_run_item where run_id = ?", String.class,
+        id)).noneMatch(p -> p.contains(token));
+    assertThat(Files.readString(runDir(id).resolve("launches.jsonl"))).doesNotContain(token);
+  }
+
+  // ── Protected places and attachments ────────────────────────────────────────────────────────────────────────
+
+  @Test
+  void editModeAsksBeforeTheAgentChangesHowGitOrAnAgentWorksInItsWorktree() throws Exception {
+    JsonNode r = start("write .claude/settings.json {}", "edit", "").get("run");
+    String id = r.get("id").asString();
+
+    JsonNode ask = awaitItem(id, "permission", i -> "waiting".equals(i.at("/payload/state").asString()));
+    assertThat(ask.at("/payload/reason").asString()).contains(".claude/settings.json",
+        "which can run code or change how git, an editor or a coding agent works in this worktree");
+    api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/permissions/" + ask.get("itemId").asString(),
+        "{\"optionId\":\"deny\"}");
+
+    awaitRun(id, RunsApiIT::idle, "the turn to end");
+    JsonNode decided = items(id, "permission").getFirst();
+    assertThat(decided.at("/payload/state").asString()).isEqualTo("denied");
+    assertThat(decided.at("/payload/by").asString()).isEqualTo("person");
+    assertThat(Path.of(r.get("worktree").asString()).resolve(".claude/settings.json")).doesNotExist();
+  }
+
+  @Test
+  void aMessageCarriesTheFilesFoldersAndPicturesThePersonChose() throws Exception {
+    JsonNode r = start("say ready", "edit", "").get("run");
+    String id = r.get("id").asString();
+    Path worktree = Path.of(r.get("worktree").asString());
+    awaitRun(id, RunsApiIT::idle, "the first turn to end");
+    Path chosen = Files.createDirectories(base.resolve("chosen-" + id));
+    Path picture = Files.write(chosen.resolve("screen shot.png"), PNG);
+    Path notes = Files.writeString(chosen.resolve("notes.txt"), "Round half up.\n");
+    Path docs = Files.createDirectories(chosen.resolve("docs"));
+    Files.writeString(docs.resolve("spec.md"), "# Spec\n");
+    FileGrants grants = core.bean(FileGrants.class);
+    String messages = "/api/development/runs/" + id + "/messages";
+
+    // Refused before any choice is used: GateRook's own folder, a choice that expired, anything but [{token}].
+    String own = grants.grant(core.bean(GatewayPaths.class).home(), FileGrants.Purpose.AGENT_FOLDER);
+    assertThat(api.expect(422, HttpMethod.POST, messages, attach("say hi", own)).get("field").asString())
+        .isEqualTo("/attachments/0/token");
+    // Nor the person's home folder or a folder that holds it: the agent could read everything in it.
+    for (Path whole : List.of(userHome, base, Path.of("/"))) {
+      assertThat(api.expect(422, HttpMethod.POST, messages, attach("say hi", grants.grant(whole,
+          FileGrants.Purpose.AGENT_FOLDER))).get("detail").asString()).startsWith("Choose a folder inside your home "
+              + "folder, not your whole home folder or a folder that holds it");
+    }
+    api.expect(422, HttpMethod.POST, messages, attach("say hi", "fg_unknown"));
+    api.expect(422, HttpMethod.POST, messages, "{\"text\":\"say hi\",\"attachments\":[\"" + own + "\"]}");
+    api.expect(422, HttpMethod.POST, messages, "{\"text\":\"say hi\",\"attachments\":[{\"token\":\"" + own
+        + "\",\"path\":\"/etc\"}]}");
+    assertThat(api.expect(422, HttpMethod.POST, messages, attach("say hi", "fg_1", "fg_2", "fg_3", "fg_4", "fg_5",
+        "fg_6", "fg_7", "fg_8", "fg_9", "fg_10", "fg_11")).get("field").asString()).isEqualTo("/attachments");
+    // A file too large refuses the whole message: its other files aren't kept and its folder isn't attached.
+    Path large = Files.write(chosen.resolve("large.bin"), new byte[10 * 1024 * 1024 + 1]);
+    assertThat(api.expect(422, HttpMethod.POST, messages, attach("say hi", grants.grant(docs,
+        FileGrants.Purpose.AGENT_FOLDER), grants.grant(notes, FileGrants.Purpose.AGENT_FILE), grants.grant(large,
+        FileGrants.Purpose.AGENT_FILE))).get("title").asString()).isEqualTo("Attachment too large");
+    assertThat(items(id, "user")).hasSize(1);
+    Path copies = core.bean(GatewayPaths.class).home().toRealPath().resolve("agents").resolve("attachments")
+        .resolve(id);
+    try (Stream<Path> kept = Files.walk(copies)) {
+      assertThat(kept.filter(Files::isRegularFile)).isEmpty();
+    }
+    api.expect(200, HttpMethod.POST, messages, "{\"text\":\"read " + worktree.relativize(docs.resolve("spec.md"))
+        + "\"}");
+    JsonNode asked = awaitItem(id, "permission", i -> "waiting".equals(i.at("/payload/state").asString()));
+    api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/permissions/" + asked.get("itemId")
+        .asString(), "{\"optionId\":\"deny\"}");
+    awaitRun(id, RunsApiIT::idle, "the turn that read a folder nobody attached to end");
+
+    String file = grants.grant(notes, FileGrants.Purpose.AGENT_FILE);
+    String image = grants.grant(picture, FileGrants.Purpose.AGENT_FILE);
+    String folder = grants.grant(docs, FileGrants.Purpose.AGENT_FOLDER);
+    // Named from the worktree, where the agent works: the text is masked, and a temporary folder's name may look like
+    // a secret.
+    api.expect(200, HttpMethod.POST, messages, attach("read " + worktree.relativize(docs.resolve("spec.md"))
+        + "\nwrite " + worktree.relativize(docs.resolve("new.md")) + " x", file, image, folder));
+    awaitRun(id, RunsApiIT::idle, "the second turn to end");
+
+    JsonNode user = items(id, "user").getLast();
+    assertThat(user.at("/payload/attachments").valueStream().map(a -> a.get("kind").asString() + " "
+        + a.get("name").asString())).containsExactly("file notes.txt", "image screen shot.png", "folder docs");
+    // The agent got the copy of the file and the folder by path, the picture as a picture.
+    Path copy;
+    try (Stream<Path> all = Files.walk(copies)) {
+      copy = all.filter(p -> p.getFileName().toString().equals("notes.txt")).findFirst().orElseThrow();
+    }
+    assertThat(copy).hasContent("Round half up.");
+    JsonNode sent = lines(runDir(id).resolve("stdin.jsonl")).stream().filter(f -> "user".equals(f.path("type")
+        .asString())).toList().getLast().at("/message/content");
+    assertThat(sent.get(0).get("text").asString()).contains("Attached file: " + copy,
+        "Attached folder (read only): " + docs.toRealPath()).doesNotContain("screen shot.png");
+    assertThat(sent.get(1).at("/source/media_type").asString()).isEqualTo("image/png");
+    assertThat(Base64.getDecoder().decode(sent.get(1).at("/source/data").asString())).isEqualTo(PNG);
+    // Attached, the folder is read only: reading it needs nobody (before, the person was asked), a change is refused.
+    assertThat(items(id, "permission").stream().map(i -> i.at("/payload/state").asString() + " by "
+        + i.at("/payload/by").asString())).containsExactly("denied by person", "denied by mode");
+    assertThat(docs.resolve("new.md")).doesNotExist();
+    // A choice is used once.
+    api.expect(422, HttpMethod.POST, messages, attach("say again", file));
+  }
+
+  // ── How many runs at once, resume ───────────────────────────────────────────────────────────────────────────
+
+  @Test
+  void anAccountRunsAsManyAtOnceAsTheSettingSaysAtStartAndAtResume() throws Exception {
+    SettingStore settings = core.bean(SettingStore.class);
+    settings.put("development", JSON.readTree("{\"runsPerAccount\":1}"), null);
+    try {
+      String first = start("say one", "edit", "").at("/run/id").asString();
+      awaitRun(first, RunsApiIT::idle, "the first run's turn to end");
+      long worktrees = worktrees();
+
+      JsonNode p = preview();
+      assertThat(p.get("problems").toString()).contains("1 run of ", " is active, the most it runs at once. Stop one "
+          + "to start another.");
+      JsonNode refused = api.expect(409, HttpMethod.POST, "/api/development/runs", "{\"previewId\":\""
+          + p.get("previewId").asString() + "\"}");
+      assertThat(refused.get("title").asString()).isEqualTo("Too many runs");
+      assertThat(worktrees()).as("a refused start makes no worktree").isEqualTo(worktrees);
+
+      api.expect(200, HttpMethod.POST, "/api/development/runs/" + first + "/stop", null);
+      String second = start("say two", "edit", "").at("/run/id").asString();
+      awaitRun(second, RunsApiIT::idle, "the second run's turn to end");
+      assertThat(api.expect(409, HttpMethod.POST, "/api/development/runs/" + first + "/resume", null).toString())
+          .contains("Too many runs", "the most it runs at once");
+      assertThat(run(first).get("state").asString()).isEqualTo("stopped");
+
+      api.expect(200, HttpMethod.POST, "/api/development/runs/" + second + "/stop", null);
+      api.expect(200, HttpMethod.POST, "/api/development/runs/" + first + "/resume", null);
+      awaitRun(first, RunsApiIT::idle, "the resumed run to wait");
+    } finally {
+      settings.put("development", JSON.readTree("{}"), null);
+    }
+  }
+
+  @Test
+  void aStoppedRunResumesItsConversationWithNewTokensAndItsItemsInOrder() throws Exception {
+    String id = start("say first turn", "edit", ",\"endpoints\":[\"default\"]").at("/run/id").asString();
+    awaitRun(id, RunsApiIT::idle, "the first turn to end");
+    String url = mcpUrl(id, "default");
+    String before = token(id, "default");
+    api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/stop", null);
+    api.expect(409, HttpMethod.POST, "/api/development/runs/" + id + "/messages", "{\"text\":\"say hi\"}");
+
+    assertThat(api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/resume", null).get("state")
+        .asString()).isIn("starting", "idle");
+    awaitRun(id, RunsApiIT::idle, "the resumed run to wait for a message");
+    assertThat(run(id).get("endedAt").isNull()).isTrue();
+    api.expect(409, HttpMethod.POST, "/api/development/runs/" + id + "/resume", null);
+    String after = token(id, "default");
+    assertThat(after).isNotEqualTo(before);
+    assertThat(initialize(url, before)).isEqualTo(401);
+    assertThat(initialize(url, after)).isEqualTo(200);
+
+    api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/messages", "{\"text\":\"say second turn\"}");
+    awaitItem(id, "text", t -> t.at("/payload/text").asString().equals("second turn"));
+    awaitRun(id, RunsApiIT::idle, "the second turn to end");
+
+    // The program started again on the same conversation.
+    List<JsonNode> launches = lines(runDir(id).resolve("launches.jsonl"));
+    assertThat(launches).hasSize(2);
+    String session = arg(launches.get(0), "--session-id");
+    assertThat(session).isNotBlank();
+    assertThat(arg(launches.get(1), "--resume")).isEqualTo(session);
+    assertThat(arg(launches.get(1), "--session-id")).isNull();
+    // One conversation, in order: the first turn, the notice of the resume, the second turn.
+    List<JsonNode> all = items(id);
+    assertThat(all.stream().map(i -> i.get("position").asLong()).toList()).isSorted().doesNotHaveDuplicates();
+    assertThat(all.stream().map(i -> i.get("itemId").asString())).doesNotHaveDuplicates();
+    List<String> said = all.stream().filter(i -> Set.of("text", "notice").contains(i.get("kind").asString()))
+        .map(i -> i.at("/payload/text").asString()).filter(t -> t.equals("first turn") || t.equals("second turn")
+            || t.startsWith("The run was resumed")).toList();
+    assertThat(said).containsExactly("first turn", "The run was resumed: Claude Code continues its conversation.",
+        "second turn");
+  }
+
+  // ── Discard ─────────────────────────────────────────────────────────────────────────────────────────────────
+
+  @Test
+  void discardingTakesTheBranchNameAndDeletesTheWorktreeTheBranchAndThePrivateFolders() throws Exception {
+    JsonNode r = start("write gone.txt bye", "edit", ",\"endpoints\":[\"default\"]").get("run");
+    String id = r.get("id").asString();
+    String branch = r.get("branch").asString();
+    Path worktree = Path.of(r.get("worktree").asString());
+    awaitRun(id, RunsApiIT::idle, "the turn to end");
+    String url = mcpUrl(id, "default");
+    String token = token(id, "default");
+    String discard = "/api/development/runs/" + id + "/discard";
+
+    assertThat(api.expect(422, HttpMethod.POST, discard, "{\"confirm\":\"main\"}").get("field").asString())
+        .isEqualTo("/confirm");
+    api.expect(422, HttpMethod.POST, discard, "{}");
+    api.expect(422, HttpMethod.POST, discard, "{\"confirm\":\"" + branch + "\",\"force\":true}");
+    assertThat(worktree.resolve("gone.txt")).hasContent("bye");
+
+    JsonNode done = api.expect(200, HttpMethod.POST, discard, "{\"confirm\":\"" + branch + "\"}");
+
+    assertThat(done.get("state").asString()).isEqualTo("discarded");
+    assertThat(done.get("endedAt").isNull()).isFalse();
+    assertThat(worktree).doesNotExist();
+    assertThat(TestRepos.GIT.run(repo, "show-ref", "--verify", "--quiet", "refs/heads/" + branch).ok()).isFalse();
+    assertThat(TestRepos.GIT.run(repo, "worktree", "list").out()).doesNotContain(worktree.toString());
+    assertThat(runDir(id)).doesNotExist();
+    assertThat(initialize(url, token)).isEqualTo(401);
+    assertThat(TestRepos.head(repo)).isEqualTo(r.get("baseSha").asString());
+    // The conversation stays; nothing more happens to the run.
+    assertThat(items(id, "user")).hasSize(1);
+    api.expect(409, HttpMethod.POST, "/api/development/runs/" + id + "/resume", null);
+    api.expect(409, HttpMethod.GET, "/api/development/runs/" + id + "/diff", null);
+    api.expect(409, HttpMethod.GET, "/api/development/runs/" + id + "/handoff/plan", null);
+    api.expect(409, HttpMethod.POST, discard, "{\"confirm\":\"" + branch + "\"}");
+    api.expect(404, HttpMethod.GET, "/internal/development-runs/" + id + "/worktree", null);
+  }
+
+  @Test
+  void theDesktopAppGetsTheWorktreesRealFolderAndNothingThroughALink() throws Exception {
+    JsonNode r = start("say hi", "edit", "").get("run");
+    String id = r.get("id").asString();
+    Path worktree = Path.of(r.get("worktree").asString());
+    awaitRun(id, RunsApiIT::idle, "the turn to end");
+    String route = "/internal/development-runs/" + id + "/worktree";
+    assertThat(api.ok(route).get("path").asString()).isEqualTo(worktree.toRealPath().toString());
+
+    // .worktrees became a link to a folder elsewhere, as a branch that tracks one would make it.
+    Path folder = repo.resolve(".worktrees");
+    Path moved = Files.move(folder, base.resolve("worktrees-elsewhere"));
+    Files.createSymbolicLink(folder, moved);
+    try {
+      assertThat(api.expect(409, HttpMethod.GET, route, null).get("detail").asString())
+          .contains("no longer a folder in");
+    } finally {
+      Files.delete(folder);
+      Files.move(moved, folder);
+    }
+    assertThat(api.ok(route).get("path").asString()).isEqualTo(worktree.toString());
+  }
+
+  // ── Review and hand-off ─────────────────────────────────────────────────────────────────────────────────────
+
+  @Test
+  void aHandOffCommitsWhatThePersonReviewedPushesItOpensThePullRequestAndMovesTheIssue() throws Exception {
+    int comments = jira.to("POST", "/rest/api/2/issue/PAY-311/comment").size();
+    int transitions = jira.to("POST", "/rest/api/2/issue/PAY-311/transitions").size();
+    int worklogs = jira.to("POST", "/rest/api/2/issue/PAY-311/worklog").size();
+    String account = preview().get("accountName").asString();
+    JsonNode r = start("write fix.txt round half up\nsay Refunds now round half up.", "edit",
+        ",\"endpoints\":[\"default\"]").get("run");
+    String id = r.get("id").asString();
+    String branch = r.get("branch").asString();
+    Path worktree = Path.of(r.get("worktree").asString());
+    awaitRun(id, RunsApiIT::idle, "the turn to end");
+    String url = mcpUrl(id, "default");
+    String token = token(id, "default");
+    // A value that looks like a secret, as an agent might leave one.
+    Files.writeString(worktree.resolve("config.txt"), "token=" + LEAKED + "\n");
+    assertThat(plan(id).get("problems").toString()).contains("no remote named origin");
+
+    Path bare = origin("https://github.com/acme/shop.git");
+    TestRepos.git(repo, "config", "core.hooksPath", ".githooks");
+    // The agent wrote a hook where git takes the project's hooks from, and an editor task: neither may run here.
+    Path ran = base.resolve("agent-hook-ran.txt");
+    Path hook = Files.createDirectories(worktree.resolve(".githooks")).resolve("pre-push");
+    Files.writeString(hook, "#!/bin/sh\necho ran >> '" + ran + "'\n");
+    assertThat(hook.toFile().setExecutable(true)).isTrue();
+    Files.writeString(Files.createDirectories(worktree.resolve(".vscode")).resolve("tasks.json"), "{}\n");
+    try {
+      JsonNode diff = api.ok("/api/development/runs/" + id + "/diff");
+      assertThat(diff.get("files").valueStream().map(f -> f.get("path").asString() + " " + f.get("status")
+          .asString() + " " + f.get("protectedPlace").asBoolean())).containsExactlyInAnyOrder(
+              "config.txt added false", "fix.txt added false", ".githooks/pre-push added true",
+              ".vscode/tasks.json added true");
+      assertThat(diff.get("masked").asInt()).isEqualTo(1);
+      assertThat(diff.get("uncommitted").asBoolean()).isTrue();
+      assertThat(diff.get("diff").asString()).contains("+round half up");
+      assertThat(diff.toString()).doesNotContain(LEAKED);
+
+      JsonNode plan = plan(id);
+      assertThat(plan.get("problems")).isEmpty();
+      assertThat(plan.get("headSha").asString()).isEqualTo(r.get("baseSha").asString());
+      assertThat(plan.get("treeSha").asString()).isEqualTo(diff.get("treeSha").asString());
+      assertThat(plan.get("branch").asString()).isEqualTo(branch);
+      assertThat(plan.get("baseBranch").asString()).isEqualTo("main");
+      assertThat(plan.get("repository").asString()).isEqualTo("github.com/acme/shop");
+      assertThat(plan.get("pullRequestVia").asString()).isEqualTo("cli");
+      assertThat(plan.get("commitMessage").asString()).isEqualTo("PAY-311: Refunds round the wrong way");
+      assertThat(plan.get("summary").asString()).isEqualTo("Refunds now round half up.");
+      // The connection's settings are the plan's defaults: comment, move to In Review, no work log.
+      assertThat(plan.get("moves").valueStream().map(m -> m.get("id").asString() + " " + m.get("label").asString()
+          + " " + m.get("preferred").asBoolean() + " " + (m.get("status").isNull() ? "-" : m.get("status").asString())))
+          .containsExactly("leave Leave it in its current status false -", "21 Move to In Progress false In Progress",
+              "31 Move to In Review true In Review");
+      assertThat(plan.get("comment").asBoolean()).isTrue();
+      assertThat(plan.get("worklog").asBoolean()).isFalse();
+      assertThat(plan.get("pullRequestBody").asString()).isEqualTo("Refunds now round half up.");
+      assertThat(transitionsSince(transitions)).as("the start moved nothing").isEmpty();
+      assertThat(plan.get("secrets").asInt()).isEqualTo(1);
+      assertThat(plan.get("files").valueStream().filter(f -> f.get("protectedPlace").asBoolean())
+          .map(f -> f.get("path").asString())).containsExactlyInAnyOrder(".githooks/pre-push", ".vscode/tasks.json");
+      assertThat(plan.get("warnings").toString()).contains("1 value in the changes looks like secrets",
+          "The hooks in .githooks don't run at hand-off: the agent could have changed them.",
+          "These changes touch protected places: ", "check them in the diff before you hand off.");
+      assertThat(plan.toString()).doesNotContain(LEAKED, JIRA_TOKEN);
+
+      // Anything that changed since the review is refused with nothing done; the same tree again is the review.
+      String handoff = "/api/development/runs/" + id + "/handoff";
+      Files.writeString(worktree.resolve("late.txt"), "late\n");
+      assertThat(api.expect(409, HttpMethod.POST, handoff, handOff(plan, "PAY-311: Round half up", "")).get("title")
+          .asString()).isEqualTo("Changed since the review");
+      Files.delete(worktree.resolve("late.txt"));
+      assertThat(api.expect(422, HttpMethod.POST, handoff, handOff(plan, "PAY-311: Round half up",
+          ",\"moveId\":\"99\"")).get("field").asString()).isEqualTo("/moveId");
+      api.expect(422, HttpMethod.POST, handoff, handOff(plan, " ", ""));
+      api.expect(422, HttpMethod.POST, handoff, handOff(plan, "PAY-311: Round half up", ",\"pullRequest\":\"yes\""));
+      api.expect(422, HttpMethod.POST, handoff, handOff(plan, "PAY-311: Round half up", ",\"remote\":\"evil\""));
+      assertThat(TestRepos.GIT.run(bare, "rev-parse", "--verify", "--quiet", "refs/heads/" + branch).ok()).isFalse();
+      assertThat(run(id).get("state").asString()).isEqualTo("idle");
+
+      api.expect(422, HttpMethod.POST, handoff, handOff(plan, "PAY-311: Round half up", ",\"worklog\":\"yes\""));
+      api.expect(422, HttpMethod.POST, handoff, handOff(plan, "PAY-311: Round half up", ",\"pullRequestBody\":"
+          + JSON.writeValueAsString("x".repeat(65_001))));
+      assertThat(jira.to("POST", "/rest/api/2/issue/PAY-311/worklog")).hasSize(worklogs);
+
+      JsonNode done = api.expect(200, HttpMethod.POST, handoff, handOff(plan, "PAY-311: Round refunds half up\n\n"
+          + "Refunds of 0.005 now round up.\nKey: " + LEAKED, ",\"comment\":\"Fixed on the branch.\",\"moveId\":"
+          + "\"31\",\"worklog\":true"));
+
+      JsonNode h = done.get("handoff");
+      String commit = h.get("commitSha").asString();
+      assertThat(done.get("masked").asInt()).isEqualTo(1);
+      assertThat(done.at("/run/state").asString()).isEqualTo("handed-off");
+      assertThat(done.at("/run/prUrl").asString()).isEqualTo("https://github.com/acme/shop/pull/42");
+      assertThat(done.at("/run/endedAt").isNull()).isFalse();
+      assertThat(done.at("/run/handoff/commitSha").asString()).isEqualTo(commit);
+      assertThat(h.get("branch").asString()).isEqualTo(branch);
+      assertThat(h.get("via").asString()).isEqualTo("cli");
+      assertThat(h.get("pullRequestUrl").asString()).isEqualTo("https://github.com/acme/shop/pull/42");
+      assertThat(h.get("compareUrl").isNull()).isTrue();
+      assertThat(h.get("commented").asBoolean()).isTrue();
+      assertThat(h.get("moved").asString()).isEqualTo("Move to In Review");
+      assertThat(h.get("loggedSeconds").asLong()).isGreaterThanOrEqualTo(60);
+      assertThat(h.get("warnings")).isEmpty();
+      assertThat(initialize(url, token)).as("the run's tokens end with the hand-off").isEqualTo(401);
+      // The branch is on origin at the commit, made with the person's identity and message, masked.
+      assertThat(TestRepos.git(bare, "rev-parse", "refs/heads/" + branch)).isEqualTo(commit);
+      String made = TestRepos.GIT.run(bare, "log", "-1", "--format=%an <%ae>%n%P%n%B", commit).out();
+      assertThat(made).startsWith("Ada Lovelace <ada@example.test>\n" + r.get("baseSha").asString()
+          + "\nPAY-311: Round refunds half up\n\nRefunds of 0.005 now round up.\nKey: ").doesNotContain(LEAKED);
+      assertThat(TestRepos.git(bare, "show", commit + ":fix.txt")).isEqualTo("round half up");
+      assertThat(ran).as("the hook the agent wrote never ran").doesNotExist();
+      // gh opened the pull request of the run's branch; its description came from a private file that is gone.
+      assertThat(Files.readAllLines(base.resolve("bin/gh-args.txt"))).startsWith("pr", "create",
+          "--repo=github.com/acme/shop", "--head=" + branch, "--base=main", "--title=PAY-311: Round refunds half up")
+          .doesNotContain("--draft");
+      // The description is the plan's: the agent's summary; a Jira issue has no "Fixes" line.
+      assertThat(Files.readString(base.resolve("bin/gh-body.txt"))).isEqualTo("Refunds now round half up.");
+      try (Stream<Path> left = Files.list(runDir(id))) {
+        assertThat(left.map(p -> p.getFileName().toString())).doesNotContain("pull-request.md",
+            "commit-message.txt");
+      }
+      // Jira: one comment that says where it came from with the summary marked unverified, the move, the work.
+      List<RecordedRequest> said = jira.to("POST", "/rest/api/2/issue/PAY-311/comment");
+      assertThat(said.subList(comments, said.size())).extracting(q -> JSON.readTree(q.getBody().utf8()).get("body")
+          .asString()).containsExactly("From GateRook: Claude Code with the account " + account + " worked on "
+              + "PAY-311 on the branch " + branch + ".\nPull request: https://github.com/acme/shop/pull/42\n\n"
+              + "Claude Code's summary, unverified:\nFixed on the branch.");
+      assertThat(transitionsSince(transitions)).containsExactly("{\"transition\":{\"id\":\"31\"}}");
+      List<RecordedRequest> logged = jira.to("POST", "/rest/api/2/issue/PAY-311/worklog");
+      assertThat(logged).hasSize(worklogs + 1);
+      JsonNode work = JSON.readTree(logged.getLast().getBody().utf8());
+      assertThat(work.get("timeSpentSeconds").asLong()).isEqualTo(h.get("loggedSeconds").asLong());
+      assertThat(work.get("comment").asString()).isEqualTo("Claude Code's run in GateRook on the branch " + branch
+          + ".");
+      assertThat(api.answers()).noneMatch(a -> a.body() != null && a.body().contains(JIRA_TOKEN));
+
+      // The desktop app opens the worktree; there is no compare page. The renderer gets neither.
+      assertThat(api.ok("/internal/development-runs/" + id + "/worktree").get("path").asString())
+          .isEqualTo(worktree.toString());
+      api.expect(404, HttpMethod.GET, "/internal/development-runs/" + id + "/compare-url", null);
+      api.expect(404, HttpMethod.GET, "/internal/development-runs/dr_000000000000/worktree", null);
+      assertThat(api.sendUnsigned(HttpMethod.GET, "/internal/development-runs/" + id + "/worktree", null).status())
+          .isEqualTo(401);
+      // Handed off: the agent stopped; the plan now names the pull request.
+      api.expect(409, HttpMethod.POST, "/api/development/runs/" + id + "/messages", "{\"text\":\"say hi\"}");
+      JsonNode again = plan(id);
+      assertThat(again.get("pullRequestVia").asString()).isEqualTo("open");
+      assertThat(again.get("pullRequestUrl").asString()).isEqualTo("https://github.com/acme/shop/pull/42");
+      assertThat(again.get("uncommitted").asBoolean()).isFalse();
+      assertThat(again.get("commitsAhead").asInt()).isEqualTo(1);
+      assertThat(again.get("problems").toString()).contains("Nothing to hand off: the worktree has no changes since "
+          + "the last hand-off.");
+    } finally {
+      noOrigin();
+      TestRepos.git(repo, "config", "core.hooksPath", hooks.toString());
+    }
+  }
+
+  @Test
+  void aGitHubHandOffFallsBackToTheComparePageClosesTheIssueAndEndsWithTheConnection() throws Exception {
+    String gitHub = api.expect(201, HttpMethod.POST, "/api/development/connections", "{\"kind\":\"github\",\"name\":"
+        + "\"work-github\",\"baseUrl\":\"" + github.address() + "\",\"fields\":{\"token\":\"" + GITHUB_TOKEN + "\"}}")
+        .get("id").asString();
+    api.expect(200, HttpMethod.PUT, "/api/development/connections/" + gitHub + "/scopes", "{\"scope\":\"acme/shop\","
+        + "\"folderToken\":\"" + core.bean(FileGrants.class).grant(repo, FileGrants.Purpose.PROJECT_FOLDER)
+        + "\",\"baseBranch\":\"main\"}");
+    github.json("GET", "/api/v3/repos/acme/shop/issues/12", 200, "{\"number\":12,\"title\":\"Refunds round the "
+        + "wrong way\",\"state\":\"open\",\"body\":\"Round half up.\",\"html_url\":\"https://x.test/12\","
+        + "\"repository_url\":\"" + github.address() + "/api/v3/repos/acme/shop\",\"updated_at\":"
+        + "\"2026-12-02T10:00:00Z\"}");
+    github.json("POST", "/api/v3/repos/acme/shop/pulls", 403, "{\"message\":\"Resource not accessible by "
+        + "integration\"}");
+    github.json("POST", "/api/v3/repos/acme/shop/issues/12/comments", 201, "{\"id\":1}");
+    github.json("PATCH", "/api/v3/repos/acme/shop/issues/12", 200, "{\"number\":12,\"state\":\"closed\"}");
+    // GitHub: no statuses and no work log; the pull request says it fixes the issue.
+    String settings = "/api/development/connections/" + gitHub + "/settings";
+    JsonNode set = api.ok(settings);
+    assertThat(set.get("offers").toString()).isEqualTo("{\"statuses\":false,\"worklog\":false,\"fixes\":true}");
+    assertThat(set.get("parts").valueStream().map(s -> s.get("id").asString() + "=" + s.get("on").asBoolean()))
+        .containsExactly("comments=true", "labels=true", "linked=false");
+    assertThat(set.get("fixes").asBoolean()).isTrue();
+    assertThat(set.get("handOffStatus").isNull()).isTrue();
+    assertThat(set.get("statuses")).isEmpty();
+    assertThat(api.expect(422, HttpMethod.PUT, settings, "{\"startStatus\":\"In Progress\"}").get("detail")
+        .asString()).isEqualTo("GitHub issues have no status to move.");
+    api.expect(422, HttpMethod.PUT, settings, "{\"worklog\":true}");
+    JsonNode p = api.expect(200, HttpMethod.POST, "/api/development/runs/preview", "{\"connection\":\"" + gitHub
+        + "\",\"key\":\"acme/shop#12\",\"agent\":\"claude-code\"}");
+    assertThat(p.get("problems")).isEmpty();
+    assertThat(p.get("message").asString()).isEqualTo("You are working on GitHub issue acme/shop#12: Refunds round "
+        + "the wrong way.\nRound half up.\nWork in the repository acme/shop on the branch " + p.get("branch")
+        .asString() + ". Run the tests before you finish, then summarize what you changed and why.");
+    String account = p.get("accountName").asString();
+    JsonNode r = api.expect(201, HttpMethod.POST, "/api/development/runs", "{\"previewId\":\""
+        + p.get("previewId").asString() + "\",\"message\":\"write half.txt up\\nsay Done.\"}").get("run");
+    String id = r.get("id").asString();
+    String branch = r.get("branch").asString();
+    awaitRun(id, RunsApiIT::idle, "the turn to end");
+
+    // The project's origin is on the connection's own host.
+    String host = URI.create(github.address()).getHost();
+    Path bare = origin("https://" + host + "/acme/shop.git");
+    Path fails = Files.writeString(base.resolve("bin/gh-fails"), "");
+    try {
+      JsonNode plan = plan(id);
+      assertThat(plan.get("problems")).isEmpty();
+      assertThat(plan.get("repository").asString()).isEqualTo(host + "/acme/shop");
+      assertThat(plan.get("pullRequestVia").asString()).isEqualTo("connection");
+      assertThat(plan.get("moves").valueStream().map(m -> m.get("id").asString() + "=" + m.get("preferred")
+          .asBoolean())).containsExactly("leave=true", "close=false");
+      assertThat(plan.get("comment").asBoolean()).isTrue();
+      assertThat(plan.get("worklog").isNull()).as("GitHub logs no work").isTrue();
+      assertThat(plan.get("pullRequestBody").asString()).isEqualTo("Done.\n\nFixes #12");
+      String handoff = "/api/development/runs/" + id + "/handoff";
+      assertThat(api.expect(422, HttpMethod.POST, handoff, handOff(plan, "acme/shop#12: Round half up",
+          ",\"worklog\":true")).get("field").asString()).isEqualTo("/worklog");
+      assertThat(github.to("POST", "/api/v3/repos/acme/shop/pulls")).as("a refusal does nothing").isEmpty();
+
+      // The person's own description, masked; the comment says where it came from.
+      JsonNode done = api.expect(200, HttpMethod.POST, handoff, handOff(plan, "acme/shop#12: Round half up",
+          ",\"draft\":true,\"comment\":\"Ready for review.\",\"moveId\":\"close\",\"pullRequestBody\":\"Halves "
+              + "round up. Key: " + LEAKED + "\\n\\nFixes #12\",\"worklog\":false"));
+      assertThat(done.get("masked").asInt()).isEqualTo(1);
+
+      // The connection was refused, then gh: the compare page is left for the desktop app to open.
+      JsonNode h = done.get("handoff");
+      String compare = "https://" + host + "/acme/shop/compare/main..." + branch + "?expand=1";
+      assertThat(h.get("via").asString()).isEqualTo("page");
+      assertThat(h.get("compareUrl").asString()).isEqualTo(compare);
+      assertThat(h.get("pullRequestUrl").isNull()).isTrue();
+      assertThat(done.at("/run/prUrl").isNull()).isTrue();
+      assertThat(h.get("warnings").toString()).contains("work-github could not open the pull request",
+          "The GitHub CLI could not open the pull request", "gh auth login");
+      JsonNode pull = JSON.readTree(github.to("POST", "/api/v3/repos/acme/shop/pulls").getFirst().getBody().utf8());
+      assertThat(pull.get("title").asString()).isEqualTo("acme/shop#12: Round half up");
+      assertThat(pull.get("head").asString()).isEqualTo(branch);
+      assertThat(pull.get("base").asString()).isEqualTo("main");
+      assertThat(pull.get("body").asString()).startsWith("Halves round up. Key: ").endsWith("\n\nFixes #12")
+          .doesNotContain(LEAKED);
+      assertThat(Files.readString(base.resolve("bin/gh-body.txt"))).isEqualTo(pull.get("body").asString());
+      assertThat(pull.get("draft").asBoolean()).isTrue();
+      assertThat(Files.readAllLines(base.resolve("bin/gh-args.txt"))).contains("--repo=" + host + "/acme/shop",
+          "--draft");
+      // gh works with the person's own sign-in: no tracker token reaches it.
+      assertThat(Files.readString(base.resolve("bin/gh-env.txt"))).doesNotContain(GITHUB_TOKEN, JIRA_TOKEN);
+      assertThat(TestRepos.git(bare, "rev-parse", "refs/heads/" + branch)).isEqualTo(h.get("commitSha").asString());
+      // One comment (there is no pull request to name) and the issue closed; no work logged.
+      assertThat(github.to("POST", "/api/v3/repos/acme/shop/issues/12/comments")).extracting(q -> JSON.readTree(
+          q.getBody().utf8()).get("body").asString()).containsExactly("From GateRook: Claude Code with the account "
+              + account + " worked on acme/shop#12 on the branch " + branch + ".\n\nClaude Code's summary, "
+              + "unverified:\nReady for review.");
+      assertThat(h.get("loggedSeconds").isNull()).isTrue();
+      assertThat(github.to("PATCH", "/api/v3/repos/acme/shop/issues/12").getFirst().getBody().utf8())
+          .contains("\"state\":\"closed\"");
+      assertThat(h.get("moved").asString()).isEqualTo("Close as completed");
+      assertThat(api.ok("/internal/development-runs/" + id + "/compare-url").get("url").asString())
+          .isEqualTo(compare);
+      assertThat(api.answers()).noneMatch(a -> a.body() != null && a.body().contains(GITHUB_TOKEN));
+
+      // Disconnected: the run keeps its worktree and branch, and hands nothing off any more.
+      api.expect(204, HttpMethod.DELETE, "/api/development/connections/" + gitHub, "{\"reason\":\"done\"}");
+      JsonNode after = plan(id);
+      assertThat(after.get("problems").toString()).contains("was disconnected", "push them yourself, or discard "
+          + "the run");
+      assertThat(after.get("moves")).isEmpty();
+      assertThat(api.expect(409, HttpMethod.POST, "/api/development/runs/" + id + "/handoff", handOff(after,
+          "acme/shop#12: Again", "")).get("title").asString()).isEqualTo("Hand-off unavailable");
+      assertThat(api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/discard", "{\"confirm\":\""
+          + branch + "\"}").get("state").asString()).isEqualTo("discarded");
+      assertThat(TestRepos.git(bare, "rev-parse", "refs/heads/" + branch)).as("what was pushed stays")
+          .isEqualTo(h.get("commitSha").asString());
+    } finally {
+      Files.deleteIfExists(fails);
+      noOrigin();
+    }
+  }
+}

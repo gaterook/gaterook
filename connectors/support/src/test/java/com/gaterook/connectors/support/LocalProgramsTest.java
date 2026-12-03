@@ -75,4 +75,16 @@ class LocalProgramsTest {
     Path plugin = dir.resolve("sdk/bin/gaterook-test-plugin");
     assertThat(LocalPrograms.pathFor(plugin)).startsWith(plugin.getParent() + File.pathSeparator);
   }
+
+  @Test
+  void refreshForgetsTheCachedLoginShellPathSoANewlyInstalledProgramIsFound() {
+    LocalPrograms.loginShellDirs();
+    assertThat(LocalPrograms.cached()).isTrue();
+
+    LocalPrograms.refresh();
+
+    assertThat(LocalPrograms.cached()).isFalse();
+    LocalPrograms.loginShellDirs();
+    assertThat(LocalPrograms.cached()).isTrue();
+  }
 }

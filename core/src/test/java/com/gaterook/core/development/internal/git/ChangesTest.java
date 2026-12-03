@@ -1,0 +1,219 @@
+package com.gaterook.core.development.internal.git;
+
+import static com.gaterook.core.development.internal.git.TestRepos.commit;
+import static com.gaterook.core.development.internal.git.TestRepos.git;
+import static com.gaterook.core.development.internal.git.TestRepos.init;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.api.io.TempDir;
+
+/** The review of a worktree, and the commit and push of a hand-off, in real repositories. */
+@DisabledOnOs(OS.WINDOWS)
+class ChangesTest {
+
+  @TempDir
+  Path dir;
+
+  private static final String SECRET = "ghp_" + "Zq81LmN0pR4sT7uV2wX5yA9bC3dE6fG1hJ4k";
+
+  private final Changes changes = new Changes(TestRepos.GIT);
+  private Path worktree;
+  private Path scratch;
+  private String base;
+
+  @BeforeEach
+  void repo() throws Exception {
+    Path project = init(dir.resolve("shop")).toRealPath();
+    commit(project, "app.js", "one\ntwo\n", "app");
+    commit(project, "old.txt", "a\nb\nc\nd\ne\n", "old");
+    for (String[] c : new String[][] {{"user.name", "Test"}, {"user.email", "test@example.test"},
+        {"commit.gpgsign", "false"}}) {
+      git(project, "config", c[0], c[1]);
+    }
+    Worktrees.Created made = new Worktrees(TestRepos.GIT).create(project, "main", "pay-311");
+    worktree = made.worktree();
+    base = made.baseSha();
+    scratch = Files.createDirectories(dir.resolve("run"));
+  }
+
+  @Test
+  void aReviewListsTheChangesAsACommitWouldWithoutStagingAnything() throws Exception {
+    Files.writeString(worktree.resolve("app.js"), "one\n2\nthree\n");
+    Files.writeString(worktree.resolve("new.md"), "new notes\n");
+    Files.write(worktree.resolve("logo.bin"), new byte[] {0, 1, 2, 0, 3});
+    Files.move(worktree.resolve("old.txt"), worktree.resolve("renamed.txt"));
+    Files.delete(worktree.resolve("README.md"));
+    String status = git(worktree, "status", "--porcelain");
+
+    Changes.Review r = changes.review(worktree, base, scratch);
+
+    assertThat(r.headSha()).isEqualTo(base);
+    assertThat(r.uncommitted()).isTrue();
+    assertThat(r.files()).extracting(Changes.File::path, Changes.File::status).containsExactlyInAnyOrder(
+        org.assertj.core.groups.Tuple.tuple("app.js", "modified"), org.assertj.core.groups.Tuple.tuple("new.md",
+            "added"), org.assertj.core.groups.Tuple.tuple("logo.bin", "added"),
+        org.assertj.core.groups.Tuple.tuple("renamed.txt", "renamed"), org.assertj.core.groups.Tuple.tuple(
+            "README.md", "deleted"));
+    Changes.File app = r.files().stream().filter(f -> f.path().equals("app.js")).findFirst().orElseThrow();
+    assertThat(app.insertions()).isEqualTo(2);
+    assertThat(app.deletions()).isEqualTo(1);
+    assertThat(r.files().stream().filter(f -> f.path().equals("renamed.txt")).findFirst().orElseThrow().from())
+        .isEqualTo("old.txt");
+    assertThat(r.files().stream().filter(f -> f.path().equals("logo.bin")).findFirst().orElseThrow().binary())
+        .isTrue();
+    assertThat(r.diff()).contains("+three").contains("+new notes");
+    assertThat(r.commitsAhead()).isZero();
+    // Nothing was staged, and the review left no index copy behind.
+    assertThat(git(worktree, "status", "--porcelain")).isEqualTo(status);
+    assertThat(scratch).isEmptyDirectory();
+    // Nothing changed: the tree is the last commit's.
+    git(worktree, "checkout", "-q", "--", ".");
+    git(worktree, "clean", "-qfd");
+    assertThat(changes.review(worktree, base, scratch).uncommitted()).isFalse();
+  }
+
+  @Test
+  void aReviewOfMoreChangedFilesThanGitsOutputHoldsSaysSoInsteadOfListingSome() throws Exception {
+    for (int i = 0; i < 20; i++) {
+      Files.writeString(worktree.resolve("generated-bundle-with-a-long-name-" + i + ".js"), "x\n");
+    }
+    Changes capped = new Changes(TestRepos.GIT.withMaxOutput(300));
+
+    assertThatThrownBy(() -> capped.review(worktree, base, scratch)).isInstanceOf(GitRunner.GitException.class)
+        .hasMessageContaining("Too many changed files to review").hasMessageContaining(".gitignore");
+    assertThat(changes.review(worktree, base, scratch).files()).hasSize(20);
+  }
+
+  @Test
+  void aHandOffPushesOnlyTheReviewedTreeAsOneCommitOnItsParent() throws Exception {
+    Path remote = origin();
+    // The agent commits a secret and removes it again in a later commit: neither commit leaves this computer.
+    Files.writeString(worktree.resolve("config.txt"), "token=" + SECRET + "\n");
+    git(worktree, "add", "-A");
+    git(worktree, "commit", "-q", "-m", "wip");
+    String secretBlob = git(worktree, "rev-parse", "HEAD:config.txt");
+    Files.delete(worktree.resolve("config.txt"));
+    Files.writeString(worktree.resolve("app.js"), "fixed\n");
+    git(worktree, "add", "-A");
+    git(worktree, "commit", "-q", "-m", "clean up");
+    Files.writeString(worktree.resolve("notes.md"), "not committed by the agent\n");
+    Changes.Review r = changes.review(worktree, base, scratch);
+    Path message = Files.writeString(scratch.resolve("message"), Changes.message("PAY-311: Round refunds half up  "
+        + "\n\n\n\nDetails.\n\n"));
+
+    String sha = changes.handOff(worktree, "gaterook/pay-311", r.treeSha(), base, r.headSha(), message);
+
+    assertThat(git(worktree, "rev-parse", sha + "^{tree}")).isEqualTo(r.treeSha());
+    assertThat(git(worktree, "rev-parse", sha + "^@")).as("the run's base is its only parent").isEqualTo(base);
+    assertThat(TestRepos.GIT.run(worktree, "log", "-1", "--format=%B", sha).out())
+        .isEqualTo("PAY-311: Round refunds half up\n\nDetails.\n\n");
+    assertThat(changes.sha(worktree, "HEAD")).isEqualTo(sha);
+    assertThat(git(worktree, "status", "--porcelain")).as("the index follows the new commit").isEmpty();
+    assertThat(git(remote, "rev-parse", "refs/heads/gaterook/pay-311")).isEqualTo(sha);
+    assertThat(git(worktree, "rev-parse", "--abbrev-ref", "gaterook/pay-311@{upstream}"))
+        .isEqualTo("origin/gaterook/pay-311");
+    assertThat(TestRepos.GIT.run(remote, "rev-list", "--objects", "--all").out()).doesNotContain(secretBlob);
+    assertThat(TestRepos.GIT.run(remote, "cat-file", "-e", secretBlob).ok()).isFalse();
+    assertThat(changes.review(worktree, base, scratch).commitsAhead()).isEqualTo(1);
+
+    // Resumed, the agent changes more: the next hand-off builds on the last one and pushes a fast-forward.
+    Files.writeString(worktree.resolve("app.js"), "fixed twice\n");
+    Changes.Review again = changes.review(worktree, base, scratch);
+    String next = changes.handOff(worktree, "gaterook/pay-311", again.treeSha(), sha, again.headSha(), message);
+
+    assertThat(git(worktree, "rev-parse", next + "^@")).isEqualTo(sha);
+    assertThat(git(remote, "rev-parse", "refs/heads/gaterook/pay-311")).isEqualTo(next);
+  }
+
+  @Test
+  void aHandOffIsRefusedWhenTheBranchMovedSinceTheReview() throws Exception {
+    Path remote = origin();
+    Files.writeString(worktree.resolve("app.js"), "fixed\n");
+    Changes.Review r = changes.review(worktree, base, scratch);
+    Path message = Files.writeString(scratch.resolve("message"), "PAY-311: Fix\n");
+    // The agent commits after the person reviewed.
+    Files.writeString(worktree.resolve("late.txt"), "late\n");
+    git(worktree, "add", "-A");
+    git(worktree, "commit", "-q", "-m", "late");
+    String moved = changes.sha(worktree, "HEAD");
+
+    assertThatThrownBy(() -> changes.handOff(worktree, "gaterook/pay-311", r.treeSha(), base, r.headSha(), message))
+        .isInstanceOf(Changes.Stale.class);
+    assertThat(changes.sha(worktree, "HEAD")).isEqualTo(moved);
+    assertThat(TestRepos.GIT.run(remote, "rev-parse", "--verify", "--quiet", "refs/heads/gaterook/pay-311").ok())
+        .isFalse();
+  }
+
+  @Test
+  void hooksTheAgentCouldHaveChangedNeverRunWhileTheRepositorysOwnDo() throws Exception {
+    origin();
+    Path marks = dir.resolve("marks.txt");
+    for (String h : List.of("pre-commit", "commit-msg", "post-commit", "pre-push", "reference-transaction",
+        "post-index-change")) {
+      hook(worktree.resolve(".husky"), h, "husky " + h, marks);
+    }
+    Path common = Path.of(git(worktree, "rev-parse", "--path-format=absolute", "--git-common-dir"));
+    hook(common.resolve("hooks"), "pre-push", "own pre-push", marks);
+    git(worktree, "config", "core.hooksPath", ".husky");
+    Files.writeString(worktree.resolve("app.js"), "fixed\n");
+    Path message = Files.writeString(scratch.resolve("message"), "PAY-311: Fix\n");
+
+    Changes.Review r = changes.review(worktree, base, scratch);
+    assertThat(r.hooks()).isEqualTo(worktree.resolve(".husky"));
+    String sha = changes.handOff(worktree, "gaterook/pay-311", r.treeSha(), base, r.headSha(), message);
+
+    assertThat(Files.readAllLines(marks)).as("the worktree's hooks never ran, not even in the review")
+        .containsExactly("own pre-push");
+
+    // Hooks from outside the worktree are the person's own: git runs them as it always does.
+    Files.delete(marks);
+    Path mine = dir.resolve("my-hooks");
+    hook(mine, "pre-push", "my pre-push", marks);
+    git(worktree, "config", "core.hooksPath", mine.toString());
+    Files.writeString(worktree.resolve("app.js"), "fixed twice\n");
+    Changes.Review again = changes.review(worktree, base, scratch);
+    assertThat(again.hooks()).isNull();
+    changes.handOff(worktree, "gaterook/pay-311", again.treeSha(), sha, again.headSha(), message);
+    assertThat(Files.readAllLines(marks)).containsExactly("my pre-push");
+  }
+
+  @Test
+  void hooksInsideTheWorktreeAreNamedAndAFailedPushSaysWhy() throws Exception {
+    assertThat(changes.review(worktree, base, scratch).hooks()).isNull();
+    git(worktree, "config", "core.hooksPath", ".husky/_");
+    assertThat(changes.review(worktree, base, scratch).hooks()).isEqualTo(worktree.resolve(".husky/_"));
+    git(worktree, "config", "core.hooksPath", dir.resolve("hooks").toString());
+    assertThat(changes.review(worktree, base, scratch).hooks()).isNull();
+    git(worktree, "config", "--unset", "core.hooksPath");
+
+    Files.writeString(worktree.resolve("app.js"), "fixed\n");
+    Changes.Review r = changes.review(worktree, base, scratch);
+    Path message = Files.writeString(scratch.resolve("message"), "PAY-311: Fix\n");
+    assertThatThrownBy(() -> changes.handOff(worktree, "gaterook/pay-311", r.treeSha(), base, r.headSha(), message))
+        .isInstanceOf(GitRunner.GitException.class).hasMessageContaining("could not push");
+    assertThatThrownBy(() -> changes.handOff(worktree, "--force", r.treeSha(), base, r.headSha(), message))
+        .hasMessageContaining("not a branch name");
+  }
+
+  private Path origin() throws Exception {
+    Path remote = Files.createDirectories(dir.resolve("remote.git"));
+    git(remote, "init", "-q", "--bare");
+    git(worktree, "remote", "add", "origin", remote.toString());
+    return remote;
+  }
+
+  /** A hook that adds {@code mark} to {@code marks} when git runs it. */
+  private static void hook(Path folder, String name, String mark, Path marks) throws Exception {
+    Files.createDirectories(folder);
+    Path hook = Files.writeString(folder.resolve(name), "#!/bin/sh\necho '" + mark + "' >> '" + marks + "'\n");
+    assertThat(hook.toFile().setExecutable(true)).isTrue();
+  }
+}

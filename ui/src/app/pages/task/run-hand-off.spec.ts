@@ -1,0 +1,300 @@
+import { Component, signal } from '@angular/core';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { ApiError } from '../../core/api/api-error';
+import {
+  DevelopmentApi,
+  HandOffDone,
+  HandOffPlan,
+  HandedOff,
+  Run,
+} from '../../core/api/development.api';
+import { DesktopBridge } from '../../core/desktop/desktop-bridge';
+import { AriaDisabledGuard } from '../../kit/aria-disabled';
+import { provideKitIcons } from '../../kit/icons';
+import { ToastService } from '../../kit/toast.service';
+import { GwRunHandOff } from './run-hand-off';
+import { PLAN, run } from './task.fixtures';
+
+@Component({
+  imports: [GwRunHandOff],
+  template: `<form
+    gwRunHandOff
+    [run]="run()"
+    [plan]="plan()"
+    agent="Claude Code"
+    (handedOff)="result = $event"
+    (stale)="stale = stale + 1"
+  ></form>`,
+})
+class Host {
+  readonly run = signal<Run>(run({ state: 'idle' }));
+  readonly plan = signal<HandOffPlan>(PLAN);
+  result: HandedOff | null = null;
+  stale = 0;
+}
+
+const GITHUB_RUN = run({
+  state: 'idle',
+  connectionId: 'tc_2',
+  trackerKind: 'github',
+  key: 'acme/web#412',
+  branch: 'gaterook/web-412',
+});
+const GITHUB_PLAN: HandOffPlan = {
+  ...PLAN,
+  branch: 'gaterook/web-412',
+  repository: 'acme/web',
+  pullRequestVia: 'connection',
+  moves: [
+    {
+      id: 'leave',
+      label: 'Leave open (the pull request closes it)',
+      preferred: true,
+      status: null,
+    },
+    { id: 'close', label: 'Close as completed', preferred: false, status: null },
+  ],
+  worklog: null,
+  pullRequestBody: 'Shows order times in the shop’s time zone.\n\nFixes #412',
+};
+
+const done = (more: Partial<HandOffDone> = {}, masked = 0): HandedOff => ({
+  run: run({ state: 'handed-off' }),
+  handoff: {
+    commitSha: 'c0ffee',
+    branch: 'gaterook/pay-311',
+    pullRequestUrl: null,
+    compareUrl: null,
+    via: 'cli',
+    commented: false,
+    moved: null,
+    warnings: [],
+    at: '2026-10-22T12:40:00Z',
+    loggedSeconds: null,
+    ...more,
+  },
+  masked,
+});
+
+let api: { handOff: ReturnType<typeof vi.fn> };
+let openCompareUrl: ReturnType<typeof vi.fn>;
+
+beforeEach(() => {
+  api = { handOff: vi.fn().mockResolvedValue(done()) };
+  openCompareUrl = vi.fn().mockResolvedValue(undefined);
+  TestBed.configureTestingModule({
+    providers: [
+      provideKitIcons(),
+      { provide: DevelopmentApi, useValue: api },
+      { provide: DesktopBridge, useValue: { openCompareUrl } },
+    ],
+  });
+  TestBed.inject(AriaDisabledGuard).install();
+});
+afterEach(() => (document.body.innerHTML = ''));
+
+async function render(plan: HandOffPlan = PLAN, r?: Run) {
+  const fixture: ComponentFixture<Host> = TestBed.createComponent(Host);
+  fixture.componentInstance.plan.set(plan);
+  if (r) fixture.componentInstance.run.set(r);
+  document.body.appendChild(fixture.nativeElement);
+  const settle = async () => {
+    for (let i = 0; i < 3; i++) {
+      await fixture.whenStable();
+      await new Promise((res) => setTimeout(res));
+    }
+  };
+  await settle();
+  const el = fixture.nativeElement as HTMLElement;
+  const squash = (s: string | null | undefined) => s?.replace(/\s+/g, ' ').trim() ?? '';
+  const submit = async () => {
+    el.querySelector<HTMLButtonElement>('button[type="submit"]')!.click();
+    await settle();
+  };
+  const toggle = (sel: string, on: boolean) => {
+    const box = el.querySelector<HTMLInputElement>(sel)!;
+    box.checked = on;
+    box.dispatchEvent(new Event('change'));
+  };
+  const toasts = () => TestBed.inject(ToastService).toasts();
+  return { el, squash, submit, settle, toggle, toasts, host: fixture.componentInstance };
+}
+
+describe('Hand off', () => {
+  it('says exactly what GateRook does, and does it with the plan’s head and tree', async () => {
+    api.handOff.mockResolvedValue(
+      done({
+        pullRequestUrl: 'https://github.com/acme/payments-api/pull/215',
+        commented: true,
+        moved: 'Move to In Review',
+        loggedSeconds: 1320,
+      }),
+    );
+    const { el, squash, submit, toggle, toasts, host } = await render();
+    expect(squash(el.querySelector('.gw-card__description')!.textContent)).toBe(
+      'Exactly what GateRook does when you hand off PAY-311. The agent does none of it.',
+    );
+    expect(
+      Array.from(el.querySelectorAll('.gw-checkbox__label')).map((l) => squash(l.textContent)),
+    ).toEqual([
+      'Commit and push gaterook/pay-311 to origin',
+      'Open a pull request into main on acme/payments-api',
+      'As a draft',
+      'Comment on PAY-311 with the summary and the link to the pull request',
+      'Move PAY-311 to',
+      "Log the run's time as work on PAY-311",
+    ]);
+    // Leaving the issue as it is is the unchecked box; the preferred move is selected.
+    const to = el.querySelector<HTMLSelectElement>('#tk-ho-status-to')!;
+    expect(Array.from(to.options).map((o) => o.textContent)).toEqual(['In Review', 'Done']);
+    expect(to.value).toBe('31');
+    // A Jira issue's pull request gets the plan's description.
+    expect(el.querySelector('#tk-gh-pr')).toBeNull();
+
+    toggle('#tk-ho-worklog', true);
+    await submit();
+    expect(api.handOff).toHaveBeenCalledWith('run_1', {
+      headSha: 'def456',
+      treeSha: 'fed654',
+      commitMessage: 'PAY-311: Retry failed refund webhooks',
+      pullRequest: true,
+      draft: false,
+      comment: 'Refund webhooks are retried 3 times.',
+      moveId: '31',
+      worklog: true,
+    });
+    expect(host.result?.handoff.commitSha).toBe('c0ffee');
+    expect(toasts().at(-1)).toMatchObject({
+      tone: 'success',
+      title: 'PAY-311 handed off',
+      body: 'Pushed gaterook/pay-311, opened pull request #215, commented on PAY-311, moved it to In Review and logged 22 min of work.',
+    });
+    expect(toasts().at(-1)!.actions ?? []).toEqual([]);
+  });
+
+  it('offers the compare page when GateRook can’t open the pull request, and leaves the issue as it is when asked', async () => {
+    api.handOff.mockResolvedValue(
+      done({
+        via: 'page',
+        compareUrl: 'https://github.com/acme/payments-api/compare/main...gaterook/pay-311',
+      }),
+    );
+    const { el, squash, submit, toggle, toasts } = await render({ ...PLAN, pullRequestVia: 'page' });
+    // A draft is chosen on the compare page, and the comment has no pull request to link yet.
+    expect(el.querySelector('#tk-ho-draft')).toBeNull();
+    expect(squash(el.querySelector('label:has(#tk-ho-comment)')!.textContent)).toBe(
+      'Comment on PAY-311 with the summary',
+    );
+    toggle('#tk-ho-status', false);
+    toggle('#tk-ho-comment', false);
+    await submit();
+    const body = api.handOff.mock.calls[0][1];
+    expect(body).not.toHaveProperty('moveId');
+    expect(body).not.toHaveProperty('comment');
+    expect(body).toMatchObject({ pullRequest: true, draft: false, worklog: false });
+    const toast = toasts().at(-1)!;
+    expect(toast.body).toBe('Pushed gaterook/pay-311.');
+    expect(toast.actions![0].label).toBe('Open the compare page');
+    // Straight from the click: the desktop opens it only for the focused window.
+    toast.actions![0].onClick!();
+    expect(openCompareUrl).toHaveBeenCalledWith('run_1');
+  });
+
+  it('links the pull request that is open already in the comment, and opens none', async () => {
+    const { el, squash, submit } = await render({
+      ...PLAN,
+      pullRequestVia: 'open',
+      pullRequestUrl: 'https://github.com/acme/payments-api/pull/215',
+    });
+    expect(el.querySelector('#tk-ho-pr')).toBeNull();
+    expect(squash(el.querySelector('label:has(#tk-ho-comment)')!.textContent)).toBe(
+      'Comment on PAY-311 with the summary and the link to the pull request',
+    );
+    await submit();
+    expect(api.handOff.mock.calls[0][1]).toMatchObject({
+      pullRequest: false,
+      comment: 'Refund webhooks are retried 3 times.',
+    });
+  });
+
+  it('sends a GitHub pull request’s description as edited, says what was masked and what wasn’t done', async () => {
+    api.handOff.mockResolvedValue(
+      done(
+        {
+          branch: 'gaterook/web-412',
+          via: 'connection',
+          pullRequestUrl: 'https://github.com/acme/web/pull/7',
+          warnings: ['GateRook could not comment on acme/web#412: GitHub answered 403.'],
+        },
+        2,
+      ),
+    );
+    const { el, squash, submit, settle, toasts } = await render(GITHUB_PLAN, GITHUB_RUN);
+    const description = el.querySelector<HTMLTextAreaElement>('#tk-gh-pr')!;
+    expect(description.value).toBe(GITHUB_PLAN.pullRequestBody);
+    expect(squash(el.querySelector('#tk-gh-pr-hint')!.textContent)).toBe(
+      "Markdown, from Claude Code's summary. Fixes #412 closes the issue when the pull request is merged into main.",
+    );
+    // GitHub's issue closes with the pull request, and GitHub logs no work.
+    expect(el.querySelector('#tk-ho-status')).toBeNull();
+    expect(el.querySelector('#tk-ho-worklog')).toBeNull();
+
+    description.value = 'Times in the shop’s zone.\n\nFixes #412';
+    description.dispatchEvent(new Event('input'));
+    await settle();
+    await submit();
+    const body = api.handOff.mock.calls[0][1];
+    expect(body.pullRequestBody).toBe('Times in the shop’s zone.\n\nFixes #412');
+    expect(body).not.toHaveProperty('moveId');
+    expect(body).not.toHaveProperty('worklog');
+    const [success, warning] = toasts().slice(-2);
+    expect(success.body).toBe(
+      'Pushed gaterook/web-412 and opened pull request #7 that fixes #412. GateRook masked 2 values that looked like a card number, password or key.',
+    );
+    expect(warning).toMatchObject({
+      tone: 'warning',
+      title: 'acme/web#412: not everything was done',
+      body: 'GateRook could not comment on acme/web#412: GitHub answered 403.',
+    });
+  });
+
+  it('won’t hand off without a commit message', async () => {
+    const { el, submit, settle } = await render();
+    const message = el.querySelector<HTMLInputElement>('#tk-commit')!;
+    message.value = '  ';
+    message.dispatchEvent(new Event('input'));
+    await settle();
+    expect(el.querySelector('button[type="submit"]')!.getAttribute('aria-disabled')).toBe('true');
+    await submit();
+    expect(api.handOff).not.toHaveBeenCalled();
+  });
+
+  it('won’t hand off while the plan has problems, and says them', async () => {
+    const { el, squash, submit } = await render({
+      ...PLAN,
+      problems: ['The worktree has a merge in progress. Finish or abort it first.'],
+    });
+    expect(squash(el.querySelector('#tk-ho-problems')!.textContent)).toBe(
+      "PAY-311 can't be handed off yet The worktree has a merge in progress. Finish or abort it first.",
+    );
+    const button = el.querySelector('button[type="submit"]')!;
+    expect(button.getAttribute('aria-disabled')).toBe('true');
+    expect(button.getAttribute('aria-describedby')).toBe('tk-ho-problems');
+    await submit();
+    expect(api.handOff).not.toHaveBeenCalled();
+  });
+
+  it('asks the page for a new plan when the worktree changed since', async () => {
+    api.handOff.mockRejectedValueOnce(
+      new ApiError('conflict', 409, {
+        title: 'The worktree changed',
+        detail: 'Review the changes again before you hand off.',
+      }),
+    );
+    const { submit, host, toasts } = await render();
+    await submit();
+    expect(host.stale).toBe(1);
+    expect(host.result).toBeNull();
+    expect(toasts().at(-1)).toMatchObject({ tone: 'danger', title: 'The worktree changed' });
+  });
+});

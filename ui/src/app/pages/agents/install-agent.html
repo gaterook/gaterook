@@ -1,0 +1,128 @@
+<dialog class="gw-dialog gw-dialog--md" [class.gw-dialog--warning]="step() === 'confirm' || step() === 'running'" gwDialog gwDialogStatic #dlg="gwDialog" id="ag-install" aria-labelledby="ag-install-t" aria-describedby="ag-install-d" (cancel)="onCancel($event)" (closed)="onClosed()">
+  <header class="gw-dialog__header">
+    <span class="gw-icon-tile" [class.gw-icon-tile--success]="step() === 'done'" [class.gw-icon-tile--danger]="step() === 'failed'"><svg [lucideIcon]="tile()" class="gw-icon"></svg></span>
+    <h2 class="gw-dialog__title" id="ag-install-t">{{ title() }}</h2>
+    <p class="gw-dialog__description" id="ag-install-d">{{ about() }}</p>
+    @if (step() !== 'running') {
+      <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close" type="button" aria-label="Close" gwDialogClose><svg lucideIcon="x" class="gw-icon"></svg></button>
+    }
+  </header>
+  <div class="gw-dialog__body gw-stack">
+    @switch (step()) {
+      @case ('confirm') {
+        @if (error(); as e) {
+          <div class="gw-alert gw-alert--danger" role="alert">
+            <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
+            <div class="gw-alert__content">
+              <p class="gw-alert__title">{{ e.title }}</p>
+              <p class="gw-alert__body">{{ e.detail }}</p>
+              <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" (click)="review()">Try again</button></div>
+            </div>
+          </div>
+        } @else if (plan(); as p) {
+          <!-- The maker's command as published. A script runs from GateRook's own copy, never the address again; a
+               package manager's plan shows the command that runs. -->
+          <gw-code-block wrap language="sh" lang="Shell" [filename]="maker() + '\'s install command'" copyLabel="install command" regionLabel="Install command" [text]="p.vendorCommand" />
+          @if (!p.script) {
+            <gw-code-block wrap language="sh" lang="Shell" filename="The command GateRook runs" copyLabel="command GateRook runs" regionLabel="Command GateRook runs" [text]="p.command" />
+          }
+          <dl class="gw-kv gw-kv--dense">
+            @if (from(); as f) {
+              <div class="gw-kv__row"><dt class="gw-kv__key">Script from</dt><dd class="gw-kv__value"><span class="gw-mono">{{ f.first }}</span>@if (f.last) {, which redirects to <span class="gw-mono">{{ f.last }}</span>}@if (f.size) { · {{ f.size }}}, downloaded at {{ plannedAt() }}</dd></div>
+            }
+            @if (p.script && p.sha256) {
+              <div class="gw-kv__row"><dt class="gw-kv__key">SHA-256</dt><dd class="gw-kv__value"><span class="gw-mono">{{ p.sha256 }}</span><div class="gw-text-caption gw-fg-muted">Of the copy GateRook downloaded. It runs that copy, never the address again.</div></dd></div>
+            }
+            <div class="gw-kv__row"><dt class="gw-kv__key">Program goes to</dt><dd class="gw-kv__value"><span class="gw-mono">{{ p.installsTo }}</span></dd></div>
+            <div class="gw-kv__row"><dt class="gw-kv__key">Runs as</dt><dd class="gw-kv__value">@if (p.elevation) {You, <span class="gw-mono">{{ p.osUser }}</span>. It may ask for administrator rights} @else {You, <span class="gw-mono">{{ p.osUser }}</span>, without administrator rights}</dd></div>
+            <div class="gw-kv__row"><dt class="gw-kv__key">Then</dt><dd class="gw-kv__value">{{ p.explanation }}</dd></div>
+          </dl>
+          <p class="gw-text-small gw-fg-secondary" id="ag-install-trust">An installer can change anything your account can. {{ update() ? 'Update' : 'Install' }} only if you trust {{ maker() }}{{ p.script ? ' and this address' : '' }}.</p>
+          @if (p.accepts) {
+            <p class="gw-text-small gw-fg-secondary" id="ag-install-accepts">{{ update() ? 'Updating' : 'Installing' }} accepts {{ p.accepts }} for you.</p>
+          }
+        } @else {
+          <p class="gw-status gw-status--checking" role="status"><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span><span class="gw-status__label">Downloading the installer to show it…</span></p>
+        }
+      }
+      @case ('running') {
+        <div class="gw-stack gw-stack--sm">
+          <p class="gw-text-small" id="ag-install-now">{{ maker() }}'s installer is running…</p>
+          <div class="gw-progress gw-progress--indeterminate" role="progressbar" aria-labelledby="ag-install-now"><div class="gw-progress__bar"></div></div>
+        </div>
+      }
+      @case ('done') {
+        <dl class="gw-kv gw-kv--dense">
+          <div class="gw-kv__row"><dt class="gw-kv__key">Version</dt><dd class="gw-kv__value">{{ found()?.version }}, checked by GateRook@if (update() && agent()?.version) { (was {{ agent()?.version }})}</dd></div>
+          @if (found()?.programDisplay; as path) {
+            <div class="gw-kv__row"><dt class="gw-kv__key">Program</dt><dd class="gw-kv__value"><span class="gw-mono">{{ path }}</span></dd></div>
+          }
+          @if (took()) {
+            <div class="gw-kv__row"><dt class="gw-kv__key">Took</dt><dd class="gw-kv__value">{{ took() }}</dd></div>
+          }
+        </dl>
+        <div><button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" gwToggle [(expanded)]="showOutput" aria-controls="ag-install-output"><svg lucideIcon="square-terminal" class="gw-icon gw-icon--sm"></svg> Show the output <svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg></button></div>
+      }
+      @case ('failed') {
+        @if (failure(); as f) {
+          <div class="gw-alert gw-alert--danger">
+            <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
+            <div class="gw-alert__content">
+              <p class="gw-alert__title">{{ f.title }}</p>
+              <p class="gw-alert__body">{{ f.body }}</p>
+            </div>
+          </div>
+        }
+      }
+    }
+
+    <!-- The installer's output, as the core masked it: running and failed show it, done behind Show the output. -->
+    @if (step() !== 'confirm') {
+      <div class="gw-code-block gw-code-block--scroll" id="ag-install-output" [hidden]="step() === 'done' && !showOutput()">
+        <div class="gw-code-block__header">
+          <span class="gw-code-block__lang">Output</span>
+          @if (script(); as s) {
+            <span class="gw-code-block__filename">{{ s }}</span>
+          }
+        </div>
+        <div class="gw-code-block__body" #log tabindex="0" role="log" aria-label="Output of the installer">
+          <pre class="gw-code-block__pre"><code id="ag-install-log">{{ output() }}</code></pre>
+        </div>
+      </div>
+    }
+
+    @if (step() === 'done' && next(); as n) {
+      <div class="gw-alert gw-alert--info gw-alert--compact">
+        <svg lucideIcon="log-in" class="gw-icon gw-alert__icon"></svg>
+        <div class="gw-alert__content"><p class="gw-alert__body" id="ag-install-next">{{ n.text }}</p></div>
+      </div>
+    }
+  </div>
+  @switch (step()) {
+    @case ('confirm') {
+      <footer class="gw-dialog__footer">
+        <button class="gw-btn" type="button" gwDialogClose autofocus data-ag-focus>Cancel</button>
+        <button class="gw-btn gw-btn--primary" type="button" [attr.aria-disabled]="plan() && !busy() ? null : 'true'" [attr.aria-busy]="busy() ? 'true' : null" (click)="run()">@if (busy()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>} @else {<svg [lucideIcon]="update() ? 'circle-arrow-up' : 'download'" class="gw-icon"></svg>} {{ update() ? 'Update' : 'Install' }} {{ name() }}</button>
+      </footer>
+    }
+    @case ('running') {
+      <footer class="gw-dialog__footer">
+        <button class="gw-btn" type="button" data-ag-focus (click)="stopInstaller()">Stop the installer</button>
+      </footer>
+    }
+    @case ('done') {
+      <footer class="gw-dialog__footer">
+        <button class="gw-btn" type="button" gwDialogClose data-ag-focus>Close</button>
+        @if (next()?.add) {
+          <button class="gw-btn gw-btn--primary" type="button" (click)="addAnAccount()"><svg lucideIcon="user-plus" class="gw-icon"></svg> Add an account</button>
+        }
+      </footer>
+    }
+    @case ('failed') {
+      <footer class="gw-dialog__footer">
+        <button class="gw-btn" type="button" gwDialogClose data-ag-focus>Close</button>
+        <button class="gw-btn gw-btn--primary" type="button" (click)="review()"><svg lucideIcon="rotate-ccw" class="gw-icon"></svg> Try again</button>
+      </footer>
+    }
+  }
+</dialog>

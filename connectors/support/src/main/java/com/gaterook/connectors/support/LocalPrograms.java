@@ -21,9 +21,10 @@ import java.util.function.Supplier;
  * found where a terminal would find them. A desktop app doesn't inherit the shell's {@code PATH}: after the core's own
  * {@code PATH} and the folders installers use, the login shell is asked once for its {@code PATH}
  * ({@code $SHELL -ilc 'printf %s "$PATH"'}, a minimal environment, 5 s at most, its last line only, as an rc file may
- * print a banner first), and the answer is kept for the life of the process. Nothing runs while the program is found
- * before that. A Google Cloud SDK unpacked outside the usual folders is found only there: its installer adds its
- * {@code bin}, where {@code gke-gcloud-auth-plugin} lives, to the shell's {@code PATH}.
+ * print a banner first), and the answer is kept until {@link #refresh()} (an installer ran) or the end of the process.
+ * Nothing runs while the program is found before that. A Google Cloud SDK unpacked outside the usual folders is found
+ * only there: its installer adds its {@code bin}, where {@code gke-gcloud-auth-plugin} lives, to the shell's
+ * {@code PATH}.
  */
 public final class LocalPrograms {
 
@@ -84,6 +85,18 @@ public final class LocalPrograms {
       }
     }
     return dirs;
+  }
+
+  /** Forgets the login shell's {@code PATH}: the next lookup asks again, as after an installer changed it. */
+  public static void refresh() {
+    synchronized (LocalPrograms.class) {
+      loginShellDirs = null;
+    }
+  }
+
+  /** Whether the login shell's folders are kept (tests). */
+  static boolean cached() {
+    return loginShellDirs != null;
   }
 
   /**

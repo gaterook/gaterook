@@ -1,0 +1,164 @@
+<dialog class="gw-dialog gw-dialog--md" gwDialog gwDialogStatic #dlg="gwDialog" id="tr-connect" aria-labelledby="tr-connect-t" aria-describedby="tr-connect-d" (closed)="onClosed()">
+  <form method="dialog" novalidate (submit)="submit($event)">
+    <header class="gw-dialog__header">
+      <span class="gw-icon-tile gw-icon-tile--brand"><svg lucideIcon="plug-zap" class="gw-icon"></svg></span>
+      <h2 class="gw-dialog__title" id="tr-connect-t">Connect a tracker</h2>
+      <p class="gw-dialog__description" id="tr-connect-d">Tasks lists its issues. GateRook keeps your sign-in or token encrypted on this computer and never gives it to an agent.</p>
+      <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close" type="button" aria-label="Close" gwDialogClose><svg lucideIcon="x" class="gw-icon"></svg></button>
+    </header>
+    @if (shown() && step() === 'form') {
+      <div class="gw-dialog__body gw-stack">
+        <fieldset class="gw-field">
+          <legend class="gw-field__label">Tracker</legend>
+          <div class="gw-grid gw-grid--2">
+            @for (k of choices; track k.id) {
+              <label class="gw-choice-card gw-choice-card--compact">
+                <input class="gw-choice-card__input" type="radio" name="tr-kind" [value]="k.id" [checked]="kind() === k.id" (change)="choose(k.id)"
+                  [attr.autofocus]="!focusField() && kind() === k.id ? '' : null" [attr.aria-labelledby]="'tr-k-' + k.id + '-t'" [attr.aria-describedby]="'tr-k-' + k.id + '-d'">
+                <span class="gw-choice-card__icon"><svg [lucideIcon]="k.icon" class="gw-icon"></svg></span>
+                <span class="gw-choice-card__title" [id]="'tr-k-' + k.id + '-t'">{{ k.title }}</span>
+                <span class="gw-choice-card__description" [id]="'tr-k-' + k.id + '-d'">{{ k.description }}</span>
+              </label>
+            }
+          </div>
+        </fieldset>
+
+        <div class="gw-stack" [attr.data-tr-kind]="kind()">
+          @if (signIn(); as way) {
+            <div class="gw-stack gw-stack--sm">
+              <div><button class="gw-btn" [class.gw-btn--primary]="!tokenForm()" type="button" id="tr-signin" (click)="begin()" [attr.aria-disabled]="starting() ? 'true' : null"
+                [attr.aria-describedby]="signInError() ? 'tr-signin-error tr-signin-hint' : 'tr-signin-hint'" [attr.aria-busy]="starting() ? 'true' : null"
+                [attr.autofocus]="focusField() && !tokenForm() ? '' : null"><svg lucideIcon="log-in" class="gw-icon"></svg> {{ way.button }}</button></div>
+              <p class="gw-field__hint" id="tr-signin-hint">{{ way.hint }}</p>
+              @if (signInError(); as err) {
+                <div class="gw-alert gw-alert--danger" id="tr-signin-error" role="alert">
+                  <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
+                  <div class="gw-alert__content">
+                    @if (err.title) {<p class="gw-alert__title">{{ err.title }}</p>}
+                    <p class="gw-alert__body">{{ err.detail }}</p>
+                  </div>
+                </div>
+              }
+            </div>
+            <div><button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" id="tr-use-token" [attr.aria-expanded]="tokenForm()" aria-controls="tr-token-form" (click)="toggleToken()"><svg lucideIcon="key-round" class="gw-icon gw-icon--sm"></svg> {{ way.useToken }} <svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg></button></div>
+          }
+          <div class="gw-stack" id="tr-token-form" [hidden]="!tokenForm()">
+            @for (f of questions(); track kind() + f.id; let first = $first) {
+              <div class="gw-field">
+                <label class="gw-field__label" [for]="'tr-f-' + f.id">{{ f.label }}</label>
+                @if (f.secret) {
+                  <div class="gw-secret" data-state="empty">
+                    <div class="gw-input-group">
+                      <input class="gw-input" [id]="'tr-f-' + f.id" type="password" autocomplete="new-password" [value]="values()[f.id] ?? ''"
+                        (input)="set(f.id, $any($event.target).value)" [attr.aria-invalid]="invalid(f.id) ? 'true' : null"
+                        [attr.aria-describedby]="describedBy(f)" [attr.autofocus]="focusField() && tokenForm() && first ? '' : null">
+                      <button class="gw-input-group__addon" type="button" aria-label="Show the token while you type it" [attr.aria-controls]="'tr-f-' + f.id" gwReveal><svg lucideIcon="eye" class="gw-icon"></svg><svg lucideIcon="eye-off" class="gw-icon"></svg></button>
+                    </div>
+                  </div>
+                } @else {
+                  <input class="gw-input" [class.gw-input--mono]="f.mono" [id]="'tr-f-' + f.id" [type]="f.type" [attr.placeholder]="f.placeholder"
+                    spellcheck="false" autocapitalize="off" autocomplete="off" [value]="values()[f.id] ?? ''" (input)="set(f.id, $any($event.target).value)"
+                    [attr.aria-invalid]="invalid(f.id) ? 'true' : null" [attr.aria-describedby]="describedBy(f)"
+                    [attr.autofocus]="focusField() && tokenForm() && first ? '' : null">
+                }
+                @if (f.link; as link) {
+                  <p class="gw-field__hint" [id]="'tr-f-' + f.id + '-hint'">{{ link.before }}<a class="gw-link" [href]="link.url" (click)="openPage($event, link.url)">{{ link.text }}<span class="gw-sr-only"> (opens in your browser)</span></a>{{ link.after }}</p>
+                } @else if (f.hint) {
+                  <p class="gw-field__hint" [id]="'tr-f-' + f.id + '-hint'">{{ f.hint }}</p>
+                }
+              </div>
+            }
+            @if (kind() === 'github') {
+              <div class="gw-card gw-card--muted">
+                <div class="gw-card__body gw-stack gw-stack--sm">
+                  <p class="gw-text-small gw-text-ui" id="tr-gh-perms-t">Repository permissions it needs</p>
+                  <dl class="gw-kv gw-kv--dense" aria-labelledby="tr-gh-perms-t">
+                    <div class="gw-kv__row"><dt class="gw-kv__key">Issues</dt><dd class="gw-kv__value">Read and write</dd></div>
+                    <div class="gw-kv__row"><dt class="gw-kv__key">Pull requests</dt><dd class="gw-kv__value">Read and write</dd></div>
+                    <div class="gw-kv__row"><dt class="gw-kv__key">Metadata</dt><dd class="gw-kv__value">Read, which GitHub adds by itself</dd></div>
+                  </dl>
+                  <p class="gw-text-caption gw-fg-muted">Nothing else: no access to code contents, secrets or settings.</p>
+                </div>
+              </div>
+            }
+            @if (error(); as err) {
+              <div class="gw-alert gw-alert--danger" id="tr-connect-error" role="alert">
+                <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
+                <div class="gw-alert__content">
+                  <p class="gw-alert__title">{{ err.title }}</p>
+                  <p class="gw-alert__body">{{ err.detail }}</p>
+                </div>
+              </div>
+            }
+          </div>
+        </div>
+      </div>
+    } @else if (shown() && step() === 'browser') {
+      <!-- The sign-in is open in the browser: GateRook goes on by itself; the browser comes back to the core's own page. -->
+      <div class="gw-dialog__body gw-stack">
+        <p class="gw-status gw-status--checking" role="status"><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span><span class="gw-status__label">Finish signing in in your browser…</span></p>
+        <p class="gw-text-small gw-fg-secondary">{{ signIn()?.browser }}</p>
+        <p class="gw-text-small gw-fg-secondary">Not in your browser? <button class="gw-btn gw-btn--link gw-btn--sm" type="button" id="tr-reopen" (click)="reopen()">Open the sign-in again</button></p>
+        @if (signInError(); as err) {
+          <div class="gw-alert gw-alert--danger" id="tr-signin-error" role="alert">
+            <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
+            <div class="gw-alert__content"><p class="gw-alert__body">{{ err.detail }}</p></div>
+          </div>
+        }
+      </div>
+    } @else if (shown() && step() === 'site') {
+      <!-- The Atlassian account has several Jira sites: the one already connected can't be chosen again. -->
+      <div class="gw-dialog__body gw-stack">
+        <div class="gw-alert gw-alert--success gw-alert--compact">
+          <svg lucideIcon="circle-check" class="gw-icon gw-alert__icon"></svg>
+          <div class="gw-alert__content"><p class="gw-alert__body">Signed in with Atlassian@if (flow()?.accountName; as who) { as {{ who }}}.</p></div>
+        </div>
+        <fieldset class="gw-field" aria-describedby="tr-sites-hint">
+          <legend class="gw-field__label">Choose a site</legend>
+          <div class="gw-stack gw-stack--sm">
+            @for (s of sites(); track s.cloudId; let i = $index) {
+              <label class="gw-radio">
+                <input class="gw-radio__input" type="radio" name="tr-site" [id]="'tr-site-' + i" [value]="s.cloudId" [checked]="site() === s.cloudId" (change)="site.set(s.cloudId)"
+                  [attr.aria-disabled]="s.taken ? 'true' : null" [attr.aria-describedby]="'tr-site-' + i + '-h'">
+                <span class="gw-radio__control" aria-hidden="true"></span>
+                <span class="gw-radio__label gw-mono">{{ s.host }}</span>
+                <span class="gw-radio__hint" [id]="'tr-site-' + i + '-h'">{{ s.name }}@if (s.taken) { · already connected}</span>
+              </label>
+            }
+          </div>
+          <p class="gw-field__hint" id="tr-sites-hint">{{ sitesHint() }}</p>
+        </fieldset>
+        @if (signInError(); as err) {
+          <div class="gw-alert gw-alert--danger" id="tr-signin-error" role="alert">
+            <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
+            <div class="gw-alert__content">
+              @if (err.title) {<p class="gw-alert__title">{{ err.title }}</p>}
+              <p class="gw-alert__body">{{ err.detail }}</p>
+            </div>
+          </div>
+        }
+      </div>
+    }
+    <footer class="gw-dialog__footer">
+      @switch (step()) {
+        @case ('form') {
+          <button class="gw-btn" type="button" gwDialogClose>Cancel</button>
+          <!-- A hidden Check and connect is disabled too, so Enter can't submit a form that isn't shown. -->
+          <button class="gw-btn gw-btn--primary" type="submit" id="tr-connect-check" [hidden]="!tokenForm()" [disabled]="!tokenForm()"
+            [attr.aria-disabled]="ready() && !busy() ? null : 'true'" [attr.aria-busy]="busy() ? 'true' : null">
+            @if (busy()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>} @else {<svg lucideIcon="plug-zap" class="gw-icon"></svg>} Check and connect
+          </button>
+        }
+        @case ('browser') {
+          <button class="gw-btn" type="button" id="tr-back" (click)="back()">Cancel</button>
+        }
+        @case ('site') {
+          <button class="gw-btn" type="button" id="tr-back" (click)="back()">Cancel</button>
+          <button class="gw-btn gw-btn--primary" type="submit" id="tr-site-connect" [attr.aria-disabled]="siteHost() && !busy() ? null : 'true'" [attr.aria-busy]="busy() ? 'true' : null">
+            @if (busy()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>} @else {<svg lucideIcon="plug-zap" class="gw-icon"></svg>} {{ siteHost() ? 'Connect ' + siteHost() : 'Connect' }}
+          </button>
+        }
+      }
+    </footer>
+  </form>
+</dialog>

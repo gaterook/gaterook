@@ -1,0 +1,178 @@
+import {
+  ChangeDetectionStrategy,
+  ChangeDetectorRef,
+  Component,
+  computed,
+  inject,
+  input,
+  linkedSignal,
+  output,
+  signal,
+} from '@angular/core';
+import { RouterLink } from '@angular/router';
+import {
+  DevelopmentApi,
+  Run,
+  RunMode,
+  RunPreview,
+  RunPreviewImage,
+} from '../../core/api/development.api';
+import { TimeService } from '../../core/time/time.service';
+import { GwClientMark } from '../../kit/elements/shared/client-mark';
+import { GwIcon } from '../../kit/icons';
+import { ToastService } from '../../kit/toast.service';
+import { problem } from '../tasks/trackers.data';
+import { EFFORTS, MODES, StartChoice, modelLabel, modelsOf, trackerName } from './task.data';
+
+/** Where a run's worktree goes: `.worktrees` in the folder, named as the branch without GateRook's prefix. */
+export function worktreeOf(folder: string, branch: string): string {
+  const sep = folder.includes('\\') && !folder.includes('/') ? '\\' : '/';
+  return `${folder.replace(/[\\/]+$/, '')}${sep}.worktrees${sep}${branch.slice(branch.lastIndexOf('/') + 1)}`;
+}
+
+const PICTURES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+
+/** A picture of the issue as a `data:` address, only for the formats trackers send and plain base64; else null. */
+export function pictureSrc(image: Pick<RunPreviewImage, 'mimeType' | 'data'>): string | null {
+  return PICTURES.has(image.mimeType) && /^[A-Za-z0-9+/]+={0,2}$/.test(image.data)
+    ? `data:${image.mimeType};base64,${image.data}`
+    : null;
+}
+
+/**
+ * The start review of an issue (kit task.html, `#tk-start`): the agent and account, where it works, the model, effort
+ * and mode, the endpoints it may use and its first message, exactly as the core previewed them. Choosing another
+ * account asks the core for a new preview; the message the person edited stays as they wrote it.
+ */
+@Component({
+  selector: 'form[gwRunStart]',
+  imports: [RouterLink, GwIcon, GwClientMark],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  host: {
+    class: 'gw-card',
+    id: 'tk-start',
+    method: 'dialog',
+    'aria-labelledby': 'tk-start-t',
+    '(submit)': 'submit($event)',
+  },
+  templateUrl: './run-start.html',
+})
+export class GwRunStart {
+  private readonly api = inject(DevelopmentApi);
+  private readonly toasts = inject(ToastService);
+  private readonly cdr = inject(ChangeDetectorRef);
+  protected readonly time = inject(TimeService);
+
+  readonly preview = input.required<RunPreview>();
+  readonly choices = input<readonly StartChoice[]>([]);
+  /** The tracker's host, for a clone found by its remote: `github.com`. */
+  readonly host = input('');
+  /** A new preview is being read (another account chosen). */
+  readonly reading = input(false);
+  /** Asks the person before Bypass permissions; true once they confirmed. Without it nothing is bypassed. */
+  readonly confirmBypass = input<() => Promise<boolean>>(() => Promise.resolve(false));
+  /** Another account was chosen: the page asks for its preview. */
+  readonly choose = output<StartChoice>();
+  readonly started = output<Run>();
+  /** The preview expired: the page asks for a new one. */
+  readonly expired = output<void>();
+
+  protected readonly modes = MODES;
+  protected readonly efforts = EFFORTS;
+  protected readonly modelLabel = modelLabel;
+
+  protected readonly chosen = computed(() => `${this.preview().agent}:${this.preview().accountId}`);
+  protected readonly models = computed(() => modelsOf(this.preview().agent, this.preview().model));
+  protected readonly model = linkedSignal(() => this.preview().model ?? '');
+  protected readonly effort = linkedSignal(() => this.preview().effort ?? '');
+  protected readonly mode = linkedSignal<RunMode>(() => this.preview().mode);
+  protected readonly endpoints = linkedSignal<ReadonlySet<string>>(
+    () => new Set(this.preview().endpoints.map((e) => e.slug)),
+  );
+  /** The issue's pictures the agent gets: all of them until some are left out. */
+  protected readonly images = linkedSignal<ReadonlySet<string>>(
+    () => new Set(this.preview().images.map((i) => i.id)),
+  );
+  /** The first message as the person edited it; null while it is the suggested one. */
+  protected readonly edited = signal<string | null>(null);
+  protected readonly message = computed(() => this.edited() ?? this.preview().message);
+  protected readonly starting = signal(false);
+  protected readonly blocked = computed(
+    () =>
+      this.starting() ||
+      this.reading() ||
+      this.preview().problems.length > 0 ||
+      !this.message().trim(),
+  );
+  protected readonly tracker = computed(() => trackerName(this.preview().trackerKind));
+  protected readonly worktree = computed(() => {
+    const p = this.preview();
+    return p.folderDisplay ? worktreeOf(p.folderDisplay, p.branch) : null;
+  });
+
+  protected pick(c: StartChoice): void {
+    if (`${c.agent}:${c.accountId}` !== this.chosen()) this.choose.emit(c);
+  }
+
+  /** Bypass permissions never asks, outside the worktree too: only on the person's word, else the mode goes back. */
+  protected async pickMode(id: RunMode): Promise<void> {
+    const was = this.mode();
+    this.mode.set(id);
+    // The radio already shows the pick: render it, so putting it back reaches the screen.
+    this.cdr.detectChanges();
+    if (id === 'bypass' && !(await this.confirmBypass()()) && this.mode() === id) this.mode.set(was);
+  }
+
+  protected toggle(slug: string, on: boolean): void {
+    this.endpoints.update((s) => toggled(s, slug, on));
+  }
+
+  protected toggleImage(id: string, on: boolean): void {
+    this.images.update((s) => toggled(s, id, on));
+  }
+
+  protected async submit(e: Event): Promise<void> {
+    e.preventDefault();
+    if (this.blocked()) return;
+    this.starting.set(true);
+    const p = this.preview();
+    try {
+      const sent = await this.api.startRun({
+        previewId: p.previewId,
+        ...(this.edited() !== null ? { message: this.message() } : {}),
+        mode: this.mode(),
+        ...(this.model() ? { model: this.model() } : {}),
+        ...(this.effort() ? { effort: this.effort() } : {}),
+        // In the preview's order: the core takes the slugs as they come.
+        endpoints: p.endpoints.map((x) => x.slug).filter((s) => this.endpoints().has(s)),
+        ...(p.images.length
+          ? { images: p.images.map((i) => i.id).filter((id) => this.images().has(id)) }
+          : {}),
+      });
+      this.toasts.show({
+        title: 'Starting the agent',
+        body: 'Making the worktree, then the agent reads the issue. You can follow it here.',
+      });
+      if (sent.warnings.length)
+        this.toasts.show({
+          tone: 'warning',
+          title: `${p.key}: not everything was done`,
+          body: sent.warnings.join(' '),
+        });
+      this.started.emit(sent.run);
+    } catch (err) {
+      const pr = problem(err, 'The agent didn’t start');
+      this.toasts.show({ tone: 'danger', title: pr.title, body: pr.detail });
+      if (pr.title === 'Preview expired') this.expired.emit();
+    } finally {
+      this.starting.set(false);
+    }
+  }
+}
+
+function toggled(set: ReadonlySet<string>, id: string, on: boolean): ReadonlySet<string> {
+  const next = new Set(set);
+  if (on) next.add(id);
+  else next.delete(id);
+  return next;
+}

@@ -1,0 +1,98 @@
+<dialog class="gw-dialog gw-dialog--md" gwDialog gwDialogStatic #dlg="gwDialog" id="ag-add" aria-labelledby="ag-add-t" aria-describedby="ag-add-d" (cancel)="onCancel($event)" (closed)="onClosed()">
+  @if (step() === 'form') {
+    <form method="dialog" novalidate (submit)="submit($event)">
+      <header class="gw-dialog__header">
+        <span class="gw-icon-tile gw-icon-tile--brand"><svg lucideIcon="user-plus" class="gw-icon"></svg></span>
+        <h2 class="gw-dialog__title" id="ag-add-t">Add an account</h2>
+        <p class="gw-dialog__description" id="ag-add-d">Sign in to another account of an agent. Its sign-in stays in a folder of its own, apart from your other accounts.</p>
+        <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close" type="button" aria-label="Close" gwDialogClose><svg lucideIcon="x" class="gw-icon"></svg></button>
+      </header>
+      <div class="gw-dialog__body gw-stack">
+        <div class="gw-field">
+          <label class="gw-field__label" for="ag-add-name">Name</label>
+          <input class="gw-input" id="ag-add-name" placeholder="Personal" maxlength="40" autocomplete="off" autofocus [attr.aria-describedby]="nameError() ? 'ag-add-name-hint ag-add-name-error' : 'ag-add-name-hint'" [attr.aria-invalid]="nameError() ? 'true' : null" [value]="name()" (input)="typeName($any($event.target).value)">
+          <p class="gw-field__hint" id="ag-add-name-hint">How the account appears in Tasks, such as Work or Personal.</p>
+          @if (nameError(); as e) {
+            <p class="gw-field__error" id="ag-add-name-error" role="alert"><svg lucideIcon="circle-alert" class="gw-icon"></svg>{{ e }}</p>
+          }
+        </div>
+        <fieldset class="gw-field">
+          <legend class="gw-field__label">Agent</legend>
+          <div class="gw-grid gw-grid--2">
+            @for (c of choices(); track c.agent.id) {
+              <label class="gw-choice-card gw-choice-card--compact">
+                <input class="gw-choice-card__input" type="radio" name="ag-add-agent" [value]="c.agent.id" [checked]="c.agent.id === chosen()" [disabled]="!c.enabled" [attr.aria-labelledby]="'ag-add-' + c.agent.id + '-t'" [attr.aria-describedby]="'ag-add-' + c.agent.id + '-d'" (change)="chosen.set(c.agent.id)">
+                <span class="gw-choice-card__title" [id]="'ag-add-' + c.agent.id + '-t'"><span [gwClientMark]="c.agent.id" size="sm"></span>{{ c.name }}</span>
+                <span class="gw-choice-card__description" [id]="'ag-add-' + c.agent.id + '-d'">{{ c.description }}</span>
+              </label>
+            }
+          </div>
+        </fieldset>
+        <div class="gw-alert gw-alert--info gw-alert--compact">
+          <svg lucideIcon="log-in" class="gw-icon gw-alert__icon"></svg>
+          <div class="gw-alert__content"><p class="gw-alert__body">Next, the agent's own sign-in opens in your browser. Sign in with the account you want here; GateRook never sees your password or token.</p></div>
+        </div>
+        @if (error(); as e) {
+          <div class="gw-alert gw-alert--danger" id="ag-add-error" role="alert">
+            <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
+            <div class="gw-alert__content">
+              <p class="gw-alert__title">{{ e.title }}</p>
+              <p class="gw-alert__body">{{ e.detail }}</p>
+            </div>
+          </div>
+        }
+      </div>
+      <footer class="gw-dialog__footer">
+        <button class="gw-btn" type="button" gwDialogClose>Cancel</button>
+        <button class="gw-btn gw-btn--primary" type="submit" [attr.aria-disabled]="busy() || !chosen() ? 'true' : null" [attr.aria-busy]="busy() ? 'true' : null">@if (busy()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>} @else {<svg lucideIcon="log-in" class="gw-icon"></svg>} Continue to sign-in</button>
+      </footer>
+    </form>
+  } @else {
+    <header class="gw-dialog__header">
+      <span class="gw-icon-tile" [class.gw-icon-tile--brand]="step() === 'running'" [class.gw-icon-tile--danger]="step() === 'failed'"><svg [lucideIcon]="step() === 'failed' ? 'circle-x' : 'log-in'" class="gw-icon"></svg></span>
+      <h2 class="gw-dialog__title" id="ag-add-t">{{ title() }}</h2>
+      <p class="gw-dialog__description" id="ag-add-d">{{ about() }}</p>
+      @if (step() !== 'running') {
+        <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close" type="button" aria-label="Close" gwDialogClose><svg lucideIcon="x" class="gw-icon"></svg></button>
+      }
+    </header>
+    <div class="gw-dialog__body gw-stack">
+      @if (step() === 'running') {
+        <div class="gw-stack gw-stack--sm">
+          <p class="gw-text-small" id="ag-signin-now">{{ agentLabel() }}'s sign-in is running…</p>
+          <div class="gw-progress gw-progress--indeterminate" role="progressbar" aria-labelledby="ag-signin-now"><div class="gw-progress__bar"></div></div>
+        </div>
+      } @else if (failure(); as f) {
+        <div class="gw-alert gw-alert--danger">
+          <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
+          <div class="gw-alert__content">
+            <p class="gw-alert__title">{{ f.title }}</p>
+            <p class="gw-alert__body">{{ f.detail }}</p>
+          </div>
+        </div>
+      }
+      <!-- What the agent's own sign-in prints (an address or a code to enter), as the core masked it. -->
+      @if (job()) {
+        <div class="gw-code-block gw-code-block--scroll gw-code-block--wrap" id="ag-signin-output">
+          <div class="gw-code-block__header">
+            <span class="gw-code-block__lang">Output</span>
+            @if (agent()?.loginCommand; as c) {
+              <span class="gw-code-block__filename">{{ c }}</span>
+            }
+          </div>
+          <div class="gw-code-block__body" #log tabindex="0" role="log" aria-label="Output of the sign-in">
+            <pre class="gw-code-block__pre"><code id="ag-signin-log">{{ output() }}</code></pre>
+          </div>
+        </div>
+      }
+    </div>
+    <footer class="gw-dialog__footer">
+      @if (step() === 'running') {
+        <button class="gw-btn" type="button" autofocus data-ag-focus (click)="stopSignIn()">Stop the sign-in</button>
+      } @else {
+        <button class="gw-btn" type="button" gwDialogClose data-ag-focus>Close</button>
+        <button class="gw-btn gw-btn--primary" type="button" (click)="retry()"><svg lucideIcon="rotate-ccw" class="gw-icon"></svg> Try again</button>
+      }
+    </footer>
+  }
+</dialog>

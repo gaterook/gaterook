@@ -1,0 +1,391 @@
+package com.gaterook.core.development.internal.session;
+
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.NullNode;
+import tools.jackson.databind.node.ObjectNode;
+
+/**
+ * A stand-in for Claude Code's stream-json mode, run as a program by the tests. Each line of the person's message is a
+ * command: {@code say <text>}, {@code write <file> <text>} (asks, then writes in its working folder), {@code bash
+ * <command>}, {@code read <path>} and {@code grep <pattern>} (ask), {@code ask <question>} (AskUserQuestion),
+ * {@code todo}, {@code subagent} (text of a subagent), {@code half <text>} (text that never ends its block),
+ * {@code wait} (until interrupted), {@code hold} (the same, silently), {@code die} (exit 3), {@code closeout} (closes
+ * its output and goes on running), {@code mode} and {@code model} (say them). It records every start
+ * ({@code launches.jsonl}) and everything GateRook wrote to it ({@code stdin.jsonl}) in the folder of its
+ * {@code --settings} file.
+ */
+public final class FakeClaude {
+
+  private static final JsonMapper JSON = JsonMapper.builder().build();
+  private static final PrintStream OUT = new PrintStream(System.out, false, StandardCharsets.UTF_8);
+  private static final Map<String, CompletableFuture<JsonNode>> REPLIES = new ConcurrentHashMap<>();
+  private static final BlockingQueue<JsonNode> TURNS = new LinkedBlockingQueue<>();
+  private static final AtomicInteger IDS = new AtomicInteger();
+  private static volatile boolean interrupt;
+  private static volatile String mode;
+  private static volatile String model;
+  private static String session;
+  private static Path record;
+
+  private FakeClaude() {}
+
+  /** Writes a {@code claude} program into {@code bin} that starts this class in a JVM of the test's own. */
+  public static Path install(Path bin) throws IOException {
+    Files.createDirectories(bin);
+    Path claude = bin.resolve("claude");
+    Files.writeString(claude, "#!/bin/sh\nexec \"" + Path.of(System.getProperty("java.home"), "bin", "java")
+        + "\" -XX:TieredStopAtLevel=1 -XX:+UseSerialGC -cp \"" + System.getProperty("java.class.path") + "\" "
+        + FakeClaude.class.getName() + " \"$@\"\n");
+    if (!claude.toFile().setExecutable(true)) {
+      throw new IOException("can't make " + claude + " executable");
+    }
+    return claude;
+  }
+
+  public static void main(String[] args) throws Exception {
+    List<String> argv = List.of(args);
+    record = Path.of(arg(argv, "--settings")).getParent();
+    mode = arg(argv, "--permission-mode");
+    model = arg(argv, "--model");
+    session = arg(argv, "--session-id") != null ? arg(argv, "--session-id") : arg(argv, "--resume");
+    ObjectNode launch = object();
+    launch.set("argv", JSON.valueToTree(argv));
+    launch.put("cwd", Path.of("").toAbsolutePath().toString());
+    launch.put("configDir", System.getenv("CLAUDE_CONFIG_DIR"));
+    launch.put("apiKey", System.getenv("ANTHROPIC_API_KEY") != null);
+    launch.put("pid", ProcessHandle.current().pid());
+    append("launches.jsonl", launch);
+    Thread.ofPlatform().daemon().start(FakeClaude::read);
+    while (true) {
+      JsonNode turn = TURNS.take();
+      if (turn.isNull()) {
+        break;
+      }
+      turn(turn);
+    }
+    System.exit(0);
+  }
+
+  private static void read() {
+    try (BufferedReader in = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8))) {
+      String line;
+      while ((line = in.readLine()) != null) {
+        JsonNode f = JSON.readTree(line);
+        append("stdin.jsonl", f);
+        switch (f.get("type").asString()) {
+          case "control_request" -> control(f.get("request_id").asString(), f.get("request"));
+          case "control_response" -> {
+            CompletableFuture<JsonNode> reply = REPLIES.remove(f.get("response").get("request_id").asString());
+            if (reply != null) {
+              reply.complete(f.get("response"));
+            }
+          }
+          case "user" -> {
+            ObjectNode echo = ((ObjectNode) f).deepCopy();
+            echo.put("isReplay", true);
+            emit(echo);
+            TURNS.add(f);
+          }
+          default -> {
+          }
+        }
+      }
+    } catch (IOException e) {
+      // stdin closed
+    }
+    TURNS.add(NullNode.instance);
+  }
+
+  private static void control(String id, JsonNode request) {
+    ObjectNode body = object();
+    String error = null;
+    switch (request.get("subtype").asString()) {
+      case "initialize" -> body.putArray("commands");
+      case "interrupt" -> interrupt = true;
+      case "set_permission_mode" -> mode = request.get("mode").asString();
+      case "set_model" -> {
+        if ("broken".equals(request.get("model").asString())) {
+          error = "Unknown model broken";
+        } else {
+          model = request.get("model").asString();
+        }
+      }
+      default -> error = "unsupported";
+    }
+    ObjectNode response = object().put("subtype", error == null ? "success" : "error").put("request_id", id);
+    if (error == null) {
+      response.set("response", body);
+    } else {
+      response.put("error", error);
+    }
+    ObjectNode frame = object().put("type", "control_response");
+    frame.set("response", response);
+    emit(frame);
+  }
+
+  private static void turn(JsonNode turn) throws Exception {
+    interrupt = false;
+    JsonNode content = turn.get("message").get("content");
+    String text = content.isString() ? content.asString() : content.get(0).get("text").asString();
+    emit(object().put("type", "system").put("subtype", "init").put("session_id", session).put("model", model)
+        .put("permissionMode", mode));
+    for (String line : text.split("\n")) {
+      String cmd = line.contains(" ") ? line.substring(0, line.indexOf(' ')) : line;
+      String rest = line.contains(" ") ? line.substring(line.indexOf(' ') + 1) : "";
+      switch (cmd) {
+        case "say" -> say(rest);
+        case "mode" -> say("mode " + mode);
+        case "model" -> say("model " + model);
+        case "write" -> {
+          String file = rest.substring(0, rest.indexOf(' '));
+          String body = rest.substring(rest.indexOf(' ') + 1);
+          JsonNode answer = tool("Write", object().put("file_path", file).put("content", body), null);
+          if (answer == null) {
+            cancelled();
+            return;
+          }
+          boolean allowed = "allow".equals(answer.get("behavior").asString());
+          if (allowed) {
+            Files.writeString(Path.of(file).isAbsolute() ? Path.of(file) : Path.of("").toAbsolutePath()
+                .resolve(file), body);
+          }
+          result(last(), allowed ? "File created" : answer.get("message").asString(), !allowed);
+        }
+        case "bash", "read", "grep" -> {
+          ObjectNode input = "bash".equals(cmd) ? object().put("command", rest).put("description", "Run " + rest)
+              : "grep".equals(cmd) ? object().put("pattern", rest) : object().put("file_path", rest);
+          String name = "bash".equals(cmd) ? "Bash" : "grep".equals(cmd) ? "Grep" : "Read";
+          JsonNode answer = tool(name, input, rest.startsWith("/") ? rest : null);
+          if (answer == null) {
+            cancelled();
+            return;
+          }
+          boolean allowed = "allow".equals(answer.get("behavior").asString());
+          result(last(), allowed ? "ran " + rest : answer.get("message").asString(), !allowed);
+        }
+        case "ask" -> {
+          ObjectNode input = object();
+          ObjectNode q = input.putArray("questions").addObject().put("question", rest).put("header", "Q")
+              .put("multiSelect", false);
+          q.putArray("options").add(object().put("label", "Yes")).add(object().put("label", "No"));
+          JsonNode answer = tool("AskUserQuestion", input, null);
+          if (answer == null) {
+            cancelled();
+            return;
+          }
+          say("allow".equals(answer.get("behavior").asString())
+              ? "answer: " + answer.get("updatedInput").get("answers").get(rest).asString() : "no answer");
+        }
+        case "todo" -> {
+          ObjectNode input = object();
+          ArrayNode todos = input.putArray("todos");
+          todos.addObject().put("content", "Find the bug").put("status", "in_progress").put("activeForm", "Finding");
+          todos.addObject().put("content", "Fix it").put("status", "pending").put("activeForm", "Fixing");
+          String id = id("toolu_");
+          assistant(id("msg_"), toolUse(id, "TodoWrite", input), null);
+          result(id, "Todos updated", false);
+        }
+        case "subagent" -> assistant(id("msg_"), object().put("type", "text").put("text",
+            "subagent text"), "toolu_parent");
+        case "half" -> {
+          String msg = id("msg_");
+          stream(msg, object().put("type", "message_start").set("message", object().put("id", msg)));
+          stream(msg, object().put("type", "content_block_start").put("index", 0).set("content_block",
+              object().put("type", "text").put("text", "")));
+          ObjectNode delta = object().put("type", "content_block_delta").put("index", 0);
+          delta.set("delta", object().put("type", "text_delta").put("text", rest));
+          stream(msg, delta);
+        }
+        case "hold" -> {
+          long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+          while (!interrupt && System.nanoTime() < until) {
+            Thread.sleep(20);
+          }
+          cancelled();
+          return;
+        }
+        case "closeout" -> {
+          OUT.flush();
+          System.out.close();
+          Thread.sleep(60_000);
+        }
+        case "wait" -> {
+          say("waiting");
+          long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+          while (!interrupt && System.nanoTime() < until) {
+            Thread.sleep(20);
+          }
+          cancelled();
+          return;
+        }
+        case "die" -> {
+          System.err.println("fatal: boom");
+          System.err.flush();
+          Runtime.getRuntime().halt(3);
+        }
+        default -> say("unknown " + line);
+      }
+    }
+    ObjectNode limit = object().put("type", "rate_limit_event");
+    limit.putObject("rate_limit_info").put("status", "allowed").put("rateLimitType", "five_hour")
+        .put("utilization", 0.42).put("resetsAt", 1_900_000_000L);
+    emit(limit);
+    ObjectNode done = object().put("type", "result").put("subtype", "success").put("is_error", false)
+        .put("result", "done").put("session_id", session).put("total_cost_usd", 0.0123);
+    done.putObject("usage").put("input_tokens", 10).put("output_tokens", 5);
+    emit(done);
+  }
+
+  private static String lastTool;
+
+  private static String last() {
+    return lastTool;
+  }
+
+  /** Streams a tool call, asks GateRook, and returns its answer, or {@code null} when interrupted meanwhile. */
+  private static JsonNode tool(String name, ObjectNode input, String blocked) throws Exception {
+    String id = id("toolu_");
+    lastTool = id;
+    String msg = id("msg_");
+    stream(msg, object().put("type", "message_start").set("message", object().put("id", msg)));
+    ObjectNode start = object().put("type", "content_block_start").put("index", 0);
+    start.set("content_block", object().put("type", "tool_use").put("id", id).put("name", name).set("input",
+        object()));
+    stream(msg, start);
+    String whole = JSON.writeValueAsString(input);
+    for (String part : List.of(whole.substring(0, whole.length() / 2), whole.substring(whole.length() / 2))) {
+      ObjectNode delta = object().put("type", "content_block_delta").put("index", 0);
+      delta.set("delta", object().put("type", "input_json_delta").put("partial_json", part));
+      stream(msg, delta);
+    }
+    assistant(msg, toolUse(id, name, input), null);
+    stream(msg, object().put("type", "content_block_stop").put("index", 0));
+    stream(msg, object().put("type", "message_stop"));
+    String requestId = id("req-");
+    ObjectNode request = object().put("subtype", "can_use_tool").put("tool_name", name).put("display_name", name)
+        .put("tool_use_id", id);
+    request.set("input", input);
+    request.putArray("permission_suggestions").addObject().put("type", "addDirectories").put("destination",
+        "session").putArray("directories").add("/");
+    if (blocked != null) {
+      request.put("blocked_path", blocked);
+    }
+    CompletableFuture<JsonNode> reply = new CompletableFuture<>();
+    REPLIES.put(requestId, reply);
+    ObjectNode frame = object().put("type", "control_request").put("request_id", requestId);
+    frame.set("request", request);
+    emit(frame);
+    while (!reply.isDone()) {
+      if (interrupt) {
+        REPLIES.remove(requestId);
+        emit(object().put("type", "control_cancel_request").put("request_id", requestId));
+        return null;
+      }
+      Thread.sleep(10);
+    }
+    return reply.get().get("response");
+  }
+
+  private static void say(String text) {
+    String msg = id("msg_");
+    stream(msg, object().put("type", "message_start").set("message", object().put("id", msg)));
+    stream(msg, object().put("type", "content_block_start").put("index", 0).set("content_block",
+        object().put("type", "text").put("text", "")));
+    for (String part : List.of(text.substring(0, text.length() / 2), text.substring(text.length() / 2))) {
+      ObjectNode delta = object().put("type", "content_block_delta").put("index", 0);
+      delta.set("delta", object().put("type", "text_delta").put("text", part));
+      stream(msg, delta);
+    }
+    assistant(msg, object().put("type", "text").put("text", text), null);
+    stream(msg, object().put("type", "content_block_stop").put("index", 0));
+    stream(msg, object().put("type", "message_stop"));
+  }
+
+  private static void result(String toolUseId, String text, boolean error) {
+    ObjectNode user = object().put("type", "user").put("session_id", session);
+    user.putNull("parent_tool_use_id");
+    ObjectNode message = user.putObject("message").put("role", "user");
+    message.putArray("content").addObject().put("type", "tool_result").put("tool_use_id", toolUseId)
+        .put("content", text).put("is_error", error);
+    emit(user);
+  }
+
+  private static void cancelled() {
+    emit(object().put("type", "result").put("subtype", "error_during_execution").put("is_error", true)
+        .put("session_id", session));
+  }
+
+  private static ObjectNode toolUse(String id, String name, JsonNode input) {
+    ObjectNode b = object().put("type", "tool_use").put("id", id).put("name", name);
+    b.set("input", input);
+    return b;
+  }
+
+  private static void assistant(String msg, ObjectNode block, String parent) {
+    ObjectNode f = object().put("type", "assistant").put("session_id", session);
+    if (parent == null) {
+      f.putNull("parent_tool_use_id");
+    } else {
+      f.put("parent_tool_use_id", parent);
+    }
+    ObjectNode message = f.putObject("message").put("id", msg).put("role", "assistant");
+    message.putArray("content").add(block);
+    emit(f);
+  }
+
+  private static void stream(String msg, JsonNode event) {
+    ObjectNode f = object().put("type", "stream_event").put("session_id", session);
+    f.putNull("parent_tool_use_id");
+    f.set("event", event);
+    emit(f);
+  }
+
+  private static void emit(JsonNode frame) {
+    synchronized (OUT) {
+      OUT.println(JSON.writeValueAsString(frame));
+      OUT.flush();
+    }
+  }
+
+  private static synchronized void append(String file, JsonNode line) {
+    try {
+      Files.writeString(record.resolve(file), JSON.writeValueAsString(line) + "\n", StandardOpenOption.CREATE,
+          StandardOpenOption.APPEND);
+    } catch (IOException e) {
+      throw new IllegalStateException(e);
+    }
+  }
+
+  private static String arg(List<String> argv, String name) {
+    int i = argv.indexOf(name);
+    return i < 0 || i + 1 >= argv.size() ? null : argv.get(i + 1);
+  }
+
+  /** Ids unique across starts, as Claude's API ids are. */
+  private static String id(String prefix) {
+    return prefix + ProcessHandle.current().pid() + "x" + IDS.incrementAndGet();
+  }
+
+  private static ObjectNode object() {
+    return JsonNodeFactory.instance.objectNode();
+  }
+}

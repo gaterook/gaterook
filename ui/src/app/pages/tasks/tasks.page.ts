@@ -1,0 +1,469 @@
+import {
+  ChangeDetectionStrategy,
+  Component,
+  DestroyRef,
+  ElementRef,
+  Injector,
+  afterNextRender,
+  computed,
+  effect,
+  inject,
+  input,
+  signal,
+  untracked,
+  viewChild,
+} from '@angular/core';
+import { Router, RouterLink } from '@angular/router';
+import {
+  DevelopmentApi,
+  Issue,
+  IssuePage,
+  IssueQuery,
+  Run,
+  TrackerConnection,
+  TrackerScope,
+  trackerHost,
+} from '../../core/api/development.api';
+import { DesktopBridge } from '../../core/desktop/desktop-bridge';
+import { DevelopmentStore } from '../../core/stores/development.store';
+import { TimeService } from '../../core/time/time.service';
+import { GwClientMark } from '../../kit/elements/shared/client-mark';
+import { GwIcon } from '../../kit/icons';
+import { GwMenu, GwMenuTrigger } from '../../kit/menu';
+import { GwSearchClearButton } from '../../kit/search';
+import { ToastService } from '../../kit/toast.service';
+import { agentName, agentStatus } from '../agents/agents.data';
+import {
+  RunStatus,
+  StartChoice,
+  accountOf,
+  active,
+  byUrgency,
+  needsYou,
+  runOfIssue,
+  runStatus,
+  startChoices,
+} from '../task/task.data';
+import { IssueTone, issueKind, priorityMark, statusTone } from './issues.data';
+import { GwNewIssue } from './new-issue';
+import { KIT_KINDS, kitKind, kitKindInfo, listOf, openTrackerPage, problem } from './trackers.data';
+
+/** How long typing waits before All issues asks the trackers. */
+const SEARCH_DELAY_MS = 300;
+
+const SEARCH = {
+  mine: { placeholder: 'Search key or summary', label: 'Search your issues by key or summary' },
+  all: { placeholder: 'Search all issues', label: 'Search all issues by key, summary or text' },
+  unassigned: {
+    placeholder: 'Search unassigned issues',
+    label: 'Search unassigned issues by key, summary or text',
+  },
+} as const;
+
+type Scope = IssueQuery['scope'];
+
+interface IssueRow {
+  readonly id: string;
+  readonly issue: Issue;
+  /** The tracker's mark, when more than one is connected. */
+  readonly chip: { readonly icon: string; readonly label: string; readonly host: string } | null;
+  /** Its project and type, and in All issues whose it is. */
+  readonly caption: string;
+  readonly tone: IssueTone;
+  readonly priority: ReturnType<typeof priorityMark>;
+  /** "in Jira", "on GitHub". */
+  readonly where: string;
+  /** Its task page. */
+  readonly link: { readonly connection: string; readonly key: string };
+  readonly run: RunCard | null;
+  /** Without a run: the project's default agent and account, and why it can't start yet; null once it is done. */
+  readonly start: {
+    readonly preset: StartChoice | null;
+    /** Start agent's menu: the default first. */
+    readonly menu: readonly StartChoice[];
+    readonly project: string;
+    readonly why: string | null;
+  } | null;
+}
+
+/** A run as Tasks shows it: its agent and account by name, its status, and where its next step is. */
+interface RunCard {
+  readonly run: Run;
+  readonly agent: string;
+  readonly account: string;
+  readonly status: RunStatus;
+  readonly link: { readonly connection: string; readonly key: string };
+  /** The one action that moves it on: Review requests, Answer, Review changes. */
+  readonly action: { readonly label: string; readonly sr: string } | null;
+}
+
+const ACTIONS: Readonly<Record<string, (key: string, agent: string) => { label: string; sr: string }>> = {
+  'tk-waiting': (key) => ({ label: 'Review requests', sr: ` of ${key}` }),
+  'tk-reply': (key, agent) => ({ label: 'Answer', sr: ` ${agent} on ${key}` }),
+  'tk-review': (key) => ({ label: 'Review changes', sr: ` of ${key}` }),
+};
+
+const plural = (n: number) => `${n} ${n === 1 ? 'issue' : 'issues'}`;
+
+/**
+ * Tasks (kit tasks.html): the issues of the connected trackers, Mine (open and assigned to you) or All issues (a
+ * search in the trackers, recently updated first, paged with the core's cursor). Mine is filtered here: the core
+ * lists it whole. With more than one connection each issue has its tracker's mark and a Tracker filter chooses one;
+ * all of them together come merged, without a cursor. Before any connection: the four kinds and the agents on this
+ * computer. Starting agents and the agents at work wait for runs.
+ */
+@Component({
+  selector: 'gw-tasks-page',
+  imports: [RouterLink, GwIcon, GwMenu, GwMenuTrigger, GwClientMark, GwSearchClearButton, GwNewIssue],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  host: { class: 'gw-page' },
+  templateUrl: './tasks.page.html',
+})
+export class TasksPage {
+  protected readonly store = inject(DevelopmentStore);
+  protected readonly time = inject(TimeService);
+  private readonly api = inject(DevelopmentApi);
+  private readonly toasts = inject(ToastService);
+  private readonly desktop = inject(DesktopBridge);
+  private readonly host: HTMLElement = inject(ElementRef<HTMLElement>).nativeElement;
+  private readonly router = inject(Router);
+  private readonly injector = inject(Injector);
+
+  /** `?dialog=new-issue` (the palette's New issue) opens New issue, `&where=github` on a GitHub connection. */
+  readonly dialog = input<string | undefined>();
+  readonly where = input<string | undefined>();
+  protected readonly newIssue = viewChild.required(GwNewIssue);
+
+  protected readonly kinds = KIT_KINDS;
+
+  protected readonly connections = computed(() => this.store.connections() ?? []);
+  protected readonly firstRun = computed(() => this.store.connections()?.length === 0);
+  protected readonly inUse = computed(() => this.connections().length > 0);
+  /** Nothing to show and why: the connections never loaded. */
+  protected readonly loadError = computed(() =>
+    this.store.connections() === null && this.store.trackersError()
+      ? problem(this.store.trackersError(), 'The trackers didn’t load')
+      : null,
+  );
+  /** The Tracker filter and each issue's mark: only with more than one connection. */
+  protected readonly multi = computed(() => this.connections().length > 1);
+  protected readonly trackerOptions = computed(() =>
+    this.connections().map((c) => ({ id: c.id, label: `${c.label} · ${trackerHost(c.baseUrl)}` })),
+  );
+
+  protected readonly scope = signal<Scope>('mine');
+  protected readonly search = SEARCH;
+  /** As typed. Mine filters with it here; All issues sends it to the trackers once typing stops. */
+  protected readonly query = signal('');
+  private readonly asked = signal('');
+  private typing: ReturnType<typeof setTimeout> | undefined;
+  protected readonly chosen = signal('');
+  /** The connection asked for: the one chosen, the only one, or none for all of them merged. */
+  private readonly connectionId = computed(() => {
+    const all = this.connections();
+    if (all.length === 1) return all[0].id;
+    return all.some((c) => c.id === this.chosen()) ? this.chosen() : '';
+  });
+  private readonly request = computed<IssueQuery>(() => {
+    const q = this.scope() !== 'mine' ? this.asked() : '';
+    return {
+      ...(this.connectionId() ? { connection: this.connectionId() } : {}),
+      scope: this.scope(),
+      ...(q ? { q } : {}),
+    };
+  });
+
+  protected readonly page = signal<IssuePage | null>(null);
+  protected readonly loading = signal(false);
+  protected readonly loadingMore = signal(false);
+  protected readonly error = signal<{ readonly title: string; readonly detail: string } | null>(
+    null,
+  );
+  protected readonly syncedAt = signal<string | null>(null);
+  protected readonly syncing = signal(false);
+  private reads = 0;
+
+  /** The trackers the list covers: the one chosen, else all. */
+  protected readonly hosts = computed(() => {
+    const id = this.connectionId();
+    const shown = this.connections().filter((c) => !this.multi() || !id || c.id === id);
+    return [...new Set(shown.map((c) => trackerHost(c.baseUrl)))];
+  });
+
+  protected readonly rows = computed<readonly IssueRow[]>(() => {
+    const byId = new Map(this.connections().map((c) => [c.id, c]));
+    const text = this.scope() === 'mine' ? this.query().trim().toLowerCase() : '';
+    return (this.page()?.items ?? [])
+      .filter(
+        (i) => !text || i.key.toLowerCase().includes(text) || i.title.toLowerCase().includes(text),
+      )
+      .map((issue) => this.row(issue, byId.get(issue.connectionId)));
+  });
+  protected readonly total = computed(() => this.page()?.items.length ?? 0);
+  /** The section's counter: only when the whole list is here. */
+  protected readonly counter = computed(() =>
+    this.page() && !this.page()!.next && !this.loading() ? this.total() : null,
+  );
+  protected readonly countText = computed(() => {
+    if (!this.page()) return this.loading() ? 'Loading issues…' : '';
+    const shown = this.rows().length;
+    if (this.scope() === 'mine')
+      return this.query().trim() ? `${shown} of ${plural(this.total())}` : plural(this.total());
+    return this.asked() ? `${shown} found` : `Recently updated, ${plural(shown)}`;
+  });
+  protected readonly filtered = computed(
+    () => !!this.query().trim() || !!(this.multi() && this.connectionId()),
+  );
+  /** The trackers a merged list couldn't read, by host. */
+  protected readonly failed = computed(() => {
+    const names = this.page()?.failed ?? [];
+    return names.map((n) => {
+      const c = this.connections().find((x) => x.name === n);
+      return c ? trackerHost(c.baseUrl) : n;
+    });
+  });
+
+  /** Each connection's projects or repositories: their folders and default agents. */
+  private readonly scopes = signal<Readonly<Record<string, readonly TrackerScope[]>>>({});
+  protected readonly choices = computed(() =>
+    startChoices(this.store.agents(), this.store.runs(), (iso) => this.time.clock(iso), this.time.minute()),
+  );
+  /** Agents at work: the runs whose agent still runs, those that wait for you first. */
+  protected readonly working = computed(() =>
+    (this.store.runs() ?? [])
+      .filter(active)
+      .sort(byUrgency)
+      .map((r) => this.runCard(r)),
+  );
+  protected readonly needYou = computed(() => this.working().filter((w) => needsYou(w.run)).length);
+  /** "3 runs, 2 need you". */
+  protected readonly runsText = computed(() => {
+    const n = this.working().length;
+    const need = this.needYou();
+    return `${n} ${n === 1 ? 'run' : 'runs'}${need ? `, ${need} ${need === 1 ? 'needs' : 'need'} you` : ''}`;
+  });
+  /** Their calls in Activity: of every agent at work. */
+  protected readonly activityQuery = computed(() =>
+    [...new Set(this.working().map((w) => `client:${w.run.agent}`))].join(' '),
+  );
+
+  protected readonly agentTiles = computed(() =>
+    (this.store.agents() ?? []).map((agent) => ({
+      agent,
+      name: agentName(agent),
+      status: agentStatus(agent),
+    })),
+  );
+
+  constructor() {
+    inject(DestroyRef).onDestroy(() => clearTimeout(this.typing));
+    void this.store.load();
+    void this.store.loadRuns();
+    // The defaults and folders of each connection's projects, once: Start agent says what it starts with.
+    effect(() => {
+      const ids = this.connections().map((c) => c.id);
+      untracked(() => {
+        for (const id of ids.filter((x) => !(x in this.scopes())))
+          this.api.scopes(id).then(
+            (items) => this.scopes.update((s) => ({ ...s, [id]: items })),
+            () => undefined,
+          );
+      });
+    });
+    effect(() => {
+      const request = this.request();
+      if (this.inUse()) untracked(() => void this.load(request, false));
+    });
+    effect(() => {
+      if (this.dialog() !== 'new-issue' || this.store.connections() === null) return;
+      const where = this.where() ?? null;
+      untracked(() => {
+        // Cleared, so the palette's New issue opens it again from this page.
+        void this.router.navigate([], {
+          queryParams: { dialog: null, where: null },
+          queryParamsHandling: 'merge',
+          replaceUrl: true,
+        });
+        if (this.inUse())
+          afterNextRender(() => this.newIssue().open(null, where), { injector: this.injector });
+      });
+    });
+  }
+
+  /** A new issue is at the top of the list: it is read again. */
+  protected onCreated(): void {
+    void this.load(this.request(), true);
+  }
+
+  private agentName(id: string): string {
+    const a = this.store.agents()?.find((x) => x.id === id);
+    return agentName(a ?? { id, name: id });
+  }
+
+  private runCard(run: Run): RunCard {
+    const agent = this.agentName(run.agent);
+    const status = runStatus(run);
+    return {
+      run,
+      agent,
+      account: accountOf(this.store.agents(), run.agent, run.accountId)?.name ?? '',
+      status,
+      link: { connection: run.connectionId, key: run.key },
+      action: status.fragment && active(run) ? ACTIONS[status.fragment](run.key, agent) : null,
+    };
+  }
+
+  /** Start agent: the project's default agent and account first; a Jira project without a folder can't start yet. */
+  private startOf(issue: Issue, c: TrackerConnection | undefined): IssueRow['start'] {
+    if (issue.statusCategory === 'done') return null;
+    const scope = this.scopes()[issue.connectionId]?.find((x) => x.key === issue.projectKey);
+    const preset = scope?.defaultAgent
+      ? (this.choices().find(
+          (x) => x.agent === scope.defaultAgent && x.accountId === scope.defaultAccountId,
+        ) ?? null)
+      : null;
+    return {
+      preset,
+      menu: preset ? [preset, ...this.choices().filter((x) => x !== preset)] : this.choices(),
+      project: issue.projectName || issue.projectKey || '',
+      why: scope && !scope.folder && c?.kind === 'jira' ? `${scope.key} has no folder` : null,
+    };
+  }
+
+  private row(issue: Issue, c: TrackerConnection | undefined): IssueRow {
+    const kind = c ? kitKindInfo(kitKind(c)) : null;
+    const run = runOfIssue(this.store.runs(), issue.connectionId, issue.key);
+    const mine =
+      !!issue.assignee && !!c && (issue.assignee === c.accountName || issue.assignee === c.login);
+    return {
+      id: `${issue.connectionId} ${issue.key}`,
+      issue,
+      chip:
+        this.multi() && c && kind
+          ? {
+              icon: kind.icon,
+              label: kind.kind === 'jira' ? 'Jira' : 'GitHub',
+              host: trackerHost(c.baseUrl),
+            }
+          : null,
+      caption: [
+        issueKind(issue),
+        this.scope() !== 'all'
+          ? ''
+          : issue.assignee
+            ? `assigned to ${mine ? 'you' : issue.assignee}`
+            : 'unassigned',
+      ]
+        .filter(Boolean)
+        .join(' · '),
+      tone: statusTone(issue),
+      priority: issue.priority ? priorityMark(issue.priority) : null,
+      where: kind?.kind === 'github' ? 'on GitHub' : 'in Jira',
+      link: { connection: issue.connectionId, key: issue.key },
+      run: run ? this.runCard(run) : null,
+      start: run ? null : this.startOf(issue, c),
+    };
+  }
+
+  private async load(request: IssueQuery, keep: boolean): Promise<IssuePage | null> {
+    const read = ++this.reads;
+    this.loading.set(true);
+    if (!keep) this.page.set(null);
+    try {
+      const page = await this.api.issues(request);
+      if (read !== this.reads) return null;
+      this.page.set(page);
+      this.error.set(null);
+      this.syncedAt.set(new Date(this.time.now()).toISOString());
+      return page;
+    } catch (e) {
+      if (read === this.reads) this.error.set(problem(e, 'The issues didn’t load'));
+      return null;
+    } finally {
+      if (read === this.reads) this.loading.set(false);
+    }
+  }
+
+  protected setScope(scope: Scope): void {
+    this.scope.set(scope);
+  }
+
+  protected onSearch(value: string): void {
+    this.query.set(value);
+    clearTimeout(this.typing);
+    this.typing = setTimeout(() => this.asked.set(value.trim()), SEARCH_DELAY_MS);
+  }
+
+  protected clearFilters(): void {
+    clearTimeout(this.typing);
+    this.query.set('');
+    this.asked.set('');
+    this.chosen.set('');
+    const q = this.host.querySelector<HTMLInputElement>('#tk-q');
+    if (q) {
+      q.value = '';
+      q.focus();
+    }
+  }
+
+  protected async retry(): Promise<void> {
+    await this.load(this.request(), true);
+  }
+
+  protected async more(): Promise<void> {
+    const page = this.page();
+    if (!page?.next || this.loadingMore()) return;
+    const read = this.reads;
+    this.loadingMore.set(true);
+    try {
+      const next = await this.api.issues({ ...this.request(), cursor: page.next });
+      if (read !== this.reads) return;
+      const seen = new Set(page.items.map((i) => `${i.connectionId} ${i.key}`));
+      this.page.set({
+        items: [
+          ...page.items,
+          ...next.items.filter((i) => !seen.has(`${i.connectionId} ${i.key}`)),
+        ],
+        next: next.next,
+        failed: next.failed,
+      });
+    } catch (e) {
+      if (read === this.reads) {
+        const p = problem(e, 'More issues didn’t load');
+        this.toasts.show({ tone: 'danger', title: p.title, body: p.detail });
+      }
+    } finally {
+      this.loadingMore.set(false);
+    }
+  }
+
+  protected async sync(): Promise<void> {
+    if (this.syncing()) return;
+    this.syncing.set(true);
+    const before = new Set((this.page()?.items ?? []).map((i) => `${i.connectionId} ${i.key}`));
+    const since = this.syncedAt();
+    try {
+      await this.store.refreshTrackers();
+      const page = await this.load(this.request(), true);
+      if (!page) return;
+      const fresh = page.items.filter((i) => !before.has(`${i.connectionId} ${i.key}`)).length;
+      const news = fresh
+        ? `${fresh} new`
+        : since
+          ? `nothing new since ${this.time.clock(since)}`
+          : 'nothing new';
+      this.toasts.show({
+        tone: 'success',
+        title: 'Trackers synced',
+        body: `${plural(page.items.length)} from ${listOf(this.hosts())}, ${news}.`,
+      });
+    } finally {
+      this.syncing.set(false);
+    }
+  }
+
+  protected openIssue(e: Event, issue: Issue): void {
+    e.preventDefault();
+    void openTrackerPage(this.desktop, this.toasts, issue.connectionId, issue.url);
+  }
+}

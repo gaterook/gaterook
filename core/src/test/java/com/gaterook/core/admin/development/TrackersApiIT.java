@@ -1,0 +1,547 @@
+package com.gaterook.core.admin.development;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import com.gaterook.core.admin.AdminMvc;
+import com.gaterook.core.development.TrackerServer;
+import com.gaterook.core.development.internal.persistence.TrackerConnectionEntity;
+import com.gaterook.core.development.internal.tracker.TrackerRows;
+import com.gaterook.core.platform.EventBus;
+import com.gaterook.core.platform.FileGrants;
+import com.gaterook.core.platform.Ids;
+import com.gaterook.core.platform.LocalListener;
+import com.gaterook.testfixtures.TestCore;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.OptionalLong;
+import mockwebserver3.MockResponse;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpMethod;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+/**
+ * Trackers through the admin API against two mock trackers: connecting, the token that is never read back, versions,
+ * tampering, merged lists, pictures and masking.
+ */
+class TrackersApiIT {
+
+  private static final JsonMapper JSON = JsonMapper.builder().build();
+  private static final String JIRA_TOKEN = "jira-pat-6f2b8c1d9e4a7305";
+  private static final String GITHUB_TOKEN = "github_pat_11QWERTY0abcdefghij1234567890zz";
+  private static final byte[] PNG = {(byte) 0x89, 'P', 'N', 'G', 13, 10, 26, 10, 0, 0};
+
+  /** Token to the Jira account key it belongs to; the mock Jira answers /myself from it. */
+  private static final java.util.Map<String, String> JIRA_ACCOUNTS = new java.util.concurrent.ConcurrentHashMap<>();
+
+  private static TestCore core;
+  private static AdminMvc api;
+  private static TrackerServer jira;
+  private static TrackerServer github;
+  private static ListAppender<ILoggingEvent> logs;
+  private static Level previous;
+
+  /** The home folder paths are shown from: its real path, as a picked folder's is. */
+  private static Path userHome;
+
+  @BeforeAll
+  static void start() throws Exception {
+    userHome = Files.createTempDirectory("gw-trackers-user-").toRealPath();
+    core = TestCore.start("trackers-api", "--gateway.development.user-home=" + userHome);
+    api = new AdminMvc(core.context(), core.bean(LocalListener.class).port());
+    Logger root = (Logger) LoggerFactory.getLogger(Logger.ROOT_LOGGER_NAME);
+    previous = root.getLevel();
+    root.setLevel(Level.DEBUG);
+    logs = new ListAppender<>();
+    logs.start();
+    root.addAppender(logs);
+  }
+
+  @AfterAll
+  static void stop() {
+    Logger root = (Logger) LoggerFactory.getLogger(Logger.ROOT_LOGGER_NAME);
+    root.detachAppender(logs);
+    root.setLevel(previous);
+    core.close();
+  }
+
+  @BeforeEach
+  void servers() {
+    for (String id : core.jdbc().queryForList("select id from tracker_connection", String.class)) {
+      api.send(HttpMethod.DELETE, "/api/development/connections/" + id, "{\"reason\":\"reset between tests\"}");
+    }
+    if (jira != null) {
+      jira.close();
+      github.close();
+    }
+    jira = new TrackerServer();
+    github = new TrackerServer();
+    jira.json("GET", "/rest/api/2/serverInfo", 200, "{\"deploymentType\":\"Server\"}");
+    JIRA_ACCOUNTS.clear();
+    JIRA_ACCOUNTS.put(JIRA_TOKEN, "JIRAUSER1");
+    jira.on("GET", "/rest/api/2/myself", r -> {
+      String key = JIRA_ACCOUNTS.get(r.getHeaders().get("Authorization").replace("Bearer ", ""));
+      return key == null ? TrackerServer.json(401, "{}")
+          : TrackerServer.json(200, "{\"key\":\"" + key + "\",\"displayName\":\"Ada\"}");
+    });
+    github.on("GET", "/api/v3/user", r -> r.getHeaders().get("Authorization").equals("Bearer " + GITHUB_TOKEN)
+        ? TrackerServer.json(200, "{\"login\":\"ada\",\"name\":\"Ada\"}") : TrackerServer.json(401, "{}"));
+  }
+
+  private static String connectBody(String kind, String name, String address, String token) {
+    return "{\"kind\":\"" + kind + "\",\"name\":\"" + name + "\",\"baseUrl\":\"" + address + "\",\"fields\":{\"token\":\""
+        + token + "\"}}";
+  }
+
+  private static JsonNode connectJira(String name) {
+    return api.expect(201, HttpMethod.POST, "/api/development/connections",
+        connectBody("jira", name, jira.address(), JIRA_TOKEN));
+  }
+
+  private static JsonNode connectGitHub(String name) {
+    return api.expect(201, HttpMethod.POST, "/api/development/connections",
+        connectBody("github", name, github.address(), GITHUB_TOKEN));
+  }
+
+  private static String issueJson(String key, String updated) {
+    return "{\"key\":\"" + key + "\",\"fields\":{\"summary\":\"s " + key + "\",\"status\":{\"name\":\"Open\"},"
+        + "\"updated\":\"" + updated + "\"}}";
+  }
+
+  private static String sql(String q, Object... args) {
+    return String.join("|", core.jdbc().queryForList(q, String.class, args));
+  }
+
+  // ── Connect ─────────────────────────────────────────────────────────────────────────────────────────────────
+
+  @Test
+  void kindsAreListedWithTheirFormsAndCapabilities() {
+    JsonNode kinds = api.ok("/api/development/trackers");
+
+    assertThat(kinds).extracting(k -> k.path("kind").asString()).contains("jira", "github");
+    for (JsonNode k : kinds) {
+      assertThat(k.path("connectForm").path("fields")).anySatisfy(f -> assertThat(f.path("kind").asString())
+          .isEqualTo("secret"));
+    }
+  }
+
+  @Test
+  void aConnectionIsStoredWithItsTokenAndASetupChangeAndNothingReadsTheTokenBack() throws Exception {
+    try (EventBus.Subscription events = core.bean(EventBus.class).subscribe(OptionalLong.empty())) {
+      JsonNode made = connectJira("work-jira");
+
+      assertThat(made.path("id").asString()).startsWith("tk_");
+      assertThat(made.path("accountName").asString()).isEqualTo("Ada");
+      assertThat(made.path("state").asString()).isEqualTo("connected");
+      assertThat(made.toString()).doesNotContain(JIRA_TOKEN);
+      assertThat(sql("select owner_kind from secret where owner_id = ?", made.path("id").asString())).isEqualTo("tracker");
+      assertThat(sql("select subject from setup_change where what = 'settings' and subject like 'Tracker work-jira%'"))
+          .contains("connected");
+      assertThat(sql("select coalesce(change_to,'') || coalesce(change_from,'') || coalesce(reason,'') from setup_change"))
+          .doesNotContain(JIRA_TOKEN);
+      EventBus.GatewayEvent seen = null;
+      for (int i = 0; i < 40 && seen == null; i++) {
+        var next = events.next(Duration.ofMillis(250));
+        if (next.isPresent() && next.get().type().equals("development.trackers")) {
+          seen = next.get();
+        }
+      }
+      assertThat(seen).isNotNull();
+      assertThat(seen.data().path("changed").asBoolean()).isTrue();
+      assertThat(seen.data().toString()).doesNotContain(JIRA_TOKEN);
+      assertThat(api.get("/api/development/connections").body()).doesNotContain(JIRA_TOKEN);
+      JsonNode secrets = api.ok("/api/secrets");
+      assertThat(secrets.toString()).contains("Development › Tasks").doesNotContain(JIRA_TOKEN);
+    }
+  }
+
+  @Test
+  void aRefusedTokenStoresNothing() {
+    JsonNode refused = api.expect(422, HttpMethod.POST, "/api/development/connections",
+        connectBody("jira", "bad", jira.address(), "not-the-token-0000"));
+
+    assertThat(refused.toString()).doesNotContain("not-the-token-0000");
+    assertThat(sql("select id from tracker_connection")).isEmpty();
+    assertThat(sql("select id from secret where owner_kind = 'tracker'")).isEmpty();
+  }
+
+  @Test
+  void connectInputIsValidated() {
+    for (String body : new String[] {connectBody("nope", "x", jira.address(), JIRA_TOKEN),
+        connectBody("jira", "", jira.address(), JIRA_TOKEN), connectBody("jira", "x", "http://example.test", JIRA_TOKEN),
+        connectBody("jira", "x", jira.address(), ""), "{\"kind\":\"jira\"}"}) {
+      assertThat(api.send(HttpMethod.POST, "/api/development/connections", body).status()).as(body).isEqualTo(422);
+    }
+    assertThat(api.sendUnsigned(HttpMethod.GET, "/api/development/connections", null).status()).isEqualTo(401);
+    assertThat(sql("select id from tracker_connection")).isEmpty();
+  }
+
+  // ── Change, replace the token, disconnect ───────────────────────────────────────────────────────────────────
+
+  @Test
+  void aStaleVersionConflictsAndTheAddressCanNotChange() {
+    JsonNode made = connectJira("work-jira");
+    String id = made.path("id").asString();
+    long version = made.path("version").asLong();
+
+    JsonNode renamed = api.expect(200, HttpMethod.PATCH, "/api/development/connections/" + id,
+        "{\"version\":" + version + ",\"name\":\"renamed\"}");
+    api.expect(409, HttpMethod.PATCH, "/api/development/connections/" + id,
+        "{\"version\":" + version + ",\"name\":\"again\"}");
+    api.expect(422, HttpMethod.PATCH, "/api/development/connections/" + id,
+        "{\"version\":" + renamed.path("version").asLong() + ",\"baseUrl\":\"https://evil.example\"}");
+
+    assertThat(renamed.path("name").asString()).isEqualTo("renamed");
+    assertThat(sql("select base_url from tracker_connection where id = ?", id)).isEqualTo(jira.address());
+  }
+
+  @Test
+  void aNewTokenMustBelongToTheSameAccountAndARefusedOneLeavesTheOldInPlace() {
+    String id = connectJira("work-jira").path("id").asString();
+    String other = "other-pat-00000000000000";
+    JIRA_ACCOUNTS.put(other, "JIRAUSER2");
+    JIRA_ACCOUNTS.put("same-account-token-1", "JIRAUSER1");
+    String path = "/api/development/connections/" + id + "/credential";
+
+    api.expect(409, HttpMethod.PUT, path, "{\"token\":\"" + other + "\",\"reason\":\"rotate\"}");
+    api.expect(422, HttpMethod.PUT, path, "{\"token\":\"garbage-token-000000\",\"reason\":\"rotate\"}");
+    assertThat(api.get("/api/development/issues?connection=" + id).status()).as("the old token still works").isNotEqualTo(401);
+    assertThat(jira.to("GET", "/rest/api/2/myself").getLast().getHeaders().get("Authorization")).startsWith("Bearer ");
+    api.expect(200, HttpMethod.PUT, path, "{\"token\":\"same-account-token-1\",\"reason\":\"rotate\"}");
+
+    assertThat(sql("select subject from setup_change where what = 'secret'")).contains("tracker/work-jira/token");
+    assertThat(sql("select coalesce(change_to,'') || coalesce(change_from,'') || coalesce(reason,'') from setup_change"))
+        .doesNotContain("same-account-token-1").doesNotContain(other);
+  }
+
+  @Test
+  void disconnectingDeletesTheTokenTheScopesAndTellsThePages() throws Exception {
+    String id = connectGitHub("gh").path("id").asString();
+    github.json("GET", "/api/v3/user/repos", 200, "[{\"full_name\":\"acme/api\"}]");
+    api.expect(200, HttpMethod.PUT, "/api/development/connections/" + id + "/scopes",
+        "{\"scope\":\"acme/api\",\"baseBranch\":\"main\"}");
+    assertThat(sql("select scope_key from development_scope")).isEqualTo("acme/api");
+
+    try (EventBus.Subscription events = core.bean(EventBus.class).subscribe(OptionalLong.empty())) {
+      api.expect(204, HttpMethod.DELETE, "/api/development/connections/" + id, "{\"reason\":\"done with it\"}");
+      boolean told = false;
+      for (int i = 0; i < 40 && !told; i++) {
+        var next = events.next(Duration.ofMillis(250));
+        told = next.isPresent() && next.get().type().equals("development.trackers");
+      }
+      assertThat(told).isTrue();
+    }
+
+    assertThat(sql("select id from tracker_connection")).isEmpty();
+    assertThat(sql("select id from secret where owner_kind = 'tracker'")).isEmpty();
+    assertThat(sql("select scope_key from development_scope")).isEmpty();
+    assertThat(sql("select subject from setup_change where subject like 'Tracker gh disconnected'")).isNotEmpty();
+  }
+
+  // ── Web origin, for Electron main ───────────────────────────────────────────────────────────────────────────
+
+  /** A connection row as the core writes it, without asking a tracker: the addresses the API's mocks can't have. */
+  private static String storedConnection(String kind, String name, String baseUrl, String deployment) {
+    String id = Ids.next(TrackerConnectionEntity.ID_PREFIX);
+    core.bean(TrackerRows.class).saveSigned(new TrackerConnectionEntity(id, kind, name, baseUrl, deployment, null,
+        "account-1", "Ada", new LinkedHashMap<>(Map.of("allowPrivate", false)), Instant.now()));
+    return id;
+  }
+
+  private static String webOrigin(String id) {
+    return "/internal/development-connections/" + id + "/web-origin";
+  }
+
+  @Test
+  void electronMainReadsTheWebOriginOfEachKindOfConnectionAndNothingElse() {
+    String cloud = storedConnection("jira", "acme-cloud", "https://acme.atlassian.net", "cloud");
+    String dataCenter = storedConnection("jira", "acme-dc", "https://jira.acme.internal:8443/jira", "server");
+    String dotCom = storedConnection("github", "acme-github", "https://api.github.com", "cloud");
+    String enterprise = storedConnection("github", "acme-ghes", "https://ghe.acme.internal/api/v3", "server");
+    String typedLoud = storedConnection("jira", "acme-loud", "https://Acme.Atlassian.NET:443", "cloud");
+
+    assertThat(api.ok(webOrigin(cloud)).toString()).isEqualTo("{\"origin\":\"https://acme.atlassian.net\"}");
+    assertThat(api.ok(webOrigin(dataCenter)).toString())
+        .isEqualTo("{\"origin\":\"https://jira.acme.internal:8443\"}");
+    assertThat(api.ok(webOrigin(dotCom)).toString()).isEqualTo("{\"origin\":\"https://github.com\"}");
+    assertThat(api.ok(webOrigin(enterprise)).toString()).isEqualTo("{\"origin\":\"https://ghe.acme.internal\"}");
+    assertThat(api.ok(webOrigin(typedLoud)).toString()).isEqualTo("{\"origin\":\"https://acme.atlassian.net\"}");
+    assertThat(api.sendUnsigned(HttpMethod.GET, webOrigin(cloud), null).status()).isEqualTo(401);
+  }
+
+  @Test
+  void anUnknownMalformedOrChangedConnectionHasNoWebOrigin() {
+    String changed = storedConnection("jira", "acme-changed", "https://acme.atlassian.net", "cloud");
+    core.jdbc().update("update tracker_connection set base_url = 'https://evil.example' where id = ?", changed);
+
+    api.expect(404, HttpMethod.GET, webOrigin("tk_000000000000"), null);
+    api.expect(404, HttpMethod.GET, webOrigin("tk_NOT-AN-ID"), null);
+    api.expect(404, HttpMethod.GET, webOrigin("not-a-connection"), null);
+    JsonNode refused = api.expect(404, HttpMethod.GET, webOrigin(changed), null);
+
+    assertThat(refused.toString()).doesNotContain("evil.example");
+  }
+
+  @Test
+  void aConnectionWithoutAnHttpsAddressGetsWhatToDoInsteadOfAnOrigin() {
+    String id = connectJira("plain-jira").path("id").asString();
+
+    JsonNode problem = api.expect(409, HttpMethod.GET, webOrigin(id), null);
+
+    assertThat(problem.path("detail").asString()).contains("https");
+    assertThat(problem.has("origin")).isFalse();
+    assertThat(problem.toString()).doesNotContain(JIRA_TOKEN);
+  }
+
+  // ── Integrity ───────────────────────────────────────────────────────────────────────────────────────────────
+
+  @Test
+  void aConnectionChangedOutsideGateRookIsRefusedYetCanStillBeDisconnected() {
+    String id = connectJira("work-jira").path("id").asString();
+    core.jdbc().update("update tracker_connection set base_url = 'https://evil.example' where id = ?", id);
+
+    JsonNode listed = api.ok("/api/development/connections");
+
+    assertThat(listed.get(0).path("state").asString()).isEqualTo("changed");
+    assertThat(api.get("/api/development/issues?connection=" + id).status()).isEqualTo(409);
+    assertThat(api.get("/api/development/issue?connection=" + id + "&key=PAY-1").status()).isEqualTo(409);
+    assertThat(api.send(HttpMethod.PATCH, "/api/development/connections/" + id,
+        "{\"version\":" + listed.get(0).path("version").asLong() + ",\"name\":\"x\"}").status()).isEqualTo(409);
+    assertThat(jira.requests().stream().filter(r -> r.getUrl().encodedPath().contains("/rest/api/2/search")).toList())
+        .isEmpty();
+    api.expect(204, HttpMethod.DELETE, "/api/development/connections/" + id, "{\"reason\":\"tampered\"}");
+    assertThat(sql("select id from secret where owner_kind = 'tracker'")).isEmpty();
+  }
+
+  @Test
+  void aTamperedScopeRowIsIgnoredNotUsed() {
+    String id = connectGitHub("gh").path("id").asString();
+    github.json("GET", "/api/v3/user/repos", 200, "[{\"full_name\":\"acme/api\"}]");
+    api.expect(200, HttpMethod.PUT, "/api/development/connections/" + id + "/scopes",
+        "{\"scope\":\"acme/api\",\"baseBranch\":\"main\",\"defaultAgent\":\"claude\"}");
+    core.jdbc().update("update development_scope set base_branch = 'evil' where connection_id = ?", id);
+
+    JsonNode scopes = api.ok("/api/development/connections/" + id + "/scopes");
+
+    assertThat(scopes.get(0).path("baseBranch").isNull()).isTrue();
+    assertThat(scopes.get(0).path("defaultAgent").isNull()).isTrue();
+  }
+
+  // ── Scopes ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+  @Test
+  void aScopesFolderIsShownFromTheHomeFolderNextToItsRealPath() throws Exception {
+    String id = connectGitHub("gh").path("id").asString();
+    github.json("GET", "/api/v3/user/repos", 200, "[{\"full_name\":\"acme/api\"},{\"full_name\":\"acme/web\"}]");
+    Path code = Files.createDirectories(userHome.resolve("code/api"));
+    String token = core.bean(FileGrants.class).grant(code, FileGrants.Purpose.PROJECT_FOLDER);
+
+    JsonNode saved = api.expect(200, HttpMethod.PUT, "/api/development/connections/" + id + "/scopes",
+        "{\"scope\":\"acme/api\",\"folderToken\":\"" + token + "\"}");
+    JsonNode scopes = api.ok("/api/development/connections/" + id + "/scopes");
+
+    assertThat(saved.path("folder").asString()).isEqualTo(code.toString());
+    assertThat(saved.path("folderDisplay").asString()).isEqualTo("~/code/api");
+    assertThat(scopes.get(0).path("folderDisplay").asString()).isEqualTo("~/code/api");
+    assertThat(scopes.get(1).path("key").asString()).isEqualTo("acme/web");
+    assertThat(scopes.get(1).path("folderDisplay").isNull()).isTrue();
+  }
+
+  @Test
+  void scopeSettingsAreValidatedAndVersioned() {
+    String id = connectGitHub("gh").path("id").asString();
+    String path = "/api/development/connections/" + id + "/scopes";
+
+    JsonNode first = api.expect(200, HttpMethod.PUT, path, "{\"scope\":\"acme/api\",\"baseBranch\":\"release/2.1\"}");
+    api.expect(409, HttpMethod.PUT, path, "{\"scope\":\"acme/api\",\"baseBranch\":\"main\"}");
+    api.expect(200, HttpMethod.PUT, path, "{\"scope\":\"acme/api\",\"baseBranch\":\"main\",\"version\":"
+        + first.path("version").asLong() + "}");
+    for (String bad : new String[] {"{\"scope\":\"acme/api\",\"baseBranch\":\"--upload-pack=x\"}",
+        "{\"scope\":\"acme/api\",\"baseBranch\":\"a b\"}", "{\"scope\":\"acme/api\",\"baseBranch\":\"a..b\"}",
+        "{\"scope\":\"acme/api\",\"defaultAgent\":\"x;rm\"}", "{\"scope\":\"\"}", "{\"baseBranch\":\"main\"}",
+        "{\"scope\":\"acme/api\",\"defaultAccountId\":\"" + "x".repeat(300) + "\"}"}) {
+      assertThat(api.send(HttpMethod.PUT, path, bad).status()).as(bad).isEqualTo(422);
+    }
+    assertThat(api.send(HttpMethod.PUT, "/api/development/connections/tk_missing/scopes",
+        "{\"scope\":\"acme/api\"}").status()).isEqualTo(404);
+  }
+
+  // ── Issues ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+  @Test
+  void anEmptyConnectionMergesEveryConnectionNewestFirstAndNamesTheOneThatFailed() {
+    connectJira("work-jira");
+    connectGitHub("gh");
+    jira.on("GET", "/rest/api/2/search", r -> TrackerServer.json(200, "{\"issues\":[" + issueJson("PAY-1",
+        "2026-12-01T10:00:00.000+0000") + "," + issueJson("PAY-3", "2026-12-03T10:00:00.000+0000") + "],\"total\":2}"));
+    github.on("GET", "/api/v3/issues", r -> TrackerServer.json(200, "[{\"number\":2,\"title\":\"g\",\"state\":\"open\","
+        + "\"html_url\":\"https://x.test/2\",\"repository_url\":\"" + github.address() + "/api/v3/repos/acme/api\","
+        + "\"updated_at\":\"2026-12-02T10:00:00Z\"}]"));
+
+    JsonNode merged = api.ok("/api/development/issues");
+
+    assertThat(merged.path("items")).extracting(i -> i.path("key").asString())
+        .containsExactly("PAY-3", "acme/api#2", "PAY-1");
+    assertThat(merged.path("failed").size()).isZero();
+
+    jira.close();
+    JsonNode partial = api.ok("/api/development/issues");
+
+    assertThat(partial.path("items")).extracting(i -> i.path("key").asString()).containsExactly("acme/api#2");
+    assertThat(partial.path("failed")).extracting(JsonNode::asString).containsExactly("work-jira");
+  }
+
+  @Test
+  void theUnassignedListAsksEachTrackerForOpenIssuesWithoutAnAssigneeAndItemsSayProjectTypeAndCategory() {
+    String jr = connectJira("work-jira").path("id").asString();
+    connectGitHub("gh");
+    jira.on("GET", "/rest/api/2/search", r -> TrackerServer.json(200, "{\"issues\":[{\"key\":\"PAY-4\",\"fields\":"
+        + "{\"summary\":\"s\",\"status\":{\"name\":\"To Do\",\"statusCategory\":{\"key\":\"new\"}},\"project\":"
+        + "{\"key\":\"PAY\",\"name\":\"Payments\"},\"issuetype\":{\"name\":\"Task\"},\"updated\":"
+        + "\"2026-12-03T10:00:00.000+0000\"}}],\"total\":1}"));
+    github.on("GET", "/api/v3/search/issues", r -> TrackerServer.json(200, "{\"items\":[{\"number\":6,\"title\":"
+        + "\"g\",\"state\":\"open\",\"html_url\":\"https://x.test/6\",\"repository_url\":\"" + github.address()
+        + "/api/v3/repos/acme/api\",\"updated_at\":\"2026-12-02T10:00:00Z\"}]}"));
+
+    JsonNode one = api.ok("/api/development/issues?connection=" + jr + "&scope=unassigned&q=refund");
+    JsonNode merged = api.ok("/api/development/issues?scope=unassigned");
+
+    assertThat(jira.to("GET", "/rest/api/2/search").getFirst().getUrl().queryParameter("jql"))
+        .startsWith("assignee is EMPTY AND resolution = Unresolved AND text ~ \"refund\"");
+    assertThat(github.to("GET", "/api/v3/search/issues").getFirst().getUrl().queryParameter("q"))
+        .isEqualTo("is:issue is:open no:assignee involves:@me");
+    JsonNode pay = one.path("items").get(0);
+    assertThat(List.of(pay.path("projectKey").asString(), pay.path("projectName").asString(),
+        pay.path("type").asString(), pay.path("statusCategory").asString()))
+        .containsExactly("PAY", "Payments", "Task", "new");
+    assertThat(merged.path("items")).extracting(i -> i.path("key").asString()).containsExactly("PAY-4", "acme/api#6");
+    JsonNode gh = merged.path("items").get(1);
+    assertThat(gh.path("projectKey").asString()).isEqualTo("acme/api");
+    assertThat(gh.path("type").isNull()).isTrue();
+    assertThat(gh.path("statusCategory").asString()).isEqualTo("new");
+  }
+
+  @Test
+  void anIssueIsReadByAKeyThatIsAQueryParameterAndABadKeyIsRefusedBeforeTheTracker() {
+    String id = connectGitHub("gh").path("id").asString();
+    github.on("GET", "/api/v3/repos/acme/api/issues/7", r -> TrackerServer.json(200, "{\"number\":7,\"title\":\"t\","
+        + "\"state\":\"open\",\"body\":\"b\",\"html_url\":\"https://x.test/7\",\"repository_url\":\"" + github.address()
+        + "/api/v3/repos/acme/api\",\"updated_at\":\"2026-12-02T10:00:00Z\"}"));
+
+    assertThat(api.ok("/api/development/issue?connection=" + id + "&key=acme%2Fapi%237").path("key").asString())
+        .isEqualTo("acme/api#7");
+    int before = github.requests().size();
+    assertThat(api.get("/api/development/issue?connection=" + id + "&key=..%2F..%2Fx%231").status()).isGreaterThanOrEqualTo(400);
+    assertThat(github.requests()).hasSize(before);
+    assertThat(api.get("/api/development/issues?scope=bogus").status()).isEqualTo(422);
+  }
+
+  // ── Create ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+  private static String image(byte[] bytes, String mime) {
+    return "{\"mimeType\":\"" + mime + "\",\"data\":\"" + Base64.getEncoder().encodeToString(bytes) + "\"}";
+  }
+
+  private static String create(String connection, String scope, String description, List<String> images) {
+    return "{\"connection\":\"" + connection + "\",\"scope\":\"" + scope + "\",\"type\":\"10001\",\"summary\":\"Fails\","
+        + "\"description\":\"" + description + "\",\"images\":[" + String.join(",", images) + "]}";
+  }
+
+  @Test
+  void aSecretInAnIssueIsMaskedBeforeItLeavesAndTheCountIsReported() {
+    String id = connectGitHub("gh").path("id").asString();
+    github.on("POST", "/api/v3/repos/acme/api/issues", r -> TrackerServer.json(201, "{\"number\":9}"));
+
+    JsonNode made = api.expect(201, HttpMethod.POST, "/api/development/issues",
+        create(id, "acme/api", "Key AKIAIOSFODNN7EXAMPLE and ghp_abcdefghijklmnopqrstuvwxyz0123456789", List.of()));
+
+    assertThat(made.path("masked").asInt()).isGreaterThanOrEqualTo(1);
+    String sent = github.to("POST", "/api/v3/repos/acme/api/issues").getFirst().getBody().utf8();
+    assertThat(sent).doesNotContain("AKIAIOSFODNN7EXAMPLE").doesNotContain("ghp_abcdefghijklmnopqrstuvwxyz0123456789");
+  }
+
+  @Test
+  void picturesFollowTheRulesOfTheTrackerAndOfTheCore() {
+    String gh = connectGitHub("gh").path("id").asString();
+    String jr = connectJira("work-jira").path("id").asString();
+    jira.on("POST", "/rest/api/2/issue", r -> TrackerServer.json(201, "{\"key\":\"PAY-9\"}"));
+    jira.on("PUT", "/rest/api/2/issue/PAY-9", r -> TrackerServer.empty(204));
+
+    assertThat(api.send(HttpMethod.POST, "/api/development/issues", create(gh, "acme/api", "d",
+        List.of(image(PNG, "image/png")))).status()).as("GitHub takes no pictures").isEqualTo(422);
+    List<String> six = new ArrayList<>();
+    for (int i = 0; i < 6; i++) {
+      six.add(image(PNG, "image/png"));
+    }
+    assertThat(api.send(HttpMethod.POST, "/api/development/issues", create(jr, "PAY", "d", six)).status()).isEqualTo(422);
+    byte[] big = new byte[5 * 1024 * 1024 + 1];
+    System.arraycopy(PNG, 0, big, 0, PNG.length);
+    assertThat(api.send(HttpMethod.POST, "/api/development/issues", create(jr, "PAY", "d",
+        List.of(image(big, "image/png")))).status()).as("one over 5 MiB").isEqualTo(422);
+    byte[] four = new byte[4 * 1024 * 1024];
+    System.arraycopy(PNG, 0, four, 0, PNG.length);
+    assertThat(api.send(HttpMethod.POST, "/api/development/issues", create(jr, "PAY", "d",
+        List.of(image(four, "image/png"), image(four, "image/png"), image(four, "image/png"), image(four, "image/png"))))
+        .status()).as("over 15 MiB in all").isEqualTo(422);
+    assertThat(api.send(HttpMethod.POST, "/api/development/issues", create(jr, "PAY", "d",
+        List.of("{\"mimeType\":\"image/png\",\"data\":\"!!not base64!!\"}"))).status()).isEqualTo(422);
+    assertThat(api.send(HttpMethod.POST, "/api/development/issues", create(jr, "PAY", "d",
+        List.of(image("<svg/>".getBytes(), "image/svg+xml")))).status()).isEqualTo(422);
+    assertThat(api.send(HttpMethod.POST, "/api/development/issues", create(jr, "PAY", "d",
+        List.of(image(PNG, "image/jpeg")))).status()).as("the bytes are a PNG").isEqualTo(422);
+    assertThat(jira.to("POST", "/rest/api/2/issue")).as("nothing reached the tracker").isEmpty();
+    assertThat(github.to("POST", "/api/v3/repos/acme/api/issues")).isEmpty();
+  }
+
+  @Test
+  void anOversizedBodyIsRefusedByItsLength() {
+    String body = "{\"connection\":\"x\",\"summary\":\"" + "a".repeat(23 * 1024 * 1024) + "\"}";
+
+    assertThat(api.send(HttpMethod.POST, "/api/development/issues", body).status()).isEqualTo(413);
+  }
+
+  // ── Search and leaks ────────────────────────────────────────────────────────────────────────────────────────
+
+  @Test
+  void theSearchOffersTheNewPagesAndTheNewIssueAction() {
+    JsonNode found = api.ok("/api/search?q=tasks");
+    JsonNode actions = api.ok("/api/search?q=new%20issue");
+
+    assertThat(found.toString()).contains("/tasks");
+    assertThat(api.ok("/api/search?q=trackers").toString()).contains("/tasks/trackers");
+    assertThat(api.ok("/api/search?q=agents").toString()).contains("/agents");
+    assertThat(actions.toString()).contains("New issue");
+  }
+
+  @Test
+  void noTokenAppearsInAnyAnswerLogOrStoredText() {
+    connectJira("work-jira");
+    connectGitHub("gh");
+    api.get("/api/development/issues");
+
+    for (AdminMvc.Answer a : api.answers()) {
+      assertThat(a.body()).as(a.method() + " " + a.target()).doesNotContain(JIRA_TOKEN).doesNotContain(GITHUB_TOKEN);
+      assertThat(AdminMvc.secretLookingValues(a.json())).as(a.target()).isEmpty();
+    }
+    for (ILoggingEvent e : List.copyOf(logs.list)) {
+      assertThat(e.getFormattedMessage()).doesNotContain(JIRA_TOKEN).doesNotContain(GITHUB_TOKEN);
+    }
+    assertThat(sql("select details from setup_change where details is not null")).doesNotContain(JIRA_TOKEN)
+        .doesNotContain(GITHUB_TOKEN);
+  }
+}

@@ -4,11 +4,11 @@ import java.util.Objects;
 
 /**
  * Whose config a secret field belongs to ({@code secret.owner_kind}, {@code secret.owner_id}): a connection, an
- * external store's sign-in, an MCP server, a notification channel, the tunnel, an audit export.
+ * external store's sign-in, an MCP server, a notification channel, the tunnel, an audit export, an issue tracker connection.
  */
 public record SecretOwner(Kind kind, String id) {
 
-  public enum Kind { CONNECTION, STORE, MCP_SERVER, NOTIFICATION, TUNNEL, AUDIT_EXPORT }
+  public enum Kind { CONNECTION, STORE, MCP_SERVER, NOTIFICATION, TUNNEL, AUDIT_EXPORT, TRACKER }
 
   public SecretOwner {
     Objects.requireNonNull(kind, "kind");

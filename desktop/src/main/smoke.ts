@@ -254,9 +254,9 @@ async function hardening(host: SmokeHost): Promise<void> {
     page['require'] === 'undefined' && page['process'] === 'undefined' && page['module'] === 'undefined'
       && page['Buffer'] === 'undefined' && page['ipc'] === 'undefined', page);
   expect('window.gwDesktop is the contract and nothing else', JSON.stringify(page['keys']) === JSON.stringify([
-    'allowIncomingConnections', 'applyGeneral', 'checkForUpdates', 'chooseDatabaseFile', 'chooseEndpointShare', 'choosePrivateKeyFile', 'chooseRepository', 'chooseVaultTokenFile', 'createEndpointShare', 'createFullBackup', 'discardEndpointShare',
-    'findFreePort', 'getPromotions', 'importEndpointShare', 'incomingConnections', 'installUpdate', 'multiTeamInvitations', 'onCoreState', 'onDeepLink', 'onEndpointShareFile', 'onEvent', 'onIncomingChanged', 'onUpdateState', 'openAiPrompt', 'openClientConfig', 'openExternal', 'openFile', 'openMcpSignIn',
-    'openMcpb', 'openPromotion', 'openTeamSignIn', 'platform', 'previewEndpointShare', 'quit', 'resetApplication', 'restartCore', 'restoreFullBackup', 'revealInFolder', 'saveFile', 'setNativeTheme', 'shareAudienceChanges', 'signInToGoogle', 'teamAction', 'unlock',
+    'allowIncomingConnections', 'applyGeneral', 'checkForUpdates', 'chooseAgentFiles', 'chooseAgentFolder', 'chooseDatabaseFile', 'chooseEndpointShare', 'choosePrivateKeyFile', 'chooseProjectFolder', 'chooseRepository', 'chooseVaultTokenFile', 'createEndpointShare', 'createFullBackup', 'discardEndpointShare',
+    'findFreePort', 'getPromotions', 'importEndpointShare', 'incomingConnections', 'installUpdate', 'listOpenInApps', 'multiTeamInvitations', 'onCoreState', 'onDeepLink', 'onEndpointShareFile', 'onEvent', 'onIncomingChanged', 'onUpdateState', 'openAiPrompt', 'openClientConfig', 'openCompareUrl', 'openDevelopmentSignIn', 'openExternal', 'openFile', 'openMcpSignIn',
+    'openMcpb', 'openPromotion', 'openTeamSignIn', 'openTrackerLink', 'openWorktree', 'platform', 'previewEndpointShare', 'quit', 'resetApplication', 'restartCore', 'restoreFullBackup', 'revealInFolder', 'saveFile', 'setNativeTheme', 'shareAudienceChanges', 'signInToGoogle', 'teamAction', 'unlock',
     'usePort', 'windowsStore']), page['keys']);
   expect('a script injected into the DOM is refused (Trusted Types)', /TypeError/.test(String(page['inject'])), page['inject']);
   expect('HTML injected into the DOM is refused (Trusted Types)', page['html'] === 'TypeError', page['html']);

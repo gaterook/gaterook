@@ -5,6 +5,7 @@ import { HttpTestingController, provideHttpClientTesting } from '@angular/common
 import { TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
 import { App } from '../app';
+import { routes } from '../app.routes';
 import { problemJsonInterceptor } from '../core/api/problem-json.interceptor';
 import { Onboarding } from '../core/api/overview.api';
 import { ConnectionImportTask } from '../core/api/connection-imports.api';
@@ -116,6 +117,55 @@ describe('titlebar navigation', () => {
     await fixture.whenStable();
     expect(text(el.querySelector('.gw-titlebar__title'))).toBe('Overview');
     expect(back.disabled).toBe(true);
+  });
+});
+
+describe('the Development group of the sidebar', () => {
+  beforeEach(() => {
+    configure([
+      { path: 'tasks', component: Page, data: { section: 'Tasks' } },
+      { path: 'tasks/trackers', component: Page, data: { section: 'Tasks' } },
+      { path: 'agents', component: Page, data: { section: 'Agents' } },
+    ]);
+  });
+
+  it('follows Teamwork with Tasks and Agents, and Trackers keeps Tasks current', async () => {
+    const { fixture, el } = await runningApp();
+    await TestBed.inject(Router).navigateByUrl('/tasks/trackers');
+    await fixture.whenStable();
+    const labels = Array.from(el.querySelectorAll('.gw-nav__group-label')).map(text);
+    expect(labels.indexOf('Development')).toBe(labels.indexOf('Teamwork') + 1);
+    const group = el.querySelector('[aria-labelledby="gw-nav-development"]')!;
+    expect(group.getAttribute('role')).toBe('group');
+    expect(
+      Array.from(group.querySelectorAll('a.gw-nav__item')).map((a) => [
+        text(a),
+        a.getAttribute('href'),
+      ]),
+    ).toEqual([
+      ['Tasks', '/tasks'],
+      ['Agents', '/agents'],
+    ]);
+    expect(text(group.querySelector('[aria-current="page"]'))).toBe('Tasks');
+    // The attention counter of Tasks counts runs waiting for you: it arrives with runs.
+    expect(group.querySelector('.gw-counter')).toBeNull();
+  });
+
+  it('routes Tasks, Trackers and Agents with the kit’s window titles and section names', () => {
+    const pages = routes.find((r) => r.children)!.children!;
+    const route = (path: string) => pages.find((r) => r.path === path)!;
+    expect([route('tasks').title, route('tasks').data]).toEqual([
+      'Tasks',
+      { section: 'Tasks', shell: 'app' },
+    ]);
+    expect([route('tasks/trackers').title, route('tasks/trackers').data]).toEqual([
+      'Trackers',
+      { section: 'Tasks', shell: 'app' },
+    ]);
+    expect([route('agents').title, route('agents').data]).toEqual([
+      'Agents',
+      { section: 'Agents', shell: 'app' },
+    ]);
   });
 });
 

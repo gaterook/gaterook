@@ -87,7 +87,7 @@
               }
               <ul class="gw-nav__list">
                 @for (link of group.links; track link.label) {
-                  <li><a class="gw-nav__item" [routerLink]="link.route" [fragment]="link.fragment" routerLinkActive [ariaCurrentWhenActive]="link.route !== '/connectors' || (link.fragment === 'mcp-servers') === mcpServersSelected() ? 'page' : undefined"><svg [lucideIcon]="link.icon" class="gw-icon gw-nav__icon"></svg><span class="gw-nav__label">{{ link.label }}</span>@if (link.route === '/teams') {<span class="gw-sr-only"> in Teamwork</span>}@if (waiting(link.route); as n) {<span class="gw-nav__counter gw-counter gw-counter--attention"><span class="gw-sr-only">, </span>{{ n }}<span class="gw-sr-only"> waiting</span></span>}</a></li>
+                  <li><a class="gw-nav__item" [routerLink]="link.route" [fragment]="link.fragment" routerLinkActive [ariaCurrentWhenActive]="link.route !== '/connectors' || (link.fragment === 'mcp-servers') === mcpServersSelected() ? 'page' : undefined"><svg [lucideIcon]="link.icon" class="gw-icon gw-nav__icon"></svg><span class="gw-nav__label">{{ link.label }}</span>@if (link.route === '/teams') {<span class="gw-sr-only"> in Teamwork</span>}@if (waiting(link.route); as n) {<span class="gw-nav__counter gw-counter gw-counter--attention"><span class="gw-sr-only">, </span>{{ n }}<span class="gw-sr-only">{{ link.route === '/tasks' ? ' waiting for you' : ' waiting' }}</span></span>}</a></li>
                 }
                 @if (group.id === 'gw-nav-enterprise') {
                   @for (company of teams.companies(); track company.id) {

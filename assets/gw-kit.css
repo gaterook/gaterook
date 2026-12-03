@@ -2435,6 +2435,11 @@ table {
 .gw-page--narrow {
   --gw-page-max: var(--gw-layout-content-narrow);
 }
+@media (min-width: 1280px) {
+  .gw-page:has(> .gw-split--sticky > .gw-split__detail > .gw-composer--sticky) {
+    padding-block-end: 0;
+  }
+}
 .gw-page--full {
   max-width: none;
   min-height: 100%;
@@ -2702,6 +2707,42 @@ table {
 .gw-split--50 {
   --gw-split-list: 1fr;
   --gw-split-detail: 1fr;
+}
+@media (min-width: 1280px) {
+  .gw-split--sticky {
+    --gw-split-foot: calc(var(--gw-space-1-5) + var(--gw-size-control-sm) + var(--gw-space-4));
+    align-items: start;
+    block-size: auto;
+  }
+  .gw-split--sticky > .gw-split__list {
+    position: sticky;
+    inset-block-start: var(--gw-space-3);
+    max-block-size: calc(100dvh - var(--gw-layout-titlebar-height) - 2 * var(--gw-space-3));
+    overscroll-behavior: auto;
+  }
+  .gw-split--sticky > .gw-split__detail {
+    overflow: visible;
+    padding: 0;
+    margin: 0;
+  }
+  .gw-split--sticky:has(> .gw-split__detail > .gw-composer--sticky) > .gw-split__list {
+    max-block-size: calc(100dvh - var(--gw-layout-titlebar-height) - var(--gw-space-3) - var(--gw-split-foot) + var(--gw-space-1));
+  }
+  .gw-split--sticky:has(> .gw-split__detail > .gw-composer--sticky) > .gw-split__detail {
+    min-block-size: calc(100dvh - var(--gw-layout-titlebar-height) - var(--gw-space-4));
+  }
+  .gw-split--sticky:has(> .gw-split__detail > .gw-composer--sticky) > .gw-split__detail > .gw-composer--sticky {
+    margin-block-start: auto;
+  }
+  .gw-split--sticky:has(> .gw-split__detail > .gw-composer--sticky) > .gw-split__detail > .gw-composer--sticky::before {
+    content: "";
+    position: absolute;
+    inset-block-end: 0;
+    inset-inline-end: 100%;
+    inline-size: 100vw;
+    block-size: var(--gw-split-foot);
+    background: var(--gw-color-bg-canvas);
+  }
 }
 .gw-split__list, .gw-split__detail {
   display: flex;
@@ -4408,6 +4449,13 @@ legend.gw-field__label {
   overflow-wrap: anywhere;
   overflow-x: hidden;
 }
+.gw-textarea[contenteditable] img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border: var(--gw-border-width-default) solid var(--gw-color-border-subtle);
+  border-radius: var(--gw-radius-sm);
+}
 
 .gw-select {
   appearance: none;
@@ -5790,6 +5838,81 @@ legend.gw-field__label {
 legend.gw-form__legend {
   float: left;
   width: 100%;
+}
+
+.gw-composer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gw-space-1-5);
+  min-width: 0;
+}
+.gw-composer--sticky {
+  position: sticky;
+  inset-block-end: 0;
+  z-index: var(--gw-z-sticky);
+  padding-block: var(--gw-space-2) var(--gw-space-4);
+  background: var(--gw-color-bg-canvas);
+}
+.gw-composer__box {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gw-space-2);
+  padding: var(--gw-space-2);
+  border-radius: var(--gw-radius-lg);
+  box-shadow: var(--gw-shadow-md);
+  transition: border-color var(--gw-motion-duration-fast) var(--gw-motion-ease-standard);
+}
+.gw-composer__box:hover {
+  border-color: var(--gw-color-border-strong);
+}
+.gw-composer__box:focus-within {
+  border-color: var(--gw-color-border-focus);
+  outline: var(--gw-focus-width) solid var(--gw-color-border-focus);
+  outline-offset: 0;
+}
+.gw-composer__added {
+  padding-inline: var(--gw-space-1);
+}
+.gw-composer__row {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--gw-space-2);
+  min-width: 0;
+}
+.gw-composer__input {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: var(--gw-size-control-md);
+  max-height: calc(var(--gw-size-control-lg) * 5);
+  margin: 0;
+  padding: var(--gw-space-1-5) var(--gw-space-1);
+  font-family: var(--gw-font-family-sans);
+  font-size: var(--gw-type-body-size);
+  line-height: var(--gw-type-body-line);
+  font-weight: var(--gw-type-body-weight);
+  letter-spacing: var(--gw-type-body-tracking);
+  color: var(--gw-color-text-primary);
+  background: transparent;
+  border: 0;
+  resize: none;
+  field-sizing: content;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--gw-color-border-strong) transparent;
+}
+.gw-composer__input::placeholder {
+  color: var(--gw-color-text-placeholder);
+  opacity: 1;
+}
+.gw-composer__input:focus {
+  outline: none;
+}
+.gw-composer__options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--gw-space-1);
 }
 
 .gw-tabs {

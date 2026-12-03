@@ -1,0 +1,807 @@
+import {
+  AgentAccount,
+  ChangedFile,
+  DevelopmentAgent,
+  HandOffDone,
+  Run,
+  RunDiff,
+  RunItem,
+  RunMode,
+} from '../../core/api/development.api';
+import { agentName } from '../agents/agents.data';
+import { listOf } from '../tasks/trackers.data';
+
+/** The modes in the kit's order: the label, the start review's hint, and the Run card's sentence. */
+export const MODES: readonly {
+  readonly id: RunMode;
+  readonly label: string;
+  readonly hint: string;
+  readonly sentence: string;
+}[] = [
+  {
+    id: 'plan',
+    label: 'Plan only',
+    hint: 'Reads and plans; changes nothing until you switch the mode.',
+    sentence: 'Plan only; it changes nothing until you switch the mode',
+  },
+  {
+    id: 'ask',
+    label: 'Ask me',
+    hint: 'Asks before each command and each file it changes.',
+    sentence: 'Ask me; each command and each file it changes asks you here',
+  },
+  {
+    id: 'edit',
+    label: 'Edit in its worktree',
+    hint: 'Recommended. Edits files and runs commands in its worktree without asking.',
+    sentence: 'Edit in its worktree; anything else asks you here',
+  },
+  {
+    id: 'bypass',
+    label: 'Bypass permissions',
+    hint: 'Never asks, outside its worktree too. Your services keep their approvals.',
+    sentence: 'Bypass permissions; it never asks',
+  },
+];
+
+export const EFFORTS: readonly { readonly id: string; readonly label: string }[] = [
+  { id: 'low', label: 'Low' },
+  { id: 'medium', label: 'Medium' },
+  { id: 'high', label: 'High' },
+  { id: 'max', label: 'Max' },
+];
+
+export function modeLabel(mode: string): string {
+  return MODES.find((m) => m.id === mode)?.label ?? mode;
+}
+
+export function effortLabel(effort: string | null): string {
+  if (!effort) return 'Default';
+  return (
+    EFFORTS.find((e) => e.id === effort)?.label ?? (effort === 'xhigh' ? 'Extra high' : effort)
+  );
+}
+
+// shortcut: stand-in names until the core lists each account's models; the agent's default needs none.
+const MODELS: Readonly<Record<string, readonly string[]>> = {
+  'claude-code': ['opus', 'sonnet', 'haiku'],
+  codex: ['gpt-5-codex', 'gpt-5'],
+};
+
+/** The models a picker offers for `agent`: its default first, the one in use kept. */
+export function modelsOf(agent: string, current: string | null): readonly string[] {
+  const known = MODELS[agent] ?? [];
+  return ['', ...known, ...(current && !known.includes(current) ? [current] : [])];
+}
+
+export function modelLabel(model: string | null): string {
+  return model || 'Default';
+}
+
+/** "Opus · Max effort", "Default model". */
+export function modelLine(run: Pick<Run, 'model' | 'effort'>): string {
+  const model = run.model || 'Default model';
+  return run.effort ? `${model} · ${effortLabel(run.effort)} effort` : model;
+}
+
+export function trackerName(kind: string): 'Jira' | 'GitHub' {
+  return kind === 'github' ? 'GitHub' : 'Jira';
+}
+
+/** "in Jira", "on GitHub". */
+export function trackerWhere(kind: string): string {
+  return kind === 'github' ? 'on GitHub' : 'in Jira';
+}
+
+/** The project or repository of an issue key, as the core finds it: `PAY` for PAY-311, `acme/web` for acme/web#412. */
+export function scopeOf(key: string): string {
+  const hash = key.lastIndexOf('#');
+  return hash > 0 ? key.slice(0, hash) : key.slice(0, Math.max(0, key.lastIndexOf('-')));
+}
+
+/** A text as lines, with one empty line between paragraphs: rendered with interpolation, never as markup. */
+export function lines(text: string | null | undefined): readonly string[] {
+  return (text ?? '')
+    .trim()
+    .replace(/\n\s*\n+/g, '\n\n')
+    .split('\n');
+}
+
+/** A text as paragraphs of lines: rendered with interpolation, never as markup. */
+export function paragraphs(text: string | null | undefined): readonly (readonly string[])[] {
+  return (text ?? '')
+    .split(/\n\s*\n/)
+    .map((p) => p.replace(/^\n+|\n+$/g, '').split('\n'))
+    .filter((p) => p.some((l) => l.trim()));
+}
+
+export function accountOf(
+  agents: readonly DevelopmentAgent[] | null,
+  agent: string,
+  accountId: string,
+): AgentAccount | null {
+  return agents?.find((a) => a.id === agent)?.accounts.find((a) => a.id === accountId) ?? null;
+}
+
+const UNFINISHED = new Set(['starting', 'working', 'idle']);
+
+/** Whether a run still has its agent's program: it can be answered, messaged, interrupted or stopped. */
+export function active(run: Pick<Run, 'state'>): boolean {
+  return UNFINISHED.has(run.state);
+}
+
+/** What a run's status depends on; `approvals` counts its endpoint calls that wait in Approvals. */
+type RunState = Pick<Run, 'state' | 'waiting'> & { readonly approvals?: number };
+
+/** A run that waits for the person: a question, a request, a call in Approvals, or a finished turn to review. */
+export function needsYou(run: RunState): boolean {
+  return active(run) && (run.waiting !== null || !!run.approvals || run.state === 'idle');
+}
+
+/** The runs on an account now: the ones whose agent still runs. */
+export function runsOn(runs: readonly Run[] | null, accountId: string): readonly Run[] {
+  return (runs ?? []).filter((r) => r.accountId === accountId && active(r));
+}
+
+/** "Free now", "1 run now", "2 runs now". */
+export function runsNow(n: number): string {
+  return n === 0 ? 'Free now' : `${n} ${n === 1 ? 'run' : 'runs'} now`;
+}
+
+export interface RunStatus {
+  readonly label: string;
+  readonly tone: 'warning' | 'success' | 'danger' | 'neutral' | 'info';
+  readonly icon: string | null;
+  /** A badge for what waits for the person; a status dot for the rest. */
+  readonly badge: boolean;
+  /** Where its task page takes the person first: the request, the answer, the review. */
+  readonly fragment: 'tk-waiting' | 'tk-reply' | 'tk-review' | null;
+  readonly rank: number;
+}
+
+export function runStatus(run: RunState): RunStatus {
+  if (active(run) && (run.waiting === 'permission' || (!run.waiting && !!run.approvals)))
+    return {
+      label: 'Waiting for approval',
+      tone: 'warning',
+      icon: 'hourglass',
+      badge: true,
+      fragment: 'tk-waiting',
+      rank: 0,
+    };
+  if (active(run) && run.waiting === 'question')
+    return {
+      label: 'Asked a question',
+      tone: 'warning',
+      icon: 'message-circle-question',
+      badge: true,
+      fragment: 'tk-reply',
+      rank: 1,
+    };
+  switch (run.state) {
+    case 'idle':
+      return {
+        label: 'Ready for review',
+        tone: 'success',
+        icon: 'circle-check',
+        badge: true,
+        fragment: 'tk-review',
+        rank: 2,
+      };
+    case 'starting':
+      return { label: 'Starting', tone: 'info', icon: null, badge: false, fragment: null, rank: 3 };
+    case 'working':
+      return {
+        label: 'Working',
+        tone: 'success',
+        icon: null,
+        badge: false,
+        fragment: null,
+        rank: 3,
+      };
+    case 'failed':
+      return {
+        label: 'Failed',
+        tone: 'danger',
+        icon: 'circle-x',
+        badge: true,
+        fragment: null,
+        rank: 4,
+      };
+    case 'interrupted':
+      return {
+        label: 'Interrupted',
+        tone: 'warning',
+        icon: null,
+        badge: false,
+        fragment: null,
+        rank: 5,
+      };
+    case 'changed':
+      return {
+        label: 'Changed outside GateRook',
+        tone: 'danger',
+        icon: null,
+        badge: false,
+        fragment: null,
+        rank: 5,
+      };
+    case 'handed-off':
+      return {
+        label: 'Handed off',
+        tone: 'success',
+        icon: null,
+        badge: false,
+        fragment: null,
+        rank: 5,
+      };
+    case 'discarded':
+      return {
+        label: 'Discarded',
+        tone: 'neutral',
+        icon: null,
+        badge: false,
+        fragment: null,
+        rank: 5,
+      };
+    default:
+      return {
+        label: 'Stopped',
+        tone: 'neutral',
+        icon: null,
+        badge: false,
+        fragment: null,
+        rank: 5,
+      };
+  }
+}
+
+/** Those that wait for the person first (a request, a question, a review), then the newest. */
+export function byUrgency(a: Run, b: Run): number {
+  return runStatus(a).rank - runStatus(b).rank || b.createdAt.localeCompare(a.createdAt);
+}
+
+/** The run of an issue: one still running before any that ended, the newest of each; a discarded one is gone. */
+export function runOfIssue(
+  runs: readonly Run[] | null,
+  connectionId: string,
+  key: string,
+): Run | null {
+  const mine = (runs ?? []).filter(
+    (r) => r.connectionId === connectionId && r.key === key && r.state !== 'discarded',
+  );
+  return (
+    mine.sort(
+      (a, b) => Number(active(b)) - Number(active(a)) || b.createdAt.localeCompare(a.createdAt),
+    )[0] ?? null
+  );
+}
+
+/** An account a run can start on: its agent, and why it can't now (a usage limit, signed out), if so. */
+export interface StartChoice {
+  readonly agent: string;
+  readonly agentName: string;
+  readonly accountId: string;
+  readonly accountName: string;
+  readonly note: string;
+  readonly unavailable: boolean;
+  /** At its usage limit until this time ("16:00"). */
+  readonly back: string | null;
+}
+
+/** The accounts runs can start on now: the agents GateRook runs, each of their accounts it checked. */
+export function startChoices(
+  agents: readonly DevelopmentAgent[] | null,
+  runs: readonly Run[] | null,
+  clock: (iso: string) => string,
+  now: number,
+): readonly StartChoice[] {
+  return (agents ?? [])
+    .filter((a) => a.state === 'ready')
+    .flatMap((a) =>
+      a.accounts
+        .filter((acc) => acc.verified)
+        .map((acc) => {
+          const limited = !!acc.limitedUntil && Date.parse(acc.limitedUntil) > now;
+          const signedOut = acc.signIn === 'notSignedIn';
+          const busy = runsOn(runs, acc.id);
+          return {
+            agent: a.id,
+            agentName: agentName(a),
+            accountId: acc.id,
+            accountName: acc.name,
+            unavailable: limited || signedOut,
+            back: limited ? clock(acc.limitedUntil!) : null,
+            note: signedOut
+              ? 'Sign-in needed'
+              : limited
+                ? `Usage limit reached, back at ${clock(acc.limitedUntil!)}`
+                : busy.length === 1
+                  ? `1 run now, on ${busy[0].key}`
+                  : runsNow(busy.length),
+          };
+        }),
+    );
+}
+
+/** "18 min", "1 h 5 min". */
+export function took(from: string, to: string): string {
+  return spent((Date.parse(to) - Date.parse(from)) / 1000);
+}
+
+/** "18 min", "1 h 5 min" of `seconds`, at least a minute. */
+export function spent(seconds: number): string {
+  const min = Math.max(1, Math.round(seconds / 60));
+  return min < 60 ? `${min} min` : `${Math.floor(min / 60)} h${min % 60 ? ` ${min % 60} min` : ''}`;
+}
+
+/**
+ * What a hand-off did, as the kit's toast says it: "Pushed x, opened pull request #215, commented on ORD-482 and moved
+ * it to In review." The move is named only by `movedTo`, the status chosen; `fixes` is the issue the description fixes.
+ */
+export function handOffText(
+  key: string,
+  done: HandOffDone,
+  movedTo: string | null,
+  fixes: string | null,
+): string {
+  const number = done.pullRequestUrl ? /\/pull\/(\d+)\/?$/.exec(done.pullRequestUrl)?.[1] : null;
+  const opened = number ? `opened pull request #${number}` : 'opened the pull request';
+  return `${listOf([
+    `Pushed ${done.branch}`,
+    // A pull request open already gets the push; only a new one is news.
+    ...(done.pullRequestUrl && done.via !== 'open' ? [`${opened}${fixes ? ` that fixes ${fixes}` : ''}`] : []),
+    ...(done.commented ? [`commented on ${key}`] : []),
+    ...(done.moved && movedTo ? [`moved it to ${movedTo}`] : []),
+    ...(done.loggedSeconds ? [`logged ${spent(done.loggedSeconds)} of work`] : []),
+  ])}.`;
+}
+
+export type Phase = 'start' | 'work' | 'review' | 'ended';
+
+/** Where a task is: not started, the agent at work, its turn ended (review), or the run ended. */
+export function phaseOf(run: Pick<Run, 'state'> | null): Phase {
+  if (!run) return 'start';
+  if (run.state === 'starting' || run.state === 'working') return 'work';
+  return run.state === 'idle' ? 'review' : 'ended';
+}
+
+export interface Step {
+  readonly label: string;
+  readonly state: 'complete' | 'current' | 'upcoming' | 'error';
+  /** `{branch}` stands for `branch`, shown in mono. */
+  readonly text: string;
+  readonly branch?: string;
+}
+
+/**
+ * The stepper: Prepare, Work, Review, Hand off. `clock` formats a time; `approvals` counts the agent's requests and
+ * its calls in Approvals that wait; `changed` is how many files the run changed, null while unknown.
+ */
+export function stepsOf(
+  run: Run | null,
+  ctx: {
+    readonly agent: string;
+    readonly tracker: string;
+    readonly clock: (iso: string) => string;
+    readonly approvals: number;
+    readonly changed: number | null;
+  },
+): readonly Step[] {
+  const handOff: Step = {
+    label: 'Hand off',
+    state: 'upcoming',
+    text: `Pull request and ${ctx.tracker}`,
+  };
+  const review: Step = { label: 'Review', state: 'upcoming', text: 'You check the changes' };
+  if (!run)
+    return [
+      { label: 'Prepare', state: 'current', text: 'Choose the agent and what it gets' },
+      { label: 'Work', state: 'upcoming', text: 'The agent works, you answer' },
+      review,
+      handOff,
+    ];
+  const prepare: Step = run.baseBranch
+    ? {
+        label: 'Prepare',
+        state: 'complete',
+        text: `Worktree from {branch} at ${ctx.clock(run.createdAt)}`,
+        branch: run.baseBranch,
+      }
+    : { label: 'Prepare', state: 'complete', text: `Worktree made at ${ctx.clock(run.createdAt)}` };
+  const end = run.endedAt ?? run.updatedAt;
+  switch (phaseOf(run)) {
+    case 'work': {
+      const text =
+        run.waiting === 'question'
+          ? `${ctx.agent} waits for your answer`
+          : run.waiting === 'permission' || ctx.approvals > 0
+            ? ctx.approvals > 1
+              ? `${ctx.agent} waits for ${ctx.approvals} approvals`
+              : `${ctx.agent} waits for your approval`
+            : run.state === 'starting'
+              ? `${ctx.agent} is starting`
+              : `${ctx.agent} is working`;
+      return [prepare, { label: 'Work', state: 'current', text }, review, handOff];
+    }
+    case 'review':
+      return [
+        prepare,
+        {
+          label: 'Work',
+          state: 'complete',
+          text: `Finished at ${ctx.clock(end)} after ${took(run.createdAt, end)}`,
+        },
+        {
+          label: 'Review',
+          state: 'current',
+          text:
+            ctx.changed === null
+              ? 'Your turn'
+              : `Your turn: ${ctx.changed} ${ctx.changed === 1 ? 'file' : 'files'} changed`,
+        },
+        handOff,
+      ];
+    default: {
+      if (run.state === 'handed-off')
+        return [
+          prepare,
+          { label: 'Work', state: 'complete', text: `${ctx.agent} finished` },
+          { label: 'Review', state: 'complete', text: 'You checked the changes' },
+          {
+            label: 'Hand off',
+            state: 'complete',
+            text: `Handed off at ${ctx.clock(run.handoff?.at ?? end)}`,
+          },
+        ];
+      const ended: Readonly<Record<string, string>> = {
+        failed: `Failed at ${ctx.clock(end)}`,
+        interrupted: `Interrupted at ${ctx.clock(end)}`,
+        changed: 'Changed outside GateRook',
+      };
+      const error = run.state === 'failed' || run.state === 'changed';
+      return [
+        prepare,
+        {
+          label: 'Work',
+          state: error ? 'error' : 'current',
+          text: ended[run.state] ?? `Stopped at ${ctx.clock(end)}`,
+        },
+        review,
+        handOff,
+      ];
+    }
+  }
+}
+
+// ── The conversation ─────────────────────────────────────────────────────────────────────────────────────────
+
+const str = (p: Readonly<Record<string, unknown>>, k: string): string =>
+  typeof p[k] === 'string' ? (p[k] as string) : '';
+const strs = (p: Readonly<Record<string, unknown>>, k: string): readonly string[] =>
+  Array.isArray(p[k]) ? (p[k] as unknown[]).filter((v): v is string => typeof v === 'string') : [];
+
+const fileName = (path: string): string => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
+
+export interface PermissionOption {
+  readonly id: string;
+  readonly label: string;
+  readonly kind: string;
+}
+
+interface Base {
+  readonly id: string;
+  readonly at: string;
+}
+
+/** What went with a message: a file, a folder the agent may read, or a picture of the issue. */
+export interface Attachment {
+  readonly kind: 'file' | 'folder' | 'image';
+  readonly name: string;
+}
+
+const attachmentsOf = (p: Readonly<Record<string, unknown>>): readonly Attachment[] =>
+  Array.isArray(p['attachments'])
+    ? (p['attachments'] as Record<string, unknown>[])
+        .filter((a) => a && typeof a === 'object' && str(a, 'name'))
+        .map((a) => {
+          const kind = str(a, 'kind');
+          return { kind: kind === 'folder' || kind === 'image' ? kind : 'file', name: str(a, 'name') };
+        })
+    : [];
+
+/** One entry of the conversation, as the kit draws it; steps are what Messages only leaves out. */
+export type Entry =
+  | (Base & { readonly kind: 'start'; readonly text: string })
+  | (Base & {
+      readonly kind: 'you';
+      readonly text: string;
+      readonly attachments: readonly Attachment[];
+    })
+  | (Base & { readonly kind: 'agent'; readonly text: string })
+  | (Base & { readonly kind: 'read' | 'changed'; readonly files: readonly string[] })
+  | (Base & { readonly kind: 'command'; readonly command: string; readonly status: string })
+  | (Base & {
+      readonly kind: 'tool';
+      readonly title: string;
+      readonly command: string;
+      readonly status: string;
+    })
+  | (Base & {
+      readonly kind: 'permission';
+      readonly itemId: string;
+      readonly title: string;
+      readonly command: string;
+      readonly paths: readonly string[];
+      readonly options: readonly PermissionOption[];
+      readonly state: string;
+      readonly by: string;
+      readonly answer: string;
+      readonly reason: string;
+    })
+  | (Base & {
+      readonly kind: 'question';
+      readonly itemId: string;
+      readonly text: string;
+      readonly choices: readonly string[];
+      readonly state: string;
+      readonly answer: string;
+    })
+  | (Base & { readonly kind: 'notice'; readonly level: string; readonly text: string })
+  | (Base & { readonly kind: 'finished' });
+
+export function isStep(e: Entry): boolean {
+  return (
+    e.kind === 'read' ||
+    e.kind === 'changed' ||
+    e.kind === 'command' ||
+    e.kind === 'tool' ||
+    (e.kind === 'permission' && e.by === 'mode')
+  );
+}
+
+const ASKS: Readonly<Record<string, string>> = {
+  execute: 'run a command',
+  edit: 'change files',
+  delete: 'delete files',
+  move: 'move files',
+  read: 'read files',
+  search: 'search files',
+  fetch: 'fetch a page',
+};
+
+/** "Asks to run a command outside its worktree" while it waits, "Asked to …" once decided. */
+export function permissionTitle(kind: string, waiting: boolean, mode: string): string {
+  const what = ASKS[kind];
+  if (!what) return waiting ? 'Asks for your permission' : 'Asked for your permission';
+  return `${waiting ? 'Asks' : 'Asked'} to ${what}${mode === 'edit' ? ' outside its worktree' : ''}`;
+}
+
+const DECIDED: Readonly<Record<string, string>> = {
+  allow_once: 'Allowed once',
+  allow_always: 'Always allowed',
+  reject_once: 'Denied',
+  reject_always: 'Always denied',
+};
+
+/** "Allowed once", "Always denied": the decision on a request, by the kind of the option chosen. */
+export function decisionLabel(e: {
+  readonly options: readonly PermissionOption[];
+  readonly answer: string;
+  readonly state: string;
+}): string {
+  const kind = e.options.find((o) => o.label === e.answer)?.kind;
+  return (kind && DECIDED[kind]) || e.answer || (e.state === 'allowed' ? 'Allowed' : 'Denied');
+}
+
+/**
+ * The run's items as the kit's conversation: the first message starts it, reads and changes in a row become one step,
+ * the plan, its thinking and usage stay out (the Plan card shows the plan). `finished` adds the end of its turn.
+ */
+export function conversation(
+  items: readonly RunItem[],
+  mode: string,
+  finished: string | null,
+): readonly Entry[] {
+  const out: Entry[] = [];
+  let started = false;
+  for (const item of items) {
+    const p = item.payload;
+    const base = { id: item.itemId, at: item.at };
+    const last = out.at(-1);
+    switch (item.kind) {
+      case 'user':
+        out.push(
+          started
+            ? { ...base, kind: 'you', text: str(p, 'text'), attachments: attachmentsOf(p) }
+            : { ...base, kind: 'start', text: str(p, 'text') },
+        );
+        started = true;
+        break;
+      case 'text':
+        out.push({ ...base, kind: 'agent', text: str(p, 'text') });
+        break;
+      case 'tool': {
+        const kind = str(p, 'kind');
+        const paths = strs(p, 'paths').map(fileName);
+        const group =
+          kind === 'read' ? 'read' : ['edit', 'delete', 'move'].includes(kind) ? 'changed' : null;
+        if (group && paths.length) {
+          if (last?.kind === group) {
+            out[out.length - 1] = {
+              ...last,
+              at: item.at,
+              files: [...new Set([...last.files, ...paths])],
+            };
+          } else out.push({ ...base, kind: group, files: [...new Set(paths)] });
+        } else if (kind === 'execute' && (str(p, 'command') || str(p, 'title'))) {
+          out.push({
+            ...base,
+            kind: 'command',
+            command: str(p, 'command') || str(p, 'title'),
+            status: str(p, 'status'),
+          });
+        } else {
+          out.push({
+            ...base,
+            kind: 'tool',
+            title: str(p, 'title') || 'A tool call',
+            command: str(p, 'command'),
+            status: str(p, 'status'),
+          });
+        }
+        break;
+      }
+      case 'permission': {
+        const state = str(p, 'state');
+        out.push({
+          ...base,
+          kind: 'permission',
+          itemId: item.itemId,
+          title: permissionTitle(str(p, 'kind'), state === 'waiting', mode),
+          command: str(p, 'command'),
+          paths: strs(p, 'paths'),
+          options: Array.isArray(p['options'])
+            ? (p['options'] as Record<string, unknown>[])
+                .filter((o) => o && typeof o === 'object')
+                .map((o) => ({ id: str(o, 'id'), label: str(o, 'label'), kind: str(o, 'kind') }))
+                .filter((o) => o.id && o.label)
+            : [],
+          state,
+          by: str(p, 'by'),
+          answer: str(p, 'answer'),
+          reason: str(p, 'reason'),
+        });
+        break;
+      }
+      case 'question':
+        out.push({
+          ...base,
+          kind: 'question',
+          itemId: item.itemId,
+          text: str(p, 'text'),
+          choices: strs(p, 'choices'),
+          state: str(p, 'state'),
+          answer: str(p, 'answer'),
+        });
+        break;
+      case 'notice':
+        out.push({ ...base, kind: 'notice', level: str(p, 'level'), text: str(p, 'text') });
+        break;
+      // plan, thinking and usage: not part of the conversation.
+    }
+  }
+  if (finished) out.push({ id: 'finished', at: finished, kind: 'finished' });
+  return out;
+}
+
+export interface PlanStep {
+  readonly text: string;
+  readonly status: 'done' | 'current' | 'pending';
+}
+
+/** The agent's latest plan: its steps, how many are done, and the step it is on. */
+export function planOf(
+  items: readonly RunItem[],
+): { readonly steps: readonly PlanStep[]; readonly done: number } | null {
+  const plan = items.filter((i) => i.kind === 'plan').at(-1);
+  const raw =
+    plan && Array.isArray(plan.payload['steps'])
+      ? (plan.payload['steps'] as Record<string, unknown>[])
+      : [];
+  const steps = raw
+    .filter((s) => s && typeof s === 'object' && str(s, 'text'))
+    .map((s): PlanStep => {
+      const status = str(s, 'status');
+      return {
+        text: str(s, 'text'),
+        status: status === 'completed' ? 'done' : status === 'in_progress' ? 'current' : 'pending',
+      };
+    });
+  return steps.length ? { steps, done: steps.filter((s) => s.status === 'done').length } : null;
+}
+
+/** The commands the agent ran in its worktree, the last result of each. */
+export function checksOf(
+  entries: readonly Entry[],
+): readonly { readonly command: string; readonly status: string; readonly at: string }[] {
+  const byCommand = new Map<string, { command: string; status: string; at: string }>();
+  for (const e of entries)
+    if (e.kind === 'command')
+      byCommand.set(e.command, { command: e.command, status: e.status, at: e.at });
+  return [...byCommand.values()];
+}
+
+/** The agent's last message: its summary in the review. */
+export function summaryOf(entries: readonly Entry[]): string {
+  const last = entries.filter((e) => e.kind === 'agent').at(-1);
+  return last?.kind === 'agent' ? last.text : '';
+}
+
+// ── Diffs ──────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/** A changed file with its part of the run's unified diff; null when the diff was cut before it. */
+export interface FileDiff extends ChangedFile {
+  readonly patch: string | null;
+}
+
+/** The run's unified diff cut into its files, matched to the core's list by path. */
+export function filesOf(diff: RunDiff | null): readonly FileDiff[] {
+  if (!diff) return [];
+  const patches = new Map<string, string>();
+  for (const part of diff.diff.split(/^(?=diff --git )/m)) {
+    const path = patchPath(part);
+    if (path !== null && !patches.has(path)) patches.set(path, part);
+  }
+  return diff.files.map((f) => ({ ...f, patch: patches.get(f.path) ?? null }));
+}
+
+/** The new path of a file's part: from `+++ b/`, `--- a/` (deleted), a rename or copy, else the header. */
+function patchPath(part: string): string | null {
+  if (!part.startsWith('diff --git ')) return null;
+  const lines = part.split('\n');
+  const after = (prefix: string): string | null => {
+    const l = lines.find((x) => x.startsWith(prefix));
+    return l ? l.slice(prefix.length).replace(/\t$/, '') : null;
+  };
+  const head = lines[0].slice('diff --git '.length);
+  // "a/<path> b/<path>": the same path twice when nothing was renamed, spaces and all.
+  const half = (head.length - 5) / 2;
+  const same =
+    Number.isInteger(half) && half > 0 && head.startsWith('a/') && head.slice(half + 2, half + 5) === ' b/'
+      ? head.slice(2, half + 2)
+      : null;
+  return after('+++ b/') ?? after('--- a/') ?? after('rename to ') ?? after('copy to ') ?? same;
+}
+
+export interface DiffLine {
+  readonly kind: 'hunk' | 'context' | 'del' | 'add';
+  readonly old: number | null;
+  readonly new: number | null;
+  readonly text: string;
+}
+
+/** A unified diff's lines with their numbers; the file headers are left out. */
+export function diffLines(patch: string | null | undefined): readonly DiffLine[] {
+  const out: DiffLine[] = [];
+  let oldNo = 0;
+  let newNo = 0;
+  for (const line of (patch ?? '').split('\n')) {
+    const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+    if (hunk) {
+      oldNo = Number(hunk[1]);
+      newNo = Number(hunk[2]);
+      out.push({ kind: 'hunk', old: null, new: null, text: line });
+    } else if (!out.length || line.startsWith('\\')) {
+      // Before the first hunk (diff --git, index, ---, +++) and "\ No newline at end of file".
+    } else if (line.startsWith('-'))
+      out.push({ kind: 'del', old: oldNo++, new: null, text: line.slice(1) });
+    else if (line.startsWith('+'))
+      out.push({ kind: 'add', old: null, new: newNo++, text: line.slice(1) });
+    else out.push({ kind: 'context', old: oldNo++, new: newNo++, text: line.slice(1) });
+  }
+  // A patch ends with a newline: no context line for the empty string after it.
+  if (out.at(-1)?.kind === 'context' && out.at(-1)?.text === '' && (patch ?? '').endsWith('\n'))
+    out.pop();
+  return out;
+}

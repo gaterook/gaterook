@@ -1,0 +1,883 @@
+package com.gaterook.core.development.internal.tracker.jira;
+
+import com.gaterook.core.development.Capabilities;
+import com.gaterook.core.development.ConnectForm;
+import com.gaterook.core.development.CreateMeta;
+import com.gaterook.core.development.CreateRequest;
+import com.gaterook.core.development.CreateResult;
+import com.gaterook.core.development.HandOffMove;
+import com.gaterook.core.development.Issue;
+import com.gaterook.core.development.IssueContext;
+import com.gaterook.core.development.IssuePage;
+import com.gaterook.core.development.IssueRef;
+import com.gaterook.core.development.RunSettings;
+import com.gaterook.core.development.TrackerScope;
+import com.gaterook.core.development.internal.tracker.IssueTracker;
+import com.gaterook.core.development.internal.tracker.Link;
+import com.gaterook.core.development.internal.tracker.RunOptions;
+import com.gaterook.core.development.internal.tracker.TrackerCursors;
+import com.gaterook.core.development.internal.tracker.TrackerException;
+import com.gaterook.core.development.internal.tracker.TrackerException.Kind;
+import com.gaterook.core.development.internal.tracker.TrackerHttp;
+import com.gaterook.core.development.internal.tracker.TrackerHttp.Reply;
+import com.gaterook.core.development.internal.tracker.TrackerUrls;
+import java.net.URI;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.regex.Pattern;
+import org.springframework.stereotype.Component;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
+
+/**
+ * Jira over REST v2, which Cloud and Data Center share. Cloud signs in with the account's email and an API token
+ * (Basic); Data Center with a personal access token (Bearer). Which one it is, {@code serverInfo} says. A Jira Cloud
+ * sign-in with Atlassian sends its access token (Bearer) to Atlassian's API for the site ({@link Link#apiUrl}), while
+ * the links to issues keep the site's own address. Cloud searches with {@code /search/jql} and a page token; Data
+ * Center with {@code /search} and {@code startAt}.
+ *
+ * <p>A new issue is made first, then its pictures are attached ({@code X-Atlassian-Token: no-check}, a multipart body
+ * written by hand) and only then the description is updated with wiki markup naming them: a picture that fails to
+ * upload leaves the issue made, with a warning, never a description that points at nothing.
+ */
+@Component
+public class JiraTracker implements IssueTracker {
+
+  public static final String KIND = "jira";
+  static final String CLOUD = "cloud";
+  static final String DATA_CENTER = "datacenter";
+
+  private static final int PAGE = 25;
+  private static final int MAX_SUMMARY = 255;
+  private static final int MAX_TEXT = 32_000;
+  private static final int MAX_DESCRIPTION_SHOWN = 20_000;
+  private static final int MAX_TYPES_WITH_FIELDS = 10;
+  private static final String LIST_FIELDS = "summary,status,priority,assignee,updated,project,issuetype";
+  private static final Set<String> STATUS_CATEGORIES = Set.of("new", "indeterminate", "done");
+  private static final Pattern DIGITS = Pattern.compile("[0-9]{1,18}");
+  private static final Pattern CUSTOM_FIELD = Pattern.compile("customfield_[0-9]{1,9}");
+  private static final Pattern USER_ID = Pattern.compile("[A-Za-z0-9:@._-]{1,128}");
+  private static final Pattern LABEL = Pattern.compile("[^\\s]{1,255}");
+  private static final Pattern NAME = Pattern.compile("[\\p{L}\\p{N} ._()-]{1,64}");
+  private static final Set<String> NOT_FIELDS = Set.of("summary", "description", "project", "issuetype", "reporter",
+      "attachment", "issuelinks", "parent", "timetracking");
+  private static final DateTimeFormatter JIRA_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSSZ");
+
+  private static final Capabilities CAPABILITIES = new Capabilities(true, true, true, true, true, true, true, true,
+      true, false, true, false);
+  /** The longest acceptance criteria or comment an agent gets. */
+  private static final int MAX_PART = 4_000;
+  private static final int MAX_COMMENTS = 5;
+  private static final int MAX_LINKED = 20;
+  /** Pictures an agent may get: at most 5, 15 MiB in all, each within what GateRook reads of an answer. */
+  private static final int MAX_IMAGES = 5;
+  private static final long MAX_IMAGES_TOTAL = 15L * 1024 * 1024;
+  private static final Set<String> IMAGE_TYPES = Set.of("image/png", "image/jpeg", "image/gif", "image/webp");
+  private static final RunOptions RUN_OPTIONS = new RunOptions(List.of(
+      new RunSettings.Part(RunOptions.ACCEPTANCE_CRITERIA, "Acceptance criteria", "acceptance criteria", true),
+      new RunSettings.Part(RunOptions.COMMENTS, "Comments, the 5 newest", "comments", true),
+      new RunSettings.Part(RunOptions.IMAGES, "Images, such as pasted screenshots", null, true),
+      new RunSettings.Part(RunOptions.LINKED, "Titles of linked issues", "linked issues", false)),
+      "You are working on Jira issue {key}: {summary}.\n{description}\n{acceptance criteria}\n{comments}\n"
+          + "{linked issues}\n" + RunOptions.CLOSING, new RunSettings.Offers(true, true, false), "In Review");
+
+  private final TrackerHttp http;
+  private final TrackerCursors cursors;
+  private final JsonMapper json;
+
+  public JiraTracker(TrackerHttp http, TrackerCursors cursors, JsonMapper json) {
+    this.http = http;
+    this.cursors = cursors;
+    this.json = json;
+  }
+
+  @Override
+  public String kind() {
+    return KIND;
+  }
+
+  @Override
+  public String label() {
+    return "Jira";
+  }
+
+  @Override
+  public Capabilities capabilities() {
+    return CAPABILITIES;
+  }
+
+  @Override
+  public ConnectForm connectForm() {
+    return new ConnectForm("https://acme.atlassian.net or your Jira Data Center address", true, List.of(
+        new ConnectForm.Field("email", "Email (Jira Cloud only)", "text", "The email of your Atlassian account",
+            false),
+        new ConnectForm.Field("token", "API token or personal access token", "secret",
+            "Jira Cloud: an API token. Data Center: a personal access token", true)));
+  }
+
+  @Override
+  public String baseUrl(String typed, boolean loopbackAllowed) {
+    return TrackerUrls.normalize(typed, loopbackAllowed);
+  }
+
+  // ── Sign-in ─────────────────────────────────────────────────────────────────────────────────────────────────
+
+  @Override
+  public Identity connect(Link link) {
+    if (link.oauth()) {
+      // A sign-in with Atlassian is Jira Cloud's by itself, and Atlassian's API answers nothing without the token.
+      JsonNode me = http.tree(http.require(send(link, "GET", "/rest/api/2/myself", null, null, true),
+          "read your account"));
+      String id = first(me, "accountId");
+      if (id.isEmpty()) {
+        throw new TrackerException(Kind.INVALID, "Jira did not say who signed in.");
+      }
+      return new Identity(cut(id, 128), cut(first(me, "displayName", "name"), 256), CLOUD);
+    }
+    Reply info = send(link, "GET", "/rest/api/2/serverInfo", null, null, false);
+    String deployment;
+    if (info.status() >= 200 && info.status() < 300) {
+      deployment = "Cloud".equalsIgnoreCase(http.tree(info).path("deploymentType").asString("")) ? CLOUD : DATA_CENTER;
+    } else if (info.status() == 401 || info.status() == 403) {
+      deployment = link.login() == null || link.login().isBlank() ? DATA_CENTER : CLOUD;
+    } else {
+      throw http.failure(info, "read the Jira version");
+    }
+    Link known = new Link(link.connectionId(), link.name(), link.baseUrl(), deployment,
+        CLOUD.equals(deployment) ? link.login() : null, link.settings(), link.allowPrivate(), link.credential());
+    if (CLOUD.equals(deployment) && (known.login() == null || known.login().isBlank())) {
+      throw new TrackerException(Kind.INVALID, "Jira Cloud signs in with your Atlassian email and an API token. "
+          + "Enter the email.");
+    }
+    JsonNode me = http.tree(http.require(send(known, "GET", "/rest/api/2/myself", null, null, true),
+        "read your account"));
+    String id = first(me, "accountId", "key", "name");
+    if (id.isEmpty()) {
+      throw new TrackerException(Kind.INVALID, "Jira did not say who the token belongs to.");
+    }
+    return new Identity(cut(id, 128), cut(first(me, "displayName", "name"), 256), deployment);
+  }
+
+  // ── Issues ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+  @Override
+  public IssuePage myIssues(Link link, String cursor) {
+    return page(link, "mine", Jql.mine(), cursor);
+  }
+
+  @Override
+  public IssuePage search(Link link, String text, String cursor) {
+    return page(link, "all:" + (text == null ? "" : text), Jql.search(text), cursor);
+  }
+
+  @Override
+  public IssuePage unassigned(Link link, String text, String cursor) {
+    return page(link, "unassigned:" + (text == null ? "" : text), Jql.unassigned(text), cursor);
+  }
+
+  private IssuePage page(Link link, String request, String jql, String cursor) {
+    boolean cloud = CLOUD.equals(link.deployment());
+    String start = "";
+    if (cursor != null && !cursor.isBlank()) {
+      JsonNode at = cursors.open("jira-search", link.connectionId(), request, cursor);
+      if (cloud) {
+        String token = at.path("t").asString("");
+        if (token.isEmpty() || token.length() > 2048 || token.chars().anyMatch(c -> c < 0x20 || c > 0x7e)) {
+          throw new TrackerException(Kind.INVALID, "That page link is not valid any more. Start the list again.");
+        }
+        start = "&nextPageToken=" + enc(token);
+      } else {
+        long from = at.path("s").asLong(-1);
+        if (from < 0 || from > 100_000) {
+          throw new TrackerException(Kind.INVALID, "That page link is not valid any more. Start the list again.");
+        }
+        start = "&startAt=" + from;
+      }
+    }
+    String path = (cloud ? "/rest/api/2/search/jql" : "/rest/api/2/search") + "?jql=" + enc(jql) + "&fields="
+        + LIST_FIELDS + "&maxResults=" + PAGE + start;
+    JsonNode body = http.tree(http.require(send(link, "GET", path, null, null, true), "search issues"));
+    List<Issue> items = new ArrayList<>();
+    for (JsonNode node : body.path("issues")) {
+      issue(link, node, false).ifPresent(items::add);
+    }
+    String next = null;
+    if (cloud) {
+      String token = body.path("nextPageToken").asString("");
+      if (!token.isEmpty() && !body.path("isLast").asBoolean(false)) {
+        next = cursors.seal("jira-search", link.connectionId(), request, json.createObjectNode().put("t", token));
+      }
+    } else {
+      long from = body.path("startAt").asLong(0) + body.path("issues").size();
+      if (from < body.path("total").asLong(0) && !items.isEmpty()) {
+        next = cursors.seal("jira-search", link.connectionId(), request, json.createObjectNode().put("s", from));
+      }
+    }
+    return new IssuePage(items, next);
+  }
+
+  @Override
+  public Issue get(Link link, String key) {
+    String checked = key(key);
+    Reply reply = http.require(send(link, "GET", "/rest/api/2/issue/" + checked + "?fields=" + LIST_FIELDS
+        + ",description", null, null, true), "read the issue");
+    return issue(link, http.tree(reply), true).orElseThrow(() -> new TrackerException(Kind.INVALID,
+        "Jira answered with an issue GateRook can't read."));
+  }
+
+  private Optional<Issue> issue(Link link, JsonNode node, boolean withDescription) {
+    String key = node.path("key").asString("");
+    if (!Jql.KEY.matcher(key).matches()) {
+      return Optional.empty();
+    }
+    JsonNode f = node.path("fields");
+    String description = withDescription ? cut(f.path("description").asString(""), MAX_DESCRIPTION_SHOWN) : null;
+    // The key names the project (Jira gives a moved issue a new key); the answer's name only when it says the same.
+    String project = scopeOf(key);
+    String projectName = project.equals(f.path("project").path("key").asString(""))
+        ? nullIfEmpty(cut(f.path("project").path("name").asString(""), 128)) : null;
+    String category = f.path("status").path("statusCategory").path("key").asString("");
+    return Optional.of(new Issue(link.connectionId(), key, cut(f.path("summary").asString(""), 512),
+        cut(f.path("status").path("name").asString(""), 64), nullIfEmpty(f.path("priority").path("name").asString("")),
+        nullIfEmpty(f.path("assignee").path("displayName").asString("")), link.baseUrl() + "/browse/" + key,
+        time(f.path("updated").asString("")), description, project, projectName,
+        nullIfEmpty(cut(f.path("issuetype").path("name").asString(""), 64)),
+        STATUS_CATEGORIES.contains(category) ? category : null));
+  }
+
+  // ── Projects, create meta ───────────────────────────────────────────────────────────────────────────────────
+
+  /** {@code PAY} for {@code PAY-311}. */
+  @Override
+  public String scopeOf(String key) {
+    return key != null && Jql.KEY.matcher(key).matches() ? key.substring(0, key.lastIndexOf('-')) : null;
+  }
+
+  @Override
+  public List<TrackerScope> scopes(Link link) {
+    boolean cloud = CLOUD.equals(link.deployment());
+    JsonNode body = http.tree(http.require(send(link, "GET", cloud ? "/rest/api/2/project/search?maxResults=100"
+        + "&orderBy=key" : "/rest/api/2/project", null, null, true), "list the projects"));
+    JsonNode list = cloud ? body.path("values") : body;
+    List<TrackerScope> out = new ArrayList<>();
+    for (JsonNode project : list) {
+      String key = project.path("key").asString("");
+      if (Jql.PROJECT.matcher(key).matches()) {
+        out.add(new TrackerScope(key, cut(project.path("name").asString(key), 128)));
+      }
+    }
+    return out;
+  }
+
+  @Override
+  public CreateMeta createMeta(Link link, String scopeKey) {
+    String project = project(scopeKey);
+    JsonNode types = http.tree(http.require(send(link, "GET", "/rest/api/2/issue/createmeta/" + project
+        + "/issuetypes?maxResults=50", null, null, true), "read the issue types"));
+    JsonNode list = types.path("values").isArray() ? types.path("values") : types.path("issueTypes");
+    List<CreateMeta.IssueType> out = new ArrayList<>();
+    for (JsonNode type : list) {
+      String id = type.path("id").asString("");
+      if (!DIGITS.matcher(id).matches() || type.path("subtask").asBoolean(false)) {
+        continue;
+      }
+      List<CreateMeta.FieldMeta> fields = out.size() < MAX_TYPES_WITH_FIELDS ? fieldsOf(link, project, id) : List.of();
+      out.add(new CreateMeta.IssueType(id, cut(type.path("name").asString(id), 64), fields));
+    }
+    return new CreateMeta(project, out, assignable(link, project), sprints(link, project));
+  }
+
+  private List<CreateMeta.FieldMeta> fieldsOf(Link link, String project, String typeId) {
+    Reply reply = send(link, "GET", "/rest/api/2/issue/createmeta/" + project + "/issuetypes/" + typeId
+        + "?maxResults=100", null, null, true);
+    if (reply.status() < 200 || reply.status() >= 300) {
+      return List.of();
+    }
+    JsonNode body = http.tree(reply);
+    JsonNode list = body.path("values").isArray() ? body.path("values") : body.path("fields");
+    List<CreateMeta.FieldMeta> out = new ArrayList<>();
+    for (JsonNode f : list) {
+      String id = f.path("fieldId").asString(f.path("key").asString(""));
+      if (id.isEmpty() || NOT_FIELDS.contains(id) || !(CUSTOM_FIELD.matcher(id).matches() || !id.contains("_"))) {
+        continue;
+      }
+      String schema = f.path("schema").path("type").asString("");
+      String items = f.path("schema").path("items").asString("");
+      String kind = switch (schema) {
+        case "user" -> "user";
+        case "number" -> "number";
+        case "date", "datetime" -> "date";
+        case "array" -> "multi";
+        case "priority", "option", "version", "component" -> "select";
+        default -> "text";
+      };
+      if (schema.equals("array") && items.equals("string")) {
+        kind = "multi";
+      }
+      List<CreateMeta.Option> options = new ArrayList<>();
+      for (JsonNode v : f.path("allowedValues")) {
+        String oid = v.path("id").asString(v.path("name").asString(""));
+        String oname = v.path("name").asString(v.path("value").asString(oid));
+        if (!oid.isEmpty() && options.size() < 100) {
+          options.add(new CreateMeta.Option(cut(oid, 128), cut(oname, 128)));
+        }
+      }
+      out.add(new CreateMeta.FieldMeta(id, cut(f.path("name").asString(id), 64), f.path("required").asBoolean(false),
+          kind, options));
+    }
+    return out;
+  }
+
+  private List<CreateMeta.Option> assignable(Link link, String project) {
+    Reply reply = send(link, "GET", "/rest/api/2/user/assignable/search?project=" + project + "&maxResults=50", null,
+        null, true);
+    List<CreateMeta.Option> out = new ArrayList<>();
+    if (reply.status() >= 200 && reply.status() < 300) {
+      boolean cloud = CLOUD.equals(link.deployment());
+      for (JsonNode u : http.tree(reply)) {
+        String id = cloud ? u.path("accountId").asString("") : u.path("name").asString(u.path("key").asString(""));
+        if (USER_ID.matcher(id).matches()) {
+          out.add(new CreateMeta.Option(id, cut(u.path("displayName").asString(id), 128)));
+        }
+      }
+    }
+    return out;
+  }
+
+  /** Open and future sprints of the project's Scrum boards; empty for a site without Jira Software or a Kanban-only project. */
+  private List<CreateMeta.Option> sprints(Link link, String project) {
+    if (sprintField(link).isEmpty()) {
+      return List.of();
+    }
+    Reply boards = send(link, "GET", "/rest/agile/1.0/board?projectKeyOrId=" + project + "&type=scrum&maxResults=3",
+        null, null, true);
+    if (boards.status() < 200 || boards.status() >= 300) {
+      return List.of();
+    }
+    Map<String, CreateMeta.Option> out = new LinkedHashMap<>();
+    for (JsonNode board : http.tree(boards).path("values")) {
+      String boardId = board.path("id").asString(Long.toString(board.path("id").asLong(-1)));
+      if (!DIGITS.matcher(boardId).matches()) {
+        continue;
+      }
+      Reply sprints = send(link, "GET", "/rest/agile/1.0/board/" + boardId + "/sprint?state=active,future"
+          + "&maxResults=50", null, null, true);
+      if (sprints.status() >= 200 && sprints.status() < 300) {
+        for (JsonNode s : http.tree(sprints).path("values")) {
+          String id = s.path("id").asString(Long.toString(s.path("id").asLong(-1)));
+          if (DIGITS.matcher(id).matches() && out.size() < 100) {
+            out.putIfAbsent(id, new CreateMeta.Option(id, cut(s.path("name").asString(id), 128)));
+          }
+        }
+      }
+    }
+    return List.copyOf(out.values());
+  }
+
+  /** The id of the field that holds a sprint ({@code customfield_10020}); it differs from site to site. */
+  private Optional<String> sprintField(Link link) {
+    Reply reply = send(link, "GET", "/rest/api/2/field", null, null, true);
+    if (reply.status() < 200 || reply.status() >= 300) {
+      return Optional.empty();
+    }
+    for (JsonNode f : http.tree(reply)) {
+      String id = f.path("id").asString("");
+      if ("com.pyxis.greenhopper.jira:gh-sprint".equals(f.path("schema").path("custom").asString(""))
+          && CUSTOM_FIELD.matcher(id).matches()) {
+        return Optional.of(id);
+      }
+    }
+    return Optional.empty();
+  }
+
+  // ── Create, comment, hand-off ───────────────────────────────────────────────────────────────────────────────
+
+  @Override
+  public CreateResult create(Link link, CreateRequest request) {
+    String project = project(request.scope());
+    String type = request.type() == null ? "" : request.type();
+    if (!DIGITS.matcher(type).matches()) {
+      throw new TrackerException(Kind.INVALID, "Choose the type of the issue.");
+    }
+    String summary = singleLine(request.summary());
+    if (summary.isEmpty() || summary.length() > MAX_SUMMARY) {
+      throw new TrackerException(Kind.INVALID, "The summary must be 1 to 255 characters.");
+    }
+    String description = request.description() == null ? "" : request.description();
+    if (description.length() > MAX_TEXT) {
+      throw new TrackerException(Kind.INVALID, "The description is longer than Jira takes (32,000 characters).");
+    }
+    ObjectNode fields = json.createObjectNode();
+    fields.putObject("project").put("key", project);
+    fields.putObject("issuetype").put("id", type);
+    fields.put("summary", summary);
+    fields.put("description", description);
+    applyFields(link, fields, request.fields());
+
+    JsonNode made = http.tree(http.require(send(link, "POST", "/rest/api/2/issue", body("fields", fields),
+        "application/json", true), "create the issue"));
+    String key = made.path("key").asString("");
+    if (!Jql.KEY.matcher(key).matches()) {
+      throw new TrackerException(Kind.UNCERTAIN, "Jira made an issue but did not say which. Look in " + project + ".");
+    }
+    List<String> warnings = new ArrayList<>();
+    if (request.hasImages()) {
+      attach(link, key, description, request.images(), warnings);
+    }
+    return new CreateResult(new IssueRef(link.connectionId(), key), link.baseUrl() + "/browse/" + key, warnings);
+  }
+
+  private void attach(Link link, String key, String description, List<CreateRequest.Image> images,
+      List<String> warnings) {
+    try {
+      Multipart multipart = Multipart.of(images);
+      Reply uploaded = http.require(send(link, "POST", "/rest/api/2/issue/" + key + "/attachments",
+          multipart.body(), multipart.contentType(), true), "attach the pictures");
+      List<String> names = new ArrayList<>();
+      for (JsonNode a : http.tree(uploaded)) {
+        String name = a.path("filename").asString("");
+        if (name.matches("[A-Za-z0-9._-]{1,80}")) {
+          names.add(name);
+        }
+      }
+      if (names.isEmpty()) {
+        warnings.add("Jira took the pictures but named none of them, so the description does not show them.");
+        return;
+      }
+      StringBuilder text = new StringBuilder(description);
+      for (String name : names) {
+        text.append(text.isEmpty() ? "" : "\n\n").append('!').append(name).append("|thumbnail!");
+      }
+      http.require(send(link, "PUT", "/rest/api/2/issue/" + key, body("fields", json.createObjectNode()
+          .put("description", text.toString())), "application/json", true), "show the pictures in the description");
+    } catch (TrackerException e) {
+      warnings.add("The issue " + key + " was made, but its pictures were not added: " + e.getMessage());
+    }
+  }
+
+  /** Copies the chosen values into {@code fields}, each in the shape Jira wants; a field GateRook doesn't set is refused. */
+  private void applyFields(Link link, ObjectNode fields, JsonNode chosen) {
+    if (chosen == null || chosen.isNull() || chosen.isMissingNode()) {
+      return;
+    }
+    if (!chosen.isObject() || chosen.size() > 30) {
+      throw new TrackerException(Kind.INVALID, "The fields of the issue are not valid.");
+    }
+    boolean cloud = CLOUD.equals(link.deployment());
+    for (Map.Entry<String, JsonNode> e : chosen.properties()) {
+      String id = e.getKey();
+      JsonNode v = e.getValue();
+      switch (id) {
+        case "priority" -> {
+          String text = scalar(id, v);
+          ObjectNode p = fields.putObject("priority");
+          if (DIGITS.matcher(text).matches()) {
+            p.put("id", text);
+          } else if (NAME.matcher(text).matches()) {
+            p.put("name", text);
+          } else {
+            throw invalidField(id);
+          }
+        }
+        case "assignee" -> {
+          String text = scalar(id, v);
+          if (!USER_ID.matcher(text).matches()) {
+            throw invalidField(id);
+          }
+          fields.putObject("assignee").put(cloud ? "accountId" : "name", text);
+        }
+        case "labels" -> {
+          ArrayNode labels = fields.putArray("labels");
+          for (String label : strings(id, v)) {
+            if (!LABEL.matcher(label).matches()) {
+              throw invalidField(id);
+            }
+            labels.add(label);
+          }
+        }
+        case "components", "fixVersions" -> {
+          ArrayNode ids = fields.putArray(id);
+          for (String one : strings(id, v)) {
+            if (!DIGITS.matcher(one).matches()) {
+              throw invalidField(id);
+            }
+            ids.addObject().put("id", one);
+          }
+        }
+        case "sprint" -> {
+          String text = scalar(id, v);
+          if (!DIGITS.matcher(text).matches()) {
+            throw invalidField(id);
+          }
+          String field = sprintField(link).orElseThrow(() -> new TrackerException(Kind.INVALID,
+              "This Jira site has no sprint field."));
+          fields.put(field, Long.parseLong(text));
+        }
+        default -> {
+          if (!CUSTOM_FIELD.matcher(id).matches() || v.toString().length() > 4_096) {
+            throw invalidField(id);
+          }
+          fields.set(id, v);
+        }
+      }
+    }
+  }
+
+  @Override
+  public void comment(Link link, String key, String markdown) {
+    String checked = key(key);
+    if (markdown == null || markdown.isBlank() || markdown.length() > MAX_TEXT) {
+      throw new TrackerException(Kind.INVALID, "The comment must have text, at most 32,000 characters.");
+    }
+    http.require(send(link, "POST", "/rest/api/2/issue/" + checked + "/comment", body("body", markdown),
+        "application/json", true), "comment on the issue");
+  }
+
+  @Override
+  public List<HandOffMove> handOffMoves(Link link, String key) {
+    String checked = key(key);
+    JsonNode body = http.tree(http.require(send(link, "GET", "/rest/api/2/issue/" + checked + "/transitions", null,
+        null, true), "read the transitions"));
+    List<HandOffMove> moves = new ArrayList<>();
+    moves.add(new HandOffMove("leave", "Leave it in its current status", true));
+    for (JsonNode t : body.path("transitions")) {
+      String id = t.path("id").asString("");
+      String to = t.path("to").path("name").asString(t.path("name").asString(""));
+      if (DIGITS.matcher(id).matches() && !to.isEmpty()) {
+        moves.add(new HandOffMove(id, "Move to " + cut(to, 64), false, cut(to, 64)));
+      }
+    }
+    return moves;
+  }
+
+  @Override
+  public void applyMove(Link link, String key, String moveId) {
+    String checked = key(key);
+    if ("leave".equals(moveId)) {
+      return;
+    }
+    if (moveId == null || !DIGITS.matcher(moveId).matches()) {
+      throw new TrackerException(Kind.INVALID, "That is not a move of this issue.");
+    }
+    ObjectNode body = json.createObjectNode();
+    body.putObject("transition").put("id", moveId);
+    http.require(send(link, "POST", "/rest/api/2/issue/" + checked + "/transitions", bytes(body), "application/json",
+        true), "move the issue");
+  }
+
+  // ── Runs: what an agent gets, statuses, work ────────────────────────────────────────────────────────────────
+
+  @Override
+  public RunOptions runOptions() {
+    return RUN_OPTIONS;
+  }
+
+  /**
+   * The acceptance criteria (the site's field of that name, if it has one), the 5 newest comments, the pictures and
+   * the linked issues, each read only when asked for.
+   */
+  @Override
+  public IssueContext context(Link link, String key, Set<String> parts) {
+    String checked = key(key);
+    String criteriaField = parts.contains(RunOptions.ACCEPTANCE_CRITERIA) ? criteriaField(link).orElse(null) : null;
+    List<String> fields = new ArrayList<>();
+    if (criteriaField != null) {
+      fields.add(criteriaField);
+    }
+    if (parts.contains(RunOptions.LINKED)) {
+      fields.add("issuelinks");
+    }
+    if (parts.contains(RunOptions.IMAGES)) {
+      fields.add("attachment");
+    }
+    String criteria = null;
+    List<IssueContext.Linked> linked = List.of();
+    List<IssueContext.Image> images = List.of();
+    List<String> leftOut = new ArrayList<>();
+    if (!fields.isEmpty()) {
+      JsonNode f = http.tree(http.require(send(link, "GET", "/rest/api/2/issue/" + checked + "?fields="
+          + String.join(",", fields), null, null, true), "read the issue")).path("fields");
+      if (criteriaField != null) {
+        criteria = nullIfEmpty(cut(plain(f.path(criteriaField)).strip(), MAX_PART));
+      }
+      if (parts.contains(RunOptions.LINKED)) {
+        linked = links(f.path("issuelinks"));
+      }
+      if (parts.contains(RunOptions.IMAGES)) {
+        images = images(link, f.path("attachment"), leftOut);
+      }
+    }
+    List<IssueContext.Comment> comments = parts.contains(RunOptions.COMMENTS) ? comments(link, checked) : List.of();
+    return new IssueContext(criteria, comments, List.of(), linked, images, leftOut);
+  }
+
+  /**
+   * The issue's pictures, read through the API: Cloud's content without its redirect to another host, Data Center's
+   * from its own attachment address. Other files stay in Jira; a picture that can't be given is named in {@code
+   * leftOut}.
+   */
+  private List<IssueContext.Image> images(Link link, JsonNode attachments, List<String> leftOut) {
+    List<IssueContext.Image> out = new ArrayList<>();
+    long total = 0;
+    for (JsonNode a : attachments) {
+      String id = a.path("id").asString("");
+      String type = a.path("mimeType").asString("").toLowerCase(Locale.ROOT);
+      String name = cut(singleLine(a.path("filename").asString("")), 100);
+      long size = a.path("size").asLong(-1);
+      if (!type.startsWith("image/")) {
+        continue;
+      }
+      if (out.size() == MAX_IMAGES || !DIGITS.matcher(id).matches() || !IMAGE_TYPES.contains(type) || name.isEmpty()
+          || size < 1 || size > TrackerHttp.MAX_ANSWER || total + size > MAX_IMAGES_TOTAL) {
+        leftOut.add(name.isEmpty() ? "a picture without a name" : name);
+        continue;
+      }
+      String path = CLOUD.equals(link.deployment()) || link.oauth()
+          ? "/rest/api/2/attachment/content/" + id + "?redirect=false" : "/secure/attachment/" + id + "/" + enc(name);
+      try {
+        byte[] data = http.require(http.signed(link, new TrackerHttp.Request("GET", URI.create(link.apiUrl() + path),
+            Map.of("Accept", "*/*"), null), token -> authorization(link, token), false), "read a picture").body();
+        out.add(new IssueContext.Image(id, name, type, data));
+        total += data.length;
+      } catch (TrackerException e) {
+        // Left out: the run starts with the rest.
+        leftOut.add(name);
+      }
+    }
+    return List.copyOf(out);
+  }
+
+  /** The id of the site's field named "Acceptance criteria", if it has one; it differs from site to site. */
+  private Optional<String> criteriaField(Link link) {
+    Reply reply = send(link, "GET", "/rest/api/2/field", null, null, true);
+    if (reply.status() < 200 || reply.status() >= 300) {
+      return Optional.empty();
+    }
+    for (JsonNode f : http.tree(reply)) {
+      String id = f.path("id").asString("");
+      if ("acceptance criteria".equalsIgnoreCase(f.path("name").asString("").strip())
+          && CUSTOM_FIELD.matcher(id).matches()) {
+        return Optional.of(id);
+      }
+    }
+    return Optional.empty();
+  }
+
+  /** The 5 newest comments, asked newest first; kept oldest first, as they were written. */
+  private List<IssueContext.Comment> comments(Link link, String key) {
+    JsonNode body = http.tree(http.require(send(link, "GET", "/rest/api/2/issue/" + key + "/comment?orderBy=-created"
+        + "&maxResults=" + MAX_COMMENTS, null, null, true), "read the comments"));
+    List<IssueContext.Comment> out = new ArrayList<>();
+    for (JsonNode c : body.path("comments")) {
+      String text = c.path("body").asString("").strip();
+      if (!text.isEmpty()) {
+        out.add(new IssueContext.Comment(cut(singleLine(c.path("author").path("displayName").asString("")), 128),
+            time(c.path("created").asString("")), cut(text, MAX_PART)));
+      }
+    }
+    out.sort(Comparator.comparing(IssueContext.Comment::at, Comparator.nullsFirst(Comparator.naturalOrder())));
+    return List.copyOf(out.subList(Math.max(0, out.size() - MAX_COMMENTS), out.size()));
+  }
+
+  private static List<IssueContext.Linked> links(JsonNode links) {
+    List<IssueContext.Linked> out = new ArrayList<>();
+    for (JsonNode l : links) {
+      boolean outward = l.has("outwardIssue");
+      JsonNode issue = l.path(outward ? "outwardIssue" : "inwardIssue");
+      String key = issue.path("key").asString("");
+      if (Jql.KEY.matcher(key).matches() && out.size() < MAX_LINKED) {
+        out.add(new IssueContext.Linked(key, nullIfEmpty(cut(singleLine(l.path("type").path(outward ? "outward"
+            : "inward").asString("")), 64)), cut(singleLine(issue.path("fields").path("summary").asString("")), 512),
+            false));
+      }
+    }
+    return List.copyOf(out);
+  }
+
+  /** A field's text: a text field's own, or the values of an option or a list, one per line. */
+  private static String plain(JsonNode v) {
+    if (v.isString()) {
+      return v.asString("");
+    }
+    if (v.isObject()) {
+      return v.path("value").asString("");
+    }
+    List<String> lines = new ArrayList<>();
+    for (JsonNode one : v) {
+      String text = plain(one).strip();
+      if (!text.isEmpty()) {
+        lines.add("- " + text);
+      }
+    }
+    return String.join("\n", lines);
+  }
+
+  @Override
+  public List<String> statuses(Link link) {
+    JsonNode body = http.tree(http.require(send(link, "GET", "/rest/api/2/status", null, null, true),
+        "read the statuses"));
+    Set<String> names = new LinkedHashSet<>();
+    for (JsonNode s : body) {
+      String name = singleLine(s.path("name").asString(""));
+      if (!name.isEmpty() && name.length() <= 64 && names.size() < 200) {
+        names.add(name);
+      }
+    }
+    return List.copyOf(names);
+  }
+
+  /** A work log of whole minutes, at least one: Jira refuses less. */
+  @Override
+  public void logWork(Link link, String key, Instant started, Duration spent, String comment) {
+    String checked = key(key);
+    long seconds = Math.max(60, (spent.toSeconds() + 59) / 60 * 60);
+    ObjectNode body = json.createObjectNode().put("started", JIRA_TIME.format(started.atOffset(ZoneOffset.UTC)))
+        .put("timeSpentSeconds", seconds);
+    if (comment != null && !comment.isBlank()) {
+      body.put("comment", cut(comment, 1_000));
+    }
+    http.require(send(link, "POST", "/rest/api/2/issue/" + checked + "/worklog", bytes(body), "application/json",
+        true), "log the work");
+  }
+
+  // ── Plumbing ────────────────────────────────────────────────────────────────────────────────────────────────
+
+  /** One request with the link's credential opened for it and closed after. */
+  private Reply send(Link link, String method, String path, byte[] body, String contentType, boolean signed) {
+    Map<String, String> headers = new LinkedHashMap<>();
+    headers.put("Accept", "application/json");
+    if (contentType != null) {
+      headers.put("Content-Type", contentType);
+    }
+    if (contentType != null && contentType.startsWith("multipart/")) {
+      headers.put("X-Atlassian-Token", "no-check");
+    }
+    URI uri = URI.create(link.apiUrl() + path);
+    if (!signed) {
+      return http.send(link, new TrackerHttp.Request(method, uri, headers, body), false);
+    }
+    return http.signed(link, new TrackerHttp.Request(method, uri, headers, body), token -> authorization(link, token),
+        false);
+  }
+
+  private static String authorization(Link link, char[] token) {
+    if (link.oauth()) {
+      return "Bearer " + new String(token);
+    }
+    if (CLOUD.equals(link.deployment())) {
+      return "Basic " + Base64.getEncoder().encodeToString((link.login() + ":" + new String(token))
+          .getBytes(StandardCharsets.UTF_8));
+    }
+    return "Bearer " + new String(token);
+  }
+
+  private byte[] body(String name, Object value) {
+    ObjectNode node = json.createObjectNode();
+    if (value instanceof JsonNode tree) {
+      node.set(name, tree);
+    } else {
+      node.put(name, String.valueOf(value));
+    }
+    return bytes(node);
+  }
+
+  private byte[] bytes(JsonNode node) {
+    return json.writeValueAsBytes(node);
+  }
+
+  static String key(String key) {
+    if (key == null || !Jql.KEY.matcher(key).matches()) {
+      throw new TrackerException(Kind.INVALID, "That is not a Jira issue key (like PAY-311).");
+    }
+    return key;
+  }
+
+  private static String project(String scope) {
+    if (scope == null || !Jql.PROJECT.matcher(scope).matches()) {
+      throw new TrackerException(Kind.INVALID, "Choose a Jira project.");
+    }
+    return scope;
+  }
+
+  private static TrackerException invalidField(String id) {
+    return new TrackerException(Kind.INVALID, "GateRook can't set the field '" + id.replaceAll("[^A-Za-z0-9_]", "?")
+        + "' like that.");
+  }
+
+  private static String scalar(String id, JsonNode v) {
+    if (!v.isString() && !v.isNumber()) {
+      throw invalidField(id);
+    }
+    return v.asString("");
+  }
+
+  private static List<String> strings(String id, JsonNode v) {
+    if (!v.isArray() || v.size() > 20) {
+      throw invalidField(id);
+    }
+    Set<String> out = new LinkedHashSet<>();
+    for (JsonNode one : v) {
+      out.add(scalar(id, one));
+    }
+    return List.copyOf(out);
+  }
+
+  private static String first(JsonNode n, String... names) {
+    for (String name : names) {
+      String v = n.path(name).asString("");
+      if (!v.isEmpty()) {
+        return v;
+      }
+    }
+    return "";
+  }
+
+  private static String singleLine(String text) {
+    return text == null ? "" : text.replaceAll("[\\p{Cntrl}]+", " ").strip();
+  }
+
+  private static String cut(String text, int max) {
+    return text.length() <= max ? text : text.substring(0, max);
+  }
+
+  private static String nullIfEmpty(String text) {
+    return text.isEmpty() ? null : text;
+  }
+
+  private static Instant time(String text) {
+    if (text.isEmpty()) {
+      return null;
+    }
+    try {
+      return OffsetDateTime.parse(text, JIRA_TIME).toInstant();
+    } catch (DateTimeParseException e) {
+      try {
+        return OffsetDateTime.parse(text).toInstant();
+      } catch (DateTimeParseException ignored) {
+        return null;
+      }
+    }
+  }
+
+  private static String enc(String text) {
+    return URLEncoder.encode(text, StandardCharsets.UTF_8).replace("+", "%20");
+  }
+}

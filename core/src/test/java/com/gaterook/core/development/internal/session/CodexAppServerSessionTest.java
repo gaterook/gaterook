@@ -1,0 +1,397 @@
+package com.gaterook.core.development.internal.session;
+
+import static com.gaterook.core.development.internal.session.FakeAgents.TOKEN;
+import static com.gaterook.core.development.internal.session.FakeAgents.until;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.gaterook.core.development.internal.session.AgentSession.Attachment;
+import com.gaterook.core.development.internal.session.AgentSession.Mode;
+import com.gaterook.core.development.internal.session.AgentSession.Prompt;
+import com.gaterook.core.development.internal.session.AgentSession.SessionException;
+import com.gaterook.core.development.internal.session.AgentSession.Settings;
+import com.gaterook.core.development.internal.session.RunItem.AgentText;
+import com.gaterook.core.development.internal.session.RunItem.Notice;
+import com.gaterook.core.development.internal.session.RunItem.Plan;
+import com.gaterook.core.development.internal.session.RunItem.Thinking;
+import com.gaterook.core.development.internal.session.RunItem.ToolCall;
+import com.gaterook.core.development.internal.session.RunItem.ToolKind;
+import com.gaterook.core.development.internal.session.RunItem.ToolStatus;
+import com.gaterook.core.development.internal.session.SessionSink.PermissionDecision;
+import com.gaterook.core.development.internal.session.SessionSink.PermissionOption;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.databind.JsonNode;
+
+/** Codex app-server sessions against a scripted agent program. */
+@DisabledOnOs(OS.WINDOWS)
+class CodexAppServerSessionTest {
+
+  private static final String INIT = "{'expect':'initialize'},{'reply':'initialize','result':"
+      + "{'userAgent':'codex/0.162.1'}},{'expect':'initialized'}";
+  private static final String START = "{'expect':'thread/start'},{'reply':'thread/start','result':"
+      + "{'thread':{'id':'th-1'},'model':'gpt-5.5'}}";
+  private static final String TURN = "{'expect':'turn/start'},{'reply':'turn/start','result':"
+      + "{'turn':{'id':'tu-1','status':'inProgress','items':[]}}}";
+
+  @TempDir
+  Path dir;
+
+  private FakeAgents fake;
+  private final FakeAgents.Sink sink = new FakeAgents.Sink();
+  private CodexAppServerSession session;
+
+  @BeforeEach
+  void setUp() throws Exception {
+    fake = new FakeAgents(dir);
+  }
+
+  @AfterEach
+  void tearDown() throws InterruptedException {
+    if (session != null) {
+      session.close();
+      // The program ends, and its last file writes in the temporary folder end before JUnit deletes it.
+      sink.awaitExit();
+    }
+  }
+
+  private CodexAppServerSession session(Settings settings, String resumeId) {
+    session = new CodexAppServerSession(fake.spec("codex", settings, resumeId), sink, fake.launcher());
+    return session;
+  }
+
+  private CodexAppServerSession session(Mode mode) {
+    return session(new Settings(mode, null, null), null);
+  }
+
+  @Test
+  void aThreadStartsInTheWorktreeWithApprovalsComingToGateRookAndTheEndpointsAsHttpServers() throws Exception {
+    fake.script(INIT, START);
+
+    assertThat(session(new Settings(Mode.EDIT, "gpt-5.5", "high"), null).open()).isEqualTo("th-1");
+
+    assertThat(fake.sent("initialize").at("/params/clientInfo/name").asString()).isEqualTo("gaterook");
+    JsonNode start = fake.sent("thread/start").get("params");
+    assertThat(start.get("cwd").asString()).isEqualTo(fake.worktree().toString());
+    assertThat(start.get("model").asString()).isEqualTo("gpt-5.5");
+    assertThat(start.get("approvalPolicy").asString()).isEqualTo("on-request");
+    assertThat(start.get("approvalsReviewer").asString()).isEqualTo("user");
+    assertThat(start.get("sandbox").asString()).isEqualTo("workspace-write");
+    JsonNode server = start.at("/config").get("mcp_servers.dev-db");
+    assertThat(server.get("url").asString()).isEqualTo(FakeAgents.ENDPOINT.url());
+    assertThat(server.at("/http_headers/Authorization").asString()).isEqualTo("Bearer " + TOKEN);
+    // The worktree's own Codex settings never run programs outside the sandbox, and trust is never saved for it.
+    assertThat(start.at("/config/projects").get(fake.worktree().toString()).get("trust_level").asString())
+        .isEqualTo("untrusted");
+    assertThat(start.at("/config/project_root_markers").isArray()).isTrue();
+    assertThat(start.at("/config/project_root_markers").size()).isZero();
+  }
+
+  @Test
+  void aTurnMapsItsItemsAndEndsWithUsageAndTheAccountsLimit() throws Exception {
+    Path image = Files.write(fake.runDir().resolve("screen.png"), new byte[] {1, 2, 3});
+    fake.script(INIT, START, TURN,
+        note("turn/started", "'turn':{'id':'tu-1','status':'inProgress','items':[]}"),
+        note("item/started", "'turnId':'tu-1','item':{'type':'reasoning','id':'r1','summary':[],'content':[]}"),
+        note("item/reasoning/summaryTextDelta", "'turnId':'tu-1','itemId':'r1','delta':'Thinking.','summaryIndex':0"),
+        note("item/completed", "'turnId':'tu-1','item':{'type':'reasoning','id':'r1','summary':['Thinking.'],"
+            + "'content':[]}"),
+        note("item/started", "'turnId':'tu-1','item':{'type':'commandExecution','id':'c1','command':'mvn test',"
+            + "'cwd':'/w','status':'inProgress','commandActions':[]}"),
+        note("item/completed", "'turnId':'tu-1','item':{'type':'commandExecution','id':'c1','command':'mvn test',"
+            + "'cwd':'/w','status':'failed','aggregatedOutput':'BUILD FAILURE','exitCode':1,'commandActions':[]}"),
+        note("item/started", "'turnId':'tu-1','item':{'type':'fileChange','id':'f1','status':'inProgress',"
+            + "'changes':[{'path':'src/Pay.java','kind':{'type':'update'},'diff':'@@'}]}"),
+        note("item/completed", "'turnId':'tu-1','item':{'type':'fileChange','id':'f1','status':'completed',"
+            + "'changes':[{'path':'src/Pay.java','kind':{'type':'update'},'diff':'@@'}]}"),
+        note("item/started", "'turnId':'tu-1','item':{'type':'mcpToolCall','id':'m1','server':'dev-db',"
+            + "'tool':'sql_query','status':'inProgress','arguments':{}}"),
+        note("turn/plan/updated", "'turnId':'tu-1','plan':[{'step':'Reproduce','status':'completed'},"
+            + "{'step':'Fix','status':'inProgress'}]"),
+        note("item/started", "'turnId':'tu-1','item':{'type':'agentMessage','id':'a1','text':''}"),
+        note("item/agentMessage/delta", "'turnId':'tu-1','itemId':'a1','delta':'Fixed '"),
+        note("item/agentMessage/delta", "'turnId':'tu-1','itemId':'a1','delta':'it.'"),
+        note("item/completed", "'turnId':'tu-1','item':{'type':'agentMessage','id':'a1','text':'Fixed it.'}"),
+        note("item/completed", "'turnId':'tu-1','item':{'type':'agentMessage','id':'a2','text':'Also done.'}"),
+        note("thread/tokenUsage/updated", "'turnId':'tu-1','tokenUsage':{'last':{'inputTokens':900,"
+            + "'outputTokens':80,'cachedInputTokens':0,'reasoningOutputTokens':10,'totalTokens':980},'total':"
+            + "{'inputTokens':900,'outputTokens':80,'cachedInputTokens':0,'reasoningOutputTokens':10,"
+            + "'totalTokens':980}}"),
+        "{'send':{'method':'account/rateLimits/updated','params':{'rateLimits':{'primary':{'usedPercent':42,"
+            + "'windowDurationMins':300}}}}}",
+        note("turn/completed", "'turn':{'id':'tu-1','status':'completed','items':[]}"));
+    session(Mode.EDIT).open();
+
+    session.prompt(new Prompt("Fix PAY-311", List.of(new Attachment(Attachment.Kind.IMAGE, image, "screen.png",
+        "image/png"), new Attachment(Attachment.Kind.FOLDER, fake.runDir(), "run", null))));
+    SessionSink.TurnEnd end = sink.awaitTurnEnd(1);
+
+    JsonNode turn = fake.sent("turn/start").get("params");
+    assertThat(turn.get("threadId").asString()).isEqualTo("th-1");
+    assertThat(turn.at("/input/0/type").asString()).isEqualTo("text");
+    assertThat(turn.at("/input/0/text").asString()).startsWith("Fix PAY-311").contains(fake.runDir().toString());
+    assertThat(turn.at("/input/1/type").asString()).isEqualTo("localImage");
+    assertThat(turn.at("/input/1/path").asString()).isEqualTo(image.toString());
+    assertThat(turn.at("/sandboxPolicy/type").asString()).isEqualTo("workspaceWrite");
+    assertThat(turn.at("/sandboxPolicy/writableRoots/0").asString()).isEqualTo(fake.worktree().toString());
+    assertThat(turn.at("/sandboxPolicy/writableRoots").size()).isEqualTo(1);
+    assertThat(turn.at("/sandboxPolicy/networkAccess").asBoolean()).isFalse();
+    assertThat(turn.at("/approvalPolicy").asString()).isEqualTo("on-request");
+    assertThat(turn.at("/approvalsReviewer").asString()).isEqualTo("user");
+
+    assertThat(end.stopReason()).isEqualTo("end_turn");
+    assertThat(end.usage().inputTokens()).isEqualTo(900L);
+    assertThat(end.usage().outputTokens()).isEqualTo(80L);
+    assertThat(end.usage().limit()).contains("42%");
+    assertThat(sink.text(Thinking.class)).isEqualTo("Thinking.");
+    assertThat(sink.text(AgentText.class)).isEqualTo("Fixed it.Also done.");
+    assertThat(sink.items(AgentText.class)).filteredOn(AgentText::done).extracting(AgentText::itemId)
+        .containsExactly("a1", "a2");
+    ToolCall command = sink.items(ToolCall.class).stream().filter(t -> t.itemId().equals("c1")).toList().getLast();
+    assertThat(command.kind()).isEqualTo(ToolKind.EXECUTE);
+    assertThat(command.command()).isEqualTo("mvn test");
+    assertThat(command.status()).isEqualTo(ToolStatus.FAILED);
+    assertThat(command.output()).isEqualTo("BUILD FAILURE");
+    ToolCall edit = sink.items(ToolCall.class).stream().filter(t -> t.itemId().equals("f1")).toList().getLast();
+    assertThat(edit.kind()).isEqualTo(ToolKind.EDIT);
+    assertThat(edit.paths()).containsExactly("src/Pay.java");
+    assertThat(edit.status()).isEqualTo(ToolStatus.COMPLETED);
+    ToolCall mcp = sink.items(ToolCall.class).stream().filter(t -> t.itemId().equals("m1")).findFirst()
+        .orElseThrow();
+    assertThat(mcp.kind()).isEqualTo(ToolKind.MCP);
+    assertThat(mcp.title()).contains("sql_query");
+    assertThat(sink.items(Plan.class).getLast().steps()).containsExactly(new Plan.Step("Reproduce", "completed"),
+        new Plan.Step("Fix", "in_progress"));
+  }
+
+  @Test
+  void approvalsGoToTheSinkAndTheirDecisionsGoBack() throws Exception {
+    fake.script(INIT, START, TURN,
+        note("item/started", "'turnId':'tu-1','item':{'type':'fileChange','id':'f1','status':'inProgress',"
+            + "'changes':[{'path':'src/Pay.java','kind':{'type':'update'},'diff':'@@'}]}"),
+        "{'send':{'id':'a1','method':'item/commandExecution/requestApproval','params':{'threadId':'th-1',"
+            + "'turnId':'tu-1','itemId':'c1','startedAtMs':1,'command':'curl https://example.com',"
+            + "'cwd':'/w','reason':'Needs the network'}}}", "{'awaitResponse':'a1'}",
+        "{'send':{'id':'a2','method':'item/fileChange/requestApproval','params':{'threadId':'th-1',"
+            + "'turnId':'tu-1','itemId':'f1','startedAtMs':1,'grantRoot':'/etc'}}}", "{'awaitResponse':'a2'}",
+        "{'send':{'id':'a3','method':'item/permissions/requestApproval','params':{'threadId':'th-1',"
+            + "'turnId':'tu-1','itemId':'x1','permissions':{'network':{'enabled':true}}}}}", "{'awaitResponse':'a3'}",
+        "{'send':{'id':'a4','method':'item/tool/call','params':{}}}", "{'awaitResponse':'a4'}",
+        note("turn/completed", "'turn':{'id':'tu-1','status':'completed','items':[]}"));
+    sink.decide = ask -> ask.kind() == ToolKind.EXECUTE ? PermissionDecision.allow("accept")
+        : PermissionDecision.deny("decline", "Outside the worktree");
+    session(Mode.ASK).open();
+    session.prompt(new Prompt("Go", List.of()));
+    sink.awaitTurnEnd(1);
+
+    SessionSink.PermissionAsk command = sink.asks.get(0);
+    assertThat(command.itemId()).isEqualTo("c1");
+    assertThat(command.command()).isEqualTo("curl https://example.com");
+    assertThat(command.title()).isEqualTo("Needs the network");
+    assertThat(command.options()).extracting(PermissionOption::id).containsExactly("accept", "acceptForSession",
+        "decline", "cancel");
+    assertThat(command.options()).extracting(PermissionOption::kind).containsExactly(
+        PermissionOption.Kind.ALLOW_ONCE, PermissionOption.Kind.ALLOW_ALWAYS, PermissionOption.Kind.REJECT_ONCE,
+        PermissionOption.Kind.REJECT_ONCE);
+    SessionSink.PermissionAsk edit = sink.asks.get(1);
+    assertThat(edit.kind()).isEqualTo(ToolKind.EDIT);
+    assertThat(edit.paths()).containsExactly("src/Pay.java", "/etc");
+    assertThat(fake.answer("a1").at("/result/decision").asString()).isEqualTo("accept");
+    assertThat(fake.answer("a2").at("/result/decision").asString()).isEqualTo("decline");
+    // A request to widen the sandbox gets nothing, and GateRook says so.
+    assertThat(fake.answer("a3").at("/result/permissions").isEmpty()).isTrue();
+    assertThat(sink.items(Notice.class)).anyMatch(n -> n.level() == Notice.Level.WARNING);
+    assertThat(fake.answer("a4").at("/error/code").asInt()).isEqualTo(-32601);
+    assertThat(sink.asks).hasSize(2);
+  }
+
+  @Test
+  void mcpToolCallApprovalsGoToTheSinkAndOtherFormsAreDeclined() throws Exception {
+    String approval = "'threadId':'th-1','turnId':'tu-1','serverName':'dev-db','mode':'form',"
+        + "'message':'Allow the dev-db MCP server to run tool sql_execute?',"
+        + "'requestedSchema':{'type':'object','properties':{}},'_meta':{'codex_approval_kind':'mcp_tool_call'";
+    fake.script(INIT, START, TURN,
+        "{'send':{'id':'e1','method':'mcpServer/elicitation/request','params':{" + approval
+            + ",'persist':['session','always']}}}}", "{'awaitResponse':'e1'}",
+        "{'send':{'id':'e2','method':'mcpServer/elicitation/request','params':{" + approval + "}}}}",
+        "{'awaitResponse':'e2'}",
+        "{'send':{'id':'e3','method':'mcpServer/elicitation/request','params':{'threadId':'th-1',"
+            + "'serverName':'dev-db','mode':'form','message':'Your name?','requestedSchema':{'type':'object',"
+            + "'properties':{'name':{'type':'string'}}}}}}", "{'awaitResponse':'e3'}",
+        note("turn/completed", "'turn':{'id':'tu-1','status':'completed','items':[]}"));
+    sink.decide = ask -> ask.options().size() == 3 ? PermissionDecision.allow("acceptForSession")
+        : PermissionDecision.deny("cancel", "Not now");
+    session(Mode.EDIT).open();
+    session.prompt(new Prompt("Go", List.of()));
+    sink.awaitTurnEnd(1);
+
+    assertThat(sink.asks).hasSize(2);
+    SessionSink.PermissionAsk tool = sink.asks.getFirst();
+    assertThat(tool.kind()).isEqualTo(ToolKind.MCP);
+    assertThat(tool.title()).contains("sql_execute");
+    assertThat(tool.options()).extracting(PermissionOption::id).containsExactly("accept", "acceptForSession",
+        "cancel");
+    assertThat(sink.asks.get(1).options()).extracting(PermissionOption::id).containsExactly("accept", "cancel");
+    assertThat(fake.answer("e1").at("/result/action").asString()).isEqualTo("accept");
+    assertThat(fake.answer("e1").at("/result/_meta/persist").asString()).isEqualTo("session");
+    assertThat(fake.answer("e2").at("/result/action").asString()).isEqualTo("cancel");
+    // A form that asks the person for input isn't an approval: it is declined, and GateRook says so.
+    assertThat(fake.answer("e3").at("/result/action").asString()).isEqualTo("decline");
+    assertThat(sink.notices()).contains("declined");
+  }
+
+  @Test
+  void stoppingTheRunAnswersAWaitingApprovalCancelAndInterruptsTheTurn() throws Exception {
+    fake.script(INIT, START, TURN,
+        "{'send':{'id':'a1','method':'item/commandExecution/requestApproval','params':{'threadId':'th-1',"
+            + "'turnId':'tu-1','itemId':'c1','startedAtMs':1,'command':'make deploy'}}}",
+        "{'awaitResponse':'a1'}", "{'expect':'turn/interrupt'}", "{'reply':'turn/interrupt','result':{}}",
+        note("turn/completed", "'turn':{'id':'tu-1','status':'interrupted','items':[]}"));
+    CountDownLatch never = new CountDownLatch(1);
+    sink.decide = ask -> {
+      try {
+        never.await();
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+      }
+      return PermissionDecision.allow("accept");
+    };
+    session(Mode.ASK).open();
+    session.prompt(new Prompt("Deploy", List.of()));
+    until("the approval", () -> !sink.asks.isEmpty());
+
+    session.cancel();
+    SessionSink.TurnEnd end = sink.awaitTurnEnd(1);
+
+    assertThat(fake.answer("a1").at("/result/decision").asString()).isEqualTo("cancel");
+    JsonNode interrupt = fake.sent("turn/interrupt").get("params");
+    assertThat(interrupt.get("threadId").asString()).isEqualTo("th-1");
+    assertThat(interrupt.get("turnId").asString()).isEqualTo("tu-1");
+    assertThat(end.stopReason()).isEqualTo("cancelled");
+  }
+
+  @Test
+  void modesMapToSandboxAndApprovalPolicies() throws Exception {
+    fake.script(INIT, START, TURN, note("turn/completed", "'turn':{'id':'tu-1','status':'completed','items':[]}"),
+        "{'expect':'turn/start'},{'reply':'turn/start','result':{'turn':{'id':'tu-2','status':'inProgress',"
+            + "'items':[]}}}", note("turn/completed", "'turn':{'id':'tu-2','status':'completed','items':[]}"),
+        "{'expect':'turn/start'},{'reply':'turn/start','result':{'turn':{'id':'tu-3','status':'inProgress',"
+            + "'items':[]}}}", note("turn/completed", "'turn':{'id':'tu-3','status':'completed','items':[]}"));
+    session(Mode.PLAN).open();
+
+    JsonNode start = fake.sent("thread/start").get("params");
+    assertThat(start.get("approvalPolicy").asString()).isEqualTo("never");
+    assertThat(start.get("sandbox").asString()).isEqualTo("read-only");
+    session.prompt(new Prompt("Plan it", List.of()));
+    sink.awaitTurnEnd(1);
+    assertThat(session.configure(new Settings(Mode.ASK, "gpt-5.5-mini", "low"))).isTrue();
+    session.prompt(new Prompt("Ask me", List.of()));
+    sink.awaitTurnEnd(2);
+    assertThat(session.configure(new Settings(Mode.BYPASS, null, null))).isTrue();
+    session.prompt(new Prompt("Go", List.of()));
+    sink.awaitTurnEnd(3);
+
+    List<JsonNode> turns = fake.sent().stream().filter(m -> "turn/start".equals(m.path("method").asString("")))
+        .map(m -> m.get("params")).toList();
+    assertThat(turns.get(0).at("/sandboxPolicy/type").asString()).isEqualTo("readOnly");
+    assertThat(turns.get(0).get("approvalPolicy").asString()).isEqualTo("never");
+    assertThat(turns.get(1).at("/sandboxPolicy/type").asString()).isEqualTo("workspaceWrite");
+    assertThat(turns.get(1).get("approvalPolicy").asString()).isEqualTo("untrusted");
+    assertThat(turns.get(1).get("model").asString()).isEqualTo("gpt-5.5-mini");
+    assertThat(turns.get(1).get("effort").asString()).isEqualTo("low");
+    assertThat(turns.get(2).at("/sandboxPolicy/type").asString()).isEqualTo("dangerFullAccess");
+    assertThat(turns.get(2).get("approvalPolicy").asString()).isEqualTo("never");
+    assertThat(turns.get(2).get("approvalsReviewer").asString()).isEqualTo("user");
+  }
+
+  @Test
+  void resumingAThreadAndFallingBackToANewOne() throws Exception {
+    fake.script(INIT, "{'expect':'thread/resume'},{'reply':'thread/resume','result':{'thread':{'id':'th-old'}}}");
+
+    assertThat(session(new Settings(Mode.EDIT, null, null), "th-old").open()).isEqualTo("th-old");
+    JsonNode resume = fake.sent("thread/resume").get("params");
+    assertThat(resume.get("threadId").asString()).isEqualTo("th-old");
+    assertThat(resume.get("approvalsReviewer").asString()).isEqualTo("user");
+    assertThat(resume.at("/config").get("mcp_servers.dev-db")).isNotNull();
+    session.close();
+    sink.awaitExit();
+
+    FakeAgents second = new FakeAgents(dir.resolve("second"));
+    second.script(INIT, "{'expect':'thread/resume'},{'reply':'thread/resume','error':{'code':-32600,"
+        + "'message':'no rollout found for thread id th-gone'}}", START);
+    FakeAgents.Sink other = new FakeAgents.Sink();
+    session = new CodexAppServerSession(second.spec("codex", Mode.EDIT, "th-gone"), other, second.launcher());
+
+    assertThat(session.open()).isEqualTo("th-1");
+    assertThat(other.awaitItem(Notice.class, n -> n.text().contains("new conversation")).level())
+        .isEqualTo(Notice.Level.WARNING);
+    session.close();
+    other.awaitExit();
+  }
+
+  @Test
+  void aFailedTurnEndsWithItsErrorAndAnErrorNotificationBecomesANotice() throws Exception {
+    fake.script(INIT, START, TURN,
+        note("error", "'turnId':'tu-1','willRetry':true,'error':{'message':'Reconnecting 1/5'}"),
+        note("turn/completed", "'turn':{'id':'tu-1','status':'failed','items':[],'error':{'message':"
+            + "'You have hit your usage limit'}}"));
+    session(Mode.EDIT).open();
+    session.prompt(new Prompt("Go", List.of()));
+
+    SessionSink.TurnEnd end = sink.awaitTurnEnd(1);
+
+    assertThat(end.stopReason()).isEqualTo("error");
+    assertThat(end.error()).isEqualTo("You have hit your usage limit");
+    assertThat(sink.items(Notice.class)).anyMatch(n -> n.text().contains("Reconnecting"));
+  }
+
+  @Test
+  void tokensNeverReachTheSink() throws Exception {
+    fake.script(INIT, START, TURN,
+        note("item/agentMessage/delta", "'turnId':'tu-1','itemId':'a1','delta':'header " + TOKEN + "'"),
+        "{'send':{'id':'a1','method':'item/commandExecution/requestApproval','params':{'threadId':'th-1',"
+            + "'turnId':'tu-1','itemId':'c1','startedAtMs':1,'command':'curl -H \\'Authorization: Bearer " + TOKEN
+            + "\\' http://127.0.0.1/mcp','cwd':'/w','reason':'Check " + TOKEN + "'}}}", "{'awaitResponse':'a1'}",
+        note("error", "'turnId':'tu-1','willRetry':true,'error':{'message':'MCP refused " + TOKEN + "'}"),
+        note("turn/completed", "'turn':{'id':'tu-1','status':'failed','items':[],'error':{'message':"
+            + "'Unauthorized " + TOKEN + "'}}"));
+    session(Mode.ASK).open();
+    session.prompt(new Prompt("Go", List.of()));
+
+    SessionSink.TurnEnd end = sink.awaitTurnEnd(1);
+
+    assertThat(end.error()).startsWith("Unauthorized");
+    assertThat(sink.asks.getFirst().command()).startsWith("curl -H");
+    assertThat(fake.answer("a1").at("/result/decision").asString()).isEqualTo("accept");
+    sink.noTokenAnywhere();
+  }
+
+  @Test
+  void theProgramDyingMidTurnEndsTheTurnAndHandsOverItsErrorOutput() throws Exception {
+    fake.script(INIT, START, TURN, "{'stderr':'thread panicked at codex-core'}", "{'exit':101}");
+    session(Mode.EDIT).open();
+    session.prompt(new Prompt("Go", List.of()));
+
+    SessionSink.TurnEnd end = sink.awaitTurnEnd(1);
+    sink.awaitExit();
+
+    assertThat(end.stopReason()).isEqualTo("error");
+    assertThat(sink.exitCode).isEqualTo(101);
+    assertThat(sink.lastLines).contains("thread panicked at codex-core");
+    assertThat(sink.order).containsSubsequence("turnEnded", "exited");
+    assertThatThrownBy(() -> session.prompt(new Prompt("Again", List.of()))).isInstanceOf(SessionException.class);
+    sink.noTokenAnywhere();
+  }
+
+  private static String note(String method, String params) {
+    return "{'send':{'method':'" + method + "','params':{'threadId':'th-1'," + params + "}}}";
+  }
+}

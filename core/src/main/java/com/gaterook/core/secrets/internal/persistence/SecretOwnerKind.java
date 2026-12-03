@@ -4,7 +4,7 @@ import com.gaterook.core.platform.KebabCaseEnumConverter;
 
 /** {@code secret.owner_kind}: whose config the secret field belongs to. */
 public enum SecretOwnerKind {
-  CONNECTION, STORE, MCP_SERVER, NOTIFICATION, TUNNEL, AUDIT_EXPORT;
+  CONNECTION, STORE, MCP_SERVER, NOTIFICATION, TUNNEL, AUDIT_EXPORT, TRACKER;
 
   @jakarta.persistence.Converter
   public static final class Converter extends KebabCaseEnumConverter<SecretOwnerKind> {

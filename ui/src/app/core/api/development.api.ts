@@ -1,0 +1,865 @@
+import { Injectable, inject } from '@angular/core';
+import { ApiClient } from './api-client';
+import { Iso } from './types';
+
+/** What a kind of tracker can do (`development.Capabilities`): pages offer a field only when its capability says so. */
+export interface TrackerCapabilities {
+  readonly sprints: boolean;
+  readonly components: boolean;
+  readonly fixVersions: boolean;
+  readonly transitions: boolean;
+  readonly attachments: boolean;
+  readonly inlineImages: boolean;
+  readonly priority: boolean;
+  readonly assignee: boolean;
+  readonly labels: boolean;
+  readonly milestone: boolean;
+  readonly projectsAsScopes: boolean;
+  readonly pullRequests: boolean;
+}
+
+/** One question of a connect form; a `secret` field is the token, written once and never read back. */
+export interface ConnectField {
+  readonly id: string;
+  readonly label: string;
+  readonly kind: 'text' | 'url' | 'secret';
+  readonly hint: string | null;
+  readonly required: boolean;
+}
+
+/** Connecting by signing in in the browser, for one deployment of the kind only (`cloud`: Jira Cloud, github.com). */
+export interface TrackerSignIn {
+  readonly available: boolean;
+  readonly label: string;
+  readonly deployment: string;
+  readonly hint: string;
+}
+
+/** `GET /api/development/trackers`: a kind of tracker that can be connected (`jira`, `github`). */
+export interface TrackerKind {
+  readonly kind: string;
+  readonly label: string;
+  readonly capabilities: TrackerCapabilities;
+  readonly connectForm: {
+    readonly baseUrlHint: string;
+    readonly baseUrlRequired: boolean;
+    readonly fields: readonly ConnectField[];
+    /** Null when the kind connects with a token only. */
+    readonly signIn?: TrackerSignIn | null;
+  };
+}
+
+/**
+ * A connected tracker (`development.ConnectionView`). `deployment` is `cloud` or `datacenter` for Jira, null for
+ * GitHub; `auth` is `oauth` for a sign-in in the browser; `state` is `changed` when its row was changed outside
+ * GateRook, `needs-sign-in` when the tracker no longer accepts its sign-in.
+ */
+export interface TrackerConnection {
+  readonly id: string;
+  readonly kind: string;
+  readonly label: string;
+  readonly name: string;
+  readonly baseUrl: string;
+  readonly deployment: string | null;
+  readonly login: string | null;
+  readonly accountName: string | null;
+  readonly allowPrivate: boolean;
+  readonly settings: Readonly<Record<string, string>>;
+  readonly connectedAt: Iso;
+  readonly version: number;
+  readonly auth: 'token' | 'oauth';
+  readonly state: 'connected' | 'changed' | 'needs-sign-in';
+}
+
+/** The token travels in `fields.token`; the core takes it out of the request at once. */
+export interface ConnectRequest {
+  readonly kind: string;
+  readonly name: string;
+  readonly baseUrl: string;
+  readonly allowPrivate?: boolean;
+  readonly fields: Readonly<Record<string, string>>;
+}
+
+/**
+ * A sign-in in the browser (`development.SignInView`), named by its id only: the desktop opens its page. `waiting` for
+ * the browser; `choose-site` when the Atlassian account has several Jira sites; `done` with the `connection`; `failed`
+ * with the core's `error`; or `cancelled`.
+ */
+export interface SignInFlow {
+  readonly flowId: string;
+  readonly kind: string;
+  readonly state: 'waiting' | 'choose-site' | 'done' | 'failed' | 'cancelled';
+  readonly sites: readonly {
+    readonly cloudId: string;
+    readonly name: string;
+    readonly url: string;
+  }[];
+  readonly connection: TrackerConnection | null;
+  readonly error: string | null;
+  /** Who signed in, filled in choose-site and done: Jira's display name or GitHub's name or login, never an email. */
+  readonly accountName?: string | null;
+}
+
+/** A Jira project or GitHub repository with what was set for it; `version` is null until the first save. */
+export interface TrackerScope {
+  readonly key: string;
+  readonly name: string;
+  /** The folder its runs start in; null: none chosen yet. Shown only as `folderDisplay`. */
+  readonly folder: string | null;
+  /** The folder shortened for display (`~/code/api`). */
+  readonly folderDisplay?: string | null;
+  readonly baseBranch: string | null;
+  readonly defaultAgent: string | null;
+  readonly defaultAccountId: string | null;
+  readonly version: number | null;
+}
+
+export interface SaveScope {
+  readonly scope: string;
+  /** The grant of the folder picked in the desktop's dialog; absent keeps the folder. */
+  readonly folderToken?: string;
+  readonly baseBranch: string | null;
+  readonly defaultAgent: string | null;
+  readonly defaultAccountId: string | null;
+  readonly version: number | null;
+}
+
+/** An issue as a list shows it; `description` is the tracker's own text, filled only for one issue. */
+export interface Issue {
+  readonly connectionId: string;
+  readonly key: string;
+  readonly title: string;
+  readonly status: string;
+  readonly priority: string | null;
+  readonly assignee: string | null;
+  readonly url: string;
+  readonly updatedAt: Iso | null;
+  readonly description?: string | null;
+  /** Jira's key prefix (`PAY`) or GitHub's repository (`acme/api`). */
+  readonly projectKey?: string | null;
+  /** Jira's project name, GitHub's repository. */
+  readonly projectName?: string | null;
+  /** Jira's issue type; GitHub has none. */
+  readonly type?: string | null;
+  /** The tracker's category of the status: GitHub's open is `new`, closed is `done`. */
+  readonly statusCategory?: 'new' | 'indeterminate' | 'done' | null;
+}
+
+/** `next`: a sealed cursor to pass back unchanged; `failed`: connections a merged list couldn't read. */
+export interface IssuePage {
+  readonly items: readonly Issue[];
+  readonly next: string | null;
+  readonly failed: readonly string[];
+}
+
+export interface IssueQuery {
+  /** Empty: every connection, merged by time of change (no cursor then). */
+  readonly connection?: string;
+  readonly scope: 'mine' | 'all' | 'unassigned';
+  readonly q?: string;
+  readonly cursor?: string;
+}
+
+export interface MetaOption {
+  readonly id: string;
+  readonly name: string;
+}
+
+/** A field of an issue type: `kind` is text, select, multi, user, number or date. */
+export interface MetaField {
+  readonly id: string;
+  readonly name: string;
+  readonly required: boolean;
+  readonly kind: string;
+  readonly options: readonly MetaOption[];
+}
+
+/** `GET /api/development/create-meta`: what a new issue of a project or repository can have. */
+export interface CreateMeta {
+  readonly scope: string;
+  readonly types: readonly {
+    readonly id: string;
+    readonly name: string;
+    readonly fields: readonly MetaField[];
+  }[];
+  readonly assignees: readonly MetaOption[];
+  readonly sprints: readonly MetaOption[];
+}
+
+/** A picture as base64 of the file (PNG, JPEG, GIF or WebP). */
+export interface IssueImage {
+  readonly mimeType: string;
+  readonly data: string;
+}
+
+export interface CreateIssue {
+  readonly connection: string;
+  readonly scope: string;
+  readonly type: string;
+  readonly summary: string;
+  readonly description: string;
+  readonly images: readonly IssueImage[];
+  readonly fields: Readonly<Record<string, string | readonly string[]>>;
+}
+
+/** What the tracker made, how many values the masker replaced, and what it didn't do. */
+export interface CreatedIssue {
+  readonly ref: { readonly connectionId: string; readonly key: string };
+  readonly url: string;
+  readonly masked: number;
+  readonly warnings: readonly string[];
+}
+
+/**
+ * An account of an agent; `folder` is where its program keeps the sign-in (null: the system's keyring), shown only as
+ * `folderDisplay`. `signIn` is what the agent's own status command said: `unknown` when it has none (or until the next
+ * scan or sign-in), and then `signedInAs` is the stored name, not checked.
+ */
+export interface AgentAccount {
+  readonly id: string;
+  readonly name: string;
+  readonly folder: string | null;
+  readonly folderDisplay?: string | null;
+  readonly signIn?: 'signedIn' | 'notSignedIn' | 'unknown';
+  readonly signInCheckedAt?: Iso | null;
+  readonly usual: boolean;
+  readonly isDefault: boolean;
+  readonly signedInAs: string | null;
+  readonly signedInAsVerified: boolean;
+  readonly plan: string | null;
+  readonly limitedUntil: Iso | null;
+  readonly createdAt: Iso;
+  readonly version: number;
+  readonly verified: boolean;
+}
+
+/** A coding agent of the core's catalog: `state` is ready, tooOld, missing or unknown; `methods`: install, update. */
+export interface DevelopmentAgent {
+  readonly id: string;
+  readonly name: string;
+  readonly programs: readonly string[];
+  readonly protocol: string;
+  readonly accountEnv: string | null;
+  readonly loginCommand: string | null;
+  readonly interactiveLogin: boolean;
+  readonly maxAccounts: number;
+  readonly state: 'ready' | 'tooOld' | 'missing' | 'unknown';
+  readonly program: string | null;
+  /** The program's path shortened for display (`~/.local/bin/claude`). */
+  readonly programDisplay?: string | null;
+  readonly version: string | null;
+  readonly minimum: string | null;
+  readonly methods: readonly string[];
+  readonly accounts: readonly AgentAccount[];
+}
+
+/**
+ * What the person reviews before an installer runs. A `script` plan runs GateRook's copy of the maker's script:
+ * where it came from, its SHA-256 and size. A package manager's plan (winget) has none of those, and `command` is what
+ * runs. `confirmDigest` goes back with Install, never `sha256`; `installsTo` is already shortened (`~`,
+ * `%USERPROFILE%`); `accepts` names the terms installing accepts, if any.
+ */
+export interface InstallPlan {
+  readonly agent: string;
+  readonly methodId: string;
+  readonly command: string;
+  readonly script: boolean;
+  readonly source: string | null;
+  readonly redirects: readonly string[];
+  readonly sha256: string | null;
+  readonly bytes: number | null;
+  readonly confirmDigest: string;
+  readonly explanation: string;
+  /** The maker's command as they publish it. */
+  readonly vendorCommand: string;
+  readonly installsTo: string;
+  readonly elevation: boolean;
+  readonly accepts: string | null;
+  readonly osUser: string;
+}
+
+/** A job (an installer, a sign-in): `state` is running, succeeded, failed, cancelled or timedOut. */
+export interface DevelopmentJob {
+  readonly id: string;
+  readonly kind: string;
+  readonly subject: string;
+  readonly state: 'running' | 'succeeded' | 'failed' | 'cancelled' | 'timedOut';
+  readonly exitCode: number | null;
+  readonly lines: readonly { readonly seq: number; readonly text: string }[];
+  readonly last: number;
+  readonly startedAt: Iso;
+  readonly endedAt: Iso | null;
+}
+
+/** What a run may do without asking: Plan only, Ask me, Edit in its worktree, Bypass permissions. */
+export type RunMode = 'plan' | 'ask' | 'edit' | 'bypass';
+
+/** The confirmation a Bypass permissions run needs, on start and on a switch to it. */
+export const CONFIRM_BYPASS = 'bypass-permissions';
+
+/** An endpoint the person may give a run. */
+export interface RunEndpoint {
+  readonly slug: string;
+  readonly description: string | null;
+  readonly env: string | null;
+}
+
+/** A picture of the issue an agent may get with its first message: base64 of the file, shown before the run starts. */
+export interface RunPreviewImage {
+  readonly id: string;
+  readonly name: string;
+  readonly mimeType: string;
+  readonly size: number;
+  readonly data: string;
+}
+
+/**
+ * `POST /runs/preview`: what a run of an issue would be, with the agent and account chosen or the defaults.
+ * `folderSource` is `scope` (the project's folder in Trackers) or `remote` (a clone of the issue's repository), shown
+ * only as `folderDisplay`; `message` is the first message made of the connection's template, masked; `problems` keep
+ * the run from starting now; `startStatus` is the status starting moves the issue to, if any.
+ */
+export interface RunPreview {
+  readonly previewId: string;
+  readonly connectionId: string;
+  readonly trackerKind: string;
+  readonly key: string;
+  readonly title: string;
+  readonly url: string | null;
+  readonly scope: string | null;
+  readonly folder: string | null;
+  readonly folderDisplay: string | null;
+  readonly folderSource: 'scope' | 'remote' | null;
+  readonly baseBranch: string | null;
+  readonly branch: string;
+  readonly agent: string;
+  readonly agentName: string;
+  readonly accountId: string;
+  readonly accountName: string;
+  readonly mode: RunMode;
+  readonly model: string | null;
+  readonly effort: string | null;
+  readonly message: string;
+  readonly masked: number;
+  readonly endpoints: readonly RunEndpoint[];
+  readonly problems: readonly string[];
+  readonly expiresAt: Iso;
+  readonly startStatus: string | null;
+  readonly warnings: readonly string[];
+  readonly images: readonly RunPreviewImage[];
+}
+
+/**
+ * A run: `state` is starting, working, idle (its turn ended, it waits for a message), stopped, failed, interrupted,
+ * handed-off, discarded, or changed when its row was changed outside GateRook; `waiting` is permission or question;
+ * `approvals` counts its endpoint calls that wait in Approvals; `seq` its latest item. Paths show only as `*Display`.
+ */
+export interface Run {
+  readonly id: string;
+  readonly connectionId: string;
+  readonly trackerKind: string;
+  readonly key: string;
+  readonly title: string;
+  readonly url: string | null;
+  readonly scope: string | null;
+  readonly folder: string | null;
+  readonly folderDisplay: string | null;
+  readonly agent: string;
+  readonly accountId: string;
+  readonly state:
+    | 'starting'
+    | 'working'
+    | 'idle'
+    | 'stopped'
+    | 'failed'
+    | 'interrupted'
+    | 'handed-off'
+    | 'discarded'
+    | 'changed';
+  readonly waiting: 'permission' | 'question' | null;
+  readonly approvals: number;
+  readonly mode: RunMode;
+  readonly model: string | null;
+  readonly effort: string | null;
+  readonly branch: string;
+  readonly baseBranch: string | null;
+  readonly baseSha: string | null;
+  readonly worktree: string | null;
+  readonly worktreeDisplay: string | null;
+  readonly endpoints: readonly string[];
+  readonly error: string | null;
+  /** The pull request a hand-off opened. */
+  readonly prUrl: string | null;
+  readonly handoff: HandOffDone | null;
+  readonly seq: number;
+  readonly createdAt: Iso;
+  readonly updatedAt: Iso;
+  readonly endedAt: Iso | null;
+  readonly version: number;
+}
+
+export interface StartRun {
+  readonly previewId: string;
+  /** The first message as edited; absent sends the suggested one. */
+  readonly message?: string;
+  readonly mode: RunMode;
+  readonly model?: string;
+  readonly effort?: string;
+  readonly endpoints: readonly string[];
+  /** The preview's pictures the agent gets: absent for all of them, empty for none. */
+  readonly images?: readonly string[];
+}
+
+/** A run started or a message sent: the run, how many secrets were masked in the text, and git's warnings. */
+export interface RunSent {
+  readonly run: Run;
+  readonly masked: number;
+  readonly warnings: readonly string[];
+}
+
+/** One item of a run's conversation as stored (masked); `position` is its place, `seq` its last change. */
+export interface RunItem {
+  readonly itemId: string;
+  readonly seq: number;
+  readonly position: number;
+  readonly kind: string;
+  readonly payload: Readonly<Record<string, unknown>>;
+  readonly done: boolean;
+  readonly at: Iso;
+}
+
+/** Items changed after a sequence number; ask after `seq` next, at once when `more`. */
+export interface RunItemsPage {
+  readonly runId: string;
+  readonly items: readonly RunItem[];
+  readonly seq: number;
+  readonly more: boolean;
+}
+
+/**
+ * A file a run changed: `status` is added, modified, deleted, renamed, copied or type; `from` the old path of a renamed
+ * or copied one.
+ */
+export interface ChangedFile {
+  readonly path: string;
+  readonly from: string | null;
+  readonly status: string;
+  readonly insertions: number;
+  readonly deletions: number;
+  readonly binary: boolean;
+  /** In a place the core treats as protected: the page marks it Protected. */
+  readonly protectedPlace: boolean;
+}
+
+/**
+ * `GET /runs/{id}/diff`: what the run changed since its base, committed or not; `diff` is git's unified diff of all
+ * the files, masked (`masked` values), cut when `truncated`.
+ */
+export interface RunDiff {
+  readonly runId: string;
+  readonly baseSha: string | null;
+  readonly headSha: string | null;
+  readonly treeSha: string | null;
+  readonly files: readonly ChangedFile[];
+  readonly insertions: number;
+  readonly deletions: number;
+  readonly diff: string;
+  readonly truncated: boolean;
+  readonly masked: number;
+  readonly uncommitted: boolean;
+  readonly commitsAhead: number;
+}
+
+/** What a finished run may do to its issue at hand-off (a Jira transition to `status`, "Close as completed"). */
+export interface HandOffMove {
+  readonly id: string;
+  readonly label: string;
+  readonly preferred: boolean;
+  readonly status: string | null;
+}
+
+/**
+ * `GET /runs/{id}/handoff/plan`: what the hand-off would do. `headSha` and `treeSha` go back with it (a worktree that
+ * changed since gives 409). `pullRequestVia` is how the pull request opens: `connection`, `cli`, `page` (the compare
+ * page the app opens), `open` (one is open already) or null; `comment` whether the connection comments, with the
+ * agent's `summary`; `worklog` whether it logs the run's time, null when the tracker logs no work; `problems` keep it
+ * from happening now.
+ */
+export interface HandOffPlan {
+  readonly runId: string;
+  readonly headSha: string;
+  readonly treeSha: string;
+  readonly branch: string;
+  readonly baseBranch: string | null;
+  readonly repository: string | null;
+  readonly pullRequestVia: 'connection' | 'cli' | 'page' | 'open' | null;
+  readonly pullRequestUrl: string | null;
+  readonly commitMessage: string;
+  readonly summary: string | null;
+  readonly moves: readonly HandOffMove[];
+  readonly files: readonly ChangedFile[];
+  readonly insertions: number;
+  readonly deletions: number;
+  readonly uncommitted: boolean;
+  readonly commitsAhead: number;
+  readonly secrets: number;
+  readonly warnings: readonly string[];
+  readonly problems: readonly string[];
+  readonly comment: boolean;
+  readonly worklog: boolean | null;
+  readonly pullRequestBody: string;
+}
+
+export interface HandOff {
+  readonly headSha: string;
+  readonly treeSha: string;
+  readonly commitMessage: string;
+  readonly pullRequest: boolean;
+  readonly draft: boolean;
+  /** Absent: the plan's. */
+  readonly pullRequestBody?: string;
+  /** The summary the comment on the issue carries; absent: no comment. */
+  readonly comment?: string;
+  readonly moveId?: string;
+  /** Absent: the connection's setting. */
+  readonly worklog?: boolean;
+}
+
+/** What a hand-off did: `via` and the pull request, or the compare page the app opens; what failed is in `warnings`. */
+export interface HandOffDone {
+  readonly commitSha: string;
+  readonly branch: string;
+  readonly pullRequestUrl: string | null;
+  readonly compareUrl: string | null;
+  readonly via: string | null;
+  readonly commented: boolean;
+  /** The move's label, null when the issue stayed as it was. */
+  readonly moved: string | null;
+  readonly warnings: readonly string[];
+  readonly at: Iso;
+  readonly loggedSeconds: number | null;
+}
+
+export interface HandedOff {
+  readonly run: Run;
+  readonly handoff: HandOffDone;
+  readonly masked: number;
+}
+
+/** A call of the run's endpoints that waits in Approvals; `env` and `summary` may be missing. */
+export interface RunApproval {
+  readonly id: string;
+  readonly tool: string;
+  readonly endpoint: string;
+  readonly env: string | null;
+  readonly connection: string | null;
+  readonly summary: string | null;
+  readonly createdAt: Iso;
+  readonly expiresAt: Iso;
+}
+
+/** A part of an issue an agent may get; `placeholder` is where the template puts it, null for pictures. */
+export interface RunPart {
+  readonly id: string;
+  readonly label: string;
+  readonly placeholder: string | null;
+  readonly on: boolean;
+}
+
+/**
+ * `GET /connections/{id}/settings`: what agents get from the connection's issues, the first message made of them, and
+ * what GateRook writes back. `offers` says which updates the tracker has; `statuses` are its statuses to move to.
+ */
+export interface RunSettings {
+  readonly connectionId: string;
+  readonly kind: string;
+  readonly parts: readonly RunPart[];
+  readonly template: string;
+  readonly defaultTemplate: string;
+  readonly placeholders: readonly string[];
+  readonly offers: {
+    readonly statuses: boolean;
+    readonly worklog: boolean;
+    readonly fixes: boolean;
+  };
+  readonly startStatus: string | null;
+  readonly handOffComment: boolean;
+  readonly handOffStatus: string | null;
+  readonly worklog: boolean;
+  readonly fixes: boolean;
+  readonly statuses: readonly string[];
+}
+
+/** What a save changes; the rest stays. A blank template is the tracker's again; a null status is no move. */
+export interface SaveRunSettings {
+  readonly parts?: Readonly<Record<string, boolean>>;
+  readonly template?: string | null;
+  readonly startStatus?: string | null;
+  readonly handOffComment?: boolean;
+  readonly handOffStatus?: string | null;
+  readonly worklog?: boolean;
+  readonly fixes?: boolean;
+}
+
+/** The host a tracker is opened at: `github.com` for GitHub's public API, without an Enterprise Server's `/api/v3`. */
+export function trackerHost(baseUrl: string): string {
+  try {
+    const host = new URL(baseUrl).host;
+    return host === 'api.github.com' ? 'github.com' : host;
+  } catch {
+    return baseUrl;
+  }
+}
+
+/** The Development tab's admin API (`/api/development/**`): trackers, issues, agents, installers and their jobs. */
+@Injectable({ providedIn: 'root' })
+export class DevelopmentApi {
+  private readonly api = inject(ApiClient);
+
+  trackers(): Promise<TrackerKind[]> {
+    return this.api.get('/api/development/trackers');
+  }
+
+  connections(): Promise<TrackerConnection[]> {
+    return this.api.get('/api/development/connections');
+  }
+
+  connect(request: ConnectRequest): Promise<TrackerConnection> {
+    return this.api.post('/api/development/connections', request);
+  }
+
+  replaceToken(id: string, token: string): Promise<TrackerConnection> {
+    return this.api.put(ApiClient.path`/api/development/connections/${id}/credential`, { token });
+  }
+
+  disconnect(id: string): Promise<void> {
+    return this.api.delete(ApiClient.path`/api/development/connections/${id}`);
+  }
+
+  /** Starts a sign-in in the browser that connects a new tracker of `kind`. */
+  startSignIn(kind: string): Promise<SignInFlow> {
+    return this.api.post('/api/development/connections/sign-in', { kind });
+  }
+
+  /** Signs a connection in again: the same account and site keep it. */
+  signInAgain(id: string): Promise<SignInFlow> {
+    return this.api.post(ApiClient.path`/api/development/connections/${id}/sign-in`);
+  }
+
+  signInFlow(flowId: string): Promise<SignInFlow> {
+    return this.api.get(ApiClient.path`/api/development/sign-ins/${flowId}`);
+  }
+
+  /** The Jira site to connect, one of those the flow listed. */
+  chooseSite(flowId: string, cloudId: string): Promise<SignInFlow> {
+    return this.api.post(ApiClient.path`/api/development/sign-ins/${flowId}/site`, { cloudId });
+  }
+
+  cancelSignIn(flowId: string): Promise<void> {
+    return this.api.delete(ApiClient.path`/api/development/sign-ins/${flowId}`);
+  }
+
+  scopes(id: string): Promise<TrackerScope[]> {
+    return this.api.get(ApiClient.path`/api/development/connections/${id}/scopes`);
+  }
+
+  saveScope(id: string, scope: SaveScope): Promise<TrackerScope> {
+    return this.api.put(ApiClient.path`/api/development/connections/${id}/scopes`, scope);
+  }
+
+  /** The connection's settings for runs, with its tracker's statuses. */
+  runSettings(id: string): Promise<RunSettings> {
+    return this.api.get(ApiClient.path`/api/development/connections/${id}/settings`);
+  }
+
+  saveRunSettings(id: string, change: SaveRunSettings): Promise<RunSettings> {
+    return this.api.put(ApiClient.path`/api/development/connections/${id}/settings`, change);
+  }
+
+  issues(query: IssueQuery): Promise<IssuePage> {
+    return this.api.get('/api/development/issues', {
+      connection: query.connection,
+      scope: query.scope,
+      q: query.q,
+      cursor: query.cursor,
+    });
+  }
+
+  /** One issue with its description, as its tracker has it. */
+  issue(connection: string, key: string): Promise<Issue> {
+    return this.api.get('/api/development/issue', { connection, key });
+  }
+
+  createMeta(connection: string, scope: string): Promise<CreateMeta> {
+    return this.api.get('/api/development/create-meta', { connection, scope });
+  }
+
+  createIssue(request: CreateIssue): Promise<CreatedIssue> {
+    return this.api.post('/api/development/issues', request);
+  }
+
+  agents(): Promise<DevelopmentAgent[]> {
+    return this.api.get('/api/development/agents');
+  }
+
+  /** Looks for the programs again (one installed in a terminal) and answers with the list. */
+  scan(): Promise<DevelopmentAgent[]> {
+    return this.api.post('/api/development/agents/scan');
+  }
+
+  addAccount(agent: string, name: string): Promise<AgentAccount> {
+    return this.api.post(ApiClient.path`/api/development/agents/${agent}/accounts`, { name });
+  }
+
+  renameAccount(id: string, name: string, version: number): Promise<AgentAccount> {
+    return this.api.patch(ApiClient.path`/api/development/agents/accounts/${id}`, {
+      name,
+      version,
+    });
+  }
+
+  removeAccount(id: string, version: number): Promise<void> {
+    return this.api.delete(ApiClient.path`/api/development/agents/accounts/${id}`, undefined, {
+      version,
+    });
+  }
+
+  makeDefault(id: string): Promise<AgentAccount> {
+    return this.api.post(ApiClient.path`/api/development/agents/accounts/${id}/default`);
+  }
+
+  /** Starts the agent's own sign-in for the account; its output is a job. */
+  signIn(id: string): Promise<{ readonly jobId: string }> {
+    return this.api.post(ApiClient.path`/api/development/agents/accounts/${id}/sign-in`);
+  }
+
+  installPlan(agent: string, method: string): Promise<InstallPlan> {
+    return this.api.get(ApiClient.path`/api/development/agents/${agent}/install/plan`, { method });
+  }
+
+  /** Runs the reviewed plan: `confirmDigest` is the plan's own; a plan that changed since is refused (409). */
+  install(
+    agent: string,
+    methodId: string,
+    confirmDigest: string,
+  ): Promise<{ readonly jobId: string }> {
+    return this.api.post(ApiClient.path`/api/development/agents/${agent}/install`, {
+      methodId,
+      confirmDigest,
+    });
+  }
+
+  /** The job with the output lines after `after`; ask again with the answer's `last`. */
+  job(id: string, after: number): Promise<DevelopmentJob> {
+    return this.api.get(ApiClient.path`/api/development/jobs/${id}`, { after });
+  }
+
+  cancelJob(id: string): Promise<void> {
+    return this.api.post(ApiClient.path`/api/development/jobs/${id}/cancel`);
+  }
+
+  /** What a run of the issue would be: with `agent` and `accountId`, or the project's defaults. */
+  previewRun(
+    connection: string,
+    key: string,
+    agent?: string,
+    accountId?: string,
+  ): Promise<RunPreview> {
+    return this.api.post('/api/development/runs/preview', {
+      connection,
+      key,
+      ...(agent ? { agent } : {}),
+      ...(accountId ? { accountId } : {}),
+    });
+  }
+
+  /** Starts the previewed run; Bypass permissions goes with its confirmation. */
+  startRun(request: StartRun): Promise<RunSent> {
+    return this.api.post('/api/development/runs', {
+      ...request,
+      ...(request.mode === 'bypass' ? { confirm: CONFIRM_BYPASS } : {}),
+    });
+  }
+
+  runs(): Promise<Run[]> {
+    return this.api.get('/api/development/runs');
+  }
+
+  run(id: string): Promise<Run> {
+    return this.api.get(ApiClient.path`/api/development/runs/${id}`);
+  }
+
+  runItems(id: string, after: number): Promise<RunItemsPage> {
+    return this.api.get(ApiClient.path`/api/development/runs/${id}/items`, { after });
+  }
+
+  /** The person's next message, with the grants of the files and folders added to it. */
+  sendMessage(id: string, text: string, attachments: readonly string[] = []): Promise<RunSent> {
+    return this.api.post(ApiClient.path`/api/development/runs/${id}/messages`, {
+      text,
+      ...(attachments.length ? { attachments: attachments.map((token) => ({ token })) } : {}),
+    });
+  }
+
+  /** The answer to the agent's question `itemId`. */
+  answer(id: string, itemId: string, text: string): Promise<Run> {
+    return this.api.post(ApiClient.path`/api/development/runs/${id}/answers`, { itemId, text });
+  }
+
+  /** The decision on the agent's request `itemId`: one of the options it offered. */
+  decide(id: string, itemId: string, optionId: string): Promise<Run> {
+    return this.api.post(ApiClient.path`/api/development/runs/${id}/permissions/${itemId}`, {
+      optionId,
+    });
+  }
+
+  /** A new mode, model or effort; a blank model or effort is the agent's default. */
+  configureRun(
+    id: string,
+    change: { readonly mode?: RunMode; readonly model?: string; readonly effort?: string },
+  ): Promise<Run> {
+    return this.api.patch(ApiClient.path`/api/development/runs/${id}`, {
+      ...change,
+      ...(change.mode === 'bypass' ? { confirm: CONFIRM_BYPASS } : {}),
+    });
+  }
+
+  interruptRun(id: string): Promise<Run> {
+    return this.api.post(ApiClient.path`/api/development/runs/${id}/interrupt`);
+  }
+
+  stopRun(id: string): Promise<Run> {
+    return this.api.post(ApiClient.path`/api/development/runs/${id}/stop`);
+  }
+
+  resumeRun(id: string): Promise<Run> {
+    return this.api.post(ApiClient.path`/api/development/runs/${id}/resume`);
+  }
+
+  /** Deletes the run's worktree and branch: `branch` is its confirmation. */
+  discardRun(id: string, branch: string): Promise<Run> {
+    return this.api.post(ApiClient.path`/api/development/runs/${id}/discard`, { confirm: branch });
+  }
+
+  runDiff(id: string): Promise<RunDiff> {
+    return this.api.get(ApiClient.path`/api/development/runs/${id}/diff`);
+  }
+
+  handOffPlan(id: string): Promise<HandOffPlan> {
+    return this.api.get(ApiClient.path`/api/development/runs/${id}/handoff/plan`);
+  }
+
+  handOff(id: string, request: HandOff): Promise<HandedOff> {
+    return this.api.post(ApiClient.path`/api/development/runs/${id}/handoff`, request);
+  }
+
+  /** The run's endpoint calls that wait in Approvals, the closest to their end first. */
+  runApprovals(id: string): Promise<RunApproval[]> {
+    return this.api.get(ApiClient.path`/api/development/runs/${id}/approvals`);
+  }
+
+  /** How many runs wait for the person: the sidebar's Tasks counter. */
+  summary(): Promise<{ readonly attention: number }> {
+    return this.api.get('/api/development/summary');
+  }
+}

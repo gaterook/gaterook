@@ -219,6 +219,15 @@ public class ApprovalService {
     return n == null ? 0 : n;
   }
 
+  /** Requests of these principals that wait for a person, the one closest to its auto-deny first. */
+  public List<ApprovalView> forPrincipals(java.util.Collection<String> principalIds) {
+    if (principalIds == null || principalIds.isEmpty()) {
+      return List.of();
+    }
+    return readTx.execute(s -> approvals.findByPrincipalIdInAndStatusOrderByExpiresAtAsc(principalIds,
+        ApprovalStatus.PENDING).stream().map(rows::view).toList());
+  }
+
   public Optional<ApprovalView> find(String id) {
     return readTx.execute(s -> approvals.findById(id).map(rows::view));
   }

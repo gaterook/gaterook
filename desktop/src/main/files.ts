@@ -5,12 +5,14 @@ import { execFile } from 'node:child_process';
 import { lstat, realpath } from 'node:fs/promises';
 import { isAbsolute, join, sep } from 'node:path';
 import { dialog, shell, type BrowserWindow } from 'electron';
+import type { GrantedPath } from '../shared/contract.ts';
 import { openInClaudeDesktop } from './claude-launcher.ts';
 import { callCore, callCoreOk } from './core-client.ts';
 import { clientId, defaultFileName, filePurpose, linkId, openableConfig, revealableFolder, revealKind } from './file-purposes.ts';
 import type { Logger } from './log.ts';
 import type { CoreEndpoint } from './proxy.ts';
 import { chooseDatabasePath, type DatabaseKind } from './database-file-picker.ts';
+import { chooseAgentFilePaths, chooseAgentFolderPath, chooseProjectFolderPath } from './development-pickers.ts';
 import { choosePrivateKeyPath } from './private-key-picker.ts';
 import { chooseRepositoryPath } from './repository-picker.ts';
 import { chooseVaultTokenPath, type VaultTokenFile } from './vault-token-picker.ts';
@@ -53,6 +55,37 @@ export async function chooseVaultTokenFile(o: FilesOptions): Promise<VaultTokenF
       return grant.token;
     },
   );
+}
+
+/** A Development project's folder: granted to the core; the renderer gets the grant token and the path to show. */
+export async function chooseProjectFolder(o: FilesOptions): Promise<GrantedPath | null> {
+  const grant = coreGrant(o);
+  const win = o.window();
+  return chooseProjectFolderPath((options) => win ? dialog.showOpenDialog(win, options) : dialog.showOpenDialog(options), grant);
+}
+
+/** Up to 10 files an agent may use (a message takes no more), each granted to the core as a project's folder is. */
+export async function chooseAgentFiles(o: FilesOptions): Promise<readonly GrantedPath[] | null> {
+  const grant = coreGrant(o);
+  const win = o.window();
+  return chooseAgentFilePaths((options) => win ? dialog.showOpenDialog(win, options) : dialog.showOpenDialog(options), grant);
+}
+
+/** A folder an agent may use, granted to the core as a project's folder is. */
+export async function chooseAgentFolder(o: FilesOptions): Promise<GrantedPath | null> {
+  const grant = coreGrant(o);
+  const win = o.window();
+  return chooseAgentFolderPath((options) => win ? dialog.showOpenDialog(win, options) : dialog.showOpenDialog(options), grant);
+}
+
+/** `/internal/files/grant` for a path main's dialog chose: only the one-time token goes on to the renderer. */
+function coreGrant(o: FilesOptions): (path: string, purpose: string) => Promise<string> {
+  const core = requireCore(o);
+  return async (path, purpose) => {
+    const grant = await callCoreOk<{ token?: unknown }>(core, 'POST', '/internal/files/grant', { path, purpose });
+    if (typeof grant.token !== 'string') throw new Error('The core gave no file token');
+    return grant.token;
+  };
 }
 
 function requireCore(o: FilesOptions): CoreEndpoint {

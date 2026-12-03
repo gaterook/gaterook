@@ -1,0 +1,127 @@
+package com.gaterook.core.development.internal.run;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+import com.gaterook.core.development.internal.broker.PathPolicy;
+import com.gaterook.core.development.internal.broker.PermissionBroker;
+import com.gaterook.core.development.internal.persistence.DevelopmentRunItemEntity;
+import com.gaterook.core.development.internal.persistence.DevelopmentRunItemRepository;
+import com.gaterook.core.development.internal.session.AgentSession.Mode;
+import com.gaterook.core.development.internal.session.RunItem;
+import com.gaterook.core.development.internal.session.SessionSink.PermissionAsk;
+import com.gaterook.core.development.internal.session.SessionSink.PermissionDecision;
+import com.gaterook.core.development.internal.session.SessionSink.PermissionOption;
+import com.gaterook.core.development.internal.session.SessionSink.PermissionOption.Kind;
+import com.gaterook.core.platform.Masker;
+import com.gaterook.core.platform.ProblemException;
+import java.nio.file.Path;
+import java.time.Clock;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.transaction.PlatformTransactionManager;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+/** A run's sink: only one-time answers reach the page, and the program's end always reaches the run's host. */
+class ActiveRunTest {
+
+  private static final JsonMapper JSON = JsonMapper.builder().build();
+
+  @TempDir
+  Path dir;
+
+  private final Map<DevelopmentRunItemEntity.Key, DevelopmentRunItemEntity> rows = new ConcurrentHashMap<>();
+  private final AtomicInteger ended = new AtomicInteger();
+  private DevelopmentRunItemRepository repository;
+  private PermissionBroker broker;
+  private ActiveRun run;
+
+  @BeforeEach
+  void run() {
+    repository = mock(DevelopmentRunItemRepository.class);
+    when(repository.save(any())).thenAnswer(a -> {
+      DevelopmentRunItemEntity e = a.getArgument(0);
+      rows.put(new DevelopmentRunItemEntity.Key(e.getRunId(), e.getItemId()), e);
+      return e;
+    });
+    when(repository.findById(any())).thenAnswer(a -> Optional.ofNullable(rows.get(a.getArgument(0))));
+    ItemWriter items = new ItemWriter("dr_1", 0, repository, mock(PlatformTransactionManager.class),
+        Masker.standard(), Clock.systemUTC());
+    broker = new PermissionBroker(Mode.ASK, new PathPolicy(dir, List.of()));
+    run = new ActiveRun("dr_1", items, broker, new ActiveRun.Host() {
+      @Override
+      public void changed(ActiveRun r) {}
+
+      @Override
+      public void ended(ActiveRun r) {
+        ended.incrementAndGet();
+      }
+    });
+  }
+
+  private JsonNode stored(String itemId) {
+    return JSON.readTree(rows.get(new DevelopmentRunItemEntity.Key("dr_1", itemId)).getPayload());
+  }
+
+  @Test
+  void thePageIsOfferedOnlyTheOneTimeAnswers() throws Exception {
+    PermissionAsk ask = new PermissionAsk("toolu_1", RunItem.ToolKind.EDIT, "Edit app.js", null, List.of("app.js"),
+        List.of(new PermissionOption("allow", "Allow", Kind.ALLOW_ONCE),
+            new PermissionOption("always", "Always allow", Kind.ALLOW_ALWAYS),
+            new PermissionOption("deny", "Reject", Kind.REJECT_ONCE),
+            new PermissionOption("never", "Always reject", Kind.REJECT_ALWAYS)));
+    CompletableFuture<PermissionDecision> decided = CompletableFuture.supplyAsync(() -> run.permission(ask));
+    for (int i = 0; i < 500 && !broker.anyWaiting(); i++) {
+      Thread.sleep(10);
+    }
+
+    List<String> offered = new ArrayList<>();
+    stored("perm:toolu_1").get("options").forEach(o -> offered.add(o.get("id").asString()));
+    assertThat(offered).containsExactly("allow", "deny");
+    assertThatThrownBy(() -> broker.answer("perm:toolu_1", "always")).as("an always answer can't be sent either")
+        .isInstanceOfSatisfying(ProblemException.class,
+            e -> assertThat(e.kind()).isEqualTo(ProblemException.Kind.UNPROCESSABLE));
+    broker.answer("perm:toolu_1", "allow");
+    assertThat(decided.get(5, TimeUnit.SECONDS)).isEqualTo(PermissionDecision.allow("allow"));
+  }
+
+  @Test
+  void aRequestOfferingOnlyAlwaysAnswersIsRefusedWithoutWaiting() throws Exception {
+    PermissionAsk ask = new PermissionAsk("toolu_2", RunItem.ToolKind.EDIT, "Edit app.js", null, List.of("app.js"),
+        List.of(new PermissionOption("always", "Always allow", Kind.ALLOW_ALWAYS),
+            new PermissionOption("never", "Always reject", Kind.REJECT_ALWAYS)));
+
+    PermissionDecision d = CompletableFuture.supplyAsync(() -> run.permission(ask)).get(5, TimeUnit.SECONDS);
+
+    assertThat(d.allowed()).isFalse();
+    assertThat(d.optionId()).isNull();
+    assertThat(broker.anyWaiting()).isFalse();
+    run.items().flush();
+    assertThat(stored("perm:toolu_2").get("state").asString()).isEqualTo("denied");
+  }
+
+  @Test
+  void theHostHearsTheProgramsEndEvenWhenTheLastItemsCantBeStored() {
+    run.item(new RunItem.AgentText("msg_1:0", "half a sentence", false));
+    doThrow(new IllegalStateException("The disk is full")).when(repository).save(any());
+
+    catchThrowable(() -> run.exited(3, List.of("fatal: boom")));
+
+    assertThat(ended).hasValue(1);
+  }
+}
