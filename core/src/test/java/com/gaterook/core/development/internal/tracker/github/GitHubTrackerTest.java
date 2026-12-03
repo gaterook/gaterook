@@ -158,6 +158,20 @@ class GitHubTrackerTest {
   }
 
   @Test
+  void onlyAnExplicitlyOpenIssueWithNoAssigneesCanBeShownLocallyAsUnassigned() {
+    String open = "\"state\":\"open\"";
+    String unassigned = open + ",\"assignee\":null,\"assignees\":[]";
+    server.json("GET", "/api/v3/search/issues", 200, "{\"items\":[" + String.join(",",
+        issue(api(), 1).replace(open, unassigned),
+        issue(api(), 2).replace(open, unassigned.replace("open", "closed")),
+        issue(api(), 3).replace(open, open + ",\"assignee\":null,\"assignees\":[{\"login\":\"alex\"}]"),
+        issue(api(), 4)) + "]}");
+
+    IssuePage all = github.search(link(Map.of()), "", null);
+    assertThat(all.items()).extracting(Issue::openAndUnassigned).containsExactly(true, false, false, false);
+  }
+
+  @Test
   void unassignedIssuesAreOpenOnesWithNoAssigneeAmongThoseOfTheAllListAndTheirCursorsAreTheirOwn() {
     server.on("GET", "/api/v3/search/issues", r -> new MockResponse.Builder().code(200)
         .addHeader("Link", "<" + api() + "/search/issues?page=2>; rel=\"next\"")

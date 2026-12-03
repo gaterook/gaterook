@@ -27,7 +27,7 @@ import tools.jackson.databind.JsonNode;
  * tracker that uses them; a key is a query parameter, never a path segment.
  */
 @RestController
-@RegisterReflectionForBinding({IssuePage.class, Issue.class, Issue.Sprint.class, IssueRef.class, CreateMeta.class,
+@RegisterReflectionForBinding({IssuePage.class, Trackers.CachedIssues.class, Issue[].class, Issue.class, Issue.Sprint.class, IssueRef.class, CreateMeta.class,
     CreateMeta.FieldMeta.class, CreateMeta.IssueType.class, CreateMeta.Option.class, Trackers.Created.class,
     Trackers.ImageInput.class, IssuesController.Create.class, IssueTransition.class, IssuesController.Transition.class})
 class IssuesController {
@@ -53,21 +53,35 @@ class IssuesController {
       @RequestParam(name = "q", required = false) String q,
       @RequestParam(name = "cursor", required = false) String cursor,
       @RequestParam(name = "sort", defaultValue = "updated") String sort) {
-    Trackers.IssueList list = switch (scope) {
+    return trackers.issues(connection, list(scope), q, cursor, order(sort));
+  }
+
+  @GetMapping("/api/development/issues/cached")
+  Trackers.CachedIssues cached(@RequestParam(name = "connection", required = false) String connection,
+      @RequestParam(name = "scope", defaultValue = "mine") String scope,
+      @RequestParam(name = "q", required = false) String q,
+      @RequestParam(name = "sort", defaultValue = "updated") String sort) {
+    return trackers.cachedIssues(connection, list(scope), q, order(sort));
+  }
+
+  private static Trackers.IssueList list(String scope) {
+    return switch (scope) {
       case "mine" -> Trackers.IssueList.MINE;
       case "all" -> Trackers.IssueList.ALL;
       case "unassigned" -> Trackers.IssueList.UNASSIGNED;
       case "released" -> Trackers.IssueList.RELEASED;
       default -> throw ApiRequestException.unprocessable("Unknown list", "Choose mine, all, unassigned or released.", "/scope");
     };
-    IssueSort order = switch (sort) {
+  }
+
+  private static IssueSort order(String sort) {
+    return switch (sort) {
       case "filter" -> IssueSort.FILTER;
       case "updated" -> IssueSort.UPDATED;
       case "newest" -> IssueSort.NEWEST;
       case "oldest" -> IssueSort.OLDEST;
       default -> throw ApiRequestException.unprocessable("Unknown issue order", "Choose filter, updated, newest or oldest.", "/sort");
     };
-    return trackers.issues(connection, list, q, cursor, order);
   }
 
   @GetMapping("/api/development/issue")

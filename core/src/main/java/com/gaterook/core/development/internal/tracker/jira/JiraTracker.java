@@ -74,7 +74,7 @@ public class JiraTracker implements IssueTracker {
   private static final int MAX_TEXT = 32_000;
   private static final int MAX_DESCRIPTION_SHOWN = 20_000;
   private static final int MAX_TYPES_WITH_FIELDS = 10;
-  private static final String LIST_FIELDS = "summary,status,priority,assignee,updated,created,project,issuetype";
+  private static final String LIST_FIELDS = "summary,status,priority,assignee,updated,created,project,issuetype,resolution";
   private static final Set<String> STATUS_CATEGORIES = Set.of("new", "indeterminate", "done");
   private static final Set<String> SPRINT_STATES = Set.of("active", "future", "closed");
   private static final Pattern LEGACY_SPRINT_SEPARATOR = Pattern.compile(",(?=[a-zA-Z][a-zA-Z0-9]*=)");
@@ -418,7 +418,8 @@ public class JiraTracker implements IssueTracker {
         nullIfEmpty(cut(f.path("issuetype").path("name").asString(""), 64)),
         STATUS_CATEGORIES.contains(category) ? category : null, time(f.path("created").asString("")),
         sprintField == null ? List.of() : memberships(f.path(sprintField)),
-        assignee == null ? null : http.avatars().jira(link, assigned.path("avatarUrls"))));
+        assignee == null ? null : http.avatars().jira(link, assigned.path("avatarUrls")),
+        assigned.isNull() && f.path("resolution").isNull()));
   }
 
   private static List<Issue.Sprint> memberships(JsonNode sprints) {
