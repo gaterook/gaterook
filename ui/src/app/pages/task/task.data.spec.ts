@@ -100,7 +100,9 @@ describe('a run’s status', () => {
     const old = run({ id: 'old', state: 'stopped', createdAt: '2026-10-22T13:00:00Z' });
     const live = run({ id: 'live', state: 'idle', createdAt: '2026-10-22T10:00:00Z' });
     const other = run({ id: 'other', key: 'PAY-312' });
-    expect(runOfIssue([old, live, other], 'tc_1', 'PAY-311')?.id).toBe('live');
+    const ready = run({ id: 'ready', state: 'ready', createdAt: '2026-10-22T11:00:00Z' });
+    expect(runOfIssue([old, ready, live, other], 'tc_1', 'PAY-311')?.id).toBe('live');
+    expect(runOfIssue([old, ready], 'tc_1', 'PAY-311')?.id).toBe('ready');
     expect(runOfIssue([old], 'tc_1', 'PAY-311')?.id).toBe('old');
     expect(runOfIssue([old], 'tc_2', 'PAY-311')).toBeNull();
     expect(runOfIssue(null, 'tc_1', 'PAY-311')).toBeNull();
@@ -254,6 +256,23 @@ describe('the stepper', () => {
 });
 
 describe('the conversation', () => {
+  it('keeps a follow-up between the same tool calls before and after delivery', () => {
+    const history = [
+      item(1, 'user', { text: 'Review the changes' }),
+      item(2, 'tool', { kind: 'read', paths: ['first.txt'] }),
+      item(4, 'tool', { kind: 'read', paths: ['second.txt'] }),
+    ];
+    const message = { id: 'user-3', afterSeq: 2, at: item(3, 'user', {}).at, text: 'Check the tests too', attachments: [] };
+    const delivered = { ...item(5, 'user', { text: message.text, afterSeq: message.afterSeq, submittedAt: message.at }), itemId: message.id };
+    const before = conversation(history, 'edit', null, [], [message]);
+    const streamed = history.map(row => row.position === 2 ? { ...row, seq: 6, at: delivered.at } : row);
+    const after = conversation([...streamed, delivered], 'edit', null, [], [message]);
+    expect(before.map(e => e.kind)).toEqual(['start', 'read', 'you', 'read']);
+    expect(after.map(e => e.id)).toEqual(before.map(e => e.id));
+    expect(after[2].at).toBe(message.at);
+    expect(after[2]).toMatchObject({ kind: 'you', text: message.text, delivery: undefined });
+  });
+
   it('starts with the first message, groups reads and changes, and leaves the plan out', () => {
     const items = [
       item(1, 'user', { text: 'Work on PAY-311' }),

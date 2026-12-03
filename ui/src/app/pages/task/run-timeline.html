@@ -28,6 +28,22 @@
               }
             </ul>
           }
+          @if (e.delivery) {
+            <div class="queued-actions">
+              <span class="gw-text-caption gw-fg-muted" [id]="'tk-queued-' + e.id">{{ e.delivery === 'sending' ? 'Sending…' : queueStatus() }}</span>
+              <button class="gw-btn gw-btn--sm" type="button"
+                [attr.aria-label]="'Send now: ' + e.text.slice(0, 100)"
+                [attr.aria-describedby]="'tk-queued-' + e.id"
+                [attr.aria-disabled]="e.delivery === 'sending' || run().state === 'starting' || queueAction() ? 'true' : null"
+                [attr.aria-busy]="e.delivery === 'sending' || queueAction() === e.id ? 'true' : null"
+                [attr.title]="run().state === 'working' ? 'Interrupt this turn and send the message' : null"
+                (click)="changeQueued(e.id, 'send')"><svg lucideIcon="send" class="gw-icon gw-icon--sm"></svg> Send now</button>
+              <button class="gw-btn gw-btn--ghost gw-btn--sm gw-btn--icon" type="button"
+                [attr.aria-label]="'Remove the waiting message: ' + e.text.slice(0, 100)"
+                [attr.aria-disabled]="e.delivery === 'sending' || queueAction() ? 'true' : null"
+                (click)="changeQueued(e.id, 'remove')"><svg lucideIcon="x" class="gw-icon"></svg></button>
+            </div>
+          }
         </div>
       </li>
     }
@@ -67,7 +83,7 @@
                     <span class="gw-timeline__marker"></span>
                     <div class="gw-timeline__content">
                       <p class="gw-timeline__title">Changed {{ s.files.length }} {{ s.files.length === 1 ? 'file' : 'files' }}</p>
-                      <p class="gw-timeline__meta">@for (f of s.files; track f) {<span class="gw-mono">{{ f }}</span>@if (!$last) {, }} · <button class="gw-btn gw-btn--link gw-btn--sm" type="button" aria-haspopup="dialog" (click)="diff.emit($any($event.currentTarget))">View diff</button></p>
+                      <p class="gw-timeline__meta">@for (f of s.files; track f) {<span class="gw-mono">{{ f }}</span>@if (!$last) {, }}@if (run().state !== 'discarded') { · <button class="gw-btn gw-btn--link gw-btn--sm" type="button" aria-haspopup="dialog" (click)="diff.emit($any($event.currentTarget))">View diff</button>}</p>
                     </div>
                     <time class="gw-timeline__time" [attr.datetime]="time.iso(s.at)" [attr.title]="time.absolute(s.at)">{{ time.clock(s.at) }}</time>
                   </li>

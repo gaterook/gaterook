@@ -2,6 +2,8 @@ package com.gaterook.core.development.internal.git;
 
 import com.gaterook.core.development.internal.git.GitRunner.GitException;
 import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -29,6 +31,8 @@ public final class Changes {
   public static final Duration HOOK_TIMEOUT = Duration.ofMinutes(5);
 
   private static final Pattern SHA = Pattern.compile("[0-9a-f]{40,64}");
+  /** Git keeps this ref local to the linked worktree, including when its HEAD is detached. */
+  private static final String HANDOFF_REF = "refs/worktree/gaterook-handoff";
   private static final Pattern SINGLE_PARENT = Pattern.compile("tree " + SHA + "\nparent (" + SHA + ")\n(?!parent )");
 
   /**
@@ -39,6 +43,9 @@ public final class Changes {
    */
   public record File(String path, String from, String status, int insertions, int deletions, boolean binary) {}
 
+  /** Git's bounded patch, before the caller masks it for display. */
+  public record Patch(String text, boolean truncated) {}
+
   /**
    * What the worktree holds now against the run's base.
    *
@@ -47,7 +54,7 @@ public final class Changes {
    * @param commitsAhead commits on the branch since the base (the agent's own, an earlier hand-off's)
    * @param hooks        the folder of the project's git hooks when it is inside the worktree, else {@code null}
    */
-  public record Review(String headSha, String treeSha, String headTreeSha, List<File> files, int insertions,
+  public record Review(String baseSha, String headRef, String headSha, String treeSha, String headTreeSha, List<File> files, int insertions,
       int deletions, String diff, boolean truncated, int commitsAhead, Path hooks) {
 
     public Review {
@@ -85,28 +92,63 @@ public final class Changes {
 
   /** When a path is selected, read just its change against the same private tree, with its own output limit. */
   public Review review(Path worktree, String baseSha, Path scratch, String selectedPath) throws GitException {
+    String headRef = headRef(worktree);
     String head = sha(worktree, "HEAD");
-    String headTree = sha(worktree, "HEAD^{tree}");
+    String headTree = sha(worktree, head + "^{tree}");
     String tree = tree(worktree, scratch);
     String base = baseSha != null && SHA.matcher(baseSha).matches() ? baseSha : head;
     List<File> files = files(worktree, base, tree);
     File selected = null;
     if (selectedPath != null) {
-      files = files.stream().filter(f -> f.path().equals(selectedPath)).toList();
-      if (files.isEmpty()) {
-        return new Review(head, tree, headTree, files, 0, 0, "", false, 0, null);
+      selected = selectedFile(files, selectedPath);
+      if (selected == null) {
+        return new Review(base, headRef, head, tree, headTree, List.of(), 0, 0, "", false, 0, null);
       }
-      if (files.size() > 1) {
-        throw new GitException("Git reported more than one change with this file name.");
+      files = List.of(selected);
+    }
+    Patch patch = patch(worktree, base, tree, selected);
+    GitRunner.Result ahead = git.run(worktree, "rev-list", "--count", base + "..HEAD");
+    int commits = ahead.ok() ? Integer.parseInt(ahead.line()) : 0;
+    return new Review(base, headRef, head, tree, headTree, files, files.stream().mapToInt(File::insertions).sum(),
+        files.stream().mapToInt(File::deletions).sum(), patch.text(), patch.truncated(), commits, hooks(worktree));
+  }
+
+  /** A displayed name must identify exactly one reviewed entry, including for non-UTF-8 git paths. */
+  public static File selectedFile(List<File> files, String path) throws GitException {
+    File found = null;
+    for (File file : files) {
+      if (file.path().equals(path)) {
+        if (found != null) {
+          throw new GitException("Git reported more than one change with this file name.");
+        }
+        found = file;
       }
-      selected = files.getFirst();
     }
-    GitRunner.Result patch = patch(worktree, base, tree, selected);
-    if (!patch.ok()) {
-      throw new GitException("git could not compare the changes: " + patch.problem());
+    return found;
+  }
+
+  /** Read the exact reviewed objects. A renderer-supplied revision must never reach this method. */
+  public Patch patch(Path worktree, String base, String tree, File selected) throws GitException {
+    if (!SHA.matcher(base).matches() || !SHA.matcher(tree).matches()) {
+      throw new GitException("The reviewed Git objects are unavailable. Refresh the changes.");
     }
-    String diff = patch.out();
-    boolean truncated = patch.cut() || diff.length() > MAX_DIFF;
+    List<String> args = new ArrayList<>(List.of("--no-replace-objects", "diff", "--no-color", "--no-ext-diff", "--no-textconv"));
+    if (selected == null) {
+      args.addAll(List.of("-M", base, tree));
+    } else if (selected.from() == null) {
+      // A file can replace a directory or vice versa: exclude children from the literal pathspec.
+      args.addAll(List.of("--no-renames", "--submodule=short", base, tree, "--", ":(top,literal)" + selected.path(),
+          ":(exclude,top,literal)" + selected.path() + "/"));
+    } else {
+      // Rename pairing depends on other files in both trees. Start at the same pair the full review found.
+      args.addAll(List.of("-M", "--diff-filter=RC", "--skip-to=" + selected.path(), "--submodule=short", base, tree));
+    }
+    GitRunner.Result result = git.run(worktree, args.toArray(String[]::new));
+    if (!result.ok()) {
+      throw new GitException("git could not compare the changes: " + result.problem());
+    }
+    String diff = result.out();
+    boolean truncated = result.cut() || diff.length() > MAX_DIFF;
     if (diff.length() > MAX_DIFF) {
       diff = diff.substring(0, MAX_DIFF);
     }
@@ -121,60 +163,39 @@ public final class Changes {
         truncated = false;
       }
     }
-    GitRunner.Result ahead = git.run(worktree, "rev-list", "--count", base + "..HEAD");
-    int commits = ahead.ok() ? Integer.parseInt(ahead.line()) : 0;
-    return new Review(head, tree, headTree, files, files.stream().mapToInt(File::insertions).sum(),
-        files.stream().mapToInt(File::deletions).sum(), diff, truncated, commits, hooks(worktree));
-  }
-
-  private GitRunner.Result patch(Path worktree, String base, String tree, File selected) throws GitException {
-    List<String> args = new ArrayList<>(List.of("diff", "--no-color", "--no-ext-diff", "--no-textconv"));
-    if (selected == null) {
-      args.addAll(List.of("-M", base, tree));
-    } else if (selected.from() == null) {
-      // A file can replace a directory or vice versa: exclude children from the literal pathspec.
-      args.addAll(List.of("--no-renames", "--submodule=short", base, tree, "--", ":(top,literal)" + selected.path(),
-          ":(exclude,top,literal)" + selected.path() + "/"));
-    } else {
-      // Rename pairing depends on other files in both trees. Start at the same pair the full review found.
-      args.addAll(List.of("-M", "--diff-filter=RC", "--skip-to=" + selected.path(), "--submodule=short", base, tree));
-    }
-    return git.run(worktree, args.toArray(String[]::new));
+    return new Patch(diff, truncated);
   }
 
   /**
-   * Hands the reviewed tree off: one commit of {@code tree} on {@code parent} with the person's message, identity
-   * and signing (no commit hook runs), the branch moved to it only from {@code reviewedHead}, the worktree's index
-   * reset to it, and a push to the run's branch on origin. When the project's hooks are inside the worktree, git uses
-   * the repository's own hooks folder instead.
+   * Publishes the reviewed snapshot as one commit on the recorded parent. Only a review made on the run branch
+   * updates that local branch and its index. Other branches and detached checkouts keep their own HEAD and staging.
    *
    * @param baseSha      the run's recorded base commit
    * @param parent       the last commit GateRook pushed for the run, else its base commit
-   * @param reviewedHead the branch's commit when the person reviewed
    * @param messageFile  a private file with the message, cleaned up as {@link #message} does
    * @return the new commit
    * @throws Stale when the branch moved since the review; nothing was changed or pushed
    */
-  public String handOff(Path worktree, String branch, String tree, String baseSha, String parent, String reviewedHead,
+  public String handOff(Path worktree, String branch, Review review, String baseSha, String parent,
       Path messageFile) throws GitException, Stale {
-    String commit = commit(worktree, branch, tree, parent, reviewedHead, messageFile);
+    String commit = commit(worktree, branch, review, parent, messageFile);
     push(worktree, branch, commit, baseSha);
     return commit;
   }
 
   /** Makes the reviewed commit locally so the caller can record it before any network write. */
-  public String commit(Path worktree, String branch, String tree, String parent, String reviewedHead,
+  public String commit(Path worktree, String branch, Review review, String parent,
       Path messageFile) throws GitException, Stale {
     if (!Worktrees.validBranch(branch)) {
       throw new GitException("The branch " + branch + " is not a branch name git takes.");
     }
-    for (String sha : new String[] {tree, parent, reviewedHead}) {
+    for (String sha : new String[] {review.treeSha(), parent, review.headSha()}) {
       if (sha == null || !SHA.matcher(sha).matches()) {
         throw new GitException("The hand-off names " + sha + ", which is not a commit or tree git takes.");
       }
     }
     List<String> args = new ArrayList<>(ownHooks(worktree));
-    args.addAll(List.of("commit-tree", tree, "-p", parent, "-F", messageFile.toString()));
+    args.addAll(List.of("--no-replace-objects", "commit-tree", review.treeSha(), "-p", parent, "-F", messageFile.toString()));
     GitRunner.Result sign = git.run(worktree, "config", "--type=bool", "--get", "commit.gpgSign");
     if (sign.ok() && sign.line().equals("true")) {
       args.add("-S");
@@ -185,27 +206,75 @@ public final class Changes {
     }
     String commit = made.line();
     String ref = "refs/heads/" + branch;
-    if (!withOwnHooks(worktree, "update-ref", "-m", "GateRook hand-off", ref, commit, reviewedHead).ok()) {
-      GitRunner.Result now = git.run(worktree, "rev-parse", "--verify", "--quiet", ref);
-      if (!now.ok() || !now.line().equals(reviewedHead)) {
-        throw new Stale();
-      }
-      throw new GitException("git could not move " + branch + " to the hand-off's commit.");
-    }
-    GitRunner.Result reset = withOwnHooks(worktree, "reset", "-q");
-    if (!reset.ok()) {
-      throw new GitException("git could not update the worktree's index: " + reset.problem());
+    checkHead(worktree, review);
+    if (ref.equals(review.headRef())) {
+      advanceCheckout(worktree, ref, review, commit);
+    } else if (!withOwnHooks(worktree, "update-ref", "--no-deref", "-m", "GateRook hand-off", HANDOFF_REF, commit).ok()) {
+      throw new GitException("Git could not retain the reviewed commit for this worktree.");
     }
     return commit;
+  }
+
+  private void checkHead(Path worktree, Review review) throws GitException, Stale {
+    if (!headRef(worktree).equals(review.headRef()) || !sha(worktree, "HEAD").equals(review.headSha())) {
+      throw new Stale();
+    }
+  }
+
+  /** Hold Git's index lock across the checkout check, branch CAS and index installation. A concurrent switch waits
+   * or fails without changing which branch receives the reviewed index. */
+  private void advanceCheckout(Path worktree, String ref, Review review, String commit) throws GitException, Stale {
+    GitRunner.Result path = git.run(worktree, "rev-parse", "--path-format=absolute", "--git-path", "index");
+    if (!path.ok() || path.cut()) throw new GitException("Git could not locate the worktree index.");
+    Path index = Path.of(path.line());
+    Path lock = index.resolveSibling(index.getFileName() + ".lock");
+    try {
+      Files.createFile(lock);
+      boolean installed = false;
+      try {
+        checkHead(worktree, review);
+        if (!Files.isRegularFile(index, LinkOption.NOFOLLOW_LINKS)) {
+          throw new GitException("Git could not verify the worktree's index file.");
+        }
+        try (OutputStream out = Files.newOutputStream(lock)) {
+          Files.copy(index, out);
+        }
+        List<String> reset = new ArrayList<>(ownHooks(worktree));
+        reset.addAll(List.of("reset", "-q", commit, "--", "."));
+        GitRunner.Result staged = git.run(worktree, GitRunner.TIMEOUT, Map.of("GIT_INDEX_FILE", lock.toString()),
+            reset.toArray(String[]::new));
+        if (!staged.ok()) throw new GitException("Git could not prepare the reviewed index: " + staged.problem());
+        checkHead(worktree, review);
+        if (!withOwnHooks(worktree, "update-ref", "--no-deref", "-m", "GateRook hand-off", ref, commit,
+            review.headSha()).ok()) throw new Stale();
+        try {
+          Files.move(lock, index, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+          installed = true;
+        } catch (IOException e) {
+          if (!withOwnHooks(worktree, "update-ref", "--no-deref", ref, review.headSha(), commit).ok()) {
+            throw new GitException("Git could not install the reviewed index or restore the previous branch tip.");
+          }
+          throw e;
+        }
+      } finally {
+        if (!installed) Files.deleteIfExists(lock);
+      }
+    } catch (FileAlreadyExistsException e) {
+      throw new GitException("Another Git operation holds the worktree index lock. Retry after it finishes.");
+    } catch (IOException e) {
+      throw new GitException("Git could not update the worktree's index: " + e.getMessage());
+    }
   }
 
   /** Creates the remote branch or advances it from the run's last pushed commit. A retry may already be at commit. */
   public void push(Path worktree, String branch, String commit, String baseSha) throws GitException, Stale {
     String ref = "refs/heads/" + branch;
     if (!Worktrees.validBranch(branch) || commit == null || !SHA.matcher(commit).matches()
-        || baseSha == null || !SHA.matcher(baseSha).matches() || !sha(worktree, ref).equals(commit)) {
+        || baseSha == null || !SHA.matcher(baseSha).matches()) {
       throw new Stale();
     }
+    boolean pinned = pointsAt(worktree, HANDOFF_REF, commit);
+    if (!pinned && !pointsAt(worktree, ref, commit)) throw new Stale();
     // The recorded commit binds its single parent even across a restart. Read the raw object so local replace
     // refs and grafts cannot change the expected remote tip. The first hand-off must create a new branch.
     GitRunner.Result object = git.run(worktree, "--no-replace-objects", "cat-file", "commit", commit);
@@ -227,11 +296,24 @@ public final class Changes {
       }
       throw new GitException("git could not push " + branch + ": " + pushed.problem());
     }
-    // A SHA source has no local branch for git push -u to configure.
+    // Only configure tracking for the run branch that GateRook updated in this checkout.
+    if (pinned || !ref.equals(headRef(worktree)) || !pointsAt(worktree, ref, commit)) return;
     GitRunner.Result upstream = git.run(worktree, "branch", "--set-upstream-to=origin/" + branch, "--", branch);
     if (!upstream.ok()) {
       throw new GitException("The commit was pushed but git could not set the branch's upstream: " + upstream.problem());
     }
+  }
+
+  private String headRef(Path worktree) throws GitException {
+    GitRunner.Result result = git.run(worktree, "symbolic-ref", "--quiet", "--no-recurse", "HEAD");
+    if (result.exit() == 1) return "";
+    if (!result.ok() || result.cut()) throw new GitException("Git could not identify the worktree's checkout.");
+    return result.line();
+  }
+
+  private boolean pointsAt(Path worktree, String ref, String commit) throws GitException {
+    GitRunner.Result result = git.run(worktree, "rev-parse", "--verify", "--quiet", ref);
+    return result.ok() && result.line().equals(commit);
   }
 
   /** Whether {@code commit} already has {@code tree}: a hand-off would add nothing to it. */
@@ -311,9 +393,9 @@ public final class Changes {
 
   /** The files {@code tree} changes against {@code base}, renames found, with their line counts. */
   private List<File> files(Path worktree, String base, String tree) throws GitException {
-    GitRunner.Result names = git.run(worktree, "diff", "--no-ext-diff", "--no-textconv", "-M", "-z",
+    GitRunner.Result names = git.run(worktree, "--no-replace-objects", "diff", "--no-ext-diff", "--no-textconv", "-M", "-z",
         "--name-status", base, tree);
-    GitRunner.Result counts = git.run(worktree, "diff", "--no-ext-diff", "--no-textconv", "-M", "-z", "--numstat",
+    GitRunner.Result counts = git.run(worktree, "--no-replace-objects", "diff", "--no-ext-diff", "--no-textconv", "-M", "-z", "--numstat",
         base, tree);
     if (!names.ok() || !counts.ok()) {
       throw new GitException("git could not list the changed files: " + (names.ok() ? counts : names).problem());

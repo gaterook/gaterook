@@ -30,7 +30,8 @@ import tools.jackson.databind.node.ObjectNode;
  * {@code todo}, {@code subagent} (text of a subagent), {@code agent <description>} (a subagent that reads a file and
  * finishes), {@code agentwait <description>} (a subagent that works until GateRook stops its task),
  * {@code half <text>} (text that never ends its block),
- * {@code wait} (until interrupted), {@code hold} (the same, silently), {@code die} (exit 3), {@code closeout} (closes
+ * {@code wait} (until interrupted), {@code hold} (the same, silently), {@code die} (exit 3),
+ * {@code exit-after-reply} (exit 0 after reporting the turn result), {@code closeout} (closes
  * its output and goes on running), {@code mode} and {@code model} (say them). It records every start
  * ({@code launches.jsonl}) and everything GateRook wrote to it ({@code stdin.jsonl}) in the folder of its
  * {@code --settings} file.
@@ -116,6 +117,7 @@ public final class FakeClaude {
             }
           }
           case "user" -> {
+            if ("next".equals(f.path("priority").asString(""))) lifecycle(f, "queued");
             ObjectNode echo = ((ObjectNode) f).deepCopy();
             echo.put("isReplay", true);
             emit(echo);
@@ -169,7 +171,28 @@ public final class FakeClaude {
       String cmd = line.contains(" ") ? line.substring(0, line.indexOf(' ')) : line;
       String rest = line.contains(" ") ? line.substring(line.indexOf(' ') + 1) : "";
       switch (cmd) {
+        case "steer-join", "steer-next", "steer-discard" -> {
+          lifecycle(turn, "started");
+          say("Ready for input");
+          JsonNode followup = TURNS.poll(30, TimeUnit.SECONDS);
+          if (followup == null || followup.isNull()) throw new IOException("Missing follow-up");
+          if ("steer-discard".equals(cmd)) {
+            lifecycle(followup, "discarded");
+            turnResult(List.of(turn), 0);
+            return;
+          }
+          boolean separate = "steer-next".equals(cmd);
+          if (separate) turnResult(List.of(turn), 1);
+          lifecycle(followup, "started");
+          if (separate) tool("Read", object().put("file_path", "README.md"), null);
+          say("Received " + followup.at("/message/content/0/text").asString());
+          if (!separate) lifecycle(followup, "completed");
+          turnResult(separate ? List.of(followup) : List.of(turn, followup), 0);
+          if (separate) lifecycle(followup, "completed");
+          return;
+        }
         case "say" -> say(rest);
+        case "exit-after-reply" -> TURNS.add(NullNode.instance);
         case "mode" -> say("mode " + mode);
         case "model" -> say("model " + model);
         case "write" -> {
@@ -291,8 +314,20 @@ public final class FakeClaude {
     limit.putObject("rate_limit_info").put("status", "allowed").put("rateLimitType", "five_hour")
         .put("utilization", 0.42).put("resetsAt", 1_900_000_000L);
     emit(limit);
+    turnResult(List.of(turn), 0);
+  }
+
+  private static void lifecycle(JsonNode user, String state) {
+    emit(object().put("type", "command_lifecycle").put("command_uuid", user.path("uuid").asString())
+        .put("state", state).put("session_id", session));
+  }
+
+  private static void turnResult(List<JsonNode> messages, int queued) {
     ObjectNode done = object().put("type", "result").put("subtype", "success").put("is_error", false)
         .put("result", "done").put("session_id", session).put("total_cost_usd", 0.0123);
+    done.put("queued_turn_count", queued);
+    ArrayNode ids = done.putArray("user_message_uuids");
+    for (JsonNode message : messages) ids.add(message.path("uuid").asString());
     done.putObject("usage").put("input_tokens", 10).put("output_tokens", 5);
     emit(done);
   }

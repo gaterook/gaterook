@@ -37,7 +37,7 @@ import { ToastService } from '../../kit/toast.service';
 import { agentName, agentStatus } from '../agents/agents.data';
 import {
   StartChoice,
-  active,
+  inProgress,
   needsYou,
   runOfIssue,
   startChoices,
@@ -276,8 +276,8 @@ export class TasksPage {
   protected readonly choices = computed(() =>
     startChoices(this.store.agents(), this.store.runs(), (iso) => this.time.clock(iso), this.time.minute()),
   );
-  /** The runs whose agent still runs (Agents at work lists them): the header counts them. */
-  protected readonly working = computed(() => (this.store.runs() ?? []).filter(active));
+  /** The header counts the runs shown in Agents at work. */
+  protected readonly working = computed(() => (this.store.runs() ?? []).filter(inProgress));
   protected readonly needYou = computed(() => this.working().filter(needsYou).length);
   /** "3 runs, 2 need you". */
   protected readonly runsText = computed(() => {

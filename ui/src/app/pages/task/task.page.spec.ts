@@ -8,6 +8,7 @@ import {
   DevelopmentApi,
   HandOffPlan,
   HandedOff,
+  QueuedMessage,
   Run,
   RunDiff,
   RunFileDiff,
@@ -73,6 +74,13 @@ const ONE_FILE: RunDiff = {
   diff: RETRY_PATCH,
 };
 
+const waiting = (id: string, text: string): QueuedMessage => ({
+  id,
+  text,
+  attachments: [],
+  at: '2026-10-22T12:20:00Z',
+});
+
 const HANDED_OFF: HandedOff = {
   run: run({ key: 'ORD-482', branch: 'gaterook/ord-482', state: 'handed-off' }),
   handoff: {
@@ -125,6 +133,8 @@ beforeEach(() => {
     answer: vi.fn(),
     decide: vi.fn(),
     sendMessage: vi.fn(),
+    sendQueuedNow: vi.fn(),
+    removeQueued: vi.fn(),
     configureRun: vi.fn(),
   };
   desktop = {
@@ -212,6 +222,145 @@ async function open(url = '/tasks/task?connection=tc_1&key=PAY-311') {
 }
 
 describe('Task: the agent at work', () => {
+  it('shows a queued message in the conversation as soon as it is accepted and sends the selected message now', async () => {
+    const first = { ...waiting('queued-1', 'Check the logs'), afterSeq: 6, attachments: [{ kind: 'file', name: 'error.log' }] };
+    const second = { ...waiting('queued-2', 'Also add a test'), afterSeq: 21, at: '2026-10-22T12:29:00Z' };
+    api['runs'].mockResolvedValue([run({ queue: [first] })]);
+    const history = [...ITEMS.filter(i => i.kind !== 'question'), item(21, 'text', { text: 'The logs look good.' })];
+    api['runItems'].mockResolvedValue({ runId: 'run_1', items: history, seq: 21, more: false });
+    api['sendMessage'].mockResolvedValue({ run: run({ queue: [first, second] }), masked: 0, warnings: [], queued: true });
+    const { el, text, click, settle, lastToast } = await open();
+    const outgoing = () => [...el.querySelectorAll('ol[gwRunTimeline] > .gw-timeline__item--outgoing')];
+    const box = el.querySelector<HTMLTextAreaElement>('#tk-reply-text')!;
+    box.value = second.text;
+    box.dispatchEvent(new Event('input'));
+    await settle();
+    api['runs'].mockResolvedValue([run({ queue: [first, second] })]);
+    await click(el.querySelector('form[gwRunComposer] button[type="submit"]'));
+
+    expect(api['sendMessage']).toHaveBeenCalledWith('run_1', second.text, [], 0, { onlyAfterSwitch: false, resumeIfNeeded: false });
+    expect(box.value).toBe('');
+    expect(lastToast()).toBeUndefined();
+    expect(text('form[gwRunComposer]')).not.toContain(first.text);
+    expect(text('form[gwRunComposer]')).not.toContain(second.text);
+    expect(outgoing().map(row => text('gw-chat-markdown', row))).toEqual([first.text, second.text]);
+    const messages = [...el.querySelectorAll('ol[gwRunTimeline] gw-chat-markdown')].map(body => body.textContent?.trim());
+    expect(messages.slice(-3)).toEqual([first.text, 'The logs look good.', second.text]);
+    const row = outgoing()[1];
+    expect(text('.gw-tag__label', outgoing()[0])).toBe('error.log');
+    const send = row.querySelector('button[aria-label="Send now: Also add a test"]')!;
+    expect(row.querySelector('gw-chat-markdown')!.compareDocumentPosition(send) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    api['sendQueuedNow'].mockResolvedValue(run({ queue: [first] }));
+    api['runs'].mockResolvedValue([run({ queue: [first] })]);
+    api['runItems'].mockResolvedValue({
+      runId: 'run_1', items: [{ ...item(25, 'user', { text: second.text }), itemId: second.id }], seq: 25, more: false,
+    });
+    await click(send);
+    expect(api['sendQueuedNow']).toHaveBeenCalledWith('run_1', second.id);
+    const delivered = outgoing().filter(message => text('gw-chat-markdown', message) === second.text);
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0].querySelector('[aria-label^="Send now"]')).toBeNull();
+    expect(el.querySelector('ol[gwRunTimeline] [aria-label="Send now: Check the logs"]')).not.toBeNull();
+  });
+
+  it('shows one row per message when delivery reaches the transcript before the queue refresh', async () => {
+    const first = waiting('queued-1', 'Check again');
+    const second = waiting('queued-2', first.text);
+    api['runs'].mockResolvedValue([run({ queue: [first, second] })]);
+    api['runItems'].mockResolvedValueOnce({ runId: 'run_1', items: [ITEMS[0]], seq: 1, more: false });
+    const { el, emit, settle, click } = await open();
+    const outgoing = () => [...el.querySelectorAll('ol[gwRunTimeline] > .gw-timeline__item--outgoing')];
+    expect(outgoing()).toHaveLength(2);
+    api['runItems'].mockResolvedValue({
+      runId: 'run_1', items: [{ ...item(2, 'user', { text: first.text }), itemId: first.id }], seq: 2, more: false,
+    });
+    emit('development.run', { runId: 'run_1', state: 'working', waiting: null, seq: 2 });
+    await settle();
+    expect(outgoing()).toHaveLength(2);
+    const pending = el.querySelectorAll('ol[gwRunTimeline] [aria-label="Send now: Check again"]');
+    expect(pending).toHaveLength(1);
+    api['sendQueuedNow'].mockResolvedValue(run({ queue: [] }));
+    await click(pending[0]);
+    expect(api['sendQueuedNow']).toHaveBeenCalledWith('run_1', second.id);
+  });
+
+  it('shows the complete waiting message when opening a run whose list preview was truncated', async () => {
+    const message = waiting('queued-1', 'Review this change. '.repeat(110) + 'Start with the tests.');
+    const preview = { ...message, text: message.text.slice(0, 2000), truncated: true, sending: true };
+    api['runs'].mockResolvedValue([run({ queue: [preview] })]);
+    api['run'] = vi.fn().mockResolvedValue(run({ queue: [message] }));
+    const { el, text, click } = await open();
+    expect(api['run']).toHaveBeenCalledWith('run_1');
+    const row = el.querySelector('ol[gwRunTimeline] > .gw-timeline__item--outgoing')!;
+    expect(text('gw-chat-markdown', row)).toBe(message.text);
+    expect(row.textContent).toContain('Sending…');
+    for (const button of row.querySelectorAll('button')) {
+      expect(button.getAttribute('aria-disabled')).toBe('true');
+      await click(button);
+    }
+    expect(api['sendQueuedNow']).not.toHaveBeenCalled();
+    expect(api['removeQueued']).not.toHaveBeenCalled();
+  });
+
+  it('can remove individual waiting messages while the agent starts and keeps the message if removal fails', async () => {
+    const first = waiting('queued-1', 'Check the logs');
+    const second = waiting('queued-2', 'And the README');
+    api['runs'].mockResolvedValue([run({ state: 'starting', queue: [first, second] })]);
+    api['removeQueued'].mockResolvedValueOnce(run({ state: 'starting', queue: [second] }));
+    const { el, text, click, lastToast } = await open();
+    const timeline = el.querySelector('ol[gwRunTimeline]')!;
+    const now = timeline.querySelector('[aria-label="Send now: Check the logs"]')!;
+    expect(now.getAttribute('aria-disabled')).toBe('true');
+    expect(text(`#${now.getAttribute('aria-describedby')}`)).toContain('starting');
+    await click(now);
+    expect(api['sendQueuedNow']).not.toHaveBeenCalled();
+
+    api['runs'].mockResolvedValue([run({ state: 'starting', queue: [second] })]);
+    await click(timeline.querySelector('[aria-label="Remove the waiting message: Check the logs"]'));
+    expect(api['removeQueued']).toHaveBeenCalledWith('run_1', first.id);
+    expect(timeline.textContent).not.toContain(first.text);
+    api['removeQueued'].mockRejectedValueOnce(
+      new ApiError('server', 503, { title: 'The core is unavailable', detail: 'Try again.' }),
+    );
+    await click(timeline.querySelector('[aria-label="Remove the waiting message: And the README"]'));
+    expect(lastToast()).toMatchObject({ tone: 'danger', title: 'The core is unavailable' });
+    expect(timeline.textContent).toContain(second.text);
+  });
+
+  it('keeps a waiting message visible and actionable in the review conversation', async () => {
+    const message = waiting('queued-1', 'Also add a test');
+    api['runs'].mockResolvedValue([run({ state: 'idle', queue: [message] })]);
+    api['sendQueuedNow'].mockResolvedValue(run({ queue: [], version: 4 }));
+    const { el, click } = await open();
+    expect(el.querySelector('#tk-review')).not.toBeNull();
+    const send = el.querySelector('ol[gwRunTimeline] [aria-label="Send now: Also add a test"]')!;
+    expect(send.closest('[hidden]')).toBeNull();
+    await click(send);
+    expect(api['sendQueuedNow']).toHaveBeenCalledWith('run_1', message.id);
+  });
+
+  it('scans once on opening and refreshes after a new command or an edit in another app', async () => {
+    const { emit, settle } = await open();
+    expect(api['runDiff']).toHaveBeenCalledTimes(1);
+
+    const store = TestBed.inject(DevelopmentStore);
+    store.runs.update(runs => runs?.map(r => ({ ...r, seq: r.seq + 1 })) ?? []);
+    api['runItems'].mockResolvedValue({ items: [item(10, 'text', { text: 'Still working.' })], seq: 10, more: false });
+    emit('development.run', { runId: 'run_1' });
+    await settle();
+    expect(api['runDiff']).toHaveBeenCalledTimes(1);
+
+    api['runItems'].mockResolvedValue({ items: [item(11, 'tool', { kind: 'execute' })], seq: 11, more: false });
+    emit('development.run', { runId: 'run_1' });
+    await settle();
+    expect(api['runDiff']).toHaveBeenCalledTimes(2);
+
+    window.dispatchEvent(new Event('focus'));
+    await settle();
+    expect(api['runDiff']).toHaveBeenCalledTimes(3);
+  });
+
   it('shows a reported usage limit during an active turn without stopping or switching automatically', async () => {
     api['runs'].mockResolvedValue([run()]);
     api['runItems'].mockResolvedValue({ items: [item(1, 'usage', { limitReached: true, limitScope: 'turn' })], seq: 1, more: false });
@@ -249,7 +398,7 @@ describe('Task: the agent at work', () => {
       Account: 'Personal · alex.morgan@mail.example',
       'Follow it': 'Here in GateRook',
       Worktree: '~/code/payments-api/.worktrees/pay-311',
-      Branch: 'gaterook/pay-311 from main',
+      'Task branch': 'gaterook/pay-311 from main',
       Started: '2 min ago',
       Model: 'opus',
       Mode: 'Edit in its worktree. The agent can also post ticket comments.',
@@ -324,7 +473,7 @@ describe('Task: the agent at work', () => {
     expect(opener.textContent).toContain('−1');
     expect(api['runFileDiff']).not.toHaveBeenCalled();
     await click(opener);
-    expect(api['runFileDiff']).toHaveBeenCalledWith('run_1', selected.path);
+    expect(api['runFileDiff']).toHaveBeenCalledWith('run_1', selected.path, DIFF.treeSha);
     const dialog = el.querySelector<HTMLDialogElement>('dialog[open]')!;
     expect(dialog.id).toBe(opener.getAttribute('aria-controls'));
     expect(text('#' + dialog.getAttribute('aria-labelledby'), dialog)).toContain(selected.path);
@@ -336,6 +485,10 @@ describe('Task: the agent at work', () => {
     expect(dialog.open).toBe(false);
     expect(document.activeElement).toBe(opener);
 
+    await click(opener);
+    expect(text('.gw-diff__line--add .gw-diff__text', dialog)).toBe('b');
+    expect(api['runFileDiff']).toHaveBeenCalledTimes(1);
+    await click(dialog.querySelector('button[aria-label="Close"]'));
     await click(toggle);
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
     expect(list()).toBeNull();
@@ -359,7 +512,7 @@ describe('Task: the agent at work', () => {
     const results = dialog.querySelectorAll('ul[aria-label="Matching files"] button');
     expect(results).toHaveLength(1);
     await click(results[0]);
-    expect(api['runFileDiff']).toHaveBeenLastCalledWith('run_1', selected.path);
+    expect(api['runFileDiff']).toHaveBeenLastCalledWith('run_1', selected.path, DIFF.treeSha);
     expect(el.querySelector('dialog[open]')).toBe(dialog);
     expect(dialog.querySelector<HTMLInputElement>('input[type="search"]')!.value).toBe('');
     expect(text('#' + dialog.getAttribute('aria-labelledby'), dialog)).toContain(selected.path);
@@ -385,7 +538,7 @@ describe('Task: the agent at work', () => {
     await searchFiles(panel, 'src/refunds/');
     expect(rows().map((row) => row.title)).toEqual([selected.path]);
     await click(rows()[0]);
-    expect(api['runFileDiff']).toHaveBeenCalledWith('run_1', selected.path);
+    expect(api['runFileDiff']).toHaveBeenCalledWith('run_1', selected.path, DIFF.treeSha);
     expect(panel.querySelector('dialog[open]')?.textContent).toContain(selected.path);
   });
 
@@ -401,12 +554,60 @@ describe('Task: the agent at work', () => {
     await click(rows[0]);
     const dialog = el.querySelector<HTMLDialogElement>('#tk-file-diff')!;
     await click(dialog.querySelector('button[aria-label="Close"]'));
+    await click(rows[0]);
+    expect(api['runFileDiff']).toHaveBeenCalledTimes(1);
+    await click(dialog.querySelector('button[aria-label="Close"]'));
     await click(rows[1]);
     completeFirst({ file: DIFF.files[0], diff: RETRY_PATCH, truncated: false, masked: 0 });
     await settle();
     expect(dialog.open).toBe(true);
     expect(text('.gw-diff__line--add .gw-diff__text', dialog)).toBe('b');
     expect(dialog.textContent).not.toContain('retry(limit)');
+  });
+
+  it('reloads an open file when an edit produces a new summary and ignores an older pending read', async () => {
+    let finishOld!: (value: RunFileDiff) => void;
+    const file = ONE_FILE.files[0];
+    const latest = { file, diff: RETRY_PATCH.replace('retry(limit)', 'retry(42)'), truncated: false, masked: 0 };
+    api['runFileDiff'].mockReturnValueOnce(new Promise<RunFileDiff>(resolve => finishOld = resolve))
+      .mockResolvedValueOnce(latest);
+    const { el, click, emit, settle, text } = await open();
+    await click(el.querySelector('aside [gwRunChanges] button[aria-expanded]'));
+    const row = el.querySelector('[aria-label="Changed files"] button')!;
+    await click(row);
+    api['runDiff'].mockResolvedValue({ ...ONE_FILE, treeSha: 'next-tree' });
+    api['runItems'].mockResolvedValueOnce({
+      runId: 'run_1', items: [item(10, 'tool', { kind: 'edit', paths: [file.path] })], seq: 10, more: false,
+    });
+    emit('development.run', { runId: 'run_1', state: 'working', seq: 10 });
+    await settle();
+    expect(api['runFileDiff']).toHaveBeenLastCalledWith('run_1', file.path, 'next-tree');
+    finishOld({ ...latest, diff: RETRY_PATCH });
+    await settle();
+    const dialog = el.querySelector('dialog[open]')!;
+    expect(text('.gw-diff__line--add .gw-diff__text', dialog)).toBe('retry(42);');
+    await click(dialog.querySelector('button[aria-label="Close"]'));
+    await click(row);
+    expect(text('.gw-diff__line--add .gw-diff__text', dialog)).toBe('retry(42);');
+    expect(api['runFileDiff']).toHaveBeenCalledTimes(2);
+  });
+
+  it('retries a failed file read and refreshes the summary before retrying an expired snapshot', async () => {
+    const file = ONE_FILE.files[0];
+    api['runFileDiff'].mockRejectedValueOnce(new Error('Temporary read error'))
+      .mockRejectedValueOnce(new ApiError('conflict', 409, { title: 'Changes moved', field: '/treeSha' }))
+      .mockResolvedValueOnce({ file, diff: RETRY_PATCH, truncated: false, masked: 0 });
+    const { el, click, button, text } = await open();
+    await click(el.querySelector('aside [gwRunChanges] button[aria-expanded]'));
+    await click(el.querySelector('[aria-label="Changed files"] button'));
+    const dialog = el.querySelector('dialog[open]')!;
+    await click(button('Try again', dialog));
+    expect(text('[role="alert"] .gw-alert__title', dialog)).toBe('Changes moved');
+    api['runDiff'].mockResolvedValue({ ...ONE_FILE, treeSha: 'newer-tree' });
+    await click(button('Refresh changes', dialog));
+    expect(api['runFileDiff']).toHaveBeenLastCalledWith('run_1', file.path, 'newer-tree');
+    expect(text('.gw-diff__line--add .gw-diff__text', dialog)).toBe('retry(limit);');
+    expect(api['runFileDiff']).toHaveBeenCalledTimes(3);
   });
 
   it('keeps the whole-run diff available from an edit in the timeline', async () => {
@@ -831,7 +1032,7 @@ describe('Task: review and hand-off', () => {
     expect(row.textContent).toContain('Protected');
     await click(row);
     expect(panel.querySelector('dialog[open]')?.textContent).toContain('Protected');
-    expect(api['runFileDiff']).toHaveBeenCalledWith('run_1', protectedFile.path);
+    expect(api['runFileDiff']).toHaveBeenCalledWith('run_1', protectedFile.path, DIFF.treeSha);
   });
 
   it('shows the latest summary, three next steps and the separate hand-off form', async () => {
@@ -860,11 +1061,11 @@ describe('Task: review and hand-off', () => {
     await click(button('Ask for changes'));
     expect(document.activeElement?.id).toBe('tk-reply-text');
 
-    // The conversation is folded away.
-    expect(el.querySelector<HTMLElement>('#tk-log')!.hidden).toBe(true);
-    expect(text('[aria-labelledby="tk-chat-t"] .gw-card__description')).toBe(
-      '7 entries from 12:05 to 12:23',
-    );
+    expect(text('[aria-labelledby="tk-chat-t"] .gw-card__description')).toBe('7 entries from 12:05 to 12:23');
+    const history = el.querySelector('ol.gw-timeline')!;
+    expect(history.closest('[hidden]')).toBeNull();
+    expect(history.textContent).toContain('Retries now back off 3 times.');
+    expect(button('Show the conversation')).toBeNull();
 
     await click(button('Hand off ORD-482'));
     expect(api['handOff']).toHaveBeenCalledWith(
@@ -1050,7 +1251,7 @@ describe('Task: a run that ended', () => {
     api['sendMessage'].mockResolvedValue({ run: continued, masked: 0, warnings: [], queued: false });
     api['runs'].mockResolvedValue([continued]);
     await click(button('Continue in Codex?', composer));
-    expect(api['sendMessage']).toHaveBeenCalledExactlyOnceWith(target.id, expect.any(String), [], 1, true);
+    expect(api['sendMessage']).toHaveBeenCalledExactlyOnceWith(target.id, expect.any(String), [], 1, { onlyAfterSwitch: true, resumeIfNeeded: false });
     await TestBed.inject(DevelopmentStore).refreshRuns();
     await settle();
     expect(button('Continue in Codex?')).toBeNull();
@@ -1166,13 +1367,79 @@ describe('Task: a run that ended', () => {
     expect(text('[role="status"].gw-alert .gw-alert__title')).toBe('You stopped the run');
     expect(kv('tk-run-t')['Ran']).toBe('12:05 to 12:20, 15 min');
     expect(el.querySelector('ol.gw-timeline')).not.toBeNull();
-    expect(el.querySelector('form.gw-composer')).toBeNull();
+    expect(el.querySelector('form.gw-composer textarea')).not.toBeNull();
     await click(button('Continue run'));
     expect(api['resumeRun']).toHaveBeenCalledWith('run_1');
     expect(lastToast()).toMatchObject({
       title: 'Run continued',
       body: 'Claude Code picks up the same conversation.',
     });
+  });
+
+  it.each(['interrupted', 'ready', 'failed', 'handed-off', 'stopped'] as const)(
+    'keeps the draft and sends a follow-up directly to the same %s run', async state => {
+      const source = run({ agentGeneration: 2 });
+      api['runs'].mockResolvedValue([source]);
+      const { el, steps, text, settle, lastToast } = await open();
+      const box = el.querySelector<HTMLTextAreaElement>('#tk-reply-text')!;
+      box.value = 'Test the follow-up.';
+      box.dispatchEvent(new Event('input'));
+      box.focus();
+      api['runs'].mockResolvedValue([{ ...source, state }]);
+      await TestBed.inject(DevelopmentStore).refreshRuns();
+      await settle();
+
+      expect(el.querySelector('ol.gw-timeline')?.closest('[hidden]')).toBeNull();
+      expect(el.querySelector('#tk-reply-text')).toBe(box);
+      expect(document.activeElement).toBe(box);
+      expect(box.value).toBe('Test the follow-up.');
+      expect(el.querySelector('#tk-reply-mode')).toBeNull();
+      if (state === 'interrupted') {
+        expect(text('.gw-alert__title')).toBe('The agent session ended');
+        expect(steps()[1][1]).toContain('Session ended at');
+      }
+      if (state === 'ready') {
+        expect(steps()[2][0]).toBe('current');
+        expect(text('#tk-review')).toContain('Review the result');
+        expect(api['handOffPlan']).toHaveBeenCalledWith(source.id);
+        expect(el.textContent).not.toContain('The run was interrupted');
+      }
+
+      expect(api['sendMessage']).not.toHaveBeenCalled();
+      api['sendMessage'].mockResolvedValue({ run: { ...source, state: 'starting' }, queued: true });
+      box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+      await settle();
+      expect(api['sendMessage']).toHaveBeenCalledExactlyOnceWith(
+        source.id, 'Test the follow-up.', [], 2, { onlyAfterSwitch: false, resumeIfNeeded: true },
+      );
+      expect(api['answer']).not.toHaveBeenCalled();
+      expect(api['resumeRun']).not.toHaveBeenCalled();
+      expect(lastToast()?.body).toBe('Claude Code is continuing PAY-311 with your message.');
+      expect(box.value).toBe('');
+    },
+  );
+
+  it('opens a switched agent’s first message after its session ended with the worktree ready', async () => {
+    api['runs'].mockResolvedValue([run({ state: 'ready', needsContext: true, agentGeneration: 2 })]);
+    const { el, button, steps } = await open();
+    expect(steps()[1]).toEqual(['current', 'Claude Code is ready for your message']);
+    expect(el.querySelector('form[aria-label="Message Claude Code"]')).not.toBeNull();
+    expect(el.querySelector('#tk-review')).toBeNull();
+    expect(button('Stop run', el.querySelector('.gw-page-header__actions')!)).toBeNull();
+    expect(api['sendMessage']).not.toHaveBeenCalled();
+  });
+
+  it('uses the card header’s bottom padding while the conversation is empty', async () => {
+    api['runs'].mockResolvedValue([run({ state: 'stopped' })]);
+    api['runItems'].mockResolvedValue({ items: [], seq: 0, more: false });
+    const { el, settle, emit } = await open();
+    const card = el.querySelector('[aria-labelledby="tk-chat-t"]')!;
+    expect(card.lastElementChild?.classList).toContain('gw-card__header');
+    api['runItems'].mockResolvedValue({ items: [item(1, 'text', { text: 'A saved reply.' })], seq: 1, more: false });
+    emit('development.run', { runId: 'run_1', seq: 1 });
+    await settle();
+    expect(card.lastElementChild?.classList).toContain('gw-card__body');
+    expect(card.lastElementChild?.textContent).toContain('A saved reply.');
   });
 
   it('reads what another app said in a stopped run’s conversation when it opens and when the window gets focus', async () => {
@@ -1238,11 +1505,29 @@ describe('Task: a run that ended', () => {
     );
     expect(el.querySelector('.gw-page-header__actions')).toBeNull();
     expect(el.querySelector('ol.gw-timeline')).toBeNull();
+    expect(api['runDiff']).not.toHaveBeenCalled();
+    expect(api['handOffPlan']).not.toHaveBeenCalled();
   });
 });
 
 describe('Task: not started', () => {
   beforeEach(() => api['runs'].mockResolvedValue([]));
+
+  it('shows the latest discarded conversation read-only beside the new run setup', async () => {
+    api['runs'].mockResolvedValue([
+      run({ id: 'old', state: 'discarded', createdAt: '2026-10-01T00:00:00Z' }),
+      run({ state: 'discarded' }),
+    ]);
+    const { el, text } = await open();
+    expect(el.querySelector('form#tk-start')).not.toBeNull();
+    expect(text('#tk-chat-t')).toBe('Conversation from the discarded run');
+    expect(text('ol.gw-timeline')).toContain('You started the run');
+    expect(el.querySelector('ol.gw-timeline [aria-current="step"]')).toBeNull();
+    expect(el.querySelector('form.gw-composer')).toBeNull();
+    expect(api['runItems']).toHaveBeenCalledExactlyOnceWith('run_1', 0);
+    expect(api['runDiff']).not.toHaveBeenCalled();
+    expect(api['catchUpRun']).not.toHaveBeenCalled();
+  });
 
   it('reviews the start with the project’s defaults, and shows the ticket as its ticket system has it', async () => {
     api['issue'].mockResolvedValue({

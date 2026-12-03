@@ -3,6 +3,7 @@ import {
   ChangedFile,
   DevelopmentAgent,
   HandOffDone,
+  QueuedMessage,
   Run,
   RunDiff,
   RunItem,
@@ -115,7 +116,12 @@ export function active(run: Pick<Run, 'state'>): boolean {
   return UNFINISHED.has(run.state);
 }
 
-const RESUMABLE = new Set(['stopped', 'interrupted', 'failed', 'handed-off']);
+/** Runs shown under Tasks while the agent works or the result awaits review. */
+export function inProgress(run: Pick<Run, 'state'>): boolean {
+  return active(run) || run.state === 'ready';
+}
+
+const RESUMABLE = new Set(['ready', 'stopped', 'interrupted', 'failed', 'handed-off']);
 
 /** Whether Continue run starts a run's agent again on its conversation. */
 export function resumable(run: Pick<Run, 'state'>): boolean {
@@ -144,11 +150,11 @@ export function usageLimit(items: readonly RunItem[], now: number): 'account' | 
 }
 
 /** What a run's status depends on; `approvals` counts its endpoint calls that wait in Approvals. */
-type RunState = Pick<Run, 'state' | 'waiting'> & { readonly approvals?: number };
+type RunState = Pick<Run, 'state' | 'waiting' | 'needsContext'> & { readonly approvals?: number };
 
 /** A run that waits for the person: a question, a request, a call in Approvals, or a finished turn to review. */
 export function needsYou(run: RunState): boolean {
-  return active(run) && (run.waiting !== null || !!run.approvals || run.state === 'idle');
+  return phaseOf(run) === 'review' || (active(run) && (run.waiting !== null || !!run.approvals));
 }
 
 /** The runs on an account now: the ones whose agent still runs. */
@@ -191,8 +197,18 @@ export function runStatus(run: RunState): RunStatus {
       fragment: 'tk-reply',
       rank: 1,
     };
+  if ((run.state === 'idle' || run.state === 'ready') && run.needsContext)
+    return {
+      label: 'Ready for your message',
+      tone: 'info',
+      icon: 'message-square',
+      badge: true,
+      fragment: 'tk-reply',
+      rank: 1,
+    };
   switch (run.state) {
     case 'idle':
+    case 'ready':
       return {
         label: 'Ready for review',
         tone: 'success',
@@ -223,8 +239,8 @@ export function runStatus(run: RunState): RunStatus {
       };
     case 'interrupted':
       return {
-        label: 'Interrupted',
-        tone: 'warning',
+        label: 'Session ended',
+        tone: 'neutral',
         icon: null,
         badge: false,
         fragment: null,
@@ -274,7 +290,7 @@ export function byUrgency(a: Run, b: Run): number {
   return runStatus(a).rank - runStatus(b).rank || b.createdAt.localeCompare(a.createdAt);
 }
 
-/** The run of an issue: one still running before any that ended, the newest of each; a discarded one is gone. */
+/** Prefer a live run, then one awaiting review, then the most recent run that ended. */
 export function runOfIssue(
   runs: readonly Run[] | null,
   connectionId: string,
@@ -285,7 +301,8 @@ export function runOfIssue(
   );
   return (
     mine.sort(
-      (a, b) => Number(active(b)) - Number(active(a)) || b.createdAt.localeCompare(a.createdAt),
+      (a, b) => Number(active(b)) - Number(active(a)) || Number(inProgress(b)) - Number(inProgress(a))
+        || b.createdAt.localeCompare(a.createdAt),
     )[0] ?? null
   );
 }
@@ -388,7 +405,7 @@ export type Phase = 'start' | 'work' | 'review' | 'ended';
 export function phaseOf(run: Pick<Run, 'state'> | null): Phase {
   if (!run) return 'start';
   if (run.state === 'starting' || run.state === 'working') return 'work';
-  return run.state === 'idle' ? 'review' : 'ended';
+  return run.state === 'idle' || run.state === 'ready' ? 'review' : 'ended';
 }
 
 export interface Step {
@@ -486,7 +503,7 @@ export function stepsOf(
         ];
       const ended: Readonly<Record<string, string>> = {
         failed: `Failed at ${ctx.clock(end)}`,
-        interrupted: `Interrupted at ${ctx.clock(end)}`,
+        interrupted: `Session ended at ${ctx.clock(end)}`,
         changed: 'Changed outside GateRook',
       };
       const error = run.state === 'failed' || run.state === 'changed';
@@ -531,9 +548,9 @@ export interface Attachment {
   readonly name: string;
 }
 
-const attachmentsOf = (p: Readonly<Record<string, unknown>>): readonly Attachment[] =>
-  Array.isArray(p['attachments'])
-    ? (p['attachments'] as Record<string, unknown>[])
+const attachmentsOf = (attachments: unknown): readonly Attachment[] =>
+  Array.isArray(attachments)
+    ? (attachments as Record<string, unknown>[])
         .filter((a) => a && typeof a === 'object' && str(a, 'name'))
         .map((a) => {
           const kind = str(a, 'kind');
@@ -670,6 +687,7 @@ export type Entry =
       readonly kind: 'you';
       readonly text: string;
       readonly attachments: readonly Attachment[];
+      readonly delivery?: 'queued' | 'sending';
     })
   | (Base & { readonly kind: 'agent'; readonly text: string })
   | (Base & { readonly kind: 'read' | 'changed'; readonly files: readonly string[] })
@@ -827,6 +845,43 @@ export function decisionLabel(e: {
   return (kind && DECIDED[kind]) || e.answer || (e.state === 'allowed' ? 'Allowed' : 'Denied');
 }
 
+type ConversationItem = Pick<RunItem, 'itemId' | 'kind' | 'at' | 'payload'>;
+
+/** Keep a follow-up where it was submitted, including when its delivery overlaps the next history refresh. */
+function conversationItems(items: readonly RunItem[], queue: readonly QueuedMessage[]): readonly ConversationItem[] {
+  const followups: { afterSeq: number; item: ConversationItem }[] = [];
+  const history: RunItem[] = [];
+  for (const item of items) {
+    const afterSeq = item.payload['afterSeq'];
+    if (item.kind === 'user' && typeof afterSeq === 'number') {
+      followups.push({ afterSeq, item: { ...item, at: str(item.payload, 'submittedAt') || item.at } });
+    } else {
+      history.push(item);
+    }
+  }
+  if (queue.length) {
+    const stored = new Set(items.map(item => item.itemId));
+    for (const message of queue) {
+      if (!stored.has(message.id)) {
+        followups.push({
+          afterSeq: message.afterSeq ?? Infinity,
+          item: { itemId: message.id, kind: 'followup', at: message.at, payload: { ...message } },
+        });
+      }
+    }
+  }
+  if (!followups.length) return items;
+  followups.sort((a, b) => a.afterSeq - b.afterSeq || Date.parse(a.item.at) - Date.parse(b.item.at));
+  const ordered: ConversationItem[] = [];
+  let next = 0;
+  for (const item of history) {
+    // A streamed row keeps its position even when a later delta changes its timestamp.
+    while (next < followups.length && followups[next].afterSeq < item.position) ordered.push(followups[next++].item);
+    ordered.push(item);
+  }
+  return ordered.concat(followups.slice(next).map(f => f.item));
+}
+
 /**
  * The run's items as the kit's conversation: the first message starts it, reads and changes in a row become one step,
  * a subagent is one step that counts its own, and the plan, its thinking and usage stay out (the Plan card shows the
@@ -837,6 +892,8 @@ export function conversation(
   mode: string,
   finished: string | null,
   agents?: readonly DevelopmentAgent[] | null,
+  queue: readonly QueuedMessage[] = [],
+  acceptsAnswers = true,
 ): readonly Entry[] {
   const out: Entry[] = [];
   /** Where each subagent's entry is in `out`. */
@@ -848,7 +905,7 @@ export function conversation(
     account: accountOf(agents ?? null, agent, account)?.name ?? account,
   });
   let author = firstSwitch && authorOf(str(firstSwitch, 'fromAgent'), str(firstSwitch, 'fromAccountId'));
-  for (const item of items) {
+  for (const item of conversationItems(items, queue)) {
     const p = item.payload;
     const base = { id: item.itemId, at: item.at, ...(author && { author }) };
     const last = out.at(-1);
@@ -859,12 +916,16 @@ export function conversation(
         break;
       }
       case 'user':
-        out.push(
-          started
-            ? { ...base, kind: 'you', text: str(p, 'text'), attachments: attachmentsOf(p) }
-            : { ...base, kind: 'start', text: str(p, 'text') },
-        );
-        started = true;
+      case 'followup':
+        if (item.kind === 'user' && !started) {
+          out.push({ ...base, kind: 'start', text: str(p, 'text') });
+          started = true;
+        } else {
+          out.push({
+            ...base, kind: 'you', text: str(p, 'text'), attachments: attachmentsOf(p['attachments']),
+            delivery: item.kind === 'followup' ? (p['sending'] ? 'sending' : 'queued') : undefined,
+          });
+        }
         break;
       case 'text':
         out.push({ ...base, kind: 'agent', text: str(p, 'text') });
@@ -918,7 +979,7 @@ export function conversation(
         break;
       }
       case 'permission': {
-        const state = str(p, 'state');
+        const state = !acceptsAnswers && p['state'] === 'waiting' ? 'ended' : str(p, 'state');
         out.push({
           ...base,
           kind: 'permission',
@@ -951,7 +1012,7 @@ export function conversation(
           choices,
           // One for each choice or none: a list of another length can't be told apart by place.
           descriptions: descriptions.length === choices.length ? descriptions : [],
-          state: str(p, 'state'),
+          state: !acceptsAnswers && p['state'] === 'waiting' ? 'ended' : str(p, 'state'),
           answer: str(p, 'answer'),
         });
         break;

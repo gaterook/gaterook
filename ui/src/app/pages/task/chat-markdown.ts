@@ -82,7 +82,8 @@ export class GwChatMarkdown {
   });
 
   protected link(href: string): ChatLink | null {
-    return chatLink(href, this.core.address());
+    const target = chatLink(href, this.core.address());
+    return target && 'document' in target && this.run().state === 'discarded' ? null : target;
   }
 
   protected async openDocument(path: string, opener: HTMLElement): Promise<void> {

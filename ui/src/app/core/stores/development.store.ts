@@ -118,6 +118,16 @@ export class DevelopmentStore {
     this.runs.set(runs.map(r => r.id === updated.id ? updated : r));
   }
 
+  /** Queue-only mutations share the run version. Reconcile overlapping replies with the next list read. */
+  setRun(updated: Run): void {
+    ++this.runsRead;
+    this.runs.update(runs => runs?.map(r =>
+      r.id === updated.id && (r.agentGeneration ?? 0) === (updated.agentGeneration ?? 0) &&
+        r.version <= updated.version && r.seq <= updated.seq ? updated : r,
+    ) ?? null);
+    this.runChanged();
+  }
+
   /** Keep the last sidebar summary while the next one loads. */
   async refreshSummary(): Promise<void> {
     const read = ++this.summaryRead;

@@ -74,19 +74,13 @@ public final class RunRows {
     return readTx.execute(s -> runs.findAllByOrderByCreatedAtDescIdAsc());
   }
 
-  /** Only the requested rows, verified and in the same order as the full run list. */
-  public List<DevelopmentRunEntity> verifiedByIds(List<String> ids) {
-    return ids.isEmpty() ? List.of() : readTx.execute(s -> runs.findByIdInOrderByCreatedAtDescIdAsc(ids)
-        .stream().filter(this::verified).toList());
-  }
-
   public List<String> recentModels(String accountId) {
     return readTx.execute(s -> runs.recentModelRuns(accountId).stream().filter(this::verified)
         .map(row -> row.getModel() == null ? "" : row.getModel()).toList());
   }
 
   public List<DevelopmentRunEntity> inStates(List<String> states) {
-    return readTx.execute(s -> runs.findByStateIn(states));
+    return readTx.execute(s -> runs.findByStateInOrderByCreatedAtDescIdAsc(states));
   }
 
   public long maxSeq(String id) {
@@ -241,10 +235,9 @@ public final class RunRows {
   }
 
   /**
-   * A run the last core left unfinished: what waited for the person ends, the conversation says why, and the run is
-   * {@code interrupted}. A row that doesn't verify is left as it is.
+   * Recovers the last core's state and closes its outstanding requests. A signed idle row has no turn to interrupt.
    */
-  public void interrupt(String id, String text) {
+  public void recover(String id, String interruptionWarning) {
     tx.executeWithoutResult(s -> {
       DevelopmentRunEntity row = row(id);
       if (!verified(row)) {
@@ -269,13 +262,16 @@ public final class RunRows {
         i.update(++seq, JSON.writeValueAsString(payload), true, now);
         if (trusted) signContextItem(i, generation);
       }
-      ObjectNode notice = JSON.createObjectNode().put("type", "notice").put("level", "warning").put("text", text)
-          .put("done", true);
-      items.save(new DevelopmentRunItemEntity(id, "notice-restart-" + now.toEpochMilli(), ++seq, "notice",
-          JSON.writeValueAsString(notice), true, now));
-      row.setState(ActiveRun.INTERRUPTED);
+      boolean idle = ActiveRun.IDLE.equals(row.getState());
+      if (!idle) {
+        ObjectNode notice = JSON.createObjectNode().put("type", "notice").put("level", "warning")
+            .put("text", interruptionWarning).put("done", true);
+        items.save(new DevelopmentRunItemEntity(id, "notice-restart-" + now.toEpochMilli(), ++seq, "notice",
+            JSON.writeValueAsString(notice), true, now));
+      }
+      row.setState(idle ? ActiveRun.READY : ActiveRun.INTERRUPTED);
       row.setWaiting(null);
-      row.setEndedAt(now);
+      row.setEndedAt(idle ? row.getUpdatedAt() : now);
       row.setLastSeq(seq);
       row.setUpdatedAt(now);
       saveSigned(row);

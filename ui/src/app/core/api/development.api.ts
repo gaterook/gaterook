@@ -446,7 +446,7 @@ export interface RunPlan {
 }
 
 /**
- * A run: `state` is starting, working, idle (its turn ended, it waits for a message), stopped, failed, interrupted,
+ * A run: `state` is starting, working, idle (waiting for a message), ready (the agent exited between turns), stopped, failed, interrupted,
  * handed-off, discarded, or changed when its row was changed outside GateRook; `waiting` is permission or question;
  * `approvals` counts its endpoint calls that wait in Approvals; `seq` its latest item. Paths show only as `*Display`.
  */
@@ -470,6 +470,7 @@ export interface Run {
     | 'starting'
     | 'working'
     | 'idle'
+    | 'ready'
     | 'stopped'
     | 'failed'
     | 'interrupted'
@@ -496,7 +497,7 @@ export interface Run {
    * (null when all are done). Null until it reported one; GateRook asks every agent to plan before it changes files.
    */
   readonly plan?: RunPlan | null;
-  /** The person's messages that wait for the agent's turn to end, the oldest first. */
+  /** The person's messages awaiting delivery to this agent, in dispatch order. */
   readonly queue?: readonly QueuedMessage[];
   /** The agent stops one of its subagents on the person's word (`stopSubagent`). */
   readonly stopsSubagents?: boolean;
@@ -539,7 +540,7 @@ export interface StartRun {
 
 /**
  * A run started or a message sent: the run, how many secrets were masked in the text, and git's warnings. `queued`
- * says that the message waits for the agent's turn to end.
+ * says that the message was queued for delivery.
  */
 export interface RunSent {
   readonly run: Run;
@@ -554,10 +555,15 @@ export interface SwitchContext {
   readonly digest: string | null;
 }
 
-/** A message that waits for the agent: the start of its masked text and the names of what goes with it. */
+/** A waiting message's masked text and attachment names. The run list can shorten its text. */
 export interface QueuedMessage {
+  /** The last published conversation sequence at submission. Older cores omit the anchor. */
+  readonly afterSeq?: number;
+  /** A delivery is in progress and its outcome is not yet known. */
+  readonly sending?: boolean;
   readonly id: string;
   readonly text: string;
+  readonly truncated?: boolean;
   readonly attachments: readonly { readonly kind: string; readonly name: string }[];
   readonly at: Iso;
 }
@@ -617,7 +623,7 @@ export interface RunDiff {
   readonly commitsAhead: number;
 }
 
-/** A selected file's current masked patch, with an output limit of its own. */
+/** A selected file's masked patch for the requested snapshot, with an output limit of its own. */
 export interface RunFileDiff {
   readonly file: ChangedFile;
   readonly diff: string;
@@ -1036,11 +1042,12 @@ export class DevelopmentApi {
     text: string,
     attachments: readonly string[] = [],
     agentGeneration = 0,
-    onlyAfterSwitch = false,
+    options: { onlyAfterSwitch?: boolean; resumeIfNeeded?: boolean } = {},
   ): Promise<RunSent> {
     return this.api.post(ApiClient.path`/api/development/runs/${id}/messages`, {
       text, agentGeneration,
-      ...(onlyAfterSwitch ? { onlyAfterSwitch: true } : {}),
+      ...(options.onlyAfterSwitch ? { onlyAfterSwitch: true } : {}),
+      ...(options.resumeIfNeeded ? { resumeIfNeeded: true } : {}),
       ...(attachments.length ? { attachments: attachments.map((token) => ({ token })) } : {}),
     });
   }
@@ -1123,8 +1130,8 @@ export class DevelopmentApi {
     return this.api.get(ApiClient.path`/api/development/runs/${id}/diff`);
   }
 
-  runFileDiff(id: string, path: string): Promise<RunFileDiff> {
-    return this.api.get(ApiClient.path`/api/development/runs/${id}/diff/file`, { path });
+  runFileDiff(id: string, path: string, treeSha?: string): Promise<RunFileDiff> {
+    return this.api.get(ApiClient.path`/api/development/runs/${id}/diff/file`, treeSha ? { path, treeSha } : { path });
   }
 
   runDocument(id: string, path: string): Promise<{ readonly text: string }> {

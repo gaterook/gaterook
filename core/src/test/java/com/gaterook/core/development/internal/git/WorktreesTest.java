@@ -98,6 +98,21 @@ class WorktreesTest {
   }
 
   @Test
+  void aLocalBaseAheadOfOriginKeepsItsUnpublishedCommitsOutOfTheTaskDiff() throws Exception {
+    Path origin = dir.resolve("origin.git");
+    git(dir, "clone", "-q", "--bare", project.toString(), origin.toString());
+    git(project, "remote", "add", "origin", origin.toString());
+    commit(project, "local.txt", "local change\n", "local feature");
+
+    Worktrees.Created created = worktrees.create(project, "main", BRANCH);
+
+    assertThat(created.warnings()).isEmpty();
+    assertThat(created.baseSha()).isEqualTo(head(project)).isEqualTo(head(created.worktree()));
+    assertThat(Files.readString(created.worktree().resolve("local.txt"))).isEqualTo("local change\n");
+    assertThat(git(project, "rev-parse", "refs/remotes/origin/main")).isNotEqualTo(created.baseSha());
+  }
+
+  @Test
   void theDefaultBranchIsOriginsThenTheCheckedOutOne() throws Exception {
     assertThat(worktrees.defaultBranch(project)).isEqualTo("main");
     git(project, "checkout", "-q", "-b", "develop");
@@ -363,7 +378,7 @@ class WorktreesTest {
   }
 
   @Test
-  void beforeAGitWriteTheWorktreeMustStillBeTheRunsOnItsBranch() throws Exception {
+  void worktreeChecksVerifyRegistrationAndOptionallyTheCheckedOutBranch() throws Exception {
     Worktrees.Created c = worktrees.create(project, "main", BRANCH);
     Path wt = c.worktree();
     worktrees.check(project, wt, c.branch());
@@ -386,7 +401,7 @@ class WorktreesTest {
     Files.writeString(wt.resolve(".git"), Files.readString(foreign.resolve(".git")));
     assertThatThrownBy(() -> worktrees.check(project, wt, c.branch())).isInstanceOf(GitException.class)
         .hasMessageContaining(".git now points at").hasMessageContaining("not at a worktree of " + project);
-    assertThatThrownBy(() -> worktrees.checkForAgent(project, wt, wt.getParent(), c.branch()))
+    assertThatThrownBy(() -> worktrees.checkIn(project, wt, wt.getParent(), null))
         .isInstanceOf(GitException.class).hasMessageContaining(".git now points at");
     // … or the main repository itself, or nothing git reads.
     Files.writeString(wt.resolve(".git"), "gitdir: " + project.resolve(".git") + "\n");
@@ -417,21 +432,21 @@ class WorktreesTest {
   }
 
   @Test
-  void anAgentCanUseTheDetachedTipOfItsBranchButCannotFollowAnotherCheckout() throws Exception {
+  void worktreeRegistrationSurvivesBranchChangesAndDetachedCommits() throws Exception {
     Path tree = worktrees.create(project, "main", BRANCH).worktree();
     Path folder = tree.getParent();
-    worktrees.checkForAgent(project, tree, folder, BRANCH);
+    worktrees.checkIn(project, tree, folder, null);
     commit(tree, "task.txt", "pending work\n", "task");
 
     git(tree, "switch", "--detach");
-    worktrees.checkForAgent(project, tree, folder, BRANCH);
+    worktrees.checkIn(project, tree, folder, null);
     assertThat(TestRepos.GIT.run(tree, "symbolic-ref", "-q", "HEAD").exit()).isEqualTo(1);
     assertThatThrownBy(() -> worktrees.checkIn(project, tree, folder, BRANCH)).isInstanceOf(GitException.class);
 
     git(tree, "switch", "-c", "other");
-    assertThatThrownBy(() -> worktrees.checkForAgent(project, tree, folder, BRANCH)).isInstanceOf(GitException.class);
+    worktrees.checkIn(project, tree, folder, null);
     git(tree, "switch", "--detach", "main");
-    assertThatThrownBy(() -> worktrees.checkForAgent(project, tree, folder, BRANCH)).isInstanceOf(GitException.class);
+    worktrees.checkIn(project, tree, folder, null);
   }
 
   @Test
@@ -448,29 +463,12 @@ class WorktreesTest {
     assertThat(conflicts).contains("README.md");
     Path record = Path.of(git(tree, "rev-parse", "--absolute-git-dir"));
     Path mergeHead = record.resolve("MERGE_HEAD");
-    Path originalHead = record.resolve("ORIG_HEAD");
-    String original = Files.readString(originalHead);
 
-    worktrees.checkForAgent(project, tree, folder, BRANCH);
+    worktrees.checkIn(project, tree, folder, null);
     assertThatThrownBy(() -> worktrees.discard(project, tree, folder, BRANCH)).isInstanceOf(GitException.class);
     assertThat(git(tree, "ls-files", "--unmerged")).isEqualTo(conflicts);
     assertThat(head(tree)).isEqualTo(head(project));
     assertThat(Files.readString(mergeHead).strip()).isEqualTo(tip);
-
-    String ancestor = git(tree, "rev-parse", "HEAD^");
-    git(project, "update-ref", "refs/heads/" + BRANCH, ancestor, tip);
-    assertThatThrownBy(() -> worktrees.checkForAgent(project, tree, folder, BRANCH)).isInstanceOf(GitException.class);
-    git(project, "update-ref", "refs/heads/" + BRANCH, tip, ancestor);
-    Files.writeString(originalHead, ancestor + "\n");
-    assertThatThrownBy(() -> worktrees.checkForAgent(project, tree, folder, BRANCH)).isInstanceOf(GitException.class);
-    Files.writeString(originalHead, original);
-    Files.writeString(mergeHead, ancestor + "\n");
-    assertThatThrownBy(() -> worktrees.checkForAgent(project, tree, folder, BRANCH)).isInstanceOf(GitException.class);
-    Files.writeString(mergeHead, tip + "\n" + ancestor + "\n");
-    assertThatThrownBy(() -> worktrees.checkForAgent(project, tree, folder, BRANCH)).isInstanceOf(GitException.class);
-    Files.delete(mergeHead);
-    Files.createSymbolicLink(mergeHead, Files.writeString(dir.resolve("foreign-merge-head"), tip + "\n"));
-    assertThatThrownBy(() -> worktrees.checkForAgent(project, tree, folder, BRANCH)).isInstanceOf(GitException.class);
   }
 
   @Test

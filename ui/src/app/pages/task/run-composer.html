@@ -1,24 +1,3 @@
-@if (queue().length) {
-  <section class="gw-card gw-card--muted queue" aria-labelledby="tk-queue-t">
-    <h3 class="gw-text-caption gw-fg-muted" id="tk-queue-t">{{ queueNote() }}</h3>
-    <ul class="queue__list" role="list">
-      @for (m of queue(); track m.id) {
-        <li class="queue__row">
-          <svg lucideIcon="clock" class="gw-icon gw-icon--sm gw-fg-muted"></svg>
-          <span class="gw-truncate" [attr.title]="m.text">{{ m.text }}</span>
-          @if (m.attachments.length) {
-            <span class="gw-badge gw-badge--sm gw-badge--neutral"><svg lucideIcon="file-text" class="gw-icon gw-badge__icon"></svg>{{ m.attachments.length }}<span class="gw-sr-only"> {{ m.attachments.length === 1 ? 'file or folder' : 'files and folders' }} added</span></span>
-          }
-          <button class="gw-btn gw-btn--sm" type="button" [attr.aria-label]="'Send now: ' + m.text" [attr.aria-disabled]="sendNowWhy() || acting() ? 'true' : null" [attr.aria-describedby]="sendNowWhy() ? 'tk-queue-why' : null" [attr.aria-busy]="acting() === m.id ? 'true' : null" (click)="sendNow(m)"><svg lucideIcon="send" class="gw-icon gw-icon--sm"></svg> Send now</button>
-          <button class="gw-btn gw-btn--ghost gw-btn--sm gw-btn--icon" type="button" [attr.aria-label]="'Remove the waiting message: ' + m.text" [attr.aria-disabled]="acting() ? 'true' : null" (click)="unqueue(m)"><svg lucideIcon="x" class="gw-icon"></svg></button>
-        </li>
-      }
-    </ul>
-    @if (sendNowWhy(); as why) {
-      <p class="gw-sr-only" id="tk-queue-why">{{ why }}</p>
-    }
-  </section>
-}
 <div class="gw-card gw-composer__box">
   @if (added().length) {
     <ul class="gw-tag-list gw-composer__added" [attr.aria-label]="'Added to your ' + noun()">
@@ -59,6 +38,7 @@
     </button>
   </div>
 </div>
+@if (canConfigure()) {
 <div class="gw-composer__options" role="group" [attr.aria-label]="'How ' + agent() + ' goes on'">
   <gw-model-picker controlId="tk-reply-model" [compact]="true" [agent]="run().agent" [accountId]="run().accountId"
     [options]="catalog.options()" [recentIds]="recentModelIds()" [value]="model()" [loading]="catalog.loading()"
@@ -83,4 +63,5 @@
     </div>
   </div>
 </div>
+}
 <p class="gw-sr-only" id="tk-reply-keys">Enter sends, Shift+Enter starts a new line. @if (!question()) { @if (desktop.agentFilePasteAvailable) {Paste files here to attach them. }{{ agent() }} has read-only access to an attached folder for the rest of this run. }</p>

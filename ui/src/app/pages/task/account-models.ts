@@ -3,7 +3,7 @@ import { AgentModelList, DevelopmentApi } from '../../core/api/development.api';
 import { problem } from '../tasks/trackers.data';
 
 /** Only the current account's answer can populate its picker, even when another request finishes later. */
-export function accountModels(accountId: () => string) {
+export function accountModels(accountId: () => string | undefined) {
   const api = inject(DevelopmentApi);
   const catalog = resource({
     params: accountId,

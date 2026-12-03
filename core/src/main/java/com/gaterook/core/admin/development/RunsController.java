@@ -136,9 +136,10 @@ class RunsController {
   /** {@code {text, attachments?: [{token}]}}: tokens of the desktop app's agent-file and agent-folder choices. */
   @PostMapping("/api/development/runs/{id}/messages")
   RunService.Sent message(@PathVariable String id, @RequestBody JsonNode body) {
-    JsonNode b = StrictBody.object(body, Set.of("text", "attachments", "agentGeneration", "onlyAfterSwitch"));
+    JsonNode b = StrictBody.object(body, Set.of("text", "attachments", "agentGeneration", "onlyAfterSwitch",
+        "resumeIfNeeded"));
     return runs.message(id, StrictBody.text(b, "text"), attachments(b), agentGeneration(b),
-        flag(b, "onlyAfterSwitch", false));
+        flag(b, "onlyAfterSwitch", false), flag(b, "resumeIfNeeded", false));
   }
 
   /** Sends a message that waits for the agent now: the turn in progress is interrupted for it. */
@@ -230,8 +231,9 @@ class RunsController {
   }
 
   @GetMapping("/api/development/runs/{id}/diff/file")
-  RunService.FileDiffView fileDiff(@PathVariable String id, @RequestParam String path) {
-    return runs.fileDiff(id, path);
+  RunService.FileDiffView fileDiff(@PathVariable String id, @RequestParam String path,
+      @RequestParam(required = false) String treeSha) {
+    return runs.fileDiff(id, path, treeSha);
   }
 
   @GetMapping("/api/development/runs/{id}/document")
