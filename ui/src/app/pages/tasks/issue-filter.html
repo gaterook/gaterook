@@ -1,7 +1,7 @@
 <fieldset class="gw-form__section" [disabled]="busy()">
-  <legend class="gw-form__legend">Issues in Tasks</legend>
+  <legend class="gw-form__legend">Tickets in Tasks</legend>
   <p class="gw-form__description">
-    {{ jira() ? 'Which Jira issues appear in Tasks for this connection.' : 'Which issues Tasks lists in the repositories GateRook can read on ' + host() + '.' }}
+    {{ jira() ? 'Which Jira tickets appear in Tasks for this connection.' : 'Which tickets Tasks lists in the repositories GateRook can read on ' + host() + '.' }}
   </p>
   <div class="gw-form__rows">
     <fieldset class="gw-field">
@@ -31,7 +31,7 @@
       <div class="gw-field">
         <label class="gw-field__label" [for]="uid() + '-query'">Search</label>
         <input class="gw-input gw-input--mono" [id]="uid() + '-query'" value="is:open assignee:@me" spellcheck="false" autocapitalize="off" autocomplete="off" readonly [attr.aria-describedby]="uid() + '-hint'">
-        <p class="gw-field__hint" [id]="uid() + '-hint'">GitHub's issue search, as GitHub runs it. Pull requests are never listed.</p>
+        <p class="gw-field__hint" [id]="uid() + '-hint'">GitHub uses this query to find tickets. Pull requests are never listed.</p>
       </div>
     }
     @if (error(); as err) {

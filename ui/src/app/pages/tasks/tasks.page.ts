@@ -51,15 +51,15 @@ import { GwNewIssue } from './new-issue';
 import { GwIssueAssignee } from './issue-assignee';
 import { KIT_KINDS, kitKind, kitKindInfo, listOf, openTrackerPage, problem } from './trackers.data';
 
-/** How long typing waits before All issues asks the trackers. */
+/** How long typing waits before All tickets asks the trackers. */
 const SEARCH_DELAY_MS = 300;
 
 const SEARCH = {
-  mine: { placeholder: 'Search key or summary', label: 'Search your issues by key or summary' },
-  all: { placeholder: 'Search all issues', label: 'Search all issues by key, summary or text' },
+  mine: { placeholder: 'Search key or title', label: 'Search your tickets by key or title' },
+  all: { placeholder: 'Search all tickets', label: 'Search all tickets by key, title or text' },
   unassigned: {
-    placeholder: 'Search unassigned issues',
-    label: 'Search unassigned issues by key, summary or text',
+    placeholder: 'Search unassigned tickets',
+    label: 'Search unassigned tickets by key, title or text',
   },
 } as const;
 
@@ -70,7 +70,7 @@ interface IssueRow {
   readonly issue: Issue;
   /** The tracker's mark, when more than one is connected. */
   readonly chip: { readonly icon: string; readonly label: string; readonly host: string } | null;
-  /** The issue's project and type. */
+  /** The ticket's project and type. */
   readonly caption: string;
   readonly tone: IssueTone;
   readonly priority: NonNullable<ReturnType<typeof priorityMark>>;
@@ -106,10 +106,10 @@ const ACTIONS: Readonly<Record<string, (key: string, agent: string) => { label: 
   'tk-review': (key) => ({ label: 'Review changes', sr: ` of ${key}` }),
 };
 
-const plural = (n: number) => `${n} ${n === 1 ? 'issue' : 'issues'}`;
+const plural = (n: number) => `${n} ${n === 1 ? 'ticket' : 'tickets'}`;
 
 /**
- * Tasks (kit tasks.html): the issues of the connected trackers, Mine (open and assigned to you) or All issues (a
+ * Tasks (kit tasks.html): the tickets of the connected trackers, Mine (open and assigned to you) or All tickets (a
  * search in the trackers, recently updated first, paged with the core's cursor). Mine is filtered here: the core
  * lists it whole. With more than one connection each issue has its tracker's mark and a Tracker filter chooses one;
  * all of them together come merged, without a cursor. Before any connection: the four kinds and the agents on this
@@ -157,7 +157,7 @@ export class TasksPage {
   private readonly router = inject(Router);
   private readonly injector = inject(Injector);
 
-  /** `?dialog=new-issue` (the palette's New issue) opens New issue, `&where=github` on a GitHub connection. */
+  /** `?dialog=new-issue` (the palette's New ticket) opens New ticket, `&where=github` on a GitHub connection. */
   readonly dialog = input<string | undefined>();
   readonly where = input<string | undefined>();
   protected readonly newIssue = viewChild.required(GwNewIssue);
@@ -185,10 +185,9 @@ export class TasksPage {
     { value: 'newest', label: 'Newest created' },
     { value: 'oldest', label: 'Oldest created' },
   ] as const;
-  protected readonly draftSummary = signal('');
   protected readonly scope = signal<Scope>('mine');
   protected readonly search = SEARCH;
-  /** As typed. Mine filters with it here; All issues sends it to the trackers once typing stops. */
+  /** As typed. Mine filters with it here; All tickets sends it to the trackers once typing stops. */
   protected readonly query = signal('');
   private readonly asked = signal('');
   private typing: ReturnType<typeof setTimeout> | undefined;
@@ -260,11 +259,6 @@ export class TasksPage {
     const match = this.sortOptions().find((option) => option.value === value);
     if (match) this.chosenSort.set(match.value);
   }
-  protected startDraft(event: Event, opener: HTMLElement): void {
-    event.preventDefault();
-    this.newIssue().open(opener, this.connectionId(), this.draftSummary().trim());
-  }
-
   protected readonly total = computed(() => this.page()?.items.length ?? 0);
   /** The section's counter: only when the whole list is here. */
   protected readonly counter = computed(() =>
@@ -344,7 +338,7 @@ export class TasksPage {
       if (this.dialog() !== 'new-issue' || this.store.connections() === null) return;
       const where = this.where() ?? null;
       untracked(() => {
-        // Cleared, so the palette's New issue opens it again from this page.
+        // Cleared, so the palette's New ticket opens it again from this page.
         void this.router.navigate([], {
           queryParams: { dialog: null, where: null },
           queryParamsHandling: 'merge',
@@ -357,7 +351,6 @@ export class TasksPage {
   }
 
   protected onCreated(): void {
-    this.draftSummary.set('');
     void this.load(this.request(), true);
   }
 
@@ -434,7 +427,7 @@ export class TasksPage {
       this.syncedAt.set(new Date(this.time.now()).toISOString());
       return page;
     } catch (e) {
-      if (read === this.reads) this.error.set(problem(e, 'The issues didn’t load'));
+      if (read === this.reads) this.error.set(problem(e, 'The tickets didn’t load'));
       return null;
     } finally {
       if (read === this.reads) this.loading.set(false);
@@ -486,7 +479,7 @@ export class TasksPage {
       });
     } catch (e) {
       if (read === this.reads) {
-        const p = problem(e, 'More issues didn’t load');
+        const p = problem(e, 'More tickets didn’t load');
         this.toasts.show({ tone: 'danger', title: p.title, body: p.detail });
       }
     } finally {

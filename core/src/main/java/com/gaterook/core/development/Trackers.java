@@ -357,14 +357,21 @@ public class Trackers {
    */
   public Created create(String connectionId, String scope, String type, String summary, String description,
       List<ImageInput> images, JsonNode fields) {
+    return create(connectionId, scope, type, summary, description, null, images, fields);
+  }
+
+  public Created create(String connectionId, String scope, String type, String summary, String description,
+      JsonNode descriptionDoc, List<ImageInput> images, JsonNode fields) {
     TrackerConnections.Opened opened = connections.open(connectionId);
     List<CreateRequest.Image> pictures = pictures(images, opened.tracker().capabilities().attachments());
     Masker.MaskedText title = mask(summary);
-    Masker.MaskedText text = mask(description);
-    CreateRequest request = new CreateRequest(scope, type, title.text(), text.text(), pictures, fields);
+    IssueDescription.Rendered body = IssueDescription.render(description, descriptionDoc, pictures.size(),
+        "jira".equals(opened.tracker().kind()), this::mask);
+    CreateRequest request = new CreateRequest(scope, type, title.text(), body.text(), pictures, fields,
+        body.imagePositions());
     try {
       CreateResult made = opened.tracker().create(opened.link(), request);
-      return new Created(made.ref(), made.url(), title.outcome().fields() + text.outcome().fields(), made.warnings());
+      return new Created(made.ref(), made.url(), title.outcome().fields() + body.masked(), made.warnings());
     } catch (TrackerException e) {
       throw Problems.of(e);
     }

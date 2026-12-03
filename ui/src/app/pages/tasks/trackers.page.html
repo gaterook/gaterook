@@ -8,7 +8,7 @@
   <div class="gw-page-header__row">
     <div class="gw-page-header__heading">
       <h1 class="gw-page-header__title">Ticket systems</h1>
-      <p class="gw-page-header__description">The ticket systems Tasks lists issues from: which issues, where their code is, what an agent gets from an issue and what GateRook writes back.</p>
+      <p class="gw-page-header__description">Choose which tickets appear in Tasks, where their code lives, what agents can read and what GateRook writes back.</p>
     </div>
   </div>
 </header>
@@ -32,7 +32,7 @@
       <div class="gw-empty">
         <span class="gw-empty__icon gw-icon-tile--brand"><svg lucideIcon="plug-zap" class="gw-icon"></svg></span>
         <h2 class="gw-empty__title" id="tr-first-t">Connect a ticket system</h2>
-        <p class="gw-empty__text">Tasks lists the issues assigned to you there. GateRook keeps your sign-in or token encrypted on this computer and never gives it to an agent.</p>
+        <p class="gw-empty__text">Tasks lists the tickets assigned to you there. GateRook keeps your sign-in or token encrypted on this computer and never gives it to an agent.</p>
       </div>
       <ul class="gw-grid gw-grid--2" role="list" aria-label="Ticket systems you can connect">
         @for (k of kinds; track k.id) {
@@ -52,7 +52,7 @@
   <section class="gw-section" id="tr-conns" aria-labelledby="tr-conns-t">
     <header class="gw-section__header">
       <h2 class="gw-section__title" id="tr-conns-t">Connections <span class="gw-counter"><span class="gw-sr-only">, </span>{{ rows().length }}</span></h2>
-      <p class="gw-section__description">GateRook reads and writes issues as you: signed in with Atlassian or GitHub, or with a token you create in the ticket system. Both are encrypted on this computer and never given to an agent.</p>
+      <p class="gw-section__description">GateRook reads and writes tickets as you: signed in with Atlassian or GitHub, or with a token you create in the ticket system. Both are encrypted on this computer and never given to an agent.</p>
       <div class="gw-section__actions">
         <button class="gw-btn gw-btn--sm" type="button" aria-haspopup="dialog" (click)="openConnect(null, $event.currentTarget)"><svg lucideIcon="plus" class="gw-icon gw-icon--sm"></svg> Connect a ticket system</button>
       </div>
@@ -196,7 +196,7 @@
                     </table>
                   </div>
                   @if (r.jira) {
-                    <p class="gw-text-caption gw-fg-muted">Add at least one folder to start a run on a project’s issues.</p>
+                    <p class="gw-text-caption gw-fg-muted">Add at least one folder to start a run on a project’s tickets.</p>
                   } @else if (!r.oauth) {
                     <p class="gw-text-caption gw-fg-muted">To list another repository, give the token access to it on GitHub.</p>
                   }
@@ -276,9 +276,9 @@
       <span class="gw-icon-tile gw-icon-tile--danger"><svg lucideIcon="unplug" class="gw-icon"></svg></span>
       <h2 class="gw-dialog__title" id="tr-disconnect-t">Disconnect {{ r.host }}?</h2>
       @if (r.oauth) {
-        <p class="gw-dialog__description" id="tr-disconnect-d">GateRook deletes its sign-in from this computer and stops reading and writing these issues. To connect again, you sign in again.</p>
+        <p class="gw-dialog__description" id="tr-disconnect-d">GateRook deletes its sign-in from this computer and stops reading and writing these tickets. To connect again, you sign in again.</p>
       } @else {
-        <p class="gw-dialog__description" id="tr-disconnect-d">GateRook deletes its token from this computer and stops reading and writing these issues. To connect again, you give it a token again.</p>
+        <p class="gw-dialog__description" id="tr-disconnect-d">GateRook deletes its token from this computer and stops reading and writing these tickets. To connect again, you give it a token again.</p>
       }
       <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close" type="button" aria-label="Close" gwDialogClose><svg lucideIcon="x" class="gw-icon"></svg></button>
     </header>

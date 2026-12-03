@@ -25,6 +25,15 @@
   },
   "overrides": {
     "vite": "^8.3.5",
-    "minimatch@>=7.0.0 <11.0.1": "11.0.5"
+    "minimatch@>=7.0.0 <11.0.1": "11.0.5",
+    "@atlaskit/editor-plugins": {
+      ".": "17.0.80",
+      "@atlaskit/editor-common": "137.10.3"
+    },
+    "@types/react": "18.3.32"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "typescript": "~6.0.2"
   }
 }

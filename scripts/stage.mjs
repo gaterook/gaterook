@@ -105,6 +105,9 @@ export async function stage(o, sources = {}) {
     throw new Error(`no UI at ${src.uiDist}: npm run build -w ui`);
   }
   cpSync(src.uiDist, join(o.out, 'ui'), { recursive: true });
+  // Angular writes bundled dependency licenses beside the browser directory.
+  const uiLicenses = join(dirname(src.uiDist), '3rdpartylicenses.txt');
+  if (existsSync(uiLicenses)) copyFile(uiLicenses, join(o.out, 'ui', '3rdpartylicenses.txt'));
   report.push(`ui ← ${src.uiDist}`);
 
   // Core: the native binary (with its libraries), or the jar on request.

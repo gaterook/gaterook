@@ -3,10 +3,12 @@
 // ui/public/assets is ignored; only changed bytes are rewritten to avoid unnecessary rebuilds.
 // Usage: node scripts/sync-ui-assets.mjs [--check]
 
+import { build } from 'esbuild';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { prepareEditor } from './prepare-editor.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const ASSETS = join(ROOT, 'assets');
@@ -29,11 +31,40 @@ function entries() {
 
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
-function sync(checkOnly) {
+// Angular emits CSS imported by JavaScript into separate files. Give the dialog a stable URL for the
+// stylesheet of its editor preset, including the upstream toolbar, menus and icons.
+async function editorStyles() {
+  const result = await build({
+    absWorkingDir: ROOT,
+    entryPoints: ['ui/src/app/pages/tasks/issue-description-model.ts'],
+    bundle: true,
+    format: 'esm',
+    minify: true,
+    write: false,
+    outfile: 'issue-editor.js',
+    define: {
+      'process.env.NODE_ENV': '"production"',
+      'process.env.REACT_SSR': 'false',
+      'process.env.CLOUD_ENV': 'undefined',
+    },
+    loader: { '.png': 'empty', '.svg': 'empty' },
+    plugins: [{
+      name: 'static-editor-styles',
+      setup(builder) {
+        builder.onResolve({ filter: /.*/ }, (args) =>
+          args.kind === 'dynamic-import' ? { path: args.path, external: true } : undefined);
+      },
+    }],
+  });
+  return result.outputFiles.find((file) => file.path.endsWith('.css')).contents;
+}
+
+async function sync(checkOnly) {
   let changed = 0;
   let stale = 0;
-  for (const [from, to] of entries()) {
-    const source = readFileSync(join(ASSETS, from));
+  const files = entries().map(([from, to]) => [to, readFileSync(join(ASSETS, from))]);
+  files.push(['issue-editor.css', await editorStyles()]);
+  for (const [to, source] of files) {
     const target = join(OUT, to);
     const same = existsSync(target) && sha(readFileSync(target)) === sha(source);
     if (same) continue;
@@ -54,4 +85,6 @@ function sync(checkOnly) {
   }
 }
 
-sync(process.argv.includes('--check'));
+const checkOnly = process.argv.includes('--check');
+if (!checkOnly) prepareEditor(ROOT);
+await sync(checkOnly);

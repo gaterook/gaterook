@@ -10,7 +10,15 @@ import tools.jackson.databind.JsonNode;
  * doesn't know. Summary and description have already gone through the masker when this reaches a tracker.
  */
 public record CreateRequest(String scope, String type, String summary, String description, List<Image> images,
-    JsonNode fields) {
+    JsonNode fields, List<ImageAt> imagePositions) {
+
+  /** Position in the masked, formatted description for a verified attachment from the upload response. */
+  public record ImageAt(int offset, int index) {}
+
+  public CreateRequest(String scope, String type, String summary, String description, List<Image> images,
+      JsonNode fields) {
+    this(scope, type, summary, description, images, fields, List.of());
+  }
 
   /** A pasted picture; the name is the one GateRook gives it, the bytes were checked to be that kind of image. */
   public record Image(String name, String mimeType, byte[] data) {
@@ -21,6 +29,7 @@ public record CreateRequest(String scope, String type, String summary, String de
   }
 
   public CreateRequest {
+    imagePositions = List.copyOf(imagePositions);
     images = images == null ? List.of() : List.copyOf(images);
   }
 

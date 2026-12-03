@@ -1,46 +1,43 @@
 <dialog class="gw-dialog gw-dialog--lg" gwDialog gwDialogStatic #dlg="gwDialog" id="tk-new" aria-labelledby="tk-new-t" (closed)="onClosed()">
   <form method="dialog" novalidate (submit)="submit($event)">
     <header class="gw-dialog__header">
-      <h2 class="gw-dialog__title" id="tk-new-t">New issue</h2>
+      <h2 class="gw-dialog__title" id="tk-new-t">New ticket</h2>
       <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close" type="button" aria-label="Close" gwDialogClose><svg lucideIcon="x" class="gw-icon"></svg></button>
     </header>
     @if (shown()) {
       <div class="gw-dialog__body gw-stack">
-        <div class="gw-toolbar">
-          <div class="gw-toolbar__start" role="group" aria-label="Where the issue goes">
-            <div class="gw-menu-host">
-              <button class="gw-btn gw-btn--sm" type="button" aria-haspopup="listbox" [gwMenuTrigger]="connMenu"><svg [lucideIcon]="where()?.icon ?? 'cloud'" class="gw-icon gw-icon--sm"></svg><span class="gw-sr-only">Ticket system: </span><span data-gw-menu-value>{{ where()?.label }}</span><svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg></button>
-              <div class="gw-menu" gwMenu #connMenu="gwMenu" id="tk-new-conn" role="listbox" aria-label="Ticket system" hidden (picked)="pickTracker($event)">
-                @for (t of trackers(); track t.c.id) {
-                  <button class="gw-menu__item" type="button" role="option" tabindex="-1" [attr.aria-selected]="t.c.id === connectionId()" [attr.data-value]="t.c.id"><svg lucideIcon="check" class="gw-icon gw-menu__check"></svg><svg [lucideIcon]="t.icon" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">{{ t.label }}</span></button>
+        <div class="gw-field">
+          <label class="gw-field__label" for="tk-new-destination">Ticket system</label>
+          <select class="gw-select" id="tk-new-destination" #destinationSelect required
+            [attr.autofocus]="initialTracker() ? null : ''" [disabled]="busy()"
+            (change)="chooseDestination(destinationSelect.value)">
+            <option value="" disabled [selected]="!destinationValue()">Choose a project or repository</option>
+            @for (d of destinations(); track d.value) {
+              <option [value]="d.value" [selected]="d.value === destinationValue()">{{ d.label }}</option>
+            }
+            @for (t of trackers(); track t.c.id) {
+              @if (scopeLists()[t.c.id]; as list) {
+                @if (!list.scopes.length && !list.error) {
+                  <option disabled>{{ t.label }} — No {{ t.github ? 'repositories' : 'projects' }} available</option>
                 }
-              </div>
-            </div>
-            @if (scopes()?.length) {
-              <div class="gw-menu-host">
-                <button class="gw-btn gw-btn--sm" type="button" aria-haspopup="listbox" [gwMenuTrigger]="scopeMenu"><svg [lucideIcon]="github() ? 'folder-git-2' : 'square-kanban'" class="gw-icon gw-icon--sm"></svg><span class="gw-sr-only">{{ github() ? 'Repository' : 'Project' }}: </span><span data-gw-menu-value>{{ scopeLabel() }}</span><svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg></button>
-                <div class="gw-menu" gwMenu #scopeMenu="gwMenu" [id]="github() ? 'tk-new-repo' : 'tk-new-project'" role="listbox" [attr.aria-label]="github() ? 'Repository' : 'Project'" hidden (picked)="pickScope($event)">
-                  @for (s of scopes(); track s.key) {
-                    <button class="gw-menu__item" type="button" role="option" tabindex="-1" [attr.aria-selected]="s.key === scopeKey()" [attr.data-value]="s.key"><svg lucideIcon="check" class="gw-icon gw-menu__check"></svg><span class="gw-menu__label">{{ github() || s.name === s.key ? s.key : s.key + ' · ' + s.name }}</span></button>
-                  }
+              }
+            }
+          </select>
+          @if (readingScopes()) {
+            <p class="gw-status gw-status--checking" role="status"><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>Loading projects and repositories…</p>
+          } @else if (!destinations().length) {
+            <p class="gw-field__hint" role="status">No projects or repositories available.</p>
+          }
+          @for (t of trackers(); track t.c.id) {
+            @if (scopeLists()[t.c.id]?.error; as e) {
+              <div class="gw-alert gw-alert--warning" role="alert">
+                <div class="gw-alert__content">
+                  <p class="gw-alert__title">{{ t.label }} — {{ e.title }}</p>
+                  <p class="gw-alert__body">{{ e.detail }}</p>
+                  <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" (click)="loadScopes(t.c.id)">Try again</button></div>
                 </div>
               </div>
             }
-            @if (!github() && meta(); as m) {
-              <div class="gw-menu-host">
-                <button class="gw-btn gw-btn--sm" type="button" aria-haspopup="listbox" [gwMenuTrigger]="typeMenu"><svg [lucideIcon]="type()?.name === 'Bug' ? 'bug' : 'square-check'" class="gw-icon gw-icon--sm"></svg><span class="gw-sr-only">Type: </span><span data-gw-menu-value>{{ type()?.name ?? 'Type' }}</span><svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg></button>
-                <div class="gw-menu" gwMenu #typeMenu="gwMenu" id="tk-new-type" role="listbox" aria-label="Type" hidden (picked)="pickType($event)">
-                  @for (t of m.types; track t.id) {
-                    <button class="gw-menu__item" type="button" role="option" tabindex="-1" [attr.aria-selected]="t.id === type()?.id" [attr.data-value]="t.id"><svg lucideIcon="check" class="gw-icon gw-menu__check"></svg><span class="gw-menu__label">{{ t.name }}</span></button>
-                  }
-                </div>
-              </div>
-            }
-          </div>
-          @if (!meta() && !loadError()) {
-            <div class="gw-toolbar__end">
-              <p class="gw-status gw-status--checking" role="status"><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span><span class="gw-status__label">Reading the {{ github() ? 'repository' : 'project' }}…</span></p>
-            </div>
           }
         </div>
 
@@ -50,49 +47,46 @@
             <div class="gw-alert__content">
               <p class="gw-alert__title">{{ e.title }}</p>
               <p class="gw-alert__body">{{ e.detail }}</p>
-              <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" (click)="retry()">Try again</button></div>
+              <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" (click)="loadFields()">Try again</button></div>
             </div>
           </div>
-        } @else if (scopes()?.length === 0) {
-          <div class="gw-alert gw-alert--warning gw-alert--compact" role="status">
-            <svg lucideIcon="triangle-alert" class="gw-icon gw-alert__icon"></svg>
-            <div class="gw-alert__content"><p class="gw-alert__body">{{ where()?.label }} lists no {{ github() ? 'repositories' : 'projects' }} you can create issues in.</p></div>
-          </div>
+        } @else if (where() && !meta()) {
+          <p class="gw-status gw-status--checking" role="status"><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>Loading ticket fields…</p>
+        } @else if (meta()?.types?.length === 0) {
+          <p class="gw-field__hint" role="status">No ticket types are available for this destination.</p>
         }
 
         <div class="gw-stack">
           <div class="gw-field">
-            <label class="gw-field__label" for="tk-new-summary">{{ github() ? 'Title' : 'Summary' }}</label>
-            <input class="gw-input gw-input--lg" id="tk-new-summary" autocomplete="off" aria-describedby="tk-new-summary-hint" autofocus [attr.maxlength]="github() ? 256 : 255" [value]="summary()" (input)="summary.set($any($event.target).value)">
-            <p class="gw-field__hint" id="tk-new-summary-hint">Required: the issue's title {{ github() ? 'on GitHub' : 'in Jira' }}.</p>
+            <label class="gw-field__label" for="tk-new-title">Title</label>
+            <div class="gw-input-group">
+              @if (!github() && type(); as currentType) {
+                <button class="gw-input-group__addon" type="button" aria-haspopup="listbox" [gwMenuTrigger]="typeMenu">
+                  <span class="gw-sr-only">Ticket type: </span><span data-gw-menu-value>{{ currentType.name }}</span><svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm"></svg>
+                </button>
+                <div class="gw-menu" gwMenu #typeMenu="gwMenu" id="tk-new-type" role="listbox" aria-label="Ticket type" hidden (picked)="pickType($event)">
+                  @for (t of meta()!.types; track t.id) {
+                    <button class="gw-menu__item" type="button" role="option" tabindex="-1" [attr.aria-selected]="t.id === currentType.id" [attr.data-value]="t.id"><svg lucideIcon="check" class="gw-icon gw-menu__check"></svg><span class="gw-menu__label">{{ t.name }}</span></button>
+                  }
+                </div>
+              }
+              <input class="gw-input" id="tk-new-title" required autocomplete="off" [attr.autofocus]="initialTracker() ? '' : null" [attr.maxlength]="github() ? 256 : 255" [value]="title()" (input)="title.set($any($event.target).value)">
+            </div>
           </div>
 
-          @if (withImages()) {
-            <div class="gw-field">
-              <span class="gw-field__label" id="tk-new-desc-l">Description</span>
-              <!-- Text and pictures only: a paste or drop never brings HTML in (onPaste, onDrop). -->
-              <div class="gw-textarea" id="tk-new-desc" #editor role="textbox" aria-multiline="true" aria-labelledby="tk-new-desc-l" [attr.aria-describedby]="imagesNote() ? 'tk-new-desc-hint tk-new-images-note' : 'tk-new-desc-hint'" contenteditable="true" [style.min-height.px]="196" (paste)="onPaste($event)" (drop)="onDrop($event)" (beforeinput)="onBeforeInput($event)"></div>
-              <p class="gw-field__hint" id="tk-new-desc-hint">Paste or drop screenshots into the text.</p>
-              @if (imagesNote(); as note) {
-                <p class="gw-field__error" id="tk-new-images-note" role="alert"><svg lucideIcon="circle-alert" class="gw-icon"></svg>{{ note }}</p>
-              }
-              <div>
-                <input type="file" id="tk-new-file" #file hidden accept="image/png,image/jpeg,image/gif,image/webp" multiple (change)="onFiles(file)">
-                <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" (click)="file.click()"><svg lucideIcon="image-plus" class="gw-icon gw-icon--sm"></svg> Add image</button>
-              </div>
-            </div>
-          } @else {
-            <div class="gw-field">
-              <label class="gw-field__label" for="tk-new-md">Description</label>
-              <textarea class="gw-textarea" id="tk-new-md" rows="9" maxlength="65000" aria-describedby="tk-new-md-hint tk-new-md-images" [value]="markdown()" (input)="markdown.set($any($event.target).value)"></textarea>
-              <p class="gw-field__hint" id="tk-new-md-hint">Markdown, as GitHub shows it.</p>
-              <p class="gw-text-small gw-fg-muted" id="tk-new-md-images"><svg lucideIcon="image-off" class="gw-icon gw-icon--sm"></svg> GitHub doesn't accept image uploads from apps: add screenshots on GitHub once the issue exists.</p>
-            </div>
+          @if (where()) {
+            @defer (on immediate) {
+              <gw-issue-description #descriptionEditor [allowImages]="withImages()" />
+            } @loading (after 200ms) {
+              <p class="gw-status gw-status--checking" role="status"><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>Loading the description editor…</p>
+            } @error {
+              <p class="gw-field__error" role="alert">The description editor could not load. Reopen the form to try again.</p>
+            }
           }
 
           @if (pickers().length) {
             <div class="gw-toolbar">
-              <div class="gw-toolbar__start" role="group" [attr.aria-label]="github() ? 'Fields of the GitHub issue' : 'Fields of the Jira issue'">
+              <div class="gw-toolbar__start" role="group" [attr.aria-label]="github() ? 'Fields of the GitHub ticket' : 'Fields of the Jira ticket'">
                 @for (p of pickers(); track p.id) {
                   <div class="gw-menu-host">
                     <button class="gw-btn gw-btn--sm" type="button" [attr.aria-haspopup]="p.multi ? 'menu' : 'listbox'" [gwMenuTrigger]="pm"><svg [lucideIcon]="p.icon" class="gw-icon gw-icon--sm"></svg><span class="gw-sr-only">{{ p.label }}: </span><span data-gw-menu-value>{{ shows(p) }}</span><svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg></button>
@@ -127,7 +121,7 @@
     <footer class="gw-dialog__footer">
       <label class="gw-checkbox"><input class="gw-checkbox__input" type="checkbox" id="tk-new-another" [checked]="another()" (change)="another.set($any($event.target).checked)"><span class="gw-checkbox__control" aria-hidden="true"></span><span class="gw-checkbox__label">Create another</span></label>
       <button class="gw-btn" type="button" gwDialogClose>Cancel</button>
-      <button class="gw-btn gw-btn--primary" type="submit" id="tk-new-create" aria-describedby="tk-new-summary-hint" [attr.aria-disabled]="ready() ? null : 'true'" [attr.aria-busy]="busy() ? 'true' : null">@if (busy()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}Create</button>
+      <button class="gw-btn gw-btn--primary" type="submit" id="tk-new-create" [attr.aria-disabled]="ready() ? null : 'true'" [attr.aria-busy]="busy() ? 'true' : null">@if (busy()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}Create</button>
     </footer>
   </form>
 </dialog>

@@ -1,7 +1,6 @@
 import {
   ChangeDetectionStrategy,
   Component,
-  DOCUMENT,
   ElementRef,
   Injector,
   afterNextRender,
@@ -15,7 +14,6 @@ import {
   CreateMeta,
   CreatedIssue,
   DevelopmentApi,
-  IssueImage,
   TrackerScope,
   trackerHost,
 } from '../../core/api/development.api';
@@ -24,18 +22,13 @@ import { GwDialog, GwDialogClose } from '../../kit/dialog';
 import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger, MenuPick } from '../../kit/menu';
 import { ToastService } from '../../kit/toast.service';
+import { GwIssueDescription } from './issue-description';
 import { priorityMark } from './issues.data';
-import { kitKind, kitKindInfo, problem } from './trackers.data';
+import { problem } from './trackers.data';
 
-/** What the core takes: at most 5 pictures of these types, 5 MiB each and 15 MiB together. */
-const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
-const MIB = 1024 * 1024;
-const MAX_IMAGES = 5;
-
-interface Pasted {
-  readonly mimeType: string;
-  readonly data: string;
-  readonly size: number;
+interface ScopeList {
+  readonly scopes: readonly TrackerScope[];
+  readonly error?: { readonly title: string; readonly detail: string };
 }
 
 /** One of a tracker's pickers under the text: one value (a listbox) or several (checkboxes in a menu). */
@@ -58,28 +51,10 @@ interface Picker {
   readonly initial?: string;
 }
 
-function readDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(reader.error);
-    reader.readAsDataURL(file);
-  });
-}
-
-/**
- * New issue (kit tasks.html `#tk-new`): where first (the connection, then its project or repository, and Jira's
- * type), then the tracker's own quick create. Jira: Summary, a description that takes pasted or dropped screenshots,
- * and the pickers its capabilities allow (sprint, assignee, priority, components, fix versions). GitHub: Title, a
- * Markdown description without screenshots, labels, assignees and milestone. Create another keeps where it goes and
- * its fields for the next one.
- *
- * The description editor takes plain text and pictures only: a paste or drop never inserts HTML, and the text is
- * read back from text nodes. The core masks what looks like a secret and says how many it masked.
- */
+/** Creates an issue in one tracker project or repository, using the fields available at that destination. */
 @Component({
   selector: 'gw-new-issue',
-  imports: [GwIcon, GwDialog, GwDialogClose, GwMenu, GwMenuTrigger],
+  imports: [GwIcon, GwDialog, GwDialogClose, GwMenu, GwMenuTrigger, GwIssueDescription],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './new-issue.html',
 })
@@ -87,26 +62,24 @@ export class GwNewIssue {
   private readonly api = inject(DevelopmentApi);
   private readonly store = inject(DevelopmentStore);
   private readonly toasts = inject(ToastService);
-  private readonly doc = inject(DOCUMENT);
   private readonly host: HTMLElement = inject(ElementRef<HTMLElement>).nativeElement;
   private readonly injector = inject(Injector);
 
   readonly created = output<CreatedIssue>();
 
   private readonly dialog = viewChild.required<GwDialog>('dlg');
-  private readonly editor = viewChild<ElementRef<HTMLElement>>('editor');
+  private readonly editor = viewChild<GwIssueDescription>('descriptionEditor');
 
   protected readonly shown = signal(false);
-  protected readonly connectionId = signal('');
-  protected readonly scopes = signal<readonly TrackerScope[] | null>(null);
-  protected readonly scopeKey = signal('');
+  protected readonly scopeLists = signal<Readonly<Record<string, ScopeList | null>>>({});
+  protected readonly destinationValue = signal('');
+  protected readonly initialTracker = signal('');
   protected readonly meta = signal<CreateMeta | null>(null);
   protected readonly loadError = signal<{ readonly title: string; readonly detail: string } | null>(
     null,
   );
   protected readonly typeId = signal('');
-  protected readonly summary = signal('');
-  protected readonly markdown = signal('');
+  protected readonly title = signal('');
   /** The pickers' values: one per single picker, a list per multi one. */
   protected readonly picks = signal<Readonly<Record<string, string>>>({});
   protected readonly checked = signal<Readonly<Record<string, readonly string[]>>>({});
@@ -115,35 +88,48 @@ export class GwNewIssue {
   protected readonly error = signal<{ readonly title: string; readonly detail: string } | null>(
     null,
   );
-  protected readonly imagesNote = signal<string | null>(null);
-  private readonly pasted = new WeakMap<HTMLImageElement, Pasted>();
-  private reads = 0;
+  private scopeRead = 0;
+  private metaRead = 0;
 
-  protected readonly trackers = computed(() =>
-    (this.store.connections() ?? []).map((c) => {
-      const info = kitKindInfo(kitKind(c));
-      return {
-        c,
-        icon: info.icon,
-        github: info.kind === 'github',
-        label: `${c.label} · ${trackerHost(c.baseUrl)}`,
-      };
-    }),
+  protected readonly trackers = computed(() => {
+    const connections = (this.store.connections() ?? []).map((c) => ({
+      c,
+      github: c.kind === 'github',
+      label: `${c.label} · ${trackerHost(c.baseUrl)}`,
+    }));
+    return connections.map((t) => ({
+      ...t,
+      label: connections.some((other) => other !== t && other.label === t.label)
+        ? `${t.label} · ${t.c.name}`
+        : t.label,
+    }));
+  });
+  protected readonly destinations = computed(() =>
+    this.trackers().flatMap((tracker) =>
+      (this.scopeLists()[tracker.c.id]?.scopes ?? []).map((scope) => ({
+        tracker,
+        scope,
+        value: JSON.stringify([tracker.c.id, scope.key]),
+        label:
+          tracker.label +
+          ' — ' +
+          (tracker.github || scope.key === scope.name ? scope.key : `${scope.key} · ${scope.name}`),
+      })),
+    ),
   );
-  protected readonly where = computed(
-    () => this.trackers().find((t) => t.c.id === this.connectionId()) ?? null,
+  private readonly destination = computed(() =>
+    this.destinations().find((d) => d.value === this.destinationValue()),
+  );
+  protected readonly where = computed(() => this.destination()?.tracker);
+  protected readonly scopeKey = computed(() => this.destination()?.scope.key ?? '');
+  protected readonly readingScopes = computed(() =>
+    Object.values(this.scopeLists()).includes(null),
   );
   protected readonly github = computed(() => !!this.where()?.github);
   private readonly caps = computed(
     () => this.store.kinds()?.find((k) => k.kind === this.where()?.c.kind)?.capabilities ?? null,
   );
-  /** Jira takes screenshots with the text; GitHub doesn't from apps. */
   protected readonly withImages = computed(() => !!this.caps()?.attachments);
-  protected readonly scopeLabel = computed(() => {
-    const s = this.scopes()?.find((x) => x.key === this.scopeKey());
-    if (!s) return this.github() ? 'Repository' : 'Project';
-    return this.github() || s.name === s.key ? s.key : `${s.key} · ${s.name}`;
-  });
   protected readonly type = computed(
     () => this.meta()?.types.find((t) => t.id === this.typeId()) ?? this.meta()?.types[0] ?? null,
   );
@@ -258,40 +244,54 @@ export class GwNewIssue {
     return out;
   });
 
-  protected readonly ready = computed(
-    () => !!this.summary().trim() && !!this.scopeKey() && !!this.type() && !this.busy(),
-  );
+  protected readonly ready = computed(() => {
+    const editor = this.editor();
+    const title = this.title().trim();
+    return (
+      !!editor?.initialized() &&
+      !editor.pendingImages() &&
+      !editor.unsupportedImages() &&
+      !!title &&
+      title.length <= (this.github() ? 256 : 255) &&
+      !!this.destination() &&
+      !!this.type() &&
+      !this.busy()
+    );
+  });
 
-  /** Opens New issue; `where` (`github` or `jira`) picks the first connection of that kind. */
-  open(opener: HTMLElement | null = null, where: string | null = null, summary = ''): void {
+  /** A task filter or deep link can supply the initial tracker connection. */
+  open(opener: HTMLElement | null = null, where: string | null = null): void {
     const trackers = this.trackers();
-    const first =
-      trackers.find((t) => t.c.id === where) ??
-      trackers.find((t) => where === t.c.kind) ??
-      trackers[0];
-    if (!first) return;
-    this.summary.set(summary);
-    this.markdown.set('');
+    if (!trackers.length) return;
+    const preferred = trackers.find((t) => t.c.id === where) ?? trackers.find((t) => t.c.kind === where);
+    this.initialTracker.set(preferred?.c.id ?? '');
+    this.title.set('');
     this.another.set(false);
     this.error.set(null);
-    this.imagesNote.set(null);
+    this.destinationValue.set('');
+    this.meta.set(null);
+    this.loadError.set(null);
     this.shown.set(true);
     this.dialog().openAfterRender(opener);
-    void this.chooseTracker(first.c.id);
+    const read = ++this.scopeRead;
+    this.metaRead++;
+    this.scopeLists.set(Object.fromEntries(trackers.map((t) => [t.c.id, null])));
+    for (const t of trackers) void this.loadScopes(t.c.id, read);
   }
 
   protected onClosed(): void {
-    this.reads++;
+    this.scopeRead++;
+    this.metaRead++;
     this.shown.set(false);
-    this.editor()?.nativeElement.replaceChildren();
   }
 
-  protected pickTracker(e: MenuPick): void {
-    if (e.value !== this.connectionId()) void this.chooseTracker(e.value);
-  }
-
-  protected pickScope(e: MenuPick): void {
-    if (e.value !== this.scopeKey()) void this.chooseScope(e.value, ++this.reads);
+  protected chooseDestination(value: string): void {
+    if (!this.destinations().some((d) => d.value === value)) return;
+    this.destinationValue.set(value);
+    this.error.set(null);
+    this.picks.set({});
+    this.checked.set({});
+    void this.loadFields();
   }
 
   protected pickType(e: MenuPick): void {
@@ -327,185 +327,62 @@ export class GwNewIssue {
       : (this.picks()[p.id] ?? p.initial) === value;
   }
 
-  private async chooseTracker(id: string): Promise<void> {
-    const read = ++this.reads;
-    this.connectionId.set(id);
-    this.scopes.set(null);
-    this.scopeKey.set('');
-    this.meta.set(null);
-    this.loadError.set(null);
+  protected async loadScopes(id: string, read = this.scopeRead): Promise<void> {
+    this.scopeLists.update((lists) => ({ ...lists, [id]: null }));
+    let result: ScopeList;
     try {
-      const scopes = await this.api.scopes(id);
-      if (read !== this.reads) return;
-      this.scopes.set(scopes);
-      if (scopes.length) await this.chooseScope(scopes[0].key, read);
+      result = { scopes: await this.api.scopes(id) };
     } catch (e) {
-      if (read === this.reads)
-        this.loadError.set(
-          problem(e, this.github() ? 'The repositories didn’t load' : 'The projects didn’t load'),
-        );
+      result = { scopes: [], error: problem(e, 'The projects and repositories didn’t load') };
+    }
+    if (read !== this.scopeRead) return;
+    this.scopeLists.update((lists) => ({ ...lists, [id]: result }));
+    if (this.destinationValue()) return;
+    const choices = this.destinations();
+    const preferred = choices.find((d) => d.tracker.c.id === this.initialTracker());
+    if (preferred) this.chooseDestination(preferred.value);
+    else if (
+      !this.initialTracker() &&
+      choices.length === 1 &&
+      Object.values(this.scopeLists()).every((list) => list && !list.error)
+    ) {
+      this.chooseDestination(choices[0].value);
     }
   }
 
-  /** A project's or repository's own fields: the pickers start over. */
-  private async chooseScope(key: string, read: number): Promise<void> {
-    this.scopeKey.set(key);
+  protected async loadFields(): Promise<void> {
+    const target = this.destination();
+    if (!target) return;
+    const read = ++this.metaRead;
     this.meta.set(null);
-    this.picks.set({});
-    this.checked.set({});
     this.loadError.set(null);
     try {
-      const meta = await this.api.createMeta(this.connectionId(), key);
-      if (read !== this.reads) return;
+      const meta = await this.api.createMeta(target.tracker.c.id, target.scope.key);
+      if (read !== this.metaRead) return;
       this.meta.set(meta);
       this.typeId.set(meta.types[0]?.id ?? '');
     } catch (e) {
-      if (read === this.reads) this.loadError.set(problem(e, 'The fields didn’t load'));
+      if (read === this.metaRead) this.loadError.set(problem(e, 'The fields didn’t load'));
     }
   }
-
-  protected retry(): void {
-    const id = this.connectionId();
-    if (this.scopes()?.length) void this.chooseScope(this.scopeKey(), ++this.reads);
-    else if (id) void this.chooseTracker(id);
-  }
-
-  // ── The description's text and screenshots ─────────────────────────────────────────────────────────────────
-
-  protected onPaste(e: ClipboardEvent): void {
-    e.preventDefault();
-    this.take(e.clipboardData);
-  }
-
-  protected onDrop(e: DragEvent): void {
-    e.preventDefault();
-    this.take(e.dataTransfer);
-  }
-
-  /** Bold, italics and the like: the text goes to the tracker as plain text, so the editor doesn't pretend. */
-  protected onBeforeInput(e: InputEvent): void {
-    if (e.inputType.startsWith('format')) e.preventDefault();
-  }
-
-  protected onFiles(input: HTMLInputElement): void {
-    void this.addImages(Array.from(input.files ?? []));
-    input.value = '';
-  }
-
-  private take(data: Pick<DataTransfer, 'files' | 'getData'> | null): void {
-    if (!data) return;
-    const files = Array.from(data.files ?? []);
-    if (files.length) {
-      void this.addImages(files);
-      return;
-    }
-    const text = data.getData('text/plain');
-    if (!text) return;
-    const nodes: Node[] = [];
-    text.split(/\r?\n/).forEach((line, i) => {
-      if (i) nodes.push(this.doc.createElement('br'));
-      if (line) nodes.push(this.doc.createTextNode(line));
-    });
-    this.insert(nodes);
-  }
-
-  private async addImages(files: readonly File[]): Promise<void> {
-    this.imagesNote.set(null);
-    for (const file of files) {
-      const refused = this.refuse(file);
-      if (refused) {
-        this.imagesNote.set(refused);
-        continue;
-      }
-      const url = await readDataUrl(file);
-      const img = this.doc.createElement('img');
-      img.src = url;
-      img.alt = `Screenshot ${this.images().length + 1}`;
-      this.pasted.set(img, {
-        mimeType: file.type,
-        data: url.slice(url.indexOf(',') + 1),
-        size: file.size,
-      });
-      this.insert([img]);
-    }
-  }
-
-  private refuse(file: File): string | null {
-    if (!IMAGE_TYPES.includes(file.type)) return 'Only PNG, JPEG, GIF and WebP pictures can go in.';
-    if (file.size > 5 * MIB) return 'A screenshot can be at most 5 MiB.';
-    const now = this.images();
-    if (now.length >= MAX_IMAGES) return 'An issue can have at most 5 screenshots.';
-    if (now.reduce((n, p) => n + p.size, 0) + file.size > 15 * MIB)
-      return 'The screenshots can be at most 15 MiB together.';
-    return null;
-  }
-
-  /** The screenshots still in the text, in order. */
-  private images(): Pasted[] {
-    const root = this.editor()?.nativeElement;
-    return root
-      ? Array.from(root.querySelectorAll('img')).flatMap((i) => {
-          const p = this.pasted.get(i);
-          return p ? [p] : [];
-        })
-      : [];
-  }
-
-  /** At the caret, else at the end. */
-  private insert(nodes: readonly Node[]): void {
-    const root = this.editor()?.nativeElement;
-    const last = nodes.at(-1);
-    if (!root || !last) return;
-    const selection = this.doc.getSelection();
-    let range = selection?.rangeCount ? selection.getRangeAt(0) : null;
-    if (!range || !root.contains(range.commonAncestorContainer)) {
-      range = this.doc.createRange();
-      range.selectNodeContents(root);
-      range.collapse(false);
-    }
-    range.deleteContents();
-    const fragment = this.doc.createDocumentFragment();
-    nodes.forEach((n) => fragment.appendChild(n));
-    range.insertNode(fragment);
-    range.setStartAfter(last);
-    range.collapse(true);
-    selection?.removeAllRanges();
-    selection?.addRange(range);
-  }
-
-  /** The text as the tracker gets it, and the screenshots in it. */
-  private readEditor(): { readonly text: string; readonly images: IssueImage[] } {
-    let text = '';
-    const images: IssueImage[] = [];
-    const walk = (node: Node): void => {
-      node.childNodes.forEach((c) => {
-        if (c.nodeType === Node.TEXT_NODE) text += c.textContent ?? '';
-        else if (c.nodeName === 'BR') text += '\n';
-        else if (c.nodeName === 'IMG') {
-          const p = this.pasted.get(c as HTMLImageElement);
-          if (p) images.push({ mimeType: p.mimeType, data: p.data });
-        } else if (c.nodeType === Node.ELEMENT_NODE) {
-          // A line the editor made a block of (Enter).
-          if (text && !text.endsWith('\n')) text += '\n';
-          walk(c);
-        }
-      });
-    };
-    const root = this.editor()?.nativeElement;
-    if (root) walk(root);
-    return { text: text.trim(), images };
-  }
-
-  // ── Create ───────────────────────────────────────────────────────────────────────────────────────────────
 
   protected async submit(e: Event): Promise<void> {
     e.preventDefault();
     const where = this.where();
     const type = this.type();
-    if (!this.ready() || !where || !type) return;
-    const { text, images } = this.withImages()
-      ? this.readEditor()
-      : { text: this.markdown(), images: [] as IssueImage[] };
+    const editor = this.editor();
+    if (!this.ready() || !where || !type || !editor) return;
+    const opening = this.scopeRead;
+    let body: ReturnType<GwIssueDescription['read']>;
+    try {
+      body = editor.read();
+    } catch {
+      this.error.set({
+        title: 'Review the description',
+        detail: 'Remove unsupported formatting or attachments and try again.',
+      });
+      return;
+    }
     const fields: Record<string, string | string[]> = {};
     for (const p of this.pickers()) {
       if (p.multi) {
@@ -521,19 +398,18 @@ export class GwNewIssue {
         connection: where.c.id,
         scope: this.scopeKey(),
         type: type.id,
-        summary: this.summary().trim(),
-        description: text,
-        images,
+        summary: this.title().trim(),
+        ...body,
         fields,
       });
-      const another = this.another();
+      const another = opening === this.scopeRead && this.another();
       const masked = made.masked
         ? ` GateRook masked ${made.masked} ${made.masked === 1 ? 'value' : 'values'} that looked like a card number, password or key.`
         : '';
       this.toasts.show({
         tone: 'success',
         title: `${made.ref.key} created ${where.github ? 'on GitHub' : 'in Jira'}`,
-        body: `${another ? 'The form is ready for the next one.' : 'Your issue list will refresh.'}${masked}`,
+        body: `${another ? 'The form is ready for the next one.' : 'Your ticket list will refresh.'}${masked}`,
       });
       if (made.warnings.length)
         this.toasts.show({
@@ -542,20 +418,21 @@ export class GwNewIssue {
           body: made.warnings.join(' '),
         });
       this.created.emit(made);
+      if (opening !== this.scopeRead) return;
       if (!another) {
         this.dialog().close('created');
         return;
       }
       // Create another: where it goes and its fields stay; the text goes.
-      this.summary.set('');
-      this.markdown.set('');
-      this.editor()?.nativeElement.replaceChildren();
-      this.imagesNote.set(null);
-      afterNextRender(() => this.host.querySelector<HTMLElement>('#tk-new-summary')?.focus(), {
+      this.title.set('');
+      editor.clear();
+      afterNextRender(() => this.host.querySelector<HTMLElement>('#tk-new-title')?.focus(), {
         injector: this.injector,
       });
     } catch (err) {
-      this.error.set(problem(err, 'The issue wasn’t created'));
+      const failure = problem(err, 'The ticket wasn’t created');
+      if (opening === this.scopeRead) this.error.set(failure);
+      else this.toasts.show({ tone: 'danger', title: failure.title, body: failure.detail });
     } finally {
       this.busy.set(false);
     }

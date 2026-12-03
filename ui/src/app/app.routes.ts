@@ -197,7 +197,7 @@ export const routes: Routes = [
         loadComponent: () => import('./pages/teams/teams.page').then((m) => m.TeamsPage),
       },
       {
-        // ?dialog=new-issue opens New issue (the palette's action), as the kit's tasks.html?dialog=new-issue.
+        // ?dialog=new-issue opens New ticket (the palette's action), as the kit's tasks.html?dialog=new-issue.
         path: 'tasks',
         title: 'Tasks',
         data: data('Tasks'),

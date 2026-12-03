@@ -242,7 +242,7 @@ describe('Task: the agent at work', () => {
       '.gw-split--sticky > .gw-split__detail > form.gw-composer',
     )!;
     expect(composer.parentElement).toBe(el.querySelector('.gw-split')?.firstElementChild);
-    expect(composer.parentElement?.nextElementSibling?.getAttribute('aria-label')).toBe('Issue and run details');
+    expect(composer.parentElement?.nextElementSibling?.getAttribute('aria-label')).toBe('Ticket and run details');
     expect(composer.classList).toContain('gw-composer--sticky');
     expect(composer.getAttribute('aria-label')).toBe('Answer Claude Code');
 
@@ -321,7 +321,7 @@ describe('Task: the agent at work', () => {
     expect(dialog.open).toBe(true);
     expect(dialog.querySelector('#tk-stop-t')!.textContent).toBe('Stop this run?');
     expect(dialog.querySelector('#tk-stop-d')!.textContent).toBe(
-      'The agent stops now. Its worktree, changes and conversation stay on this computer, and the issue stays In Progress in Jira.',
+      'The agent stops now. Its worktree, changes and conversation stay on this computer, and the ticket stays In Progress in Jira.',
     );
     expect(document.activeElement?.textContent).toBe('Cancel');
     await click(button('Stop run', dialog));
@@ -622,7 +622,7 @@ describe('Task: a run that ended', () => {
 describe('Task: not started', () => {
   beforeEach(() => api['runs'].mockResolvedValue([]));
 
-  it('reviews the start with the project’s defaults, and shows the issue as its ticket system has it', async () => {
+  it('reviews the start with the project’s defaults, and shows the ticket as its ticket system has it', async () => {
     api['issue'].mockResolvedValue({
       ...ISSUE,
       key: 'ORD-485',

@@ -32,7 +32,7 @@ import tools.jackson.databind.JsonNode;
 class IssuesController {
 
   /** The pictures are base64 in the JSON: at most 5, 5 MiB each, 15 MiB in all (checked by {@link Trackers}). */
-  record Create(String connection, String scope, String type, String summary, String description,
+  record Create(String connection, String scope, String type, String summary, String description, JsonNode descriptionDoc,
       List<Trackers.ImageInput> images, JsonNode fields) {}
 
   private final Trackers trackers;
@@ -90,7 +90,7 @@ class IssuesController {
   @PostMapping("/api/development/issues")
   ResponseEntity<Trackers.Created> create(@RequestBody Create request) {
     Trackers.Created made = trackers.create(request.connection(), request.scope(), request.type(), request.summary(),
-        request.description(), request.images(), request.fields());
+        request.description(), request.descriptionDoc(), request.images(), request.fields());
     return ResponseEntity.status(HttpStatus.CREATED).body(made);
   }
 }

@@ -628,15 +628,15 @@ public class JiraTracker implements IssueTracker {
     }
     List<String> warnings = new ArrayList<>();
     if (request.hasImages()) {
-      attach(link, key, description, request.images(), warnings);
+      attach(link, key, description, request, warnings);
     }
     return new CreateResult(new IssueRef(link.connectionId(), key), link.baseUrl() + "/browse/" + key, warnings);
   }
 
-  private void attach(Link link, String key, String description, List<CreateRequest.Image> images,
+  private void attach(Link link, String key, String description, CreateRequest request,
       List<String> warnings) {
     try {
-      Multipart multipart = Multipart.of(images);
+      Multipart multipart = Multipart.of(request.images());
       Reply uploaded = http.require(send(link, "POST", "/rest/api/2/issue/" + key + "/attachments",
           multipart.body(), multipart.contentType(), true), "attach the pictures");
       List<String> names = new ArrayList<>();
@@ -650,7 +650,17 @@ public class JiraTracker implements IssueTracker {
         warnings.add("Jira took the pictures but named none of them, so the description does not show them.");
         return;
       }
-      StringBuilder text = new StringBuilder(description);
+      StringBuilder text = new StringBuilder();
+      int start = 0;
+      for (CreateRequest.ImageAt at : request.imagePositions()) {
+        String expected = request.images().get(at.index()).name();
+        if (names.remove(expected)) {
+          text.append(description, start, at.offset()).append('!').append(expected).append("|thumbnail!");
+          start = at.offset();
+        }
+      }
+      text.append(description, start, description.length());
+      // A legacy description has no positions. Jira may also rename an upload, so use its confirmed name.
       for (String name : names) {
         text.append(text.isEmpty() ? "" : "\n\n").append('!').append(name).append("|thumbnail!");
       }
