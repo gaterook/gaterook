@@ -166,6 +166,7 @@ export const IPC = {
   chooseVaultTokenFile: 'gw:choose-vault-token-file',
   chooseProjectFolder: 'gw:choose-project-folder',
   chooseAgentFiles: 'gw:choose-agent-files',
+  pasteAgentFiles: 'gw:paste-agent-files',
   chooseAgentFolder: 'gw:choose-agent-folder',
   signInToGoogle: 'gw:sign-in-to-google',
   openMcpb: 'gw:open-mcpb',

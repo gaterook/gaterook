@@ -2,7 +2,7 @@ import { Component, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ApiError } from '../../core/api/api-error';
 import { DevelopmentApi, QueuedMessage } from '../../core/api/development.api';
-import { DesktopBridge } from '../../core/desktop/desktop-bridge';
+import { DesktopBridge, GrantedPath } from '../../core/desktop/desktop-bridge';
 import { AriaDisabledGuard } from '../../kit/aria-disabled';
 import { provideKitIcons } from '../../kit/icons';
 import { ToastService } from '../../kit/toast.service';
@@ -46,7 +46,9 @@ beforeEach(() => {
   };
   desktop = {
     agentFilesPickerAvailable: true,
+    agentFilePasteAvailable: true,
     agentFolderPickerAvailable: true,
+    pasteAgentFiles: vi.fn().mockResolvedValue([{ token: 'gr_paste', display: 'notes.md' }]),
     chooseAgentFiles: vi.fn().mockResolvedValue([{ token: 'gr_1', display: 'error.log' }]),
     chooseAgentFolder: vi.fn().mockResolvedValue({ token: 'gr_2', display: '~/code/shared' }),
   };
@@ -94,6 +96,13 @@ const waiting = (n: number, text: string, files = 0): QueuedMessage => ({
   attachments: Array.from({ length: files }, (_, i) => ({ kind: 'file', name: `log-${i}.txt` })),
   at: '2026-10-22T12:20:00Z',
 });
+
+function paste(box: HTMLTextAreaElement, ...files: File[]): Event {
+  const event = new Event('paste', { bubbles: true, cancelable: true });
+  Object.defineProperty(event, 'clipboardData', { value: { files } });
+  box.dispatchEvent(event);
+  return event;
+}
 
 describe('Message box', () => {
   it('continues the switched agent once and offers a retry if the core still needs the first message', async () => {
@@ -299,6 +308,64 @@ describe('Message box', () => {
     await click(el.querySelector('button[type="submit"]'));
     expect(api['answer']).toHaveBeenCalledWith('run_1', 'it_7', '3 times, then give up');
     expect(api['sendMessage']).not.toHaveBeenCalled();
+  });
+
+  it('attaches pasted files in Review and waits for every pending paste before sending', async () => {
+    const { el, box, type, settle } = await render(h => h.review.set(true));
+    let resolve!: (grants: GrantedPath[]) => void;
+    const grant = desktop['pasteAgentFiles'] as ReturnType<typeof vi.fn>;
+    grant.mockReturnValueOnce(new Promise<GrantedPath[]>(done => resolve = done));
+    await type('Review these files');
+    const enter = () => box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    expect(paste(box, new File([], 'trace.log'), new File([], 'debug.log')).defaultPrevented).toBe(true);
+    expect(paste(box, new File([], 'notes.md')).defaultPrevented).toBe(true);
+    enter();
+    await settle();
+    expect(box.value).toBe('Review these files');
+    expect(grant.mock.calls).toEqual([[], []]);
+    expect(el.querySelector('[aria-label="Remove notes.md"]')).not.toBeNull();
+    expect(el.querySelector('button[type="submit"]')?.getAttribute('aria-busy')).toBe('true');
+    enter();
+    expect(api['sendMessage']).not.toHaveBeenCalled();
+
+    resolve([{ token: 'gr_trace', display: 'trace.log' }, { token: 'gr_debug', display: 'debug.log' }]);
+    await settle();
+    expect(el.querySelector('[aria-label="Remove trace.log"]')).not.toBeNull();
+    enter();
+    await settle();
+    expect(api['sendMessage']).toHaveBeenCalledExactlyOnceWith(
+      'run_1', 'Review these files', expect.arrayContaining(['gr_trace', 'gr_debug', 'gr_paste']), 0,
+    );
+    expect(el.querySelector('.gw-composer__added')).toBeNull();
+  });
+
+  it('leaves plain text paste and paste into text-only answers to the textarea', async () => {
+    const { box, host, settle } = await render();
+    expect(paste(box).defaultPrevented).toBe(false);
+    host.question.set('it_7');
+    await settle();
+    expect(paste(box, new File([], 'notes.md')).defaultPrevented).toBe(false);
+    expect(desktop['pasteAgentFiles']).not.toHaveBeenCalled();
+  });
+
+  it('discards grants from the previous agent and reports a failed paste in the current draft', async () => {
+    const { el, box, host, type, settle, lastToast } = await render();
+    let resolve!: (grants: GrantedPath[]) => void;
+    const grant = desktop['pasteAgentFiles'] as ReturnType<typeof vi.fn>;
+    grant.mockReturnValueOnce(new Promise<GrantedPath[]>(done => resolve = done))
+      .mockRejectedValueOnce(new Error('The pasted file is unavailable.'));
+    const file = new File([], 'notes.md');
+    paste(box, file);
+    host.run.set(run({ agent: 'codex', agentGeneration: 1 }));
+    await settle();
+    await type('New draft');
+    expect(el.querySelector('button[type="submit"]')?.getAttribute('aria-disabled')).toBeNull();
+    resolve([{ token: 'gr_old', display: 'notes.md' }]);
+    paste(box, file);
+    await settle();
+    expect(el.querySelector('.gw-composer__added')).toBeNull();
+    expect(box.value).toBe('New draft');
+    expect(lastToast()).toMatchObject({ tone: 'danger', body: 'The pasted file is unavailable.' });
   });
 
   it('in a review asks for changes, doesn’t stick, and keeps the text when sending fails', async () => {

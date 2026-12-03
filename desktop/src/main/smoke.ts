@@ -246,6 +246,8 @@ async function hardening(host: SmokeHost): Promise<void> {
     out.popup = window.open('https://example.com/') === null ? 'blocked' : 'opened';
     try { out.notification = await Notification.requestPermission(); } catch (e) { out.notification = e.name; }
     try { out.clipboardRead = await navigator.clipboard.readText(); } catch (e) { out.clipboardRead = e.name; }
+    try { await window.gwDesktop.pasteAgentFiles(); out.unsolicitedFilePaste = 'allowed'; }
+    catch { out.unsolicitedFilePaste = 'refused'; }
     await new Promise((r) => setTimeout(r, 300));
     out.violations = violations;
     return out;
@@ -256,7 +258,7 @@ async function hardening(host: SmokeHost): Promise<void> {
   expect('window.gwDesktop is the contract and nothing else', JSON.stringify(page['keys']) === JSON.stringify([
     'allowIncomingConnections', 'applyGeneral', 'checkForUpdates', 'chooseAgentFiles', 'chooseAgentFolder', 'chooseDatabaseFile', 'chooseEndpointShare', 'choosePrivateKeyFile', 'chooseProjectFolder', 'chooseRepository', 'chooseVaultTokenFile', 'createEndpointShare', 'createFullBackup', 'discardEndpointShare',
     'findFreePort', 'getPromotions', 'importEndpointShare', 'incomingConnections', 'installUpdate', 'listOpenInApps', 'multiTeamInvitations', 'onCoreState', 'onDeepLink', 'onEndpointShareFile', 'onEvent', 'onIncomingChanged', 'onUpdateState', 'openAiPrompt', 'openClientConfig', 'openCompareUrl', 'openDevelopmentSignIn', 'openExternal', 'openFile', 'openMcpSignIn',
-    'openMcpb', 'openPromotion', 'openTeamSignIn', 'openTrackerLink', 'openWorktree', 'platform', 'previewEndpointShare', 'quit', 'resetApplication', 'restartCore', 'restoreFullBackup', 'revealInFolder', 'saveFile', 'setNativeTheme', 'shareAudienceChanges', 'signInToGoogle', 'teamAction', 'unlock',
+    'openMcpb', 'openPromotion', 'openTeamSignIn', 'openTrackerLink', 'openWorktree', 'pasteAgentFiles', 'platform', 'previewEndpointShare', 'quit', 'resetApplication', 'restartCore', 'restoreFullBackup', 'revealInFolder', 'saveFile', 'setNativeTheme', 'shareAudienceChanges', 'signInToGoogle', 'teamAction', 'unlock',
     'usePort', 'windowsStore']), page['keys']);
   expect('a script injected into the DOM is refused (Trusted Types)', /TypeError/.test(String(page['inject'])), page['inject']);
   expect('HTML injected into the DOM is refused (Trusted Types)', page['html'] === 'TypeError', page['html']);
@@ -273,6 +275,7 @@ async function hardening(host: SmokeHost): Promise<void> {
   expect('window.open is denied', page['popup'] === 'blocked' && BrowserWindow.getAllWindows().length === 1, page['popup']);
   expect('permissions other than clipboard writes are denied', page['notification'] === 'denied'
     && page['clipboardRead'] === 'NotAllowedError', { notification: page['notification'], clipboardRead: page['clipboardRead'] });
+  expect('attaching pasted files requires a native paste', page['unsolicitedFilePaste'] === 'refused', page['unsolicitedFilePaste']);
 
   // An inline script in a page of the app's own origin: blocked by script-src (no 'unsafe-inline').
   const probe = new BrowserWindow({ show: false, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } });

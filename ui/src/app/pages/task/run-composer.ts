@@ -12,7 +12,7 @@ import {
 } from '@angular/core';
 import { ApiError } from '../../core/api/api-error';
 import { DevelopmentApi, QueuedMessage, Run, RunMode } from '../../core/api/development.api';
-import { DesktopBridge, GrantedPath } from '../../core/desktop/desktop-bridge';
+import { DesktopBridge, GrantedPath, desktopErrorText } from '../../core/desktop/desktop-bridge';
 import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../../kit/menu';
 import { ToastService } from '../../kit/toast.service';
@@ -28,8 +28,8 @@ interface Added extends GrantedPath {
 
 /**
  * The message box of a run (kit task.html, `gw-composer`): the answer to the agent's question when one waits, else
- * the next message, with files and folders the person chose in the desktop's own dialogs (only their grants go to the
- * core, once). A message sent while the agent works waits for its turn to end: above the box, each waiting message has
+ * the next message, with pasted files or files and folders chosen in the desktop's dialogs. Only their grants go to
+ * the core, once. A message sent while the agent works waits for its turn to end: above the box, each waiting message has
  * Send now, which interrupts the turn for it, and Remove. Under the box the model, effort and mode, which change the
  * run at once. Enter sends, Shift+Enter starts a new line. In a review it asks for changes and doesn't stick to the
  * window's edge.
@@ -79,7 +79,12 @@ export class GwRunComposer {
   private readonly recipient = computed(() => `${this.run().id}/${this.run().agentGeneration ?? 0}`);
   protected readonly text = linkedSignal({ source: this.recipient, computation: () => '' });
   protected readonly added = linkedSignal({ source: this.recipient, computation: (): readonly Added[] => [] });
-  protected readonly sending = signal(false);
+  private readonly pendingPastes = linkedSignal({
+    source: () => [this.recipient(), this.question()],
+    computation: (): readonly Promise<readonly GrantedPath[]>[] => [],
+  });
+  private readonly sending = signal(false);
+  protected readonly busy = computed(() => this.sending() || this.pendingPastes().length > 0);
   /** The messages that wait for the agent: the core's answer shows before the run's next read does. */
   protected readonly queue = linkedSignal<readonly QueuedMessage[]>(() => this.run().queue ?? []);
   /** The waiting message being sent now or removed: the buttons wait. */
@@ -142,7 +147,7 @@ export class GwRunComposer {
       && !this.queue().length && !this.text().trim(),
   );
   protected readonly blocked = computed(
-    () => (!this.text().trim() && !this.offerContinuation()) || this.sending() || this.tooMany(),
+    () => (!this.text().trim() && !this.offerContinuation()) || this.busy() || this.tooMany(),
   );
 
   /** Puts the keyboard in the text: Ask for changes, a link to `#tk-reply`. */
@@ -173,6 +178,27 @@ export class GwRunComposer {
     if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
     e.preventDefault();
     void this.submit(e);
+  }
+
+  protected async paste(event: ClipboardEvent): Promise<void> {
+    if (this.question() || !event.clipboardData?.files.length) return;
+    event.preventDefault();
+    const request = this.desktop.pasteAgentFiles();
+    this.pendingPastes.update(pending => [...pending, request]);
+    try {
+      const grants = await request;
+      if (this.pendingPastes().includes(request)) this.add(grants.map(file => ({ ...file, folder: false })));
+    } catch (err) {
+      if (this.pendingPastes().includes(request)) {
+        this.toasts.show({
+          tone: 'danger',
+          title: 'The files weren’t added',
+          body: desktopErrorText(err, 'Paste the files again or choose them with the add button.'),
+        });
+      }
+    } finally {
+      this.pendingPastes.update(pending => pending.filter(other => other !== request));
+    }
   }
 
   protected async submit(e: Event): Promise<void> {

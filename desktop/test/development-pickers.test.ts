@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { describe, it } from 'node:test';
-import { chooseAgentFilePaths, chooseAgentFolderPath, chooseProjectFolderPath } from '../src/main/development-pickers.ts';
+import { chooseAgentFilePaths, chooseAgentFolderPath, chooseProjectFolderPath, grantAgentFiles } from '../src/main/development-pickers.ts';
 import { tempDir } from './helpers.ts';
 
 const chosen = (...filePaths: string[]) => async () => ({ canceled: false, filePaths });
@@ -61,6 +61,21 @@ describe('Development pickers', () => {
       assert.equal(await choose(async () => ({ canceled: true, filePaths: ['/not/selected'] }), refuse), null);
       assert.equal(await choose(chosen(), refuse), null);
     }
+  });
+
+  it('rejects malformed pasted selections before granting any of their files', async () => {
+    const t = tempDir('development-pickers');
+    try {
+      const file = join(t.dir, 'notes.md');
+      writeFileSync(file, 'notes');
+      for (const paths of [undefined, file, { paths: [file] }, []]) {
+        await assert.rejects(grantAgentFiles(paths, refuse), /Choose one or more files/);
+      }
+      for (const invalid of [null, { path: file }, [file], 'file:///notes.md', '', t.dir]) {
+        await assert.rejects(grantAgentFiles([file, invalid], refuse), /Choose existing files/);
+      }
+      await assert.rejects(grantAgentFiles(Array(11).fill(file), refuse), /at most 10 files/);
+    } finally { t.remove(); }
   });
 
   it('refuses a folder that is relative, too long, missing or a file, before granting', async () => {

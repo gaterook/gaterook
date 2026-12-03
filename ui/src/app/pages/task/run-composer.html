@@ -51,11 +51,11 @@
       </div>
     }
     <label class="gw-sr-only" for="tk-reply-text">{{ fieldLabel() }}</label>
-    <textarea class="gw-composer__input" id="tk-reply-text" rows="1" [attr.maxlength]="question() ? 10000 : 100000" [placeholder]="label()" aria-describedby="tk-reply-keys" [value]="text()" (input)="text.set($any($event.target).value)" (keydown)="key($event)"></textarea>
-    <button class="gw-btn" [class.gw-btn--icon]="!offerContinuation()" [class.gw-btn--primary]="!review() || offerContinuation()" [class.gw-btn--secondary]="review() && !offerContinuation()" type="submit" [attr.aria-label]="offerContinuation() ? null : 'Send to ' + agent()" [attr.aria-disabled]="blocked() ? 'true' : null" [attr.aria-busy]="sending() ? 'true' : null" [attr.aria-describedby]="tooMany() ? 'tk-reply-keys tk-reply-limit' : 'tk-reply-keys'">
-      @if (sending()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}
+    <textarea class="gw-composer__input" id="tk-reply-text" rows="1" [attr.maxlength]="question() ? 10000 : 100000" [placeholder]="label()" aria-describedby="tk-reply-keys" [value]="text()" (input)="text.set($any($event.target).value)" (keydown)="key($event)" (paste)="paste($event)"></textarea>
+    <button class="gw-btn" [class.gw-btn--icon]="!offerContinuation()" [class.gw-btn--primary]="!review() || offerContinuation()" [class.gw-btn--secondary]="review() && !offerContinuation()" type="submit" [attr.aria-label]="offerContinuation() ? null : 'Send to ' + agent()" [attr.aria-disabled]="blocked() ? 'true' : null" [attr.aria-busy]="busy() ? 'true' : null" [attr.aria-describedby]="tooMany() ? 'tk-reply-keys tk-reply-limit' : 'tk-reply-keys'">
+      @if (busy()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}
       @if (offerContinuation()) {Continue in {{ agent() }}?}
-      @else if (!sending()) {<svg lucideIcon="corner-down-left" class="gw-icon"></svg>}
+      @else if (!busy()) {<svg lucideIcon="corner-down-left" class="gw-icon"></svg>}
     </button>
   </div>
 </div>
@@ -83,4 +83,4 @@
     </div>
   </div>
 </div>
-<p class="gw-sr-only" id="tk-reply-keys">Enter sends, Shift+Enter starts a new line. Files go with the message; {{ agent() }} may read a folder for the rest of this run and never changes it.</p>
+<p class="gw-sr-only" id="tk-reply-keys">Enter sends, Shift+Enter starts a new line. @if (!question()) { @if (desktop.agentFilePasteAvailable) {Paste files here to attach them. }{{ agent() }} has read-only access to an attached folder for the rest of this run. }</p>

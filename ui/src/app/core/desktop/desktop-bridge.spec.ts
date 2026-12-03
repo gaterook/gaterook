@@ -120,8 +120,10 @@ describe('DesktopBridge: Development pickers', () => {
   it('in a browser tab or an older desktop app offers no picker, and says where to choose', async () => {
     for (const b of [bridge(undefined), bridge({ platform: 'darwin' })]) {
       expect([b.projectFolderPickerAvailable, b.agentFilesPickerAvailable, b.agentFolderPickerAvailable]).toEqual([false, false, false]);
+      expect(b.agentFilePasteAvailable).toBe(false);
       await expect(b.chooseProjectFolder()).rejects.toThrow('needs the GateRook desktop app');
       await expect(b.chooseAgentFiles()).rejects.toThrow('needs the GateRook desktop app');
+      await expect(b.pasteAgentFiles()).rejects.toThrow('needs the GateRook desktop app');
       await expect(b.chooseAgentFolder()).rejects.toThrow('needs the GateRook desktop app');
     }
   });
@@ -137,6 +139,15 @@ describe('DesktopBridge: Development pickers', () => {
     expect(await b.chooseAgentFolder()).toBeNull();
     const refused = bridge({ platform: 'darwin', chooseAgentFiles: () => Promise.reject(new Error('Choose at most 20 files at a time.')) });
     await expect(refused.chooseAgentFiles()).rejects.toThrow('Choose at most 20 files at a time.');
+  });
+
+  it('requests the current paste without supplying any file names or paths', async () => {
+    const grants = [{ token: 'ft_notes', display: 'notes.md' }];
+    const pasteAgentFiles = vi.fn().mockResolvedValue(grants);
+    const b = bridge({ platform: 'darwin', pasteAgentFiles });
+    expect(b.agentFilePasteAvailable).toBe(true);
+    expect(await b.pasteAgentFiles()).toEqual(grants);
+    expect(pasteAgentFiles).toHaveBeenCalledExactlyOnceWith();
   });
 });
 

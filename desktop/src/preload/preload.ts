@@ -1,10 +1,10 @@
 // `window.gwDesktop` (ARCHITECTURE.md §7.1 "Preload"; the UI's contract: ui/src/app/core/desktop/desktop-bridge.ts).
-// A sandboxed preload: only `electron` can be required, and only `contextBridge` and `ipcRenderer` are used. The page
+// A sandboxed preload: only `electron` can be required. The page
 // gets plain functions and structured-cloned data — never `ipcRenderer`, an IPC event (its `sender` would be
 // `ipcRenderer` itself) or a secret. File and repository pickers return only explicitly chosen paths. Arguments are
 // coerced to the types main expects; main checks them again,
 // and checks that the call comes from this window's top frame on app://gw/.
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import { IPC, type DesktopCoreState, type EndpointShareExport, type EndpointShareFile, type EndpointShareImport, type GeneralSettings, type GrantedPath, type OpenInApp, type Promotion, type RelayedEvent, type UpdateState } from '../shared/contract.ts';
 
 type Off = () => void;
@@ -25,6 +25,15 @@ function subscribe<T>(channel: string, cb: (payload: T) => void): Off {
 }
 
 const platform = process.platform === 'darwin' || process.platform === 'win32' ? process.platform : 'linux';
+
+// Keep the browser's file selection in the isolated world for the duration of this paste.
+let agentPaste: ClipboardEvent | undefined;
+window.addEventListener('paste', event => {
+  if (!event.isTrusted || !(event.target instanceof HTMLTextAreaElement)
+      || event.target.id !== 'tk-reply-text' || !event.clipboardData?.files.length) return;
+  agentPaste = event;
+  setTimeout(() => { if (agentPaste === event) agentPaste = undefined; }, 0);
+}, true);
 
 const gwDesktop = {
   platform,
@@ -70,6 +79,14 @@ const gwDesktop = {
   },
   chooseAgentFiles(): Promise<readonly GrantedPath[] | null> {
     return ipcRenderer.invoke(IPC.chooseAgentFiles);
+  },
+  async pasteAgentFiles(): Promise<readonly GrantedPath[]> {
+    const event = agentPaste;
+    agentPaste = undefined;
+    if (!event?.eventPhase || !event.clipboardData) throw new Error('Paste files into the message box.');
+    const paths = Array.from(event.clipboardData.files, file => webUtils.getPathForFile(file));
+    if (paths.some(path => !path)) throw new Error('Save the clipboard content as a file, then copy and paste the file.');
+    return ipcRenderer.invoke(IPC.pasteAgentFiles, paths);
   },
   chooseAgentFolder(): Promise<GrantedPath | null> {
     return ipcRenderer.invoke(IPC.chooseAgentFolder);
