@@ -115,7 +115,7 @@ abstract class JsonRpcAgentSession implements AgentSession {
 
   /** Starts the agent's program in the worktree and the conversation with it. */
   protected final void startProgram() throws SessionException {
-    Map<String, String> env = new LinkedHashMap<>(spec.accountEnv());
+    Map<String, String> env = new LinkedHashMap<>(spec.launchEnvironment());
     env.putAll(spec.agent().launchEnv());
     spec.agent().dropEnv().forEach(env::remove);
     try {

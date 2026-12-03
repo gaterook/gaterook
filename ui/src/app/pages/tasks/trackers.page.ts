@@ -12,13 +12,15 @@ import {
   viewChild,
 } from '@angular/core';
 import { Router, RouterLink } from '@angular/router';
+import { isApiError } from '../../core/api/api-error';
 import {
   DevelopmentApi,
+  ProjectFolderRef,
   TrackerConnection,
   TrackerScope,
   trackerHost,
 } from '../../core/api/development.api';
-import { DesktopBridge, GrantedPath } from '../../core/desktop/desktop-bridge';
+import { DesktopBridge } from '../../core/desktop/desktop-bridge';
 import { EventStream } from '../../core/events/event-stream';
 import { DevelopmentStore } from '../../core/stores/development.store';
 import { TimeService } from '../../core/time/time.service';
@@ -26,8 +28,10 @@ import { GwDialog, GwDialogClose } from '../../kit/dialog';
 import { GwClientMark, clientName } from '../../kit/elements/shared/client-mark';
 import { GwIcon } from '../../kit/icons';
 import { GwReveal } from '../../kit/reveal';
+import { GwSearchSelect, SearchOption } from '../../kit/search-select';
 import { GwTabs } from '../../kit/tabs';
 import { ToastService } from '../../kit/toast.service';
+import { GwIssueFilter } from './issue-filter';
 import { GwRunSettings } from './run-settings';
 import { GwTrackerConnect, KIT_QUESTIONS } from './tracker-connect';
 import {
@@ -43,15 +47,6 @@ import {
   openOutside,
   problem,
 } from './trackers.data';
-
-/** The issues Tasks lists, as the core asks each tracker for them ("mine"); shown, not yet editable. */
-const FILTERS = {
-  jira: {
-    choice: 'Assigned to me and not done',
-    query: 'assignee = currentUser() AND resolution = Unresolved ORDER BY updated DESC',
-  },
-  github: { choice: 'Open and assigned to me', query: 'is:open assignee:@me' },
-} as const;
 
 const FILE_MANAGERS: Readonly<Record<string, string>> = { darwin: ' in Finder', win32: ' in File Explorer' };
 
@@ -89,6 +84,18 @@ interface Row {
   readonly access: string;
 }
 
+interface FolderDraft {
+  readonly key: number;
+  readonly ref: ProjectFolderRef;
+  readonly display: string;
+  readonly baseBranch: string | null;
+  readonly options: readonly SearchOption[];
+  readonly loading: boolean;
+  readonly error: string | null;
+  readonly searching: boolean;
+  readonly needsPicker: boolean;
+}
+
 type ScopesState =
   | { readonly items: readonly TrackerScope[] }
   | { readonly error: { readonly title: string; readonly detail: string } };
@@ -114,10 +121,12 @@ type ScopesState =
     GwDialog,
     GwDialogClose,
     GwReveal,
+    GwSearchSelect,
     GwTabs,
     GwClientMark,
     GwTrackerConnect,
     GwRunSettings,
+    GwIssueFilter,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'gw-page' },
@@ -145,7 +154,6 @@ export class TrackersPage {
   private readonly editDialog = viewChild.required<GwDialog>('editDlg');
 
   protected readonly kinds = KIT_KINDS;
-  protected readonly filters = FILTERS;
 
   protected readonly rows = computed<readonly Row[]>(() =>
     (this.store.connections() ?? []).map((c) => {
@@ -231,11 +239,12 @@ export class TrackersPage {
   protected readonly editing = signal<{ readonly row: Row; readonly scope: TrackerScope } | null>(
     null,
   );
-  protected readonly editBranch = signal('');
+  protected readonly editFolders = signal<readonly FolderDraft[]>([]);
+  protected readonly remoteBranch = signal('');
+  private nextFolderKey = 0;
+  protected readonly pickingFolder = signal(false);
   /** `<agent id> <account id>`, or '' for None. */
   protected readonly editAgent = signal('');
-  /** The folder picked in the desktop's dialog: its grant goes to the core once, on Save. */
-  protected readonly editFolder = signal<GrantedPath | null>(null);
   protected readonly folderPicker = this.desktop.projectFolderPickerAvailable;
   /** Where the person picks the folder, in the addon's name. */
   protected readonly fileManager = FILE_MANAGERS[this.desktop.platform] ?? '';
@@ -243,6 +252,12 @@ export class TrackersPage {
   protected readonly editError = signal<{ readonly title: string; readonly detail: string } | null>(
     null,
   );
+  protected readonly cannotSave = computed(() =>
+    this.editBusy() || this.pickingFolder() ||
+    this.editFolders().some(folder => folder.loading || folder.searching ||
+      (folder.error ? 'folderToken' in folder.ref : !folder.baseBranch)),
+  );
+
   /** Every account of every agent: "Codex · Work". */
   protected readonly agentChoices = computed(() =>
     (this.store.agents() ?? []).flatMap((a) =>
@@ -500,38 +515,92 @@ export class TrackersPage {
 
   protected openEdit(row: Row, scope: TrackerScope, opener: EventTarget | null): void {
     this.editing.set({ row, scope });
-    this.editBranch.set(scope.baseBranch ?? '');
+    this.pickingFolder.set(false);
+    this.remoteBranch.set(!scope.folders.length ? scope.baseBranch ?? '' : '');
+    const folders = scope.folders.map(folder =>
+      this.folderDraft({ id: folder.id }, folder.folderDisplay, folder.baseBranch));
+    this.editFolders.set(folders);
+    for (const folder of folders) void this.loadBranches(folder);
     this.editAgent.set(
       scope.defaultAgent ? `${scope.defaultAgent} ${scope.defaultAccountId ?? ''}`.trim() : '',
     );
     this.editError.set(null);
-    this.editFolder.set(null);
     this.editDialog().openAfterRender(opener as HTMLElement | null);
   }
 
-  protected async chooseFolder(): Promise<void> {
-    if (!this.folderPicker) return;
+  private folderDraft(ref: ProjectFolderRef, display: string, baseBranch: string | null): FolderDraft {
+    return { key: ++this.nextFolderKey, ref, display, baseBranch, options: [], loading: true, error: null, searching: false, needsPicker: false };
+  }
+
+  protected updateFolder(key: number, change: Partial<FolderDraft>): void {
+    this.editFolders.update(rows => rows.map(row => row.key === key ? { ...row, ...change } : row));
+  }
+
+  protected removeFolder(key: number): void {
+    this.editFolders.update(rows => rows.filter(row => row.key !== key));
+  }
+
+  protected async loadBranches(folder: FolderDraft): Promise<void> {
+    const target = this.editing();
+    if (!target) return;
+    this.updateFolder(folder.key, { loading: true, error: null, needsPicker: false });
+    try {
+      const { branches, defaultBranch } = await this.api.scopeBranches(target.row.c.id, target.scope.key, folder.ref);
+      const candidate = folder.baseBranch ?? defaultBranch;
+      const baseBranch = branches.length
+        ? (candidate && branches.includes(candidate) ? candidate : null)
+        : folder.baseBranch;
+      this.updateFolder(folder.key, {
+        baseBranch,
+        options: branches.map(value => ({ value, label: value })),
+        loading: false,
+        error: branches.length ? null : 'This repository has no branches. Create a branch with a commit, then try again.',
+      });
+    } catch (err) {
+      this.updateFolder(folder.key, {
+        loading: false,
+        error: problem(err, 'Branches could not be loaded').detail,
+        needsPicker: isApiError(err) && err.field === '/folderToken',
+      });
+    }
+  }
+
+  protected async chooseFolder(replacing?: FolderDraft): Promise<void> {
+    const target = this.editing();
+    if (!target || !this.folderPicker || this.pickingFolder() || this.editBusy()) return;
+    this.pickingFolder.set(true);
+    this.editError.set(null);
     try {
       const picked = await this.desktop.chooseProjectFolder();
-      if (picked) this.editFolder.set(picked);
-    } catch (e) {
-      this.editError.set({ title: 'The folder wasn’t chosen', detail: e instanceof Error ? e.message : String(e) });
+      if (!picked || this.editing() !== target) return;
+      const folder = this.folderDraft({ folderToken: picked.token }, picked.display,
+        replacing?.display === picked.display ? replacing.baseBranch : null);
+      this.editFolders.update(rows => replacing
+        ? rows.map(row => row.key === replacing.key ? folder : row)
+        : [...rows, folder]);
+      void this.loadBranches(folder);
+    } catch (err) {
+      if (this.editing() === target) this.editError.set({
+        title: 'The folder wasn’t chosen', detail: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      if (this.editing() === target) this.pickingFolder.set(false);
     }
   }
 
   protected async save(e: Event): Promise<void> {
     e.preventDefault();
     const target = this.editing();
-    if (!target || this.editBusy()) return;
+    if (!target || this.cannotSave()) return;
     const [agent, account] = this.editAgent().split(' ');
     this.editBusy.set(true);
     this.editError.set(null);
     try {
-      const folder = this.editFolder();
+      const folders = this.editFolders().map(folder => ({ ...folder.ref, baseBranch: folder.baseBranch }));
       const saved = await this.api.saveScope(target.row.c.id, {
         scope: target.scope.key,
-        ...(folder ? { folderToken: folder.token } : {}),
-        baseBranch: this.editBranch().trim() || null,
+        folders,
+        baseBranch: folders.length ? null : this.remoteBranch().trim() || null,
         defaultAgent: agent || null,
         defaultAccountId: account || null,
         version: target.scope.version,
@@ -542,16 +611,21 @@ export class TrackersPage {
         if (!state || !('items' in state)) return s;
         return { ...s, [id]: { items: state.items.map((x) => (x.key === saved.key ? saved : x)) } };
       });
-      this.editDialog().close('saved');
+      if (this.editing() === target) this.editDialog().close('saved');
       this.toasts.show({
         tone: 'success',
         title: `${target.row.jira ? 'Project' : 'Repository'} ${target.scope.key} saved`,
-        ...(saved.folder
-          ? { body: `New runs on ${target.scope.key} start in this folder${saved.defaultAgent ? ' with this agent' : ''}.` }
-          : {}),
       });
     } catch (err) {
-      this.editError.set(problem(err, 'The settings weren’t saved'));
+      if (this.editing() === target) {
+        this.editError.set(problem(err, 'The settings weren’t saved'));
+        if (isApiError(err) && err.field === '/folderToken') {
+          // Identify which grants expired while the person was editing, keeping the other choices.
+          for (const folder of this.editFolders()) {
+            if ('folderToken' in folder.ref) void this.loadBranches(folder);
+          }
+        }
+      }
     } finally {
       this.editBusy.set(false);
     }

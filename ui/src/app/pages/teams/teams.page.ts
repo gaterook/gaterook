@@ -92,7 +92,7 @@ import {
 } from './org-policy';
 import { audienceRoster, shareParticipants } from './share-audience';
 import { MODES } from '../../kit/elements/shared/dictionaries';
-import { ShareAudienceSelect } from './share-audience-select';
+import { GwSearchSelect } from '../../kit/search-select';
 import { SharePeoplePicker } from './share-people-picker';
 import { adminOf, shareTeamsOf, sharesIn } from './share-rules';
 import { HistoryLine, adminsCounted, historyLines, listed, memberNames, proposalWords } from './org-words';
@@ -377,7 +377,7 @@ const SHARE_FAILED = "The endpoint wasn't shared.";
  */
 @Component({
   selector: 'gw-teams-page',
-  imports: [AddressTags, CompanyActivity, CompanyTeamMembers, InvitationTeamPicker, NgTemplateOutlet, EnterpriseOverview, CompanySharing, CompanyShareAccess, RouterLink, GwIcon, GwTabs, GwDialog, GwDialogClose, GwMenu, GwMenuTrigger, GwCopy, GwReveal, SharePeoplePicker, ShareAudienceSelect],
+  imports: [AddressTags, CompanyActivity, CompanyTeamMembers, InvitationTeamPicker, NgTemplateOutlet, EnterpriseOverview, CompanySharing, CompanyShareAccess, RouterLink, GwIcon, GwTabs, GwDialog, GwDialogClose, GwMenu, GwMenuTrigger, GwCopy, GwReveal, SharePeoplePicker, GwSearchSelect],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'gw-page', '[class.gw-page--full]': "companyView() === 'detail'" },
   templateUrl: './teams.page.html',

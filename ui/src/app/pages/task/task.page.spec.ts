@@ -103,6 +103,7 @@ beforeEach(() => {
     runApprovals: vi.fn().mockResolvedValue([]),
     handOffPlan: vi.fn().mockResolvedValue(PLAN),
     handOff: vi.fn().mockResolvedValue(HANDED_OFF),
+    accountModels: vi.fn().mockResolvedValue({ models: [], message: null }),
     previewRun: vi.fn().mockResolvedValue(preview({ key: 'ORD-485' })),
     startRun: vi.fn(),
     interruptRun: vi.fn().mockResolvedValue(run()),
@@ -237,6 +238,8 @@ describe('Task: the agent at work', () => {
     const composer = el.querySelector<HTMLFormElement>(
       '.gw-split--sticky > .gw-split__detail > form.gw-composer',
     )!;
+    expect(composer.parentElement).toBe(el.querySelector('.gw-split')?.firstElementChild);
+    expect(composer.parentElement?.nextElementSibling?.getAttribute('aria-label')).toBe('Issue and run details');
     expect(composer.classList).toContain('gw-composer--sticky');
     expect(composer.getAttribute('aria-label')).toBe('Answer Claude Code');
 
@@ -623,7 +626,7 @@ describe('Task: not started', () => {
       description: 'Stock stays reserved.\n\n<script>x</script>',
     });
     const { el, text, steps } = await open('/tasks/task?connection=tc_1&key=ORD-485');
-    expect(api['previewRun']).toHaveBeenCalledWith('tc_1', 'ORD-485', undefined, undefined);
+    expect(api['previewRun']).toHaveBeenCalledWith('tc_1', 'ORD-485', undefined, undefined, undefined);
     expect(el.querySelector('.gw-stepper')!.getAttribute('aria-label')).toBe('Task, not started');
     expect(steps()[0]).toEqual(['current', 'Choose the agent and what it gets']);
     expect(el.querySelector('form#tk-start')).not.toBeNull();
@@ -635,6 +638,54 @@ describe('Task: not started', () => {
     ).toEqual(['Stock stays reserved.', '<script>x</script>']);
     expect(el.querySelector('script')).toBeNull();
     expect(el.querySelector('.gw-page-header__actions')).toBeNull();
+  });
+
+  it('previews the chosen repository before starting and retries the same folder after a failure', async () => {
+    api['startRun'].mockResolvedValue({ run: run(), masked: 0, warnings: [] });
+    const apiFolder = preview().folders[0];
+    const web = { id: 'pf_web', folder: '/code/web', folderDisplay: '/code/web', baseBranch: 'master' };
+    const folders = [apiFolder, web];
+    api['previewRun']
+      .mockResolvedValueOnce(preview({ folders, folderId: null }))
+      .mockRejectedValueOnce(new Error('Folder unavailable.'))
+      .mockResolvedValueOnce(preview({ folders, folderId: web.id, baseBranch: web.baseBranch,
+        folder: web.folder, folderDisplay: web.folderDisplay, previewId: 'pv_web' }));
+    const { el, click, button, settle } = await open('/tasks/task?connection=tc_1&key=PAY-311');
+    const folder = el.querySelector<HTMLSelectElement>('select#tk-folder')!;
+    expect(Array.from(folder.options).map(o => o.textContent?.trim())).toEqual(['All project folders', apiFolder.folderDisplay, web.folderDisplay]);
+    expect(folder.value).toBe('');
+    expect(el.querySelector('form#tk-start table')?.textContent).toContain(web.folderDisplay);
+    expect(el.querySelector('form#tk-start table')?.textContent).toContain(web.baseBranch);
+    expect(el.querySelector('#tk-base')).toBeNull();
+    folder.value = web.id;
+    folder.dispatchEvent(new Event('change'));
+    await settle();
+    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', web.id);
+    el.querySelector<HTMLFormElement>('form#tk-start')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    await settle();
+    expect(api['startRun']).not.toHaveBeenCalled();
+    await click(button('Try again'));
+    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', web.id);
+    expect(el.querySelector<HTMLInputElement>('#tk-base')?.value).toBe('master');
+    expect(el.querySelector('#tk-branch-hint')?.textContent).toContain('/code/web/.worktrees/');
+    el.querySelector<HTMLFormElement>('form#tk-start')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    await settle();
+    expect(api['startRun']).toHaveBeenCalledWith(expect.objectContaining({ previewId: 'pv_web' }));
+  });
+
+  it('can switch back to all project folders before starting', async () => {
+    const web = { id: 'pf_web', folder: '/code/web', folderDisplay: '/code/web', baseBranch: 'master' };
+    const folders = [...preview().folders, web];
+    api['previewRun'].mockResolvedValueOnce(preview({ folders, folderId: web.id }))
+      .mockResolvedValueOnce(preview({ folders, folderId: null }));
+    const { el, settle } = await open('/tasks/task?connection=tc_1&key=PAY-311');
+    const folder = el.querySelector<HTMLSelectElement>('#tk-folder')!;
+    expect(folder.value).toBe(web.id);
+    folder.value = '';
+    folder.dispatchEvent(new Event('change'));
+    await settle();
+    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', undefined);
+    expect(el.querySelectorAll('form#tk-start table tbody tr')).toHaveLength(2);
   });
 
   it('shows the pictures the agent gets after the description, and only images it can show', async () => {
@@ -676,7 +727,7 @@ describe('Task: not started', () => {
     expect(text('#tk-start-t')).toBe('Start an agent on ORD-485');
     await harness.navigateByUrl('/tasks/task?connection=tc_1&key=ORD-486', TaskPage);
     await settle();
-    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'ORD-486', undefined, undefined);
+    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'ORD-486', undefined, undefined, undefined);
     expect(text('#tk-start-t')).toBe('Start an agent on ORD-486');
   });
 
@@ -707,7 +758,7 @@ describe('Task: not started', () => {
 
   it('starts with the agent and account Tasks asked for', async () => {
     await open('/tasks/task?connection=tc_1&key=ORD-485&agent=codex&account=ac_cx_1');
-    expect(api['previewRun']).toHaveBeenCalledWith('tc_1', 'ORD-485', 'codex', 'ac_cx_1');
+    expect(api['previewRun']).toHaveBeenCalledWith('tc_1', 'ORD-485', 'codex', 'ac_cx_1', undefined);
   });
 
   it('falls back to an available account when the project has no usable default', async () => {
@@ -719,7 +770,7 @@ describe('Task: not started', () => {
       } as never),
     );
     await open('/tasks/task?connection=tc_1&key=ORD-485');
-    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'ORD-485', 'claude-code', 'ac_cc_1');
+    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'ORD-485', 'claude-code', 'ac_cc_1', undefined);
   });
 
   it('says why the run can’t be prepared, and tries again', async () => {

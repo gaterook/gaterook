@@ -15,6 +15,7 @@ import com.gaterook.core.development.internal.install.InstallCatalog;
 import com.gaterook.core.development.internal.persistence.AgentAccountRepository;
 import com.gaterook.core.development.internal.process.AgentProcessLauncher;
 import com.gaterook.core.development.internal.process.ProcessReaper;
+import com.gaterook.core.development.internal.session.AgentModelCatalog;
 import com.gaterook.core.platform.Bootstrap;
 import com.gaterook.core.platform.BuildFlags;
 import com.gaterook.core.platform.EventBus;
@@ -100,7 +101,8 @@ class DevelopmentConfiguration {
 
   @Bean
   DevelopmentAgents developmentAgents(AgentDetector detector, AgentAccounts accounts, AccountStatus status,
-      AccountLogin login, AgentInstaller installer, Jobs jobs, EventBus events,
+      AccountLogin login, AgentInstaller installer, Jobs jobs, EventBus events, AgentProcessLauncher launcher,
+      GatewayPaths paths, Masker masker,
       @Value("${gateway.development.user-home:${user.home}}") String userHome,
       org.springframework.beans.factory.ObjectProvider<RunService> runs) {
     return new DevelopmentAgents(detector, accounts, status, login, installer, jobs, events, System::getenv,
@@ -111,6 +113,6 @@ class DevelopmentConfiguration {
           } else {
             service.removeAccount(id, removal);
           }
-        });
+        }, new AgentModelCatalog(launcher, paths.tmp(), masker, AgentModelCatalog.TIMEOUT));
   }
 }

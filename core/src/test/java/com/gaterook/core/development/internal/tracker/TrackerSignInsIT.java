@@ -948,8 +948,11 @@ class TrackerSignInsIT {
 
     String renewed = stored(id).path("access").asString();
     assertThat(renewed).isNotEqualTo(first);
-    assertThat(searches(SITE_ONE)).extracting(r -> r.getHeaders().get("Authorization"))
+    assertThat(since(atlassian, atlassianMark, "/ex/jira/" + SITE_ONE + "/rest/api/2/field"))
+        .extracting(r -> r.getHeaders().get("Authorization"))
         .containsExactly("Bearer " + first, "Bearer " + renewed);
+    assertThat(searches(SITE_ONE)).extracting(r -> r.getHeaders().get("Authorization"))
+        .containsExactly("Bearer " + renewed);
 
     String gh = connect("github", "gh-code-revoked").path("id").asString();
     accounts.remove(stored(gh).path("access").asString());

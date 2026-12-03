@@ -194,6 +194,38 @@ class TrackersApiIT {
   // ── Change, replace the token, disconnect ───────────────────────────────────────────────────────────────────
 
   @Test
+  void aJiraListFilterIsValidatedByItsSiteVersionedAndCanBeReset() {
+    JsonNode connection = connectJira("filter-jira");
+    String id = connection.get("id").asString();
+    String path = "/api/development/connections/" + id + "/issue-filter";
+    long version = connection.get("version").asLong();
+    String jql = "project = PAY OR reporter = currentUser() ORDER BY priority DESC";
+    jira.on("GET", "/rest/api/2/search", r -> "invalid query".equals(r.getUrl().queryParameter("jql"))
+        ? TrackerServer.json(400, "{\"errorMessages\":[\"Invalid JQL\"]}")
+        : TrackerServer.json(200, "{\"startAt\":0,\"total\":0,\"issues\":[]}"));
+    String body = "{\"version\":" + version + ",\"jql\":" + JSON.writeValueAsString(jql) + "}";
+    assertThat(api.sendUnsigned(HttpMethod.PUT, path, body).status()).isEqualTo(401);
+    api.expect(422, HttpMethod.PUT, path, "{\"version\":" + version + ",\"jql\":\"invalid query\"}");
+    api.expect(422, HttpMethod.PUT, path, "{\"version\":" + version + ",\"jql\":\"x\\u0001y\"}");
+    JsonNode saved = api.expect(200, HttpMethod.PUT, path, body);
+    assertThat(saved.at("/settings/issueJql").asString()).isEqualTo(jql);
+    assertThat(jira.to("GET", "/rest/api/2/search").getLast().getUrl().queryParameter("maxResults")).isEqualTo("1");
+    api.expect(409, HttpMethod.PUT, path, "{\"version\":" + version + ",\"jql\":null}");
+
+    api.ok("/api/development/issues?connection=" + id + "&scope=mine&sort=filter");
+    assertThat(jira.to("GET", "/rest/api/2/search").getLast().getUrl().queryParameter("jql"))
+        .isEqualTo("(project = PAY OR reporter = currentUser()) ORDER BY priority DESC");
+    JsonNode reset = api.expect(200, HttpMethod.PUT, path, "{\"version\":" + saved.get("version") + ",\"jql\":null}");
+    assertThat(reset.get("settings").has("issueJql")).isFalse();
+    api.ok("/api/development/issues?connection=" + id);
+    assertThat(jira.to("GET", "/rest/api/2/search").getLast().getUrl().queryParameter("jql"))
+        .isEqualTo("assignee = currentUser() AND resolution = Unresolved ORDER BY updated DESC");
+    JsonNode githubConnection = connectGitHub("filter-github");
+    api.expect(422, HttpMethod.PUT, "/api/development/connections/" + githubConnection.get("id").asString()
+        + "/issue-filter", "{\"version\":" + githubConnection.get("version") + ",\"jql\":\"project = PAY\"}");
+  }
+
+  @Test
   void aStaleVersionConflictsAndTheAddressCanNotChange() {
     JsonNode made = connectJira("work-jira");
     String id = made.path("id").asString();
@@ -360,6 +392,29 @@ class TrackersApiIT {
     assertThat(scopes.get(0).path("folderDisplay").asString()).isEqualTo("~/code/api");
     assertThat(scopes.get(1).path("key").asString()).isEqualTo("acme/web");
     assertThat(scopes.get(1).path("folderDisplay").isNull()).isTrue();
+  }
+
+  @Test
+  void changingOrRemovingAdditionalFoldersOutsideGateRookInvalidatesTheWholeScope() throws Exception {
+    String id = connectGitHub("gh").get("id").asString();
+    String path = "/api/development/connections/" + id + "/scopes";
+    github.json("GET", "/api/v3/user/repos", 200, "[{\"full_name\":\"acme/api\"}]");
+    FileGrants grants = core.bean(FileGrants.class);
+    String first = grants.grant(Files.createDirectory(userHome.resolve("first")), FileGrants.Purpose.PROJECT_FOLDER);
+    String second = grants.grant(Files.createDirectory(userHome.resolve("second")), FileGrants.Purpose.PROJECT_FOLDER);
+    JsonNode saved = api.expect(200, HttpMethod.PUT, path, "{\"scope\":\"acme/api\",\"folders\":[{\"folderToken\":\""
+        + first + "\",\"baseBranch\":\"main\"},{\"folderToken\":\"" + second + "\",\"baseBranch\":\"master\"}]}");
+    assertThat(api.ok(path).get(0).get("folders")).isEqualTo(saved.get("folders"));
+    String known = saved.at("/folders/1/id").asString();
+    String choice = "\"folders\":[{\"id\":\"" + known + "\"}]";
+    api.expect(422, HttpMethod.PUT, path, "{\"scope\":\"acme/web\"," + choice + "}");
+    api.expect(422, HttpMethod.POST, path + "/branches", "{\"scope\":\"acme/web\",\"id\":\"" + known + "\"}");
+
+    core.jdbc().update("update development_scope set additional_folders = null where connection_id = ?", id);
+    assertThat(api.ok(path).get(0).get("folders")).isEmpty();
+    api.expect(409, HttpMethod.POST, path + "/branches", "{\"scope\":\"acme/api\",\"id\":\"" + known + "\"}");
+    api.expect(409, HttpMethod.PUT, path, "{\"scope\":\"acme/api\",\"version\":" + saved.get("version") + ","
+        + choice + "}");
   }
 
   @Test

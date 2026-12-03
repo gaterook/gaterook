@@ -346,6 +346,58 @@ describe('Tasks: issues', () => {
     expect(openTrackerLink).toHaveBeenCalledWith('tc_1', 'https://acme.atlassian.net/browse/PAY-302');
   });
 
+  it('groups issues by sprint, keeps active work first and shows the creation date', async () => {
+    const current = { id: '8', name: 'October delivery', state: 'active', startDate: null, endDate: null } as const;
+    const past = { ...current, id: '7', name: 'September delivery', state: 'closed' } as const;
+    const future = { ...current, id: '9', name: 'Next delivery', state: 'future' } as const;
+    const ordinary = { ...PAY, sprints: [past] };
+    api['issues'].mockResolvedValue(page([
+      ordinary, { ...DONE, sprints: [past] }, issue('ORD-500', 'Next', { sprints: [future] }),
+      { ...ORD, createdAt: '2026-10-01T17:15:00Z', sprints: [past, current] },
+    ]));
+    const { el, text, click } = await render();
+    const groups = Array.from(el.querySelectorAll('#tk-table tbody'));
+    expect(groups.map((group) => text('th[scope="rowgroup"]', group))).toEqual([
+      expect.stringContaining('October delivery Active sprint'),
+      expect.stringContaining('Next delivery Upcoming sprint'),
+      expect.stringContaining('September delivery Closed sprint'),
+      expect.stringContaining('Backlog'),
+    ]);
+    expect(groups.map((group) => text('th[scope="row"] .gw-mono', group)))
+      .toEqual(['ORD-482', 'ORD-500', 'PAY-302', 'PAY-311']);
+    expect(groups[0].querySelector('td time')?.getAttribute('datetime')).toBe('2026-10-01T17:15:00Z');
+    const toggle = groups[0].querySelector('button')!;
+    await click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(groups[0].querySelector('th[scope="row"]')).toBeNull();
+    await click(toggle);
+    expect(text('th[scope="row"] .gw-mono', groups[0])).toBe('ORD-482');
+  });
+
+  it('uses the saved Jira order only in the custom-filter list', async () => {
+    api['connections'].mockResolvedValue([{ ...JIRA, settings: { issueJql: 'project = ORD ORDER BY priority DESC' } }]);
+    const { el, scope, text } = await render();
+    expect(text('label:has(input[value="mine"])')).toBe('Custom filter');
+    expect(el.querySelector<HTMLSelectElement>('#tk-sort')?.value).toBe('filter');
+    expect(api['issues']).toHaveBeenLastCalledWith({ connection: JIRA.id, scope: 'mine', sort: 'filter' });
+    await scope('all');
+    expect(el.querySelector<HTMLSelectElement>('#tk-sort')?.value).toBe('updated');
+    expect(api['issues']).toHaveBeenLastCalledWith({ connection: JIRA.id, scope: 'all' });
+  });
+
+  it('starts a fresh sorted search and uses its order on subsequent pages', async () => {
+    api['issues'].mockResolvedValue(page([ORD], 'next'));
+    const { el, fixture, button } = await render();
+    const sort = el.querySelector<HTMLSelectElement>('#tk-sort')!;
+    sort.value = 'oldest';
+    sort.dispatchEvent(new Event('change'));
+    await settle(fixture);
+    expect(api['issues']).toHaveBeenLastCalledWith({ connection: 'tc_1', scope: 'mine', sort: 'oldest' });
+    button('Load more issues').click();
+    await settle(fixture);
+    expect(api['issues']).toHaveBeenLastCalledWith({ connection: 'tc_1', scope: 'mine', sort: 'oldest', cursor: 'next' });
+  });
+
   it('lists the agents at work, those that need you first, each with the step that moves it on', async () => {
     api['runs'].mockResolvedValue([
       run('ORD-477', { createdAt: '2026-10-22T12:25:00Z' }),
@@ -557,9 +609,9 @@ describe('Tasks: issues', () => {
     expect(q.placeholder).toBe('Search all issues');
     expect(q.getAttribute('aria-label')).toBe('Search all issues by key, summary or text');
     expect(text('#tk-issues-d')).toBe(
-      'Every issue on acme.atlassian.net, recently updated first. Search finds them by key, summary or text.',
+      'Every issue on acme.atlassian.net. Search finds them by key, summary or text.',
     );
-    expect(text('#tk-count')).toBe('Recently updated, 2 issues');
+    expect(text('#tk-count')).toBe('2 issues');
     // More to come: the total isn't known.
     expect(text('#tk-issues-t')).toBe('Issues');
     expect(rows().map((r) => text('th .gw-text-caption', r))).toEqual([
@@ -602,7 +654,7 @@ describe('Tasks: issues', () => {
     await scope('unassigned');
     expect(api['issues']).toHaveBeenLastCalledWith({ connection: 'tc_1', scope: 'unassigned' });
     expect(text('#tk-issues-d')).toBe(
-      'Issues assigned to nobody on acme.atlassian.net, recently updated first. Search finds them by key, summary or text.',
+      'Issues assigned to nobody on acme.atlassian.net. Search finds them by key, summary or text.',
     );
     expect(el.querySelector<HTMLInputElement>('#tk-q')!.placeholder).toBe('Search unassigned issues');
     expect(rows().map((r) => text('th .gw-text-caption', r))).toEqual(['Support · Task']);
@@ -716,6 +768,27 @@ describe('Tasks: New issue', () => {
     expect(api['createIssue']).toHaveBeenCalled();
     expect(dialog.open).toBe(false);
     expect(api['issues']).toHaveBeenCalledTimes(2);
+  });
+
+  it('carries the inline summary and selected tracker into creation and clears it after success', async () => {
+    api['connections'].mockResolvedValue([JIRA, GITHUB]);
+    const { el, fixture, button, type } = await render();
+    const tracker = el.querySelector<HTMLSelectElement>('#tk-conn')!;
+    tracker.value = 'tc_2';
+    tracker.dispatchEvent(new Event('change'));
+    await settle(fixture);
+    const selector = 'input[aria-label="New issue summary"]';
+    await type(selector, 'Improve invoice search');
+    button('New issue').click();
+    await settle(fixture);
+    expect(api['createIssue']).not.toHaveBeenCalled();
+    expect(el.querySelector<HTMLInputElement>('#tk-new-summary')!.value).toBe('Improve invoice search');
+    el.querySelector<HTMLButtonElement>('#tk-new-create')!.click();
+    await settle(fixture);
+    expect(api['createIssue']).toHaveBeenCalledWith(expect.objectContaining({
+      summary: 'Improve invoice search', connection: 'tc_2',
+    }));
+    expect(el.querySelector<HTMLInputElement>(selector)!.value).toBe('');
   });
 
   it('?dialog=new-issue opens it, on GitHub with &where=github, and clears the address', async () => {

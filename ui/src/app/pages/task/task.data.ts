@@ -62,22 +62,6 @@ export function effortLabel(effort: string | null): string {
   );
 }
 
-// shortcut: stand-in names until the core lists each account's models; the agent's default needs none.
-const MODELS: Readonly<Record<string, readonly string[]>> = {
-  'claude-code': ['opus', 'sonnet', 'haiku'],
-  codex: ['gpt-5-codex', 'gpt-5'],
-};
-
-/** The models a picker offers for `agent`: its default first, the one in use kept. */
-export function modelsOf(agent: string, current: string | null): readonly string[] {
-  const known = MODELS[agent] ?? [];
-  return ['', ...known, ...(current && !known.includes(current) ? [current] : [])];
-}
-
-export function modelLabel(model: string | null): string {
-  return model || 'Default';
-}
-
 /** "Opus · Max effort", "Default model". */
 export function modelLine(run: Pick<Run, 'model' | 'effort'>): string {
   const model = run.model || 'Default model';
@@ -345,6 +329,18 @@ export function handOffText(
   movedTo: string | null,
   fixes: string | null,
 ): string {
+  if (done.partial || (done.repositories?.length ?? 0) > 1) {
+    const pushed = done.repositories?.filter((repo) => repo.pushed).length ?? 0;
+    const prs = done.repositories?.filter((repo) => repo.pullRequestUrl).length ?? 0;
+    const message = listOf([
+      `Pushed ${pushed} ${pushed === 1 ? 'repository' : 'repositories'}`,
+      ...(prs ? [`linked ${prs} pull ${prs === 1 ? 'request' : 'requests'}`] : []),
+      ...(done.commented ? [`commented on ${key}`] : []),
+      ...(done.moved ? [`moved it to ${movedTo ?? done.moved}`] : []),
+      ...(done.loggedSeconds ? [`logged ${spent(done.loggedSeconds)} of work`] : []),
+    ]);
+    return done.partial ? `${message}. Review the remaining steps and retry the hand-off.` : `${message}.`;
+  }
   const number = done.pullRequestUrl ? /\/pull\/(\d+)\/?$/.exec(done.pullRequestUrl)?.[1] : null;
   const opened = number ? `opened pull request #${number}` : 'opened the pull request';
   return `${listOf([
@@ -401,14 +397,15 @@ export function stepsOf(
       review,
       handOff,
     ];
-  const prepare: Step = run.baseBranch
-    ? {
-        label: 'Prepare',
-        state: 'complete',
-        text: `Worktree from {branch} at ${ctx.clock(run.createdAt)}`,
-        branch: run.baseBranch,
-      }
-    : { label: 'Prepare', state: 'complete', text: `Worktree made at ${ctx.clock(run.createdAt)}` };
+  const count = run.repositories?.length ?? 1;
+  const base = count === 1 ? run.baseBranch : null;
+  const when = ctx.clock(run.createdAt);
+  const prepare: Step = {
+    label: 'Prepare',
+    state: 'complete',
+    text: base ? `Worktree from {branch} at ${when}` : `${count > 1 ? count + ' worktrees' : 'Worktree'} made at ${when}`,
+    ...(base ? { branch: base } : {}),
+  };
   const end = run.endedAt ?? run.updatedAt;
   switch (phaseOf(run)) {
     case 'work': {
@@ -749,9 +746,17 @@ export interface FileDiff extends ChangedFile {
 export function filesOf(diff: RunDiff | null): readonly FileDiff[] {
   if (!diff) return [];
   const patches = new Map<string, string>();
-  for (const part of diff.diff.split(/^(?=diff --git )/m)) {
-    const path = patchPath(part);
-    if (path !== null && !patches.has(path)) patches.set(path, part);
+  const ranges = diff.repositoryPatches?.length
+    ? diff.repositoryPatches
+    : [{ prefix: '', offset: 0, length: diff.diff.length }];
+  for (const { prefix, offset, length } of ranges) {
+    const section = diff.diff.slice(offset, offset + length);
+    for (const part of section.split(/^(?=diff --git )/m)) {
+      const path = patchPath(part);
+      if (path === null) continue;
+      const name = prefix ? prefix + '/' + path : path;
+      if (!patches.has(name)) patches.set(name, part);
+    }
   }
   return diff.files.map((f) => ({ ...f, patch: patches.get(f.path) ?? null }));
 }

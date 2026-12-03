@@ -188,10 +188,16 @@ export function httpsPage(raw: unknown): string | null {
 }
 
 /** The page comparing run `runId`'s changes, as the core names it and as {@link httpsPage} allows it. */
-export async function developmentCompareUrl(core: CoreEndpoint | null, runId: unknown): Promise<string> {
+export async function developmentCompareUrl(core: CoreEndpoint | null, runId: unknown,
+    folderId?: unknown, kind: unknown = 'compare'): Promise<string> {
   const run = developmentRunId(runId);
   if (!run) throw new Error('Unknown run');
-  const page = httpsPage((await ask<{ url?: unknown }>(core, `/internal/development-runs/${run}/compare-url`))?.url);
+  if (folderId !== undefined && (typeof folderId !== 'string' || !/^[a-f0-9]{64}$/.test(folderId))) {
+    throw new Error('Unknown project folder');
+  }
+  if (kind !== 'compare' && kind !== 'pull-request') throw new Error('Unknown run page');
+  const query = folderId === undefined ? '' : `?folderId=${folderId}`;
+  const page = httpsPage((await ask<{ url?: unknown }>(core, `/internal/development-runs/${run}/${kind}-url${query}`))?.url);
   if (!page) throw new Error('GateRook opens only an https page to compare a run’s changes.');
   return page;
 }

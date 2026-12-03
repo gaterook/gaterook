@@ -263,13 +263,14 @@ export class GwNewIssue {
   );
 
   /** Opens New issue; `where` (`github` or `jira`) picks the first connection of that kind. */
-  open(opener: HTMLElement | null = null, where: string | null = null): void {
+  open(opener: HTMLElement | null = null, where: string | null = null, summary = ''): void {
     const trackers = this.trackers();
     const first =
-      trackers.find((t) => (where === 'github' ? t.github : where === 'jira' ? !t.github : true)) ??
+      trackers.find((t) => t.c.id === where) ??
+      trackers.find((t) => where === t.c.kind) ??
       trackers[0];
     if (!first) return;
-    this.summary.set('');
+    this.summary.set(summary);
     this.markdown.set('');
     this.another.set(false);
     this.error.set(null);
@@ -532,7 +533,7 @@ export class GwNewIssue {
       this.toasts.show({
         tone: 'success',
         title: `${made.ref.key} created ${where.github ? 'on GitHub' : 'in Jira'}`,
-        body: `${another ? 'The form is ready for the next one.' : "It's at the top of your issues."}${masked}`,
+        body: `${another ? 'The form is ready for the next one.' : 'Your issue list will refresh.'}${masked}`,
       });
       if (made.warnings.length)
         this.toasts.show({

@@ -176,6 +176,9 @@ public final class RunRows {
     f.put("baseBranch", r.getBaseBranch());
     f.put("baseSha", r.getBaseSha());
     f.put("worktree", r.getWorktree());
+    if (r.getRepositories() != null) {
+      f.put("repositories", r.getRepositories());
+    }
     f.put("sessionId", r.getSessionId());
     f.put("endpoints", r.getEndpoints());
     f.put("tokenIds", r.getTokenIds());

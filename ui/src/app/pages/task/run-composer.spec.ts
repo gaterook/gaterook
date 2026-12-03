@@ -34,6 +34,7 @@ let desktop: Record<string, unknown>;
 
 beforeEach(() => {
   api = {
+    accountModels: vi.fn().mockResolvedValue({ models: [{ id: 'account-model', label: 'My model' }], message: null }),
     sendMessage: vi.fn().mockResolvedValue({ run: run(), masked: 0, warnings: [] }),
     answer: vi.fn().mockResolvedValue(run()),
     configureRun: vi.fn().mockResolvedValue(run()),
@@ -199,6 +200,9 @@ describe('Message box', () => {
       );
       await click(el.querySelector(`#${menu} [data-value="${value}"]`));
     };
+    await pick('tk-reply-model', 'account-model');
+    expect(api['configureRun']).toHaveBeenLastCalledWith('run_1', { model: 'account-model' });
+    expect(el.querySelector('[aria-controls="tk-reply-model"] [data-gw-menu-value]')!.textContent).toBe('My model');
     await pick('tk-reply-effort', 'max');
     expect(api['configureRun']).toHaveBeenLastCalledWith('run_1', { effort: 'max' });
     api['configureRun'].mockRejectedValueOnce(

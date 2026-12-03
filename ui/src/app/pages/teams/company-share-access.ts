@@ -10,7 +10,7 @@ import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../../kit/menu';
 import { valueAt } from './org-policy';
 import { audienceRoster } from './share-audience';
-import { ShareAudienceSelect } from './share-audience-select';
+import { GwSearchSelect } from '../../kit/search-select';
 
 type Role = ShareParticipant['role'];
 
@@ -45,7 +45,7 @@ interface AccessRow {
 @Component({
   selector: 'gw-company-share-access',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [RouterLink, GwIcon, GwMenu, GwMenuTrigger, ShareAudienceSelect],
+  imports: [RouterLink, GwIcon, GwMenu, GwMenuTrigger, GwSearchSelect],
   templateUrl: './company-share-access.html',
   styles: [':host { display: contents; }'],
 })

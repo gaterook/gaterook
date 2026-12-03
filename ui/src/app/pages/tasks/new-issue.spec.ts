@@ -65,6 +65,8 @@ const scope = (key: string, name: string): TrackerScope =>
   ({
     key,
     name,
+    folder: null,
+    folders: [],
     baseBranch: null,
     defaultAgent: null,
     defaultAccountId: null,
@@ -416,7 +418,7 @@ describe('New issue: GitHub', () => {
     expect(toasts.at(-2)).toMatchObject({
       tone: 'success',
       title: 'acme/web#419 created on GitHub',
-      body: "It's at the top of your issues.",
+      body: 'Your issue list will refresh.',
     });
     expect(lastToast()).toMatchObject({
       tone: 'warning',

@@ -1,5 +1,7 @@
 package com.gaterook.core.development.internal.tracker.jira;
 
+import static com.gaterook.core.development.internal.tracker.TrackerConnections.ISSUE_JQL;
+
 import com.gaterook.core.development.Capabilities;
 import com.gaterook.core.development.ConnectForm;
 import com.gaterook.core.development.CreateMeta;
@@ -10,6 +12,7 @@ import com.gaterook.core.development.Issue;
 import com.gaterook.core.development.IssueContext;
 import com.gaterook.core.development.IssuePage;
 import com.gaterook.core.development.IssueRef;
+import com.gaterook.core.development.IssueSort;
 import com.gaterook.core.development.RunSettings;
 import com.gaterook.core.development.TrackerScope;
 import com.gaterook.core.development.internal.tracker.IssueTracker;
@@ -70,8 +73,10 @@ public class JiraTracker implements IssueTracker {
   private static final int MAX_TEXT = 32_000;
   private static final int MAX_DESCRIPTION_SHOWN = 20_000;
   private static final int MAX_TYPES_WITH_FIELDS = 10;
-  private static final String LIST_FIELDS = "summary,status,priority,assignee,updated,project,issuetype";
+  private static final String LIST_FIELDS = "summary,status,priority,assignee,updated,created,project,issuetype";
   private static final Set<String> STATUS_CATEGORIES = Set.of("new", "indeterminate", "done");
+  private static final Set<String> SPRINT_STATES = Set.of("active", "future", "closed");
+  private static final Pattern LEGACY_SPRINT_SEPARATOR = Pattern.compile(",(?=[a-zA-Z][a-zA-Z0-9]*=)");
   private static final Pattern DIGITS = Pattern.compile("[0-9]{1,18}");
   private static final Pattern CUSTOM_FIELD = Pattern.compile("customfield_[0-9]{1,9}");
   private static final Pattern USER_ID = Pattern.compile("[A-Za-z0-9:@._-]{1,128}");
@@ -179,71 +184,167 @@ public class JiraTracker implements IssueTracker {
   // ── Issues ──────────────────────────────────────────────────────────────────────────────────────────────────
 
   @Override
-  public IssuePage myIssues(Link link, String cursor) {
-    return page(link, "mine", Jql.mine(), cursor);
+  public IssuePage myIssues(Link link, String cursor, IssueSort sort) {
+    String jql = link.settings().get(ISSUE_JQL);
+    return jql == null ? page(link, "mine", new Jql.Filter(Jql.MINE, ""), cursor, sort)
+        : page(link, "custom:" + jql, Jql.Filter.custom(jql), cursor, sort);
   }
 
   @Override
-  public IssuePage search(Link link, String text, String cursor) {
-    return page(link, "all:" + (text == null ? "" : text), Jql.search(text), cursor);
+  public IssuePage search(Link link, String text, String cursor, IssueSort sort) {
+    return page(link, "all:" + (text == null ? "" : text), new Jql.Filter(Jql.matching(text), ""), cursor, sort);
   }
 
   @Override
-  public IssuePage unassigned(Link link, String text, String cursor) {
-    return page(link, "unassigned:" + (text == null ? "" : text), Jql.unassigned(text), cursor);
+  public IssuePage unassigned(Link link, String text, String cursor, IssueSort sort) {
+    return page(link, "unassigned:" + (text == null ? "" : text), new Jql.Filter(Jql.and(Jql.UNASSIGNED, Jql.matching(text)), ""), cursor,
+        sort);
   }
 
-  private IssuePage page(Link link, String request, String jql, String cursor) {
-    boolean cloud = CLOUD.equals(link.deployment());
-    String start = "";
-    if (cursor != null && !cursor.isBlank()) {
-      JsonNode at = cursors.open("jira-search", link.connectionId(), request, cursor);
-      if (cloud) {
-        String token = at.path("t").asString("");
-        if (token.isEmpty() || token.length() > 2048 || token.chars().anyMatch(c -> c < 0x20 || c > 0x7e)) {
-          throw new TrackerException(Kind.INVALID, "That page link is not valid any more. Start the list again.");
-        }
-        start = "&nextPageToken=" + enc(token);
-      } else {
-        long from = at.path("s").asLong(-1);
-        if (from < 0 || from > 100_000) {
-          throw new TrackerException(Kind.INVALID, "That page link is not valid any more. Start the list again.");
-        }
-        start = "&startAt=" + from;
-      }
+  private enum Phase { ALL, ACTIVE, REMAINING }
+
+  /** Fetch active sprint work before other issues, even when the active work would otherwise be many pages away. */
+  private IssuePage page(Link link, String request, Jql.Filter filter, String cursor, IssueSort sort) {
+    String binding = sort.cursorKey(request);
+    JsonNode at = cursor == null || cursor.isBlank() ? null : cursors.open("jira-search", link.connectionId(),
+        binding, cursor);
+    Phase phase = at == null ? Phase.ALL : switch (at.path("phase").asString("all")) {
+      case "all" -> Phase.ALL;
+      case "active" -> Phase.ACTIVE;
+      case "remaining" -> Phase.REMAINING;
+      default -> throw invalidPage();
+    };
+    String start = at == null ? "" : pageStart(at, phase, CLOUD.equals(link.deployment()));
+    // A cursor from a previous version has only its page offset. Preserve its original, undivided search.
+    String field = at == null || !at.has("phase") ? sprintField(link).orElse(null) : at.path("field").asString(null);
+    if ((field == null && phase != Phase.ALL) || (field != null && !CUSTOM_FIELD.matcher(field).matches())) {
+      throw invalidPage();
     }
-    String path = (cloud ? "/rest/api/2/search/jql" : "/rest/api/2/search") + "?jql=" + enc(jql) + "&fields="
-        + LIST_FIELDS + "&maxResults=" + PAGE + start;
-    JsonNode body = http.tree(http.require(send(link, "GET", path, null, null, true), "search issues"));
+    if (at == null && field != null) {
+      phase = Phase.ACTIVE;
+    }
+
+    Reply reply = search(link, filter, sort, field, phase, start, PAGE);
+    if (reply.status() == 400 && at == null && phase == Phase.ACTIVE) {
+      // Some Jira installations expose the field but do not offer the openSprints() JQL function.
+      phase = Phase.ALL;
+      reply = search(link, filter, sort, field, phase, "", PAGE);
+    }
+    IssuePage result = readPage(link, reply, binding, field, phase);
+    if (phase != Phase.ACTIVE || result.next() != null) {
+      return result;
+    }
+    int space = PAGE - result.items().size();
+    if (space <= 0) {
+      ObjectNode next = position(Phase.REMAINING, field);
+      return new IssuePage(result.items(), cursors.seal("jira-search", link.connectionId(), binding, next));
+    }
+    Reply remaining = search(link, filter, sort, field, Phase.REMAINING, "", space);
+    IssuePage rest = readPage(link, remaining, binding, field, Phase.REMAINING);
+    List<Issue> items = new ArrayList<>(result.items());
+    Set<String> seen = new LinkedHashSet<>();
+    items.forEach(i -> seen.add(i.key()));
+    rest.items().stream().filter(i -> seen.add(i.key())).forEach(items::add);
+    return new IssuePage(items, rest.next());
+  }
+
+  private static String pageStart(JsonNode at, Phase phase, boolean cloud) {
+    if (phase == Phase.REMAINING && !at.has("t") && !at.has("s")) {
+      return "";
+    }
+    if (cloud) {
+      String token = at.path("t").asString("");
+      if (token.isEmpty() || token.length() > 2048 || token.chars().anyMatch(c -> c < 0x20 || c > 0x7e)) {
+        throw invalidPage();
+      }
+      return "&nextPageToken=" + enc(token);
+    }
+    long from = at.path("s").asLong(-1);
+    if (from < 0 || from > 100_000) {
+      throw invalidPage();
+    }
+    return "&startAt=" + from;
+  }
+
+  private static TrackerException invalidPage() {
+    return new TrackerException(Kind.INVALID, "That page link is not valid any more. Start the list again.");
+  }
+
+  private Reply search(Link link, Jql.Filter query, IssueSort sort, String field, Phase phase, String start, int size) {
+    String filter = query.predicate();
+    if (phase != Phase.ALL) {
+      // The site's field id also works on sites where several fields are named Sprint.
+      String sprint = "cf[" + field.substring("customfield_".length()) + "]";
+      String condition = phase == Phase.ACTIVE ? sprint + " IN openSprints()"
+          : "(" + sprint + " NOT IN openSprints() OR " + sprint + " is EMPTY)";
+      filter = Jql.and(filter, condition);
+    } else if (filter.isEmpty() && CLOUD.equals(link.deployment())) {
+      // Cloud's enhanced search requires a bounded JQL query even for All issues with no search text.
+      filter = "created <= now()";
+    }
+    String ordered = sort == IssueSort.FILTER && !query.order().isEmpty()
+        ? (filter + " " + query.order()).strip() : Jql.ordered(filter, sort);
+    String path = searchPath(link) + "?jql=" + enc(ordered) + "&fields=" + listFields(field) + "&maxResults=" + size + start;
+    return send(link, "GET", path, null, null, true);
+  }
+
+  private static String searchPath(Link link) {
+    return CLOUD.equals(link.deployment()) ? "/rest/api/2/search/jql" : "/rest/api/2/search";
+  }
+
+  @Override
+  public void validateIssueFilter(Link link, String filter) {
+    if (filter != null) {
+      Reply reply = send(link, "GET", searchPath(link) + "?jql=" + enc(filter) + "&fields=key&maxResults=1",
+          null, null, true);
+      http.require(reply, "validate the JQL filter");
+    }
+  }
+
+  private ObjectNode position(Phase phase, String field) {
+    ObjectNode at = json.createObjectNode().put("phase", phase.name().toLowerCase(Locale.ROOT));
+    if (field != null) {
+      at.put("field", field);
+    }
+    return at;
+  }
+
+  private IssuePage readPage(Link link, Reply reply, String binding, String field, Phase phase) {
+    JsonNode body = http.tree(http.require(reply, "search issues"));
     List<Issue> items = new ArrayList<>();
     for (JsonNode node : body.path("issues")) {
-      issue(link, node, false).ifPresent(items::add);
+      issue(link, node, false, field).ifPresent(items::add);
     }
-    String next = null;
-    if (cloud) {
+    ObjectNode at = null;
+    if (CLOUD.equals(link.deployment())) {
       String token = body.path("nextPageToken").asString("");
       if (!token.isEmpty() && !body.path("isLast").asBoolean(false)) {
-        next = cursors.seal("jira-search", link.connectionId(), request, json.createObjectNode().put("t", token));
+        at = position(phase, field).put("t", token);
       }
     } else {
       long from = body.path("startAt").asLong(0) + body.path("issues").size();
-      if (from < body.path("total").asLong(0) && !items.isEmpty()) {
-        next = cursors.seal("jira-search", link.connectionId(), request, json.createObjectNode().put("s", from));
+      if (from < body.path("total").asLong(0) && !body.path("issues").isEmpty()) {
+        at = position(phase, field).put("s", from);
       }
     }
-    return new IssuePage(items, next);
+    return new IssuePage(items, at == null ? null : cursors.seal("jira-search", link.connectionId(), binding, at));
   }
 
   @Override
   public Issue get(Link link, String key) {
     String checked = key(key);
-    Reply reply = http.require(send(link, "GET", "/rest/api/2/issue/" + checked + "?fields=" + LIST_FIELDS
+    String sprintField = sprintField(link).orElse(null);
+    Reply reply = http.require(send(link, "GET", "/rest/api/2/issue/" + checked + "?fields=" + listFields(sprintField)
         + ",description", null, null, true), "read the issue");
-    return issue(link, http.tree(reply), true).orElseThrow(() -> new TrackerException(Kind.INVALID,
+    return issue(link, http.tree(reply), true, sprintField).orElseThrow(() -> new TrackerException(Kind.INVALID,
         "Jira answered with an issue GateRook can't read."));
   }
 
-  private Optional<Issue> issue(Link link, JsonNode node, boolean withDescription) {
+  private static String listFields(String sprintField) {
+    return sprintField == null ? LIST_FIELDS : LIST_FIELDS + "," + sprintField;
+  }
+
+  private Optional<Issue> issue(Link link, JsonNode node, boolean withDescription, String sprintField) {
     String key = node.path("key").asString("");
     if (!Jql.KEY.matcher(key).matches()) {
       return Optional.empty();
@@ -260,7 +361,53 @@ public class JiraTracker implements IssueTracker {
         nullIfEmpty(f.path("assignee").path("displayName").asString("")), link.baseUrl() + "/browse/" + key,
         time(f.path("updated").asString("")), description, project, projectName,
         nullIfEmpty(cut(f.path("issuetype").path("name").asString(""), 64)),
-        STATUS_CATEGORIES.contains(category) ? category : null));
+        STATUS_CATEGORIES.contains(category) ? category : null, time(f.path("created").asString("")),
+        sprintField == null ? List.of() : memberships(f.path(sprintField))));
+  }
+
+  private static List<Issue.Sprint> memberships(JsonNode sprints) {
+    Map<String, Issue.Sprint> byId = new LinkedHashMap<>();
+    if (sprints.isArray()) {
+      for (JsonNode s : sprints) {
+        Issue.Sprint sprint = s.isString() ? legacySprint(s.asString()) : sprint(
+            s.path("id").asString(""), s.path("name").asString(""), s.path("state").asString(""),
+            s.path("startDate").asString(""), s.path("endDate").asString(""));
+        if (sprint != null) {
+          byId.putIfAbsent(sprint.id(), sprint);
+        }
+      }
+    }
+    return List.copyOf(byId.values());
+  }
+
+  /** Older Data Center instances return a GreenHopper Sprint.toString() in the custom field. */
+  private static Issue.Sprint legacySprint(String value) {
+    if (value.length() > MAX_TEXT || !value.startsWith("com.atlassian.greenhopper.service.sprint.Sprint@")
+        || !value.endsWith("]")) {
+      return null;
+    }
+    int open = value.indexOf('[');
+    if (open < 0) {
+      return null;
+    }
+    Map<String, String> parts = new LinkedHashMap<>();
+    for (String part : LEGACY_SPRINT_SEPARATOR.split(value.substring(open + 1, value.length() - 1))) {
+      int equals = part.indexOf('=');
+      if (equals > 0) {
+        parts.putIfAbsent(part.substring(0, equals), part.substring(equals + 1));
+      }
+    }
+    return sprint(parts.getOrDefault("id", ""), parts.getOrDefault("name", ""), parts.getOrDefault("state", ""),
+        parts.getOrDefault("startDate", ""), parts.getOrDefault("endDate", ""));
+  }
+
+  private static Issue.Sprint sprint(String id, String name, String state, String start, String end) {
+    String normalizedState = state.toLowerCase(Locale.ROOT);
+    String label = singleLine(cut(name, 128));
+    if (!DIGITS.matcher(id).matches() || label.isEmpty() || !SPRINT_STATES.contains(normalizedState)) {
+      return null;
+    }
+    return new Issue.Sprint(id, label, normalizedState, time(start), time(end));
   }
 
   // ── Projects, create meta ───────────────────────────────────────────────────────────────────────────────────

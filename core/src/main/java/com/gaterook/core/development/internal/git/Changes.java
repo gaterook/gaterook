@@ -114,6 +114,14 @@ public final class Changes {
    */
   public String handOff(Path worktree, String branch, String tree, String parent, String reviewedHead,
       Path messageFile) throws GitException, Stale {
+    String commit = commit(worktree, branch, tree, parent, reviewedHead, messageFile);
+    push(worktree, branch, commit);
+    return commit;
+  }
+
+  /** Makes the reviewed commit locally so the caller can record it before any network write. */
+  public String commit(Path worktree, String branch, String tree, String parent, String reviewedHead,
+      Path messageFile) throws GitException, Stale {
     if (!Worktrees.validBranch(branch)) {
       throw new GitException("The branch " + branch + " is not a branch name git takes.");
     }
@@ -145,13 +153,26 @@ public final class Changes {
     if (!reset.ok()) {
       throw new GitException("git could not update the worktree's index: " + reset.problem());
     }
+    return commit;
+  }
+
+  /** Pushes only the recorded SHA. Repeating this after an interrupted push leaves the same remote commit. */
+  public void push(Path worktree, String branch, String commit) throws GitException, Stale {
+    if (!Worktrees.validBranch(branch) || !SHA.matcher(commit).matches()
+        || !sha(worktree, "refs/heads/" + branch).equals(commit)) {
+      throw new Stale();
+    }
     List<String> push = new ArrayList<>(ownHooks(worktree));
-    push.addAll(List.of("push", "-u", "origin", branch));
+    push.addAll(List.of("push", "origin", commit + ":refs/heads/" + branch));
     GitRunner.Result pushed = git.run(worktree, HOOK_TIMEOUT, push.toArray(String[]::new));
     if (!pushed.ok()) {
       throw new GitException("git could not push " + branch + ": " + pushed.problem());
     }
-    return commit;
+    // A SHA source has no local branch for git push -u to configure.
+    GitRunner.Result upstream = git.run(worktree, "branch", "--set-upstream-to=origin/" + branch, "--", branch);
+    if (!upstream.ok()) {
+      throw new GitException("The commit was pushed but git could not set the branch's upstream: " + upstream.problem());
+    }
   }
 
   /** Whether {@code commit} already has {@code tree}: a hand-off would add nothing to it. */

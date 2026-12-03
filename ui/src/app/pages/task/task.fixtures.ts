@@ -169,6 +169,8 @@ export const preview = (more: Partial<RunPreview> = {}): RunPreview => ({
   scope: 'PAY',
   folder: '/Users/alex/code/payments-api',
   folderDisplay: '~/code/payments-api',
+  folders: [{ id: 'pf_api', folder: '/Users/alex/code/payments-api', folderDisplay: '~/code/payments-api', baseBranch: 'main' }],
+  folderId: 'pf_api',
   folderSource: 'scope',
   baseBranch: 'main',
   branch: 'gaterook/pay-311',

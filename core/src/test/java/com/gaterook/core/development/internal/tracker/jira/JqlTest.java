@@ -2,6 +2,7 @@ package com.gaterook.core.development.internal.tracker.jira;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.gaterook.core.development.IssueSort;
 import org.junit.jupiter.api.Test;
 
 /** What a person types becomes the inside of one quoted JQL string and nothing else. */
@@ -44,11 +45,12 @@ class JqlTest {
 
   @Test
   void searchesAreBuiltFromTheEscapedTextAndMatchAKeyToo() {
-    assertThat(Jql.search("checkout")).isEqualTo("text ~ \"checkout\" ORDER BY updated DESC");
-    assertThat(Jql.search("pay-311")).isEqualTo("(key = \"PAY-311\" OR text ~ \"pay\\\\-311\") ORDER BY updated DESC");
-    assertThat(Jql.search("  ")).isEqualTo("ORDER BY updated DESC");
-    assertThat(Jql.search(null)).isEqualTo("ORDER BY updated DESC");
-    assertThat(Jql.mine()).startsWith("assignee = currentUser()").contains("resolution = Unresolved");
+    assertThat(Jql.ordered(Jql.matching("checkout"), IssueSort.UPDATED))
+        .isEqualTo("text ~ \"checkout\" ORDER BY updated DESC");
+    assertThat(Jql.matching("pay-311")).isEqualTo("(key = \"PAY-311\" OR text ~ \"pay\\\\-311\")");
+    assertThat(Jql.ordered(Jql.matching("  "), IssueSort.NEWEST)).isEqualTo("ORDER BY created DESC");
+    assertThat(Jql.ordered(Jql.matching(null), IssueSort.OLDEST)).isEqualTo("ORDER BY created ASC");
+    assertThat(Jql.MINE).startsWith("assignee = currentUser()").contains("resolution = Unresolved");
   }
 
   @Test

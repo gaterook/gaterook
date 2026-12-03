@@ -211,7 +211,7 @@ export interface GwDesktop {
    */
   openWorktree?(runId: string, app: string): Promise<void>;
   /** Opens the page comparing run `runId`'s changes in the browser; main asks the core for its address. */
-  openCompareUrl?(runId: string): Promise<void>;
+  openCompareUrl?(runId: string, folderId?: string, kind?: 'compare' | 'pull-request'): Promise<void>;
   /**
    * Opens a link of a tracker connection's site in the browser: an issue on Jira Cloud or Data Center, GitHub or GitHub
    * Enterprise Server. Main opens it only at the origin the core keeps for that connection.
@@ -528,11 +528,12 @@ export class DesktopBridge {
     }
   }
 
-  async openCompareUrl(runId: string): Promise<void> {
+  async openCompareUrl(runId: string, folderId?: string, kind?: 'compare' | 'pull-request'): Promise<void> {
     if (!this.desktop?.openCompareUrl)
       throw new Error('Compare a run’s changes from the GateRook desktop app.');
     try {
-      await this.desktop.openCompareUrl(runId);
+      if (folderId === undefined) await this.desktop.openCompareUrl(runId);
+      else await this.desktop.openCompareUrl(runId, folderId, kind ?? 'compare');
     } catch (e) {
       throw new Error(desktopErrorText(e, 'GateRook could not open the comparison. Try again.'));
     }

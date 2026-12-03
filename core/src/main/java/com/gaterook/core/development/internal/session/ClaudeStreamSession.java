@@ -11,6 +11,7 @@ import com.gaterook.core.development.internal.session.SessionSink.Question;
 import com.gaterook.core.development.internal.session.SessionSink.TurnEnd;
 import java.io.BufferedReader;
 import java.io.IOException;
+import java.nio.file.Path;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.io.Reader;
@@ -253,7 +254,11 @@ public final class ClaudeStreamSession implements AgentSession {
     }
     String spelled;
     try {
-      spelled = ClaudeLaunch.otherSpelling(spec.worktree());
+      spelled = null;
+      for (Path root : spec.projectRoots()) {
+        spelled = ClaudeLaunch.otherSpelling(root);
+        if (spelled != null) break;
+      }
     } catch (IOException e) {
       throw new SessionException("GateRook can't check the worktree's .claude folder: " + e.getMessage(), e);
     }
@@ -263,7 +268,7 @@ public final class ClaudeStreamSession implements AgentSession {
           + "rename it .claude, then continue the run.");
     }
     Spec launch = new Spec(spec.runId(), spec.agent(), spec.program(), spec.worktree(), spec.runDir(),
-        spec.accountEnv(), settings, spec.endpoints(), spec.readOnly(), spoken ? sessionId : null);
+        spec.accountEnv(), settings, spec.endpoints(), spec.readOnly(), spoken ? sessionId : null, spec.worktrees());
     List<String> args;
     try {
       args = ClaudeLaunch.prepare(launch, sessionId, sandbox);
@@ -272,7 +277,7 @@ public final class ClaudeStreamSession implements AgentSession {
     }
     PipedProcess process;
     try {
-      process = launcher.startPiped(spec.program(), args, spec.worktree(), spec.accountEnv());
+      process = launcher.startPiped(spec.program(), args, spec.worktree(), spec.launchEnvironment());
     } catch (IOException e) {
       throw new SessionException("Claude Code could not start: " + e.getMessage(), e);
     }

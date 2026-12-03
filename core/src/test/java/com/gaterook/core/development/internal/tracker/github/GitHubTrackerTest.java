@@ -9,6 +9,7 @@ import com.gaterook.core.development.HandOffMove;
 import com.gaterook.core.development.Issue;
 import com.gaterook.core.development.IssueContext;
 import com.gaterook.core.development.IssuePage;
+import com.gaterook.core.development.IssueSort;
 import com.gaterook.core.development.RunSettings;
 import com.gaterook.core.development.TrackerHarness;
 import com.gaterook.core.development.TrackerServer;
@@ -61,7 +62,8 @@ class GitHubTrackerTest {
 
   private static String issue(String api, int n) {
     return "{\"number\":" + n + ",\"title\":\"t" + n + "\",\"state\":\"open\",\"html_url\":\"https://x.test/" + n
-        + "\",\"repository_url\":\"" + api + "/repos/acme/api\",\"updated_at\":\"2026-12-02T09:15:30Z\"}";
+        + "\",\"repository_url\":\"" + api + "/repos/acme/api\",\"created_at\":\"2026-10-02T09:15:30Z\","
+        + "\"updated_at\":\"2026-12-02T09:15:30Z\"}";
   }
 
   // ── Web origin ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -90,6 +92,26 @@ class GitHubTrackerTest {
   }
 
   @Test
+  void creationOrderIsSentToBothListingsAndIsBoundToTheCursor() {
+    server.on("GET", "/api/v3/issues", r -> new MockResponse.Builder().code(200)
+        .addHeader("Link", "<" + api() + "/issues?page=2>; rel=\"next\"").body("[]").build());
+    server.json("GET", "/api/v3/search/issues", 200, "{\"items\":[]}");
+
+    IssuePage oldest = github.myIssues(link(Map.of()), null, IssueSort.OLDEST);
+    var list = server.to("GET", "/api/v3/issues").getFirst().getUrl();
+    assertThat(list.queryParameter("sort")).isEqualTo("created");
+    assertThat(list.queryParameter("direction")).isEqualTo("asc");
+    assertThatThrownBy(() -> github.myIssues(link(Map.of()), oldest.next(), IssueSort.NEWEST))
+        .isInstanceOf(TrackerException.class);
+    assertThat(server.to("GET", "/api/v3/issues")).hasSize(1);
+
+    github.search(link(Map.of()), "orders", null, IssueSort.NEWEST);
+    var search = server.to("GET", "/api/v3/search/issues").getFirst().getUrl();
+    assertThat(search.queryParameter("sort")).isEqualTo("created");
+    assertThat(search.queryParameter("order")).isEqualTo("desc");
+  }
+
+  @Test
   void anIssueNamesItsRepositoryAsItsProjectHasNoTypeAndOpenIsNewWhileClosedIsDone() {
     server.on("GET", "/api/v3/issues", r -> TrackerServer.json(200, "[" + issue(api(), 1) + ","
         + issue(api(), 2).replace("\"state\":\"open\"", "\"state\":\"closed\"") + "]"));
@@ -99,6 +121,8 @@ class GitHubTrackerTest {
     assertThat(items.get(0)).extracting(Issue::projectKey, Issue::projectName, Issue::type, Issue::statusCategory)
         .containsExactly("acme/api", "acme/api", null, "new");
     assertThat(items.get(1).statusCategory()).isEqualTo("done");
+    assertThat(items.getFirst().createdAt()).isEqualTo(Instant.parse("2026-10-02T09:15:30Z"));
+    assertThat(items.getFirst().sprints()).isEmpty();
   }
 
   @Test
@@ -294,6 +318,12 @@ class GitHubTrackerTest {
         "Closes #12", true);
 
     assertThat(url).isEqualTo(web + "/acme/api/pull/7");
+    server.json("POST", "/api/v3/repos/Acme/Portal/pulls", 201, "{\"html_url\":\"" + web + "/acme/portal/pull/21\"}");
+    assertThat(github.openPullRequest(link(Map.of()), "Acme/Portal", "topic", "main", "Update portal", "", false))
+        .isEqualTo(web + "/acme/portal/pull/21");
+    server.json("POST", "/api/v3/repos/acme/shell/pulls", 201, "{\"html_url\":\"" + web + "/ACME/SHELL/pull/21/../edit\"}");
+    assertThatThrownBy(() -> github.openPullRequest(link(Map.of()), "acme/shell", "topic", "main", "Update", "", false))
+        .isInstanceOf(TrackerException.class);
     JsonNode sent = TrackerHarness.JSON.readTree(server.to("POST", "/api/v3/repos/acme/api/pulls").getFirst()
         .getBody().utf8());
     assertThat(sent.path("head").asString()).isEqualTo("gaterook/api-12");

@@ -230,7 +230,7 @@ class RunsApiIT {
         if [ -e "$here/gh-fails" ]; then
           echo "To get started with GitHub CLI, please run:  gh auth login" >&2; exit 4
         fi
-        echo "https://github.com/acme/shop/pull/42"
+        for a in "$@"; do case "$a" in --repo=*) echo "https://${a#--repo=}/pull/42";; esac; done
         """);
     Files.setPosixFilePermissions(program, PosixFilePermissions.fromString("rwx------"));
     return program;
@@ -374,6 +374,108 @@ class RunsApiIT {
     api.expect(422, HttpMethod.POST, "/api/development/runs/preview", "{\"connection\":\"" + connection
         + "\",\"key\":\"PAY-311\",\"agent\":\"claude-code\",\"accountId\":\"aa_nobody\"}");
     assertThat(api.sendUnsigned(HttpMethod.POST, "/api/development/runs/preview", "{}").status()).isEqualTo(401);
+  }
+
+  @Test
+  void aRunUsesTheSelectedRepositoryAndRemovedFoldersInvalidateOutstandingPreviews() throws Exception {
+    String scopes = "/api/development/connections/" + connection + "/scopes";
+    JsonNode previous = pay(scopes);
+    String primary = previous.at("/folders/0/id").asString();
+    String keep = "{\"id\":\"" + primary + "\",\"baseBranch\":\"main\"}";
+    Path frontend = TestRepos.init(userHome.resolve("code/web"));
+    TestRepos.git(frontend, "branch", "-m", "main", "master");
+    FileGrants grants = core.bean(FileGrants.class);
+    String token = grants.grant(frontend, FileGrants.Purpose.PROJECT_FOLDER);
+    String branchLookup = "{\"scope\":\"PAY\",\"folderToken\":\"" + token + "\"}";
+    String branches = scopes + "/branches";
+    assertThat(api.sendUnsigned(HttpMethod.POST, branches, branchLookup).status()).isEqualTo(401);
+    api.expect(422, HttpMethod.POST, branches, "{\"scope\":\"PAY\",\"folderToken\":\""
+        + grants.grant(frontend, FileGrants.Purpose.AGENT_FOLDER) + "\"}");
+    assertThat(api.expect(200, HttpMethod.POST, branches, branchLookup).get("defaultBranch").asString())
+        .isEqualTo("master");
+    String add = "{\"scope\":\"PAY\",\"folders\":[" + keep + ",{\"folderToken\":\"" + token
+        + "\",\"baseBranch\":\"master\"}],\"version\":" + previous.get("version") + "}";
+    JsonNode saved = api.expect(200, HttpMethod.PUT, scopes, add);
+    try {
+      assertThat(saved.at("/folders/1/folderDisplay").asString()).isEqualTo("~/code/web");
+      assertThat(saved.get("folder").asString()).isEqualTo(repo.toString());
+      JsonNode all = preview();
+      assertThat(all.get("folderId").isNull()).isTrue();
+      assertThat(all.get("folders")).hasSize(2);
+      JsonNode teamRun = api.expect(201, HttpMethod.POST, "/api/development/runs", "{\"previewId\":"
+          + all.get("previewId") + ",\"message\":\"write 1-shop/server.txt changed\\nwrite 2-web/client.txt changed\"}")
+          .get("run");
+      String teamId = teamRun.get("id").asString();
+      String teamPath = "/api/development/runs/" + teamId;
+      Path workspace = Path.of(teamRun.get("worktree").asString());
+      assertThat(workspace.getParent()).isEqualTo(repo.resolve(".worktrees"));
+      assertThat(teamRun.get("repositories")).hasSize(2);
+      assertThat(teamRun.at("/repositories/0/baseBranch").asString()).isEqualTo("main");
+      assertThat(teamRun.at("/repositories/1/baseBranch").asString()).isEqualTo("master");
+      awaitRun(teamId, RunsApiIT::idle, "the agent to change both repositories");
+      assertThat(workspace.resolve("1-shop/server.txt")).hasContent("changed");
+      assertThat(workspace.resolve("2-web/client.txt")).hasContent("changed");
+      assertThat(repo.resolve("server.txt")).doesNotExist();
+      assertThat(frontend.resolve("client.txt")).doesNotExist();
+      JsonNode diff = api.ok(teamPath + "/diff");
+      assertThat(diff.get("repositoryPatches")).hasSize(2);
+      String unified = diff.get("diff").asString();
+      for (JsonNode part : diff.get("repositoryPatches")) {
+        int offset = part.get("offset").asInt();
+        String patch = unified.substring(offset, offset + part.get("length").asInt());
+        String filename = part.get("prefix").asString().equals("1-shop") ? "server.txt" : "client.txt";
+        assertThat(patch).startsWith("diff --git a/" + filename + " b/" + filename);
+      }
+      api.expect(200, HttpMethod.POST, teamPath + "/stop", null);
+      String confirm = "{\"confirm\":" + teamRun.get("branch") + "}";
+      String signed = core.jdbc().queryForObject("select repositories from development_run where id = ?",
+          String.class, teamId);
+      core.jdbc().update("update development_run set repositories = null where id = ?", teamId);
+      try {
+        assertThat(run(teamId).get("state").asString()).isEqualTo("changed");
+        api.expect(409, HttpMethod.POST, teamPath + "/resume", null);
+        api.expect(409, HttpMethod.POST, teamPath + "/discard", confirm);
+        assertThat(workspace.resolve("2-web/client.txt")).exists();
+      } finally {
+        core.jdbc().update("update development_run set repositories = ? where id = ?", signed, teamId);
+      }
+      Path loose = Files.writeString(workspace.resolve("unsorted.txt"), "Keep this");
+      api.expect(409, HttpMethod.POST, teamPath + "/discard", confirm);
+      assertThat(loose).exists();
+      Files.delete(loose);
+      api.expect(200, HttpMethod.POST, teamPath + "/resume", null);
+      awaitRun(teamId, RunsApiIT::idle, "the shared workspace to reopen");
+      api.expect(200, HttpMethod.POST, teamPath + "/discard", confirm);
+      assertThat(workspace).doesNotExist();
+      api.expect(422, HttpMethod.POST, branches, branchLookup);
+      String picked = saved.at("/folders/1/id").asString();
+      String fromFolder = "{\"scope\":\"PAY\",\"id\":\"" + picked + "\"}";
+      assertThat(api.expect(200, HttpMethod.POST, branches, fromFolder).get("branches"))
+          .extracting(JsonNode::asString).containsExactly("master");
+      String choose = "{\"connection\":\"" + connection + "\",\"key\":\"PAY-311\",\"agent\":\"claude-code\","
+          + "\"folderId\":\"" + picked + "\"}";
+      String previewUrl = "/api/development/runs/preview";
+      api.expect(422, HttpMethod.POST, previewUrl, choose.replace(picked, "unconfigured"));
+      JsonNode selected = api.expect(200, HttpMethod.POST, previewUrl, choose);
+      assertThat(selected.get("folderId").asString()).isEqualTo(picked);
+      assertThat(selected.get("baseBranch").asString()).isEqualTo("master");
+      JsonNode run = api.expect(201, HttpMethod.POST, "/api/development/runs", "{\"previewId\":"
+          + selected.get("previewId") + ",\"message\":\"say Ready.\"}").get("run");
+      assertThat(run.get("folder").asString()).isEqualTo(frontend.toString());
+      assertThat(Path.of(run.get("worktree").asString()).getParent()).isEqualTo(frontend.resolve(".worktrees"));
+      assertThat(run.get("baseBranch").asString()).isEqualTo("master");
+      JsonNode stale = api.expect(200, HttpMethod.POST, previewUrl, choose);
+      api.expect(200, HttpMethod.PUT, scopes, "{\"scope\":\"PAY\",\"folders\":[" + keep + "],\"version\":"
+          + saved.get("version") + "}");
+      api.expect(422, HttpMethod.POST, branches, fromFolder);
+      api.expect(409, HttpMethod.POST, "/api/development/runs", "{\"previewId\":" + stale.get("previewId") + "}");
+      assertThat(run(run.get("id").asString()).get("folder").asString()).isEqualTo(frontend.toString());
+    } finally {
+      if (pay(scopes).get("folders").size() > 1) {
+        api.expect(200, HttpMethod.PUT, scopes, "{\"scope\":\"PAY\",\"folders\":[" + keep + "],\"version\":"
+            + pay(scopes).get("version") + "}");
+      }
+    }
   }
 
   @Test
@@ -1062,6 +1164,88 @@ class RunsApiIT {
   }
 
   // ── Review and hand-off ─────────────────────────────────────────────────────────────────────────────────────
+
+  @Test
+  void multiRepositoryHandOffReviewsEveryTreeAndRetriesTheUnfinishedPushBeforeUpdatingTheIssue() throws Exception {
+    Path web = TestRepos.init(userHome.resolve("code/handoff-web"));
+    TestRepos.git(web, "config", "user.name", "Ada Lovelace");
+    TestRepos.git(web, "config", "user.email", "ada@example.test");
+    TestRepos.git(web, "config", "commit.gpgsign", "false");
+    TestRepos.git(web, "config", "core.hooksPath", hooks.toString());
+    String scopes = "/api/development/connections/" + connection + "/scopes";
+    JsonNode original = pay(scopes);
+    String keep = "{\"id\":" + original.at("/folders/0/id") + ",\"baseBranch\":\"main\"}";
+    String grant = core.bean(FileGrants.class).grant(web, FileGrants.Purpose.PROJECT_FOLDER);
+    JsonNode saved = api.expect(200, HttpMethod.PUT, scopes, "{\"scope\":\"PAY\",\"folders\":[" + keep
+        + ",{\"folderToken\":\"" + grant + "\",\"baseBranch\":\"main\"}],\"version\":" + original.get("version") + "}");
+    try {
+      JsonNode run = start("say Ready.", "edit", "").get("run");
+      String id = run.get("id").asString();
+      awaitRun(id, RunsApiIT::idle, "the turn to end");
+      JsonNode repos = run.get("repositories");
+      Path serverTree = Path.of(repos.get(0).get("worktree").asString());
+      Path webTree = Path.of(repos.get(1).get("worktree").asString());
+      Files.writeString(serverTree.resolve("fix.txt"), "backend fix\n");
+      Files.writeString(webTree.resolve("fix.txt"), "frontend fix\n");
+      Path serverOrigin = origin("https://github.com/acme/shop.git");
+      Path webOrigin = Files.createTempDirectory(base, "web-origin-").resolve("web.git");
+      TestRepos.git(web, "remote", "add", "origin", "https://github.com/acme/web.git");
+      TestRepos.git(web, "config", "remote.origin.pushurl", "https://user:private@example.test:8443/team/web.git?key=test-secret");
+      JsonNode previousDestination = plan(id);
+      assertThat(previousDestination.at("/repositories/1/pushDestinations/0").asString())
+          .isEqualTo("https://example.test:8443/team/web.git");
+      assertThat(previousDestination.toString()).doesNotContain("private@", "test-secret");
+      // The web commit is prepared but its push will fail until this bare origin exists.
+      TestRepos.git(web, "config", "remote.origin.pushurl", webOrigin.toString());
+      JsonNode plan = plan(id);
+      assertThat(plan.get("repositories")).hasSize(2);
+      assertThat(plan.get("files").valueStream().map(f -> f.get("path").asString()))
+          .containsExactly("1-shop/fix.txt", "2-handoff-web/fix.txt");
+      String route = "/api/development/runs/" + id + "/handoff";
+      String options = ",\"comment\":\"Both fixes.\",\"moveId\":\"31\",\"worklog\":true";
+      String request = handOff(plan, "PAY-311: Fix refunds", options);
+      api.expect(409, HttpMethod.POST, route, handOff(previousDestination, "PAY-311: Fix refunds", options));
+      Files.writeString(webTree.resolve("late.txt"), "extra\n");
+      api.expect(409, HttpMethod.POST, route, request);
+      String serverRef = "refs/heads/" + repos.get(0).get("branch").asString();
+      assertThat(TestRepos.GIT.run(serverOrigin, "rev-parse", "--verify", serverRef).ok()).isFalse();
+      Files.delete(webTree.resolve("late.txt"));
+      int comments = jira.to("POST", "/rest/api/2/issue/PAY-311/comment").size();
+      int transitions = jira.to("POST", "/rest/api/2/issue/PAY-311/transitions").size();
+      int logs = jira.to("POST", "/rest/api/2/issue/PAY-311/worklog").size();
+
+      api.expect(409, HttpMethod.POST, route, request);
+      JsonNode partial = run(id).get("handoff");
+      assertThat(partial.get("partial").asBoolean()).isTrue();
+      assertThat(partial.at("/repositories/0/pushed").asBoolean()).isTrue();
+      String firstCommit = TestRepos.git(serverOrigin, "rev-parse", serverRef);
+      assertThat(partial.at("/repositories/0/commitSha").asString()).isEqualTo(firstCommit);
+      assertThat(partial.at("/repositories/1/pushed").asBoolean()).isFalse();
+      assertThat(jira.to("POST", "/rest/api/2/issue/PAY-311/comment")).hasSize(comments);
+      TestRepos.git(base, "init", "-q", "--bare", webOrigin.toString());
+      JsonNode retry = plan(id);
+      assertThat(retry.at("/repositories/0/changed").asBoolean()).isFalse();
+      assertThat(retry.at("/repositories/1/changed").asBoolean()).isTrue();
+      JsonNode done = api.expect(200, HttpMethod.POST, route, handOff(retry, "PAY-311: Fix refunds", options));
+      assertThat(done.at("/handoff/partial").asBoolean()).isFalse();
+      assertThat(TestRepos.git(serverOrigin, "rev-parse", serverRef)).isEqualTo(firstCommit);
+      assertThat(TestRepos.git(webOrigin, "rev-parse", "refs/heads/" + repos.get(1).get("branch").asString()))
+          .isEqualTo(partial.at("/repositories/1/commitSha").asString());
+      String links = "/internal/development-runs/" + id + "/pull-request-url?folderId=";
+      assertThat(api.ok(links + repos.get(1).get("id").asString()).get("url").asString())
+          .isEqualTo("https://github.com/acme/web/pull/42");
+      api.expect(404, HttpMethod.GET, links + "unknown", null);
+      assertThat(jira.to("POST", "/rest/api/2/issue/PAY-311/comment")).hasSize(comments + 1);
+      assertThat(jira.to("POST", "/rest/api/2/issue/PAY-311/comment").getLast().getBody().utf8())
+          .contains("https://github.com/acme/shop/pull/42", "https://github.com/acme/web/pull/42");
+      assertThat(jira.to("POST", "/rest/api/2/issue/PAY-311/transitions")).hasSize(transitions + 1);
+      assertThat(jira.to("POST", "/rest/api/2/issue/PAY-311/worklog")).hasSize(logs + 1);
+    } finally {
+      noOrigin();
+      api.expect(200, HttpMethod.PUT, scopes, "{\"scope\":\"PAY\",\"folders\":[" + keep
+          + "],\"version\":" + saved.get("version") + "}");
+    }
+  }
 
   @Test
   void aHandOffCommitsWhatThePersonReviewedPushesItOpensThePullRequestAndMovesTheIssue() throws Exception {

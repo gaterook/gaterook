@@ -36,6 +36,9 @@ public class DevelopmentScopeEntity {
   @Column(name = "base_branch", length = 255)
   private String baseBranch;
 
+  @Column(name = "additional_folders", columnDefinition = "TEXT")
+  private String additionalFolders;
+
   @Column(name = "default_agent", length = 32)
   private String defaultAgent;
 
@@ -71,6 +74,14 @@ public class DevelopmentScopeEntity {
 
   public String getBaseBranch() {
     return baseBranch;
+  }
+
+  public String getAdditionalFolders() {
+    return additionalFolders;
+  }
+
+  public void setAdditionalFolders(String additionalFolders) {
+    this.additionalFolders = additionalFolders;
   }
 
   public String getDefaultAgent() {

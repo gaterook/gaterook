@@ -144,7 +144,7 @@ function offersSharing(root: HTMLElement): boolean {
 
 function choose(root: HTMLElement, selector: string, value: string): void {
   const select = root.querySelector<HTMLSelectElement>(selector)!;
-  const picker = select.closest('gw-share-audience-select');
+  const picker = select.closest('gw-search-select');
   if (picker) {
     select.click();
     const option = Array.from(picker.querySelectorAll<HTMLButtonElement>('[role="option"]')).find(o => o.dataset['value'] === value);
@@ -3395,7 +3395,7 @@ describe('company workspace', () => {
       grants: [{ id: 'g1', share: SHARE, person: sam.name, email: sam.email, external: false, state: 'live', expiresAt: '2027-01-10T00:00:00Z', windowOpen: false, windowUntil: null, sessions: 0 }] })];
     const el = await render({ company: ACME, companyView: 'detail', shareId: SHARE });
     const detail = el.querySelector<HTMLElement>('gw-company-share-access')!;
-    const picker = detail.querySelector<HTMLElement>('gw-share-audience-select');
+    const picker = detail.querySelector<HTMLElement>('gw-search-select');
     expect(picker).not.toBeNull();
     // Only people of the team who aren't in the share yet are offered.
     choose(detail, '#access-add-people', priya.email);
