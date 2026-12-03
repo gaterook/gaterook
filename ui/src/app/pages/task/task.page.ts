@@ -169,7 +169,8 @@ export class TaskPage {
   private arrived: string | null = null;
   /** The issue the start review's state belongs to, and its reads: the last one wins. */
   private previewOf = '';
-  protected previewRequest: { agent?: string; account?: string; folderId?: string } = {};
+  protected readonly previewRequest = signal<{ agent?: string; account?: string; folderIds?: readonly string[] }>({});
+  protected readonly baseBranches = signal<Readonly<Record<string, string>>>({});
   private previewReads = 0;
   /** The run whose diff is being read, and whether a change asked for one more read after it. */
   private diffing: string | null = null;
@@ -411,7 +412,8 @@ export class TaskPage {
         if (of !== this.previewOf) {
           this.previewOf = of;
           ++this.previewReads;
-          this.previewRequest = {};
+          this.previewRequest.set({});
+          this.baseBranches.set({});
           this.preview.set(null);
           this.previewError.set(null);
           this.reading.set(false);
@@ -461,23 +463,28 @@ export class TaskPage {
   }
 
   /** The preview, with a ready agent when the project has no default one. */
-  protected async readPreview(agent?: string, account?: string, folderId?: string): Promise<void> {
+  protected async readPreview(agent?: string, account?: string, folderIds?: readonly string[]): Promise<void> {
     const [c, k] = [this.connection(), this.key()];
     if (!c || !k) return;
     // The last read wins: another account, or another issue, chosen while one was read.
-    this.previewRequest = { agent, account, folderId };
+    this.previewRequest.set({ agent, account, folderIds });
+    const selected = new Set(folderIds ?? this.preview()?.folderIds);
+    if (this.preview()?.folderSource === 'remote') selected.add('remote');
+    const overrides = Object.entries(this.baseBranches()).filter(([id]) => selected.has(id));
+    const bases = overrides.length ? Object.fromEntries(overrides) : undefined;
+    const folders = folderIds?.length ? folderIds : undefined;
     const read = ++this.previewReads;
     this.reading.set(true);
     this.previewError.set(null);
     try {
       let preview: RunPreview;
       try {
-        preview = await this.api.previewRun(c, k, agent, account, folderId);
+        preview = await this.api.previewRun(c, k, agent, account, folders, bases);
       } catch (e) {
         const first = this.choices().find((x) => !x.unavailable);
         if (agent || !first || !isApiError(e) || (e.field !== '/agent' && e.kind !== 'conflict'))
           throw e;
-        preview = await this.api.previewRun(c, k, first.agent, first.accountId, folderId);
+        preview = await this.api.previewRun(c, k, first.agent, first.accountId, folders, bases);
       }
       if (read === this.previewReads) this.preview.set(preview);
     } catch (e) {
@@ -488,7 +495,30 @@ export class TaskPage {
   }
 
   protected chooseAccount(c: StartChoice): void {
-    void this.readPreview(c.agent, c.accountId, this.previewRequest.folderId ?? this.preview()?.folderId ?? undefined);
+    void this.readPreview(c.agent, c.accountId, this.previewRequest().folderIds);
+  }
+
+  protected chooseFolders(folderIds: readonly string[]): void {
+    const { agent = this.preview()?.agent, account = this.preview()?.accountId } = this.previewRequest();
+    if (folderIds.length) {
+      void this.readPreview(agent, account, folderIds);
+    } else {
+      // An empty local selection has no preview. Discard any response still in flight.
+      ++this.previewReads;
+      this.previewRequest.set({ agent, account, folderIds });
+      this.previewError.set(null);
+      this.reading.set(false);
+    }
+  }
+
+  protected retryPreview(): void {
+    const { agent, account, folderIds } = this.previewRequest();
+    void this.readPreview(agent ?? this.preview()?.agent, account ?? this.preview()?.accountId, folderIds);
+  }
+
+  protected chooseBase({ id, branch }: { id: string; branch: string }): void {
+    this.baseBranches.update(bases => ({ ...bases, [id]: branch }));
+    this.retryPreview();
   }
 
   protected async started(run: Run): Promise<void> {

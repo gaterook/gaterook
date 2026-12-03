@@ -111,7 +111,7 @@ class ChangesTest {
     Path message = Files.writeString(scratch.resolve("message"), Changes.message("PAY-311: Round refunds half up  "
         + "\n\n\n\nDetails.\n\n"));
 
-    String sha = changes.handOff(worktree, branch, r.treeSha(), base, r.headSha(), message);
+    String sha = changes.handOff(worktree, branch, r.treeSha(), base, base, r.headSha(), message);
 
     assertThat(git(worktree, "rev-parse", sha + "^{tree}")).isEqualTo(r.treeSha());
     assertThat(git(worktree, "rev-parse", sha + "^@")).as("the run's base is its only parent").isEqualTo(base);
@@ -129,10 +129,45 @@ class ChangesTest {
     // Resumed, the agent changes more: the next hand-off builds on the last one and pushes a fast-forward.
     Files.writeString(worktree.resolve("app.js"), "fixed twice\n");
     Changes.Review again = changes.review(worktree, base, scratch);
-    String next = changes.handOff(worktree, branch, again.treeSha(), sha, again.headSha(), message);
+    String next = changes.handOff(worktree, branch, again.treeSha(), base, sha, again.headSha(), message);
 
     assertThat(git(worktree, "rev-parse", next + "^@")).isEqualTo(sha);
     assertThat(git(remote, "rev-parse", "refs/heads/" + branch)).isEqualTo(next);
+  }
+
+  @Test
+  void aHandOffOnlyCreatesTheRemoteBranchOrAdvancesItsOwnLastPush() throws Exception {
+    Path remote = origin();
+    String ref = "refs/heads/" + branch;
+    git(worktree, "push", "origin", base + ":refs/heads/main");
+    git(remote, "update-ref", ref, base);
+    // Another user created this branch. The local clone has never fetched it.
+    Files.writeString(worktree.resolve("app.js"), "first fix\n");
+    Path message = Files.writeString(scratch.resolve("message"), "Fix\n");
+    Changes.Review first = changes.review(worktree, base, scratch);
+    String sha = changes.commit(worktree, branch, first.treeSha(), base, first.headSha(), message);
+
+    assertThatThrownBy(() -> changes.push(worktree, branch, sha, base))
+        .isInstanceOf(GitRunner.GitException.class).hasMessageContaining("remote branch already exists");
+    assertThat(git(remote, "rev-parse", ref)).isEqualTo(base);
+    git(remote, "update-ref", "-d", ref);
+    changes.push(worktree, branch, sha, base);
+    changes.push(worktree, branch, sha, base); // A retry after the remote accepted the first push.
+    assertThat(git(remote, "rev-parse", ref)).isEqualTo(sha);
+
+    Files.writeString(worktree.resolve("app.js"), "second fix\n");
+    Changes.Review second = changes.review(worktree, base, scratch);
+    String next = changes.commit(worktree, branch, second.treeSha(), sha, second.headSha(), message);
+    // Even a fast-forward is refused when someone else moved the branch, with a fresh tracking ref.
+    git(remote, "update-ref", ref, base, sha);
+    git(worktree, "fetch", "origin");
+    assertThatThrownBy(() -> changes.push(worktree, branch, next, base))
+        .isInstanceOf(GitRunner.GitException.class).hasMessageContaining("remote branch changed since the last hand-off");
+    assertThat(git(remote, "rev-parse", ref)).isEqualTo(base);
+    git(remote, "update-ref", ref, sha, base);
+    changes.push(worktree, branch, next, base);
+    changes.push(worktree, branch, next, base);
+    assertThat(git(remote, "rev-parse", ref)).isEqualTo(next);
   }
 
   @Test
@@ -147,7 +182,7 @@ class ChangesTest {
     git(worktree, "commit", "-q", "-m", "late");
     String moved = changes.sha(worktree, "HEAD");
 
-    assertThatThrownBy(() -> changes.handOff(worktree, branch, r.treeSha(), base, r.headSha(), message))
+    assertThatThrownBy(() -> changes.handOff(worktree, branch, r.treeSha(), base, base, r.headSha(), message))
         .isInstanceOf(Changes.Stale.class);
     assertThat(changes.sha(worktree, "HEAD")).isEqualTo(moved);
     assertThat(TestRepos.GIT.run(remote, "rev-parse", "--verify", "--quiet", "refs/heads/" + branch).ok())
@@ -170,7 +205,7 @@ class ChangesTest {
 
     Changes.Review r = changes.review(worktree, base, scratch);
     assertThat(r.hooks()).isEqualTo(worktree.resolve(".husky"));
-    String sha = changes.handOff(worktree, branch, r.treeSha(), base, r.headSha(), message);
+    String sha = changes.handOff(worktree, branch, r.treeSha(), base, base, r.headSha(), message);
 
     assertThat(Files.readAllLines(marks)).as("the worktree's hooks never ran, not even in the review")
         .containsExactly("own pre-push");
@@ -183,7 +218,7 @@ class ChangesTest {
     Files.writeString(worktree.resolve("app.js"), "fixed twice\n");
     Changes.Review again = changes.review(worktree, base, scratch);
     assertThat(again.hooks()).isNull();
-    changes.handOff(worktree, branch, again.treeSha(), sha, again.headSha(), message);
+    changes.handOff(worktree, branch, again.treeSha(), base, sha, again.headSha(), message);
     assertThat(Files.readAllLines(marks)).containsExactly("my pre-push");
   }
 
@@ -199,9 +234,9 @@ class ChangesTest {
     Files.writeString(worktree.resolve("app.js"), "fixed\n");
     Changes.Review r = changes.review(worktree, base, scratch);
     Path message = Files.writeString(scratch.resolve("message"), "PAY-311: Fix\n");
-    assertThatThrownBy(() -> changes.handOff(worktree, branch, r.treeSha(), base, r.headSha(), message))
+    assertThatThrownBy(() -> changes.handOff(worktree, branch, r.treeSha(), base, base, r.headSha(), message))
         .isInstanceOf(GitRunner.GitException.class).hasMessageContaining("could not push");
-    assertThatThrownBy(() -> changes.handOff(worktree, "--force", r.treeSha(), base, r.headSha(), message))
+    assertThatThrownBy(() -> changes.handOff(worktree, "--force", r.treeSha(), base, base, r.headSha(), message))
         .hasMessageContaining("not a branch name");
   }
 

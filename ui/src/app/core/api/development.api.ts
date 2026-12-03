@@ -400,6 +400,8 @@ export interface RunPreview {
   readonly folderDisplay: string | null;
   readonly folders: readonly ProjectFolder[];
   readonly folderId: string | null;
+  readonly folderIds: readonly string[];
+  readonly remoteBranches: readonly string[];
   readonly folderSource: 'scope' | 'remote' | null;
   readonly baseBranch: string | null;
   readonly branch: string;
@@ -480,6 +482,7 @@ export interface Run {
 
 export interface StartRun {
   readonly previewId: string;
+  readonly branch?: string;
   /** The first message as edited; absent sends the suggested one. */
   readonly message?: string;
   readonly mode: RunMode;
@@ -883,14 +886,16 @@ export class DevelopmentApi {
     key: string,
     agent?: string,
     accountId?: string,
-    folderId?: string,
+    folderIds?: readonly string[],
+    baseBranches?: Readonly<Record<string, string>>,
   ): Promise<RunPreview> {
     return this.api.post('/api/development/runs/preview', {
       connection,
       key,
       ...(agent ? { agent } : {}),
       ...(accountId ? { accountId } : {}),
-      ...(folderId ? { folderId } : {}),
+      ...(folderIds ? { folderIds } : {}),
+      ...(baseBranches ? { baseBranches } : {}),
     });
   }
 

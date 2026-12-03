@@ -20,53 +20,76 @@
     <p class="gw-field__hint">Each account works on its own subscription. Two runs on one account share its limits. <a class="gw-link" routerLink="/agents">Agents and accounts</a></p>
   </fieldset>
 
-  <div class="gw-field">
-    <label class="gw-field__label" for="tk-folder">{{ p.folders.length > 1 ? 'Repositories for this run' : 'Folder' }}</label>
-    @if (p.folders.length > 1) {
-      <select class="gw-select" id="tk-folder" aria-describedby="tk-folder-hint" [disabled]="reading() || starting()"
-        (change)="pickFolder($any($event.target).value)">
-        <option value="" [selected]="!folderChoice()">All project folders</option>
-        @for (folder of p.folders; track folder.id) {
-          <option [value]="folder.id" [selected]="folder.id === folderChoice()">{{ folder.folderDisplay }}</option>
-        }
-      </select>
-    } @else {
-      <input class="gw-input gw-input--mono" id="tk-folder" readonly [value]="p.folderDisplay ?? ''" spellcheck="false" autocapitalize="off" aria-describedby="tk-folder-hint">
-    }
-    @if (p.folderSource === 'remote') {
-      <p class="gw-field__hint" id="tk-folder-hint">Its remote is <span class="gw-mono">{{ host() }}/{{ p.scope }}</span>, the ticket's repository.</p>
-    } @else if (p.folders.length > 1) {
-      <p class="gw-field__hint" id="tk-folder-hint">{{ allFolders() ? 'One agent works across these repositories in a shared workspace.' : 'The agent works in the selected repository.' }}</p>
-    } @else {
-      <p class="gw-field__hint" id="tk-folder-hint">The folder of {{ p.trackerKind === 'github' ? 'repository' : 'project' }} {{ p.scope }} in <a class="gw-link" routerLink="/tasks/trackers" fragment="tr-settings">Ticket systems</a>.</p>
-    }
-  </div>
-
-  @if (allFolders()) {
-    <div class="gw-table-wrap">
-      <table class="gw-table">
-        <caption class="gw-sr-only">Repositories and base branches for this run</caption>
-        <thead><tr><th scope="col">Folder</th><th scope="col">Base branch</th></tr></thead>
-        <tbody>
-          @for (folder of p.folders; track folder.id) {
-            <tr><th scope="row" class="gw-mono">{{ folder.folderDisplay }}</th><td class="gw-mono">{{ folder.baseBranch ?? 'Unavailable' }}</td></tr>
-          }
-        </tbody>
-      </table>
+  @if (p.folders.length) {
+    <fieldset class="gw-field" aria-describedby="tk-folder-hint">
+      <legend class="gw-field__label">Repositories for this run</legend>
+      <div class="gw-table-wrap">
+        <table class="gw-table">
+          <caption class="gw-sr-only">Project folders and their base branches</caption>
+          <thead><tr><th scope="col">Folder</th><th scope="col">Base branch</th></tr></thead>
+          <tbody>
+            @for (folder of p.folders; track folder.id) {
+              <tr>
+                <th scope="row">
+                  <label class="gw-checkbox">
+                    <input class="gw-checkbox__input" type="checkbox" name="tk-folders" [value]="folder.id"
+                      [checked]="folderIds().includes(folder.id)" [disabled]="starting()"
+                      (change)="toggleFolder(folder.id, $any($event.target).checked)">
+                    <span class="gw-checkbox__control" aria-hidden="true"></span>
+                    <span class="gw-checkbox__label gw-mono gw-wrap-anywhere">{{ folder.folderDisplay }}</span>
+                  </label>
+                </th>
+                <td>
+                  @if (folderIds().includes(folder.id)) {
+                    <gw-run-base-branch [folderId]="folder.id" [connection]="p.connectionId" [scope]="p.scope"
+                      [label]="'Base branch for ' + folder.folderDisplay" [base]="baseBranchFor(folder.id, folder.baseBranch)"
+                      [disabled]="starting()" (chosen)="pickBaseBranch(folder.id, $event)"
+                      (unresolved)="setBaseSearching(folder.id, $event)" />
+                  } @else {
+                    <span class="gw-mono gw-fg-muted">{{ baseBranchFor(folder.id, folder.baseBranch) ?? 'Unavailable' }}</span>
+                  }
+                </td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </div>
+      @if (missingFolder()) {
+        <p class="gw-field__error" id="tk-folder-hint" role="status">Select at least one folder to start the agent.</p>
+      } @else if (p.folders.length > 1) {
+        <p class="gw-field__hint" id="tk-folder-hint">The agent works in the selected repositories in one workspace.</p>
+      } @else {
+        <p class="gw-field__hint" id="tk-folder-hint">The folder of {{ p.trackerKind === 'github' ? 'repository' : 'project' }} {{ p.scope }} in <a class="gw-link" routerLink="/tasks/trackers" fragment="tr-settings">Ticket systems</a>.</p>
+      }
+    </fieldset>
+  } @else {
+    <div class="gw-field">
+      <label class="gw-field__label" for="tk-folder">Folder</label>
+      <input class="gw-input gw-input--mono" id="tk-folder" readonly [value]="p.folderDisplay ?? ''" aria-describedby="tk-folder-hint">
+      @if (p.folderSource === 'remote') {
+        <p class="gw-field__hint" id="tk-folder-hint">Its remote is <span class="gw-mono">{{ host() }}/{{ p.scope }}</span>, the ticket's repository.</p>
+      } @else {
+        <p class="gw-field__hint" id="tk-folder-hint">Choose a folder in <a class="gw-link" routerLink="/tasks/trackers" fragment="tr-settings">Ticket systems</a>.</p>
+      }
     </div>
   }
-  <div class="gw-grid" [class.gw-grid--2]="!allFolders()">
-    @if (!allFolders()) {
-    <div class="gw-field">
-      <label class="gw-field__label" for="tk-base">Start from</label>
-      <input class="gw-input gw-input--mono" id="tk-base" readonly [value]="p.baseBranch ?? ''" spellcheck="false" autocapitalize="off" aria-describedby="tk-base-hint">
-      <p class="gw-field__hint" id="tk-base-hint">A branch of the folder above. The pull request goes back into it.</p>
-    </div>
+  <div class="gw-grid" [class.gw-grid--2]="!p.folders.length">
+    @if (p.folderSource === 'remote') {
+      <div class="gw-field">
+        <gw-run-base-branch folderId="remote" [connection]="p.connectionId" [scope]="p.scope" label="Start from"
+          [compact]="false" [base]="baseBranchFor('remote', p.baseBranch)" [remoteBranches]="p.remoteBranches"
+          [disabled]="starting()" (chosen)="pickBaseBranch('remote', $event)" (unresolved)="setBaseSearching('remote', $event)" />
+        <p class="gw-field__hint">The pull request goes back into this branch.</p>
+      </div>
     }
     <div class="gw-field">
       <label class="gw-field__label" for="tk-branch">New branch</label>
-      <input class="gw-input gw-input--mono" id="tk-branch" readonly [value]="p.branch" spellcheck="false" autocapitalize="off" [attr.aria-describedby]="worktree() ? 'tk-branch-hint' : null">
-      @if (worktree(); as w) {
+      <input class="gw-input gw-input--mono" id="tk-branch" required maxlength="255" autocomplete="off" spellcheck="false" autocapitalize="off"
+        [value]="branch()" (input)="editedBranch.set($any($event.target).value)" [disabled]="starting()"
+        [attr.aria-invalid]="branchError() ? 'true' : null" [attr.aria-describedby]="branchError() || worktree() ? 'tk-branch-hint' : null">
+      @if (branchError(); as error) {
+        <p class="gw-field__error" id="tk-branch-hint" role="status">{{ error }}</p>
+      } @else if (worktree(); as w) {
         <p class="gw-field__hint" id="tk-branch-hint">The worktree goes to <span class="gw-mono">{{ w }}</span>.</p>
       }
     </div>
@@ -232,5 +255,5 @@
 </div>
 <footer class="gw-card__footer gw-card__footer--split">
   <a class="gw-btn" routerLink="/tasks">Cancel</a>
-  <button class="gw-btn gw-btn--primary" type="submit" [attr.aria-disabled]="blocked() ? 'true' : null" [attr.aria-busy]="starting() ? 'true' : null" [attr.aria-describedby]="p.problems.length ? 'tk-start-problems' : null">@if (starting()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>} @else {<svg lucideIcon="play" class="gw-icon"></svg>} Start agent</button>
+  <button class="gw-btn gw-btn--primary" type="submit" [attr.aria-disabled]="blocked() ? 'true' : null" [attr.aria-busy]="starting() ? 'true' : null" [attr.aria-describedby]="missingFolder() ? 'tk-folder-hint' : branchError() ? 'tk-branch-hint' : p.problems.length ? 'tk-start-problems' : null">@if (starting()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>} @else {<svg lucideIcon="play" class="gw-icon"></svg>} Start agent</button>
 </footer>
