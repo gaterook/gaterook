@@ -111,6 +111,9 @@ public class RunService {
    * @param folderDisplay the same as the pages show it: from {@code ~} under the home folder
    * @param folderSource {@code scope} (set for the project) or {@code remote} (a folder whose origin is the issue's
    *                     repository), {@code null} without a folder
+   * @param folders      all configured choices, with the effective base branch for each selected folder
+   * @param folderIds    the configured folders this run includes, in project order
+   * @param remoteBranches branch choices for a folder matched by origin, keyed by {@code remote} in base overrides
    * @param message      the first message GateRook suggests: the connection's template filled from the issue, masked
    * @param masked       how many secrets were masked in it
    * @param problems     what keeps the run from starting now, for the person
@@ -124,7 +127,8 @@ public class RunService {
       String branch, String agent, String agentName, String accountId, String accountName, String mode, String model,
       String effort, String message, int masked, List<EndpointChoice> endpoints, List<String> problems,
       Instant expiresAt, String startStatus, List<String> warnings, List<PreviewImage> images,
-      List<Trackers.FolderView> folders, String folderId, List<TaskSkills.Skill> skills) {}
+      List<Trackers.FolderView> folders, String folderId, List<String> folderIds, List<String> remoteBranches,
+      List<TaskSkills.Skill> skills) {}
 
   public record SkillRecommendations(List<String> recommended) {}
 
@@ -434,7 +438,8 @@ public class RunService {
   // ── Preview and start ───────────────────────────────────────────────────────────────────────────────────────
 
   /** What a run of the issue would be, with the account and agent the person chose or the defaults. */
-  public Preview preview(String connectionId, String key, String agentId, String accountId, String folderId) {
+  public Preview preview(String connectionId, String key, String agentId, String accountId, List<String> folderIds,
+      Map<String, String> baseBranches) {
     previews.values().removeIf(p -> p.expiresAt().isBefore(clock.instant()));
     ConnectionView connection = trackers.connection(connectionId);
     Issue issue = trackers.issue(connectionId, key);
@@ -449,10 +454,10 @@ public class RunService {
     Path folder = null;
     String source = null;
     List<TrackerScopes.Folder> folders = set == null ? List.of() : set.folders();
-    List<TrackerScopes.Folder> selected = folderId == null ? folders
-        : List.of(TrackerScopes.existing(folders, folderId));
+    List<TrackerScopes.Folder> selected = selectedFolders(folders, folderIds);
     List<TrackerScopes.Folder> targets = new ArrayList<>();
     List<String> repositoryNames = new ArrayList<>();
+    List<String> remoteBranches = List.of();
     if (!selected.isEmpty()) {
       source = "scope";
       targets.addAll(selected);
@@ -463,6 +468,12 @@ public class RunService {
         targets.add(new TrackerScopes.Folder(matched.toString(), set == null ? null : set.baseBranch()));
       }
     }
+    List<String> selectedIds = selected.stream().map(TrackerScopes.Folder::id).toList();
+    boolean remote = "remote".equals(source);
+    if (!(remote ? List.of("remote") : selectedIds).containsAll(baseBranches.keySet())) {
+      throw ProblemException.unprocessable("Base branches", "Choose base branches for selected folders only.",
+          "/baseBranches");
+    }
     if (git == null) {
       problems.add("Git isn't installed on this computer, so GateRook can't make the run's worktree.");
     } else if (targets.isEmpty()) {
@@ -471,13 +482,27 @@ public class RunService {
       Worktrees trees = new Worktrees(git);
       for (int i = 0; i < targets.size(); i++) {
         TrackerScopes.Folder target = targets.get(i);
+        String override = baseBranches.get(remote ? "remote" : target.id());
         try {
           Path path = trees.recordedProject(Path.of(target.path()));
           repositoryNames.add(repositoryName(connection, scope, path, folders.size() > 1));
-          if (target.baseBranch() == null) {
+          if (remote || override != null) {
+            List<String> branches = trees.branches(path).branches();
+            if (remote) remoteBranches = branches;
+            if (override != null && !branches.contains(override)) {
+              throw ProblemException.unprocessable("Base branch", "Choose an available base branch for the folder.",
+                  "/baseBranches");
+            }
+          }
+          if (override != null) {
+            targets.set(i, new TrackerScopes.Folder(target.path(), override));
+          } else if (target.baseBranch() == null) {
             targets.set(i, new TrackerScopes.Folder(target.path(), trees.defaultBranch(path)));
           }
         } catch (GitException e) {
+          if (override != null) {
+            throw ProblemException.conflict("Base branch unavailable", shown(e.getMessage()));
+          }
           problems.add(shown(e.getMessage()));
         }
       }
@@ -526,7 +551,7 @@ public class RunService {
         message.outcome().fields(), endpointChoices(), List.copyOf(problems), expires, settings.startStatus(),
         List.copyOf(warnings), context.images().stream().map(i -> new PreviewImage(i.id(), i.name(), i.mimeType(),
             i.data().length, i.data())).toList(), choices, selected.size() == 1 ? selected.getFirst().id() : null,
-        skills.snapshot().catalog());
+        selectedIds, remoteBranches, skills.snapshot().catalog());
     if (!context.images().isEmpty()) {
       // The pictures wait in memory for the start: only for the newest few previews.
       List<Map.Entry<String, Pending>> holding = previews.entrySet().stream().filter(e -> !e.getValue().images()
@@ -536,8 +561,19 @@ public class RunService {
       }
     }
     previews.put(id, new Pending(view, folder, agent, expires, context.images(), selected, List.copyOf(targets),
-        set == null ? null : set.baseBranch(), folderId == null, recommendations(view, issue, settings.template(), found)));
+        set == null ? null : set.baseBranch(), folderIds == null, recommendations(view, issue, settings.template(), found)));
     return view;
+  }
+
+  private static List<TrackerScopes.Folder> selectedFolders(List<TrackerScopes.Folder> folders, List<String> ids) {
+    if (ids == null) return folders;
+    if (!ids.isEmpty() && ids.size() <= folders.size()) {
+      Set<String> requested = new HashSet<>(ids);
+      List<TrackerScopes.Folder> selected = folders.stream().filter(f -> requested.contains(f.id())).toList();
+      if (selected.size() == ids.size()) return selected;
+    }
+    throw ProblemException.unprocessable("Project folders", "Choose one or more distinct folders from this project.",
+        "/folderIds");
   }
 
   /** The form and an automatic start share one classification, even when their requests overlap. */
@@ -597,10 +633,15 @@ public class RunService {
    * issue's pictures the person kept.
    *
    * @param imageIds the ids of the preview's pictures the agent gets, or {@code null} for all of them
+   * @param branch   the person's new branch name, or {@code null} to use the suggestion
    * @param confirm  {@link #CONFIRM_BYPASS} for a Bypass permissions run
    */
   public Sent start(String previewId, String message, String modeId, String model, String effort,
-      List<String> endpointSlugs, List<String> imageIds, String confirm, List<String> skillIds) {
+      List<String> endpointSlugs, List<String> imageIds, String confirm, List<String> skillIds, String branch) {
+    if (branch != null && !Worktrees.validRunBranch(branch)) {
+      throw ProblemException.unprocessable("New branch", "Use a valid new branch name, such as feature/issue-42.",
+          "/branch");
+    }
     Mode mode = modeId == null ? Mode.EDIT : mode(modeId);
     if (mode == Mode.BYPASS && !CONFIRM_BYPASS.equals(confirm)) {
       throw ProblemException.unprocessable("Confirm Bypass permissions", "Bypass permissions lets the agent act "
@@ -671,15 +712,16 @@ public class RunService {
       if (!clock.instant().isBefore(pending.expiresAt())) {
         throw ProblemException.conflict("Preview expired", "This preview is no longer valid. Open the run again.");
       }
-      if (!previews.remove(previewId, pending)) {
+      if (previews.get(previewId) != pending) {
         throw ProblemException.conflict("Preview used", "This preview started a run already.");
       }
       Worktrees worktrees = new Worktrees(git);
       try {
-        prepared = RunWorkspace.create(worktrees, pending.targets(), p.branch());
+        prepared = RunWorkspace.create(worktrees, pending.targets(), p.branch(), branch);
       } catch (GitException e) {
         throw ProblemException.conflict("Worktree", shown(e.getMessage()));
       }
+      previews.remove(previewId, pending);
       primary = prepared.repositories().getFirst();
       workingDirectory = RunWorkspace.workingDirectory(prepared.repositories());
       DevelopmentRunEntity draft = new DevelopmentRunEntity(p.connectionId(), p.trackerKind(), p.key(), p.url(),
@@ -712,11 +754,12 @@ public class RunService {
     }
 
     String said = text == null ? p.message() : text;
-    if (!primary.branch().equals(p.branch())) {
-      // The branch the preview named was taken meanwhile: the message names the one the run got.
+    if (!primary.branch().equals(p.branch()) && (text == null || branch == null)) {
+      // Substitute the chosen branch in the suggestion or update the message after an automatic name collision.
       said = said.replaceAll(Pattern.quote(p.branch()) + "(?![\\w/-])", Matcher.quoteReplacement(primary.branch()));
     }
-    Masker.MaskedText task = text == null ? new Masker.MaskedText(said, Masker.Outcome.NONE) : mask(said);
+    Masker.MaskedText task = text == null && branch == null ? new Masker.MaskedText(said, Masker.Outcome.NONE)
+        : mask(said);
     int masked = task.outcome().fields() + (text == null ? p.masked() : 0);
     String taskMessage = skillInstructions.isEmpty() ? task.text() : skillInstructions + "\n\n" + task.text();
     String first = instructions(p, prepared.repositories()) + "\n\n" + taskMessage;
@@ -1534,7 +1577,7 @@ public class RunService {
           if (!Objects.equals(t.pushTarget(), pushTarget(worktree))) {
             throw stale();
           }
-          changes.push(worktree, repo.branch(), sha);
+          changes.push(worktree, repo.branch(), sha, repo.baseSha());
         } catch (Changes.Stale e) {
           throw stale();
         } catch (GitException e) {
@@ -2075,6 +2118,9 @@ public class RunService {
   private void reserve(String key, AgentAccounts.Account account) {
     int limit = perAccount();
     synchronized (slots) {
+      if (slots.containsKey(key)) {
+        throw ProblemException.conflict("Already starting", "This run is already starting.");
+      }
       if (slots.size() >= MAX_ACTIVE) {
         throw ProblemException.conflict("Too many runs", slots.size() + " runs are active, the most GateRook runs "
             + "at once. Stop one to start another.");

@@ -29,19 +29,32 @@ public final class RunWorkspace {
 
   /** Claim the preview's branch in every repository, retrying the whole set if one name is already taken. */
   public static Created create(Worktrees git, List<Folder> folders, String proposedBranch) throws GitException {
+    return create(git, folders, proposedBranch, null);
+  }
+
+  public static Created create(Worktrees git, List<Folder> folders, String proposedBranch, String customBranch)
+      throws GitException {
     String slug = Worktrees.issueSlug(proposedBranch);
+    if (customBranch != null && !Worktrees.validRunBranch(customBranch)) {
+      throw new GitException("Choose a valid new Git branch name.");
+    }
     for (int attempt = 0; attempt < MAX_NAME_ATTEMPTS; attempt++) {
       String branch = attempt == 0 ? proposedBranch : Worktrees.suggestBranch(slug);
       try {
-        return createAt(git, folders, branch);
+        return createAt(git, folders, branch, customBranch);
       } catch (Worktrees.NameTaken taken) {
-        // createAt removed only what this attempt had already made.
+        if (customBranch != null && taken.isBranch()) {
+          throw taken;
+        }
+        // Retry generated names only. createAt removed only what this attempt had already made.
       }
     }
     throw new GitException("GateRook could not find a free worktree name for " + slug + ".");
   }
 
-  private static Created createAt(Worktrees git, List<Folder> folders, String branch) throws GitException {
+  private static Created createAt(Worktrees git, List<Folder> folders, String proposedBranch, String customBranch)
+      throws GitException {
+    String branch = customBranch == null ? proposedBranch : customBranch;
     List<RunRepository> made = new ArrayList<>();
     List<String> warnings = new ArrayList<>();
     Map<Path, Integer> occurrences = new HashMap<>();
@@ -50,16 +63,20 @@ public final class RunWorkspace {
       for (Folder folder : folders) {
         Path project = git.recordedProject(Path.of(folder.path()));
         if (folders.size() > 1 && workspace == null) {
-          workspace = git.workspace(project, branch);
+          workspace = git.workspace(project, proposedBranch);
         }
         Path name = project.getFileName();
         String member = (made.size() + 1) + "-" + Worktrees.slug(name == null ? "repository" : name.toString());
         Worktrees.Created tree;
         if (workspace == null) {
-          tree = git.create(project, folder.baseBranch(), branch);
+          tree = git.create(project, folder.baseBranch(), branch, proposedBranch);
         } else {
           int occurrence = occurrences.merge(git.commonDir(project), 1, Integer::sum);
-          String memberBranch = occurrence == 1 ? branch : Worktrees.memberBranch(branch, occurrence);
+          String memberBranch = branch;
+          if (occurrence > 1) {
+            memberBranch = customBranch == null ? Worktrees.memberBranch(proposedBranch, occurrence)
+                : customBranch + "-" + occurrence;
+          }
           tree = git.createIn(project, folder.baseBranch(), memberBranch, workspace, member);
         }
         made.add(new RunRepository(folder.id(), folder.path(), tree.worktree().toString(), tree.branch(),
@@ -160,18 +177,15 @@ public final class RunWorkspace {
     }
     for (RunRepository repo : list.reversed()) {
       Path project = Path.of(repo.folder());
-      if (workspace == null && !Files.isDirectory(project)) {
+      if (workspace == null && Files.notExists(project, LinkOption.NOFOLLOW_LINKS)) {
         continue;
       }
-      if (workspace == null) {
-        git.remove(project, Path.of(repo.worktree()));
-      } else if (Files.notExists(Path.of(repo.worktree()), LinkOption.NOFOLLOW_LINKS)) {
+      Path tree = Path.of(repo.worktree());
+      if (Files.notExists(tree, LinkOption.NOFOLLOW_LINKS)) {
         checkBranchGone(git, repo);
         continue;
-      } else {
-        git.removeIn(project, Path.of(repo.worktree()), workspace);
       }
-      git.deleteBranch(project, repo.branch());
+      git.discard(project, tree, workspace == null ? project.resolve(Worktrees.FOLDER) : workspace, repo.branch());
     }
     if (workspace != null) {
       try {

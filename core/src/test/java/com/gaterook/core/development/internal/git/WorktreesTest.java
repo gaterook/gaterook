@@ -68,6 +68,9 @@ class WorktreesTest {
     assertThat(afterFolder.branch()).matches("gaterook/pay-311-[a-z0-9]{4}").isNotIn(proposal, afterBranch.branch());
     assertThat(afterFolder.branch()).isEqualTo("gaterook/" + Path.of(afterFolder.worktree()).getFileName());
     assertThat(occupied).isEmptyDirectory();
+    var custom = RunWorkspace.create(worktrees, single, proposal, "feature/refund").repositories().getFirst();
+    assertThat(custom.branch()).isEqualTo("feature/refund");
+    assertThat(Path.of(custom.worktree())).isNotEqualTo(occupied).isDirectory();
     assertThat(Files.readString(project.resolve(".git/info/exclude")).split("\\.worktrees/", -1)).hasSize(2);
   }
 
@@ -148,6 +151,10 @@ class WorktreesTest {
         .isEqualTo(members.getLast().branch());
     RunWorkspace.remove(worktrees, members, RunWorkspace.workingDirectory(members));
     assertThat(git(linked, "symbolic-ref", "--short", "HEAD")).isEqualTo("feature");
+    var custom = RunWorkspace.create(worktrees, List.of(new Folder(project.toString(), "main"),
+        new Folder(linked.toString(), "feature")), BRANCH, "fix/refund-v2").repositories();
+    assertThat(custom).extracting(r -> r.branch()).containsExactly("fix/refund-v2", "fix/refund-v2-2");
+    RunWorkspace.remove(worktrees, custom, RunWorkspace.workingDirectory(custom));
   }
 
   @Test
@@ -184,7 +191,7 @@ class WorktreesTest {
     assertThatThrownBy(() -> RunWorkspace.remove(worktrees, members, workspace)).hasMessageContaining("still exists");
     assertThat(Path.of(members.getFirst().worktree()).resolve(".git")).exists();
     assertThat(worktrees.branchExists(frontend, second.branch())).isTrue();
-    worktrees.deleteBranch(frontend, second.branch());
+    git(frontend, "branch", "-D", second.branch());
     RunWorkspace.remove(worktrees, members, workspace);
     RunWorkspace.remove(worktrees, members, workspace);
     assertThat(workspace).doesNotExist();
@@ -293,22 +300,49 @@ class WorktreesTest {
   }
 
   @Test
-  void aDiscardDeletesOnlyARunsBranch() throws Exception {
-    Worktrees.Created c = worktrees.create(project, "main", BRANCH);
-    git(project, "branch", "feature");
+  void aCustomBranchUsesTheGeneratedDirectoryAndDiscardRequiresItsRecordedCheckout() throws Exception {
+    String custom = "feature/payments/v2";
+    var members = RunWorkspace.create(worktrees, List.of(new Folder(project.toString(), "main")), BRANCH, custom)
+        .repositories();
+    Path checkout = Path.of(members.getFirst().worktree());
+    assertThat(checkout).isEqualTo(project.resolve(".worktrees/pay-311-a4k7"));
+    assertThat(git(checkout, "symbolic-ref", "--short", "HEAD")).isEqualTo(custom);
+    git(checkout, "switch", "-c", "other");
+    assertThatThrownBy(() -> RunWorkspace.remove(worktrees, members, null)).hasMessageContaining("on other");
+    assertThat(checkout).isDirectory();
+    assertThat(worktrees.branchExists(project, custom)).isTrue();
+    git(checkout, "switch", custom);
+    RunWorkspace.remove(worktrees, members, null);
+    RunWorkspace.remove(worktrees, members, null);
+    assertThat(checkout).doesNotExist();
+    assertThat(worktrees.branchExists(project, custom)).isFalse();
+    git(project, "branch", custom);
+    assertThatThrownBy(() -> RunWorkspace.remove(worktrees, members, null)).hasMessageContaining("still exists");
+    assertThat(worktrees.branchExists(project, custom)).isTrue();
+    assertThat(worktrees.branchExists(project, "other")).isTrue();
+  }
 
-    // Checked out in the run's worktree: git refuses until the worktree is gone.
-    assertThatThrownBy(() -> worktrees.deleteBranch(project, c.branch())).isInstanceOf(GitException.class);
-    worktrees.remove(project, c.worktree());
-    worktrees.deleteBranch(project, c.branch());
-
-    assertThat(git(project, "branch", "--list", c.branch())).isEmpty();
-    worktrees.deleteBranch(project, c.branch());
-    for (String other : new String[] {"feature", "main", "gaterook/", "-D", "gaterook/../main"}) {
-      assertThatThrownBy(() -> worktrees.deleteBranch(project, other)).isInstanceOf(GitException.class)
-          .hasMessageContaining("leaves it alone");
+  @Test
+  void customNamesCannotReplaceAnotherRepositoriesBranchOrFollowAUserSuppliedPath() throws Exception {
+    Path second = init(project.resolveSibling("other"));
+    var folders = List.of(new Folder(project.toString(), "main"), new Folder(second.toString(), "main"));
+    String custom = "feature/payments/v2";
+    for (String bad : new String[] {"../outside", "-d", "x//y", "a.lock/b", "HEAD", "refs/heads/main", " "}) {
+      assertThatThrownBy(() -> RunWorkspace.create(worktrees, folders, BRANCH, bad))
+          .isInstanceOf(GitException.class).hasMessageContaining("valid");
     }
-    assertThat(git(project, "branch", "--list", "feature")).contains("feature");
+    for (String ref : List.of("refs/heads/", "refs/remotes/origin/")) {
+      git(second, "update-ref", ref + custom, "HEAD");
+      assertThatThrownBy(() -> RunWorkspace.create(worktrees, folders, BRANCH, custom))
+          .isInstanceOf(Worktrees.NameTaken.class);
+      assertThat(worktrees.branchExists(project, custom)).isFalse();
+      assertThat(git(second, "rev-parse", ref + custom)).isEqualTo(head(second));
+      assertThat(project.resolve(".worktrees/pay-311-a4k7")).doesNotExist();
+      git(second, "update-ref", "-d", ref + custom);
+    }
+    var members = RunWorkspace.create(worktrees, folders, BRANCH, custom).repositories();
+    assertThat(members).allMatch(member -> member.branch().equals(custom));
+    RunWorkspace.remove(worktrees, members, RunWorkspace.workingDirectory(members));
   }
 
   @Test

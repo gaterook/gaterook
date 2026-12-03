@@ -63,10 +63,11 @@ class Host {
   expired = false;
 }
 
-let api: { startRun: ReturnType<typeof vi.fn>; accountModels: ReturnType<typeof vi.fn>; recommendSkills: ReturnType<typeof vi.fn> };
+let api: { scopeBranches: ReturnType<typeof vi.fn>; startRun: ReturnType<typeof vi.fn>; accountModels: ReturnType<typeof vi.fn>; recommendSkills: ReturnType<typeof vi.fn> };
 
 beforeEach(() => {
   api = {
+    scopeBranches: vi.fn().mockResolvedValue({ branches: ['main'], defaultBranch: 'main' }),
     accountModels: vi.fn().mockResolvedValue({ models: [{ id: 'sonnet', label: 'Account Sonnet' }], message: null }),
     startRun: vi.fn().mockResolvedValue({ run: run(), masked: 0, warnings: [] }),
     recommendSkills: vi.fn().mockResolvedValue({ recommended: [] }),
@@ -237,6 +238,31 @@ describe('Start review', () => {
     );
   });
 
+  it('previews a custom branch in the suggested first message and validates the name before starting', async () => {
+    const p = preview({ message: 'Use gaterook/pay-311. Keep gaterook/pay-311-backup.' });
+    const { el, submit, fixture, host } = await render(p);
+    const field = el.querySelector<HTMLInputElement>('#tk-branch')!;
+    const change = async (name: string) => {
+      field.value = name;
+      field.dispatchEvent(new Event('input'));
+      await fixture.whenStable();
+    };
+    for (const name of ['', 'feature/../checkout', 'feature.lock/test', 'feature checkout', 'HEAD', 'refs/heads/new', 'main']) {
+      await change(name);
+      expect(field.getAttribute('aria-invalid')).toBe('true');
+      el.querySelector('form')!.dispatchEvent(new Event('submit'));
+    }
+    expect(api.startRun).not.toHaveBeenCalled();
+    await change('feature/pay-311');
+    expect(el.querySelector<HTMLTextAreaElement>('#tk-prompt')!.value).toBe('Use feature/pay-311. Keep gaterook/pay-311-backup.');
+    await submit();
+    expect(api.startRun.mock.lastCall?.[0]).toMatchObject({ branch: 'feature/pay-311' });
+    expect(api.startRun.mock.lastCall?.[0]).not.toHaveProperty('message');
+    host.preview.set(preview({ key: 'PAY-312', branch: 'gaterook/pay-312' }));
+    await fixture.whenStable();
+    expect(field.value).toBe('gaterook/pay-312');
+  });
+
   it('asks the selected account for its models and clears the last account’s choices on failure', async () => {
     const { el, fixture, host } = await render();
     const options = () => Array.from(el.querySelectorAll<HTMLOptionElement>('#tk-model option')).map(o => o.textContent?.trim());
@@ -293,7 +319,8 @@ describe('Start review', () => {
     const { el, submit, host, fixture } = await render();
     el.querySelector<HTMLInputElement>('#tk-perm-ask')!.click();
     el.querySelector<HTMLInputElement>('input[name="tk-endpoints"][value="billing"]')!.click();
-    const refreshed = preview({ previewId: 'pv_web', folderId: 'web' });
+    const refreshed = preview({ previewId: 'pv_web', folderId: 'web', folderIds: ['web'],
+      folders: [{ id: 'web', folder: '/code/web', folderDisplay: '/code/web', baseBranch: 'main' }] });
     host.preview.set({ ...refreshed, endpoints: [...refreshed.endpoints, { slug: 'new', env: 'dev', description: null }] });
     await fixture.whenStable();
     await submit();
@@ -333,7 +360,7 @@ describe('Start review', () => {
         images: [image('im_1', 'checkout.png'), image('im_2', 'error.png')],
       }),
     );
-    expect(el.querySelector<HTMLInputElement>('#tk-folder')!.value).toBe('~/code/payments-api');
+    expect(el.querySelector<HTMLInputElement>('input[name="tk-folders"]')!.labels?.[0].textContent?.trim()).toBe('~/code/payments-api');
     const boxes = Array.from(el.querySelectorAll<HTMLInputElement>('input[id^="tk-get-image-"]'));
     expect(boxes.map((b) => b.checked)).toEqual([true, true]);
     expect(text('#tk-get-images-hint')).toBe(

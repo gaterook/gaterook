@@ -104,14 +104,15 @@
             <div class="gw-alert__content">
               <p class="gw-alert__title">{{ e.title }}</p>
               <p class="gw-alert__body">{{ e.detail }}</p>
-              <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" (click)="readPreview(previewRequest.agent, previewRequest.account, previewRequest.folderId)">Try again</button></div>
+              <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" (click)="retryPreview()">Try again</button></div>
             </div>
           </div>
         }
         @if (preview(); as p) {
           <form gwRunStart [preview]="p" [choices]="choices()" [host]="host()" [reading]="reading()" [previewFailed]="!!previewError()"
-            [confirmBypass]="confirmBypass" (choose)="chooseAccount($event)" (chooseFolder)="readPreview(p.agent, p.accountId, $event)"
-            (started)="started($event)" (expired)="readPreview(p.agent, p.accountId, p.folderId ?? undefined)"></form>
+            [requestedFolders]="previewRequest().folderIds" [confirmBypass]="confirmBypass" (choose)="chooseAccount($event)"
+            [requestedBases]="baseBranches()" (chooseBase)="chooseBase($event)"
+            (chooseFolders)="chooseFolders($event)" (started)="started($event)" (expired)="retryPreview()"></form>
         } @else if (!previewError()) {
           <p class="gw-status gw-status--checking" role="status"><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span><span class="gw-status__label">Preparing the run…</span></p>
         }
