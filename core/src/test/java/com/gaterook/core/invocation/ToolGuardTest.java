@@ -129,6 +129,84 @@ class ToolGuardTest {
   }
 
   @Test
+  void aReadyShareGetsOnlyItsExecutionTime() {
+    CallContext call = ctx();
+    var executionStarted = new AtomicBoolean();
+    var release = new CountDownLatch(1);
+    try {
+      assertThatThrownBy(() -> guard.runWithSetup("ready", "share", 1, Duration.ofSeconds(5),
+          Duration.ofMillis(150), call, () -> null, () -> {
+            executionStarted.set(true);
+            awaitQuietly(release);
+            return "late";
+          })).isInstanceOfSatisfying(ConnectorException.class, e -> {
+            assertThat(e.kind()).isEqualTo(ConnectorException.Kind.TIMEOUT);
+            assertThat(e.getMessage()).contains("No answer from share");
+          });
+      assertThat(executionStarted).isTrue();
+      assertThat(call.cancelled()).isTrue();
+      assertThat(guard.metrics("ready").getNumberOfFailedCalls()).isEqualTo(1);
+    } finally {
+      release.countDown();
+    }
+  }
+
+  @Test
+  void setupThatReturnsAfterItsDeadlineCannotExecute() throws Exception {
+    var release = new CountDownLatch(1);
+    var executed = new AtomicBoolean();
+    try {
+      assertThatThrownBy(() -> guard.runWithSetup("late", "share", 1, Duration.ofMillis(150),
+          Duration.ofSeconds(5), ctx(), () -> {
+            awaitQuietly(release);
+            // A connector may consume its interrupt and return normally while unwinding.
+            Thread.interrupted();
+            return null;
+          }, () -> executed.getAndSet(true))).isInstanceOfSatisfying(ConnectorException.class,
+              e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.RESOURCE_UNAVAILABLE));
+    } finally {
+      release.countDown();
+    }
+    // Acquiring the same place proves that the timed-out worker has finished as well.
+    guard.runWithSetup("late", "share", 1, Duration.ofSeconds(2), Duration.ofSeconds(2), ctx(), () -> null, () -> 1);
+    assertThat(executed).isFalse();
+    assertThat(guard.metrics("late").getNumberOfSuccessfulCalls()).isEqualTo(1);
+  }
+
+  @Test
+  void cancellingSetupInterruptsTheWorkerAndPreventsExecution() throws Exception {
+    CallContext call = ctx();
+    var entered = new CountDownLatch(1);
+    var interrupted = new CountDownLatch(1);
+    var release = new CountDownLatch(1);
+    var executed = new AtomicBoolean();
+    try (var workers = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+      var outcome = workers.submit(() -> guard.runWithSetup("cancel", "share", 1, Duration.ofSeconds(10),
+          Duration.ofSeconds(1), call, () -> {
+            entered.countDown();
+            try {
+              release.await();
+            } catch (InterruptedException e) {
+              interrupted.countDown();
+            }
+            return null;
+          }, () -> executed.getAndSet(true)));
+      try {
+        assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+        call.cancel();
+        assertThatThrownBy(() -> outcome.get(2, TimeUnit.SECONDS)).cause().isInstanceOfSatisfying(
+            ConnectorException.class, e -> assertThat(e.kind()).isEqualTo(ConnectorException.Kind.RESOURCE_UNAVAILABLE));
+        assertThat(interrupted.await(2, TimeUnit.SECONDS)).isTrue();
+      } finally {
+        release.countDown();
+      }
+    }
+    guard.runWithSetup("cancel", "share", 1, Duration.ofSeconds(2), Duration.ofSeconds(2), ctx(), () -> null, () -> 1);
+    assertThat(executed).isFalse();
+    assertThat(guard.metrics("cancel").getNumberOfBufferedCalls()).isEqualTo(1);
+  }
+
+  @Test
   void aTimeoutCountsOnceWhateverTheCancelledCallDoesThen() throws Exception {
     // One connector maps the interrupt to TIMEOUT (a second failure, if both sides recorded: the breaker would open at
     // the second timeout), one ignores it and answers (a success each): 4 successes and 3 timeouts are 43 % failures,

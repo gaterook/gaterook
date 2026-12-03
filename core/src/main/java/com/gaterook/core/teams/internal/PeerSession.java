@@ -297,6 +297,9 @@ public final class PeerSession implements AutoCloseable {
   private void send(ObjectNode message, long id, long deadline) {
     byte[] bytes = TeamsJson.MAPPER.writeValueAsBytes(message);
     synchronized (this) {
+      if (id != 0 && (Thread.currentThread().isInterrupted() || System.nanoTime() - deadline >= 0)) {
+        throw new UnsentDeadline();
+      }
       if (state != State.OPEN) {
         throw new NotSent(closedReason != null ? closedReason : "The peer session isn't open");
       }

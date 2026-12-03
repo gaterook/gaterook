@@ -47,7 +47,7 @@ import tools.jackson.databind.node.ObjectNode;
  * <p>A host's tool takes the host's connection in {@code connection}; here that argument is called
  * {@code host_connection}, since an endpoint's own {@code connection} names one of this computer's.
  */
-final class PeerEndpointConnector implements Connector {
+final class PeerEndpointConnector implements Connector, PeerEndpoints.SessionSetup {
 
   /** The argument under which a host tool's {@code connection} is published here. */
   static final String HOST_CONNECTION = "host_connection";
@@ -192,7 +192,16 @@ final class PeerEndpointConnector implements Connector {
         .withPayload(payload);
   }
 
-  /** Nothing is asked of the host here: whether it is reachable shows when the share is used. */
+  @Override
+  public void connectForCall(Duration timeout) throws ConnectorException {
+    try {
+      sessions.connectForCall(grantId, timeout);
+    } catch (PeerUnavailable e) {
+      throw unavailable(e);
+    }
+  }
+
+  /** A manual connection test fetches the catalog even when the session is already open. */
   @Override
   public TestResult test(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx) {
     long t0 = System.nanoTime();
@@ -260,10 +269,9 @@ final class PeerEndpointConnector implements Connector {
     meta.putObject("io.modelcontextprotocol/clientCapabilities");
     meta.putObject("io.modelcontextprotocol/clientInfo").put("name", "gaterook-peer").put("version",
         CoreBuild.VERSION);
-    Duration budget = ctx.remaining();
-    JsonNode answer = ask(message, budget, tool);
+    JsonNode answer = ask(message, timeLeft(ctx), tool);
     if ("error".equals(answer.path("t").asString("")) && "window-closed".equals(answer.path("code").asString(""))) {
-      answer = afterWindow(message, budget, tool, ctx);
+      answer = afterWindow(message, tool, ctx);
     }
     if (!tool.read() && "result-withheld".equals(answer.path("code").asString(""))) {
       throw ConnectorException.outcomeUnknown("The host withheld the result under its hourly data allowance. "
@@ -284,33 +292,41 @@ final class PeerEndpointConnector implements Connector {
       if (e.code().equals("no-answer")) {
         throw ConnectorException.timeout(e.getMessage());
       }
-      if (e.code().equals("confirm-identity")) {
-        // Said to the agent: the person at this computer is the one who confirms.
-        throw ConnectorException.unavailable(host + " asks the person at this computer to confirm who they are "
-            + "again: in GateRook, open Teamwork › Overview and choose Confirm who I am. Calls go through once they have.", e);
-      }
-      throw ConnectorException.unavailable(e.getMessage(), e);
+      throw unavailable(e);
     }
+  }
+
+  private static Duration timeLeft(ExecContext ctx) throws ConnectorException {
+    if (ctx.cancelled()) throw ConnectorException.unavailable("The request was cancelled before dispatch.", null);
+    return ctx.remaining();
+  }
+
+  private ConnectorException unavailable(PeerUnavailable e) {
+    if (e.code().equals("confirm-identity")) {
+      return ConnectorException.unavailable(host + " asks the person at this computer to confirm who they are "
+          + "again: in GateRook, open Teamwork › Overview and choose Confirm who I am. Calls go through once they have.", e);
+    }
+    return ConnectorException.unavailable(e.getMessage(), e);
   }
 
   /**
    * The host shares with "ask before each use" and hasn't opened access: it is asked to, and the call waits a while
    * for the person there before it gives up.
    */
-  private JsonNode afterWindow(ObjectNode message, Duration budget, PeerCatalogs.Tool tool, ExecContext ctx)
+  private JsonNode afterWindow(ObjectNode message, PeerCatalogs.Tool tool, ExecContext ctx)
       throws ConnectorException {
-    Duration left = budget.minus(WINDOW_MARGIN);
+    Duration left = ctx.remaining().minus(WINDOW_MARGIN);
     Duration wait = min(left.isNegative() || left.isZero() ? Duration.ofSeconds(1) : left, WINDOW_WAIT);
     long deadline = System.nanoTime() + wait.toNanos();
     while (System.nanoTime() < deadline && !ctx.cancelled()) {
-      JsonNode window = ask(TeamsJson.object().put("t", "window.request"), min(wait, Duration.ofSeconds(10)),
-          tool);
+      Duration poll = min(timeLeft(ctx), min(Duration.ofNanos(deadline - System.nanoTime()), Duration.ofSeconds(10)));
+      JsonNode window = ask(TeamsJson.object().put("t", "window.request"), poll, tool);
       if ("declined".equals(window.path("state").asString(""))) {
         throw ConnectorException.unavailable(host + " said not now: access through their GateRook stays closed. "
             + "Ask them before trying again.", null);
       }
       if ("open".equals(window.path("state").asString(""))) {
-        JsonNode again = ask(message, budget, tool);
+        JsonNode again = ask(message, timeLeft(ctx), tool);
         if (!"window-closed".equals(again.path("code").asString(""))) {
           return again;
         }

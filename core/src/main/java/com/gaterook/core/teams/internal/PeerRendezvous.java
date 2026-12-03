@@ -188,7 +188,12 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
   }
 
   private Channel initiate(TeamGrantEntity grant, String purpose, Duration timeout) {
+    Duration budget = timeout.compareTo(OPENING) < 0 ? timeout : OPENING;
+    long deadline = System.nanoTime() + budget.toNanos();
     String who = RemoteSessions.who(grant);
+    if (!budget.isPositive() || Thread.currentThread().isInterrupted()) {
+      throw new PeerUnavailable("not-sent", "The connection request ended before it left this computer.");
+    }
     if (!transport.attached()) {
       throw new PeerUnavailable("no-transport", "Reaching " + who + "'s GateRook takes the GateRook desktop app on "
           + "this computer.");
@@ -224,6 +229,12 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
       throw new PeerUnavailable("team-service", "GateRook's team service answered with a rendezvous this computer "
           + "can't use.");
     }
+    if (deadline - System.nanoTime() <= 0 || Thread.currentThread().isInterrupted()) {
+      pending.remove(session, p);
+      decline(session, "cancelled");
+      throw new PeerUnavailable("team-service", "The connection request ended while GateRook's team service was "
+          + "arranging it. Try again.");
+    }
     try {
       openTransport(p, grant, view, true);
     } catch (IllegalStateException e) {
@@ -231,11 +242,15 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
       throw new PeerUnavailable("no-transport", "This computer's transport can't open another connection now: "
           + e.getMessage() + ".");
     }
-    Duration wait = timeout.compareTo(OPENING) < 0 ? timeout : OPENING;
     try {
-      return p.opened.get(wait.toMillis(), TimeUnit.MILLISECONDS);
+      long left = deadline - System.nanoTime();
+      if (left <= 0) throw new TimeoutException();
+      return p.opened.get(left, TimeUnit.NANOSECONDS);
     } catch (TimeoutException e) {
       give(p, "timeout");
+      if (p.remoteDescription) {
+        throw new PeerUnavailable("host-offline", who + "'s GateRook answered, but the data channel didn't open in time.");
+      }
       throw new PeerUnavailable("host-offline", who + "'s GateRook didn't answer. It may be offline, or closed.");
     } catch (ExecutionException e) {
       String declined = p.declinedBecause;
@@ -438,7 +453,9 @@ public class PeerRendezvous implements PeerCarrier, DisposableBean {
       log.info("Peer {} timed out opening a data channel (local SDP sent: {}, remote SDP received: {})",
           p.initiator ? "initiator" : "responder", p.localDescription, p.remoteDescription);
     }
+    p.opened.completeExceptionally(new IllegalStateException("The connection wasn't set up"));
     pending.remove(p.session);
+    open.remove(p.session);
     transport.close(p.session, "The connection wasn't set up in time");
     decline(p.session, reason);
   }
