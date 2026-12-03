@@ -71,9 +71,9 @@ const CHANGES = new Set(['edit', 'delete', 'move']);
 
 /**
  * A task (kit task.html): one issue and the agent run on it, from the start review to the hand-off. The stepper says
- * where it is; the left column holds the run's state (plan, changes, run, the issue in its tracker), the right one the
- * work (the start review, the conversation and its message box, or the review and Hand off). The whole page scrolls:
- * the plan column stays in view and the message box on the window's edge. The run's events say when to read its new
+ * where it is. The left column holds the start review, conversation and hand-off. The sidebar shows the plan,
+ * changes and tracker details. On smaller screens the conversation comes first. The whole page scrolls, with the
+ * sidebar in view and the message box on the window's edge. The run's events say when to read its new
  * items; no text comes with them.
  *
  * Route: `/tasks/task?connection=&key=` (an issue key may hold a slash or a `#`), `&agent=&account=` from Tasks' Start
@@ -101,6 +101,16 @@ const CHANGES = new Set(['edit', 'delete', 'move']);
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'gw-page' },
   templateUrl: './task.page.html',
+  styles: `
+    @media (min-width: 1280px) {
+      .gw-split {
+        grid-template-columns: minmax(0, var(--gw-split-detail)) minmax(0, var(--gw-split-list));
+      }
+      .gw-split--sticky:has(> .gw-split__detail > .gw-composer--sticky) > .gw-split__detail > .gw-composer--sticky::before {
+        display: none;
+      }
+    }
+  `,
 })
 export class TaskPage {
   private readonly api = inject(DevelopmentApi);
@@ -159,6 +169,7 @@ export class TaskPage {
   private arrived: string | null = null;
   /** The issue the start review's state belongs to, and its reads: the last one wins. */
   private previewOf = '';
+  protected previewRequest: { agent?: string; account?: string; folderId?: string } = {};
   private previewReads = 0;
   /** The run whose diff is being read, and whether a change asked for one more read after it. */
   private diffing: string | null = null;
@@ -400,6 +411,7 @@ export class TaskPage {
         if (of !== this.previewOf) {
           this.previewOf = of;
           ++this.previewReads;
+          this.previewRequest = {};
           this.preview.set(null);
           this.previewError.set(null);
           this.reading.set(false);
@@ -415,7 +427,7 @@ export class TaskPage {
       untracked(() => {
         if (!id) return;
         void this.readDiff(id);
-        if (state === 'idle') void this.readPlan(id);
+        if (state === 'idle' || r?.handoff?.partial) void this.readPlan(id);
       });
     });
     const offs = [
@@ -449,22 +461,23 @@ export class TaskPage {
   }
 
   /** The preview, with a ready agent when the project has no default one. */
-  protected async readPreview(agent?: string, account?: string): Promise<void> {
+  protected async readPreview(agent?: string, account?: string, folderId?: string): Promise<void> {
     const [c, k] = [this.connection(), this.key()];
     if (!c || !k) return;
     // The last read wins: another account, or another issue, chosen while one was read.
+    this.previewRequest = { agent, account, folderId };
     const read = ++this.previewReads;
     this.reading.set(true);
     this.previewError.set(null);
     try {
       let preview: RunPreview;
       try {
-        preview = await this.api.previewRun(c, k, agent, account);
+        preview = await this.api.previewRun(c, k, agent, account, folderId);
       } catch (e) {
         const first = this.choices().find((x) => !x.unavailable);
         if (agent || !first || !isApiError(e) || (e.field !== '/agent' && e.kind !== 'conflict'))
           throw e;
-        preview = await this.api.previewRun(c, k, first.agent, first.accountId);
+        preview = await this.api.previewRun(c, k, first.agent, first.accountId, folderId);
       }
       if (read === this.previewReads) this.preview.set(preview);
     } catch (e) {
@@ -475,7 +488,7 @@ export class TaskPage {
   }
 
   protected chooseAccount(c: StartChoice): void {
-    void this.readPreview(c.agent, c.accountId);
+    void this.readPreview(c.agent, c.accountId, this.previewRequest.folderId ?? this.preview()?.folderId ?? undefined);
   }
 
   protected async started(run: Run): Promise<void> {
@@ -613,15 +626,23 @@ export class TaskPage {
     answer?.(value === 'bypass');
   }
 
+  protected async refreshHandOff(id: string): Promise<void> {
+    await this.store.refreshRuns();
+    if (this.following === id) await this.readPlan(id);
+  }
+
   protected handedOff(): void {
     void this.store.refreshRuns();
   }
 
   /** Straight from the click: the desktop opens the page only for a window that has the focus. */
-  protected openCompare(): void {
+  protected openCompare(folderId?: string, kind: 'compare' | 'pull-request' = 'compare'): void {
     const id = this.run()?.id;
     if (!id) return;
-    this.desktop.openCompareUrl(id).catch((e: unknown) =>
+    const opening = folderId === undefined
+      ? this.desktop.openCompareUrl(id)
+      : this.desktop.openCompareUrl(id, folderId, kind);
+    opening.catch((e: unknown) =>
       this.toasts.show({
         tone: 'danger',
         title: 'The page didn’t open',

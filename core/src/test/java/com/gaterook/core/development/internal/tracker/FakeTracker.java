@@ -8,6 +8,7 @@ import com.gaterook.core.development.CreateResult;
 import com.gaterook.core.development.HandOffMove;
 import com.gaterook.core.development.Issue;
 import com.gaterook.core.development.IssuePage;
+import com.gaterook.core.development.IssueSort;
 import com.gaterook.core.development.IssueRef;
 import com.gaterook.core.development.TrackerHarness;
 import com.gaterook.core.development.TrackerScope;
@@ -75,7 +76,7 @@ public final class FakeTracker implements IssueTracker {
   }
 
   @Override
-  public IssuePage myIssues(Link link, String cursor) {
+  public IssuePage myIssues(Link link, String cursor, IssueSort sort) {
     signedIn(link);
     int from = 0;
     if (cursor != null) {
@@ -91,7 +92,7 @@ public final class FakeTracker implements IssueTracker {
   }
 
   @Override
-  public IssuePage search(Link link, String text, String cursor) {
+  public IssuePage search(Link link, String text, String cursor, IssueSort sort) {
     signedIn(link);
     if (cursor != null) {
       cursors.open("fake-search", link.connectionId(), "all:" + text, cursor);
@@ -100,7 +101,7 @@ public final class FakeTracker implements IssueTracker {
   }
 
   @Override
-  public IssuePage unassigned(Link link, String text, String cursor) {
+  public IssuePage unassigned(Link link, String text, String cursor, IssueSort sort) {
     signedIn(link);
     if (cursor != null) {
       cursors.open("fake-unassigned", link.connectionId(), "unassigned:" + text, cursor);

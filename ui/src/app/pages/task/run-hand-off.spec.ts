@@ -172,6 +172,25 @@ describe('Hand off', () => {
     expect(toasts().at(-1)!.actions ?? []).toEqual([]);
   });
 
+  it('offers a PR for a changed secondary repository and lets the core use a description specific to each repository', async () => {
+    api.handOff.mockResolvedValue(done());
+    const { el, submit } = await render({
+      ...GITHUB_PLAN,
+      repository: null,
+      pullRequestVia: null,
+      repositories: [
+        { id: 'one', folderDisplay: 'frontend', branch: 'work', baseBranch: 'main', changed: false, repository: null, pullRequestVia: null, pullRequestUrl: null },
+        { id: 'two', folderDisplay: 'backend', branch: 'work', baseBranch: 'master', changed: true, repository: 'acme/server', pullRequestVia: 'connection', pullRequestUrl: null },
+      ],
+    }, run({ trackerKind: 'github' }));
+    expect(el.textContent).toContain('No pending changes');
+    expect(el.textContent).toContain('acme/server');
+    expect(el.querySelector<HTMLInputElement>('#tk-ho-pr')?.checked).toBe(true);
+    await submit();
+    expect(api.handOff.mock.calls[0][1].pullRequest).toBe(true);
+    expect(api.handOff.mock.calls[0][1]).not.toHaveProperty('pullRequestBody');
+  });
+
   it('offers the compare page when GateRook can’t open the pull request, and leaves the issue as it is when asked', async () => {
     api.handOff.mockResolvedValue(
       done({

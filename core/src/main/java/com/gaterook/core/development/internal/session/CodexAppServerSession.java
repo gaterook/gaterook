@@ -122,8 +122,10 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
     }
     // Keys with dots are split into tables: the folders go in the value.
     ObjectNode projects = config.putObject("projects");
-    for (String folder : untrustedFolders(spec.worktree())) {
-      projects.putObject(folder).put("trust_level", "untrusted");
+    for (Path root : spec.projectRoots()) {
+      for (String folder : untrustedFolders(root)) {
+        projects.putObject(folder).put("trust_level", "untrusted");
+      }
     }
     config.putArray("project_root_markers");
     return p;
@@ -183,7 +185,8 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
       case PLAN -> policy.put("type", "readOnly").put("networkAccess", false);
       case ASK, EDIT -> {
         policy.put("type", "workspaceWrite");
-        policy.putArray("writableRoots").add(spec.worktree().toString());
+        var writable = policy.putArray("writableRoots");
+        spec.worktrees().forEach(root -> writable.add(root.toString()));
         policy.put("networkAccess", false).put("excludeTmpdirEnvVar", true).put("excludeSlashTmp", true);
       }
       case BYPASS -> policy.put("type", "dangerFullAccess");

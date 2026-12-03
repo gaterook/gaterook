@@ -23,7 +23,7 @@ import tools.jackson.databind.JsonNode;
  */
 @RestController
 @RegisterReflectionForBinding({DevelopmentAgents.AgentView.class, DevelopmentAgents.AccountView.class,
-    AgentsController.SignIn.class})
+    AgentsController.SignIn.class, DevelopmentAgents.ModelList.class})
 class AgentsController {
 
   /** {@code POST …/sign-in}: the job to follow with {@code GET /api/development/jobs/{jobId}}. */
@@ -64,6 +64,11 @@ class AgentsController {
   ResponseEntity<Void> remove(@PathVariable String id, @RequestParam long version) {
     agents.removeAccount(id, version);
     return ResponseEntity.noContent().build();
+  }
+
+  @GetMapping("/api/development/agents/accounts/{id}/models")
+  DevelopmentAgents.ModelList models(@PathVariable String id) {
+    return agents.models(id);
   }
 
   @PostMapping("/api/development/agents/accounts/{id}/default")

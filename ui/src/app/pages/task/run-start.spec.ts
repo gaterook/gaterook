@@ -63,10 +63,10 @@ class Host {
   expired = false;
 }
 
-let api: { startRun: ReturnType<typeof vi.fn> };
+let api: { startRun: ReturnType<typeof vi.fn>; accountModels: ReturnType<typeof vi.fn> };
 
 beforeEach(() => {
-  api = { startRun: vi.fn().mockResolvedValue({ run: run(), masked: 0, warnings: [] }) };
+  api = { accountModels: vi.fn().mockResolvedValue({ models: [{ id: 'sonnet', label: 'Account Sonnet' }], message: null }), startRun: vi.fn().mockResolvedValue({ run: run(), masked: 0, warnings: [] }) };
   TestBed.configureTestingModule({
     providers: [
       provideRouter([]),
@@ -130,6 +130,19 @@ describe('Start review', () => {
     );
   });
 
+  it('asks the selected account for its models and clears the last account’s choices on failure', async () => {
+    const { el, fixture, host } = await render();
+    const options = () => Array.from(el.querySelectorAll<HTMLOptionElement>('#tk-model option')).map(o => o.textContent?.trim());
+    expect(api.accountModels).toHaveBeenCalledWith('ac_cc_1');
+    expect(options()).toEqual(['Default', 'Account Sonnet']);
+    api.accountModels.mockResolvedValueOnce({ models: [], message: 'The CLI did not offer any models.' });
+    host.preview.set(preview({ accountId: 'ac_cc_2' }));
+    await fixture.whenStable();
+    expect(api.accountModels).toHaveBeenCalledWith('ac_cc_2');
+    expect(options()).toEqual(['Default']);
+    expect(el.querySelector('#tk-model-hint')?.textContent).toContain('did not offer any models');
+  });
+
   it('starts with the chosen mode, model, effort and endpoints, and the message only when edited', async () => {
     const { el, submit, host, fixture } = await render();
     const set = (sel: string, value: string) => {
@@ -166,6 +179,17 @@ describe('Start review', () => {
     expect(api.startRun).toHaveBeenLastCalledWith(
       expect.objectContaining({ message: 'Only the webhook, please.' }),
     );
+  });
+
+  it('keeps restricted permissions and excluded endpoints when reviewing a different folder', async () => {
+    const { el, submit, host, fixture } = await render();
+    el.querySelector<HTMLInputElement>('#tk-perm-ask')!.click();
+    el.querySelector<HTMLInputElement>('input[name="tk-endpoints"][value="billing"]')!.click();
+    const refreshed = preview({ previewId: 'pv_web', folderId: 'web' });
+    host.preview.set({ ...refreshed, endpoints: [...refreshed.endpoints, { slug: 'new', env: 'dev', description: null }] });
+    await fixture.whenStable();
+    await submit();
+    expect(api.startRun).toHaveBeenCalledWith({ previewId: 'pv_web', mode: 'ask', endpoints: ['default'] });
   });
 
   it('takes Bypass permissions only once the person confirms it, and puts the mode back if not', async () => {

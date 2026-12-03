@@ -117,6 +117,27 @@ class CodexAppServerSessionTest {
   }
 
   @Test
+  void editAllowsBothMemberWorktreesAndTreatsTheirSettingsAsUntrusted() throws Exception {
+    Path one = Files.createDirectory(fake.worktree().resolve("1-api"));
+    Path two = Files.createDirectory(fake.worktree().resolve("2-web"));
+    AgentSession.Spec base = fake.spec("codex", Mode.EDIT, null);
+    AgentSession.Spec shared = new AgentSession.Spec(base.runId(), base.agent(), base.program(), base.worktree(),
+        base.runDir(), base.accountEnv(), base.settings(), base.endpoints(), base.readOnly(), null, List.of(one, two));
+    fake.script(INIT, START, TURN, note("turn/completed", "'turn':{'id':'tu-1','status':'completed','items':[]}"));
+    session = new CodexAppServerSession(shared, sink, fake.launcher());
+    session.open();
+    session.prompt(new Prompt("Review both", List.of()));
+    sink.awaitTurnEnd(1);
+
+    JsonNode trust = fake.sent("thread/start").at("/params/config/projects");
+    for (Path folder : List.of(fake.worktree(), one, two)) {
+      assertThat(trust.get(folder.toString()).get("trust_level").asString()).isEqualTo("untrusted");
+    }
+    assertThat(fake.sent("turn/start").at("/params/sandboxPolicy/writableRoots")).extracting(JsonNode::asString)
+        .containsExactly(one.toString(), two.toString());
+  }
+
+  @Test
   void aTurnMapsItsItemsAndEndsWithUsageAndTheAccountsLimit() throws Exception {
     Path image = Files.write(fake.runDir().resolve("screen.png"), new byte[] {1, 2, 3});
     fake.script(INIT, START, TURN,

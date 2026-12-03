@@ -3,6 +3,7 @@ package com.gaterook.core.development.internal.agents;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.gaterook.core.development.DevelopmentAgents;
 import com.gaterook.core.platform.ProblemException;
 import com.gaterook.testfixtures.TestCore;
 import java.nio.file.Files;
@@ -219,6 +220,7 @@ class AgentAccountsIT {
     core.jdbc().update("update agent_account set folder = ? where id = ?", outside.toString(), a.id());
 
     assertThat(accounts.get(a.id()).verified()).isFalse();
+    assertThat(kind(() -> core.bean(DevelopmentAgents.class).models(a.id()))).isEqualTo(ProblemException.Kind.CONFLICT);
     assertThat(kind(() -> accounts.folderFor(a.id()))).isEqualTo(ProblemException.Kind.CONFLICT);
     assertThat(kind(() -> accounts.rename(a.id(), "Other", a.version()))).isEqualTo(ProblemException.Kind.CONFLICT);
     assertThat(kind(() -> accounts.makeDefault(a.id()))).isEqualTo(ProblemException.Kind.CONFLICT);
@@ -232,6 +234,7 @@ class AgentAccountsIT {
 
     assertThat(outside.resolve("precious")).hasContent("do not delete");
     assertThat(kind(() -> accounts.get(a.id()))).isEqualTo(ProblemException.Kind.NOT_FOUND);
+    assertThat(kind(() -> core.bean(DevelopmentAgents.class).models(a.id()))).isEqualTo(ProblemException.Kind.NOT_FOUND);
     // The original folder GateRook made stays: an unverified row isn't trusted to say what to delete.
     assertThat(a.folder()).exists();
   }

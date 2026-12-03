@@ -906,8 +906,8 @@ export class Desktop {
       return openWorktree(this.supervisor.endpoint(), args[0], args[1], { openPath: (dir) => shell.openPath(dir) });
     });
     handle(IPC.openCompareUrl, async (...args) => {
-      if (args.length !== 1) throw new Error('Opening a comparison takes a run only.');
-      await shell.openExternal(await developmentCompareUrl(this.supervisor.endpoint(), args[0]));
+      if (args.length !== 1 && args.length !== 3) throw new Error('Choose a run and its repository page.');
+      await shell.openExternal(await developmentCompareUrl(this.supervisor.endpoint(), args[0], args[1], args[2]));
     });
     handle(IPC.openTrackerLink, async (...args) => {
       if (args.length !== 2) throw new Error('Opening a ticket system link takes a connection and a link only.');

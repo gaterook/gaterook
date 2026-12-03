@@ -71,17 +71,23 @@ describe('DevelopmentApi', () => {
     expect(http.delete).toHaveBeenCalledWith('/api/development/sign-ins/f1');
   });
 
-  it('saves a project with the version it read', async () => {
+  it('loads branches by grant and saves a project with the version it read', async () => {
+    await api.scopeBranches('tc/1', 'PAY', { folderToken: 'grant-1' });
+    expect(http.post).toHaveBeenCalledWith('/api/development/connections/tc%2F1/scopes/branches', {
+      scope: 'PAY', folderToken: 'grant-1',
+    });
     await api.saveScope('tc_1', {
       scope: 'PAY',
-      baseBranch: 'main',
+      folders: [{ folderToken: 'grant-1', baseBranch: 'main' }],
+      baseBranch: null,
       defaultAgent: 'codex',
       defaultAccountId: null,
       version: 3,
     });
     expect(http.put).toHaveBeenCalledWith('/api/development/connections/tc_1/scopes', {
       scope: 'PAY',
-      baseBranch: 'main',
+      folders: [{ folderToken: 'grant-1', baseBranch: 'main' }],
+      baseBranch: null,
       defaultAgent: 'codex',
       defaultAccountId: null,
       version: 3,
@@ -157,14 +163,14 @@ describe('DevelopmentApi', () => {
 
   it('previews a run, starts it, and sends Bypass permissions only with its confirmation', async () => {
     await api.previewRun('tc_1', 'PAY-311');
-    await api.previewRun('tc_1', 'PAY-311', 'codex', 'ac_2');
+    await api.previewRun('tc_1', 'PAY-311', 'codex', 'ac_2', 'pf_web');
     await api.startRun({ previewId: 'pv_1', mode: 'edit', endpoints: ['default'] });
     await api.startRun({ previewId: 'pv_1', mode: 'bypass', model: 'opus', endpoints: [], images: [] });
     expect(http.post.mock.calls).toEqual([
       ['/api/development/runs/preview', { connection: 'tc_1', key: 'PAY-311' }],
       [
         '/api/development/runs/preview',
-        { connection: 'tc_1', key: 'PAY-311', agent: 'codex', accountId: 'ac_2' },
+        { connection: 'tc_1', key: 'PAY-311', agent: 'codex', accountId: 'ac_2', folderId: 'pf_web' },
       ],
       ['/api/development/runs', { previewId: 'pv_1', mode: 'edit', endpoints: ['default'] }],
       [

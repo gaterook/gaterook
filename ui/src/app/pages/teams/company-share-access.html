@@ -193,7 +193,7 @@
       @if (selection.kind !== 'organization' && !draft() && !busy() && !pending()) {
         @let people = selection.kind === 'people';
         @for (context of audiencePickers(); track context) {
-        <gw-share-audience-select [id]="'access-audience-picker'" [requireSearchSelection]="true" [describedBy]="unresolvedAudience() ? 'access-audience-search-hint' : ''" [label]="people ? 'People' : 'Teams'" [multiple]="true"
+        <gw-search-select [id]="'access-audience-picker'" [requireSearchSelection]="true" [describedBy]="unresolvedAudience() ? 'access-audience-search-hint' : ''" [label]="people ? 'People' : 'Teams'" [multiple]="true"
           [placeholder]="people ? 'Search people' : 'Search teams'" [options]="people ? peopleOptions() : teamOptions()"
           [selected]="people ? selection.addresses : selection.teams" (selectedChange)="selectAudienceValues($event)" (unresolvedChange)="unresolvedAudience.set($event)" />
         }
@@ -278,7 +278,7 @@
          Adding gives a way in, so the desktop confirms it; each still asks and is approved before any access. -->
     <div class="gw-toolbar">
       <div class="gw-toolbar__start">
-        <gw-share-audience-select [id]="'access-add-people'" label="Add people" placeholder="Search people" icon="user-plus" [multiple]="true"
+        <gw-search-select [id]="'access-add-people'" label="Add people" placeholder="Search people" icon="user-plus" [multiple]="true"
           [options]="addable()" [(selected)]="toAdd" [describedBy]="canConfirm() ? 'access-add-people-hint' : 'tm-desktop-only'" />
       </div>
       <div class="gw-toolbar__end">

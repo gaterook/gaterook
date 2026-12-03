@@ -95,8 +95,9 @@ const gwDesktop = {
   openWorktree(runId: string, app: string): Promise<void> {
     return ipcRenderer.invoke(IPC.openWorktree, String(runId), String(app));
   },
-  openCompareUrl(runId: string): Promise<void> {
-    return ipcRenderer.invoke(IPC.openCompareUrl, String(runId));
+  openCompareUrl(runId: string, folderId?: string, kind?: 'compare' | 'pull-request'): Promise<void> {
+    return folderId === undefined ? ipcRenderer.invoke(IPC.openCompareUrl, String(runId))
+      : ipcRenderer.invoke(IPC.openCompareUrl, String(runId), folderId, kind ?? 'compare');
   },
   openTrackerLink(connectionId: string, url: string): Promise<void> {
     return ipcRenderer.invoke(IPC.openTrackerLink, String(connectionId), String(url));

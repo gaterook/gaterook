@@ -2,7 +2,7 @@
 <header class="gw-card__header">
   <div class="gw-card__heading">
     <h2 class="gw-card__title" id="tk-start-t"><span>Start an agent on <span class="gw-mono">{{ p.key }}</span></span></h2>
-    <p class="gw-card__description">The agent works in a new git worktree, so your own checkout stays as it is.</p>
+    <p class="gw-card__description">GateRook creates a worktree for each repository the agent works in.</p>
   </div>
 </header>
 <div class="gw-card__body gw-stack">
@@ -11,7 +11,7 @@
     <div class="gw-grid gw-grid--2">
       @for (c of choices(); track c.agent + ':' + c.accountId) {
         <label class="gw-choice-card gw-choice-card--compact">
-          <input class="gw-choice-card__input" type="radio" name="tk-agent" [value]="c.agent + ':' + c.accountId" [checked]="c.agent + ':' + c.accountId === chosen()" [disabled]="c.unavailable" [attr.aria-labelledby]="'tk-a-' + $index + '-t'" [attr.aria-describedby]="'tk-a-' + $index + '-d'" (change)="pick(c)">
+          <input class="gw-choice-card__input" type="radio" name="tk-agent" [value]="c.agent + ':' + c.accountId" [checked]="c.agent + ':' + c.accountId === chosen()" [disabled]="c.unavailable || reading() || starting()" [attr.aria-labelledby]="'tk-a-' + $index + '-t'" [attr.aria-describedby]="'tk-a-' + $index + '-d'" (change)="pick(c)">
           <span class="gw-choice-card__title" [id]="'tk-a-' + $index + '-t'"><span [gwClientMark]="c.agent" size="sm"></span>{{ c.agentName }} · {{ c.accountName }}</span>
           <span class="gw-choice-card__description" [id]="'tk-a-' + $index + '-d'">{{ c.note }}</span>
         </label>
@@ -21,21 +21,48 @@
   </fieldset>
 
   <div class="gw-field">
-    <label class="gw-field__label" for="tk-folder">Folder</label>
-    <input class="gw-input gw-input--mono" id="tk-folder" readonly [value]="p.folderDisplay ?? ''" spellcheck="false" autocapitalize="off" aria-describedby="tk-folder-hint">
+    <label class="gw-field__label" for="tk-folder">{{ p.folders.length > 1 ? 'Repositories for this run' : 'Folder' }}</label>
+    @if (p.folders.length > 1) {
+      <select class="gw-select" id="tk-folder" aria-describedby="tk-folder-hint" [disabled]="reading() || starting()"
+        (change)="pickFolder($any($event.target).value)">
+        <option value="" [selected]="!folderChoice()">All project folders</option>
+        @for (folder of p.folders; track folder.id) {
+          <option [value]="folder.id" [selected]="folder.id === folderChoice()">{{ folder.folderDisplay }}</option>
+        }
+      </select>
+    } @else {
+      <input class="gw-input gw-input--mono" id="tk-folder" readonly [value]="p.folderDisplay ?? ''" spellcheck="false" autocapitalize="off" aria-describedby="tk-folder-hint">
+    }
     @if (p.folderSource === 'remote') {
       <p class="gw-field__hint" id="tk-folder-hint">Its remote is <span class="gw-mono">{{ host() }}/{{ p.scope }}</span>, the issue's repository.</p>
+    } @else if (p.folders.length > 1) {
+      <p class="gw-field__hint" id="tk-folder-hint">{{ allFolders() ? 'One agent works across these repositories in a shared workspace.' : 'The agent works in the selected repository.' }}</p>
     } @else {
       <p class="gw-field__hint" id="tk-folder-hint">The folder of {{ p.trackerKind === 'github' ? 'repository' : 'project' }} {{ p.scope }} in <a class="gw-link" routerLink="/tasks/trackers" fragment="tr-settings">Ticket systems</a>.</p>
     }
   </div>
 
-  <div class="gw-grid gw-grid--2">
+  @if (allFolders()) {
+    <div class="gw-table-wrap">
+      <table class="gw-table">
+        <caption class="gw-sr-only">Repositories and base branches for this run</caption>
+        <thead><tr><th scope="col">Folder</th><th scope="col">Base branch</th></tr></thead>
+        <tbody>
+          @for (folder of p.folders; track folder.id) {
+            <tr><th scope="row" class="gw-mono">{{ folder.folderDisplay }}</th><td class="gw-mono">{{ folder.baseBranch ?? 'Unavailable' }}</td></tr>
+          }
+        </tbody>
+      </table>
+    </div>
+  }
+  <div class="gw-grid" [class.gw-grid--2]="!allFolders()">
+    @if (!allFolders()) {
     <div class="gw-field">
       <label class="gw-field__label" for="tk-base">Start from</label>
       <input class="gw-input gw-input--mono" id="tk-base" readonly [value]="p.baseBranch ?? ''" spellcheck="false" autocapitalize="off" aria-describedby="tk-base-hint">
       <p class="gw-field__hint" id="tk-base-hint">A branch of the folder above. The pull request goes back into it.</p>
     </div>
+    }
     <div class="gw-field">
       <label class="gw-field__label" for="tk-branch">New branch</label>
       <input class="gw-input gw-input--mono" id="tk-branch" readonly [value]="p.branch" spellcheck="false" autocapitalize="off" [attr.aria-describedby]="worktree() ? 'tk-branch-hint' : null">
@@ -49,11 +76,15 @@
     <div class="gw-field">
       <label class="gw-field__label" for="tk-model">Model</label>
       <select class="gw-select" id="tk-model" aria-describedby="tk-model-hint" (change)="model.set($any($event.target).value)">
-        @for (m of models(); track m) {
-          <option [value]="m" [selected]="m === model()">{{ modelLabel(m) }}</option>
+        <option value="" [selected]="!model()">Default</option>
+        @for (m of catalog.options(); track m.id) {
+          <option [value]="m.id" [selected]="m.id === model()">{{ m.label }}</option>
         }
       </select>
-      <p class="gw-field__hint" id="tk-model-hint">The agent's models on this account. You can change it from the message box.</p>
+      <p class="gw-field__hint" id="tk-model-hint" role="status">{{ catalog.message() || 'Models offered by the agent for this account.' }}</p>
+      @if (catalog.canRetry()) {
+        <div><button type="button" class="gw-btn gw-btn--sm" (click)="catalog.retry()">Refresh models</button></div>
+      }
     </div>
     <div class="gw-field">
       <label class="gw-field__label" for="tk-effort">Effort</label>

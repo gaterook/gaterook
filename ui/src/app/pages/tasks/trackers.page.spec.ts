@@ -66,6 +66,7 @@ const PROJECTS: TrackerScope[] = [
     name: 'Orders',
     folder: '/Users/alex/code/orders-service',
     folderDisplay: '~/code/orders-service',
+    folders: [{ id: 'pf_orders', folder: '/Users/alex/code/orders-service', folderDisplay: '~/code/orders-service', baseBranch: 'main' }],
     baseBranch: 'main',
     defaultAgent: 'codex',
     defaultAccountId: 'ac_w',
@@ -75,6 +76,7 @@ const PROJECTS: TrackerScope[] = [
     key: 'DATA',
     name: 'Data platform',
     folder: null,
+    folders: [],
     baseBranch: null,
     defaultAgent: null,
     defaultAccountId: null,
@@ -87,6 +89,7 @@ const REPOS: TrackerScope[] = [
     name: 'web',
     folder: '/Users/alex/code/web',
     folderDisplay: '~/code/web',
+    folders: [{ id: 'pf_web', folder: '/Users/alex/code/web', folderDisplay: '~/code/web', baseBranch: 'main' }],
     baseBranch: 'main',
     defaultAgent: 'claude-code',
     defaultAccountId: 'ac_c',
@@ -119,9 +122,12 @@ beforeEach(() => {
     scopes: vi.fn((id: string) => Promise.resolve(id === 'tc_1' ? PROJECTS : REPOS)),
     replaceToken: vi.fn().mockResolvedValue({ ...GITHUB, version: 5 }),
     disconnect: vi.fn().mockResolvedValue(undefined),
-    saveScope: vi.fn((_id: string, s: { scope: string }) =>
-      Promise.resolve({ ...PROJECTS[0], ...s, key: s.scope, version: 4 }),
-    ),
+    saveIssueFilter: vi.fn((_id: string, jql: string | null, version: number) => Promise.resolve({ ...JIRA, settings: jql ? { issueJql: jql } : {}, version: version + 1 })),
+    scopeBranches: vi.fn((_id: string, _scope: string, ref: { id?: string }) => Promise.resolve(
+      ref.id ? { branches: ['main', 'release/2.4'], defaultBranch: 'main' } : { branches: ['develop', 'master'], defaultBranch: 'master' },
+    )),
+    saveScope: vi.fn().mockResolvedValue({ ...PROJECTS[0], version: 4,
+      folders: [{ ...PROJECTS[0].folders[0], baseBranch: 'release/2.4' }] }),
     connect: vi.fn(),
     signInAgain: vi.fn().mockResolvedValue({
       flowId: 'f9',
@@ -591,7 +597,7 @@ describe('Ticket systems', () => {
       expect(rows[1].querySelectorAll('td')[1].textContent!.trim()).toBe('None');
       expect(text('#tr-acme-atlassian-net .gw-form__legend')).toBe('Issues in Tasks');
       expect(panel.textContent).toContain(
-        "An issue of a project without a folder can't start a run. Each run gets its worktree in the folder's .worktrees.",
+        "Add at least one folder to start a run on a project’s issues.",
       );
       // What agents get and the updates to Jira: read for the tab that shows, in the same form as the rest.
       expect(api['runSettings']).toHaveBeenCalledWith('tc_1');
@@ -599,7 +605,29 @@ describe('Ticket systems', () => {
       const form = panel.querySelector('form[aria-label="Settings of acme.atlassian.net"]')!;
       expect(
         Array.from(form.querySelectorAll('.gw-form__legend')).map((l) => l.textContent!.trim()),
-      ).toEqual(['Issues in Tasks', 'Projects', 'What agents get', 'Updates to Jira']);
+      ).toEqual(['Projects', 'What agents get', 'Updates to Jira']);
+    });
+
+    it('checks, saves and restores the Jira filter without hiding a failed draft', async () => {
+      const { el, click, type, button } = await render();
+      const filter = el.querySelector<HTMLElement>('form[gwIssueFilter]')!;
+      const textarea = filter.querySelector<HTMLTextAreaElement>('textarea')!;
+      await click(filter.querySelector<HTMLElement>('input[value="custom"]')!);
+      expect(textarea.readOnly).toBe(false);
+      await type('#' + textarea.id, 'project = ORD AND sprint in openSprints()');
+      api['saveIssueFilter'].mockRejectedValueOnce(new ApiError('unprocessable', 422, {
+        title: 'Invalid JQL', detail: 'Jira could not run this query.',
+      }));
+      await click(button('Save filter', filter));
+      expect(filter.querySelector('[role="alert"]')?.textContent).toContain('Invalid JQL');
+      expect(textarea.value).toBe('project = ORD AND sprint in openSprints()');
+      await click(button('Save filter', filter));
+      expect(api['saveIssueFilter']).toHaveBeenLastCalledWith('tc_1', textarea.value, JIRA.version);
+      expect(filter.querySelector('[role="alert"]')).toBeNull();
+      await click(filter.querySelector<HTMLElement>('input[value="mine"]')!);
+      await click(button('Save filter', filter));
+      expect(api['saveIssueFilter']).toHaveBeenLastCalledWith('tc_1', null, JIRA.version + 1);
+      expect(textarea.readOnly).toBe(true);
     });
 
     it('reads a connection’s repositories when its tab is chosen', async () => {
@@ -644,11 +672,11 @@ describe('Ticket systems', () => {
       const dialog = el.querySelector<HTMLDialogElement>('#tr-edit')!;
       expect(dialog.open).toBe(true);
       expect(dialog.querySelector('#tr-edit-t')!.textContent).toBe('Project ORD · Orders');
-      const folder = dialog.querySelector<HTMLInputElement>('#tr-ed-folder')!;
+      const folder = dialog.querySelector<HTMLInputElement>('input[id^="tr-ed-folder-"]')!;
       expect(document.activeElement).toBe(folder);
       expect(folder.readOnly).toBe(true);
       expect(folder.value).toBe('~/code/orders-service');
-      const branch = dialog.querySelector<HTMLInputElement>('#tr-ed-base')!;
+      const branch = dialog.querySelector<HTMLInputElement>('input[role="combobox"]')!;
       expect(branch.value).toBe('main');
       const agent = dialog.querySelector<HTMLSelectElement>('#tr-ed-agent')!;
       expect(Array.from(agent.options).map((o) => o.textContent!.trim())).toEqual([
@@ -661,13 +689,16 @@ describe('Ticket systems', () => {
       expect(dialog.querySelector('#tr-ed-agent-hint')!.textContent).toBe(
         'Start agent on an issue of ORD picks this one; you can choose another before it starts.',
       );
-      await type('#tr-ed-base', ' release/2.4 ');
+      await type('input[role="combobox"]', 'release');
+      expect(Array.from(dialog.querySelectorAll('[role="option"]')).map(o => o.textContent!.trim())).toEqual(['release/2.4']);
+      await click(dialog.querySelector<HTMLElement>('[role="option"]')!);
       agent.value = agent.options[3].value;
       agent.dispatchEvent(new Event('change'));
       await click(button('Save project', dialog));
       expect(api['saveScope']).toHaveBeenCalledWith('tc_1', {
         scope: 'ORD',
-        baseBranch: 'release/2.4',
+        folders: [{ id: 'pf_orders', baseBranch: 'release/2.4' }],
+        baseBranch: null,
         defaultAgent: 'claude-code',
         defaultAccountId: 'ac_c',
         version: 3,
@@ -684,23 +715,24 @@ describe('Ticket systems', () => {
         ...PROJECTS[1],
         folder: '/Users/alex/code/payments',
         folderDisplay: '~/code/payments',
+        folders: [{ id: 'pf_pay', folder: '/Users/alex/code/payments', folderDisplay: '~/code/payments', baseBranch: 'master' }],
         version: 1,
       });
       const { el, click, button, lastToast } = await render();
       await click(button('Choose folder for project DATA'));
       const dialog = el.querySelector<HTMLDialogElement>('#tr-edit')!;
       expect(dialog.open).toBe(true);
-      const choose = dialog.querySelector<HTMLButtonElement>('.gw-input-group__addon')!;
-      expect(choose.getAttribute('aria-label')).toBe('Choose the folder of project DATA in Finder');
+      const choose = button('Add folder', dialog);
+      expect(choose.getAttribute('aria-label')).toBe('Add folder in Finder');
       await click(choose);
       expect(chooseProjectFolder).toHaveBeenCalled();
-      expect(dialog.querySelector<HTMLInputElement>('#tr-ed-folder')!.value).toBe(
+      expect(dialog.querySelector<HTMLInputElement>('input[id^="tr-ed-folder-"]')!.value).toBe(
         '~/code/payments',
       );
       await click(button('Save project', dialog));
       expect(api['saveScope']).toHaveBeenCalledWith('tc_1', {
         scope: 'DATA',
-        folderToken: 'grant-1',
+        folders: [{ folderToken: 'grant-1', baseBranch: 'master' }],
         baseBranch: null,
         defaultAgent: null,
         defaultAccountId: null,
@@ -708,7 +740,6 @@ describe('Ticket systems', () => {
       });
       expect(lastToast()).toMatchObject({
         title: 'Project DATA saved',
-        body: 'New runs on DATA start in this folder.',
       });
       expect(
         el.querySelectorAll('#tr-acme-atlassian-net tbody tr')[1].querySelector('td .gw-mono')!
@@ -716,14 +747,79 @@ describe('Ticket systems', () => {
       ).toBe('~/code/payments');
     });
 
+    it('adds a second repository with its detected branch and keeps the first one', async () => {
+      const { el, click, button } = await render();
+      await click(button('Edit project ORD'));
+      const dialog = el.querySelector<HTMLDialogElement>('#tr-edit')!;
+      await click(button('Add folder', dialog));
+      expect(api['scopeBranches'].mock.calls).toEqual([
+        ['tc_1', 'ORD', { id: 'pf_orders' }],
+        ['tc_1', 'ORD', { folderToken: 'grant-1' }],
+      ]);
+      expect(Array.from(dialog.querySelectorAll<HTMLInputElement>('[role="combobox"]')).map(b => b.value))
+        .toEqual(['main', 'master']);
+      await click(button('Save project', dialog));
+      expect(api['saveScope'].mock.calls[0][1].folders).toEqual([
+        { id: 'pf_orders', baseBranch: 'main' }, { folderToken: 'grant-1', baseBranch: 'master' },
+      ]);
+    });
+
+    it('keeps a failed branch lookup visible and lets the person remove the folder', async () => {
+      api['scopeBranches'].mockRejectedValueOnce(new ApiError('unprocessable', 422, {
+        title: 'Invalid repository', detail: 'Choose a Git repository.',
+      }));
+      const { el, click, button } = await render();
+      await click(button('Edit project DATA'));
+      const dialog = el.querySelector<HTMLDialogElement>('#tr-edit')!;
+      await click(button('Add folder', dialog));
+      expect(dialog.querySelector('[role="alert"]')?.textContent).toContain('Choose a Git repository.');
+      await click(button('Save project', dialog));
+      expect(api['saveScope']).not.toHaveBeenCalled();
+      await click(dialog.querySelector<HTMLElement>('button[aria-label^="Remove "]')!);
+      await click(button('Save project', dialog));
+      expect(api['saveScope'].mock.calls[0][1].folders).toEqual([]);
+    });
+
+    it('retains the saved branch when its repository is temporarily unavailable', async () => {
+      api['scopeBranches'].mockRejectedValueOnce(new ApiError('unprocessable', 422, {
+        title: 'Project branches', detail: 'This folder is unavailable.',
+      }));
+      const { el, click, button } = await render();
+      await click(button('Edit project ORD'));
+      const dialog = el.querySelector<HTMLDialogElement>('#tr-edit')!;
+      expect(dialog.textContent).toContain('Saved base branch main');
+      await click(button('Save project', dialog));
+      expect(api['saveScope'].mock.calls[0][1].folders).toEqual([{ id: 'pf_orders', baseBranch: 'main' }]);
+    });
+
+    it('replaces an expired grant in place without losing the chosen branch or the other folders', async () => {
+      const { el, click, button } = await render();
+      await click(button('Edit project ORD'));
+      const dialog = el.querySelector<HTMLDialogElement>('#tr-edit')!;
+      await click(button('Add folder', dialog));
+      const expired = new ApiError('unprocessable', 422, {
+        title: 'Choose the folder again', detail: 'That folder choice is no longer valid.', field: '/folderToken',
+      });
+      api['saveScope'].mockRejectedValueOnce(expired);
+      api['scopeBranches'].mockRejectedValueOnce(expired);
+      await click(button('Save project', dialog));
+      expect(dialog.open).toBe(true);
+      chooseProjectFolder.mockResolvedValueOnce({ token: 'renewed', display: '~/code/payments' });
+      await click(button('Choose folder again', dialog));
+      await click(button('Save project', dialog));
+      expect(api['saveScope'].mock.lastCall?.[1].folders).toEqual([
+        { id: 'pf_orders', baseBranch: 'main' }, { folderToken: 'renewed', baseBranch: 'master' },
+      ]);
+    });
+
     it('a cancelled folder dialog changes nothing', async () => {
       chooseProjectFolder.mockResolvedValue(null);
       const { el, click, button } = await render();
       await click(button('Edit project ORD'));
       const dialog = el.querySelector<HTMLDialogElement>('#tr-edit')!;
-      await click(dialog.querySelector<HTMLButtonElement>('.gw-input-group__addon')!);
+      await click(button('Add folder', dialog));
       await click(button('Save project', dialog));
-      expect(api['saveScope'].mock.calls[0][1]).not.toHaveProperty('folderToken');
+      expect(api['saveScope'].mock.calls[0][1].folders).toEqual([{ id: 'pf_orders', baseBranch: 'main' }]);
     });
 
     it('shows the core’s refusal of a save in the dialog', async () => {
@@ -739,6 +835,7 @@ describe('Ticket systems', () => {
       await click(button('Save project', dialog));
       expect(api['saveScope'].mock.calls[0][1]).toEqual({
         scope: 'DATA',
+        folders: [],
         baseBranch: null,
         defaultAgent: null,
         defaultAccountId: null,

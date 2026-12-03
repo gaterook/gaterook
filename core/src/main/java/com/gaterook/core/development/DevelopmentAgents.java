@@ -2,6 +2,7 @@ package com.gaterook.core.development;
 
 import com.gaterook.connectors.support.LocalPrograms;
 import com.gaterook.core.development.internal.DisplayPaths;
+import com.gaterook.core.development.internal.session.AgentModelCatalog;
 import com.gaterook.core.development.internal.agents.AccountLogin;
 import com.gaterook.core.development.internal.agents.AccountStatus;
 import com.gaterook.core.development.internal.agents.AgentAccounts;
@@ -55,6 +56,9 @@ public class DevelopmentAgents {
   public record JobView(String id, String kind, String subject, String state, Integer exitCode,
       List<LineView> lines, long last, Instant startedAt, Instant endedAt) {}
 
+  public record ModelOption(String id, String label) {}
+  public record ModelList(List<ModelOption> models, String message) {}
+
   public record LineView(long seq, String text) {}
 
   /**
@@ -73,6 +77,7 @@ public class DevelopmentAgents {
       String vendorCommand, String installsTo, boolean elevation, String accepts, String osUser) {}
 
   private final AgentDetector detector;
+  private final AgentModelCatalog models;
   private final AgentAccounts accounts;
   private final AccountStatus status;
   private final AccountLogin login;
@@ -100,7 +105,8 @@ public class DevelopmentAgents {
    */
   public DevelopmentAgents(AgentDetector detector, AgentAccounts accounts, AccountStatus status, AccountLogin login,
       AgentInstaller installer, Jobs jobs, EventBus events, Supplier<Map<String, String>> coreEnv, Path userHome,
-      AccountRemoval removal) {
+      AccountRemoval removal, AgentModelCatalog models) {
+    this.models = models;
     this.detector = detector;
     this.accounts = accounts;
     this.status = status;
@@ -150,6 +156,21 @@ public class DevelopmentAgents {
       signIns.remove(accountId);
     }
     announceChange();
+  }
+
+  /** Only an intact account row and its checked folder determine which CLI and sign-in answer. */
+  public ModelList models(String accountId) {
+    AgentAccounts.Account account = accounts.get(accountId);
+    if (!account.verified()) {
+      throw ProblemException.conflict("Account changed", "This account was changed outside GateRook.");
+    }
+    AgentSpec spec = AgentCatalog.find(account.agent()).orElseThrow();
+    Path folder = accounts.folderFor(accountId);
+    AgentDetector.Detection program = detections.computeIfAbsent(spec.id(), ignored -> detector.detect(spec));
+    if (program.program() == null || program.state() == AgentDetector.State.TOO_OLD) {
+      return new ModelList(List.of(), "Install or update " + spec.name() + " to list its models.");
+    }
+    return models.list(spec, AgentCatalog.launch(spec, program.program(), folder, coreEnv.get()));
   }
 
   public AccountView addAccount(String agent, String name) {

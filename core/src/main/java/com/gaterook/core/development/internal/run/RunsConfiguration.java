@@ -98,12 +98,11 @@ class RunsConfiguration {
   RunService runService(Trackers trackers, TrackerScopes scopes, AgentAccounts accounts, RunPrograms programs,
       PullRequestHost pullRequests, List<AgentSession.Factory> factories, RunRows rows,
       DevelopmentRunItemRepository items, EndpointService endpoints, RunTokens tokens, RunTickets tickets,
-      FileGrants grants,
-      SettingStore settings, Masker masker, RunEvents events, GatewayPaths paths, Clock clock,
+      FileGrants grants, SettingStore settings, Masker masker, RunEvents events, GatewayPaths paths, Clock clock,
       PlatformTransactionManager transactions,
       @Value("${gateway.development.user-home:${user.home}}") String userHome) {
     return new RunService(trackers, scopes, accounts, programs, GitRunner.forThisComputer().orElse(null),
-        pullRequests, factories, rows, items, endpoints::list, tokens, tickets, grants, settings, masker, events, paths, clock,
-        transactions, Path.of(userHome));
+        pullRequests, factories, rows, items, endpoints::list, tokens, tickets, grants, settings, masker, events, paths,
+        clock, transactions, Path.of(userHome));
   }
 }

@@ -1,0 +1,192 @@
+package com.gaterook.core.development.internal.run;
+
+import com.gaterook.core.development.RunRepository;
+import com.gaterook.core.development.internal.git.GitRunner.GitException;
+import com.gaterook.core.development.internal.git.Worktrees;
+import com.gaterook.core.development.internal.persistence.DevelopmentRunEntity;
+import com.gaterook.core.development.internal.tracker.TrackerScopes.Folder;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import tools.jackson.databind.json.JsonMapper;
+
+/** A single worktree or a private directory containing only the signed worktrees of this run. */
+public final class RunWorkspace {
+
+  private static final int MAX_NAME_ATTEMPTS = 99;
+  private static final JsonMapper JSON = JsonMapper.builder().build();
+
+  public record Created(List<RunRepository> repositories, List<String> warnings) {}
+
+  private RunWorkspace() {}
+
+  /** Claim the preview's branch in every repository, retrying the whole set if one name is already taken. */
+  public static Created create(Worktrees git, List<Folder> folders, String proposedBranch) throws GitException {
+    String slug = Worktrees.issueSlug(proposedBranch);
+    for (int attempt = 0; attempt < MAX_NAME_ATTEMPTS; attempt++) {
+      String branch = attempt == 0 ? proposedBranch : Worktrees.suggestBranch(slug);
+      try {
+        return createAt(git, folders, branch);
+      } catch (Worktrees.NameTaken taken) {
+        // createAt removed only what this attempt had already made.
+      }
+    }
+    throw new GitException("GateRook could not find a free worktree name for " + slug + ".");
+  }
+
+  private static Created createAt(Worktrees git, List<Folder> folders, String branch) throws GitException {
+    List<RunRepository> made = new ArrayList<>();
+    List<String> warnings = new ArrayList<>();
+    Map<Path, Integer> occurrences = new HashMap<>();
+    Path workspace = null;
+    try {
+      for (Folder folder : folders) {
+        Path project = git.recordedProject(Path.of(folder.path()));
+        if (folders.size() > 1 && workspace == null) {
+          workspace = git.workspace(project, branch);
+        }
+        Path name = project.getFileName();
+        String member = (made.size() + 1) + "-" + Worktrees.slug(name == null ? "repository" : name.toString());
+        Worktrees.Created tree;
+        if (workspace == null) {
+          tree = git.create(project, folder.baseBranch(), branch);
+        } else {
+          int occurrence = occurrences.merge(git.commonDir(project), 1, Integer::sum);
+          String memberBranch = occurrence == 1 ? branch : Worktrees.memberBranch(branch, occurrence);
+          tree = git.createIn(project, folder.baseBranch(), memberBranch, workspace, member);
+        }
+        made.add(new RunRepository(folder.id(), folder.path(), tree.worktree().toString(), tree.branch(),
+            tree.baseBranch(), tree.baseSha()));
+        for (String warning : tree.warnings()) {
+          warnings.add(workspace == null ? warning : member + ": " + warning);
+        }
+      }
+      return new Created(List.copyOf(made), List.copyOf(warnings));
+    } catch (GitException | RuntimeException e) {
+      try {
+        remove(git, made, workspace);
+      } catch (GitException cleanup) {
+        throw new GitException(e.getMessage() + " Cleanup needs attention: " + cleanup.getMessage());
+      }
+      throw e;
+    }
+  }
+
+  public static String encode(List<RunRepository> repositories) {
+    return repositories.size() > 1 ? JSON.writeValueAsString(repositories) : null;
+  }
+
+  /** The caller verifies the row MAC before using any of these paths. */
+  public static List<RunRepository> repositories(DevelopmentRunEntity row) {
+    if (row.getRepositories() == null) {
+      return List.of(new RunRepository(new Folder(row.getFolder(), row.getBaseBranch()).id(), row.getFolder(),
+          row.getWorktree(), row.getBranch(), row.getBaseBranch(), row.getBaseSha()));
+    }
+    List<RunRepository> list = new ArrayList<>();
+    JSON.readTree(row.getRepositories()).forEach(r -> list.add(new RunRepository(r.get("id").asString(),
+        r.get("folder").asString(), r.get("worktree").asString(), r.get("branch").asString(),
+        r.get("baseBranch").asString(), r.get("baseSha").asString())));
+    return List.copyOf(list);
+  }
+
+  public static Path workingDirectory(List<RunRepository> list) {
+    Path primary = Path.of(list.getFirst().worktree());
+    return list.size() > 1 ? primary.getParent() : primary;
+  }
+
+  public static List<Path> roots(List<RunRepository> list) {
+    return list.stream().map(r -> Path.of(r.worktree())).toList();
+  }
+
+  /** Reject misplaced worktrees and loose workspace files before resuming, reviewing, opening or removing a run. */
+  public static void checkLayout(List<RunRepository> list) throws GitException {
+    if (list.size() > 1) {
+      checkWorkspace(list, workingDirectory(list));
+    }
+  }
+
+  private static void checkWorkspace(List<RunRepository> list, Path workspace) throws GitException {
+    Worktrees.canonicalDirectory(workspace);
+    if (!list.isEmpty() && !workspace.getParent().equals(Path.of(list.getFirst().folder()).resolve(Worktrees.FOLDER))) {
+      throw new GitException("The run workspace is outside the project's worktrees folder.");
+    }
+    Set<Path> known = new HashSet<>();
+    for (RunRepository r : list) {
+      Path tree = Path.of(r.worktree());
+      if (!workspace.equals(tree.getParent()) || !known.add(tree)) {
+        throw new GitException("A repository no longer belongs to this run workspace.");
+      }
+    }
+    try (var children = Files.list(workspace)) {
+      if (children.anyMatch(child -> !known.contains(child))) {
+        throw new GitException("The workspace contains files outside its repository folders. Move those files "
+            + "into a repository or out of the workspace before continuing.");
+      }
+    } catch (IOException e) {
+      throw new GitException("Could not check the folders of the run workspace.");
+    }
+  }
+
+  public static void check(Worktrees git, RunRepository repo, Path workspace, boolean onBranch) throws GitException {
+    Path project = git.recordedProject(Path.of(repo.folder()));
+    Path folder = workspace == null ? project.resolve(Worktrees.FOLDER) : workspace;
+    git.checkIn(project, Path.of(repo.worktree()), folder, onBranch ? repo.branch() : null);
+  }
+
+  /** Check every surviving member before removing any. A partial discard can be retried. */
+  public static void remove(Worktrees git, List<RunRepository> list, Path workspace) throws GitException {
+    if (workspace != null) {
+      boolean alreadyRemoved = Files.notExists(workspace, LinkOption.NOFOLLOW_LINKS);
+      if (!alreadyRemoved) {
+        checkWorkspace(list, workspace);
+      }
+      for (RunRepository repo : list) {
+        if (alreadyRemoved || Files.notExists(Path.of(repo.worktree()), LinkOption.NOFOLLOW_LINKS)) {
+          checkBranchGone(git, repo);
+        } else {
+          check(git, repo, workspace, true);
+        }
+      }
+      if (alreadyRemoved) {
+        return;
+      }
+    }
+    for (RunRepository repo : list.reversed()) {
+      Path project = Path.of(repo.folder());
+      if (workspace == null && !Files.isDirectory(project)) {
+        continue;
+      }
+      if (workspace == null) {
+        git.remove(project, Path.of(repo.worktree()));
+      } else if (Files.notExists(Path.of(repo.worktree()), LinkOption.NOFOLLOW_LINKS)) {
+        checkBranchGone(git, repo);
+        continue;
+      } else {
+        git.removeIn(project, Path.of(repo.worktree()), workspace);
+      }
+      git.deleteBranch(project, repo.branch());
+    }
+    if (workspace != null) {
+      try {
+        Files.delete(workspace);
+      } catch (IOException e) {
+        throw new GitException("Could not remove the workspace " + workspace + ". Check it and retry.");
+      }
+    }
+  }
+
+  private static void checkBranchGone(Worktrees git, RunRepository repo) throws GitException {
+    Path project = git.recordedProject(Path.of(repo.folder()));
+    if (git.branchExists(project, repo.branch())) {
+      throw new GitException("The worktree " + repo.worktree() + " is missing, but " + repo.branch()
+          + " still exists in " + project + ". Inspect and preserve or remove that branch before retrying.");
+    }
+  }
+}

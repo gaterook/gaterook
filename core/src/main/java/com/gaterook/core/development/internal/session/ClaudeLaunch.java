@@ -105,9 +105,11 @@ final class ClaudeLaunch {
     ObjectNode permissions = root.putObject("permissions");
     ArrayNode ask = permissions.putArray("ask");
     List.of("Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch").forEach(ask::add);
-    for (String p : AgentSession.PROTECTED) {
-      String rule = rulePath(spec.worktree()) + "/" + p;
-      ask.add("Edit(" + rule + ")").add("Edit(" + rule + "/**)");
+    for (Path folder : spec.projectRoots()) {
+      for (String p : AgentSession.PROTECTED) {
+        String rule = rulePath(folder) + "/" + p;
+        ask.add("Edit(" + rule + ")").add("Edit(" + rule + "/**)");
+      }
     }
     ArrayNode allow = permissions.putArray("allow");
     for (Endpoint e : spec.endpoints()) {
@@ -123,7 +125,9 @@ final class ClaudeLaunch {
       box.put("enabled", true).put("autoAllowBashIfSandboxed", true).put("allowUnsandboxedCommands", false);
       ObjectNode files = box.putObject("filesystem");
       ArrayNode denyWrite = files.putArray("denyWrite");
-      AgentSession.PROTECTED.forEach(p -> denyWrite.add(spec.worktree().resolve(p).toString()));
+      for (Path folder : spec.projectRoots()) {
+        AgentSession.PROTECTED.forEach(p -> denyWrite.add(folder.resolve(p).toString()));
+      }
       files.putArray("denyRead").add(spec.runDir().getParent().toString());
     } else {
       box.put("enabled", false).put("autoAllowBashIfSandboxed", false);

@@ -2,6 +2,7 @@ package com.gaterook.core.development.internal.session;
 
 import com.gaterook.core.development.internal.agents.AgentSpec;
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -69,12 +70,39 @@ public interface AgentSession extends AutoCloseable {
    * @param resumeId   the agent's own conversation id to resume, or {@code null} for a new conversation
    */
   record Spec(String runId, AgentSpec agent, Path program, Path worktree, Path runDir, Map<String, String> accountEnv,
-      Settings settings, List<Endpoint> endpoints, List<Path> readOnly, String resumeId) {
+      Settings settings, List<Endpoint> endpoints, List<Path> readOnly, String resumeId, List<Path> worktrees) {
+
+    public Spec(String runId, AgentSpec agent, Path program, Path worktree, Path runDir, Map<String, String> accountEnv,
+        Settings settings, List<Endpoint> endpoints, List<Path> readOnly, String resumeId) {
+      this(runId, agent, program, worktree, runDir, accountEnv, settings, endpoints, readOnly, resumeId,
+          List.of(worktree));
+    }
+
+    /** Keep git invoked in the shared workspace from discovering the primary source checkout above it. */
+    Map<String, String> launchEnvironment() throws SessionException {
+      if (worktrees.size() < 2) {
+        return accountEnv;
+      }
+      String ceiling = worktree.getParent().toString();
+      if (ceiling.indexOf(java.io.File.pathSeparatorChar) >= 0) {
+        throw new SessionException("Git cannot isolate this shared workspace because the primary project path "
+            + "contains the path-list separator. Choose another primary folder.");
+      }
+      Map<String, String> env = new HashMap<>(accountEnv);
+      env.put("GIT_CEILING_DIRECTORIES", ceiling);
+      return env;
+    }
+
+    /** Each location where Git or a coding agent may load project configuration. */
+    List<Path> projectRoots() {
+      return java.util.stream.Stream.concat(java.util.stream.Stream.of(worktree), worktrees.stream()).distinct().toList();
+    }
 
     public Spec {
       accountEnv = Map.copyOf(accountEnv);
       endpoints = List.copyOf(endpoints);
       readOnly = List.copyOf(readOnly);
+      worktrees = List.copyOf(worktrees);
     }
   }
 

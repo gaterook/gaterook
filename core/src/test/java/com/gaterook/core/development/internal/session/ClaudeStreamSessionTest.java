@@ -179,6 +179,27 @@ class ClaudeStreamSessionTest {
   }
 
   @Test
+  void aSharedWorkspaceGuardsGitAndAgentSettingsOfEveryRepository() throws Exception {
+    Spec base = spec(Mode.EDIT, null, null);
+    Path one = Files.createDirectory(worktree.resolve("1-api"));
+    Path two = Files.createDirectory(worktree.resolve("2-web"));
+    Spec shared = new Spec(base.runId(), base.agent(), base.program(), worktree, runDir, base.accountEnv(),
+        base.settings(), List.of(), List.of(), null, List.of(one, two));
+    session = new ClaudeStreamSession.Factory(launcher, true).create(shared, sink);
+    session.open();
+
+    assertThat(lines("launches.jsonl").getFirst().get("gitCeiling").asString())
+        .isEqualTo(worktree.getParent().toString());
+    JsonNode settings = ClaudeLaunch.settings(shared, true);
+    for (Path repository : List.of(one, two)) {
+      assertThat(settings.at("/sandbox/filesystem/denyWrite")).extracting(JsonNode::asString)
+          .contains(repository.resolve(".git").toString(), repository.resolve(".claude").toString());
+      assertThat(settings.at("/permissions/ask")).extracting(JsonNode::asString)
+          .contains("Edit(" + ClaudeLaunch.rulePath(repository) + "/.git)");
+    }
+  }
+
+  @Test
   void eachModeLaunchesWithItsOwnPermissionModeSandboxAndPrivateFiles() throws Exception {
     Spec base = spec(Mode.EDIT, "haiku", null);
     String wt = worktree.toString();

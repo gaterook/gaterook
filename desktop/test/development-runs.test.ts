@@ -181,6 +181,12 @@ test('the compare page comes from the core, for a run id main accepts', async (t
   assert.deepEqual(calls, [`/internal/development-runs/${RUN}/compare-url`]);
   await assert.rejects(developmentCompareUrl(core, 'dr_../x'), /^Error: Unknown run$/);
   assert.equal(calls.length, 1, 'an id main refuses never reaches the core');
+  const folder = 'a'.repeat(64);
+  assert.equal(await developmentCompareUrl(core, RUN, folder, 'pull-request'), COMPARE);
+  assert.equal(calls.at(-1), `/internal/development-runs/${RUN}/pull-request-url?folderId=${folder}`);
+  await assert.rejects(developmentCompareUrl(core, RUN, '../other'), /Unknown project folder/);
+  await assert.rejects(developmentCompareUrl(core, RUN, folder, '../site'), /Unknown run page/);
+  assert.equal(calls.length, 2);
   await assert.rejects(developmentCompareUrl(null, RUN), /core isn’t running/);
   for (const body of [{ url: 'http://github.com/acme/web/compare/main...x' }, { url: 42 }, {}, null]) {
     const answer = await fakeCore(t, body);

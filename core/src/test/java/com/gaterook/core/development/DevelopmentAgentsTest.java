@@ -59,7 +59,7 @@ class DevelopmentAgentsTest {
         Duration.ofSeconds(5));
     // Only the installer is used by a plan.
     agents = new DevelopmentAgents(null, null, null, null, installer, null, null, Map::of, HOME,
-        (id, removal) -> removal.run());
+        (id, removal) -> removal.run(), null);
   }
 
   @AfterEach

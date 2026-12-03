@@ -16,7 +16,8 @@ import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../../kit/menu';
 import { ToastService } from '../../kit/toast.service';
 import { problem } from '../tasks/trackers.data';
-import { EFFORTS, MODES, effortLabel, modeLabel, modelLabel, modelsOf } from './task.data';
+import { accountModels } from './account-models';
+import { EFFORTS, MODES, effortLabel, modeLabel } from './task.data';
 
 /** A file or a folder added to the next message: its grant goes with it once, its display shows here. */
 interface Added extends GrantedPath {
@@ -70,8 +71,10 @@ export class GwRunComposer {
 
   protected readonly modes = MODES;
   protected readonly efforts = EFFORTS;
-  protected readonly models = computed(() => modelsOf(this.run().agent, this.run().model));
-  protected readonly modelLabel = modelLabel;
+  protected readonly catalog = accountModels(() => this.run().accountId);
+  protected readonly modelLabel = computed(() =>
+    this.catalog.options().find(option => option.id === this.model())?.label || this.model() || 'Default',
+  );
   protected readonly effortLabel = effortLabel;
   protected readonly modeLabel = modeLabel;
 

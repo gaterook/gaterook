@@ -163,6 +163,12 @@ class RunTicketController {
         issue.projectKey()).put("projectName", issue.projectName()).put("type", issue.type()).put("statusCategory",
         issue.statusCategory()).put("updatedAt", issue.updatedAt() == null ? null : issue.updatedAt().toString())
         .put("url", issue.url());
+    if (issue.createdAt() != null) {
+      out.put("createdAt", issue.createdAt().toString());
+    }
+    if (!issue.sprints().isEmpty()) {
+      out.set("sprints", json.valueToTree(issue.sprints()));
+    }
     if (issue.description() != null) {
       out.put("description", issue.description());
     }

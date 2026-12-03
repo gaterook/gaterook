@@ -61,8 +61,9 @@ public class TrackerConnections {
   private static final String CLOUD_ID = "cloudId";
   /** The connection's settings for runs of its issues ({@code RunSettings}), as the person saved them. */
   private static final String RUN = "run";
+  public static final String ISSUE_JQL = "issueJql";
   /** Settings the connection keeps for itself, never a form's answer. */
-  private static final Set<String> RESERVED = Set.of(ALLOW_PRIVATE, AUTH, CLOUD_ID, RUN);
+  private static final Set<String> RESERVED = Set.of(ALLOW_PRIVATE, AUTH, CLOUD_ID, RUN, ISSUE_JQL);
 
   private final TrackerRegistry registry;
   private final TrackerHttp http;
@@ -173,6 +174,25 @@ public class TrackerConnections {
       record("Ticket system " + row.getName() + " run settings changed", null, null, null);
     });
     changed(id);
+  }
+
+  public ConnectionView saveIssueFilter(String id, long version, String filter) {
+    writeTx.executeWithoutResult(s -> {
+      TrackerConnectionEntity row = row(id);
+      requireVerified(row);
+      if (row.getVersion() != version) {
+        throw ProblemException.conflict("Changed meanwhile", "Reload this connection before saving the filter.");
+      }
+      Map<String, Object> stored = new LinkedHashMap<>(row.getSettings());
+      if (filter == null) stored.remove(ISSUE_JQL);
+      else stored.put(ISSUE_JQL, filter);
+      row.reconfigure(row.getName(), row.getBaseUrl(), row.getDeployment(), row.getLogin(), row.getAccountId(),
+          row.getAccountName(), stored);
+      rows.saveSigned(row);
+      record("Ticket system " + row.getName() + " issue filter changed", null, null, null);
+    });
+    changed(id);
+    return get(id);
   }
 
   private static Map<String, Object> copy(Map<?, ?> saved) {
@@ -519,7 +539,7 @@ public class TrackerConnections {
   private static Map<String, String> strings(TrackerConnectionEntity row) {
     Map<String, String> out = new LinkedHashMap<>();
     row.getSettings().forEach((k, v) -> {
-      if (v instanceof String s && !RESERVED.contains(k)) {
+      if (v instanceof String s && (!RESERVED.contains(k) || ISSUE_JQL.equals(k))) {
         out.put(k, s);
       }
     });

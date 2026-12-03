@@ -1,5 +1,7 @@
 package com.gaterook.core.development.internal.tracker.jira;
 
+import com.gaterook.core.development.IssueSort;
+import java.util.Locale;
 import java.util.regex.Pattern;
 
 /**
@@ -42,31 +44,53 @@ final class Jql {
     return out.toString();
   }
 
-  /** Open issues assigned to the account. */
-  static String mine() {
-    return "assignee = currentUser() AND resolution = Unresolved ORDER BY updated DESC";
-  }
+  static final String MINE = "assignee = currentUser() AND resolution = Unresolved";
+  static final String UNASSIGNED = "assignee is EMPTY AND resolution = Unresolved";
 
-  /** Issues whose text matches, or whose key is the text; every issue, newest change first, for blank text. */
-  static String search(String text) {
-    if (text == null || text.isBlank()) {
-      return "ORDER BY updated DESC";
-    }
-    return matching(text) + " ORDER BY updated DESC";
-  }
-
-  /** Open issues nobody is assigned to, matching the text when there is one, newest change first. */
-  static String unassigned(String text) {
-    String open = "assignee is EMPTY AND resolution = Unresolved";
-    return text == null || text.isBlank() ? open + " ORDER BY updated DESC" : open + " AND " + search(text);
-  }
-
-  private static String matching(String text) {
+  static String matching(String text) {
+    if (text == null || text.isBlank()) return "";
     String escaped = escapeText(text);
     String upper = text.strip().toUpperCase(java.util.Locale.ROOT);
     if (KEY.matcher(upper).matches()) {
       return "(key = \"" + upper + "\" OR text ~ \"" + escaped + "\")";
     }
     return "text ~ \"" + escaped + "\"";
+  }
+
+  static String and(String left, String right) {
+    if (left.isEmpty()) return right;
+    return right.isEmpty() ? left : left + " AND " + right;
+  }
+
+  /** Keep an explicit ORDER BY separate when intersecting a saved query with the active-sprint filter. */
+  record Filter(String predicate, String order) {
+    static Filter custom(String jql) {
+      char quote = 0;
+      for (int i = 0; i < jql.length(); i++) {
+        char c = jql.charAt(i);
+        if (c == '\\') {
+          i++;
+        } else if (quote != 0) {
+          if (c == quote) quote = 0;
+        } else if (c == '\'' || c == '"') {
+          quote = c;
+        } else if ((i == 0 || !Character.isLetterOrDigit(jql.charAt(i - 1)))
+            && ORDER_BY.matcher(jql).region(i, jql.length()).lookingAt()) {
+          return new Filter(wrap(jql.substring(0, i)), jql.substring(i));
+        }
+      }
+      return new Filter(wrap(jql), "");
+    }
+
+    private static String wrap(String predicate) {
+      return predicate.isBlank() ? "" : "(" + predicate.strip() + ")";
+    }
+  }
+
+  private static final Pattern ORDER_BY = Pattern.compile("(?i)order\\s+by\\b");
+
+  static String ordered(String filter, IssueSort sort) {
+    return (filter.isEmpty() ? "" : filter + " ") + "ORDER BY " + sort.field() + " "
+        + sort.direction().toUpperCase(Locale.ROOT);
   }
 }
