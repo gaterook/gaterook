@@ -32,8 +32,10 @@ final class FirstMessage {
       + "each step in progress when you start it and completed when it is done.";
 
   private static final String WORKTREE_GUIDANCE = "You may work on any branch or a detached HEAD inside the task "
-      + "worktree. GateRook normally handles the hand-off commit, push and pull request. When the person explicitly "
-      + "asks you in the task chat to publish reviewed changes, execute the selected action within the run's permissions.";
+      + "worktree. Keep merges local. If the person selects a local target already checked out elsewhere, you may "
+      + "merge in its worktree within the run's permissions, preserving unrelated changes. Push only when the person explicitly "
+      + "requests a push or a pull request. GateRook handles publication through its manual hand-off. When the person "
+      + "requests a branch action in this chat, execute the selected action within the run's permissions.";
 
   private FirstMessage() {}
 
@@ -53,7 +55,7 @@ final class FirstMessage {
     }
     return "You are working on " + issueKey + " for the person using GateRook. Your working folder is a git worktree "
         + "GateRook made for this issue: " + made.worktree() + ". GateRook created the hand-off branch "
-        + made.branch() + " from " + made.baseBranch() + ". Change files only inside the task worktree. "
+        + made.branch() + " from " + made.baseBranch() + ". Make task changes inside this worktree. "
         + WORKTREE_GUIDANCE + ticketTools;
   }
 

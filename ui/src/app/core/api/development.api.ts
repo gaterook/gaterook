@@ -654,6 +654,9 @@ export interface HandOffMove {
 export interface HandOffPlan {
   readonly runId: string;
   readonly headSha: string;
+  /** The reviewed source snapshot for a local merge, independent of any push destination. */
+  readonly localMergeHeadSha: string;
+  readonly localMergeProblems: readonly string[];
   readonly treeSha: string;
   readonly branch: string;
   readonly baseBranch: string | null;
@@ -683,10 +686,13 @@ export interface HandOffPlan {
     readonly pullRequestVia: HandOffPlan['pullRequestVia'];
     readonly pullRequestUrl: string | null;
     readonly changed: boolean;
+    /** Includes reviewed changes already pushed by a previous hand-off. */
+    readonly localMergeChanged?: boolean;
     readonly pushDestinations?: readonly string[];
     /** The locally known origin default when it offers another target for a new PR. */
     readonly defaultTarget?: string | null;
     readonly suggestedTargets?: readonly string[];
+    readonly localTargetBranches?: Readonly<Record<string, string>>;
     readonly targetBranches?: Readonly<Record<string, string>>;
   }[];
 }

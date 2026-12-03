@@ -14,6 +14,8 @@ All documentation and AI-authored repository content must be English only, inclu
 
 Read `README.md`, `docs/repository-layout.md`, and the instructions for affected directories. Check the working tree, branch, and origin (`https://github.com/gaterook/gaterook`). Preserve existing changes and do not rewrite history or clean unrelated files.
 
+Treat a merge request as authorization to merge into the named local branch. Push to a remote only when the user explicitly requests a push or a pull request that requires one.
+
 ## Release branches after AI work
 
 Before finishing work in an AI-managed linked worktree, release its checked-out branch so other worktrees can use it. This also applies after checking out `develop`, `main`, or another target branch for an authorized merge.

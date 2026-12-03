@@ -204,6 +204,8 @@ export const preview = (more: Partial<RunPreview> = {}): RunPreview => ({
 export const PLAN: HandOffPlan = {
   runId: 'run_1',
   headSha: 'def456',
+  localMergeHeadSha: 'cab321',
+  localMergeProblems: [],
   treeSha: 'fed654',
   branch: 'gaterook/pay-311',
   baseBranch: 'main',
