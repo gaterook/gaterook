@@ -1047,7 +1047,6 @@ class RunsApiIT {
   void aTurnIsInterruptedAndAStoppedRunTakesNoMoreMessages() throws Exception {
     String id = start("wait", "edit", "").at("/run/id").asString();
     awaitItem(id, "text", t -> t.at("/payload/text").asString().equals("waiting"));
-    api.expect(409, HttpMethod.POST, "/api/development/runs/" + id + "/messages", "{\"text\":\"say hi\"}");
 
     api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/interrupt", null);
 
@@ -1060,6 +1059,152 @@ class RunsApiIT {
     api.expect(409, HttpMethod.POST, "/api/development/runs/" + id + "/messages", "{\"text\":\"say hi\"}");
     api.expect(409, HttpMethod.POST, "/api/development/runs/" + id + "/stop", null);
     assertThat(run(id).get("endedAt").isNull()).isFalse();
+  }
+
+  private static JsonNode queue(String id, String text) {
+    JsonNode sent = api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/messages",
+        "{\"text\":" + JSON.writeValueAsString(text) + "}");
+    assertThat(sent.get("queued").asBoolean()).as("%s waits for the agent", text).isTrue();
+    return sent;
+  }
+
+  private static List<String> waiting(JsonNode run) {
+    return run.get("queue").valueStream().map(q -> q.get("text").asString()).toList();
+  }
+
+  private static List<String> said(String id) {
+    return items(id, "user").stream().map(i -> i.at("/payload/text").asString()).toList();
+  }
+
+  @Test
+  void aMessageSentWhileTheAgentWorksWaitsForTheTurnsEndAndCanBeTakenBack() throws Exception {
+    String id = start("ask Ship it?", "edit", "").at("/run/id").asString();
+    String path = "/api/development/runs/" + id;
+    JsonNode question = awaitItem(id, "question", i -> "waiting".equals(i.at("/payload/state").asString()));
+
+    JsonNode first = queue(id, "say first " + LEAKED);
+    queue(id, "say dropped");
+    JsonNode third = queue(id, "say second");
+
+    assertThat(first.get("masked").asInt()).isEqualTo(1);
+    assertThat(third.at("/run/state").asString()).isEqualTo("working");
+    assertThat(waiting(third.get("run"))).hasSize(3).last().isEqualTo("say second");
+    assertThat(third.get("run").toString()).doesNotContain(LEAKED);
+    assertThat(said(id)).as("a waiting message joins the conversation when it is sent").containsExactly(
+        "ask Ship it?");
+    String dropped = third.at("/run/queue/1/id").asString();
+    assertThat(waiting(api.expect(200, HttpMethod.DELETE, path + "/queue/" + dropped, null))).hasSize(2)
+        .doesNotContain("say dropped");
+    api.expect(404, HttpMethod.DELETE, path + "/queue/" + dropped, null);
+    api.expect(404, HttpMethod.POST, path + "/queue/" + dropped + "/send", null);
+
+    api.expect(200, HttpMethod.POST, path + "/answers", "{\"itemId\":\"" + question.get("itemId").asString()
+        + "\",\"text\":\"Yes\"}");
+
+    awaitItem(id, "text", t -> t.at("/payload/text").asString().equals("second"));
+    JsonNode idle = awaitRun(id, RunsApiIT::idle, "the last waiting message's turn to end");
+    assertThat(idle.get("queue")).isEmpty();
+    assertThat(said(id)).hasSize(3).last().isEqualTo("say second");
+    assertThat(said(id).get(1)).startsWith("say first ").doesNotContain(LEAKED);
+    assertThat(text(id)).contains("answer: Yes", "first ", "second").doesNotContain("dropped", LEAKED);
+    // An agent that waits for the person takes a message at once.
+    assertThat(api.expect(200, HttpMethod.POST, path + "/messages", "{\"text\":\"say third\"}").get("queued")
+        .asBoolean()).isFalse();
+    awaitItem(id, "text", t -> t.at("/payload/text").asString().equals("third"));
+    awaitRun(id, RunsApiIT::idle, "the turn to end");
+    api.expect(200, HttpMethod.POST, path + "/stop", null);
+  }
+
+  @Test
+  void aSubagentsStepsShowUnderItsCallAndTheRunStopsItWhileTheAgentGoesOn() throws Exception {
+    String id = start("todo\nagent Find the tests", "edit", "").at("/run/id").asString();
+    String path = "/api/development/runs/" + id;
+    JsonNode idle = awaitRun(id, RunsApiIT::idle, "the first turn to end");
+    assertThat(idle.get("stopsSubagents").asBoolean()).isTrue();
+    JsonNode agent = awaitItem(id, "tool", t -> "agent".equals(t.at("/payload/kind").asString()));
+    String call = agent.get("itemId").asString();
+    assertThat(agent.at("/payload/title").asString()).isEqualTo("Find the tests");
+    assertThat(agent.at("/payload/status").asString()).isEqualTo("completed");
+    assertThat(items(id, "tool")).filteredOn(t -> call.equals(t.at("/payload/parent").asString())).singleElement()
+        .satisfies(t -> assertThat(t.at("/payload/kind").asString()).isEqualTo("read"));
+    // The subagent's own to-do list doesn't take the place of the run's plan.
+    assertThat(idle.at("/plan/total").asInt()).isEqualTo(2);
+    api.expect(409, HttpMethod.POST, path + "/subagents/" + call + "/stop", null);
+
+    JsonNode account = api.expect(201, HttpMethod.POST, "/api/development/agents/claude-code/accounts",
+        "{\"name\":\"Subagent tests\"}");
+    api.expect(200, HttpMethod.POST, path + "/switch-agent", switchTo(idle, "claude-code", account.get("id").asString()));
+    awaitRun(id, RunsApiIT::idle, "the next account to open");
+    api.expect(200, HttpMethod.POST, path + "/messages",
+        "{\"text\":\"agentwait Check the API\\nsay after\",\"agentGeneration\":1}");
+    String working = awaitItem(id, "tool", t -> "Check the API".equals(t.at("/payload/title").asString()))
+        .get("itemId").asString();
+    long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+    // The new agent can reuse a provider ID. A request naming the previous generation cannot stop its subagent.
+    assertThat(working).startsWith("1@");
+    awaitItem(id, "tool", t -> working.equals(t.at("/payload/parent").asString()));
+    api.expect(409, HttpMethod.POST, path + "/subagents/" + working.substring(2) + "/stop", null);
+    // Claude names the subagent's task a moment after its call.
+    while (api.send(HttpMethod.POST, path + "/subagents/" + working + "/stop", null).status() != 200) {
+      assertThat(System.nanoTime()).as("the subagent stops").isLessThan(deadline);
+      sleep(50);
+    }
+    awaitItem(id, "text", t -> t.at("/payload/text").asString().equals("after"));
+    awaitRun(id, RunsApiIT::idle, "the turn to go on and end");
+    assertThat(items(id, "tool")).filteredOn(t -> working.equals(t.get("itemId").asString())).singleElement()
+        .satisfies(t -> assertThat(t.at("/payload/status").asString()).isEqualTo("stopped"));
+    api.expect(200, HttpMethod.POST, path + "/stop", null);
+    api.expect(409, HttpMethod.POST, path + "/subagents/" + working + "/stop", null);
+  }
+
+  @Test
+  void aMessageAskedForNowInterruptsTheTurnAndGoesBeforeTheOthers() throws Exception {
+    String id = start("wait", "edit", "").at("/run/id").asString();
+    String path = "/api/development/runs/" + id;
+    awaitItem(id, "text", t -> t.at("/payload/text").asString().equals("waiting"));
+    queue(id, "say later");
+    String now = queue(id, "say now").at("/run/queue/1/id").asString();
+
+    api.expect(404, HttpMethod.POST, path + "/queue/queued-none/send", null);
+    api.expect(200, HttpMethod.POST, path + "/queue/" + now + "/send", null);
+
+    awaitItem(id, "text", t -> t.at("/payload/text").asString().equals("later"));
+    JsonNode idle = awaitRun(id, RunsApiIT::idle, "the waiting messages' turns to end");
+    assertThat(idle.get("queue")).isEmpty();
+    assertThat(said(id)).containsExactly("wait", "say now", "say later");
+    List<String> order = items(id).stream().filter(i -> Set.of("notice", "user").contains(i.get("kind").asString()))
+        .map(i -> i.at("/payload/text").asString()).toList();
+    assertThat(order).containsSubsequence("wait", "The turn was interrupted.", "say now", "say later");
+    api.expect(200, HttpMethod.POST, path + "/stop", null);
+  }
+
+  @Test
+  void anInterruptedTurnLeavesTheWaitingMessagesAndARunThatEndsKeepsTheirWords() throws Exception {
+    String id = start("wait", "edit", "").at("/run/id").asString();
+    String path = "/api/development/runs/" + id;
+    awaitItem(id, "text", t -> t.at("/payload/text").asString().equals("waiting"));
+    for (int i = 0; i < 10; i++) {
+      queue(id, "say held " + i);
+    }
+    api.expect(409, HttpMethod.POST, path + "/messages", "{\"text\":\"say one too many\"}");
+
+    api.expect(200, HttpMethod.POST, path + "/interrupt", null);
+
+    JsonNode idle = awaitRun(id, RunsApiIT::idle, "the interrupted turn to end");
+    assertThat(waiting(idle)).as("nothing is sent after a turn the person interrupted").hasSize(10);
+    assertThat(said(id)).containsExactly("wait");
+    // One of them goes when the person asks for it; the turn that ends on its own then takes the next.
+    api.expect(200, HttpMethod.POST, path + "/queue/" + idle.at("/queue/9/id").asString() + "/send", null);
+    awaitItem(id, "text", t -> t.at("/payload/text").asString().equals("held 0"));
+    assertThat(said(id)).startsWith("wait", "say held 9", "say held 0");
+
+    assertThat(api.expect(200, HttpMethod.POST, path + "/stop", null).get("queue")).isEmpty();
+
+    List<String> kept = items(id, "notice").stream().map(n -> n.at("/payload/text").asString())
+        .filter(t -> t.startsWith("The run ended before this message of yours was sent:")).toList();
+    assertThat(kept).isNotEmpty().allSatisfy(t -> assertThat(t).contains("say held "));
+    assertThat(kept.size() + said(id).size()).as("each message was sent or is kept in the conversation")
+        .isEqualTo(11);
   }
 
   @Test

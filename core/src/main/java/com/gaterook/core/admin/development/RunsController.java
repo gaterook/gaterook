@@ -11,6 +11,7 @@ import java.util.Set;
 import org.springframework.aot.hint.annotation.RegisterReflectionForBinding;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -22,15 +23,16 @@ import tools.jackson.databind.JsonNode;
 
 /**
  * Runs of Development › Tasks: preview and start a run of an issue, read its items, and the person's part in it
- * (messages with attachments, answers, permission decisions, mode, interrupt, stop, resume, discard), the review of its
- * changes and the hand-off. Requests name a preview, a run, an item, an option and a move by id, and carry texts, a
- * mode, a model, an effort, branch choices, endpoint slugs, file-choice tokens and the reviewed commit and tree.
- * Folders, remotes and programs are the core's. Two routes serve the desktop app's main process only: a run's
- * worktree to open and its compare page.
+ * (messages with attachments and those that wait for the agent, answers, permission decisions, mode, interrupt, stop,
+ * resume, discard), the review of its changes and the hand-off. Requests name a preview, a run, an item, a waiting
+ * message, an option and a move by id, and carry texts, a mode, a model, an effort, branch choices, endpoint slugs,
+ * file-choice tokens and the reviewed commit and tree. Folders, remotes and programs are the core's. Two routes serve
+ * the desktop app's main process only: a run's worktree to open and its compare page.
  */
 @RestController
 @RegisterReflectionForBinding({RunService.Preview.class, RunService.PreviewImage.class,
-    RunService.EndpointChoice.class, RunService.RunView.class, TaskSkills.Skill.class, RunService.SkillRecommendations.class,
+    RunService.EndpointChoice.class, RunService.RunView.class, RunService.QueuedView.class,
+    RunService.QueuedAttachment.class, TaskSkills.Skill.class, RunService.SkillRecommendations.class,
     RunService.Sent.class, RunService.ItemView.class, RunService.ItemsPage.class, RunService.ChangedFile.class,
     RunService.DiffView.class, RunService.HandOffPlan.class, RunService.HandOffView.class,
     RunService.RepositoryPlan.class, RunService.RepositoryHandOff.class,
@@ -135,6 +137,24 @@ class RunsController {
   RunService.Sent message(@PathVariable String id, @RequestBody JsonNode body) {
     JsonNode b = StrictBody.object(body, Set.of("text", "attachments", "agentGeneration"));
     return runs.message(id, StrictBody.text(b, "text"), attachments(b), agentGeneration(b));
+  }
+
+  /** Sends a message that waits for the agent now: the turn in progress is interrupted for it. */
+  @PostMapping("/api/development/runs/{id}/queue/{messageId}/send")
+  RunService.RunView sendNow(@PathVariable String id, @PathVariable String messageId) {
+    return runs.sendNow(id, messageId);
+  }
+
+  /** Takes a message that waits for the agent back: it is never sent. */
+  @DeleteMapping("/api/development/runs/{id}/queue/{messageId}")
+  RunService.RunView unqueue(@PathVariable String id, @PathVariable String messageId) {
+    return runs.unqueue(id, messageId);
+  }
+
+  /** Stops one of the agent's subagents, the run item of its call: the agent goes on. */
+  @PostMapping("/api/development/runs/{id}/subagents/{itemId}/stop")
+  RunService.RunView stopSubagent(@PathVariable String id, @PathVariable String itemId) {
+    return runs.stopSubagent(id, itemId);
   }
 
   /** {@code {itemId, text}}: the answer to the agent's question {@code itemId}. */

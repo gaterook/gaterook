@@ -20,6 +20,7 @@ import { GwChatMarkdown } from './chat-markdown';
 import {
   Entry,
   PermissionOption,
+  Working,
   choiceOf,
   decisionLabel,
   folded,
@@ -31,8 +32,9 @@ import {
 
 /**
  * A run's conversation (kit task.html, `gw-timeline`): what the person sent, what the agent said and did, and what it
- * asks, with the answers the person gives right here; last, its calls that wait in Approvals, each with Review there,
- * or a working line while the agent works. Tool calls in a row fold into one line that opens to them.
+ * asks, with the answers the person gives right here; then, while the agent works, what it does now (its latest step
+ * and its subagents'), in Messages only too; last, its calls that wait in Approvals, each with Review there. Tool calls
+ * in a row fold into one line that opens to them.
  * Messages render Markdown from the core's masked text. Commands and permission requests keep their literal text.
  */
 @Component({
@@ -80,6 +82,8 @@ export class GwRunTimeline {
   readonly account = input('');
   /** Messages only: the agent's steps stay out. */
   readonly messagesOnly = input(false);
+  /** What the agent does now, while it works and nothing waits for the person. */
+  readonly working = input<Working | null>(null);
   /** The run's calls of its endpoints that wait in Approvals. */
   readonly calls = input<readonly ApprovalItem[]>([]);
   /** View diff of a step that changed files. */
@@ -95,16 +99,6 @@ export class GwRunTimeline {
   protected readonly shown = computed(() =>
     folded(this.messagesOnly() ? this.entries().filter((e) => !isStep(e)) : this.entries()),
   );
-  /** The agent works and waits for nobody: its turn goes on even when nothing new shows for a while. */
-  protected readonly working = computed(() => {
-    const r = this.run();
-    return (
-      (r.state === 'starting' || r.state === 'working') &&
-      !r.waiting &&
-      !r.approvals &&
-      !this.calls().length
-    );
-  });
   protected readonly tracker = computed(() => trackerName(this.run().trackerKind));
   protected readonly where = computed(() => trackerWhere(this.run().trackerKind));
   /** The first request or question that waits: `#tk-waiting` takes the person there. */

@@ -1,0 +1,66 @@
+<header class="gw-card__header">
+  <div class="gw-card__heading">
+    <h2 class="gw-card__title" id="tk-agents-t">Subagents</h2>
+    <p class="gw-card__description">{{ working().length ? working().length + ' working' : 'None working now' }} · as reported by {{ agent() }}</p>
+  </div>
+</header>
+<div class="gw-card__body gw-stack gw-stack--sm">
+  @if (working().length) {
+    <ul class="agents" role="list" aria-label="Working subagents">
+      @for (a of working(); track a.id) {
+        <ng-container *ngTemplateOutlet="row; context: { $implicit: a }" />
+      }
+    </ul>
+  }
+  @if (finished().length) {
+    <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" aria-controls="tk-agents-done" [attr.aria-expanded]="showFinished()" (click)="showFinished.set(!showFinished())">{{ finished().length }} finished <svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg></button>
+    <ul class="agents" role="list" id="tk-agents-done" aria-label="Finished subagents" [hidden]="!showFinished()">
+      @if (showFinished()) {
+        @for (a of finished(); track a.id) {
+          <ng-container *ngTemplateOutlet="row; context: { $implicit: a }" />
+        }
+      }
+    </ul>
+  }
+</div>
+
+<ng-template #row let-a>
+  <li>
+    <div class="agents__row">
+      @if (running(a)) {
+        <span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>
+      } @else if (a.status === 'failed') {
+        <svg lucideIcon="circle-x" class="gw-icon gw-icon--sm gw-fg-danger"></svg>
+      } @else if (a.status === 'stopped') {
+        <svg lucideIcon="circle-stop" class="gw-icon gw-icon--sm gw-fg-muted"></svg>
+      } @else {
+        <svg lucideIcon="circle-check" class="gw-icon gw-icon--sm gw-fg-success"></svg>
+      }
+      <button class="gw-btn gw-btn--ghost gw-btn--sm agents__open" type="button" [attr.aria-controls]="'tk-agent-' + a.id" [attr.aria-expanded]="open().has(a.id)" [attr.title]="a.title" (click)="toggle(a.id)"><span class="gw-truncate">{{ a.title }}</span><span class="gw-sr-only">, {{ running(a) ? 'working' : a.status === 'failed' ? 'failed' : a.status === 'stopped' ? 'stopped' : 'finished' }}</span></button>
+      @if (running(a)) {
+        <span class="gw-text-caption gw-fg-muted gw-tabular">{{ since(a) }}</span>
+        @if (stops()) {
+          <button class="gw-btn gw-btn--ghost gw-btn--sm gw-btn--icon" type="button" [attr.aria-label]="'Stop the subagent: ' + a.title" [attr.aria-disabled]="stopping() ? 'true' : null" [attr.aria-busy]="stopping() === a.id ? 'true' : null" (click)="stop(a)"><svg lucideIcon="circle-stop" class="gw-icon"></svg></button>
+        }
+      } @else if (a.steps.length) {
+        <span class="gw-text-caption gw-fg-muted gw-tabular">{{ a.steps.length }} {{ a.steps.length === 1 ? 'step' : 'steps' }}</span>
+      }
+    </div>
+    <div class="agents__detail gw-stack gw-stack--sm" [id]="'tk-agent-' + a.id" [hidden]="!open().has(a.id)">
+      @if (open().has(a.id)) {
+        @if (a.steps.length) {
+          <ol class="gw-stack gw-stack--sm" [attr.aria-label]="'Steps of the subagent: ' + a.title">
+            @for (s of a.steps; track $index) {
+              <li class="gw-text-small">{{ s.text }}@if (s.code) { <code class="gw-code">{{ s.code }}</code>}</li>
+            }
+          </ol>
+        } @else {
+          <p class="gw-text-small gw-fg-muted">{{ agent() }} didn’t report this subagent’s own steps.</p>
+        }
+        @if (a.output) {
+          <gw-chat-markdown [text]="a.output" [run]="run()" />
+        }
+      }
+    </div>
+  </li>
+</ng-template>

@@ -6,6 +6,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.Predicate;
 
 /**
  * One conversation with a coding agent's own program, whatever its protocol: ACP (Cursor, GitHub Copilot,
@@ -209,6 +210,20 @@ public interface AgentSession extends AutoCloseable {
 
   /** Asks the agent to stop the turn in progress; that turn still ends through the sink, as "cancelled". */
   void cancel();
+
+  /** Whether {@link #stopSubagent} stops one subagent of the agent while the rest of its work goes on. */
+  default boolean stopsSubagents() {
+    return false;
+  }
+
+  /**
+   * Stops the subagent whose provider call ID matches the requested item in the run's current agent session.
+   *
+   * @throws SessionException when the agent can't stop that subagent: the reason, for the person
+   */
+  default void stopSubagent(Predicate<String> matchesItem) throws SessionException {
+    throw new SessionException("This agent can't stop one of its subagents. Interrupt stops the whole turn.");
+  }
 
   /** Applies a new mode, model or effort from the next turn on; {@code false} when this agent can't change it now. */
   boolean configure(Settings settings);

@@ -541,6 +541,120 @@ const attachmentsOf = (p: Readonly<Record<string, unknown>>): readonly Attachmen
         })
     : [];
 
+/** A step as a phrase: what it does, and the command or the file it does it to ("Running", "npm test"). */
+export interface Activity {
+  readonly text: string;
+  readonly code: string;
+}
+
+export const going = (p: Readonly<Record<string, unknown>>): boolean =>
+  str(p, 'status') === 'pending' || str(p, 'status') === 'in_progress';
+
+/** A tool call as a phrase, in the tense of its status: "Running npm test", "Read refunds.ts". */
+function stepOf(p: Readonly<Record<string, unknown>>): Activity {
+  const now = going(p);
+  const paths = strs(p, 'paths').map(fileName);
+  const files = paths.length > 1 ? `${paths[0]} and ${paths.length - 1} more` : (paths[0] ?? '');
+  const title = str(p, 'title');
+  switch (str(p, 'kind')) {
+    case 'execute':
+      if (str(p, 'command') || title)
+        return { text: now ? 'Running' : 'Ran', code: str(p, 'command') || title };
+      break;
+    case 'read':
+      if (files) return { text: now ? 'Reading' : 'Read', code: files };
+      break;
+    case 'edit':
+      if (files) return { text: now ? 'Changing' : 'Changed', code: files };
+      break;
+    case 'delete':
+      if (files) return { text: now ? 'Deleting' : 'Deleted', code: files };
+      break;
+    case 'move':
+      if (files) return { text: now ? 'Moving' : 'Moved', code: files };
+      break;
+    case 'agent':
+      return { text: `${now ? 'Waiting for' : 'Heard from'} its subagent: ${title || 'a task'}`, code: '' };
+  }
+  return { text: title || 'A tool call', code: str(p, 'command') };
+}
+
+/** A subagent that works now: what it was asked to do and its latest step. */
+export interface WorkingAgent {
+  readonly id: string;
+  readonly title: string;
+  readonly now: Activity | null;
+}
+
+/** What a working agent does now: the conversation's last line while it works. */
+export interface Working {
+  /** The agent's program is starting: no turn yet. */
+  readonly starting: boolean;
+  readonly now: Activity | null;
+  readonly agents: readonly WorkingAgent[];
+}
+
+/**
+ * What a working agent does now, from the items of its turn in progress: its latest step (a tool call in the tense of
+ * its status, or that it thinks or writes), and each subagent that still works with its own latest step.
+ */
+export function workingOf(items: readonly RunItem[]): Omit<Working, 'starting'> {
+  const turn = items.slice(items.map((i) => i.kind).lastIndexOf('user') + 1);
+  const agents = new Map<string, { title: string; now: Activity | null; going: boolean }>();
+  let now: Activity | null = null;
+  for (const item of turn) {
+    const p = item.payload;
+    if (item.kind === 'tool') {
+      const of = agents.get(str(p, 'parent'));
+      if (of) {
+        of.now = stepOf(p);
+      } else if (str(p, 'kind') === 'agent') {
+        agents.set(item.itemId, { title: str(p, 'title') || 'A task', now: null, going: going(p) });
+        // While it works its own line says what happens; once it finished, the agent heard from it.
+        now = going(p) ? null : stepOf(p);
+      } else now = stepOf(p);
+    } else if (item.kind === 'thinking' && !item.done) now = { text: 'Thinking', code: '' };
+    else if (item.kind === 'text' && !item.done) now = { text: 'Writing a message', code: '' };
+  }
+  return {
+    now,
+    agents: [...agents].filter(([, a]) => a.going).map(([id, a]) => ({ id, title: a.title, now: a.now })),
+  };
+}
+
+/** A subagent of the run, as its agent reported it: its task, its status, its own steps and what it answered. */
+export interface Subagent {
+  readonly id: string;
+  readonly title: string;
+  /** `pending`, `in_progress`, `completed`, `failed` or `stopped`. */
+  readonly status: string;
+  /** Its call's latest change: while it works, about when it started. */
+  readonly at: string;
+  readonly steps: readonly Activity[];
+  readonly output: string;
+}
+
+/** The run's subagents in the order they started, each with the steps its agent reported under it. */
+export function subagentsOf(items: readonly RunItem[]): readonly Subagent[] {
+  const all = new Map<string, Subagent & { steps: Activity[] }>();
+  for (const item of items) {
+    if (item.kind !== 'tool') continue;
+    const p = item.payload;
+    const of = all.get(str(p, 'parent'));
+    if (of) of.steps.push(stepOf(p));
+    else if (str(p, 'kind') === 'agent')
+      all.set(item.itemId, {
+        id: item.itemId,
+        title: str(p, 'title') || 'A task',
+        status: str(p, 'status'),
+        at: item.at,
+        steps: [],
+        output: str(p, 'output'),
+      });
+  }
+  return [...all.values()];
+}
+
 /** One entry of the conversation, as the kit draws it; steps are what Messages only leaves out. */
 export type Entry =
   | (Base & { readonly kind: 'start'; readonly text: string })
@@ -557,6 +671,15 @@ export type Entry =
       readonly title: string;
       readonly command: string;
       readonly status: string;
+    })
+  | (Base & {
+      readonly kind: 'subagent';
+      /** What the agent asked it to do. */
+      readonly title: string;
+      readonly status: string;
+      /** How many steps it took, and the latest one. */
+      readonly steps: number;
+      readonly last: Activity | null;
     })
   | (Base & {
       readonly kind: 'permission';
@@ -591,6 +714,7 @@ export function isStep(e: Entry): boolean {
     e.kind === 'changed' ||
     e.kind === 'command' ||
     e.kind === 'tool' ||
+    e.kind === 'subagent' ||
     (e.kind === 'permission' && e.by === 'mode')
   );
 }
@@ -697,7 +821,8 @@ export function decisionLabel(e: {
 
 /**
  * The run's items as the kit's conversation: the first message starts it, reads and changes in a row become one step,
- * the plan, its thinking and usage stay out (the Plan card shows the plan). `finished` adds the end of its turn.
+ * a subagent is one step that counts its own, and the plan, its thinking and usage stay out (the Plan card shows the
+ * plan). `finished` adds the end of its turn.
  */
 export function conversation(
   items: readonly RunItem[],
@@ -706,6 +831,8 @@ export function conversation(
   agents?: readonly DevelopmentAgent[] | null,
 ): readonly Entry[] {
   const out: Entry[] = [];
+  /** Where each subagent's entry is in `out`. */
+  const subagents = new Map<string, number>();
   let started = false;
   const firstSwitch = items.find(i => i.kind === 'agent-switch')?.payload;
   const authorOf = (agent: string, account: string) => ({
@@ -736,6 +863,23 @@ export function conversation(
         break;
       case 'tool': {
         const kind = str(p, 'kind');
+        const of = out[subagents.get(str(p, 'parent')) ?? -1];
+        if (of?.kind === 'subagent') {
+          out[subagents.get(str(p, 'parent'))!] = { ...of, steps: of.steps + 1, last: stepOf(p) };
+          break;
+        }
+        if (kind === 'agent') {
+          subagents.set(item.itemId, out.length);
+          out.push({
+            ...base,
+            kind: 'subagent',
+            title: str(p, 'title') || 'A task',
+            status: str(p, 'status'),
+            steps: 0,
+            last: null,
+          });
+          break;
+        }
         const paths = strs(p, 'paths').map(fileName);
         const group =
           kind === 'read' ? 'read' : ['edit', 'delete', 'move'].includes(kind) ? 'changed' : null;

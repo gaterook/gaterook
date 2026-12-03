@@ -13,6 +13,8 @@ import java.util.HashSet;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Predicate;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -21,8 +23,10 @@ import tools.jackson.databind.json.JsonMapper;
  * Claude Code's stream-json output as run items: streamed text and thinking ({@code <message id>:<block>}), tool calls
  * by their {@code toolu_…} ids, their results, the to-do list, the end of each turn with its usage, and the account's
  * limits. Text arrives twice (streamed, then whole in an {@code assistant} frame): the whole copy only counts for a
- * message that was not streamed. A subagent's text stays out of the conversation; its tool calls show. Called from the
- * session's reader thread only.
+ * message that was not streamed. A subagent ({@code Task} or {@code Agent}) is a call of its own: its tool calls name it
+ * as their parent, its text, to-do list and plan stay out of the conversation, and its {@code task_started} and
+ * {@code task_notification} frames say which task it is and how it ended (a subagent in the background ends after its
+ * call does). Called from the session's reader thread only, but for {@link #task}.
  */
 final class ClaudeFrames {
 
@@ -37,6 +41,12 @@ final class ClaudeFrames {
   private final Set<String> tools = new HashSet<>();
   private final Map<Integer, Block> blocks = new HashMap<>();
   private final Map<String, Integer> wholeBlocks = new HashMap<>();
+  /** Claude's task id of each subagent call, as its {@code task_started} frame said. */
+  private final Map<String, String> tasks = new ConcurrentHashMap<>();
+  /** Subagent calls that went to the background: their call's result doesn't end them. */
+  private final Set<String> background = new HashSet<>();
+  /** Subagent calls that were stopped: their call's result, an error, doesn't make them failed. */
+  private final Set<String> stopped = new HashSet<>();
   private String message;
   private String assistantError;
   private RunItem.Limit accountLimit;
@@ -58,9 +68,14 @@ final class ClaudeFrames {
       case "user" -> user(f);
       case "rate_limit_event" -> rateLimit(f.get("rate_limit_info"));
       case "system" -> {
-        if ("compact_boundary".equals(ClaudeTools.text(f, "subtype"))) {
-          sink.item(new Notice("compact-" + Instant.now().toEpochMilli(), Notice.Level.INFO, "Claude Code "
-              + "compacted the conversation to make room."));
+        switch (ClaudeTools.text(f, "subtype") == null ? "" : ClaudeTools.text(f, "subtype")) {
+          case "compact_boundary" -> sink.item(new Notice("compact-" + Instant.now().toEpochMilli(),
+              Notice.Level.INFO, "Claude Code compacted the conversation to make room."));
+          case "task_started" -> taskStarted(f);
+          case "task_notification" -> taskEnded(f);
+          default -> {
+            // Other system frames change nothing in the conversation.
+          }
         }
       }
       default -> {
@@ -113,6 +128,46 @@ final class ClaudeFrames {
       usage = new Usage(usage.itemId(), usage.inputTokens(), usage.outputTokens(), usage.costUsd(), null, accountLimit);
     }
     return new TurnEnd(stop, text == null || text.isBlank() ? "Claude Code stopped with an error." : cut(text), usage);
+  }
+
+  /** Claude's task id of the subagent whose call matches the run item, or {@code null} when Claude didn't say it. */
+  String task(Predicate<String> matchesItem) {
+    return tasks.entrySet().stream().filter(e -> matchesItem.test(e.getKey()))
+        .map(Map.Entry::getValue).findFirst().orElse(null);
+  }
+
+  private void taskStarted(JsonNode f) {
+    String call = ClaudeTools.text(f, "tool_use_id");
+    String task = ClaudeTools.text(f, "task_id");
+    if (call == null || task == null || !tools.contains(call)) {
+      return;
+    }
+    tasks.put(call, task);
+    if (f.get("is_backgrounded") != null && f.get("is_backgrounded").asBoolean(false)) {
+      background.add(call);
+    }
+  }
+
+  /** A subagent ended: completed, failed, or stopped. Its summary is its call's result. */
+  private void taskEnded(JsonNode f) {
+    String call = ClaudeTools.text(f, "tool_use_id");
+    if (call == null || !tools.contains(call)) {
+      return;
+    }
+    background.remove(call);
+    tasks.remove(call);
+    String status = ClaudeTools.text(f, "status") == null ? "" : ClaudeTools.text(f, "status");
+    ToolStatus ended = switch (status) {
+      case "completed" -> ToolStatus.COMPLETED;
+      case "failed" -> ToolStatus.FAILED;
+      default -> ToolStatus.STOPPED;
+    };
+    if (ended == ToolStatus.STOPPED) {
+      stopped.add(call);
+    }
+    String summary = ClaudeTools.text(f, "summary");
+    sink.item(new ToolCall(call, null, null, ended, null, null, summary == null || summary.isBlank() ? null
+        : cut(summary)));
   }
 
   /** Ends the text and thinking still streaming: their turn ended, was interrupted, or the program ended. */
@@ -186,7 +241,7 @@ final class ClaudeFrames {
         switch (b.kind()) {
           case "text" -> sink.item(new AgentText(b.itemId(), "", true));
           case "thinking" -> sink.item(new Thinking(b.itemId(), "", true));
-          default -> toolUse(b.itemId(), b.name(), parse(b.input().toString()));
+          default -> toolUse(b.itemId(), b.name(), parse(b.input().toString()), null);
         }
       }
       default -> {
@@ -209,7 +264,8 @@ final class ClaudeFrames {
     for (JsonNode b : content) {
       String type = ClaudeTools.text(b, "type");
       if ("tool_use".equals(type) && ClaudeTools.text(b, "id") != null) {
-        toolUse(ClaudeTools.text(b, "id"), ClaudeTools.text(b, "name"), b.get("input"));
+        toolUse(ClaudeTools.text(b, "id"), ClaudeTools.text(b, "name"), b.get("input"),
+            main ? null : ClaudeTools.text(f, "parent_tool_use_id"));
       } else if (main && id != null && !streamed.contains(id) && ("text".equals(type) || "thinking".equals(type))) {
         // Not streamed: the whole block is the item.
         int n = wholeBlocks.merge(id, 1, Integer::sum) - 1;
@@ -230,17 +286,25 @@ final class ClaudeFrames {
     }
     for (JsonNode b : content) {
       String id = ClaudeTools.text(b, "tool_use_id");
-      if (!"tool_result".equals(ClaudeTools.text(b, "type")) || id == null || !tools.contains(id)) {
+      if (!"tool_result".equals(ClaudeTools.text(b, "type")) || id == null || !tools.contains(id)
+          || background.contains(id)) {
+        // A subagent in the background goes on after its call answered: its task_notification ends it.
         continue;
       }
       boolean failed = b.get("is_error") != null && b.get("is_error").asBoolean(false);
-      sink.item(new ToolCall(id, null, null, failed ? ToolStatus.FAILED : ToolStatus.COMPLETED, null, null,
-          output(b.get("content"))));
+      sink.item(new ToolCall(id, null, null, stopped.remove(id) ? null : failed ? ToolStatus.FAILED
+          : ToolStatus.COMPLETED, null, null, output(b.get("content"))));
     }
   }
 
-  /** A tool call with its whole input; the same id again only updates it. */
-  private void toolUse(String id, String name, JsonNode input) {
+  /**
+   * A tool call with its whole input; the same id again only updates it. {@code parent} names the subagent that made
+   * it: a subagent's to-do list and plan are its own, not the run's.
+   */
+  private void toolUse(String id, String name, JsonNode input, String parent) {
+    if (parent != null && !shown(name)) {
+      return;
+    }
     if (ClaudeTools.TODO.equals(name)) {
       sink.item(new RunItem.Plan("plan", ClaudeTools.steps(input)));
     } else if (ClaudeTools.EXIT_PLAN.equals(name)) {
@@ -251,7 +315,8 @@ final class ClaudeFrames {
     } else if (shown(name)) {
       boolean known = !tools.add(id);
       sink.item(new ToolCall(id, ClaudeTools.kind(name), ClaudeTools.title(name, input),
-          known ? null : ToolStatus.PENDING, ClaudeTools.command(name, input), ClaudeTools.paths(name, input), null));
+          known ? null : ToolStatus.PENDING, ClaudeTools.command(name, input), ClaudeTools.paths(name, input), null,
+          parent));
     }
   }
 

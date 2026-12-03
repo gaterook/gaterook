@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Predicate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import tools.jackson.databind.JsonNode;
@@ -47,6 +48,11 @@ import tools.jackson.databind.node.ObjectNode;
  * a time write a thread: while another app has it open, the resume is refused, and the run shows what was said there
  * ({@code thread/read}) and stops with that reason rather than leave the conversation for a new one. A stopped run
  * reads them the same way ({@link #catchUp}): {@code thread/read} takes no writer's place.
+ *
+ * <p>A subagent ({@code collabAgentToolCall} spawnAgent) works in a thread of its own: the run shows its spawn as the
+ * subagent's call, the tool calls of its thread under it (its text and plan stay out), answers the approvals it asks
+ * for like the agent's own, and follows its end from its thread's turns and from the agent's reports
+ * ({@code subAgentActivity}, the states of its collaboration calls). Stopping one interrupts its thread's turn.
  */
 final class CodexAppServerSession extends JsonRpcAgentSession {
 
@@ -61,6 +67,12 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
   private final Map<String, List<String>> changes = new ConcurrentHashMap<>();
   /** Items whose text came as deltas: their completion only closes them. */
   private final Set<String> streamed = ConcurrentHashMap.newKeySet();
+  /** The threads of the subagents this thread started, each with its spawn's item id ("" until that is known). */
+  private final Map<String, String> children = new ConcurrentHashMap<>();
+  /** The turn each subagent's thread is working on. */
+  private final Map<String, String> childTurns = new ConcurrentHashMap<>();
+  /** How each subagent's thread ended, for a spawn whose completion comes after. */
+  private final Map<String, ToolStatus> childEnds = new ConcurrentHashMap<>();
   private volatile Long inputTokens;
   private volatile Long outputTokens;
   private volatile RunItem.Usage accountUsage;
@@ -169,7 +181,7 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
         }
         for (JsonNode item : turn.path("items")) {
           if (!"userMessage".equals(item.path("type").asString(""))) {
-            item(item, true);
+            item(item, true, null);
             continue;
           }
           String id = text(item.get("id"));
@@ -379,13 +391,61 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
     }
   }
 
+  @Override
+  public boolean stopsSubagents() {
+    return true;
+  }
+
+  @Override
+  public void stopSubagent(Predicate<String> matchesItem) throws SessionException {
+    for (Map.Entry<String, String> c : children.entrySet()) {
+      String turn = childTurns.get(c.getKey());
+      if (!c.getValue().isEmpty() && matchesItem.test(c.getValue()) && turn != null) {
+        call("turn/interrupt", GppJson.object().put("threadId", c.getKey()).put("turnId", turn), SETUP);
+        return;
+      }
+    }
+    throw new SessionException("This subagent isn't working on anything Codex can interrupt now.");
+  }
+
   // ── What Codex sends ────────────────────────────────────────────────────────────────────────────────────────
+
+  /**
+   * A subagent's thread is known as soon as its start or its spawn is read: its approval requests come on threads of
+   * their own and may be handled before the notifications that came first.
+   */
+  @Override
+  protected void received(String method, JsonNode params) {
+    JsonNode p = params == null ? GppJson.object() : params;
+    if ("thread/started".equals(method)) {
+      JsonNode t = p.path("thread");
+      String parent = text(t.get("parentThreadId")) != null ? text(t.get("parentThreadId"))
+          : text(t.at("/source/subAgent/thread_spawn/parent_thread_id"));
+      if (text(t.get("id")) != null && parent != null && parent.equals(threadId)) {
+        children.putIfAbsent(text(t.get("id")), "");
+      }
+    } else if (method.startsWith("item/") && String.valueOf(threadId).equals(text(p.get("threadId")))
+        && "spawnAgent".equals(p.at("/item/tool").asString(""))) {
+      p.at("/item/receiverThreadIds").forEach(t -> {
+        if (!t.asString("").isEmpty()) {
+          children.putIfAbsent(t.asString(""), "");
+        }
+      });
+    }
+  }
 
   @Override
   protected void onNotification(String method, JsonNode params) {
     JsonNode p = params == null ? GppJson.object() : params;
+    if ("thread/started".equals(method)) {
+      // Known since it was read (received).
+      return;
+    }
     String thread = text(p.get("threadId"));
     if (thread != null && !thread.equals(threadId)) {
+      if (children.containsKey(thread)) {
+        child(thread, method, p);
+      }
       return;
     }
     Turn turn = currentTurn();
@@ -402,8 +462,8 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
           endTurn(turn, end(number, p.path("turn")));
         }
       }
-      case "item/started" -> item(p.path("item"), false);
-      case "item/completed" -> item(p.path("item"), true);
+      case "item/started" -> item(p.path("item"), false, null);
+      case "item/completed" -> item(p.path("item"), true, null);
       case "item/agentMessage/delta", "item/plan/delta" -> delta(p, false);
       case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta" -> delta(p, true);
       case "turn/plan/updated" -> {
@@ -483,12 +543,108 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
     emit(thinking ? new RunItem.Thinking(id, delta, false) : new RunItem.AgentText(id, delta, false));
   }
 
-  private void item(JsonNode item, boolean completed) {
+  /** What a subagent's thread sent: its turns, and its tool calls under its spawn. */
+  private void child(String thread, String method, JsonNode p) {
+    String agent = children.get(thread);
+    switch (method) {
+      case "turn/started" -> {
+        String id = text(p.at("/turn/id"));
+        if (id != null) {
+          childTurns.put(thread, id);
+        }
+        childEnds.remove(thread);
+        agentState(thread, ToolStatus.IN_PROGRESS, null);
+      }
+      case "turn/completed" -> {
+        childTurns.remove(thread);
+        agentState(thread, switch (p.at("/turn/status").asString("")) {
+          case "interrupted" -> ToolStatus.STOPPED;
+          case "failed" -> ToolStatus.FAILED;
+          default -> ToolStatus.COMPLETED;
+        }, text(p.at("/turn/error/message")));
+      }
+      case "item/started", "item/completed" -> {
+        if (!agent.isEmpty()) {
+          item(p.path("item"), "item/completed".equals(method), agent);
+        }
+      }
+      case "serverRequest/resolved" -> {
+        String id = p.path("requestId").asString("");
+        withdrawAsks(key -> String.valueOf(key).equals(id));
+      }
+      default -> {
+        // Its text, plan and usage are the subagent's own.
+      }
+    }
+  }
+
+  /** A subagent's thread changed state: its spawn's item shows it once the spawn is known. */
+  private void agentState(String thread, ToolStatus status, String output) {
+    if (status != ToolStatus.IN_PROGRESS) {
+      childEnds.put(thread, status);
+    }
+    String agent = children.get(thread);
+    if (agent != null && !agent.isEmpty()) {
+      emit(new RunItem.ToolCall(agent, null, null, status, null, null, trim(output)));
+    }
+  }
+
+  /** {@code collabAgentToolCall}: a spawn is the subagent's call; the other tools are steps that report its state. */
+  private void collab(String id, JsonNode item, boolean completed) {
+    String tool = item.path("tool").asString("");
+    if ("spawnAgent".equals(tool)) {
+      List<String> threads = new ArrayList<>();
+      item.path("receiverThreadIds").forEach(t -> threads.add(t.asString("")));
+      threads.forEach(t -> children.put(t, id));
+      ToolStatus ended = threads.stream().map(childEnds::get).filter(java.util.Objects::nonNull).findFirst()
+          .orElse(null);
+      ToolStatus status = "failed".equals(item.path("status").asString("")) ? ToolStatus.FAILED
+          : ended != null ? ended : ToolStatus.IN_PROGRESS;
+      String prompt = text(item.get("prompt"));
+      String title = prompt == null ? "A task" : prompt.strip().lines().findFirst().orElse("A task");
+      emit(new RunItem.ToolCall(id, ToolKind.AGENT, title.length() > 120 ? title.substring(0, 120) + "…" : title,
+          status, null, null, null));
+    } else {
+      emit(new RunItem.ToolCall(id, ToolKind.OTHER, switch (tool) {
+        case "wait" -> "Wait for subagents";
+        case "sendInput", "sendMessage", "followupTask" -> "Message a subagent";
+        case "resumeAgent" -> "Resume a subagent";
+        case "interruptAgent" -> "Interrupt a subagent";
+        case "closeAgent" -> "Close a subagent";
+        case "listAgents" -> "List subagents";
+        default -> "Work with subagents";
+      }, status(item), null, null, null));
+    }
+    if (completed) {
+      item.path("agentsStates").properties().forEach(s -> {
+        ToolStatus status = switch (s.getValue().path("status").asString("")) {
+          case "completed" -> ToolStatus.COMPLETED;
+          case "errored" -> ToolStatus.FAILED;
+          case "interrupted", "shutdown" -> ToolStatus.STOPPED;
+          default -> null;
+        };
+        if (status != null && children.containsKey(s.getKey()) && !childTurns.containsKey(s.getKey())) {
+          agentState(s.getKey(), status, text(s.getValue().get("message")));
+        }
+      });
+    }
+  }
+
+  /**
+   * A run item for a thread item. {@code parent} is the spawn of the subagent whose thread it is: only its tool calls
+   * show, under it.
+   */
+  private void item(JsonNode item, boolean completed, String parent) {
     String id = text(item.get("id"));
     if (id == null) {
       return;
     }
-    switch (item.path("type").asString("")) {
+    String type = item.path("type").asString("");
+    if (parent != null && Set.of("agentMessage", "plan", "reasoning", "contextCompaction", "collabAgentToolCall",
+        "subAgentActivity").contains(type)) {
+      return;
+    }
+    switch (type) {
       case "agentMessage", "plan" -> {
         if (completed) {
           emit(new RunItem.AgentText(id, streamed.remove(id) ? "" : item.path("text").asString(""), true));
@@ -502,7 +658,7 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
           emit(new RunItem.Thinking(id, streamed.remove(id) ? "" : String.join("\n", parts), true));
         }
       }
-      case "commandExecution" -> emit(new RunItem.ToolCall(id, ToolKind.EXECUTE, text(item.get("command")),
+      case "commandExecution" -> emitUnder(parent, new RunItem.ToolCall(id, ToolKind.EXECUTE, text(item.get("command")),
           status(item), text(item.get("command")), null, completed ? trim(text(item.get("aggregatedOutput"))) : null));
       case "fileChange" -> {
         List<String> paths = new ArrayList<>();
@@ -515,20 +671,20 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
           deletes &= "delete".equals(c.at("/kind/type").asString(""));
         }
         changes.put(id, List.copyOf(paths));
-        emit(new RunItem.ToolCall(id, deletes ? ToolKind.DELETE : ToolKind.EDIT,
+        emitUnder(parent, new RunItem.ToolCall(id, deletes ? ToolKind.DELETE : ToolKind.EDIT,
             "Change " + paths.size() + (paths.size() == 1 ? " file" : " files"), status(item), null, paths, null));
         if (completed) {
           changes.remove(id);
         }
       }
-      case "mcpToolCall" -> emit(new RunItem.ToolCall(id, ToolKind.MCP,
+      case "mcpToolCall" -> emitUnder(parent, new RunItem.ToolCall(id, ToolKind.MCP,
           item.path("server").asString("") + ": " + item.path("tool").asString(""), status(item), null, null,
           completed ? trim(mcpOutput(item)) : null));
-      case "dynamicToolCall" -> emit(new RunItem.ToolCall(id, ToolKind.OTHER, text(item.get("tool")), status(item),
+      case "dynamicToolCall" -> emitUnder(parent, new RunItem.ToolCall(id, ToolKind.OTHER, text(item.get("tool")), status(item),
           null, null, null));
-      case "webSearch" -> emit(new RunItem.ToolCall(id, ToolKind.FETCH, "Search: " + item.path("query").asString(""),
+      case "webSearch" -> emitUnder(parent, new RunItem.ToolCall(id, ToolKind.FETCH, "Search: " + item.path("query").asString(""),
           completed ? ToolStatus.COMPLETED : ToolStatus.IN_PROGRESS, null, null, null));
-      case "imageView" -> emit(new RunItem.ToolCall(id, ToolKind.READ, "View an image",
+      case "imageView" -> emitUnder(parent, new RunItem.ToolCall(id, ToolKind.READ, "View an image",
           completed ? ToolStatus.COMPLETED : ToolStatus.IN_PROGRESS, null,
           text(item.get("path")) == null ? null : List.of(text(item.get("path"))), null));
       case "contextCompaction" -> {
@@ -536,10 +692,27 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
           notice(Notice.Level.INFO, "Codex compacted the conversation to stay within its context.");
         }
       }
+      case "collabAgentToolCall" -> collab(id, item, completed);
+      case "subAgentActivity" -> {
+        String thread = text(item.get("agentThreadId"));
+        if (thread != null && children.containsKey(thread) && !childTurns.containsKey(thread)) {
+          switch (item.path("kind").asString("")) {
+            case "completed" -> agentState(thread, ToolStatus.COMPLETED, null);
+            case "interrupted" -> agentState(thread, ToolStatus.STOPPED, null);
+            default -> {
+              // Started or given more work: its thread's turn says so.
+            }
+          }
+        }
+      }
       default -> {
         // The person's own message and items the run doesn't show.
       }
     }
+  }
+
+  private void emitUnder(String parent, RunItem.ToolCall call) {
+    emit(call.under(parent));
   }
 
   private static ToolStatus status(JsonNode item) {
@@ -633,7 +806,7 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
       new PermissionOption("cancel", "Deny and stop the turn", PermissionOption.Kind.REJECT_ONCE));
 
   private JsonNode approval(Object requestId, JsonNode p, ToolKind kind) throws RpcException {
-    if (!String.valueOf(threadId).equals(p.path("threadId").asString(""))) {
+    if (!ours(p.path("threadId").asString(""))) {
       throw new RpcException(-32602, "Unknown thread");
     }
     flushEvents();
@@ -657,6 +830,11 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
     SessionSink.PermissionAsk ask = new SessionSink.PermissionAsk(itemId, kind, title, command, paths, OPTIONS);
     PermissionDecision d = askPermission(requestId, ask);
     return GppJson.object().put("decision", decision(d));
+  }
+
+  /** The run's thread, or the thread of a subagent it started. */
+  private boolean ours(String thread) {
+    return String.valueOf(threadId).equals(thread) || children.containsKey(thread);
   }
 
   /** {@code cancel} when the turn stopped first; an option Codex didn't offer, or a mismatched one, declines. */
@@ -684,7 +862,7 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
    */
   private JsonNode elicitation(Object requestId, JsonNode p) {
     JsonNode schema = p.get("requestedSchema");
-    boolean approval = String.valueOf(threadId).equals(p.path("threadId").asString(""))
+    boolean approval = ours(p.path("threadId").asString(""))
         && "mcp_tool_call".equals(p.at("/_meta/codex_approval_kind").asString(""))
         && "form".equals(p.path("mode").asString("form"))
         && (schema == null || schema.isNull() || schema.path("properties").isObject()

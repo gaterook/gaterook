@@ -30,6 +30,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Pattern;
+import java.util.function.Predicate;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -211,6 +212,21 @@ public final class ClaudeStreamSession implements AgentSession {
         // Nothing to add: the run shows the turn as working until Claude ends it or the run stops.
       }
     });
+  }
+
+  @Override
+  public boolean stopsSubagents() {
+    return true;
+  }
+
+  @Override
+  public void stopSubagent(Predicate<String> matchesItem) throws SessionException {
+    String task = frames.task(matchesItem);
+    if (task == null || closing) {
+      throw new SessionException("Claude Code didn't say which of its tasks this subagent is, or it has ended. "
+          + "Interrupt stops the whole turn.");
+    }
+    control(object().put("subtype", "stop_task").put("task_id", task), CONTROL);
   }
 
   @Override

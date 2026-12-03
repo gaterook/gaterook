@@ -232,6 +232,10 @@ describe('DevelopmentApi', () => {
     await api.resumeRun('run_1');
     await api.switchAgent({ id: 'run/1', agent: 'claude-code', accountId: 'a1', version: 4 }, 'codex', 'b2');
     await api.discardRun('run_1', 'gaterook/pay-311');
+    await api.sendQueuedNow('run_1', 'queued/2');
+    await api.removeQueued('run_1', 'queued/3');
+    await api.stopSubagent('run_1', 'toolu/4');
+    expect(http.delete).toHaveBeenCalledWith('/api/development/runs/run_1/queue/queued%2F3');
     expect(http.post.mock.calls).toEqual([
       ['/api/development/runs/run_1/messages', { text: 'Use 3 retries', agentGeneration: 0 }],
       [
@@ -247,6 +251,8 @@ describe('DevelopmentApi', () => {
         fromAgent: 'claude-code', fromAccountId: 'a1', version: 4, agent: 'codex', accountId: 'b2',
       }],
       ['/api/development/runs/run_1/discard', { confirm: 'gaterook/pay-311' }],
+      ['/api/development/runs/run_1/queue/queued%2F2/send'],
+      ['/api/development/runs/run_1/subagents/toolu%2F4/stop'],
     ]);
 
     await api.configureRun('run_1', { model: 'opus', effort: 'high' });

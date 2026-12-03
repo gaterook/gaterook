@@ -488,6 +488,10 @@ export interface Run {
    * (null when all are done). Null until it reported one; GateRook asks every agent to plan before it changes files.
    */
   readonly plan?: RunPlan | null;
+  /** The person's messages that wait for the agent's turn to end, the oldest first. */
+  readonly queue?: readonly QueuedMessage[];
+  /** The agent stops one of its subagents on the person's word (`stopSubagent`). */
+  readonly stopsSubagents?: boolean;
   readonly repositories?: readonly {
     readonly id: string;
     readonly folder: string;
@@ -518,11 +522,23 @@ export interface StartRun {
   readonly skills?: readonly string[];
 }
 
-/** A run started or a message sent: the run, how many secrets were masked in the text, and git's warnings. */
+/**
+ * A run started or a message sent: the run, how many secrets were masked in the text, and git's warnings. `queued`
+ * says that the message waits for the agent's turn to end.
+ */
 export interface RunSent {
   readonly run: Run;
   readonly masked: number;
   readonly warnings: readonly string[];
+  readonly queued?: boolean;
+}
+
+/** A message that waits for the agent: the start of its masked text and the names of what goes with it. */
+export interface QueuedMessage {
+  readonly id: string;
+  readonly text: string;
+  readonly attachments: readonly { readonly kind: string; readonly name: string }[];
+  readonly at: Iso;
 }
 
 /** One item of a run's conversation as stored (masked); `position` is its place, `seq` its last change. */
@@ -977,6 +993,21 @@ export class DevelopmentApi {
       text, agentGeneration,
       ...(attachments.length ? { attachments: attachments.map((token) => ({ token })) } : {}),
     });
+  }
+
+  /** Sends a waiting message now: the agent's turn in progress is interrupted for it. */
+  sendQueuedNow(id: string, messageId: string): Promise<Run> {
+    return this.api.post(ApiClient.path`/api/development/runs/${id}/queue/${messageId}/send`);
+  }
+
+  /** Takes a waiting message back: it is never sent. */
+  removeQueued(id: string, messageId: string): Promise<Run> {
+    return this.api.delete(ApiClient.path`/api/development/runs/${id}/queue/${messageId}`);
+  }
+
+  /** Stops one of the agent's subagents, the item of its call; the agent goes on. */
+  stopSubagent(id: string, itemId: string): Promise<Run> {
+    return this.api.post(ApiClient.path`/api/development/runs/${id}/subagents/${itemId}/stop`);
   }
 
   /** The answer to the agent's question `itemId`. */
