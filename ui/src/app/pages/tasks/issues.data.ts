@@ -1,4 +1,4 @@
-import { Issue, IssueSprint } from '../../core/api/development.api';
+import { Issue, IssueQuery, IssueSprint } from '../../core/api/development.api';
 
 /** A status's badge tone, as the kit colours them. */
 export type IssueTone = 'neutral' | 'info' | 'success';
@@ -30,17 +30,20 @@ export function priorityMark(name: string): { readonly icon: string; readonly to
   return null;
 }
 
-const SPRINT_ORDER = { active: 0, future: 1, closed: 2 };
+export function inTaskList(issue: Issue, scope: IssueQuery['scope']): boolean {
+  const released = issue.status.trim().toLowerCase() === 'released';
+  if (scope === 'released') return released;
+  const closedSprint = issue.sprints?.length && issue.sprints.every(s => s.state === 'closed');
+  return !released && !(closedSprint && statusTone(issue) === 'success');
+}
 
 function compareSprints(a: IssueSprint, b: IssueSprint): number {
-  const state = SPRINT_ORDER[a.state] - SPRINT_ORDER[b.state];
-  if (state) return state;
-  const closed = a.state === 'closed';
-  const first = closed ? a.endDate : a.startDate;
-  const second = closed ? b.endDate : b.startDate;
+  if (a.state !== b.state) return a.state === 'active' ? -1 : 1;
+  const first = a.startDate;
+  const second = b.startDate;
   if (first && second) {
     const date = Date.parse(first) - Date.parse(second);
-    if (date) return closed ? -date : date;
+    if (date) return date;
   } else if (first || second) {
     return first ? -1 : 1;
   }
@@ -60,7 +63,7 @@ export function groupIssues<T extends { issue: Issue }>(rows: readonly T[]): Spr
   for (const row of rows) {
     const issue = row.issue;
     const sprint = (issue.sprints ?? [])
-      .filter((s) => s.state !== 'closed' || issue.statusCategory === 'done')
+      .filter((s) => s.state !== 'closed')
       .sort(compareSprints)[0] ?? null;
     const id = sprint ? JSON.stringify([issue.connectionId, sprint.id]) : 'backlog';
     let group = groups.get(id);

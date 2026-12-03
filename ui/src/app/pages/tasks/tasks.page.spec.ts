@@ -174,9 +174,6 @@ let api: Record<string, ReturnType<typeof vi.fn>>;
 let openTrackerLink: ReturnType<typeof vi.fn>;
 let navigate: ReturnType<typeof vi.fn>;
 
-// Load the deferred editor bundle before timing the form interactions.
-beforeAll(() => import('./issue-description'), 60_000);
-
 beforeEach(() => {
   api = {
     trackers: vi.fn().mockResolvedValue(KINDS),
@@ -242,7 +239,7 @@ async function render(inputs: Record<string, string> = {}) {
       (b) => b.textContent!.replace(/\s+/g, ' ').trim() === label,
     )!;
   const rows = () => Array.from(el.querySelectorAll<HTMLTableRowElement>('#tk-table tbody tr'));
-  const scope = async (value: 'mine' | 'all' | 'unassigned') => {
+  const scope = async (value: 'mine' | 'all' | 'unassigned' | 'released') => {
     const radio = el.querySelector<HTMLInputElement>(`input[name="tk-scope"][value="${value}"]`)!;
     radio.checked = true;
     radio.dispatchEvent(new Event('change'));
@@ -359,7 +356,7 @@ describe('Tasks: tickets', () => {
     expect(el.querySelector('#tk-runs-t')).toBeNull();
     expect(text('#tk-issues-t')).toBe('Tickets , 3 tickets');
     expect(text('#tk-issues-d')).toBe(
-      'Yours: open and assigned to you on acme.atlassian.net. All tickets searches every ticket there.',
+      'Yours: open and assigned to you on acme.atlassian.net.',
     );
     expect(text('#tk-count')).toBe('3 tickets');
     // One tracker: no chip and no Tracker filter.
@@ -437,12 +434,11 @@ describe('Tasks: tickets', () => {
     expect(groups.map((group) => text('h3 button', group))).toEqual([
       expect.stringContaining('October delivery'),
       expect.stringContaining('Next delivery'),
-      expect.stringContaining('September delivery'),
       expect.stringContaining('Backlog'),
     ]);
     expect(groups.map((group) => Array.from(group.querySelectorAll('table tbody tr'),
       (row) => text('th[scope="row"] .gw-mono', row))))
-      .toEqual([['ORD-482'], ['ORD-500'], ['PAY-302'], ['PAY-311', 'acme/web#412']]);
+      .toEqual([['ORD-482'], ['ORD-500'], ['PAY-311', 'acme/web#412']]);
     for (const group of groups) {
       expect(group.querySelector('table thead th[scope="col"]')?.textContent?.trim()).toBe('Ticket');
     }
@@ -453,6 +449,90 @@ describe('Tasks: tickets', () => {
     expect(groups[0].querySelector('th[scope="row"]')).toBeNull();
     await click(toggle);
     expect(text('th[scope="row"] .gw-mono', groups[0])).toBe('ORD-482');
+  });
+
+  it('keeps Released out of working lists and searches released tickets across sprints in one table', async () => {
+    const closed = { id: '8', name: 'Past sprint', state: 'closed', startDate: null, endDate: null } as const;
+    const released = { ...ORD, status: 'Released', statusCategory: 'done', sprints: [closed] } as const;
+    const other = { ...PAY, status: 'RELEASED' };
+    api['issues'].mockImplementation(async (q: { scope: string; q?: string }) => q.scope === 'released'
+      ? page(q.q ? [released] : [released, other])
+      : page([released, other, DONE]));
+    const { el, fixture, text, rows, scope, type } = await render();
+    for (const working of ['mine', 'all', 'unassigned'] as const) {
+      await scope(working);
+      expect(rows().map(row => text('th .gw-mono', row))).toEqual([DONE.key]);
+      expect(text('#tk-count')).toBe('1 ticket');
+    }
+    await scope('released');
+    expect(api['issues']).toHaveBeenLastCalledWith({ connection: JIRA.id, scope: 'released' });
+    expect(text('#tk-issues-t')).toBe('Released tickets , 2 tickets');
+    expect(el.querySelector('#tk-table h3')).toBeNull();
+    expect(rows().map(row => text('th .gw-mono', row))).toEqual([ORD.key, PAY.key]);
+    await type('#tk-q', 'order');
+    await new Promise(r => setTimeout(r, 350));
+    await settle(fixture);
+    expect(api['issues']).toHaveBeenLastCalledWith({ connection: JIRA.id, scope: 'released', q: 'order' });
+    expect(text('#tk-count')).toBe('1 found');
+  });
+
+  it('can continue past a page containing only hidden tickets', async () => {
+    const closed = { id: '8', name: 'Past sprint', state: 'closed', startDate: null, endDate: null } as const;
+    api['issues'].mockResolvedValueOnce(page([{ ...DONE, statusCategory: null, sprints: [closed] }, { ...ORD, status: 'Released' }], 'next'))
+      .mockResolvedValueOnce(page([PAY]));
+    const { click, button, rows, text } = await render();
+    expect(rows()).toHaveLength(0);
+    expect(text('#tk-count')).toBe('0 tickets');
+    expect(text('#tk-none')).toBeNull();
+    await click(button('Load more tickets'));
+    expect(rows().map(row => text('th .gw-mono', row))).toEqual([PAY.key]);
+    expect(text('#tk-count')).toBe('1 ticket');
+    expect(text('#tk-issues-t')).toBe('Tickets , 1 tickets');
+  });
+
+  it('moves a ticket out of the current view after a confirmed transition, including while paging', async () => {
+    const released = { ...ORD, status: 'Released', statusCategory: 'done' } as const;
+    const next = deferred<IssuePage>();
+    api['issues'].mockResolvedValueOnce(page([ORD], 'next')).mockReturnValueOnce(next.promise)
+      .mockResolvedValueOnce(page([released]));
+    const release = { id: '21', label: 'Release', status: released.status, statusCategory: 'done' };
+    const reopen = { id: '22', label: 'Reopen', status: ORD.status, statusCategory: 'indeterminate' };
+    api['issueTransitions'] = vi.fn().mockResolvedValueOnce([release]).mockResolvedValueOnce([reopen]);
+    api['transitionIssue'] = vi.fn().mockResolvedValueOnce(release).mockResolvedValueOnce(reopen);
+    const { el, fixture, click, button, rows, scope, text } = await render();
+    await click(button('Load more tickets'));
+    const changeStatus = async (id: string) => {
+      await click('gw-issue-status [aria-haspopup="menu"]');
+      await click(`gw-issue-status [role="menuitem"][data-value="${id}"]`);
+    };
+    await changeStatus(release.id);
+    next.resolve(page([PAY]));
+    await settle(fixture);
+    expect(rows().map(row => text('th .gw-mono', row))).toEqual([PAY.key]);
+    expect(document.activeElement).toBe(el.querySelector('input[value="mine"]'));
+    await scope('released');
+    expect(rows().map(row => text('th .gw-mono', row))).toEqual([ORD.key]);
+    await changeStatus(reopen.id);
+    expect(text('#tk-none .gw-empty__title')).toBe('No released tickets');
+    expect(document.activeElement).toBe(el.querySelector('input[value="released"]'));
+  });
+
+  it('refreshes Released when a transition started in another view finishes', async () => {
+    const release = { id: '21', label: 'Release', status: 'Released', statusCategory: 'done' } as const;
+    const accepted = deferred<typeof release>();
+    api['issueTransitions'] = vi.fn().mockResolvedValue([release]);
+    api['transitionIssue'] = vi.fn().mockReturnValue(accepted.promise);
+    api['issues'].mockResolvedValueOnce(page([ORD])).mockResolvedValueOnce(page([]))
+      .mockResolvedValueOnce(page([{ ...ORD, status: release.status, statusCategory: release.statusCategory }]));
+    const { fixture, click, rows, scope, text } = await render();
+    await click('gw-issue-status [aria-haspopup="menu"]');
+    await click('gw-issue-status [data-value="21"]');
+    await scope('released');
+    expect(text('#tk-none .gw-empty__title')).toBe('No released tickets');
+    accepted.resolve(release);
+    await settle(fixture);
+    expect(api['issues']).toHaveBeenLastCalledWith({ connection: JIRA.id, scope: 'released' });
+    expect(rows().map(row => text('th .gw-mono', row))).toEqual([ORD.key]);
   });
 
   it('keeps sprints with the same ID on two Jira sites independently collapsible', async () => {
@@ -611,7 +691,7 @@ describe('Tasks: tickets', () => {
     expect(href('a', group)).toBe('/tasks/task?connection=tc_1&key=ORD-482');
 
     await click(ord.querySelector<HTMLElement>('[aria-label="Start ORD-482 with another agent or account"]')!);
-    const menu = ord.querySelector<HTMLElement>('.gw-menu')!;
+    const menu = ord.querySelector<HTMLElement>('.gw-table__cell--actions .gw-menu')!;
     expect(menu.hidden).toBe(false);
     expect(text('.gw-menu__note', menu)).toBe('Start ORD-482 with');
     const items = Array.from(menu.querySelectorAll<HTMLElement>('.gw-menu__item')).map((i) => [
@@ -669,7 +749,7 @@ describe('Tasks: tickets', () => {
     expect(text('#tk-loading')).toBeNull();
     expect(text('#tk-none .gw-empty__title')).toBe('No tickets match these filters');
     expect(text('#tk-none .gw-empty__text')).toBe(
-      'Clear the filters, or look in All tickets: Mine holds only the open tickets assigned to you.',
+      'Clear the filters to see more tickets.',
     );
     button('Clear filters').click();
     await new Promise((r) => setTimeout(r));
@@ -702,7 +782,7 @@ describe('Tasks: tickets', () => {
     expect(q.placeholder).toBe('Search all tickets');
     expect(q.getAttribute('aria-label')).toBe('Search all tickets by key, title or text');
     expect(text('#tk-issues-d')).toBe(
-      'Every ticket on acme.atlassian.net. Search finds them by key, title or text.',
+      'Tickets for all assignees on acme.atlassian.net. Search finds them by key, title or text.',
     );
     expect(text('#tk-count')).toBe('2 tickets');
     // More to come: the total isn't known.
@@ -782,7 +862,7 @@ describe('Tasks: tickets', () => {
     expect(api['issues']).toHaveBeenCalledWith({ scope: 'mine' });
     expect(text('.gw-page-header__meta')).toContain('2 ticket systems connected');
     expect(text('#tk-issues-d')).toBe(
-      'Yours: open and assigned to you on acme.atlassian.net and github.com. All tickets searches every ticket there.',
+      'Yours: open and assigned to you on acme.atlassian.net and github.com.',
     );
     const chips = rows().map((r) => r.querySelector('th .gw-badge--outline')!);
     expect(chips.map((c) => [c.textContent!.trim(), c.getAttribute('title')])).toEqual([
@@ -806,7 +886,7 @@ describe('Tasks: tickets', () => {
     expect(api['issues']).toHaveBeenLastCalledWith({ connection: 'tc_2', scope: 'mine' });
     expect(rows().map((r) => text('th .gw-mono', r))).toEqual(['acme/web#412']);
     expect(text('#tk-issues-d')).toBe(
-      'Yours: open and assigned to you on github.com. All tickets searches every ticket there.',
+      'Yours: open and assigned to you on github.com.',
     );
     expect(el.querySelector('#tk-failed')).toBeNull();
   });
@@ -870,6 +950,9 @@ describe('Tasks: tickets', () => {
 });
 
 describe('Tasks: New ticket', () => {
+  // Load the deferred editor bundle before timing the form interactions.
+  beforeAll(() => import('./issue-description'), 60_000);
+
   it('opens from its button, and a created ticket reads the list again', async () => {
     const { el, fixture, button } = await render();
     const open = button('New ticket');

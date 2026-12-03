@@ -13,6 +13,7 @@ import com.gaterook.core.development.IssueContext;
 import com.gaterook.core.development.IssuePage;
 import com.gaterook.core.development.IssueRef;
 import com.gaterook.core.development.IssueSort;
+import com.gaterook.core.development.IssueTransition;
 import com.gaterook.core.development.RunSettings;
 import com.gaterook.core.development.TrackerScope;
 import com.gaterook.core.development.internal.tracker.IssueTracker;
@@ -198,7 +199,7 @@ public class JiraTracker implements IssueTracker {
   @Override
   public IssuePage searchScope(Link link, String scope, String text, String cursor) {
     String predicate = Jql.and("project = \"" + project(scope) + "\"", Jql.matching(text));
-    return page(link, "project:" + predicate, new Jql.Filter(predicate, ""), cursor, IssueSort.UPDATED, scope);
+    return page(link, "project:" + predicate, new Jql.Filter(predicate, ""), cursor, IssueSort.UPDATED, scope, true);
   }
 
   @Override
@@ -207,14 +208,26 @@ public class JiraTracker implements IssueTracker {
         sort);
   }
 
+  @Override
+  public IssuePage released(Link link, String text, String cursor, IssueSort sort) {
+    // Jira can reject a JQL status name that none of the account's workflows use.
+    if (cursor == null && statusList(link).valueStream()
+        .noneMatch(s -> "Released".equalsIgnoreCase(s.path("name").asString("").strip()))) {
+      return new IssuePage(List.of(), null);
+    }
+    String filter = Jql.and("status = \"Released\"", Jql.matching(text));
+    return page(link, "released:" + filter, new Jql.Filter(filter, ""), cursor, sort, null, false);
+  }
+
   private enum Phase { ALL, ACTIVE, REMAINING }
 
   /** Fetch active sprint work before other issues, even when the active work would otherwise be many pages away. */
   private IssuePage page(Link link, String request, Jql.Filter filter, String cursor, IssueSort sort) {
-    return page(link, request, filter, cursor, sort, null);
+    return page(link, request, filter, cursor, sort, null, true);
   }
 
-  private IssuePage page(Link link, String request, Jql.Filter filter, String cursor, IssueSort sort, String scope) {
+  private IssuePage page(Link link, String request, Jql.Filter filter, String cursor, IssueSort sort, String scope,
+      boolean includeSprints) {
     String binding = sort.cursorKey(request);
     JsonNode at = cursor == null || cursor.isBlank() ? null : cursors.open("jira-search", link.connectionId(),
         binding, cursor);
@@ -226,7 +239,8 @@ public class JiraTracker implements IssueTracker {
     };
     String start = at == null ? "" : pageStart(at, phase, CLOUD.equals(link.deployment()));
     // A cursor from a previous version has only its page offset. Preserve its original, undivided search.
-    String field = at == null || !at.has("phase") ? sprintField(link).orElse(null) : at.path("field").asString(null);
+    String field = at != null && at.has("phase") ? at.path("field").asString(null)
+        : includeSprints ? sprintField(link).orElse(null) : null;
     if ((field == null && phase != Phase.ALL) || (field != null && !CUSTOM_FIELD.matcher(field).matches())) {
       throw invalidPage();
     }
@@ -749,12 +763,16 @@ public class JiraTracker implements IssueTracker {
     String checked = key(key);
     JsonNode issue = readIssue(link, checked, "project");
     requireCurrentKey(checked, issue);
+    postComment(link, issueId(issue), markdown);
+  }
+
+  private static String issueId(JsonNode issue) {
     String id = issue.path("id").asString("");
     if (!DIGITS.matcher(id).matches()) {
       throw new TrackerException(Kind.INVALID, "Jira did not return the issue's ID.");
     }
-    // Pin the POST to the issue we checked. Jira can keep an old key as an alias after a move.
-    postComment(link, id, markdown);
+    // Jira can keep an old key as an alias after a move. Pin writes to the issue we checked.
+    return id;
   }
 
   private void postComment(Link link, String keyOrId, String markdown) {
@@ -766,18 +784,46 @@ public class JiraTracker implements IssueTracker {
   }
 
   @Override
-  public List<HandOffMove> handOffMoves(Link link, String key) {
+  public StatusChoices statusChoices(Link link, String key) {
     String checked = key(key);
-    JsonNode body = http.tree(http.require(send(link, "GET", "/rest/api/2/issue/" + checked + "/transitions", null,
+    JsonNode issue = readIssue(link, checked, "project,status");
+    requireCurrentKey(checked, issue);
+    String id = issueId(issue);
+    String status = issue.at("/fields/status/name").asString("");
+    if (status.isBlank() || status.length() > 64) {
+      throw new TrackerException(Kind.INVALID, "Jira did not return a current status GateRook can verify.");
+    }
+    return new StatusChoices(id, status, transitions(link, id));
+  }
+
+  @Override
+  public void applyStatus(Link link, String target, IssueTransition transition) {
+    postTransition(link, target, transition.id());
+  }
+
+  private List<IssueTransition> transitions(Link link, String target) {
+    JsonNode body = http.tree(http.require(send(link, "GET", "/rest/api/2/issue/" + target + "/transitions", null,
         null, true), "read the transitions"));
-    List<HandOffMove> moves = new ArrayList<>();
-    moves.add(new HandOffMove("leave", "Leave it in its current status", true));
+    List<IssueTransition> choices = new ArrayList<>();
     for (JsonNode t : body.path("transitions")) {
       String id = t.path("id").asString("");
-      String to = t.path("to").path("name").asString(t.path("name").asString(""));
-      if (DIGITS.matcher(id).matches() && !to.isEmpty()) {
-        moves.add(new HandOffMove(id, "Move to " + cut(to, 64), false, cut(to, 64)));
+      String label = t.path("name").asString("");
+      String status = cut(t.path("to").path("name").asString(label), 64);
+      String category = t.at("/to/statusCategory/key").asString("");
+      if (DIGITS.matcher(id).matches() && !status.isBlank() && t.path("isAvailable").asBoolean(true)) {
+        choices.add(new IssueTransition(id, label.isBlank() ? status : cut(label, 128), status,
+            STATUS_CATEGORIES.contains(category) ? category : null));
       }
+    }
+    return choices;
+  }
+
+  @Override
+  public List<HandOffMove> handOffMoves(Link link, String key) {
+    List<HandOffMove> moves = new ArrayList<>();
+    moves.add(new HandOffMove("leave", "Leave it in its current status", true));
+    for (IssueTransition t : transitions(link, key(key))) {
+      moves.add(new HandOffMove(t.id(), "Move to " + t.status(), false, t.status()));
     }
     return moves;
   }
@@ -791,9 +837,13 @@ public class JiraTracker implements IssueTracker {
     if (moveId == null || !DIGITS.matcher(moveId).matches()) {
       throw new TrackerException(Kind.INVALID, "That is not a move of this issue.");
     }
+    postTransition(link, checked, moveId);
+  }
+
+  private void postTransition(Link link, String target, String moveId) {
     ObjectNode body = json.createObjectNode();
     body.putObject("transition").put("id", moveId);
-    http.require(send(link, "POST", "/rest/api/2/issue/" + checked + "/transitions", bytes(body), "application/json",
+    http.require(send(link, "POST", "/rest/api/2/issue/" + target + "/transitions", bytes(body), "application/json",
         true), "move the issue");
   }
 
@@ -944,12 +994,19 @@ public class JiraTracker implements IssueTracker {
     return String.join("\n", lines);
   }
 
+  private JsonNode statusList(Link link) {
+    JsonNode statuses = http.tree(http.require(send(link, "GET", "/rest/api/2/status", null, null, true),
+        "read the statuses"));
+    if (!statuses.isArray()) {
+      throw new TrackerException(Kind.INVALID, "Jira returned an unreadable status list.");
+    }
+    return statuses;
+  }
+
   @Override
   public List<String> statuses(Link link) {
-    JsonNode body = http.tree(http.require(send(link, "GET", "/rest/api/2/status", null, null, true),
-        "read the statuses"));
     Set<String> names = new LinkedHashSet<>();
-    for (JsonNode s : body) {
+    for (JsonNode s : statusList(link)) {
       String name = singleLine(s.path("name").asString(""));
       if (!name.isEmpty() && name.length() <= 64 && names.size() < 200) {
         names.add(name);

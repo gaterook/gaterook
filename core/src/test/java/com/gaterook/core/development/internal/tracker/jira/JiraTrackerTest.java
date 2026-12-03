@@ -451,6 +451,33 @@ class JiraTrackerTest {
   }
 
   @Test
+  void releasedSearchUsesTheExactStatusAndSortAcrossSprintsAndBindsItsCursorToTheList() {
+    Link link = cloud(EMAIL);
+    server.json("GET", "/rest/api/2/status", 200, "[{\"name\":\"ReLeAsEd\"}]");
+    server.on("GET", "/rest/api/2/search/jql", r -> asCloud(r,
+        r.getUrl().queryParameter("nextPageToken") == null
+            ? "{\"issues\":[],\"nextPageToken\":\"next\"}" : "{\"issues\":[],\"isLast\":true}"));
+
+    IssuePage first = jira.released(link, "refund", null, IssueSort.OLDEST);
+    assertThat(first.next()).isNotBlank();
+    assertThatThrownBy(() -> jira.search(link, "refund", first.next(), IssueSort.OLDEST))
+        .isInstanceOf(TrackerException.class);
+    assertThat(jira.released(link, "refund", first.next(), IssueSort.OLDEST).next()).isNull();
+    assertThat(server.to("GET", "/rest/api/2/search/jql")).hasSize(2)
+        .allSatisfy(r -> assertThat(r.getUrl().queryParameter("jql"))
+            .isEqualTo("status = \"Released\" AND text ~ \"refund\" ORDER BY created ASC"));
+    assertThat(server.to("GET", "/rest/api/2/status")).hasSize(1);
+    assertThat(server.to("GET", "/rest/api/2/field")).isEmpty();
+  }
+
+  @Test
+  void workflowsWithoutAReleasedStatusHaveAnEmptyReleasedList() {
+    server.json("GET", "/rest/api/2/status", 200, "[{\"name\":\"Done\"},{\"name\":\"Ready to release\"}]");
+    assertThat(jira.released(cloud(EMAIL), "", null, IssueSort.UPDATED)).isEqualTo(new IssuePage(List.of(), null));
+    assertThat(server.to("GET", "/rest/api/2/search/jql")).isEmpty();
+  }
+
+  @Test
   void whatIsTypedIsSearchedForNotRunAsJql() {
     cloudSite();
     server.on("GET", "/rest/api/2/search/jql", r -> asCloud(r, "{\"issues\":[],\"isLast\":true}"));

@@ -94,11 +94,11 @@
 @if (inUse()) {
   <section class="gw-section" aria-labelledby="tk-issues-t">
     <header class="gw-section__header">
-      <h2 class="gw-section__title" id="tk-issues-t">Tickets @if (counter() !== null) {<span class="gw-counter"><span class="gw-sr-only">, </span><span id="tk-issues-n">{{ counter() }}</span><span class="gw-sr-only"> tickets</span></span>}</h2>
+      <h2 class="gw-section__title" id="tk-issues-t">{{ scope() === 'released' ? 'Released tickets' : 'Tickets' }} @if (counter() !== null) {<span class="gw-counter"><span class="gw-sr-only">, </span><span id="tk-issues-n">{{ counter() }}</span><span class="gw-sr-only"> tickets</span></span>}</h2>
       <p class="gw-section__description" id="tk-issues-d">
-        @switch (scope()) {@case ('mine') {@if (customFilter()) {Tickets matching your saved filters on } @else {Yours: open and assigned to you on }} @case ('all') {Every ticket on } @default {Tickets assigned to nobody on }}
+        @switch (scope()) {@case ('mine') {@if (customFilter()) {Tickets matching your saved filters on } @else {Yours: open and assigned to you on }} @case ('all') {Tickets for all assignees on } @case ('released') {Tickets with the Released status on } @default {Tickets assigned to nobody on }}
         @for (h of hosts(); track h; let i = $index, last = $last) {@if (i > 0) {{{ last ? ' and ' : ', ' }}}<span class="gw-mono">{{ h }}</span>}
-        @if (scope() === 'mine') {. All tickets searches every ticket there.} @else {. Search finds them by key, title or text.}
+        @if (scope() === 'mine') {.} @else {. Search finds them by key, title or text.}
       </p>
       <div class="gw-section__actions">
         <a class="gw-btn gw-btn--ghost gw-btn--sm" routerLink="/tasks/trackers" fragment="tr-settings"><svg lucideIcon="filter" class="gw-icon gw-icon--sm"></svg> Change which tickets</a>
@@ -107,10 +107,11 @@
     <div class="gw-toolbar">
       <div class="gw-toolbar__start" role="search" aria-label="Find tickets">
         <fieldset class="gw-segmented gw-segmented--sm">
-          <legend class="gw-sr-only">Whose tickets</legend>
+          <legend class="gw-sr-only">Ticket list</legend>
           <label class="gw-segmented__option"><input class="gw-segmented__input" type="radio" name="tk-scope" value="mine" [checked]="scope() === 'mine'" (change)="setScope('mine')"><span class="gw-segmented__label">{{ mineLabel() }}</span></label>
           <label class="gw-segmented__option"><input class="gw-segmented__input" type="radio" name="tk-scope" value="all" [checked]="scope() === 'all'" (change)="setScope('all')"><span class="gw-segmented__label">All tickets</span></label>
           <label class="gw-segmented__option"><input class="gw-segmented__input" type="radio" name="tk-scope" value="unassigned" [checked]="scope() === 'unassigned'" (change)="setScope('unassigned')"><span class="gw-segmented__label">Unassigned</span></label>
+          <label class="gw-segmented__option"><input class="gw-segmented__input" type="radio" name="tk-scope" value="released" [checked]="scope() === 'released'" (change)="setScope('released')"><span class="gw-segmented__label">Released</span></label>
         </fieldset>
         <div class="gw-search gw-search--sm">
           <svg lucideIcon="search" class="gw-icon gw-search__icon"></svg>
@@ -168,28 +169,31 @@
         @for (group of groups(); track group.id; let groupIndex = $index) {
           @let titleId = 'tk-group-' + groupIndex;
           @let panelId = titleId + '-issues';
-          @let labels = group.sprint && multi() ? titleId + ' ' + titleId + '-site' : titleId;
-          @let expanded = !collapsed().has(group.id);
+          @let released = scope() === 'released';
+          @let labels = released ? 'tk-issues-t' : group.sprint && multi() ? titleId + ' ' + titleId + '-site' : titleId;
+          @let expanded = released || !collapsed().has(group.id);
           <section class="gw-card gw-card--flush" [attr.aria-labelledby]="labels">
-            <h3 class="gw-card__title">
-              <button class="gw-btn gw-btn--ghost sprint-toggle" type="button" [attr.aria-expanded]="expanded"
-                [attr.aria-controls]="panelId" (click)="toggleGroup(group.id)">
-                <svg [lucideIcon]="expanded ? 'chevron-down' : 'chevron-right'" class="gw-icon gw-icon--sm"></svg>
-                <span class="gw-text-h3" [id]="titleId">{{ group.label }}</span>
-                <span class="gw-counter">{{ group.rows.length }}<span class="gw-sr-only"> tickets</span></span>
-                @if (group.sprint; as sprint) {
-                  <span [class]="sprint.state === 'active' ? 'gw-badge gw-badge--info' : 'gw-badge gw-badge--neutral'">{{ sprint.state === 'active' ? 'Active sprint' : sprint.state === 'future' ? 'Upcoming sprint' : 'Closed sprint' }}</span>
-                  @if (sprint.startDate || sprint.endDate) {
-                    <span class="gw-text-caption gw-fg-muted">
-                      @if (sprint.startDate) {<time [attr.datetime]="sprint.startDate">{{ time.date(sprint.startDate) }}</time>}
-                      @if (sprint.startDate && sprint.endDate) { – }
-                      @if (sprint.endDate) {<time [attr.datetime]="sprint.endDate">{{ time.date(sprint.endDate) }}</time>}
-                    </span>
+            @if (!released) {
+              <h3 class="gw-card__title">
+                <button class="gw-btn gw-btn--ghost sprint-toggle" type="button" [attr.aria-expanded]="expanded"
+                  [attr.aria-controls]="panelId" (click)="toggleGroup(group.id)">
+                  <svg [lucideIcon]="expanded ? 'chevron-down' : 'chevron-right'" class="gw-icon gw-icon--sm"></svg>
+                  <span class="gw-text-h3" [id]="titleId">{{ group.label }}</span>
+                  <span class="gw-counter">{{ group.rows.length }}<span class="gw-sr-only"> tickets</span></span>
+                  @if (group.sprint; as sprint) {
+                    <span [class]="sprint.state === 'active' ? 'gw-badge gw-badge--info' : 'gw-badge gw-badge--neutral'">{{ sprint.state === 'active' ? 'Active sprint' : 'Upcoming sprint' }}</span>
+                    @if (sprint.startDate || sprint.endDate) {
+                      <span class="gw-text-caption gw-fg-muted">
+                        @if (sprint.startDate) {<time [attr.datetime]="sprint.startDate">{{ time.date(sprint.startDate) }}</time>}
+                        @if (sprint.startDate && sprint.endDate) { – }
+                        @if (sprint.endDate) {<time [attr.datetime]="sprint.endDate">{{ time.date(sprint.endDate) }}</time>}
+                      </span>
+                    }
+                    @if (multi()) {<span class="gw-text-caption gw-fg-muted sprint-site" [id]="titleId + '-site'">{{ group.rows[0].chip?.host }}</span>}
                   }
-                  @if (multi()) {<span class="gw-text-caption gw-fg-muted sprint-site" [id]="titleId + '-site'">{{ group.rows[0].chip?.host }}</span>}
-                }
-              </button>
-            </h3>
+                </button>
+              </h3>
+            }
             <div class="gw-card__body" [id]="panelId" [hidden]="!expanded">
               @if (expanded) {
                 <div class="gw-table-wrap" role="region" [attr.aria-labelledby]="labels" tabindex="0">
@@ -207,14 +211,14 @@
                     </thead>
                     <tbody>
                       @for (r of group.rows; track r.id) {
-                        <tr>
+                        <tr #issueRow>
                           <th class="gw-table__cell--wrap" scope="row">
                             <div>@if (r.run || r.start) {<a class="gw-link gw-mono" routerLink="/tasks/task" [queryParams]="r.link">{{ r.issue.key }}</a>} @else {<span class="gw-mono">{{ r.issue.key }}</span>} {{ r.issue.title }}</div>
                             @if (r.chip || r.caption) {
                               <div class="gw-text-caption gw-fg-muted">@if (r.chip; as chip) {<span class="gw-badge gw-badge--sm gw-badge--outline" [attr.title]="chip.host"><svg [lucideIcon]="chip.icon" class="gw-icon gw-badge__icon"></svg>{{ chip.label }}</span> }{{ r.caption }}</div>
                             }
                           </th>
-                          <td><span class="gw-badge" [class]="'gw-badge gw-badge--' + r.tone">{{ r.issue.status }}</span></td>
+                          <td><gw-issue-status [issue]="r.issue" [menuId]="'tk-status-' + groupIndex + '-' + $index" (changed)="onStatusChanged($event, issueRow)" /></td>
                           <td class="gw-table__cell--optional">
                             @let priorityId = 'tk-priority-' + groupIndex + '-' + $index;
                             <span class="gw-tooltip">
@@ -292,29 +296,32 @@
           </section>
         }
       </div>
-      @if (page()?.next) {
-        <div class="gw-paginator">
-          <p class="gw-paginator__info">Showing {{ total() }} tickets</p>
-          <div class="gw-paginator__controls">
-            <button class="gw-btn gw-btn--sm" type="button" (click)="more()" [attr.aria-busy]="loadingMore() ? 'true' : null" [attr.aria-disabled]="loadingMore() ? 'true' : null">@if (loadingMore()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}Load more tickets</button>
-          </div>
-        </div>
-      }
-    } @else if (page() && !loading() && !syncing() && !error()) {
+    } @else if (page() && !page()?.next && !loading() && !syncing() && !error()) {
       <div class="gw-card" id="tk-none">
         <div class="gw-empty gw-empty--compact">
           <span class="gw-empty__icon"><svg [lucideIcon]="filtered() ? 'search-x' : 'list-todo'" class="gw-icon"></svg></span>
           @if (filtered()) {
             <p class="gw-empty__title">No tickets match these filters</p>
-            <p class="gw-empty__text">{{ customFilter() ? 'Clear the filters, or search in All tickets.' : 'Clear the filters, or look in All tickets: Mine holds only the open tickets assigned to you.' }}</p>
+            <p class="gw-empty__text">Clear the filters to see more tickets.</p>
             <div class="gw-empty__actions"><button class="gw-btn gw-btn--sm" type="button" (click)="clearFilters()">Clear filters</button></div>
           } @else if (scope() === 'mine') {
             <p class="gw-empty__title">{{ customFilter() ? 'No tickets match your saved filter' : 'No open tickets assigned to you' }}</p>
             <p class="gw-empty__text">{{ customFilter() ? 'Edit your filter in Ticket systems or switch to All tickets.' : 'Tickets assigned to you there appear here. All tickets lists everyone’s.' }}</p>
+          } @else if (scope() === 'released') {
+            <p class="gw-empty__title">No released tickets</p>
+            <p class="gw-empty__text">Jira tickets with the Released status appear here.</p>
           } @else {
             <p class="gw-empty__title">No tickets found</p>
-            <p class="gw-empty__text">The ticket systems returned no tickets.</p>
+            <p class="gw-empty__text">Tickets with the Released status appear in Released.</p>
           }
+        </div>
+      </div>
+    }
+    @if (page()?.next) {
+      <div class="gw-paginator">
+        <p class="gw-paginator__info">Showing {{ rows().length }} tickets</p>
+        <div class="gw-paginator__controls">
+          <button class="gw-btn gw-btn--sm" type="button" (click)="more()" [attr.aria-busy]="loadingMore() ? 'true' : null" [attr.aria-disabled]="loadingMore() ? 'true' : null">@if (loadingMore()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}Load more tickets</button>
         </div>
       </div>
     }
@@ -327,7 +334,7 @@
       <div class="gw-empty">
         <span class="gw-empty__icon gw-icon-tile--brand"><svg lucideIcon="list-todo" class="gw-icon"></svg></span>
         <h2 class="gw-empty__title" id="tk-first-t">Connect a ticket system to see your tickets</h2>
-        <p class="gw-empty__text">GateRook lists the tickets assigned to you there. Pick one, choose an agent and an account, and the agent works on it in its own git worktree while you follow it here. GateRook reads the ticket system with your sign-in or a token you create there, and writes to it only when you create a ticket, or start or hand off a run.</p>
+        <p class="gw-empty__text">GateRook lists the tickets assigned to you there. Pick one, choose an agent and an account, and the agent works on it in its own git worktree while you follow it here. GateRook uses your sign-in or token to create tickets, update their status and hand off runs.</p>
       </div>
       <ul class="gw-grid gw-grid--2" role="list" aria-label="Ticket systems you can connect">
         @for (k of kinds; track k.id) {

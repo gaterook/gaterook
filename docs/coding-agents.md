@@ -66,15 +66,18 @@ A ticket system's token goes only to that connection's API. A GitHub connection'
 
 ### 2.5 Tickets
 
-The ticket list has three scopes. In **Ticket systems**, a Jira connection can use a **Custom JQL filter** for its default list. Enter a query and save it to validate it with Jira. Choose **Assigned to me and not done** and save to restore the default. **Filter order** keeps the query's own ordering inside each sprint. The other date sorts override its ordering. The **All tickets** and **Unassigned** scopes keep their own searches.
+In **Ticket systems**, a Jira connection can use a **Custom JQL filter** for its default list. Enter a query and save it to validate it with Jira. Choose **Assigned to me and not done** and save to restore the default. **Filter order** keeps the query's own ordering inside each sprint. The other date sorts override its ordering. **All tickets**, **Unassigned** and **Released** each search the tracker directly.
 
 | List | Jira | GitHub |
 | --- | --- | --- |
 | `mine` (the default): open tickets assigned to the person | `assignee = currentUser() AND resolution = Unresolved` | `/issues?filter=assigned&state=open`, or the search `is:issue is:open assignee:@me` where the API refuses the token's type |
 | `all` | The search text, or every ticket without one | The search text with `is:issue`, or `is:issue involves:@me` without one |
 | `unassigned`: open tickets nobody is assigned to | `assignee is EMPTY AND resolution = Unresolved`, and the search text | The search text with `is:issue is:open no:assignee`, or `is:issue is:open no:assignee involves:@me` without one |
+| `released` | `status = "Released"`, and the search text | Empty |
 
-Tasks shows each ticket's creation date. Select **Recently updated**, **Newest created** or **Oldest created** to sort within each group. Jira lists matching tickets in active sprints first, then other matching tickets. Each sprint has a separate collapsible table. A single **Backlog** below the sprints collects GitHub tickets and unscheduled Jira tickets, including open tickets that left a closed sprint. Hover over or focus an assignee’s avatar to see their name. Select **New ticket** to open the creation dialog.
+Tasks shows active and upcoming Jira sprints in separate collapsible tables. **Backlog** collects GitHub tickets and unscheduled Jira work, including open tickets carried over from a closed sprint. **Released** shows tickets with that exact workflow status in one table across sprints and assignees. Select **Recently updated**, **Newest created** or **Oldest created** to sort within a table.
+
+Select a ticket’s status to see its Jira workflow transitions, or to close or reopen a GitHub issue. GateRook checks the current ticket and status when you choose a transition and updates the row after the tracker accepts it. Hover over or focus an assignee’s avatar to see their name. Select **New ticket** to open the creation dialog.
 
 Jira Cloud pages through `/search/jql`, Data Center through `/search` with `startAt`, and GitHub's lists leave pull requests out. The cursor of the next page is sealed with AES-GCM to its connection, search and sort order and lasts an hour: the page carries it back but can't read, forge or move it. Without a connection named, the list merges the first page from each connection by the selected date order, has no next page and names the connections it couldn't read (`failed`). A ticket carries its project (`projectKey`, `projectName`), its type (Jira only) and its status category (`statusCategory`): Jira's `new`, `indeterminate` or `done`, and on GitHub `new` while open and `done` once closed.
 
@@ -382,8 +385,10 @@ Development has no settings route of its own. At most 3 runs of one account are 
 | `GET` / `DELETE /api/development/sign-ins/{flowId}` | A sign-in's state, `waiting`, `choose-site`, `done`, `failed` or `cancelled`, with `accountName`; cancel |
 | `POST /api/development/sign-ins/{flowId}/site` `{cloudId}` | The Jira site of an Atlassian sign-in that reaches several |
 | `GET /internal/development-sign-ins/{flowId}/authorization` | Electron main only: the authorization page to open |
-| `GET /api/development/issues?connection&scope&q&sort&cursor` | A page of issues: `mine`, `all` or `unassigned`, a search text of up to 200 characters, the order (`filter`, `updated`, `newest` or `oldest`) and the sealed cursor; without `connection`, every connection, with `failed` |
+| `GET /api/development/issues?connection&scope&q&sort&cursor` | Lists issues in `mine`, `all`, `unassigned` or `released` with up to 200 characters of search text, the order (`filter`, `updated`, `newest` or `oldest`) and a sealed cursor. Omitting `connection` merges the first page from each tracker and lists failed connections in `failed`. |
 | `GET /api/development/issue?connection&key` | One issue; a key is a query parameter, never a path segment |
+| `GET /api/development/issue/transitions?connection&key` | Lists the issue’s available status changes with their action IDs and destination statuses. |
+| `POST /api/development/issue/transitions` `{connection, key, id, fromStatus}` | Applies the selected change using the connection’s credentials and returns its destination status. A stale status or unavailable action returns 409. |
 | `GET /api/development/create-meta?connection&scope`, `POST /api/development/issues` | What a new issue takes in a project; making one, answered with 201 and how many values were masked: 413 when it declares more than 21.5 MiB, 411 when it is sent in chunks |
 | `PUT /api/development/connections/{id}/issue-filter` `{jql, version}` | Validates a Jira filter before saving it for this connection. Send `null` to restore the default filter. |
 | `GET` / `PUT /api/development/connections/{id}/scopes` | Each project's folders, default agent, account and version. A save can send an ordered `folders` list with a base branch and either a saved folder's `id` or a native `folderToken` for each entry. The original single-folder request updates the first folder. |
