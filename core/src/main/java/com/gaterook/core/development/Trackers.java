@@ -3,6 +3,7 @@ package com.gaterook.core.development;
 import com.gaterook.core.development.internal.DisplayPaths;
 import com.gaterook.core.development.internal.git.Worktrees;
 import com.gaterook.core.development.internal.tracker.IssueTracker;
+import com.gaterook.core.development.internal.tracker.Link;
 import com.gaterook.core.development.internal.tracker.Problems;
 import com.gaterook.core.development.internal.tracker.RunOptions;
 import com.gaterook.core.development.internal.tracker.TrackerConnections;
@@ -235,10 +236,7 @@ public class Trackers {
    * @param list         which issues ({@code query} is ignored for {@link IssueList#MINE})
    */
   public IssuePage issues(String connectionId, IssueList list, String query, String cursor, IssueSort sort) {
-    String text = query == null ? "" : query.strip();
-    if (text.length() > MAX_QUERY) {
-      throw ProblemException.unprocessable("Search too long", "Search for at most 200 characters.", "/q");
-    }
+    String text = queryText(query);
     if (connectionId != null && !connectionId.isBlank()) {
       return call(connectionId, (tracker, link) -> page(tracker, link, list, text, blank(cursor), sort));
     }
@@ -257,6 +255,14 @@ public class Trackers {
     }
     all.sort(sort.byDate());
     return new IssuePage(all, null, failed);
+  }
+
+  private static String queryText(String query) {
+    String text = query == null ? "" : query.strip();
+    if (text.length() > MAX_QUERY) {
+      throw ProblemException.unprocessable("Search too long", "Search for at most 200 characters.", "/q");
+    }
+    return text;
   }
 
   private static IssuePage page(IssueTracker tracker, com.gaterook.core.development.internal.tracker.Link link,
@@ -283,6 +289,53 @@ public class Trackers {
 
   public Issue issue(String connectionId, String key) {
     return call(connectionId, (tracker, link) -> tracker.get(link, key));
+  }
+
+  /** The run's own project, supplied by its caller from the authorized run record. */
+  public IssuePage runIssues(String connectionId, String scope, String query, String cursor) {
+    String text = mask(queryText(query)).text();
+    return call(connectionId, (tracker, link) -> {
+      IssuePage page = tracker.searchScope(link, scope, text, blank(cursor));
+      List<Issue> allowed = page.items().stream().filter(issue -> inScope(tracker, link, scope, issue))
+          .map(this::maskedIssue).toList();
+      return new IssuePage(allowed, page.next());
+    });
+  }
+
+  public Issue runIssue(String connectionId, String scope, String key) {
+    return call(connectionId, (tracker, link) -> maskedIssue(tracker.currentIssue(link, checkedKey(tracker, scope, key))));
+  }
+
+  public int runComment(String connectionId, String scope, String key, String markdown) {
+    Masker.MaskedText text = mask(markdown);
+    return call(connectionId, (tracker, link) -> {
+      tracker.commentCurrent(link, checkedKey(tracker, scope, key), text.text());
+      return text.outcome().fields();
+    });
+  }
+
+  private static String checkedKey(IssueTracker tracker, String scope, String key) {
+    if (scope == null || scope.isBlank() || !scope.equalsIgnoreCase(tracker.scopeOf(key))) {
+      throw ProblemException.notFound("Issue unavailable", "Choose an issue in this run's project.");
+    }
+    return key;
+  }
+
+  private static boolean inScope(IssueTracker tracker, Link link, String scope, Issue issue) {
+    return scope != null && !scope.isBlank() && link.connectionId().equals(issue.connectionId())
+        && scope.equalsIgnoreCase(issue.projectKey()) && scope.equalsIgnoreCase(tracker.scopeOf(issue.key()));
+  }
+
+  private Issue maskedIssue(Issue i) {
+    return new Issue(i.connectionId(), masked(i.key()), masked(i.title()), masked(i.status()), masked(i.priority()),
+        masked(i.assignee()), masked(i.url()), i.updatedAt(), masked(i.description()), masked(i.projectKey()),
+        masked(i.projectName()), masked(i.type()), masked(i.statusCategory()), i.createdAt(), i.sprints().stream()
+            .map(s -> new Issue.Sprint(masked(s.id()), masked(s.name()), masked(s.state()), s.startDate(), s.endDate()))
+            .toList());
+  }
+
+  private String masked(String text) {
+    return text == null ? null : mask(text).text();
   }
 
   public CreateMeta createMeta(String connectionId, String scope) {

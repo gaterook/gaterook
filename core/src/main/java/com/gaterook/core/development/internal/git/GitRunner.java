@@ -65,7 +65,7 @@ public final class GitRunner {
   }
 
   /** git could not run, or a step failed; the message is for the person. */
-  public static final class GitException extends Exception {
+  public static class GitException extends Exception {
 
     public GitException(String message) {
       super(message);

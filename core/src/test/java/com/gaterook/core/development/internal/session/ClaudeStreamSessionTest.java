@@ -213,7 +213,8 @@ class ClaudeStreamSessionTest {
         new Expect(Mode.BYPASS, "bypassPermissions", null, true))) {
       Spec s = new Spec(base.runId(), base.agent(), base.program(), base.worktree(), base.runDir(),
           base.accountEnv(), new Settings(e.mode(), "haiku", "high"), List.of(new AgentSession.Endpoint("payments",
-              "http://127.0.0.1:9/mcp/payments", "gwt_example")), List.of(), null);
+              "http://127.0.0.1:9/mcp/payments", "gwt_example"), AgentSession.Endpoint.tickets(
+                  "http://127.0.0.1:9/mcp/run/tickets", "test-ticket-token")), List.of(), null);
       List<String> args = ClaudeLaunch.prepare(s, "11111111-2222-4333-8444-555555555555", true);
 
       assertThat(args).containsSubsequence("-p", "--output-format", "stream-json", "--input-format", "stream-json");
@@ -246,9 +247,12 @@ class ClaudeStreamSessionTest {
             .hasSize(6 + 2 * AgentSession.PROTECTED.size());
         assertThat(ask.subList(6, ask.size())).as("absolute, never relative to the settings file's folder")
             .allMatch(r -> r.startsWith("Edit(//"));
-        assertThat(strings(settings.at("/permissions/allow"))).as("in Edit the run's own endpoints decide their "
-            + "tools; Plan only and Ask me bring them to GateRook like the rest")
-            .isEqualTo(e.mode() == Mode.EDIT ? List.of("mcp__payments") : List.of());
+        List<String> allowed = new ArrayList<>(List.of("mcp__gaterook_tickets__list_tickets",
+            "mcp__gaterook_tickets__get_ticket", "mcp__gaterook_tickets__add_comment"));
+        if (e.mode() == Mode.EDIT) {
+          allowed.add("mcp__payments");
+        }
+        assertThat(strings(settings.at("/permissions/allow"))).containsExactlyInAnyOrderElementsOf(allowed);
         assertThat(strings(settings.at("/permissions/deny"))).as("no run reads another run's tokens")
             .containsExactly("Read(/" + runs + "/**)", "Edit(/" + runs + "/**)");
         JsonNode box = settings.get("sandbox");

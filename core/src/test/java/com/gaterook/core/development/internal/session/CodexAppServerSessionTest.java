@@ -88,11 +88,32 @@ class CodexAppServerSessionTest {
     JsonNode server = start.at("/config").get("mcp_servers.dev-db");
     assertThat(server.get("url").asString()).isEqualTo(FakeAgents.ENDPOINT.url());
     assertThat(server.at("/http_headers/Authorization").asString()).isEqualTo("Bearer " + TOKEN);
+    assertThat(server.has("tools")).isFalse();
     // The worktree's own Codex settings never run programs outside the sandbox, and trust is never saved for it.
     assertThat(start.at("/config/projects").get(fake.worktree().toString()).get("trust_level").asString())
         .isEqualTo("untrusted");
     assertThat(start.at("/config/project_root_markers").isArray()).isTrue();
     assertThat(start.at("/config/project_root_markers").size()).isZero();
+  }
+
+  @Test
+  void onlyTheDedicatedTicketToolsDelegateApprovalToGateRookInPlanMode() throws Exception {
+    AgentSession.Spec base = fake.spec("codex", Mode.PLAN, null);
+    AgentSession.Endpoint tickets = AgentSession.Endpoint.tickets("http://127.0.0.1:9/mcp/run/tickets", "ticket-token");
+    AgentSession.Spec spec = new AgentSession.Spec(base.runId(), base.agent(), base.program(), base.worktree(),
+        base.runDir(), base.accountEnv(), base.settings(), List.of(FakeAgents.ENDPOINT, tickets), List.of(), null);
+    fake.script(INIT, START);
+    session = new CodexAppServerSession(spec, sink, fake.launcher());
+    session.open();
+
+    JsonNode config = fake.sent("thread/start").at("/params/config");
+    JsonNode server = config.get("mcp_servers.gaterook_tickets");
+    assertThat(server.path("url").asString()).isEqualTo(tickets.url());
+    assertThat(server.at("/http_headers/Authorization").asString()).isEqualTo("Bearer ticket-token");
+    JsonNode tools = server.get("tools");
+    assertThat(tools.propertyNames()).containsExactlyInAnyOrder("list_tickets", "get_ticket", "add_comment");
+    tools.forEach(tool -> assertThat(tool.path("approval_mode").asString()).isEqualTo("approve"));
+    assertThat(config.get("mcp_servers.dev-db").has("tools")).isFalse();
   }
 
   @Test

@@ -98,14 +98,21 @@
     </div>
   </div>
 
-  <fieldset class="gw-field">
+  <fieldset class="gw-field" [attr.aria-describedby]="p.scope ? 'tk-ticket-access' : null">
     <legend class="gw-field__label">Mode</legend>
     <div class="gw-stack gw-stack--sm">
       @for (m of modes; track m.id) {
         <div class="gw-radio"><input class="gw-radio__input" type="radio" name="tk-perm" [id]="'tk-perm-' + m.id" [value]="m.id" [checked]="m.id === mode()" [attr.aria-describedby]="'tk-perm-' + m.id + '-h'" (change)="pickMode(m.id)"><span class="gw-radio__control" aria-hidden="true"></span><label class="gw-radio__label" [for]="'tk-perm-' + m.id">{{ m.label }}</label><p class="gw-radio__hint" [id]="'tk-perm-' + m.id + '-h'">{{ m.hint }}</p></div>
       }
     </div>
-    <p class="gw-field__hint">You can switch the mode from the message box at any time. Unless permissions are bypassed, anything outside the worktree asks you here first.</p>
+    @if (p.scope; as scope) {
+      <p class="gw-field__hint" id="tk-ticket-access" aria-live="polite">The agent can search and read tickets in <span class="gw-mono">{{ scope }}</span> without asking. @switch (mode()) {
+        @case ('plan') {Ticket access is read-only in this mode.}
+        @case ('ask') {You review each comment before it is posted.}
+        @default {The agent can post comments on those tickets without asking.}
+      }</p>
+    }
+    <p class="gw-field__hint">You can switch the mode from the message box at any time.</p>
   </fieldset>
 
   @if (p.endpoints.length) {

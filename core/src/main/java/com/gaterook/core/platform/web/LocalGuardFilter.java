@@ -24,7 +24,7 @@ import org.springframework.web.filter.OncePerRequestFilter;
  *       tunnel's hostname never reaches this listener legitimately).</li>
  *   <li>An {@code Origin}, when present, must be allowed (none by default), else 403, with a JSON-RPC error without
  *       {@code id} on {@code /mcp/*}.</li>
- *   <li>Only these routes exist: {@code /mcp/<slug>}, {@code GET /approvals/ap_<12>}, {@code /oauth/**} and
+ *   <li>Only these routes exist: {@code /mcp/<slug>}, {@code /mcp/run/tickets}, {@code GET /approvals/ap_<12>}, {@code /oauth/**} and
  *       {@code /.well-known/oauth-*} of the local authorization server, {@code /api/**} and {@code /internal/**}.
  *       Everything else, {@code /error} and Actuator included, is 404, as is any raw path with encoded dots or
  *       slashes, empty or dot segments, {@code ;} or a trailing slash.</li>
@@ -185,7 +185,7 @@ public final class LocalGuardFilter extends OncePerRequestFilter {
       return Route.NONE;
     }
     if (uri.startsWith("/mcp/")) {
-      return SLUG.matcher(uri.substring(5)).matches() ? Route.MCP : Route.NONE;
+      return uri.equals("/mcp/run/tickets") || SLUG.matcher(uri.substring(5)).matches() ? Route.MCP : Route.NONE;
     }
     if (uri.startsWith("/approvals/")) {
       return "GET".equals(method) && APPROVAL_ID.matcher(uri.substring(11)).matches() ? Route.APPROVAL_PAGE

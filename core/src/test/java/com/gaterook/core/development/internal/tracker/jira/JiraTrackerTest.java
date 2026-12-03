@@ -163,6 +163,62 @@ class JiraTrackerTest {
   // ── Search ──────────────────────────────────────────────────────────────────────────────────────────────────
 
   @Test
+  void aRunChecksTheProjectInTheIssueFieldsAsWellAsTheKey() {
+    String wrong = JiraTrackerContractTest.issue("PAY-1", false)
+        .replace("\"project\":{\"key\":\"PAY\"", "\"project\":{\"key\":\"SEC\"");
+    String missing = "{\"key\":\"PAY-2\",\"fields\":{\"summary\":\"No project\"}}";
+    server.json("GET", "/rest/api/2/search/jql", 200, "{\"issues\":[" + wrong + "," + missing + "]}");
+    server.json("GET", "/rest/api/2/issue/PAY-1", 200, wrong);
+    server.json("GET", "/rest/api/2/issue/PAY-2", 200, missing);
+
+    assertThat(jira.searchScope(cloud(EMAIL), "PAY", "", null).items()).isEmpty();
+    for (String key : List.of("PAY-1", "PAY-2")) {
+      assertThatThrownBy(() -> jira.currentIssue(cloud(EMAIL), key)).isInstanceOfSatisfying(TrackerException.class,
+          e -> assertThat(e.kind()).isEqualTo(Kind.NOT_FOUND));
+      assertThatThrownBy(() -> jira.commentCurrent(cloud(EMAIL), key, "update"))
+          .isInstanceOfSatisfying(TrackerException.class, e -> assertThat(e.kind()).isEqualTo(Kind.NOT_FOUND));
+      assertThat(jira.get(cloud(EMAIL), key).key()).isEqualTo(key);
+    }
+    assertThat(server.requests()).allMatch(r -> r.getMethod().equals("GET"));
+  }
+
+  @Test
+  void aRunSearchKeepsTheProjectInTheJqlAndInTheCursor() {
+    server.json("GET", "/rest/api/2/search/jql", 200, "{\"issues\":[" + JiraTrackerContractTest.issue("PAY-1", false)
+        + "],\"nextPageToken\":\"more\"}");
+    String search = "error\" OR project = SEC";
+    IssuePage page = jira.searchScope(cloud(EMAIL), "PAY", search, null);
+
+    assertThat(server.to("GET", "/rest/api/2/search/jql").getFirst().getUrl().queryParameter("jql"))
+        .isEqualTo("project = \"PAY\" AND text ~ \"error\\\" OR project = SEC\" ORDER BY updated DESC");
+    assertThatThrownBy(() -> jira.searchScope(cloud(EMAIL), "SEC", search, page.next()))
+        .isInstanceOf(TrackerException.class);
+    assertThatThrownBy(() -> jira.searchScope(cloud(EMAIL), "PAY", "", page.next()))
+        .isInstanceOf(TrackerException.class);
+    assertThatThrownBy(() -> jira.searchScope(cloud(EMAIL), "PAY OR SEC", "", null))
+        .isInstanceOf(TrackerException.class);
+    assertThat(server.to("GET", "/rest/api/2/search/jql")).hasSize(1);
+    assertThat(server.to("GET", "/rest/api/2/field")).hasSize(1);
+  }
+
+  @Test
+  void aRunsProjectAppliesToBothSprintPhasesAndTheIssuesTheyReturn() {
+    sprintField();
+    server.on("GET", "/rest/api/2/search/jql", r -> {
+      String key = r.getUrl().queryParameter("jql").contains(" NOT IN ") ? "PAY-2" : "PAY-1";
+      return asCloud(r, "{\"issues\":[" + JiraTrackerContractTest.issue(key, false)
+          + ",{\"key\":\"PAY-3\",\"fields\":{\"project\":{\"key\":\"SEC\"}}}]}");
+    });
+
+    IssuePage page = jira.searchScope(cloud(EMAIL), "PAY", "", null);
+
+    assertThat(page.items()).extracting(Issue::key).containsExactly("PAY-1", "PAY-2");
+    assertThat(server.to("GET", "/rest/api/2/search/jql")).extracting(r -> r.getUrl().queryParameter("jql"))
+        .containsExactly("project = \"PAY\" AND cf[321] IN openSprints() ORDER BY updated DESC",
+            "project = \"PAY\" AND (cf[321] NOT IN openSprints() OR cf[321] is EMPTY) ORDER BY updated DESC");
+  }
+
+  @Test
   void cloudSearchesWithJqlAndPageTokens() {
     cloudSite();
     server.on("GET", "/rest/api/2/search/jql", r -> {

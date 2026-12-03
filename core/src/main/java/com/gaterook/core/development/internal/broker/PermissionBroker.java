@@ -11,6 +11,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Decides a run's permission requests: what the mode answers alone ({@link ModeProfile} over the run's
@@ -27,6 +28,7 @@ public final class PermissionBroker {
 
   private final PathPolicy paths;
   private volatile Mode mode;
+  private final AtomicLong waitGeneration = new AtomicLong();
   private final Map<String, Pending> pending = new ConcurrentHashMap<>();
   private final Set<String> ended = ConcurrentHashMap.newKeySet();
 
@@ -74,11 +76,25 @@ public final class PermissionBroker {
    * the request) or {@link #endAll} ends it refused.
    */
   public Answer await(String id, PermissionAsk ask) {
+    return await(id, ask, waitGeneration(), () -> {});
+  }
+
+  public long waitGeneration() {
+    return waitGeneration.get();
+  }
+
+  /** Registers before announcing the prompt, and refuses a request whose turn ended during registration. */
+  public Answer await(String id, PermissionAsk ask, long generation, Runnable registered) {
     Pending p = new Pending(ask, new CompletableFuture<>());
-    if (pending.putIfAbsent(id, p) != null || ended.contains(id)) {
+    if (ended.contains(id) || pending.putIfAbsent(id, p) != null) {
       throw new IllegalStateException("A request " + id + " exists already");
     }
     try {
+      if (waitGeneration() != generation) {
+        end(id, "The turn ended before this request was ready.");
+      } else {
+        registered.run();
+      }
       return p.answer().get();
     } catch (InterruptedException e) {
       end(id, "The request was withdrawn.");
@@ -87,6 +103,8 @@ public final class PermissionBroker {
     } catch (ExecutionException e) {
       end(id, "The request failed.");
       return refused(ask, "The request failed.");
+    } finally {
+      pending.remove(id, p);
     }
   }
 
@@ -132,6 +150,7 @@ public final class PermissionBroker {
 
   /** Ends every waiting request refused: the turn was cancelled or the run stopped. */
   public void endAll(String reason) {
+    waitGeneration.incrementAndGet();
     for (String id : Set.copyOf(pending.keySet())) {
       end(id, reason);
     }

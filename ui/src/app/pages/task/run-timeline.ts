@@ -16,16 +16,17 @@ import { GwApprovalRequestCompact } from '../../kit/elements/approval-request/ap
 import { GwIcon } from '../../kit/icons';
 import { ToastService } from '../../kit/toast.service';
 import { problem } from '../tasks/trackers.data';
+import { GwChatMarkdown } from './chat-markdown';
 import { Entry, PermissionOption, decisionLabel, isStep, lines, trackerName, trackerWhere } from './task.data';
 
 /**
  * A run's conversation (kit task.html, `gw-timeline`): what the person sent, what the agent said and did, and what it
  * asks, with the answers the person gives right here; last, its calls that wait in Approvals, each with Review there.
- * Every text is the core's masked copy, shown as plain text.
+ * Messages render Markdown from the core's masked text. Commands and permission requests keep their literal text.
  */
 @Component({
   selector: 'ol[gwRunTimeline]',
-  imports: [GwIcon, GwToggle, GwCodeBlock, GwApprovalRequestCompact],
+  imports: [GwIcon, GwToggle, GwCodeBlock, GwApprovalRequestCompact, GwChatMarkdown],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'gw-timeline' },
   templateUrl: './run-timeline.html',

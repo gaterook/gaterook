@@ -196,6 +196,12 @@ public class JiraTracker implements IssueTracker {
   }
 
   @Override
+  public IssuePage searchScope(Link link, String scope, String text, String cursor) {
+    String predicate = Jql.and("project = \"" + project(scope) + "\"", Jql.matching(text));
+    return page(link, "project:" + predicate, new Jql.Filter(predicate, ""), cursor, IssueSort.UPDATED, scope);
+  }
+
+  @Override
   public IssuePage unassigned(Link link, String text, String cursor, IssueSort sort) {
     return page(link, "unassigned:" + (text == null ? "" : text), new Jql.Filter(Jql.and(Jql.UNASSIGNED, Jql.matching(text)), ""), cursor,
         sort);
@@ -205,6 +211,10 @@ public class JiraTracker implements IssueTracker {
 
   /** Fetch active sprint work before other issues, even when the active work would otherwise be many pages away. */
   private IssuePage page(Link link, String request, Jql.Filter filter, String cursor, IssueSort sort) {
+    return page(link, request, filter, cursor, sort, null);
+  }
+
+  private IssuePage page(Link link, String request, Jql.Filter filter, String cursor, IssueSort sort, String scope) {
     String binding = sort.cursorKey(request);
     JsonNode at = cursor == null || cursor.isBlank() ? null : cursors.open("jira-search", link.connectionId(),
         binding, cursor);
@@ -230,7 +240,7 @@ public class JiraTracker implements IssueTracker {
       phase = Phase.ALL;
       reply = search(link, filter, sort, field, phase, "", PAGE);
     }
-    IssuePage result = readPage(link, reply, binding, field, phase);
+    IssuePage result = readPage(link, reply, binding, field, phase, scope);
     if (phase != Phase.ACTIVE || result.next() != null) {
       return result;
     }
@@ -240,7 +250,7 @@ public class JiraTracker implements IssueTracker {
       return new IssuePage(result.items(), cursors.seal("jira-search", link.connectionId(), binding, next));
     }
     Reply remaining = search(link, filter, sort, field, Phase.REMAINING, "", space);
-    IssuePage rest = readPage(link, remaining, binding, field, Phase.REMAINING);
+    IssuePage rest = readPage(link, remaining, binding, field, Phase.REMAINING, scope);
     List<Issue> items = new ArrayList<>(result.items());
     Set<String> seen = new LinkedHashSet<>();
     items.forEach(i -> seen.add(i.key()));
@@ -309,11 +319,13 @@ public class JiraTracker implements IssueTracker {
     return at;
   }
 
-  private IssuePage readPage(Link link, Reply reply, String binding, String field, Phase phase) {
+  private IssuePage readPage(Link link, Reply reply, String binding, String field, Phase phase, String scope) {
     JsonNode body = http.tree(http.require(reply, "search issues"));
     List<Issue> items = new ArrayList<>();
     for (JsonNode node : body.path("issues")) {
-      issue(link, node, false, field).ifPresent(items::add);
+      if (scope == null || scope.equals(actualProject(node)) && scope.equals(scopeOf(node.path("key").asString("")))) {
+        issue(link, node, false, field).ifPresent(items::add);
+      }
     }
     ObjectNode at = null;
     if (CLOUD.equals(link.deployment())) {
@@ -332,12 +344,38 @@ public class JiraTracker implements IssueTracker {
 
   @Override
   public Issue get(Link link, String key) {
+    return details(link, key, false);
+  }
+
+  @Override
+  public Issue currentIssue(Link link, String key) {
+    return details(link, key, true);
+  }
+
+  private Issue details(Link link, String key, boolean requireCurrent) {
     String checked = key(key);
-    String sprintField = sprintField(link).orElse(null);
-    Reply reply = http.require(send(link, "GET", "/rest/api/2/issue/" + checked + "?fields=" + listFields(sprintField)
-        + ",description", null, null, true), "read the issue");
-    return issue(link, http.tree(reply), true, sprintField).orElseThrow(() -> new TrackerException(Kind.INVALID,
+    String field = sprintField(link).orElse(null);
+    JsonNode node = readIssue(link, checked, listFields(field) + ",description");
+    if (requireCurrent) {
+      requireCurrentKey(key, node);
+    }
+    return issue(link, node, true, field).orElseThrow(() -> new TrackerException(Kind.INVALID,
         "Jira answered with an issue GateRook can't read."));
+  }
+
+  private JsonNode readIssue(Link link, String checkedKey, String fields) {
+    return http.tree(http.require(send(link, "GET", "/rest/api/2/issue/" + checkedKey + "?fields=" + fields,
+        null, null, true), "read the issue"));
+  }
+
+  private static String actualProject(JsonNode issue) {
+    return issue.path("fields").path("project").path("key").asString("");
+  }
+
+  private void requireCurrentKey(String key, JsonNode issue) {
+    if (!key.equals(issue.path("key").asString("")) || !scopeOf(key).equals(actualProject(issue))) {
+      throw new TrackerException(Kind.NOT_FOUND, "Jira could not verify the issue's current key and project.");
+    }
   }
 
   private static String listFields(String sprintField) {
@@ -700,11 +738,27 @@ public class JiraTracker implements IssueTracker {
 
   @Override
   public void comment(Link link, String key, String markdown) {
+    postComment(link, key(key), markdown);
+  }
+
+  @Override
+  public void commentCurrent(Link link, String key, String markdown) {
     String checked = key(key);
+    JsonNode issue = readIssue(link, checked, "project");
+    requireCurrentKey(checked, issue);
+    String id = issue.path("id").asString("");
+    if (!DIGITS.matcher(id).matches()) {
+      throw new TrackerException(Kind.INVALID, "Jira did not return the issue's ID.");
+    }
+    // Pin the POST to the issue we checked. Jira can keep an old key as an alias after a move.
+    postComment(link, id, markdown);
+  }
+
+  private void postComment(Link link, String keyOrId, String markdown) {
     if (markdown == null || markdown.isBlank() || markdown.length() > MAX_TEXT) {
       throw new TrackerException(Kind.INVALID, "The comment must have text, at most 32,000 characters.");
     }
-    http.require(send(link, "POST", "/rest/api/2/issue/" + checked + "/comment", body("body", markdown),
+    http.require(send(link, "POST", "/rest/api/2/issue/" + keyOrId + "/comment", body("body", markdown),
         "application/json", true), "comment on the issue");
   }
 

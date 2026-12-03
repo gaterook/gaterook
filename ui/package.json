@@ -30,6 +30,7 @@
     "@codemirror/state": "6.7.6",
     "@codemirror/view": "6.43.15",
     "@lucide/angular": "1.49.0",
+    "marked": "18.4.0",
     "rxjs": "~7.8.0",
     "tslib": "^2.3.0"
   },

@@ -13,6 +13,7 @@ import {
 } from '../../core/api/development.api';
 import { DesktopBridge } from '../../core/desktop/desktop-bridge';
 import { EventStream } from '../../core/events/event-stream';
+import { CoreStore } from '../../core/stores/core.store';
 import { TimeService } from '../../core/time/time.service';
 import { AriaDisabledGuard } from '../../kit/aria-disabled';
 import { provideKitIcons } from '../../kit/icons';
@@ -130,6 +131,7 @@ beforeEach(() => {
     providers: [
       provideRouter([{ path: 'tasks/task', component: TaskPage }], withComponentInputBinding()),
       provideKitIcons(),
+      { provide: CoreStore, useValue: { address: () => '127.0.0.1:7475' } },
       { provide: DevelopmentApi, useValue: api },
       { provide: DesktopBridge, useValue: desktop },
       { provide: TimeService, useValue: fakeTime },
@@ -224,7 +226,7 @@ describe('Task: the agent at work', () => {
       Branch: 'gaterook/pay-311 from main',
       Started: '2 min ago',
       Model: 'opus',
-      Mode: 'Edit in its worktree; anything else asks you here',
+      Mode: 'Edit in its worktree. The agent can also post ticket comments.',
       Endpoints: 'default',
     });
     expect(kv('tk-tracker-t')).toEqual({
