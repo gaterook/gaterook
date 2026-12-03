@@ -617,7 +617,7 @@ export interface RunDiff {
   readonly commitsAhead: number;
 }
 
-/** A selected file's current masked patch, with an output limit of its own. */
+/** A selected file's masked patch for the requested snapshot, with an output limit of its own. */
 export interface RunFileDiff {
   readonly file: ChangedFile;
   readonly diff: string;
@@ -1123,8 +1123,8 @@ export class DevelopmentApi {
     return this.api.get(ApiClient.path`/api/development/runs/${id}/diff`);
   }
 
-  runFileDiff(id: string, path: string): Promise<RunFileDiff> {
-    return this.api.get(ApiClient.path`/api/development/runs/${id}/diff/file`, { path });
+  runFileDiff(id: string, path: string, treeSha?: string): Promise<RunFileDiff> {
+    return this.api.get(ApiClient.path`/api/development/runs/${id}/diff/file`, treeSha ? { path, treeSha } : { path });
   }
 
   runDocument(id: string, path: string): Promise<{ readonly text: string }> {

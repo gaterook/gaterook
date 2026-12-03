@@ -286,6 +286,7 @@ describe('DevelopmentApi', () => {
   it('reads a run’s diff, approvals and hand-off plan, hands it off with the plan’s head and tree, and reads the summary', async () => {
     await api.runDiff('run_1');
     await api.runFileDiff('run_1', 'server/src/notes #2.txt');
+    await api.runFileDiff('run_1', 'server/src/notes #2.txt', 'def456');
     await api.runDocument('run/1', 'ai/first plan.md');
     await api.runApprovals('run_1');
     await api.handOffPlan('run_1');
@@ -301,6 +302,7 @@ describe('DevelopmentApi', () => {
     expect(http.get.mock.calls).toEqual([
       ['/api/development/runs/run_1/diff'],
       ['/api/development/runs/run_1/diff/file', { path: 'server/src/notes #2.txt' }],
+      ['/api/development/runs/run_1/diff/file', { path: 'server/src/notes #2.txt', treeSha: 'def456' }],
       ['/api/development/runs/run%2F1/document', { path: 'ai/first plan.md' }],
       ['/api/development/runs/run_1/approvals'],
       ['/api/development/runs/run_1/handoff/plan'],

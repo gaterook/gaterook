@@ -78,8 +78,8 @@ import {
   workingOf,
 } from './task.data';
 
-/** Tool calls that change files: the diff is read again after them. */
-const CHANGES = new Set(['edit', 'delete', 'move']);
+/** Other tools, including shell commands, can write to the worktree. */
+const READ_ONLY_TOOLS = new Set(['read', 'search', 'fetch', 'think']);
 /** How close to its end, in pixels, the page still counts as showing the newest entry. */
 const NEAR_END = 80;
 const DIFFS_PER_BATCH = 20;
@@ -208,6 +208,8 @@ export class TaskPage {
   private readonly focusAfterSwitch = signal<Run | null>(null);
 
   private seq = 0;
+  /** The opening review already covers edits in this part of the conversation history. */
+  private initialSeq = 0;
   private issueReads = 0;
   private following: string | null = null;
   private itemRead: { again: boolean } | null = null;
@@ -219,9 +221,7 @@ export class TaskPage {
   protected readonly previewRequest = signal<{ agent?: string; account?: string; folderIds?: readonly string[] }>({});
   protected readonly baseBranches = signal<Readonly<Record<string, string>>>({});
   private previewReads = 0;
-  /** The run whose diff is being read, and whether a change asked for one more read after it. */
-  private diffing: string | null = null;
-  private diffAgain = false;
+  private diffRead: { again: boolean } | null = null;
   private bypassAnswer: ((yes: boolean) => void) | null = null;
 
   protected readonly resumable = resumable;
@@ -513,14 +513,20 @@ export class TaskPage {
           void this.readPreview(agent, account);
       });
     });
-    // What the run changed, and the hand-off's plan once its turn ended.
+    // Conversation text and updates to other runs also refresh the shared list. Only a new
+    // run or phase needs a worktree scan here. New tool activity is handled by pull().
+    let previous: Run | null = null;
     effect(() => {
       const r = this.run();
-      const [id, state] = [r?.id, r?.state];
+      const phaseChanged = r?.id !== previous?.id || r?.state !== previous?.state ||
+        r?.agentGeneration !== previous?.agentGeneration;
+      const planChanged = phaseChanged || r?.version !== previous?.version ||
+        r?.seq !== previous?.seq || r?.handoff?.partial !== previous?.handoff?.partial;
+      previous = r;
       untracked(() => {
-        if (!id) return;
-        void this.readDiff(id);
-        if (state === 'idle' || r?.handoff?.partial) void this.readPlan(id);
+        if (!r) return;
+        if (phaseChanged) void this.readDiff(r.id);
+        if (planChanged && (r.state === 'idle' || r.handoff?.partial)) void this.readPlan(r.id);
       });
     });
     const offs = [
@@ -530,8 +536,12 @@ export class TaskPage {
       // A call of the run's endpoints waits in Approvals, or was decided.
       this.events.on('approval.requested', () => void this.readCalls()),
       this.events.on('approval.resolved', () => void this.readCalls()),
-      // Back from another app (Codex in Cursor, say), which may have gone on with the conversation.
-      this.onFocus(() => this.catchUp()),
+      // An external editor can change the worktree without a run event.
+      this.onFocus(() => {
+        this.catchUp();
+        if (this.following && (this.phase() === 'work' || this.phase() === 'review'))
+          void this.readDiff(this.following);
+      }),
     ];
     inject(DestroyRef).onDestroy(() => offs.forEach((off) => off()));
     // A chat's auto-scroll: a working run opens at its newest entry, and a page that shows the conversation's end
@@ -707,6 +717,8 @@ export class TaskPage {
     if (id === this.following) return;
     this.following = id;
     this.itemRead = null;
+    this.diffRead = null;
+    this.initialSeq = this.run()?.seq ?? 0;
     this.items.set([]);
     this.itemsLoaded.set(false);
     this.itemsError.set(null);
@@ -785,7 +797,7 @@ export class TaskPage {
           if (this.itemRead !== read) return;
           this.merge(page.items);
           changed ||= page.items.some(
-            (i) => i.kind === 'tool' && CHANGES.has(String(i.payload['kind'])),
+            (i) => i.seq > this.initialSeq && i.kind === 'tool' && !READ_ONLY_TOOLS.has(String(i.payload['kind'])),
           );
           this.seq = Math.max(this.seq, page.seq);
           more = page.more && page.items.length > 0;
@@ -810,25 +822,27 @@ export class TaskPage {
 
   /** One read at a time: changes while it reads ask for one more after it, not one each. */
   protected async readDiff(id: string): Promise<void> {
-    if (this.diffing === id) {
-      this.diffAgain = true;
+    if (id !== this.following) return;
+    if (this.diffRead) {
+      this.diffRead.again = true;
       return;
     }
-    this.diffing = id;
+    const read = { again: false };
+    this.diffRead = read;
     try {
       do {
-        this.diffAgain = false;
+        read.again = false;
         try {
           const diff = await this.api.runDiff(id);
-          if (id !== this.following) return;
+          if (this.diffRead !== read) return;
           this.diff.set(diff);
           this.diffError.set(null);
         } catch (e) {
-          if (id === this.following) this.diffError.set(problem(e, 'The changes didn’t load'));
+          if (this.diffRead === read) this.diffError.set(problem(e, 'The changes didn’t load'));
         }
-      } while (this.diffAgain && id === this.following);
+      } while (read.again && this.diffRead === read);
     } finally {
-      if (this.diffing === id) this.diffing = null;
+      if (this.diffRead === read) this.diffRead = null;
     }
   }
 

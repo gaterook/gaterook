@@ -377,7 +377,7 @@
             </div>
           } @else if (diff(); as changes) {
             @if (changes.runId === r.id && changes.files.length) {
-              <section gwRunChanges [run]="r" [diff]="changes"></section>
+              <section gwRunChanges [run]="r" [diff]="changes" (refreshRequested)="readDiff(r.id)"></section>
             }
           }
         }

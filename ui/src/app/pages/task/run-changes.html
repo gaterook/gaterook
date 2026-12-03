@@ -31,6 +31,9 @@
         @if (v.file.from) {<span class="changes-from">from <span class="gw-mono">{{ v.file.from }}</span></span>}
         <span class="changes-counts gw-tabular"><span class="gw-fg-success">+{{ v.file.insertions }}</span> <span class="gw-fg-danger">−{{ v.file.deletions }}</span></span>
         @if (v.file.protectedPlace) {<span class="gw-badge gw-badge--warning gw-badge--sm">Protected</span>}
+        @if (v.state === 'ready') {
+          <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" (click)="refresh(v.file)">Refresh changes</button>
+        }
       </div>
       <button type="button" class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close"
         aria-label="Close" gwDialogClose autofocus><svg lucideIcon="x" class="gw-icon"></svg></button>
@@ -41,12 +44,21 @@
         @case ('loading') {
           <p role="status" class="gw-text-small gw-fg-muted">Loading diff…</p>
         }
+        @case ('refreshing') {
+          <p role="status" class="gw-text-small gw-fg-muted">Refreshing changes…</p>
+        }
         @case ('error') {
           <div class="gw-alert gw-alert--danger" role="alert">
             <div class="gw-alert__content">
               <p class="gw-alert__title">{{ v.error.title }}</p>
               <p class="gw-alert__body">{{ v.error.detail }}</p>
-              <div class="gw-alert__actions"><button type="button" class="gw-btn gw-btn--sm" (click)="readFile(v.file)">Try again</button></div>
+              <div class="gw-alert__actions">
+                @if (v.staleSnapshot) {
+                  <button type="button" class="gw-btn gw-btn--sm" (click)="refresh(v.file)">Refresh changes</button>
+                } @else {
+                  <button type="button" class="gw-btn gw-btn--sm" (click)="readFile(v.file)">Try again</button>
+                }
+              </div>
             </div>
           </div>
         }
