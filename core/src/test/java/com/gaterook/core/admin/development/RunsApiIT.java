@@ -272,6 +272,15 @@ class RunsApiIT {
     return Files.readAllLines(jsonl).stream().filter(l -> !l.isBlank()).map(JSON::readTree).toList();
   }
 
+  private static Path fakeCodex(Path script, Path transcript) throws IOException {
+    Path program = base.resolve("bin/codex");
+    Files.writeString(program, "#!/bin/sh\nexec \"" + Path.of(System.getProperty("java.home"), "bin", "java")
+        + "\" -cp \"" + System.getProperty("java.class.path") + "\" " + FakeAgent.class.getName()
+        + " \"" + script + "\" \"" + transcript + "\"\n");
+    Files.setPosixFilePermissions(program, PosixFilePermissions.fromString("rwx------"));
+    return program;
+  }
+
   /** The value after {@code name} in a launch of the fake Claude Code. */
   private static String arg(JsonNode launch, String name) {
     List<String> argv = launch.get("argv").valueStream().map(JsonNode::asString).toList();
@@ -1528,11 +1537,7 @@ class RunsApiIT {
          {"send":{"method":"turn/completed","params":{"turn":{"id":"new-turn","status":"failed","items":[],
           "error":{"message":"This account has reached its limit.","codexErrorInfo":"usageLimitExceeded"}}}}}]
         """);
-    Path program = base.resolve("bin/codex");
-    Files.writeString(program, "#!/bin/sh\nexec \"" + Path.of(System.getProperty("java.home"), "bin", "java")
-        + "\" -cp \"" + System.getProperty("java.class.path") + "\" " + FakeAgent.class.getName()
-        + " \"" + script + "\" \"" + transcript + "\"\n");
-    Files.setPosixFilePermissions(program, PosixFilePermissions.fromString("rwx------"));
+    Path program = fakeCodex(script, transcript);
     try {
       api.expect(422, HttpMethod.POST, url + "/switch-agent", switchTo(reviewed, "codex",
           reviewed.get("accountId").asString()));
@@ -1578,6 +1583,57 @@ class RunsApiIT {
           .findFirst().orElseThrow();
       assertThat(next.at("/params/input/0/text").asString()).contains("PAY-311", "Finish the rounding tests.")
           .doesNotContain("previous conversation");
+    } finally {
+      Files.delete(program);
+    }
+  }
+
+  @Test
+  void aStoppedRunCanSwitchAgentsAndSendAMessageWhileItsBranchIsBeingMergedOnADetachedHead() throws Exception {
+    JsonNode started = start("say started", "edit", "").get("run");
+    String id = started.get("id").asString();
+    String url = "/api/development/runs/" + id;
+    awaitRun(id, RunsApiIT::idle, "the first agent to finish");
+    JsonNode stopped = api.expect(200, HttpMethod.POST, url + "/stop", null);
+    Path worktree = Path.of(stopped.get("worktree").asString());
+    String branch = stopped.get("branch").asString();
+    TestRepos.commit(worktree, "README.md", "Task instructions\n", "Update the task instructions");
+    String taskTip = TestRepos.head(worktree);
+    TestRepos.git(worktree, "switch", "--detach", stopped.get("baseSha").asString());
+    TestRepos.commit(worktree, "README.md", "Updated instructions\n", "Update the base instructions");
+    String detachedTip = TestRepos.head(worktree);
+    assertThat(TestRepos.GIT.run(worktree, "merge", "--no-edit", branch).exit()).isEqualTo(1);
+    String unmerged = TestRepos.GIT.run(worktree, "ls-files", "--unmerged").out();
+    assertThat(unmerged.lines()).hasSize(3);
+    String partialResolution = "Partial resolution awaiting review\n";
+    Files.writeString(worktree.resolve("README.md"), partialResolution);
+
+    Path script = Files.writeString(base.resolve("codex-merge.json"), """
+        [{"expect":"initialize"},{"reply":"initialize","result":{}},
+         {"expect":"thread/start"},{"reply":"thread/start","result":{"thread":{"id":"merge-thread"}}},
+         {"expect":"turn/start"},{"reply":"turn/start","result":{"turn":{"id":"merge-turn"}}},
+         {"send":{"method":"turn/completed","params":{"turn":{"id":"merge-turn","status":"completed","items":[]}}}}]
+        """);
+    Path transcript = base.resolve("codex-merge.jsonl");
+    Path program = fakeCodex(script, transcript);
+    try {
+      String account = core.bean(AgentAccounts.class).list("codex").getFirst().id();
+      api.expect(200, HttpMethod.POST, url + "/switch-agent", switchTo(stopped, "codex", account));
+      JsonNode switched = awaitRun(id, RunsApiIT::idle, "Codex to open the worktree");
+      assertThat(switched.get("agent").asString()).isEqualTo("codex");
+      assertThat(switched.get("worktree").asString()).isEqualTo(worktree.toString());
+      String message = "Explain the pending conflict.";
+      api.expect(200, HttpMethod.POST, url + "/messages", JSON.createObjectNode().put("text", message)
+          .put("agentGeneration", switched.get("agentGeneration").asLong()).toString());
+      awaitRun(id, RunsApiIT::idle, "Codex to finish the turn");
+      assertThat(lines(transcript).stream().filter(f -> "turn/start".equals(f.path("method").asString())))
+          .singleElement().satisfies(f -> assertThat(f.at("/params/input/0/text").asString()).contains(message));
+      assertThat(TestRepos.git(worktree, "branch", "--show-current")).isEmpty();
+      assertThat(TestRepos.head(worktree)).isEqualTo(detachedTip);
+      assertThat(TestRepos.git(worktree, "rev-parse", "MERGE_HEAD")).isEqualTo(taskTip);
+      assertThat(TestRepos.git(worktree, "rev-parse", "refs/heads/" + branch)).isEqualTo(taskTip);
+      assertThat(TestRepos.GIT.run(worktree, "ls-files", "--unmerged").out()).isEqualTo(unmerged);
+      assertThat(Files.readString(worktree.resolve("README.md"))).isEqualTo(partialResolution);
     } finally {
       Files.delete(program);
     }

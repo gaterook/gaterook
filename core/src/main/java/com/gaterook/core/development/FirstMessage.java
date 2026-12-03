@@ -47,7 +47,7 @@ final class FirstMessage {
           + ". Work inside these folders. GateRook handles commits, pushes and pull requests." + ticketTools;
     }
     return "You are working on " + issueKey + " for the person using GateRook. Your working folder is a git worktree "
-        + "GateRook made for this issue: " + made.worktree() + ", on the new branch " + made.branch() + " from "
+        + "GateRook made for this issue: " + made.worktree() + ". The task branch is " + made.branch() + " from "
         + made.baseBranch() + ". Change files only inside it. Don't commit, push or switch branches: GateRook "
         + "commits and pushes your changes when the person hands the work off." + ticketTools;
   }

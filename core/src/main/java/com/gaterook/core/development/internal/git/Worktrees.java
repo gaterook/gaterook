@@ -361,6 +361,19 @@ public final class Worktrees {
   }
 
   public void checkIn(Path root, Path worktree, Path folder, String branch) throws GitException {
+    checkIn(root, worktree, folder, branch, false);
+  }
+
+  /** An agent may continue at the detached task tip or in an unfinished merge of that tip into detached HEAD. */
+  public void checkForAgent(Path root, Path worktree, Path folder, String branch) throws GitException {
+    if (!validRunBranch(branch)) {
+      throw new GitException("The run does not identify a valid task branch.");
+    }
+    checkIn(root, worktree, folder, branch, true);
+  }
+
+  private void checkIn(Path root, Path worktree, Path folder, String branch, boolean allowDetachedTask)
+      throws GitException {
     Path w = worktree.toAbsolutePath().normalize();
     if (Files.isSymbolicLink(folder) || w.getParent() == null || !w.getParent().equals(folder)
         || Files.isSymbolicLink(w) || !Files.isDirectory(w, LinkOption.NOFOLLOW_LINKS)) {
@@ -393,12 +406,26 @@ public final class Worktrees {
     }
     if (branch != null) {
       GitRunner.Result head = git.run(w, "symbolic-ref", "--quiet", "HEAD");
+      if (allowDetachedTask && head.exit() == 1 && detachedTask(w, record, branch)) {
+        return;
+      }
       if (!head.ok() || !head.line().equals("refs/heads/" + branch)) {
         throw new GitException("The worktree is on " + (head.ok() ? head.line().replaceFirst("^refs/heads/", "")
             : "a detached commit") + " now, not on the run's branch " + branch + ". Switch it back to " + branch
             + " first.");
       }
     }
+  }
+
+  private boolean detachedTask(Path worktree, Path record, String branch) throws GitException {
+    GitRunner.Result tip = git.run(worktree, "show-ref", "--verify", "--hash", "refs/heads/" + branch);
+    GitRunner.Result head = git.run(worktree, "rev-parse", "--verify", "HEAD^{commit}");
+    if (!tip.ok() || !head.ok()) {
+      return false;
+    }
+    return tip.line().equals(head.line())
+        || (tip.line().equals(oneLine(record.resolve("MERGE_HEAD")))
+            && head.line().equals(oneLine(record.resolve("ORIG_HEAD"))));
   }
 
   public static void canonicalDirectory(Path folder) throws GitException {

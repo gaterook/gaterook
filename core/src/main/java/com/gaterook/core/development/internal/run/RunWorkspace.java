@@ -151,10 +151,17 @@ public final class RunWorkspace {
     }
   }
 
-  public static void check(Worktrees git, RunRepository repo, Path workspace, boolean onBranch) throws GitException {
+  public enum Checkout { REGISTERED, RUN_BRANCH, AGENT }
+
+  public static void check(Worktrees git, RunRepository repo, Path workspace, Checkout checkout) throws GitException {
     Path project = git.recordedProject(Path.of(repo.folder()));
     Path folder = workspace == null ? project.resolve(Worktrees.FOLDER) : workspace;
-    git.checkIn(project, Path.of(repo.worktree()), folder, onBranch ? repo.branch() : null);
+    Path tree = Path.of(repo.worktree());
+    if (checkout == Checkout.AGENT) {
+      git.checkForAgent(project, tree, folder, repo.branch());
+    } else {
+      git.checkIn(project, tree, folder, checkout == Checkout.RUN_BRANCH ? repo.branch() : null);
+    }
   }
 
   /** Check every surviving member before removing any. A partial discard can be retried. */
@@ -168,7 +175,7 @@ public final class RunWorkspace {
         if (alreadyRemoved || Files.notExists(Path.of(repo.worktree()), LinkOption.NOFOLLOW_LINKS)) {
           checkBranchGone(git, repo);
         } else {
-          check(git, repo, workspace, true);
+          check(git, repo, workspace, Checkout.RUN_BRANCH);
         }
       }
       if (alreadyRemoved) {

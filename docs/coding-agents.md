@@ -303,6 +303,8 @@ A message may carry up to 10 files and folders, each a one-time grant token that
 
 **Switch agent** in the task's **Run** card lets you continue with another installed agent or another account. If a turn is in progress, interrupt it or wait for it to finish. When the provider reports that it has reached a token or usage limit, the task also offers this choice. You select the destination and confirm each switch.
 
+You can also switch agents when the task worktree is detached at the tip of its branch or is merging that tip into a detached commit. The new agent can continue with the files and unresolved conflicts already there. Hand-off still requires the task branch to be checked out.
+
 The new agent opens a fresh conversation in the same worktrees, with the run's permission mode, fresh credentials for the available endpoints and its own default model and effort. Your next message gives it the ticket reference and the instructions for working in those folders. Include any decisions from the earlier conversation that it needs and attach any files it should see. GateRook keeps the earlier messages and records the switch in the task history.
 
 **Resume** starts the agent again on a stopped, failed, interrupted or handed-off run, within the same limits as a start, once its worktree checks out (section 6.2). The conversation reopens as each agent reopens its own: Claude Code with `--resume`, Codex with `thread/resume`, an ACP agent with `session/load` (its replay of the conversation is dropped, since the run holds it) or, for Antigravity, `session/resume`. An agent that can do neither starts a new conversation in the same worktree, and the run says so. The run then waits for the person's next message.

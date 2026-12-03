@@ -25,6 +25,7 @@ import com.gaterook.core.development.internal.run.RunPrograms;
 import com.gaterook.core.development.internal.run.RunRows;
 import com.gaterook.core.development.internal.run.RunTokens;
 import com.gaterook.core.development.internal.run.RunWorkspace;
+import com.gaterook.core.development.internal.run.RunWorkspace.Checkout;
 import com.gaterook.core.development.internal.session.AgentModelCatalog;
 import com.gaterook.core.development.internal.session.AgentSession;
 import com.gaterook.core.development.internal.session.AgentSession.Attachment;
@@ -932,7 +933,7 @@ public class RunService {
       throw gitMissing();
     }
     try {
-      return checkedWorkspace(row, false);
+      return checkedWorkspace(row, Checkout.REGISTERED);
     } catch (InvalidPathException e) {
       throw ProblemException.notFound("No worktree", "This run has no worktree.");
     } catch (GitException e) {
@@ -948,16 +949,17 @@ public class RunService {
   private void checkRepository(DevelopmentRunEntity row, RunRepository repo, boolean onBranch) throws GitException {
     List<RunRepository> all = repositories(row);
     RunWorkspace.checkLayout(all);
-    RunWorkspace.check(new Worktrees(git), repo, all.size() > 1 ? RunWorkspace.workingDirectory(all) : null, onBranch);
+    RunWorkspace.check(new Worktrees(git), repo, all.size() > 1 ? RunWorkspace.workingDirectory(all) : null,
+        onBranch ? Checkout.RUN_BRANCH : Checkout.REGISTERED);
   }
 
-  private Path checkedWorkspace(DevelopmentRunEntity row, boolean onBranch) throws GitException {
+  private Path checkedWorkspace(DevelopmentRunEntity row, Checkout checkout) throws GitException {
     List<RunRepository> all = repositories(row);
     RunWorkspace.checkLayout(all);
     Path directory = RunWorkspace.workingDirectory(all);
     Worktrees trees = new Worktrees(git);
     for (RunRepository repo : all) {
-      RunWorkspace.check(trees, repo, all.size() > 1 ? directory : null, onBranch);
+      RunWorkspace.check(trees, repo, all.size() > 1 ? directory : null, checkout);
     }
     return directory;
   }
@@ -1284,7 +1286,7 @@ public class RunService {
       Path worktree;
       List<Path> roots = RunWorkspace.roots(repositories(row));
       try {
-        worktree = checkedWorkspace(row, change != null || row.getRepositories() != null);
+        worktree = checkedWorkspace(row, change != null ? Checkout.AGENT : sessionCheckout(row));
       } catch (GitException e) {
         throw ProblemException.conflict("Worktree", shown(e.getMessage()));
       }
@@ -2194,9 +2196,10 @@ public class RunService {
 
   /** Before a turn of an agent whose changes GateRook doesn't see: what the run's protected places hold. */
   private void beforeTurn(ActiveRun run, DevelopmentRunEntity row) throws SessionException {
-    if (row.getRepositories() != null && !unseen(row)) {
+    Checkout checkout = sessionCheckout(row);
+    if (checkout != Checkout.REGISTERED && !unseen(row)) {
       try {
-        checkedWorkspace(row, true);
+        checkedWorkspace(row, checkout);
       } catch (GitException e) {
         throw new SessionException(shown(e.getMessage()));
       }
@@ -2209,7 +2212,7 @@ public class RunService {
       protectedBefore.put(run.id(), protectedSnapshot(row));
     } catch (GitException | RuntimeException e) {
       protectedBefore.remove(run.id());
-      if (row.getRepositories() != null) {
+      if (checkout != Checkout.REGISTERED) {
         throw new SessionException(shown("Could not verify the run's repositories: " + e.getMessage()));
       }
       run.notice(RunItem.Notice.Level.WARNING, shown("GateRook can't tell what this turn changes in protected places: "
@@ -2217,12 +2220,22 @@ public class RunService {
     }
   }
 
+  private static Checkout sessionCheckout(DevelopmentRunEntity row) {
+    if (row.getAgentGeneration() > 0) {
+      return Checkout.AGENT;
+    }
+    return row.getRepositories() == null ? Checkout.REGISTERED : Checkout.RUN_BRANCH;
+  }
+
   private Map<String, String> protectedSnapshot(DevelopmentRunEntity row) throws GitException {
     List<RunRepository> all = repositories(row);
+    Checkout checkout = sessionCheckout(row);
+    if (checkout != Checkout.REGISTERED) {
+      checkedWorkspace(row, checkout);
+    }
     if (all.size() == 1) {
       return ProtectedPlaces.snapshot(git, Path.of(row.getWorktree()));
     }
-    checkedWorkspace(row, true);
     Map<String, String> snapshot = new LinkedHashMap<>();
     for (RunRepository repo : all) {
       Path tree = Path.of(repo.worktree());
