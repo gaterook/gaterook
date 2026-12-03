@@ -34,76 +34,73 @@ import { DesktopNoticeToasts } from './shell/desktop-notice-toasts';
 import { NavigationHistory } from './shell/navigation-history';
 import { GwTitleStrategy } from './shell/title.strategy';
 
-/** One link of the sidebar (navigation): label, route and section icon. */
+/** One row of the sidebar (navigation): label, route and section icon. */
 interface NavLink {
   readonly label: string;
   readonly route: string;
-  readonly fragment?: string;
   readonly icon: string;
+  /** Current only on its own route, when a route under it is another row's page. */
+  readonly exact?: boolean;
+  /** More routes this row is current on. */
+  readonly also?: readonly string[];
+  /** The section's own pages, listed under its row while it or one of them is current (kit gw-nav__list--section). */
+  readonly pages?: readonly NavLink[];
 }
 
 interface NavGroup {
-  readonly id: string | null;
-  readonly label: string | null;
   readonly end?: boolean;
   readonly links: readonly NavLink[];
 }
 
-/** The app's information architecture, exactly as the kit's `<nav data-gw-nav>`. */
+/**
+ * The app's information architecture, exactly as the kit's `<nav data-gw-nav>`: eight rows for the jobs GateRook is
+ * for, each section's own pages under its row. Request map, which the kit doesn't have, is one of Activity's pages.
+ */
 const NAV: readonly NavGroup[] = [
   {
-    id: null,
-    label: null,
     links: [
       { label: 'Overview', route: '/overview', icon: 'layout-dashboard' },
       { label: 'Approvals', route: '/approvals', icon: 'user-check' },
     ],
   },
   {
-    id: 'gw-nav-enterprise',
-    label: 'Teamwork',
     links: [
-      { label: 'Overview', route: '/teams', icon: 'house' },
+      {
+        label: 'Tasks', route: '/tasks', icon: 'list-todo', exact: true, also: ['/tasks/task'], pages: [
+          { label: 'Ticket systems', route: '/tasks/trackers', icon: 'plug-zap' },
+          { label: 'AI agents', route: '/agents', icon: 'bot', exact: true },
+          { label: 'Skill sets', route: '/agents/skills', icon: 'library' },
+        ],
+      },
+      {
+        label: 'Connections', route: '/connections', icon: 'database', pages: [
+          { label: 'Connectors', route: '/connectors', icon: 'puzzle' },
+          { label: 'Secrets', route: '/secrets', icon: 'key-round' },
+        ],
+      },
+      {
+        label: 'AI apps', route: '/clients', icon: 'app-window', pages: [
+          { label: 'Endpoints', route: '/endpoints', icon: 'waypoints', also: ['/endpoint-import'] },
+          { label: 'Policies', route: '/policies', icon: 'shield' },
+          { label: 'Playground', route: '/playground', icon: 'flask-conical' },
+        ],
+      },
+      // Its pages are the companies of GateRook Teams (app.html).
+      { label: 'Sharing', route: '/teams', icon: 'share-2' },
     ],
   },
   {
-    id: 'gw-nav-development',
-    label: 'Development',
+    end: true,
     links: [
-      { label: 'Tasks', route: '/tasks', icon: 'list-todo' },
-      { label: 'Agents', route: '/agents', icon: 'bot' },
+      {
+        label: 'Activity', route: '/activity', icon: 'activity', pages: [
+          { label: 'Insights', route: '/insights', icon: 'chart-column' },
+          { label: 'Request map', route: '/request-map', icon: 'network' },
+        ],
+      },
+      { label: 'Settings', route: '/settings', icon: 'settings' },
     ],
   },
-  {
-    id: 'gw-nav-resources',
-    label: 'Resources',
-    links: [
-      { label: 'Connections', route: '/connections', icon: 'database' },
-      { label: 'Connectors', route: '/connectors', fragment: 'installed', icon: 'puzzle' },
-      { label: 'MCP servers', route: '/connectors', fragment: 'mcp-servers', icon: 'plug' },
-      { label: 'Secrets', route: '/secrets', icon: 'key-round' },
-    ],
-  },
-  {
-    id: 'gw-nav-access',
-    label: 'Access',
-    links: [
-      { label: 'Endpoints', route: '/endpoints', icon: 'waypoints' },
-      { label: 'AI apps', route: '/clients', icon: 'app-window' },
-      { label: 'Policies', route: '/policies', icon: 'shield' },
-      { label: 'Playground', route: '/playground', icon: 'flask-conical' },
-    ],
-  },
-  {
-    id: 'gw-nav-observe',
-    label: 'Observe',
-    links: [
-      { label: 'Activity', route: '/activity', icon: 'activity' },
-      { label: 'Insights', route: '/insights', icon: 'chart-column' },
-      { label: 'Request map', route: '/request-map', icon: 'network' },
-    ],
-  },
-  { id: null, label: null, end: true, links: [{ label: 'Settings', route: '/settings', icon: 'settings' }] },
 ];
 
 /** Icons of the health warnings the frame shows as app-wide banners (`/api/health` `warnings[]`). */
@@ -184,14 +181,19 @@ export class App {
     };
   }));
   protected readonly mac = this.desktop.platform === 'darwin';
-  /** The MCP shortcut and Connectors share a route, but only one sidebar item is current. */
-  protected readonly mcpServersSelected = toSignal(
+  /** The current path, without query or fragment: which sidebar row is current. */
+  private readonly path = toSignal(
     this.router.events.pipe(
       filter((e): e is NavigationEnd => e instanceof NavigationEnd),
-      map(() => ['mcp-servers', 'tab-mcp'].includes(this.router.parseUrl(this.router.url).fragment ?? '')),
+      map(() => this.router.url.split(/[?#]/)[0]),
     ),
-    { initialValue: false },
+    { initialValue: '' },
   );
+  protected current(link: NavLink): boolean {
+    const path = this.path();
+    const on = (route: string) => path === route || path.startsWith(route + '/');
+    return (link.exact ? path === link.route : on(link.route)) || !!link.also?.some(on);
+  }
 
   /** The deepest route's data after each navigation: the titlebar title and the frame (null before the first). */
   private readonly currentRoute = toSignal(

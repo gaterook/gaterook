@@ -17,9 +17,9 @@ public final class TeamServiceWords {
   private static final Pattern CODE = Pattern.compile("[a-z][a-z0-9-]{0,39}");
 
   private static final Words SIGNED_OUT = new Words("Signed out", "GateRook Teams signed this computer out. Sign in "
-      + "again from Teamwork › Overview.");
+      + "again from Sharing.");
   private static final Words SIGN_IN_AGAIN = new Words("Sign in again", "This computer's sign-in to GateRook Teams "
-      + "ended. Sign in again from Teamwork › Overview.");
+      + "ended. Sign in again from Sharing.");
   private static final Words NOT_UNDERSTOOD = new Words("Not understood", "GateRook's team service didn't take what "
       + "this computer sent. Updating GateRook may help.");
   private static final Words CHANGED = new Words("Changed meanwhile", "This changed meanwhile. Reload the page and try "
@@ -37,7 +37,7 @@ public final class TeamServiceWords {
           + "again.")),
       Map.entry("session-revoked", SIGNED_OUT),
       Map.entry("session-expired", new Words("Signed out", "The sign-in to GateRook Teams ran out. Sign in again from "
-          + "Teamwork › Overview.")),
+          + "Sharing.")),
       Map.entry("revalidation-required", new Words("Confirm the sign-in", "GateRook Teams wants this computer's "
           + "sign-in confirmed again. Sign in again with the same account to continue sharing.")),
       // HTTP's own answers.
@@ -62,20 +62,20 @@ public final class TeamServiceWords {
       // The protocol library's codes: what a signed statement or a token said wasn't taken.
       Map.entry("malformed", NOT_UNDERSTOOD),
       Map.entry("bad-signature", new Words("Signature not accepted", "GateRook's team service didn't accept this "
-          + "computer's signature. Sign in again from Teamwork › Overview.")),
+          + "computer's signature. Sign in again from Sharing.")),
       Map.entry("bad-nonce", SIGN_IN_AGAIN),
       Map.entry("stale", new Words("Too old", "This took too long, or this computer's clock is off. Check the date and "
           + "time, then try again.")),
       Map.entry("wrong-issuer", new Words("Sign-in not accepted", "GateRook Teams doesn't take a sign-in from that "
           + "identity provider.")),
       Map.entry("wrong-audience", new Words("Sign-in not accepted", "The sign-in was made for another application. "
-          + "Sign in again from Teamwork › Overview.")),
+          + "Sign in again from Sharing.")),
       Map.entry("unknown-key", new Words("Sign-in not accepted", "The identity provider's sign-in couldn't be checked "
           + "right now. Try again in a few minutes.")),
       Map.entry("wrong-type", NOT_UNDERSTOOD),
       Map.entry("wrong-context", NOT_UNDERSTOOD),
       Map.entry("unknown-device", new Words("Unknown computer", "GateRook Teams doesn't know this computer's key. Sign "
-          + "in again from Teamwork › Overview.")),
+          + "in again from Sharing.")),
       Map.entry("not-allowed", new Words("Not allowed", "GateRook Teams doesn't allow this.")),
       Map.entry("unsupported", NOT_UNDERSTOOD),
       // The service's own codes.
@@ -122,7 +122,7 @@ public final class TeamServiceWords {
       Map.entry("update-required", new Words("Update GateRook", "This company's history needs a newer GateRook on "
           + "the computer this is for. Once GateRook is updated there, try again.")),
       Map.entry("reconfirmation-required", new Words("Confirm who you are", "Your identity has to be confirmed again: "
-          + "open Teamwork › Overview and choose Confirm who I am.")),
+          + "open Sharing and choose Confirm who I am.")),
       Map.entry("stale-sequence", NEWER),
       Map.entry("stale-version", NEWER),
       Map.entry("stale-offer", NEWER),
@@ -134,7 +134,7 @@ public final class TeamServiceWords {
       Map.entry("relay-offline", new Words("Relay offline", "The organization's relay is offline right now. Try again "
           + "later.")),
       Map.entry("organization-changed", new Words("Sign in again", "Your account's organization changed at your "
-          + "identity provider. Sign in again from Teamwork › Overview.")),
+          + "identity provider. Sign in again from Sharing.")),
       Map.entry("device-limit", new Words("Too many computers", "This account has as many computers as it may. Open "
           + "Account and devices from the account menu on a signed-in computer. Remove one, then sign in again.")),
       Map.entry("too-many-invitees", new Words("Too many people at once", "That's more people than one account may "
@@ -173,7 +173,7 @@ public final class TeamServiceWords {
       Map.entry("exists", new Words("Already there", "This exists already.")),
       Map.entry("unknown-account", new Words("Unknown account", "GateRook Teams doesn't know this account.")),
       Map.entry("unknown-certificate", new Words("Sign in again", "GateRook Teams doesn't know this computer's "
-          + "sign-in. Sign in again from Teamwork › Overview.")),
+          + "sign-in. Sign in again from Sharing.")),
       Map.entry("address-mismatch", new Words("Another address", "The address isn't the one your identity provider "
           + "confirms.")),
       Map.entry("organization-mismatch", OTHER_ORG),

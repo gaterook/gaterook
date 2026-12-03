@@ -120,38 +120,66 @@ describe('titlebar navigation', () => {
   });
 });
 
-describe('the Development group of the sidebar', () => {
+describe('the sidebar’s sections', () => {
   beforeEach(() => {
     configure([
+      { path: 'overview', component: Page, data: { section: 'Overview' } },
       { path: 'tasks', component: Page, data: { section: 'Tasks' } },
       { path: 'tasks/trackers', component: Page, data: { section: 'Tasks' } },
-      { path: 'agents', component: Page, data: { section: 'Agents' } },
+      { path: 'tasks/task', component: Page, data: { section: 'Tasks' } },
+      { path: 'agents', component: Page, data: { section: 'AI agents' } },
+      { path: 'agents/skills', component: Page, data: { section: 'Skill sets' } },
     ]);
   });
 
-  it('follows Teamwork with Tasks and Agents, and Ticket systems keeps Tasks current', async () => {
+  const current = (el: HTMLElement) => Array.from(el.querySelectorAll('.gw-nav__item[aria-current="page"]')).map(text);
+
+  it('has eight rows for the jobs GateRook is for, each section’s own pages under its row', async () => {
     const { fixture, el } = await runningApp();
-    await TestBed.inject(Router).navigateByUrl('/tasks/trackers');
+    await TestBed.inject(Router).navigateByUrl('/overview');
     await fixture.whenStable();
-    const labels = Array.from(el.querySelectorAll('.gw-nav__group-label')).map(text);
-    expect(labels.indexOf('Development')).toBe(labels.indexOf('Teamwork') + 1);
-    const group = el.querySelector('[aria-labelledby="gw-nav-development"]')!;
-    expect(group.getAttribute('role')).toBe('group');
-    expect(
-      Array.from(group.querySelectorAll('a.gw-nav__item')).map((a) => [
-        text(a),
-        a.getAttribute('href'),
-      ]),
-    ).toEqual([
+    const nav = el.querySelector('nav[data-gw-nav]')!;
+    const rows = Array.from(nav.querySelectorAll(':scope > .gw-nav__group > .gw-nav__list > li > a.gw-nav__item'));
+    expect(rows.map((a) => [text(a), a.getAttribute('href')])).toEqual([
+      ['Overview', '/overview'],
+      ['Approvals', '/approvals'],
       ['Tasks', '/tasks'],
-      ['Agents', '/agents'],
+      ['Connections', '/connections'],
+      ['AI apps', '/clients'],
+      ['Sharing', '/teams'],
+      ['Activity', '/activity'],
+      ['Settings', '/settings'],
     ]);
-    expect(text(group.querySelector('[aria-current="page"]'))).toBe('Tasks');
-    // The attention counter of Tasks counts runs waiting for you: it arrives with runs.
-    expect(group.querySelector('.gw-counter')).toBeNull();
+    const pages = (row: string) => Array.from(rows.find((a) => text(a) === row)!.parentElement!
+      .querySelectorAll(':scope > .gw-nav__list--section a.gw-nav__item')).map((a) => [text(a), a.getAttribute('href')]);
+    expect(pages('Tasks')).toEqual([['Ticket systems', '/tasks/trackers'], ['AI agents', '/agents'], ['Skill sets', '/agents/skills']]);
+    expect(pages('Connections')).toEqual([['Connectors', '/connectors'], ['Secrets', '/secrets']]);
+    expect(pages('AI apps')).toEqual([['Endpoints', '/endpoints'], ['Policies', '/policies'], ['Playground', '/playground']]);
+    expect(pages('Activity')).toEqual([['Insights', '/insights'], ['Request map', '/request-map']]);
+    // Without a company of GateRook Teams, Sharing has no list under it.
+    expect(pages('Sharing')).toEqual([]);
+    expect(current(el)).toEqual(['Overview']);
   });
 
-  it('routes Tasks, Ticket systems and Agents with the kit’s window titles and section names', () => {
+  it('marks only the page you are on: a section page, not its row; the task page keeps Tasks', async () => {
+    const { fixture, el } = await runningApp();
+    const router = TestBed.inject(Router);
+    for (const [url, row] of [
+      ['/tasks', 'Tasks'],
+      ['/tasks/trackers', 'Ticket systems'],
+      ['/tasks/task?connection=tc_1&key=PAY-311', 'Tasks'],
+      ['/agents', 'AI agents'],
+      ['/agents/skills', 'Skill sets'],
+    ]) {
+      await router.navigateByUrl(url);
+      await fixture.whenStable();
+      expect(current(el), url).toEqual([row]);
+    }
+    // The attention counter of Tasks counts runs waiting for you: it arrives with runs.
+    expect(el.querySelector('a.gw-nav__item[href="/tasks"] .gw-counter')).toBeNull();
+  });
+
+  it('routes the sections with the kit’s window titles and section names', () => {
     const pages = routes.find((r) => r.children)!.children!;
     const route = (path: string) => pages.find((r) => r.path === path)!;
     expect([route('tasks').title, route('tasks').data]).toEqual([
@@ -163,17 +191,21 @@ describe('the Development group of the sidebar', () => {
       { section: 'Tasks', shell: 'app' },
     ]);
     expect([route('agents').title, route('agents').data]).toEqual([
-      'Agents',
-      { section: 'Agents', shell: 'app' },
+      'AI agents',
+      { section: 'AI agents', shell: 'app' },
     ]);
     expect([route('agents/skills').title, route('agents/skills').data]).toEqual([
       'Skill sets',
-      { section: 'Agents', shell: 'app' },
+      { section: 'Skill sets', shell: 'app' },
+    ]);
+    expect([route('teams').title, route('teams').data]).toEqual([
+      'Sharing',
+      { section: 'Sharing', shell: 'app', overviewRoute: true },
     ]);
   });
 });
 
-describe('MCP servers sidebar shortcut', () => {
+describe('Connectors in the sidebar', () => {
   beforeEach(() => {
     configure([
       { path: 'overview', component: Page, data: { section: 'Overview' } },
@@ -182,44 +214,34 @@ describe('MCP servers sidebar shortcut', () => {
     TestBed.configureTestingModule({ providers: [provideLocationMocks()] });
   });
 
-  it('opens the MCP tab, stays reusable after switching tabs, and restores it with Back', async () => {
+  it('stays the current page on each of its tabs, which add no Back entry', async () => {
     const { fixture, el } = await runningApp();
     const router = TestBed.inject(Router);
     router.setUpLocationChangeListener();
     await router.navigateByUrl('/overview');
     await fixture.whenStable();
     const link = (label: string) => Array.from(el.querySelectorAll<HTMLAnchorElement>('.gw-nav__item')).find((a) => text(a) === label)!;
-    const expectSelection = async (tab: string, label: string) => {
+    const expectSelection = async (tab: string) => {
       await vi.waitFor(() => expect(el.querySelector(`#${tab}`)?.getAttribute('aria-selected')).toBe('true'));
       await fixture.whenStable();
-      expect(Array.from(el.querySelectorAll('.gw-nav__item[aria-current="page"]')).map(text)).toEqual([label]);
+      expect(Array.from(el.querySelectorAll('.gw-nav__item[aria-current="page"]')).map(text)).toEqual(['Connectors']);
     };
 
-    link('MCP servers').click();
-    await expectSelection('tab-mcp', 'MCP servers');
+    link('Connectors').click();
+    await expectSelection('tab-installed');
+    expect(router.url).toBe('/connectors');
+
+    button(el, 'MCP servers').click();
+    await expectSelection('tab-mcp');
     expect(router.url).toBe('/connectors#mcp-servers');
     expect(el.querySelector<HTMLElement>('#mcp-servers')!.hidden).toBe(false);
 
     button(el, 'Catalog').click();
-    await expectSelection('tab-catalog', 'Connectors');
+    await expectSelection('tab-catalog');
     expect(router.url).toBe('/connectors#catalog');
 
-    link('MCP servers').click();
-    await expectSelection('tab-mcp', 'MCP servers');
-    link('Connectors').click();
-    await expectSelection('tab-installed', 'Connectors');
-
     el.querySelector<HTMLButtonElement>('.gw-titlebar__drag button')!.click();
-    await vi.waitFor(() => expect(router.url).toBe('/connectors#mcp-servers'));
-    await expectSelection('tab-mcp', 'MCP servers');
-
-    await router.navigateByUrl('/connectors');
-    await expectSelection('tab-installed', 'Connectors');
-    link('MCP servers').click();
-    await expectSelection('tab-mcp', 'MCP servers');
-    el.querySelector<HTMLButtonElement>('.gw-titlebar__drag button')!.click();
-    await vi.waitFor(() => expect(router.url).toBe('/connectors'));
-    await expectSelection('tab-installed', 'Connectors');
+    await vi.waitFor(() => expect(router.url).toBe('/overview'));
   });
 });
 

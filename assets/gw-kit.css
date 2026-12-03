@@ -2062,6 +2062,15 @@ table {
 .gw-nav .gw-nav__list--nested .gw-nav__icon {
   display: none;
 }
+.gw-nav .gw-nav__list--section {
+  display: none;
+}
+.gw-nav li:has([aria-current=page]) > .gw-nav__list--section:not(:empty) {
+  display: flex;
+}
+.gw-nav li:has(> .gw-nav__list--section [aria-current=page]) > .gw-nav__item {
+  color: var(--gw-color-text-primary);
+}
 .gw-nav button.gw-nav__item {
   width: 100%;
   text-align: start;

@@ -51,44 +51,8 @@
   <ng-container *ngTemplateOutlet="loadingCard"></ng-container>
 }
 
-@if (inUse() && working().length) {
-  <section class="gw-section" aria-labelledby="tk-runs-t">
-    <header class="gw-section__header">
-      <h2 class="gw-section__title" id="tk-runs-t">Agents at work @if (needYou()) {<span class="gw-counter gw-counter--attention"><span class="gw-sr-only">, </span>{{ needYou() }}<span class="gw-sr-only"> need you</span></span>}</h2>
-      <p class="gw-section__description">An agent that asks something stops until you answer. Those come first; the others keep working while you're away.</p>
-      <div class="gw-section__actions">
-        <a class="gw-btn gw-btn--ghost gw-btn--sm" routerLink="/activity" [queryParams]="{ q: activityQuery() }"><svg lucideIcon="activity" class="gw-icon gw-icon--sm"></svg> Their calls in Activity</a>
-      </div>
-    </header>
-    <ul class="gw-grid gw-grid--2" role="list" [attr.aria-label]="'Runs, ' + working().length + (needYou() ? ', the ' + needYou() + ' that need you first' : '')">
-      @for (w of working(); track w.run.id) {
-        @let at = w.run.state === 'idle' ? w.run.updatedAt : w.run.createdAt;
-        <li>
-          <article class="gw-card" [attr.aria-labelledby]="'tk-r-' + $index + '-t'">
-            <header class="gw-card__header">
-              <div class="gw-card__heading">
-                <h3 class="gw-card__title" [id]="'tk-r-' + $index + '-t'"><span [gwClientMark]="w.run.agent" size="sm"></span><span><a class="gw-link gw-mono" routerLink="/tasks/task" [queryParams]="w.link">{{ w.run.key }}</a> {{ w.run.title }}</span></h3>
-                <p class="gw-card__description">{{ w.agent }}@if (w.account) { · {{ w.account }}} · here in GateRook · {{ w.run.state === 'idle' ? 'finished' : 'started' }} <time [attr.datetime]="time.iso(at)" [attr.title]="time.absolute(at)">{{ time.relative(at) }}</time></p>
-              </div>
-              <div class="gw-card__actions">
-                @if (w.status.badge) {
-                  <span [class]="'gw-badge gw-badge--' + w.status.tone">@if (w.status.icon; as icon) {<svg [lucideIcon]="icon" class="gw-icon gw-badge__icon"></svg>}{{ w.status.label }}</span>
-                } @else {
-                  <span [class]="'gw-status gw-status--' + w.status.tone"><span class="gw-status__dot" aria-hidden="true"></span><span class="gw-status__label">{{ w.status.label }}</span></span>
-                }
-              </div>
-            </header>
-            <footer class="gw-card__footer gw-card__footer--split">
-              <a class="gw-btn gw-btn--link gw-btn--sm" routerLink="/tasks/task" [queryParams]="w.link">Open task<span class="gw-sr-only"> {{ w.run.key }}</span></a>
-              @if (w.action; as a) {
-                <a class="gw-btn gw-btn--sm" routerLink="/tasks/task" [queryParams]="w.link" [fragment]="w.status.fragment ?? undefined">{{ a.label }}<span class="gw-sr-only">{{ a.sr }}</span></a>
-              }
-            </footer>
-          </article>
-        </li>
-      }
-    </ul>
-  </section>
+@if (inUse()) {
+  <gw-agents-at-work />
 }
 
 @if (inUse()) {

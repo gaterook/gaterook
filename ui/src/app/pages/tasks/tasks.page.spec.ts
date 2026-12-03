@@ -574,12 +574,12 @@ describe('Tasks: tickets', () => {
     expect(api['issues']).toHaveBeenLastCalledWith({ connection: 'tc_1', scope: 'mine', sort: 'oldest', cursor: 'next' });
   });
 
-  it('lists the agents at work, those that need you first, each with the step that moves it on', async () => {
+  it('lists the agents at work, those that need you first, each with its plan step and the step that moves it on', async () => {
     api['runs'].mockResolvedValue([
-      run('ORD-477', { createdAt: '2026-10-22T12:25:00Z' }),
-      run('SUP-1182', { waiting: 'permission' }),
+      run('ORD-477', { createdAt: '2026-10-22T12:25:00Z', plan: { done: 0, total: 2, current: 'Find the bug' } }),
+      run('SUP-1182', { waiting: 'permission', plan: { done: 1, total: 3, current: 'Cancel the order' } }),
       run('PAY-311', { waiting: 'question' }),
-      run('ORD-482', { state: 'idle' }),
+      run('ORD-482', { state: 'idle', plan: { done: 5, total: 5, current: null } }),
       run('WEB-90', { state: 'stopped' }),
     ]);
     const { el, text, rows, href } = await render();
@@ -595,49 +595,54 @@ describe('Tasks: tickets', () => {
     expect(section.querySelector('ul')!.getAttribute('aria-label')).toBe(
       'Runs, 4, the 3 that need you first',
     );
-    const cards = Array.from(section.querySelectorAll('article')).map((c) => ({
-      key: text('.gw-card__title a', c),
-      link: href('.gw-card__title a', c),
-      description: text('.gw-card__description', c),
-      status: text('.gw-card__actions', c),
-      action: text('.gw-card__footer .gw-btn:not(.gw-btn--link)', c),
-      to: href('.gw-card__footer .gw-btn:not(.gw-btn--link)', c),
+    // One compact row per run: the key and title, its status, where it is in its plan, who runs it, one action.
+    const cards = Array.from(section.querySelectorAll('li')).map((c) => ({
+      key: text('h3 a', c),
+      link: href('h3 a', c),
+      status: text('.gw-toolbar .gw-badge, .gw-toolbar .gw-status', c),
+      plan: text('.gw-client-card__main .gw-text-small', c),
+      description: text('.gw-client-card__main .gw-text-caption', c),
+      action: text('.gw-client-card__actions .gw-btn', c),
+      to: href('.gw-client-card__actions .gw-btn', c),
     }));
     expect(cards).toEqual([
       {
         key: 'SUP-1182',
         link: '/tasks/task?connection=tc_1&key=SUP-1182',
-        description: 'Claude Code · Work · here in GateRook · started 2 min ago',
         status: 'Waiting for approval',
+        plan: 'Step 2 of 3: Cancel the order',
+        description: 'Claude Code · Work · here in GateRook · started 2 min ago',
         action: 'Review requests of SUP-1182',
         to: '/tasks/task?connection=tc_1&key=SUP-1182#tk-waiting',
       },
       {
         key: 'PAY-311',
         link: '/tasks/task?connection=tc_1&key=PAY-311',
-        description: 'Claude Code · Work · here in GateRook · started 2 min ago',
         status: 'Asked a question',
+        plan: 'Making a plan',
+        description: 'Claude Code · Work · here in GateRook · started 2 min ago',
         action: 'Answer Claude Code on PAY-311',
         to: '/tasks/task?connection=tc_1&key=PAY-311#tk-reply',
       },
       {
         key: 'ORD-482',
         link: '/tasks/task?connection=tc_1&key=ORD-482',
-        description: 'Claude Code · Work · here in GateRook · finished 2 min ago',
         status: 'Ready for review',
+        plan: 'All 5 steps done',
+        description: 'Claude Code · Work · here in GateRook · finished 2 min ago',
         action: 'Review changes of ORD-482',
         to: '/tasks/task?connection=tc_1&key=ORD-482#tk-review',
       },
       {
         key: 'ORD-477',
         link: '/tasks/task?connection=tc_1&key=ORD-477',
-        description: 'Claude Code · Work · here in GateRook · started 2 min ago',
         status: 'Working',
-        action: null,
-        to: null,
+        plan: 'Step 1 of 2: Find the bug',
+        description: 'Claude Code · Work · here in GateRook · started 2 min ago',
+        action: 'Open task ORD-477',
+        to: '/tasks/task?connection=tc_1&key=ORD-477',
       },
     ]);
-    expect(text('.gw-card__footer .gw-btn--link', section)).toBe('Open task SUP-1182');
 
     // The issues with a run say whose it is and what it waits for, and open its task.
     const [ord, pay] = rows();

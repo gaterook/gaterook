@@ -37,6 +37,8 @@ import { activityLine, retestToast, RetestResult } from './overview-view';
 import { MapApp, MapConnection, SharedHealth, endpointUnreachable, mapApps, mapConnections } from './overview-map-view';
 import { GwOverviewSetup } from './overview-setup';
 import { OverviewPromotions } from './overview-promotions';
+import { GwOverviewJobs } from './overview-jobs';
+import { GwAgentsAtWork } from '../tasks/agents-at-work';
 import { GwOverviewSummary } from './overview-summary';
 import { GwOverviewWires, OverviewWireTrace } from './overview-wires';
 import { OverviewRequestPath } from './overview-request-path';
@@ -76,6 +78,8 @@ export const VISIBLE_SERVICES = 6;
     GwOverviewSetup,
     GwOverviewSummary,
     OverviewPromotions,
+    GwOverviewJobs,
+    GwAgentsAtWork,
     GwOverviewWires,
     OverviewConnectionTools,
     OverviewRequestPath,

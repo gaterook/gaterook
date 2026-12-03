@@ -262,6 +262,24 @@ describe('Task: the agent at work', () => {
     );
   });
 
+  it('shows the Plan card from the start, while the agent makes its plan before changing files', async () => {
+    api['runItems'].mockResolvedValue({ runId: 'run_1', items: ITEMS.filter((i) => i.kind !== 'plan'), seq: 9, more: false });
+    api['runs'].mockResolvedValue([run({ state: 'working', waiting: null })]);
+    const { el, text } = await open();
+    expect(text('#tk-plan-t')).toBe('Plan');
+    expect(text('#tk-plan-n')).toBe(
+      'Claude Code is making a plan. Its steps show here and are marked as it works through them.',
+    );
+    expect(el.querySelector('[aria-labelledby="tk-plan-t"] [role="progressbar"]')).toBeNull();
+  });
+
+  it('says so on a run that ended without a plan', async () => {
+    api['runItems'].mockResolvedValue({ runId: 'run_1', items: ITEMS.filter((i) => i.kind !== 'plan'), seq: 9, more: false });
+    api['runs'].mockResolvedValue([run({ state: 'stopped', endedAt: '2026-10-22T12:20:00Z' })]);
+    const { text } = await open();
+    expect(text('#tk-plan-n')).toBe('Claude Code didn’t report a plan.');
+  });
+
   it('reads only the items after the last one when the run changes, and Messages only leaves the steps out', async () => {
     const { el, emit, settle, squash, click } = await open();
     const titles = () =>

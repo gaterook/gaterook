@@ -214,7 +214,7 @@ async function render(inputs: Record<string, string> = {}) {
 describe('Agents', () => {
   it('lists the agents on this computer with their accounts, as the kit does', async () => {
     const { el, text, squash, button, click, card } = await render();
-    expect(text('.gw-page-header__title')).toBe('Agents');
+    expect(text('.gw-page-header__title')).toBe('AI agents');
     expect(text('.gw-page-header__description')).toBe(
       'The AI coding agents GateRook can start on your tasks, and the accounts they sign in with. Add a second account of the same agent to split work or limits: each keeps its own sign-in.',
     );

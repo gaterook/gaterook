@@ -36,16 +36,13 @@ import { GwSearchClearButton } from '../../kit/search';
 import { ToastService } from '../../kit/toast.service';
 import { agentName, agentStatus } from '../agents/agents.data';
 import {
-  RunStatus,
   StartChoice,
-  accountOf,
   active,
-  byUrgency,
   needsYou,
   runOfIssue,
-  runStatus,
   startChoices,
 } from '../task/task.data';
+import { GwAgentsAtWork, RunCard, runCard } from './agents-at-work';
 import { groupIssues, inTaskList, issueKind, priorityMark } from './issues.data';
 import { GwNewIssue } from './new-issue';
 import { GwIssueAssignee } from './issue-assignee';
@@ -90,29 +87,12 @@ interface IssueRow {
   } | null;
 }
 
-/** A run as Tasks shows it: its agent and account by name, its status, and where its next step is. */
-interface RunCard {
-  readonly run: Run;
-  readonly agent: string;
-  readonly account: string;
-  readonly status: RunStatus;
-  readonly link: { readonly connection: string; readonly key: string };
-  /** The one action that moves it on: Review requests, Answer, Review changes. */
-  readonly action: { readonly label: string; readonly sr: string } | null;
-}
-
-const ACTIONS: Readonly<Record<string, (key: string, agent: string) => { label: string; sr: string }>> = {
-  'tk-waiting': (key) => ({ label: 'Review requests', sr: ` of ${key}` }),
-  'tk-reply': (key, agent) => ({ label: 'Answer', sr: ` ${agent} on ${key}` }),
-  'tk-review': (key) => ({ label: 'Review changes', sr: ` of ${key}` }),
-};
-
 const plural = (n: number) => `${n} ${n === 1 ? 'ticket' : 'tickets'}`;
 
 /** Tasks groups current work by sprint and lists released tickets in tracker search order. */
 @Component({
   selector: 'gw-tasks-page',
-  imports: [NgTemplateOutlet, RouterLink, GwIcon, GwMenu, GwMenuTrigger, GwClientMark, GwSearchClearButton, GwNewIssue, GwIssueAssignee, GwIssueStatus],
+  imports: [NgTemplateOutlet, RouterLink, GwIcon, GwMenu, GwMenuTrigger, GwClientMark, GwSearchClearButton, GwNewIssue, GwIssueAssignee, GwIssueStatus, GwAgentsAtWork],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'gw-page' },
   templateUrl: './tasks.page.html',
@@ -287,24 +267,15 @@ export class TasksPage {
   protected readonly choices = computed(() =>
     startChoices(this.store.agents(), this.store.runs(), (iso) => this.time.clock(iso), this.time.minute()),
   );
-  /** Agents at work: the runs whose agent still runs, those that wait for you first. */
-  protected readonly working = computed(() =>
-    (this.store.runs() ?? [])
-      .filter(active)
-      .sort(byUrgency)
-      .map((r) => this.runCard(r)),
-  );
-  protected readonly needYou = computed(() => this.working().filter((w) => needsYou(w.run)).length);
+  /** The runs whose agent still runs (Agents at work lists them): the header counts them. */
+  protected readonly working = computed(() => (this.store.runs() ?? []).filter(active));
+  protected readonly needYou = computed(() => this.working().filter(needsYou).length);
   /** "3 runs, 2 need you". */
   protected readonly runsText = computed(() => {
     const n = this.working().length;
     const need = this.needYou();
     return `${n} ${n === 1 ? 'run' : 'runs'}${need ? `, ${need} ${need === 1 ? 'needs' : 'need'} you` : ''}`;
   });
-  /** Their calls in Activity: of every agent at work. */
-  protected readonly activityQuery = computed(() =>
-    [...new Set(this.working().map((w) => `client:${w.run.agent}`))].join(' '),
-  );
 
   protected readonly agentTiles = computed(() =>
     (this.store.agents() ?? []).map((agent) => ({
@@ -384,22 +355,8 @@ export class TasksPage {
     }
   }
 
-  private agentName(id: string): string {
-    const a = this.store.agents()?.find((x) => x.id === id);
-    return agentName(a ?? { id, name: id });
-  }
-
   private runCard(run: Run): RunCard {
-    const agent = this.agentName(run.agent);
-    const status = runStatus(run);
-    return {
-      run,
-      agent,
-      account: accountOf(this.store.agents(), run.agent, run.accountId)?.name ?? '',
-      status,
-      link: { connection: run.connectionId, key: run.key },
-      action: status.fragment && active(run) ? ACTIONS[status.fragment](run.key, agent) : null,
-    };
+    return runCard(run, this.store.agents());
   }
 
   /** Start agent: the project's default agent and account first; a Jira project without a folder can't start yet. */

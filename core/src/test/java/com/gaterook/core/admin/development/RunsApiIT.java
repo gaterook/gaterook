@@ -811,7 +811,7 @@ class RunsApiIT {
   @Test
   void aRunMakesItsWorktreeTalksToTheAgentAndStoresItsItemsInOrder() throws Exception {
     try (EventBus.Subscription events = core.bean(EventBus.class).subscribe(OptionalLong.empty())) {
-      JsonNode sent = start("say Hello from the run\nwrite notes.txt hi\nKey: " + LEAKED, "edit", "");
+      JsonNode sent = start("todo\nsay Hello from the run\nwrite notes.txt hi\nKey: " + LEAKED, "edit", "");
 
       assertThat(sent.get("masked").asInt()).isEqualTo(1);
       JsonNode r = sent.get("run");
@@ -824,8 +824,14 @@ class RunsApiIT {
           .matches("gaterook/pay-311-[a-z0-9]{4}");
       assertThat(r.get("baseSha").asString()).isEqualTo(TestRepos.head(repo));
 
-      awaitRun(id, x -> "idle".equals(x.get("state").asString()), "the run to finish its turn");
+      JsonNode idle = awaitRun(id, x -> "idle".equals(x.get("state").asString()), "the run to finish its turn");
       assertThat(Files.readString(worktree.resolve("notes.txt"))).isEqualTo("hi");
+      // The agent's plan (its TodoWrite) in short, as the run lists show it.
+      assertThat(idle.get("plan").get("done").asInt()).isZero();
+      assertThat(idle.get("plan").get("total").asInt()).isEqualTo(2);
+      assertThat(idle.get("plan").get("current").asString()).isEqualTo("Find the bug");
+      assertThat(api.ok("/api/development/runs").valueStream().filter(x -> id.equals(x.get("id").asString()))
+          .findFirst().orElseThrow().get("plan")).isEqualTo(idle.get("plan"));
       assertThat(text(id)).contains("Hello from the run");
       assertThat(items(id, "user").getFirst().at("/payload/text").asString()).contains("say Hello")
           .doesNotContain(LEAKED);
