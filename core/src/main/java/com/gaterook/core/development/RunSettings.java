@@ -11,7 +11,8 @@ import java.util.List;
  * @param template        the first message: each {@code {placeholder}} is filled from the issue and the run, and a line
  *                        that is only a placeholder with nothing to fill is left out
  * @param placeholders    the placeholders a template may use
- * @param startStatus     the status a run's start moves the issue to; {@code null} for none, the default
+ * @param startStatus     the status a run's start moves the issue to, the tracker's default (Jira's In Progress) unless
+ *                        the person saved another; {@code null} for none
  * @param handOffComment  whether a hand-off comments with the agent's summary and the pull request, unless the person
  *                        leaves it out there
  * @param handOffStatus   the status a hand-off moves the issue to, unless the person chooses another there;

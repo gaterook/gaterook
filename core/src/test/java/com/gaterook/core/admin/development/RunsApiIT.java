@@ -422,7 +422,7 @@ class RunsApiIT {
     assertThat(p.get("mode").asString()).isEqualTo("edit");
     assertThat(p.get("problems")).isEmpty();
     assertThat(p.get("warnings")).isEmpty();
-    assertThat(p.get("startStatus").isNull()).isTrue();
+    assertThat(p.get("startStatus").asString()).as("Jira's default").isEqualTo("In Progress");
     // The connection's first message, made from the issue, its acceptance criteria and newest comment, then masked.
     assertThat(p.get("message").asString()).startsWith("You are working on Jira issue PAY-311: Refunds round the "
         + "wrong way.\nRefunds of 0.005 round down. The sandbox key is ").contains("\nAcceptance criteria:\nHalf a "
@@ -667,7 +667,7 @@ class RunsApiIT {
     assertThat(got.get("placeholders").valueStream().map(JsonNode::asString)).contains("key", "summary",
         "description", "repository", "branch", "acceptance criteria", "comments", "linked issues");
     assertThat(got.get("offers").toString()).isEqualTo("{\"statuses\":true,\"worklog\":true,\"fixes\":false}");
-    assertThat(got.get("startStatus").isNull()).isTrue();
+    assertThat(got.get("startStatus").asString()).isEqualTo("In Progress");
     assertThat(got.get("handOffComment").asBoolean()).isTrue();
     assertThat(got.get("handOffStatus").asString()).isEqualTo("In Review");
     assertThat(got.get("worklog").asBoolean()).isFalse();
@@ -721,13 +721,20 @@ class RunsApiIT {
           + "- blocks PAY-300: Release 4.2\nIn shop.");
       assertThat(p.get("startStatus").asString()).isEqualTo("In Progress");
       assertThat(p.get("masked").asInt()).isZero();
+
+      // No move is the person's choice: Jira's default doesn't come back.
+      assertThat(api.expect(200, HttpMethod.PUT, settings, "{\"startStatus\":null}").get("startStatus").isNull())
+          .isTrue();
+      assertThat(api.ok(settings).get("startStatus").isNull()).isTrue();
+      assertThat(preview().get("startStatus").isNull()).isTrue();
     } finally {
       api.expect(200, HttpMethod.PUT, settings, "{\"parts\":{\"linked\":false,\"comments\":true},\"template\":null,"
-          + "\"startStatus\":null,\"handOffComment\":true,\"handOffStatus\":\"In Review\",\"worklog\":false}");
+          + "\"startStatus\":\"In Progress\",\"handOffComment\":true,\"handOffStatus\":\"In Review\","
+          + "\"worklog\":false}");
     }
     JsonNode back = api.ok(settings);
     assertThat(back.get("template").asString()).isEqualTo(back.get("defaultTemplate").asString());
-    assertThat(back.get("startStatus").isNull()).isTrue();
+    assertThat(back.get("startStatus").asString()).isEqualTo("In Progress");
   }
 
   @Test
@@ -784,31 +791,38 @@ class RunsApiIT {
   }
 
   @Test
-  void aStartMovesTheIssueOnlyWhenTheSettingsSaySoAndAMoveThatFailsOnlyWarns() throws Exception {
+  void aStartMovesTheIssueToInProgressUnlessTheSettingsSayOtherwiseAndAMoveThatFailsOnlyWarns() throws Exception {
     String settings = "/api/development/connections/" + connection + "/settings";
     int moves = jira.to("POST", "/rest/api/2/issue/PAY-311/transitions").size();
-    String quiet = start("say Nothing moves.", "edit", "").at("/run/id").asString();
-    awaitRun(quiet, RunsApiIT::idle, "the turn to end");
-    assertThat(jira.to("POST", "/rest/api/2/issue/PAY-311/transitions")).as("a start writes nothing by default")
-        .hasSize(moves);
-    api.send(HttpMethod.POST, "/api/development/runs/" + quiet + "/stop", null);
-
     try {
-      api.expect(200, HttpMethod.PUT, settings, "{\"startStatus\":\"in progress\"}");
-      JsonNode sent = start("say Moved.", "edit", "");
-      String id = sent.at("/run/id").asString();
-      List<RecordedRequest> posted = jira.to("POST", "/rest/api/2/issue/PAY-311/transitions");
-      assertThat(posted).hasSize(moves + 1);
-      assertThat(posted.getLast().getBody().utf8()).isEqualTo("{\"transition\":{\"id\":\"21\"}}");
-      assertThat(sent.get("warnings").toString()).doesNotContain("could not move");
-      assertThat(items(id, "notice")).anySatisfy(n -> assertThat(n.at("/payload/text").asString())
-          .isEqualTo("GateRook moved PAY-311 to In Progress."));
-      api.send(HttpMethod.POST, "/api/development/runs/" + id + "/stop", null);
+      // Jira's default, and a status named in another case: the issue moves to In Progress.
+      for (String status : new String[] {null, "in progress"}) {
+        if (status != null) {
+          api.expect(200, HttpMethod.PUT, settings, "{\"startStatus\":\"" + status + "\"}");
+        }
+        JsonNode sent = start("say Moved.", "edit", "");
+        String id = sent.at("/run/id").asString();
+        List<RecordedRequest> posted = jira.to("POST", "/rest/api/2/issue/PAY-311/transitions");
+        assertThat(posted).hasSize(moves + (status == null ? 1 : 2));
+        assertThat(posted.getLast().getBody().utf8()).isEqualTo("{\"transition\":{\"id\":\"21\"}}");
+        assertThat(sent.get("warnings").toString()).doesNotContain("could not move");
+        assertThat(items(id, "notice")).anySatisfy(n -> assertThat(n.at("/payload/text").asString())
+            .isEqualTo("GateRook moved PAY-311 to In Progress."));
+        api.send(HttpMethod.POST, "/api/development/runs/" + id + "/stop", null);
+      }
+
+      // No move, as the person chose: the start writes nothing.
+      api.expect(200, HttpMethod.PUT, settings, "{\"startStatus\":null}");
+      String quiet = start("say Nothing moves.", "edit", "").at("/run/id").asString();
+      awaitRun(quiet, RunsApiIT::idle, "the turn to end");
+      assertThat(jira.to("POST", "/rest/api/2/issue/PAY-311/transitions")).as("a start without a move writes nothing")
+          .hasSize(moves + 2);
+      api.send(HttpMethod.POST, "/api/development/runs/" + quiet + "/stop", null);
 
       // No move leads there from the issue's status: the run starts anyway and says so.
       api.expect(200, HttpMethod.PUT, settings, "{\"startStatus\":\"Done\"}");
       JsonNode warned = start("say Not moved.", "edit", "");
-      assertThat(jira.to("POST", "/rest/api/2/issue/PAY-311/transitions")).hasSize(moves + 1);
+      assertThat(jira.to("POST", "/rest/api/2/issue/PAY-311/transitions")).hasSize(moves + 2);
       assertThat(warned.get("warnings").toString()).contains("GateRook could not move PAY-311 to Done");
       assertThat(items(warned.at("/run/id").asString(), "notice")).anySatisfy(n -> assertThat(n.at("/payload/level")
           .asString()).isEqualTo("warning"));
@@ -819,10 +833,11 @@ class RunsApiIT {
       startsAndWarns(TrackerServer.json(400, "{\"errorMessages\":[\"Resolution is required.\"],\"errors\":{}}"),
           "The ticket system refused to move the issue (HTTP 400) (Resolution is required.).");
       startsAndWarns(TrackerServer.empty(503), "The ticket system failed to move the issue (HTTP 503).");
-      assertThat(jira.to("POST", "/rest/api/2/issue/PAY-311/transitions")).hasSize(moves + 3);
+      assertThat(jira.to("POST", "/rest/api/2/issue/PAY-311/transitions")).hasSize(moves + 4);
     } finally {
       moveRefusal = null;
-      api.expect(200, HttpMethod.PUT, settings, "{\"startStatus\":null}");
+      // As good as the default: a saved status can't be taken back to none saved.
+      api.expect(200, HttpMethod.PUT, settings, "{\"startStatus\":\"In Progress\"}");
     }
   }
 
@@ -1609,7 +1624,8 @@ class RunsApiIT {
       assertThat(plan.get("comment").asBoolean()).isTrue();
       assertThat(plan.get("worklog").asBoolean()).isFalse();
       assertThat(plan.get("pullRequestBody").asString()).isEqualTo("Refunds now round half up.");
-      assertThat(transitionsSince(transitions)).as("the start moved nothing").isEmpty();
+      assertThat(transitionsSince(transitions)).as("the start moved it to In Progress")
+          .containsExactly("{\"transition\":{\"id\":\"21\"}}");
       assertThat(plan.get("secrets").asInt()).isEqualTo(1);
       assertThat(plan.get("files").valueStream().filter(f -> f.get("protectedPlace").asBoolean())
           .map(f -> f.get("path").asString())).containsExactlyInAnyOrder(".githooks/pre-push", ".vscode/tasks.json");
@@ -1680,7 +1696,8 @@ class RunsApiIT {
           .asString()).containsExactly("From GateRook: Claude Code with the account " + account + " worked on "
               + "PAY-311 on the branch " + branch + ".\nPull request: https://github.com/acme/shop/pull/42\n\n"
               + "Claude Code's summary, unverified:\nFixed on the branch.");
-      assertThat(transitionsSince(transitions)).containsExactly("{\"transition\":{\"id\":\"31\"}}");
+      assertThat(transitionsSince(transitions)).containsExactly("{\"transition\":{\"id\":\"21\"}}",
+          "{\"transition\":{\"id\":\"31\"}}");
       List<RecordedRequest> logged = jira.to("POST", "/rest/api/2/issue/PAY-311/worklog");
       assertThat(logged).hasSize(worklogs + 1);
       JsonNode work = JSON.readTree(logged.getLast().getBody().utf8());

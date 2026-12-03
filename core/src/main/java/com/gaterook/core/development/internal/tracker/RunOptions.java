@@ -5,12 +5,14 @@ import java.util.List;
 
 /**
  * What a tracker offers runs of its issues, with its defaults (see {@link RunSettings}): the parts of an issue an
- * agent may get, the first message, what it can write back, and the status a hand-off moves an issue to by default.
+ * agent may get, the first message, what it can write back, and the statuses a start and a hand-off move an issue to
+ * by default.
  *
+ * @param startStatus   the default status of a start's move, or {@code null} to leave the issue as it is
  * @param handOffStatus the default status of a hand-off's move, or {@code null} to leave the issue as it is
  */
 public record RunOptions(List<RunSettings.Part> parts, String template, RunSettings.Offers offers,
-    String handOffStatus) {
+    String startStatus, String handOffStatus) {
 
   public static final String ACCEPTANCE_CRITERIA = "acceptanceCriteria";
   public static final String COMMENTS = "comments";
@@ -25,7 +27,7 @@ public record RunOptions(List<RunSettings.Part> parts, String template, RunSetti
 
   /** A tracker that offers an agent the title and description only, and writes nothing back but a comment. */
   public static final RunOptions BASIC = new RunOptions(List.of(), "You are working on issue {key}: {title}.\n"
-      + "{description}\n" + CLOSING, new RunSettings.Offers(false, false, false), null);
+      + "{description}\n" + CLOSING, new RunSettings.Offers(false, false, false), null, null);
 
   public RunOptions {
     parts = List.copyOf(parts);

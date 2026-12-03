@@ -460,7 +460,8 @@ public class Trackers {
         p.placeholder(), on.get(p.id()) instanceof Boolean b ? b : p.on())).toList();
     String template = saved.get("template") instanceof String t && !t.isBlank() ? t : options.template();
     RunSettings.Offers offers = options.offers();
-    String startStatus = offers.statuses() && saved.get("startStatus") instanceof String s && !s.isEmpty() ? s : null;
+    String startStatus = !offers.statuses() ? null : !(saved.get("startStatus") instanceof String s)
+        ? options.startStatus() : s.isEmpty() ? null : s;
     String handOffStatus = !offers.statuses() ? null : !(saved.get("handOffStatus") instanceof String s)
         ? options.handOffStatus() : s.isEmpty() ? null : s;
     List<String> placeholders = new ArrayList<>(PLACEHOLDERS);
