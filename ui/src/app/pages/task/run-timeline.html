@@ -15,10 +15,10 @@
       </li>
     }
     @case ('you') {
-      <li class="gw-timeline__item">
-        <span class="gw-timeline__marker gw-timeline__marker--brand"><svg lucideIcon="message-square" class="gw-icon gw-icon--sm"></svg></span>
+      <li class="gw-timeline__item gw-timeline__item--outgoing">
         <div class="gw-timeline__content">
-          <p class="gw-timeline__title">You</p>
+          <p class="gw-timeline__title"><svg lucideIcon="message-square" class="gw-icon gw-icon--sm gw-fg-brand"></svg> You</p>
+          <time class="gw-timeline__time" [attr.datetime]="time.iso(e.at)" [attr.title]="time.absolute(e.at)">{{ time.clock(e.at) }}</time>
           <gw-chat-markdown [text]="e.text" [run]="run()" />
           @if (e.attachments.length) {
             <ul class="gw-tag-list" aria-label="Added to your message">
@@ -28,7 +28,6 @@
             </ul>
           }
         </div>
-        <time class="gw-timeline__time" [attr.datetime]="time.iso(e.at)" [attr.title]="time.absolute(e.at)">{{ time.clock(e.at) }}</time>
       </li>
     }
     @case ('agent') {

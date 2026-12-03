@@ -200,6 +200,7 @@ describe('Conversation', () => {
                 { kind: 'folder', name: '~/code/shared' },
               ],
             }),
+            item(3, 'text', { text: 'I will check the log.' }),
           ],
           'edit',
           null,
@@ -224,7 +225,13 @@ describe('Conversation', () => {
         },
       ]);
     });
-    const added = el.querySelector('[aria-label="Added to your message"]')!;
+    const bubbles = el.querySelectorAll('.gw-timeline__item--outgoing > .gw-timeline__content');
+    expect(bubbles).toHaveLength(1);
+    const bubble = bubbles[0];
+    expect(squash(bubble.querySelector('.gw-timeline__title')?.textContent)).toBe('You');
+    expect(bubble.querySelector('time')?.textContent).toBe('12:07');
+    expect(bubble.querySelector('gw-chat-markdown')?.textContent?.trim()).toBe('See the log');
+    const added = bubble.querySelector('[aria-label="Added to your message"]')!;
     expect(Array.from(added.querySelectorAll('li')).map((l) => squash(l.textContent))).toEqual([
       'error.log',
       '~/code/shared · read only',

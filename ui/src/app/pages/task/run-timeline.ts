@@ -41,8 +41,33 @@ import {
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'gw-timeline' },
   templateUrl: './run-timeline.html',
-  // The steps of an opened row stand clear of its summary: the kit's timeline has no nested variant.
-  styles: `:host .gw-timeline { margin-block-start: var(--gw-space-3); }`,
+  styles: `
+    /* The steps of an opened row stand clear of its summary. */
+    :host .gw-timeline { margin-block-start: var(--gw-space-3); }
+
+    /* Carry the timeline past a message whose icon is inside the bubble. */
+    .gw-timeline__item--outgoing:not(:last-child)::before {
+      top: calc(-1 * var(--gw-space-1));
+    }
+    .gw-timeline__item--outgoing > .gw-timeline__content {
+      grid-column: 2 / -1;
+      justify-self: end;
+      max-inline-size: min(90%, 72ch);
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: baseline;
+      gap: var(--gw-space-1) var(--gw-space-3);
+      padding: var(--gw-space-2) var(--gw-space-3);
+      background: var(--gw-color-brand-subtle);
+      border: var(--gw-border-width-default) solid var(--gw-color-brand-border);
+      border-radius: var(--gw-radius-md);
+      overflow-wrap: anywhere;
+    }
+    .gw-timeline__item--outgoing gw-chat-markdown,
+    .gw-timeline__item--outgoing .gw-tag-list {
+      grid-column: 1 / -1;
+    }
+  `,
 })
 export class GwRunTimeline {
   private readonly api = inject(DevelopmentApi);
