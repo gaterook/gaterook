@@ -280,13 +280,18 @@ public class GitHubTracker implements IssueTracker {
     String state = n.path("state").asString("open");
     String reason = n.path("state_reason").asString("");
     String status = "closed".equals(state) ? "not_planned".equals(reason) ? "Closed as not planned" : "Closed" : "Open";
-    String assignee = n.path("assignee").path("login").asString("");
+    JsonNode assigned = n.path("assignee");
+    String assignee = assigned.path("login").asString("");
+    JsonNode assignees = n.path("assignees");
+    boolean openAndUnassigned = n.path("state").asString("").equals("open") && assigned.isNull()
+        && (assignees.isMissingNode() || assignees.isArray() && assignees.isEmpty());
     // The repository is the project; GitHub's issue types aren't read, and open is new while closed is done.
     return Optional.of(new Issue(link.connectionId(), repo + "#" + number, cut(n.path("title").asString(""), 512),
         status, null, assignee.isEmpty() ? null : assignee, web(link) + "/" + repo + "/issues/" + number,
         instant(n.path("updated_at").asString("")), withBody ? cut(n.path("body").asString(""), 20_000) : null, repo,
         repo, null, "closed".equals(state) ? "done" : "new", instant(n.path("created_at").asString("")), List.of(),
-        assignee.isBlank() ? null : http.avatars().github(link, n.path("assignee").path("avatar_url").asString(""))));
+        assignee.isBlank() ? null : http.avatars().github(link, assigned.path("avatar_url").asString("")),
+        openAndUnassigned));
   }
 
   // ── Repositories, create meta ───────────────────────────────────────────────────────────────────────────────

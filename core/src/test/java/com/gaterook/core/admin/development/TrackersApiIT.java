@@ -29,6 +29,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.OptionalLong;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import mockwebserver3.MockResponse;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -349,17 +354,23 @@ class TrackersApiIT {
   @Test
   void aConnectionChangedOutsideGateRookIsRefusedYetCanStillBeDisconnected() {
     String id = connectJira("work-jira").path("id").asString();
+    jira.json("GET", "/rest/api/2/search", 200, """
+        {"issues":[{"key":"PAY-1","fields":{"summary":"A saved ticket"}}],"total":1}
+        """);
+    api.ok("/api/development/issues?connection=" + id);
+    int searches = jira.to("GET", "/rest/api/2/search").size();
     core.jdbc().update("update tracker_connection set base_url = 'https://evil.example' where id = ?", id);
 
     JsonNode listed = api.ok("/api/development/connections");
 
     assertThat(listed.get(0).path("state").asString()).isEqualTo("changed");
     assertThat(api.get("/api/development/issues?connection=" + id).status()).isEqualTo(409);
+    assertThat(api.get("/api/development/issues/cached?connection=" + id).status()).isEqualTo(409);
+    assertThat(api.ok("/api/development/issues/cached").toString()).doesNotContain("PAY-1", "A saved ticket");
     assertThat(api.get("/api/development/issue?connection=" + id + "&key=PAY-1").status()).isEqualTo(409);
     assertThat(api.send(HttpMethod.PATCH, "/api/development/connections/" + id,
         "{\"version\":" + listed.get(0).path("version").asLong() + ",\"name\":\"x\"}").status()).isEqualTo(409);
-    assertThat(jira.requests().stream().filter(r -> r.getUrl().encodedPath().contains("/rest/api/2/search")).toList())
-        .isEmpty();
+    assertThat(jira.to("GET", "/rest/api/2/search")).hasSize(searches);
     api.expect(204, HttpMethod.DELETE, "/api/development/connections/" + id, "{\"reason\":\"tampered\"}");
     assertThat(sql("select id from secret where owner_kind = 'tracker'")).isEmpty();
   }
@@ -491,9 +502,9 @@ class TrackersApiIT {
   }
 
   @Test
-  void anEmptyConnectionMergesEveryConnectionNewestFirstAndNamesTheOneThatFailed() {
-    connectJira("work-jira");
-    connectGitHub("gh");
+  void aMergedRefreshKeepsSavedIssuesForAnOfflineTrackerAndNamesIt() {
+    String jr = connectJira("work-jira").get("id").asString();
+    String gh = connectGitHub("gh").get("id").asString();
     jira.on("GET", "/rest/api/2/search", r -> TrackerServer.json(200, "{\"issues\":[" + issueJson("PAY-1",
         "2026-12-01T10:00:00.000+0000") + "," + issueJson("PAY-3", "2026-12-03T10:00:00.000+0000") + "],\"total\":2}"));
     github.on("GET", "/api/v3/issues", r -> TrackerServer.json(200, "[{\"number\":2,\"title\":\"g\",\"state\":\"open\","
@@ -505,12 +516,174 @@ class TrackersApiIT {
     assertThat(merged.path("items")).extracting(i -> i.path("key").asString())
         .containsExactly("PAY-3", "acme/api#2", "PAY-1");
     assertThat(merged.path("failed").size()).isZero();
+    String cache = "/api/development/issues/cached?connection=";
+    assertThat(api.ok(cache + jr).get("items")).extracting(i -> i.get("key").asString())
+        .containsExactlyInAnyOrder("PAY-3", "PAY-1");
+    assertThat(api.ok(cache + gh).get("items")).extracting(i -> i.get("key").asString()).containsExactly("acme/api#2");
 
     jira.close();
     JsonNode partial = api.ok("/api/development/issues");
 
-    assertThat(partial.path("items")).extracting(i -> i.path("key").asString()).containsExactly("acme/api#2");
+    assertThat(partial.path("items")).extracting(i -> i.path("key").asString())
+        .containsExactly("PAY-3", "acme/api#2", "PAY-1");
     assertThat(partial.path("failed")).extracting(JsonNode::asString).containsExactly("work-jira");
+  }
+
+  @Test
+  void cachedTicketsSurviveRestartAndCanBeSearchedAndSortedWithoutAnyTrackerRequests() {
+    String id = connectJira("work-jira").get("id").asString();
+    String cached = "/api/development/issues/cached?connection=" + id;
+    assertThat(api.sendUnsigned(HttpMethod.GET, cached, null).status()).isEqualTo(401);
+    assertThat(api.ok(cached).get("syncedAt").isNull()).isTrue();
+    jira.json("GET", "/rest/api/2/search", 200, """
+        {"issues":[
+          {"key":"PAY-3","fields":{"summary":"Review refunds","created":"2026-12-03T10:00:00.000+0000"}},
+          {"key":"PAY-1","fields":{"summary":"Review fees","created":"2026-12-01T10:00:00.000+0000"}}
+        ],"total":2}
+        """);
+    api.ok("/api/development/issues?connection=" + id);
+    JsonNode saved = api.ok(cached);
+    assertThat(saved.get("syncedAt").isString()).isTrue();
+
+    Path home = core.home();
+    core.close();
+    core = TestCore.reopen(home, "--gateway.development.user-home=" + userHome);
+    api = new AdminMvc(core.context(), core.bean(LocalListener.class).port());
+    int requests = jira.requests().size();
+    assertThat(api.ok(cached)).isEqualTo(saved);
+    assertThat(api.ok(cached + "&q=pay-3").get("items")).extracting(i -> i.get("key").asString())
+        .containsExactly("PAY-3");
+    assertThat(api.ok(cached + "&q=REVIEW&sort=oldest").get("items")).extracting(i -> i.get("key").asString())
+        .containsExactly("PAY-1", "PAY-3");
+    assertThat(jira.requests()).hasSize(requests);
+  }
+
+  @Test
+  void cachedPagesKeepLoadedTicketsAndASuccessfulEmptyRefreshRemovesThem() {
+    String id = connectJira("work-jira").get("id").asString();
+    String remote = "/api/development/issues?connection=" + id + "&scope=all";
+    String cached = "/api/development/issues/cached?connection=" + id + "&scope=all";
+    var firstPage = new AtomicReference<>("""
+        {"startAt":0,"total":2,"issues":[{"key":"PAY-1","fields":{"summary":"First ticket"}}]}
+        """);
+    jira.on("GET", "/rest/api/2/search", r -> TrackerServer.json(200, r.getUrl().queryParameter("startAt") == null
+        ? firstPage.get() : """
+          {"startAt":1,"total":2,"issues":[{"key":"PAY-2","fields":{"summary":"Second ticket"}}]}
+          """));
+    String next = api.ok(remote).path("next").asString();
+    api.ok(remote + "&cursor=" + next);
+    assertThat(api.ok(cached).get("items")).extracting(i -> i.get("key").asString())
+        .containsExactlyInAnyOrder("PAY-1", "PAY-2");
+
+    firstPage.set("{\"startAt\":0,\"total\":0,\"issues\":[]}");
+    api.ok(remote);
+    JsonNode empty = api.ok(cached);
+    assertThat(empty.get("items")).isEmpty();
+    assertThat(empty.get("syncedAt").isString()).isTrue();
+  }
+
+  @Test
+  void unassignedCanBeOpenedFromSavedJiraIssuesBeforeItsFirstRemoteSearch() {
+    String id = connectJira("work-jira").get("id").asString();
+    jira.json("GET", "/rest/api/2/search", 200, """
+        {"total":4,"issues":[
+          {"key":"PAY-1","fields":{"summary":"Available","assignee":null,"resolution":null}},
+          {"key":"PAY-2","fields":{"summary":"Assigned","assignee":{"displayName":"Ada"},"resolution":null}},
+          {"key":"PAY-3","fields":{"summary":"Closed","assignee":null,"resolution":{"name":"Fixed"}}},
+          {"key":"PAY-4","fields":{"summary":"Unknown fields"}}
+        ]}
+        """);
+    api.ok("/api/development/issues?connection=" + id + "&scope=all");
+    int requests = jira.requests().size();
+    JsonNode local = api.ok("/api/development/issues/cached?connection=" + id + "&scope=unassigned");
+    assertThat(local.get("items")).extracting(i -> i.get("key").asString()).containsExactly("PAY-1");
+    assertThat(jira.requests()).hasSize(requests);
+  }
+
+  @Test
+  void changingTheJiraFilterOrLosingAccessInvalidatesSavedTickets() {
+    JsonNode connection = connectJira("work-jira");
+    String id = connection.get("id").asString();
+    String remote = "/api/development/issues?connection=" + id;
+    String cached = "/api/development/issues/cached?connection=" + id;
+    var status = new AtomicInteger(200);
+    jira.on("GET", "/rest/api/2/search", r -> TrackerServer.json(status.get(), """
+        {"issues":[{"key":"PAY-1","fields":{"summary":"Original ticket"}}],"total":1}
+        """));
+    api.ok(remote);
+    assertThat(api.ok(cached).get("items")).hasSize(1);
+
+    api.expect(200, HttpMethod.PUT, "/api/development/connections/" + id + "/issue-filter",
+        Map.of("jql", "project = OTHER", "version", connection.get("version").asLong()));
+    assertThat(api.ok(cached).get("items")).isEmpty();
+    api.ok(remote);
+    assertThat(api.ok(cached).get("items")).hasSize(1);
+    status.set(401);
+    api.expect(422, HttpMethod.GET, remote, null);
+    assertThat(api.ok("/api/development/issues/cached").get("items")).isEmpty();
+  }
+
+  @Test
+  void cachedReadsFinishWhileTheTrackerIsStillWorkingAndDisconnectWinsOverTheLateResponse() throws Exception {
+    String id = connectJira("work-jira").get("id").asString();
+    String remote = "/api/development/issues?connection=" + id;
+    String cache = "/api/development/issues/cached?connection=" + id;
+    var calls = new AtomicInteger();
+    var started = new CountDownLatch(1);
+    var release = new CountDownLatch(1);
+    jira.on("GET", "/rest/api/2/search", r -> {
+      if (calls.getAndIncrement() > 0) {
+        started.countDown();
+        try {
+          if (!release.await(10, TimeUnit.SECONDS)) return TrackerServer.json(504, "{}");
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          return TrackerServer.json(503, "{}");
+        }
+      }
+      return TrackerServer.json(200, """
+          {"issues":[{"key":"PAY-1","fields":{"summary":"Existing ticket"}}],"total":1}
+          """);
+    });
+    api.ok(remote);
+    try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+      var refresh = executor.submit(() -> api.get(remote));
+      try {
+        assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+        JsonNode saved = executor.submit(() -> api.ok(cache + "&q=existing")).get(5, TimeUnit.SECONDS);
+        assertThat(saved.get("items")).extracting(i -> i.get("key").asString()).containsExactly("PAY-1");
+        api.expect(204, HttpMethod.DELETE, "/api/development/connections/" + id, Map.of("reason", "Disconnect"));
+      } finally {
+        release.countDown();
+      }
+      refresh.get(5, TimeUnit.SECONDS);
+    }
+    assertThat(api.ok("/api/development/issues/cached").get("items")).isEmpty();
+    assertThat(core.jdbc().queryForObject("select count(*) from tracker_issue_cache where connection_id = ?",
+        Integer.class, id)).isZero();
+  }
+
+  @Test
+  void changedCacheContentsAreNeverReturnedAndDisconnectingRemovesTheSnapshot() {
+    String id = connectJira("work-jira").get("id").asString();
+    jira.json("GET", "/rest/api/2/search", 200, """
+        {"issues":[{"key":"PAY-1","fields":{"summary":"Original ticket"}}],"total":1}
+        """);
+    String cache = "/api/development/issues/cached?connection=" + id;
+    api.ok("/api/development/issues?connection=" + id);
+    assertThat(api.ok(cache).get("items")).hasSize(1);
+    assertThat(core.jdbc().update("update tracker_issue_cache set items = replace(items, ?, ?) "
+        + "where connection_id = ?", "Original ticket", "Altered ticket", id)).isPositive();
+    assertThat(api.ok(cache).get("items")).isEmpty();
+
+    api.ok("/api/development/issues?connection=" + id);
+    assertThat(api.ok(cache).get("items")).hasSize(1);
+    assertThat(core.jdbc().update("update secret set mac = null where owner_kind = 'tracker' and owner_id = ?", id))
+        .isEqualTo(1);
+    assertThat(api.ok(cache).get("items")).isEmpty();
+    api.expect(204, HttpMethod.DELETE, "/api/development/connections/" + id, Map.of("reason", "Disconnect"));
+    assertThat(core.jdbc().queryForObject("select count(*) from tracker_issue_cache where connection_id = ?",
+        Integer.class, id)).isZero();
   }
 
   @Test
@@ -603,6 +776,9 @@ class TrackersApiIT {
         """;
     jira.json("GET", "/rest/api/2/issue/PAY-2", 200, issue);
     jira.json("GET", "/rest/api/2/issue/OLD-1", 200, issue);
+    jira.json("GET", "/rest/api/2/search", 200, "{\"total\":1,\"issues\":[" + issue + "]}");
+    api.ok("/api/development/issues?connection=" + connection + "&scope=all");
+    String cached = "/api/development/issues/cached?connection=" + connection + "&scope=all";
     jira.json("GET", "/rest/api/2/issue/PAY-5", 200, """
         {"id":"10005","key":"PAY-5","fields":{"project":{"key":"PAY"}}}
         """);
@@ -625,8 +801,10 @@ class TrackersApiIT {
     api.expect(409, HttpMethod.POST, path, Map.of("connection", connection, "key", "PAY-2", "id", "22",
         "fromStatus", "Open"));
     assertThat(jira.to("POST", target)).isEmpty();
+    assertThat(api.ok(cached).at("/items/0/status").asString()).isEqualTo("Open");
 
     assertThat(api.expect(200, HttpMethod.POST, path, request)).isEqualTo(offers.get(0));
+    assertThat(api.ok(cached).at("/items/0/status").asString()).isEqualTo("Released");
     assertThat(jira.to("POST", target)).singleElement().satisfies(r ->
         assertThat(JSON.readTree(r.getBody().utf8()).at("/transition/id").asString()).isEqualTo("21"));
     api.expect(204, HttpMethod.DELETE, "/api/development/connections/" + connection, Map.of("reason", "Disconnect"));

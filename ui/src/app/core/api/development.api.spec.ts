@@ -119,6 +119,13 @@ describe('DevelopmentApi', () => {
     expect(http.post).toHaveBeenCalledWith('/api/development/issues', request);
   });
 
+  it('reads the local preview of the selected issue list', async () => {
+    await api.cachedIssues({ connection: 'tc_1', scope: 'unassigned', sort: 'newest', q: 'refund' });
+    expect(http.get).toHaveBeenCalledWith('/api/development/issues/cached', {
+      connection: 'tc_1', scope: 'unassigned', sort: 'newest', q: 'refund',
+    });
+  });
+
   it('reads and applies a status transition for the selected ticket and original status', async () => {
     await api.issueTransitions('tc_2', 'acme/api#7');
     expect(http.get).toHaveBeenCalledWith('/api/development/issue/transitions', {

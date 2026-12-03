@@ -71,6 +71,7 @@ public class TrackerConnections {
   private final OAuthApps apps;
   private final SignInTokens signIns;
   private final TrackerRows rows;
+  private final TrackerIssueCache issueCache;
   private final TrackerConnectionRepository connections;
   private final DevelopmentScopeRepository scopes;
   private final SecretService secrets;
@@ -82,14 +83,15 @@ public class TrackerConnections {
   private final TransactionTemplate writeTx;
 
   TrackerConnections(TrackerRegistry registry, TrackerHttp http, OAuthApps apps, SignInTokens signIns, TrackerRows rows,
-      TrackerConnectionRepository connections, DevelopmentScopeRepository scopes, SecretService secrets,
-      ObjectProvider<SetupChangeRecorder> setupChanges, EventBus events, Clock clock, JsonMapper json,
+      TrackerConnectionRepository connections, DevelopmentScopeRepository scopes, TrackerIssueCache issueCache,
+      SecretService secrets, ObjectProvider<SetupChangeRecorder> setupChanges, EventBus events, Clock clock, JsonMapper json,
       PlatformTransactionManager transactions) {
     this.registry = registry;
     this.http = http;
     this.apps = apps;
     this.signIns = signIns;
     this.rows = rows;
+    this.issueCache = issueCache;
     this.connections = connections;
     this.scopes = scopes;
     this.secrets = secrets;
@@ -129,11 +131,11 @@ public class TrackerConnections {
   public Opened open(String id) {
     TrackerConnectionEntity row = readTx.execute(s -> row(id));
     requireVerified(row);
-    return new Opened(registry.get(row.getKind()), link(row));
+    return new Opened(registry.get(row.getKind()), link(row), row.getVersion());
   }
 
   /** A tracker with the link of one connection. */
-  public record Opened(IssueTracker tracker, Link link) {}
+  public record Opened(IssueTracker tracker, Link link, long version) {}
 
   public Avatar avatar(String connectionId, String id) {
     Link link = open(connectionId).link();
@@ -198,6 +200,7 @@ public class TrackerConnections {
       row.reconfigure(row.getName(), row.getBaseUrl(), row.getDeployment(), row.getLogin(), row.getAccountId(),
           row.getAccountName(), stored);
       rows.saveSigned(row);
+      issueCache.clear(id);
       record("Ticket system " + row.getName() + " issue filter changed", null, null, null);
     });
     changed(id);
@@ -450,6 +453,7 @@ public class TrackerConnections {
             + "connected. To switch accounts, disconnect this connection and connect it again.");
       }
       signIns.store(row.getId(), row.getName(), bundle);
+      issueCache.clear(row.getId());
       record("Ticket system " + row.getName() + " signed in again", null, null, null);
     }));
     http.evict(target.id());

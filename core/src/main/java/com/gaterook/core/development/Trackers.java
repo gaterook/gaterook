@@ -8,6 +8,7 @@ import com.gaterook.core.development.internal.tracker.Problems;
 import com.gaterook.core.development.internal.tracker.RunOptions;
 import com.gaterook.core.development.internal.tracker.TrackerConnections;
 import com.gaterook.core.development.internal.tracker.TrackerException;
+import com.gaterook.core.development.internal.tracker.TrackerIssueCache;
 import com.gaterook.core.development.internal.tracker.TrackerRegistry;
 import com.gaterook.core.development.internal.tracker.TrackerScopes;
 import com.gaterook.core.development.internal.tracker.TrackerSignIns;
@@ -89,17 +90,19 @@ public class Trackers {
   private final TrackerRegistry registry;
   private final TrackerConnections connections;
   private final TrackerScopes scopes;
+  private final TrackerIssueCache issueCache;
   private final TrackerSignIns signIns;
   private final Masker masker;
   /** The folder paths are shown from. */
   private final Path userHome;
 
   public Trackers(TrackerRegistry registry, TrackerConnections connections, TrackerScopes scopes,
-      TrackerSignIns signIns, Masker masker, @Value("${gateway.development.user-home:${user.home}}") String userHome) {
+      TrackerSignIns signIns, TrackerIssueCache issueCache, Masker masker, @Value("${gateway.development.user-home:${user.home}}") String userHome) {
     this.registry = registry;
     this.connections = connections;
     this.scopes = scopes;
     this.signIns = signIns;
+    this.issueCache = issueCache;
     this.masker = masker;
     this.userHome = Path.of(userHome);
   }
@@ -247,7 +250,11 @@ public class Trackers {
   public IssuePage issues(String connectionId, IssueList list, String query, String cursor, IssueSort sort) {
     String text = queryText(query);
     if (connectionId != null && !connectionId.isBlank()) {
-      return call(connectionId, (tracker, link) -> page(tracker, link, list, text, blank(cursor), sort));
+      try {
+        return refreshIssues(connectionId, list, text, blank(cursor), sort);
+      } catch (TrackerException e) {
+        throw Problems.of(e);
+      }
     }
     if (cursor != null && !cursor.isBlank()) {
       throw ProblemException.unprocessable("Choose a connection", "A list of every connection has no next page.",
@@ -255,15 +262,66 @@ public class Trackers {
     }
     List<Issue> all = new ArrayList<>();
     List<String> failed = new ArrayList<>();
-    for (String id : connections.ids()) {
+    for (ConnectionView connection : connections.list()) {
+      if ("changed".equals(connection.state())) {
+        failed.add("A connection changed outside GateRook");
+        continue;
+      }
+      String id = connection.id();
       try {
-        all.addAll(call(id, (tracker, link) -> page(tracker, link, list, text, null, sort)).items());
+        all.addAll(refreshIssues(id, list, text, null, sort).items());
+      } catch (TrackerException e) {
+        if (e.kind() == TrackerException.Kind.UNAVAILABLE || e.kind() == TrackerException.Kind.LIMITED) {
+          try {
+            all.addAll(issueCache.read(connections.get(id), list, text, sort).items());
+          } catch (ProblemException unavailable) {
+            // The connection changed or was removed while its upstream request was pending.
+          }
+        }
+        failed.add(connection.name());
       } catch (ProblemException e) {
-        failed.add(connections.get(id).name());
+        failed.add(connection.name());
       }
     }
     all.sort(sort.byDate());
     return new IssuePage(all, null, failed);
+  }
+
+  private IssuePage refreshIssues(String id, IssueList list, String text, String cursor, IssueSort sort) {
+    TrackerConnections.Opened opened = connections.open(id);
+    var read = issueCache.begin(id, opened.version(), list, text, sort);
+    try {
+      IssuePage fetched = page(opened.tracker(), opened.link(), list, text, cursor, sort);
+      issueCache.save(read, cursor, fetched);
+      return fetched;
+    } catch (TrackerException e) {
+      if (e.kind() == TrackerException.Kind.REJECTED || e.kind() == TrackerException.Kind.NOT_FOUND) {
+        issueCache.refused(read);
+      }
+      throw e;
+    }
+  }
+
+  /** A null sync time distinguishes a list never fetched from a known empty list. */
+  public record CachedIssues(List<Issue> items, Instant syncedAt) {
+    public static final CachedIssues EMPTY = new CachedIssues(List.of(), null);
+  }
+
+  public CachedIssues cachedIssues(String connectionId, IssueList list, String query, IssueSort sort) {
+    String text = queryText(query);
+    if (connectionId != null && !connectionId.isBlank()) {
+      return issueCache.read(connections.get(connectionId), list, text, sort);
+    }
+    List<Issue> all = new ArrayList<>();
+    Instant oldest = null;
+    for (ConnectionView connection : connections.list()) {
+      if (!"connected".equals(connection.state())) continue;
+      CachedIssues saved = issueCache.read(connection, list, text, sort);
+      all.addAll(saved.items());
+      if (saved.syncedAt() != null && (oldest == null || saved.syncedAt().isBefore(oldest))) oldest = saved.syncedAt();
+    }
+    all.sort(sort.byDate());
+    return new CachedIssues(all, oldest);
   }
 
   private static String queryText(String query) {
@@ -319,6 +377,7 @@ public class Trackers {
           .orElseThrow(() -> ProblemException.conflict("Transition unavailable",
               "The ticket system no longer offers this transition. Choose another status."));
       tracker.applyStatus(link, choices.target(), choice);
+      issueCache.statusChanged(connectionId, key, choice);
       return choice;
     });
   }
@@ -421,6 +480,7 @@ public class Trackers {
   public void applyMove(IssueRef ref, String moveId) {
     call(ref.connectionId(), (tracker, link) -> {
       tracker.applyMove(link, ref.key(), moveId);
+      if (!"leave".equals(moveId)) issueCache.statusChanged(ref.connectionId(), ref.key(), null);
       return null;
     });
   }
@@ -596,6 +656,7 @@ public class Trackers {
       for (HandOffMove move : tracker.handOffMoves(link, ref.key())) {
         if (move.status() != null && move.status().equalsIgnoreCase(status)) {
           tracker.applyMove(link, ref.key(), move.id());
+          issueCache.statusChanged(ref.connectionId(), ref.key(), null);
           return new Moved(true, move.status(), null);
         }
       }

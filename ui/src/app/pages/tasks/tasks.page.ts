@@ -163,8 +163,9 @@ export class TasksPage {
   ] as const;
   protected readonly scope = signal<Scope>('mine');
   protected readonly search = SEARCH;
-  /** Mine filters loaded tickets as you type. The other lists search in the trackers. */
+  /** Filter the visible rows as the person types. The other lists also search the tracker's full text. */
   protected readonly query = signal('');
+  private readonly pageSearch = signal('');
   private readonly asked = signal('');
   private typing: ReturnType<typeof setTimeout> | undefined;
   protected readonly chosen = signal('');
@@ -196,6 +197,12 @@ export class TasksPage {
       ...(q ? { q } : {}),
     };
   });
+  /** A changed connection or saved filter must discard the previous list, even in the merged view. */
+  private readonly view = computed(() => {
+    const id = this.connectionId();
+    const connections = this.connections().filter(c => !id || c.id === id);
+    return JSON.stringify([this.scope(), this.sort(), connections.map(c => [c.id, c.version, c.state])]);
+  });
 
   protected readonly page = signal<IssuePage | null>(null);
   protected readonly loading = signal(false);
@@ -217,7 +224,9 @@ export class TasksPage {
   private readonly listItems = computed(() => (this.page()?.items ?? []).filter(i => inTaskList(i, this.scope())));
   protected readonly rows = computed<readonly IssueRow[]>(() => {
     const byId = new Map(this.connections().map((c) => [c.id, c]));
-    const text = this.scope() === 'mine' ? this.query().trim().toLowerCase() : '';
+    const input = this.query().trim().toLowerCase();
+    // A tracker can match text outside the title, including a description absent from list rows.
+    const text = this.scope() === 'mine' || this.pageSearch() !== input ? input : '';
     return this.listItems()
       .filter(
         (i) => !text || i.key.toLowerCase().includes(text) || i.title.toLowerCase().includes(text),
@@ -239,16 +248,16 @@ export class TasksPage {
     if (match) this.chosenSort.set(match.value);
   }
   protected readonly total = computed(() => this.listItems().length);
-  /** The section's counter: only when the whole list is here. */
+  /** Count the tickets in the local preview. A live page with a cursor has no known total. */
   protected readonly counter = computed(() =>
-    this.page() && !this.page()!.next && !this.loading() ? this.total() : null,
+    this.page() && !this.page()!.next ? this.total() : null,
   );
   protected readonly countText = computed(() => {
     if (!this.page()) return '';
     const shown = this.rows().length;
     if (this.scope() === 'mine')
       return this.query().trim() ? `${shown} of ${plural(this.total())}` : plural(this.total());
-    return this.asked() ? `${shown} found` : plural(shown);
+    return this.query().trim() ? `${shown} found` : plural(shown);
   });
   protected readonly filtered = computed(
     () => !!this.query().trim() || !!(this.multi() && this.connectionId()),
@@ -286,10 +295,28 @@ export class TasksPage {
   );
 
   constructor() {
-    this.destroy.onDestroy(() => clearTimeout(this.typing));
+    this.destroy.onDestroy(() => {
+      clearTimeout(this.typing);
+      ++this.reads;
+    });
     void this.store.load();
     void this.store.loadRuns();
-    // The defaults and folders of each connection's projects, once: Start agent says what it starts with.
+    let lastView: string | undefined;
+    effect(() => {
+      const view = this.view();
+      const request = this.request();
+      const connected = this.inUse();
+      untracked(() => {
+        if (lastView !== view) {
+          this.page.set(null);
+          this.syncedAt.set(null);
+          ++this.reads;
+          lastView = view;
+        }
+        if (connected) void this.load(request, true);
+      });
+    });
+    // Queue the ticket list first. Project defaults for the Start agent buttons require tracker calls.
     effect(() => {
       const ids = this.connections().map((c) => c.id);
       untracked(() => {
@@ -299,10 +326,6 @@ export class TasksPage {
             () => undefined,
           );
       });
-    });
-    effect(() => {
-      const request = this.request();
-      if (this.inUse()) untracked(() => void this.load(request, false));
     });
     effect(() => {
       if (this.dialog() !== 'new-issue' || this.store.connections() === null) return;
@@ -321,7 +344,7 @@ export class TasksPage {
   }
 
   protected onCreated(): void {
-    void this.load(this.request(), true);
+    void this.load(this.request());
   }
 
   protected async onStatusChanged(change: Promise<Issue | null>, row: HTMLTableRowElement): Promise<void> {
@@ -329,7 +352,7 @@ export class TasksPage {
     if (!updated || this.destroy.destroyed) return;
     if (!row.isConnected) {
       // The write finished after the user switched lists or collapsed the originating sprint.
-      if (this.inUse()) await this.load(this.request(), true);
+      if (this.inUse()) await this.load(this.request());
       return;
     }
     const doc = row.ownerDocument;
@@ -344,7 +367,7 @@ export class TasksPage {
     // The tracker evaluates resolution, assignment, the saved JQL and any side effects of the transition.
     const reevaluate = (scope === 'mine' || scope === 'unassigned') && inTaskList(updated, scope);
     if (this.loading() || reevaluate) {
-      await this.load(this.request(), true);
+      await this.load(this.request());
     }
     if (hadFocus && this.host.isConnected) {
       afterNextRender(() => {
@@ -401,18 +424,38 @@ export class TasksPage {
     };
   }
 
-  private async load(request: IssueQuery, keep: boolean): Promise<IssuePage | null> {
+  private async readCached(request: IssueQuery, read: number, previous?: IssuePage): Promise<void> {
+    const cached = await this.api.cachedIssues(request).catch(() => null);
+    if (read !== this.reads) return;
+    // A second view may have refreshed this list. Retry a cursor only after the same rows.
+    const sameRows = previous && cached && previous.items.length === cached.items.length &&
+      cached.items.every((issue, i) => issue.key === previous.items[i].key && issue.connectionId === previous.items[i].connectionId);
+    const next = sameRows ? previous.next : null;
+    this.page.set(cached?.syncedAt ? { items: cached.items, next, failed: [] } : null);
+    this.pageSearch.set(request.q?.toLowerCase() ?? '');
+    this.syncedAt.set(cached?.syncedAt ?? null);
+  }
+
+  private async load(request: IssueQuery, preview = false): Promise<IssuePage | null> {
     const read = ++this.reads;
     this.loading.set(true);
+    this.loadingMore.set(false);
     this.error.set(null);
-    if (!keep) this.page.set(null);
+    if (preview) {
+      await this.readCached(request, read);
+      if (read !== this.reads) return null;
+    }
     try {
       const page = await this.api.issues(request);
       if (read !== this.reads) return null;
       this.page.set(page);
-      this.syncedAt.set(new Date(this.time.now()).toISOString());
+      this.pageSearch.set(request.q?.toLowerCase() ?? '');
+      if (!page.failed.length) this.syncedAt.set(new Date(this.time.now()).toISOString());
       return page;
     } catch (e) {
+      if (read !== this.reads) return null;
+      // A rejected credential or removed connection invalidates its snapshot in the core.
+      await this.readCached(request, read);
       if (read === this.reads) this.error.set(problem(e, 'The tickets didn’t load'));
       return null;
     } finally {
@@ -421,13 +464,17 @@ export class TasksPage {
   }
 
   protected setScope(scope: Scope): void {
+    clearTimeout(this.typing);
+    this.asked.set(this.query().trim());
     this.scope.set(scope);
   }
 
   protected onSearch(value: string): void {
     this.query.set(value);
     clearTimeout(this.typing);
-    this.typing = setTimeout(() => this.asked.set(value.trim()), SEARCH_DELAY_MS);
+    if (this.scope() !== 'mine') {
+      this.typing = setTimeout(() => this.asked.set(value.trim()), SEARCH_DELAY_MS);
+    }
   }
 
   protected clearFilters(): void {
@@ -443,16 +490,17 @@ export class TasksPage {
   }
 
   protected async retry(): Promise<void> {
-    await this.load(this.request(), true);
+    await this.load(this.request());
   }
 
   protected async more(): Promise<void> {
     const page = this.page();
-    if (!page?.next || this.loadingMore()) return;
+    if (!page?.next || this.loading() || this.loadingMore()) return;
     const read = this.reads;
+    const request = this.request();
     this.loadingMore.set(true);
     try {
-      const next = await this.api.issues({ ...this.request(), cursor: page.next });
+      const next = await this.api.issues({ ...request, cursor: page.next });
       if (read !== this.reads) return;
       const items = this.page()!.items;
       const seen = new Set(items.map((i) => `${i.connectionId} ${i.key}`));
@@ -465,24 +513,30 @@ export class TasksPage {
         failed: next.failed,
       });
     } catch (e) {
+      if (read !== this.reads) return;
+      await this.readCached(request, read, page);
       if (read === this.reads) {
         const p = problem(e, 'More tickets didn’t load');
-        this.toasts.show({ tone: 'danger', title: p.title, body: p.detail });
+        if (this.page()) this.toasts.show({ tone: 'danger', title: p.title, body: p.detail });
+        else this.error.set(p);
       }
     } finally {
-      this.loadingMore.set(false);
+      if (read === this.reads) this.loadingMore.set(false);
     }
   }
 
   protected async sync(): Promise<void> {
-    if (this.syncing()) return;
+    if (this.syncing() || this.loading()) return;
     this.syncing.set(true);
+    const read = this.reads;
+    const view = this.view();
     const before = new Set(this.listItems().map((i) => `${i.connectionId} ${i.key}`));
     const since = this.syncedAt();
     try {
       await this.store.refreshTrackers();
-      const page = await this.load(this.request(), true);
-      if (!page) return;
+      if (read !== this.reads || view !== this.view()) return;
+      const page = await this.load(this.request());
+      if (!page || page.failed.length) return;
       const items = this.listItems();
       const fresh = items.filter((i) => !before.has(`${i.connectionId} ${i.key}`)).length;
       const news = fresh
