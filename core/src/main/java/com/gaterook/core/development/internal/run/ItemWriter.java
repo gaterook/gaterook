@@ -78,6 +78,12 @@ public final class ItemWriter {
   public synchronized void write(RunItem item) {
     switch (item) {
       case RunItem.AgentText t -> text(t.itemId(), "text", t.delta(), t.done());
+      case RunItem.UserText u -> {
+        Entry e = entry(u.itemId(), "user");
+        putText(e.raw, "text", u.text());
+        e.done = true;
+        changed(e);
+      }
       case RunItem.Thinking t -> text(t.itemId(), "thinking", t.delta(), t.done());
       case RunItem.ToolCall t -> {
         Entry e = entry(t.itemId(), "tool");
@@ -145,6 +151,12 @@ public final class ItemWriter {
   /** The run's latest sequence number, written or not. */
   public synchronized long seq() {
     return seq;
+  }
+
+  /** Whether the run holds an item with this id, written by this start or an earlier one. */
+  public synchronized boolean has(String itemId) {
+    String id = storedId(itemId);
+    return entries.containsKey(id) || repository.existsById(new DevelopmentRunItemEntity.Key(runId, id));
   }
 
   /** The id an item is stored under. */
