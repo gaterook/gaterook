@@ -1100,7 +1100,7 @@ describe('Task: review and hand-off', () => {
   const originRepo = {
     id: 'repo', folderDisplay: 'payments-api', branch: PLAN.branch, baseBranch: 'main',
     repository: PLAN.repository, pullRequestVia: 'cli' as const, pullRequestUrl: null, changed: true,
-    pushDestinations: ['https://github.com/acme/payments-api.git'], targetBranches: { main: 'abc123', 'release/v2': 'def123' },
+    pushDestinations: ['https://github.com/alex/payments-fork.git'], targetBranches: { main: 'abc123', 'release/v2': 'def123' },
   };
 
   it.each(['merge', 'pr'] as const)('sends the chosen %s target to the current agent and returns to Work', async action => {
@@ -1115,7 +1115,11 @@ describe('Task: review and hand-off', () => {
     await click(trigger);
     const menu = el.querySelector<HTMLElement>('#' + trigger.getAttribute('aria-controls'))!;
     expect(menu.hidden).toBe(false);
-    expect(menu.textContent).toContain(originRepo.pushDestinations[0]);
+    const details = text('.gw-menu__note', menu);
+    expect(details).toContain('Select a branch to ask Claude Code to ' + (action === 'pr' ? 'create a PR.' : 'merge and push.'));
+    expect(details).toContain('Push destination ' + originRepo.pushDestinations[0]);
+    if (action === 'pr') expect(details).toContain('PR base repository ' + originRepo.repository);
+    else expect(details).not.toContain('PR base repository');
     expect(menu.textContent).toContain('The diff masks a secret.');
     expect(api['publishWithAgent']).not.toHaveBeenCalled();
     await click(button('release/v2', menu));

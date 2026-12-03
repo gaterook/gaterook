@@ -1,3 +1,4 @@
+import { NgTemplateOutlet } from '@angular/common';
 import { ChangeDetectionStrategy, Component, computed, effect, input, linkedSignal, output, untracked, viewChild } from '@angular/core';
 import { AgentPublicationRequest, HandOffPlan, Run } from '../../core/api/development.api';
 import { GwIcon } from '../../kit/icons';
@@ -8,10 +9,15 @@ export type ReviewBranches = Omit<AgentPublicationRequest, 'agentGeneration'>;
 /** A branch pick submits a reviewed publication request to the task's current agent. */
 @Component({
   selector: 'gw-review-branch-action',
-  imports: [GwIcon, GwMenu, GwMenuTrigger],
+  imports: [GwIcon, GwMenu, GwMenuTrigger, NgTemplateOutlet],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'gw-menu-host' },
   template: `
+    <ng-template #destinations let-repo>
+      <span>Task branch <code class="gw-code">{{ repo.branch }}</code></span>
+      <span>Push destination <code class="gw-code">{{ repo.pushDestinations?.[0] }}</code></span>
+      @if (kind() === 'pr') { <span>PR base repository <code class="gw-code">{{ repo.repository }}</code></span> }
+    </ng-template>
     <button type="button" class="gw-btn gw-btn--sm" [gwMenuTrigger]="menu"
       [attr.aria-busy]="sending() ? 'true' : null"
       [attr.aria-haspopup]="multiple() ? 'dialog' : 'menu'" [attr.aria-disabled]="unavailable() ? 'true' : null"
@@ -34,8 +40,10 @@ export type ReviewBranches = Omit<AgentPublicationRequest, 'agentGeneration'>;
         <div class="gw-popover__body gw-stack gw-stack--sm">
           @for (choice of choices(); track choice.repo.id) {
             <label class="gw-field">
-              <span class="gw-field__label">{{ choice.repo.repository ?? choice.repo.folderDisplay }}</span>
-              <span class="gw-field__hint gw-wrap-anywhere">{{ choice.repo.branch }} · {{ choice.repo.pushDestinations?.[0] }}</span>
+              <span class="gw-field__label">{{ choice.repo.folderDisplay }}</span>
+              <span class="gw-field__hint gw-stack gw-stack--sm gw-wrap-anywhere">
+                <ng-container [ngTemplateOutlet]="destinations" [ngTemplateOutletContext]="{ $implicit: choice.repo }" />
+              </span>
               <select class="gw-select gw-select--sm" (change)="choose(choice.repo.id, $any($event.target).value)">
                 <option value="" [selected]="!selected()[choice.repo.id]">Select target branch</option>
                 @for (branch of choice.branches; track branch) {
@@ -49,7 +57,10 @@ export type ReviewBranches = Omit<AgentPublicationRequest, 'agentGeneration'>;
           </button>
         </div>
       } @else if (choices()[0]; as choice) {
-        <span class="gw-menu__note gw-wrap-anywhere">{{ choice.repo.branch }} · {{ choice.repo.pushDestinations?.[0] }}</span>
+        <div class="gw-menu__note gw-stack gw-stack--sm gw-wrap-anywhere">
+          <span>Select a branch to ask {{ agent() }} to {{ operation() }}.</span>
+          <ng-container [ngTemplateOutlet]="destinations" [ngTemplateOutletContext]="{ $implicit: choice.repo }" />
+        </div>
         @for (branch of choice.branches; track branch) {
           <button type="button" class="gw-menu__item" role="menuitem" [attr.aria-label]="instruction() + ' into ' + branch"
             (click)="sendOne(choice.repo.id, branch)">
@@ -81,7 +92,8 @@ export class GwReviewBranchAction {
 
   protected readonly id = computed(() => 'tk-review-' + this.kind() + '-targets');
   protected readonly label = computed(() => this.kind() === 'merge' ? 'Merge and push changes into' : 'Create PR into');
-  protected readonly instruction = computed(() => `Ask ${this.agent()} to ${this.kind() === 'merge' ? 'merge and push' : 'create a PR'}`);
+  protected readonly operation = computed(() => this.kind() === 'merge' ? 'merge and push' : 'create a PR');
+  protected readonly instruction = computed(() => `Ask ${this.agent()} to ${this.operation()}`);
   protected readonly choices = computed(() => (this.plan()?.repositories ?? []).filter(repo => repo.changed)
     .map(repo => ({ repo, branches: Object.keys(repo.targetBranches ?? {}) })));
   protected readonly multiple = computed(() => this.choices().length > 1);

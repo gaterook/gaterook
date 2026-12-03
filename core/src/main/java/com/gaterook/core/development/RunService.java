@@ -375,6 +375,10 @@ public class RunService {
 
   private record Reviewed(RunRepository repo, Changes.Review changes, RepositoryHandOff previous,
       boolean newTree, String pushTarget, GitRemotes.Remote origin) {
+    String baseRepository() {
+      return origin == null ? null : origin.host() + "/" + origin.owner() + "/" + origin.repo();
+    }
+
     boolean needsPush() {
       return newTree || previous != null && !previous.pushed();
     }
@@ -1884,8 +1888,12 @@ public class RunService {
   }
 
   private static String digest(List<?> identities) {
+    return sha256(JSON.writeValueAsBytes(identities));
+  }
+
+  private static String sha256(byte[] bytes) {
     try {
-      return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(JSON.writeValueAsBytes(identities)));
+      return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
     } catch (NoSuchAlgorithmException e) {
       throw new IllegalStateException(e);
     }
@@ -2008,7 +2016,7 @@ public class RunService {
       String via = prUrl != null ? "open" : origin == null ? null : via(origin, row, repo);
       var targets = via == null ? Worktrees.PullRequestTargets.NONE : alternativePrTargets(t, partial, suggestions);
       plans.add(new RepositoryPlan(repo.id(), display(repo.folder()), repo.branch(), repo.baseBranch(),
-          origin == null ? null : origin.host() + "/" + origin.owner() + "/" + origin.repo(), via, prUrl, t.needsPush(),
+          t.baseRepository(), via, prUrl, t.needsPush(),
           pushDestinations(t), targets.defaultTarget(), targets.suggestedTargets(), publicationBranches(t)));
     }
     int secrets = diff.masked();
@@ -2084,8 +2092,12 @@ public class RunService {
             || ("pr".equals(action) && t.origin() == null)) {
           throw ProblemException.conflict("Target branch unavailable", "Refresh Review and choose a current target for each changed repository.");
         }
-        selected.add(new AgentPublication.Repository(repo.worktree(), repo.branch(), t.changes().baseSha(),
-            t.changes().headSha(), t.changes().treeSha(), target.branch(), target.sha(), pushDestinations(t).getFirst()));
+        // The agent starts inside this worktree, or at its parent in a multi-repository workspace.
+        String relativeTree = checked.size() == 1 ? "." : Path.of(repo.worktree()).getFileName().toString();
+        String destination = mask(pushDestinations(t).getFirst()).text();
+        selected.add(new AgentPublication.Repository(relativeTree, repo.branch(), t.changes().baseSha(),
+            t.changes().headSha(), t.changes().treeSha(), target.branch(), target.sha(), destination,
+            t.baseRepository(), sha256(t.pushTarget().getBytes(StandardCharsets.UTF_8))));
       }
       if (selected.isEmpty() || selected.size() != targets.size()) {
         throw ProblemException.conflict("Branch selection changed", "Choose one target for every changed repository in this review.");

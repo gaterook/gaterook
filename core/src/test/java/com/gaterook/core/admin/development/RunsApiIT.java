@@ -2086,9 +2086,9 @@ class RunsApiIT {
     String route = "/api/development/runs/" + id;
     String publish = route + "/agent-publication";
     Path tree = Path.of(run.get("worktree").asString());
-    awaitRun(id, r -> "ready".equals(r.path("state").asString()), "the reviewable conversation to close");
-    Path bare = origin("https://github.com/acme/shop.git");
     try {
+      awaitRun(id, r -> "ready".equals(r.path("state").asString()), "the reviewable conversation to close");
+      Path bare = origin("https://github.com/acme/shop.git");
       String target = "release/next";
       String baseSha = TestRepos.head(tree);
       TestRepos.git(repo, "push", "origin", baseSha + ":refs/heads/" + target);
@@ -2123,7 +2123,9 @@ class RunsApiIT {
         assertThat(sent.at("/run/id").asString()).isEqualTo(id);
         awaitRun(id, RunsApiIT::idle, "the agent to finish its publication turn");
         String message = said(id).getLast();
-        assertThat(message).contains(target, run.get("branch").asString());
+        assertThat(message).contains(target, run.get("branch").asString(), "Worktree \".\"", "Push URL SHA-256");
+        if ("pr".equals(action)) assertThat(message).contains("PR base repository \"github.com/acme/shop\"");
+        else assertThat(message).doesNotContain("PR base repository");
         assertThat(message.toLowerCase(java.util.Locale.ROOT)).contains("merge".equals(action) ? "merge" : "pull request");
         assertThat(lines(runDir(id).resolve("stdin.jsonl")).stream().filter(f -> "user".equals(f.path("type").asString()))
             .map(f -> f.at("/message/content/0/text").asString())).last().asString().contains(message);
@@ -2146,6 +2148,10 @@ class RunsApiIT {
       assertThat(TestRepos.git(tree, "status", "--porcelain")).contains("?? review.txt");
     } finally {
       noOrigin();
+      // A refused publication can leave this finished conversation waiting for review.
+      if ("ready".equals(run(id).path("state").asString())) {
+        api.expect(200, HttpMethod.POST, route + "/discard", Map.of("confirm", run.get("branch").asString()));
+      }
     }
   }
 
