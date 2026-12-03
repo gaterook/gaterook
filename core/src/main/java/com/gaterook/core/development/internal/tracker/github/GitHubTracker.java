@@ -9,8 +9,9 @@ import com.gaterook.core.development.HandOffMove;
 import com.gaterook.core.development.Issue;
 import com.gaterook.core.development.IssueContext;
 import com.gaterook.core.development.IssuePage;
-import com.gaterook.core.development.IssueSort;
 import com.gaterook.core.development.IssueRef;
+import com.gaterook.core.development.IssueSort;
+import com.gaterook.core.development.IssueTransition;
 import com.gaterook.core.development.RunSettings;
 import com.gaterook.core.development.TrackerScope;
 import com.gaterook.core.development.internal.tracker.IssueTracker;
@@ -256,6 +257,10 @@ public class GitHubTracker implements IssueTracker {
     if (body.has("pull_request")) {
       throw new TrackerException(Kind.NOT_FOUND, "That number is a pull request, not an issue.");
     }
+    String state = body.path("state").asString("");
+    if (!"open".equals(state) && !"closed".equals(state)) {
+      throw new TrackerException(Kind.INVALID, "GitHub did not return the issue's current state.");
+    }
     return row(link, body, true).orElseThrow(() -> new TrackerException(Kind.INVALID,
         "GitHub answered with an issue GateRook can't read."));
   }
@@ -462,6 +467,35 @@ public class GitHubTracker implements IssueTracker {
   }
 
   @Override
+  public StatusChoices statusChoices(Link link, String key) {
+    Issue issue = currentIssue(link, key);
+    IssueTransition choice = "done".equals(issue.statusCategory())
+        ? new IssueTransition("reopen", "Reopen", "Open", "new")
+        : new IssueTransition("close", "Close as completed", "Closed", "done");
+    return new StatusChoices(issue.key(), issue.status(), List.of(choice));
+  }
+
+  @Override
+  public void applyStatus(Link link, String target, IssueTransition transition) {
+    Matcher m = key(target);
+    String path = "/repos/" + m.group(1) + "/" + m.group(2) + "/issues/" + m.group(3);
+    JsonNode updated = http.tree(setIssueState(link, path, transition.id()));
+    String expected = "close".equals(transition.id()) ? "closed" : "open";
+    if (!expected.equals(updated.path("state").asString(""))) {
+      throw new TrackerException(Kind.UNCERTAIN, "GitHub did not confirm the selected state. Refresh the task list.");
+    }
+  }
+
+  private Reply setIssueState(Link link, String path, String id) {
+    ObjectNode body = switch (id) {
+      case "close" -> json.createObjectNode().put("state", "closed").put("state_reason", "completed");
+      case "reopen" -> json.createObjectNode().put("state", "open").put("state_reason", "reopened");
+      default -> throw new TrackerException(Kind.INVALID, "Choose an available issue state.");
+    };
+    return http.require(send(link, "PATCH", uri(link, path), body), "change the issue state");
+  }
+
+  @Override
   public List<HandOffMove> handOffMoves(Link link, String key) {
     key(key);
     List<HandOffMove> moves = new ArrayList<>();
@@ -482,8 +516,7 @@ public class GitHubTracker implements IssueTracker {
       return;
     }
     if ("close".equals(moveId)) {
-      http.require(send(link, "PATCH", uri(link, issue), json.createObjectNode().put("state", "closed")
-          .put("state_reason", "completed")), "close the issue");
+      setIssueState(link, issue, moveId);
       return;
     }
     String label = handOffLabel(link);

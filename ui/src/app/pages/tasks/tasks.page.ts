@@ -46,12 +46,13 @@ import {
   runStatus,
   startChoices,
 } from '../task/task.data';
-import { IssueTone, groupIssues, issueKind, priorityMark, statusTone } from './issues.data';
+import { groupIssues, inTaskList, issueKind, priorityMark } from './issues.data';
 import { GwNewIssue } from './new-issue';
 import { GwIssueAssignee } from './issue-assignee';
+import { GwIssueStatus } from './issue-status';
 import { KIT_KINDS, kitKind, kitKindInfo, listOf, openTrackerPage, problem } from './trackers.data';
 
-/** How long typing waits before All tickets asks the trackers. */
+/** How long a remote search waits for typing to stop. */
 const SEARCH_DELAY_MS = 300;
 
 const SEARCH = {
@@ -61,6 +62,7 @@ const SEARCH = {
     placeholder: 'Search unassigned tickets',
     label: 'Search unassigned tickets by key, title or text',
   },
+  released: { placeholder: 'Search released tickets', label: 'Search released tickets by key, title or text' },
 } as const;
 
 type Scope = IssueQuery['scope'];
@@ -72,7 +74,6 @@ interface IssueRow {
   readonly chip: { readonly icon: string; readonly label: string; readonly host: string } | null;
   /** The ticket's project and type. */
   readonly caption: string;
-  readonly tone: IssueTone;
   readonly priority: NonNullable<ReturnType<typeof priorityMark>>;
   /** "in Jira", "on GitHub". */
   readonly where: string;
@@ -108,16 +109,10 @@ const ACTIONS: Readonly<Record<string, (key: string, agent: string) => { label: 
 
 const plural = (n: number) => `${n} ${n === 1 ? 'ticket' : 'tickets'}`;
 
-/**
- * Tasks (kit tasks.html): the tickets of the connected trackers, Mine (open and assigned to you) or All tickets (a
- * search in the trackers, recently updated first, paged with the core's cursor). Mine is filtered here: the core
- * lists it whole. With more than one connection each issue has its tracker's mark and a Tracker filter chooses one;
- * all of them together come merged, without a cursor. Before any connection: the four kinds and the agents on this
- * computer. Starting agents and the agents at work wait for runs.
- */
+/** Tasks groups current work by sprint and lists released tickets in tracker search order. */
 @Component({
   selector: 'gw-tasks-page',
-  imports: [NgTemplateOutlet, RouterLink, GwIcon, GwMenu, GwMenuTrigger, GwClientMark, GwSearchClearButton, GwNewIssue, GwIssueAssignee],
+  imports: [NgTemplateOutlet, RouterLink, GwIcon, GwMenu, GwMenuTrigger, GwClientMark, GwSearchClearButton, GwNewIssue, GwIssueAssignee, GwIssueStatus],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'gw-page' },
   templateUrl: './tasks.page.html',
@@ -156,6 +151,7 @@ export class TasksPage {
   private readonly host: HTMLElement = inject(ElementRef<HTMLElement>).nativeElement;
   private readonly router = inject(Router);
   private readonly injector = inject(Injector);
+  private readonly destroy = inject(DestroyRef);
 
   /** `?dialog=new-issue` (the palette's New ticket) opens New ticket, `&where=github` on a GitHub connection. */
   readonly dialog = input<string | undefined>();
@@ -187,7 +183,7 @@ export class TasksPage {
   ] as const;
   protected readonly scope = signal<Scope>('mine');
   protected readonly search = SEARCH;
-  /** As typed. Mine filters with it here; All tickets sends it to the trackers once typing stops. */
+  /** Mine filters loaded tickets as you type. The other lists search in the trackers. */
   protected readonly query = signal('');
   private readonly asked = signal('');
   private typing: ReturnType<typeof setTimeout> | undefined;
@@ -238,16 +234,19 @@ export class TasksPage {
     return [...new Set(shown.map((c) => trackerHost(c.baseUrl)))];
   });
 
+  private readonly listItems = computed(() => (this.page()?.items ?? []).filter(i => inTaskList(i, this.scope())));
   protected readonly rows = computed<readonly IssueRow[]>(() => {
     const byId = new Map(this.connections().map((c) => [c.id, c]));
     const text = this.scope() === 'mine' ? this.query().trim().toLowerCase() : '';
-    return (this.page()?.items ?? [])
+    return this.listItems()
       .filter(
         (i) => !text || i.key.toLowerCase().includes(text) || i.title.toLowerCase().includes(text),
       )
       .map((issue) => this.row(issue, byId.get(issue.connectionId)));
   });
-  protected readonly groups = computed(() => groupIssues(this.rows()));
+  protected readonly groups = computed(() => this.scope() === 'released'
+    ? [{ id: 'released', sprint: null, label: 'Released tickets', rows: this.rows() }]
+    : groupIssues(this.rows()));
   protected readonly collapsed = signal<ReadonlySet<string>>(new Set());
   protected toggleGroup(id: string): void {
     const next = new Set(this.collapsed());
@@ -259,7 +258,7 @@ export class TasksPage {
     const match = this.sortOptions().find((option) => option.value === value);
     if (match) this.chosenSort.set(match.value);
   }
-  protected readonly total = computed(() => this.page()?.items.length ?? 0);
+  protected readonly total = computed(() => this.listItems().length);
   /** The section's counter: only when the whole list is here. */
   protected readonly counter = computed(() =>
     this.page() && !this.page()!.next && !this.loading() ? this.total() : null,
@@ -316,7 +315,7 @@ export class TasksPage {
   );
 
   constructor() {
-    inject(DestroyRef).onDestroy(() => clearTimeout(this.typing));
+    this.destroy.onDestroy(() => clearTimeout(this.typing));
     void this.store.load();
     void this.store.loadRuns();
     // The defaults and folders of each connection's projects, once: Start agent says what it starts with.
@@ -352,6 +351,37 @@ export class TasksPage {
 
   protected onCreated(): void {
     void this.load(this.request(), true);
+  }
+
+  protected async onStatusChanged(change: Promise<Issue | null>, row: HTMLTableRowElement): Promise<void> {
+    const updated = await change;
+    if (!updated || this.destroy.destroyed) return;
+    if (!row.isConnected) {
+      // The write finished after the user switched lists or collapsed the originating sprint.
+      if (this.inUse()) await this.load(this.request(), true);
+      return;
+    }
+    const doc = row.ownerDocument;
+    const hadFocus = row.contains(doc.activeElement);
+    this.page.update(page => page && ({
+      ...page,
+      items: page.items.map(issue => issue.connectionId === updated.connectionId && issue.key === updated.key
+        ? { ...issue, status: updated.status, statusCategory: updated.statusCategory }
+        : issue),
+    }));
+    const scope = this.scope();
+    // The tracker evaluates resolution, assignment, the saved JQL and any side effects of the transition.
+    const reevaluate = (scope === 'mine' || scope === 'unassigned') && inTaskList(updated, scope);
+    if (this.loading() || reevaluate) {
+      await this.load(this.request(), true);
+    }
+    if (hadFocus && this.host.isConnected) {
+      afterNextRender(() => {
+        if (!row.isConnected && doc.activeElement === doc.body) {
+          this.host.querySelector<HTMLInputElement>('input[name="tk-scope"]:checked')?.focus();
+        }
+      }, { injector: this.injector });
+    }
   }
 
   private agentName(id: string): string {
@@ -404,7 +434,6 @@ export class TasksPage {
             }
           : null,
       caption: issueKind(issue),
-      tone: statusTone(issue),
       priority: priorityMark(issue.priority ?? '') ?? {
         icon: issue.priority ? 'circle-dashed' : 'minus', tone: 'gw-fg-muted',
       },
@@ -468,10 +497,11 @@ export class TasksPage {
     try {
       const next = await this.api.issues({ ...this.request(), cursor: page.next });
       if (read !== this.reads) return;
-      const seen = new Set(page.items.map((i) => `${i.connectionId} ${i.key}`));
+      const items = this.page()!.items;
+      const seen = new Set(items.map((i) => `${i.connectionId} ${i.key}`));
       this.page.set({
         items: [
-          ...page.items,
+          ...items,
           ...next.items.filter((i) => !seen.has(`${i.connectionId} ${i.key}`)),
         ],
         next: next.next,
@@ -490,13 +520,14 @@ export class TasksPage {
   protected async sync(): Promise<void> {
     if (this.syncing()) return;
     this.syncing.set(true);
-    const before = new Set((this.page()?.items ?? []).map((i) => `${i.connectionId} ${i.key}`));
+    const before = new Set(this.listItems().map((i) => `${i.connectionId} ${i.key}`));
     const since = this.syncedAt();
     try {
       await this.store.refreshTrackers();
       const page = await this.load(this.request(), true);
       if (!page) return;
-      const fresh = page.items.filter((i) => !before.has(`${i.connectionId} ${i.key}`)).length;
+      const items = this.listItems();
+      const fresh = items.filter((i) => !before.has(`${i.connectionId} ${i.key}`)).length;
       const news = fresh
         ? `${fresh} new`
         : since
@@ -505,7 +536,7 @@ export class TasksPage {
       this.toasts.show({
         tone: 'success',
         title: 'Ticket systems synced',
-        body: `${plural(page.items.length)} from ${listOf(this.hosts())}, ${news}.`,
+        body: `${plural(items.length)} from ${listOf(this.hosts())}, ${news}.`,
       });
     } finally {
       this.syncing.set(false);
