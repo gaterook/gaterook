@@ -17,11 +17,22 @@ import { GwIcon } from '../../kit/icons';
 import { ToastService } from '../../kit/toast.service';
 import { problem } from '../tasks/trackers.data';
 import { GwChatMarkdown } from './chat-markdown';
-import { Entry, PermissionOption, decisionLabel, isStep, lines, trackerName, trackerWhere } from './task.data';
+import {
+  Entry,
+  PermissionOption,
+  choiceOf,
+  decisionLabel,
+  folded,
+  isStep,
+  lines,
+  trackerName,
+  trackerWhere,
+} from './task.data';
 
 /**
  * A run's conversation (kit task.html, `gw-timeline`): what the person sent, what the agent said and did, and what it
- * asks, with the answers the person gives right here; last, its calls that wait in Approvals, each with Review there.
+ * asks, with the answers the person gives right here; last, its calls that wait in Approvals, each with Review there,
+ * or a working line while the agent works. Tool calls in a row fold into one line that opens to them.
  * Messages render Markdown from the core's masked text. Commands and permission requests keep their literal text.
  */
 @Component({
@@ -30,6 +41,8 @@ import { Entry, PermissionOption, decisionLabel, isStep, lines, trackerName, tra
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'gw-timeline' },
   templateUrl: './run-timeline.html',
+  // The steps of an opened row stand clear of its summary: the kit's timeline has no nested variant.
+  styles: `:host .gw-timeline { margin-block-start: var(--gw-space-3); }`,
 })
 export class GwRunTimeline {
   private readonly api = inject(DevelopmentApi);
@@ -53,9 +66,20 @@ export class GwRunTimeline {
     () => this.calls().map((c) => c.requestedAt).sort()[0] ?? null,
   );
   protected readonly decisionLabel = decisionLabel;
+  protected readonly choiceOf = choiceOf;
   protected readonly shown = computed(() =>
-    this.messagesOnly() ? this.entries().filter((e) => !isStep(e)) : this.entries(),
+    folded(this.messagesOnly() ? this.entries().filter((e) => !isStep(e)) : this.entries()),
   );
+  /** The agent works and waits for nobody: its turn goes on even when nothing new shows for a while. */
+  protected readonly working = computed(() => {
+    const r = this.run();
+    return (
+      (r.state === 'starting' || r.state === 'working') &&
+      !r.waiting &&
+      !r.approvals &&
+      !this.calls().length
+    );
+  });
   protected readonly tracker = computed(() => trackerName(this.run().trackerKind));
   protected readonly where = computed(() => trackerWhere(this.run().trackerKind));
   /** The first request or question that waits: `#tk-waiting` takes the person there. */

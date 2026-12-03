@@ -565,6 +565,75 @@ export function isStep(e: Entry): boolean {
   );
 }
 
+/** The agent's tool calls: what it read, changed and ran, and the other tools it used. */
+export type ToolEntry = Extract<Entry, { readonly kind: 'read' | 'changed' | 'command' | 'tool' }>;
+
+const isTool = (e: Entry): e is ToolEntry =>
+  e.kind === 'read' || e.kind === 'changed' || e.kind === 'command' || e.kind === 'tool';
+
+/** Tool calls in a row as one line of the conversation, "Read 3 files and ran 2 commands", that opens to them. */
+export interface ToolRun {
+  readonly kind: 'tools';
+  readonly id: string;
+  /** The last call's time. */
+  readonly at: string;
+  readonly title: string;
+  readonly failed: number;
+  readonly steps: readonly ToolEntry[];
+}
+
+const counted = (n: number, verb: string, noun: string): string | null =>
+  n === 0 ? null : n === 1 ? `${verb} a ${noun}` : `${verb} ${n} ${noun}s`;
+
+function toolRun(steps: readonly ToolEntry[]): ToolRun {
+  const files = (kind: 'read' | 'changed') =>
+    new Set(steps.flatMap((s) => (s.kind === kind ? s.files : []))).size;
+  const calls = (kind: 'command' | 'tool') => steps.filter((s) => s.kind === kind).length;
+  const parts = [
+    counted(files('read'), 'read', 'file'),
+    counted(files('changed'), 'changed', 'file'),
+    counted(calls('command'), 'ran', 'command'),
+    counted(calls('tool'), 'used', 'tool'),
+  ].filter((p) => p !== null);
+  const said =
+    parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : (parts[0] ?? 'used a tool');
+  return {
+    kind: 'tools',
+    id: `tools-${steps[0].id}`,
+    at: steps[steps.length - 1].at,
+    title: said[0].toUpperCase() + said.slice(1),
+    failed: steps.filter((s) => (s.kind === 'command' || s.kind === 'tool') && s.status === 'failed')
+      .length,
+    steps,
+  };
+}
+
+/** The conversation as it shows: the agent's tool calls in a row fold into one line that opens to them. */
+export function folded(entries: readonly Entry[]): readonly (Entry | ToolRun)[] {
+  const out: (Entry | ToolRun)[] = [];
+  let calls: ToolEntry[] = [];
+  for (const e of entries) {
+    if (isTool(e)) {
+      calls.push(e);
+      continue;
+    }
+    if (calls.length) out.push(toolRun(calls));
+    calls = [];
+    out.push(e);
+  }
+  if (calls.length) out.push(toolRun(calls));
+  return out;
+}
+
+/**
+ * A suggested answer as it shows. An agent marks its own pick by ending it with "(Recommended)": that becomes a
+ * badge. The answer sent stays the agent's text.
+ */
+export function choiceOf(choice: string): { readonly label: string; readonly recommended: boolean } {
+  const label = choice.replace(/\s*\(recommended\)\s*$/i, '');
+  return label && label !== choice ? { label, recommended: true } : { label: choice, recommended: false };
+}
+
 const ASKS: Readonly<Record<string, string>> = {
   execute: 'run a command',
   edit: 'change files',

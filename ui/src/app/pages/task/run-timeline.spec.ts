@@ -29,7 +29,7 @@ const PERMISSION = item(8, 'permission', {
   template: `<ol
     gwRunTimeline
     [entries]="entries()"
-    [run]="run"
+    [run]="run()"
     agent="Claude Code"
     account="Personal"
     [messagesOnly]="messagesOnly()"
@@ -39,7 +39,7 @@ const PERMISSION = item(8, 'permission', {
 })
 class Host {
   readonly entries = signal<readonly Entry[]>(conversation(ITEMS, 'edit', null));
-  readonly run = run({ waiting: 'question' });
+  readonly run = signal(run({ waiting: 'question' }));
   readonly messagesOnly = signal(false);
   readonly calls = signal<readonly ApprovalItem[]>([]);
   diffs = 0;
@@ -85,33 +85,55 @@ async function render(setup: (h: Host) => void = () => undefined) {
   await settle();
   const el = fixture.nativeElement as HTMLElement;
   const squash = (s: string | null | undefined) => s?.replace(/\s+/g, ' ').trim() ?? '';
-  const titles = () =>
+  /** The rows of the conversation itself; the steps inside a folded row are `steps()`. */
+  const titles = (within = 'ol[gwRunTimeline]') =>
     Array.from(
-      el.querySelectorAll('.gw-timeline__item > .gw-timeline__content > .gw-timeline__title'),
+      el.querySelectorAll(`${within} > .gw-timeline__item > .gw-timeline__content > .gw-timeline__title`),
     ).map((t) => squash(t.textContent));
+  const steps = () => titles('ol[gwRunTimeline] ol.gw-timeline');
   const button = (label: string) =>
     Array.from(el.querySelectorAll<HTMLButtonElement>('button')).find(
       (b) => squash(b.textContent) === label,
     )!;
-  return { fixture, el, settle, titles, button, squash, host: fixture.componentInstance };
+  return { fixture, el, settle, titles, steps, button, squash, host: fixture.componentInstance };
 }
 
 describe('Conversation', () => {
   it('shows what you sent and what the agent said and did, and keeps raw HTML inert', async () => {
-    const { el, titles, host, settle, squash } = await render();
+    const { el, titles, steps, button, host, settle, squash } = await render();
     expect(titles()).toEqual([
       'You started the run',
-      'Read 2 files',
-      'Changed 1 file',
-      'Ran a command in its worktree',
+      'Read 2 files, changed a file and ran a command',
       'Claude Code',
       'Claude Code asks you',
     ]);
     expect(squash(el.querySelector('.gw-timeline__meta')!.textContent)).toBe(
       'Claude Code · Personal, here in GateRook, from PAY-311 in Jira',
     );
+    // Tool calls in a row are one row that opens to them.
+    const fold = button('Read 2 files, changed a file and ran a command');
+    const folded = el.querySelector<HTMLElement>(`#${fold.getAttribute('aria-controls')}`)!;
+    expect(steps()).toEqual(['Read 2 files', 'Changed 1 file', 'Ran a command in its worktree']);
+    expect([fold.getAttribute('aria-expanded'), folded.hidden]).toEqual(['false', true]);
+    fold.click();
+    await settle();
+    expect([fold.getAttribute('aria-expanded'), folded.hidden]).toEqual(['true', false]);
     el.querySelector<HTMLButtonElement>('.gw-timeline__meta .gw-btn--link')!.click();
     expect(host.diffs).toBe(1);
+
+    // One more call joins the open row, which stays open and counts what failed.
+    host.entries.set(
+      conversation(
+        [...ITEMS.slice(0, 5), item(9, 'tool', { kind: 'execute', command: 'npm run lint', status: 'failed' }), ...ITEMS.slice(5)],
+        'edit',
+        null,
+      ),
+    );
+    await settle();
+    expect(titles()[1]).toBe('Read 2 files, changed a file and ran 2 commands');
+    expect(steps()).toHaveLength(4);
+    expect(folded.isConnected && !folded.hidden).toBe(true);
+    expect(squash(folded.parentElement!.querySelector(':scope > .gw-timeline__meta')!.textContent)).toBe('1 failed');
 
     // Markup in a message stays text.
     host.entries.set([
@@ -239,11 +261,53 @@ describe('Conversation', () => {
     expect(waiting.querySelector('button')?.textContent?.trim()).toBe('Post comment');
   });
 
+  it('says the agent works while its turn goes on and it waits for nobody', async () => {
+    const working = (el: HTMLElement) => el.querySelector('.gw-spinner')?.closest('li')?.textContent?.trim() ?? null;
+    const { el, host, settle } = await render((h) => h.run.set(run()));
+    expect(working(el)).toBe('Claude Code is working…');
+    for (const waits of [run({ waiting: 'permission' }), run({ approvals: 1 }), run({ state: 'idle' })]) {
+      host.run.set(waits);
+      await settle();
+      expect(working(el)).toBeNull();
+    }
+    host.run.set(run({ state: 'starting' }));
+    await settle();
+    expect(working(el)).toBe('Claude Code is working…');
+  });
+
   it('answers a question with one of its suggested answers', async () => {
-    const { el, button, settle } = await render();
+    const { el, button, settle, squash, host } = await render();
     const asked = el.querySelector('#tk-waiting')!;
     expect(asked.getAttribute('aria-current')).toBe('step');
-    expect(asked.textContent).toContain('Retry 3 times or 5 times?');
+    // The question stands out: its text, the suggested answers and the hint in one callout.
+    const callout = asked.querySelector('.gw-alert.gw-alert--warning')!;
+    expect(squash(callout.textContent)).toBe('Retry 3 times or 5 times? 3 times 5 times Or write your own answer below.');
+    // The answers stand in a column, a card each.
+    const answers = () =>
+      Array.from(el.querySelectorAll('.gw-alert ul[role="list"] > li.gw-card')).map((a) => squash(a.textContent));
+    expect(answers()).toEqual(['3 times', '5 times']);
+    expect(callout.querySelector('ul')!.getAttribute('aria-label')).toBe('Suggested answers from Claude Code');
+
+    const question = { id: 'q', itemId: 'q', at: '2026-10-22T12:12:00Z', kind: 'question', text: 'Which one?', choices: [] } as const;
+    host.entries.set([{ ...question, state: 'waiting', answer: '' }]);
+    await settle();
+    expect(squash(el.querySelector('.gw-alert')!.textContent)).toBe('Which one? Write your answer below.');
+    // The agent's own pick carries a badge, and the answer that goes back is the agent's text.
+    host.entries.set([{ ...question, choices: ['Now (Recommended)', 'Later'], state: 'waiting', answer: '' }]);
+    await settle();
+    expect(answers()).toEqual(['Now Recommended', 'Later']);
+    expect(el.querySelector('.gw-card .gw-badge')!.textContent).toBe('Recommended');
+    button('Now Recommended').click();
+    await settle();
+    expect(api['answer']).toHaveBeenCalledWith('run_1', 'q', 'Now (Recommended)');
+    host.entries.set([{ ...question, state: 'answered', answer: 'The second' }]);
+    await settle();
+    expect(el.querySelector('.gw-alert')).toBeNull();
+    expect(squash(el.querySelector('.gw-timeline__item')!.textContent)).toBe('Claude Code asked you Which one? Your answer The second 12:12');
+    expect(el.querySelector('blockquote.gw-timeline__comment')!.textContent).toBe('The second');
+
+    host.entries.set(conversation(ITEMS, 'edit', null));
+    await settle();
     button('3 times').click();
     await settle();
     expect(api['answer']).toHaveBeenCalledWith('run_1', 'it_7', '3 times');

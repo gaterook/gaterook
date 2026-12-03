@@ -9,11 +9,13 @@ import {
 import {
   byUrgency,
   checksOf,
+  choiceOf,
   conversation,
   decisionLabel,
   diffLines,
   effortLabel,
   filesOf,
+  folded,
   handOffText,
   modelLine,
   needsYou,
@@ -273,6 +275,45 @@ describe('the conversation', () => {
     expect(checksOf(entries)).toEqual([
       { command: 'npm test', status: 'completed', at: '2026-10-22T12:06:00Z' },
     ]);
+  });
+
+  it('folds tool calls in a row into one row that says what they were', () => {
+    const rows = folded(
+      conversation(
+        [
+          item(1, 'user', { text: 'Work on PAY-311' }),
+          item(2, 'tool', { kind: 'other', title: 'ToolSearch' }),
+          item(3, 'tool', { kind: 'read', paths: ['a.ts', 'b.ts'] }),
+          item(4, 'tool', { kind: 'execute', command: 'npm test', status: 'failed' }),
+          item(5, 'tool', { kind: 'read', paths: ['b.ts', 'c.ts'] }),
+          item(6, 'tool', { kind: 'other', title: 'WebFetch', status: 'failed' }),
+          item(7, 'text', { text: 'Found it.' }),
+          item(8, 'tool', { kind: 'edit', paths: ['a.ts'] }),
+          item(9, 'permission', { kind: 'execute', state: 'denied', by: 'mode' }),
+          item(10, 'tool', { kind: 'execute', command: 'npm test', status: 'completed' }),
+        ],
+        'edit',
+        null,
+      ),
+    );
+    expect(rows.map((r) => r.kind)).toEqual(['start', 'tools', 'agent', 'tools', 'permission', 'tools']);
+    expect(rows[1]).toMatchObject({
+      id: 'tools-it_2',
+      at: '2026-10-22T12:06:00Z',
+      title: 'Read 3 files, ran a command and used 2 tools',
+      failed: 2,
+    });
+    expect(rows[1].kind === 'tools' && rows[1].steps.map((s) => s.kind)).toEqual(['tool', 'read', 'command', 'read', 'tool']);
+    expect(rows[3]).toMatchObject({ id: 'tools-it_8', title: 'Changed a file', failed: 0 });
+    expect(rows[5]).toMatchObject({ title: 'Ran a command' });
+    expect(folded([])).toEqual([]);
+  });
+
+  it('shows the answer an agent recommends with a mark, and other answers as they are', () => {
+    expect(choiceOf('A to D (Recommended)')).toEqual({ label: 'A to D', recommended: true });
+    expect(choiceOf('Use it (recommended) ')).toEqual({ label: 'Use it', recommended: true });
+    expect(choiceOf('Not (Recommended) here')).toEqual({ label: 'Not (Recommended) here', recommended: false });
+    expect(choiceOf('(Recommended)')).toEqual({ label: '(Recommended)', recommended: false });
   });
 
   it('takes a request’s options and a question’s choices as text, and drops malformed ones', () => {

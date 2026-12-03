@@ -305,9 +305,14 @@ describe('Task: the agent at work', () => {
     const { el, emit, settle, squash, click } = await open();
     const titles = () =>
       Array.from(
-        el.querySelectorAll('ol.gw-timeline > li > .gw-timeline__content > .gw-timeline__title'),
+        el.querySelectorAll('ol[gwRunTimeline] > li > .gw-timeline__content > .gw-timeline__title'),
       ).map((t) => squash(t.textContent));
-    expect(titles()).toHaveLength(6);
+    expect(titles()).toEqual([
+      'You started the run',
+      'Read 2 files, changed a file and ran a command',
+      'Claude Code',
+      'Claude Code asks you',
+    ]);
     api['runItems'].mockResolvedValueOnce({
       runId: 'run_1',
       items: [
@@ -329,6 +334,47 @@ describe('Task: the agent at work', () => {
 
     await click(el.querySelector('input[name="tk-show"][value="messages"]'));
     expect(titles()).toEqual(['You started the run', 'Claude Code', 'Claude Code asked you']);
+  });
+
+  it('opens a working run at its newest entry and follows it, unless you scrolled up to read', async () => {
+    api['runs'].mockResolvedValue([run()]);
+    api['answer'].mockResolvedValue(run());
+    const { harness, el, emit, settle } = await open();
+    // The page scrolls inside the shell's main; the conversation's column ends `below` its edge.
+    const main = document.createElement('main');
+    document.body.appendChild(main);
+    main.appendChild(harness.fixture.nativeElement);
+    let below = 300;
+    main.getBoundingClientRect = () => ({ bottom: 600 }) as DOMRect;
+    el.querySelector<HTMLElement>('.gw-split__detail')!.getBoundingClientRect = () =>
+      ({ bottom: 600 + below }) as DOMRect;
+    let seq = 9;
+    const arrives = async () => {
+      seq++;
+      api['runItems'].mockResolvedValueOnce({ runId: 'run_1', items: [item(seq, 'text', { text: 'More.' })], seq, more: false });
+      emit('development.run', { runId: 'run_1', state: 'working', waiting: null, seq });
+      await settle();
+    };
+
+    // By default: the first entries take the page to the conversation's end.
+    await arrives();
+    expect(main.scrollTop).toBe(300);
+    // Near the end the page follows; a person who scrolled up to read stays there.
+    below = 40;
+    await arrives();
+    expect(main.scrollTop).toBe(340);
+    below = 500;
+    await arrives();
+    expect(main.scrollTop).toBe(340);
+    // Their own answer shows at the end again.
+    const box = el.querySelector<HTMLTextAreaElement>('#tk-reply-text')!;
+    box.value = '5 times';
+    box.dispatchEvent(new Event('input'));
+    await settle();
+    box.closest('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    await settle();
+    expect(api['answer']).toHaveBeenCalledWith('run_1', 'it_7', '5 times');
+    expect(main.scrollTop).toBe(840);
   });
 
   it('reads the conversation of a run opened while it still read another one’s', async () => {
