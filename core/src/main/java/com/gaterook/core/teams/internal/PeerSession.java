@@ -37,6 +37,8 @@ import tools.jackson.databind.node.ObjectNode;
 public final class PeerSession implements AutoCloseable {
 
   private static final Logger log = LoggerFactory.getLogger(PeerSession.class);
+  static final Duration HEARTBEAT_INTERVAL = Duration.ofSeconds(30);
+  static final Duration PONG_TIMEOUT = Duration.ofSeconds(8);
   /** Largest answer an initiator accepts: a call's result, or a catalog. */
   static final int MAX_ANSWER = 8 * 1024 * 1024;
   /** Largest request a responder accepts: a call's arguments (1 MiB) and its envelope. */
@@ -89,6 +91,10 @@ public final class PeerSession implements AutoCloseable {
   private final Map<Long, CompletableFuture<JsonNode>> pending = new ConcurrentHashMap<>();
   private final AtomicLong ids = new AtomicLong();
   private final CompletableFuture<Void> opened = new CompletableFuture<>();
+  /** One unnumbered GSP ping at a time. A sent ping keeps its slot until its pong arrives, even after timeout. */
+  private CompletableFuture<Boolean> pong;
+  private boolean pingSent;
+  private boolean pongAfterRekey;
   private final Semaphore working = new Semaphore(CONCURRENT_REQUESTS);
   /** Messages written while a rekey waited: sealed under the new keys once it is acknowledged. Under the lock. */
   private record Held(byte[] bytes, long requestId, long deadline) {}
@@ -223,6 +229,49 @@ public final class PeerSession implements AutoCloseable {
       Thread.currentThread().interrupt();
       throw new IllegalStateException("Interrupted");
     }
+  }
+
+  /** Checks either end of an open channel with an authenticated GSP ping. Concurrent callers share its reply. */
+  public boolean ping(Duration timeout) {
+    long deadline = System.nanoTime() + timeout.toNanos();
+    CompletableFuture<Boolean> reply;
+    synchronized (this) {
+      if (state != State.OPEN || Thread.currentThread().isInterrupted() || deadline - System.nanoTime() <= 0) {
+        return false;
+      }
+      if (pong == null) {
+        pong = new CompletableFuture<>();
+        if (!session.rekeyPending()) {
+          try {
+            sendPing();
+          } catch (RuntimeException e) {
+            // The frame might have left before the link failed.
+            pong.complete(false);
+          }
+        }
+      }
+      reply = pong;
+    }
+    try {
+      return reply.get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+    } catch (TimeoutException | ExecutionException e) {
+      // An empty pong carries no probe id: drain a late reply before sending another ping.
+    }
+    synchronized (this) {
+      if (pong == reply) {
+        reply.complete(false);
+        if (!pingSent) pong = null;
+      }
+    }
+    return false;
+  }
+
+  /** Under the session lock, after any rekey. */
+  private void sendPing() {
+    pingSent = true;
+    link.send(session.seal(GspSession.PING, new byte[0]));
   }
 
   /**
@@ -395,9 +444,20 @@ public final class PeerSession implements AutoCloseable {
   /** Handles one opened frame under the lock; returns why the session must end, or {@code null}. */
   private String frame(GspSession.Frame frame, List<JsonNode> messages) {
     switch (frame.type()) {
-      case GspSession.READY, GspSession.PONG -> { }
+      case GspSession.READY -> { }
+      case GspSession.PONG -> {
+        if (frame.payload().length != 0) return "The peer sent an invalid pong";
+        if (pingSent) {
+          pong.complete(true);
+          pong = null;
+          pingSent = false;
+        }
+      }
       case GspSession.PING -> {
-        if (!session.rekeyPending()) {
+        if (frame.payload().length != 0) return "The peer sent an invalid ping";
+        if (session.rekeyPending()) {
+          pongAfterRekey = true;
+        } else {
           link.send(session.seal(GspSession.PONG, new byte[0]));
         }
       }
@@ -407,6 +467,11 @@ public final class PeerSession implements AutoCloseable {
       case GspSession.REKEY -> link.send(session.acceptRekey(frame.payload(), random));
       case GspSession.REKEY_ACK -> {
         session.finishRekey(frame.payload());
+        if (pongAfterRekey) {
+          link.send(session.seal(GspSession.PONG, new byte[0]));
+          pongAfterRekey = false;
+        }
+        if (pong != null && !pingSent) sendPing();
         while (!held.isEmpty()) {
           Held next = held.remove();
           var waiting = pending.get(next.requestId());
@@ -506,6 +571,7 @@ public final class PeerSession implements AutoCloseable {
       }
       state = State.CLOSED;
       closedReason = reason;
+      if (pong != null) pong.complete(false);
       for (Held item : held) {
         var waiting = pending.get(item.requestId());
         if (waiting != null) waiting.completeExceptionally(new UnsentDeadline());

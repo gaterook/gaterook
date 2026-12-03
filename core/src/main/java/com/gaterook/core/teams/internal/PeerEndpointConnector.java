@@ -217,7 +217,7 @@ final class PeerEndpointConnector implements Connector, PeerEndpoints.SessionSet
   @Override
   public HealthResult health(ConnectionConfig cfg, SecretResolver secrets, ExecContext ctx) {
     return sessions.connected(grantId) ? HealthResult.healthy(0)
-        : new HealthResult(HealthResult.State.HEALTHY, 0, "Connects to " + host + "'s GateRook on the next call");
+        : new HealthResult(HealthResult.State.HEALTHY, 0, "Waiting to connect to " + host + "'s GateRook");
   }
 
   @Override

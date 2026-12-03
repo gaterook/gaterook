@@ -1819,6 +1819,7 @@ describe('what a teammate shares with the person', () => {
     // Added: where its tools are, who decides, and how to give it up.
     const added = el.querySelector('#received article') as HTMLElement;
     expect(added.textContent).toContain('Not connected');
+    expect(added.textContent).toContain('GateRook retries the connection automatically while this share is active.');
     expect(added.querySelector('a[href="/endpoints/dev"]')).not.toBeNull();
     expect(added.textContent).toContain('Calls that need approval wait for priya@acme.example.');
     expect(button(added, 'Add to another endpoint')).toBeTruthy();
@@ -1828,7 +1829,7 @@ describe('what a teammate shares with the person', () => {
     world.received = [receivedShare({ state: 'added', connection: 'priya-stage-analytics', endpoints: ['dev'], connected: true, approvals: 'recipient' })];
     const el = await render();
     const card = el.querySelector('#received article') as HTMLElement;
-    expect(card.textContent).toContain('Connected now');
+    expect(card.textContent).toContain('Connected now. GateRook checks this connection regularly.');
     expect(card.textContent).toContain('Calls that change data wait for your approval here');
     button(card, 'Add to another endpoint').click();
     await settle();

@@ -2,6 +2,7 @@ package com.gaterook.core.teams.internal;
 
 import static com.gaterook.core.connectors.PeerEndpoints.SESSION_SETUP_TIMEOUT;
 
+import com.gaterook.core.teams.internal.PeerCarrier.PathPreference;
 import com.gaterook.core.teams.internal.persistence.TeamGrantEntity;
 import com.gaterook.teams.protocol.Gsp;
 import com.gaterook.teams.protocol.ProtocolException;
@@ -16,10 +17,12 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.DisposableBean;
@@ -30,12 +33,12 @@ import tools.jackson.databind.node.ObjectNode;
 
 /**
  * The peer sessions this home opens to the hosts of the grants it received (docs/teams.md §7, §10): one per grant,
- * opened by the first call that needs it, kept while it is used. The device at the other end must prove the key this
+ * maintained while its grant is usable. The device at the other end must prove the key this
  * home pinned when its person accepted the share. Every session starts by fetching the host's signed catalog, so a
  * call is never sent under terms the host has since changed, and it is fetched again while the session lives.
  *
  * <p>A session whose path runs through the TURN relay lasts only as long as the relay's short-lived credentials. It
- * is replaced before they run out: the next call opens a new session first, and the old one ends when its last
+ * is replaced before they run out. The old session ends when its last
  * request is answered. A path that needs no relay is kept.
  *
  * <p>An answer that says the grant ended comes over the authenticated session, from the host's own device: it ends
@@ -60,8 +63,7 @@ public class RemoteSessions implements DisposableBean {
   static final Duration LIFETIME = Duration.ofHours(8);
   /** A catalog older than this is fetched again before the next call of a live session. */
   static final Duration CATALOG_AGE = Duration.ofMinutes(10);
-  private static final Duration SWEEP = Duration.ofSeconds(30);
-  /** After a replacement that didn't come up, how long until the next call tries again. */
+  /** How long to wait before retrying a replacement while the old session still works. */
   private static final Duration RENEW_RETRY = Duration.ofSeconds(30);
   /** The longest a replaced session is kept for the requests still waiting on it. */
   private static final Duration RETIRING_LIMIT = Duration.ofMinutes(10);
@@ -78,6 +80,14 @@ public class RemoteSessions implements DisposableBean {
     final List<Retiring> retiring = new CopyOnWriteArrayList<>();
     /** The last opening that failed, and when ({@link System#nanoTime}); cleared by one that succeeds. */
     volatile Failed failed;
+    // Read under the opening lock. The selected ICE pair may migrate before the channel closes.
+    Supplier<PathPreference> nextPath = () -> PathPreference.AUTO;
+    volatile Thread keeper;
+    final Semaphore wake = new Semaphore(0);
+
+    synchronized void wakeKeeper() {
+      if (keeper != null && wake.availablePermits() == 0) wake.release();
+    }
   }
 
   /** An opening that failed: why, when, and the deadline of the call it was opened for ({@link System#nanoTime}). */
@@ -85,9 +95,6 @@ public class RemoteSessions implements DisposableBean {
 
   /** A replaced session that still has requests to answer, and the moment its path stops anyway. */
   private record Retiring(PeerSession session, Instant until) {}
-
-  /** A session that was opened, and when its path stops carrying anything ({@code null}: no relay on it). */
-  private record Carried(PeerSession session, Instant renewBy) {}
 
   /** A session to use; {@code changed}: it was opened just now and brought another catalog than this home held. */
   private record Opened(PeerSession session, boolean fresh, boolean changed) {}
@@ -100,6 +107,9 @@ public class RemoteSessions implements DisposableBean {
   private final Clock clock;
   private final SecureRandom random = new SecureRandom();
   private final Map<String, Entry> byGrant = new ConcurrentHashMap<>();
+  /** Limit simultaneous background rendezvous without delaying heartbeats on healthy channels. */
+  private final Semaphore backgroundOpenings = new Semaphore(4, true);
+  private volatile boolean stopped;
   /** One background reader per grant. A notice arriving while it reads is considered on the following pass. */
   private static final class CatalogRefresh {
     long version;
@@ -152,6 +162,70 @@ public class RemoteSessions implements DisposableBean {
     return s != null && s.open();
   }
 
+  /** Called on grant approval, startup and transport availability, even with no UI or tool caller. */
+  synchronized void maintain(TeamGrantEntity grant, boolean checkNow) {
+    if (stopped) return;
+    String id = grant.id();
+    Entry e = byGrant.computeIfAbsent(id, ignored -> new Entry());
+    if (e.keeper == null) {
+      startSweeper();
+      e.keeper = Thread.ofVirtual().name("peer-keepalive").unstarted(() -> keepAlive(id, e));
+      e.keeper.start();
+    } else if (checkNow || e.session.get() == null) {
+      e.wakeKeeper();
+    }
+  }
+
+  private void keepAlive(String id, Entry e) {
+    int retrySeconds = 1;
+    try {
+      while (!stopped && byGrant.get(id) == e && !Thread.currentThread().isInterrupted()) {
+        e.wake.drainPermits();
+        boolean healthy = false;
+        try {
+          var grant = grants.usable(id);
+          if (grant.isEmpty()) {
+            close(id, e, "This share can't be used any more");
+            return;
+          }
+          PeerSession s = e.session.get();
+          PeerCarrier c = carrier;
+          if ((s == null || !s.open() || due(e)) && c != null && c.ready()) {
+            backgroundOpenings.acquire();
+            try {
+              if (stopped || byGrant.get(id) != e) return;
+              s = session(usable(id), System.nanoTime() + SESSION_SETUP_TIMEOUT.toNanos(), true, e).session();
+            } finally {
+              backgroundOpenings.release();
+            }
+          }
+          if (s != null && s.open()) {
+            healthy = s.ping(PeerSession.PONG_TIMEOUT);
+            if (!healthy && !Thread.currentThread().isInterrupted() && e.session.get() == s) {
+              s.close("The peer did not acknowledge the heartbeat");
+            }
+          }
+        } catch (RuntimeException failure) {
+          log.debug("Peer connection maintenance failed ({})", failure.getClass().getSimpleName());
+        }
+        if (healthy) {
+          retrySeconds = 1;
+          e.wake.acquire(); // The periodic sweep or a channel-close notification.
+        } else {
+          e.wake.tryAcquire(retrySeconds, TimeUnit.SECONDS);
+          retrySeconds = Math.min(retrySeconds * 2, 30);
+        }
+      }
+    } catch (InterruptedException ex) {
+      Thread.currentThread().interrupt();
+    }
+  }
+
+  /** Probe the existing channels and retry the disconnected grants as soon as the computer wakes. */
+  void checkChannels() {
+    byGrant.values().forEach(Entry::wakeKeeper);
+  }
+
   /** Opens and authenticates the session and fetches its signed catalog before the tool execution timer starts. */
   void connectForCall(String grantId, Duration timeout) {
     Duration budget = timeout.compareTo(SESSION_SETUP_TIMEOUT) < 0 ? timeout : SESSION_SETUP_TIMEOUT;
@@ -200,7 +274,7 @@ public class RemoteSessions implements DisposableBean {
         }
         throw new PeerUnavailable("host-offline", who(grant) + "'s GateRook can't be reached right now.");
       } catch (IllegalStateException e) {
-        // A session that is still open is kept: it carries the next call, and the sweeper ends it when idle.
+        // A timeout on one request does not establish that the channel failed.
         if (!s.open()) {
           forget(grantId, s);
         }
@@ -228,10 +302,14 @@ public class RemoteSessions implements DisposableBean {
   /** Closes the session of a grant, if one is open. */
   public void close(String grantId, String reason) {
     catalogRefreshes.remove(grantId);
-    Entry e = byGrant.remove(grantId);
-    if (e == null) {
-      return;
-    }
+    Entry e = byGrant.get(grantId);
+    if (e != null) close(grantId, e, reason);
+  }
+
+  private void close(String grantId, Entry e, String reason) {
+    if (!byGrant.remove(grantId, e)) return;
+    Thread keeper = e.keeper;
+    if (keeper != null && keeper != Thread.currentThread()) keeper.interrupt();
     PeerSession s = e.session.get();
     if (s != null) {
       s.close(reason);
@@ -258,12 +336,15 @@ public class RemoteSessions implements DisposableBean {
   }
 
   /**
-   * The next call to each host opens a new session, whose start the host checks again (after this person confirmed
-   * who they are, for one); the sessions open now end once nothing waits on them.
+   * Reopen each session so that the host checks the recipient again after reconfirmation.
+   * The existing sessions can finish their outstanding requests.
    */
   void renewAll() {
     Instant now = clock.instant();
-    byGrant.values().forEach(e -> e.renewAt = now);
+    byGrant.values().forEach(e -> {
+      e.renewAt = now;
+      e.wakeKeeper();
+    });
   }
 
   // ── Internals ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -288,6 +369,10 @@ public class RemoteSessions implements DisposableBean {
   /** The open session of {@code grant}, opened now when there is none; one caller opens, the others wait for it. */
   private Opened session(TeamGrantEntity grant, long callBy, boolean separateSetup) {
     Entry e = byGrant.computeIfAbsent(grant.id(), k -> new Entry());
+    return session(grant, callBy, separateSetup, e);
+  }
+
+  private Opened session(TeamGrantEntity grant, long callBy, boolean separateSetup, Entry e) {
     long now = System.nanoTime();
     Duration timeout = remaining(callBy);
     PeerSession open = e.session.get();
@@ -316,6 +401,7 @@ public class RemoteSessions implements DisposableBean {
           + "closed.");
     }
     try {
+      if (stopped || byGrant.get(grant.id()) != e) throw shareClosed();
       open = e.session.get();
       // An open session that is due is replaced: its path runs through the relay, whose credentials run out.
       PeerSession old = open != null && open.open() ? open : null;
@@ -329,11 +415,18 @@ public class RemoteSessions implements DisposableBean {
         failedTogether(e, callBy);
       }
       Instant started = clock.instant();
-      Carried carried;
+      PeerSession s;
+      Instant renewBy;
+      PathPreference preference = old == null ? e.nextPath.get() : PathPreference.AUTO;
+      Supplier<PathPreference> selectedPath = () -> preference;
       try {
-        carried = open(grant, openBy);
+        var channel = openChannel(grant, openBy, preference);
+        selectedPath = channel.selectedPath();
+        renewBy = channel.renewBy();
+        s = authenticate(grant, openBy, channel);
       } catch (PeerUnavailable ex) {
         if (Thread.currentThread().isInterrupted()) throw ex;
+        if (old == null && "host-offline".equals(ex.code())) e.nextPath = retryAfter(selectedPath, preference);
         if (canKeep(old, e, grant, separateSetup)) {
           // No replacement right now: the old path carries on while it can, and a later call tries again.
           e.renewAt = clock.instant().plus(RENEW_RETRY);
@@ -344,7 +437,7 @@ public class RemoteSessions implements DisposableBean {
         if ("host-offline".equals(ex.code())) offlineListeners.forEach(listener -> listener.accept(grant));
         throw ex;
       }
-      PeerSession s = carried.session();
+      var nextPath = retryAfter(selectedPath, preference);
       boolean changed;
       try {
         if (byGrant.get(grant.id()) != e) throw shareClosed();
@@ -357,14 +450,18 @@ public class RemoteSessions implements DisposableBean {
           if (current == e) {
             remaining(setUpBy);
             e.failed = null;
-            e.renewAt = carried.renewBy() == null ? null : renewAt(started, carried.renewBy());
+            e.renewAt = renewBy == null ? null : renewAt(started, renewBy);
+            e.nextPath = nextPath;
             e.session.set(s);
-            if (old != null) retire(e, old, carried.renewBy());
+            if (old != null) retire(e, old, renewBy);
           }
           return current;
         });
         if (registered != e) throw shareClosed();
       } catch (RuntimeException ex) {
+        if (old == null && ex instanceof PeerUnavailable u && "host-offline".equals(u.code())) {
+          e.nextPath = nextPath;
+        }
         s.close("The session couldn't be prepared");
         if (!Thread.currentThread().isInterrupted() && !(ex instanceof PeerUnavailable u && u.code().equals("grant-ended"))
             && canKeep(old, e, grant, separateSetup)) {
@@ -373,7 +470,7 @@ public class RemoteSessions implements DisposableBean {
         }
         throw ex;
       }
-      s.onClosed(() -> e.session.compareAndSet(s, null));
+      s.onClosed(() -> forget(grant.id(), s));
       startSweeper();
       return new Opened(s, true, changed);
     } finally {
@@ -413,13 +510,24 @@ public class RemoteSessions implements DisposableBean {
     e.retiring.add(new Retiring(old, newPathEnds == null ? clock.instant().plus(RETIRING_LIMIT) : newPathEnds));
   }
 
-  private Carried open(TeamGrantEntity grant, long deadline) {
+  private static Supplier<PathPreference> retryAfter(Supplier<PathPreference> selectedPath, PathPreference attempted) {
+    return () -> {
+      PathPreference last = selectedPath.get();
+      if (last == PathPreference.AUTO) last = attempted;
+      return last == PathPreference.RELAY ? PathPreference.DIRECT : PathPreference.RELAY;
+    };
+  }
+
+  private PeerCarrier.Channel openChannel(TeamGrantEntity grant, long deadline, PathPreference preference) {
     PeerCarrier c = carrier;
     if (c == null) {
       throw new PeerUnavailable("no-transport", "Reaching " + who(grant) + "'s GateRook takes the GateRook desktop "
           + "app on this computer.");
     }
-    PeerCarrier.Channel channel = c.open(grant, remaining(deadline));
+    return c.open(grant, remaining(deadline), preference);
+  }
+
+  private PeerSession authenticate(TeamGrantEntity grant, long deadline, PeerCarrier.Channel channel) {
     PeerSession s;
     try {
       remaining(deadline);
@@ -465,7 +573,7 @@ public class RemoteSessions implements DisposableBean {
       throw new PeerUnavailable("org-unverified", "This computer and " + who(grant) + "'s hold different histories "
           + "of the organization, so nothing of it is used. Open Teamwork › Overview to see what is wrong.");
     }
-    return new Carried(s, channel.renewBy());
+    return s;
   }
 
   /** Asks the host for its catalog over {@code s} and takes it when it verifies. */
@@ -573,7 +681,7 @@ public class RemoteSessions implements DisposableBean {
     queueCatalog(grant, 0, true);
   }
 
-  /** Retry a missed or failed check on the next maintenance pass, without keeping an idle peer session open. */
+  /** Retry a missed or failed catalog check on the next maintenance pass. */
   void retryCatalog(TeamGrantEntity grant) {
     if (catalogRefreshes.containsKey(grant.id())) {
       queueCatalog(grant, 0, false);
@@ -640,7 +748,7 @@ public class RemoteSessions implements DisposableBean {
 
   private void forget(String grantId, PeerSession s) {
     Entry e = byGrant.get(grantId);
-    if (e != null) e.session.compareAndSet(s, null);
+    if (e != null && e.session.compareAndSet(s, null)) e.wakeKeeper();
   }
 
   /**
@@ -683,7 +791,7 @@ public class RemoteSessions implements DisposableBean {
   }
 
   private synchronized void startSweeper() {
-    if (sweeper == null) {
+    if (sweeper == null && !stopped) {
       sweeper = Executors.newSingleThreadScheduledExecutor(Thread.ofVirtual().name("remote-sessions").factory());
       sweeper.scheduleWithFixedDelay(() -> {
         try {
@@ -691,7 +799,7 @@ public class RemoteSessions implements DisposableBean {
         } catch (RuntimeException e) {
           log.warn("Sessions to hosts weren't swept: {}", e.toString());
         }
-      }, SWEEP.toMillis(), SWEEP.toMillis(), TimeUnit.MILLISECONDS);
+      }, PeerSession.HEARTBEAT_INTERVAL.toSeconds(), PeerSession.HEARTBEAT_INTERVAL.toSeconds(), TimeUnit.SECONDS);
     }
   }
 
@@ -699,6 +807,7 @@ public class RemoteSessions implements DisposableBean {
   void sweep() {
     Instant now = clock.instant();
     byGrant.forEach((grantId, e) -> {
+      e.wakeKeeper();
       for (Retiring r : e.retiring) {
         if (r.session().closed()) {
           e.retiring.remove(r);
@@ -716,15 +825,16 @@ public class RemoteSessions implements DisposableBean {
       } else if (grants.usable(grantId).isEmpty()) {
         s.close("This share can't be used right now");
       } else if (s.idle().compareTo(IDLE) > 0) {
-        s.close("Closed after " + IDLE.toMinutes() + " minutes without a call");
+        s.close("Closed after " + IDLE.toMinutes() + " minutes without a message");
       } else if (s.age().compareTo(LIFETIME) > 0) {
-        s.close("Closed after " + LIFETIME.toHours() + " hours; the next call opens a new session");
+        s.close("Closed after " + LIFETIME.toHours() + " hours");
       }
     });
   }
 
   @Override
   public synchronized void destroy() {
+    stopped = true;
     if (sweeper != null) {
       sweeper.shutdownNow();
       sweeper = null;
