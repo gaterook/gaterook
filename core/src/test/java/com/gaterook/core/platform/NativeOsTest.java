@@ -1,11 +1,15 @@
 package com.gaterook.core.platform;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.gaterook.core.testing.TestFileLinks;
 import com.gaterook.testfixtures.WindowsKernel;
+import java.io.IOException;
 import java.lang.foreign.MemorySegment;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
@@ -67,6 +71,23 @@ class NativeOsTest {
     WindowsKernel.require("mandatory integrity labels");
     assertThat(NativeOs.closeToLowIntegrity(dir)).isNull();
     assertThat(NativeOs.closeToLowIntegrity(dir)).isNull();
+  }
+
+  @Test
+  @EnabledOnOs(OS.WINDOWS)
+  void aDocumentReachedThroughAJunctionIsRefused(@TempDir Path dir) throws IOException {
+    WindowsKernel.require("verified document handles");
+    Path root = dir.toRealPath();
+    Path outside = Files.createDirectory(root.resolve("outside"));
+    Path document = Files.writeString(outside.resolve("plan.md"), "contents");
+    assertThat(NativeOs.readWindowsDocument(document, 3)).containsExactly('c', 'o', 'n', 't');
+    Path junction = TestFileLinks.directoryLink(root.resolve("notes"), outside);
+    try {
+      assertThatThrownBy(() -> NativeOs.readWindowsDocument(junction.resolve("plan.md"), 3))
+          .isInstanceOf(IOException.class);
+    } finally {
+      Files.delete(junction);
+    }
   }
 
   @Test

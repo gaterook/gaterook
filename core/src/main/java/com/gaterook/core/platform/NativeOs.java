@@ -1,5 +1,9 @@
 package com.gaterook.core.platform;
 
+import static java.lang.foreign.ValueLayout.ADDRESS;
+import static java.lang.foreign.ValueLayout.JAVA_INT;
+
+import java.io.IOException;
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
@@ -16,8 +20,7 @@ import java.util.Optional;
 /**
  * The core's only foreign function calls (report 15 §9 rule 9). Every downcall shape used here is listed in the
  * native-image metadata of its system ({@code META-INF/native-image/com.gaterook/core-ffm-linux} for
- * {@code prctl}, {@code core-ffm-windows} for the mandatory labels); where FFM or the function is unavailable (macOS
- * x64 in native) the methods degrade silently and report it.
+ * {@code prctl}, {@code core-ffm-windows} for the Windows calls). Callers can detect unavailable platform features.
  */
 public final class NativeOs {
 
@@ -42,6 +45,73 @@ public final class NativeOs {
   /** Whether the current OS is Windows, the only one with mandatory integrity labels. */
   public static boolean isWindows() {
     return System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows");
+  }
+
+  /**
+   * Reads at most {@code maxBytes + 1} from a document in a verified worktree. Windows supplies no
+   * {@code SecureDirectoryStream}. Check the normalized name and attributes of the very handle used for the read,
+   * so replacing an intermediate directory with a junction cannot redirect the read outside the worktree.
+   */
+  @SuppressWarnings("restricted")
+  public static byte[] readWindowsDocument(Path expected, int maxBytes) throws IOException {
+    if (!isWindows() || !expected.isAbsolute() || !expected.normalize().equals(expected)) {
+      throw new IOException("Expected an absolute Windows document path.");
+    }
+    String path = expected.toString();
+    String name = path.startsWith("\\\\") ? "\\\\?\\UNC\\" + path.substring(2) : "\\\\?\\" + path;
+    try (Arena arena = Arena.ofConfined()) {
+      Linker linker = Linker.nativeLinker();
+      SymbolLookup kernel = SymbolLookup.libraryLookup("kernel32", arena);
+      MethodHandle open = linker.downcallHandle(find(kernel, "CreateFileW"),
+          FunctionDescriptor.of(ADDRESS, ADDRESS, JAVA_INT, JAVA_INT, ADDRESS, JAVA_INT, JAVA_INT, ADDRESS));
+      MethodHandle close = linker.downcallHandle(find(kernel, "CloseHandle"), FunctionDescriptor.of(JAVA_INT, ADDRESS));
+      MethodHandle type = linker.downcallHandle(find(kernel, "GetFileType"), FunctionDescriptor.of(JAVA_INT, ADDRESS));
+      MethodHandle info = linker.downcallHandle(find(kernel, "GetFileInformationByHandle"),
+          FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS));
+      MethodHandle finalName = linker.downcallHandle(find(kernel, "GetFinalPathNameByHandleW"),
+          FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT, JAVA_INT));
+      MethodHandle read = linker.downcallHandle(find(kernel, "ReadFile"),
+          FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT, ADDRESS, ADDRESS));
+      // GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | SECURITY_SQOS_PRESENT
+      // (SecurityAnonymous). Never create a file, follow a leaf link, or share this handle for writes or deletion.
+      MemorySegment file = (MemorySegment) open.invokeExact(arena.allocateFrom(name, StandardCharsets.UTF_16LE),
+          0x80000000, 1, MemorySegment.NULL, 3, 0x00300000, MemorySegment.NULL);
+      if (file.address() == -1L) throw new IOException("Could not open the document.");
+      try {
+        MemorySegment attrs = arena.allocate(52, 4); // BY_HANDLE_FILE_INFORMATION
+        if ((int) type.invokeExact(file) != 1 || (int) info.invokeExact(file, attrs) == 0
+            || (attrs.get(JAVA_INT, 0) & 0x450) != 0 || attrs.get(JAVA_INT, 40) != 1) {
+          // FILE_TYPE_DISK, no directory, device or reparse point, and a single hard link.
+          throw new IOException("Expected a regular document file.");
+        }
+        // FILE_NAME_NORMALIZED | VOLUME_NAME_DOS. An exact match also respects case-sensitive directories.
+        int capacity = name.length() + 1;
+        MemorySegment resolved = arena.allocate(2L * capacity, 2);
+        int chars = (int) finalName.invokeExact(file, resolved, capacity, 0);
+        if (chars != name.length() || !name.equals(resolved.getString(0, StandardCharsets.UTF_16LE))) {
+          throw new IOException("The document resolves to a different location.");
+        }
+        int limit = Math.addExact(maxBytes, 1);
+        MemorySegment bytes = arena.allocate(limit);
+        MemorySegment count = arena.allocate(JAVA_INT);
+        int offset = 0;
+        while (offset < limit) {
+          if ((int) read.invokeExact(file, bytes.asSlice(offset), limit - offset, count, MemorySegment.NULL) == 0) {
+            throw new IOException("Could not read the document.");
+          }
+          int n = count.get(JAVA_INT, 0);
+          if (n == 0) break;
+          offset += n;
+        }
+        return bytes.asSlice(0, offset).toArray(ValueLayout.JAVA_BYTE);
+      } finally {
+        int unused = (int) close.invokeExact(file);
+      }
+    } catch (IOException e) {
+      throw e;
+    } catch (Throwable e) {
+      throw new IOException("Windows could not verify the document.", e);
+    }
   }
 
   /**
