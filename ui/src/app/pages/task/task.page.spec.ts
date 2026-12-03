@@ -157,7 +157,10 @@ afterEach(() => (document.body.innerHTML = ''));
 
 async function open(url = '/tasks/task?connection=tc_1&key=PAY-311') {
   const harness = await RouterTestingHarness.create();
-  document.body.appendChild(harness.fixture.nativeElement);
+  // As in the shell: the page scrolls in main.
+  const main = document.body.appendChild(document.createElement('main'));
+  main.className = 'gw-shell__main';
+  main.appendChild(harness.fixture.nativeElement);
   const settle = async () => {
     for (let i = 0; i < 8; i++) {
       await new Promise((r) => setTimeout(r));
@@ -462,6 +465,70 @@ describe('Task: the agent at work', () => {
     const { steps } = await open('/tasks/task?connection=tc_1&key=SUP-1182#tk-waiting');
     expect(steps()[1]).toEqual(['current', 'Claude Code waits for your approval']);
     expect(document.activeElement?.id).toBe('tk-waiting');
+  });
+});
+
+describe('Task: scrolling', () => {
+  /** Says that what a ResizeObserver of the page watches changed size. */
+  let resize: (target: Element) => void;
+  beforeEach(() => {
+    const observed = new Map<Element, () => void>();
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(private readonly changed: ResizeObserverCallback) {}
+        observe(target: Element) {
+          observed.set(target, () => this.changed([], this as unknown as ResizeObserver));
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    resize = (target) => observed.get(target)!();
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  /** Main's layout, which jsdom doesn't have: 800px of window over `content.height`. Returns a scroll by the person. */
+  function layout(main: HTMLElement, content: { height: number }) {
+    let top = 0;
+    Object.defineProperties(main, {
+      clientHeight: { configurable: true, get: () => 800 },
+      scrollHeight: { configurable: true, get: () => content.height },
+      scrollTop: {
+        configurable: true,
+        get: () => top,
+        set: (y: number) => (top = Math.max(0, Math.min(y, content.height - 800))),
+      },
+    });
+    return (y: number) => {
+      main.scrollTop = y;
+      main.dispatchEvent(new Event('scroll'));
+    };
+  }
+
+  it('moves the header and the stepper away while the page scrolls down and back as soon as it scrolls up', async () => {
+    const { el, settle } = await open();
+    const head = el.querySelector<HTMLElement>(':scope > .gw-page__head')!;
+    expect(head.firstElementChild?.classList).toContain('gw-page-header');
+    expect(head.lastElementChild?.classList).toContain('gw-stepper');
+    const scroll = layout(el.closest('main')!, { height: 3000 });
+    Object.defineProperty(head, 'offsetHeight', { configurable: true, get: () => 200 });
+    resize(head);
+    await settle();
+    // The sticky sidebar stays under them while they show.
+    expect(el.style.getPropertyValue('--gw-page-head-size')).toBe('200px');
+
+    const away = async (y: number) => {
+      scroll(y);
+      await settle();
+      return head.hasAttribute('data-away');
+    };
+    expect(await away(150)).toBe(false); // they haven't scrolled by yet
+    expect(await away(600)).toBe(true);
+    expect(await away(598)).toBe(true); // 2px is no direction
+    expect(await away(500)).toBe(false);
+    expect(await away(900)).toBe(true);
+    expect(await away(0)).toBe(false);
   });
 });
 

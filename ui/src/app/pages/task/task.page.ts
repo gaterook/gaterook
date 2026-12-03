@@ -77,8 +77,8 @@ const NEAR_END = 80;
  * A task (kit task.html): one issue and the agent run on it, from the start review to the hand-off. The stepper says
  * where it is. The left column holds the start review, conversation and hand-off. The sidebar shows the plan,
  * changes and tracker details. On smaller screens the conversation comes first. The whole page scrolls, with the
- * sidebar in view and the message box on the window's edge. The run's events say when to read its new
- * items; no text comes with them.
+ * sidebar in view and the message box on the window's edge; the header and the stepper leave while it scrolls down
+ * and come back as soon as it scrolls up. The run's events say when to read its new items; no text comes with them.
  *
  * Route: `/tasks/task?connection=&key=` (an issue key may hold a slash or a `#`), `&agent=&account=` from Tasks' Start
  * menu; `#tk-reply`, `#tk-waiting` and `#tk-review` take the keyboard to the answer, the request or the review.
@@ -103,7 +103,7 @@ const NEAR_END = 80;
     GwRunDiff,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: { class: 'gw-page' },
+  host: { class: 'gw-page', '[style.--gw-page-head-size]': 'headSize()' },
   templateUrl: './task.page.html',
   styles: `
     @media (min-width: 1280px) {
@@ -132,6 +132,13 @@ export class TaskPage {
   private readonly bypassDialog = viewChild.required<GwDialog>('bypassDlg');
   /** The conversation's column: it ends with the message box. */
   private readonly column = viewChild<ElementRef<HTMLElement>>('column');
+  private readonly head = viewChild.required<ElementRef<HTMLElement>>('head');
+  private readonly pageEl: HTMLElement = inject(ElementRef).nativeElement;
+  private readonly destroyRef = inject(DestroyRef);
+  /** The header and the stepper are out of the way while the page scrolls down (kit `gw-page__head`). */
+  protected readonly away = signal(false);
+  /** Their height: the sticky sidebar stays under them while they show. */
+  protected readonly headSize = signal<string | null>(null);
 
   readonly connection = input<string | undefined>();
   readonly key = input<string | undefined>();
@@ -474,6 +481,35 @@ export class TaskPage {
     effect(() => {
       const [f, ready] = [this.fragment(), this.ready()];
       if (f && ready && f !== this.arrived) untracked(() => this.arrive(f));
+    });
+    afterNextRender(() => this.watchScroll());
+  }
+
+  /**
+   * The page scrolls in the shell's main: the header and the stepper leave while it scrolls down past them and come
+   * back as soon as it scrolls up. 4px of travel counts as a direction, so a slow wheel doesn't flicker them.
+   */
+  private watchScroll(): void {
+    const main = this.pageEl.closest<HTMLElement>('.gw-shell__main');
+    if (!main) return;
+    const head = this.head().nativeElement;
+    let size = head.offsetHeight;
+    let last = main.scrollTop;
+    const sized = new ResizeObserver(() => {
+      size = head.offsetHeight;
+      this.headSize.set(`${size}px`);
+    });
+    const scrolled = (): void => {
+      const y = main.scrollTop;
+      if (y > size && Math.abs(y - last) < 4) return;
+      this.away.set(y > size && y > last);
+      last = y;
+    };
+    sized.observe(head);
+    main.addEventListener('scroll', scrolled, { passive: true });
+    this.destroyRef.onDestroy(() => {
+      sized.disconnect();
+      main.removeEventListener('scroll', scrolled);
     });
   }
 
