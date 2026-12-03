@@ -1097,7 +1097,7 @@ class RunsApiIT {
 
   @Test
   void anAgentTakesAQueuedMessageBeforeItFinishesTheCurrentTurn() {
-    String id = start("steer-join", "edit", "").at("/run/id").asString();
+    String id = start("steer-join", "edit", ",\"skills\":[]").at("/run/id").asString();
     awaitItem(id, "text", item -> "Ready for input".equals(item.at("/payload/text").asString()));
 
     queue(id, "Check the attachments first");
