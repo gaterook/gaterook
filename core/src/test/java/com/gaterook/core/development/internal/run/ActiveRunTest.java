@@ -271,7 +271,9 @@ class ActiveRunTest {
     run.exited(3, List.of("fatal: boom"));
 
     assertThat(run.state()).isEqualTo(ActiveRun.FAILED);
-    assertThat(run.error()).contains("fatal: boom");
+    assertThat(run.error()).isEqualTo("The agent's program ended with exit code 3.");
+    assertThat(rows.values()).anySatisfy(row ->
+        assertThat(JSON.readTree(row.getPayload()).path("detail").asString("")).isEqualTo("fatal: boom"));
   }
 
   @Test
