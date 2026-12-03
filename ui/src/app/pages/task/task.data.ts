@@ -984,23 +984,6 @@ export function planOf(
   return steps.length ? { steps, done: steps.filter((s) => s.status === 'done').length } : null;
 }
 
-/** The commands the agent ran in its worktree, the last result of each. */
-export function checksOf(
-  entries: readonly Entry[],
-): readonly { readonly command: string; readonly status: string; readonly at: string }[] {
-  const byCommand = new Map<string, { command: string; status: string; at: string }>();
-  for (const e of entries)
-    if (e.kind === 'command')
-      byCommand.set(e.command, { command: e.command, status: e.status, at: e.at });
-  return [...byCommand.values()];
-}
-
-/** The agent's last message: its summary in the review. */
-export function summaryOf(entries: readonly Entry[]): string {
-  const last = entries.filter(e => e.kind === 'agent' || e.kind === 'agent-switch').at(-1);
-  return last?.kind === 'agent' ? last.text : '';
-}
-
 // ── Diffs ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
 /** A changed file with its part of the run's unified diff; null when the diff was cut before it. */

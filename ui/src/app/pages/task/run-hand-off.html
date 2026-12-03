@@ -35,7 +35,7 @@
           <dt class="gw-kv__key gw-mono">{{ repo.repository ?? repo.folderDisplay }}</dt>
           <dd class="gw-kv__value">
             @if (repo.changed) {
-              <span class="gw-mono">{{ repo.branch }}</span> into <span class="gw-mono">{{ repo.baseBranch }}</span>
+              <span class="gw-mono">{{ repo.branch }}</span> based on <span class="gw-mono">{{ repo.baseBranch }}</span>
               @for (target of repo.pushDestinations; track $index) {
                 <div class="gw-text-caption gw-mono">{{ target }}</div>
               }
@@ -53,7 +53,7 @@
     <div class="gw-field">
       <label class="gw-field__label" for="tk-gh-pr">Pull request description</label>
       <textarea class="gw-textarea" id="tk-gh-pr" rows="5" maxlength="65000" aria-describedby="tk-gh-pr-hint" [value]="body()" (input)="body.set($any($event.target).value)"></textarea>
-      <p class="gw-field__hint" id="tk-gh-pr-hint">Markdown, from {{ agent() }}'s summary.@if (fixes(); as f) { <code class="gw-code">Fixes {{ f }}</code> closes the ticket when the pull request is merged into <span class="gw-mono">{{ p.baseBranch }}</span>.}</p>
+      <p class="gw-field__hint" id="tk-gh-pr-hint">Markdown, from {{ agent() }}'s summary.@if (fixes(); as f) { <code class="gw-code">Fixes {{ f }}</code> closes the ticket when the pull request is merged into the default branch.}</p>
     </div>
   }
   <fieldset class="gw-field">
@@ -61,7 +61,18 @@
     <div class="gw-stack gw-stack--sm">
       <label class="gw-checkbox"><input class="gw-checkbox__input" type="checkbox" id="tk-ho-push" checked disabled><span class="gw-checkbox__control" aria-hidden="true"></span><span class="gw-checkbox__label">@if (multi()) {Commit and push each changed repository to its origin} @else {Commit and push <span class="gw-mono">{{ p.branch }}</span> to <span class="gw-mono">origin</span>}</span></label>
       @if (prStep()) {
-        <label class="gw-checkbox"><input class="gw-checkbox__input" type="checkbox" id="tk-ho-pr" [checked]="pullRequest()" (change)="pullRequest.set($any($event.target).checked)"><span class="gw-checkbox__control" aria-hidden="true"></span><span class="gw-checkbox__label">@if (multi()) {Open a pull request for each changed repository that supports it} @else {Open a pull request into <span class="gw-mono">{{ p.baseBranch }}</span> on <span class="gw-mono">{{ p.repository }}</span>}</span></label>
+        <label class="gw-checkbox"><input class="gw-checkbox__input" type="checkbox" id="tk-ho-pr" [checked]="pullRequest()" (change)="pullRequest.set($any($event.target).checked)"><span class="gw-checkbox__control" aria-hidden="true"></span><span class="gw-checkbox__label">@if (multi()) {Open a pull request for each changed repository that supports it} @else {Open a pull request into <span class="gw-mono">{{ selectedTargets()[p.repositories?.[0]?.id ?? ''] ?? p.baseBranch }}</span> on <span class="gw-mono">{{ p.repository }}</span>}</span></label>
+        @if (pullRequest()) {
+          @for (repo of targetChoices(); track repo.id) {
+            <label class="gw-field">
+              <span class="gw-field__label">Pull request target@if (multi()) { for {{ repo.repository }}}</span>
+              <select class="gw-select gw-select--sm" (change)="chooseTarget(repo.id, $any($event.target).value)">
+                <option [value]="repo.baseBranch" [selected]="!selectedTargets()[repo.id]">{{ repo.baseBranch }} (run base)</option>
+                <option [value]="repo.defaultTarget" [selected]="selectedTargets()[repo.id] === repo.defaultTarget">{{ repo.defaultTarget }} (default branch)</option>
+              </select>
+            </label>
+          }
+        }
         @if (canDraft()) {
           <label class="gw-checkbox"><input class="gw-checkbox__input" type="checkbox" id="tk-ho-draft" [checked]="draft()" [disabled]="!pullRequest()" (change)="draft.set($any($event.target).checked)"><span class="gw-checkbox__control" aria-hidden="true"></span><span class="gw-checkbox__label">As a draft</span></label>
         }

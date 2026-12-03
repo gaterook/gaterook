@@ -140,6 +140,17 @@ export class GwRunComposer {
     this.host.querySelector<HTMLTextAreaElement>('#tk-reply-text')?.focus();
   }
 
+  /** A review suggestion is an editable message. Keep anything the person has already drafted. */
+  addSuggestion(prompt: string): void {
+    if (!this.review() || this.sending()) return;
+    this.text.update(draft => {
+      if (!draft.trim()) return prompt;
+      if (draft === prompt || draft.endsWith('\n\n' + prompt)) return draft;
+      return draft + '\n\n' + prompt;
+    });
+    this.focus();
+  }
+
   protected key(e: KeyboardEvent): void {
     if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
     e.preventDefault();

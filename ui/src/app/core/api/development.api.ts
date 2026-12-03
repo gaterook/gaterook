@@ -644,6 +644,8 @@ export interface HandOffPlan {
     readonly pullRequestUrl: string | null;
     readonly changed: boolean;
     readonly pushDestinations?: readonly string[];
+    /** The locally known origin default when it offers another target for a new PR. */
+    readonly defaultTarget?: string | null;
   }[];
 }
 
@@ -655,6 +657,8 @@ export interface HandOff {
   readonly draft: boolean;
   /** Absent: the plan's. */
   readonly pullRequestBody?: string;
+  /** Explicit alternative targets from the plan, keyed by repository ID. */
+  readonly pullRequestTargets?: Readonly<Record<string, string>>;
   /** The summary the comment on the issue carries; absent: no comment. */
   readonly comment?: string;
   readonly moveId?: string;

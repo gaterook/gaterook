@@ -8,7 +8,6 @@ import {
 } from '../../core/api/development.api';
 import {
   byUrgency,
-  checksOf,
   choiceOf,
   conversation,
   decisionLabel,
@@ -32,7 +31,6 @@ import {
   startChoices,
   stepsOf,
   subagentsOf,
-  summaryOf,
   took,
   workingOf,
 } from './task.data';
@@ -288,10 +286,7 @@ describe('the conversation', () => {
     expect(entries[2]).toMatchObject({ files: ['retry.ts'] });
     expect(entries[3]).toMatchObject({ command: 'npm test', status: 'completed' });
     expect(entries[4]).toMatchObject({ title: 'A tool call' });
-    expect(summaryOf(entries)).toBe('Done.');
-    expect(checksOf(entries)).toEqual([
-      { command: 'npm test', status: 'completed', at: '2026-10-22T12:06:00Z' },
-    ]);
+    expect(entries[5]).toMatchObject({ kind: 'agent', text: 'Done.' });
   });
 
   it('folds tool calls in a row into one row that says what they were', () => {
@@ -356,7 +351,6 @@ describe('the conversation', () => {
     expect(isStep(entries[1])).toBe(true);
     // A step whose subagent the run doesn't know is the agent's own.
     expect(entries[2]).toMatchObject({ files: ['README.md'] });
-    expect(checksOf(entries)).toEqual([]);
   });
 
   it('says what a working agent does now: its latest step, or that it thinks or writes', () => {

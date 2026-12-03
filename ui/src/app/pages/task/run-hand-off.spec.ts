@@ -180,14 +180,18 @@ describe('Hand off', () => {
       pullRequestVia: null,
       repositories: [
         { id: 'one', folderDisplay: 'frontend', branch: 'work', baseBranch: 'main', changed: false, repository: null, pullRequestVia: null, pullRequestUrl: null },
-        { id: 'two', folderDisplay: 'backend', branch: 'work', baseBranch: 'master', changed: true, repository: 'acme/server', pullRequestVia: 'connection', pullRequestUrl: null },
+        { id: 'two', folderDisplay: 'backend', branch: 'work', baseBranch: 'develop', defaultTarget: 'master', changed: true, repository: 'acme/server', pullRequestVia: 'connection', pullRequestUrl: null },
       ],
     }, run({ trackerKind: 'github' }));
     expect(el.textContent).toContain('No pending changes');
     expect(el.textContent).toContain('acme/server');
     expect(el.querySelector<HTMLInputElement>('#tk-ho-pr')?.checked).toBe(true);
+    const target = el.querySelector<HTMLSelectElement>('select:has(option[value="master"])')!;
+    expect(target.value).toBe('develop');
+    target.value = 'master';
+    target.dispatchEvent(new Event('change'));
     await submit();
-    expect(api.handOff.mock.calls[0][1].pullRequest).toBe(true);
+    expect(api.handOff.mock.calls[0][1]).toMatchObject({ pullRequest: true, pullRequestTargets: { two: 'master' } });
     expect(api.handOff.mock.calls[0][1]).not.toHaveProperty('pullRequestBody');
   });
 
@@ -252,7 +256,7 @@ describe('Hand off', () => {
     const description = el.querySelector<HTMLTextAreaElement>('#tk-gh-pr')!;
     expect(description.value).toBe(GITHUB_PLAN.pullRequestBody);
     expect(squash(el.querySelector('#tk-gh-pr-hint')!.textContent)).toBe(
-      "Markdown, from Claude Code's summary. Fixes #412 closes the ticket when the pull request is merged into main.",
+      "Markdown, from Claude Code's summary. Fixes #412 closes the ticket when the pull request is merged into the default branch.",
     );
     // GitHub's issue closes with the pull request, and GitHub logs no work.
     expect(el.querySelector('#tk-ho-status')).toBeNull();

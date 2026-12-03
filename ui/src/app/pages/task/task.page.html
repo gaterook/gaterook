@@ -151,56 +151,63 @@
               <header class="gw-card__header">
                 <div class="gw-card__heading">
                   <h2 class="gw-card__title" id="tk-review-t" tabindex="-1">Review the result</h2>
-                  <p class="gw-card__description">{{ agentName() }} finished at {{ time.clock(ended()) }}. Check what it changed before anything leaves this computer.</p>
+                  <p class="gw-card__description">{{ agentName() }} finished at {{ time.clock(ended()) }}.</p>
                 </div>
               </header>
               <div class="gw-card__body gw-stack">
-                @if (summary(); as text) {
+                @if (itemsError(); as error) {
+                  <div class="gw-alert gw-alert--warning gw-alert--compact" role="alert">
+                    <div class="gw-alert__content">
+                      <p class="gw-alert__body">{{ error.title }}. {{ error.detail }}</p>
+                      <button type="button" class="gw-btn gw-btn--sm" (click)="pull()">Try again</button>
+                    </div>
+                  </div>
+                } @else if (!itemsLoaded()) {
+                  <p class="gw-text-small gw-fg-muted" role="status">Loading the final reply…</p>
+                } @else {
+                  @let result = review();
                   <section class="gw-stack gw-stack--sm" aria-labelledby="tk-review-sum-t">
-                    <h3 class="gw-text-h3" id="tk-review-sum-t">{{ agentName() }}'s summary · unverified</h3>
-                    <blockquote class="gw-card gw-card--muted gw-card__body">
-                      <gw-chat-markdown [text]="text" [run]="r!" />
-                    </blockquote>
+                    <h3 class="gw-text-h3" id="tk-review-sum-t">{{ agentName() }}’s summary · unverified</h3>
+                    @if (result.summary) {
+                      <blockquote class="gw-card gw-card--muted gw-card__body">
+                        <gw-chat-markdown [text]="result.summary" [run]="r" />
+                      </blockquote>
+                    } @else {
+                      <p class="gw-text-small gw-fg-muted">{{ agentName() }} finished this turn without a final summary.</p>
+                    }
+                  </section>
+                  <section class="gw-stack gw-stack--sm" aria-labelledby="tk-next-steps-t">
+                    <h3 class="gw-text-h3" id="tk-next-steps-t">{{ result.generated ? 'Next steps from ' + agentName() : 'Next steps' }}</h3>
+                    <p class="gw-text-caption gw-fg-muted">Choose a test or walkthrough to draft a message. Hand off opens the publishing options.</p>
+                    <ul class="gw-stack" aria-labelledby="tk-next-steps-t">
+                      @for (action of result.actions; track action.kind) {
+                        <li class="gw-stack gw-stack--sm">
+                          <div><button class="gw-btn gw-btn--sm" type="button" (click)="chooseReviewAction(action)"
+                            [attr.aria-describedby]="'tk-next-' + action.kind">
+                            <svg [lucideIcon]="action.kind === 'test' ? 'flask-conical' : action.kind === 'demo' ? 'play' : 'git-pull-request'" class="gw-icon gw-icon--sm"></svg>
+                            {{ action.label }}
+                          </button></div>
+                          <p class="gw-text-small gw-fg-secondary" [id]="'tk-next-' + action.kind">{{ action.prompt }}</p>
+                        </li>
+                      }
+                    </ul>
                   </section>
                 }
-                <section class="gw-stack gw-stack--sm" aria-labelledby="tk-review-checks-t">
-                  <h3 class="gw-text-h3" id="tk-review-checks-t">Checks from the run</h3>
-                  <ul class="gw-stack gw-stack--sm" aria-labelledby="tk-review-checks-t">
-                    @for (c of checks(); track c.command) {
-                      <li class="gw-text-small">@if (c.status === 'failed') {<svg lucideIcon="circle-x" class="gw-icon gw-icon--sm gw-fg-danger"></svg> <code class="gw-code">{{ c.command }}</code> failed} @else if (c.status === 'completed') {<svg lucideIcon="circle-check" class="gw-icon gw-icon--sm gw-fg-success"></svg> <code class="gw-code">{{ c.command }}</code> passed} @else {<svg lucideIcon="circle-dashed" class="gw-icon gw-icon--sm gw-fg-muted"></svg> <code class="gw-code">{{ c.command }}</code> didn't finish} · {{ time.clock(c.at) }}</li>
-                    } @empty {
-                      <li class="gw-text-small gw-fg-muted">{{ agentName() }} ran no commands.</li>
-                    }
-                  </ul>
-                  <p class="gw-text-caption gw-fg-muted">Results of commands run in the worktree, as GateRook saw them run.</p>
-                </section>
-                <section class="gw-stack gw-stack--sm" aria-labelledby="tk-review-diff-t">
-                  <h3 class="gw-text-h3" id="tk-review-diff-t">Changes{{ diff() ? ' · ' + changesText() : '' }}</h3>
-                  @if (diffError(); as e) {
-                    <p class="gw-text-small gw-fg-muted">{{ e.title }}. {{ e.detail }}</p>
-                  } @else if (reviewFile(); as f) {
-                    <div gwRunDiff id="tk-review-diff" [file]="f"></div>
-                    @if (files().length > 1) {
-                      <ul class="gw-stack gw-stack--sm" aria-label="Other changed files">
-                        @for (o of files(); track o.path) {
-                          @if (o.path !== f.path) {
-                            <li class="gw-text-small">@if (o.protectedPlace) {<span class="gw-badge gw-badge--warning gw-badge--sm"><svg lucideIcon="shield-alert" class="gw-icon gw-badge__icon"></svg>Protected</span> }<span class="gw-mono">{{ o.path }}</span>@if (o.insertions) { <span class="gw-fg-success gw-tabular">+{{ o.insertions }}</span>}@if (o.deletions) { <span class="gw-fg-danger gw-tabular">−{{ o.deletions }}</span>} · <button class="gw-btn gw-btn--link gw-btn--sm" type="button" (click)="showFile(o.path)">Show diff<span class="gw-sr-only"> of {{ fileName(o.path) }}</span></button></li>
-                          }
-                        }
-                      </ul>
-                    }
-                  } @else if (diff()) {
-                    <p class="gw-text-small gw-fg-muted">{{ agentName() }} changed no files.</p>
-                  }
-                </section>
+                <gw-review-ticket-actions [ticketKey]="k" [summary]="itemsLoaded() && !itemsError() ? review().summary : ''"
+                  [issue]="issue()" (statusChanged)="ticketStatusChanged($event)" />
               </div>
               <footer class="gw-card__footer gw-card__footer--split">
-                <p class="gw-text-caption gw-fg-muted">Not what you wanted? Ask {{ agentName() }} for changes below; the task goes back to Work.</p>
+                <p class="gw-text-caption gw-fg-muted">Send {{ agentName() }} a follow-up to return to Work.</p>
                 <button class="gw-btn gw-btn--sm" type="button" (click)="askForChanges()"><svg lucideIcon="message-square" class="gw-icon gw-icon--sm"></svg> Ask for changes</button>
               </footer>
             </section>
 
-            <ng-container [ngTemplateOutlet]="handoff" />
+            <div id="tk-handoff-review" tabindex="-1" aria-label="Hand off" role="group">
+              @if (!plan() && !planError()) {
+                <p class="gw-text-small gw-fg-muted" role="status">Loading hand-off options…</p>
+              }
+              <ng-container [ngTemplateOutlet]="handoff" />
+            </div>
 
             <section class="gw-card" aria-labelledby="tk-chat-t">
               <header class="gw-card__header">
@@ -217,7 +224,7 @@
               </div>
             </section>
 
-            <form gwRunComposer [run]="r" [agent]="agentName()" [review]="true" [confirmBypass]="confirmBypass" (sent)="pull()"></form>
+            <form gwRunComposer #reviewComposer [run]="r" [agent]="agentName()" [review]="true" [confirmBypass]="confirmBypass" (sent)="pull()"></form>
           }
           @case ('ended') {
             @if (endNote(); as n) {
@@ -282,7 +289,7 @@
           <section gwRunSubagents [run]="r" [agent]="agentName()" [subagents]="subagents()"></section>
         }
 
-        @if (phase() === 'work' && files().length) {
+        @if ((phase() === 'work' || phase() === 'review') && files().length) {
           <section class="gw-card" aria-labelledby="tk-changes-t">
             <header class="gw-card__header">
               <div class="gw-card__heading">

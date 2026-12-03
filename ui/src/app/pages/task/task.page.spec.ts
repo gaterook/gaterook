@@ -654,20 +654,12 @@ describe('Task: review and hand-off', () => {
       files: [DIFF.files[0], { ...DIFF.files[1], protectedPlace: true }],
     });
     const { el, text, button, click } = await open('/tasks/task?connection=tc_1&key=ORD-482');
-    expect(text('[aria-label="Other changed files"] li')).toBe(
-      'Protected src/refunds/webhook.test.ts +2 −1 · Show diff of webhook.test.ts',
-    );
-    expect(text('#tk-review-diff .gw-diff__header')).toBe('src/refunds/retry.ts +12 −2');
-    await click(button('Show diff of webhook.test.ts'));
-    expect(text('#tk-review-diff .gw-diff__header')).toBe(
-      'src/refunds/webhook.test.ts Protected +2 −1',
-    );
-    expect(el.querySelector('#tk-review-diff .gw-diff__body')!.getAttribute('aria-label')).toBe(
-      'Changes to webhook.test.ts, protected',
-    );
+    expect(text('aside [aria-label="Changed files"] li:nth-child(2)')).toContain('Protected');
+    await click(button('View diff', el.querySelector('aside')!));
+    expect(el.querySelector('#tk-diff [aria-label="Changes to webhook.test.ts, protected"]')).not.toBeNull();
   });
 
-  it('shows what to check: the summary, the checks and the changes, then Hand off', async () => {
+  it('shows the latest summary, three next steps and the separate hand-off form', async () => {
     const { el, text, button, click, steps } = await open(
       '/tasks/task?connection=tc_1&key=ORD-482#tk-review',
     );
@@ -676,17 +668,13 @@ describe('Task: review and hand-off', () => {
       ['current', 'Your turn: 2 files changed'],
     ]);
     expect(document.activeElement?.id).toBe('tk-review-t');
-    expect(text('#tk-review .gw-card__description')).toBe(
-      'Claude Code finished at 12:23. Check what it changed before anything leaves this computer.',
-    );
+    expect(text('#tk-review .gw-card__description')).toBe('Claude Code finished at 12:23.');
     expect(text('#tk-review blockquote')).toBe('Retries now back off 3 times. Tests pass.');
-    expect(text('[aria-labelledby="tk-review-checks-t"] li')).toBe(
-      'npm test -- refunds passed · 12:10',
-    );
-    expect(text('#tk-review-diff-t')).toBe('Changes · 2 files, +14 −3');
-    expect(text('#tk-review-diff .gw-diff__filename')).toBe('src/refunds/retry.ts');
-    await click(button('Show diff of webhook.test.ts'));
-    expect(text('#tk-review-diff .gw-diff__filename')).toBe('src/refunds/webhook.test.ts');
+    expect(text('#tk-review')).not.toContain('Checks from the run');
+    expect(el.querySelector('#tk-review [gwRunDiff]')).toBeNull();
+    expect(el.querySelectorAll('#tk-review [aria-labelledby="tk-next-steps-t"] li')).toHaveLength(3);
+    expect(button('Prepare a pull request into main')).not.toBeNull();
+    expect(el.querySelector('aside [aria-labelledby="tk-changes-t"]')).not.toBeNull();
 
     expect(el.querySelector('form[gwRunHandOff]')).not.toBeNull();
     expect(api['handOffPlan']).toHaveBeenCalledWith('run_1');
@@ -709,6 +697,45 @@ describe('Task: review and hand-off', () => {
       expect.objectContaining({ headSha: 'def456' }),
     );
     expect(api['runs']).toHaveBeenCalledTimes(2);
+  });
+
+  it('prepares the selected suggestion in the draft and opens the hand-off for publishing', async () => {
+    const actions = [
+      { kind: 'test', label: 'Test refund retries', prompt: 'Run npm test -- refunds and report failures.' },
+      { kind: 'demo', label: 'Try a failed refund', prompt: 'Walk through a failed refund in the payments demo.' },
+      { kind: 'handoff', label: 'Prepare the refund PR', prompt: 'Review the pull request target and refund changes.' },
+    ];
+    api['runItems'].mockResolvedValue({ runId: 'run_1', items: [
+      ...finished, item(8, 'user', { text: 'Check the retry cap.' }),
+      item(9, 'text', { text: 'The cap is three.', reviewActions: actions }),
+      item(10, 'usage', { inputTokens: 150 }),
+      item(11, 'plan', { steps: [{ text: 'Check retry cap', status: 'completed' }] }),
+    ], seq: 11, more: false });
+    const { el, text, button, click } = await open('/tasks/task?connection=tc_1&key=ORD-482');
+    expect(text('#tk-review blockquote')).toBe('The cap is three.');
+    expect(text('#tk-next-steps-t')).toBe('Next steps from Claude Code');
+    const draft = el.querySelector<HTMLTextAreaElement>('#tk-reply-text')!;
+    draft.value = 'Use the test account.';
+    draft.dispatchEvent(new Event('input'));
+    await click(button('Test refund retries'));
+    await click(button('Test refund retries'));
+    expect(document.activeElement).toBe(draft);
+    expect(draft.value).toBe('Use the test account.\n\n' + actions[0].prompt);
+    await click(button('Try a failed refund'));
+    expect(draft.value).toContain(actions[1].prompt);
+    await click(button('Prepare the refund PR'));
+    expect(document.activeElement?.id).toBe('tk-handoff-review');
+    expect(api['sendMessage']).not.toHaveBeenCalled();
+    expect(api['handOff']).not.toHaveBeenCalled();
+  });
+
+  it('leaves out prior replies when the current turn ends without a final answer', async () => {
+    api['runItems'].mockResolvedValue({ runId: 'run_1', items: [
+      ...finished, item(8, 'user', { text: 'Check the retry cap.' }), item(9, 'plan', { steps: [] }),
+    ], seq: 9, more: false });
+    const { el, text } = await open('/tasks/task?connection=tc_1&key=ORD-482');
+    expect(el.querySelector('#tk-review blockquote')).toBeNull();
+    expect(text('[aria-labelledby="tk-review-sum-t"]')).toContain('without a final summary');
   });
 
   it('opens the worktree with the agent’s changes in the default app', async () => {

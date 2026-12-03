@@ -42,6 +42,8 @@ import { ToastService } from '../../kit/toast.service';
 import { issueKind, priorityMark, statusTone } from '../tasks/issues.data';
 import { openTrackerPage, problem } from '../tasks/trackers.data';
 import { GwRunComposer } from './run-composer';
+import { GwReviewTicketActions } from './review-ticket-actions';
+import { ReviewAction, reviewOf } from './run-review';
 import { GwRunDiff } from './run-diff';
 import { GwRunSubagents } from './run-subagents';
 import { GwRunHandOff } from './run-hand-off';
@@ -53,7 +55,6 @@ import {
   StartChoice,
   Working,
   accountOf,
-  checksOf,
   conversation,
   filesOf,
   handOffText,
@@ -65,7 +66,6 @@ import {
   runOfIssue,
   startChoices,
   stepsOf,
-  summaryOf,
   took,
   trackerName,
   subagentsOf,
@@ -103,6 +103,7 @@ const NEAR_END = 80;
     GwRunTimeline,
     GwChatMarkdown,
     GwRunComposer,
+    GwReviewTicketActions,
     GwRunStart,
     GwRunHandOff,
     GwRunDiff,
@@ -139,6 +140,7 @@ export class TaskPage {
   private readonly bypassDialog = viewChild.required<GwDialog>('bypassDlg');
   /** The conversation's column: it ends with the message box. */
   private readonly column = viewChild<ElementRef<HTMLElement>>('column');
+  private readonly reviewComposer = viewChild('reviewComposer', { read: GwRunComposer });
   private readonly head = viewChild.required<ElementRef<HTMLElement>>('head');
   private readonly pageEl: HTMLElement = inject(ElementRef).nativeElement;
   private readonly destroyRef = inject(DestroyRef);
@@ -158,6 +160,7 @@ export class TaskPage {
   /** The In Jira card's On start row, as the connection's settings for runs say; none for a tracker without statuses. */
   protected readonly onStart = signal<string | null>(null);
   protected readonly items = signal<readonly RunItem[]>([]);
+  protected readonly itemsLoaded = signal(false);
   protected readonly itemsError = signal<{
     readonly title: string;
     readonly detail: string;
@@ -184,8 +187,6 @@ export class TaskPage {
   protected readonly busy = signal<'interrupt' | 'stop' | 'discard' | 'resume' | 'switch' | null>(null);
   protected readonly switchReview = signal<Run | null>(null);
   protected readonly switchAccount = signal('');
-  /** The file the review shows; the first one until another is chosen. */
-  protected readonly shownFile = signal<string | null>(null);
 
   private seq = 0;
   private issueReads = 0;
@@ -287,8 +288,7 @@ export class TaskPage {
   });
   protected readonly planned = computed(() => planOf(this.agentItems()));
   protected readonly subagents = computed(() => subagentsOf(this.agentItems()));
-  protected readonly checks = computed(() => checksOf(this.entries()));
-  protected readonly summary = computed(() => summaryOf(this.entries()));
+  protected readonly review = computed(() => reviewOf(this.items(), this.plan()));
   protected readonly files = computed(() => filesOf(this.diff()));
   /** "2 files, +34 −6". */
   protected readonly changesText = computed(() => {
@@ -303,10 +303,6 @@ export class TaskPage {
       return src ? [{ id: i.id, name: i.name, src }] : [];
     }),
   );
-  protected readonly reviewFile = computed(() => {
-    const f = this.files();
-    return f.find((x) => x.path === this.shownFile()) ?? f[0] ?? null;
-  });
   protected readonly steps = computed(() =>
     stepsOf(this.run(), {
       agent: this.agentName(),
@@ -570,6 +566,15 @@ export class TaskPage {
     }
   }
 
+  protected async ticketStatusChanged(change: Promise<Issue | null>): Promise<void> {
+    const updated = await change;
+    if (!updated || this.destroyRef.destroyed || updated.connectionId !== this.connection() || updated.key !== this.key()) return;
+    this.issue.update(issue => issue && { ...issue, status: updated.status, statusCategory: updated.statusCategory });
+    await this.readIssue(updated.connectionId, updated.key);
+    const id = this.run()?.id;
+    if (id && this.phase() === 'review') await this.readPlan(id);
+  }
+
   /** What starting a run does to the ticket, from the connection's settings for runs; the row stays out unread. */
   private async readStart(connection: string | undefined): Promise<void> {
     this.onStart.set(null);
@@ -654,6 +659,7 @@ export class TaskPage {
     if (id === this.following) return;
     this.following = id;
     this.items.set([]);
+    this.itemsLoaded.set(false);
     this.itemsError.set(null);
     this.diff.set(null);
     this.plan.set(null);
@@ -733,6 +739,7 @@ export class TaskPage {
           more = page.more && page.items.length > 0;
         }
       } while (this.again);
+      this.itemsLoaded.set(true);
       this.itemsError.set(null);
       if (changed) void this.readDiff(id);
     } catch (e) {
@@ -974,12 +981,9 @@ export class TaskPage {
     this.diffDialog().open(opener);
   }
 
-  protected showFile(path: string): void {
-    this.shownFile.set(path);
-    afterNextRender(
-      () => this.doc.querySelector<HTMLElement>('#tk-review-diff .gw-diff__body')?.focus(),
-      { injector: this.injector },
-    );
+  protected chooseReviewAction(action: ReviewAction): void {
+    if (action.kind === 'handoff') this.arrive('tk-handoff-review');
+    else this.reviewComposer()?.addSuggestion(action.prompt);
   }
 
   /** The scrolling page, and how far below its edge the conversation's column ends: 0 where the newest entry shows. */

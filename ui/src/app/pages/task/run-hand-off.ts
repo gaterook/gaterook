@@ -74,6 +74,19 @@ export class GwRunHandOff {
   protected readonly commitMessage = linkedSignal(() => this.plan().commitMessage);
   protected readonly body = linkedSignal(() => this.plan().pullRequestBody);
   protected readonly pullRequest = linkedSignal(() => this.prStep());
+  protected readonly targetChoices = computed(() => this.plan().repositories?.filter(r => r.defaultTarget) ?? []);
+  protected readonly selectedTargets = linkedSignal({
+    source: this.plan,
+    computation: (): Record<string, string> => ({}),
+  });
+  protected chooseTarget(id: string, branch: string): void {
+    this.selectedTargets.update(current => {
+      const next = { ...current };
+      if (this.targetChoices().find(r => r.id === id)?.defaultTarget === branch) next[id] = branch;
+      else delete next[id];
+      return next;
+    });
+  }
   /** The comment links the pull request open already, or the one GateRook opens; the compare page opens none yet. */
   protected readonly commentLinks = computed(
     () =>
@@ -110,6 +123,7 @@ export class GwRunHandOff {
         commitMessage: this.commitMessage().trim(),
         pullRequest,
         draft: pullRequest && this.canDraft() && this.draft(),
+        ...(pullRequest && Object.keys(this.selectedTargets()).length ? { pullRequestTargets: this.selectedTargets() } : {}),
         ...(body !== null ? { pullRequestBody: body } : {}),
         ...(this.comment() && plan.summary?.trim() ? { comment: plan.summary } : {}),
         ...(move ? { moveId: move.id } : {}),
