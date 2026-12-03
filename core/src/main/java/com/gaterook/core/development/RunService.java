@@ -152,14 +152,24 @@ public class RunService {
    * endpoint tokens that wait for a person on Approvals; {@code prUrl}: the pull request a hand-off opened;
    * {@code handoff}: what the last hand-off did; {@code seq} is its latest item sequence. {@code folderDisplay} and
    * {@code worktreeDisplay} are {@code folder} and {@code worktree} as the pages show them: from {@code ~} under the
-   * home folder. {@code plan} is the agent's latest plan in short, {@code null} until it reported one.
+   * home folder. {@code plan} is the agent's latest plan in short, {@code null} until it reported one. {@code queue}
+   * holds the person's messages that wait for the agent, the oldest first.
    */
   public record RunView(String id, String connectionId, String trackerKind, String key, String title, String url,
       String scope, String folder, String folderDisplay, String agent, String accountId, String state, String waiting,
       int approvals, String mode, String model, String effort, String branch, String baseBranch, String baseSha,
       String worktree, String worktreeDisplay, List<String> endpoints, String error, String prUrl,
       HandOffView handoff, long seq, Instant createdAt, Instant updatedAt, Instant endedAt, long version,
-      List<RunRepository> repositories, PlanSummary plan) {}
+      List<RunRepository> repositories, PlanSummary plan, List<QueuedView> queue) {}
+
+  /**
+   * A message of the person that waits for the agent's turn to end: the start of its masked text (2,000 characters at
+   * most) and the names of what goes with it.
+   */
+  public record QueuedView(String id, String text, List<QueuedAttachment> attachments, Instant at) {}
+
+  /** A file, a picture or a folder that goes with a waiting message: {@code file}, {@code image} or {@code folder}. */
+  public record QueuedAttachment(String kind, String name) {}
 
   /**
    * A plan as the agent reported it, unverified: how many of its steps are done, how many it has, and the step it is
@@ -167,8 +177,16 @@ public class RunService {
    */
   public record PlanSummary(int done, int total, String current) {}
 
-  /** A run started or a message sent: the run, how many secrets were masked in the text, and git's warnings. */
-  public record Sent(RunView run, int masked, List<String> warnings) {}
+  /**
+   * A run started or a message sent: the run, how many secrets were masked in the text, and git's warnings.
+   * {@code queued} says that the message waits for the agent's turn to end.
+   */
+  public record Sent(RunView run, int masked, List<String> warnings, boolean queued) {
+
+    Sent(RunView run, int masked, List<String> warnings) {
+      this(run, masked, warnings, false);
+    }
+  }
 
   /** One item as stored: {@code payload} is masked. */
   public record ItemView(String itemId, long seq, long position, String kind, JsonNode payload, boolean done,
@@ -964,24 +982,21 @@ public class RunService {
 
   /**
    * The person's next message, with the files and folders they chose in the app's pickers ({@code agent-file} and
-   * {@code agent-folder} grants); only while the agent waits for one. Files are copied into the run's private folder
-   * (pictures go to the agent as pictures); folders are read-only for the run.
+   * {@code agent-folder} grants). An agent that waits for one takes it at once; while the agent works it waits for the
+   * turn to end, ten at most. Files are copied into the run's private folder when the message is taken (pictures go to
+   * the agent as pictures); folders are read-only for the run.
    */
   public Sent message(String id, String text, List<String> attachmentTokens) {
     ActiveRun run = active(id);
     String clean = text(text, MAX_MESSAGE, "/text");
     Masker.MaskedText masked = mask(clean);
     List<Chosen> chosen = chosen(attachmentTokens);
-    List<Attachment> attached;
-    String userItem;
+    boolean queued;
     synchronized (run) {
-      if (handingOff.contains(id)) {
-        throw ProblemException.conflict("Handing off", "GateRook is handing this run's work off. Wait until it is "
-            + "done.");
-      }
-      if (!ActiveRun.IDLE.equals(run.state())) {
-        throw ProblemException.conflict("Agent working", "The agent is still working. Wait for it to finish or "
-            + "interrupt it first.");
+      queued = !ActiveRun.IDLE.equals(sendable(run));
+      if (queued && run.queue().size() >= ActiveRun.MAX_QUEUED) {
+        throw ProblemException.conflict("Too many waiting messages", "At most " + ActiveRun.MAX_QUEUED + " messages "
+            + "wait for the agent at once. Send one of them now or remove one.");
       }
       for (Chosen c : chosen) {
         try {
@@ -990,20 +1005,94 @@ public class RunService {
           throw ProblemException.unprocessable("Attachment", shown(e.getMessage()), "/attachments");
         }
       }
-      attached = prepare(run, chosen);
-      ObjectNode user = JsonNodeFactory.instance.objectNode().put("text", masked.text());
-      if (!attached.isEmpty()) {
-        ArrayNode list = user.putArray("attachments");
-        attached.forEach(a -> list.addObject().put("kind", a.kind().name().toLowerCase(Locale.ROOT))
-            .put("name", a.name()));
+      ActiveRun.Queued message = new ActiveRun.Queued(run.nextId("queued"), masked.text(), prepare(run, chosen),
+          clock.instant());
+      if (queued) {
+        run.enqueue(message);
+        announce(run);
+      } else {
+        send(run, message);
       }
-      userItem = run.nextId("user");
-      run.items().put(userItem, "user", user, true);
-      run.state(ActiveRun.WORKING, null);
     }
-    AgentSession.Prompt prompt = new AgentSession.Prompt(masked.text(), attached, userItem);
-    Thread.ofVirtual().name("development-run-" + id).start(() -> prompt(run, prompt));
-    return new Sent(get(id), masked.outcome().fields(), List.of());
+    return new Sent(get(id), masked.outcome().fields(), List.of(), queued);
+  }
+
+  /**
+   * Sends a waiting message now. While the agent works its turn is interrupted, and the end of that turn starts the
+   * next one with this message; an agent that waits for the person takes it at once. 404 for a message that no longer
+   * waits (sent or removed meanwhile).
+   */
+  public RunView sendNow(String id, String messageId) {
+    ActiveRun run = active(id);
+    synchronized (run) {
+      String state = sendable(run);
+      if (ActiveRun.STARTING.equals(state)) {
+        throw ProblemException.conflict("Nothing to interrupt", "The agent is starting. The message goes to it when "
+            + "its first turn ends.");
+      }
+      ActiveRun.Queued message = waiting(run, messageId);
+      if (ActiveRun.IDLE.equals(state)) {
+        send(run, message);
+      } else {
+        run.sendNow(message);
+        announce(run);
+        // Under the run's lock: the turn in progress can't end and the message's own turn start before the interrupt.
+        run.endWaits("The person interrupted the turn.");
+        run.session().cancel();
+      }
+    }
+    return get(id);
+  }
+
+  /** Takes a waiting message back: it is never sent. 404 for one that no longer waits. */
+  public RunView unqueue(String id, String messageId) {
+    ActiveRun run = active(id);
+    synchronized (run) {
+      waiting(run, messageId);
+      announce(run);
+    }
+    return get(id);
+  }
+
+  /** The state of a run that takes or queues a message now; 409 while it is handed off or ends. */
+  private String sendable(ActiveRun run) {
+    if (handingOff.contains(run.id())) {
+      throw ProblemException.conflict("Handing off", "GateRook is handing this run's work off. Wait until it is "
+          + "done.");
+    }
+    String state = run.state();
+    if (run.ending() || !ActiveRun.UNFINISHED.contains(state)) {
+      throw ProblemException.conflict("Run not active", "This run is ending. Its conversation stays as it was.");
+    }
+    return state;
+  }
+
+  private static ActiveRun.Queued waiting(ActiveRun run, String messageId) {
+    ActiveRun.Queued message = run.unqueue(messageId == null ? "" : messageId);
+    if (message == null) {
+      throw ProblemException.notFound("No such message", "This message no longer waits: it was sent or removed.");
+    }
+    return message;
+  }
+
+  /** Starts a turn with the person's message: it joins the conversation and goes to the agent. Under the run's lock. */
+  private void send(ActiveRun run, ActiveRun.Queued message) {
+    ObjectNode user = JsonNodeFactory.instance.objectNode().put("text", message.text());
+    if (!message.attachments().isEmpty()) {
+      ArrayNode list = user.putArray("attachments");
+      message.attachments().forEach(a -> list.addObject().put("kind", a.kind().name().toLowerCase(Locale.ROOT))
+          .put("name", a.name()));
+    }
+    String userItem = run.nextId("user");
+    run.items().put(userItem, "user", user, true);
+    run.state(ActiveRun.WORKING, null);
+    AgentSession.Prompt prompt = new AgentSession.Prompt(message.text(), message.attachments(), userItem);
+    Thread.ofVirtual().name("development-run-" + run.id()).start(() -> prompt(run, prompt));
+  }
+
+  /** Tells the pages that the run's waiting messages changed; its state stays as it is. */
+  private void announce(ActiveRun run) {
+    events.changed(run.id(), run.state(), run.waiting(), run.items().seq());
   }
 
   /** The person's answer to the agent's question {@code itemId}. */
@@ -1960,7 +2049,15 @@ public class RunService {
     try {
       String sessionId = run.session().open();
       rows.update(run.id(), r -> r.setSessionId(sessionId));
-      run.state(ActiveRun.IDLE, null);
+      synchronized (run) {
+        // A message the person sent while the agent started is the one it would wait for.
+        List<ActiveRun.Queued> waiting = run.queue();
+        if (waiting.isEmpty()) {
+          run.state(ActiveRun.IDLE, null);
+        } else {
+          send(run, run.unqueue(waiting.getFirst().id()));
+        }
+      }
     } catch (SessionException | RuntimeException e) {
       fail(run, e.getMessage());
     }
@@ -2120,6 +2217,11 @@ public class RunService {
       public void turnEnded(ActiveRun run) {
         RunService.this.turnEnded(run);
       }
+
+      @Override
+      public void send(ActiveRun run, ActiveRun.Queued message) {
+        RunService.this.send(run, message);
+      }
     };
   }
 
@@ -2166,6 +2268,9 @@ public class RunService {
     tickets.close(run);
     if (active.get(run.id()) == run) {
       try {
+        // The person's words aren't lost with the run: what still waited stays in the conversation, to send again.
+        run.dropQueue().forEach(q -> run.notice(RunItem.Notice.Level.WARNING, "The run ended before this message "
+            + "of yours was sent:\n\n" + q.text()));
         // Stored before the run gives up its place, so a resume that follows numbers its items after these.
         run.items().flush();
       } catch (RuntimeException e) {
@@ -2498,7 +2603,13 @@ public class RunService {
         run != null ? (run.error() == null ? null : cut(mask(run.error()).text(), 2000)) : r.getError(),
         verified ? r.getPrUrl() : null, verified ? handoff(r) : null,
         run != null ? Math.max(r.getLastSeq(), run.items().seq()) : r.getLastSeq(), r.getCreatedAt(),
-        r.getUpdatedAt(), r.getEndedAt(), r.getVersion(), all, verified ? plan(r.getId()) : null);
+        r.getUpdatedAt(), r.getEndedAt(), r.getVersion(), all, verified ? plan(r.getId()) : null,
+        run == null ? List.of() : run.queue().stream().map(RunService::queued).toList());
+  }
+
+  private static QueuedView queued(ActiveRun.Queued q) {
+    return new QueuedView(q.id(), cut(q.text(), 2000), q.attachments().stream().map(a -> new QueuedAttachment(
+        a.kind().name().toLowerCase(Locale.ROOT), a.name())).toList(), q.at());
   }
 
   /** The run's latest plan in short (the task page shows it whole), {@code null} until its agent reported one. */
