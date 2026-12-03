@@ -145,6 +145,8 @@ interface ReplyTarget {
     .review-publish[open] { padding-block-end: var(--gw-space-3); }
     .switch-summary { white-space: pre-wrap; }
     @media (min-width: 1280px) {
+      /* Keep the sticky hand-off card inside the viewport when the conversation reaches its end. */
+      :host:has(.review-handoff) { padding-block-end: var(--gw-space-3); }
       .gw-split {
         grid-template-columns: minmax(0, var(--gw-split-detail)) minmax(0, var(--gw-split-list));
       }

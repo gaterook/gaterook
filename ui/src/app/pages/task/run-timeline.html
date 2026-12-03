@@ -331,7 +331,7 @@
           <h3 class="gw-timeline__title message-author" id="tk-review-t" tabindex="-1">Summary</h3>
           @if (e.summary) {
             <p class="gw-timeline__meta">{{ name }} · Unverified</p>
-            <gw-chat-markdown [text]="e.summary" [run]="run()" />
+            <gw-chat-markdown class="gw-wrap-anywhere" [text]="e.summary" [run]="run()" />
           } @else if (summaryState() === 'loading') {
             <p class="gw-timeline__meta" role="status">Loading the final reply…</p>
           } @else if (summaryState() === 'ready') {
