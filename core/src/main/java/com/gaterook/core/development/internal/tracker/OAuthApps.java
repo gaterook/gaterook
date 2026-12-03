@@ -22,7 +22,7 @@ import java.util.regex.Pattern;
  */
 public final class OAuthApps {
 
-  public static final String ATLASSIAN_CLIENT_ID = "PTOQV7tcFPdhLOT5uvZQzzK2klzK14PN";
+  public static final String ATLASSIAN_CLIENT_ID = "VwUkEH4IseGXAbDYUgTCEtW5t8qEhYJd";
   public static final String GITHUB_CLIENT_ID = "Ov23ctr8pxy4jy8NwDha";
   public static final String SIGN_IN_SERVICE = "https://gaterook.com";
   /** The port of the redirect GateRook's Atlassian app registered, {@code http://localhost:47465/callback}. */
