@@ -10,6 +10,7 @@ import {
   effect,
   inject,
   input,
+  linkedSignal,
   signal,
   untracked,
   viewChild,
@@ -38,10 +39,12 @@ import { GwToggle } from '../../kit/disclosure';
 import { GwClientMark } from '../../kit/elements/shared/client-mark';
 import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../../kit/menu';
+import { GwSearchClearButton } from '../../kit/search';
 import { ToastService } from '../../kit/toast.service';
 import { issueKind, priorityMark, statusTone } from '../tasks/issues.data';
 import { openTrackerPage, problem } from '../tasks/trackers.data';
 import { GwRunComposer } from './run-composer';
+import { GwRunChanges } from './run-changes';
 import { GwRunDiff } from './run-diff';
 import { GwRunSubagents } from './run-subagents';
 import { GwRunHandOff } from './run-hand-off';
@@ -57,6 +60,7 @@ import {
   conversation,
   filesOf,
   handOffText,
+  matchingFiles,
   modelLine,
   paragraphs,
   phaseOf,
@@ -77,6 +81,7 @@ import {
 const CHANGES = new Set(['edit', 'delete', 'move']);
 /** How close to its end, in pixels, the page still counts as showing the newest entry. */
 const NEAR_END = 80;
+const DIFFS_PER_BATCH = 20;
 
 /**
  * A task (kit task.html): one issue and the agent run on it, from the start review to the hand-off. The stepper says
@@ -99,12 +104,14 @@ const NEAR_END = 80;
     GwDialog,
     GwDialogClose,
     GwToggle,
+    GwSearchClearButton,
     GwClientMark,
     GwRunTimeline,
     GwChatMarkdown,
     GwRunComposer,
     GwRunStart,
     GwRunHandOff,
+    GwRunChanges,
     GwRunDiff,
     GwRunSubagents,
   ],
@@ -112,6 +119,7 @@ const NEAR_END = 80;
   host: { class: 'gw-page', '[style.--gw-page-head-size]': 'headSize()' },
   templateUrl: './task.page.html',
   styles: `
+    .diff-search { width: auto; margin: 0 var(--gw-space-5) var(--gw-space-2); }
     @media (min-width: 1280px) {
       .gw-split {
         grid-template-columns: minmax(0, var(--gw-split-detail)) minmax(0, var(--gw-split-list));
@@ -289,10 +297,15 @@ export class TaskPage {
   protected readonly checks = computed(() => checksOf(this.entries()));
   protected readonly summary = computed(() => summaryOf(this.entries()));
   protected readonly files = computed(() => filesOf(this.diff()));
+  protected readonly diffQuery = signal('');
+  private readonly diffFileLimit = linkedSignal({ source: this.diffQuery, computation: () => DIFFS_PER_BATCH });
+  protected readonly diffMatches = computed(() => matchingFiles(this.files(), this.diffQuery()));
+  protected readonly visibleDiffs = computed(() => this.diffMatches().slice(0, this.diffFileLimit()));
+  protected readonly changedCount = computed(() => this.diff()?.files.length ?? 0);
   /** "2 files, +34 −6". */
   protected readonly changesText = computed(() => {
     const d = this.diff();
-    const n = this.files().length;
+    const n = this.changedCount();
     return `${n} ${n === 1 ? 'file' : 'files'}, +${d?.insertions ?? 0} −${d?.deletions ?? 0}`;
   });
   /** The issue's pictures the start review offers, as the From card shows them. */
@@ -312,7 +325,7 @@ export class TaskPage {
       tracker: this.tracker(),
       clock: (iso) => this.time.clock(iso),
       approvals: this.approvals(),
-      changed: this.diff() ? this.files().length : null,
+      changed: this.diff()?.files.length ?? null,
       awaitingMessage: this.awaitingMessage(),
     }),
   );
@@ -846,11 +859,6 @@ export class TaskPage {
     return path.split(/[\\/]/).pop() ?? path;
   }
 
-  /** The file and its folder, as the kit lists changes so far; the row's title has the whole path. */
-  protected shortPath(path: string): string {
-    return path.split(/[\\/]/).slice(-2).join('/');
-  }
-
   protected appIcon(id: string): string {
     return id === 'terminal'
       ? 'square-terminal'
@@ -971,9 +979,15 @@ export class TaskPage {
   }
 
   protected openDiff(opener: HTMLElement): void {
+    this.diffQuery.set('');
+    this.diffFileLimit.set(DIFFS_PER_BATCH);
     const id = this.run()?.id;
     if (id) void this.readDiff(id);
     this.diffDialog().open(opener);
+  }
+
+  protected showMoreDiffs(): void {
+    this.diffFileLimit.update(n => n + DIFFS_PER_BATCH);
   }
 
   protected showFile(path: string): void {

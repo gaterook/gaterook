@@ -247,62 +247,6 @@
 
     <aside class="gw-split__list" aria-label="Ticket and run details">
       @if (r) {
-        <!-- Every run has a plan: GateRook asks the agent to make one before it changes files and to mark its steps. -->
-        <section class="gw-card" aria-labelledby="tk-plan-t">
-          <header class="gw-card__header">
-            <div class="gw-card__heading">
-              <h2 class="gw-card__title" id="tk-plan-t">Plan</h2>
-              <p class="gw-card__description">As reported by {{ agentName() }}, unverified</p>
-            </div>
-          </header>
-          @if (planned(); as pl) {
-            <div class="gw-card__body gw-stack gw-stack--sm">
-              <p class="gw-text-small" id="tk-plan-n">{{ pl.done === pl.steps.length ? 'All ' + pl.steps.length + ' steps done' : pl.done + ' of ' + pl.steps.length + ' steps done' }}</p>
-              <div class="gw-progress gw-progress--sm" [class.gw-progress--success]="pl.done === pl.steps.length" role="progressbar" aria-labelledby="tk-plan-n" aria-valuemin="0" [attr.aria-valuemax]="pl.steps.length" [attr.aria-valuenow]="pl.done" [style.--gw-progress]="pl.done / pl.steps.length"><div class="gw-progress__bar"></div></div>
-              <ol class="gw-stack gw-stack--sm" [attr.aria-label]="'Steps of ' + agentName() + '\'s plan'">
-                @for (st of pl.steps; track $index) {
-                  @if (st.status === 'done') {
-                    <li class="gw-text-small"><svg lucideIcon="circle-check" class="gw-icon gw-icon--sm gw-fg-success"></svg> {{ st.text }}<span class="gw-sr-only">, done</span></li>
-                  } @else if (st.status === 'current') {
-                    <li class="gw-text-small" aria-current="step">@if (r.waiting === 'question') {<svg lucideIcon="message-circle-question" class="gw-icon gw-icon--sm gw-fg-warning"></svg> <strong>{{ st.text }}</strong><span class="gw-sr-only">, waiting for your answer</span>} @else if (r.waiting === 'permission' || r.approvals) {<svg lucideIcon="hourglass" class="gw-icon gw-icon--sm gw-fg-warning"></svg> <strong>{{ st.text }}</strong><span class="gw-sr-only">, waiting for your approval</span>} @else {<svg lucideIcon="circle-dot" class="gw-icon gw-icon--sm gw-fg-info"></svg> <strong>{{ st.text }}</strong><span class="gw-sr-only">, in progress</span>}</li>
-                  } @else {
-                    <li class="gw-text-small gw-fg-muted"><svg lucideIcon="circle-dashed" class="gw-icon gw-icon--sm"></svg> {{ st.text }}<span class="gw-sr-only">, not done yet</span></li>
-                  }
-                }
-              </ol>
-            </div>
-          } @else {
-            <div class="gw-card__body">
-              <p class="gw-text-small gw-fg-muted" id="tk-plan-n">@if (r.state === 'starting' || r.state === 'working') {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span> {{ agentName() }} is making a plan. Its steps show here and are marked as it works through them.} @else {{{ agentName() }} didn’t report a plan.}</p>
-            </div>
-          }
-        </section>
-
-        @if (subagents().length) {
-          <section gwRunSubagents [run]="r" [agent]="agentName()" [subagents]="subagents()"></section>
-        }
-
-        @if (phase() === 'work' && files().length) {
-          <section class="gw-card" aria-labelledby="tk-changes-t">
-            <header class="gw-card__header">
-              <div class="gw-card__heading">
-                <h2 class="gw-card__title" id="tk-changes-t">Changes so far</h2>
-                <p class="gw-card__description">In the worktree, not committed: {{ changesText() }}</p>
-              </div>
-              <div class="gw-card__actions">
-                <button class="gw-btn gw-btn--sm" type="button" aria-haspopup="dialog" aria-controls="tk-diff" (click)="openDiff($any($event.currentTarget))"><svg lucideIcon="file-diff" class="gw-icon gw-icon--sm"></svg> View diff</button>
-              </div>
-            </header>
-            <div class="gw-card__body">
-              <ul class="gw-stack gw-stack--sm" aria-label="Changed files">
-                @for (f of files(); track f.path) {
-                  <li class="gw-text-small gw-truncate" [title]="f.path">@if (f.protectedPlace) {<span class="gw-badge gw-badge--warning gw-badge--sm"><svg lucideIcon="shield-alert" class="gw-icon gw-badge__icon"></svg>Protected</span> }<span class="gw-mono">{{ shortPath(f.path) }}</span>@if (f.insertions) { <span class="gw-fg-success gw-tabular">+{{ f.insertions }}</span>}@if (f.deletions) { <span class="gw-fg-danger gw-tabular">−{{ f.deletions }}</span>}</li>
-                }
-              </ul>
-            </div>
-          </section>
-        }
-
         <section class="gw-card" aria-labelledby="tk-run-t">
           <header class="gw-card__header">
             <div class="gw-card__heading">
@@ -378,6 +322,47 @@
             </dl>
           </div>
         </section>
+
+        <!-- Every run has a plan: GateRook asks the agent to make one before it changes files and to mark its steps. -->
+        <section class="gw-card" aria-labelledby="tk-plan-t">
+          <header class="gw-card__header">
+            <div class="gw-card__heading">
+              <h2 class="gw-card__title" id="tk-plan-t">Plan</h2>
+              <p class="gw-card__description">As reported by {{ agentName() }}, unverified</p>
+            </div>
+          </header>
+          @if (planned(); as pl) {
+            <div class="gw-card__body gw-stack gw-stack--sm">
+              <p class="gw-text-small" id="tk-plan-n">{{ pl.done === pl.steps.length ? 'All ' + pl.steps.length + ' steps done' : pl.done + ' of ' + pl.steps.length + ' steps done' }}</p>
+              <div class="gw-progress gw-progress--sm" [class.gw-progress--success]="pl.done === pl.steps.length" role="progressbar" aria-labelledby="tk-plan-n" aria-valuemin="0" [attr.aria-valuemax]="pl.steps.length" [attr.aria-valuenow]="pl.done" [style.--gw-progress]="pl.done / pl.steps.length"><div class="gw-progress__bar"></div></div>
+              <ol class="gw-stack gw-stack--sm" [attr.aria-label]="'Steps of ' + agentName() + '\'s plan'">
+                @for (st of pl.steps; track $index) {
+                  @if (st.status === 'done') {
+                    <li class="gw-text-small"><svg lucideIcon="circle-check" class="gw-icon gw-icon--sm gw-fg-success"></svg> {{ st.text }}<span class="gw-sr-only">, done</span></li>
+                  } @else if (st.status === 'current') {
+                    <li class="gw-text-small" aria-current="step">@if (r.waiting === 'question') {<svg lucideIcon="message-circle-question" class="gw-icon gw-icon--sm gw-fg-warning"></svg> <strong>{{ st.text }}</strong><span class="gw-sr-only">, waiting for your answer</span>} @else if (r.waiting === 'permission' || r.approvals) {<svg lucideIcon="hourglass" class="gw-icon gw-icon--sm gw-fg-warning"></svg> <strong>{{ st.text }}</strong><span class="gw-sr-only">, waiting for your approval</span>} @else {<svg lucideIcon="circle-dot" class="gw-icon gw-icon--sm gw-fg-info"></svg> <strong>{{ st.text }}</strong><span class="gw-sr-only">, in progress</span>}</li>
+                  } @else {
+                    <li class="gw-text-small gw-fg-muted"><svg lucideIcon="circle-dashed" class="gw-icon gw-icon--sm"></svg> {{ st.text }}<span class="gw-sr-only">, not done yet</span></li>
+                  }
+                }
+              </ol>
+            </div>
+          } @else {
+            <div class="gw-card__body">
+              <p class="gw-text-small gw-fg-muted" id="tk-plan-n">@if (r.state === 'starting' || r.state === 'working') {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span> {{ agentName() }} is making a plan. Its steps show here and are marked as it works through them.} @else {{{ agentName() }} didn’t report a plan.}</p>
+            </div>
+          }
+        </section>
+
+        @if (subagents().length) {
+          <section gwRunSubagents [run]="r" [agent]="agentName()" [subagents]="subagents()"></section>
+        }
+
+        @if (diff(); as changes) {
+          @if ((phase() === 'work' || phase() === 'review') && changes.runId === r.id && changes.files.length) {
+            <section gwRunChanges [run]="r" [diff]="changes"></section>
+          }
+        }
       } @else if (issue(); as i) {
         <section class="gw-card" aria-labelledby="tk-issue-t">
           <header class="gw-card__header">
@@ -532,7 +517,7 @@
     <header class="gw-dialog__header">
       <span class="gw-icon-tile gw-icon-tile--danger"><svg lucideIcon="trash-2" class="gw-icon"></svg></span>
       <h2 class="gw-dialog__title" id="tk-discard-t">Discard the run on {{ r.key }}?</h2>
-      <p class="gw-dialog__description" id="tk-discard-d">@if (multiRepo) {Deletes all {{ r.repositories?.length }} local worktrees and their branches.} @else {Deletes @if (r.worktreeDisplay) {the worktree <span class="gw-mono">{{ r.worktreeDisplay }}</span> and }the branch <span class="gw-mono">{{ r.branch }}</span>@if (files().length) { with its {{ files().length }} changed {{ files().length === 1 ? 'file' : 'files' }}}.} This can't be undone.</p>
+      <p class="gw-dialog__description" id="tk-discard-d">@if (multiRepo) {Deletes all {{ r.repositories?.length }} local worktrees and their branches.} @else {Deletes @if (r.worktreeDisplay) {the worktree <span class="gw-mono">{{ r.worktreeDisplay }}</span> and }the branch <span class="gw-mono">{{ r.branch }}</span>@if (changedCount()) { with its {{ changedCount() }} changed {{ changedCount() === 1 ? 'file' : 'files' }}}.} This can't be undone.</p>
       <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close" type="button" aria-label="Close" gwDialogClose><svg lucideIcon="x" class="gw-icon"></svg></button>
     </header>
     <div class="gw-dialog__body">
@@ -561,14 +546,22 @@
 <dialog class="gw-drawer gw-drawer--lg" gwDialog #diffDlg="gwDialog" id="tk-diff" aria-labelledby="tk-diff-t">
   <header class="gw-dialog__header">
     <h2 class="gw-dialog__title" id="tk-diff-t">Changes so far · {{ k }}</h2>
-    @if (files().length) {
-      <p class="gw-dialog__description">In the worktree, not committed: {{ changesText() }}</p>
+    @if (changedCount()) {
+      <p class="gw-dialog__description">{{ changesText() }}</p>
     } @else if (diff()) {
       <p class="gw-dialog__description">Nothing changed in the worktree yet.</p>
     }
     <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close" type="button" aria-label="Close" gwDialogClose autofocus><svg lucideIcon="x" class="gw-icon"></svg></button>
   </header>
-  <div class="gw-dialog__body gw-stack">
+  @if (diffDlg.isOpen() && changedCount()) {
+    <div class="gw-search gw-search--sm diff-search">
+      <svg lucideIcon="search" class="gw-icon gw-search__icon"></svg>
+      <input #diffSearch class="gw-search__input" type="search" placeholder="Find a file" aria-label="Filter diffs by file path"
+        aria-controls="tk-diff-results" spellcheck="false" autocomplete="off" [value]="diffQuery()" (input)="diffQuery.set(diffSearch.value)">
+      <button class="gw-search__clear" type="button" aria-label="Clear file search"><svg lucideIcon="x" class="gw-icon gw-icon--sm"></svg></button>
+    </div>
+  }
+  <div class="gw-dialog__body gw-stack" id="tk-diff-results">
     @if (diffError(); as e) {
       <div class="gw-alert gw-alert--danger" role="alert">
         <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
@@ -578,8 +571,15 @@
         </div>
       </div>
     }
-    @for (f of files(); track f.path) {
-      <div gwRunDiff [file]="f"></div>
+    @if (diffDlg.isOpen()) {
+      @for (f of visibleDiffs(); track f.path) {
+        <div gwRunDiff [file]="f"></div>
+      } @empty {
+        @if (diffQuery()) {<p class="gw-text-small gw-fg-muted" role="status">No matching files.</p>}
+      }
+      @if (visibleDiffs().length < diffMatches().length) {
+        <button type="button" class="gw-btn gw-btn--sm" (click)="showMoreDiffs()">Show more files</button>
+      }
     }
   </div>
 </dialog>
