@@ -63,6 +63,8 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Base64;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -340,11 +342,31 @@ public class RunService {
       List<IssueContext.Image> images, List<TrackerScopes.Folder> configured, List<TrackerScopes.Folder> targets,
       String configuredBase, boolean allFolders, Supplier<List<String>> recommendations) {}
 
+  /** A file choice or a clipboard screenshot supplied with a message. */
+  public sealed interface MessageAttachment {
+    record Grant(String token) implements MessageAttachment {}
+    record ClipboardPng(String base64) implements MessageAttachment {}
+  }
+
+  private sealed interface SelectedAttachment {
+    String name();
+  }
+
   /** An attachment the person chose, its grant not yet redeemed. */
-  private record Chosen(String token, FileGrants.Purpose purpose, Path path) {}
+  private record Chosen(String token, FileGrants.Purpose purpose, Path path) implements SelectedAttachment {
+    public String name() {
+      return path.getFileName() == null ? "attachment" : path.getFileName().toString();
+    }
+  }
+
+  private record Screenshot(byte[] bytes) implements SelectedAttachment {
+    public String name() {
+      return "Screenshot.png";
+    }
+  }
 
   /** Masked text and validated, unredeemed file choices for the agent's next turn. */
-  private record MessageDraft(String text, List<Chosen> attachments) {}
+  private record MessageDraft(String text, List<SelectedAttachment> attachments) {}
 
   /** How a hand-off reached its pull request. */
   private record PullRequest(String url, String compareUrl, String via) {}
@@ -1045,18 +1067,18 @@ public class RunService {
   // ── The conversation ────────────────────────────────────────────────────────────────────────────────────────
 
   /**
-   * The person's next message, with the files and folders they chose in the app's pickers ({@code agent-file} and
+   * The person's next message, with pasted screenshots and chosen files and folders ({@code agent-file} and
    * {@code agent-folder} grants). An idle agent takes it at once. A working agent can take it during the turn or
    * after the turn ends. Up to ten messages wait. Files are copied into the run's private folder (pictures go to
    * the agent as pictures). Folders are read-only for the run. A conversation whose agent finished reopens on
    * a message. Other resumable states require the person's request to restart the agent.
    */
-  public Sent message(String id, String text, List<String> attachmentTokens, long agentGeneration,
+  public Sent message(String id, String text, List<MessageAttachment> attachments, long agentGeneration,
       boolean onlyAfterSwitch, boolean resumeIfNeeded) {
     DevelopmentRunEntity seen = verified(id);
     rejectHandOff(id);
     Masker.MaskedText masked = mask(text(text, MAX_MESSAGE, "/text"));
-    MessageDraft draft = new MessageDraft(masked.text(), chosen(attachmentTokens));
+    MessageDraft draft = new MessageDraft(masked.text(), chosen(attachments));
     boolean queued;
     synchronized (lock(id)) {
       queued = deliverMessage(seen, draft, agentGeneration, onlyAfterSwitch, resumeIfNeeded);
@@ -2860,20 +2882,26 @@ public class RunService {
 
   // ── Attachments ─────────────────────────────────────────────────────────────────────────────────────────────
 
-  /** The grants of a message, checked without redeeming them: at most ten, none of GateRook's own folder. */
-  private List<Chosen> chosen(List<String> tokens) {
-    if (tokens == null || tokens.isEmpty()) {
+  /** Validate all attachments before redeeming any grant. */
+  private List<SelectedAttachment> chosen(List<MessageAttachment> attachments) {
+    if (attachments.isEmpty()) {
       return List.of();
     }
-    if (tokens.size() > MAX_ATTACHMENTS) {
+    if (attachments.size() > MAX_ATTACHMENTS) {
       throw ProblemException.unprocessable("Too many attachments", "Attach at most " + MAX_ATTACHMENTS
           + " files or folders to one message.", "/attachments");
     }
     Path home = real(paths.home());
     Path person = real(userHome);
-    Map<String, Chosen> out = new LinkedHashMap<>();
-    for (int i = 0; i < tokens.size(); i++) {
-      String token = tokens.get(i);
+    List<SelectedAttachment> out = new ArrayList<>();
+    Set<String> seen = new HashSet<>();
+    for (int i = 0; i < attachments.size(); i++) {
+      if (attachments.get(i) instanceof MessageAttachment.ClipboardPng png) {
+        out.add(screenshot(png.base64(), "/attachments/" + i + "/clipboardPng"));
+        continue;
+      }
+      String token = ((MessageAttachment.Grant) attachments.get(i)).token();
+      if (!seen.add(token)) continue;
       String pointer = "/attachments/" + i + "/token";
       Chosen c = peek(token, FileGrants.Purpose.AGENT_FILE).or(() -> peek(token, FileGrants.Purpose.AGENT_FOLDER))
           .orElseThrow(() -> ProblemException.unprocessable("Attachment", "The file choice expired. Choose it "
@@ -2899,9 +2927,34 @@ public class RunService {
         throw ProblemException.unprocessable("Attachment", DisplayPaths.display(real, userHome) + " is not a "
             + (folder ? "folder." : "file."), pointer);
       }
-      out.putIfAbsent(token, new Chosen(token, c.purpose(), real));
+      out.add(new Chosen(token, c.purpose(), real));
     }
-    return List.copyOf(out.values());
+    return out;
+  }
+
+  private static final byte[] PNG_HEADER = HexFormat.of().parseHex("89504e470d0a1a0a0000000d49484452");
+  private static final byte[] PNG_END = HexFormat.of().parseHex("0000000049454e44ae426082");
+
+  /** Check the encoded bound before allocation. Recognize PNG framing without inflating untrusted pixels. */
+  private static Screenshot screenshot(String base64, String pointer) {
+    if (base64.length() > ((MAX_ATTACHMENT + 2) / 3) * 4) throw attachmentTooLarge("Screenshot.png");
+    byte[] bytes;
+    try {
+      bytes = Base64.getDecoder().decode(base64);
+    } catch (IllegalArgumentException e) {
+      throw ProblemException.unprocessable("Screenshot", "Paste a PNG image.", pointer);
+    }
+    if (bytes.length > MAX_ATTACHMENT) throw attachmentTooLarge("Screenshot.png");
+    if (bytes.length < 57 || !Arrays.equals(bytes, 0, PNG_HEADER.length, PNG_HEADER, 0, PNG_HEADER.length)
+        || !Arrays.equals(bytes, bytes.length - PNG_END.length, bytes.length, PNG_END, 0, PNG_END.length)) {
+      throw ProblemException.unprocessable("Screenshot", "Paste a PNG image.", pointer);
+    }
+    return new Screenshot(bytes);
+  }
+
+  private static ProblemException attachmentTooLarge(String name) {
+    return ProblemException.unprocessable("Attachment too large", name + " is too large: attach files of at "
+        + "most 10 MB, 25 MB in one message.", "/attachments");
   }
 
   /** The real path of a folder of this computer; its absolute path when it can't be resolved. */
@@ -2925,8 +2978,9 @@ public class RunService {
    * Files are copied into the run's private attachments folder, at most 10 MiB each and 25 MiB a message, and a
    * picture is sent as one; folders become read-only places of the run.
    */
-  private List<Attachment> prepare(String id, long generation, PermissionBroker broker, List<Chosen> chosen) {
-    for (Chosen c : chosen) {
+  private List<Attachment> prepare(String id, long generation, PermissionBroker broker, List<SelectedAttachment> chosen) {
+    for (SelectedAttachment selection : chosen) {
+      if (!(selection instanceof Chosen c)) continue;
       try {
         grants.take(c.token(), c.purpose());
       } catch (IllegalArgumentException e) {
@@ -2936,9 +2990,9 @@ public class RunService {
     List<Attachment> out = new ArrayList<>();
     long total = 0;
     Path into = null;
-    for (Chosen c : chosen) {
-      String name = c.path().getFileName() == null ? "attachment" : c.path().getFileName().toString();
-      if (c.purpose() == FileGrants.Purpose.AGENT_FOLDER) {
+    for (SelectedAttachment selection : chosen) {
+      String name = selection.name();
+      if (selection instanceof Chosen c && c.purpose() == FileGrants.Purpose.AGENT_FOLDER) {
         out.add(new Attachment(Attachment.Kind.FOLDER, c.path(), name, null));
         continue;
       }
@@ -2947,11 +3001,16 @@ public class RunService {
           into = Files.createTempDirectory(attachmentsDir(privateFolderId(id, generation)), "m");
         }
         Path copy = unique(into, safeName(name));
-        long size = copyAtMost(c.path(), copy, Math.min(MAX_ATTACHMENT, MAX_ATTACHMENTS_SIZE - total));
-        if (size < 0) {
-          throw ProblemException.unprocessable("Attachment too large", name + " is too large: attach files of at "
-              + "most 10 MB, 25 MB in one message.", "/attachments");
+        long limit = Math.min(MAX_ATTACHMENT, MAX_ATTACHMENTS_SIZE - total);
+        if (selection instanceof Screenshot png) {
+          if (png.bytes().length > limit) throw attachmentTooLarge(name);
+          Files.write(copy, png.bytes(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+          total += png.bytes().length;
+          out.add(new Attachment(Attachment.Kind.IMAGE, copy, copy.getFileName().toString(), "image/png"));
+          continue;
         }
+        long size = copyAtMost(((Chosen) selection).path(), copy, limit);
+        if (size < 0) throw attachmentTooLarge(name);
         total += size;
         String image = imageType(copy);
         out.add(new Attachment(image == null ? Attachment.Kind.FILE : Attachment.Kind.IMAGE, copy, name, image));

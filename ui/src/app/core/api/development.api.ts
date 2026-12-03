@@ -568,6 +568,11 @@ export interface QueuedMessage {
   readonly at: Iso;
 }
 
+/** PNG bytes from a pasted screenshot, encoded as base64 for a run message. */
+export interface ClipboardPng {
+  readonly clipboardPng: string;
+}
+
 /** One item of a run's conversation as stored (masked); `position` is its place, `seq` its last change. */
 export interface RunItem {
   readonly itemId: string;
@@ -1036,11 +1041,11 @@ export class DevelopmentApi {
     return this.api.get(ApiClient.path`/api/development/runs/${id}/items`, { after });
   }
 
-  /** The person's next message, with the grants of the files and folders added to it. */
+  /** File and folder choices travel as grant tokens. A clipboard screenshot carries its PNG bytes. */
   sendMessage(
     id: string,
     text: string,
-    attachments: readonly string[] = [],
+    attachments: readonly (string | ClipboardPng)[] = [],
     agentGeneration = 0,
     options: { onlyAfterSwitch?: boolean; resumeIfNeeded?: boolean } = {},
   ): Promise<RunSent> {
@@ -1048,7 +1053,9 @@ export class DevelopmentApi {
       text, agentGeneration,
       ...(options.onlyAfterSwitch ? { onlyAfterSwitch: true } : {}),
       ...(options.resumeIfNeeded ? { resumeIfNeeded: true } : {}),
-      ...(attachments.length ? { attachments: attachments.map((token) => ({ token })) } : {}),
+      ...(attachments.length ? {
+        attachments: attachments.map(item => typeof item === 'string' ? { token: item } : { clipboardPng: item.clipboardPng }),
+      } : {}),
     });
   }
 

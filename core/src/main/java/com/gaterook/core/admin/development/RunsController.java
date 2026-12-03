@@ -133,7 +133,7 @@ class RunsController {
     return runs.items(id, after);
   }
 
-  /** {@code {text, attachments?: [{token}]}}: tokens of the desktop app's agent-file and agent-folder choices. */
+  /** A message may include one-time file or folder grants and pasted PNG screenshots. */
   @PostMapping("/api/development/runs/{id}/messages")
   RunService.Sent message(@PathVariable String id, @RequestBody JsonNode body) {
     JsonNode b = StrictBody.object(body, Set.of("text", "attachments", "agentGeneration", "onlyAfterSwitch",
@@ -303,26 +303,23 @@ class RunsController {
     return v.asBoolean();
   }
 
-  /** {@code [{token}]}, absent for none. */
-  private static List<String> attachments(JsonNode body) {
+  private static List<RunService.MessageAttachment> attachments(JsonNode body) {
     JsonNode v = body.get("attachments");
     if (v == null || v.isNull()) {
       return List.of();
     }
     if (!v.isArray()) {
-      throw com.gaterook.core.platform.ProblemException.unprocessable("Field attachments", "attachments is a list "
-          + "of {token}.", "/attachments");
+      throw ProblemException.unprocessable("Field attachments", "Send a list of attachments.", "/attachments");
     }
-    List<String> out = new ArrayList<>();
-    int i = 0;
+    List<RunService.MessageAttachment> out = new ArrayList<>();
     for (JsonNode e : v) {
-      JsonNode a = StrictBody.object(e, Set.of("token"));
-      if (a.get("token") == null || !a.get("token").isString()) {
-        throw com.gaterook.core.platform.ProblemException.unprocessable("Field attachments", "Each attachment is "
-            + "{token}.", "/attachments/" + i + "/token");
+      JsonNode a = StrictBody.object(e, Set.of("token", "clipboardPng"));
+      if (a.size() != 1) {
+        throw ProblemException.unprocessable("Field attachments", "Send a file token or a pasted PNG for each "
+            + "attachment.", "/attachments/" + out.size());
       }
-      out.add(a.get("token").asString());
-      i++;
+      out.add(a.has("token") ? new RunService.MessageAttachment.Grant(StrictBody.text(a, "token"))
+          : new RunService.MessageAttachment.ClipboardPng(StrictBody.text(a, "clipboardPng")));
     }
     return out;
   }

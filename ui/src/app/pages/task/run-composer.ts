@@ -11,8 +11,8 @@ import {
   signal,
 } from '@angular/core';
 import { ApiError } from '../../core/api/api-error';
-import { DevelopmentApi, Run, RunMode } from '../../core/api/development.api';
-import { DesktopBridge, GrantedPath, desktopErrorText } from '../../core/desktop/desktop-bridge';
+import { ClipboardPng, DevelopmentApi, Run, RunMode } from '../../core/api/development.api';
+import { DesktopBridge, PastedAgentFile, desktopErrorText } from '../../core/desktop/desktop-bridge';
 import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../../kit/menu';
 import { ToastService } from '../../kit/toast.service';
@@ -21,14 +21,24 @@ import { accountModels } from './account-models';
 import { GwModelPicker } from './model-picker';
 import { EFFORTS, MODES, active, effortLabel, modeLabel, resumable } from './task.data';
 
-/** A file or a folder added to the next message: its grant goes with it once, its display shows here. */
-interface Added extends GrantedPath {
+interface Added {
+  readonly attachment: string | ClipboardPng;
+  readonly display: string;
   readonly folder: boolean;
 }
 
+const MAX_ATTACHMENTS = 10;
+const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
+const ATTACHMENT_LIMIT = 'A message takes at most 10 files. Remove an attachment or paste fewer files.';
+
+function pngBytes(data: string): number {
+  const padding = data.endsWith('==') ? 2 : Number(data.endsWith('='));
+  return data.length * 3 / 4 - padding;
+}
+
 /**
- * Composes the next message or answers the agent's pending question. Pasting files or choosing files and
- * folders in the desktop picker attaches their grants to the next message. Enter submits and Shift+Enter starts a new line.
+ * Composes the next message with file grants and pasted screenshots, or answers the agent’s pending question.
+ * Enter submits and Shift+Enter starts a new line.
  */
 @Component({
   selector: 'form[gwRunComposer]',
@@ -73,7 +83,7 @@ export class GwRunComposer {
   protected readonly added = linkedSignal({ source: this.recipient, computation: (): readonly Added[] => [] });
   private readonly pendingPastes = linkedSignal({
     source: () => [this.recipient(), this.question()],
-    computation: (): readonly Promise<readonly GrantedPath[]>[] => [],
+    computation: (): readonly { count: number }[] => [],
   });
   private readonly sending = signal(false);
   protected readonly busy = computed(() => this.sending() || this.pendingPastes().length > 0);
@@ -117,7 +127,7 @@ export class GwRunComposer {
       (this.desktop.agentFilesPickerAvailable || this.desktop.agentFolderPickerAvailable),
   );
   /** The core takes at most 10 files and folders with a message. */
-  protected readonly tooMany = computed(() => this.added().length > 10);
+  protected readonly tooMany = computed(() => this.added().length > MAX_ATTACHMENTS);
   private readonly needsContinuation = linkedSignal(() => this.run().needsContext === true);
   protected readonly offerContinuation = computed(() =>
     this.needsContinuation() && this.run().state === 'idle' && !this.run().waiting && !this.question()
@@ -160,13 +170,17 @@ export class GwRunComposer {
   protected async paste(event: ClipboardEvent): Promise<void> {
     if (this.question() || !event.clipboardData?.files.length) return;
     event.preventDefault();
-    const request = this.desktop.pasteAgentFiles();
-    this.pendingPastes.update(pending => [...pending, request]);
+    const batch = { count: event.clipboardData.files.length };
+    this.pendingPastes.update(pending => [...pending, batch]);
     try {
-      const grants = await request;
-      if (this.pendingPastes().includes(request)) this.add(grants.map(file => ({ ...file, folder: false })));
+      const count = this.pendingPastes().reduce((total, pending) => total + pending.count, this.added().length);
+      if (count > MAX_ATTACHMENTS) throw new Error(ATTACHMENT_LIMIT);
+      const files = await this.desktop.pasteAgentFiles();
+      if (!this.pendingPastes().includes(batch)) return;
+      if (this.added().length + files.length > MAX_ATTACHMENTS) throw new Error(ATTACHMENT_LIMIT);
+      this.add(files);
     } catch (err) {
-      if (this.pendingPastes().includes(request)) {
+      if (this.pendingPastes().includes(batch)) {
         this.toasts.show({
           tone: 'danger',
           title: 'The files weren’t added',
@@ -174,7 +188,7 @@ export class GwRunComposer {
         });
       }
     } finally {
-      this.pendingPastes.update(pending => pending.filter(other => other !== request));
+      this.pendingPastes.update(pending => pending.filter(other => other !== batch));
     }
   }
 
@@ -198,10 +212,10 @@ export class GwRunComposer {
           body: `${this.agent()} goes on with your answer.`,
         });
       } else {
-        const grants = added.map((a) => a.token);
+        const attachments = added.map(a => a.attachment);
         const generation = run.agentGeneration ?? 0;
         const sent = await this.api.sendMessage(
-          run.id, continuing ? `Continue working on ${run.key} from the current worktree.` : draft, grants, generation,
+          run.id, continuing ? `Continue working on ${run.key} from the current worktree.` : draft, attachments, generation,
           { onlyAfterSwitch: continuing, resumeIfNeeded: resumable(run) },
         );
         if (this.recipient() !== recipient) return;
@@ -223,7 +237,7 @@ export class GwRunComposer {
           });
         }
       }
-      // The grants were sent once: nothing keeps them. What was typed or added meanwhile stays for the next one.
+      // What was typed or attached while sending stays for the next message.
       if (this.text().trim() === draft) this.text.set('');
       this.added.update((now) => now.filter((a) => !added.includes(a)));
       this.sent.emit(updated);
@@ -240,7 +254,7 @@ export class GwRunComposer {
     const recipient = this.recipient();
     try {
       const files = await this.desktop.chooseAgentFiles();
-      if (files && this.recipient() === recipient) this.add(files.map((f) => ({ ...f, folder: false })));
+      if (files && this.recipient() === recipient) this.add(files);
     } catch (e) {
       this.toasts.show({
         tone: 'danger',
@@ -254,7 +268,7 @@ export class GwRunComposer {
     const recipient = this.recipient();
     try {
       const folder = await this.desktop.chooseAgentFolder();
-      if (folder && this.recipient() === recipient) this.add([{ ...folder, folder: true }]);
+      if (folder && this.recipient() === recipient) this.add([folder], true);
     } catch (e) {
       this.toasts.show({
         tone: 'danger',
@@ -264,13 +278,25 @@ export class GwRunComposer {
     }
   }
 
-  private add(more: readonly Added[]): void {
-    const have = new Set(this.added().map((a) => a.token));
-    this.added.update((a) => [...a, ...more.filter((m) => !have.has(m.token))]);
+  private add(files: readonly PastedAgentFile[], folder = false): void {
+    const next = [...this.added()];
+    for (const file of files) {
+      if ('clipboardPng' in file) {
+        next.push({ attachment: file, display: 'Screenshot.png', folder: false });
+      } else if (!next.some(item => item.attachment === file.token)) {
+        next.push({ attachment: file.token, display: file.display, folder });
+      }
+    }
+    const bytes = next.reduce((size, { attachment }) =>
+      size + (typeof attachment === 'string' ? 0 : pngBytes(attachment.clipboardPng)), 0);
+    if (bytes > MAX_ATTACHMENT_BYTES) {
+      throw new Error('A message takes at most 25 MiB of attachments. Remove a screenshot or paste a smaller one.');
+    }
+    this.added.set(next);
   }
 
   protected remove(a: Added): void {
-    this.added.update((all) => all.filter((x) => x.token !== a.token));
+    this.added.update(all => all.filter(item => item !== a));
     this.focus();
   }
 

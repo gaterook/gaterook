@@ -5,6 +5,7 @@
 // coerced to the types main expects; main checks them again,
 // and checks that the call comes from this window's top frame on app://gw/.
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
+import { readPastedAttachments, type PastedAttachment } from './pasted-attachments.ts';
 import { IPC, type DesktopCoreState, type EndpointShareExport, type EndpointShareFile, type EndpointShareImport, type GeneralSettings, type GrantedPath, type OpenInApp, type Promotion, type RelayedEvent, type UpdateState } from '../shared/contract.ts';
 
 type Off = () => void;
@@ -25,6 +26,19 @@ function subscribe<T>(channel: string, cb: (payload: T) => void): Off {
 }
 
 const platform = process.platform === 'darwin' || process.platform === 'win32' ? process.platform : 'linux';
+
+/** Chromium provides clipboard bitmaps as PNG files without a path. Keep their bytes in the draft until Send. */
+function readClipboardPng(file: File): Promise<{ clipboardPng: string }> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('The screenshot could not be read. Paste it again.'));
+    reader.onload = () => {
+      const data = reader.result as string;
+      resolve({ clipboardPng: data.slice(data.indexOf(',') + 1) });
+    };
+    reader.readAsDataURL(file);
+  });
+}
 
 // Keep the browser's file selection in the isolated world for the duration of this paste.
 let agentPaste: ClipboardEvent | undefined;
@@ -80,13 +94,12 @@ const gwDesktop = {
   chooseAgentFiles(): Promise<readonly GrantedPath[] | null> {
     return ipcRenderer.invoke(IPC.chooseAgentFiles);
   },
-  async pasteAgentFiles(): Promise<readonly GrantedPath[]> {
+  async pasteAgentFiles(): Promise<readonly PastedAttachment[]> {
     const event = agentPaste;
     agentPaste = undefined;
     if (!event?.eventPhase || !event.clipboardData) throw new Error('Paste files into the message box.');
-    const paths = Array.from(event.clipboardData.files, file => webUtils.getPathForFile(file));
-    if (paths.some(path => !path)) throw new Error('Save the clipboard content as a file, then copy and paste the file.');
-    return ipcRenderer.invoke(IPC.pasteAgentFiles, paths);
+    const selection = Array.from(event.clipboardData.files, file => webUtils.getPathForFile(file) || file);
+    return readPastedAttachments(selection, readClipboardPng, paths => ipcRenderer.invoke(IPC.pasteAgentFiles, paths));
   },
   chooseAgentFolder(): Promise<GrantedPath | null> {
     return ipcRenderer.invoke(IPC.chooseAgentFolder);

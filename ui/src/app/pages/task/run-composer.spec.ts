@@ -2,7 +2,7 @@ import { Component, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ApiError } from '../../core/api/api-error';
 import { DevelopmentApi } from '../../core/api/development.api';
-import { DesktopBridge, GrantedPath } from '../../core/desktop/desktop-bridge';
+import { DesktopBridge, GrantedPath, PastedAgentFile } from '../../core/desktop/desktop-bridge';
 import { AriaDisabledGuard } from '../../kit/aria-disabled';
 import { provideKitIcons } from '../../kit/icons';
 import { ToastService } from '../../kit/toast.service';
@@ -272,11 +272,75 @@ describe('Message box', () => {
     expect(desktop['pasteAgentFiles']).not.toHaveBeenCalled();
   });
 
-  it('discards grants from the previous agent and reports a failed paste in the current draft', async () => {
-    const { el, box, host, type, settle, lastToast } = await render();
-    let resolve!: (grants: GrantedPath[]) => void;
+  it('removes one of two identical screenshots and keeps the remaining one with file grants on retry', async () => {
+    const { box, el, type, click, settle } = await render(h => {
+      h.run.set(run({ state: 'ready' }));
+      h.review.set(true);
+    });
+    const png = { clipboardPng: 'iVBORw0KGgo=' };
+    const image = new File([], 'image.png', { type: 'image/png' });
     const grant = desktop['pasteAgentFiles'] as ReturnType<typeof vi.fn>;
-    grant.mockReturnValueOnce(new Promise<GrantedPath[]>(done => resolve = done))
+    grant.mockResolvedValueOnce([{ token: 'gr_log', display: 'error.log' }, png, png]);
+    paste(box, new File([], 'error.log'), image, image);
+    await settle();
+    await click(el.querySelector('[aria-label="Add files or a folder to your message"]'));
+    await click(el.querySelectorAll('#tk-reply-add .gw-menu__item')[1]);
+    const screenshots = () => el.querySelectorAll('[aria-label="Remove Screenshot.png"]');
+    expect(screenshots()).toHaveLength(2);
+    await click(screenshots()[0]);
+    expect(screenshots()).toHaveLength(1);
+    await type('Compare the log and screenshot');
+    const send = el.querySelector('button[type="submit"]');
+    api['sendMessage'].mockRejectedValueOnce(new Error('Try again'));
+    await click(send);
+    expect(screenshots()).toHaveLength(1);
+    await click(send);
+    const request = ['run_1', 'Compare the log and screenshot', ['gr_log', png, 'gr_2'], 0,
+      { onlyAfterSwitch: false, resumeIfNeeded: true }];
+    expect(api['sendMessage'].mock.calls).toEqual([request, request]);
+    expect(screenshots()).toHaveLength(0);
+  });
+
+  it('limits the number of images including outstanding pastes', async () => {
+    const { box, el, settle, lastToast } = await render();
+    const grant = desktop['pasteAgentFiles'] as ReturnType<typeof vi.fn>;
+    const image = new File([], 'image.png', { type: 'image/png' });
+    const images = Array<File>(10).fill(image);
+    grant.mockResolvedValueOnce(images.map(() => ({ clipboardPng: 'iVBORw0KGgo=' })));
+    paste(box, ...images);
+    paste(box, image);
+    await settle();
+    expect(grant).toHaveBeenCalledTimes(1);
+    expect(lastToast()?.body).toContain('at most 10 files');
+    expect(el.querySelectorAll('[aria-label="Remove Screenshot.png"]')).toHaveLength(10);
+  });
+
+  it('releases the screenshot byte budget when a screenshot is removed', async () => {
+    const { box, el, click, settle, lastToast } = await render();
+    const image = new File([], 'image.png', { type: 'image/png' });
+    const fiveMiB = 5 * 1024 * 1024;
+    const png = { clipboardPng: 'A'.repeat(Math.ceil(fiveMiB / 3) * 4 - 1) + '=' };
+    const grant = desktop['pasteAgentFiles'] as ReturnType<typeof vi.fn>;
+    grant.mockResolvedValueOnce(Array(5).fill(png)).mockResolvedValue([{ clipboardPng: 'iVBORw0KGgo=' }]);
+    paste(box, ...Array<File>(5).fill(image));
+    await settle();
+    const screenshots = () => el.querySelectorAll('[aria-label="Remove Screenshot.png"]');
+    expect(screenshots()).toHaveLength(5);
+    paste(box, image);
+    await settle();
+    expect(screenshots()).toHaveLength(5);
+    expect(lastToast()?.body).toContain('at most 25 MiB');
+    await click(screenshots()[0]);
+    paste(box, image);
+    await settle();
+    expect(screenshots()).toHaveLength(5);
+  });
+
+  it('discards screenshots and grants from the previous agent and reports a failed paste in the current draft', async () => {
+    const { el, box, host, type, settle, lastToast } = await render();
+    let resolve!: (files: PastedAgentFile[]) => void;
+    const grant = desktop['pasteAgentFiles'] as ReturnType<typeof vi.fn>;
+    grant.mockReturnValueOnce(new Promise<PastedAgentFile[]>(done => resolve = done))
       .mockRejectedValueOnce(new Error('The pasted file is unavailable.'));
     const file = new File([], 'notes.md');
     paste(box, file);
@@ -284,7 +348,7 @@ describe('Message box', () => {
     await settle();
     await type('New draft');
     expect(el.querySelector('button[type="submit"]')?.getAttribute('aria-disabled')).toBeNull();
-    resolve([{ token: 'gr_old', display: 'notes.md' }]);
+    resolve([{ token: 'gr_old', display: 'notes.md' }, { clipboardPng: 'iVBORw0KGgo=' }]);
     paste(box, file);
     await settle();
     expect(el.querySelector('.gw-composer__added')).toBeNull();
