@@ -324,6 +324,11 @@ describe('Conversation', () => {
       'Copy your message',
       'Copy the message of Claude Code',
     ]);
+    for (const button of copies) {
+      expect(button.closest('.message-controls')?.querySelector('time')).toBeTruthy();
+      expect(button.nextElementSibling?.textContent).toBe('Copied');
+      expect(button.hasAttribute('data-copied')).toBe(false);
+    }
     copies[1].click();
     await settle();
     expect(write).toHaveBeenCalledWith('Done: see `retry.ts`.');
@@ -400,6 +405,24 @@ describe('Conversation', () => {
     await settle();
     expect(el.querySelector('dialog')).toBeNull();
     expect(el.textContent).not.toContain('Previous run');
+  });
+
+  it('opens the stored image by its original attachment index when the conversation is reopened', async () => {
+    const { el, settle } = await render(h => h.entries.set(conversation([
+      item(1, 'user', { text: 'Start' }),
+      item(2, 'user', { text: 'Look here', attachments: [
+        null, { kind: 'image', name: 'Old.png' }, { kind: 'image', name: 'Screenshot.png', preview: true },
+        { kind: 'file', name: 'Notes.md', preview: true }, { kind: 'image', name: 'Other.png', preview: 'https://example.org' },
+      ] }),
+    ], 'edit', null)));
+    const list = el.querySelector('[aria-label="Added to your message"]')!;
+    const opener = list.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')!;
+    expect(list.querySelectorAll('img')).toHaveLength(1);
+    const src = '/api/development/runs/run_1/items/it_2/attachments/2/image';
+    expect(opener.querySelector('img')?.getAttribute('src')).toBe(src);
+    opener.click();
+    await settle();
+    expect(el.querySelector('dialog[open] img')?.getAttribute('src')).toBe(src);
   });
 
   it('lists what went with your message, and ends with the calls that wait in Approvals', async () => {

@@ -564,7 +564,7 @@ export interface QueuedMessage {
   readonly id: string;
   readonly text: string;
   readonly truncated?: boolean;
-  readonly attachments: readonly { readonly kind: string; readonly name: string }[];
+  readonly attachments: readonly { readonly kind: string; readonly name: string; readonly preview?: boolean }[];
   readonly at: Iso;
 }
 

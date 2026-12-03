@@ -11,6 +11,9 @@
             <button class="gw-btn gw-btn--link gw-btn--sm" type="button" gwToggle aria-controls="tk-prompt">What {{ name }} got <svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg></button>
           </div>
           <gw-code-block [attr.id]="'tk-prompt'" hidden wrap lang="First message" [filename]="'From ' + run().key + ' and the ' + tracker() + ' template in Ticket systems'" [text]="e.text" [copyLabel]="'the first message to ' + name" [regionLabel]="'First message to ' + name" />
+          @if (e.attachments.length) {
+            <ul gwMessageAttachments [attachments]="e.attachments" [runId]="run().id" [itemId]="e.id"></ul>
+          }
         </div>
         <time class="gw-timeline__time" [attr.datetime]="time.iso(e.at)" [attr.title]="time.absolute(e.at)">{{ time.clock(e.at) }}</time>
       </li>
@@ -18,15 +21,13 @@
     @case ('you') {
       <li class="gw-timeline__item gw-timeline__item--outgoing">
         <div class="gw-timeline__content">
-          <p class="gw-timeline__title"><svg lucideIcon="message-square" class="gw-icon gw-icon--sm gw-fg-brand"></svg> You&ngsp;<button class="gw-btn gw-btn--ghost gw-btn--sm gw-btn--icon" type="button" [gwCopy]="e.text" aria-label="Copy your message" title="Copy your message"><span class="gw-btn__copy"><svg lucideIcon="copy" class="gw-icon gw-icon--sm"></svg></span><span class="gw-btn__copied"><svg lucideIcon="check" class="gw-icon gw-icon--sm"></svg></span></button></p>
-          <time class="gw-timeline__time" [attr.datetime]="time.iso(e.at)" [attr.title]="time.absolute(e.at)">{{ time.clock(e.at) }}</time>
+          <p class="gw-timeline__title message-author"><svg lucideIcon="message-square" class="gw-icon gw-icon--sm gw-fg-brand"></svg> You</p>
+          <div class="message-controls">
+            <ng-container [ngTemplateOutlet]="messageControls" [ngTemplateOutletContext]="{ at: e.at, text: e.text, label: 'Copy your message' }" />
+          </div>
           <gw-chat-markdown [text]="e.text" [run]="run()" />
           @if (e.attachments.length) {
-            <ul class="gw-tag-list" aria-label="Added to your message">
-              @for (a of e.attachments; track $index) {
-                <li class="gw-tag">@if (a.kind === 'folder') {<svg lucideIcon="folder" class="gw-icon"></svg><span class="gw-tag__label"><span class="gw-mono">{{ a.name }}</span> · read only</span>} @else {<svg lucideIcon="file-text" class="gw-icon"></svg><span class="gw-tag__label">{{ a.name }}</span>}</li>
-              }
-            </ul>
+            <ul gwMessageAttachments [attachments]="e.attachments" [runId]="run().id" [itemId]="e.id"></ul>
           }
           @if (e.delivery) {
             <div class="queued-actions">
@@ -48,13 +49,15 @@
       </li>
     }
     @case ('agent') {
-      <li class="gw-timeline__item">
+      <li class="gw-timeline__item agent-message">
         <span class="gw-timeline__marker"><svg lucideIcon="bot" class="gw-icon gw-icon--sm"></svg></span>
         <div class="gw-timeline__content">
-          <p class="gw-timeline__title">{{ name }}&ngsp;<button class="gw-btn gw-btn--ghost gw-btn--sm gw-btn--icon" type="button" [gwCopy]="e.text" [attr.aria-label]="'Copy the message of ' + name" title="Copy the message"><span class="gw-btn__copy"><svg lucideIcon="copy" class="gw-icon gw-icon--sm"></svg></span><span class="gw-btn__copied"><svg lucideIcon="check" class="gw-icon gw-icon--sm"></svg></span></button></p>
+          <p class="gw-timeline__title message-author">{{ name }}</p>
           <gw-chat-markdown [text]="e.text" [run]="run()" />
         </div>
-        <time class="gw-timeline__time" [attr.datetime]="time.iso(e.at)" [attr.title]="time.absolute(e.at)">{{ time.clock(e.at) }}</time>
+        <div class="message-controls">
+          <ng-container [ngTemplateOutlet]="messageControls" [ngTemplateOutletContext]="{ at: e.at, text: e.text, label: 'Copy the message of ' + name }" />
+        </div>
       </li>
     }
     @case ('tools') {
@@ -377,3 +380,14 @@
     <time class="gw-timeline__time" [attr.datetime]="time.iso(callsAt())" [attr.title]="time.absolute(callsAt())">{{ time.clock(callsAt()) }}</time>
   </li>
 }
+
+<ng-template #messageControls let-at="at" let-text="text" let-label="label">
+  <time class="gw-timeline__time" [attr.datetime]="time.iso(at)" [attr.title]="time.absolute(at)">{{ time.clock(at) }}</time>
+  <span class="copy-action">
+    <button class="gw-btn gw-btn--ghost gw-btn--sm gw-btn--icon message-copy" type="button" [gwCopy]="text" [attr.aria-label]="label" [title]="label">
+      <span class="gw-btn__copy"><svg lucideIcon="copy" class="gw-icon gw-icon--sm"></svg></span>
+      <span class="gw-btn__copied"><svg lucideIcon="check" class="gw-icon gw-icon--sm"></svg></span>
+    </button>
+    <span class="gw-tooltip__bubble" aria-hidden="true">Copied</span>
+  </span>
+</ng-template>

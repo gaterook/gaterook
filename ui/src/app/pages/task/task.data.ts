@@ -565,15 +565,20 @@ interface Base {
 export interface Attachment {
   readonly kind: 'file' | 'folder' | 'image';
   readonly name: string;
+  readonly previewIndex?: number;
 }
 
 const attachmentsOf = (attachments: unknown): readonly Attachment[] =>
   Array.isArray(attachments)
     ? (attachments as Record<string, unknown>[])
-        .filter((a) => a && typeof a === 'object' && str(a, 'name'))
-        .map((a) => {
+        .flatMap((a, index): Attachment[] => {
+          if (!a || typeof a !== 'object' || !str(a, 'name')) return [];
           const kind = str(a, 'kind');
-          return { kind: kind === 'folder' || kind === 'image' ? kind : 'file', name: str(a, 'name') };
+          return [{
+            kind: kind === 'folder' || kind === 'image' ? kind : 'file',
+            name: str(a, 'name'),
+            ...(kind === 'image' && a['preview'] === true && { previewIndex: index }),
+          }];
         })
     : [];
 
@@ -704,7 +709,7 @@ export function subagentsOf(items: readonly RunItem[]): readonly Subagent[] {
 
 /** One entry of the conversation, as the kit draws it; steps are what Messages only leaves out. */
 export type Entry =
-  | (Base & { readonly kind: 'start'; readonly text: string })
+  | (Base & { readonly kind: 'start'; readonly text: string; readonly attachments: readonly Attachment[] })
   | (Base & {
       readonly kind: 'you';
       readonly text: string;
@@ -966,7 +971,7 @@ export function conversation(
       case 'user':
       case 'followup':
         if (item.kind === 'user' && !started) {
-          out.push({ ...base, kind: 'start', text: str(p, 'text') });
+          out.push({ ...base, kind: 'start', text: str(p, 'text'), attachments: attachmentsOf(p['attachments']) });
           started = true;
         } else {
           out.push({

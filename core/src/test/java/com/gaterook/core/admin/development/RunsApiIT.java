@@ -18,8 +18,10 @@ import com.gaterook.core.platform.FileGrants;
 import com.gaterook.core.platform.GatewayPaths;
 import com.gaterook.core.platform.IntegrityAlerts;
 import com.gaterook.core.platform.LocalListener;
+import com.gaterook.core.platform.LaunchSecret;
 import com.gaterook.core.platform.SettingStore;
 import com.gaterook.core.platform.TestGateway;
+import com.gaterook.core.platform.TestHttp;
 import com.gaterook.testfixtures.TestCore;
 import java.io.IOException;
 import java.net.URI;
@@ -1735,6 +1737,66 @@ class RunsApiIT {
         .asString())).toList().getLast().at("/message/content/1/source");
     assertThat(resumed.get("media_type").asString()).isEqualTo("image/png");
     assertThat(resumed.get("data").asString()).isEqualTo(png);
+  }
+
+  @Test
+  void imagePreviewsStayBoundToTheirQueuedAndSentMessage() throws Exception {
+    String id = start("ask Continue?", "edit", "").at("/run/id").asString();
+    String root = "/api/development/runs/" + id;
+    JsonNode question = awaitItem(id, "question", i -> "waiting".equals(i.at("/payload/state").asString()));
+    Path folder = Files.createTempDirectory(base, "preview-");
+    Path png = Files.write(folder.resolve("picture.png"), PNG);
+    Path text = Files.writeString(folder.resolve("text.png"), "text, despite the name");
+    FileGrants grants = core.bean(FileGrants.class);
+    JsonNode queued = api.expect(200, HttpMethod.POST, root + "/messages", attach("say seen",
+        grants.grant(png, FileGrants.Purpose.AGENT_FILE), grants.grant(text, FileGrants.Purpose.AGENT_FILE)))
+        .at("/run/queue/0");
+    assertThat(queued.at("/attachments/0/preview").asBoolean()).isTrue();
+    assertThat(queued.at("/attachments/1/preview").asBoolean()).isFalse();
+    String item = queued.get("id").asString();
+    String url = root + "/items/" + item + "/attachments/0/image";
+    assertThat(api.sendUnsigned(HttpMethod.GET, url, null).status()).isEqualTo(401);
+    api.expect(404, HttpMethod.GET, url.replace("/0/image", "/1/image"), null);
+    api.expect(404, HttpMethod.GET, url.replace("/0/image", "/10/image"), null);
+    Files.delete(png);
+    TestHttp client = new TestHttp(api.port(), TestGateway.launchSecret());
+    var response = HTTP.send(client.request(url).header(LaunchSecret.HEADER, client.sign("GET", url))
+        .GET().build(), HttpResponse.BodyHandlers.ofByteArray());
+    assertThat(response.statusCode()).isEqualTo(200);
+    assertThat(response.headers().firstValue("Content-Type")).contains("image/png");
+    assertThat(response.headers().firstValue("X-Content-Type-Options")).contains("nosniff");
+    assertThat(response.headers().firstValue("Cache-Control").orElseThrow()).contains("no-store");
+    assertThat(response.body()).isEqualTo(PNG);
+
+    api.expect(200, HttpMethod.POST, root + "/answers", Map.of("itemId", question.get("itemId").asString(), "text", "Yes"));
+    awaitRun(id, RunsApiIT::idle, "the image to reach the agent");
+    JsonNode sent = awaitItem(id, "user", i -> item.equals(i.get("itemId").asString()));
+    assertThat(sent.at("/payload/attachments/0/preview").isBoolean()).isTrue();
+    assertThat(sent.at("/payload/attachments").toString()).doesNotContain("sha256", folder.toString());
+    assertThat(api.get(url).status()).isEqualTo(200);
+    String other = start("say ready", "edit", "").at("/run/id").asString();
+    api.expect(404, HttpMethod.GET, url.replace(id, other), null);
+    Path home = core.home();
+    core.close();
+    open(home);
+    assertThat(core.bean(RunService.class).attachmentImage(id, item, 0).data()).isEqualTo(PNG);
+
+    Path copy;
+    try (var files = Files.walk(home.resolve("agents/attachments").resolve(id))) {
+      copy = files.filter(p -> p.getFileName().toString().equals("picture.png")).findFirst().orElseThrow();
+    }
+    Files.writeString(copy, "GIF89a changed");
+    api.expect(404, HttpMethod.GET, url, null);
+    Files.delete(copy);
+    Files.createSymbolicLink(copy, Files.write(folder.resolve("replacement.png"), PNG));
+    api.expect(404, HttpMethod.GET, url, null);
+    Files.delete(copy);
+    Files.write(copy, PNG);
+    assertThat(api.get(url).status()).isEqualTo(200);
+    core.jdbc().update("update development_run_item set payload = replace(payload, 'picture.png', 'text.png') "
+        + "where run_id = ? and item_id = ?", id, item);
+    api.expect(404, HttpMethod.GET, url, null);
+    assertThat(items(id, "user").getLast().at("/payload/attachments/0").has("preview")).isFalse();
   }
 
   // ── How many runs at once, resume ───────────────────────────────────────────────────────────────────────────
