@@ -544,8 +544,10 @@ export class TaskPage {
       afterNextRender(() => {
         const current = this.run();
         const active = this.doc.activeElement;
+        const dialog = this.switchDialog().element;
         if (current?.id === target.id && current.agentGeneration === target.agentGeneration && this.awaitingMessage()
-            && (!active || active === this.doc.body || active.matches('[aria-controls="tk-switch"]'))) {
+            && !dialog.open && (!active || active === this.doc.body || dialog.contains(active)
+              || active.matches('[aria-controls="tk-switch"]'))) {
           this.composer()?.focusAfterSwitch();
         }
       }, { injector: this.injector });
