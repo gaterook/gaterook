@@ -261,7 +261,7 @@ Endpoints keep their own tool modes, policies and approvals in every run mode, B
 
 Open **Agents → Skill sets** to browse the 328 skills bundled from ECC 2.2.3 and any sets you connect. For example, search for `/ecc:python-testing` for pytest, or `/ecc:orch-fix-defect` for the defect workflow. The bundled catalog is available offline.
 
-To connect another set, paste a public GitHub repository link or a link to a folder on a branch, tag or commit. Review the set name and choose **Connect skill set**. You can also select a folder on your computer. Each skill needs a `SKILL.md` with YAML front matter containing a unique lowercase `name` and a `description`, followed by its Markdown instructions. GateRook copies the documents into its local store. A GitHub import reads from one resolved commit and verifies the downloaded files. Disconnect and reconnect the set to pick up changes.
+Choose **Add skill set** to open the connection dialog. Paste a public GitHub repository link or a link to a folder on a branch, tag or commit. Review the set name and choose **Connect skill set**. You can also select a folder on your computer. Each skill needs a `SKILL.md` with YAML front matter containing a unique lowercase `name` and a `description`, followed by its Markdown instructions. GateRook copies the documents into its local store. A GitHub import reads from one resolved commit and verifies the downloaded files. Disconnect and reconnect the set to pick up changes.
 
 An imported set can contain up to 64 self-contained skill documents, at most 16 KiB each and 512 KiB in total. For a larger repository, use a GitHub link to the folder containing the desired set.
 

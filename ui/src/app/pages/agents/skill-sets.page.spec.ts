@@ -24,6 +24,12 @@ async function render(sets: SkillSet[] = [builtIn]) {
   const fixture = TestBed.createComponent(SkillSetsPage);
   await fixture.whenStable();
   const el = fixture.nativeElement as HTMLElement;
+  const opener = el.querySelector<HTMLButtonElement>('.gw-page-header__actions button')!;
+  const dialog = el.querySelector<HTMLDialogElement>('#ag-add-skill-set')!;
+  const open = async () => {
+    opener.click();
+    await fixture.whenStable();
+  };
   const select = async (files: readonly File[]) => {
     el.querySelector<HTMLInputElement>('input[value=folder]')!.click();
     await fixture.whenStable();
@@ -32,7 +38,7 @@ async function render(sets: SkillSet[] = [builtIn]) {
     input.dispatchEvent(new Event('change'));
     await fixture.whenStable();
   };
-  return { api, el, fixture, select };
+  return { api, el, fixture, select, opener, open, dialog };
 }
 
 function file(path: string, content = 'Example instructions') {
@@ -43,8 +49,34 @@ function file(path: string, content = 'Example instructions') {
 }
 
 describe('Skill sets', () => {
+  it('opens from the header, returns focus on dismissal and resets the form for the next import', async () => {
+    const { api, el, fixture, select, open, opener, dialog } = await render();
+    expect(opener.textContent?.trim()).toBe('Add skill set');
+    expect(dialog.open).toBe(false);
+    await open();
+    expect(dialog.open).toBe(true);
+    expect(document.activeElement).toBe(dialog.querySelector('#ag-skill-url'));
+    await select([file('Review/guides/SKILL.md')]);
+    expect(el.querySelector<HTMLInputElement>('#ag-skill-set-name')!.value).toBe('Review');
+    dialog.querySelector<HTMLButtonElement>('footer button[type=button]')!.click();
+    await fixture.whenStable();
+    expect(dialog.open).toBe(false);
+    expect(document.activeElement).toBe(opener);
+    await open();
+    expect(dialog.querySelector<HTMLInputElement>('input[value=github]')!.checked).toBe(true);
+    expect(dialog.querySelector<HTMLInputElement>('#ag-skill-set-name')!.value).toBe('');
+    expect(document.activeElement).toBe(dialog.querySelector('#ag-skill-url'));
+    expect(dialog.querySelector('button[type=submit]')?.hasAttribute('disabled')).toBe(true);
+    // jsdom delegates the default Escape action back to the test.
+    if (dialog.dispatchEvent(new Event('cancel', { cancelable: true }))) dialog.close();
+    await fixture.whenStable();
+    expect(document.activeElement).toBe(opener);
+    expect(api.connectSkillSet).not.toHaveBeenCalled();
+  });
+
   it('imports a public GitHub tree through the core and preserves an edited set name', async () => {
-    const { el, api, fixture } = await render();
+    const { el, api, fixture, open, dialog, opener } = await render();
+    await open();
     const input = el.querySelector<HTMLInputElement>('#ag-skill-url')!;
     const name = el.querySelector<HTMLInputElement>('#ag-skill-set-name')!;
     input.value = 'https://github.com/example/skills';
@@ -63,10 +95,40 @@ describe('Skill sets', () => {
     expect(api.connectGithubSkillSet).toHaveBeenCalledWith('Team checks', 'https://github.com/example/skills/tree/main/review');
     expect(api.connectSkillSet).not.toHaveBeenCalled();
     expect(input.value).toBe('');
+    expect(dialog.open).toBe(false);
+    expect(document.activeElement).toBe(opener);
+  });
+
+  it('keeps a pending import open and lets the person correct the form after a failure', async () => {
+    const { api, fixture, open, dialog } = await render();
+    await open();
+    const input = dialog.querySelector<HTMLInputElement>('#ag-skill-url')!;
+    input.value = 'https://github.com/example/skills';
+    input.dispatchEvent(new Event('input'));
+    await fixture.whenStable();
+    let fail!: (reason: Error) => void;
+    api.connectGithubSkillSet.mockReturnValueOnce(new Promise((_resolve, reject) => { fail = reject; }));
+    const submit = dialog.querySelector<HTMLButtonElement>('button[type=submit]')!;
+    submit.click();
+    await fixture.whenStable();
+    expect(submit.disabled).toBe(true);
+    expect(dialog.querySelector<HTMLButtonElement>('footer button[type=button]')!.disabled).toBe(true);
+    expect(dialog.dispatchEvent(new Event('cancel', { cancelable: true }))).toBe(false);
+    fail(new Error('No response'));
+    await fixture.whenStable();
+    expect(dialog.open).toBe(true);
+    expect(dialog.querySelector('[role=alert]')?.textContent).toContain('Could not import');
+    expect(input.value).toBe('https://github.com/example/skills');
+    expect(submit.disabled).toBe(false);
+    submit.click();
+    await fixture.whenStable();
+    expect(dialog.open).toBe(false);
+    expect(api.connectGithubSkillSet).toHaveBeenCalledTimes(2);
   });
 
   it('keeps credentials and query parameters in pasted URLs out of import requests', async () => {
-    const { el, api, fixture } = await render();
+    const { el, api, fixture, open, dialog } = await render();
+    await open();
     const input = el.querySelector<HTMLInputElement>('#ag-skill-url')!;
     for (const url of ['https://account:example@github.com/demo/skills', 'https://github.com/demo/skills?token=example']) {
       input.value = url;
@@ -75,6 +137,7 @@ describe('Skill sets', () => {
       el.querySelector('form')!.dispatchEvent(new Event('submit'));
       await fixture.whenStable();
       expect(el.querySelector('[role=alert]')?.textContent).toContain('without credentials');
+      expect(dialog.open).toBe(true);
     }
     expect(api.connectGithubSkillSet).not.toHaveBeenCalled();
   });
@@ -105,12 +168,13 @@ describe('Skill sets', () => {
   });
 
   it('lists bundled skills and connects only the chosen folder’s SKILL.md documents after submit', async () => {
-    const { el, api, fixture, select } = await render();
+    const { el, api, fixture, select, open } = await render();
     expect(el.querySelector('nav a')?.getAttribute('href')).toBe('/agents');
     expect(el.querySelector('details')?.textContent).toContain('/ecc:orch-fix-defect');
     expect(el.querySelector('ul button')).toBeNull();
     const skill = file('Team 東京/review/SKILL.md');
     const ignored = file('Team 東京/notes.md');
+    await open();
     await select([skill, ignored]);
     expect(el.querySelector<HTMLInputElement>('#ag-skill-set-name')!.value).toBe('Team 東京');
     expect(el.textContent).toContain('1 skill file selected');
@@ -126,7 +190,7 @@ describe('Skill sets', () => {
     el.querySelector<HTMLButtonElement>('ul button')!.click();
     await fixture.whenStable();
     expect(api.disconnectSkillSet).not.toHaveBeenCalled();
-    expect(el.querySelector('dialog h2')?.textContent).toBe('Disconnect Team 東京?');
+    expect(el.querySelector('dialog[open] h2')?.textContent).toBe('Disconnect Team 東京?');
     el.querySelector<HTMLButtonElement>('dialog .gw-btn--danger')!.click();
     await fixture.whenStable();
     expect(api.disconnectSkillSet).toHaveBeenCalledWith('ss_1');
@@ -135,7 +199,8 @@ describe('Skill sets', () => {
   });
 
   it('rejects oversized folders before reading their contents and clears a previous choice', async () => {
-    const { el, api, select } = await render();
+    const { el, api, select, open } = await render();
+    await open();
     await select([file('Team/review/SKILL.md')]);
     const large = file('Team/review/SKILL.md', 'x'.repeat(16 * 1024 + 1));
     await select([large]);

@@ -2,7 +2,7 @@ import { ChangeDetectionStrategy, Component, computed, ElementRef, inject, linke
 import { RouterLink } from '@angular/router';
 import { isApiError } from '../../core/api/api-error';
 import { DevelopmentApi, SkillSet } from '../../core/api/development.api';
-import { GwDialog, GwDialogClose } from '../../kit/dialog';
+import { GwDialog, GwDialogClose, GwDialogOpen } from '../../kit/dialog';
 import { GwIcon } from '../../kit/icons';
 import { ToastService } from '../../kit/toast.service';
 import { problem } from '../tasks/trackers.data';
@@ -10,7 +10,7 @@ import { matchingSkills, SKILLS_PER_PAGE } from './skill-search';
 
 @Component({
   selector: 'gw-skill-sets-page',
-  imports: [GwIcon, GwDialog, GwDialogClose, RouterLink],
+  imports: [GwIcon, GwDialog, GwDialogClose, GwDialogOpen, RouterLink],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'gw-page gw-wrap-anywhere' },
   templateUrl: './skill-sets.page.html',
@@ -37,7 +37,8 @@ export class SkillSetsPage {
   protected readonly error = signal('');
   protected readonly busy = signal(false);
   protected readonly removing = signal<SkillSet | null>(null);
-  private readonly removeDialog = viewChild.required(GwDialog);
+  private readonly addDialog = viewChild.required<GwDialog>('addDialog');
+  private readonly removeDialog = viewChild.required<GwDialog>('removeDialog');
   private readonly listHeading = viewChild<ElementRef<HTMLElement>>('listHeading');
   private suggestedName = '';
   protected readonly canConnect = computed(() => !this.busy() && !this.sets.isLoading() && !!this.name().trim()
@@ -59,6 +60,15 @@ export class SkillSetsPage {
     this.source.set(source);
     this.error.set('');
     this.suggestName();
+  }
+
+  protected resetForm(): void {
+    this.source.set('github');
+    this.url.set('');
+    this.name.set('');
+    this.files.set([]);
+    this.error.set('');
+    this.suggestedName = '';
   }
 
   protected changeUrl(value: string): void {
@@ -99,7 +109,7 @@ export class SkillSetsPage {
 
   protected async connect(event: Event): Promise<void> {
     event.preventDefault();
-    if (!this.canConnect()) return;
+    if (!this.addDialog().isOpen() || !this.canConnect()) return;
     const url = this.url().trim();
     if (this.source() === 'github' && !/^https:\/\/github\.com\/[^?#\\\s]+$/i.test(url)) {
       this.error.set('Enter a public github.com link without credentials, query parameters or a fragment.');
@@ -116,12 +126,8 @@ export class SkillSetsPage {
       const set = this.source() === 'github'
         ? await this.api.connectGithubSkillSet(name, url)
         : await this.importFolder(name);
-      this.name.set('');
-      this.files.set([]);
-      this.url.set('');
-      this.suggestedName = '';
+      this.addDialog().close();
       this.sets.reload();
-      this.listHeading()?.nativeElement.focus();
       this.toasts.show({ title: `${set.name} connected`, body: 'Its skills are available to task agents.' });
     } catch (err) {
       this.error.set(isApiError(err) ? err.detail : 'Could not import these skills. Check the source and try again.');
