@@ -271,7 +271,7 @@ describe('Tasks: before any ticket system', () => {
     connections.resolve([]);
     await settle(fixture);
     expect(text('#tk-loading')).toBeNull();
-    expect(text('#tk-first-t')).toBe('Connect a ticket system to see your issues');
+    expect(text('#tk-first-t')).toBe('Connect a ticket system to see your tickets');
   });
 
   it('offers the four kinds of ticket system and lists the agents on this computer', async () => {
