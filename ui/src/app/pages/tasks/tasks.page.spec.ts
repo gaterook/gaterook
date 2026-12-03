@@ -179,6 +179,7 @@ beforeEach(() => {
     trackers: vi.fn().mockResolvedValue(KINDS),
     connections: vi.fn().mockResolvedValue([JIRA]),
     agents: vi.fn().mockResolvedValue(AGENTS),
+    cachedIssues: vi.fn().mockResolvedValue({ items: [], syncedAt: null }),
     issues: vi.fn().mockResolvedValue(page([ORD, PAY])),
     scopes: vi.fn().mockResolvedValue([ORDERS]),
     runs: vi.fn().mockResolvedValue([]),
@@ -254,7 +255,7 @@ async function render(inputs: Record<string, string> = {}) {
 describe('Tasks: before any ticket system', () => {
   beforeEach(() => api['connections'].mockResolvedValue([]));
 
-  it('replaces a connection error with the loading card while trying again', async () => {
+  it('shows loading status while retrying a connection error', async () => {
     api['connections'].mockRejectedValueOnce(new Error('Ticket systems unavailable'));
     const { el, text, click, button, fixture } = await render();
     expect(text('[role="alert"] .gw-alert__title')).toBe('The ticket systems didn’t load');
@@ -324,7 +325,7 @@ describe('Tasks: before any ticket system', () => {
 });
 
 describe('Tasks: tickets', () => {
-  it('shows a loading card while discovering ticket systems and until their tickets arrive', async () => {
+  it('shows loading status while discovering ticket systems and until their tickets arrive', async () => {
     const connections = deferred<TrackerConnection[]>();
     const issues = deferred<IssuePage>();
     api['connections'].mockReturnValueOnce(connections.promise);
@@ -344,6 +345,71 @@ describe('Tasks: tickets', () => {
     await settle(fixture);
     expect(text('#tk-loading')).toBeNull();
     expect(rows().map((r) => text('th .gw-mono', r))).toEqual(['ORD-482']);
+  });
+
+  it('shows and filters the saved list while the tracker is still refreshing', async () => {
+    const saved = '2026-10-22T10:00:00Z';
+    const live = deferred<IssuePage>();
+    api['cachedIssues'].mockResolvedValue({ items: [ORD, PAY], syncedAt: saved });
+    api['issues'].mockReturnValueOnce(live.promise);
+    const { el, text, type, rows, fixture } = await render();
+    expect(el.querySelector('time')?.dateTime).toBe(saved);
+    expect(text('#tk-loading')).toBe('Refreshing tickets');
+    expect(rows()).toHaveLength(2);
+    await type('#tk-q', 'refund');
+    expect(rows().map(r => text('th .gw-mono', r))).toEqual([PAY.key]);
+    expect(text('#tk-count')).toBe('1 of 2 tickets');
+    live.resolve(page([ORD, { ...PAY, title: 'New refund title' }]));
+    await settle(fixture);
+    expect(text('#tk-loading')).toBeNull();
+    expect(rows()).toHaveLength(1);
+    expect(text('th', rows()[0])).toContain('New refund title');
+  });
+
+  it('switches to cached scopes and previews searches without accepting an older refresh', async () => {
+    const saved = '2026-10-22T10:00:00Z';
+    const mine = deferred<IssuePage>();
+    const all = deferred<IssuePage>();
+    const search = deferred<IssuePage>();
+    api['cachedIssues'].mockImplementation(async ({ scope, q }) => ({
+      items: scope === 'mine' ? [ORD] : q ? [PAY] : [ORD, PAY],
+      syncedAt: saved,
+    }));
+    api['issues'].mockReturnValueOnce(mine.promise).mockReturnValueOnce(all.promise)
+      .mockReturnValueOnce(search.promise);
+    const { scope, text, type, rows, fixture } = await render();
+    await scope('all');
+    expect(rows()).toHaveLength(2);
+    await type('#tk-q', 'refund');
+    expect(rows().map(r => text('th .gw-mono', r))).toEqual([PAY.key]);
+    await vi.waitFor(() => expect(api['issues']).toHaveBeenCalledWith({ connection: JIRA.id, scope: 'all', q: 'refund' }));
+    mine.resolve(page([DONE]));
+    all.resolve(page([ORD]));
+    await settle(fixture);
+    expect(rows().map(r => text('th .gw-mono', r))).toEqual([PAY.key]);
+    expect(text('#tk-loading')).toBe('Refreshing tickets');
+    // The remote tracker can also match the description, which isn't part of a list row.
+    const bodyMatch = issue('SUP-1179', 'Receipt is missing');
+    search.resolve(page([bodyMatch]));
+    await settle(fixture);
+    expect(rows().map(r => text('th .gw-mono', r))).toEqual([bodyMatch.key]);
+    expect(text('#tk-loading')).toBeNull();
+  });
+
+  it('keeps saved tickets usable offline and drops them if the core invalidates the snapshot', async () => {
+    const saved = { items: [ORD, PAY], syncedAt: '2026-10-22T10:00:00Z' };
+    api['cachedIssues'].mockResolvedValueOnce(saved).mockResolvedValueOnce(saved);
+    api['issues'].mockRejectedValueOnce(new ApiError('conflict', 409, { detail: 'Jira is offline.' }))
+      .mockRejectedValueOnce(new ApiError('unprocessable', 422, { detail: 'Sign in again.' }));
+    const { text, type, rows, button, fixture } = await render();
+    expect(text('[role="alert"]')).toContain('Jira is offline.');
+    expect(text('#tk-loading')).toBeNull();
+    await type('#tk-q', 'refund');
+    expect(rows().map(r => text('th .gw-mono', r))).toEqual([PAY.key]);
+    button('Try again').click();
+    await settle(fixture);
+    expect(text('[role="alert"]')).toContain('Sign in again.');
+    expect(rows()).toHaveLength(0);
   });
 
   it('lists your tickets with their status and priority, and opens one in the browser', async () => {
@@ -490,6 +556,48 @@ describe('Tasks: tickets', () => {
     expect(text('#tk-issues-t')).toBe('Tickets , 1 tickets');
   });
 
+  it('retries paging through a temporary failure and removes rows when access is revoked', async () => {
+    api['cachedIssues'].mockResolvedValueOnce({ items: [], syncedAt: null })
+      .mockResolvedValueOnce({ items: [ORD], syncedAt: '2026-10-22T10:00:00Z' });
+    api['issues'].mockResolvedValueOnce(page([ORD], 'next'))
+      .mockRejectedValueOnce(new ApiError('conflict', 409, { detail: 'Try again later.' }))
+      .mockRejectedValueOnce(new ApiError('unprocessable', 422, { detail: 'Sign in again.' }));
+    const { click, button, text, rows, lastToast } = await render();
+    await click(button('Load more tickets'));
+    expect(rows()).toHaveLength(1);
+    expect(lastToast()?.body).toBe('Try again later.');
+    await click(button('Load more tickets'));
+    expect(api['issues']).toHaveBeenLastCalledWith({ connection: JIRA.id, scope: 'mine', cursor: 'next' });
+    expect(rows()).toHaveLength(0);
+    expect(button('Load more tickets')).toBeUndefined();
+    expect(text('[role="alert"]')).toContain('Sign in again.');
+  });
+
+  it('drops the old cursor when a paging failure restores a different saved list', async () => {
+    api['cachedIssues'].mockResolvedValueOnce({ items: [], syncedAt: null })
+      .mockResolvedValueOnce({ items: [PAY], syncedAt: '2026-10-22T10:00:00Z' });
+    api['issues'].mockResolvedValueOnce(page([ORD], 'next')).mockRejectedValueOnce(new Error());
+    const { click, button, text, rows } = await render();
+    await click(button('Load more tickets'));
+    expect(rows().map(row => text('th .gw-mono', row))).toEqual([PAY.key]);
+    expect(button('Load more tickets')).toBeUndefined();
+  });
+
+  it('keeps a confirmed status edit when the refresh that showed the saved row finishes late', async () => {
+    const refresh = deferred<IssuePage>();
+    const release = { id: '21', label: 'Release', status: 'Released', statusCategory: 'done' } as const;
+    api['cachedIssues'].mockResolvedValue({ items: [ORD], syncedAt: '2026-10-22T10:00:00Z' });
+    api['issues'].mockReturnValueOnce(refresh.promise).mockResolvedValueOnce(page([PAY]));
+    api['issueTransitions'] = vi.fn().mockResolvedValue([release]);
+    api['transitionIssue'] = vi.fn().mockResolvedValue(release);
+    const { click, text, rows, fixture } = await render();
+    await click('gw-issue-status [aria-haspopup="menu"]');
+    await click('gw-issue-status [data-value="21"]');
+    refresh.resolve(page([ORD]));
+    await settle(fixture);
+    expect(rows().map(row => text('th .gw-mono', row))).toEqual([PAY.key]);
+  });
+
   it('moves a ticket out of the current view after a confirmed transition, including while paging', async () => {
     const released = { ...ORD, status: 'Released', statusCategory: 'done' } as const;
     const next = deferred<IssuePage>();
@@ -572,6 +680,27 @@ describe('Tasks: tickets', () => {
     button('Load more tickets').click();
     await settle(fixture);
     expect(api['issues']).toHaveBeenLastCalledWith({ connection: 'tc_1', scope: 'mine', sort: 'oldest', cursor: 'next' });
+  });
+
+  it('applies the saved sort while refreshing and ignores the previous order arriving late', async () => {
+    const initial = deferred<IssuePage>();
+    const sorted = deferred<IssuePage>();
+    api['cachedIssues'].mockImplementation(async ({ sort }) => ({
+      items: sort === 'oldest' ? [PAY, ORD] : [ORD, PAY], syncedAt: '2026-10-22T10:00:00Z',
+    }));
+    api['issues'].mockReturnValueOnce(initial.promise).mockReturnValueOnce(sorted.promise);
+    const { el, fixture, rows, text } = await render();
+    const sort = el.querySelector<HTMLSelectElement>('#tk-sort')!;
+    sort.value = 'oldest';
+    sort.dispatchEvent(new Event('change'));
+    await settle(fixture);
+    initial.resolve(page([ORD, PAY]));
+    await settle(fixture);
+    expect(text('#tk-loading')).toBe('Refreshing tickets');
+    expect(rows().map(row => text('th .gw-mono', row))).toEqual([PAY.key, ORD.key]);
+    sorted.resolve(page([PAY]));
+    await settle(fixture);
+    expect(rows().map(row => text('th .gw-mono', row))).toEqual([PAY.key]);
   });
 
   it('lists the agents at work, those that need you first, each with its plan step and the step that moves it on', async () => {
@@ -928,10 +1057,10 @@ describe('Tasks: tickets', () => {
     api['issues'].mockReturnValueOnce(issues.promise);
     button('Sync now').click();
     await settle(fixture);
-    expect(text('#tk-loading[role="status"]')).toBe('Loading tickets');
+    expect(text('#tk-loading[role="status"]')).toBe('Refreshing tickets');
     connections.resolve([JIRA]);
     await settle(fixture);
-    expect(text('#tk-loading[role="status"]')).toBe('Loading tickets');
+    expect(text('#tk-loading[role="status"]')).toBe('Refreshing tickets');
     expect(rows().map((r) => text('th .gw-mono', r))).toEqual(['ORD-482', 'PAY-311']);
     issues.resolve(page([ORD, PAY]));
     await settle(fixture);

@@ -182,6 +182,12 @@ export interface IssuePage {
   readonly failed: readonly string[];
 }
 
+/** A local list preview. A missing sync time means the database has no snapshot for this view. */
+export interface CachedIssues {
+  readonly items: readonly Issue[];
+  readonly syncedAt: Iso | null;
+}
+
 export interface IssueTransition {
   readonly id: string;
   readonly label: string;
@@ -863,6 +869,15 @@ export class DevelopmentApi {
       sort: query.sort,
       q: query.q,
       cursor: query.cursor,
+    });
+  }
+
+  cachedIssues(query: IssueQuery): Promise<CachedIssues> {
+    return this.api.get('/api/development/issues/cached', {
+      connection: query.connection,
+      scope: query.scope,
+      sort: query.sort,
+      q: query.q,
     });
   }
 

@@ -75,13 +75,14 @@ class GatewaySchemaTest {
 
     var databaseTables = new java.util.HashSet<>(TABLES);
     databaseTables.add("team_host_archive"); // The opaque owner manifest is stored directly by JDBC.
+    databaseTables.add("tracker_issue_cache"); // Signed ticket lists are stored directly by JDBC.
     assertThat(tables).containsExactlyInAnyOrderElementsOf(databaseTables);
     assertThat(jdbc.queryForList("select name from sqlite_master where type = 'view'", String.class))
         .containsExactly("runbook");
     // V2 and V3 (M1 range V1–V9): the template row's MAC, the audit's index of approval requests. Later steps add
     // migrations in their own ranges (§4), so the M1 ones are checked by number, not as the latest.
     assertThat(jdbc.queryForList("select version from flyway_schema_history where success = 1", String.class))
-        .contains("1", "2", "3", "88", "103", "107", "110", "111", "112", "113", "114");
+        .contains("1", "2", "3", "88", "103", "107", "110", "111", "112", "113", "114", "119", "120");
     // V30 (notifications, K2): the MACs of linked accounts and of the channels' settings.
     assertThat(jdbc.queryForList("select name from pragma_table_info('notify_link')", String.class)).contains("mac");
     assertThat(jdbc.queryForList("select name from pragma_table_info('notification_channel')", String.class))
