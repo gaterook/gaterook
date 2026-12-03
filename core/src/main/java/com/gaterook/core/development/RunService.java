@@ -20,6 +20,7 @@ import com.gaterook.core.development.internal.persistence.DevelopmentRunItemRepo
 import com.gaterook.core.development.internal.run.ActiveRun;
 import com.gaterook.core.development.internal.run.ItemWriter;
 import com.gaterook.core.development.internal.run.ProtectedPlaces;
+import com.gaterook.core.development.internal.run.RunDocument;
 import com.gaterook.core.development.internal.run.RunEvents;
 import com.gaterook.core.development.internal.run.RunPrograms;
 import com.gaterook.core.development.internal.run.RunRows;
@@ -212,6 +213,9 @@ public class RunService {
 
   /** A repository's range of UTF-16 code units in the masked, bounded unified diff. */
   public record RepositoryPatch(String prefix, int offset, int length) {}
+
+  /** Masked contents of a Markdown document linked from a task conversation. */
+  public record DocumentView(String text) {}
 
   /**
    * What the run changed: the worktree as a commit of everything would make it, against the run's base commit.
@@ -943,7 +947,10 @@ public class RunService {
    * with no link on the way; 404 for an unknown, discarded or changed run, 409 when the folder is no longer the run's.
    */
   public Path worktreeOf(String id) {
-    DevelopmentRunEntity row = internal(id);
+    return worktreeOf(internal(id));
+  }
+
+  private Path worktreeOf(DevelopmentRunEntity row) {
     if (row.getWorktree() == null || DISCARDED.equals(row.getState())) {
       throw ProblemException.notFound("No worktree", "This run has no worktree.");
     }
@@ -957,6 +964,12 @@ public class RunService {
     } catch (GitException e) {
       throw ProblemException.conflict("Worktree", shown(e.getMessage()));
     }
+  }
+
+  public DocumentView document(String id, String path) {
+    DevelopmentRunEntity row = internal(id);
+    Path workspace = worktreeOf(row);
+    return new DocumentView(mask(RunDocument.read(workspace, RunWorkspace.roots(repositories(row)), path)).text());
   }
 
   static List<RunRepository> repositories(DevelopmentRunEntity row) {
