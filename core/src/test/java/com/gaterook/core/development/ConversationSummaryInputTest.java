@@ -54,4 +54,30 @@ class ConversationSummaryInputTest {
     assertThat(String.join("", chunks)).doesNotContain("do not send");
     assertThat(ConversationSummaryInput.estimateTokens("漢字👩")).isGreaterThan(ConversationSummaryInput.estimateTokens("abcd"));
   }
+
+  @Test
+  void codeSharedInDialogueCountsTowardCompactionAndKeepsItsStructureWithoutExposingCredentials() {
+    var chunks = new ArrayList<String>();
+    UnaryOperator<String> mask = value -> value.replace("sample-secret", "[masked]");
+    var input = new ConversationSummaryInput(mask, chunks::add);
+    String snippet = "```python\n" + "if total:\n    refund(total)\n".repeat(2_000) + "```";
+    String command = "$ inspect /Users/example/private/input ft_" + "k".repeat(32) + " sample-secret";
+    input.accept("user", message(command));
+    long beforeCode = input.estimatedTokens();
+    long perSnippet = ConversationSummaryInput.estimateTokens(snippet);
+    int below = (int) ((ConversationSummaryInput.TOKEN_THRESHOLD - beforeCode - 1) / perSnippet);
+    for (int i = 0; i < below; i++) input.accept("text", message(snippet));
+    assertThat(input.estimatedTokens()).isLessThan(ConversationSummaryInput.TOKEN_THRESHOLD);
+    input.accept("user", message(snippet));
+    input.accept("tool", message("private debugger output"));
+    input.accept("user", message("Use the selected task skills for the applicable parts of this issue.\n\nprivate manual"));
+    input.finish();
+
+    assertThat(input.estimatedTokens()).isEqualTo(beforeCode + (below + 1) * perSnippet)
+        .isGreaterThanOrEqualTo(ConversationSummaryInput.TOKEN_THRESHOLD);
+    assertThat(String.join("", chunks)).contains("> User: $ inspect [local path] [file grant] [masked]",
+        "> Agent: ```python\n  if total:\n      refund(total)", "> User: ```python")
+        .doesNotContain("sample-secret", "/Users/", "ft_", "private debugger output", "private manual");
+    assertThat(ConversationSummaryInput.prose("Summary\n" + snippet + "\n" + command, mask)).isEqualTo("Summary");
+  }
 }
