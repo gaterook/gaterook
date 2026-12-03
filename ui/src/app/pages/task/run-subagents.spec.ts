@@ -84,6 +84,7 @@ describe('GwRunSubagents', () => {
     const working = el.querySelector('[aria-label="Working subagents"]')!;
     expect(squash(working.textContent)).toContain('Find the tests');
     expect(squash(working.textContent)).toContain('4 min');
+    expect(squash(working.textContent)).toContain('Running rg retry');
     expect(squash(working.textContent)).not.toContain('Read the docs');
 
     const more = button('2 finished')!;
@@ -117,13 +118,17 @@ describe('GwRunSubagents', () => {
   });
 
   it('shows no Stop where the agent can’t stop one subagent, or the run isn’t active', async () => {
-    const { button, host, settle } = await render((h) =>
+    const { el, button, host, settle } = await render((h) =>
       h.run.set(run({ state: 'working', stopsSubagents: false })),
     );
     expect(button('Stop the subagent')).toBeUndefined();
     host.run.set(run({ state: 'stopped', stopsSubagents: true }));
     await settle();
     expect(button('Stop the subagent')).toBeUndefined();
+    const last = el.querySelector('[aria-label="Subagents last reported working"]')!;
+    expect(squash(last.textContent)).toContain('Last reported working');
+    expect(last.querySelector('.gw-spinner')).toBeNull();
+    expect(last.textContent).not.toContain('4 min');
   });
 
   it('tells why a subagent wasn’t stopped', async () => {

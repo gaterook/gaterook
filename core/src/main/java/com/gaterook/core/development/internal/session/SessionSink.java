@@ -19,6 +19,11 @@ public interface SessionSink {
     return false;
   }
 
+  /** Recovers a terminal subagent report from history without replaying the rest of its turn. */
+  default void restoreSubagentOutcome(RunItem.ToolCall outcome) {
+    if (!known(outcome.itemId())) item(outcome);
+  }
+
   /**
    * The agent asks before an action. Blocks until it is decided; never call it on the protocol's reader thread. The
    * decision names one of the ask's options (a session maps it back to its protocol's answer).

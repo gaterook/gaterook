@@ -248,7 +248,7 @@ public final class ActiveRun implements SessionSink {
       try {
         if (accepted || uncertain) {
           queue.remove(message);
-          if (accepted) recordSent(message);
+          if (accepted) recordSent(message, true);
           else unconfirmed(message);
           items.flush();
         }
@@ -265,10 +265,11 @@ public final class ActiveRun implements SessionSink {
     }
   }
 
-  /** Writes the same conversation row for a mid-turn delivery or a new turn. */
-  public void recordSent(Queued message) {
+  /** Records a delivered message. Only a confirmed steer belongs to an already running turn. */
+  public void recordSent(Queued message, boolean steered) {
     ObjectNode fields = JsonNodeFactory.instance.objectNode().put("text", message.text())
         .put("submittedAt", message.at().toString()).put("afterSeq", message.afterSeq());
+    if (steered) fields.put("steered", true);
     if (!message.attachments().isEmpty()) {
       ArrayNode list = fields.putArray("attachments");
       message.attachments().forEach(a -> list.addObject().put("kind", a.kind().name().toLowerCase(Locale.ROOT))
@@ -353,6 +354,11 @@ public final class ActiveRun implements SessionSink {
   @Override
   public boolean known(String itemId) {
     return itemId != null && items.has(itemId);
+  }
+
+  @Override
+  public void restoreSubagentOutcome(RunItem.ToolCall outcome) {
+    if (!ending()) items.restoreSubagentOutcome(outcome);
   }
 
   @Override

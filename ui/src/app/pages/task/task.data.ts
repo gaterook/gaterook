@@ -616,26 +616,35 @@ export interface Working {
  * its status, or that it thinks or writes), and each subagent that still works with its own latest step.
  */
 export function workingOf(items: readonly RunItem[]): Omit<Working, 'starting'> {
-  const turn = items.slice(items.map((i) => i.kind).lastIndexOf('user') + 1);
-  const agents = new Map<string, { title: string; now: Activity | null; going: boolean }>();
+  const turnStart = items.reduce((start, item) =>
+    item.kind === 'user' && item.payload['steered'] !== true ? item.position : start, 0);
+  const agents = new Map<string, { title: string; now: Activity | null; going: boolean; reported: boolean }>();
   let now: Activity | null = null;
-  for (const item of turn) {
+  for (const item of items) {
     const p = item.payload;
     if (item.kind === 'tool') {
       const of = agents.get(str(p, 'parent'));
       if (of) {
-        of.now = stepOf(p);
+        // A subagent may keep its original call ID when it works again in a later turn.
+        if (item.seq > turnStart) {
+          of.now = stepOf(p);
+          of.reported = true;
+        }
       } else if (str(p, 'kind') === 'agent') {
-        agents.set(item.itemId, { title: str(p, 'title') || 'A task', now: null, going: going(p) });
+        agents.set(item.itemId, {
+          title: str(p, 'title') || 'A task', now: null, going: going(p), reported: item.seq > turnStart,
+        });
         // While it works its own line says what happens; once it finished, the agent heard from it.
-        now = going(p) ? null : stepOf(p);
-      } else now = stepOf(p);
-    } else if (item.kind === 'thinking' && !item.done) now = { text: 'Thinking', code: '' };
-    else if (item.kind === 'text' && !item.done) now = { text: 'Writing a message', code: '' };
+        if (item.position > turnStart) now = going(p) ? null : stepOf(p);
+      } else if (item.position > turnStart) now = stepOf(p);
+    } else if (item.position > turnStart && !item.done) {
+      if (item.kind === 'thinking') now = { text: 'Thinking', code: '' };
+      if (item.kind === 'text') now = { text: 'Writing a message', code: '' };
+    }
   }
   return {
     now,
-    agents: [...agents].filter(([, a]) => a.going).map(([id, a]) => ({ id, title: a.title, now: a.now })),
+    agents: [...agents].filter(([, a]) => a.going && a.reported).map(([id, a]) => ({ id, title: a.title, now: a.now })),
   };
 }
 

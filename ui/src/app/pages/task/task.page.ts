@@ -321,7 +321,8 @@ export class TaskPage {
     const r = this.run();
     if (!r || (r.state !== 'starting' && r.state !== 'working')) return null;
     if (r.waiting || r.approvals || this.approvals() || this.question()) return null;
-    return { starting: r.state === 'starting', ...workingOf(this.agentItems()) };
+    if (r.state === 'starting') return { starting: true, now: null, agents: [] };
+    return { starting: false, ...workingOf(this.agentItems()) };
   });
   protected readonly planned = computed(() => planOf(this.agentItems()));
   protected readonly subagents = computed(() => subagentsOf(this.agentItems()));

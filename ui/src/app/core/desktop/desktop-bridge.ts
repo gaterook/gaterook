@@ -1,4 +1,5 @@
 import { Injectable } from '@angular/core';
+import type { ClipboardPng } from '../api/development.api';
 import type { NewShare, ShareAudience } from '../api/teams.api';
 import { EndpointShareExport, EndpointShareImport, EndpointShareImportOutcome, EndpointShareReview } from './endpoint-share';
 
@@ -141,6 +142,8 @@ export interface GrantedPath {
   readonly display: string;
 }
 
+export type PastedAgentFile = GrantedPath | ClipboardPng;
+
 /** An app a run's worktree opens in ({@link GwDesktop.listOpenInApps}): the id main takes, and the name to show. */
 export interface OpenInApp {
   readonly id: string;
@@ -183,8 +186,8 @@ export interface GwDesktop {
   chooseProjectFolder?(): Promise<GrantedPath | null>;
   /** As {@link chooseProjectFolder}, for up to 10 files an agent may use. */
   chooseAgentFiles?(): Promise<readonly GrantedPath[] | null>;
-  /** Grants files supplied by a paste into the run's message box. */
-  pasteAgentFiles?(): Promise<readonly GrantedPath[]>;
+  /** Returns file grants or clipboard screenshots from a paste into the run's message box. */
+  pasteAgentFiles?(): Promise<readonly PastedAgentFile[]>;
   /** As {@link chooseProjectFolder}, for a folder an agent may use. */
   chooseAgentFolder?(): Promise<GrantedPath | null>;
   /** Runs the fixed Google ADC sign-in flow in main; no command, token or credential crosses IPC. */
@@ -474,7 +477,7 @@ export class DesktopBridge {
     return this.desktop.chooseAgentFiles();
   }
 
-  async pasteAgentFiles(): Promise<readonly GrantedPath[]> {
+  async pasteAgentFiles(): Promise<readonly PastedAgentFile[]> {
     if (!this.desktop?.pasteAgentFiles) throw new Error('Pasting files for an agent needs the GateRook desktop app.');
     return this.desktop.pasteAgentFiles();
   }

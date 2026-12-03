@@ -16,6 +16,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -52,10 +53,9 @@ import tools.jackson.databind.node.ObjectNode;
  * ({@code thread/read}) and stops with that reason rather than leave the conversation for a new one. A stopped run
  * reads them the same way ({@link #catchUp}): {@code thread/read} takes no writer's place.
  *
- * <p>A subagent ({@code collabAgentToolCall} spawnAgent) works in a thread of its own: the run shows its spawn as the
- * subagent's call, the tool calls of its thread under it (its text and plan stay out), answers the approvals it asks
- * for like the agent's own, and follows its end from its thread's turns and from the agent's reports
- * ({@code subAgentActivity}, the states of its collaboration calls). Stopping one interrupts its thread's turn.
+ * <p>A subagent works in a thread of its own. The parent's {@code subAgentActivity} items or collaboration calls
+ * identify it in the conversation. Its own tool calls appear underneath, while its text and plan stay out.
+ * GateRook handles approvals and interrupts for direct children identified by a live thread start or spawn.
  */
 final class CodexAppServerSession extends JsonRpcAgentSession {
 
@@ -74,7 +74,9 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
   private final Map<String, List<String>> changes = new ConcurrentHashMap<>();
   /** Items whose text came as deltas: their completion only closes them. */
   private final Set<String> streamed = ConcurrentHashMap.newKeySet();
-  /** The threads of the subagents this thread started, each with its spawn's item id ("" until that is known). */
+  /** Only live protocol notifications can establish ownership for approvals and interrupts. */
+  private final Set<String> ownedChildren = ConcurrentHashMap.newKeySet();
+  /** A subagent has one run item, even when Codex sends both collaboration calls and activity items. */
   private final Map<String, String> children = new ConcurrentHashMap<>();
   /** The turn each subagent's thread is working on. */
   private final Map<String, String> childTurns = new ConcurrentHashMap<>();
@@ -176,6 +178,7 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
    */
   private void bringIn(JsonNode turns) {
     try {
+      Map<String, JsonNode> activities = standaloneActivities(turns, spec.resumeId());
       boolean first = true;
       for (JsonNode turn : turns) {
         if ("inProgress".equals(turn.path("status").asString("")) || known(turn)) {
@@ -187,6 +190,10 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
           first = false;
         }
         for (JsonNode item : turn.path("items")) {
+          if ("subAgentActivity".equals(text(item.get("type")))) {
+            String child = text(item.get("agentThreadId"));
+            if (child == null || child.equals(spec.resumeId()) || activities.containsKey(child)) continue;
+          }
           if (!"userMessage".equals(item.path("type").asString(""))) {
             item(item, true, null);
             continue;
@@ -198,11 +205,45 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
           }
         }
       }
+      // Older runs can already hold the parent's turn while missing every child. Restore only confirmed outcomes.
+      activities.forEach((thread, activity) -> {
+        if (activity == null) return;
+        ToolStatus status = activityStatus(activity);
+        String id = activityItemId(thread);
+        if (status == ToolStatus.COMPLETED || status == ToolStatus.STOPPED) {
+          var outcome = new RunItem.ToolCall(id, ToolKind.AGENT, clean(activityTitle(activity)), status,
+              null, null, null);
+          later(() -> sink.restoreSubagentOutcome(outcome));
+        }
+      });
     } catch (RuntimeException e) {
       // The conversation goes on without them.
       log.warn("Run {}: GateRook couldn't bring in the turns taken in another app: {}", spec.runId(), clean(
           String.valueOf(e)));
     }
+  }
+
+  /** The latest lifecycle report for each child that Codex identifies exclusively through activity items. */
+  private static Map<String, JsonNode> standaloneActivities(JsonNode turns, String parent) {
+    Map<String, JsonNode> latest = new LinkedHashMap<>();
+    Set<String> spawned = new LinkedHashSet<>();
+    for (JsonNode turn : turns) {
+      boolean open = "inProgress".equals(text(turn.get("status")));
+      for (JsonNode item : turn.path("items")) {
+        String type = text(item.get("type"));
+        if ("collabAgentToolCall".equals(type) && "spawnAgent".equals(text(item.get("tool")))) {
+          item.path("receiverThreadIds").forEach(t -> spawned.add(text(t)));
+        } else if ("subAgentActivity".equals(type)) {
+          String child = text(item.get("agentThreadId"));
+          if (child != null && !child.equals(parent) && text(item.get("id")) != null
+              && (open || activityStatus(item) != null || !latest.containsKey(child))) {
+            latest.put(child, open ? null : item);
+          }
+        }
+      }
+    }
+    latest.keySet().removeAll(spawned);
+    return latest;
   }
 
   /** Whether the run holds an item of {@code turn}: its own turn (its message's client id), or one brought in. */
@@ -479,7 +520,7 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
   public void stopSubagent(Predicate<String> matchesItem) throws SessionException {
     for (Map.Entry<String, String> c : children.entrySet()) {
       String turn = childTurns.get(c.getKey());
-      if (!c.getValue().isEmpty() && matchesItem.test(c.getValue()) && turn != null) {
+      if (turn != null && matchesItem.test(c.getValue())) {
         call("turn/interrupt", GppJson.object().put("threadId", c.getKey()).put("turnId", turn), SETUP);
         return;
       }
@@ -500,14 +541,18 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
       JsonNode t = p.path("thread");
       String parent = text(t.get("parentThreadId")) != null ? text(t.get("parentThreadId"))
           : text(t.at("/source/subAgent/thread_spawn/parent_thread_id"));
-      if (text(t.get("id")) != null && parent != null && parent.equals(threadId)) {
-        children.putIfAbsent(text(t.get("id")), "");
+      String child = text(t.get("id"));
+      if (parent != null && parent.equals(threadId) && child != null && !child.equals(parent)) {
+        ownedChildren.add(child);
       }
-    } else if (method.startsWith("item/") && String.valueOf(threadId).equals(text(p.get("threadId")))
+    } else if (("item/started".equals(method) || "item/completed".equals(method)) && threadId != null
+        && threadId.equals(text(p.get("threadId"))) && threadId.equals(text(p.at("/item/senderThreadId")))
+        && "collabAgentToolCall".equals(p.at("/item/type").asString(""))
         && "spawnAgent".equals(p.at("/item/tool").asString(""))) {
       p.at("/item/receiverThreadIds").forEach(t -> {
-        if (!t.asString("").isEmpty()) {
-          children.putIfAbsent(t.asString(""), "");
+        String child = text(t);
+        if (child != null && !child.equals(threadId)) {
+          ownedChildren.add(child);
         }
       });
     }
@@ -522,7 +567,7 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
     }
     String thread = text(p.get("threadId"));
     if (thread != null && !thread.equals(threadId)) {
-      if (children.containsKey(thread)) {
+      if (ownedChildren.contains(thread)) {
         child(thread, method, p);
       }
       return;
@@ -543,12 +588,13 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
           endTurn(turn, end(number, p.path("turn")));
         }
       }
-      case "item/started" -> item(p.path("item"), false, null);
-      case "item/completed" -> {
-        item(p.path("item"), true, null);
+      case "item/started", "item/completed" -> {
+        if (thread == null || !thread.equals(threadId)) return;
+        boolean completed = "item/completed".equals(method);
+        item(p.path("item"), completed, null);
         CodexTurn active = codexTurn;
-        if (active != null && active.turn() == turn && active.id() != null && active.id().equals(text(p.get("turnId")))
-            && !"userMessage".equals(text(p.at("/item/type")))) {
+        if (completed && active != null && active.turn() == turn && active.id() != null
+            && active.id().equals(text(p.get("turnId"))) && !"userMessage".equals(text(p.at("/item/type")))) {
           sink.steerable();
         }
       }
@@ -652,7 +698,7 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
         }, text(p.at("/turn/error/message")));
       }
       case "item/started", "item/completed" -> {
-        if (!agent.isEmpty()) {
+        if (agent != null) {
           item(p.path("item"), "item/completed".equals(method), agent);
         }
       }
@@ -672,7 +718,7 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
       childEnds.put(thread, status);
     }
     String agent = children.get(thread);
-    if (agent != null && !agent.isEmpty()) {
+    if (agent != null) {
       emit(new RunItem.ToolCall(agent, null, null, status, null, null, trim(output)));
     }
   }
@@ -681,17 +727,26 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
   private void collab(String id, JsonNode item, boolean completed) {
     String tool = item.path("tool").asString("");
     if ("spawnAgent".equals(tool)) {
-      List<String> threads = new ArrayList<>();
-      item.path("receiverThreadIds").forEach(t -> threads.add(t.asString("")));
-      threads.forEach(t -> children.put(t, id));
-      ToolStatus ended = threads.stream().map(childEnds::get).filter(java.util.Objects::nonNull).findFirst()
-          .orElse(null);
-      ToolStatus status = "failed".equals(item.path("status").asString("")) ? ToolStatus.FAILED
-          : ended != null ? ended : ToolStatus.IN_PROGRESS;
-      String prompt = text(item.get("prompt"));
-      String title = prompt == null ? "A task" : prompt.strip().lines().findFirst().orElse("A task");
-      emit(new RunItem.ToolCall(id, ToolKind.AGENT, title.length() > 120 ? title.substring(0, 120) + "…" : title,
-          status, null, null, null));
+      // A spawn starts without a receiver. Its activity can arrive before the spawn completes, so only create a
+      // row once it identifies the child or the attempt itself ends.
+      Set<String> receivers = new LinkedHashSet<>();
+      item.path("receiverThreadIds").forEach(t -> {
+        String thread = text(t);
+        if (thread != null && !thread.equals(threadId)) receivers.add(thread);
+      });
+      ToolStatus callStatus = status(item);
+      String title = agentTitle(text(item.get("prompt")));
+      if (receivers.isEmpty() && completed) {
+        emit(new RunItem.ToolCall(id, ToolKind.AGENT, title, callStatus, null, null, null));
+      }
+      for (String thread : receivers) {
+        String fallback = receivers.size() == 1 ? id : activityItemId(thread);
+        String agent = children.computeIfAbsent(thread, ignored -> fallback);
+        ToolStatus status = callStatus == ToolStatus.FAILED || callStatus == ToolStatus.STOPPED ? callStatus
+            : childEnds.getOrDefault(thread, ToolStatus.IN_PROGRESS);
+        emit(new RunItem.ToolCall(agent, ToolKind.AGENT, agent.equals(fallback) ? title : null, status,
+            null, null, null));
+      }
     } else {
       emit(new RunItem.ToolCall(id, ToolKind.OTHER, switch (tool) {
         case "wait" -> "Wait for subagents";
@@ -716,6 +771,44 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
         }
       });
     }
+  }
+
+  /** Activity events have separate item ids for starting and finishing the same child. */
+  static String activityItemId(String thread) {
+    return "subagent-" + thread;
+  }
+
+  static String activityTitle(JsonNode activity) {
+    return agentTitle(text(activity.get("agentPath")));
+  }
+
+  private static String agentTitle(String label) {
+    String title = label == null ? "A task" : label.strip().lines().findFirst().orElse("A task");
+    return title.length() > 120 ? title.substring(0, 120) + "…" : title;
+  }
+
+  static ToolStatus activityStatus(JsonNode activity) {
+    return switch (activity.path("kind").asString("")) {
+      case "started" -> ToolStatus.IN_PROGRESS;
+      case "completed" -> ToolStatus.COMPLETED;
+      case "interrupted" -> ToolStatus.STOPPED;
+      default -> null; // An interaction can be a message to a running or idle agent.
+    };
+  }
+
+  private void activity(JsonNode item) {
+    String thread = text(item.get("agentThreadId"));
+    ToolStatus reported = activityStatus(item);
+    if (thread == null || thread.equals(threadId) || reported == null) {
+      return;
+    }
+    String agent = children.computeIfAbsent(thread, CodexAppServerSession::activityItemId);
+    // A child turn can finish before its parent's start report, and supplies a more precise outcome on failure.
+    if (reported != ToolStatus.IN_PROGRESS && !childTurns.containsKey(thread)) {
+      childEnds.putIfAbsent(thread, reported);
+    }
+    emit(new RunItem.ToolCall(agent, ToolKind.AGENT, agent.equals(activityItemId(thread)) ? activityTitle(item) : null,
+        childEnds.getOrDefault(thread, ToolStatus.IN_PROGRESS), null, null, null));
   }
 
   /**
@@ -781,18 +874,7 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
         }
       }
       case "collabAgentToolCall" -> collab(id, item, completed);
-      case "subAgentActivity" -> {
-        String thread = text(item.get("agentThreadId"));
-        if (thread != null && children.containsKey(thread) && !childTurns.containsKey(thread)) {
-          switch (item.path("kind").asString("")) {
-            case "completed" -> agentState(thread, ToolStatus.COMPLETED, null);
-            case "interrupted" -> agentState(thread, ToolStatus.STOPPED, null);
-            default -> {
-              // Started or given more work: its thread's turn says so.
-            }
-          }
-        }
-      }
+      case "subAgentActivity" -> activity(item);
       default -> {
         // The person's own message and items the run doesn't show.
       }
@@ -807,6 +889,7 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
     return switch (item.path("status").asString("")) {
       case "completed" -> ToolStatus.COMPLETED;
       case "failed", "declined" -> ToolStatus.FAILED;
+      case "interrupted" -> ToolStatus.STOPPED;
       case "inProgress" -> ToolStatus.IN_PROGRESS;
       default -> ToolStatus.PENDING;
     };
@@ -922,7 +1005,7 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
 
   /** The run's thread, or the thread of a subagent it started. */
   private boolean ours(String thread) {
-    return String.valueOf(threadId).equals(thread) || children.containsKey(thread);
+    return thread != null && (thread.equals(threadId) || ownedChildren.contains(thread));
   }
 
   /** {@code cancel} when the turn stopped first; an option Codex didn't offer, or a mismatched one, declines. */

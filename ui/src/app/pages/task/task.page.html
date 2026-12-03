@@ -240,6 +240,10 @@
 
     <aside class="gw-split__list" aria-label="Ticket and run details">
       @if (r) {
+        @if (subagents().length) {
+          <section gwRunSubagents [run]="r" [agent]="agentName()" [subagents]="subagents()"></section>
+        }
+
         <section class="gw-card" aria-labelledby="tk-run-t">
           <header class="gw-card__header">
             <div class="gw-card__heading">
@@ -346,10 +350,6 @@
             </div>
           }
         </section>
-
-        @if (subagents().length) {
-          <section gwRunSubagents [run]="r" [agent]="agentName()" [subagents]="subagents()"></section>
-        }
 
         @if (phase() === 'work' || phase() === 'review') {
           @if (diffError(); as error) {

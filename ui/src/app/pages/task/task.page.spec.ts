@@ -749,6 +749,7 @@ describe('Task: the agent at work', () => {
       expect(await shows(waits)).toBeNull();
     }
     expect(await shows(run({ state: 'starting', waiting: null }))).toBe('Claude Code is starting');
+    expect(el.querySelector('#tk-working .gw-timeline__meta')).toBeNull();
   });
 
   it('opens a working run at its newest entry and follows it, unless you scrolled up to read', async () => {
