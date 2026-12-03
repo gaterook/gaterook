@@ -105,6 +105,16 @@ export class DevelopmentStore {
     }
   }
 
+  /** Queue-only mutations share the run version. Reconcile overlapping replies with the next list read. */
+  setRun(updated: Run): void {
+    ++this.runsRead;
+    this.runs.update(runs => runs?.map(r =>
+      r.id === updated.id && (r.agentGeneration ?? 0) === (updated.agentGeneration ?? 0) &&
+        r.version <= updated.version && r.seq <= updated.seq ? updated : r,
+    ) ?? null);
+    this.runChanged();
+  }
+
   /** The sidebar's counter; it stays as it was when the core doesn't answer. */
   async refreshSummary(): Promise<void> {
     try {

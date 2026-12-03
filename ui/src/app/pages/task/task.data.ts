@@ -3,6 +3,7 @@ import {
   ChangedFile,
   DevelopmentAgent,
   HandOffDone,
+  QueuedMessage,
   Run,
   RunDiff,
   RunItem,
@@ -531,9 +532,9 @@ export interface Attachment {
   readonly name: string;
 }
 
-const attachmentsOf = (p: Readonly<Record<string, unknown>>): readonly Attachment[] =>
-  Array.isArray(p['attachments'])
-    ? (p['attachments'] as Record<string, unknown>[])
+const attachmentsOf = (attachments: unknown): readonly Attachment[] =>
+  Array.isArray(attachments)
+    ? (attachments as Record<string, unknown>[])
         .filter((a) => a && typeof a === 'object' && str(a, 'name'))
         .map((a) => {
           const kind = str(a, 'kind');
@@ -662,6 +663,7 @@ export type Entry =
       readonly kind: 'you';
       readonly text: string;
       readonly attachments: readonly Attachment[];
+      readonly delivery?: 'queued' | 'sending';
     })
   | (Base & { readonly kind: 'agent'; readonly text: string })
   | (Base & { readonly kind: 'read' | 'changed'; readonly files: readonly string[] })
@@ -819,6 +821,43 @@ export function decisionLabel(e: {
   return (kind && DECIDED[kind]) || e.answer || (e.state === 'allowed' ? 'Allowed' : 'Denied');
 }
 
+type ConversationItem = Pick<RunItem, 'itemId' | 'kind' | 'at' | 'payload'>;
+
+/** Keep a follow-up where it was submitted, including when its delivery overlaps the next history refresh. */
+function conversationItems(items: readonly RunItem[], queue: readonly QueuedMessage[]): readonly ConversationItem[] {
+  const followups: { afterSeq: number; item: ConversationItem }[] = [];
+  const history: RunItem[] = [];
+  for (const item of items) {
+    const afterSeq = item.payload['afterSeq'];
+    if (item.kind === 'user' && typeof afterSeq === 'number') {
+      followups.push({ afterSeq, item: { ...item, at: str(item.payload, 'submittedAt') || item.at } });
+    } else {
+      history.push(item);
+    }
+  }
+  if (queue.length) {
+    const stored = new Set(items.map(item => item.itemId));
+    for (const message of queue) {
+      if (!stored.has(message.id)) {
+        followups.push({
+          afterSeq: message.afterSeq ?? Infinity,
+          item: { itemId: message.id, kind: 'followup', at: message.at, payload: { ...message } },
+        });
+      }
+    }
+  }
+  if (!followups.length) return items;
+  followups.sort((a, b) => a.afterSeq - b.afterSeq || Date.parse(a.item.at) - Date.parse(b.item.at));
+  const ordered: ConversationItem[] = [];
+  let next = 0;
+  for (const item of history) {
+    // A streamed row keeps its position even when a later delta changes its timestamp.
+    while (next < followups.length && followups[next].afterSeq < item.position) ordered.push(followups[next++].item);
+    ordered.push(item);
+  }
+  return ordered.concat(followups.slice(next).map(f => f.item));
+}
+
 /**
  * The run's items as the kit's conversation: the first message starts it, reads and changes in a row become one step,
  * a subagent is one step that counts its own, and the plan, its thinking and usage stay out (the Plan card shows the
@@ -829,6 +868,7 @@ export function conversation(
   mode: string,
   finished: string | null,
   agents?: readonly DevelopmentAgent[] | null,
+  queue: readonly QueuedMessage[] = [],
 ): readonly Entry[] {
   const out: Entry[] = [];
   /** Where each subagent's entry is in `out`. */
@@ -840,7 +880,7 @@ export function conversation(
     account: accountOf(agents ?? null, agent, account)?.name ?? account,
   });
   let author = firstSwitch && authorOf(str(firstSwitch, 'fromAgent'), str(firstSwitch, 'fromAccountId'));
-  for (const item of items) {
+  for (const item of conversationItems(items, queue)) {
     const p = item.payload;
     const base = { id: item.itemId, at: item.at, ...(author && { author }) };
     const last = out.at(-1);
@@ -851,12 +891,16 @@ export function conversation(
         break;
       }
       case 'user':
-        out.push(
-          started
-            ? { ...base, kind: 'you', text: str(p, 'text'), attachments: attachmentsOf(p) }
-            : { ...base, kind: 'start', text: str(p, 'text') },
-        );
-        started = true;
+      case 'followup':
+        if (item.kind === 'user' && !started) {
+          out.push({ ...base, kind: 'start', text: str(p, 'text') });
+          started = true;
+        } else {
+          out.push({
+            ...base, kind: 'you', text: str(p, 'text'), attachments: attachmentsOf(p['attachments']),
+            delivery: item.kind === 'followup' ? (p['sending'] ? 'sending' : 'queued') : undefined,
+          });
+        }
         break;
       case 'text':
         out.push({ ...base, kind: 'agent', text: str(p, 'text') });

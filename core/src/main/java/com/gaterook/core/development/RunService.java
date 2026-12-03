@@ -165,10 +165,11 @@ public class RunService {
       List<RunRepository> repositories, PlanSummary plan, long agentGeneration, List<QueuedView> queue, boolean stopsSubagents) {}
 
   /**
-   * A message of the person that waits for the agent's turn to end: the start of its masked text (2,000 characters at
-   * most) and the names of what goes with it.
+   * A waiting message's conversation id, masked text and attachment names. The run list truncates long messages
+   * to a preview, while the individual run returns their full text.
    */
-  public record QueuedView(String id, String text, List<QueuedAttachment> attachments, Instant at) {}
+  public record QueuedView(String id, String text, List<QueuedAttachment> attachments, Instant at, long afterSeq,
+      boolean truncated, boolean sending) {}
 
   /** A file, a picture or a folder that goes with a waiting message: {@code file}, {@code image} or {@code folder}. */
   public record QueuedAttachment(String kind, String name) {}
@@ -181,7 +182,7 @@ public class RunService {
 
   /**
    * A run started or a message sent: the run, how many secrets were masked in the text, and git's warnings.
-   * {@code queued} says that the message waits for the agent's turn to end.
+   * {@code queued} says that the message was queued for delivery during or after the current turn.
    */
   public record Sent(RunView run, int masked, List<String> warnings, boolean queued) {
 
@@ -869,7 +870,7 @@ public class RunService {
 
   public List<RunView> list() {
     Map<String, Integer> approvals = approvalCounts();
-    return rows.all().stream().map(r -> view(r, approvals)).toList();
+    return rows.all().stream().map(r -> view(r, approvals, true)).toList();
   }
 
   public RunView get(String id) {
@@ -987,8 +988,8 @@ public class RunService {
 
   /**
    * The person's next message, with the files and folders they chose in the app's pickers ({@code agent-file} and
-   * {@code agent-folder} grants). An agent that waits for one takes it at once; while the agent works it waits for the
-   * turn to end, ten at most. Files are copied into the run's private folder when the message is taken (pictures go to
+   * {@code agent-folder} grants). An idle agent takes it at once. A working agent can take it during the turn, or
+   * after the turn ends. Up to ten messages wait. Files are copied into the run's private folder (pictures go to
    * the agent as pictures); folders are read-only for the run.
    */
   public Sent message(String id, String text, List<String> attachmentTokens, long agentGeneration) {
@@ -1011,8 +1012,8 @@ public class RunService {
           throw ProblemException.unprocessable("Attachment", shown(e.getMessage()), "/attachments");
         }
       }
-      ActiveRun.Queued message = new ActiveRun.Queued(run.nextId("queued"), masked.text(), prepare(run, chosen),
-          clock.instant());
+      ActiveRun.Queued message = new ActiveRun.Queued(run.nextId("user"), masked.text(), prepare(run, chosen),
+          clock.instant(), run.items().seq());
       if (queued) {
         run.enqueue(message);
         announce(run);
@@ -1031,10 +1032,11 @@ public class RunService {
   public RunView sendNow(String id, String messageId) {
     ActiveRun run = active(id);
     synchronized (run) {
+      requireRecipient(run, verified(id), run.items().generation());
       String state = sendable(run);
       if (ActiveRun.STARTING.equals(state)) {
-        throw ProblemException.conflict("Nothing to interrupt", "The agent is starting. The message goes to it when "
-            + "its first turn ends.");
+        throw ProblemException.conflict("Nothing to interrupt", "The agent is starting. Your message will be delivered "
+            + "as soon as the agent can accept it.");
       }
       ActiveRun.Queued message = waiting(run, messageId);
       if (ActiveRun.IDLE.equals(state)) {
@@ -1054,7 +1056,9 @@ public class RunService {
   public RunView unqueue(String id, String messageId) {
     ActiveRun run = active(id);
     synchronized (run) {
+      requireRecipient(run, verified(id), run.items().generation());
       waiting(run, messageId);
+      run.steerable();
       announce(run);
     }
     return get(id);
@@ -1083,19 +1087,11 @@ public class RunService {
 
   /** Starts a turn with the person's message: it joins the conversation and goes to the agent. Under the run's lock. */
   private void send(ActiveRun run, ActiveRun.Queued message) {
-    ObjectNode user = JsonNodeFactory.instance.objectNode().put("text", message.text());
-    if (!message.attachments().isEmpty()) {
-      ArrayNode list = user.putArray("attachments");
-      message.attachments().forEach(a -> list.addObject().put("kind", a.kind().name().toLowerCase(Locale.ROOT))
-          .put("name", a.name()));
-    }
-    String userItem = run.nextId("user");
-    run.items().put(userItem, "user", user, true);
+    run.recordSent(message);
     // Persist the turn boundary before the provider can update an existing quota item.
     run.items().flush();
     run.state(ActiveRun.WORKING, null);
-    AgentSession.Prompt prompt = new AgentSession.Prompt(message.text(), message.attachments(), userItem);
-    Thread.ofVirtual().name("development-run-" + run.id()).start(() -> prompt(run, prompt));
+    Thread.ofVirtual().name("development-run-" + run.id()).start(() -> prompt(run, message.prompt()));
   }
 
   /** Tells the pages that the run's waiting messages changed; its state stays as it is. */
@@ -2347,6 +2343,20 @@ public class RunService {
       public void send(ActiveRun run, ActiveRun.Queued message) {
         RunService.this.send(run, message);
       }
+
+      @Override
+      public boolean steer(ActiveRun run, ActiveRun.Queued message) throws SessionException {
+        DevelopmentRunEntity row = verified(run.id());
+        if (active.get(run.id()) != run || run.ending() || row.getAgentGeneration() != run.items().generation()) {
+          return false;
+        }
+        return run.session().steer(message.prompt());
+      }
+
+      @Override
+      public void queueChanged(ActiveRun run) {
+        if (active.get(run.id()) == run) announce(run);
+      }
     };
   }
 
@@ -2392,8 +2402,8 @@ public class RunService {
       if (active.get(run.id()) != run) return;
       try {
         // The person's words aren't lost with the run: what still waited stays in the conversation, to send again.
-        run.dropQueue().forEach(q -> run.notice(RunItem.Notice.Level.WARNING, "The run ended before this message "
-            + "of yours was sent:\n\n" + q.text()));
+        run.dropQueue().forEach(q -> run.items().notice(q.id(), RunItem.Notice.Level.WARNING,
+            "The run ended before this message of yours was sent:\n\n" + q.text()));
         // Stored before the run gives up its place, so a resume that follows numbers its items after these.
         run.items().flush();
       } catch (RuntimeException e) {
@@ -2714,12 +2724,14 @@ public class RunService {
   // ── Plumbing ────────────────────────────────────────────────────────────────────────────────────────────────
 
   private RunView view(DevelopmentRunEntity r) {
-    return view(r, approvalCounts());
+    return view(r, approvalCounts(), false);
   }
 
-  private RunView view(DevelopmentRunEntity r, Map<String, Integer> approvals) {
+  private RunView view(DevelopmentRunEntity r, Map<String, Integer> approvals, boolean previewQueue) {
     boolean verified = rows.verified(r);
-    ActiveRun run = verified ? active.get(r.getId()) : null;
+    ActiveRun current = verified ? active.get(r.getId()) : null;
+    // A switch can install the next agent's runtime after the caller reads this row.
+    ActiveRun run = current != null && current.items().generation() == r.getAgentGeneration() ? current : null;
     List<RunRepository> all = verified ? repositories(r) : List.of();
     String workspace = verified && r.getWorktree() != null ? RunWorkspace.workingDirectory(all).toString() : null;
     // A switch reviews the version on this row. Show idle only after that row reflects the end of the turn.
@@ -2730,19 +2742,21 @@ public class RunService {
     return new RunView(r.getId(), r.getConnectionId(), r.getTrackerKind(), r.getIssueKey(), r.getIssueSummary(),
         r.getIssueUrl(), r.getScopeKey(), r.getFolder(), display(r.getFolder()), r.getAgent(), r.getAccountId(),
         verified ? state : "changed", run != null ? run.waiting() : null,
-        approvals.getOrDefault(r.getId(), 0), r.getMode(), r.getModel(), r.getEffort(), r.getBranch(),
+        run == null ? 0 : approvals.getOrDefault(r.getId(), 0), r.getMode(), r.getModel(), r.getEffort(), r.getBranch(),
         r.getBaseBranch(), r.getBaseSha(), workspace, display(workspace), strings(r.getEndpoints()),
         run != null ? (run.error() == null ? null : cut(mask(run.error()).text(), 2000)) : r.getError(),
         verified ? r.getPrUrl() : null, verified ? handoff(r) : null,
         run != null ? Math.max(r.getLastSeq(), run.items().seq()) : r.getLastSeq(), r.getCreatedAt(),
         r.getUpdatedAt(), r.getEndedAt(), r.getVersion(), all, verified ? plan(r.getId()) : null, r.getAgentGeneration(),
-        run == null ? List.of() : run.queue().stream().map(RunService::queued).toList(),
+        run == null ? List.of() : run.queue().stream().map(q -> queued(q, previewQueue, run.sending(q.id()))).toList(),
         run != null && run.session() != null && run.session().stopsSubagents());
   }
 
-  private static QueuedView queued(ActiveRun.Queued q) {
-    return new QueuedView(q.id(), cut(q.text(), 2000), q.attachments().stream().map(a -> new QueuedAttachment(
-        a.kind().name().toLowerCase(Locale.ROOT), a.name())).toList(), q.at());
+  private static QueuedView queued(ActiveRun.Queued q, boolean preview, boolean sending) {
+    String text = preview ? cut(q.text(), 2000) : q.text();
+    return new QueuedView(q.id(), text, q.attachments().stream().map(a -> new QueuedAttachment(
+        a.kind().name().toLowerCase(Locale.ROOT), a.name())).toList(), q.at(), q.afterSeq(),
+        text.length() < q.text().length(), sending);
   }
 
   /** The run's latest plan in short (the task page shows it whole), {@code null} until its agent reported one. */

@@ -18,7 +18,8 @@ import java.util.function.Predicate;
  * its own rules or folders.
  *
  * <p>Threads: the run's owner calls {@link #open}, {@link #prompt}, {@link #cancel}, {@link #configure} and
- * {@link #close}, one at a time. The sink is called from the session's own threads. {@link SessionSink#permission}
+ * {@link #close}, one at a time. A single {@link #steer} worker can overlap those operations and incoming events.
+ * The sink is called from the session's own threads. {@link SessionSink#permission}
  * and {@link SessionSink#question} block until the person or the broker answers, so a session never calls them on the
  * thread that reads the protocol: JsonRpcPeer already runs incoming requests on their own virtual threads; a line
  * protocol hands them to one.
@@ -207,6 +208,20 @@ public interface AgentSession extends AutoCloseable {
 
   /** Sends one turn and returns once the agent accepted it; the turn's end arrives as {@link SessionSink#turnEnded}. */
   void prompt(Prompt prompt) throws SessionException;
+
+  /** Whether this protocol can add a message to a running turn without interrupting it. */
+  default boolean supportsSteering() {
+    return false;
+  }
+
+  /**
+   * Offers the message to the current turn without starting, cancelling or widening the permissions of a turn.
+   * Called on a worker outside the run's lock. Returns true on acceptance, false only when the message definitely
+   * was not accepted. An exception means delivery is unconfirmed and the message must not be sent again automatically.
+   */
+  default boolean steer(Prompt prompt) throws SessionException {
+    return false;
+  }
 
   /** Asks the agent to stop the turn in progress; that turn still ends through the sink, as "cancelled". */
   void cancel();

@@ -144,7 +144,7 @@
         @switch (phase()) {
           @case ('work') {
             <ng-container [ngTemplateOutlet]="chat" />
-            <form gwRunComposer [run]="r" [agent]="agentName()" [question]="question()" [confirmBypass]="confirmBypass" (sent)="toNewest(); pull()"></form>
+            <form gwRunComposer [run]="r" [agent]="agentName()" [question]="question()" [confirmBypass]="confirmBypass" (sent)="messageChanged($event); toNewest()"></form>
           }
           @case ('review') {
             <section class="gw-card" id="tk-review" aria-labelledby="tk-review-t">
@@ -209,15 +209,15 @@
                   <p class="gw-card__description">{{ entries().length }} {{ entries().length === 1 ? 'entry' : 'entries' }} from {{ time.clock(r.createdAt) }} to {{ time.clock(ended()) }}</p>
                 </div>
                 <div class="gw-card__actions">
-                  <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" gwToggle aria-controls="tk-log">Show the conversation <svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg></button>
+                  <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" gwToggle [expanded]="!!r.queue?.length" aria-controls="tk-log">Show the conversation <svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg></button>
                 </div>
               </header>
-              <div class="gw-card__body" id="tk-log" hidden>
-                <ol gwRunTimeline [entries]="entries()" [run]="r" [agent]="agentName()" [account]="runAccount()?.name ?? ''" [attr.aria-label]="'Conversation of the run on ' + k" (diff)="openDiff($event)"></ol>
+              <div class="gw-card__body" id="tk-log" [hidden]="!r.queue?.length">
+                <ol gwRunTimeline [entries]="entries()" [run]="r" [agent]="agentName()" [account]="runAccount()?.name ?? ''" [attr.aria-label]="'Conversation of the run on ' + k" (diff)="openDiff($event)" (queueChanged)="messageChanged($event)" (refresh)="store.refreshRuns(); pull()"></ol>
               </div>
             </section>
 
-            <form gwRunComposer [run]="r" [agent]="agentName()" [review]="true" [confirmBypass]="confirmBypass" (sent)="pull()"></form>
+            <form gwRunComposer [run]="r" [agent]="agentName()" [review]="true" [confirmBypass]="confirmBypass" (sent)="messageChanged($event)"></form>
           }
           @case ('ended') {
             @if (endNote(); as n) {
@@ -450,7 +450,7 @@
           </div>
         </div>
       }
-      <ol gwRunTimeline [entries]="entries()" [calls]="waitingCalls()" [working]="working()" [run]="r!" [agent]="agentName()" [account]="runAccount()?.name ?? ''" [messagesOnly]="messagesOnly()" [attr.aria-label]="'Conversation of the run on ' + k" (diff)="openDiff($event)"></ol>
+      <ol gwRunTimeline [entries]="entries()" [calls]="waitingCalls()" [working]="working()" [run]="r!" [agent]="agentName()" [account]="runAccount()?.name ?? ''" [messagesOnly]="messagesOnly()" [attr.aria-label]="'Conversation of the run on ' + k" (diff)="openDiff($event)" (queueChanged)="messageChanged($event)" (refresh)="store.refreshRuns(); pull()"></ol>
     </div>
   </section>
 </ng-template>

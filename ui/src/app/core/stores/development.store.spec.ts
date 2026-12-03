@@ -114,6 +114,17 @@ describe('DevelopmentStore', () => {
     expect(api.summary).toHaveBeenCalledTimes(2);
   });
 
+  it('reconciles queue replies arriving out of order at the same version and sequence', async () => {
+    const empty = { id: 'run_1', seq: 1, version: 1, queue: [] } as unknown as Run;
+    const pending: Run = { ...empty, queue: [{ id: 'user-2', text: 'Follow up', at: '2026-10-22T12:20:00Z', attachments: [] }] };
+    api.runs.mockResolvedValue([empty]);
+    await store.refreshRuns();
+    store.setRun(empty);
+    store.setRun(pending);
+    expect(store.runs()).toEqual([pending]);
+    await vi.waitFor(() => expect(store.runs()).toEqual([empty]));
+  });
+
   it('reads the runs and the counter again when a call waits in Approvals or is decided', async () => {
     api.runs.mockResolvedValue([{ id: 'run_1', state: 'working', approvals: 0 } as Run]);
     await store.loadRuns();

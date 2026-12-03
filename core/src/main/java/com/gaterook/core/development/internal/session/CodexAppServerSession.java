@@ -6,8 +6,10 @@ import com.gaterook.core.development.internal.session.RunItem.ToolKind;
 import com.gaterook.core.development.internal.session.RunItem.ToolStatus;
 import com.gaterook.core.development.internal.session.SessionSink.PermissionDecision;
 import com.gaterook.core.development.internal.session.SessionSink.PermissionOption;
+import com.gaterook.plugin.protocol.Gpp;
 import com.gaterook.plugin.protocol.GppJson;
 import com.gaterook.plugin.protocol.JsonRpcPeer.Incoming;
+import com.gaterook.plugin.protocol.JsonRpcPeer.PeerClosedException;
 import com.gaterook.plugin.protocol.RpcException;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -19,6 +21,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Predicate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -29,7 +32,7 @@ import tools.jackson.databind.node.ObjectNode;
 /**
  * A conversation with {@code codex app-server} (protocol v2, openai/codex {@code codex-rs/app-server-protocol}):
  * {@code initialize} and {@code initialized}, a thread ({@code thread/start} or {@code thread/resume}) in the
- * worktree, a {@code turn/start} per turn and {@code turn/interrupt} to stop one.
+ * worktree, a {@code turn/start} per turn, {@code turn/steer} for follow-ups within it and {@code turn/interrupt} to stop one.
  *
  * <p>Approvals of commands, file changes and MCP tool calls come to GateRook ({@code approvalsReviewer: user}, never
  * Codex's automatic reviewer) and go to the sink; a request to widen the sandbox gets nothing. The run's mode sets
@@ -60,8 +63,12 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
   /** How Codex refuses to resume a thread that another program has open. */
   private static final String HELD = "already has an active writer";
 
+  private record CodexTurn(Turn turn, String id, Settings settings) {}
+
   private volatile String threadId;
-  private volatile String turnId;
+  private volatile CodexTurn codexTurn;
+  private Turn interrupted;
+  private volatile boolean steeringSupported = true;
   private volatile Settings settings;
   /** The files of each file change, for its approval. */
   private final Map<String, List<String>> changes = new ConcurrentHashMap<>();
@@ -328,6 +335,28 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
   public void prompt(Prompt prompt) throws SessionException {
     Settings s = settings;
     Mode mode = mode(s);
+    ObjectNode params = promptParams(prompt);
+    params.put("approvalPolicy", approvalPolicy(mode)).put("approvalsReviewer", "user");
+    params.set("sandboxPolicy", sandboxPolicy(mode));
+    if (s.model() != null) {
+      params.put("model", s.model());
+    }
+    if (s.effort() != null) {
+      params.put("effort", s.effort());
+    }
+    Turn turn = beginCodexTurn(s);
+    inputTokens = null;
+    outputTokens = null;
+    try {
+      String id = text(call("turn/start", params, SETUP).at("/turn/id"));
+      identifyTurn(turn, id);
+    } catch (SessionException e) {
+      dropTurn(turn);
+      throw e;
+    }
+  }
+
+  private ObjectNode promptParams(Prompt prompt) {
     ObjectNode params = GppJson.object().put("threadId", threadId);
     if (prompt.itemId() != null) {
       params.put("clientUserMessageId", prompt.itemId());
@@ -345,25 +374,65 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
     }
     input.addObject().put("type", "text").put("text", text.toString());
     images.forEach(i -> input.addObject().put("type", "localImage").put("path", i.toString()));
-    params.put("approvalPolicy", approvalPolicy(mode)).put("approvalsReviewer", "user");
-    params.set("sandboxPolicy", sandboxPolicy(mode));
-    if (s.model() != null) {
-      params.put("model", s.model());
-    }
-    if (s.effort() != null) {
-      params.put("effort", s.effort());
-    }
+    return params;
+  }
+
+  private synchronized Turn beginCodexTurn(Settings settings) throws SessionException {
     Turn turn = beginTurn();
-    inputTokens = null;
-    outputTokens = null;
-    try {
-      String id = text(call("turn/start", params, SETUP).at("/turn/id"));
-      if (id != null) {
-        turnId = id;
+    codexTurn = new CodexTurn(turn, null, settings);
+    return turn;
+  }
+
+  /** The start reply and notification can race each other and turn completion. Keep the id with its local turn. */
+  private void identifyTurn(Turn turn, String id) {
+    synchronized (this) {
+      CodexTurn active = codexTurn;
+      if (id == null || active == null || active.turn() != turn || currentTurn() != turn || active.id() != null) {
+        return;
       }
-    } catch (SessionException e) {
-      dropTurn(turn);
-      throw e;
+      codexTurn = new CodexTurn(turn, id, active.settings());
+    }
+    if (turn.cancelled) {
+      interrupt(turn);
+    } else {
+      sink.steerable();
+    }
+  }
+
+  @Override
+  public boolean supportsSteering() {
+    return steeringSupported;
+  }
+
+  @Override
+  public boolean steer(Prompt prompt) throws SessionException {
+    CodexTurn active = codexTurn;
+    if (!steeringSupported || active == null || active.id() == null || currentTurn() != active.turn()
+        || active.turn().cancelled || !active.settings().equals(settings)) {
+      return false;
+    }
+    ObjectNode params = promptParams(prompt).put("expectedTurnId", active.id());
+    try {
+      JsonNode answer = send("turn/steer", params).get(SHORT);
+      if (answer == null || !active.id().equals(text(answer.get("turnId")))) {
+        throw new SessionException("Codex did not confirm delivery to the expected turn.");
+      }
+      return true;
+    } catch (RpcException e) {
+      if (e.code() == Gpp.METHOD_NOT_FOUND) {
+        steeringSupported = false;
+        return false;
+      }
+      if (e.code() == Gpp.INVALID_REQUEST || e.code() == Gpp.INVALID_PARAMS
+          || (e.data() != null && e.data().at("/codexErrorInfo/activeTurnNotSteerable").isObject())) {
+        return false;
+      }
+      throw new SessionException(refusal("turn/steer", e));
+    } catch (TimeoutException | PeerClosedException e) {
+      throw new SessionException("Codex did not confirm delivery before the request timed out or the connection closed.");
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new SessionException("GateRook stopped waiting for Codex to confirm delivery.");
     }
   }
 
@@ -375,9 +444,19 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
     }
     turn.cancelled = true;
     withdrawAsks(key -> true);
-    String id = turnId;
-    if (id == null) {
-      return;
+    interrupt(turn);
+  }
+
+  /** If cancellation raced turn/start, the matching start reply or notification sends it once the id is known. */
+  private void interrupt(Turn turn) {
+    String id;
+    synchronized (this) {
+      CodexTurn active = codexTurn;
+      if (active == null || active.turn() != turn || currentTurn() != turn || active.id() == null || interrupted == turn) {
+        return;
+      }
+      interrupted = turn;
+      id = active.id();
     }
     try {
       send("turn/interrupt", GppJson.object().put("threadId", threadId).put("turnId", id)).future()
@@ -452,18 +531,27 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
     int number = turn == null ? 0 : turn.number;
     switch (method) {
       case "turn/started" -> {
-        String id = text(p.at("/turn/id"));
-        if (id != null) {
-          turnId = id;
+        if (threadId != null && threadId.equals(thread)) {
+          identifyTurn(turn, text(p.at("/turn/id")));
         }
       }
       case "turn/completed" -> {
-        if (turn != null) {
+        CodexTurn active = codexTurn;
+        String completed = text(p.at("/turn/id"));
+        if (turn != null && (active == null || active.turn() != turn || active.id() == null
+            || completed == null || active.id().equals(completed))) {
           endTurn(turn, end(number, p.path("turn")));
         }
       }
       case "item/started" -> item(p.path("item"), false, null);
-      case "item/completed" -> item(p.path("item"), true, null);
+      case "item/completed" -> {
+        item(p.path("item"), true, null);
+        CodexTurn active = codexTurn;
+        if (active != null && active.turn() == turn && active.id() != null && active.id().equals(text(p.get("turnId")))
+            && !"userMessage".equals(text(p.at("/item/type")))) {
+          sink.steerable();
+        }
+      }
       case "item/agentMessage/delta", "item/plan/delta" -> delta(p, false);
       case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta" -> delta(p, true);
       case "turn/plan/updated" -> {

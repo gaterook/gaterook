@@ -170,6 +170,31 @@ class RunServiceTest {
   }
 
   @Test
+  void aRunSnapshotCannotShowAnotherAgentGenerationsWaitingMessages() {
+    DevelopmentRunEntity old = row("codex", "edit");
+    old.setState(ActiveRun.STOPPED);
+    RunRows rows = mock(RunRows.class);
+    when(rows.get(old.getId())).thenReturn(old);
+    when(rows.all()).thenReturn(List.of(old));
+    when(rows.verified(old)).thenReturn(true);
+    RunService service = new RunService(null, null, null, null, null, null, List.of(factory("claude-stream"),
+        factory("acp"), factory("codex-app-server")), rows, null, null, null, null, null, null, null, null, null,
+        Clock.systemUTC(), null, dir, null, null);
+    ItemWriter items = mock(ItemWriter.class);
+    when(items.generation()).thenReturn(old.getAgentGeneration() + 1);
+    ActiveRun next = new ActiveRun(old.getId(), items, new PermissionBroker(AgentSession.Mode.EDIT,
+        new PathPolicy(dir, List.of())), service.host());
+    next.enqueue(new ActiveRun.Queued("user-new", "For the new agent", List.of(), Instant.EPOCH, 10));
+    service.adopt(next, old.getId(), "aa_2", List.of());
+
+    assertThat(List.of(service.get(old.getId()), service.list().getFirst())).allSatisfy(view -> {
+      assertThat(view.queue()).isEmpty();
+      assertThat(view.state()).isEqualTo(ActiveRun.STOPPED);
+      assertThat(view.agentGeneration()).isEqualTo(old.getAgentGeneration());
+    });
+  }
+
+  @Test
   void aRunsStateIsStoredWithoutWaitingForItsItemsInsideATransaction() throws Exception {
     OneWriter db = new OneWriter();
     DevelopmentRunEntity row = row("claude-code", "edit");
