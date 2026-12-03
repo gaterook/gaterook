@@ -9,6 +9,7 @@ import {
 import {
   byUrgency,
   checksOf,
+  choiceOf,
   conversation,
   decisionLabel,
   diffLines,
@@ -306,6 +307,13 @@ describe('the conversation', () => {
     expect(rows[3]).toMatchObject({ id: 'tools-it_8', title: 'Changed a file', failed: 0 });
     expect(rows[5]).toMatchObject({ title: 'Ran a command' });
     expect(folded([])).toEqual([]);
+  });
+
+  it('shows the answer an agent recommends with a mark, and other answers as they are', () => {
+    expect(choiceOf('A to D (Recommended)')).toEqual({ label: 'A to D', recommended: true });
+    expect(choiceOf('Use it (recommended) ')).toEqual({ label: 'Use it', recommended: true });
+    expect(choiceOf('Not (Recommended) here')).toEqual({ label: 'Not (Recommended) here', recommended: false });
+    expect(choiceOf('(Recommended)')).toEqual({ label: '(Recommended)', recommended: false });
   });
 
   it('takes a request’s options and a question’s choices as text, and drops malformed ones', () => {

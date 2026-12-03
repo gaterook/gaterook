@@ -173,15 +173,23 @@
             <p class="gw-timeline__title">{{ agent() }} asks you</p>
             <div class="gw-alert gw-alert--warning">
               <div class="gw-alert__content">
-                <gw-chat-markdown [text]="e.text" [run]="run()" />
-                @if (e.choices.length) {
-                  <div class="gw-alert__actions" role="group" [attr.aria-label]="'Suggested answers from ' + agent()">
-                    @for (c of e.choices; track c) {
-                      <button class="gw-btn gw-btn--sm" type="button" [attr.aria-disabled]="busy() ? 'true' : null" (click)="choose(e.itemId, c)">{{ c }}</button>
-                    }
-                  </div>
-                }
-                <p class="gw-text-caption gw-fg-muted">{{ e.choices.length ? 'Or write your own answer below.' : 'Write your answer below.' }}</p>
+                <div class="gw-stack gw-stack--sm">
+                  <gw-chat-markdown [text]="e.text" [run]="run()" />
+                  @if (e.choices.length) {
+                    <ul class="gw-stack gw-stack--sm" role="list" [attr.aria-label]="'Suggested answers from ' + agent()">
+                      @for (c of e.choices; track c) {
+                        @let choice = choiceOf(c);
+                        <li class="gw-card gw-card--interactive" [class.gw-card--muted]="busy()">
+                          <div class="gw-card__header">
+                            <button class="gw-card__link gw-text-ui" type="button" [attr.aria-disabled]="busy() ? 'true' : null" (click)="choose(e.itemId, c)">{{ choice.label }}@if (choice.recommended) { <span class="gw-badge gw-badge--success gw-badge--sm">Recommended</span>}</button>
+                            <svg lucideIcon="corner-down-left" class="gw-icon gw-icon--sm gw-fg-muted"></svg>
+                          </div>
+                        </li>
+                      }
+                    </ul>
+                  }
+                  <p class="gw-text-caption gw-fg-muted">{{ e.choices.length ? 'Or write your own answer below.' : 'Write your answer below.' }}</p>
+                </div>
               </div>
             </div>
           </div>

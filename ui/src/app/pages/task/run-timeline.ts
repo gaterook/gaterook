@@ -20,6 +20,7 @@ import { GwChatMarkdown } from './chat-markdown';
 import {
   Entry,
   PermissionOption,
+  choiceOf,
   decisionLabel,
   folded,
   isStep,
@@ -65,6 +66,7 @@ export class GwRunTimeline {
     () => this.calls().map((c) => c.requestedAt).sort()[0] ?? null,
   );
   protected readonly decisionLabel = decisionLabel;
+  protected readonly choiceOf = choiceOf;
   protected readonly shown = computed(() =>
     folded(this.messagesOnly() ? this.entries().filter((e) => !isStep(e)) : this.entries()),
   );

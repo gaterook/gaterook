@@ -618,6 +618,15 @@ export function folded(entries: readonly Entry[]): readonly (Entry | ToolRun)[] 
   return out;
 }
 
+/**
+ * A suggested answer as it shows. An agent marks its own pick by ending it with "(Recommended)": that becomes a
+ * badge. The answer sent stays the agent's text.
+ */
+export function choiceOf(choice: string): { readonly label: string; readonly recommended: boolean } {
+  const label = choice.replace(/\s*\(recommended\)\s*$/i, '');
+  return label && label !== choice ? { label, recommended: true } : { label: choice, recommended: false };
+}
+
 const ASKS: Readonly<Record<string, string>> = {
   execute: 'run a command',
   edit: 'change files',
