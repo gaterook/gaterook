@@ -356,13 +356,16 @@ public class JiraTracker implements IssueTracker {
     String projectName = project.equals(f.path("project").path("key").asString(""))
         ? nullIfEmpty(cut(f.path("project").path("name").asString(""), 128)) : null;
     String category = f.path("status").path("statusCategory").path("key").asString("");
+    JsonNode assigned = f.path("assignee");
+    String assignee = nullIfEmpty(assigned.path("displayName").asString("").strip());
     return Optional.of(new Issue(link.connectionId(), key, cut(f.path("summary").asString(""), 512),
         cut(f.path("status").path("name").asString(""), 64), nullIfEmpty(f.path("priority").path("name").asString("")),
-        nullIfEmpty(f.path("assignee").path("displayName").asString("")), link.baseUrl() + "/browse/" + key,
+        assignee, link.baseUrl() + "/browse/" + key,
         time(f.path("updated").asString("")), description, project, projectName,
         nullIfEmpty(cut(f.path("issuetype").path("name").asString(""), 64)),
         STATUS_CATEGORIES.contains(category) ? category : null, time(f.path("created").asString("")),
-        sprintField == null ? List.of() : memberships(f.path(sprintField))));
+        sprintField == null ? List.of() : memberships(f.path(sprintField)),
+        assignee == null ? null : http.avatars().jira(link, assigned.path("avatarUrls"))));
   }
 
   private static List<Issue.Sprint> memberships(JsonNode sprints) {

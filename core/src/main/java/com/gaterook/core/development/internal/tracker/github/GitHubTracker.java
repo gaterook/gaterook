@@ -271,7 +271,8 @@ public class GitHubTracker implements IssueTracker {
     return Optional.of(new Issue(link.connectionId(), repo + "#" + number, cut(n.path("title").asString(""), 512),
         status, null, assignee.isEmpty() ? null : assignee, web(link) + "/" + repo + "/issues/" + number,
         instant(n.path("updated_at").asString("")), withBody ? cut(n.path("body").asString(""), 20_000) : null, repo,
-        repo, null, "closed".equals(state) ? "done" : "new", instant(n.path("created_at").asString("")), List.of()));
+        repo, null, "closed".equals(state) ? "done" : "new", instant(n.path("created_at").asString("")), List.of(),
+        assignee.isBlank() ? null : http.avatars().github(link, n.path("assignee").path("avatar_url").asString(""))));
   }
 
   // ── Repositories, create meta ───────────────────────────────────────────────────────────────────────────────
