@@ -1528,7 +1528,7 @@ class RunsApiIT {
     FileGrants grants = core.bean(FileGrants.class);
     String messages = "/api/development/runs/" + id + "/messages";
 
-    // Refused before any choice is used: GateRook's own folder, a choice that expired, anything but [{token}].
+    // Refuse GateRook's own folder, an expired choice, and paths supplied alongside a token.
     String own = grants.grant(core.bean(GatewayPaths.class).home(), FileGrants.Purpose.AGENT_FOLDER);
     assertThat(api.expect(422, HttpMethod.POST, messages, attach("say hi", own)).get("field").asString())
         .isEqualTo("/attachments/0/token");
@@ -1592,6 +1592,59 @@ class RunsApiIT {
     assertThat(docs.resolve("new.md")).doesNotExist();
     // A choice is used once.
     api.expect(422, HttpMethod.POST, messages, attach("say again", file));
+  }
+
+  @Test
+  void pastedScreenshotsAreValidatedAndDeliveredWithTheMessage() throws Exception {
+    String id = start("say ready", "edit", "").at("/run/id").asString();
+    awaitRun(id, RunsApiIT::idle, "the first turn to end");
+    String url = "/api/development/runs/" + id + "/messages";
+    String png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
+    Map<String, String> image = Map.of("clipboardPng", png);
+    Map<String, Object> message = Map.of("text", "say received", "attachments", List.of(image, image));
+    assertThat(api.sendUnsigned(HttpMethod.POST, url, message).status()).isEqualTo(401);
+    api.expect(409, HttpMethod.POST, url, Map.of("text", "say stale", "agentGeneration", 1, "attachments", List.of(image)));
+    for (Object invalid : List.of(Map.of("clipboardPng", "#"), Map.of("clipboardPng", "bm90IGEgcG5n"),
+        Map.of("clipboardPng", png, "token", "ft_1"), Map.of("clipboardPng", png, "path", "/screenshot.png"))) {
+      api.expect(422, HttpMethod.POST, url, Map.of("text", "say invalid", "attachments", List.of(invalid)));
+    }
+    api.expect(422, HttpMethod.POST, url, Map.of("text", "say too many", "attachments",
+        java.util.Collections.nCopies(11, image)));
+    String oversized = "A".repeat(4 * ((10 * 1024 * 1024 + 2) / 3));
+    assertThat(api.expect(422, HttpMethod.POST, url, Map.of("text", "say too large", "attachments",
+        List.of(Map.of("clipboardPng", oversized)))).get("title").asString()).isEqualTo("Attachment too large");
+
+    // A screenshot shares the message's limit with files on disk.
+    FileGrants grants = core.bean(FileGrants.class);
+    Path tmp = Files.createTempDirectory(base, "paste-");
+    List<Map<String, String>> mixed = new ArrayList<>();
+    for (int size : List.of(10, 10, 5)) {
+      Path file = Files.write(tmp.resolve("notes-" + mixed.size() + ".txt"), new byte[size * 1024 * 1024]);
+      mixed.add(Map.of("token", grants.grant(file, FileGrants.Purpose.AGENT_FILE)));
+    }
+    mixed.add(image);
+    assertThat(api.expect(422, HttpMethod.POST, url, Map.of("text", "say too large", "attachments", mixed))
+        .get("title").asString()).isEqualTo("Attachment too large");
+    assertThat(items(id, "user")).hasSize(1);
+    Path copies = core.bean(GatewayPaths.class).home().resolve("agents/attachments").resolve(id);
+    try (Stream<Path> kept = Files.walk(copies)) {
+      assertThat(kept.filter(Files::isRegularFile)).isEmpty();
+    }
+
+    Map<String, String> file = Map.of("token", grants.grant(Files.writeString(tmp.resolve("notes.txt"), "Ready."),
+        FileGrants.Purpose.AGENT_FILE));
+    api.expect(422, HttpMethod.POST, url, Map.of("text", "say invalid", "attachments",
+        List.of(file, Map.of("clipboardPng", "#"))));
+    api.expect(200, HttpMethod.POST, url, Map.of("text", "say received", "attachments", List.of(image, file, image)));
+    awaitRun(id, RunsApiIT::idle, "the agent to receive the screenshots");
+    assertThat(items(id, "user").getLast().at("/payload/attachments").valueStream().map(a -> a.get("name").asString()))
+        .containsExactly("Screenshot.png", "notes.txt", "2-Screenshot.png");
+    JsonNode prompt = lines(runDir(id).resolve("stdin.jsonl")).stream().filter(f -> "user".equals(f.path("type")
+        .asString())).toList().getLast().at("/message/content");
+    for (int i : List.of(1, 2)) {
+      assertThat(prompt.get(i).at("/source/media_type").asString()).isEqualTo("image/png");
+      assertThat(prompt.get(i).at("/source/data").asString()).isEqualTo(png);
+    }
   }
 
   // ── How many runs at once, resume ───────────────────────────────────────────────────────────────────────────

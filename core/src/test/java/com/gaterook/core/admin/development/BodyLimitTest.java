@@ -42,6 +42,19 @@ class BodyLimitTest {
   }
 
   @Test
+  void aRunMessageRequiresABoundedLengthBeforeReadingScreenshots() {
+    String path = "/api/development/runs/run-1/messages";
+    MockHttpServletRequest large = new MockHttpServletRequest("POST", path) {
+      @Override public long getContentLengthLong() { return BodyLimit.MESSAGE_BODY + 1; }
+    };
+    assertThat(catchThrowableOfType(ApiRequestException.class, () -> BodyLimit.check(large, BodyLimit.MESSAGE_BODY)).status())
+        .isEqualTo(HttpStatus.CONTENT_TOO_LARGE);
+    MockHttpServletRequest unknown = new MockHttpServletRequest("POST", path);
+    assertThat(catchThrowableOfType(ApiRequestException.class, () -> BodyLimit.check(unknown, BodyLimit.MESSAGE_BODY)).status())
+        .isEqualTo(HttpStatus.LENGTH_REQUIRED);
+  }
+
+  @Test
   void aSkillImportHasItsOwnSmallerLimitBeforeJsonIsDecoded() {
     MockHttpServletRequest large = new MockHttpServletRequest("POST", SkillSetsController.PATH) {
       @Override public long getContentLengthLong() { return 2L * 1024 * 1024 + 1; }
