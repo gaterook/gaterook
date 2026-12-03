@@ -125,6 +125,8 @@ final class FakeAgents {
     final List<Question> questions = new CopyOnWriteArrayList<>();
     final List<TurnEnd> turnEnds = new CopyOnWriteArrayList<>();
     final List<String> order = new CopyOnWriteArrayList<>();
+    /** The ids of the items the run holds already. */
+    final java.util.Set<String> known = java.util.concurrent.ConcurrentHashMap.newKeySet();
     volatile Function<PermissionAsk, PermissionDecision> decide = ask -> PermissionDecision.allow(
         ask.options().getFirst().id());
     volatile Function<Question, String> answer = q -> q.choices().isEmpty() ? "yes" : q.choices().getFirst();
@@ -136,6 +138,11 @@ final class FakeAgents {
     public void item(RunItem item) {
       items.add(item);
       order.add("item");
+    }
+
+    @Override
+    public boolean known(String itemId) {
+      return itemId != null && known.contains(itemId);
     }
 
     @Override

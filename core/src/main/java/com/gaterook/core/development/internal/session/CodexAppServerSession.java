@@ -40,10 +40,18 @@ import tools.jackson.databind.node.ObjectNode;
  * {@code Authorization} header: request overrides that Codex keeps in memory, never in its rollouts or
  * {@code config.toml}. The worktree and its repository are marked untrusted for the thread: Codex then loads no
  * project settings from them (they can start programs outside the sandbox), and, finding a trust level, saves none.
+ *
+ * <p>Another Codex app (Codex in an editor such as Cursor, or Codex's own app) can continue the run's thread. A resume
+ * brings in the finished turns of which the run holds no item, after a notice; each turn GateRook starts carries its
+ * message's item id ({@code clientUserMessageId}), so its own turns are never brought in. Codex lets one program at
+ * a time write a thread: while another app has it open, the resume is refused, and the run shows what was said there
+ * ({@code thread/read}) and stops with that reason rather than leave the conversation for a new one.
  */
 final class CodexAppServerSession extends JsonRpcAgentSession {
 
   private static final Logger log = LoggerFactory.getLogger(CodexAppServerSession.class);
+  /** How Codex refuses to resume a thread that another program has open. */
+  private static final String HELD = "already has an active writer";
 
   private volatile String threadId;
   private volatile String turnId;
@@ -74,10 +82,19 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
       if (spec.resumeId() != null) {
         ObjectNode resume = threadParams().put("threadId", spec.resumeId());
         try {
-          threadId = id(call("thread/resume", resume, SETUP), spec.resumeId());
+          JsonNode answer = call("thread/resume", resume, SETUP);
+          threadId = id(answer, spec.resumeId());
+          bringIn(answer.at("/thread/turns"));
         } catch (SessionException e) {
           if (!alive()) {
             throw e;
+          }
+          if (String.valueOf(e.getMessage()).contains(HELD)) {
+            // A new conversation would leave what was said there behind: the person closes it there first.
+            bringIn(history(spec.resumeId()));
+            flushEvents();
+            throw new SessionException("Codex has this run's conversation open in another app, such as Cursor or "
+                + "VS Code. Close the conversation or the app there, then continue the run.");
           }
           log.info("Run {}: Codex couldn't resume its thread: {}", spec.runId(), e.getMessage());
           notice(Notice.Level.WARNING, "Codex can't reopen its earlier conversation: this run starts a new "
@@ -100,6 +117,74 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
   private static String id(JsonNode answer, String otherwise) {
     String id = answer == null ? null : text(answer.at("/thread/id"));
     return id != null ? id : otherwise;
+  }
+
+  /** The thread's turns as Codex keeps them, read without opening it; none when Codex can't read them. */
+  private JsonNode history(String thread) {
+    try {
+      return call("thread/read", GppJson.object().put("threadId", thread).put("includeTurns", true), SETUP)
+          .at("/thread/turns");
+    } catch (SessionException e) {
+      log.info("Run {}: Codex couldn't read its thread: {}", spec.runId(), e.getMessage());
+      return GppJson.object();
+    }
+  }
+
+  /**
+   * Brings the turns taken in another app into the run, after a notice: the finished ones of which the run holds no
+   * item. A turn still running there comes in with a later resume.
+   */
+  private void bringIn(JsonNode turns) {
+    try {
+      boolean first = true;
+      for (JsonNode turn : turns) {
+        if ("inProgress".equals(turn.path("status").asString("")) || known(turn)) {
+          continue;
+        }
+        if (first) {
+          notice(Notice.Level.INFO, "This conversation went on in another app, such as Codex in Cursor or VS Code. "
+              + "What was said there follows.");
+          first = false;
+        }
+        for (JsonNode item : turn.path("items")) {
+          if (!"userMessage".equals(item.path("type").asString(""))) {
+            item(item, true);
+            continue;
+          }
+          String id = text(item.get("id"));
+          String said = said(item);
+          if (id != null && said != null) {
+            emit(new RunItem.UserText(id, said));
+          }
+        }
+      }
+    } catch (RuntimeException e) {
+      // The conversation goes on without them.
+      log.warn("Run {}: GateRook couldn't bring in the turns taken in another app: {}", spec.runId(), clean(
+          String.valueOf(e)));
+    }
+  }
+
+  /** Whether the run holds an item of {@code turn}: its own turn (its message's client id), or one brought in. */
+  private boolean known(JsonNode turn) {
+    for (JsonNode item : turn.path("items")) {
+      if (sink.known(text(item.get("id"))) || sink.known(text(item.get("clientId")))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** The text the person wrote in a {@code userMessage}, or {@code null} when it has none. */
+  private static String said(JsonNode userMessage) {
+    List<String> parts = new ArrayList<>();
+    for (JsonNode input : userMessage.path("content")) {
+      String t = "text".equals(input.path("type").asString("")) ? text(input.get("text")) : null;
+      if (t != null) {
+        parts.add(t.strip());
+      }
+    }
+    return parts.isEmpty() ? null : String.join("\n\n", parts);
   }
 
   /** What {@code thread/start} and {@code thread/resume} share: folder, model, policies and the request config. */
@@ -211,6 +296,9 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
     Settings s = settings;
     Mode mode = mode(s);
     ObjectNode params = GppJson.object().put("threadId", threadId);
+    if (prompt.itemId() != null) {
+      params.put("clientUserMessageId", prompt.itemId());
+    }
     ArrayNode input = params.putArray("input");
     StringBuilder text = new StringBuilder(prompt.text());
     List<Path> images = new ArrayList<>();

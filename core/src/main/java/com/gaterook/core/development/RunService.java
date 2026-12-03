@@ -775,7 +775,8 @@ public class RunService {
       ArrayNode list = user.putArray("attachments");
       images.forEach(i -> list.addObject().put("kind", "image").put("name", i.name()));
     }
-    run.items().put(run.nextId("user"), "user", user, true);
+    String userItem = run.nextId("user");
+    run.items().put(userItem, "user", user, true);
     for (String warning : gitWarnings) {
       run.notice(RunItem.Notice.Level.WARNING, warning);
     }
@@ -799,7 +800,8 @@ public class RunService {
         moveAtStart(run, p, warnings);
       }
       run.items().flush();
-      Thread.ofVirtual().name("development-run-" + row.getId()).start(() -> open(run, first, pictures, requested));
+      Thread.ofVirtual().name("development-run-" + row.getId())
+          .start(() -> open(run, new AgentSession.Prompt(first, pictures, userItem), requested));
     } catch (RuntimeException e) {
       // The run gives its place and its tokens back rather than stay starting.
       fail(run, "GateRook could not start the agent (" + e.getClass().getSimpleName() + ").");
@@ -960,6 +962,7 @@ public class RunService {
     Masker.MaskedText masked = mask(clean);
     List<Chosen> chosen = chosen(attachmentTokens);
     List<Attachment> attached;
+    String userItem;
     synchronized (run) {
       if (handingOff.contains(id)) {
         throw ProblemException.conflict("Handing off", "GateRook is handing this run's work off. Wait until it is "
@@ -983,10 +986,11 @@ public class RunService {
         attached.forEach(a -> list.addObject().put("kind", a.kind().name().toLowerCase(Locale.ROOT))
             .put("name", a.name()));
       }
-      run.items().put(run.nextId("user"), "user", user, true);
+      userItem = run.nextId("user");
+      run.items().put(userItem, "user", user, true);
       run.state(ActiveRun.WORKING, null);
     }
-    AgentSession.Prompt prompt = new AgentSession.Prompt(masked.text(), attached);
+    AgentSession.Prompt prompt = new AgentSession.Prompt(masked.text(), attached, userItem);
     Thread.ofVirtual().name("development-run-" + id).start(() -> prompt(run, prompt));
     return new Sent(get(id), masked.outcome().fields(), List.of());
   }
@@ -1831,7 +1835,7 @@ public class RunService {
 
   // ── Running ─────────────────────────────────────────────────────────────────────────────────────────────────
 
-  private void open(ActiveRun run, String first, List<Attachment> attachments, List<String> skillIds) {
+  private void open(ActiveRun run, AgentSession.Prompt first, List<String> skillIds) {
     try {
       String sessionId = run.session().open();
       rows.update(run.id(), r -> {
@@ -1842,7 +1846,7 @@ public class RunService {
       beforeTurn(run);
       // A set may have been disconnected while fetching a base branch or opening the agent session.
       if (!skillIds.isEmpty()) skills.snapshot().validate(skillIds);
-      run.session().prompt(new AgentSession.Prompt(first, attachments));
+      run.session().prompt(first);
     } catch (SessionException | RuntimeException e) {
       fail(run, e.getMessage());
     }
