@@ -109,6 +109,24 @@
         <time class="gw-timeline__time" [attr.datetime]="time.iso(e.at)" [attr.title]="time.absolute(e.at)">{{ time.clock(e.at) }}</time>
       </li>
     }
+    @case ('subagent') {
+      <li class="gw-timeline__item">
+        <span class="gw-timeline__marker"><svg lucideIcon="split" class="gw-icon gw-icon--sm"></svg></span>
+        <div class="gw-timeline__content">
+          <p class="gw-timeline__title">Subagent: {{ e.title }}</p>
+          @if (e.status === 'failed') {
+            <p class="gw-timeline__meta"><svg lucideIcon="circle-x" class="gw-icon gw-icon--sm gw-fg-danger"></svg> Failed@if (e.steps) { after {{ e.steps }} {{ e.steps === 1 ? 'step' : 'steps' }}}</p>
+          } @else if (e.status === 'completed') {
+            <p class="gw-timeline__meta">Finished@if (e.steps) { after {{ e.steps }} {{ e.steps === 1 ? 'step' : 'steps' }}}</p>
+          } @else if (e.status === 'stopped') {
+            <p class="gw-timeline__meta"><svg lucideIcon="circle-stop" class="gw-icon gw-icon--sm gw-fg-muted"></svg> Stopped@if (e.steps) { after {{ e.steps }} {{ e.steps === 1 ? 'step' : 'steps' }}}</p>
+          } @else if (e.steps) {
+            <p class="gw-timeline__meta">{{ e.steps }} {{ e.steps === 1 ? 'step' : 'steps' }} so far@if (e.last; as l) { · {{ l.text }}@if (l.code) { <code class="gw-code">{{ l.code }}</code>}}</p>
+          }
+        </div>
+        <time class="gw-timeline__time" [attr.datetime]="time.iso(e.at)" [attr.title]="time.absolute(e.at)">{{ time.clock(e.at) }}</time>
+      </li>
+    }
     @case ('permission') {
       @if (e.state === 'waiting') {
         <li class="gw-timeline__item" aria-current="step" [attr.id]="e.id === waiting() ? 'tk-waiting' : null" tabindex="-1">
@@ -239,6 +257,20 @@
     }
   }
 }
+@if (working(); as w) {
+  <li class="gw-timeline__item" id="tk-working">
+    <span class="gw-timeline__marker gw-timeline__marker--info"><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span></span>
+    <div class="gw-timeline__content">
+      <p class="gw-timeline__title">{{ agent() }} is {{ w.starting ? 'starting' : 'working' }}</p>
+      @if (w.now; as n) {
+        <p class="gw-timeline__meta">{{ n.text }}@if (n.code) { <code class="gw-code">{{ n.code }}</code>}</p>
+      }
+      @for (a of w.agents; track a.id) {
+        <p class="gw-timeline__meta"><svg lucideIcon="split" class="gw-icon gw-icon--sm"></svg> Subagent: {{ a.title }}@if (a.now; as n) { · {{ n.text }}@if (n.code) { <code class="gw-code">{{ n.code }}</code>}}</p>
+      }
+    </div>
+  </li>
+}
 @if (calls().length) {
   <li class="gw-timeline__item" aria-current="step" [attr.id]="waiting() ? null : 'tk-waiting'" tabindex="-1">
     <span class="gw-timeline__marker gw-timeline__marker--warning"><svg lucideIcon="hourglass" class="gw-icon gw-icon--sm"></svg></span>
@@ -252,13 +284,5 @@
       </ul>
     </div>
     <time class="gw-timeline__time" [attr.datetime]="time.iso(callsAt())" [attr.title]="time.absolute(callsAt())">{{ time.clock(callsAt()) }}</time>
-  </li>
-}
-@if (working()) {
-  <li class="gw-timeline__item">
-    <span class="gw-timeline__marker gw-timeline__marker--info"><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span></span>
-    <div class="gw-timeline__content">
-      <p class="gw-timeline__title">{{ agent() }} is working…</p>
-    </div>
   </li>
 }

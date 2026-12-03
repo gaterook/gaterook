@@ -327,6 +327,65 @@ class ClaudeStreamSessionTest {
   }
 
   @Test
+  void aSubagentShowsUnderItsCallAndStopsAlone() throws Exception {
+    open(Mode.ASK);
+    assertThat(session.stopsSubagents()).isTrue();
+    session.prompt(new Prompt("agent Find the tests\nsay done", List.of()));
+    assertThat(sink.turn().stopReason()).isEqualTo("end_turn");
+
+    RunItem.ToolCall agent = calls().getFirst();
+    assertThat(agent.kind()).isEqualTo(RunItem.ToolKind.AGENT);
+    assertThat(agent.title()).isEqualTo("Find the tests");
+    assertThat(calls()).filteredOn(c -> agent.itemId().equals(c.parent())).singleElement()
+        .satisfies(c -> assertThat(c.paths()).containsExactly("README.md"));
+    assertThat(last(agent.itemId())).satisfies(c -> {
+      assertThat(c.status()).isEqualTo(RunItem.ToolStatus.COMPLETED);
+      assertThat(c.output()).isEqualTo("The answer is 42");
+    });
+    // The subagent's to-do list is its own, not the run's plan.
+    assertThat(sink.items()).noneMatch(RunItem.Plan.class::isInstance);
+
+    session.prompt(new Prompt("agentwait Check the API\nsay after", List.of()));
+    long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+    String working = null;
+    while (working == null && System.nanoTime() < until) {
+      working = calls().stream().filter(c -> "Check the API".equals(c.title())).map(RunItem.ToolCall::itemId)
+          .findFirst().orElse(null);
+      Thread.sleep(20);
+    }
+    // Claude names its task a moment after the call: until then GateRook can't say which one to stop.
+    boolean stopped = false;
+    while (!stopped && System.nanoTime() < until) {
+      try {
+        session.stopSubagent(working);
+        stopped = true;
+      } catch (SessionException e) {
+        Thread.sleep(20);
+      }
+    }
+    assertThat(stopped).isTrue();
+    assertThat(sink.turn().stopReason()).isEqualTo("end_turn");
+    // Its call's error result doesn't make a stopped subagent a failed one; the turn went on.
+    assertThat(last(working).status()).isEqualTo(RunItem.ToolStatus.STOPPED);
+    assertThat(sink.texts().values()).contains("after");
+    String ended = working;
+    assertThatThrownBy(() -> session.stopSubagent(ended)).isInstanceOf(SessionException.class);
+    assertThat(lines("stdin.jsonl")).filteredOn(l -> "stop_task".equals(l.at("/request/subtype").asString("")))
+        .singleElement().satisfies(l -> assertThat(l.at("/request/task_id").asString()).startsWith("task_"));
+  }
+
+  private List<RunItem.ToolCall> calls() {
+    return sink.items().stream().filter(RunItem.ToolCall.class::isInstance).map(RunItem.ToolCall.class::cast)
+        .toList();
+  }
+
+  /** The latest status of a call, with its output. */
+  private RunItem.ToolCall last(String itemId) {
+    return calls().stream().filter(c -> itemId.equals(c.itemId()) && c.status() != null)
+        .reduce((a, b) -> b).orElseThrow();
+  }
+
+  @Test
   void aTurnStreamsTheAnswerAndEndsWithItsUsage() throws Exception {
     open(Mode.ASK);
     session.prompt(new Prompt("say Hello there\nsubagent\ntodo", List.of()));

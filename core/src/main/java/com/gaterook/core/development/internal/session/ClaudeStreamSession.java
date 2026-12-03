@@ -214,6 +214,21 @@ public final class ClaudeStreamSession implements AgentSession {
   }
 
   @Override
+  public boolean stopsSubagents() {
+    return true;
+  }
+
+  @Override
+  public void stopSubagent(String itemId) throws SessionException {
+    String task = frames.task(itemId);
+    if (task == null || closing) {
+      throw new SessionException("Claude Code didn't say which of its tasks this subagent is, or it has ended. "
+          + "Interrupt stops the whole turn.");
+    }
+    control(object().put("subtype", "stop_task").put("task_id", task), CONTROL);
+  }
+
+  @Override
   public boolean configure(Settings settings) {
     if (closing || settings == null || settings.mode() == null) {
       return false;

@@ -557,6 +557,36 @@ class AcpSessionTest {
   }
 
   @Test
+  void cursorsSubagentIsItsToolCallAndKeepsItsKindAndTitle() throws Exception {
+    fake.script(INIT, NEW, "{'expect':'session/set_mode'}", "{'reply':'session/set_mode','result':{}}",
+        "{'expect':'session/prompt'}",
+        update("{'sessionUpdate':'tool_call','toolCallId':'k1','title':'Task','kind':'other',"
+            + "'status':'in_progress'}"),
+        "{'send':{'method':'cursor/task','params':{'toolCallId':'k1','description':'Search the tests',"
+            + "'prompt':'Find every retry test','subagentType':'explore'}}}",
+        update("{'sessionUpdate':'tool_call_update','toolCallId':'k1','title':'Task','kind':'other',"
+            + "'status':'completed'}"),
+        "{'send':{'method':'cursor/task','params':{'toolCallId':'k1','description':'Search the tests',"
+            + "'durationMs':1200}}}",
+        "{'reply':'session/prompt','result':{'stopReason':'end_turn'}}");
+    session("cursor", Mode.PLAN, null).open();
+    session.prompt(new Prompt("Go", List.of()));
+    sink.awaitTurnEnd(1);
+
+    List<ToolCall> calls = sink.items(ToolCall.class).stream().filter(c -> "k1".equals(c.itemId())).toList();
+    assertThat(calls.stream().filter(c -> c.kind() != null).reduce((a, b) -> b).orElseThrow()).satisfies(c -> {
+      assertThat(c.kind()).isEqualTo(ToolKind.AGENT);
+      assertThat(c.title()).isEqualTo("Search the tests");
+    });
+    assertThat(calls.stream().filter(c -> c.title() != null).reduce((a, b) -> b).orElseThrow().title())
+        .isEqualTo("Search the tests");
+    assertThat(calls.getLast().status()).isEqualTo(ToolStatus.COMPLETED);
+    // Cursor can't stop one subagent: the page shows no Stop for it.
+    assertThat(session.stopsSubagents()).isFalse();
+    assertThat(sink.notices()).doesNotContain("runs a subagent");
+  }
+
+  @Test
   void cursorsQuestionsSentAsPermissionsAreAskedAsQuestionsNeverAnsweredByTheBroker() throws Exception {
     String request = "'method':'session/request_permission','params':{'sessionId':'s-1','toolCall':{"
         + "'toolCallId':'ask-1','title':'Question','content':[{'type':'content','content':{'type':'text',"

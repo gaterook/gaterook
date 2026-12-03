@@ -32,6 +32,7 @@ final class ClaudeTools {
       case "Write", "Edit", "MultiEdit", "NotebookEdit", EXIT_PLAN -> ToolKind.EDIT;
       case "Glob", "Grep", "LS" -> ToolKind.SEARCH;
       case "WebFetch", "WebSearch" -> ToolKind.FETCH;
+      case "Task", "Agent" -> ToolKind.AGENT;
       default -> ToolKind.OTHER;
     };
   }
@@ -49,6 +50,7 @@ final class ClaudeTools {
       case "LS" -> "List " + first(text(input, "path"), "a folder");
       case "WebFetch" -> "Fetch " + first(text(input, "url"), "a page");
       case "WebSearch" -> "Search the web for " + first(text(input, "query"), "something");
+      case "Task", "Agent" -> first(text(input, "description"), text(input, "subagent_type"), "A task");
       default -> n.startsWith("mcp__") ? n.substring(5).replace("__", " › ") : n;
     };
   }

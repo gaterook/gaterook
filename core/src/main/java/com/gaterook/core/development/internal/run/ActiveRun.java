@@ -5,6 +5,8 @@ import com.gaterook.core.development.internal.session.AgentSession;
 import com.gaterook.core.development.internal.session.RunItem;
 import com.gaterook.core.development.internal.session.SessionSink;
 import com.gaterook.core.platform.ProblemException;
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -46,6 +48,23 @@ public final class ActiveRun implements SessionSink {
 
     /** A turn ended, before the run waits for the person again: what the host adds goes into the conversation. */
     default void turnEnded(ActiveRun run) {}
+
+    /** The turn ended and {@code message} waited for that: it starts the next turn. Called under the run's lock. */
+    void send(ActiveRun run, Queued message);
+  }
+
+  /** The most messages of the person that wait for the agent at once. */
+  public static final int MAX_QUEUED = 10;
+
+  /**
+   * A message the person sent while the agent worked: it waits for the turn to end. Its text is masked and its files
+   * are copied already; it joins the conversation when it is sent.
+   */
+  public record Queued(String id, String text, List<AgentSession.Attachment> attachments, Instant at) {
+
+    public Queued {
+      attachments = List.copyOf(attachments);
+    }
   }
 
   private final String id;
@@ -58,6 +77,10 @@ public final class ActiveRun implements SessionSink {
   private final AtomicInteger ids = new AtomicInteger();
   /** Ids of GateRook's own items are unique to this start of the run. */
   private final String epoch = Long.toString(System.currentTimeMillis(), 36);
+  /** The person's messages that wait for the turn to end, the oldest first; read and changed under this lock. */
+  private final List<Queued> queue = new ArrayList<>();
+  /** The person asked for the first of them now: the end of the turn in progress sends it, however that turn ends. */
+  private boolean sendNow;
   private volatile AgentSession session;
   private volatile String state = STARTING;
   private volatile String error;
@@ -127,6 +150,40 @@ public final class ActiveRun implements SessionSink {
   }
 
   // ── The person ────────────────────────────────────────────────────────────────────────────────────────────
+
+  /** The messages that wait for the agent, the oldest first. */
+  public synchronized List<Queued> queue() {
+    return List.copyOf(queue);
+  }
+
+  /** A message waits for the turn to end. */
+  public synchronized void enqueue(Queued message) {
+    queue.add(message);
+  }
+
+  /** Takes a waiting message out; {@code null} for one that no longer waits. */
+  public synchronized Queued unqueue(String messageId) {
+    for (Queued q : queue) {
+      if (q.id().equals(messageId)) {
+        queue.remove(q);
+        return q;
+      }
+    }
+    return null;
+  }
+
+  /** {@code message} goes first, and the end of the turn in progress sends it. */
+  public synchronized void sendNow(Queued message) {
+    queue.addFirst(message);
+    sendNow = true;
+  }
+
+  /** The run ends: the messages that still waited, which no turn takes any more. */
+  public synchronized List<Queued> dropQueue() {
+    List<Queued> left = List.copyOf(queue);
+    queue.clear();
+    return left;
+  }
 
   /** The person's answer to a question; 404 for one this run never asked, 409 for one already answered or ended. */
   public void answer(String itemId, String text) {
@@ -265,7 +322,18 @@ public final class ActiveRun implements SessionSink {
     }
     items.flush();
     if (endState == null) {
-      state(IDLE, null);
+      // Decided under the run's lock, as a message checks the state: one sent meanwhile either waits here already or
+      // finds the run idle. A turn that was interrupted or failed leaves the waiting messages to the person.
+      synchronized (this) {
+        Queued next = !queue.isEmpty() && (sendNow || "end_turn".equals(end.stopReason())) ? queue.removeFirst()
+            : null;
+        sendNow = false;
+        if (next == null) {
+          state(IDLE, null);
+        } else {
+          host.send(this, next);
+        }
+      }
     }
   }
 

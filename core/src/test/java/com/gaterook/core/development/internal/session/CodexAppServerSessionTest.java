@@ -322,6 +322,67 @@ class CodexAppServerSessionTest {
   }
 
   @Test
+  void aSubagentsThreadShowsUnderItsSpawnAsksLikeTheAgentAndStopsAlone() throws Exception {
+    String spawn = "'type':'collabAgentToolCall','id':'s1','tool':'spawnAgent','senderThreadId':'th-1',"
+        + "'prompt':'Find the tests\\nin src','model':null,'reasoningEffort':null";
+    fake.script(INIT, START, TURN,
+        note("item/started", "'turnId':'tu-1','item':{" + spawn + ",'status':'inProgress','receiverThreadIds':[],"
+            + "'agentsStates':{}}"),
+        "{'send':{'method':'thread/started','params':{'thread':{'id':'th-2','parentThreadId':'th-1'}}}}",
+        "{'send':{'method':'thread/started','params':{'thread':{'id':'th-7','parentThreadId':'th-6'}}}}",
+        child("turn/started", "'turn':{'id':'tu-9','status':'inProgress','items':[]}"),
+        note("item/completed", "'turnId':'tu-1','item':{" + spawn + ",'status':'completed',"
+            + "'receiverThreadIds':['th-2'],'agentsStates':{'th-2':{'status':'running','message':null}}}"),
+        child("item/started", "'turnId':'tu-9','item':{'type':'commandExecution','id':'c9','command':'rg retry',"
+            + "'cwd':'/w','status':'inProgress','commandActions':[]}"),
+        child("item/completed", "'turnId':'tu-9','item':{'type':'agentMessage','id':'m9','text':'Its own words'}"),
+        "{'send':{'id':'a9','method':'item/commandExecution/requestApproval','params':{'threadId':'th-2',"
+            + "'turnId':'tu-9','itemId':'c9','startedAtMs':1,'command':'rg retry'}}}", "{'awaitResponse':'a9'}",
+        "{'send':{'id':'a8','method':'item/commandExecution/requestApproval','params':{'threadId':'th-7',"
+            + "'turnId':'tu-7','itemId':'c7','startedAtMs':1,'command':'rm -rf /'}}}", "{'awaitResponse':'a8'}",
+        "{'expect':'turn/interrupt'}", "{'reply':'turn/interrupt','result':{}}",
+        child("turn/completed", "'turn':{'id':'tu-9','status':'interrupted','items':[]}"),
+        note("item/completed", "'turnId':'tu-1','item':{'type':'collabAgentToolCall','id':'w1','tool':'wait',"
+            + "'senderThreadId':'th-1','receiverThreadIds':['th-2'],'status':'completed',"
+            + "'agentsStates':{'th-2':{'status':'interrupted','message':null}}}"),
+        note("turn/completed", "'turn':{'id':'tu-1','status':'completed','items':[]}"));
+    sink.decide = ask -> PermissionDecision.allow("accept");
+    session(Mode.ASK).open();
+    assertThat(session.stopsSubagents()).isTrue();
+    session.prompt(new Prompt("Go", List.of()));
+    until("the subagent's approval", () -> !sink.asks.isEmpty());
+
+    session.stopSubagent("s1");
+    sink.awaitTurnEnd(1);
+
+    JsonNode interrupt = fake.sent("turn/interrupt").get("params");
+    assertThat(interrupt.get("threadId").asString()).isEqualTo("th-2");
+    assertThat(interrupt.get("turnId").asString()).isEqualTo("tu-9");
+    List<RunItem.ToolCall> calls = sink.items(RunItem.ToolCall.class);
+    assertThat(calls.getFirst()).satisfies(c -> {
+      assertThat(c.itemId()).isEqualTo("s1");
+      assertThat(c.kind()).isEqualTo(ToolKind.AGENT);
+      assertThat(c.title()).isEqualTo("Find the tests");
+      assertThat(c.status()).isEqualTo(ToolStatus.IN_PROGRESS);
+    });
+    assertThat(calls).filteredOn(c -> "s1".equals(c.itemId())).last()
+        .satisfies(c -> assertThat(c.status()).isEqualTo(ToolStatus.STOPPED));
+    assertThat(calls).filteredOn(c -> "c9".equals(c.itemId())).first().satisfies(c -> {
+      assertThat(c.parent()).isEqualTo("s1");
+      assertThat(c.kind()).isEqualTo(ToolKind.EXECUTE);
+    });
+    assertThat(calls).filteredOn(c -> "w1".equals(c.itemId())).singleElement()
+        .satisfies(c -> assertThat(c.title()).isEqualTo("Wait for subagents"));
+    // The subagent's own words stay out of the conversation; its approval came to GateRook like the agent's.
+    assertThat(sink.items).noneMatch(i -> i.toString().contains("Its own words"));
+    assertThat(sink.asks).singleElement().satisfies(a -> assertThat(a.itemId()).isEqualTo("c9"));
+    assertThat(fake.answer("a9").at("/result/decision").asString()).isEqualTo("accept");
+    // A thread this run didn't start gets nothing.
+    assertThat(fake.answer("a8").at("/error/code").asInt()).isEqualTo(-32602);
+    assertThatThrownBy(() -> session.stopSubagent("s1")).isInstanceOf(SessionException.class);
+  }
+
+  @Test
   void modesMapToSandboxAndApprovalPolicies() throws Exception {
     fake.script(INIT, START, TURN, note("turn/completed", "'turn':{'id':'tu-1','status':'completed','items':[]}"),
         "{'expect':'turn/start'},{'reply':'turn/start','result':{'turn':{'id':'tu-2','status':'inProgress',"
@@ -533,6 +594,11 @@ class CodexAppServerSessionTest {
     assertThat(sink.order).containsSubsequence("turnEnded", "exited");
     assertThatThrownBy(() -> session.prompt(new Prompt("Again", List.of()))).isInstanceOf(SessionException.class);
     sink.noTokenAnywhere();
+  }
+
+  /** A notification of the subagent's thread {@code th-2}. */
+  private static String child(String method, String params) {
+    return "{'send':{'method':'" + method + "','params':{'threadId':'th-2'," + params + "}}}";
   }
 
   private static String note(String method, String params) {

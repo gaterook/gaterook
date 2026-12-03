@@ -231,6 +231,10 @@ describe('DevelopmentApi', () => {
     await api.stopRun('run_1');
     await api.resumeRun('run_1');
     await api.discardRun('run_1', 'gaterook/pay-311');
+    await api.sendQueuedNow('run_1', 'queued/2');
+    await api.removeQueued('run_1', 'queued/3');
+    await api.stopSubagent('run_1', 'toolu/4');
+    expect(http.delete).toHaveBeenCalledWith('/api/development/runs/run_1/queue/queued%2F3');
     expect(http.post.mock.calls).toEqual([
       ['/api/development/runs/run_1/messages', { text: 'Use 3 retries' }],
       [
@@ -243,6 +247,8 @@ describe('DevelopmentApi', () => {
       ['/api/development/runs/run_1/stop'],
       ['/api/development/runs/run_1/resume'],
       ['/api/development/runs/run_1/discard', { confirm: 'gaterook/pay-311' }],
+      ['/api/development/runs/run_1/queue/queued%2F2/send'],
+      ['/api/development/runs/run_1/subagents/toolu%2F4/stop'],
     ]);
 
     await api.configureRun('run_1', { model: 'opus', effort: 'high' });

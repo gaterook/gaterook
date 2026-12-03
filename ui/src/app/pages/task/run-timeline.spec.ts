@@ -11,7 +11,7 @@ import { AriaDisabledGuard } from '../../kit/aria-disabled';
 import { provideKitIcons } from '../../kit/icons';
 import { ToastService } from '../../kit/toast.service';
 import { GwRunTimeline } from './run-timeline';
-import { Entry, conversation } from './task.data';
+import { Entry, Working, conversation } from './task.data';
 import { ITEMS, item, run } from './task.fixtures';
 
 const PERMISSION = item(8, 'permission', {
@@ -33,6 +33,7 @@ const PERMISSION = item(8, 'permission', {
     agent="Claude Code"
     account="Personal"
     [messagesOnly]="messagesOnly()"
+    [working]="working()"
     [calls]="calls()"
     (diff)="diffs = diffs + 1"
   ></ol>`,
@@ -41,6 +42,7 @@ class Host {
   readonly entries = signal<readonly Entry[]>(conversation(ITEMS, 'edit', null));
   readonly run = signal(run({ waiting: 'question' }));
   readonly messagesOnly = signal(false);
+  readonly working = signal<Working | null>(null);
   readonly calls = signal<readonly ApprovalItem[]>([]);
   diffs = 0;
 }
@@ -147,6 +149,64 @@ describe('Conversation', () => {
     host.messagesOnly.set(true);
     await settle();
     expect(titles()).toEqual(['You started the run', 'Claude Code', 'Claude Code asks you']);
+  });
+
+  it('says last what the agent does now, in Messages only too, with each subagent that still works', async () => {
+    const { el, titles, host, settle, squash } = await render((h) => {
+      h.messagesOnly.set(true);
+      h.working.set({ starting: true, now: null, agents: [] });
+    });
+    const lines = () =>
+      Array.from(el.querySelectorAll('#tk-working .gw-timeline__meta')).map((m) => squash(m.textContent));
+    expect(titles().at(-1)).toBe('Claude Code is starting');
+    expect(lines()).toEqual([]);
+    expect(el.querySelector('#tk-working .gw-timeline__marker .gw-spinner')!.getAttribute('aria-hidden')).toBe('true');
+
+    host.working.set({
+      starting: false,
+      now: { text: 'Running', code: 'npm test' },
+      agents: [
+        { id: 'it_3', title: 'Find the tests', now: { text: 'Reading', code: 'retry.test.ts' } },
+        { id: 'it_7', title: 'Read the docs', now: null },
+      ],
+    });
+    await settle();
+    expect(titles().at(-1)).toBe('Claude Code is working');
+    expect(lines()).toEqual([
+      'Running npm test',
+      'Subagent: Find the tests · Reading retry.test.ts',
+      'Subagent: Read the docs',
+    ]);
+    expect(el.querySelector('#tk-working code.gw-code')!.textContent).toBe('npm test');
+
+    host.working.set(null);
+    await settle();
+    expect(el.querySelector('#tk-working')).toBeNull();
+  });
+
+  it('shows a subagent as one step: what it was asked, how far it is and how it ended', async () => {
+    const subagent = (status: string, steps: number): Entry => ({
+      id: `s_${status}`,
+      at: '2026-10-22T12:00:00Z',
+      kind: 'subagent',
+      title: 'Find the tests',
+      status,
+      steps,
+      last: steps ? { text: 'Ran', code: 'rg retry' } : null,
+    });
+    const { el, titles, host, settle, squash } = await render((h) =>
+      h.entries.set([subagent('in_progress', 2), subagent('completed', 1), subagent('failed', 0), subagent('pending', 0)]),
+    );
+    expect(titles()).toEqual(Array(4).fill('Subagent: Find the tests'));
+    expect(Array.from(el.querySelectorAll('.gw-timeline__meta')).map((m) => squash(m.textContent))).toEqual([
+      '2 steps so far · Ran rg retry',
+      'Finished after 1 step',
+      'Failed',
+    ]);
+
+    host.messagesOnly.set(true);
+    await settle();
+    expect(titles()).toEqual([]);
   });
 
   it('renders Markdown as a message streams, with links to this core and the tracker', async () => {
@@ -259,20 +319,6 @@ describe('Conversation', () => {
     expect(waiting.querySelector('.gw-text-body')?.textContent).toBe('Add a comment to PAY-42');
     expect(waiting.querySelector('pre')?.textContent).toBe('A **draft**');
     expect(waiting.querySelector('button')?.textContent?.trim()).toBe('Post comment');
-  });
-
-  it('says the agent works while its turn goes on and it waits for nobody', async () => {
-    const working = (el: HTMLElement) => el.querySelector('.gw-spinner')?.closest('li')?.textContent?.trim() ?? null;
-    const { el, host, settle } = await render((h) => h.run.set(run()));
-    expect(working(el)).toBe('Claude Code is working…');
-    for (const waits of [run({ waiting: 'permission' }), run({ approvals: 1 }), run({ state: 'idle' })]) {
-      host.run.set(waits);
-      await settle();
-      expect(working(el)).toBeNull();
-    }
-    host.run.set(run({ state: 'starting' }));
-    await settle();
-    expect(working(el)).toBe('Claude Code is working…');
   });
 
   it('answers a question with one of its suggested answers', async () => {

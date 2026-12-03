@@ -27,7 +27,9 @@ import tools.jackson.databind.node.ObjectNode;
  * A stand-in for Claude Code's stream-json mode, run as a program by the tests. Each line of the person's message is a
  * command: {@code say <text>}, {@code write <file> <text>} (asks, then writes in its working folder), {@code bash
  * <command>}, {@code read <path>} and {@code grep <pattern>} (ask), {@code ask <question>} (AskUserQuestion),
- * {@code todo}, {@code subagent} (text of a subagent), {@code half <text>} (text that never ends its block),
+ * {@code todo}, {@code subagent} (text of a subagent), {@code agent <description>} (a subagent that reads a file and
+ * finishes), {@code agentwait <description>} (a subagent that works until GateRook stops its task),
+ * {@code half <text>} (text that never ends its block),
  * {@code wait} (until interrupted), {@code hold} (the same, silently), {@code die} (exit 3), {@code closeout} (closes
  * its output and goes on running), {@code mode} and {@code model} (say them). It records every start
  * ({@code launches.jsonl}) and everything GateRook wrote to it ({@code stdin.jsonl}) in the folder of its
@@ -43,6 +45,8 @@ public final class FakeClaude {
   private static volatile boolean interrupt;
   private static volatile String mode;
   private static volatile String model;
+  /** The task GateRook asked to stop ({@code stop_task}). */
+  private static volatile String stopTask;
   private static String session;
   private static Path record;
 
@@ -133,6 +137,7 @@ public final class FakeClaude {
     switch (request.get("subtype").asString()) {
       case "initialize" -> body.putArray("commands");
       case "interrupt" -> interrupt = true;
+      case "stop_task" -> stopTask = request.get("task_id").asString();
       case "set_permission_mode" -> mode = request.get("mode").asString();
       case "set_model" -> {
         if ("broken".equals(request.get("model").asString())) {
@@ -218,6 +223,30 @@ public final class FakeClaude {
         }
         case "subagent" -> assistant(id("msg_"), object().put("type", "text").put("text",
             "subagent text"), "toolu_parent");
+        case "agent", "agentwait" -> {
+          String call = id("toolu_");
+          String task = id("task_");
+          assistant(id("msg_"), toolUse(call, "Task", object().put("description", rest).put("prompt", "Please " + rest)
+              .put("subagent_type", "general-purpose")), null);
+          emit(object().put("type", "system").put("subtype", "task_started").put("task_id", task)
+              .put("tool_use_id", call).put("description", rest).put("is_backgrounded", false));
+          String read = id("toolu_");
+          assistant(id("msg_"), toolUse(read, "Read", object().put("file_path", "README.md")), call);
+          result(read, "# Read me", false, call);
+          // Its to-do list is its own: the run's plan stays as it was.
+          ObjectNode todos = object();
+          todos.putArray("todos").addObject().put("content", "Its own step").put("status", "pending");
+          assistant(id("msg_"), toolUse(id("toolu_"), "TodoWrite", todos), call);
+          boolean waits = "agentwait".equals(cmd);
+          long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+          while (waits && !task.equals(stopTask) && !interrupt && System.nanoTime() < until) {
+            Thread.sleep(20);
+          }
+          emit(object().put("type", "system").put("subtype", "task_notification").put("task_id", task)
+              .put("tool_use_id", call).put("status", waits ? "stopped" : "completed")
+              .put("summary", waits ? "Stopped" : "Found the answer"));
+          result(call, waits ? "The task was stopped" : "The answer is 42", waits, null);
+        }
         case "half" -> {
           String msg = id("msg_");
           stream(msg, object().put("type", "message_start").set("message", object().put("id", msg)));
@@ -333,8 +362,16 @@ public final class FakeClaude {
   }
 
   private static void result(String toolUseId, String text, boolean error) {
+    result(toolUseId, text, error, null);
+  }
+
+  private static void result(String toolUseId, String text, boolean error, String parent) {
     ObjectNode user = object().put("type", "user").put("session_id", session);
-    user.putNull("parent_tool_use_id");
+    if (parent == null) {
+      user.putNull("parent_tool_use_id");
+    } else {
+      user.put("parent_tool_use_id", parent);
+    }
     ObjectNode message = user.putObject("message").put("role", "user");
     message.putArray("content").addObject().put("type", "tool_result").put("tool_use_id", toolUseId)
         .put("content", text).put("is_error", error);

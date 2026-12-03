@@ -11,10 +11,14 @@ public sealed interface RunItem {
 
   String itemId();
 
-  /** What a tool call does; ACP's kinds plus MCP (a call to a GateRook endpoint). */
-  enum ToolKind { READ, EDIT, DELETE, MOVE, SEARCH, EXECUTE, THINK, FETCH, MCP, OTHER }
+  /**
+   * What a tool call does; ACP's kinds plus MCP (a call to a GateRook endpoint) and AGENT (a subagent the agent
+   * started: its title is what it was asked to do, and its own calls name it as their {@code parent}).
+   */
+  enum ToolKind { READ, EDIT, DELETE, MOVE, SEARCH, EXECUTE, THINK, FETCH, MCP, AGENT, OTHER }
 
-  enum ToolStatus { PENDING, IN_PROGRESS, COMPLETED, FAILED }
+  /** {@code STOPPED}: a subagent that was stopped before it finished. */
+  enum ToolStatus { PENDING, IN_PROGRESS, COMPLETED, FAILED, STOPPED }
 
   /** The agent's answer text: {@code delta} is appended; {@code done} closes the item. */
   record AgentText(String itemId, String delta, boolean done) implements RunItem {}
@@ -31,12 +35,24 @@ public sealed interface RunItem {
    * @param command the shell command it runs, if any
    * @param paths   the files it reads or changes, as the agent names them
    * @param output  a short result for the conversation (the session trims long output)
+   * @param parent  the subagent's call ({@link ToolKind#AGENT}) this call is one of, or {@code null} for the agent's own
    */
   record ToolCall(String itemId, ToolKind kind, String title, ToolStatus status, String command, List<String> paths,
-      String output) implements RunItem {
+      String output, String parent) implements RunItem {
 
     public ToolCall {
       paths = paths == null ? null : List.copyOf(paths);
+    }
+
+    /** A call of the agent itself. */
+    public ToolCall(String itemId, ToolKind kind, String title, ToolStatus status, String command, List<String> paths,
+        String output) {
+      this(itemId, kind, title, status, command, paths, output, null);
+    }
+
+    /** This call as one of subagent {@code parent}'s; the same call for {@code null}. */
+    public ToolCall under(String parent) {
+      return parent == null ? this : new ToolCall(itemId, kind, title, status, command, paths, output, parent);
     }
   }
 

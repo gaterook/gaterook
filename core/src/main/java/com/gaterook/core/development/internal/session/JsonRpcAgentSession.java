@@ -111,6 +111,12 @@ abstract class JsonRpcAgentSession implements AgentSession {
   /** A notification of the agent, on the events thread, in order. */
   protected abstract void onNotification(String method, JsonNode params);
 
+  /**
+   * A notification as it is read, before {@link #onNotification} handles it: a request the program sends after it
+   * finds what this records, while the notification may still wait its turn. Keep it short; it must not block.
+   */
+  protected void received(String method, JsonNode params) {}
+
   // ── The program ─────────────────────────────────────────────────────────────────────────────────────────────
 
   /** Starts the agent's program in the worktree and the conversation with it. */
@@ -142,6 +148,7 @@ abstract class JsonRpcAgentSession implements AgentSession {
 
       @Override
       public void notification(String method, JsonNode params) {
+        received(method, params);
         later(() -> onNotification(method, params));
       }
     }, JsonRpcPeer.Options.defaults().name("agent-" + spec.runId()).maxFrameBytes(MAX_FRAME_BYTES)
@@ -474,7 +481,7 @@ abstract class JsonRpcAgentSession implements AgentSession {
       case RunItem.UserText u -> new RunItem.UserText(u.itemId(), unTainted(u.text()));
       case RunItem.Thinking t -> new RunItem.Thinking(t.itemId(), unTainted(t.delta()), t.done());
       case RunItem.ToolCall t -> new RunItem.ToolCall(t.itemId(), t.kind(), unTainted(t.title()), t.status(),
-          unTainted(t.command()), t.paths(), unTainted(t.output()));
+          unTainted(t.command()), t.paths(), unTainted(t.output()), t.parent());
       case RunItem.Notice n -> new RunItem.Notice(n.itemId(), n.level(), clean(n.text()));
       default -> item;
     };

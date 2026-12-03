@@ -14,6 +14,7 @@ import com.gaterook.core.development.internal.persistence.DevelopmentRunItemEnti
 import com.gaterook.core.development.internal.persistence.DevelopmentRunItemRepository;
 import com.gaterook.core.development.internal.session.AgentSession.Mode;
 import com.gaterook.core.development.internal.session.RunItem;
+import com.gaterook.core.development.internal.session.SessionSink;
 import com.gaterook.core.development.internal.session.SessionSink.PermissionAsk;
 import com.gaterook.core.development.internal.session.SessionSink.PermissionDecision;
 import com.gaterook.core.development.internal.session.SessionSink.PermissionOption;
@@ -22,6 +23,7 @@ import com.gaterook.core.platform.Masker;
 import com.gaterook.core.platform.ProblemException;
 import java.nio.file.Path;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -37,7 +39,10 @@ import org.springframework.transaction.PlatformTransactionManager;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
-/** A run's sink: only one-time answers reach the page, and the program's end always reaches the run's host. */
+/**
+ * A run's sink: only one-time answers reach the page, the program's end always reaches the run's host, and the end of
+ * a turn sends the person's waiting message or leaves the run idle.
+ */
 class ActiveRunTest {
 
   private static final JsonMapper JSON = JsonMapper.builder().build();
@@ -47,6 +52,7 @@ class ActiveRunTest {
 
   private final Map<DevelopmentRunItemEntity.Key, DevelopmentRunItemEntity> rows = new ConcurrentHashMap<>();
   private final AtomicInteger ended = new AtomicInteger();
+  private final List<ActiveRun.Queued> sent = new ArrayList<>();
   private DevelopmentRunItemRepository repository;
   private PermissionBroker broker;
   private ActiveRun run;
@@ -71,7 +77,23 @@ class ActiveRunTest {
       public void ended(ActiveRun r) {
         ended.incrementAndGet();
       }
+
+      @Override
+      public void send(ActiveRun r, ActiveRun.Queued message) {
+        sent.add(message);
+        r.state(ActiveRun.WORKING, null);
+      }
     });
+  }
+
+  private ActiveRun.Queued waiting(String text) {
+    ActiveRun.Queued message = new ActiveRun.Queued(run.nextId("queued"), text, List.of(), Instant.EPOCH);
+    run.enqueue(message);
+    return message;
+  }
+
+  private static SessionSink.TurnEnd end(String stopReason) {
+    return new SessionSink.TurnEnd(stopReason, "error".equals(stopReason) ? "boom" : null, null);
   }
 
   private JsonNode stored(String itemId) {
@@ -124,5 +146,68 @@ class ActiveRunTest {
     catchThrowable(() -> run.exited(3, List.of("fatal: boom")));
 
     assertThat(ended).hasValue(1);
+  }
+
+  @Test
+  void aTurnThatEndsOnItsOwnSendsTheOldestWaitingMessage() {
+    run.state(ActiveRun.WORKING, null);
+    ActiveRun.Queued first = waiting("Also add a test");
+    ActiveRun.Queued second = waiting("And update the README");
+
+    run.turnEnded(end("end_turn"));
+
+    assertThat(sent).containsExactly(first);
+    assertThat(run.state()).as("the next turn starts with it: the run never waits for the person in between")
+        .isEqualTo(ActiveRun.WORKING);
+    assertThat(run.queue()).containsExactly(second);
+
+    run.turnEnded(end("end_turn"));
+    run.turnEnded(end("end_turn"));
+
+    assertThat(sent).containsExactly(first, second);
+    assertThat(run.state()).isEqualTo(ActiveRun.IDLE);
+  }
+
+  @Test
+  void aTurnThatWasInterruptedOrFailedLeavesTheWaitingMessagesToThePerson() {
+    for (String reason : List.of("cancelled", "error", "max_tokens", "refusal")) {
+      run.state(ActiveRun.WORKING, null);
+      ActiveRun.Queued message = waiting("Also add a test");
+
+      run.turnEnded(end(reason));
+
+      assertThat(sent).as(reason).isEmpty();
+      assertThat(run.state()).as(reason).isEqualTo(ActiveRun.IDLE);
+      assertThat(run.queue()).as(reason).containsExactly(message);
+      assertThat(run.unqueue(message.id())).isEqualTo(message);
+    }
+  }
+
+  @Test
+  void aMessageAskedForNowGoesFirstAndIsSentHoweverTheTurnEnds() {
+    run.state(ActiveRun.WORKING, null);
+    ActiveRun.Queued first = waiting("Also add a test");
+    ActiveRun.Queued second = waiting("Stop: the wrong file");
+
+    run.sendNow(run.unqueue(second.id()));
+    assertThat(run.queue()).containsExactly(second, first);
+    run.turnEnded(end("cancelled"));
+
+    assertThat(sent).containsExactly(second);
+    assertThat(run.queue()).containsExactly(first);
+
+    run.turnEnded(end("cancelled"));
+
+    assertThat(sent).as("only the message asked for now passes an interrupted turn").containsExactly(second);
+    assertThat(run.state()).isEqualTo(ActiveRun.IDLE);
+  }
+
+  @Test
+  void aRunThatEndsGivesBackWhatStillWaited() {
+    ActiveRun.Queued message = waiting("Also add a test");
+
+    assertThat(run.unqueue("queued-none")).isNull();
+    assertThat(run.dropQueue()).containsExactly(message);
+    assertThat(run.queue()).isEmpty();
   }
 }

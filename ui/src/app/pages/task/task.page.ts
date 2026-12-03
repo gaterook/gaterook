@@ -43,6 +43,7 @@ import { issueKind, priorityMark, statusTone } from '../tasks/issues.data';
 import { openTrackerPage, problem } from '../tasks/trackers.data';
 import { GwRunComposer } from './run-composer';
 import { GwRunDiff } from './run-diff';
+import { GwRunSubagents } from './run-subagents';
 import { GwRunHandOff } from './run-hand-off';
 import { GwRunStart, pictureSrc } from './run-start';
 import { GwChatMarkdown } from './chat-markdown';
@@ -50,6 +51,7 @@ import { GwRunTimeline } from './run-timeline';
 import {
   MODES,
   StartChoice,
+  Working,
   accountOf,
   checksOf,
   conversation,
@@ -66,6 +68,8 @@ import {
   summaryOf,
   took,
   trackerName,
+  subagentsOf,
+  workingOf,
 } from './task.data';
 
 /** Tool calls that change files: the diff is read again after them. */
@@ -101,6 +105,7 @@ const NEAR_END = 80;
     GwRunStart,
     GwRunHandOff,
     GwRunDiff,
+    GwRunSubagents,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'gw-page' },
@@ -165,7 +170,8 @@ export class TaskPage {
   protected readonly apps = signal<readonly OpenInApp[]>([]);
   /** The run's endpoint calls that wait in Approvals. */
   protected readonly waitingCalls = signal<readonly ApprovalItem[]>([]);
-  protected readonly messagesOnly = signal(false);
+  /** The conversation opens on what was said; Everything adds the agent's steps. */
+  protected readonly messagesOnly = signal(true);
   protected readonly busy = signal<'interrupt' | 'stop' | 'discard' | 'resume' | null>(null);
   /** The file the review shows; the first one until another is chosen. */
   protected readonly shownFile = signal<string | null>(null);
@@ -257,7 +263,15 @@ export class TaskPage {
       this.entries().filter((e) => e.kind === 'permission' && e.state === 'waiting').length +
       this.waitingCalls().length,
   );
+  /** What the agent does now, the conversation's last line; null when it doesn't work or waits for the person. */
+  protected readonly working = computed<Working | null>(() => {
+    const r = this.run();
+    if (!r || (r.state !== 'starting' && r.state !== 'working')) return null;
+    if (r.waiting || r.approvals || this.approvals() || this.question()) return null;
+    return { starting: r.state === 'starting', ...workingOf(this.items()) };
+  });
   protected readonly planned = computed(() => planOf(this.items()));
+  protected readonly subagents = computed(() => subagentsOf(this.items()));
   protected readonly checks = computed(() => checksOf(this.entries()));
   protected readonly summary = computed(() => summaryOf(this.entries()));
   protected readonly files = computed(() => filesOf(this.diff()));

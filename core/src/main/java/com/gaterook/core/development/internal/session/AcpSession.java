@@ -72,7 +72,12 @@ final class AcpSession extends JsonRpcAgentSession {
 
   private static final Logger log = LoggerFactory.getLogger(AcpSession.class);
 
-  private final AcpUpdates updates = new AcpUpdates(this::emit);
+  /** The tool calls that are subagents ({@code cursor/task}): their updates keep the subagent's kind and title. */
+  private final Set<String> subagents = java.util.concurrent.ConcurrentHashMap.newKeySet();
+  private final AcpUpdates updates = new AcpUpdates(item -> emit(
+      item instanceof RunItem.ToolCall t && subagents.contains(t.itemId())
+          ? new RunItem.ToolCall(t.itemId(), null, null, t.status(), t.command(), t.paths(), t.output(), t.parent())
+          : item));
   private final Map<String, RunItem.Plan.Step> todos = new LinkedHashMap<>();
   private JsonNode capabilities = GppJson.object();
   private JsonNode authMethods = GppJson.MAPPER.createArrayNode();
@@ -447,6 +452,11 @@ final class AcpSession extends JsonRpcAgentSession {
 
   @Override
   protected void onNotification(String method, JsonNode params) {
+    if ("cursor/task".equals(method) && params != null) {
+      // Cursor tells of a subagent without waiting for an answer.
+      task(params);
+      return;
+    }
     if ("$/cancel_request".equals(method) && params != null) {
       // The agent withdrew a request: a permission or question waiting for it is answered as cancelled.
       String id = params.path("requestId").asString("");
@@ -708,11 +718,24 @@ final class AcpSession extends JsonRpcAgentSession {
     return GppJson.object();
   }
 
-  /** {@code cursor/task}: a subagent the agent started, shown as a notice. */
+  /**
+   * {@code cursor/task}: a subagent the agent started, shown as the subagent's call when Cursor names its tool call,
+   * else as a notice. Its own steps don't come over ACP; with {@code durationMs} it has finished.
+   */
   private JsonNode task(JsonNode p) {
     String what = text(p.get("description")) != null ? text(p.get("description"))
         : text(p.get("title")) != null ? text(p.get("title")) : text(p.get("prompt"));
-    notice(Notice.Level.INFO, name() + " runs a subagent" + (what == null ? "." : ": " + what));
+    String id = text(p.get("toolCallId"));
+    if (id == null) {
+      notice(Notice.Level.INFO, name() + " runs a subagent" + (what == null ? "." : ": " + what));
+      return GppJson.object();
+    }
+    subagents.add(id);
+    RunItem.ToolStatus status = p.hasNonNull("durationMs") ? RunItem.ToolStatus.COMPLETED
+        : updates.tool(id) != null ? null : RunItem.ToolStatus.IN_PROGRESS;
+    String title = what == null ? "A task" : what.strip().lines().findFirst().orElse("A task");
+    emit(new RunItem.ToolCall(id, RunItem.ToolKind.AGENT, title.length() > 120 ? title.substring(0, 120) + "…" : title,
+        status, null, null, null));
     return GppJson.object();
   }
 
