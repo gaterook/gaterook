@@ -80,13 +80,28 @@ public final class Changes {
    * @param scratch a private folder of the run's for the index copy, removed after
    */
   public Review review(Path worktree, String baseSha, Path scratch) throws GitException {
+    return review(worktree, baseSha, scratch, null);
+  }
+
+  /** When a path is selected, read just its change against the same private tree, with its own output limit. */
+  public Review review(Path worktree, String baseSha, Path scratch, String selectedPath) throws GitException {
     String head = sha(worktree, "HEAD");
     String headTree = sha(worktree, "HEAD^{tree}");
     String tree = tree(worktree, scratch);
     String base = baseSha != null && SHA.matcher(baseSha).matches() ? baseSha : head;
     List<File> files = files(worktree, base, tree);
-    GitRunner.Result patch = git.run(worktree, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M", base,
-        tree);
+    File selected = null;
+    if (selectedPath != null) {
+      files = files.stream().filter(f -> f.path().equals(selectedPath)).toList();
+      if (files.isEmpty()) {
+        return new Review(head, tree, headTree, files, 0, 0, "", false, 0, null);
+      }
+      if (files.size() > 1) {
+        throw new GitException("Git reported more than one change with this file name.");
+      }
+      selected = files.getFirst();
+    }
+    GitRunner.Result patch = patch(worktree, base, tree, selected);
     if (!patch.ok()) {
       throw new GitException("git could not compare the changes: " + patch.problem());
     }
@@ -95,10 +110,36 @@ public final class Changes {
     if (diff.length() > MAX_DIFF) {
       diff = diff.substring(0, MAX_DIFF);
     }
+    if (selected != null) {
+      // A partial last line could also hold part of a secret that the masker would no longer recognize.
+      if (truncated && !diff.endsWith("\n")) {
+        diff = diff.substring(0, diff.lastIndexOf('\n') + 1);
+      }
+      int next = diff.indexOf("\ndiff --git ");
+      if (selected.from() != null && next >= 0) {
+        diff = diff.substring(0, next + 1);
+        truncated = false;
+      }
+    }
     GitRunner.Result ahead = git.run(worktree, "rev-list", "--count", base + "..HEAD");
     int commits = ahead.ok() ? Integer.parseInt(ahead.line()) : 0;
     return new Review(head, tree, headTree, files, files.stream().mapToInt(File::insertions).sum(),
         files.stream().mapToInt(File::deletions).sum(), diff, truncated, commits, hooks(worktree));
+  }
+
+  private GitRunner.Result patch(Path worktree, String base, String tree, File selected) throws GitException {
+    List<String> args = new ArrayList<>(List.of("diff", "--no-color", "--no-ext-diff", "--no-textconv"));
+    if (selected == null) {
+      args.addAll(List.of("-M", base, tree));
+    } else if (selected.from() == null) {
+      // A file can replace a directory or vice versa: exclude children from the literal pathspec.
+      args.addAll(List.of("--no-renames", "--submodule=short", base, tree, "--", ":(top,literal)" + selected.path(),
+          ":(exclude,top,literal)" + selected.path() + "/"));
+    } else {
+      // Rename pairing depends on other files in both trees. Start at the same pair the full review found.
+      args.addAll(List.of("-M", "--diff-filter=RC", "--skip-to=" + selected.path(), "--submodule=short", base, tree));
+    }
+    return git.run(worktree, args.toArray(String[]::new));
   }
 
   /**

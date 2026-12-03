@@ -9,6 +9,7 @@ import {
   HandedOff,
   Run,
   RunDiff,
+  RunFileDiff,
   RunItem,
 } from '../../core/api/development.api';
 import { DesktopBridge } from '../../core/desktop/desktop-bridge';
@@ -104,6 +105,7 @@ beforeEach(() => {
     runSettings: vi.fn().mockResolvedValue(JIRA_SETTINGS),
     runItems: vi.fn().mockResolvedValue({ runId: 'run_1', items: ITEMS, seq: 9, more: false }),
     runDiff: vi.fn().mockResolvedValue(ONE_FILE),
+    runFileDiff: vi.fn(),
     runApprovals: vi.fn().mockResolvedValue([]),
     handOffPlan: vi.fn().mockResolvedValue(PLAN),
     handOff: vi.fn().mockResolvedValue(HANDED_OFF),
@@ -183,6 +185,12 @@ async function open(url = '/tasks/task?connection=tc_1&key=PAY-311') {
     (target as HTMLElement).click();
     await settle();
   };
+  const searchFiles = async (within: ParentNode, query: string) => {
+    const input = within.querySelector<HTMLInputElement>('input[type="search"]')!;
+    input.value = query;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await settle();
+  };
   const kv = (card: string) =>
     Object.fromEntries(
       Array.from(el.querySelectorAll(`[aria-labelledby="${card}"] .gw-kv__row`)).map((r) => [
@@ -198,7 +206,7 @@ async function open(url = '/tasks/task?connection=tc_1&key=PAY-311') {
   const emit = (type: string, e: unknown) =>
     handlers.filter(([t]) => t === type).forEach(([, fn]) => fn(e));
   const lastToast = () => TestBed.inject(ToastService).toasts().at(-1);
-  return { harness, el, settle, squash, text, button, click, kv, steps, emit, lastToast };
+  return { harness, el, settle, squash, text, button, click, searchFiles, kv, steps, emit, lastToast };
 }
 
 describe('Task: the agent at work', () => {
@@ -234,12 +242,6 @@ describe('Task: the agent at work', () => {
     expect(text('[aria-labelledby="tk-plan-t"] [aria-current="step"]')).toBe(
       'Choose the retry limit, waiting for your answer',
     );
-    expect(text('[aria-labelledby="tk-changes-t"] .gw-card__description')).toBe(
-      'In the worktree, not committed: 1 file, +12 −2',
-    );
-    const changed = el.querySelector('[aria-label="Changed files"] li')!;
-    expect(changed.textContent).toBe('refunds/retry.ts +12 −2');
-    expect(changed.getAttribute('title')).toBe('src/refunds/retry.ts');
     expect(kv('tk-run-t')).toEqual({
       Agent: 'CC Claude Code',
       Account: 'Personal · alex.morgan@mail.example',
@@ -266,7 +268,11 @@ describe('Task: the agent at work', () => {
       '.gw-split--sticky > .gw-split__detail > form.gw-composer',
     )!;
     expect(composer.parentElement).toBe(el.querySelector('.gw-split')?.firstElementChild);
-    expect(composer.parentElement?.nextElementSibling?.getAttribute('aria-label')).toBe('Ticket and run details');
+    const sidebar = composer.parentElement!.nextElementSibling!;
+    expect(sidebar.getAttribute('aria-label')).toBe('Ticket and run details');
+    const cards = Array.from(sidebar.querySelectorAll(':scope > section'));
+    expect(cards.slice(0, 2).map((card) => card.getAttribute('aria-labelledby')))
+      .toEqual(['tk-run-t', 'tk-tracker-t']);
     expect(composer.classList).toContain('gw-composer--sticky');
     expect(composer.getAttribute('aria-label')).toBe('Answer Claude Code');
 
@@ -283,6 +289,143 @@ describe('Task: the agent at work', () => {
       'tc_1',
       'https://acme.atlassian.net/browse/PAY-311',
     );
+  });
+
+  it('expands the changes summary and opens only the selected file, even beyond the combined diff limit', async () => {
+    const selected = { ...DIFF.files[1], protectedPlace: true };
+    api['runDiff'].mockResolvedValue({
+      ...DIFF, files: [DIFF.files[0], selected], diff: RETRY_PATCH, truncated: true,
+    });
+    api['runFileDiff'].mockResolvedValue({ file: selected, diff: TEST_PATCH, truncated: false, masked: 0 });
+    const { el, click, text, searchFiles } = await open();
+    const panel = el.querySelector('[aria-labelledby="tk-changes-t"]')!;
+    const toggle = panel.querySelector<HTMLButtonElement>('button[aria-expanded]')!;
+    const list = () => panel.querySelector('[aria-label="Changed files"]');
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(toggle.textContent).toContain('2 files');
+    expect(toggle.textContent).toContain('payments-api');
+    expect(toggle.textContent).toContain('+14');
+    expect(toggle.textContent).toContain('−3');
+    expect(list()).toBeNull();
+
+    await click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    const rows = () => Array.from(list()!.querySelectorAll<HTMLButtonElement>('button[aria-haspopup="dialog"]'));
+    expect(rows()).toHaveLength(2);
+    await searchFiles(panel, 'webhook.test');
+    expect(rows().map((row) => row.title)).toEqual([selected.path]);
+    const opener = rows()[0];
+    expect(opener.title).toBe(selected.path);
+    expect(opener.textContent).toContain('webhook.test.ts');
+    expect(opener.textContent).toContain('Protected');
+    expect(opener.textContent).toContain('+2');
+    expect(opener.textContent).toContain('−1');
+    expect(api['runFileDiff']).not.toHaveBeenCalled();
+    await click(opener);
+    expect(api['runFileDiff']).toHaveBeenCalledWith('run_1', selected.path);
+    const dialog = el.querySelector<HTMLDialogElement>('dialog[open]')!;
+    expect(dialog.id).toBe(opener.getAttribute('aria-controls'));
+    expect(text('#' + dialog.getAttribute('aria-labelledby'), dialog)).toContain(selected.path);
+    expect(dialog.textContent).toContain('Protected');
+    expect(dialog.textContent).not.toContain(DIFF.files[0].path);
+    expect(text('.gw-diff__line--del .gw-diff__text', dialog)).toBe('a');
+    expect(text('.gw-diff__line--add .gw-diff__text', dialog)).toBe('b');
+    await click(dialog.querySelector('button[aria-label="Close"]'));
+    expect(dialog.open).toBe(false);
+    expect(document.activeElement).toBe(opener);
+
+    await click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(list()).toBeNull();
+  });
+
+  it('finds another file by path inside its open diff and returns focus to the original sidebar row', async () => {
+    const [original, selected] = DIFF.files;
+    api['runDiff'].mockResolvedValue(DIFF);
+    api['runFileDiff']
+      .mockResolvedValueOnce({ file: original, diff: RETRY_PATCH, truncated: false, masked: 0 })
+      .mockResolvedValueOnce({ file: selected, diff: TEST_PATCH, truncated: false, masked: 0 });
+    const { el, click, text, searchFiles } = await open();
+    const panel = el.querySelector('[aria-labelledby="tk-changes-t"]')!;
+    await click(panel.querySelector('button[aria-expanded]'));
+    await searchFiles(panel, 'retry.ts');
+    const opener = panel.querySelector<HTMLButtonElement>('[aria-label="Changed files"] button')!;
+    await click(opener);
+    const dialog = el.querySelector<HTMLDialogElement>('#tk-file-diff')!;
+    expect(text('.gw-diff__line--add .gw-diff__text', dialog)).toBe('retry(limit);');
+    await searchFiles(dialog, 'refunds/webhook');
+    const results = dialog.querySelectorAll('ul[aria-label="Matching files"] button');
+    expect(results).toHaveLength(1);
+    await click(results[0]);
+    expect(api['runFileDiff']).toHaveBeenLastCalledWith('run_1', selected.path);
+    expect(el.querySelector('dialog[open]')).toBe(dialog);
+    expect(dialog.querySelector<HTMLInputElement>('input[type="search"]')!.value).toBe('');
+    expect(text('#' + dialog.getAttribute('aria-labelledby'), dialog)).toContain(selected.path);
+    expect(text('.gw-diff__line--add .gw-diff__text', dialog)).toBe('b');
+    await click(dialog.querySelector('button[aria-label="Close"]'));
+    expect(document.activeElement).toBe(opener);
+  });
+
+  it('pages large file lists and searches the full paths of files beyond the displayed rows', async () => {
+    const selected = DIFF.files[1];
+    const files = Array.from({ length: 205 }, (_, index) => file(`packages/${index}/webhook.test.ts`, 1, 0));
+    api['runDiff'].mockResolvedValue({ ...DIFF, files: [...files, selected], insertions: 207, deletions: 1 });
+    api['runFileDiff'].mockResolvedValue({ file: selected, diff: TEST_PATCH, truncated: false, masked: 0 });
+    const { el, click, button, searchFiles } = await open();
+    const panel = el.querySelector('[aria-labelledby="tk-changes-t"]')!;
+    await click(panel.querySelector('button[aria-expanded]'));
+    const rows = () => Array.from(panel.querySelectorAll<HTMLButtonElement>('[aria-label="Changed files"] button'));
+    expect(rows()).toHaveLength(100);
+    await click(button('Show more files', panel));
+    expect(rows()).toHaveLength(200);
+    expect(rows().map((row) => row.title)).not.toContain(selected.path);
+
+    await searchFiles(panel, 'src/refunds/');
+    expect(rows().map((row) => row.title)).toEqual([selected.path]);
+    await click(rows()[0]);
+    expect(api['runFileDiff']).toHaveBeenCalledWith('run_1', selected.path);
+    expect(panel.querySelector('dialog[open]')?.textContent).toContain(selected.path);
+  });
+
+  it('ignores a late patch after the user closes its dialog and selects another file', async () => {
+    let completeFirst!: (result: RunFileDiff) => void;
+    api['runDiff'].mockResolvedValue(DIFF);
+    api['runFileDiff']
+      .mockReturnValueOnce(new Promise<RunFileDiff>((resolve) => (completeFirst = resolve)))
+      .mockResolvedValueOnce({ file: DIFF.files[1], diff: TEST_PATCH, truncated: false, masked: 0 });
+    const { el, click, settle, text } = await open();
+    await click(el.querySelector('[aria-labelledby="tk-changes-t"] button[aria-expanded]'));
+    const rows = el.querySelectorAll('[aria-label="Changed files"] button[aria-haspopup="dialog"]');
+    await click(rows[0]);
+    const dialog = el.querySelector<HTMLDialogElement>('#tk-file-diff')!;
+    await click(dialog.querySelector('button[aria-label="Close"]'));
+    await click(rows[1]);
+    completeFirst({ file: DIFF.files[0], diff: RETRY_PATCH, truncated: false, masked: 0 });
+    await settle();
+    expect(dialog.open).toBe(true);
+    expect(text('.gw-diff__line--add .gw-diff__text', dialog)).toBe('b');
+    expect(dialog.textContent).not.toContain('retry(limit)');
+  });
+
+  it('keeps the whole-run diff available from an edit in the timeline', async () => {
+    api['runDiff'].mockResolvedValue(DIFF);
+    const { el, click, button, searchFiles } = await open();
+    expect(el.querySelector('#tk-diff [gwRunDiff]')).toBeNull();
+    await click(el.querySelector('input[name="tk-show"][value="all"]'));
+    await click(button('Read 2 files, changed a file and ran a command'));
+    const opener = button('View diff', el.querySelector('[gwRunTimeline]')!)!;
+    await click(opener);
+    const dialog = el.querySelector<HTMLDialogElement>('#tk-diff')!;
+    expect(dialog.open).toBe(true);
+    const names = () => Array.from(dialog.querySelectorAll('.gw-diff__filename'), (name) => name.textContent);
+    expect(names()).toEqual(DIFF.files.map((f) => f.path));
+    await searchFiles(dialog, 'refunds/webhook');
+    expect(names()).toEqual([DIFF.files[1].path]);
+    await searchFiles(dialog, '');
+    expect(names()).toEqual(DIFF.files.map((f) => f.path));
+    await click(dialog.querySelector('button[aria-label="Close"]'));
+    expect(dialog.open).toBe(false);
+    expect(document.activeElement).toBe(opener);
   });
 
   it('says a start leaves the status as it is when the connection names no move', async () => {
@@ -649,14 +792,20 @@ describe('Task: review and hand-off', () => {
   });
 
   it('marks a file in a protected place in the list and in its diff', async () => {
+    const protectedFile = { ...DIFF.files[1], protectedPlace: true };
     api['runDiff'].mockResolvedValue({
       ...DIFF,
-      files: [DIFF.files[0], { ...DIFF.files[1], protectedPlace: true }],
+      files: [DIFF.files[0], protectedFile],
     });
-    const { el, text, button, click } = await open('/tasks/task?connection=tc_1&key=ORD-482');
-    expect(text('aside [aria-label="Changed files"] li:nth-child(2)')).toContain('Protected');
-    await click(button('View diff', el.querySelector('aside')!));
-    expect(el.querySelector('#tk-diff [aria-label="Changes to webhook.test.ts, protected"]')).not.toBeNull();
+    api['runFileDiff'].mockResolvedValue({ file: protectedFile, diff: TEST_PATCH, truncated: false, masked: 0 });
+    const { el, click } = await open('/tasks/task?connection=tc_1&key=ORD-482');
+    const panel = el.querySelector('aside [gwRunChanges]')!;
+    await click(panel.querySelector('button[aria-expanded]'));
+    const row = panel.querySelector('[aria-label="Changed files"] li:nth-child(2) button')!;
+    expect(row.textContent).toContain('Protected');
+    await click(row);
+    expect(panel.querySelector('dialog[open]')?.textContent).toContain('Protected');
+    expect(api['runFileDiff']).toHaveBeenCalledWith('run_1', protectedFile.path);
   });
 
   it('shows the latest summary, three next steps and the separate hand-off form', async () => {

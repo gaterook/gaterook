@@ -596,6 +596,14 @@ export interface RunDiff {
   readonly commitsAhead: number;
 }
 
+/** A selected file's current masked patch, with an output limit of its own. */
+export interface RunFileDiff {
+  readonly file: ChangedFile;
+  readonly diff: string;
+  readonly truncated: boolean;
+  readonly masked: number;
+}
+
 /** What a finished run may do to its issue at hand-off (a Jira transition to `status`, "Close as completed"). */
 export interface HandOffMove {
   readonly id: string;
@@ -1068,6 +1076,10 @@ export class DevelopmentApi {
 
   runDiff(id: string): Promise<RunDiff> {
     return this.api.get(ApiClient.path`/api/development/runs/${id}/diff`);
+  }
+
+  runFileDiff(id: string, path: string): Promise<RunFileDiff> {
+    return this.api.get(ApiClient.path`/api/development/runs/${id}/diff/file`, { path });
   }
 
   handOffPlan(id: string): Promise<HandOffPlan> {

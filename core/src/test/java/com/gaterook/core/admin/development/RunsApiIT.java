@@ -530,6 +530,10 @@ class RunsApiIT {
         String filename = part.get("prefix").asString().equals("1-shop") ? "server.txt" : "client.txt";
         assertThat(patch).startsWith("diff --git a/" + filename + " b/" + filename);
       }
+      JsonNode client = api.ok(teamPath + "/diff/file?path=2-web/client.txt");
+      assertThat(client.at("/file/path").asString()).isEqualTo("2-web/client.txt");
+      assertThat(client.get("diff").asString()).contains("+changed").doesNotContain("server.txt");
+      api.expect(404, HttpMethod.GET, teamPath + "/diff/file?path=1-shop/client.txt", null);
       api.expect(200, HttpMethod.POST, teamPath + "/stop", null);
       String confirm = "{\"confirm\":" + teamRun.get("branch") + "}";
       String signed = core.jdbc().queryForObject("select repositories from development_run where id = ?",
@@ -538,6 +542,7 @@ class RunsApiIT {
       try {
         assertThat(run(teamId).get("state").asString()).isEqualTo("changed");
         api.expect(409, HttpMethod.POST, teamPath + "/resume", null);
+        api.expect(409, HttpMethod.GET, teamPath + "/diff/file?path=2-web/client.txt", null);
         api.expect(409, HttpMethod.POST, teamPath + "/discard", confirm);
         assertThat(workspace.resolve("2-web/client.txt")).exists();
       } finally {
@@ -1777,6 +1782,7 @@ class RunsApiIT {
     assertThat(items(id, "user")).hasSize(1);
     api.expect(409, HttpMethod.POST, "/api/development/runs/" + id + "/resume", null);
     api.expect(409, HttpMethod.GET, "/api/development/runs/" + id + "/diff", null);
+    api.expect(409, HttpMethod.GET, "/api/development/runs/" + id + "/diff/file?path=gone.txt", null);
     api.expect(409, HttpMethod.GET, "/api/development/runs/" + id + "/handoff/plan", null);
     api.expect(409, HttpMethod.POST, discard, "{\"confirm\":\"" + branch + "\"}");
     api.expect(404, HttpMethod.GET, "/internal/development-runs/" + id + "/worktree", null);
@@ -1929,6 +1935,13 @@ class RunsApiIT {
       assertThat(diff.get("uncommitted").asBoolean()).isTrue();
       assertThat(diff.get("diff").asString()).contains("+round half up");
       assertThat(diff.toString()).doesNotContain(LEAKED);
+      String selected = "/api/development/runs/" + id + "/diff/file?path=";
+      assertThat(api.sendUnsigned(HttpMethod.GET, selected + "config.txt", null).status()).isEqualTo(401);
+      JsonNode config = api.ok(selected + "config.txt");
+      assertThat(config.get("masked").asInt()).isEqualTo(1);
+      assertThat(config.get("diff").asString()).contains("+token=").doesNotContain(LEAKED, "round half up");
+      assertThat(api.ok(selected + ".vscode/tasks.json").at("/file/protectedPlace").asBoolean()).isTrue();
+      api.expect(404, HttpMethod.GET, selected + "../unlisted", null);
 
       JsonNode plan = plan(id);
       assertThat(plan.get("problems")).isEmpty();
