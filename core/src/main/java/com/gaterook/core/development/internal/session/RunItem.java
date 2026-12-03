@@ -51,8 +51,24 @@ public sealed interface RunItem {
     public record Step(String text, String status) {}
   }
 
-  /** Tokens and cost of a turn or the conversation, and the account's limit when the agent reports one. */
-  record Usage(String itemId, Long inputTokens, Long outputTokens, Double costUsd, String limit) implements RunItem {}
+  /** A provider-reported limit and its optional reset time in Unix seconds. */
+  record Limit(boolean reached, Long resetsAt, Scope scope) {
+
+    public enum Scope { ACCOUNT, TURN }
+
+    public Limit(boolean reached, Long resetsAt) {
+      this(reached, resetsAt, Scope.ACCOUNT);
+    }
+  }
+
+  /** Tokens, cost and limit information. A count or a display label alone gives no limit status. */
+  record Usage(String itemId, Long inputTokens, Long outputTokens, Double costUsd, String limit, Limit status)
+      implements RunItem {
+
+    public Usage(String itemId, Long inputTokens, Long outputTokens, Double costUsd, String limit) {
+      this(itemId, inputTokens, outputTokens, costUsd, limit, null);
+    }
+  }
 
   /** Something the person should see that isn't the agent's answer: a warning, an error, a mode change. */
   record Notice(String itemId, Level level, String text) implements RunItem {

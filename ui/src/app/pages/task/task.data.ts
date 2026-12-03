@@ -9,6 +9,7 @@ import {
   RunMode,
 } from '../../core/api/development.api';
 import { agentName } from '../agents/agents.data';
+import { clientName } from '../../kit/elements/shared/client-mark';
 import { listOf } from '../tasks/trackers.data';
 
 /** The modes in the kit's order: the label, the start review's hint, and the Run card's sentence. */
@@ -119,6 +120,27 @@ const RESUMABLE = new Set(['stopped', 'interrupted', 'failed', 'handed-off']);
 /** Whether Continue run starts a run's agent again on its conversation. */
 export function resumable(run: Pick<Run, 'state'>): boolean {
   return RESUMABLE.has(run.state);
+}
+
+/** Read the latest explicit limit report of this turn, even when the provider updated an older usage item. */
+export function usageLimit(items: readonly RunItem[], now: number): 'account' | 'turn' | 'unknown' | null {
+  let latest = 0;
+  let signal: RunItem | null = null;
+  for (const item of items) {
+    if (item.seq <= latest) continue;
+    if (item.kind === 'user' || item.kind === 'agent-switch') {
+      latest = item.seq;
+      signal = null;
+    } else if (item.kind === 'usage' && typeof item.payload['limitReached'] === 'boolean') {
+      latest = item.seq;
+      signal = item.payload['limitReached'] ? item : null;
+    }
+  }
+  if (!signal) return null;
+  const reset = signal.payload['limitResetsAt'];
+  if (typeof reset === 'number' && reset * 1000 <= now) return null;
+  const scope = signal.payload['limitScope'];
+  return scope === 'turn' || scope === 'account' ? scope : 'unknown';
 }
 
 /** What a run's status depends on; `approvals` counts its endpoint calls that wait in Approvals. */
@@ -389,6 +411,7 @@ export function stepsOf(
     readonly clock: (iso: string) => string;
     readonly approvals: number;
     readonly changed: number | null;
+    readonly awaitingMessage?: boolean;
   },
 ): readonly Step[] {
   const handOff: Step = {
@@ -414,6 +437,9 @@ export function stepsOf(
     ...(base ? { branch: base } : {}),
   };
   const end = run.endedAt ?? run.updatedAt;
+  if (ctx.awaitingMessage) {
+    return [prepare, { label: 'Work', state: 'current', text: `${ctx.agent} is ready for your message` }, review, handOff];
+  }
   switch (phaseOf(run)) {
     case 'work': {
       const text =
@@ -496,6 +522,7 @@ export interface PermissionOption {
 interface Base {
   readonly id: string;
   readonly at: string;
+  readonly author?: { readonly agent: string; readonly account: string };
 }
 
 /** What went with a message: a file, a folder the agent may read, or a picture of the issue. */
@@ -553,6 +580,7 @@ export type Entry =
       readonly answer: string;
     })
   | (Base & { readonly kind: 'notice'; readonly level: string; readonly text: string })
+  | (Base & { readonly kind: 'agent-switch'; readonly text: string })
   | (Base & { readonly kind: 'finished' });
 
 export function isStep(e: Entry): boolean {
@@ -572,11 +600,8 @@ const isTool = (e: Entry): e is ToolEntry =>
   e.kind === 'read' || e.kind === 'changed' || e.kind === 'command' || e.kind === 'tool';
 
 /** Tool calls in a row as one line of the conversation, "Read 3 files and ran 2 commands", that opens to them. */
-export interface ToolRun {
+export interface ToolRun extends Base {
   readonly kind: 'tools';
-  readonly id: string;
-  /** The last call's time. */
-  readonly at: string;
   readonly title: string;
   readonly failed: number;
   readonly steps: readonly ToolEntry[];
@@ -676,14 +701,26 @@ export function conversation(
   items: readonly RunItem[],
   mode: string,
   finished: string | null,
+  agents?: readonly DevelopmentAgent[] | null,
 ): readonly Entry[] {
   const out: Entry[] = [];
   let started = false;
+  const firstSwitch = items.find(i => i.kind === 'agent-switch')?.payload;
+  const authorOf = (agent: string, account: string) => ({
+    agent: clientName(agent),
+    account: accountOf(agents ?? null, agent, account)?.name ?? account,
+  });
+  let author = firstSwitch && authorOf(str(firstSwitch, 'fromAgent'), str(firstSwitch, 'fromAccountId'));
   for (const item of items) {
     const p = item.payload;
-    const base = { id: item.itemId, at: item.at };
+    const base = { id: item.itemId, at: item.at, ...(author && { author }) };
     const last = out.at(-1);
     switch (item.kind) {
+      case 'agent-switch': {
+        author = authorOf(str(p, 'agent'), str(p, 'accountId'));
+        out.push({ ...base, kind: 'agent-switch', text: `You switched to ${author.agent} · ${author.account}.` });
+        break;
+      }
       case 'user':
         out.push(
           started
@@ -809,7 +846,7 @@ export function checksOf(
 
 /** The agent's last message: its summary in the review. */
 export function summaryOf(entries: readonly Entry[]): string {
-  const last = entries.filter((e) => e.kind === 'agent').at(-1);
+  const last = entries.filter(e => e.kind === 'agent' || e.kind === 'agent-switch').at(-1);
   return last?.kind === 'agent' ? last.text : '';
 }
 

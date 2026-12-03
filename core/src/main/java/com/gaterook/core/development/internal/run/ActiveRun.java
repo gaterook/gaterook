@@ -5,6 +5,7 @@ import com.gaterook.core.development.internal.session.AgentSession;
 import com.gaterook.core.development.internal.session.RunItem;
 import com.gaterook.core.development.internal.session.SessionSink;
 import com.gaterook.core.platform.ProblemException;
+import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -160,7 +161,7 @@ public final class ActiveRun implements SessionSink {
 
   @Override
   public void item(RunItem item) {
-    items.write(item);
+    if (!ending()) items.write(item);
   }
 
   @Override
@@ -176,7 +177,7 @@ public final class ActiveRun implements SessionSink {
         offered.paths(), offered.options().stream().filter(o -> o.kind() == PermissionOption.Kind.ALLOW_ONCE
             || o.kind() == PermissionOption.Kind.REJECT_ONCE).toList(), offered.wholeWorktree());
     String itemId = permissionId(ask.itemId());
-    ObjectNode fields = JsonNodeFactory.instance.objectNode().put("toolItemId", ItemWriter.storedId(ask.itemId()))
+    ObjectNode fields = JsonNodeFactory.instance.objectNode().put("toolItemId", items.agentId(ask.itemId()))
         .put("kind", ask.kind() == null ? "other" : ask.kind().name().toLowerCase(Locale.ROOT))
         .put("title", ask.title()).put("command", ask.command());
     ArrayNode paths = fields.putArray("paths");
@@ -219,7 +220,7 @@ public final class ActiveRun implements SessionSink {
 
   @Override
   public String question(Question question) {
-    String itemId = ItemWriter.storedId("question:" + question.itemId());
+    String itemId = items.agentId("question:" + question.itemId());
     ObjectNode fields = JsonNodeFactory.instance.objectNode().put("text", question.text())
         .put("multiple", question.multiple()).put("state", "waiting");
     ArrayNode choices = fields.putArray("choices");
@@ -255,6 +256,16 @@ public final class ActiveRun implements SessionSink {
 
   @Override
   public void turnEnded(TurnEnd end) {
+    if (endState == null && ("max_tokens".equals(end.stopReason()) || "usage_limit".equals(end.stopReason()))) {
+      RunItem.Limit reported = end.usage() == null ? null : end.usage().status();
+      boolean turnLimit = "max_tokens".equals(end.stopReason());
+      Long reset = !turnLimit && reported != null && reported.reached()
+          ? reported.resetsAt() : null;
+      // A new refusal after an old window reset has no known reset time of its own.
+      RunItem.Limit limit = turnLimit ? new RunItem.Limit(true, null, RunItem.Limit.Scope.TURN)
+          : new RunItem.Limit(true, reset != null && reset > Instant.now().getEpochSecond() ? reset : null);
+      items.write(new RunItem.Usage(nextId("limit"), null, null, null, null, limit));
+    }
     if (end.error() != null) {
       notice(RunItem.Notice.Level.ERROR, "The turn ended with an error: " + end.error());
     } else if ("cancelled".equals(end.stopReason()) && endState == null) {
@@ -295,7 +306,7 @@ public final class ActiveRun implements SessionSink {
   private String permissionId(String toolItemId) {
     String base = "perm:" + toolItemId;
     int n = permissionIds.merge(base, 1, Integer::sum);
-    return ItemWriter.storedId(n == 1 ? base : base + "-" + n);
+    return items.agentId(n == 1 ? base : base + "-" + n);
   }
 
   private static String rejectOnce(PermissionAsk ask) {

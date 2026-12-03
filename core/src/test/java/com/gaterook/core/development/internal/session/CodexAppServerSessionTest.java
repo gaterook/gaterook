@@ -19,6 +19,7 @@ import com.gaterook.core.development.internal.session.RunItem.ToolKind;
 import com.gaterook.core.development.internal.session.RunItem.ToolStatus;
 import com.gaterook.core.development.internal.session.SessionSink.PermissionDecision;
 import com.gaterook.core.development.internal.session.SessionSink.PermissionOption;
+import com.gaterook.plugin.protocol.GppJson;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -194,6 +195,8 @@ class CodexAppServerSessionTest {
     assertThat(end.usage().inputTokens()).isEqualTo(900L);
     assertThat(end.usage().outputTokens()).isEqualTo(80L);
     assertThat(end.usage().limit()).contains("42%");
+    assertThat(sink.items(RunItem.Usage.class)).singleElement()
+        .satisfies(u -> assertThat(u.status()).isEqualTo(new RunItem.Limit(false, null)));
     assertThat(sink.text(Thinking.class)).isEqualTo("Thinking.");
     assertThat(sink.text(AgentText.class)).isEqualTo("Fixed it.Also done.");
     assertThat(sink.items(AgentText.class)).filteredOn(AgentText::done).extracting(AgentText::itemId)
@@ -213,6 +216,37 @@ class CodexAppServerSessionTest {
     assertThat(mcp.title()).contains("sql_query");
     assertThat(sink.items(Plan.class).getLast().steps()).containsExactly(new Plan.Step("Reproduce", "completed"),
         new Plan.Step("Fix", "in_progress"));
+  }
+
+  @Test
+  void exhaustionComesFromTheTurnErrorCodeAndNotItsMessage() throws Exception {
+    fake.script(INIT, START, TURN,
+        note("turn/completed", "'turn':{'id':'tu-1','status':'failed','error':{'message':'Try later.',"
+            + "'codexErrorInfo':'usageLimitExceeded'}}"), TURN,
+        note("turn/completed", "'turn':{'id':'tu-1','status':'failed','error':{'message':'Token limit exceeded',"
+            + "'codexErrorInfo':'unauthorized'}}"));
+    session(Mode.EDIT).open();
+    session.prompt(new Prompt("First", List.of()));
+    assertThat(sink.awaitTurnEnd(1).stopReason()).isEqualTo("usage_limit");
+    session.prompt(new Prompt("Second", List.of()));
+    assertThat(sink.awaitTurnEnd(2).stopReason()).isEqualTo("error");
+  }
+
+  @Test
+  void anExhaustedRateWindowReportsItsResetAndIgnoresOtherModelQuotas() {
+    JsonNode limits = GppJson.MAPPER.readTree("""
+        {"limitId":"special","normalModelSlug":"model-1","primary":{"usedPercent":99.8,"resetsAt":1800000000},
+         "secondary":{"usedPercent":100,"resetsAt":1900000000}}
+        """);
+    assertThat(CodexAppServerSession.accountUsage(limits, "model-1").status())
+        .isEqualTo(new RunItem.Limit(true, 1_900_000_000L));
+    assertThat(CodexAppServerSession.accountUsage(limits, "other-model")).isNull();
+    assertThat(CodexAppServerSession.accountUsage(GppJson.MAPPER.readTree("""
+        {"primary":{"usedPercent":99.8}}
+        """), null).status().reached()).isFalse();
+    assertThat(CodexAppServerSession.accountUsage(GppJson.MAPPER.readTree("""
+        {"rateLimitReachedType":"workspace_member_usage_limit_reached"}
+        """), null).status()).isEqualTo(new RunItem.Limit(true, null));
   }
 
   @Test

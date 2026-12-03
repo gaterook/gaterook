@@ -23,6 +23,7 @@ import {
   permissionTitle,
   phaseOf,
   planOf,
+  usageLimit,
   runOfIssue,
   runStatus,
   scopeOf,
@@ -58,6 +59,19 @@ const item = (seq: number, kind: string, payload: Record<string, unknown>): RunI
 });
 
 describe('a run’s status', () => {
+  it('uses explicit, unexpired limit reports since the last message or switch, ordered by update sequence', () => {
+    const now = 2000;
+    const exhausted = item(5, 'usage', { limitReached: true, limitScope: 'account', limitResetsAt: 3 });
+    expect(usageLimit([exhausted], now)).toBe('account');
+    expect(usageLimit([exhausted], 3000)).toBeNull();
+    expect(usageLimit([exhausted, item(6, 'notice', { text: 'quota exceeded' })], now)).toBe('account');
+    expect(usageLimit([item(7, 'usage', { limit: '100%', inputTokens: 999999 })], now)).toBeNull();
+    expect(usageLimit([item(8, 'usage', { limitReached: true, limitScope: 'turn' })], now)).toBe('turn');
+    for (const kind of ['user', 'agent-switch']) {
+      expect(usageLimit([exhausted, item(6, kind, {})], now)).toBeNull();
+    }
+    expect(usageLimit([item(6, 'usage', { limitReached: false }), exhausted], now)).toBeNull();
+  });
   it('puts what waits for you first: a request, a question, a finished turn, then the rest', () => {
     const working = run({ id: 'w', createdAt: '2026-10-22T12:20:00Z' });
     const asked = run({ id: 'q', waiting: 'question' });

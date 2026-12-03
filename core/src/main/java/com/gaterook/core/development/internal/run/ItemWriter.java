@@ -55,6 +55,7 @@ public final class ItemWriter {
   }
 
   private final String runId;
+  private final long generation;
   private final DevelopmentRunItemRepository repository;
   private final TransactionTemplate tx;
   private final Masker masker;
@@ -66,7 +67,13 @@ public final class ItemWriter {
   /** @param seq the run's latest sequence number: 0 for a new run */
   public ItemWriter(String runId, long seq, DevelopmentRunItemRepository repository,
       PlatformTransactionManager transactions, Masker masker, Clock clock) {
+    this(runId, seq, repository, transactions, masker, clock, 0);
+  }
+
+  public ItemWriter(String runId, long seq, DevelopmentRunItemRepository repository,
+      PlatformTransactionManager transactions, Masker masker, Clock clock, long generation) {
     this.runId = runId;
+    this.generation = generation;
     this.seq = seq;
     this.repository = repository;
     this.tx = new TransactionTemplate(transactions);
@@ -74,19 +81,28 @@ public final class ItemWriter {
     this.clock = clock;
   }
 
+  public long generation() {
+    return generation;
+  }
+
+  /** An agent may restart its item counter at zero in every new conversation. */
+  public String agentId(String raw) {
+    return generation == 0 ? storedId(raw) : generation + "@" + storedId(raw);
+  }
+
   /** An item of the agent; one with an id seen before updates it. */
   public synchronized void write(RunItem item) {
     switch (item) {
-      case RunItem.AgentText t -> text(t.itemId(), "text", t.delta(), t.done());
+      case RunItem.AgentText t -> text(agentId(t.itemId()), "text", t.delta(), t.done());
       case RunItem.UserText u -> {
-        Entry e = entry(u.itemId(), "user");
+        Entry e = entry(agentId(u.itemId()), "user");
         putText(e.raw, "text", u.text());
         e.done = true;
         changed(e);
       }
-      case RunItem.Thinking t -> text(t.itemId(), "thinking", t.delta(), t.done());
+      case RunItem.Thinking t -> text(agentId(t.itemId()), "thinking", t.delta(), t.done());
       case RunItem.ToolCall t -> {
-        Entry e = entry(t.itemId(), "tool");
+        Entry e = entry(agentId(t.itemId()), "tool");
         if (t.kind() != null) {
           e.raw.put("kind", t.kind().name().toLowerCase(Locale.ROOT));
         }
@@ -104,13 +120,13 @@ public final class ItemWriter {
         changed(e);
       }
       case RunItem.Plan p -> {
-        Entry e = entry(p.itemId(), "plan");
+        Entry e = entry(agentId(p.itemId()), "plan");
         ArrayNode steps = e.raw.putArray("steps");
         p.steps().forEach(s -> steps.addObject().put("text", s.text()).put("status", s.status()));
         changed(e);
       }
       case RunItem.Usage u -> {
-        Entry e = entry(u.itemId(), "usage");
+        Entry e = entry(agentId(u.itemId()), "usage");
         if (u.inputTokens() != null) {
           e.raw.put("inputTokens", u.inputTokens());
         }
@@ -121,10 +137,19 @@ public final class ItemWriter {
           e.raw.put("costUsd", u.costUsd());
         }
         putText(e.raw, "limit", u.limit());
+        if (u.status() != null) {
+          e.raw.put("limitReached", u.status().reached());
+          e.raw.put("limitScope", u.status().scope().name().toLowerCase(Locale.ROOT));
+          if (u.status().resetsAt() == null) {
+            e.raw.remove("limitResetsAt");
+          } else {
+            e.raw.put("limitResetsAt", u.status().resetsAt());
+          }
+        }
         e.done = true;
         changed(e);
       }
-      case RunItem.Notice n -> notice(n.itemId(), n.level(), n.text());
+      case RunItem.Notice n -> notice(agentId(n.itemId()), n.level(), n.text());
     }
   }
 
@@ -155,8 +180,13 @@ public final class ItemWriter {
 
   /** Whether the run holds an item with this id, written by this start or an earlier one. */
   public synchronized boolean has(String itemId) {
+    if (itemId == null) return false;
     String id = storedId(itemId);
-    return entries.containsKey(id) || repository.existsById(new DevelopmentRunItemEntity.Key(runId, id));
+    String scoped = agentId(itemId);
+    // A Codex user message keeps the client-generated id supplied at turn/start.
+    return entries.containsKey(scoped) || repository.existsById(new DevelopmentRunItemEntity.Key(runId, scoped))
+        || (itemId.startsWith("user-") && !id.equals(scoped) && (entries.containsKey(id)
+            || repository.existsById(new DevelopmentRunItemEntity.Key(runId, id))));
   }
 
   /** The id an item is stored under. */
@@ -233,8 +263,8 @@ public final class ItemWriter {
     changed(e);
   }
 
-  private Entry entry(String itemId, String kind) {
-    String id = storedId(itemId);
+  /** The caller supplies a GateRook item id or one normalized by agentId. */
+  private Entry entry(String id, String kind) {
     Entry e = entries.get(id);
     if (e == null || !e.kind.equals(kind)) {
       // An id reused for another kind of item becomes an item of its own.

@@ -2,7 +2,9 @@ package com.gaterook.core.development;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.gaterook.core.development.internal.session.AgentSession;
 import com.gaterook.core.development.internal.tracker.RunOptions;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -29,6 +31,23 @@ class FirstMessageTest {
 
   private static final String TEMPLATE = "You are working on Jira issue {key}: {summary}.\n{description}\n"
       + "{acceptance criteria}\n{comments}\n{linked issues}\nWork in {repository} on {branch}.";
+
+  @Test
+  void aNewAgentGetsTheExistingWorktreesAndTheNewMessageWithItsChosenAttachments() {
+    var repositories = List.of(
+        new RunRepository("one", "/repos/shop", "/workspace/1-shop", "pay-311", "main", "abc"),
+        new RunRepository("two", "/repos/tax", "/workspace/2-tax", "pay-311", "stable", "def"));
+    var file = new AgentSession.Attachment(AgentSession.Attachment.Kind.FILE, Path.of("expected.txt"),
+        "expected.txt", "text/plain");
+    var message = new AgentSession.Prompt("Finish the rounding tests.", List.of(file), "user-message");
+
+    var first = FirstMessage.afterSwitch("PAY-311", repositories, message);
+
+    assertThat(first.text()).contains("PAY-311", "1-shop (pay-311 from main)", "2-tax (pay-311 from stable)",
+        "preserve the work already done").endsWith("\n\nFinish the rounding tests.");
+    assertThat(first.attachments()).containsExactly(file);
+    assertThat(first.itemId()).isEqualTo("user-message");
+  }
 
   @Test
   void fillsEachPlaceholderAndThePartsAgentsGet() {

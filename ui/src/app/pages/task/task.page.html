@@ -117,6 +117,27 @@
           <p class="gw-status gw-status--checking" role="status"><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span><span class="gw-status__label">Preparing the run…</span></p>
         }
       } @else {
+        @if (r.worktree && r.state !== 'changed' && limit(); as reached) {
+          <div class="gw-alert gw-alert--warning" role="status" id="tk-usage-limit">
+            <svg lucideIcon="gauge" class="gw-icon gw-alert__icon"></svg>
+            <div class="gw-alert__content">
+              <p class="gw-alert__title">{{ agentName() }} {{ reached === 'turn' ? 'reached the token limit for this turn' : reached === 'account' ? 'reached its account usage limit' : 'reported a usage limit' }}</p>
+              @if (store.agentsError()) {
+                <p class="gw-alert__body">GateRook couldn’t check the other accounts.</p>
+                <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" (click)="store.refreshAgents()">Check accounts again</button></div>
+              } @else if (!store.agents()) {
+                <p class="gw-alert__body">Checking available accounts…</p>
+              } @else if (hasAlternative() && !canSwitch()) {
+                <p class="gw-alert__body">{{ interruptWhy() ? 'Stop the run to continue with another agent or account.' : 'Interrupt the active turn to continue with another agent or account.' }}</p>
+              } @else if (hasAlternative()) {
+                <p class="gw-alert__body">Continue this task with another agent or account.</p>
+                <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" aria-haspopup="dialog" aria-controls="tk-switch" (click)="askSwitch($any($event.currentTarget))">Choose another agent</button></div>
+              } @else {
+                <p class="gw-alert__body">To continue with another account, <a class="gw-link" routerLink="/agents">set one up in AI agents</a>.</p>
+              }
+            </div>
+          </div>
+        }
         @switch (phase()) {
           @case ('work') {
             <ng-container [ngTemplateOutlet]="chat" />
@@ -148,7 +169,7 @@
                       <li class="gw-text-small gw-fg-muted">{{ agentName() }} ran no commands.</li>
                     }
                   </ul>
-                  <p class="gw-text-caption gw-fg-muted">Results of the commands {{ agentName() }} ran in its worktree, as GateRook saw them run.</p>
+                  <p class="gw-text-caption gw-fg-muted">Results of commands run in the worktree, as GateRook saw them run.</p>
                 </section>
                 <section class="gw-stack gw-stack--sm" aria-labelledby="tk-review-diff-t">
                   <h3 class="gw-text-h3" id="tk-review-diff-t">Changes{{ diff() ? ' · ' + changesText() : '' }}</h3>
@@ -280,8 +301,16 @@
             <div class="gw-card__heading">
               <h2 class="gw-card__title" id="tk-run-t">Run</h2>
             </div>
+            @if (canSwitch() || (phase() === 'work' && r.worktree)) {
+              <div class="gw-card__actions">
+                <button class="gw-btn gw-btn--sm" type="button" aria-haspopup="dialog" aria-controls="tk-switch" [attr.aria-disabled]="!canSwitch() || busy() ? 'true' : null" [attr.aria-describedby]="!canSwitch() ? 'tk-switch-why' : null" (click)="askSwitch($any($event.currentTarget))"><svg lucideIcon="replace" class="gw-icon gw-icon--sm"></svg> Switch agent</button>
+              </div>
+            }
           </header>
           <div class="gw-card__body">
+            @if (!canSwitch() && phase() === 'work' && r.worktree) {
+              <p class="gw-text-caption gw-fg-muted" id="tk-switch-why">{{ interruptWhy() ? 'Stop the run to switch agents now.' : 'Interrupt the turn or wait for it to finish to switch agents.' }}</p>
+            }
             <dl class="gw-kv gw-kv--dense">
               <div class="gw-kv__row"><dt class="gw-kv__key">Agent</dt><dd class="gw-kv__value"><span [gwClientMark]="r.agent" size="sm"></span> {{ agentName() }}</dd></div>
               <div class="gw-kv__row"><dt class="gw-kv__key">Account</dt><dd class="gw-kv__value"><a class="gw-link" routerLink="/agents" [fragment]="'ag-' + r.agent + '-t'">{{ runAccount()?.name ?? r.accountId }}</a>@if (runAccount()?.signedInAs; as who) { · {{ who }}}</dd></div>
@@ -302,7 +331,7 @@
                 <div class="gw-kv__row"><dt class="gw-kv__key">Ran</dt><dd class="gw-kv__value"><time [attr.datetime]="time.iso(r.createdAt)" [attr.title]="time.absolute(r.createdAt)">{{ time.clock(r.createdAt) }}</time> to <time [attr.datetime]="time.iso(end)" [attr.title]="time.absolute(end)">{{ time.clock(end) }}</time>, {{ ranFor() }}</dd></div>
               }
               <div class="gw-kv__row"><dt class="gw-kv__key">Model</dt><dd class="gw-kv__value">{{ modelText() }}</dd></div>
-              <div class="gw-kv__row"><dt class="gw-kv__key">Mode</dt><dd class="gw-kv__value">{{ modeSentence() }}</dd></div>
+              <div class="gw-kv__row"><dt class="gw-kv__key">Mode</dt><dd class="gw-kv__value">{{ modeSentence(r.mode) }}</dd></div>
               <div class="gw-kv__row"><dt class="gw-kv__key">Endpoints</dt><dd class="gw-kv__value">@for (x of r.endpoints; track x) {<span class="gw-mono">{{ x }}</span>@if (!$last) {{{ $index === r.endpoints.length - 2 ? ' and ' : ', ' }}}} @empty {None}</dd></div>
             </dl>
             @if (multiRepo && r.handoff; as h) {
@@ -394,7 +423,7 @@
     <header class="gw-card__header">
       <div class="gw-card__heading">
         <h2 class="gw-card__title" id="tk-chat-t">Conversation</h2>
-        <p class="gw-card__description">Everything {{ agentName() }} said and did in this run, newest last.</p>
+        <p class="gw-card__description">Messages and actions in this run, newest last.</p>
       </div>
       <div class="gw-card__actions">
         <fieldset class="gw-segmented gw-segmented--sm">
@@ -418,6 +447,46 @@
     </div>
   </section>
 </ng-template>
+
+<dialog class="gw-dialog gw-dialog--sm" gwDialog #switchDlg="gwDialog" id="tk-switch" aria-labelledby="tk-switch-t" aria-describedby="tk-switch-d" (closed)="switchReview.set(null)">
+  @if (switchReview(); as review) {
+    <header class="gw-dialog__header">
+      <h2 class="gw-dialog__title" id="tk-switch-t">Switch agent on {{ review.key }}</h2>
+      <p class="gw-dialog__description" id="tk-switch-d">The new agent receives the ticket reference and your next message in the existing worktree. Previous messages and attachments stay in GateRook.</p>
+      <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close" type="button" aria-label="Close" gwDialogClose><svg lucideIcon="x" class="gw-icon"></svg></button>
+    </header>
+    <div class="gw-dialog__body gw-stack">
+      <div class="gw-field">
+        <label class="gw-field__label" for="tk-switch-account">New agent and account</label>
+        <select id="tk-switch-account" class="gw-select" autofocus [disabled]="switchStale() || busy() === 'switch'" (change)="switchAccount.set($any($event.target).value)">
+          <option value="">Choose an agent and account</option>
+          @for (c of switchChoices(); track c.accountId) {
+            <option [value]="c.accountId" [disabled]="c.unavailable">{{ c.agentName }} · {{ c.accountName }}{{ c.unavailable ? ' · ' + c.note : '' }}</option>
+          }
+        </select>
+        @if (store.agentsError()) {
+          <p class="gw-field__hint">GateRook couldn’t check the other accounts. <button class="gw-btn gw-btn--link gw-btn--sm" type="button" (click)="store.refreshAgents()">Try again</button></p>
+        } @else if (!store.agents()) {
+          <p class="gw-field__hint" role="status">Checking available accounts…</p>
+        } @else if (!hasAlternative()) {
+          <p class="gw-field__hint">No other account is available. <a class="gw-link" routerLink="/agents">Manage AI agents and accounts</a></p>
+        }
+      </div>
+      <div class="gw-stack gw-stack--sm">
+        <p class="gw-text-small">The new agent uses its default model and effort.</p>
+        <p class="gw-text-small"><strong>Permissions</strong> · {{ modeSentence(review.mode) }}</p>
+        <p class="gw-text-small"><strong>Endpoints</strong> · {{ review.endpoints.join(', ') || 'None' }}</p>
+      </div>
+      @if (switchStale()) {
+        <p class="gw-text-small gw-fg-warning" role="status">The run changed. Close this dialog and review the current run before switching.</p>
+      }
+    </div>
+    <footer class="gw-dialog__footer">
+      <button class="gw-btn" type="button" gwDialogClose>Cancel</button>
+      <button class="gw-btn gw-btn--primary" type="button" [attr.aria-disabled]="!switchTarget() || switchStale() || busy() ? 'true' : null" [attr.aria-busy]="busy() === 'switch' ? 'true' : null" (click)="switchAgent()">Switch agent</button>
+    </footer>
+  }
+</dialog>
 
 <dialog class="gw-dialog gw-dialog--sm gw-dialog--warning" gwDialog #bypassDlg="gwDialog" id="tk-bypass" aria-labelledby="tk-bypass-t" aria-describedby="tk-bypass-d" (closed)="bypassClosed($event)">
   <header class="gw-dialog__header">

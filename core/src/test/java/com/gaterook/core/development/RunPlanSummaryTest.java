@@ -51,7 +51,7 @@ class RunPlanSummaryTest {
 
   @Test
   void everyRunIsAskedToPlanFirstAndKeepItsStepsCurrent() {
-    assertThat(RunService.PLAN_FIRST).contains("Before you change any file, make a short plan")
+    assertThat(FirstMessage.PLAN_FIRST).contains("Before you change any file, make a short plan")
         .contains("mark each step in progress when you start it and completed when it is done");
   }
 }

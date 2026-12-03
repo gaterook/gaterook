@@ -63,7 +63,7 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
   private final Set<String> streamed = ConcurrentHashMap.newKeySet();
   private volatile Long inputTokens;
   private volatile Long outputTokens;
-  private volatile String limit;
+  private volatile RunItem.Usage accountUsage;
 
   CodexAppServerSession(Spec spec, SessionSink sink, AgentProcessLauncher launcher) {
     super(spec, sink, launcher);
@@ -423,7 +423,13 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
           outputTokens = last.path("outputTokens").asLong();
         }
       }
-      case "account/rateLimits/updated" -> limit = limits(p.path("rateLimits"));
+      case "account/rateLimits/updated" -> {
+        RunItem.Usage update = accountUsage(p.path("rateLimits"), settings.model());
+        if (update != null) {
+          accountUsage = update;
+          emit(update);
+        }
+      }
       case "error" -> {
         String message = text(p.at("/error/message"));
         if (message != null) {
@@ -448,12 +454,21 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
   }
 
   private SessionSink.TurnEnd end(int number, JsonNode turn) {
-    RunItem.Usage usage = inputTokens == null && limit == null ? null
-        : new RunItem.Usage("t" + number + "-usage", inputTokens, outputTokens, null, limit);
+    RunItem.Usage account = accountUsage;
+    RunItem.Usage usage = inputTokens == null && account == null ? null
+        : new RunItem.Usage("t" + number + "-usage", inputTokens, outputTokens, null,
+            account == null ? null : account.limit(), account == null ? null : account.status());
     return switch (turn.path("status").asString("")) {
       case "interrupted" -> new SessionSink.TurnEnd("cancelled", null, usage);
-      case "failed" -> new SessionSink.TurnEnd("error", text(turn.at("/error/message")) != null
-          ? text(turn.at("/error/message")) : "Codex failed the turn.", usage);
+      case "failed" -> {
+        String reason = switch (turn.at("/error/codexErrorInfo").asString("")) {
+          case "contextWindowExceeded", "sessionBudgetExceeded" -> "max_tokens";
+          case "usageLimitExceeded", "rateLimitExceeded" -> "usage_limit";
+          default -> "error";
+        };
+        String message = text(turn.at("/error/message"));
+        yield new SessionSink.TurnEnd(reason, message == null ? "Codex failed the turn." : message, usage);
+      }
       default -> new SessionSink.TurnEnd("end_turn", null, usage);
     };
   }
@@ -550,18 +565,42 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
     return null;
   }
 
-  /** "42% of the 5 h limit used; 8% of the 168 h limit used". */
-  static String limits(JsonNode rateLimits) {
+  /** Only the default quota and a quota explicitly associated with this model apply to this run. */
+  static RunItem.Usage accountUsage(JsonNode rateLimits, String model) {
+    String bucket = text(rateLimits.get("limitId"));
+    if (bucket != null && !"codex".equals(bucket) && !bucket.equals(model)
+        && (model == null || !model.equals(text(rateLimits.get("normalModelSlug"))))) {
+      return null;
+    }
     List<String> parts = new ArrayList<>();
+    boolean reached = switch (rateLimits.path("rateLimitReachedType").asString("")) {
+      case "rate_limit_reached", "workspace_owner_credits_depleted", "workspace_member_credits_depleted",
+          "workspace_owner_usage_limit_reached", "workspace_member_usage_limit_reached" -> true;
+      default -> false;
+    };
+    boolean unknownReset = false;
+    long resetsAt = 0;
     for (String window : List.of("primary", "secondary")) {
-      JsonNode w = rateLimits.get(window);
-      if (w != null && w.has("usedPercent")) {
+      JsonNode w = rateLimits.path(window);
+      JsonNode percent = w.path("usedPercent");
+      if (percent.isNumber() && percent.asDouble() >= 0) {
         long minutes = w.path("windowDurationMins").asLong(0);
         String span = minutes == 0 ? "" : minutes % 60 == 0 ? " " + minutes / 60 + " h" : " " + minutes + " min";
-        parts.add(Math.round(w.get("usedPercent").asDouble()) + "% of the" + span + " limit used");
+        parts.add(Math.round(percent.asDouble()) + "% of the" + span + " limit used");
+        if (percent.asDouble() >= 100) {
+          reached = true;
+          long reset = w.path("resetsAt").asLong(0);
+          unknownReset |= reset <= 0;
+          resetsAt = Math.max(resetsAt, reset);
+        }
       }
     }
-    return parts.isEmpty() ? null : String.join("; ", parts);
+    if (parts.isEmpty() && !reached) {
+      return null;
+    }
+    RunItem.Limit status = new RunItem.Limit(reached, resetsAt > 0 && !unknownReset ? resetsAt : null);
+    String description = parts.isEmpty() ? "Usage limit reached" : String.join("; ", parts);
+    return new RunItem.Usage("rate-limit", null, null, null, description, status);
   }
 
   @Override

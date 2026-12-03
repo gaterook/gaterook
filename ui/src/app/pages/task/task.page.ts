@@ -66,6 +66,7 @@ import {
   summaryOf,
   took,
   trackerName,
+  usageLimit,
 } from './task.data';
 
 /** Tool calls that change files: the diff is read again after them. */
@@ -127,6 +128,7 @@ export class TaskPage {
   private readonly injector = inject(Injector);
   private readonly fragment = toSignal(inject(ActivatedRoute).fragment, { initialValue: null });
   private readonly stopDialog = viewChild.required<GwDialog>('stopDlg');
+  private readonly switchDialog = viewChild.required<GwDialog>('switchDlg');
   private readonly discardDialog = viewChild.required<GwDialog>('discardDlg');
   private readonly diffDialog = viewChild.required<GwDialog>('diffDlg');
   private readonly bypassDialog = viewChild.required<GwDialog>('bypassDlg');
@@ -166,7 +168,9 @@ export class TaskPage {
   /** The run's endpoint calls that wait in Approvals. */
   protected readonly waitingCalls = signal<readonly ApprovalItem[]>([]);
   protected readonly messagesOnly = signal(false);
-  protected readonly busy = signal<'interrupt' | 'stop' | 'discard' | 'resume' | null>(null);
+  protected readonly busy = signal<'interrupt' | 'stop' | 'discard' | 'resume' | 'switch' | null>(null);
+  protected readonly switchReview = signal<Run | null>(null);
+  protected readonly switchAccount = signal('');
   /** The file the review shows; the first one until another is chosen. */
   protected readonly shownFile = signal<string | null>(null);
 
@@ -193,9 +197,13 @@ export class TaskPage {
   protected readonly run = computed(() =>
     runOfIssue(this.store.runs(), this.connection() ?? '', this.keyText()),
   );
+  private readonly lastSwitch = computed(() => this.items().map(i => i.kind).lastIndexOf('agent-switch'));
+  private readonly agentItems = computed(() => this.items().slice(this.lastSwitch() + 1));
+  protected readonly awaitingMessage = computed(() => this.run()?.state === 'idle' &&
+    this.lastSwitch() !== -1 && !this.agentItems().some(i => i.kind === 'user'));
   /** Null until the runs are read. */
   protected readonly phase = computed(() =>
-    this.store.runs() === null ? null : phaseOf(this.run()),
+    this.store.runs() === null ? null : this.awaitingMessage() ? 'work' : phaseOf(this.run()),
   );
   private readonly connectionInfo = computed(
     () => this.store.connections()?.find((c) => c.id === this.connection()) ?? null,
@@ -245,7 +253,7 @@ export class TaskPage {
     const r = this.run();
     if (!r) return [];
     // The end of its turn closes the conversation in the review.
-    return conversation(this.items(), r.mode, r.state === 'idle' ? r.updatedAt : null);
+    return conversation(this.items(), r.mode, this.phase() === 'review' ? r.updatedAt : null, this.store.agents());
   });
   protected readonly question = computed(() => {
     const q = this.entries().find((e) => e.kind === 'question' && e.state === 'waiting');
@@ -257,7 +265,7 @@ export class TaskPage {
       this.entries().filter((e) => e.kind === 'permission' && e.state === 'waiting').length +
       this.waitingCalls().length,
   );
-  protected readonly planned = computed(() => planOf(this.items()));
+  protected readonly planned = computed(() => planOf(this.agentItems()));
   protected readonly checks = computed(() => checksOf(this.entries()));
   protected readonly summary = computed(() => summaryOf(this.entries()));
   protected readonly files = computed(() => filesOf(this.diff()));
@@ -285,11 +293,12 @@ export class TaskPage {
       clock: (iso) => this.time.clock(iso),
       approvals: this.approvals(),
       changed: this.diff() ? this.files().length : null,
+      awaitingMessage: this.awaitingMessage(),
     }),
   );
-  protected readonly modeSentence = computed(
-    () => MODES.find((m) => m.id === this.run()?.mode)?.sentence ?? this.run()?.mode ?? '',
-  );
+  protected modeSentence(mode: string): string {
+    return MODES.find(m => m.id === mode)?.sentence ?? mode;
+  }
   protected readonly modelText = computed(() => {
     const r = this.run();
     return r ? modelLine(r) : '';
@@ -351,6 +360,7 @@ export class TaskPage {
   /** Why Interrupt is unavailable, or null while the agent works. */
   protected readonly interruptWhy = computed(() => {
     const r = this.run();
+    if (this.awaitingMessage()) return 'The agent is ready for your next message.';
     if (r?.waiting || r?.approvals) return 'Nothing to interrupt: the agent is waiting for you.';
     return r?.state === 'starting' ? 'Nothing to interrupt yet: the agent is starting.' : null;
   });
@@ -367,6 +377,24 @@ export class TaskPage {
       this.time.minute(),
     ),
   );
+  protected readonly canSwitch = computed(() => {
+    const r = this.run();
+    return !!r?.worktree && (r.state === 'idle' || resumable(r));
+  });
+  protected readonly limit = computed(() => usageLimit(this.items(), this.time.minute()));
+  protected readonly switchChoices = computed(() => {
+    const r = this.switchReview() ?? this.run();
+    return this.choices().filter(c => c.agent !== r?.agent || c.accountId !== r?.accountId);
+  });
+  protected readonly hasAlternative = computed(() => this.switchChoices().some(c => !c.unavailable));
+  protected readonly switchTarget = computed(() =>
+    this.switchChoices().find(c => c.accountId === this.switchAccount() && !c.unavailable),
+  );
+  protected readonly switchStale = computed(() => {
+    const reviewed = this.switchReview();
+    const current = this.run();
+    return !reviewed || current?.id !== reviewed.id || current.version !== reviewed.version;
+  });
   protected readonly host = computed(() => {
     try {
       const h = new URL(this.connectionInfo()?.baseUrl ?? '').host;
@@ -815,6 +843,39 @@ export class TaskPage {
         title: 'Run continued',
         body: `${this.agentName()} picks up the same conversation.`,
       });
+  }
+
+  protected askSwitch(opener: HTMLElement): void {
+    if (!this.canSwitch() || this.busy()) return;
+    this.switchReview.set(this.run());
+    this.switchAccount.set('');
+    this.switchDialog().openAfterRender(opener);
+  }
+
+  protected async switchAgent(): Promise<void> {
+    const r = this.switchReview();
+    const target = this.switchTarget();
+    if (!r || !target || !this.canSwitch() || this.switchStale() || this.busy()) return;
+    this.busy.set('switch');
+    try {
+      const updated = await this.api.switchAgent(r, target.agent, target.accountId);
+      this.switchDialog().close('switched');
+      if (updated.state === 'failed') {
+        this.toasts.show({ tone: 'danger', title: `${target.agentName} couldn’t start`,
+          body: updated.error ?? 'Check the account in AI agents and try again.' });
+      } else {
+        this.toasts.show({ title: `Switched to ${target.agentName} · ${target.accountName}`,
+          body: 'Send a message to continue the task.' });
+      }
+      void this.pull();
+    } catch (error) {
+      const p = problem(error, 'The agent didn’t switch');
+      this.toasts.show({ tone: 'danger', title: p.title, body: p.detail });
+      void this.store.refreshAgents();
+    } finally {
+      void this.store.refreshRuns();
+      this.busy.set(null);
+    }
   }
 
   protected askDiscard(opener: HTMLElement): void {

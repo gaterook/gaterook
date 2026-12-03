@@ -71,7 +71,7 @@ public final class RunTokens {
       try {
         tokens.revoke(id, reason);
       } catch (ProblemException e) {
-        // Removed with its endpoint.
+        if (e.kind() != ProblemException.Kind.NOT_FOUND) throw e;
       }
     }
   }

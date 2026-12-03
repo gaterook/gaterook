@@ -38,7 +38,7 @@ final class StrictBody {
   /** A whole number field that must be present. */
   static long number(JsonNode body, String name) {
     JsonNode v = body.get(name);
-    if (v == null || !v.isIntegralNumber()) {
+    if (v == null || !v.isIntegralNumber() || !v.canConvertToLong()) {
       throw ProblemException.unprocessable("Field " + name, name + " is required and is a whole number.", "/" + name);
     }
     return v.asLong();
