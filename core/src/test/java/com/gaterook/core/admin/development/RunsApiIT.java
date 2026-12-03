@@ -2044,7 +2044,11 @@ class RunsApiIT {
     String token = token(id, "default");
     // A value that looks like a secret, as an agent might leave one.
     Files.writeString(worktree.resolve("config.txt"), "token=" + LEAKED + "\n");
-    assertThat(plan(id).get("problems").toString()).contains("no remote named origin");
+    JsonNode initialPlan = plan(id);
+    assertThat(initialPlan.get("problems").toString()).contains("no remote named origin");
+    // The plan checked the same tree without caching a diff summary. Rebuild and verify a missing snapshot.
+    assertThat(api.ok("/api/development/runs/" + id + "/diff/file?path=config.txt&treeSha="
+        + initialPlan.get("treeSha").asString()).get("masked").asInt()).isEqualTo(1);
 
     Path bare = origin("https://github.com/acme/shop.git");
     TestRepos.git(repo, "update-ref", "refs/remotes/origin/master", "HEAD");
