@@ -72,10 +72,17 @@ describe('agentStatus', () => {
   it('is ready as the default signed-in account, or any signed-in one', () => {
     expect(
       ready(
-        acc({ signIn: 'signedIn', signedInAs: 'alex@acme.example' }),
-        acc({ isDefault: true, signIn: 'signedIn', signedInAs: 'alex@home.example' }),
+        acc({ signIn: 'signedIn', signedInAs: 'alex@acme.example', signedInAsVerified: true }),
+        acc({ isDefault: true, signIn: 'signedIn', signedInAs: 'alex@home.example', signedInAsVerified: true }),
       ),
     ).toMatchObject({ tone: 'success', label: 'Ready', caption: 'Signed in as alex@home.example' });
+  });
+
+  it('is ready when the agent confirms a sign-in without naming the current user', () => {
+    expect(ready(acc({ signIn: 'signedIn' }))).toMatchObject({ label: 'Ready', caption: 'Signed in' });
+    expect(ready(acc({ signIn: 'signedIn', signedInAs: 'previous-user', signedInAsVerified: false }))).toMatchObject({
+      label: 'Ready', caption: 'Signed in',
+    });
   });
 
   it('needs a sign-in only when the agent says its accounts are signed out', () => {

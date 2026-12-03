@@ -65,21 +65,20 @@
                 <div class="gw-table-wrap" role="region" [attr.aria-labelledby]="'ag-' + c.a.id + '-cap'" tabindex="0">
                   <table class="gw-table">
                     <caption class="gw-sr-only" [id]="'ag-' + c.a.id + '-cap'">Accounts of {{ c.name }}</caption>
-                    <thead><tr><th scope="col">Account</th><th scope="col">Signed in as</th><th scope="col" class="gw-table__cell--optional">Sign-in kept in</th><th scope="col">Runs now</th><th scope="col" class="gw-table__cell--actions"><span class="gw-sr-only">Actions</span></th></tr></thead>
+                    <thead><tr><th scope="col">Account</th><th scope="col">Sign-in status</th><th scope="col" class="gw-table__cell--optional">Sign-in kept in</th><th scope="col">Runs now</th><th scope="col" class="gw-table__cell--actions"><span class="gw-sr-only">Actions</span></th></tr></thead>
                     <tbody>
                       @for (acc of c.a.accounts; track acc.id) {
+                        @let signIn = signInOf(acc);
+                        @let offerSignIn = signIn === 'notSignedIn' || (signIn === 'unknown' && !acc.signedInAs);
                         <tr>
                           <th scope="row">{{ acc.name }}@if (acc.isDefault) { <span class="gw-badge gw-badge--sm gw-badge--brand"><svg lucideIcon="star" class="gw-icon gw-badge__icon"></svg>Default</span>}@if (!acc.verified) { <span class="gw-badge gw-badge--sm gw-badge--warning"><svg lucideIcon="triangle-alert" class="gw-icon gw-badge__icon"></svg>Changed outside GateRook</span>}</th>
-                          <td>
-                            @switch (signInOf(acc)) {
+                          <td #signInCell tabindex="-1">
+                            @switch (signIn) {
                               @case ('signedIn') {
-                                <div>{{ acc.signedInAs }}</div>
+                                <div><span class="gw-status gw-status--success"><span class="gw-status__dot" aria-hidden="true"></span><span class="gw-status__label">{{ signedInLabel(acc) }}</span></span></div>
                               }
                               @case ('notSignedIn') {
                                 <div><span class="gw-status gw-status--warning"><span class="gw-status__dot" aria-hidden="true"></span><span class="gw-status__label">Sign-in needed</span></span></div>
-                                @if (!c.a.interactiveLogin && acc.verified) {
-                                  <button class="gw-btn gw-btn--sm" type="button" aria-haspopup="dialog" (click)="signInAgain(c, acc, $event.currentTarget)"><svg lucideIcon="log-in" class="gw-icon gw-icon--sm"></svg> Sign in again<span class="gw-sr-only"> to {{ c.name }} account {{ acc.name }}</span></button>
-                                }
                               }
                               @default {
                                 @if (acc.signedInAs) {
@@ -88,6 +87,9 @@
                                   <div class="gw-fg-muted">Not known yet</div>
                                 }
                               }
+                            }
+                            @if (offerSignIn && acc.verified && !c.a.interactiveLogin) {
+                              <button class="gw-btn gw-btn--sm" type="button" aria-haspopup="dialog" (click)="signInAgain(c, acc, signInCell)"><svg lucideIcon="log-in" class="gw-icon gw-icon--sm"></svg> Sign in<span class="gw-sr-only"> to {{ c.name }} account {{ acc.name }}</span></button>
                             }
                             @if (acc.plan) {
                               <div class="gw-text-caption gw-fg-muted">{{ acc.plan }}</div>
@@ -110,7 +112,7 @@
                                   @if (acc.verified) {
                                     <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" [attr.aria-disabled]="acc.isDefault ? 'true' : null" (click)="makeDefault(c, acc)"><svg lucideIcon="star" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Make default@if (acc.isDefault) {<span class="gw-menu__hint">Already the default</span>}</span></button>
                                     @if (!c.a.interactiveLogin) {
-                                      <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" aria-haspopup="dialog" (click)="signInAgain(c, acc, $event.currentTarget)"><svg lucideIcon="log-in" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Sign in again</span></button>
+                                      <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" aria-haspopup="dialog" (click)="signInAgain(c, acc, $event.currentTarget)"><svg lucideIcon="log-in" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">{{ offerSignIn ? 'Sign in' : 'Sign in again' }}</span></button>
                                     }
                                     <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" aria-haspopup="dialog" (click)="openRename(c, acc, $event.currentTarget)"><svg lucideIcon="pencil" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Rename</span></button>
                                   }

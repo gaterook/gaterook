@@ -38,6 +38,7 @@ import {
   programName,
   scanSummary,
   signInOf,
+  signedInLabel,
 } from './agents.data';
 import { GwInstallAgent } from './install-agent';
 
@@ -180,6 +181,7 @@ export class AgentsPage {
   }
 
   protected readonly signInOf = signInOf;
+  protected readonly signedInLabel = signedInLabel;
   protected runsOn(accountId: string): readonly Run[] {
     return this.running().filter((r) => r.accountId === accountId);
   }
