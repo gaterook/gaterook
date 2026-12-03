@@ -45,7 +45,8 @@ import tools.jackson.databind.node.ObjectNode;
  * brings in the finished turns of which the run holds no item, after a notice; each turn GateRook starts carries its
  * message's item id ({@code clientUserMessageId}), so its own turns are never brought in. Codex lets one program at
  * a time write a thread: while another app has it open, the resume is refused, and the run shows what was said there
- * ({@code thread/read}) and stops with that reason rather than leave the conversation for a new one.
+ * ({@code thread/read}) and stops with that reason rather than leave the conversation for a new one. A stopped run
+ * reads them the same way ({@link #catchUp}): {@code thread/read} takes no writer's place.
  */
 final class CodexAppServerSession extends JsonRpcAgentSession {
 
@@ -74,11 +75,7 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
   @Override
   public String open() throws SessionException {
     try {
-      startProgram();
-      ObjectNode init = GppJson.object();
-      init.putObject("clientInfo").put("name", "gaterook").put("title", "GateRook").put("version", version());
-      call("initialize", init, HANDSHAKE);
-      notifyAgent("initialized", null);
+      handshake();
       if (spec.resumeId() != null) {
         ObjectNode resume = threadParams().put("threadId", spec.resumeId());
         try {
@@ -112,6 +109,30 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
       close();
       throw e;
     }
+  }
+
+  @Override
+  public void catchUp() throws SessionException {
+    if (spec.resumeId() == null) {
+      return;
+    }
+    try {
+      handshake();
+      bringIn(call("thread/read", GppJson.object().put("threadId", spec.resumeId()).put("includeTurns", true), SHORT)
+          .at("/thread/turns"));
+      flushEvents();
+    } finally {
+      close();
+    }
+  }
+
+  /** Starts {@code codex app-server} and greets it. */
+  private void handshake() throws SessionException {
+    startProgram();
+    ObjectNode init = GppJson.object();
+    init.putObject("clientInfo").put("name", "gaterook").put("title", "GateRook").put("version", version());
+    call("initialize", init, HANDSHAKE);
+    notifyAgent("initialized", null);
   }
 
   private static String id(JsonNode answer, String otherwise) {

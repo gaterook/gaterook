@@ -114,6 +114,13 @@ export function active(run: Pick<Run, 'state'>): boolean {
   return UNFINISHED.has(run.state);
 }
 
+const RESUMABLE = new Set(['stopped', 'interrupted', 'failed', 'handed-off']);
+
+/** Whether Continue run starts a run's agent again on its conversation. */
+export function resumable(run: Pick<Run, 'state'>): boolean {
+  return RESUMABLE.has(run.state);
+}
+
 /** What a run's status depends on; `approvals` counts its endpoint calls that wait in Approvals. */
 type RunState = Pick<Run, 'state' | 'waiting'> & { readonly approvals?: number };
 

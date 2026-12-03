@@ -1011,6 +1011,11 @@ export class DevelopmentApi {
     return this.api.post(ApiClient.path`/api/development/runs/${id}/resume`);
   }
 
+  /** Reads, in the background, what was said in the conversation of a run that isn't running in another app. */
+  catchUpRun(id: string): Promise<void> {
+    return this.api.post(ApiClient.path`/api/development/runs/${id}/catch-up`);
+  }
+
   /** Deletes the run's worktree and branch: `branch` is its confirmation. */
   discardRun(id: string, branch: string): Promise<Run> {
     return this.api.post(ApiClient.path`/api/development/runs/${id}/discard`, { confirm: branch });
