@@ -167,11 +167,18 @@ public interface AgentSession extends AutoCloseable {
     public enum Kind { IMAGE, FILE, FOLDER }
   }
 
-  /** One turn of the person. */
-  record Prompt(String text, List<Attachment> attachments) {
+  /**
+   * One turn of the person. {@code itemId} is the message's item in the run, or {@code null}: Codex keeps it with the
+   * turn, so that a later resume tells the run's own turns from those taken in another app.
+   */
+  record Prompt(String text, List<Attachment> attachments, String itemId) {
 
     public Prompt {
       attachments = List.copyOf(attachments);
+    }
+
+    public Prompt(String text, List<Attachment> attachments) {
+      this(text, attachments, null);
     }
   }
 

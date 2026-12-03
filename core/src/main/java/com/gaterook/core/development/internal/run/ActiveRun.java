@@ -164,6 +164,11 @@ public final class ActiveRun implements SessionSink {
   }
 
   @Override
+  public boolean known(String itemId) {
+    return itemId != null && items.has(itemId);
+  }
+
+  @Override
   public PermissionDecision permission(PermissionAsk offered) {
     long generation = broker.waitGeneration();
     // An "always" answer would change the agent's own rules: the page never sees one, and nothing picks one.

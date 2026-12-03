@@ -11,6 +11,11 @@ public interface SessionSink {
   /** Something the agent said or did; an item with the same id updates the earlier one. */
   void item(RunItem item);
 
+  /** Whether the run already holds an item with this id: one the agent sent before, or the person's own message. */
+  default boolean known(String itemId) {
+    return false;
+  }
+
   /**
    * The agent asks before an action. Blocks until it is decided; never call it on the protocol's reader thread. The
    * decision names one of the ask's options (a session maps it back to its protocol's answer).

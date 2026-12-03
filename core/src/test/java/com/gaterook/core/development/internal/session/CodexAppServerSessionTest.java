@@ -381,6 +381,84 @@ class CodexAppServerSessionTest {
   }
 
   @Test
+  void aResumeBringsInTheFinishedTurnsTakenInAnotherAppAndNotTheRunsOwn() throws Exception {
+    sink.known.addAll(List.of("a-ours", "user-mx-1"));
+    fake.script(INIT, "{'expect':'thread/resume'},{'reply':'thread/resume','result':{'thread':{'id':'th-old',"
+        + "'turns':["
+        // The run's own turn, known by its answer.
+        + "{'id':'t1','status':'interrupted','items':[{'type':'userMessage','id':'u1','content':[{'type':'text',"
+        + "'text':'You are working on GR-1'}]},{'type':'agentMessage','id':'a-ours','text':'I will check.'}]},"
+        // A turn taken in Cursor.
+        + "{'id':'t2','status':'completed','items':[{'type':'userMessage','id':'u-ide','clientId':'d853ec4b',"
+        + "'content':[{'type':'text','text':'Which tools do you have?'},{'type':'localImage','path':'/tmp/x.png'}]},"
+        + "{'type':'mcpToolCall','id':'m-ide','server':'gaterook-default','tool':'find_tools','status':'completed',"
+        + "'arguments':{},'result':{'content':[{'type':'text','text':'2 tools'}]}},"
+        + "{'type':'agentMessage','id':'a-ide','text':'Jira through GateRook.'}]},"
+        // The run's own turn, stopped before Codex said anything: its message carries the run's item id.
+        + "{'id':'t3','status':'interrupted','items':[{'type':'userMessage','id':'u3','clientId':'user-mx-1',"
+        + "'content':[{'type':'text','text':'Go on'}]}]},"
+        // Still running there: a later resume brings it in whole.
+        + "{'id':'t4','status':'inProgress','items':[{'type':'userMessage','id':'u-now','content':[{'type':'text',"
+        + "'text':'And now?'}]}]}]}}}");
+
+    assertThat(session(new Settings(Mode.EDIT, null, null), "th-old").open()).isEqualTo("th-old");
+
+    until("the turn taken in Cursor", () -> !sink.items(AgentText.class).isEmpty());
+    assertThat(sink.items.getFirst()).isInstanceOfSatisfying(Notice.class,
+        n -> assertThat(n.text()).contains("went on in another app"));
+    assertThat(sink.items).extracting(RunItem::itemId).containsSubsequence("u-ide", "m-ide", "a-ide")
+        .doesNotContain("u1", "a-ours", "u3", "u-now");
+    assertThat(sink.items(RunItem.UserText.class)).containsExactly(new RunItem.UserText("u-ide",
+        "Which tools do you have?"));
+    assertThat(sink.items(ToolCall.class)).singleElement().satisfies(t -> {
+      assertThat(t.title()).isEqualTo("gaterook-default: find_tools");
+      assertThat(t.status()).isEqualTo(ToolStatus.COMPLETED);
+      assertThat(t.output()).isEqualTo("2 tools");
+    });
+    assertThat(sink.items(AgentText.class)).containsExactly(new AgentText("a-ide", "Jira through GateRook.", true));
+    assertThat(sink.items(Notice.class)).hasSize(1);
+  }
+
+  @Test
+  void aThreadAnotherAppHasOpenIsShownButNeverLeftForANewOne() throws Exception {
+    fake.script(INIT, "{'expect':'thread/resume'},{'reply':'thread/resume','error':{'code':-32600,"
+        + "'message':'thread th-old already has an active writer'}}",
+        "{'expect':'thread/read'},{'reply':'thread/read','result':{'thread':{'id':'th-old','turns':[{'id':'t2',"
+            + "'status':'completed','items':[{'type':'userMessage','id':'u-ide','content':[{'type':'text','text':"
+            + "'Which tools do you have?'}]},{'type':'agentMessage','id':'a-ide','text':'Jira through GateRook.'}]}]}}}");
+
+    assertThatThrownBy(() -> session(new Settings(Mode.EDIT, null, null), "th-old").open())
+        .isInstanceOf(SessionException.class).hasMessageContaining("open in another app");
+
+    JsonNode read = fake.sent("thread/read").get("params");
+    assertThat(read.get("threadId").asString()).isEqualTo("th-old");
+    assertThat(read.get("includeTurns").asBoolean()).isTrue();
+    assertThat(fake.sent()).noneMatch(m -> "thread/start".equals(m.path("method").asString("")));
+    // What was said there reached the run before the refusal did.
+    assertThat(sink.items(RunItem.UserText.class)).containsExactly(new RunItem.UserText("u-ide",
+        "Which tools do you have?"));
+    assertThat(sink.items(AgentText.class)).containsExactly(new AgentText("a-ide", "Jira through GateRook.", true));
+    assertThat(sink.notices()).doesNotContain("new conversation");
+  }
+
+  @Test
+  void aTurnCarriesItsMessagesItemSoThatAResumeKnowsItAsTheRuns() throws Exception {
+    String done = note("turn/completed", "'turn':{'id':'tu-1','status':'completed','items':[]}");
+    fake.script(INIT, START, TURN, done, TURN, done);
+    session(Mode.EDIT).open();
+
+    session.prompt(new Prompt("Go", List.of(), "user-mx-1"));
+    sink.awaitTurnEnd(1);
+    session.prompt(new Prompt("Again", List.of()));
+    sink.awaitTurnEnd(2);
+
+    List<JsonNode> turns = fake.sent().stream().filter(m -> "turn/start".equals(m.path("method").asString("")))
+        .map(m -> m.get("params")).toList();
+    assertThat(turns.get(0).get("clientUserMessageId").asString()).isEqualTo("user-mx-1");
+    assertThat(turns.get(1).has("clientUserMessageId")).isFalse();
+  }
+
+  @Test
   void aFailedTurnEndsWithItsErrorAndAnErrorNotificationBecomesANotice() throws Exception {
     fake.script(INIT, START, TURN,
         note("error", "'turnId':'tu-1','willRetry':true,'error':{'message':'Reconnecting 1/5'}"),

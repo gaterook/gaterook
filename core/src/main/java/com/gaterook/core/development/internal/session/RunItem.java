@@ -19,6 +19,9 @@ public sealed interface RunItem {
   /** The agent's answer text: {@code delta} is appended; {@code done} closes the item. */
   record AgentText(String itemId, String delta, boolean done) implements RunItem {}
 
+  /** A message the person wrote to the agent in another app, brought into the run with the turn it started. */
+  record UserText(String itemId, String text) implements RunItem {}
+
   /** The agent's reasoning, when it shares it. */
   record Thinking(String itemId, String delta, boolean done) implements RunItem {}
 

@@ -74,6 +74,23 @@ class ItemWriterTest {
   }
 
   @Test
+  void aMessageWrittenInAnotherAppIsStoredAsThePersonsMaskedAndKnownToTheRunsNextStart() {
+    when(repository.existsById(any())).thenAnswer(a -> rows.containsKey(a.getArgument(0)));
+    writer.write(new RunItem.UserText("01a23c10-ide", "Deploy with " + LEAKED));
+    assertThat(writer.has("01a23c10-ide")).isTrue();
+    writer.flush();
+
+    JsonNode user = stored("01a23c10-ide");
+    assertThat(user.get("type").asString()).isEqualTo("user");
+    assertThat(user.get("text").asString()).startsWith("Deploy with ").doesNotContain(LEAKED);
+    assertThat(user.get("done").asBoolean()).isTrue();
+    ItemWriter next = new ItemWriter("dr_1", writer.seq(), repository, mock(PlatformTransactionManager.class),
+        Masker.standard(), Clock.systemUTC());
+    assertThat(next.has("01a23c10-ide")).isTrue();
+    assertThat(next.has("01a23c10-other")).isFalse();
+  }
+
+  @Test
   void itemsAnotherWriterOfTheRunStoredMeanwhileComeBeforeThisOnes() {
     // The run's last start stored its last items as it ended, after this writer read the run's last number.
     when(repository.maxSeq("dr_1")).thenReturn(12L);
