@@ -249,7 +249,7 @@
             </div>
           } @else {
             <div class="gw-card__body">
-              <p class="gw-text-small gw-fg-muted" id="tk-plan-n">@if (r.state === 'starting' || r.state === 'working') {{{ agentName() }} is making a plan. Its steps show here and are marked as it works through them.} @else {{{ agentName() }} didn’t report a plan.}</p>
+              <p class="gw-text-small gw-fg-muted" id="tk-plan-n">@if (r.state === 'starting' || r.state === 'working') {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span> {{ agentName() }} is making a plan. Its steps show here and are marked as it works through them.} @else {{{ agentName() }} didn’t report a plan.}</p>
             </div>
           }
         </section>

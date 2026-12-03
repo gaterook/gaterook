@@ -17,7 +17,9 @@ public final class AgentCatalog {
           // Needs -p: the stream options are "only with --print" in Claude Code 2.1.
           List.of("-p", "--output-format", "stream-json", "--verbose", "--input-format", "stream-json",
               "--include-partial-messages", "--setting-sources=user,project,local", "--replay-user-messages"),
-          Map.of(), Set.of(), 0),
+          // The run's plan: Claude Code 2.1 offers newer models a to-do tool only when asked, and TodoWrite (rather
+          // than its task tools) reports the whole list in each call.
+          Map.of("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1", "CLAUDE_CODE_ENABLE_TASKS", "0"), Set.of(), 0),
       new AgentSpec("codex", "Codex", List.of("codex"), "codex-app-server", "CODEX_HOME", List.of("login"), "0.136.0",
           ".codex", "CODEX_HOME", List.of("app-server"), Map.of(), Set.of(), 0),
       new AgentSpec("cursor", "Cursor", List.of("cursor-agent", "agent"), "acp", "CURSOR_CONFIG_DIR",
