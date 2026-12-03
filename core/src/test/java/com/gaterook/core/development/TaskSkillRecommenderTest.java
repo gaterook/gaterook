@@ -42,6 +42,7 @@ class TaskSkillRecommenderTest {
     assertThat(service.recommend("Bug", "Add a missing dialog", "", null, null, CATALOG)).containsExactly(BUG);
     assertThat(service.recommend(null, "Implement export", "", null, null, CATALOG)).containsExactly(ADD);
     assertThat(service.recommend(null, "Investigate options", "", null, null, CATALOG)).isEmpty();
+    assertThat(service.recommend(null, "Review authentication", "", null, null, CATALOG)).containsExactly(IMPORTED);
     assertThat(service.recommend("Bug", "A crash", "", null, null, List.of(CATALOG.getLast()))).isEmpty();
   }
 
@@ -65,6 +66,42 @@ class TaskSkillRecommenderTest {
     assertThat(Files.readString(dir.resolve("args"))).contains("--tools\n\n", "--model\nhaiku", "--safe-mode",
         "--strict-mcp-config", "--no-session-persistence").doesNotContain("Broken dialog", "--unreviewed-launch-argument");
     assertThat(Path.of(Files.readString(dir.resolve("cwd")).strip())).doesNotExist();
+  }
+
+  @Test
+  @DisabledOnOs(OS.WINDOWS)
+  void codexUsesOnlyAnAccountAdvertisedLightModelAndTheIsolatedExecProfile() throws Exception {
+    Path global = Files.createDirectory(dir.resolve("account")).resolve("AGENTS.md");
+    boolean macSandbox = System.getProperty("os.name").startsWith("Mac") && Files.isExecutable(Path.of("/usr/bin/sandbox-exec"));
+    if (macSandbox) Files.writeString(global, "Private classifier fixture");
+    var program = script("""
+        if [ "$1" = app-server ]; then
+          printf '{"id":1,"result":{"codexHome":"%s/account"}}\\n' "$PWD/.."
+          echo '{"id":2,"result":{"defaultProviderId":"openai","data":[{"id":"openai","baseUrl":null,"settings":{"type":"openai"}}]}}'
+          echo '{"id":3,"result":{"origins":{}}}'
+          echo '{"id":4,"result":{"data":[{"model":"gpt-6-heavy"},{"model":"gpt-6-luna"}]}}'
+          cat > ../metadata
+        else
+          printf '%s\\n' "$@" > ../args
+          if cat ../account/AGENTS.md >/dev/null 2>&1; then exit 1; fi
+          cp classifier-model.json ../model
+          cat > ../input
+          echo '[2]'
+        fi
+        """);
+    var launch = new Launch(program, List.of(), Map.of());
+    assertThat(service(Duration.ofSeconds(4)).recommend("Bug", "Broken dialog", "", "codex", launch, CATALOG))
+        .containsExactly(IMPORTED);
+    assertThat(Files.readString(dir.resolve("args"))).contains("--model\ngpt-6-luna", "--ignore-user-config",
+        "--ignore-rules", "--strict-config", "--ephemeral", "read-only", "mcp_servers={}", "skills.include_instructions=false",
+        "tools.experimental_request_user_input.enabled=false", "--disable\nview_image").doesNotContain("Broken dialog");
+    assertThat(Files.readString(dir.resolve("model"))).contains("\"shell_type\":\"disabled\"", "\"input_modalities\":[\"text\"]")
+        .doesNotContain("apply_patch_tool_type", "multi_agent_version", "tool_mode");
+    assertThat(Files.readString(dir.resolve("input"))).contains("Broken dialog", "Review the public API");
+    Files.deleteIfExists(global);
+    Files.createSymbolicLink(global, dir.resolve("args"));
+    assertThat(service(Duration.ofSeconds(4)).recommend("Bug", "Broken dialog", "", "codex", launch, CATALOG))
+        .containsExactly(BUG);
   }
 
   @Test

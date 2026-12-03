@@ -50,7 +50,6 @@ export function pictureSrc(image: Pick<RunPreviewImage, 'mimeType' | 'data'>): s
   selector: 'form[gwRunStart]',
   imports: [RouterLink, GwIcon, GwClientMark],
   changeDetection: ChangeDetectionStrategy.OnPush,
-  styles: ['.task-skills { overflow-wrap: anywhere; }'],
   host: {
     class: 'gw-card',
     id: 'tk-start',

@@ -3,6 +3,7 @@ package com.gaterook.core.development;
 import com.gaterook.core.development.internal.agents.AgentCatalog.Launch;
 import com.gaterook.core.development.internal.process.AgentProcessLauncher;
 import com.gaterook.core.development.internal.process.PipedProcess;
+import com.gaterook.core.development.internal.session.AgentModelCatalog;
 import com.gaterook.core.platform.MaskPolicy;
 import com.gaterook.core.platform.Masker;
 import com.gaterook.core.platform.Taint;
@@ -64,12 +65,22 @@ public final class TaskSkillRecommender {
   public List<String> recommend(String issueType, String title, String description, String agentId, Launch launch,
       List<TaskSkills.Skill> catalog) {
     List<String> local = fallback(issueType, title, catalog);
-    if (catalog.isEmpty() || launch == null || !"claude-code".equals(agentId) || !slots.tryAcquire()) return local;
+    boolean codex = "codex".equals(agentId);
+    if (catalog.isEmpty() || launch == null || !(codex || "claude-code".equals(agentId)) || !slots.tryAcquire()) return local;
+    long deadline = System.nanoTime() + timeout.toNanos();
     Path cwd = null;
     try {
       cwd = Files.createTempDirectory(tmp, "task-skills-");
-      PipedProcess process = launcher.startPiped(launch.program(), CLAUDE_ARGS, cwd, launch.env());
-      FutureTask<List<String>> classify = new FutureTask<>(() -> {
+      Launch classifier = new Launch(launch.program(), CLAUDE_ARGS, launch.env());
+      if (codex) {
+        var model = run(launch, cwd, List.of("app-server", "--disable", "plugins", "--disable", "hooks",
+            "-c", "mcp_servers={}", "-c", "project_root_markers=[]"), deadline,
+            process -> AgentModelCatalog.classificationModel(process.stdout(), process.stdin()));
+        if (model == null) return local;
+        classifier = CodexSkillClassifier.launch(launch, cwd, model, INSTRUCTIONS);
+        if (classifier == null) return local;
+      }
+      return run(classifier, cwd, classifier.args(), deadline, process -> {
         try (var input = process.stdin()) {
           input.write(prompt(issueType, title, description, catalog).getBytes(StandardCharsets.UTF_8));
         }
@@ -77,13 +88,6 @@ public final class TaskSkillRecommender {
         if (reply.length > MAX_REPLY_BYTES || process.exited().get() != 0) return local;
         return decode(new String(reply, StandardCharsets.UTF_8), catalog, local);
       });
-      try {
-        Thread.ofVirtual().name("task-skill-recommendation").start(classify);
-        return classify.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
-      } finally {
-        process.stop();
-        classify.cancel(true);
-      }
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
       return local;
@@ -99,6 +103,25 @@ public final class TaskSkillRecommender {
     }
   }
 
+  @FunctionalInterface
+  private interface Query<T> {
+    T execute(PipedProcess process) throws Exception;
+  }
+
+  private <T> T run(Launch launch, Path cwd, List<String> args, long deadline, Query<T> query)
+      throws IOException, InterruptedException, ExecutionException, TimeoutException {
+    if (System.nanoTime() >= deadline) throw new TimeoutException();
+    PipedProcess process = launcher.startPiped(launch.program(), args, cwd, launch.env());
+    FutureTask<T> work = new FutureTask<>(() -> query.execute(process));
+    try {
+      Thread.ofVirtual().name("task-skill-recommendation").start(work);
+      return work.get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
+    } finally {
+      process.stop();
+      work.cancel(true);
+    }
+  }
+
   String prompt(String issueType, String title, String description, List<TaskSkills.Skill> catalog) {
     var request = JSON.createObjectNode();
     request.putObject("issue").put("type", masked(issueType, 80)).put("title", masked(title, 320))
@@ -106,10 +129,11 @@ public final class TaskSkillRecommender {
     var skills = request.putArray("skills");
     for (int i = 0; i < catalog.size(); i++) {
       var skill = catalog.get(i);
-      skills.addObject().put("index", i).put("name", masked(skill.name(), 48))
+      skills.addObject().put("index", i).put("provider", masked(skill.provider(), 36)).put("name", masked(skill.name(), 48))
           .put("description", masked(skill.description(), 100));
     }
-    return request.toString();
+    // Keep CLI file-mention syntax out of the raw prompt while preserving the JSON string value.
+    return request.toString().replace("@", "\\u0040");
   }
 
   private String masked(String value, int max) {
@@ -149,8 +173,15 @@ public final class TaskSkillRecommender {
         yield null;
       }
     };
-    if (workflow == null) return List.of();
+    var result = new LinkedHashSet<String>();
     String id = "/ecc:orch-" + workflow;
-    return catalog.stream().anyMatch(s -> s.id().equals(id)) ? List.of(id) : List.of();
+    if (workflow != null && catalog.stream().anyMatch(s -> s.id().equals(id))) result.add(id);
+    String words = " " + summary.replaceAll("[^\\p{L}\\p{N}]+", " ").strip() + " ";
+    for (TaskSkills.Skill skill : catalog) {
+      String name = skill.name().toLowerCase(Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]+", " ").strip();
+      if (name.length() >= 3 && words.contains(" " + name + " ")) result.add(skill.id());
+      if (result.size() >= MAX_RECOMMENDATIONS) break;
+    }
+    return List.copyOf(result);
   }
 }

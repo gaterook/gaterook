@@ -11,8 +11,7 @@ import { problem } from '../tasks/trackers.data';
   selector: 'gw-skill-sets-page',
   imports: [GwIcon, GwDialog, GwDialogClose, RouterLink],
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: { class: 'gw-page' },
-  styles: [':host { overflow-wrap: anywhere; }'],
+  host: { class: 'gw-page gw-wrap-anywhere' },
   templateUrl: './skill-sets.page.html',
 })
 export class SkillSetsPage {

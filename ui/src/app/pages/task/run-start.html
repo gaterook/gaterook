@@ -129,7 +129,7 @@
 
   <div class="gw-stack gw-stack--sm">
     @if (p.skills.length) {
-      <fieldset class="gw-field task-skills" aria-describedby="tk-skill-source">
+      <fieldset class="gw-field gw-wrap-anywhere" aria-describedby="tk-skill-source">
         <legend class="gw-field__label">Task skills</legend>
         <p class="gw-field__hint" id="tk-skill-source">GateRook asks the project’s default agent account, or the selected account if no default is set. It uses local rules when the model is unavailable.</p>
         <p class="gw-field__hint" role="status">
@@ -166,7 +166,7 @@
                 {{ skill.name }} <span class="gw-text-caption gw-fg-muted">· {{ skill.provider }}</span>
                 @if (recommended().has(skill.id)) { <span class="gw-badge gw-badge--success gw-badge--sm">Recommended</span> }
               </label>
-              <p class="gw-checkbox__hint" [id]="'tk-skill-hint-' + $index"><code class="gw-mono">{{ skill.id }}</code> · {{ skill.description }}</p>
+              <p class="gw-checkbox__hint" [id]="'tk-skill-hint-' + $index"><code class="gw-code">{{ skill.id }}</code> · {{ skill.description }}</p>
             </div>
           } @empty {
             @if (browsingSkills()) { <p class="gw-field__hint" role="status">No matching skills.</p> }
