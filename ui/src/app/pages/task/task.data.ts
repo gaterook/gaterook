@@ -28,13 +28,13 @@ export const MODES: readonly {
     id: 'ask',
     label: 'Ask me',
     hint: 'Asks before each command and each file it changes.',
-    sentence: 'Ask me; each command and each file it changes asks you here',
+    sentence: 'Ask me. Review commands, file changes and ticket comments here.',
   },
   {
     id: 'edit',
     label: 'Edit in its worktree',
     hint: 'Recommended. Edits files and runs commands in its worktree without asking.',
-    sentence: 'Edit in its worktree; anything else asks you here',
+    sentence: 'Edit in its worktree. The agent can also post ticket comments.',
   },
   {
     id: 'bypass',
@@ -531,6 +531,7 @@ export type Entry =
       readonly kind: 'permission';
       readonly itemId: string;
       readonly title: string;
+      readonly mcpAction: string;
       readonly command: string;
       readonly paths: readonly string[];
       readonly options: readonly PermissionOption[];
@@ -659,6 +660,7 @@ export function conversation(
           kind: 'permission',
           itemId: item.itemId,
           title: permissionTitle(str(p, 'kind'), state === 'waiting', mode),
+          mcpAction: p['kind'] === 'mcp' ? str(p, 'title') : '',
           command: str(p, 'command'),
           paths: strs(p, 'paths'),
           options: Array.isArray(p['options'])

@@ -1,19 +1,23 @@
 package com.gaterook.core.admin.development;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.gaterook.core.admin.AdminMvc;
+import com.gaterook.core.development.Issue;
 import com.gaterook.core.development.TrackerServer;
+import com.gaterook.core.development.Trackers;
 import com.gaterook.core.development.internal.persistence.TrackerConnectionEntity;
 import com.gaterook.core.development.internal.tracker.TrackerRows;
 import com.gaterook.core.platform.EventBus;
 import com.gaterook.core.platform.FileGrants;
 import com.gaterook.core.platform.Ids;
 import com.gaterook.core.platform.LocalListener;
+import com.gaterook.core.platform.ProblemException;
 import com.gaterook.testfixtures.TestCore;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -434,6 +438,35 @@ class TrackersApiIT {
     assertThat(gh.path("projectKey").asString()).isEqualTo("acme/api");
     assertThat(gh.path("type").isNull()).isTrue();
     assertThat(gh.path("statusCategory").asString()).isEqualTo("new");
+  }
+
+  @Test
+  void runReadsAndCommentsCheckTheCanonicalIssueAndMaskTrackerText() {
+    String id = connectJira("team-jira").path("id").asString();
+    Trackers trackers = core.bean(Trackers.class);
+    String timestamp = "2026-12-02T09:15:30Z";
+    String issue = "{\"id\":\"10002\",\"key\":\"PAY-2\",\"fields\":{\"summary\":\"Checkout AKIAIOSFODNN7EXAMPLE\","
+        + "\"project\":{\"key\":\"PAY\"}}}";
+    jira.json("GET", "/rest/api/2/search", 200, "{\"issues\":[" + issue + "," + issueJson("SEC-1", timestamp) + "]}");
+    jira.json("GET", "/rest/api/2/issue/PAY-2", 200, issue);
+    jira.json("GET", "/rest/api/2/issue/PAY-3", 200, issueJson("SEC-1", timestamp));
+    jira.json("POST", "/rest/api/2/issue/10002/comment", 201, "{}");
+
+    List<Issue> listed = trackers.runIssues(id, "PAY", "", null).items();
+    assertThat(listed).extracting(Issue::key).containsExactly("PAY-2");
+    assertThat(listed.getFirst().title()).contains("Checkout").doesNotContain("AKIAIOSFODNN7EXAMPLE");
+    assertThat(trackers.runIssue(id, "PAY", "PAY-2").title()).isEqualTo(listed.getFirst().title());
+    assertThat(trackers.runComment(id, "PAY", "PAY-2", "Investigating AKIAIOSFODNN7EXAMPLE")).isPositive();
+    assertThat(jira.to("POST", "/rest/api/2/issue/10002/comment").getFirst().getBody().utf8())
+        .contains("Investigating").doesNotContain("AKIAIOSFODNN7EXAMPLE");
+
+    for (String key : List.of("SEC-1", "PAY-3", "../api/tokens")) {
+      assertThatThrownBy(() -> trackers.runIssue(id, "PAY", key)).isInstanceOf(ProblemException.class);
+      assertThatThrownBy(() -> trackers.runComment(id, "PAY", key, "update")).isInstanceOf(ProblemException.class);
+    }
+    assertThat(jira.to("GET", "/rest/api/2/issue/SEC-1")).isEmpty();
+    assertThat(jira.to("POST", "/rest/api/2/issue/PAY-3/comment")).isEmpty();
+    assertThat(jira.to("POST", "/rest/api/2/issue/SEC-1/comment")).isEmpty();
   }
 
   @Test

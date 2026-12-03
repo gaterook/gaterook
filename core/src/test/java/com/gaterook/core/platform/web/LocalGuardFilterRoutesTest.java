@@ -13,6 +13,9 @@ class LocalGuardFilterRoutesTest {
   @ParameterizedTest
   @CsvSource({
       "POST, /mcp/dev, MCP",
+      "POST, /mcp/run/tickets, MCP",
+      "POST, /mcp/run/ticket, NONE",
+      "POST, /mcp/run/tickets/extra, NONE",
       "GET, /mcp/incident-prod, MCP",
       "GET, /approvals/ap_3kq7m2x9vt4p, APPROVAL_PAGE",
       "POST, /approvals/ap_3kq7m2x9vt4p, NONE",

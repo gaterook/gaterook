@@ -97,6 +97,18 @@ async function render(p: RunPreview = preview()) {
 }
 
 describe('Start review', () => {
+  it('shows what the selected mode lets the agent do with project tickets', async () => {
+    const { el, text, fixture } = await render();
+    expect(text('#tk-ticket-access')).toContain('search and read tickets in PAY without asking');
+    expect(text('#tk-ticket-access')).toContain('post comments on those tickets without asking');
+    el.querySelector<HTMLInputElement>('#tk-perm-plan')!.click();
+    await fixture.whenStable();
+    expect(text('#tk-ticket-access')).toContain('Ticket access is read-only');
+    el.querySelector<HTMLInputElement>('#tk-perm-ask')!.click();
+    await fixture.whenStable();
+    expect(text('#tk-ticket-access')).toContain('You review each comment before it is posted.');
+  });
+
   it('shows the run exactly as the core previewed it', async () => {
     const { el, text } = await render(preview({ masked: 2 }));
     expect(text('#tk-start-t')).toBe('Start an agent on PAY-311');

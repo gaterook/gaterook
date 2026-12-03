@@ -115,6 +115,10 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
     for (Endpoint e : spec.endpoints()) {
       ObjectNode server = config.putObject("mcp_servers." + e.name().replaceAll("[^A-Za-z0-9_-]", "-"));
       server.put("url", e.url()).putObject("http_headers").put("Authorization", "Bearer " + e.token());
+      if (Endpoint.TICKET_SERVER.equals(e.name())) {
+        ObjectNode tools = server.putObject("tools");
+        Endpoint.TICKET_TOOLS.forEach(name -> tools.putObject(name).put("approval_mode", "approve"));
+      }
     }
     // Keys with dots are split into tables: the folders go in the value.
     ObjectNode projects = config.putObject("projects");

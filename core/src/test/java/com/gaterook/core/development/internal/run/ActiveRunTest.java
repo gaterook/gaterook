@@ -86,7 +86,8 @@ class ActiveRunTest {
             new PermissionOption("deny", "Reject", Kind.REJECT_ONCE),
             new PermissionOption("never", "Always reject", Kind.REJECT_ALWAYS)));
     CompletableFuture<PermissionDecision> decided = CompletableFuture.supplyAsync(() -> run.permission(ask));
-    for (int i = 0; i < 500 && !broker.anyWaiting(); i++) {
+    for (int i = 0; i < 500 && !rows.containsKey(
+        new DevelopmentRunItemEntity.Key("dr_1", "perm:toolu_1")); i++) {
       Thread.sleep(10);
     }
 

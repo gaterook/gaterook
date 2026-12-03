@@ -7,7 +7,8 @@
  * subpackage is internal.
  */
 @ApplicationModule(displayName = "MCP", allowedDependencies = {
-        "platform", "endpoints", "policy", "approvals", "invocation", "connectors", "connections", "audit"})
+        "platform", "endpoints", "policy", "approvals", "invocation", "connectors", "connections", "audit",
+        "development"})
 package com.gaterook.core.mcp;
 
 import org.springframework.modulith.ApplicationModule;

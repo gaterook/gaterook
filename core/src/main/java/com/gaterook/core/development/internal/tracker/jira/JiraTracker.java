@@ -189,11 +189,22 @@ public class JiraTracker implements IssueTracker {
   }
 
   @Override
+  public IssuePage searchScope(Link link, String scope, String text, String cursor) {
+    String jql = "project = \"" + project(scope) + "\" " + (text == null || text.isBlank() ? "" : "AND ")
+        + Jql.search(text);
+    return page(link, "project:" + jql, jql, cursor, scope);
+  }
+
+  @Override
   public IssuePage unassigned(Link link, String text, String cursor) {
     return page(link, "unassigned:" + (text == null ? "" : text), Jql.unassigned(text), cursor);
   }
 
   private IssuePage page(Link link, String request, String jql, String cursor) {
+    return page(link, request, jql, cursor, null);
+  }
+
+  private IssuePage page(Link link, String request, String jql, String cursor, String scope) {
     boolean cloud = CLOUD.equals(link.deployment());
     String start = "";
     if (cursor != null && !cursor.isBlank()) {
@@ -217,7 +228,9 @@ public class JiraTracker implements IssueTracker {
     JsonNode body = http.tree(http.require(send(link, "GET", path, null, null, true), "search issues"));
     List<Issue> items = new ArrayList<>();
     for (JsonNode node : body.path("issues")) {
-      issue(link, node, false).ifPresent(items::add);
+      if (scope == null || scope.equals(actualProject(node)) && scope.equals(scopeOf(node.path("key").asString("")))) {
+        issue(link, node, false).ifPresent(items::add);
+      }
     }
     String next = null;
     if (cloud) {
@@ -227,7 +240,7 @@ public class JiraTracker implements IssueTracker {
       }
     } else {
       long from = body.path("startAt").asLong(0) + body.path("issues").size();
-      if (from < body.path("total").asLong(0) && !items.isEmpty()) {
+      if (from < body.path("total").asLong(0) && !body.path("issues").isEmpty()) {
         next = cursors.seal("jira-search", link.connectionId(), request, json.createObjectNode().put("s", from));
       }
     }
@@ -236,11 +249,36 @@ public class JiraTracker implements IssueTracker {
 
   @Override
   public Issue get(Link link, String key) {
-    String checked = key(key);
-    Reply reply = http.require(send(link, "GET", "/rest/api/2/issue/" + checked + "?fields=" + LIST_FIELDS
-        + ",description", null, null, true), "read the issue");
-    return issue(link, http.tree(reply), true).orElseThrow(() -> new TrackerException(Kind.INVALID,
+    return details(link, key, false);
+  }
+
+  @Override
+  public Issue currentIssue(Link link, String key) {
+    return details(link, key, true);
+  }
+
+  private Issue details(Link link, String key, boolean requireCurrent) {
+    JsonNode node = readIssue(link, key(key), LIST_FIELDS + ",description");
+    if (requireCurrent) {
+      requireCurrentKey(key, node);
+    }
+    return issue(link, node, true).orElseThrow(() -> new TrackerException(Kind.INVALID,
         "Jira answered with an issue GateRook can't read."));
+  }
+
+  private JsonNode readIssue(Link link, String checkedKey, String fields) {
+    return http.tree(http.require(send(link, "GET", "/rest/api/2/issue/" + checkedKey + "?fields=" + fields,
+        null, null, true), "read the issue"));
+  }
+
+  private static String actualProject(JsonNode issue) {
+    return issue.path("fields").path("project").path("key").asString("");
+  }
+
+  private void requireCurrentKey(String key, JsonNode issue) {
+    if (!key.equals(issue.path("key").asString("")) || !scopeOf(key).equals(actualProject(issue))) {
+      throw new TrackerException(Kind.NOT_FOUND, "Jira could not verify the issue's current key and project.");
+    }
   }
 
   private Optional<Issue> issue(Link link, JsonNode node, boolean withDescription) {
@@ -543,11 +581,27 @@ public class JiraTracker implements IssueTracker {
 
   @Override
   public void comment(Link link, String key, String markdown) {
+    postComment(link, key(key), markdown);
+  }
+
+  @Override
+  public void commentCurrent(Link link, String key, String markdown) {
     String checked = key(key);
+    JsonNode issue = readIssue(link, checked, "project");
+    requireCurrentKey(checked, issue);
+    String id = issue.path("id").asString("");
+    if (!DIGITS.matcher(id).matches()) {
+      throw new TrackerException(Kind.INVALID, "Jira did not return the issue's ID.");
+    }
+    // Pin the POST to the issue we checked. Jira can keep an old key as an alias after a move.
+    postComment(link, id, markdown);
+  }
+
+  private void postComment(Link link, String keyOrId, String markdown) {
     if (markdown == null || markdown.isBlank() || markdown.length() > MAX_TEXT) {
       throw new TrackerException(Kind.INVALID, "The comment must have text, at most 32,000 characters.");
     }
-    http.require(send(link, "POST", "/rest/api/2/issue/" + checked + "/comment", body("body", markdown),
+    http.require(send(link, "POST", "/rest/api/2/issue/" + keyOrId + "/comment", body("body", markdown),
         "application/json", true), "comment on the issue");
   }
 

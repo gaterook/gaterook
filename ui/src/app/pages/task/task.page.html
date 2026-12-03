@@ -252,13 +252,11 @@
                 </div>
               </header>
               <div class="gw-card__body gw-stack">
-                @if (summaryParagraphs().length) {
+                @if (summary(); as text) {
                   <section class="gw-stack gw-stack--sm" aria-labelledby="tk-review-sum-t">
                     <h3 class="gw-text-h3" id="tk-review-sum-t">{{ agentName() }}'s summary · unverified</h3>
                     <blockquote class="gw-card gw-card--muted gw-card__body">
-                      @for (para of summaryParagraphs(); track $index) {
-                        <p class="gw-text-body-read">@for (l of para; track $index) {@if (!$first) {<br>}{{ l }}}</p>
-                      }
+                      <gw-chat-markdown [text]="text" [run]="r!" />
                     </blockquote>
                   </section>
                 }

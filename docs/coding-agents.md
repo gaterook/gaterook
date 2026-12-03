@@ -185,7 +185,7 @@ A run is `starting`, `working`, `idle`, `stopped`, `failed`, `interrupted`, `han
 
 ### 6.2 The worktree
 
-A run works in `<project>/.worktrees/<slug>` on a new branch `gaterook/<slug>`. The slug is the issue key in lower case, at most 60 characters: `pay-311` for `PAY-311`, `acme-web-412` for `acme/web#412`. A name already taken gets `-2`, and so on up to `-99`; when the name the preview showed was taken before the start, the first message names the branch the run got.
+Each new run adds a random suffix of four lowercase letters or digits to the issue slug. For example, a run of `PAY-311` might use the branch `gaterook/pay-311-k7m2` and the folder `<project>/.worktrees/pay-311-k7m2`. The preview shows the proposed branch. If its branch or folder is taken at start, GateRook chooses another suffix and includes the actual branch in the first message. Resuming a run uses its stored branch and folder.
 
 The base branch is fetched from `origin` first; when that fails, the local branch is used and the run says so. Without a base branch in the project's settings, it is `origin`'s `HEAD`, else the branch checked out, else `main`. `.worktrees/` is added to the repository's own `info/exclude` (`.git/info/exclude`), never to a `.gitignore` the project shares. A `.worktrees` that is a link is refused, and GateRook removes only a folder directly in `.worktrees` whose `.git` points at the same repository. Before a review, a resume or a hand-off, and before the desktop app opens it, GateRook checks that the worktree is still the one it made: a folder in the project's `.worktrees` at the real path GateRook recorded, with no link on the way, whose `.git` names a worktree record of the project's repository that points back at it, and, for a hand-off and its plan, on the run's branch.
 
@@ -195,9 +195,9 @@ Git runs from an argument list, in the environment an agent's program gets, with
 
 | Mode | GateRook answers by itself | Waits for the person |
 | --- | --- | --- |
-| **Plan only** | Reads in the worktree and in attached folders go ahead; changes and commands are refused | Everything else |
-| **Ask me** | Nothing | Every request |
-| **Edit in its worktree** (default) | Reads in the worktree and in attached folders, and changes inside the worktree, go ahead; changes to attached folders are refused | A change to a protected place, and everything else, including a command the agent's own sandbox didn't take and a request that names no path |
+| **Plan only** | Ticket reads and reads in the worktree and attached folders go ahead. Changes, including ticket comments, and commands are refused | Everything else |
+| **Ask me** | Ticket reads | Other permission requests, including ticket comments |
+| **Edit in its worktree** (default) | Ticket reads and comments, reads in the worktree and attached folders, and changes inside the worktree go ahead. Changes to attached folders are refused | A change to a protected place, and everything else, including a command the agent's own sandbox didn't take and a request that names no path |
 | **Bypass permissions** | Everything goes ahead, outside the worktree too | Nothing |
 
 The agent's program asks before it acts. GateRook's permission broker decides by the run's mode, and what the mode doesn't decide waits in the run's conversation. A session never answers a permission request itself and never applies an agent's suggestion to widen its own rules or folders. Of the options an agent offers, the person sees and the broker picks only the one-time answers, allow once and reject once, since an "always" answer would change the agent's own rules; a request that offers no one-time answer is refused without waiting. The person answers a request once, with one of those options: 404 for a request the run never had, 409 for one already decided or ended, 422 for an option the request didn't offer. Interrupting the turn or stopping the run refuses what still waits.
@@ -224,6 +224,10 @@ How each agent is kept asking:
 
 ### 6.4 Endpoints and tokens
 
+Starting or resuming a task gives the agent the `gaterook_tickets` MCP server, including when the run has no selected endpoints. Its `list_tickets` and `get_ticket` tools search and read issues in the task's Jira project or GitHub repository without GateRook approval. Results include summaries, assignees and statuses. Reading a single ticket also returns its description. An agent that supports HTTP MCP can call `add_comment` to publish a comment in the same project. **Plan only** refuses publication, **Ask me** shows the ticket and comment for a one-time decision, and **Edit in its worktree** and **Bypass permissions** allow publication directly.
+
+The server is local to GateRook at `/mcp/run/tickets`. The agent receives a separate bearer token for the current run session. Its authority ends with the session and expires after seven days at the latest. GateRook verifies the run record and its connection and project for each ticket operation. The ticket system enforces the connected account's permissions. Ticket results and outgoing comments pass through GateRook's secret masker.
+
 A run may be given up to 20 GateRook endpoints, chosen at start from those that aren't blocked. Each time the agent's program starts, GateRook issues one named token per endpoint (`RunTokens`). A token is named after the run, for example `pay-311-claude-code-k3f9`, described as `Development run <id>` and valid for at most 7 days, so the endpoint's **Tokens** list and Activity show which run called. The agent reaches each endpoint as an HTTP MCP server, `<local listener>/mcp/<slug>`, with that bearer token.
 
 The tokens are revoked when the program ends: when the run is stopped, fails, is discarded or handed off, when GateRook stops while the run is active, and at GateRook's next start for a run left unfinished. Revoking a token rejects the requests it still waits for. **Resume** issues new tokens for the run's endpoints that are still there, and the conversation names those that are gone.
@@ -238,7 +242,7 @@ The first message is GateRook's own instructions, then the task. The instruction
 
 The task is the connection's template filled from the issue and the run (section 2.7). Only the parts that are on and whose placeholder the template uses are read from the ticket system; when GateRook can't read more than the title and description, the preview says so. The description is cut at 20,000 characters. Values in the task that look like secrets are masked (`MaskPolicy.SECRETS_ONLY`). The preview shows the task and how many values were masked; the person may edit it, and an edited task is masked again. The issue's pictures go with the first message unless the person leaves them out: GateRook can't mask a secret in a picture.
 
-What the agent says and does is masked before it is stored or shown. `development.run` events carry a run's state, what it waits for and its latest item sequence, never the conversation's text.
+The task conversation renders messages as Markdown, including lists, code and links. A link to an approval on this GateRook instance opens its review page. What the agent says and does is masked before it is stored or shown. `development.run` events carry a run's state, what it waits for and its latest item sequence, never the conversation's text.
 
 ### 6.6 Each agent's protocol
 

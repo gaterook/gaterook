@@ -77,6 +77,38 @@ class GitHubTrackerTest {
   // ── Listing ─────────────────────────────────────────────────────────────────────────────────────────────────
 
   @Test
+  void runCommentsCannotFollowATransferOrWriteToAPullRequest() {
+    String path = "/api/v3/repos/acme/api/issues/7";
+    for (String wrong : List.of(issue(api(), 7).replace("/repos/acme/api", "/repos/acme/other"),
+        issue(api(), 7).replace("\"number\":7", "\"number\":7,\"pull_request\":{}"))) {
+      server.json("GET", path, 200, wrong);
+      assertThatThrownBy(() -> github.commentCurrent(link(Map.of()), "acme/api#7", "update"))
+          .isInstanceOfSatisfying(TrackerException.class, e -> assertThat(e.kind()).isEqualTo(Kind.NOT_FOUND));
+    }
+    assertThat(server.to("POST", path + "/comments")).isEmpty();
+  }
+
+  @Test
+  void aRunSearchNamesOnlyItsRepositoryAndBindsTheCursorToIt() {
+    server.on("GET", "/api/v3/search/issues", r -> new MockResponse.Builder().code(200)
+        .addHeader("Link", "<" + api() + "/search/issues?page=2>; rel=\"next\"")
+        .body("{\"items\":[" + issue(api(), 1) + "]}").build());
+    String search = "checkout\" repo:acme/other";
+    IssuePage page = github.searchScope(link(Map.of()), "acme/api", search, null);
+
+    assertThat(page.items()).extracting(Issue::key).containsExactly("acme/api#1");
+    assertThat(server.requests().getFirst().getUrl().queryParameter("q"))
+        .isEqualTo("repo:acme/api is:issue \"checkout  repo:acme/other\"");
+    assertThatThrownBy(() -> github.searchScope(link(Map.of()), "acme/other", search, page.next()))
+        .isInstanceOf(TrackerException.class);
+    assertThatThrownBy(() -> github.searchScope(link(Map.of()), "acme/api", "different", page.next()))
+        .isInstanceOf(TrackerException.class);
+    assertThatThrownBy(() -> github.searchScope(link(Map.of()), "acme/..", "", null))
+        .isInstanceOf(TrackerException.class);
+    assertThat(server.requests()).hasSize(1);
+  }
+
+  @Test
   void aTokenTheIssuesListRefusesFallsBackToTheSearch() {
     server.json("GET", "/api/v3/issues", 403, "{\"message\":\"Resource not accessible by personal access token\"}");
     server.on("GET", "/api/v3/search/issues", r -> TrackerServer.json(200,

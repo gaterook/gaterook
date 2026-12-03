@@ -252,6 +252,17 @@ class PermissionBrokerTest {
   }
 
   @Test
+  void anInterruptionDuringRegistrationLeavesNoStalePermissionToApprove() {
+    PermissionBroker broker = new PermissionBroker(Mode.ASK, paths);
+    long generation = broker.waitGeneration();
+    broker.endAll("The person interrupted the turn.");
+    var answer = broker.await("comment-1", ask(ToolKind.MCP), generation,
+        () -> { throw new AssertionError("A withdrawn request was announced."); });
+    assertThat(answer.decision().allowed()).isFalse();
+    assertThat(broker.anyWaiting()).isFalse();
+  }
+
+  @Test
   void bypassAllowsEverythingButNeverPicksAnAlwaysOption() {
     for (ToolKind kind : ToolKind.values()) {
       assertThat(auto(Mode.BYPASS, ask(kind, outside.resolve("x").toString()))).as(kind.name())

@@ -47,7 +47,8 @@ class PublicIngressFilterTest {
     assertThat(PublicIngressFilter.allowed(SMOKE, "GW-SMOKE-7F3K.trycloudflare.com", "/mcp/smoke")).isTrue();
     for (String path : List.of("/mcp/other", "/mcp/smoke/", "/mcp/smoke;jsessionid=1", "/mcp/%73moke", "/mcp//smoke",
         "/mcp/../mcp/smoke", "/MCP/smoke", "/oauth/userinfo", "/api/health", "/internal/files/grant", "/error", "/",
-        "/actuator/health", "/approvals/ap_000000000000", "/.well-known/oauth-protected-resource/mcp/other")) {
+        "/actuator/health", "/approvals/ap_000000000000", "/.well-known/oauth-protected-resource/mcp/other",
+        "/mcp/run/tickets")) {
       assertThat(PublicIngressFilter.allowed(SMOKE, host, path)).as(path).isFalse();
     }
     assertThat(PublicIngressFilter.allowed(SMOKE, "127.0.0.1:" + PUBLIC, "/mcp/smoke")).as("not the tunnel").isFalse();

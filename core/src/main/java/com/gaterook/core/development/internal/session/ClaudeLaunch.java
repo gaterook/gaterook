@@ -1,5 +1,6 @@
 package com.gaterook.core.development.internal.session;
 
+import com.gaterook.core.development.internal.session.AgentSession.Endpoint;
 import com.gaterook.core.development.internal.session.AgentSession.Mode;
 import com.gaterook.core.development.internal.session.AgentSession.Spec;
 import com.gaterook.core.platform.GatewayPaths;
@@ -84,7 +85,8 @@ final class ClaudeLaunch {
    *       decides; a change to what configures git or an agent ({@link AgentSession#PROTECTED}) asks by its own rule
    *       too, which {@code acceptEdits} can't pass;</li>
    *   <li>in Edit in its worktree the run's endpoints' tools go ahead: the endpoint's policy and Approvals decide
-   *       them; in Plan only and Ask me they come to GateRook like every other tool;</li>
+   *       them; in Plan only and Ask me they come to GateRook like every other tool. The dedicated ticket tools
+   *       apply the run's permissions at their own server;</li>
    *   <li>no tool reads or changes the runs' private folders, where each run's endpoint tokens are;</li>
    *   <li>Edit in its worktree with a sandbox here: commands run in Claude's sandbox without asking, never outside
    *       it, and the sandbox writes nothing protected and reads no run's folder. Every other mode turns the sandbox
@@ -108,8 +110,12 @@ final class ClaudeLaunch {
       ask.add("Edit(" + rule + ")").add("Edit(" + rule + "/**)");
     }
     ArrayNode allow = permissions.putArray("allow");
-    if (mode == Mode.EDIT) {
-      spec.endpoints().forEach(e -> allow.add("mcp__" + e.name()));
+    for (Endpoint e : spec.endpoints()) {
+      if (Endpoint.TICKET_SERVER.equals(e.name())) {
+        Endpoint.TICKET_TOOLS.forEach(name -> allow.add("mcp__" + e.name() + "__" + name));
+      } else if (mode == Mode.EDIT) {
+        allow.add("mcp__" + e.name());
+      }
     }
     permissions.putArray("deny").add("Read(" + runs + "/**)").add("Edit(" + runs + "/**)");
     ObjectNode box = root.putObject("sandbox");

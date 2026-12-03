@@ -32,9 +32,12 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 import java.util.stream.Stream;
 import mockwebserver3.MockResponse;
@@ -165,9 +168,11 @@ class RunsApiIT {
 
   private static JsonNode start(String message, String mode, String extra) {
     JsonNode p = preview();
-    return api.expect(201, HttpMethod.POST, "/api/development/runs", "{\"previewId\":\"" + p.get("previewId")
+    JsonNode started = api.expect(201, HttpMethod.POST, "/api/development/runs", "{\"previewId\":\"" + p.get("previewId")
         .asString() + "\",\"message\":" + JSON.writeValueAsString(message) + ",\"mode\":\"" + mode + "\"" + extra
         + "}");
+    assertThat(started.at("/run/branch").asString()).isEqualTo(p.get("branch").asString());
+    return started;
   }
 
   private static JsonNode run(String id) {
@@ -342,7 +347,8 @@ class RunsApiIT {
     assertThat(p.get("folderDisplay").asString()).isEqualTo("~/code/shop");
     assertThat(p.get("folderSource").asString()).isEqualTo("scope");
     assertThat(p.get("baseBranch").asString()).isEqualTo("main");
-    assertThat(p.get("branch").asString()).isEqualTo("gaterook/pay-311");
+    String branch = p.get("branch").asString();
+    assertThat(branch).matches("gaterook/pay-311-[a-z0-9]{4}");
     assertThat(p.get("agent").asString()).isEqualTo("claude-code");
     assertThat(p.get("accountId").asString()).startsWith("aa_");
     assertThat(p.get("mode").asString()).isEqualTo("edit");
@@ -353,7 +359,7 @@ class RunsApiIT {
     assertThat(p.get("message").asString()).startsWith("You are working on Jira issue PAY-311: Refunds round the "
         + "wrong way.\nRefunds of 0.005 round down. The sandbox key is ").contains("\nAcceptance criteria:\nHalf a "
         + "cent rounds up.\nComments, the 1 newest:\n- Grace, 2026-11-30: Try the key ").endsWith("\nWork in the "
-        + "repository shop on the branch gaterook/pay-311. Run the tests before you finish, then summarize what you "
+        + "repository shop on the branch " + branch + ". Run the tests before you finish, then summarize what you "
         + "changed and why.").doesNotContain(LEAKED, LEAKED_IN_COMMENT, "Linked issues", "PAY-300");
     assertThat(p.get("masked").asInt()).isPositive();
     assertThat(p.toString()).doesNotContain(LEAKED, LEAKED_IN_COMMENT, JIRA_TOKEN);
@@ -545,7 +551,8 @@ class RunsApiIT {
       assertThat(worktree.getParent()).isEqualTo(repo.resolve(".worktrees"));
       assertThat(r.get("folderDisplay").asString()).isEqualTo("~/code/shop");
       assertThat(r.get("worktreeDisplay").asString()).isEqualTo("~/code/shop/.worktrees/" + worktree.getFileName());
-      assertThat(r.get("branch").asString()).startsWith("gaterook/pay-311");
+      assertThat(r.get("branch").asString()).isEqualTo("gaterook/" + worktree.getFileName())
+          .matches("gaterook/pay-311-[a-z0-9]{4}");
       assertThat(r.get("baseSha").asString()).isEqualTo(TestRepos.head(repo));
 
       awaitRun(id, x -> "idle".equals(x.get("state").asString()), "the run to finish its turn");
@@ -823,6 +830,80 @@ class RunsApiIT {
     assertThat(core.jdbc().queryForList("select payload from development_run_item where run_id = ?", String.class,
         id)).noneMatch(p -> p.contains(token));
     assertThat(Files.readString(runDir(id).resolve("launches.jsonl"))).doesNotContain(token);
+  }
+
+  @Test
+  void aRunReadsProjectTicketsWithoutAnEndpointAndCommentsAccordingToItsCurrentMode() throws Exception {
+    String item = "{\"id\":\"10642\",\"key\":\"PAY-642\",\"fields\":{\"summary\":\"Related refund\","
+        + "\"description\":\"" + LEAKED + "\",\"project\":{\"key\":\"PAY\",\"name\":\"Payments\"}}}";
+    jira.json("GET", "/rest/api/2/issue/PAY-642", 200, item);
+    jira.json("POST", "/rest/api/2/issue/10642/comment", 201, "{\"id\":\"1\"}");
+    String query = "project = \"PAY\" AND text ~ \"related refund\" ORDER BY updated DESC";
+    jira.on("GET", "/rest/api/2/search", r -> query.equals(r.getUrl().queryParameter("jql"))
+        ? TrackerServer.json(200, "{\"issues\":[" + item + ",{\"key\":\"OTHER-12\",\"fields\":{\"project\":"
+            + "{\"key\":\"OTHER\"},\"summary\":\"Outside the project\"}}],\"total\":2}")
+        : TrackerServer.json(404, "{}"));
+    String id = start("say ready", "plan", ",\"endpoints\":[]").get("run").get("id").asString();
+    String runPath = "/api/development/runs/" + id;
+    awaitRun(id, RunsApiIT::idle, "the first turn to end");
+    String url = mcpUrl(id, "gaterook_tickets");
+    String token = token(id, "gaterook_tickets");
+    assertThat(initialize(url, token)).isEqualTo(200);
+    assertThat(initialize(url.replace("/run/tickets", "/default"), token)).isEqualTo(401);
+    JsonNode listed = ticketCall(url, token, "list_tickets", Map.of("query", "related refund"));
+    assertThat(listed.at("/structuredContent/items").valueStream().map(i -> i.path("key").asString()))
+        .containsExactly("PAY-642");
+    assertThat(listed.toString()).doesNotContain("OTHER-12", "Outside the project");
+    assertThat(items(id, "permission")).isEmpty();
+    assertThat(ticketCall(url, token, "get_ticket", Map.of("key", "PAY-642")).at("/structuredContent/title")
+        .asString()).isEqualTo("Related refund");
+    assertThat(ticketCall(url, token, "get_ticket", Map.of("key", "PAY-642")).toString()).doesNotContain(LEAKED);
+    assertThat(ticketCall(url, token, "get_ticket", Map.of("key", "OTHER-642")).path("isError").asBoolean()).isTrue();
+    Map<String, String> note = Map.of("key", "PAY-642", "body", "Checked " + LEAKED_IN_COMMENT);
+    assertThat(ticketCall(url, token, "add_comment", note).path("isError").asBoolean()).isTrue();
+    assertThat(jira.to("POST", "/rest/api/2/issue/10642/comment")).isEmpty();
+
+    api.expect(200, HttpMethod.PATCH, runPath, "{\"mode\":\"ask\"}");
+    var pending = CompletableFuture.supplyAsync(() -> ticketCall(url, token, "add_comment", note));
+    awaitRun(id, r -> "permission".equals(r.path("waiting").asString()), "a comment decision");
+    JsonNode ask = awaitItem(id, "permission", i -> "waiting".equals(i.at("/payload/state").asString()));
+    assertThat(ask.at("/payload/command").asString()).contains("‹masked›").doesNotContain(LEAKED_IN_COMMENT);
+    api.expect(200, HttpMethod.POST, runPath + "/permissions/" + ask.get("itemId").asString(),
+        "{\"optionId\":\"deny\"}");
+    assertThat(pending.get(10, TimeUnit.SECONDS).path("isError").asBoolean()).isTrue();
+    assertThat(jira.to("POST", "/rest/api/2/issue/10642/comment")).isEmpty();
+
+    var stale = CompletableFuture.supplyAsync(() -> ticketCall(url, token, "add_comment", note));
+    awaitRun(id, r -> "permission".equals(r.path("waiting").asString()), "the second comment decision");
+    JsonNode second = awaitItem(id, "permission", i -> "waiting".equals(i.at("/payload/state").asString()));
+    api.expect(200, HttpMethod.PATCH, runPath, "{\"mode\":\"plan\"}");
+    api.expect(200, HttpMethod.POST, runPath + "/permissions/" + second.get("itemId").asString(),
+        "{\"optionId\":\"allow\"}");
+    assertThat(stale.get(10, TimeUnit.SECONDS).path("isError").asBoolean()).isTrue();
+    assertThat(jira.to("POST", "/rest/api/2/issue/10642/comment")).isEmpty();
+
+    api.expect(200, HttpMethod.PATCH, runPath, "{\"mode\":\"edit\"}");
+    assertThat(ticketCall(url, token, "add_comment", note).at("/structuredContent/added").asBoolean()).isTrue();
+    assertThat(jira.to("POST", "/rest/api/2/issue/10642/comment")).singleElement().satisfies(q ->
+        assertThat(q.getBody().utf8()).contains("Checked ‹masked›").doesNotContain(LEAKED_IN_COMMENT));
+    assertThat(api.ok(runPath + "/approvals")).isEmpty();
+
+    api.expect(200, HttpMethod.POST, runPath + "/stop", null);
+    assertThat(initialize(url, token)).isEqualTo(401);
+    api.expect(200, HttpMethod.POST, runPath + "/resume", null);
+    awaitRun(id, RunsApiIT::idle, "the resumed run to wait");
+    assertThat(initialize(url, token)).isEqualTo(401);
+    assertThat(initialize(url, token(id, "gaterook_tickets"))).isEqualTo(200);
+  }
+
+  private static JsonNode ticketCall(String url, String token, String name, Map<String, String> arguments) {
+    HttpRequest request = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(30))
+        .header("Content-Type", "application/json").header("Authorization", "Bearer " + token)
+        .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(Map.of("jsonrpc", "2.0", "id", 1,
+            "method", "tools/call", "params", Map.of("name", name, "arguments", arguments))))).build();
+    HttpResponse<String> reply = HTTP.sendAsync(request, HttpResponse.BodyHandlers.ofString()).join();
+    assertThat(reply.statusCode()).isEqualTo(200);
+    return JSON.readTree(reply.body()).required("result");
   }
 
   // ── Protected places and attachments ────────────────────────────────────────────────────────────────────────

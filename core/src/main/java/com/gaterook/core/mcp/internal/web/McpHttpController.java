@@ -22,7 +22,6 @@ import jakarta.servlet.ServletOutputStream;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
-import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
@@ -48,7 +47,6 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.bind.annotation.RestController;
-import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -66,7 +64,6 @@ import tools.jackson.databind.node.ObjectNode;
 @RestController
 class McpHttpController {
 
-  static final int MAX_BODY = 1 << 20;
   /** Notifications of one call waiting for the client; more are dropped (progress says the same again later). */
   static final int STREAMED = 256;
   /** Calls that may stream run here, while the request's thread writes what they say. */
@@ -115,48 +112,18 @@ class McpHttpController {
     if (caller.isEmpty()) {
       return unauthorized(ingress, slug, http);
     }
-    String type = http.getContentType();
-    if (type == null || !isJson(type)) {
-      return ResponseEntity.status(HttpStatus.UNSUPPORTED_MEDIA_TYPE).build();
+    McpPostBody body = McpPostBody.read(http, caller.get().principalId(), budget, json);
+    if (body.rejection() != null) {
+      return body.rejection();
     }
-    long declared = http.getContentLengthLong();
-    if (declared > MAX_BODY) {
-      return ResponseEntity.status(HttpStatus.CONTENT_TOO_LARGE).build();
-    }
-    if (declared > 0 && !budget.charge(caller.get().principalId(), declared)) {
-      return overBudget();
-    }
-    byte[] body;
-    try (InputStream in = http.getInputStream()) {
-      body = in.readNBytes(MAX_BODY + 1);
-    }
-    if (body.length > MAX_BODY) {
-      return ResponseEntity.status(HttpStatus.CONTENT_TOO_LARGE).build();
-    }
-    // A chunked body declares no length: counted once it is read, and what the declaration undercounted too.
-    if (body.length > Math.max(0, declared) && !budget.charge(caller.get().principalId(),
-        body.length - Math.max(0, declared))) {
-      return overBudget();
-    }
-    JsonNode root;
-    try {
-      root = json.readTree(body);
-    } catch (JacksonException e) {
-      return write(400, McpGateway.error(JsonRpc.PARSE_ERROR, "Parse error"));
-    }
-    if (root == null || root.isArray()) {
-      return write(400, McpGateway.error(JsonRpc.INVALID_REQUEST, "Batch requests are not supported"));
-    }
-    if (!root.isObject()) {
-      return write(400, McpGateway.error(JsonRpc.INVALID_REQUEST, "A request is one JSON object"));
-    }
+    ObjectNode root = body.request();
     if ("subscriptions/listen".equals(root.path("method").asString(null))) {
-      return listen(slug, caller.get(), (ObjectNode) root, ingress, http, servletResponse);
+      return listen(slug, caller.get(), root, ingress, http, servletResponse);
     }
     if ("tools/call".equals(root.path("method").asString(null)) && acceptsEvents(http.getHeader(HttpHeaders.ACCEPT))) {
-      return streaming(slug, caller.get(), (ObjectNode) root, http, servletResponse);
+      return streaming(slug, caller.get(), root, http, servletResponse);
     }
-    McpGateway.Response response = gateway.handle(slug, caller.get(), (ObjectNode) root, http::getHeader);
+    McpGateway.Response response = gateway.handle(slug, caller.get(), root, http::getHeader);
     if (response.body() == null) {
       return ResponseEntity.status(response.status()).build();
     }
@@ -523,11 +490,6 @@ class McpHttpController {
     return methodNotAllowed();
   }
 
-  private ResponseEntity<byte[]> overBudget() {
-    return write(429, McpGateway.error(JsonRpc.OVER_BUDGET, String.format(java.util.Locale.ROOT, "This token or "
-        + "grant has sent %,d MiB of requests this hour, its budget. Try again later.", budget.bytesPerHour() >> 20)));
-  }
-
   private static ResponseEntity<byte[]> methodNotAllowed() {
     return ResponseEntity.status(HttpStatus.METHOD_NOT_ALLOWED).header(HttpHeaders.ALLOW, "GET, POST").build();
   }
@@ -560,8 +522,7 @@ class McpHttpController {
   }
 
   private ResponseEntity<byte[]> write(int status, ObjectNode body) {
-    return ResponseEntity.status(status).contentType(MediaType.APPLICATION_JSON)
-        .header(HttpHeaders.CACHE_CONTROL, "no-store").body(json.writeValueAsBytes(body));
+    return McpPostBody.write(json, status, body);
   }
 
   /**
@@ -591,7 +552,7 @@ class McpHttpController {
     return token.isEmpty() ? Optional.empty() : Optional.of(token);
   }
 
-  private static boolean isJson(String contentType) {
+  static boolean isJson(String contentType) {
     String t = contentType.toLowerCase(Locale.ROOT).strip();
     return t.equals("application/json") || t.startsWith("application/json;");
   }

@@ -186,6 +186,15 @@ public class GitHubTracker implements IssueTracker {
   }
 
   @Override
+  public IssuePage searchScope(Link link, String scope, String text, String cursor) {
+    String repo = slug(scope).group();
+    // The project comes from the run. Keep free text inside one phrase so it cannot introduce another qualifier.
+    String phrase = typed(text).replace('"', ' ').replace('\\', ' ').strip();
+    String query = "repo:" + repo + " is:issue" + (phrase.isEmpty() ? "" : " \"" + phrase + "\"");
+    return searchPage(link, "project:" + query, query, cursor);
+  }
+
+  @Override
   public IssuePage unassigned(Link link, String text, String cursor) {
     String typed = typed(text);
     return searchPage(link, "unassigned:" + typed, typed.isEmpty() ? "is:issue is:open no:assignee involves:@me"

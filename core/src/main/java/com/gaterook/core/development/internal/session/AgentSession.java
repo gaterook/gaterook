@@ -64,7 +64,7 @@ public interface AgentSession extends AutoCloseable {
    * @param accountEnv the variables that point the program at the chosen account ({@code CLAUDE_CONFIG_DIR} …), as
    *                   {@code AgentCatalog.launch} makes them
    * @param settings   mode, model and effort of the first turn
-   * @param endpoints  the GateRook endpoints the agent may use, each with the run's token for it; nothing else
+   * @param endpoints  the run's ticket tools and the GateRook endpoints the person chose, each with its own token
    * @param readOnly   folders the person attached: the agent may read them, never write
    * @param resumeId   the agent's own conversation id to resume, or {@code null} for a new conversation
    */
@@ -118,6 +118,14 @@ public interface AgentSession extends AutoCloseable {
 
   /** A GateRook endpoint over MCP with the run's bearer token for it; the token never shows in {@link #toString}. */
   record Endpoint(String name, String url, String token) {
+
+    /** The underscore keeps this MCP server distinct from every user-configurable endpoint slug. */
+    public static final String TICKET_SERVER = "gaterook_tickets";
+    static final List<String> TICKET_TOOLS = List.of("list_tickets", "get_ticket", "add_comment");
+
+    public static Endpoint tickets(String url, String token) {
+      return new Endpoint(TICKET_SERVER, url, token);
+    }
 
     @Override
     public String toString() {
