@@ -71,7 +71,8 @@ class GwQuestionPicks {
   host: { class: 'gw-timeline' },
   templateUrl: './run-timeline.html',
   // The steps of an opened row stand clear of its summary: the kit's timeline has no nested variant.
-  styles: `:host .gw-timeline { margin-block-start: var(--gw-space-3); }`,
+  styles: `:host .gw-timeline { margin-block-start: var(--gw-space-3); }
+    .gw-timeline__diagnostic { white-space: pre-wrap; overflow-wrap: anywhere; }`,
 })
 export class GwRunTimeline {
   private readonly api = inject(DevelopmentApi);

@@ -36,8 +36,11 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.ApplicationContext;
+import org.springframework.context.ApplicationListener;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.event.ContextClosedEvent;
 import org.springframework.core.env.Environment;
 import org.springframework.transaction.PlatformTransactionManager;
 
@@ -94,6 +97,14 @@ class RunsConfiguration {
         ? environment.getProperty("gateway.development.test-program.gh") : null;
     return new PullRequestHost(program != null && !program.isBlank() ? new GitRunner(Path.of(program),
         System::getenv) : GitRunner.forProgram("gh").orElse(null));
+  }
+
+  /** The process group can receive an interrupt before Spring starts destroying beans. */
+  @Bean
+  ApplicationListener<ContextClosedEvent> runShutdownListener(RunService runs, ApplicationContext context) {
+    return event -> {
+      if (event.getApplicationContext() == context) runs.coreStopping();
+    };
   }
 
   @Bean(initMethod = "recover", destroyMethod = "shutdown")

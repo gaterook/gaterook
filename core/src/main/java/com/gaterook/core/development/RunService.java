@@ -345,6 +345,7 @@ public class RunService {
   private final Path userHome;
   private final DevelopmentRunItemRepository items;
   private final Map<String, Pending> previews = new ConcurrentHashMap<>();
+  private volatile boolean coreStopping;
   private final Map<String, ActiveRun> active = new ConcurrentHashMap<>();
   /** The account of each active run and of each start in progress; guarded by itself, with the two maps below. */
   private final Map<String, String> slots = new HashMap<>();
@@ -427,13 +428,17 @@ public class RunService {
     }
   }
 
+  /** Called as soon as this core's application context starts closing. */
+  public void coreStopping() {
+    coreStopping = true;
+  }
+
   /** At the core's end: active runs are interrupted, their programs stopped and their tokens revoked. */
   public void shutdown() {
+    coreStopping();
     flusher.shutdownNow();
     for (ActiveRun run : List.copyOf(active.values())) {
-      run.notice(RunItem.Notice.Level.WARNING, "GateRook stopped while this run was active. Its worktree and "
-          + "conversation are kept.");
-      run.end(ActiveRun.INTERRUPTED);
+      run.interruptForShutdown();
       AgentSession s = run.session();
       if (s != null) {
         s.close();
@@ -2118,6 +2123,11 @@ public class RunService {
 
   ActiveRun.Host host() {
     return new ActiveRun.Host() {
+      @Override
+      public boolean coreStopping() {
+        return coreStopping;
+      }
+
       @Override
       public void changed(ActiveRun run) {
         RunService.this.changed(run);
