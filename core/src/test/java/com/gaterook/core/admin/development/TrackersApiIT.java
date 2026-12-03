@@ -443,6 +443,54 @@ class TrackersApiIT {
   // ── Issues ──────────────────────────────────────────────────────────────────────────────────────────────────
 
   @Test
+  void issueListsExposeOnlyLocalPicturesAndCachedBytesRequireTheOriginalLiveConnection() {
+    String jr = connectJira("jira-avatar").path("id").asString();
+    String gh = connectGitHub("github-avatar").path("id").asString();
+    String jiraSource = jira.address() + "/secure/useravatar?avatarId=10";
+    String githubSource = github.address() + "/avatars/u/20?v=4";
+    jira.json("GET", "/rest/api/2/search", 200, JSON.writeValueAsString(Map.of("issues", List.of(Map.of(
+        "key", "PAY-1", "fields", Map.of("summary", "Example", "assignee", Map.of("displayName", "Ada Lovelace",
+            "avatarUrls", Map.of("48x48", jiraSource))))), "total", 1)));
+    github.json("GET", "/api/v3/issues", 200, JSON.writeValueAsString(List.of(Map.of("number", 2, "title", "Example",
+        "repository_url", github.address() + "/api/v3/repos/acme/api", "assignee",
+        Map.of("login", "octocat", "avatar_url", githubSource)))));
+    jira.on("GET", "/secure/useravatar", r -> new MockResponse.Builder().code(200)
+        .addHeader("Content-Type", "image/png").body(new okio.Buffer().write(PNG)).build());
+    github.on("GET", "/avatars/u/20", r -> new MockResponse.Builder().code(200)
+        .addHeader("Content-Type", "image/png").body(new okio.Buffer().write(PNG)).build());
+
+    JsonNode jiraIssue = api.ok("/api/development/issues?connection=" + jr).at("/items/0");
+    JsonNode githubIssue = api.ok("/api/development/issues?connection=" + gh).at("/items/0");
+    assertThat(jiraIssue.get("assignee").asString()).isEqualTo("Ada Lovelace");
+    assertThat(githubIssue.get("assignee").asString()).isEqualTo("octocat");
+    assertThat(jiraIssue.toString()).doesNotContain(jiraSource);
+    assertThat(githubIssue.toString()).doesNotContain(githubSource);
+    String jiraPath = jiraIssue.get("assigneeAvatar").asString();
+    String githubPath = githubIssue.get("assigneeAvatar").asString();
+    assertThat(jiraPath).matches("/api/development/connections/" + jr + "/avatars/[a-f0-9]{64}");
+    assertThat(githubPath).matches("/api/development/connections/" + gh + "/avatars/[a-f0-9]{64}");
+    assertThat(jira.to("GET", "/secure/useravatar")).isEmpty();
+    assertThat(api.sendUnsigned(HttpMethod.GET, jiraPath, null).status()).isEqualTo(401);
+    assertThat(api.get(jiraPath.replace(jr, gh)).status()).isEqualTo(404);
+    assertThat(api.get(jiraPath).contentType()).isEqualTo("image/png");
+    assertThat(api.get(jiraPath).status()).isEqualTo(200);
+    assertThat(api.get(githubPath).contentType()).isEqualTo("image/png");
+    assertThat(jira.to("GET", "/secure/useravatar")).singleElement().satisfies(r -> {
+      assertThat(r.getHeaders().get("Authorization")).isNull();
+      assertThat(r.getHeaders().get("Cookie")).isNull();
+    });
+    assertThat(github.to("GET", "/avatars/u/20")).singleElement().satisfies(r -> {
+      assertThat(r.getUrl().queryParameter("s")).isEqualTo("48");
+      assertThat(r.getHeaders().get("Authorization")).isNull();
+    });
+
+    core.jdbc().update("update tracker_connection set name = ? where id = ?", "changed-outside", jr);
+    assertThat(api.get(jiraPath).status()).isEqualTo(409);
+    api.delete("/api/development/connections/" + gh, Map.of("reason", "Disconnect"));
+    assertThat(api.get(githubPath).status()).isEqualTo(404);
+  }
+
+  @Test
   void anEmptyConnectionMergesEveryConnectionNewestFirstAndNamesTheOneThatFailed() {
     connectJira("work-jira");
     connectGitHub("gh");

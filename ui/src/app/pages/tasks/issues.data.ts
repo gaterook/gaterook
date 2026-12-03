@@ -55,30 +55,24 @@ interface SprintGroup<T> {
 }
 
 /** An open issue carried out of a closed sprint belongs in the backlog until it joins another sprint. */
-export function groupIssues<T extends { issue: Issue }>(
-  rows: readonly T[], github: ReadonlySet<string>,
-): SprintGroup<T>[] {
+export function groupIssues<T extends { issue: Issue }>(rows: readonly T[]): SprintGroup<T>[] {
   const groups = new Map<string, SprintGroup<T>>();
   for (const row of rows) {
     const issue = row.issue;
     const sprint = (issue.sprints ?? [])
       .filter((s) => s.state !== 'closed' || issue.statusCategory === 'done')
       .sort(compareSprints)[0] ?? null;
-    const githubIssue = github.has(issue.connectionId);
-    const id = sprint ? JSON.stringify([issue.connectionId, sprint.id]) : githubIssue ? 'github' : 'backlog';
+    const id = sprint ? JSON.stringify([issue.connectionId, sprint.id]) : 'backlog';
     let group = groups.get(id);
     if (!group) {
-      group = { id, sprint, label: sprint?.name ?? (githubIssue ? 'GitHub issues' : 'Backlog'), rows: [] };
+      group = { id, sprint, label: sprint?.name ?? 'Backlog', rows: [] };
       groups.set(id, group);
     }
     group.rows.push(row);
   }
-  if (![...groups.values()].some((g) => g.sprint)) {
-    return [{ id: 'issues', sprint: null, label: '', rows: [...rows] }];
-  }
   return [...groups.values()].sort((a, b) => {
     if (a.sprint && b.sprint) return compareSprints(a.sprint, b.sprint);
     if (a.sprint || b.sprint) return a.sprint ? -1 : 1;
-    return a.label.localeCompare(b.label);
+    return 0;
   });
 }

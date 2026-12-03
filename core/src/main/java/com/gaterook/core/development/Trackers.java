@@ -72,6 +72,13 @@ public class Trackers {
   /** A new issue: what the tracker made, how many values the masker replaced and what the tracker didn't do. */
   public record Created(IssueRef ref, String url, int masked, List<String> warnings) {}
 
+  /** A small raster image read for an assignee through the issue's tracker connection. */
+  public record Avatar(String mimeType, byte[] data) {}
+
+  public Avatar avatar(String connectionId, String id) {
+    return connections.avatar(connectionId, id);
+  }
+
   /** Pictures: at most this many, each this large when decoded, in all. */
   public static final int MAX_IMAGES = 5;
   public static final int MAX_IMAGE_BYTES = 5 * 1024 * 1024;
@@ -652,7 +659,8 @@ public class Trackers {
     };
   }
 
-  private static boolean matches(String mime, byte[] d) {
+  /** Whether the bytes have the signature of the supported raster format. */
+  public static boolean matches(String mime, byte[] d) {
     return switch (mime) {
       case "image/png" -> d.length > 8 && (d[0] & 0xff) == 0x89 && d[1] == 'P' && d[2] == 'N' && d[3] == 'G';
       case "image/jpeg" -> d.length > 3 && (d[0] & 0xff) == 0xff && (d[1] & 0xff) == 0xd8 && (d[2] & 0xff) == 0xff;

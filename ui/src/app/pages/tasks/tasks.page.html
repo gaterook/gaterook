@@ -155,116 +155,133 @@
     }
 
     @if (rows().length) {
-      <div class="gw-table-wrap" role="region" aria-labelledby="tk-issues-cap" tabindex="0" id="tk-table">
-        <table class="gw-table">
-          <caption class="gw-sr-only" id="tk-issues-cap">{{ scope() === 'mine' ? mineLabel() : scope() === 'all' ? 'All issues' : 'Unassigned issues' }}</caption>
-          <thead>
-            <tr>
-              <th scope="col">Issue</th>
-              <th scope="col">Status</th>
-              <th scope="col" class="gw-table__cell--optional">Priority</th>
-              <th scope="col">Agent</th>
-              <th scope="col">Created</th>
-              <th scope="col" class="gw-table__cell--actions"><span class="gw-sr-only">Actions</span></th>
-            </tr>
-          </thead>
-          @for (group of groups(); track group.id; let groupIndex = $index) {
-            <tbody>
-              @if (group.label) {
-                <tr>
-                  <th scope="rowgroup" colspan="6">
-                    <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" [attr.aria-expanded]="!collapsed().has(group.id)" (click)="toggleGroup(group.id)">
-                      <svg [lucideIcon]="collapsed().has(group.id) ? 'chevron-right' : 'chevron-down'" class="gw-icon gw-icon--sm"></svg>
-                      {{ group.label }}
-                      @if (group.sprint; as sprint) {
-                        <span [class]="sprint.state === 'active' ? 'gw-badge gw-badge--info' : 'gw-badge gw-badge--neutral'">{{ sprint.state === 'active' ? 'Active sprint' : sprint.state === 'future' ? 'Upcoming sprint' : 'Closed sprint' }}</span>
-                        @if (multi()) {<span class="gw-text-caption">{{ group.rows[0].chip?.host }}</span>}
-                        @if (sprint.startDate) {<time [attr.datetime]="sprint.startDate">{{ time.date(sprint.startDate) }}</time>}
-                        @if (sprint.endDate) {<span>to <time [attr.datetime]="sprint.endDate">{{ time.date(sprint.endDate) }}</time></span>}
-                      }
-                      <span class="gw-counter">{{ group.rows.length }}<span class="gw-sr-only"> issues</span></span>
-                    </button>
-                  </th>
-                </tr>
-              }
-              @if (!collapsed().has(group.id)) {
-                @for (r of group.rows; track r.id) {
-                  <tr>
-                    <th scope="row">
-                      <div>@if (r.run || r.start) {<a class="gw-link gw-mono" routerLink="/tasks/task" [queryParams]="r.link">{{ r.issue.key }}</a>} @else {<span class="gw-mono">{{ r.issue.key }}</span>} {{ r.issue.title }}</div>
-                      @if (r.chip || r.caption) {
-                        <div class="gw-text-caption gw-fg-muted">@if (r.chip; as chip) {<span class="gw-badge gw-badge--sm gw-badge--outline" [attr.title]="chip.host"><svg [lucideIcon]="chip.icon" class="gw-icon gw-badge__icon"></svg>{{ chip.label }}</span> }{{ r.caption }}</div>
-                      }
-                    </th>
-                    <td><span class="gw-badge" [class]="'gw-badge gw-badge--' + r.tone">{{ r.issue.status }}</span></td>
-                    <td class="gw-table__cell--optional">
-                      @if (r.issue.priority) {
-                        <span class="gw-text-small">@if (r.priority; as p) {<svg [lucideIcon]="p.icon" [class]="'gw-icon gw-icon--sm ' + p.tone"></svg> }{{ r.issue.priority }}</span>
-                      } @else {
-                        <span class="gw-text-small gw-fg-muted">None</span>
-                      }
-                    </td>
-                    <td>
-                      @if (r.run; as w) {
-                        <div class="gw-text-small"><span [gwClientMark]="w.run.agent" size="sm"></span> {{ w.agent }}@if (w.account) { · {{ w.account }}}</div>
-                        <div [class]="'gw-text-caption ' + (w.status.badge ? 'gw-fg-' + w.status.tone : 'gw-fg-muted')">@if (w.status.icon; as icon) {<svg [lucideIcon]="icon" class="gw-icon gw-icon--xs"></svg> }{{ w.status.label }}</div>
-                      } @else if (r.start; as st) {
-                        @if (st.why) {
-                          <div class="gw-text-small gw-fg-muted">Can't start yet</div>
-                          <div class="gw-text-caption gw-fg-muted" [id]="'tk-why-' + groupIndex + '-' + $index">{{ st.why }}: <a class="gw-link" routerLink="/tasks/trackers" fragment="tr-settings">choose one</a></div>
-                        } @else {
-                          <div class="gw-text-small gw-fg-muted">Not started</div>
-                          @if (st.preset; as d) {
-                            <div class="gw-text-caption gw-fg-muted">Default: {{ d.agentName }} · {{ d.accountName }}</div>
-                          }
-                        }
-                      } @else {
-                        <div class="gw-text-small gw-fg-muted">No run in GateRook</div>
-                      }
-                    </td>
-                    <td class="gw-text-small">
-                      @if (r.issue.createdAt; as created) {
-                        <time [attr.datetime]="created" [attr.title]="time.absolute(created)">{{ time.date(created, true) }}</time>
-                      } @else {<span class="gw-fg-muted" aria-label="Creation date unavailable">—</span>}
-                    </td>
-                    <td class="gw-table__cell--actions">
-                      @if (r.run) {
-                        <a class="gw-btn gw-btn--sm" routerLink="/tasks/task" [queryParams]="r.link">Open<span class="gw-sr-only"> {{ r.issue.key }}</span></a>
-                      } @else if (r.start; as st) {
-                        @if (st.why) {
-                          <button class="gw-btn gw-btn--sm" type="button" aria-disabled="true" [attr.aria-describedby]="'tk-why-' + groupIndex + '-' + $index"><svg lucideIcon="play" class="gw-icon gw-icon--sm"></svg> Start agent<span class="gw-sr-only"> on {{ r.issue.key }}</span></button>
-                        } @else if (scope() === 'mine' && st.menu.length) {
-                          <div class="gw-menu-host">
-                            <div class="gw-btn-group" role="group" [attr.aria-label]="'Start an agent on ' + r.issue.key">
-                              <a class="gw-btn gw-btn--sm" routerLink="/tasks/task" [queryParams]="r.link"><svg lucideIcon="play" class="gw-icon gw-icon--sm"></svg> Start agent<span class="gw-sr-only"> on {{ r.issue.key }}@if (st.preset; as d) { with {{ d.agentName }}, account {{ d.accountName }}}</span></a>
-                              <button class="gw-btn gw-btn--sm gw-btn--icon" type="button" [attr.aria-label]="'Start ' + r.issue.key + ' with another agent or account'" aria-haspopup="menu" [gwMenuTrigger]="startMenu"><svg lucideIcon="chevron-down" class="gw-icon gw-btn__chevron"></svg></button>
-                            </div>
-                            <div class="gw-menu gw-menu--right gw-menu--wide" gwMenu #startMenu="gwMenu" [id]="'tk-start-' + groupIndex + '-' + $index" role="menu" [attr.aria-label]="'Start ' + r.issue.key + ' with'" hidden>
-                              <p class="gw-menu__note">Start {{ r.issue.key }} with</p>
-                              @for (c of st.menu; track c.agent + ' ' + c.accountId) {
-                                @if (c.unavailable) {
-                                  <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" aria-disabled="true"><span [gwClientMark]="c.agent" size="sm"></span><span class="gw-menu__label">{{ c.agentName }} · {{ c.accountName }}<span class="gw-menu__hint">{{ c.back ? 'Usage limit, back at ' + c.back : c.note }}</span></span></button>
-                                } @else {
-                                  <a class="gw-menu__item" role="menuitem" tabindex="-1" routerLink="/tasks/task" [queryParams]="c === st.preset ? r.link : { connection: r.link.connection, key: r.link.key, agent: c.agent, account: c.accountId }"><span [gwClientMark]="c.agent" size="sm"></span><span class="gw-menu__label">{{ c.agentName }} · {{ c.accountName }}<span class="gw-menu__hint">{{ c === st.preset ? 'Default for ' + st.project : c.note }}</span></span></a>
+      <div id="tk-table" class="gw-stack gw-stack--lg">
+        @for (group of groups(); track group.id; let groupIndex = $index) {
+          @let titleId = 'tk-group-' + groupIndex;
+          @let panelId = titleId + '-issues';
+          @let labels = group.sprint && multi() ? titleId + ' ' + titleId + '-site' : titleId;
+          @let expanded = !collapsed().has(group.id);
+          <section class="gw-card gw-card--flush" [attr.aria-labelledby]="labels">
+            <h3 class="gw-card__title">
+              <button class="gw-btn gw-btn--ghost sprint-toggle" type="button" [attr.aria-expanded]="expanded"
+                [attr.aria-controls]="panelId" (click)="toggleGroup(group.id)">
+                <svg [lucideIcon]="expanded ? 'chevron-down' : 'chevron-right'" class="gw-icon gw-icon--sm"></svg>
+                <span class="gw-text-h3" [id]="titleId">{{ group.label }}</span>
+                <span class="gw-counter">{{ group.rows.length }}<span class="gw-sr-only"> issues</span></span>
+                @if (group.sprint; as sprint) {
+                  <span [class]="sprint.state === 'active' ? 'gw-badge gw-badge--info' : 'gw-badge gw-badge--neutral'">{{ sprint.state === 'active' ? 'Active sprint' : sprint.state === 'future' ? 'Upcoming sprint' : 'Closed sprint' }}</span>
+                  @if (sprint.startDate || sprint.endDate) {
+                    <span class="gw-text-caption gw-fg-muted">
+                      @if (sprint.startDate) {<time [attr.datetime]="sprint.startDate">{{ time.date(sprint.startDate) }}</time>}
+                      @if (sprint.startDate && sprint.endDate) { – }
+                      @if (sprint.endDate) {<time [attr.datetime]="sprint.endDate">{{ time.date(sprint.endDate) }}</time>}
+                    </span>
+                  }
+                  @if (multi()) {<span class="gw-text-caption gw-fg-muted sprint-site" [id]="titleId + '-site'">{{ group.rows[0].chip?.host }}</span>}
+                }
+              </button>
+            </h3>
+            <div class="gw-card__body" [id]="panelId" [hidden]="!expanded">
+              @if (expanded) {
+                <div class="gw-table-wrap" role="region" [attr.aria-labelledby]="labels" tabindex="0">
+                  <table class="gw-table sprint-issues" [attr.aria-labelledby]="labels">
+                    <thead>
+                      <tr>
+                        <th scope="col">Issue</th>
+                        <th scope="col" class="col-status">Status</th>
+                        <th scope="col" class="gw-table__cell--optional">Priority</th>
+                        <th scope="col" class="col-agent">Agent</th>
+                        <th scope="col" class="col-created">Created</th>
+                        <th scope="col" class="col-assignee">Assignee</th>
+                        <th scope="col" class="gw-table__cell--actions"><span class="gw-sr-only">Actions</span></th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      @for (r of group.rows; track r.id) {
+                        <tr>
+                          <th class="gw-table__cell--wrap" scope="row">
+                            <div>@if (r.run || r.start) {<a class="gw-link gw-mono" routerLink="/tasks/task" [queryParams]="r.link">{{ r.issue.key }}</a>} @else {<span class="gw-mono">{{ r.issue.key }}</span>} {{ r.issue.title }}</div>
+                            @if (r.chip || r.caption) {
+                              <div class="gw-text-caption gw-fg-muted">@if (r.chip; as chip) {<span class="gw-badge gw-badge--sm gw-badge--outline" [attr.title]="chip.host"><svg [lucideIcon]="chip.icon" class="gw-icon gw-badge__icon"></svg>{{ chip.label }}</span> }{{ r.caption }}</div>
+                            }
+                          </th>
+                          <td><span class="gw-badge" [class]="'gw-badge gw-badge--' + r.tone">{{ r.issue.status }}</span></td>
+                          <td class="gw-table__cell--optional">
+                            @let priorityId = 'tk-priority-' + groupIndex + '-' + $index;
+                            <span class="gw-tooltip">
+                              <span role="img" tabindex="0" [attr.aria-labelledby]="priorityId">
+                                <svg [lucideIcon]="r.priority.icon" [class]="'gw-icon gw-icon--sm ' + r.priority.tone" aria-hidden="true"></svg>
+                              </span>
+                              <span class="gw-tooltip__bubble" role="tooltip" [id]="priorityId">{{ r.issue.priority || 'No priority' }}</span>
+                            </span>
+                          </td>
+                          <td>
+                            @if (r.run; as w) {
+                              <div class="gw-text-small"><span [gwClientMark]="w.run.agent" size="sm"></span> {{ w.agent }}@if (w.account) { · {{ w.account }}}</div>
+                              <div [class]="'gw-text-caption ' + (w.status.badge ? 'gw-fg-' + w.status.tone : 'gw-fg-muted')">@if (w.status.icon; as icon) {<svg [lucideIcon]="icon" class="gw-icon gw-icon--xs"></svg> }{{ w.status.label }}</div>
+                            } @else if (r.start; as st) {
+                              @if (st.why) {
+                                <div class="gw-text-small gw-fg-muted">Can't start yet</div>
+                                <div class="gw-text-caption gw-fg-muted" [id]="'tk-why-' + groupIndex + '-' + $index">{{ st.why }}: <a class="gw-link" routerLink="/tasks/trackers" fragment="tr-settings">choose one</a></div>
+                              } @else {
+                                <div class="gw-text-small gw-fg-muted">Not started</div>
+                                @if (st.preset; as d) {
+                                  <div class="gw-text-caption gw-fg-muted">Default: {{ d.agentName }} · {{ d.accountName }}</div>
                                 }
                               }
-                              <div class="gw-menu__divider" role="separator"></div>
-                              <a class="gw-menu__item" role="menuitem" tabindex="-1" routerLink="/agents"><svg lucideIcon="bot" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Agents and accounts</span></a>
-                            </div>
-                          </div>
-                        } @else {
-                          <a class="gw-btn gw-btn--sm" routerLink="/tasks/task" [queryParams]="r.link"><svg lucideIcon="play" class="gw-icon gw-icon--sm"></svg> Start agent<span class="gw-sr-only"> on {{ r.issue.key }}</span></a>
-                        }
-                      } @else {
-                        <a class="gw-btn gw-btn--ghost gw-btn--sm gw-btn--icon" [href]="r.issue.url" (click)="openIssue($event, r.issue)" [attr.aria-label]="'Open ' + r.issue.key + ' ' + r.where + ' (opens in your browser)'"><svg lucideIcon="external-link" class="gw-icon gw-icon--sm"></svg></a>
+                            } @else {
+                              <div class="gw-text-small gw-fg-muted">No run in GateRook</div>
+                            }
+                          </td>
+                          <td class="gw-text-small">
+                            @if (r.issue.createdAt; as created) {
+                              <time [attr.datetime]="created" [attr.title]="time.absolute(created)">{{ time.date(created, true) }}</time>
+                            } @else {<span class="gw-fg-muted" aria-label="Creation date unavailable">—</span>}
+                          </td>
+                          <td>
+                            <gw-issue-assignee [issue]="r.issue" [tipId]="'tk-assignee-' + groupIndex + '-' + $index" />
+                          </td>
+                          <td class="gw-table__cell--actions">
+                            @if (r.run) {
+                              <a class="gw-btn gw-btn--sm" routerLink="/tasks/task" [queryParams]="r.link">Open<span class="gw-sr-only"> {{ r.issue.key }}</span></a>
+                            } @else if (r.start; as st) {
+                              @if (st.why) {
+                                <button class="gw-btn gw-btn--sm" type="button" aria-disabled="true" [attr.aria-describedby]="'tk-why-' + groupIndex + '-' + $index"><svg lucideIcon="play" class="gw-icon gw-icon--sm"></svg> Start agent<span class="gw-sr-only"> on {{ r.issue.key }}</span></button>
+                              } @else if (scope() === 'mine' && st.menu.length) {
+                                <div class="gw-menu-host">
+                                  <div class="gw-btn-group" role="group" [attr.aria-label]="'Start an agent on ' + r.issue.key">
+                                    <a class="gw-btn gw-btn--sm" routerLink="/tasks/task" [queryParams]="r.link"><svg lucideIcon="play" class="gw-icon gw-icon--sm"></svg> Start agent<span class="gw-sr-only"> on {{ r.issue.key }}@if (st.preset; as d) { with {{ d.agentName }}, account {{ d.accountName }}}</span></a>
+                                    <button class="gw-btn gw-btn--sm gw-btn--icon" type="button" [attr.aria-label]="'Start ' + r.issue.key + ' with another agent or account'" aria-haspopup="menu" [gwMenuTrigger]="startMenu"><svg lucideIcon="chevron-down" class="gw-icon gw-btn__chevron"></svg></button>
+                                  </div>
+                                  <div class="gw-menu gw-menu--right gw-menu--wide" gwMenu #startMenu="gwMenu" [id]="'tk-start-' + groupIndex + '-' + $index" role="menu" [attr.aria-label]="'Start ' + r.issue.key + ' with'" hidden>
+                                    <p class="gw-menu__note">Start {{ r.issue.key }} with</p>
+                                    @for (c of st.menu; track c.agent + ' ' + c.accountId) {
+                                      @if (c.unavailable) {
+                                        <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" aria-disabled="true"><span [gwClientMark]="c.agent" size="sm"></span><span class="gw-menu__label">{{ c.agentName }} · {{ c.accountName }}<span class="gw-menu__hint">{{ c.back ? 'Usage limit, back at ' + c.back : c.note }}</span></span></button>
+                                      } @else {
+                                        <a class="gw-menu__item" role="menuitem" tabindex="-1" routerLink="/tasks/task" [queryParams]="c === st.preset ? r.link : { connection: r.link.connection, key: r.link.key, agent: c.agent, account: c.accountId }"><span [gwClientMark]="c.agent" size="sm"></span><span class="gw-menu__label">{{ c.agentName }} · {{ c.accountName }}<span class="gw-menu__hint">{{ c === st.preset ? 'Default for ' + st.project : c.note }}</span></span></a>
+                                      }
+                                    }
+                                    <div class="gw-menu__divider" role="separator"></div>
+                                    <a class="gw-menu__item" role="menuitem" tabindex="-1" routerLink="/agents"><svg lucideIcon="bot" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Agents and accounts</span></a>
+                                  </div>
+                                </div>
+                              } @else {
+                                <a class="gw-btn gw-btn--sm" routerLink="/tasks/task" [queryParams]="r.link"><svg lucideIcon="play" class="gw-icon gw-icon--sm"></svg> Start agent<span class="gw-sr-only"> on {{ r.issue.key }}</span></a>
+                              }
+                            } @else {
+                              <a class="gw-btn gw-btn--ghost gw-btn--sm gw-btn--icon" [href]="r.issue.url" (click)="openIssue($event, r.issue)" [attr.aria-label]="'Open ' + r.issue.key + ' ' + r.where + ' (opens in your browser)'"><svg lucideIcon="external-link" class="gw-icon gw-icon--sm"></svg></a>
+                            }
+                          </td>
+                        </tr>
                       }
-                    </td>
-                  </tr>
-                }
+                    </tbody>
+                  </table>
+                </div>
               }
-            </tbody>
-          }
-        </table>
+            </div>
+          </section>
+        }
       </div>
       @if (page()?.next) {
         <div class="gw-paginator">
