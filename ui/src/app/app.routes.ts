@@ -192,8 +192,8 @@ export const routes: Routes = [
       },
       {
         path: 'teams',
-        title: 'Teamwork',
-        data: { ...data('Teamwork'), overviewRoute: true },
+        title: 'Sharing',
+        data: { ...data('Sharing'), overviewRoute: true },
         loadComponent: () => import('./pages/teams/teams.page').then((m) => m.TeamsPage),
       },
       {
@@ -219,13 +219,13 @@ export const routes: Routes = [
       {
         path: 'agents/skills',
         title: 'Skill sets',
-        data: data('Agents'),
+        data: data('Skill sets'),
         loadComponent: () => import('./pages/agents/skill-sets.page').then((m) => m.SkillSetsPage),
       },
       {
         path: 'agents',
-        title: 'Agents',
-        data: data('Agents'),
+        title: 'AI agents',
+        data: data('AI agents'),
         loadComponent: () => import('./pages/agents/agents.page').then((m) => m.AgentsPage),
       },
       {

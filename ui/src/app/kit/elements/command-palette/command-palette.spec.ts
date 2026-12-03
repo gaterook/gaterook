@@ -88,7 +88,7 @@ describe('command palette copy', () => {
   });
 });
 
-describe('command palette: Development', () => {
+describe('command palette: Tasks', () => {
   const result: SearchResult = {
     goTo: [
       { id: 'tasks', label: 'Tasks', route: '/tasks' },
@@ -105,14 +105,14 @@ describe('command palette: Development', () => {
     endpoints: [],
   };
 
-  it('names Tasks, Agents and Ticket systems under Development and puts New ticket after Add connection', () => {
+  it('names Tasks, then AI agents and Ticket systems under Tasks, and puts New ticket after Add connection', () => {
     const options = paletteOptions(result, { pending: 0, address: '127.0.0.1:7465' }).filter(
       (o) => o.id !== 'theme',
     );
     expect(options.map((o) => [o.id, o.label, o.icon, o.hint])).toEqual([
-      ['tasks', 'Tasks', 'list-todo', 'Development'],
-      ['agents', 'Agents', 'bot', 'Development'],
-      ['trackers', 'Ticket systems', 'plug-zap', 'Development'],
+      ['tasks', 'Tasks', 'list-todo', null],
+      ['agents', 'AI agents', 'bot', 'Tasks'],
+      ['trackers', 'Ticket systems', 'plug-zap', 'Tasks'],
       ['add-connection', 'Add connection', 'plus', 'Database, SSH, logs, cluster'],
       ['new-issue', 'New ticket', 'file-plus-2', "From a user's report"],
       ['test-all', 'Test all connections', 'activity', 'Check every connection'],
@@ -163,7 +163,8 @@ describe('command palette words', () => {
     );
     const byId = Object.fromEntries(options.map((o) => [o.id, o]));
     expect(byId['clients'].label).toBe('AI apps');
-    expect(byId['clients'].hint).toBe('Access');
+    // A section of the sidebar has no hint; its own pages name it (Endpoints, Policies and Playground: AI apps).
+    expect(byId['clients'].hint).toBeNull();
     expect(byId['connect-client'].label).toBe('Connect your AI app');
     // The old word still finds the page and the action (kit data-keywords "clients mcp …").
     expect(options.filter((o) => matches(o, 'client')).map((o) => o.id)).toEqual(['clients', 'connect-client']);

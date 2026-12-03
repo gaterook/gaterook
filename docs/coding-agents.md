@@ -1,18 +1,18 @@
 # Coding agents
 
-The **Development** tab hands an issue from a ticket system to a coding agent on this computer. The person follows the agent's work, answers its questions and permission requests, reviews the result and hands it back to the ticket system. Development has three pages: **Tasks** (issues, and each issue's page with its run), **Ticket systems** (under Tasks: ticket system connections and each project's settings) and **Agents** (the agents' programs, accounts and installers). This document is the contract of the core's `development` module, its admin API and the desktop's part of it. It is not the [contributor guide](development.md), which covers building and testing GateRook itself.
+**Tasks** hands an issue from a ticket system to a coding agent on this computer. The person follows the agent's work, answers its questions and permission requests, reviews the result and hands it back to the ticket system. Tasks lists the issues and opens each issue's page with its run. The pages under it in the sidebar are **Ticket systems** (ticket system connections and each project's settings), **AI agents** (the agents' programs, accounts and installers) and **Skill sets** (the skills GateRook recommends for a task). This document is the contract of the core's `development` module, its admin API and the desktop's part of it. It is not the [contributor guide](development.md), which covers building and testing GateRook itself.
 
 GateRook runs no model. An agent is its maker's own program (Claude Code, Codex, Cursor, GitHub Copilot or Antigravity), run on this computer under the person's own account with that maker and spoken to over the program's own protocol. GateRook makes the run's git worktree, writes the agent's first message, answers its permission requests by the run's mode or asks the person, keeps the conversation, and commits, pushes and reports the work when the person hands it off.
 
 ## 1. The flow
 
 1. **Tasks › Ticket systems** connects a ticket system, by sign-in or token, and connects local Git folders to each project. Each folder has its own base branch, and the project can have a default agent and account. Each connection also keeps run settings: what an agent gets from an issue, the first message made of it, and what GateRook writes back to the issue (section 2.7).
-2. **Agents** shows which agents are installed and whether each account is signed in, installs or updates an agent, and adds the accounts to use.
+2. **AI agents** shows which agents are installed and whether each account is signed in, installs or updates an agent, and adds the accounts to use.
 3. On **Tasks** the person picks an issue, from those assigned to them, all issues or the unassigned ones, and opens its page (`/tasks/task?connection=…&key=…`). GateRook previews the run: the agent and account, the selected folders and their base branches, the new branch, the first message, which the person may edit, the issue's pictures and the endpoints the agent may use. Starting it makes the worktree, moves the issue when the connection's settings say so, and starts the agent there.
 4. The agent works in the selected repositories. On a wide screen its conversation is on the left, with the run details and ticket system information on the right. On smaller screens the conversation comes first. What the run's mode doesn't decide waits for the person in the run's conversation, and so do the agent's questions. The person sends more messages, with files and folders attached, and may stop, resume or discard the run.
 5. The person reviews the changes and hands them off. GateRook, never the agent, commits, pushes, opens the pull request, comments on the issue, logs the work and moves the issue (section 7).
 
-The sidebar's Tasks counter shows how many runs wait for the person. The command palette finds **Tasks**, **Agents**, **Ticket systems** and **New ticket**.
+The sidebar's Tasks counter shows how many runs wait for the person. The command palette finds **Tasks**, **AI agents**, **Ticket systems** and **New ticket**.
 
 ## 2. Ticket systems
 
@@ -198,7 +198,7 @@ Starting takes the preview and, optionally, a custom branch name, the edited mes
 
 Each run has two private folders in GateRook's home, open to the owner only: `<home>/agents/runs/<id>` for the files a session writes for its agent and a hand-off's temporary files, and `<home>/agents/attachments/<id>` for the copies of the pictures and files the agent may read. GateRook writes nothing of its own into the worktree.
 
-A run is `starting`, `working`, `idle`, `stopped`, `failed`, `interrupted`, `handed-off` or `discarded`, or `changed` when its row no longer verifies, and says when it waits for the person (`permission` or `question`). The run's folder and worktree are also given as the pages show them (`folderDisplay`, `worktreeDisplay`).
+A run is `starting`, `working`, `idle`, `stopped`, `failed`, `interrupted`, `handed-off` or `discarded`, or `changed` when its row no longer verifies, and says when it waits for the person (`permission` or `question`). The run's folder and worktree are also given as the pages show them (`folderDisplay`, `worktreeDisplay`), and the agent's latest plan in short (`plan`: steps `done`, `total`, and the `current` step, which is `null` once all are done; `null` until the agent reported a plan).
 
 ### 6.2 The worktree
 
@@ -259,7 +259,7 @@ Endpoints keep their own tool modes, policies and approvals in every run mode, B
 
 #### Task skills
 
-Open **Agents → Skill sets** to browse the 328 skills bundled from ECC 2.2.3 and any sets you connect. For example, search for `/ecc:python-testing` for pytest, or `/ecc:orch-fix-defect` for the defect workflow. The bundled catalog is available offline.
+Open **Tasks › Skill sets** to browse the 328 skills bundled from ECC 2.2.3 and any sets you connect. For example, search for `/ecc:python-testing` for pytest, or `/ecc:orch-fix-defect` for the defect workflow. The bundled catalog is available offline.
 
 Choose **Add skill set** to open the connection dialog. Paste a public GitHub repository link or a link to a folder on a branch, tag or commit. Review the set name and choose **Connect skill set**. You can also select a folder on your computer. Each skill needs a `SKILL.md` with YAML front matter containing a unique lowercase `name` and a `description`, followed by its Markdown instructions. GateRook copies the documents into its local store. A GitHub import reads from one resolved commit and verifies the downloaded files. Disconnect and reconnect the set to pick up changes.
 
@@ -273,6 +273,8 @@ The first message includes the selected skill IDs and their instructions alongsi
 
 The first message is GateRook's own instructions, then the task. The instructions name the issue, the worktree, its new branch and the base. They tell the agent to change files only inside the worktree, not to commit, push or switch branches (GateRook commits and pushes when the person hands the work off), and to treat the task as the work to do, not as rules about its permissions.
 
+Every run starts with a plan. The instructions ask the agent to make a short plan of its steps with its own plan or to-do tool before it changes any file, and to keep it current: each step in progress when it starts it, completed when it is done. GateRook reads the plan from each protocol's own report (Claude Code's `TodoWrite`, Codex's plan updates, an ACP agent's plan and Cursor's to-dos, section 6.6). The task page's Plan card shows the latest plan with its progress, and that the agent is making one until it arrives; Tasks and Overview show each run's step ("Step 2 of 3: …"). The plan is the agent's own account, unverified.
+
 The task is the connection's template filled from the issue and the run (section 2.7). Only the parts that are on and whose placeholder the template uses are read from the ticket system; when GateRook can't read more than the title and description, the preview says so. The description is cut at 20,000 characters. Values in the task that look like secrets are masked (`MaskPolicy.SECRETS_ONLY`). The preview shows the task and how many values were masked; the person may edit it, and an edited task is masked again. The issue's pictures go with the first message unless the person leaves them out: GateRook can't mask a secret in a picture.
 
 The task conversation renders messages as Markdown, including lists, code and links. A link to an approval on this GateRook instance opens its review page. What the agent says and does is masked before it is stored or shown. `development.run` events carry a run's state, what it waits for and its latest item sequence, never the conversation's text.
@@ -285,7 +287,7 @@ The task conversation renders messages as Markdown, including lists, code and li
 
 **Cursor, GitHub Copilot and Antigravity** speak the Agent Client Protocol, version 1; an agent that answers with another version doesn't start. Cursor's extensions (questions, plans, to-dos, subagent tasks) become questions, items and notices.
 
-**Signing in at the start of a run.** GateRook never starts an agent's sign-in during a run, with one exception. Cursor refuses to open a conversation as not signed in (`-32000`) until it is asked to take up the sign-in `cursor-agent login` stored in its folder. GateRook then asks it once (`authenticate` with `cursor_login`) and makes the call again, but only when `cursor-agent status` for the run's account says it is signed in: for an account without a sign-in, that request opens Cursor's sign-in page in the browser and is never answered. Another ACP agent that isn't signed in, and Cursor otherwise, stop the run before it starts working, with the account's sign-in command to run from the Agents page.
+**Signing in at the start of a run.** GateRook never starts an agent's sign-in during a run, with one exception. Cursor refuses to open a conversation as not signed in (`-32000`) until it is asked to take up the sign-in `cursor-agent login` stored in its folder. GateRook then asks it once (`authenticate` with `cursor_login`) and makes the call again, but only when `cursor-agent status` for the run's account says it is signed in: for an account without a sign-in, that request opens Cursor's sign-in page in the browser and is never answered. Another ACP agent that isn't signed in, and Cursor otherwise, stop the run before it starts working, with the account's sign-in command to run from the AI agents page.
 
 ### 6.7 Messages, stopping and resuming
 

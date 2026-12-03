@@ -32,7 +32,7 @@ import { ToastService } from '../kit/toast.service';
         </button>
         <div class="gw-menu gw-menu--up gw-menu--wide" gwMenu #accountMenu="gwMenu" id="gw-account-menu" role="menu" aria-label="Account" hidden>
           <p class="gw-menu__note">{{ account.email ?? teams.displayName() }}@if (account.organization) { · {{ account.organization }}}@if (account.provider === 'email') { · Email code}</p>
-          <a class="gw-menu__item" role="menuitem" tabindex="-1" routerLink="/teams"><svg lucideIcon="house" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Teamwork@if (teams.waiting() > 0) { <span class="gw-counter gw-counter--attention">{{ teams.waiting() }}<span class="gw-sr-only"> waiting</span></span>}</span></a>
+          <a class="gw-menu__item" role="menuitem" tabindex="-1" routerLink="/teams"><svg lucideIcon="share-2" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Sharing@if (teams.waiting() > 0) { <span class="gw-counter gw-counter--attention">{{ teams.waiting() }}<span class="gw-sr-only"> waiting</span></span>}</span></a>
           <a class="gw-menu__item" role="menuitem" tabindex="-1" routerLink="/teams" fragment="account"><svg lucideIcon="monitor-smartphone" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Account and devices</span></a>
           <div class="gw-menu__divider" role="separator"></div>
           <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" (click)="signOut()"><svg lucideIcon="log-out" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Sign out</span></button>

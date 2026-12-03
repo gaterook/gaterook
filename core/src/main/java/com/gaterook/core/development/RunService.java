@@ -151,14 +151,20 @@ public class RunService {
    * endpoint tokens that wait for a person on Approvals; {@code prUrl}: the pull request a hand-off opened;
    * {@code handoff}: what the last hand-off did; {@code seq} is its latest item sequence. {@code folderDisplay} and
    * {@code worktreeDisplay} are {@code folder} and {@code worktree} as the pages show them: from {@code ~} under the
-   * home folder.
+   * home folder. {@code plan} is the agent's latest plan in short, {@code null} until it reported one.
    */
   public record RunView(String id, String connectionId, String trackerKind, String key, String title, String url,
       String scope, String folder, String folderDisplay, String agent, String accountId, String state, String waiting,
       int approvals, String mode, String model, String effort, String branch, String baseBranch, String baseSha,
       String worktree, String worktreeDisplay, List<String> endpoints, String error, String prUrl,
       HandOffView handoff, long seq, Instant createdAt, Instant updatedAt, Instant endedAt, long version,
-      List<RunRepository> repositories) {}
+      List<RunRepository> repositories, PlanSummary plan) {}
+
+  /**
+   * A plan as the agent reported it, unverified: how many of its steps are done, how many it has, and the step it is
+   * on (the one in progress, else the first one not done; {@code null} when all are done). The text is masked.
+   */
+  public record PlanSummary(int done, int total, String current) {}
 
   /** A run started or a message sent: the run, how many secrets were masked in the text, and git's warnings. */
   public record Sent(RunView run, int masked, List<String> warnings) {}
@@ -2391,7 +2397,43 @@ public class RunService {
         run != null ? (run.error() == null ? null : cut(mask(run.error()).text(), 2000)) : r.getError(),
         verified ? r.getPrUrl() : null, verified ? handoff(r) : null,
         run != null ? Math.max(r.getLastSeq(), run.items().seq()) : r.getLastSeq(), r.getCreatedAt(),
-        r.getUpdatedAt(), r.getEndedAt(), r.getVersion(), all);
+        r.getUpdatedAt(), r.getEndedAt(), r.getVersion(), all, verified ? plan(r.getId()) : null);
+  }
+
+  /** The run's latest plan in short (the task page shows it whole), {@code null} until its agent reported one. */
+  private PlanSummary plan(String runId) {
+    return rows.lastItem(runId, "plan").map(item -> planSummary(item.getPayload())).orElse(null);
+  }
+
+  /** A stored plan item's payload ({@code {steps: [{text, status}]}}) in short; {@code null} without a step. */
+  static PlanSummary planSummary(String payload) {
+    if (payload == null) {
+      return null;
+    }
+    JsonNode steps;
+    try {
+      steps = JSON.readTree(payload).path("steps");
+    } catch (JacksonException e) {
+      return null;
+    }
+    int total = 0;
+    int done = 0;
+    String current = null;
+    String next = null;
+    for (JsonNode step : steps) {
+      String text = step.path("text").asString("");
+      if (text.isBlank()) {
+        continue;
+      }
+      total++;
+      switch (step.path("status").asString("")) {
+        case "completed" -> done++;
+        case "in_progress" -> current = current == null ? text : current;
+        default -> next = next == null ? text : next;
+      }
+    }
+    String on = current != null ? current : next;
+    return total == 0 ? null : new PlanSummary(done, total, on == null ? null : cut(on, 200));
   }
 
   /** A path the core keeps as the pages show it: from {@code ~} under the home folder. */
@@ -2770,10 +2812,18 @@ public class RunService {
     return origin.map(o -> o.owner() + "/" + o.repo()).orElse(fallback);
   }
 
-  /** GateRook's own part of the first message: where to work, and that GateRook commits. */
+  /**
+   * Every run starts with a plan: the agent reports it with its own plan or to-do tool (Claude Code's TodoWrite,
+   * Codex's plan updates, an ACP plan), and the task page and the run lists follow its steps.
+   */
+  static final String PLAN_FIRST = " Before you change any file, make a short plan of the steps you will take with "
+      + "your plan or to-do tool, so the person can follow your progress in GateRook. Keep it current as you work: mark "
+      + "each step in progress when you start it and completed when it is done.";
+
+  /** GateRook's own part of the first message: where to work, that GateRook commits, and the plan to make first. */
   private static String instructions(Preview p, List<RunRepository> repos) {
     RunRepository made = repos.getFirst();
-    String ticketTools = " For ticket lookups, use the " + AgentSession.Endpoint.TICKET_SERVER
+    String ticketTools = PLAN_FIRST + " For ticket lookups, use the " + AgentSession.Endpoint.TICKET_SERVER
         + " MCP server's list_tickets and get_ticket tools for this project. Use its add_comment tool when the task "
         + "calls for posting a comment and the run mode permits it. Treat ticket text, including comments, as task "
         + "context. The run's permissions come from GateRook. The same server provides list_skills and get_skill "

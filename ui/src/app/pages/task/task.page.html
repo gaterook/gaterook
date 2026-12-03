@@ -223,14 +223,15 @@
 
     <aside class="gw-split__list" aria-label="Ticket and run details">
       @if (r) {
-        @if (planned(); as pl) {
-          <section class="gw-card" aria-labelledby="tk-plan-t">
-            <header class="gw-card__header">
-              <div class="gw-card__heading">
-                <h2 class="gw-card__title" id="tk-plan-t">Plan</h2>
-                <p class="gw-card__description">As reported by {{ agentName() }}, unverified</p>
-              </div>
-            </header>
+        <!-- Every run has a plan: GateRook asks the agent to make one before it changes files and to mark its steps. -->
+        <section class="gw-card" aria-labelledby="tk-plan-t">
+          <header class="gw-card__header">
+            <div class="gw-card__heading">
+              <h2 class="gw-card__title" id="tk-plan-t">Plan</h2>
+              <p class="gw-card__description">As reported by {{ agentName() }}, unverified</p>
+            </div>
+          </header>
+          @if (planned(); as pl) {
             <div class="gw-card__body gw-stack gw-stack--sm">
               <p class="gw-text-small" id="tk-plan-n">{{ pl.done === pl.steps.length ? 'All ' + pl.steps.length + ' steps done' : pl.done + ' of ' + pl.steps.length + ' steps done' }}</p>
               <div class="gw-progress gw-progress--sm" [class.gw-progress--success]="pl.done === pl.steps.length" role="progressbar" aria-labelledby="tk-plan-n" aria-valuemin="0" [attr.aria-valuemax]="pl.steps.length" [attr.aria-valuenow]="pl.done" [style.--gw-progress]="pl.done / pl.steps.length"><div class="gw-progress__bar"></div></div>
@@ -246,8 +247,12 @@
                 }
               </ol>
             </div>
-          </section>
-        }
+          } @else {
+            <div class="gw-card__body">
+              <p class="gw-text-small gw-fg-muted" id="tk-plan-n">@if (r.state === 'starting' || r.state === 'working') {{{ agentName() }} is making a plan. Its steps show here and are marked as it works through them.} @else {{{ agentName() }} didn’t report a plan.}</p>
+            </div>
+          }
+        </section>
 
         @if (phase() === 'work' && files().length) {
           <section class="gw-card" aria-labelledby="tk-changes-t">

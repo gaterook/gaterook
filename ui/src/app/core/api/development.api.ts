@@ -432,6 +432,13 @@ export interface RunPreview {
   readonly skills: readonly TaskSkill[];
 }
 
+/** A run's plan in short (`Run.plan`). */
+export interface RunPlan {
+  readonly done: number;
+  readonly total: number;
+  readonly current: string | null;
+}
+
 /**
  * A run: `state` is starting, working, idle (its turn ended, it waits for a message), stopped, failed, interrupted,
  * handed-off, discarded, or changed when its row was changed outside GateRook; `waiting` is permission or question;
@@ -474,6 +481,11 @@ export interface Run {
   /** The pull request a hand-off opened. */
   readonly prUrl: string | null;
   readonly handoff: HandOffDone | null;
+  /**
+   * The agent's latest plan in short, as it reported it (unverified): steps done, all steps, and the step it is on
+   * (null when all are done). Null until it reported one; GateRook asks every agent to plan before it changes files.
+   */
+  readonly plan?: RunPlan | null;
   readonly repositories?: readonly {
     readonly id: string;
     readonly folder: string;
