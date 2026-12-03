@@ -140,6 +140,8 @@ export interface OverviewPromotion {
 export interface GrantedPath {
   readonly token: string;
   readonly display: string;
+  /** A bounded raster image for the draft, from an explicitly selected agent file. */
+  readonly preview?: { readonly mimeType: string; readonly data: string };
 }
 
 export type PastedAgentFile = GrantedPath | ClipboardPng;

@@ -4,6 +4,7 @@ import { ApiError } from '../../core/api/api-error';
 import { DevelopmentApi } from '../../core/api/development.api';
 import { DesktopBridge, GrantedPath, PastedAgentFile } from '../../core/desktop/desktop-bridge';
 import { AriaDisabledGuard } from '../../kit/aria-disabled';
+import { DialogStack } from '../../kit/dialog';
 import { provideKitIcons } from '../../kit/icons';
 import { ToastService } from '../../kit/toast.service';
 import { GwRunComposer, Refusal } from './run-composer';
@@ -292,6 +293,8 @@ describe('Message box', () => {
     expect(screenshots()).toHaveLength(2);
     await click(screenshots()[0]);
     expect(screenshots()).toHaveLength(1);
+    expect(el.querySelector<HTMLImageElement>('[aria-label="Preview Screenshot.png"] img')?.src)
+      .toBe('data:image/png;base64,' + png.clipboardPng);
     await type('Compare the log and screenshot');
     const send = el.querySelector('button[type="submit"]');
     api['sendMessage'].mockRejectedValueOnce(new Error('Try again'));
@@ -302,6 +305,101 @@ describe('Message box', () => {
       { onlyAfterSwitch: false, resumeIfNeeded: true }];
     expect(api['sendMessage'].mock.calls).toEqual([request, request]);
     expect(screenshots()).toHaveLength(0);
+  });
+
+  it('opens a file preview, restores focus to its button, and sends only its grant', async () => {
+    const { el, click, type } = await render();
+    const file = { token: 'gr_picture', display: 'incident.png', preview: { mimeType: 'image/png', data: 'iVBORw0KGgo=' } };
+    (desktop['chooseAgentFiles'] as ReturnType<typeof vi.fn>).mockResolvedValueOnce([file, {
+      token: 'gr_notes', display: 'notes.txt',
+    }]);
+    await click(el.querySelector('[aria-label="Add files or a folder to your message"]'));
+    await click(el.querySelector('#tk-reply-add .gw-menu__item'));
+    const opener = el.querySelector<HTMLButtonElement>('button[aria-label="Preview incident.png"]')!;
+    const thumbnail = opener.querySelector('img')!;
+    expect(opener.type).toBe('button');
+    expect(opener.getAttribute('aria-haspopup')).toBe('dialog');
+    expect(thumbnail.src).toBe('data:image/png;base64,iVBORw0KGgo=');
+    expect(el.querySelector('[aria-label="Preview notes.txt"]')).toBeNull();
+    opener.focus();
+    await click(opener);
+    const dialog = el.querySelector<HTMLDialogElement>('dialog[open]')!;
+    expect(dialog.getAttribute('aria-label')).toBe(file.display);
+    expect(dialog.querySelector('img')?.src).toBe(thumbnail.src);
+    expect(document.activeElement).toBe(dialog.querySelector('[aria-label="Close preview"]'));
+    const fit = dialog.querySelector('[aria-label="Fit image to window"]');
+    const actual = dialog.querySelector('[aria-label="View image at 100%"]');
+    const stage = dialog.querySelector<HTMLElement>('[role="region"]')!;
+    expect(fit?.getAttribute('aria-pressed')).toBe('true');
+    await click(actual);
+    expect(actual?.getAttribute('aria-pressed')).toBe('true');
+    expect(stage.tabIndex).toBe(0);
+    await click(dialog.querySelector('img'));
+    expect(dialog.open).toBe(true);
+    await click(fit);
+    expect(actual?.getAttribute('aria-pressed')).toBe('false');
+    expect(stage.hasAttribute('tabindex')).toBe(false);
+    await click(dialog.querySelector('[data-image-stage]'));
+    expect(document.activeElement).toBe(opener);
+    await click(opener);
+    const reopened = el.querySelector<HTMLDialogElement>('dialog[open]')!;
+    expect(reopened.querySelector('[aria-label="Fit image to window"]')?.getAttribute('aria-pressed')).toBe('true');
+    await click(reopened.querySelector('[aria-label="Close preview"]'));
+    expect(document.activeElement).toBe(opener);
+    expect(el.querySelector('dialog')).toBeNull();
+    await type('Read the notes and image');
+    await click(el.querySelector('button[type="submit"]'));
+    expect(api['sendMessage'].mock.calls[0][2]).toEqual(['gr_picture', 'gr_notes']);
+  });
+
+  it('keeps granted files usable when repeated picks reach the draft preview byte limit', async () => {
+    const { el, click } = await render();
+    const fiveMiB = 5 * 1024 * 1024;
+    const preview = { mimeType: 'image/png', data: 'A'.repeat(Math.ceil(fiveMiB / 3) * 4 - 1) + '=' };
+    const picker = desktop['chooseAgentFiles'] as ReturnType<typeof vi.fn>;
+    picker.mockResolvedValueOnce(Array.from({ length: 5 }, (_, i) => ({ token: 'gr_' + i, display: i + '.png', preview })))
+      .mockResolvedValueOnce([{ token: 'gr_extra', display: 'more.png', preview }]);
+    const choose = async () => {
+      await click(el.querySelector('[aria-label="Add files or a folder to your message"]'));
+      await click(el.querySelector('#tk-reply-add .gw-menu__item'));
+    };
+    await choose();
+    await choose();
+    expect(el.querySelectorAll('gw-attachment-image')).toHaveLength(5);
+    expect(el.querySelector('[aria-label="Remove more.png"]')).not.toBeNull();
+    expect(el.querySelector('[aria-label="Preview more.png"]')).toBeNull();
+  });
+
+  it('keeps failed previews as removable files and dismisses an open preview when the recipient changes', async () => {
+    const { box, el, host, click, settle } = await render();
+    const grant = desktop['pasteAgentFiles'] as ReturnType<typeof vi.fn>;
+    grant.mockResolvedValueOnce([
+      { token: 'gr_invalid', display: 'unsafe.svg', preview: { mimeType: 'image/svg+xml', data: 'AAAA' } },
+      { token: 'gr_failed', display: 'invalid.png', preview: { mimeType: 'image/png', data: 'AAAA' } },
+      { clipboardPng: 'iVBORw0KGgo=' },
+    ]);
+    paste(box, new File([], 'unsafe.svg'), new File([], 'invalid.png'), new File([], 'image.png'));
+    await settle();
+    expect(el.querySelector('[aria-label="Preview unsafe.svg"]')).toBeNull();
+    expect(el.querySelector('[aria-label="Remove unsafe.svg"]')).not.toBeNull();
+    el.querySelector('[aria-label="Preview invalid.png"] img')!.dispatchEvent(new Event('error'));
+    await settle();
+    expect(el.querySelector('[aria-label="Preview invalid.png"]')).toBeNull();
+    await click(el.querySelector('[aria-label="Remove invalid.png"]'));
+    expect(el.querySelector('[aria-label="Remove invalid.png"]')).toBeNull();
+    const screenshot = el.querySelector<HTMLButtonElement>('[aria-label="Preview Screenshot.png"]')!;
+    await click(screenshot);
+    const dialog = el.querySelector<HTMLDialogElement>('dialog[open]')!;
+    expect(TestBed.inject(DialogStack).top()).toBe(dialog);
+    if (dialog.dispatchEvent(new Event('cancel', { cancelable: true }))) dialog.close();
+    await settle();
+    expect(el.querySelector('dialog')).toBeNull();
+    expect(document.activeElement).toBe(screenshot);
+    await click(screenshot);
+    host.run.set(run({ agent: 'codex', agentGeneration: 1 }));
+    await settle();
+    expect(el.querySelector('dialog,img')).toBeNull();
+    expect(TestBed.inject(DialogStack).top()).toBeNull();
   });
 
   it('limits the number of images including outstanding pastes', async () => {

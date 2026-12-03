@@ -9,7 +9,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.springframework.aot.hint.annotation.RegisterReflectionForBinding;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -131,6 +133,13 @@ class RunsController {
   @GetMapping("/api/development/runs/{id}/items")
   RunService.ItemsPage items(@PathVariable String id, @RequestParam(defaultValue = "0") long after) {
     return runs.items(id, after);
+  }
+
+  @GetMapping("/api/development/runs/{id}/items/{itemId}/attachments/{index}/image")
+  ResponseEntity<byte[]> attachmentImage(@PathVariable String id, @PathVariable String itemId, @PathVariable int index) {
+    var image = runs.attachmentImage(id, itemId, index);
+    return ResponseEntity.ok().cacheControl(CacheControl.noStore()).header("X-Content-Type-Options", "nosniff")
+        .contentType(MediaType.parseMediaType(image.mimeType())).body(image.data());
   }
 
   /** A message may include one-time file or folder grants and pasted PNG screenshots. */

@@ -8,6 +8,7 @@ import {
   output,
   signal,
 } from '@angular/core';
+import { NgTemplateOutlet } from '@angular/common';
 import { ApprovalItem } from '../../core/api/approvals.api';
 import { DevelopmentApi, Run } from '../../core/api/development.api';
 import { TimeService } from '../../core/time/time.service';
@@ -18,6 +19,7 @@ import { GwApprovalRequestCompact } from '../../kit/elements/approval-request/ap
 import { GwIcon } from '../../kit/icons';
 import { ToastService } from '../../kit/toast.service';
 import { problem } from '../tasks/trackers.data';
+import { GwMessageAttachments } from './message-attachments';
 import { GwChatMarkdown } from './chat-markdown';
 import { GwRunDiff } from './run-diff';
 import {
@@ -67,6 +69,8 @@ class GwQuestionPicks {
     GwApprovalRequestCompact,
     GwQuestionPicks,
     GwChatMarkdown,
+    GwMessageAttachments,
+    NgTemplateOutlet,
     GwRunDiff,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -75,6 +79,29 @@ class GwQuestionPicks {
   styles: `
     /* The steps of an opened row stand clear of its summary. */
     :host .gw-timeline { margin-block-start: var(--gw-space-3); }
+
+    .message-author {
+      display: flex;
+      align-items: center;
+      gap: var(--gw-space-1);
+    }
+    .agent-message > .gw-timeline__content { padding-block-start: 0; }
+    .agent-message .message-author { min-block-size: var(--gw-timeline-marker); }
+    .message-controls { display: grid; justify-items: end; align-self: start; }
+    .copy-action { position: relative; display: flex; }
+    .copy-action .gw-tooltip__bubble {
+      inset: auto;
+      inset-inline-end: calc(100% + var(--gw-space-1));
+      top: 50%;
+      transform: translateY(-50%);
+    }
+    .message-copy[data-copied] + .gw-tooltip__bubble { opacity: 1; visibility: visible; }
+    @media (hover: hover) {
+      .message-copy { opacity: 0; pointer-events: none; }
+      .gw-timeline__item:hover .message-copy,
+      .message-copy:focus-visible,
+      .message-copy[data-copied] { opacity: 1; pointer-events: auto; }
+    }
 
     /* Carry the timeline past a message whose icon is inside the bubble. */
     .gw-timeline__item--outgoing:not(:last-child)::before {
@@ -94,7 +121,8 @@ class GwQuestionPicks {
       border-radius: var(--gw-radius-md);
       overflow-wrap: anywhere;
     }
-    .gw-timeline__item--outgoing gw-chat-markdown,
+    .gw-timeline__item--outgoing .message-controls { grid-column: 2; grid-row: 1 / span 2; }
+    .gw-timeline__item--outgoing gw-chat-markdown { grid-column: 1; }
     .gw-timeline__item--outgoing .gw-tag-list,
     .queued-actions {
       grid-column: 1 / -1;

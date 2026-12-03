@@ -164,7 +164,11 @@ public interface AgentSession extends AutoCloseable {
   }
 
   /** Something the person attached to a message: an image or file copied into the run's folder, or a folder. */
-  record Attachment(Kind kind, Path path, String name, String mimeType) {
+  record Attachment(Kind kind, Path path, String name, String mimeType, String previewDigest) {
+
+    public Attachment(Kind kind, Path path, String name, String mimeType) {
+      this(kind, path, name, mimeType, null);
+    }
 
     public enum Kind { IMAGE, FILE, FOLDER }
   }
