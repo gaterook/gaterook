@@ -185,7 +185,7 @@
                   </section>
                 }
                 <section class="gw-stack gw-stack--sm" aria-labelledby="tk-agent-publish-t">
-                  <h3 class="gw-text-h3" id="tk-agent-publish-t">Publish with {{ agentName() }}</h3>
+                  <h3 class="gw-text-h3" id="tk-agent-publish-t">Branch actions with {{ agentName() }}</h3>
                   <div class="gw-card__actions">
                     <gw-review-branch-action kind="merge" [plan]="plan()" [run]="r" [agent]="agentName()" [sending]="publicationPending()" (publish)="publishWithAgent($event)" />
                     <gw-review-branch-action kind="pr" [plan]="plan()" [run]="r" [agent]="agentName()" [sending]="publicationPending()" (publish)="publishWithAgent($event)" />

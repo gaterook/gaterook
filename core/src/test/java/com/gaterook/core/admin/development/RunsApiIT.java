@@ -2134,46 +2134,69 @@ class RunsApiIT {
     String route = "/api/development/runs/" + id;
     String publish = route + "/agent-publication";
     Path tree = Path.of(run.get("worktree").asString());
+    String target = "release/next";
+    String localRef = "refs/heads/" + target;
     try {
       awaitRun(id, r -> "ready".equals(r.path("state").asString()), "the reviewable conversation to close");
-      Path bare = origin("https://github.com/acme/shop.git");
-      String target = "release/next";
       String baseSha = TestRepos.head(tree);
-      TestRepos.git(repo, "push", "origin", baseSha + ":refs/heads/" + target);
+      String localTip = TestRepos.git(repo, "commit-tree", "HEAD^{tree}", "-p", baseSha, "-m", "Local target");
+      TestRepos.git(repo, "branch", target, localTip);
       JsonNode plan = plan(id);
       JsonNode repository = plan.at("/repositories/0");
       String repoId = repository.get("id").asString();
-      assertThat(repository.get("targetBranches").get(target).asString()).isEqualTo(baseSha);
-      var choice = JSON.createObjectNode().put("branch", target).put("sha", baseSha);
+      assertThat(repository.get("localTargetBranches").get(target).asString()).isEqualTo(localTip);
+      assertThat(repository.path("localMergeChanged").asBoolean()).isTrue();
+      assertThat(repository.path("targetBranches")).isEmpty();
+      assertThat(plan.path("localMergeProblems")).isEmpty();
+      assertThat(plan.path("problems").toString()).contains("no remote named origin");
+      var choice = JSON.createObjectNode().put("branch", target).put("sha", localTip);
       var request = JSON.createObjectNode().put("action", "merge").put("agentGeneration", run.get("agentGeneration").asLong())
-          .put("headSha", plan.get("headSha").asString()).put("treeSha", plan.get("treeSha").asString());
+          .put("headSha", plan.get("localMergeHeadSha").asString()).put("treeSha", plan.get("treeSha").asString());
       request.putObject("targets").set(repoId, choice);
       assertThat(api.sendUnsigned(HttpMethod.POST, publish, request).status()).isEqualTo(401);
       api.expect(422, HttpMethod.POST, publish, request.deepCopy().put("action", "discard"));
       api.expect(409, HttpMethod.POST, publish, request.deepCopy().put("agentGeneration", 1));
+      api.expect(409, HttpMethod.POST, publish, request.deepCopy().put("headSha", plan.path("headSha").asString()));
       choice.put("branch", "missing-target");
       api.expect(409, HttpMethod.POST, publish, request);
       choice.put("branch", target);
-      String trackingRef = "refs/remotes/origin/" + target;
-      String changedTip = TestRepos.git(repo, "commit-tree", "HEAD^{tree}", "-p", baseSha, "-m", "Moved destination");
-      TestRepos.git(repo, "update-ref", trackingRef, changedTip, baseSha);
+      TestRepos.git(repo, "update-ref", localRef, baseSha, localTip);
       api.expect(409, HttpMethod.POST, publish, request);
-      TestRepos.git(repo, "update-ref", trackingRef, baseSha, changedTip);
+      TestRepos.git(repo, "update-ref", localRef, localTip, baseSha);
       Path late = Files.writeString(tree.resolve("late.txt"), "New since review");
       api.expect(409, HttpMethod.POST, publish, request);
       Files.delete(late);
       assertThat(said(id)).containsExactly(initial);
       assertThat(lines(runDir(id).resolve("launches.jsonl"))).hasSize(1);
 
+      Path bare = null;
       for (String action : List.of("merge", "pr")) {
+        if ("pr".equals(action)) {
+          bare = origin("https://github.com/acme/shop.git");
+          TestRepos.git(repo, "push", "origin", baseSha + ":" + localRef);
+          TestRepos.git(repo, "update-ref", "refs/remotes/origin/remote-only", baseSha);
+          JsonNode withOrigin = plan(id);
+          assertThat(withOrigin.at("/repositories/0/targetBranches").get(target).asString()).isEqualTo(baseSha);
+          assertThat(withOrigin.at("/repositories/0/localTargetBranches").get(target).asString()).isEqualTo(localTip);
+          choice.put("sha", baseSha);
+          api.expect(409, HttpMethod.POST, publish, request); // Remote tip differs from the selected local tip.
+          choice.put("branch", "remote-only");
+          api.expect(409, HttpMethod.POST, publish, request);
+          choice.put("branch", target);
+          request.put("headSha", withOrigin.path("headSha").asString());
+        }
         request.put("action", action);
         JsonNode sent = api.expect(200, HttpMethod.POST, publish, request);
         assertThat(sent.at("/run/id").asString()).isEqualTo(id);
         awaitRun(id, RunsApiIT::idle, "the agent to finish its publication turn");
         String message = said(id).getLast();
-        assertThat(message).contains(target, run.get("branch").asString(), "Worktree \".\"", "Push URL SHA-256");
-        if ("pr".equals(action)) assertThat(message).contains("PR base repository \"github.com/acme/shop\"");
-        else assertThat(message).doesNotContain("PR base repository");
+        assertThat(message).contains(target, run.get("branch").asString(), "Worktree \".\"");
+        if ("pr".equals(action)) {
+          assertThat(message).contains("PR base repository \"github.com/acme/shop\"", "Push URL SHA-256", baseSha);
+        } else {
+          assertThat(message).contains("Local target ref \"" + localRef + "\" at \"" + localTip + "\"", "Do not push")
+              .doesNotContain("PR base repository", "Push URL SHA-256", "origin");
+        }
         assertThat(message.toLowerCase(java.util.Locale.ROOT)).contains("merge".equals(action) ? "merge" : "pull request");
         assertThat(lines(runDir(id).resolve("stdin.jsonl")).stream().filter(f -> "user".equals(f.path("type").asString()))
             .map(f -> f.at("/message/content/0/text").asString())).last().asString().contains(message);
@@ -2196,6 +2219,7 @@ class RunsApiIT {
       assertThat(TestRepos.git(tree, "status", "--porcelain")).contains("?? review.txt");
     } finally {
       noOrigin();
+      TestRepos.GIT.run(repo, "update-ref", "-d", localRef);
       // A refused publication can leave this finished conversation waiting for review.
       if ("ready".equals(run(id).path("state").asString())) {
         api.expect(200, HttpMethod.POST, route + "/discard", Map.of("confirm", run.get("branch").asString()));
@@ -2294,16 +2318,29 @@ class RunsApiIT {
       assertThat(plan.get("files").valueStream().map(f -> f.get("path").asString()))
           .containsExactly("1-shop/fix.txt", "2-handoff-web/fix.txt");
       String agentPublication = "/api/development/runs/" + id + "/agent-publication";
+      var merge = JSON.createObjectNode().put("action", "merge").put("agentGeneration", run.path("agentGeneration").asLong())
+          .put("headSha", previousDestination.path("localMergeHeadSha").asString())
+          .put("treeSha", previousDestination.path("treeSha").asString());
+      var localTargets = merge.putObject("targets");
+      for (JsonNode project : previousDestination.path("repositories")) {
+        localTargets.putObject(project.path("id").asString()).put("branch", "main")
+            .put("sha", project.at("/localTargetBranches/main").asString());
+      }
+      // Only the push URL and origin-tracking refs changed. The local merge confirmation is still current.
+      api.expect(200, HttpMethod.POST, agentPublication, merge);
+      awaitRun(id, RunsApiIT::idle, "the agent to receive both local branches");
+      assertThat(said(id)).hasSize(2).last().asString().contains("Worktree \"1-shop\"", "Worktree \"2-handoff-web\"",
+          "Local target ref \"refs/heads/main\"", "Do not push").doesNotContain("origin", "pushurl", "test-secret");
       var publish = JSON.createObjectNode().put("action", "pr").put("agentGeneration", run.get("agentGeneration").asLong())
           .put("headSha", plan.get("headSha").asString()).put("treeSha", plan.get("treeSha").asString());
       var targets = publish.putObject("targets");
       targets.putObject(repos.get(0).get("id").asString()).put("branch", "release/server").put("sha", TestRepos.head(repo));
       api.expect(409, HttpMethod.POST, agentPublication, publish);
-      assertThat(said(id)).containsExactly("say Ready.");
+      assertThat(said(id)).hasSize(2);
       targets.putObject(repos.get(1).get("id").asString()).put("branch", "release/web").put("sha", TestRepos.head(web));
       api.expect(200, HttpMethod.POST, agentPublication, publish);
       awaitRun(id, RunsApiIT::idle, "the agent to receive both publication destinations");
-      assertThat(said(id)).hasSize(2).last().asString().contains("release/server", "release/web");
+      assertThat(said(id)).hasSize(3).last().asString().contains("release/server", "release/web");
       String route = "/api/development/runs/" + id + "/handoff";
       String options = ",\"comment\":\"Both fixes.\",\"moveId\":\"31\",\"worklog\":true";
       String request = handOff(plan, "PAY-311: Fix refunds", options);
@@ -2328,6 +2365,7 @@ class RunsApiIT {
       TestRepos.git(base, "init", "-q", "--bare", webOrigin.toString());
       JsonNode retry = plan(id);
       assertThat(retry.at("/repositories/0/changed").asBoolean()).isFalse();
+      assertThat(retry.at("/repositories/0/localMergeChanged").asBoolean()).isTrue();
       assertThat(retry.at("/repositories/1/changed").asBoolean()).isTrue();
       JsonNode done = api.expect(200, HttpMethod.POST, route, handOff(retry, "PAY-311: Fix refunds", options));
       assertThat(done.at("/handoff/partial").asBoolean()).isFalse();

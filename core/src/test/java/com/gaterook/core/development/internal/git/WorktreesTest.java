@@ -140,6 +140,23 @@ class WorktreesTest {
   }
 
   @Test
+  void mergeReviewOffersDirectLocalTipsEvenWhenOriginIsMissingOrDiverges() throws Exception {
+    Worktrees.Created task = worktrees.create(project, "main", BRANCH);
+    git(project, "branch", "release/next");
+    git(project, "symbolic-ref", "refs/heads/alias", "refs/heads/main");
+    assertThat(worktrees.localReviewBranches(task.worktree(), BRANCH)).containsOnlyKeys("main", "release/next");
+
+    git(project, "update-ref", "refs/remotes/origin/main", "HEAD");
+    git(project, "update-ref", "refs/remotes/origin/remote-only", "HEAD");
+    commit(project, "local.txt", "local change\n", "advance local main");
+    assertThat(worktrees.localReviewBranches(task.worktree(), BRANCH))
+        .containsOnlyKeys("main", "release/next")
+        .containsEntry("main", head(project)).containsEntry("release/next", task.baseSha());
+    assertThat(worktrees.reviewBranches(task.worktree(), BRANCH))
+        .containsOnlyKeys("main", "remote-only").containsEntry("main", task.baseSha());
+  }
+
+  @Test
   void branchChoicesPreferMainOrMasterAndIncludeOnlyDirectLocalAndOriginBranches() throws Exception {
     git(project, "checkout", "-q", "-b", "develop");
     git(project, "update-ref", "refs/remotes/origin/develop", "HEAD");

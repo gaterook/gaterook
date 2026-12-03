@@ -1149,8 +1149,9 @@ describe('Task: review and hand-off', () => {
 
   const originRepo = {
     id: 'repo', folderDisplay: 'payments-api', branch: PLAN.branch, baseBranch: 'main',
-    repository: PLAN.repository, pullRequestVia: 'cli' as const, pullRequestUrl: null, changed: true,
+    repository: PLAN.repository, pullRequestVia: 'cli' as const, pullRequestUrl: null, changed: true, localMergeChanged: true,
     pushDestinations: ['https://github.com/alex/payments-fork.git'], targetBranches: { main: 'abc123', 'release/v2': 'def123' },
+    localTargetBranches: { develop: 'abc456', 'release/v2': 'def456' },
   };
 
   it.each(['merge', 'pr'] as const)('sends the chosen %s target to the current agent and returns to Work', async action => {
@@ -1160,22 +1161,29 @@ describe('Task: review and hand-off', () => {
     api['runs'].mockResolvedValue([idle({ agentGeneration: 2 })]);
     api['publishWithAgent'].mockResolvedValue({ run: idle({ state: 'working', agentGeneration: 2 }), warnings: [] });
     const { el, click, button, text } = await open('/tasks/task?connection=tc_1&key=ORD-482');
-    const trigger = button(action === 'merge' ? 'Merge and push changes into' : 'Create PR into')!;
-    expect(text('#tk-agent-publish-t')).toBe('Publish with Claude Code');
+    const trigger = button(action === 'merge' ? 'Merge into local branch' : 'Create PR into')!;
+    expect(text('#tk-agent-publish-t')).toBe('Branch actions with Claude Code');
     await click(trigger);
     const menu = el.querySelector<HTMLElement>('#' + trigger.getAttribute('aria-controls'))!;
     expect(menu.hidden).toBe(false);
     const details = text('.gw-menu__note', menu);
-    expect(details).toContain('Select a branch to ask Claude Code to ' + (action === 'pr' ? 'create a PR.' : 'merge and push.'));
-    expect(details).toContain('Push destination ' + originRepo.pushDestinations[0]);
-    if (action === 'pr') expect(details).toContain('PR base repository ' + originRepo.repository);
-    else expect(details).not.toContain('PR base repository');
+    if (action === 'pr') {
+      expect(details).toContain('push the task branch and create a PR');
+      expect(details).toContain('Push destination ' + originRepo.pushDestinations[0]);
+      expect(details).toContain('PR base repository ' + originRepo.repository);
+      expect(button('develop', menu)).toBeNull();
+    } else {
+      expect(details).toContain('merge locally');
+      expect(details).not.toContain('Push destination');
+      expect(details).not.toContain('PR base repository');
+      expect(button('main', menu)).toBeNull();
+    }
     expect(menu.textContent).toContain('The diff masks a secret.');
     expect(api['publishWithAgent']).not.toHaveBeenCalled();
     await click(button('release/v2', menu));
     expect(api['publishWithAgent']).toHaveBeenCalledExactlyOnceWith('run_1', {
-      action, agentGeneration: 2, headSha: PLAN.headSha, treeSha: PLAN.treeSha,
-      targets: { repo: { branch: 'release/v2', sha: 'def123' } },
+      action, agentGeneration: 2, headSha: action === 'merge' ? PLAN.localMergeHeadSha : PLAN.headSha, treeSha: PLAN.treeSha,
+      targets: { repo: { branch: 'release/v2', sha: action === 'merge' ? 'def456' : 'def123' } },
     });
     expect(api['handOff']).not.toHaveBeenCalled();
     expect(el.querySelector('#tk-review')).toBeNull();
@@ -1184,15 +1192,15 @@ describe('Task: review and hand-off', () => {
 
   it('sends distinct merge targets for changed repositories and reads a fresh plan after a conflict', async () => {
     api['handOffPlan'].mockResolvedValue({ ...PLAN, repositories: [originRepo, {
-      ...originRepo, id: 'web', repository: 'acme/web', targetBranches: { develop: 'def111' },
-    }, { ...originRepo, id: 'manual', changed: false, targetBranches: {} }] });
+      ...originRepo, id: 'web', repository: 'acme/web', localTargetBranches: { develop: 'def111' },
+    }, { ...originRepo, id: 'manual', changed: false, localMergeChanged: false, localTargetBranches: {} }] });
     let reject!: (error: unknown) => void;
     api['publishWithAgent'].mockImplementation(() => new Promise((_, no) => { reject = no; }));
     const { el, click, button, settle, lastToast } = await open('/tasks/task?connection=tc_1&key=ORD-482');
-    const trigger = button('Merge and push changes into')!;
+    const trigger = button('Merge into local branch')!;
     await click(trigger);
     const panel = el.querySelector<HTMLElement>('#' + trigger.getAttribute('aria-controls'))!;
-    const send = button('Ask Claude Code to merge and push', panel) as HTMLButtonElement;
+    const send = button('Ask Claude Code to merge locally', panel) as HTMLButtonElement;
     expect(send.disabled).toBe(true);
     const selects = panel.querySelectorAll('select');
     for (const [index, branch] of ['release/v2', 'develop'].entries()) {
@@ -1204,8 +1212,8 @@ describe('Task: review and hand-off', () => {
     send.click();
     await settle();
     expect(api['publishWithAgent']).toHaveBeenCalledExactlyOnceWith('run_1', {
-      action: 'merge', agentGeneration: 0, headSha: PLAN.headSha, treeSha: PLAN.treeSha,
-      targets: { repo: { branch: 'release/v2', sha: 'def123' }, web: { branch: 'develop', sha: 'def111' } },
+      action: 'merge', agentGeneration: 0, headSha: PLAN.localMergeHeadSha, treeSha: PLAN.treeSha,
+      targets: { repo: { branch: 'release/v2', sha: 'def456' }, web: { branch: 'develop', sha: 'def111' } },
     });
     expect(trigger.getAttribute('aria-disabled')).toBe('true');
     reject(new ApiError('conflict', 409, { title: 'Branch changed', detail: 'Review the target again.' }));
@@ -1216,11 +1224,48 @@ describe('Task: review and hand-off', () => {
     expect(el.querySelector('#tk-review')).not.toBeNull();
   });
 
-  it('keeps the agent publication actions unavailable in plan-only mode', async () => {
+  it('offers a local merge when the repository has no remote to publish to', async () => {
+    api['handOffPlan'].mockResolvedValue({
+      ...PLAN, problems: ['No origin configured.'],
+      repositories: [{ ...originRepo, repository: null, targetBranches: {}, pushDestinations: [] }],
+    });
+    api['publishWithAgent'].mockResolvedValue({ run: idle({ state: 'working' }), warnings: [] });
+    const { el, click, button } = await open('/tasks/task?connection=tc_1&key=ORD-482');
+    expect(button('Create PR into')!.getAttribute('aria-disabled')).toBe('true');
+    await click(button('Merge into local branch'));
+    await click(button('develop', el.querySelector('#tk-review-merge-targets')!));
+    expect(api['publishWithAgent']).toHaveBeenCalledExactlyOnceWith('run_1', {
+      action: 'merge', agentGeneration: 0, headSha: PLAN.localMergeHeadSha, treeSha: PLAN.treeSha,
+      targets: { repo: { branch: 'develop', sha: 'abc456' } },
+    });
+  });
+
+  it('keeps merge unavailable when only remote target branches are available', async () => {
+    api['handOffPlan'].mockResolvedValue({ ...PLAN, repositories: [{ ...originRepo, localTargetBranches: {} }] });
+    const { el, click, button } = await open('/tasks/task?connection=tc_1&key=ORD-482');
+    const merge = button('Merge into local branch')!;
+    await click(merge);
+    expect(merge.getAttribute('aria-disabled')).toBe('true');
+    expect(el.querySelector('#tk-review-merge-targets [role="menuitem"]')).toBeNull();
+    expect(button('Create PR into')!.getAttribute('aria-disabled')).toBeNull();
+    expect(api['publishWithAgent']).not.toHaveBeenCalled();
+  });
+
+  it('keeps the local targets available after the task branch was handed off', async () => {
+    api['handOffPlan'].mockResolvedValue({
+      ...PLAN, problems: ['Nothing to hand off.'], repositories: [{ ...originRepo, changed: false }],
+    });
+    const { el, click, button } = await open('/tasks/task?connection=tc_1&key=ORD-482');
+    await click(button('Merge into local branch'));
+    expect(button('develop', el.querySelector('#tk-review-merge-targets')!)).not.toBeNull();
+    expect(button('Create PR into')!.getAttribute('aria-disabled')).toBe('true');
+  });
+
+  it('keeps the agent branch actions unavailable in plan-only mode', async () => {
     api['runs'].mockResolvedValue([idle({ mode: 'plan' })]);
     api['handOffPlan'].mockResolvedValue({ ...PLAN, repositories: [originRepo] });
     const { button, click } = await open('/tasks/task?connection=tc_1&key=ORD-482');
-    const trigger = button('Merge and push changes into')!;
+    const trigger = button('Merge into local branch')!;
     await click(trigger);
     expect(trigger.getAttribute('aria-expanded')).toBe('false');
     expect(trigger.getAttribute('title')).toContain('Plan only');

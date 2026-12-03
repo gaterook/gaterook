@@ -139,9 +139,17 @@ public final class Worktrees {
   /** The local and origin-tracking branches a run can start from, without contacting the remote. */
   public record Branches(List<String> branches, String defaultBranch) {}
 
-  /** Exact tips the person can select for publication. Local branches and symbolic aliases are not destinations. */
+  /** Exact origin-tracking tips the person can select as pull request targets. */
   public Map<String, String> reviewBranches(Path worktree, String runBranch) throws GitException {
-    String prefix = "refs/remotes/origin/";
+    return reviewBranches(worktree, runBranch, "refs/remotes/origin/");
+  }
+
+  /** Exact local tips the person can select for a merge, including branches checked out in another worktree. */
+  public Map<String, String> localReviewBranches(Path worktree, String runBranch) throws GitException {
+    return reviewBranches(worktree, runBranch, "refs/heads/");
+  }
+
+  private Map<String, String> reviewBranches(Path worktree, String runBranch, String prefix) throws GitException {
     GitRunner.Result refs = git.run(worktree, "--no-replace-objects", "for-each-ref", "--sort=refname",
         "--format=%(refname) %(objecttype) %(objectname) %(symref)", prefix);
     if (!refs.ok() || refs.cut()) {

@@ -261,11 +261,12 @@ public class RunService {
       String repository, String pullRequestVia, String pullRequestUrl, String commitMessage, String summary,
       List<HandOffMove> moves, List<ChangedFile> files, int insertions, int deletions, boolean uncommitted,
       int commitsAhead, int secrets, List<String> warnings, List<String> problems, boolean comment, Boolean worklog,
-      String pullRequestBody, List<RepositoryPlan> repositories) {}
+      String pullRequestBody, List<RepositoryPlan> repositories, String localMergeHeadSha, List<String> localMergeProblems) {}
 
   public record RepositoryPlan(String id, String folderDisplay, String branch, String baseBranch, String repository,
       String pullRequestVia, String pullRequestUrl, boolean changed, List<String> pushDestinations,
-      String defaultTarget, List<String> suggestedTargets, Map<String, String> targetBranches) {}
+      String defaultTarget, List<String> suggestedTargets, Map<String, String> targetBranches,
+      boolean localMergeChanged, Map<String, String> localTargetBranches) {}
 
   public record BranchTip(String branch, String sha) {}
 
@@ -381,6 +382,10 @@ public class RunService {
 
     boolean needsPush() {
       return newTree || previous != null && !previous.pushed();
+    }
+
+    boolean hasReviewedDelta() {
+      return !changes.files().isEmpty();
     }
 
     boolean preparedTreeChanged() {
@@ -1834,7 +1839,7 @@ public class RunService {
     }
     // An evicted snapshot may still be current. Recreate it only from the verified run's own worktrees.
     var checked = reviewed(row, false);
-    if (!fingerprint(checked, false).equals(treeSha)) {
+    if (!localFingerprint(checked, false).equals(treeSha)) {
       throw new ProblemException(ProblemException.Kind.CONFLICT, "Review expired",
           "Refresh the changes to review the current version of this file.", "/treeSha", null);
     }
@@ -1873,20 +1878,23 @@ public class RunService {
       ahead += r.commitsAhead();
     }
     return new DiffView(row.getId(), row.getBaseSha(), checked.size() == 1 ? checked.getFirst().changes().headSha()
-        : fingerprint(checked, true), fingerprint(checked, false),
+        : publicationHead(checked), localFingerprint(checked, false),
         List.copyOf(files), insertions, deletions, patch.toString(), truncated, masked, uncommitted, ahead,
         List.copyOf(repositoryPatches));
   }
 
   /** One confirmation covers every worktree, branch and push target in this run. */
-  private static String fingerprint(List<Reviewed> checked, boolean head) {
-    if (!head && checked.size() == 1) {
-      return revision(checked.getFirst(), false);
-    }
-    var identities = checked.stream().map(t -> List.of(t.repo().id(), t.repo().branch(), t.repo().baseBranch(),
+  private static String publicationHead(List<Reviewed> checked) {
+    return digest(checked.stream().map(t -> List.of(t.repo().id(), t.repo().branch(), t.repo().baseBranch(),
         Objects.toString(t.origin(), ""), Objects.toString(t.pushTarget(), ""), t.changes().headRef(),
-        revision(t, head))).toList();
-    return digest(identities);
+        revision(t, true))).toList());
+  }
+
+  /** Binds the reviewed checkout and revision to its local repository, independent of any remote configuration. */
+  private static String localFingerprint(List<Reviewed> checked, boolean head) {
+    if (!head && checked.size() == 1) return revision(checked.getFirst(), false);
+    return digest(checked.stream().map(t -> List.of(t.repo().id(), t.repo().branch(), t.repo().baseBranch(),
+        t.repo().worktree(), t.changes().headRef(), revision(t, head))).toList());
   }
 
   private static String revision(Reviewed target, boolean head) {
@@ -1997,6 +2005,7 @@ public class RunService {
     List<Reviewed> checked = reviewed(row, true);
     HandOffView last = handoff(row);
     boolean partial = last != null && last.partial();
+    List<String> localMergeProblems = List.copyOf(problems);
     if (checked.stream().noneMatch(Reviewed::needsPush) && !partial) {
       problems.add("Nothing to hand off: the worktree has no changes since " + since(row) + ".");
     }
@@ -2027,13 +2036,13 @@ public class RunService {
       var targets = via == null ? Worktrees.PullRequestTargets.NONE : alternativePrTargets(t, partial, suggestions);
       plans.add(new RepositoryPlan(repo.id(), display(repo.folder()), repo.branch(), repo.baseBranch(),
           t.baseRepository(), via, prUrl, t.needsPush(),
-          pushDestinations(t), targets.defaultTarget(), targets.suggestedTargets(), publicationBranches(t)));
+          pushDestinations(t), targets.defaultTarget(), targets.suggestedTargets(), publicationBranches(t, false),
+          t.hasReviewedDelta(), publicationBranches(t, true)));
     }
     int secrets = diff.masked();
     if (secrets > 0) {
       warnings.add(secrets + (secrets == 1 ? " value in the changes looks" : " values in the changes look")
-          + " like secrets. The diff shows them masked, but a hand-off commits and pushes them as they are: check "
-          + "them first.");
+          + " like secrets. Review these files before committing. The diff masks these values and Git stores them in full.");
     }
     List<String> guarded = diff.files().stream().filter(ChangedFile::protectedPlace).map(ChangedFile::path).toList();
     if (!guarded.isEmpty()) {
@@ -2051,20 +2060,25 @@ public class RunService {
     }
     RepositoryPlan first = plans.getFirst();
     String summary = lastText(id);
-    return new HandOffPlan(id, fingerprint(checked, true), diff.treeSha(), first.branch(), first.baseBranch(), first.repository(),
+    return new HandOffPlan(id, publicationHead(checked), diff.treeSha(), first.branch(), first.baseBranch(), first.repository(),
         first.pullRequestVia(), first.pullRequestUrl(),
         mask(row.getIssueKey() + ": " + (row.getIssueSummary() == null ? "" : row.getIssueSummary())).text(),
         summary, moves, diff.files(), diff.insertions(), diff.deletions(), diff.uncommitted(), diff.commitsAhead(),
         secrets, List.copyOf(warnings), List.copyOf(problems), settings != null && settings.handOffComment(),
         settings == null || !settings.offers().worklog() ? null : settings.worklog(),
         checked.size() == 1 ? pullRequestBody(row, checked.getFirst().origin(), summary, settings != null && settings.fixes())
-            : Objects.toString(summary, ""), plans);
+            : Objects.toString(summary, ""), plans, localFingerprint(checked, true), localMergeProblems);
   }
 
-  private Map<String, String> publicationBranches(Reviewed target) {
-    if (!target.needsPush() || pushDestinations(target).size() != 1) return Map.of();
+  private Map<String, String> publicationBranches(Reviewed target, boolean localMerge) {
+    if (localMerge ? !target.hasReviewedDelta() : !target.needsPush() || pushDestinations(target).size() != 1) {
+      return Map.of();
+    }
     try {
-      return new Worktrees(git).reviewBranches(Path.of(target.repo().worktree()), target.repo().branch());
+      Worktrees trees = new Worktrees(git);
+      Path path = Path.of(target.repo().worktree());
+      String branch = target.repo().branch();
+      return localMerge ? trees.localReviewBranches(path, branch) : trees.reviewBranches(path, branch);
     } catch (GitException ignored) {
       return Map.of();
     }
@@ -2092,22 +2106,24 @@ public class RunService {
       String state = run == null ? row.getState() : run.state();
       if (!ActiveRun.IDLE.equals(state) && !ActiveRun.READY.equals(state)) throw publicationBusy();
       List<Reviewed> checked = reviewed(row, true);
-      if (!fingerprint(checked, true).equals(headSha) || !fingerprint(checked, false).equals(treeSha)) throw stale();
+      boolean localMerge = "merge".equals(action);
+      String currentHead = localMerge ? localFingerprint(checked, true) : publicationHead(checked);
+      if (!currentHead.equals(headSha) || !localFingerprint(checked, false).equals(treeSha)) throw stale();
       List<AgentPublication.Repository> selected = new ArrayList<>();
       for (Reviewed t : checked) {
-        if (!t.needsPush()) continue;
+        if (localMerge ? !t.hasReviewedDelta() : !t.needsPush()) continue;
         RunRepository repo = t.repo();
         BranchTip target = targets.get(repo.id());
-        if (target == null || !target.sha().equals(publicationBranches(t).get(target.branch()))
-            || ("pr".equals(action) && t.origin() == null)) {
+        if (target == null || !target.sha().equals(publicationBranches(t, localMerge).get(target.branch()))
+            || (!localMerge && t.origin() == null)) {
           throw ProblemException.conflict("Target branch unavailable", "Refresh Review and choose a current target for each changed repository.");
         }
         // The agent starts inside this worktree, or at its parent in a multi-repository workspace.
         String relativeTree = checked.size() == 1 ? "." : Path.of(repo.worktree()).getFileName().toString();
-        String destination = mask(pushDestinations(t).getFirst()).text();
+        AgentPublication.PullRequestRemote remote = localMerge ? null : new AgentPublication.PullRequestRemote(
+            mask(pushDestinations(t).getFirst()).text(), t.baseRepository(), sha256(t.pushTarget().getBytes(StandardCharsets.UTF_8)));
         selected.add(new AgentPublication.Repository(relativeTree, repo.branch(), t.changes().baseSha(),
-            t.changes().headSha(), t.changes().treeSha(), target.branch(), target.sha(), destination,
-            t.baseRepository(), sha256(t.pushTarget().getBytes(StandardCharsets.UTF_8))));
+            t.changes().headSha(), t.changes().treeSha(), target.branch(), target.sha(), remote));
       }
       if (selected.isEmpty() || selected.size() != targets.size()) {
         throw ProblemException.conflict("Branch selection changed", "Choose one target for every changed repository in this review.");
@@ -2250,7 +2266,7 @@ public class RunService {
       String moveId, boolean logWork, RunSettings settings) {
     String id = row.getId();
     List<Reviewed> checked = reviewed(row, true);
-    if (!fingerprint(checked, true).equals(headSha) || !fingerprint(checked, false).equals(treeSha)) {
+    if (!publicationHead(checked).equals(headSha) || !localFingerprint(checked, false).equals(treeSha)) {
       throw stale();
     }
     HandOffView last = handoff(row);
