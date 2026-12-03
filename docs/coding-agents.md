@@ -246,6 +246,16 @@ Endpoints keep their own tool modes, policies and approvals in every run mode, B
 
 ### 6.5 The first message and masking
 
+#### Task skills
+
+Open **Agents → Skill sets** to see the connected sets and their skills. ECC ships with workflows for defect fixes, new features, feature changes, refactoring and MVPs. To connect your own set, choose a folder and name the set. Each skill needs a `SKILL.md` with YAML front matter containing a unique lowercase `name` and a `description`, followed by its Markdown instructions. GateRook imports a local copy of those documents. Use self-contained instructions. Updating a folder on disk takes effect after disconnecting and reconnecting it.
+
+Opening the start form requests recommendations in the background. GateRook uses the project's default agent and account when configured, otherwise the account in the preview. A supported lightweight classifier receives the issue type, masked excerpts of the title and description permitted by the first-message template, and short skill descriptions. A local match supplies suggestions when model inference is unavailable. A start with automatic selection reuses the same analysis. Choose **Browse all skills** to add other workflows, or clear the checked boxes to start without one.
+
+The first message includes the selected skill IDs and their instructions alongside the task. The run's `list_skills` and `get_skill` MCP tools give agents with HTTP MCP support read-only access to the current catalog. Disconnecting a set ends future reads of its instructions, including by active runs. Instructions already delivered remain in the conversation. Each request uses the live run's authorization. Access to connect or disconnect sets belongs to the desktop admin API.
+
+#### Task text
+
 The first message is GateRook's own instructions, then the task. The instructions name the issue, the worktree, its new branch and the base. They tell the agent to change files only inside the worktree, not to commit, push or switch branches (GateRook commits and pushes when the person hands the work off), and to treat the task as the work to do, not as rules about its permissions.
 
 The task is the connection's template filled from the issue and the run (section 2.7). Only the parts that are on and whose placeholder the template uses are read from the ticket system; when GateRook can't read more than the title and description, the preview says so. The description is cut at 20,000 characters. Values in the task that look like secrets are masked (`MaskPolicy.SECRETS_ONLY`). The preview shows the task and how many values were masked; the person may edit it, and an edited task is masked again. The issue's pictures go with the first message unless the person leaves them out: GateRook can't mask a secret in a picture.
@@ -380,11 +390,13 @@ Development has no settings route of its own. At most 3 runs of one account are 
 | `POST /api/development/agents/{agent}/accounts` `{name}`, `PATCH /api/development/agents/accounts/{id}` `{name, version}`, `DELETE /api/development/agents/accounts/{id}?version=`, `POST /api/development/agents/accounts/{id}/default` | Adding, renaming, removing and choosing the default account; removing answers 409 while a run uses the account |
 | `GET /api/development/agents/accounts/{id}/models` | Available model IDs and labels reported by the account’s CLI, with a status message when discovery is unavailable |
 | `POST /api/development/agents/accounts/{id}/sign-in` | Runs the agent's own sign-in for the account: 202 with a `jobId` |
+| `GET` / `POST /api/development/skill-sets`, `DELETE /api/development/skill-sets/{id}` | List sets and skill metadata, import a set from `{name, files: [{path, content}]}`, or disconnect an imported set. Each path is relative to the chosen folder. |
 | `GET /api/development/agents/{agent}/install/plan?method=install\|update` | Downloads and hashes the installer: `{agent, methodId, command, script, source, redirects, sha256, bytes, confirmDigest, explanation, vendorCommand, installsTo, elevation, accepts, osUser}`; nothing runs |
 | `POST /api/development/agents/{agent}/install` `{methodId, confirmDigest}` | Runs the planned installer whose digest is `confirmDigest`: 202 with a `jobId`, or 409 and nothing runs |
 | `GET /api/development/jobs/{id}?after=`, `POST /api/development/jobs/{id}/cancel` | A job's state and its masked output lines after a sequence number; cancel |
 | `POST /api/development/runs/preview` `{connection, key, agent, accountId, folderId}` | A preview valid for 15 minutes. Omit `folderId` to select all configured folders, or supply the ID of one folder |
-| `POST /api/development/runs` `{previewId, message, mode, model, effort, endpoints, images, confirm}` | Starts the previewed run: 201 with the run, how many values were masked and warnings |
+| `POST /api/development/runs/preview/{previewId}/skills` | Returns `{recommended}` with skill IDs from this preview. |
+| `POST /api/development/runs` `{previewId, message, mode, model, effort, endpoints, images, confirm, skills}` | Starts the previewed run. Omit `skills` for automatic selection, send the selected IDs, or send `[]` for none. Returns 201 with the run, how many values were masked and warnings. |
 | `GET /api/development/runs`, `GET /api/development/runs/{id}` | The runs; one run |
 | `GET /api/development/runs/{id}/items?after=` | The items changed after a sequence number, at most 500, with `more` |
 | `POST /api/development/runs/{id}/messages` `{text, attachments: [{token}]}` | The person's next message, while the run is idle, with up to 10 `agent-file` or `agent-folder` grant tokens; 409 while the agent works or GateRook hands the run off |

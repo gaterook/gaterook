@@ -3,6 +3,8 @@ package com.gaterook.core.development.internal.run;
 import com.gaterook.core.approvals.ApprovalService;
 import com.gaterook.core.development.RunService;
 import com.gaterook.core.development.RunTickets;
+import com.gaterook.core.development.TaskSkillRecommender;
+import com.gaterook.core.development.TaskSkills;
 import com.gaterook.core.development.Trackers;
 import com.gaterook.core.development.internal.agents.AgentAccounts;
 import com.gaterook.core.development.internal.agents.AgentCatalog;
@@ -99,10 +101,11 @@ class RunsConfiguration {
       PullRequestHost pullRequests, List<AgentSession.Factory> factories, RunRows rows,
       DevelopmentRunItemRepository items, EndpointService endpoints, RunTokens tokens, RunTickets tickets,
       FileGrants grants, SettingStore settings, Masker masker, RunEvents events, GatewayPaths paths, Clock clock,
-      PlatformTransactionManager transactions,
+      PlatformTransactionManager transactions, TaskSkills skills, AgentProcessLauncher launcher,
       @Value("${gateway.development.user-home:${user.home}}") String userHome) {
     return new RunService(trackers, scopes, accounts, programs, GitRunner.forThisComputer().orElse(null),
         pullRequests, factories, rows, items, endpoints::list, tokens, tickets, grants, settings, masker, events, paths,
-        clock, transactions, Path.of(userHome));
+        clock, transactions, Path.of(userHome), skills,
+        new TaskSkillRecommender(launcher, paths.tmp(), masker, TaskSkillRecommender.TIMEOUT));
   }
 }

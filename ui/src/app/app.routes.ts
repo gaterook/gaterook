@@ -217,6 +217,12 @@ export const routes: Routes = [
         loadComponent: () => import('./pages/task/task.page').then((m) => m.TaskPage),
       },
       {
+        path: 'agents/skills',
+        title: 'Skill sets',
+        data: data('Agents'),
+        loadComponent: () => import('./pages/agents/skill-sets.page').then((m) => m.SkillSetsPage),
+      },
+      {
         path: 'agents',
         title: 'Agents',
         data: data('Agents'),

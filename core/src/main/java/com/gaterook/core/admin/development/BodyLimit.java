@@ -6,15 +6,16 @@ import jakarta.servlet.http.HttpServletResponse;
 import java.util.Locale;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpStatus;
+import org.springframework.web.method.HandlerMethod;
 import org.springframework.web.servlet.HandlerInterceptor;
 import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
 /**
- * The server accepts a JSON body of any size, so the one request that carries pictures ({@code POST
+ * The server accepts a JSON body of any size, so the request that carries pictures ({@code POST
  * /api/development/issues}: up to 15 MiB of pictures as base64, a little over 20 MiB) is refused by its declared length
  * before the body is read; one sent in chunks, of no declared length, is refused as well (411). The pictures' own
- * counts and sizes are checked when it is decoded.
+ * counts and sizes are checked when it is decoded. Imported Markdown documents have a separate 2 MiB wire limit.
  */
 @Configuration
 class BodyLimit implements WebMvcConfigurer {
@@ -27,23 +28,27 @@ class BodyLimit implements WebMvcConfigurer {
     registry.addInterceptor(new HandlerInterceptor() {
       @Override
       public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
-        check(request);
+        check(request, handler instanceof HandlerMethod method && method.getBeanType() == SkillSetsController.class);
         return true;
       }
-    }).addPathPatterns("/api/development/issues");
+    }).addPathPatterns("/api/development/issues", SkillSetsController.PATH);
   }
 
   /** Refuses a POST sent in chunks, or declared larger than {@link #MAX_BODY}. */
-  static void check(HttpServletRequest request) {
+  static void check(HttpServletRequest request, boolean skills) {
     if (!"POST".equals(request.getMethod())) {
       return;
     }
     String encoding = request.getHeader("Transfer-Encoding");
-    if (encoding != null && encoding.toLowerCase(Locale.ROOT).contains("chunked")) {
-      throw new ApiRequestException(HttpStatus.LENGTH_REQUIRED, "Length required", "Send the issue with its length "
-          + "(Content-Length), not in chunks.", null);
+    if ((encoding != null && encoding.toLowerCase(Locale.ROOT).contains("chunked"))
+        || (skills && request.getContentLengthLong() < 0)) {
+      throw new ApiRequestException(HttpStatus.LENGTH_REQUIRED, "Length required",
+          "Send the request with its length (Content-Length).", null);
     }
-    if (request.getContentLengthLong() > MAX_BODY) {
+    if (skills && request.getContentLengthLong() > 2L * 1024 * 1024) {
+      throw new ApiRequestException(HttpStatus.CONTENT_TOO_LARGE, "Skill set too large",
+          "Send at most 2 MiB of JSON with the selected Markdown files.", "/files");
+    } else if (request.getContentLengthLong() > MAX_BODY) {
       throw new ApiRequestException(HttpStatus.CONTENT_TOO_LARGE, "Too large", "An issue with its pictures can be at "
           + "most 20 MiB.", null);
     }

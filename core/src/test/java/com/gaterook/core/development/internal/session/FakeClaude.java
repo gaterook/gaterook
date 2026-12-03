@@ -63,6 +63,17 @@ public final class FakeClaude {
 
   public static void main(String[] args) throws Exception {
     List<String> argv = List.of(args);
+    if (argv.contains("--safe-mode") && "text".equals(arg(argv, "--output-format"))) {
+      JsonNode request = JSON.readTree(System.in);
+      var choice = JSON.createArrayNode();
+      if (request.at("/issue/title").asString("").contains("Refunds")) {
+        for (JsonNode skill : request.path("skills")) {
+          if ("refund-review".equals(skill.path("name").asString())) choice.add(skill.get("index"));
+        }
+      }
+      OUT.println(choice);
+      return;
+    }
     record = Path.of(arg(argv, "--settings")).getParent();
     mode = arg(argv, "--permission-mode");
     model = arg(argv, "--model");

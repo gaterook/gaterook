@@ -248,7 +248,8 @@ class ClaudeStreamSessionTest {
         assertThat(ask.subList(6, ask.size())).as("absolute, never relative to the settings file's folder")
             .allMatch(r -> r.startsWith("Edit(//"));
         List<String> allowed = new ArrayList<>(List.of("mcp__gaterook_tickets__list_tickets",
-            "mcp__gaterook_tickets__get_ticket", "mcp__gaterook_tickets__add_comment"));
+            "mcp__gaterook_tickets__get_ticket", "mcp__gaterook_tickets__add_comment", "mcp__gaterook_tickets__list_skills",
+            "mcp__gaterook_tickets__get_skill"));
         if (e.mode() == Mode.EDIT) {
           allowed.add("mcp__payments");
         }

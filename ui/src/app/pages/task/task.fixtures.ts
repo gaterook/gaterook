@@ -182,6 +182,10 @@ export const preview = (more: Partial<RunPreview> = {}): RunPreview => ({
   model: null,
   effort: null,
   message: 'Work on PAY-311: Retry failed refund webhooks.',
+  skills: [
+    { id: '/ecc:orch-fix-defect', provider: 'ECC', name: 'Fix a defect', description: 'Reproduce and fix a defect.' },
+    { id: '/ecc:orch-add-feature', provider: 'ECC', name: 'Add a feature', description: 'Implement a new capability.' },
+  ],
   masked: 0,
   endpoints: [
     { slug: 'default', description: 'Local tools', env: 'dev' },
