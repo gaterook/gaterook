@@ -76,8 +76,7 @@ const CHANGES = new Set(['edit', 'delete', 'move']);
  * where it is. The left column holds the start review, conversation and hand-off. The sidebar shows the plan,
  * changes and tracker details. On smaller screens the conversation comes first. The whole page scrolls, with the
  * sidebar in view and the message box on the window's edge; the header and the stepper leave while it scrolls down
- * and come back as soon as it scrolls up. A run at work opens at the end of its conversation and stays there as items
- * arrive, until the person scrolls up. The run's events say when to read its new items; no text comes with them.
+ * and come back as soon as it scrolls up. The run's events say when to read its new items; no text comes with them.
  *
  * Route: `/tasks/task?connection=&key=` (an issue key may hold a slash or a `#`), `&agent=&account=` from Tasks' Start
  * menu; `#tk-reply`, `#tk-waiting` and `#tk-review` take the keyboard to the answer, the request or the review.
@@ -136,10 +135,6 @@ export class TaskPage {
   protected readonly away = signal(false);
   /** Their height: the sticky sidebar stays under them while they show. */
   protected readonly headSize = signal<string | null>(null);
-  /** At the end of the conversation: the page stays there as it grows, until the person scrolls up. */
-  private atEnd = false;
-  /** What scrolls the page: the shell's main. */
-  private main: HTMLElement | null = null;
 
   readonly connection = input<string | undefined>();
   readonly key = input<string | undefined>();
@@ -202,10 +197,6 @@ export class TaskPage {
   /** Null until the runs are read. */
   protected readonly phase = computed(() =>
     this.store.runs() === null ? null : phaseOf(this.run()),
-  );
-  /** The run at work: it opens at the end of its conversation. */
-  private readonly working = computed(() =>
-    this.phase() === 'work' ? (this.run()?.id ?? null) : null,
   );
   private readonly connectionInfo = computed(
     () => this.store.connections()?.find((c) => c.id === this.connection()) ?? null,
@@ -474,26 +465,16 @@ export class TaskPage {
       const [f, ready] = [this.fragment(), this.ready()];
       if (f && ready && f !== this.arrived) untracked(() => this.arrive(f));
     });
-    // A run at work opens at the end of its conversation and follows it, unless a fragment names another place.
-    effect(() => {
-      const id = this.working();
-      untracked(() => {
-        const f = this.fragment();
-        this.atEnd = id !== null && (!f || f === 'tk-reply');
-      });
-    });
     afterNextRender(() => this.watchScroll());
   }
 
   /**
-   * The page scrolls in the shell's main. The header and the stepper leave while it scrolls down past them and come
-   * back as soon as it scrolls up; 4px of travel counts as a direction, so a slow wheel doesn't flicker them. At the
-   * end of the conversation the page stays at the end as it grows.
+   * The page scrolls in the shell's main: the header and the stepper leave while it scrolls down past them and come
+   * back as soon as it scrolls up. 4px of travel counts as a direction, so a slow wheel doesn't flicker them.
    */
   private watchScroll(): void {
     const main = this.pageEl.closest<HTMLElement>('.gw-shell__main');
     if (!main) return;
-    this.main = main;
     const head = this.head().nativeElement;
     let size = head.offsetHeight;
     let last = main.scrollTop;
@@ -501,36 +482,18 @@ export class TaskPage {
       size = head.offsetHeight;
       this.headSize.set(`${size}px`);
     });
-    const grown = new ResizeObserver(() => {
-      if (this.atEnd) this.toEnd();
-    });
     const scrolled = (): void => {
       const y = main.scrollTop;
-      // Only a run at work gets new items; elsewhere what opens at the end (a step's output) stays where it opens.
-      this.atEnd = this.working() !== null && main.scrollHeight - y - main.clientHeight <= 40;
       if (y > size && Math.abs(y - last) < 4) return;
       this.away.set(y > size && y > last);
       last = y;
     };
     sized.observe(head);
-    grown.observe(this.pageEl);
     main.addEventListener('scroll', scrolled, { passive: true });
     this.destroyRef.onDestroy(() => {
       sized.disconnect();
-      grown.disconnect();
       main.removeEventListener('scroll', scrolled);
     });
-  }
-
-  private toEnd(): void {
-    if (this.main) this.main.scrollTop = this.main.scrollHeight;
-  }
-
-  /** Sent from the message box: the page goes to the end of the conversation and follows it again. */
-  protected sent(): void {
-    this.atEnd = true;
-    this.toEnd();
-    void this.pull();
   }
 
   private async readIssue(connection: string | undefined, key: string | undefined): Promise<void> {
@@ -935,7 +898,6 @@ export class TaskPage {
   /** Takes the view and the keyboard to `id`, as a native anchor would: the router doesn't. */
   private arrive(id: string): void {
     this.arrived = id;
-    this.atEnd = id === 'tk-reply' && this.working() !== null;
     afterNextRender(
       () => {
         const target =
