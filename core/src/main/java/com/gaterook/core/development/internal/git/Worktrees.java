@@ -14,6 +14,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -136,6 +137,37 @@ public final class Worktrees {
 
   /** The local and origin-tracking branches a run can start from, without contacting the remote. */
   public record Branches(List<String> branches, String defaultBranch) {}
+
+  public record PullRequestTargets(String defaultTarget, List<String> suggestedTargets) {
+    public static final PullRequestTargets NONE = new PullRequestTargets(null, List.of());
+
+    public boolean offers(String name) {
+      return name.equals(defaultTarget) || suggestedTargets.contains(name);
+    }
+  }
+
+  /** Read exact origin-tracking refs for the default and the branches suggested by this run. */
+  public PullRequestTargets pullRequestTargets(Path tree, String head, String base, Set<String> suggestions)
+      throws GitException {
+    String prefix = "refs/remotes/origin/";
+    List<String> args = new ArrayList<>(List.of("for-each-ref", "--format=%(refname) %(objecttype) %(symref)", prefix + "HEAD"));
+    suggestions.stream().filter(Worktrees::validRunBranch).map(name -> prefix + name).forEach(args::add);
+    GitRunner.Result refs = git.run(tree, args.toArray(String[]::new));
+    if (!refs.ok() || refs.cut()) return PullRequestTargets.NONE;
+    String defaultTarget = null;
+    List<String> suggested = new ArrayList<>();
+    for (String line : refs.out().lines().toList()) {
+      String[] fields = line.split(" ", -1);
+      if (fields.length != 3 || !fields[0].startsWith(prefix) || !fields[1].equals("commit")) continue;
+      boolean originHead = fields[0].equals(prefix + "HEAD") && fields[2].startsWith(prefix);
+      String name = (originHead ? fields[2] : fields[0]).substring(prefix.length());
+      if (name.equals(base) || name.equals(head) || !validRunBranch(name)) continue;
+      if (originHead) defaultTarget = name;
+      else if (fields[2].isEmpty() && suggestions.contains(name)) suggested.add(name);
+    }
+    suggested.remove(defaultTarget);
+    return new PullRequestTargets(defaultTarget, List.copyOf(suggested));
+  }
 
   public Branches branches(Path folder) throws GitException {
     Path root = recordedProject(folder);

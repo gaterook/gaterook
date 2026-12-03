@@ -262,7 +262,7 @@ public class RunService {
 
   public record RepositoryPlan(String id, String folderDisplay, String branch, String baseBranch, String repository,
       String pullRequestVia, String pullRequestUrl, boolean changed, List<String> pushDestinations,
-      String defaultTarget) {}
+      String defaultTarget, List<String> suggestedTargets) {}
 
   /** A durable per-repository result. A prepared commit is recorded before the first push. */
   public record RepositoryHandOff(String id, String folderDisplay, String branch, String commitSha,
@@ -1849,6 +1849,7 @@ public class RunService {
     }
     DiffView diff = diff(row, checked);
     List<RepositoryPlan> plans = new ArrayList<>();
+    Set<String> suggestions = rows.reviewTargets(id);
     for (Reviewed t : checked) {
       RunRepository repo = t.repo();
       Path worktree = Path.of(repo.worktree());
@@ -1870,9 +1871,10 @@ public class RunService {
       var origin = t.origin();
       String prUrl = t.previous() == null ? null : t.previous().pullRequestUrl();
       String via = prUrl != null ? "open" : origin == null ? null : via(origin, row, repo);
+      var targets = via == null ? Worktrees.PullRequestTargets.NONE : alternativePrTargets(t, partial, suggestions);
       plans.add(new RepositoryPlan(repo.id(), display(repo.folder()), repo.branch(), repo.baseBranch(),
           origin == null ? null : origin.host() + "/" + origin.owner() + "/" + origin.repo(), via, prUrl, t.needsPush(),
-          pushDestinations(t), via == null ? null : alternativePrTarget(t, partial)));
+          pushDestinations(t), targets.defaultTarget(), targets.suggestedTargets()));
     }
     int secrets = diff.masked();
     if (secrets > 0) {
@@ -1911,27 +1913,17 @@ public class RunService {
         + " before retrying its pending push.";
   }
 
-  /** Offer origin's locally recorded default as an alternative to the run base for a new pull request. */
-  private String alternativePrTarget(Reviewed target, boolean partial) {
+  private Worktrees.PullRequestTargets alternativePrTargets(Reviewed target, boolean partial, Set<String> suggestions) {
     RunRepository repo = target.repo();
     if (target.origin() == null || (!target.needsPush() && !(partial && target.previous() != null))
         || (target.previous() != null && target.previous().via() != null)) {
-      return null;
+      return Worktrees.PullRequestTargets.NONE;
     }
     try {
-      GitRunner.Result result = git.run(Path.of(repo.worktree()), "for-each-ref", "--format=%(refname) %(symref)",
-          "refs/remotes/origin/HEAD");
-      String prefix = "refs/remotes/origin/HEAD refs/remotes/origin/";
-      if (result.ok() && !result.cut() && result.out().strip().startsWith(prefix)) {
-        String name = result.out().strip().substring(prefix.length());
-        if (Worktrees.validRunBranch(name) && !name.equals(repo.branch()) && !name.equals(repo.baseBranch())) {
-          return name;
-        }
-      }
+      return new Worktrees(git).pullRequestTargets(Path.of(repo.worktree()), repo.branch(), repo.baseBranch(), suggestions);
     } catch (GitException ignored) {
-      // A repository without a readable default still offers its configured run base.
+      return Worktrees.PullRequestTargets.NONE;
     }
-    return null;
   }
 
   /** The moves with the one to {@code status} preferred when the tracker offers it now; else as the tracker said. */
@@ -2029,9 +2021,10 @@ public class RunService {
     if (checked.stream().noneMatch(Reviewed::needsPush) && !partial) {
       throw ProblemException.conflict("Nothing to hand off", "The worktree has no changes since " + since(row) + ".");
     }
+    Set<String> suggestions = pullRequestTargets.isEmpty() ? Set.of() : rows.reviewTargets(id);
     for (var choice : pullRequestTargets.entrySet()) {
       Reviewed target = checked.stream().filter(t -> t.repo().id().equals(choice.getKey())).findFirst().orElse(null);
-      if (!pullRequest || target == null || !choice.getValue().equals(alternativePrTarget(target, partial))
+      if (!pullRequest || target == null || !alternativePrTargets(target, partial, suggestions).offers(choice.getValue())
           || via(target.origin(), row, target.repo()) == null) {
         throw ProblemException.conflict("Pull request target unavailable",
             "Review the current pull request targets before handing off.");

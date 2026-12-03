@@ -1,7 +1,9 @@
 package com.gaterook.core.development.internal.run;
 
 import com.gaterook.core.development.internal.git.Worktrees;
+import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.function.UnaryOperator;
 import tools.jackson.core.JacksonException;
@@ -25,7 +27,11 @@ public final class ReviewReply {
       actually ran and their results, and any remaining gaps. In that same reply, append three next steps for Review.
       Inspect the changed files, repository documentation, scripts and CI to determine how this change is tested.
       For "test", suggest the most relevant specific test or check. For "demo", suggest a hands-on or integration
-      check with its expected result. Name a preview or integration branch only if the repository uses it.
+      check with its expected result. When the repository documents a published preview, the demo action can
+      propose preparing a pull request into its preview branch. Give the exact short branch name in "target".
+      Use a label describing that hand-off step and explain how to verify its preview. If CI previews the
+      published task branch directly, suggest checking that preview after publication and put the reviewed
+      branch push in "handoff". For local demos or different preview branches across repositories, omit "target".
       For "handoff", suggest reviewing a push or pull request in GateRook. If naming a target, use the actual
       configured base or the repository's known default branch and include the exact short branch name in the
       handoff action's optional "target" field. Omit the target and use a general hand-off label if the branch
@@ -67,12 +73,21 @@ public final class ReviewReply {
     return text.substring(0, start).stripTrailing();
   }
 
-  static String summary(String payload, boolean requireActions) {
+  record Stored(String summary, Set<String> targets) {}
+
+  static Stored read(String payload, boolean requireActions) {
     try {
       JsonNode reply = JSON.readTree(payload);
       if (reply == null || !reply.path("text").isString()) return null;
-      if (requireActions && actions(reply.path("reviewActions"), UnaryOperator.identity()) == null) return null;
-      return reply.path("text").asString("").strip();
+      String summary = reply.path("text").asString().strip();
+      if (summary.isEmpty()) return null;
+      var actions = actions(reply.path("reviewActions"), UnaryOperator.identity());
+      if (actions == null) return requireActions ? null : new Stored(summary, Set.of());
+      Set<String> targets = new LinkedHashSet<>();
+      for (JsonNode action : actions) {
+        if (action.has("target")) targets.add(action.get("target").asString());
+      }
+      return new Stored(summary, Collections.unmodifiableSet(targets));
     } catch (JacksonException malformed) {
       return null;
     }
@@ -89,7 +104,7 @@ public final class ReviewReply {
       if (!KINDS.contains(kind) || !seen.add(kind) || label == null || prompt == null) return null;
       ObjectNode action = actions.addObject().put("kind", kind).put("label", mask.apply(label))
           .put("prompt", mask.apply(prompt));
-      if (kind.equals("handoff") && item.has("target")) {
+      if ((kind.equals("handoff") || kind.equals("demo")) && item.has("target")) {
         String target = item.path("target").isString() ? item.get("target").asString() : null;
         if (!Worktrees.validRunBranch(target) || !target.equals(mask.apply(target))) return null;
         action.put("target", target);

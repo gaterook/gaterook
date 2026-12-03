@@ -675,6 +675,7 @@ export interface HandOffPlan {
     readonly pushDestinations?: readonly string[];
     /** The locally known origin default when it offers another target for a new PR. */
     readonly defaultTarget?: string | null;
+    readonly suggestedTargets?: readonly string[];
   }[];
 }
 

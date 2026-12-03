@@ -13,6 +13,7 @@ import com.gaterook.core.development.internal.tracker.TrackerScopes.Folder;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
@@ -101,6 +102,22 @@ class WorktreesTest {
     assertThat(worktrees.defaultBranch(project)).isEqualTo("main");
     git(project, "checkout", "-q", "-b", "develop");
     assertThat(worktrees.defaultBranch(project)).isEqualTo("develop");
+  }
+
+  @Test
+  void reviewOnlyOffersExistingOriginBranchesForTheReportedPreview() throws Exception {
+    git(project, "update-ref", "refs/remotes/origin/master", "HEAD");
+    git(project, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/master");
+    git(project, "update-ref", "refs/remotes/origin/demo", "HEAD");
+    git(project, "branch", "local-only");
+    git(project, "update-ref", "refs/remotes/another/stage", "HEAD");
+    git(project, "symbolic-ref", "refs/remotes/origin/alias", "refs/remotes/origin/demo");
+    Set<String> names = Set.of("master", "demo", "stage", "local-only", "--all", "alias");
+    var targets = worktrees.pullRequestTargets(project, "task", "develop", names);
+    assertThat(targets.defaultTarget()).isEqualTo("master");
+    assertThat(targets.suggestedTargets()).containsExactly("demo");
+    git(project, "update-ref", "-d", "refs/remotes/origin/demo");
+    assertThat(worktrees.pullRequestTargets(project, "task", "develop", names).offers("demo")).isFalse();
   }
 
   @Test

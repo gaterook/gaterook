@@ -34,7 +34,7 @@ class ItemWriterTest {
 
       ```gaterook-review
       [{"kind":"test","label":"Test refunds","prompt":"Run the refund suite."},
-       {"kind":"demo","label":"Preview a refund","prompt":"Refund 0.005 in the demo shop."},
+       {"kind":"demo","label":"Prepare a preview PR","prompt":"Refund 0.005 in the demo shop.","target":"demo"},
        {"kind":"handoff","label":"Review a draft PR","prompt":"Review the changes for the stable branch.","target":"stable"}]
       ```""";
 
@@ -186,6 +186,7 @@ class ItemWriterTest {
     assertThat(item.at("/reviewActions/0/kind").asString()).isEqualTo("test");
     assertThat(item.at("/reviewActions/0/label").asString()).startsWith("Check ");
     assertThat(item.at("/reviewActions/1/prompt").asString()).isEqualTo("Refund 0.005 in the demo shop.");
+    assertThat(item.at("/reviewActions/1/target").asString()).isEqualTo("demo");
     assertThat(item.at("/reviewActions/2/kind").asString()).isEqualTo("handoff");
     assertThat(item.at("/reviewActions/2/target").asString()).isEqualTo("stable");
   }
@@ -195,6 +196,7 @@ class ItemWriterTest {
     for (String message : java.util.List.of(REVIEW.replace("\"demo\"", "\"test\""), REVIEW.replace("\"test\"", "\"shell\""),
         REVIEW.replace("Test refunds", "x".repeat(81)), REVIEW.replace("[{", "[garbled{"),
         REVIEW.replace("\"stable\"", "\"refs/heads/private\""), REVIEW.replace("\"stable\"", "\"" + LEAKED + "\""),
+        REVIEW.replace("\"target\":\"demo\"", "\"target\":\"--invalid\""),
         REVIEW.substring(0, REVIEW.length() - 3))) {
       writer.write(new RunItem.AgentText("bad-" + message.hashCode(), message, true));
       writer.flush();

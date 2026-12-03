@@ -913,6 +913,32 @@ describe('Task: review and hand-off', () => {
     expect(api['handOff']).not.toHaveBeenCalled();
   });
 
+  it('routes a preview-branch demo to the reviewed hand-off form', async () => {
+    api['handOffPlan'].mockResolvedValue({ ...PLAN, baseBranch: 'develop', repositories: [{
+      id: 'repo', folderDisplay: 'payments-api', branch: PLAN.branch, baseBranch: 'develop',
+      repository: PLAN.repository, pullRequestVia: 'cli', pullRequestUrl: null, changed: true, defaultTarget: 'main',
+      suggestedTargets: ['demo'],
+    }] });
+    const reviewActions = [
+      { kind: 'test', label: 'Run refund tests', prompt: 'Run the refund test suite.' },
+      { kind: 'demo', label: 'Try the refund preview', prompt: 'Review a pull request into the demo branch for testing.', target: 'demo' },
+      { kind: 'handoff', label: 'Prepare the main PR', prompt: 'Review a pull request into main.', target: 'main' },
+    ];
+    api['runItems'].mockResolvedValue({ runId: 'run_1', items: [
+      ...finished, item(8, 'text', { text: 'Refund retries are ready to test.', reviewActions }),
+    ], seq: 8, more: false });
+    const { el, button, click } = await open('/tasks/task?connection=tc_1&key=ORD-482');
+    const target = el.querySelector<HTMLSelectElement>('form[gwRunHandOff] label.gw-field select')!;
+    await click(button('Prepare the main PR'));
+    expect(target.value).toBe('main');
+    await click(button('Try the refund preview'));
+    expect(document.activeElement?.id).toBe('tk-handoff-review');
+    expect(target.value).toBe('demo');
+    expect(el.querySelector<HTMLTextAreaElement>('#tk-reply-text')!.value).toBe('');
+    expect(api['sendMessage']).not.toHaveBeenCalled();
+    expect(api['handOff']).not.toHaveBeenCalled();
+  });
+
   it('leaves out prior replies when the current turn ends without a final answer', async () => {
     api['runItems'].mockResolvedValue({ runId: 'run_1', items: [
       ...finished, item(8, 'user', { text: 'Check the retry cap.' }), item(9, 'plan', { steps: [] }),

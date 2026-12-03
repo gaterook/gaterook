@@ -13,6 +13,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
@@ -100,14 +101,36 @@ public final class RunRows {
 
   /** A final reply of the latest turn. A marked reply can be followed by late tool or plan updates. */
   public Optional<String> reviewSummary(String id) {
+    return readTx.execute(s -> finalReply(id).map(reply -> reply.content().summary()));
+  }
+
+  /** Only suggestions signed for the current agent generation can offer an additional PR target. */
+  public Set<String> reviewTargets(String id) {
     return readTx.execute(s -> {
-      var boundaries = List.of("text", "user", "agent-switch");
-      var last = items.findFirstByRunIdAndKindNotInOrderByPositionDesc(id, List.of("usage", "notice"));
-      boolean lateActivity = last.isPresent() && !boundaries.contains(last.get().getKind());
-      var candidate = lateActivity ? items.findFirstByRunIdAndKindInOrderByPositionDesc(id, boundaries) : last;
-      return candidate.filter(i -> i.isDone() && i.getKind().equals("text"))
-          .map(i -> ReviewReply.summary(i.getPayload(), lateActivity)).filter(text -> !text.isBlank());
+      var reply = finalReply(id).orElse(null);
+      if (reply == null || reply.content().targets().isEmpty()) return Set.of();
+      var item = reply.item();
+      if (item.getContextGeneration() == null && item.getContextMac() == null) return Set.of();
+      var owner = row(id);
+      long generation = owner.getAgentGeneration();
+      if (!verified(owner) || item.getContextGeneration() == null || item.getContextGeneration() != generation
+          || (owner.getSwitchPosition() != null && item.getPosition() <= owner.getSwitchPosition())
+          || item.getContextMac() == null || !mac.verify("development_run_item", id, item.getSeq(),
+              itemFields(item.getItemId(), generation, item.getPosition(), item.getKind(), item.getPayload(), item.isDone()),
+              item.getContextMac())) throw changedOutside();
+      return reply.content().targets();
     });
+  }
+
+  private record FinalReply(DevelopmentRunItemEntity item, ReviewReply.Stored content) {}
+
+  private Optional<FinalReply> finalReply(String id) {
+    var boundaries = List.of("text", "user", "agent-switch");
+    var last = items.findFirstByRunIdAndKindNotInOrderByPositionDesc(id, List.of("usage", "notice"));
+    boolean lateActivity = last.isPresent() && !boundaries.contains(last.get().getKind());
+    var candidate = lateActivity ? items.findFirstByRunIdAndKindInOrderByPositionDesc(id, boundaries) : last;
+    return candidate.filter(i -> i.isDone() && i.getKind().equals("text")).flatMap(i ->
+        Optional.ofNullable(ReviewReply.read(i.getPayload(), lateActivity)).map(content -> new FinalReply(i, content)));
   }
 
   /** The first {@link #PAGE} item changes after {@code after}, in the order they were written. */

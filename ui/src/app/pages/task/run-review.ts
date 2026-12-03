@@ -48,7 +48,8 @@ function reportedActions(raw: unknown): ReviewAction[] | null {
   for (const kind of ['test', 'demo', 'handoff'] as const) {
     const entry = raw.find(item => item?.kind === kind);
     if (!singleLine(entry?.label, 80) || !singleLine(entry.prompt, 900)) return null;
-    const target = kind === 'handoff' && singleLine(entry.target, 255) ? entry.target : undefined;
+    const target = kind === 'test' ? undefined : entry.target;
+    if (target !== undefined && !singleLine(target, 255)) return null;
     actions.push({ kind, label: entry.label.trim(), prompt: entry.prompt.trim(), target });
   }
   return actions;

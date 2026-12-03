@@ -148,6 +148,35 @@ class RunContextIT {
   }
 
   @Test
+  void extraReviewTargetsRequireTheCurrentTurnsSignedSuggestions() {
+    String id = newRun();
+    String payload = """
+        {"text":"Refunds are ready for a preview.","reviewActions":[
+          {"kind":"test","label":"Run tests","prompt":"Run the refund suite.","target":"ignored"},
+          {"kind":"demo","label":"Prepare preview PR","prompt":"Review the preview pull request.","target":"demo"},
+          {"kind":"handoff","label":"Review PR","prompt":"Review the changes for release.","target":"stable"}]}
+        """;
+    var items = core.bean(DevelopmentRunItemRepository.class);
+    var item = new DevelopmentRunItemEntity(id, "answer", 1, "text", payload, true, Instant.now());
+    items.saveAndFlush(item);
+    assertThat(rows().reviewTargets(id)).isEmpty();
+    rows().signContextItem(item, 0);
+    items.saveAndFlush(item);
+    assertThat(rows().reviewTargets(id)).containsExactlyInAnyOrder("demo", "stable");
+    core.jdbc().update("update development_run_item set payload = ? where run_id = ? and item_id = ?",
+        payload.replace("stable", "other"), id, "answer");
+    assertThatThrownBy(() -> rows().reviewTargets(id)).isInstanceOf(ProblemException.class);
+    items.saveAndFlush(item);
+    rows().signContextItem(item, 1);
+    items.saveAndFlush(item);
+    assertThatThrownBy(() -> rows().reviewTargets(id)).isInstanceOf(ProblemException.class);
+    rows().signContextItem(item, 0);
+    items.saveAndFlush(item);
+    add(id, 2, "user", "Check a later refund.", 0L);
+    assertThat(rows().reviewTargets(id)).isEmpty();
+  }
+
+  @Test
   void rejectsTamperedDialogueAndTamperedSavedMemory() {
     String source = newRun();
     threshold(source, 1, 0);

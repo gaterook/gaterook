@@ -72,7 +72,7 @@ export class GwRunHandOff {
   protected readonly commitMessage = linkedSignal(() => this.plan().commitMessage);
   protected readonly body = linkedSignal(() => this.plan().pullRequestBody);
   protected readonly pullRequest = linkedSignal(() => this.prStep());
-  protected readonly targetChoices = computed(() => this.plan().repositories?.filter(r => r.defaultTarget) ?? []);
+  protected readonly targetChoices = computed(() => this.pendingPrs().filter(r => r.defaultTarget || r.suggestedTargets?.length));
   protected readonly selectedTargets = linkedSignal({
     source: this.plan,
     computation: (): Record<string, string> => ({}),
@@ -88,21 +88,22 @@ export class GwRunHandOff {
     if (!target) return;
     const plan = this.plan();
     const repos = this.pendingPrs().filter(repo => repo.pullRequestVia && repo.pullRequestVia !== 'open');
-    const supported = repos.length ? repos.every(r => target === r.baseBranch || target === r.defaultTarget)
+    const supported = repos.length ? repos.every(r => target === r.baseBranch || target === r.defaultTarget || r.suggestedTargets?.includes(target))
       : !plan.repositories?.length && this.prStep() && target === plan.baseBranch;
     if (!supported) {
       this.unavailableTarget.set(target);
       return;
     }
     this.pullRequest.set(true);
-    this.selectedTargets.set(Object.fromEntries(repos.filter(r => r.defaultTarget === target).map(r => [r.id, target])));
+    this.selectedTargets.set(Object.fromEntries(repos.filter(r => r.baseBranch !== target).map(r => [r.id, target])));
   }
 
   protected chooseTarget(id: string, branch: string): void {
     this.unavailableTarget.set(null);
     this.selectedTargets.update(current => {
       const next = { ...current };
-      if (this.targetChoices().find(r => r.id === id)?.defaultTarget === branch) next[id] = branch;
+      const repo = this.targetChoices().find(r => r.id === id);
+      if (repo && (repo.defaultTarget === branch || repo.suggestedTargets?.includes(branch))) next[id] = branch;
       else delete next[id];
       return next;
     });

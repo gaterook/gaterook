@@ -1061,7 +1061,7 @@ export class TaskPage {
   }
 
   protected chooseReviewAction(action: ReviewAction): void {
-    if (action.kind === 'handoff') {
+    if (action.kind === 'handoff' || action.target) {
       this.handoffForm()?.suggestTarget(action.target);
       this.arrive('tk-handoff-review');
     } else {

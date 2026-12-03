@@ -71,11 +71,16 @@
               <span class="gw-field__label">Pull request target@if (multi()) { for {{ repo.repository }}}</span>
               <select class="gw-select gw-select--sm" (change)="chooseTarget(repo.id, $any($event.target).value)">
                 <option [value]="repo.baseBranch" [selected]="!selectedTargets()[repo.id]">{{ repo.baseBranch }} (run base)</option>
-                <option [value]="repo.defaultTarget" [selected]="selectedTargets()[repo.id] === repo.defaultTarget">{{ repo.defaultTarget }} (default branch)</option>
+                @if (repo.defaultTarget; as target) {
+                  <option [value]="target" [selected]="selectedTargets()[repo.id] === target">{{ target }} (default branch)</option>
+                }
+                @for (target of repo.suggestedTargets; track target) {
+                  <option [value]="target" [selected]="selectedTargets()[repo.id] === target">{{ target }} (suggested)</option>
+                }
               </select>
             </label>
-            @if (selectedTargets()[repo.id]) {
-              <p class="gw-field__hint">Review shows changes since <code class="gw-code">{{ repo.baseBranch }}</code>. The pull request also includes any changes from that branch missing in <code class="gw-code">{{ repo.defaultTarget }}</code>.</p>
+            @if (selectedTargets()[repo.id]; as target) {
+              <p class="gw-field__hint">Review shows changes since <code class="gw-code">{{ repo.baseBranch }}</code>. The pull request also includes any changes from that branch missing in <code class="gw-code">{{ target }}</code>.</p>
             }
           }
         }
