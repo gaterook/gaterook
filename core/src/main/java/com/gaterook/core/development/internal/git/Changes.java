@@ -43,6 +43,9 @@ public final class Changes {
    */
   public record File(String path, String from, String status, int insertions, int deletions, boolean binary) {}
 
+  /** Git's bounded patch, before the caller masks it for display. */
+  public record Patch(String text, boolean truncated) {}
+
   /**
    * What the worktree holds now against the run's base.
    *
@@ -51,7 +54,7 @@ public final class Changes {
    * @param commitsAhead commits on the branch since the base (the agent's own, an earlier hand-off's)
    * @param hooks        the folder of the project's git hooks when it is inside the worktree, else {@code null}
    */
-  public record Review(String headRef, String headSha, String treeSha, String headTreeSha, List<File> files, int insertions,
+  public record Review(String baseSha, String headRef, String headSha, String treeSha, String headTreeSha, List<File> files, int insertions,
       int deletions, String diff, boolean truncated, int commitsAhead, Path hooks) {
 
     public Review {
@@ -97,21 +100,55 @@ public final class Changes {
     List<File> files = files(worktree, base, tree);
     File selected = null;
     if (selectedPath != null) {
-      files = files.stream().filter(f -> f.path().equals(selectedPath)).toList();
-      if (files.isEmpty()) {
-        return new Review(headRef, head, tree, headTree, files, 0, 0, "", false, 0, null);
+      selected = selectedFile(files, selectedPath);
+      if (selected == null) {
+        return new Review(base, headRef, head, tree, headTree, List.of(), 0, 0, "", false, 0, null);
       }
-      if (files.size() > 1) {
-        throw new GitException("Git reported more than one change with this file name.");
+      files = List.of(selected);
+    }
+    Patch patch = patch(worktree, base, tree, selected);
+    GitRunner.Result ahead = git.run(worktree, "rev-list", "--count", base + "..HEAD");
+    int commits = ahead.ok() ? Integer.parseInt(ahead.line()) : 0;
+    return new Review(base, headRef, head, tree, headTree, files, files.stream().mapToInt(File::insertions).sum(),
+        files.stream().mapToInt(File::deletions).sum(), patch.text(), patch.truncated(), commits, hooks(worktree));
+  }
+
+  /** A displayed name must identify exactly one reviewed entry, including for non-UTF-8 git paths. */
+  public static File selectedFile(List<File> files, String path) throws GitException {
+    File found = null;
+    for (File file : files) {
+      if (file.path().equals(path)) {
+        if (found != null) {
+          throw new GitException("Git reported more than one change with this file name.");
+        }
+        found = file;
       }
-      selected = files.getFirst();
     }
-    GitRunner.Result patch = patch(worktree, base, tree, selected);
-    if (!patch.ok()) {
-      throw new GitException("git could not compare the changes: " + patch.problem());
+    return found;
+  }
+
+  /** Read the exact reviewed objects. A renderer-supplied revision must never reach this method. */
+  public Patch patch(Path worktree, String base, String tree, File selected) throws GitException {
+    if (!SHA.matcher(base).matches() || !SHA.matcher(tree).matches()) {
+      throw new GitException("The reviewed Git objects are unavailable. Refresh the changes.");
     }
-    String diff = patch.out();
-    boolean truncated = patch.cut() || diff.length() > MAX_DIFF;
+    List<String> args = new ArrayList<>(List.of("--no-replace-objects", "diff", "--no-color", "--no-ext-diff", "--no-textconv"));
+    if (selected == null) {
+      args.addAll(List.of("-M", base, tree));
+    } else if (selected.from() == null) {
+      // A file can replace a directory or vice versa: exclude children from the literal pathspec.
+      args.addAll(List.of("--no-renames", "--submodule=short", base, tree, "--", ":(top,literal)" + selected.path(),
+          ":(exclude,top,literal)" + selected.path() + "/"));
+    } else {
+      // Rename pairing depends on other files in both trees. Start at the same pair the full review found.
+      args.addAll(List.of("-M", "--diff-filter=RC", "--skip-to=" + selected.path(), "--submodule=short", base, tree));
+    }
+    GitRunner.Result result = git.run(worktree, args.toArray(String[]::new));
+    if (!result.ok()) {
+      throw new GitException("git could not compare the changes: " + result.problem());
+    }
+    String diff = result.out();
+    boolean truncated = result.cut() || diff.length() > MAX_DIFF;
     if (diff.length() > MAX_DIFF) {
       diff = diff.substring(0, MAX_DIFF);
     }
@@ -126,25 +163,7 @@ public final class Changes {
         truncated = false;
       }
     }
-    GitRunner.Result ahead = git.run(worktree, "rev-list", "--count", base + "..HEAD");
-    int commits = ahead.ok() ? Integer.parseInt(ahead.line()) : 0;
-    return new Review(headRef, head, tree, headTree, files, files.stream().mapToInt(File::insertions).sum(),
-        files.stream().mapToInt(File::deletions).sum(), diff, truncated, commits, hooks(worktree));
-  }
-
-  private GitRunner.Result patch(Path worktree, String base, String tree, File selected) throws GitException {
-    List<String> args = new ArrayList<>(List.of("diff", "--no-color", "--no-ext-diff", "--no-textconv"));
-    if (selected == null) {
-      args.addAll(List.of("-M", base, tree));
-    } else if (selected.from() == null) {
-      // A file can replace a directory or vice versa: exclude children from the literal pathspec.
-      args.addAll(List.of("--no-renames", "--submodule=short", base, tree, "--", ":(top,literal)" + selected.path(),
-          ":(exclude,top,literal)" + selected.path() + "/"));
-    } else {
-      // Rename pairing depends on other files in both trees. Start at the same pair the full review found.
-      args.addAll(List.of("-M", "--diff-filter=RC", "--skip-to=" + selected.path(), "--submodule=short", base, tree));
-    }
-    return git.run(worktree, args.toArray(String[]::new));
+    return new Patch(diff, truncated);
   }
 
   /**
@@ -374,9 +393,9 @@ public final class Changes {
 
   /** The files {@code tree} changes against {@code base}, renames found, with their line counts. */
   private List<File> files(Path worktree, String base, String tree) throws GitException {
-    GitRunner.Result names = git.run(worktree, "diff", "--no-ext-diff", "--no-textconv", "-M", "-z",
+    GitRunner.Result names = git.run(worktree, "--no-replace-objects", "diff", "--no-ext-diff", "--no-textconv", "-M", "-z",
         "--name-status", base, tree);
-    GitRunner.Result counts = git.run(worktree, "diff", "--no-ext-diff", "--no-textconv", "-M", "-z", "--numstat",
+    GitRunner.Result counts = git.run(worktree, "--no-replace-objects", "diff", "--no-ext-diff", "--no-textconv", "-M", "-z", "--numstat",
         base, tree);
     if (!names.ok() || !counts.ok()) {
       throw new GitException("git could not list the changed files: " + (names.ok() ? counts : names).problem());

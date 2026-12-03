@@ -366,6 +366,7 @@ public class RunService {
   private final RunPrograms programs;
   private final GitRunner git;
   private final Changes changes;
+  private final RunDiffSnapshots diffSnapshots = new RunDiffSnapshots();
   private final PullRequestHost pullRequests;
   private final Map<String, AgentSession.Factory> factories = new ConcurrentHashMap<>();
   private final RunRows rows;
@@ -1707,6 +1708,7 @@ public class RunService {
         }
       });
       events.changed(id, DISCARDED, null, done.getLastSeq());
+      diffSnapshots.remove(id);
       events.forget(id);
     }
     return get(id);
@@ -1717,7 +1719,19 @@ public class RunService {
   /** What the run changed since its base, as a hand-off would commit it; the diff is masked. */
   public DiffView diff(String id) {
     DevelopmentRunEntity row = reviewable(id);
-    return diff(row, reviewed(row));
+    List<Reviewed> checked = reviewed(row, false);
+    DiffView result = diff(row, checked);
+    rememberDiff(row.getId(), result.treeSha(), checked);
+    return result;
+  }
+
+  private List<RunDiffSnapshots.Repository> rememberDiff(String runId, String treeSha, List<Reviewed> checked) {
+    var repos = checked.stream().map(target -> {
+      Changes.Review r = target.changes();
+      return new RunDiffSnapshots.Repository(target.repo(), r.baseSha(), r.treeSha(), r.files());
+    }).toList();
+    diffSnapshots.put(runId, treeSha, repos);
+    return repos;
   }
 
   private DevelopmentRunEntity reviewable(String id) {
@@ -1728,24 +1742,60 @@ public class RunService {
     return row;
   }
 
-  public FileDiffView fileDiff(String id, String path) {
+  public FileDiffView fileDiff(String id, String path, String treeSha) {
     DevelopmentRunEntity row = reviewable(id);
     List<RunRepository> repos = repositories(row);
-    for (RunRepository repo : repos) {
+    for (int i = 0; i < repos.size(); i++) {
+      RunRepository repo = repos.get(i);
       String label = repositoryLabel(repo, repos.size() > 1);
       String prefix = label.isEmpty() ? "" : label + "/";
       if (path.startsWith(prefix)) {
-        Changes.Review r = review(row, repo, path.substring(prefix.length()));
+        String name = path.substring(prefix.length());
+        if (treeSha != null) {
+          RunDiffSnapshots.Repository snapshot = snapshot(row, treeSha, repos).get(i);
+          try {
+            checkRepository(row, repo);
+            Changes.File selected = Changes.selectedFile(snapshot.files(), name);
+            if (selected != null) {
+              Changes.Patch patch = changes.patch(Path.of(repo.worktree()), snapshot.base(), snapshot.tree(), selected);
+              return fileDiff(file(selected, prefix), patch.text(), patch.truncated());
+            }
+          } catch (GitException e) {
+            throw ProblemException.conflict("Worktree", shown(e.getMessage()));
+          }
+          break;
+        }
+        Changes.Review r = review(row, repo, name);
         if (!r.files().isEmpty()) {
-          Masker.MaskedText safe = mask(r.diff());
-          boolean truncated = r.truncated() || safe.text().length() > Changes.MAX_DIFF;
-          return new FileDiffView(files(r, label).getFirst(), cut(safe.text(), Changes.MAX_DIFF), truncated,
-              safe.outcome().fields());
+          return fileDiff(file(r.files().getFirst(), prefix), r.diff(), r.truncated());
         }
         break;
       }
     }
-    throw ProblemException.notFound("Changed file not found", "This file is no longer in the run's changes.");
+    throw ProblemException.notFound("Changed file not found", "This file is absent from the reviewed changes.");
+  }
+
+  private FileDiffView fileDiff(ChangedFile file, String diff, boolean truncated) {
+    Masker.MaskedText safe = mask(diff);
+    return new FileDiffView(file, cut(safe.text(), Changes.MAX_DIFF), truncated || safe.text().length() > Changes.MAX_DIFF,
+        safe.outcome().fields());
+  }
+
+  private List<RunDiffSnapshots.Repository> snapshot(DevelopmentRunEntity row, String treeSha, List<RunRepository> repos) {
+    if (!treeSha.matches("[0-9a-f]{40}|[0-9a-f]{64}")) {
+      throw ProblemException.unprocessable("Invalid review", "Use the tree identifier from the changes.", "/treeSha");
+    }
+    var cached = diffSnapshots.get(row.getId(), treeSha);
+    if (cached != null && repos.equals(cached.stream().map(RunDiffSnapshots.Repository::repo).toList())) {
+      return cached;
+    }
+    // An evicted snapshot may still be current. Recreate it only from the verified run's own worktrees.
+    var checked = reviewed(row, false);
+    if (!fingerprint(checked, false).equals(treeSha)) {
+      throw new ProblemException(ProblemException.Kind.CONFLICT, "Review expired",
+          "Refresh the changes to review the current version of this file.", "/treeSha", null);
+    }
+    return rememberDiff(row.getId(), treeSha, checked);
   }
 
   private static String repositoryLabel(RunRepository repo, boolean multi) {
@@ -1787,10 +1837,24 @@ public class RunService {
 
   /** One confirmation covers every worktree, branch and push target in this run. */
   private static String fingerprint(List<Reviewed> checked, boolean head) {
-    if (!head && checked.size() == 1) return checked.getFirst().changes().treeSha();
+    if (!head && checked.size() == 1) {
+      return revision(checked.getFirst(), false);
+    }
     var identities = checked.stream().map(t -> List.of(t.repo().id(), t.repo().branch(), t.repo().baseBranch(),
         Objects.toString(t.origin(), ""), Objects.toString(t.pushTarget(), ""), t.changes().headRef(),
-        head ? t.changes().headSha() : t.changes().treeSha())).toList();
+        revision(t, head))).toList();
+    return digest(identities);
+  }
+
+  private static String revision(Reviewed target, boolean head) {
+    Changes.Review r = target.changes();
+    if (head) return r.headSha();
+    // Older runs without a recorded base compare against HEAD. Two reviews may have identical trees
+    // but different patches when HEAD moves between them.
+    return r.baseSha().equals(target.repo().baseSha()) ? r.treeSha() : digest(List.of(r.baseSha(), r.treeSha()));
+  }
+
+  private static String digest(List<?> identities) {
     try {
       return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(JSON.writeValueAsBytes(identities)));
     } catch (NoSuchAlgorithmException e) {
@@ -1798,7 +1862,7 @@ public class RunService {
     }
   }
 
-  private List<Reviewed> reviewed(DevelopmentRunEntity row) {
+  private List<Reviewed> reviewed(DevelopmentRunEntity row, boolean forHandOff) {
     HandOffView last = handoff(row);
     List<RunRepository> repos = repositories(row);
     List<Reviewed> out = new ArrayList<>();
@@ -1812,7 +1876,7 @@ public class RunService {
       }
       Path worktree = Path.of(repo.worktree());
       String parent = previous == null ? repo.baseSha() : previous.commitSha();
-      out.add(new Reviewed(repo, r, previous, !nothingNew(worktree, r, parent), pushTarget(worktree),
+      out.add(new Reviewed(repo, r, previous, forHandOff && !nothingNew(worktree, r, parent), pushTarget(worktree),
           new GitRemotes(git).origin(worktree).orElse(null)));
     }
     return out;
@@ -1883,7 +1947,7 @@ public class RunService {
     if (connection != null) {
       problems.add(connection);
     }
-    List<Reviewed> checked = reviewed(row);
+    List<Reviewed> checked = reviewed(row, true);
     HandOffView last = handoff(row);
     boolean partial = last != null && last.partial();
     if (checked.stream().noneMatch(Reviewed::needsPush) && !partial) {
@@ -2056,7 +2120,7 @@ public class RunService {
       String note, boolean pullRequest, boolean draft, String pullRequestBody, Map<String, String> pullRequestTargets,
       String moveId, boolean logWork, RunSettings settings) {
     String id = row.getId();
-    List<Reviewed> checked = reviewed(row);
+    List<Reviewed> checked = reviewed(row, true);
     if (!fingerprint(checked, true).equals(headSha) || !fingerprint(checked, false).equals(treeSha)) {
       throw stale();
     }
@@ -3173,8 +3237,12 @@ public class RunService {
 
   private static List<ChangedFile> files(Changes.Review r, String label) {
     String prefix = label.isEmpty() ? "" : label + "/";
-    return r.files().stream().map(f -> new ChangedFile(prefix + f.path(), f.from() == null ? null : prefix + f.from(), f.status(), f.insertions(), f.deletions(),
-        f.binary(), guarded(f.path()) || f.from() != null && guarded(f.from()))).toList();
+    return r.files().stream().map(f -> file(f, prefix)).toList();
+  }
+
+  private static ChangedFile file(Changes.File f, String prefix) {
+    return new ChangedFile(prefix + f.path(), f.from() == null ? null : prefix + f.from(), f.status(), f.insertions(),
+        f.deletions(), f.binary(), guarded(f.path()) || f.from() != null && guarded(f.from()));
   }
 
   /** Whether a path git names from the worktree's top is in a protected place; one that can't be read is. */
