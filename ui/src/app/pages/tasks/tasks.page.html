@@ -34,6 +34,13 @@
   </div>
 </header>
 
+<ng-template #loadingCard let-label>
+  <div id="tk-loading" class="gw-card gw-empty gw-empty--compact" role="status">
+    <span class="gw-spinner gw-spinner--lg gw-fg-brand" aria-hidden="true"></span>
+    <p class="gw-empty__title">{{ label }}</p>
+  </div>
+</ng-template>
+
 @if (loadError(); as e) {
   <div class="gw-alert gw-alert--danger" role="alert">
     <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
@@ -43,6 +50,8 @@
       <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" (click)="store.refreshTrackers()">Try again</button></div>
     </div>
   </div>
+} @else if (store.connections() === null) {
+  <ng-container *ngTemplateOutlet="loadingCard; context: { $implicit: 'Loading ticket systems…' }"></ng-container>
 }
 
 @if (inUse() && working().length) {
@@ -133,6 +142,9 @@
       </div>
     </div>
 
+    @if (loading() || syncing()) {
+      <ng-container *ngTemplateOutlet="loadingCard; context: { $implicit: page() ? 'Refreshing issues…' : 'Loading issues…' }"></ng-container>
+    }
     @if (error(); as e) {
       <div class="gw-alert gw-alert--danger" role="alert">
         <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
@@ -140,7 +152,7 @@
           <p class="gw-alert__title">The issues didn’t load</p>
           <p class="gw-alert__body">{{ e.detail }}</p>
           <div class="gw-alert__actions">
-            <button class="gw-btn gw-btn--sm" type="button" (click)="retry()" [attr.aria-busy]="loading() ? 'true' : null" [attr.aria-disabled]="loading() ? 'true' : null">@if (loading()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}Try again</button>
+            <button class="gw-btn gw-btn--sm" type="button" (click)="retry()">Try again</button>
           </div>
         </div>
       </div>
@@ -155,7 +167,7 @@
     }
 
     @if (rows().length) {
-      <div id="tk-table" class="gw-stack gw-stack--lg">
+      <div id="tk-table" class="gw-stack gw-stack--lg" [attr.aria-busy]="loading() || syncing() || loadingMore() ? 'true' : null">
         @for (group of groups(); track group.id; let groupIndex = $index) {
           @let titleId = 'tk-group-' + groupIndex;
           @let panelId = titleId + '-issues';
@@ -291,7 +303,7 @@
           </div>
         </div>
       }
-    } @else if (page()) {
+    } @else if (page() && !loading() && !syncing() && !error()) {
       <div class="gw-card" id="tk-none">
         <div class="gw-empty gw-empty--compact">
           <span class="gw-empty__icon"><svg [lucideIcon]="filtered() ? 'search-x' : 'list-todo'" class="gw-icon"></svg></span>
