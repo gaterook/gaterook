@@ -1,14 +1,14 @@
 {
   "manifestVersion": 1,
   "id": "rabbitmq",
-  "version": "0.3.0",
+  "version": "0.5.0",
   "name": "RabbitMQ",
   "provider": "Community",
   "license": "Apache-2.0",
   "description": "Queue depth, consumers and dead letters. Community code, not reviewed.",
   "requires": {
-    "gateway": ">=0.4.0 & <1.0.0",
-    "connectorApi": ">=1.0.0 & <2.0.0",
+    "gateway": ">=0.4.0 & <3.0.0",
+    "connectorApi": ">=2.0.0 & <3.0.0",
     "javaModules": ["java.net.http"]
   },
   "connectorClass": "gaterook.plugins.rabbitmq.RabbitMqConnector",
@@ -75,6 +75,18 @@
             "default": false,
             "title": "TLS",
             "description": "https:// to the management API. Without TLS the plugin reaches only a private address the environment's policy allows."
+          },
+          "redrive": {
+            "type": "object", "additionalProperties": false, "x-person-only": true,
+            "title": "Allowed dead-letter redrive",
+            "description": "One source and destination queue in this virtual host. Optional generation pins must match the queue's immutable x-gaterook-generation argument.",
+            "required": ["source", "destination"],
+            "properties": {
+              "source": {"type": "string", "minLength": 1, "maxLength": 255},
+              "destination": {"type": "string", "minLength": 1, "maxLength": 255},
+              "sourceGeneration": {"type": "string", "minLength": 1, "maxLength": 128},
+              "destinationGeneration": {"type": "string", "minLength": 1, "maxLength": 128}
+            }
           },
           "timeoutMs": {
             "type": "integer",
@@ -157,8 +169,172 @@
       "nature": "MUTATION",
       "resultShape": "JSON",
       "risk": {"privateData": false, "untrustedContent": false, "egress": "CHANNEL"}
+    },
+    {
+      "name": "rabbitmq_peek",
+      "title": "Peek at queue messages",
+      "description": "Get a bounded sample and ask the broker to requeue deliveries. This may change delivery order and redelivery state. Binary bodies are withheld.",
+      "inputSchema": {
+        "x-requires-human-approval": true,
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "queue"
+        ],
+        "properties": {
+          "queue": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20,
+            "default": 5
+          },
+          "payloadBytes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4096,
+            "default": 512
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "nature": "MUTATION",
+      "resultShape": "JSON",
+      "risk": {
+        "privateData": true,
+        "untrustedContent": true,
+        "egress": "NONE"
+      }
+    },
+    {
+      "name": "rabbitmq_purge_queue",
+      "title": "Purge a queue",
+      "description": "Remove all ready messages from one named queue at execution. In-flight deliveries are unaffected.",
+      "inputSchema": {
+        "x-requires-human-approval": true,
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "queue"
+        ],
+        "properties": {
+          "queue": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "nature": "MUTATION",
+      "resultShape": "JSON",
+      "risk": {
+        "privateData": false,
+        "untrustedContent": false,
+        "egress": "NONE"
+      }
+    },
+    {
+      "name": "rabbitmq_declare_test_queue",
+      "title": "Declare a test queue",
+      "description": "Declare a non-durable queue with the gaterook-test- prefix and bounded expiry and capacity.",
+      "inputSchema": {
+        "x-requires-human-approval": true,
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "queue"
+        ],
+        "properties": {
+          "queue": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "nature": "MUTATION",
+      "resultShape": "JSON",
+      "risk": {
+        "privateData": false,
+        "untrustedContent": false,
+        "egress": "NONE"
+      }
+    },
+    {
+      "name": "rabbitmq_delete_test_queue",
+      "title": "Delete a test queue",
+      "description": "Delete an empty, unused queue with the gaterook-test- prefix. The broker checks both conditions when deleting.",
+      "inputSchema": {
+        "x-requires-human-approval": true,
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "queue"
+        ],
+        "properties": {
+          "queue": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "nature": "MUTATION",
+      "resultShape": "JSON",
+      "risk": {
+        "privateData": false,
+        "untrustedContent": false,
+        "egress": "NONE"
+      }
+    },
+    {
+      "name": "rabbitmq_redrive",
+      "title": "Redrive dead-letter messages",
+      "description": "Transfer up to the approved count from the owner's named source to its named destination. Publisher confirms protect the source until the destination accepts each message. Duplicate deliveries are possible.",
+      "inputSchema": {
+        "type": "object", "additionalProperties": false, "x-requires-human-approval": true,
+        "required": ["source", "destination", "count", "delivery"],
+        "properties": {
+          "source": {"type": "string", "minLength": 1, "maxLength": 255},
+          "destination": {"type": "string", "minLength": 1, "maxLength": 255},
+          "count": {"type": "integer", "minimum": 1, "maximum": 20},
+          "delivery": {"type": "string", "enum": ["at-least-once (duplicates possible)"]},
+          "note": {"type": "string", "maxLength": 1000}
+        }
+      },
+      "annotations": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false},
+      "nature": "MUTATION",
+      "resultShape": "JSON",
+      "risk": {"privateData": true, "untrustedContent": false, "egress": "CHANNEL"}
     }
   ],
-  "access": {"hosts": ["{connection.host}:15672"], "commands": [], "files": []},
+  "access": {"hosts": ["{connection.host}:15672"], "tcp": ["{connection.host}:5671", "{connection.host}:5672"], "commands": [], "files": []},
   "resources": {"maxHeapMb": 96}
 }

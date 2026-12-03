@@ -3,10 +3,10 @@ import { JsonObject } from '../../core/api/types';
 
 /**
  * Connect a store (kit `#dlg-connect-aws`; S1 `POST /api/secret-stores` with the forms of
- * `ai/msrv/gaterook/core/secrets/store/{vault,gcp-sm,aws-sm}.schema.json`): the non-secret fields of all three kinds in
- * one model (the dialog shows the kind's), their rules in the core's words, and the request. Sign-in values (AWS
- * secret access key, AppRole secret ID, Vault token, service account key) are never in the model: the dialog reads
- * them from their fields once, when it sends.
+ * `com/gaterook/core/secrets/store/{vault,gcp-sm,aws-sm,azure-kv}.schema.json`): the non-secret fields of every kind
+ * in one model (the dialog shows the kind's), their rules in the core's words, and the request. Sign-in values (AWS
+ * secret access key, AppRole secret ID, Vault token, service account key, Azure client secret or certificate) are
+ * never in the model: the dialog reads them from their fields once, when it sends.
  */
 export interface ConnectModel {
   // AWS Secrets Manager
@@ -17,16 +17,38 @@ export interface ConnectModel {
   readonly roleArn: string;
   readonly externalId: string;
   // HashiCorp Vault
+  /** The store's name, which connections and references show: `vault`, `vault-prod`. */
+  readonly name: string;
   readonly address: string;
   readonly namespace: string;
   readonly method: 'approle' | 'token' | 'cli-token';
+  /** With a token: typed here and stored encrypted, or read from a file the person chooses at every sign-in. */
+  readonly tokenSource: 'stored' | 'file';
   readonly roleId: string;
   readonly caCert: string;
   // GCP Secret Manager
   readonly project: string;
   readonly gcpSource: 'adc' | 'serviceAccountKey';
   readonly impersonate: string;
+  // Azure Key Vault
+  /** The key vault's name, as `azure-kv://<vault>/<secret>` references name it: one store reads one vault. */
+  readonly vault: string;
+  readonly azureCloud: AzureCloud;
+  readonly tenantId: string;
+  readonly clientId: string;
+  /** A service principal signs in with a client secret or a certificate; both are stored encrypted here. */
+  readonly azureSource: 'clientSecret' | 'clientCertificate';
 }
+
+/** The Azure clouds a key vault can be in (the core's `AzureCloud` ids). */
+export type AzureCloud = 'AzureCloud' | 'AzureUSGovernment' | 'AzureChinaCloud';
+
+/** The cloud select: the core's ids and the names `az cloud list` gives them. */
+export const AZURE_CLOUDS: readonly { readonly value: AzureCloud; readonly label: string }[] = [
+  { value: 'AzureCloud', label: 'Azure' },
+  { value: 'AzureUSGovernment', label: 'Azure Government' },
+  { value: 'AzureChinaCloud', label: 'Azure China (21Vianet)' },
+];
 
 export function emptyConnectModel(): ConnectModel {
   return {
@@ -36,14 +58,21 @@ export function emptyConnectModel(): ConnectModel {
     accessKeyId: '',
     roleArn: '',
     externalId: '',
+    name: '',
     address: '',
     namespace: '',
     method: 'approle',
+    tokenSource: 'stored',
     roleId: '',
     caCert: '',
     project: '',
     gcpSource: 'adc',
     impersonate: '',
+    vault: '',
+    azureCloud: 'AzureCloud',
+    tenantId: '',
+    clientId: '',
+    azureSource: 'clientSecret',
   };
 }
 
@@ -60,10 +89,17 @@ export const AWS_REGIONS: readonly string[] = [
  * Where each form key lives in the request, so a 422 the core sends with a JSON Pointer (`/config/credentials/roleArn`
  * or `/credentials/roleArn`) lands under its field. Sign-in values are keyed like their fields.
  */
-/** The sign-in values' fields (outside the model). */
-export type SecretKey = 'secretAccessKey' | 'secretId' | 'token' | 'serviceAccountKey';
+/** The sign-in values' fields (outside the model), and the token file chosen in the desktop app's dialog. */
+export type SecretKey = 'secretAccessKey' | 'secretId' | 'token' | 'serviceAccountKey' | 'tokenFile' | 'clientSecret' | 'certificate';
+
+/** A Vault token file the desktop app granted to the core: the grant to send, the path to show. */
+export interface ChosenFile {
+  readonly token: string;
+  readonly path: string;
+}
 
 export const FIELD_POINTERS: { readonly [K in keyof ConnectModel | SecretKey]?: string } = {
+  name: '/name',
   region: '/region',
   profile: '/credentials/profile',
   accessKeyId: '/credentials/accessKeyId',
@@ -74,17 +110,38 @@ export const FIELD_POINTERS: { readonly [K in keyof ConnectModel | SecretKey]?: 
   caCert: '/caCert',
   project: '/project',
   impersonate: '/credentials/impersonate',
+  vault: '/vault',
+  azureCloud: '/cloud',
+  tenantId: '/tenantId',
+  clientId: '/credentials/clientId',
   secretAccessKey: '/credentials/secretAccessKey',
   secretId: '/auth/secretId',
   token: '/auth/token',
   serviceAccountKey: '/credentials/serviceAccountKey',
+  clientSecret: '/credentials/clientSecret',
+  certificate: '/credentials/certificate',
+  tokenFile: '/files/~1auth~1file',
 };
+
+/** The core's rule for a store's name (`StoreAdmin.NAME`), and a name another store already has. */
+const STORE_NAME = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
+
+export function storeNameProblem(name: string, taken: readonly string[]): string | null {
+  const v = name.trim();
+  if (!v) return 'Name the store, for example vault-prod.';
+  if (v.length > 64 || !STORE_NAME.test(v)) return `${v} isn't a store name. Use lower-case letters, digits and hyphens, like vault-prod.`;
+  return taken.includes(v) ? `A store named ${v} already exists. Choose another name.` : null;
+}
 
 const REGION = /^[a-z]{2}(-[a-z]+)+-[0-9]+$/;
 const ROLE_ARN = /^arn:aws[a-z-]*:iam::\d{12}:role\/[\w+=,.@/-]+$/;
 const ACCESS_KEY_ID = /^(AKIA|ASIA)[A-Z0-9]{16}$/;
 const PROJECT = /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/;
 const SERVICE_ACCOUNT = /^[a-z][a-z0-9-]*@[a-z0-9.-]+\.iam\.gserviceaccount\.com$/;
+/** The core's rule for a key vault's name: 3–24 letters, digits and single hyphens, a letter first, no hyphen last. */
+const KEY_VAULT = /^(?=[a-z0-9-]{3,24}$)[a-z](?:-?[a-z0-9])+$/;
+const GUID = /^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$/;
+const DOMAIN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
 
 /** HTTP needs a separate confirmation before connecting; the core checks the address's remaining restrictions. */
 export function addressProblem(address: string): string | null {
@@ -109,8 +166,12 @@ export function isPlainHttp(address: string): boolean {
   }
 }
 
-/** The rule of one field for one kind, in the core's words; null when it is fine or not on this kind's form. */
-export function fieldProblem(kind: SecretStoreKind, key: keyof ConnectModel, m: ConnectModel): string | null {
+/**
+ * The rule of one field for one kind, in the core's words; null when it is fine or not on this kind's form.
+ *
+ * @param taken the names of the stores already connected
+ */
+export function fieldProblem(kind: SecretStoreKind, key: keyof ConnectModel, m: ConnectModel, taken: readonly string[] = []): string | null {
   const v = (m[key] ?? '').trim();
   switch (kind) {
     case 'aws-sm':
@@ -126,6 +187,7 @@ export function fieldProblem(kind: SecretStoreKind, key: keyof ConnectModel, m: 
       }
       return null;
     case 'vault':
+      if (key === 'name') return storeNameProblem(v, taken);
       if (key === 'address') return addressProblem(v);
       if (key === 'roleId' && m.method === 'approle') return v ? null : 'Enter the AppRole role ID.';
       if (key === 'caCert' && v && !v.includes('-----BEGIN CERTIFICATE-----')) return 'Paste a PEM certificate (-----BEGIN CERTIFICATE-----), or leave it empty.';
@@ -137,6 +199,22 @@ export function fieldProblem(kind: SecretStoreKind, key: keyof ConnectModel, m: 
       }
       if (key === 'impersonate' && v && !SERVICE_ACCOUNT.test(v)) return `${v} isn't a service account. It looks like gw-secrets@acme-stage.iam.gserviceaccount.com.`;
       return null;
+    case 'azure-kv':
+      if (key === 'vault') {
+        if (!v) return 'Enter the name of the key vault, for example acme-kv.';
+        if (v.includes('.')) return 'Enter the key vault’s name, not its address: acme-kv rather than acme-kv.vault.azure.net.';
+        return KEY_VAULT.test(v) ? null : `${v} isn't a key vault name: 3–24 lowercase letters, digits and hyphens, starting with a letter.`;
+      }
+      if (key === 'tenantId') {
+        if (!v) return 'Enter the tenant (directory) ID: a GUID or a domain such as contoso.onmicrosoft.com.';
+        if (['common', 'organizations', 'consumers'].includes(v.toLowerCase())) return 'Name one tenant: common, organizations and consumers aren’t tenants.';
+        return GUID.test(v) || DOMAIN.test(v) ? null : `${v} isn't a tenant: use its directory ID (a GUID) or a domain such as contoso.onmicrosoft.com.`;
+      }
+      if (key === 'clientId') {
+        if (!v) return 'Enter the application (client) ID of the service principal.';
+        return GUID.test(v) ? null : `${v} isn't an application ID: it is a GUID, such as 0a1b2c3d-1111-4222-8333-444455556666.`;
+      }
+      return null;
   }
 }
 
@@ -146,19 +224,25 @@ export function externalId(bytes: Uint8Array = crypto.getRandomValues(new Uint8A
 }
 
 /**
- * The store's name (S1 wants a unique one; the kit's dialog doesn't ask): the kind, made specific where it can
- * (`gcp-acme-stage`, `aws-eu-central-1`, `vault`), with `-2`, `-3` when taken.
+ * The store's name: the one the person gives a Vault (several Vaults are told apart by it), or for the other kinds the
+ * kind made specific where it can (`gcp-acme-stage`, `aws-eu-central-1`, `azure-acme-kv`); with `-2`, `-3` when taken.
+ * Also the name a new Vault's field starts with (`vault`, then `vault-2`).
  */
 export function storeName(kind: SecretStoreKind, m: ConnectModel, taken: readonly string[]): string {
   const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '');
-  const base = kind === 'vault' ? 'vault' : kind === 'gcp-sm' ? `gcp-${slug(m.project) || 'secrets'}` : `aws-${slug(m.region) || 'secrets'}`;
+  if (kind === 'vault' && m.name.trim()) return m.name.trim();
+  const base = kind === 'vault' ? 'vault' : kind === 'gcp-sm' ? `gcp-${slug(m.project) || 'secrets'}`
+    : kind === 'azure-kv' ? `azure-${slug(m.vault) || 'key-vault'}` : `aws-${slug(m.region) || 'secrets'}`;
   const name = base.slice(0, 60);
   if (!taken.includes(name)) return name;
   for (let i = 2; ; i++) if (!taken.includes(`${name}-${i}`)) return `${name}-${i}`;
 }
 
-/** The request for `POST /api/secret-stores`: only the fields of the kind's form and sign-in method. */
-export function connectRequest(kind: SecretStoreKind, name: string, m: ConnectModel, secrets: { readonly [pointer: string]: string }, allowPlainHttp = false): SecretStoreCreate {
+/**
+ * The request for `POST /api/secret-stores`: only the fields of the kind's form and sign-in method. A Vault token read
+ * from a file is the `token-file` method with the file's grant in `files`, never a path.
+ */
+export function connectRequest(kind: SecretStoreKind, name: string, m: ConnectModel, secrets: { readonly [pointer: string]: string }, allowPlainHttp = false, tokenFile: ChosenFile | null = null): SecretStoreCreate {
   const t = (s: string) => s.trim();
   let config: JsonObject;
   if (kind === 'aws-sm') {
@@ -171,12 +255,20 @@ export function connectRequest(kind: SecretStoreKind, name: string, m: ConnectMo
     }
     config = { region: t(m.region), credentials };
   } else if (kind === 'vault') {
-    const auth: JsonObject = { method: m.method };
+    const fromFile = m.method === 'token' && m.tokenSource === 'file';
+    const auth: JsonObject = { method: fromFile ? 'token-file' : m.method };
     if (m.method === 'approle') auth['roleId'] = t(m.roleId);
     config = { address: t(m.address).replace(/\/+$/, ''), auth };
     if (allowPlainHttp && isPlainHttp(m.address)) config['allowPlainHttp'] = true;
     if (t(m.namespace)) config['namespace'] = t(m.namespace);
     if (t(m.caCert)) config['caCert'] = m.caCert.trim();
+    if (fromFile) {
+      const files: { [pointer: string]: string } = {};
+      if (tokenFile) files['/auth/file'] = tokenFile.token;
+      return { kind, name, config, files };
+    }
+  } else if (kind === 'azure-kv') {
+    config = { vault: t(m.vault), cloud: m.azureCloud, tenantId: t(m.tenantId), credentials: { source: m.azureSource, clientId: t(m.clientId) } };
   } else {
     const credentials: JsonObject = { source: m.gcpSource };
     if (t(m.impersonate)) credentials['impersonate'] = t(m.impersonate);

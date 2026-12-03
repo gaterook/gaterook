@@ -15,7 +15,7 @@ import {
   viewChild,
 } from '@angular/core';
 import { RouterLink } from '@angular/router';
-import { ToolRow } from '../../../core/api/endpoints.api';
+import { BulkTool, ToolRow } from '../../../core/api/endpoints.api';
 import { Env, JsonObject, ToolMode } from '../../../core/api/types';
 import { absoluteTime } from '../../../core/time/time-format';
 import { GwDialog, GwDialogClose } from '../../dialog';
@@ -26,6 +26,7 @@ import { GwSearchClearButton } from '../../search';
 import { connectorIcon } from '../shared/connector-icons';
 import { MODES } from '../shared/dictionaries';
 import {
+  FORWARD_FILTER,
   LimitField,
   MODE_FILTERS,
   MODE_VALUE,
@@ -41,7 +42,9 @@ import {
   overrideCount,
   overridden,
   policyEnv,
+  shownMode,
   toolCount,
+  unattended,
   withUnit,
 } from './tool-policy-view';
 
@@ -51,7 +54,16 @@ export interface ToolModeChange {
   readonly toolKey: string;
   readonly connection: string | null;
   readonly mode: ToolMode;
+  /** The definition the person chose the mode for, as the row showed it (`ToolRow.definitionHash`). */
+  readonly definitionHash: string | null;
   readonly version: number;
+}
+
+/** "Set all to…" on a group: the mode and the tools it was shown with. */
+export interface ToolBulkChange {
+  readonly connection: string | null;
+  readonly mode: ToolMode | 'DEFAULT';
+  readonly tools: readonly BulkTool[];
 }
 
 export interface ToolOverridesChange {
@@ -92,18 +104,23 @@ interface GroupView {
   readonly external: boolean;
   /** The core's own tools (no connection): no limits and no "Set all to…" (kit endpoint-detail "Built-in tools"). */
   readonly builtIn: boolean;
+  /** A teammate's tools (docs/teams.md §7): Off, Forward and Approval; they run on the teammate's computer. */
+  readonly shared: boolean;
   readonly hints: { readonly off: string; readonly read: string; readonly approval: string; readonly bypass: string };
   readonly total: number;
+  readonly hasBypassChoice: boolean;
 }
 
 /**
- * `<div gwToolPolicyList [groups]="…" slug="dev" (modeChange)="…">` (elements/tool-policy-list.html): what agents may
+ * `<div gwToolPolicyList [groups]="…" slug="dev" (modeChange)="…">`: what agents may
  * call on one endpoint, and how. Every tool grouped by the connection it runs on, with its MCP annotations, the mode
  * picker Off · Read only · Approval · Bypass and, in a disclosure row, per-tool limits over the environment policy of the
  * connection (an override can only be stricter). Bypass runs calls without approval. A
  * tool that changes data offers Approval, Bypass or Off, and its Read only stays NATIVELY
- * disabled (DESIGN.md §8: safety must not depend on a script). Tools of external MCP servers and plugins say who
- * declared their annotations; picking Read only for one of them opens a confirmation for that tool first.
+ * disabled: safety must not depend on a script. Tools of external MCP servers and plugins say who
+ * declared their annotations; plugin reads need individual confirmation, while eligible MCP reads do not.
+ * A teammate's tools (`ToolRow.shared`) run on the teammate's computer: their picker is Off · Forward · Approval, and
+ * Forward is natively disabled for a tool whose approval the teammate left to this computer's person.
  *
  * `variant="picker"` is Playground's tool picker: the same groups, the mode as a `gw-mode` chip, rows link to the tool
  * (`picked` says which row, so the page knows the connection too); the search also matches connection names, and
@@ -157,7 +174,11 @@ export class GwToolPolicyList {
   readonly modeFilter = model<ModeFilter>('ALL');
 
   readonly modeChange = output<ToolModeChange>();
-  readonly bulk = output<{ readonly connection: string | null; readonly mode: ToolMode }>();
+  /**
+   * "Set all to…" for a group: `tools` are the rows shown when it was chosen (after the search and the mode filter),
+   * each with the definition it showed, and only those change.
+   */
+  readonly bulk = output<ToolBulkChange>();
   readonly overridesChange = output<ToolOverridesChange>();
   /** "Allow read only" in the confirmation: the page confirms the tool, then sets it to Read only. */
   readonly confirmReadOnly = output<{ readonly toolKey: string; readonly connection: string | null; readonly definitionHash: string }>();
@@ -166,9 +187,12 @@ export class GwToolPolicyList {
   readonly picked = output<{ readonly tool: string; readonly connection: string | null }>();
 
   protected readonly uid = `tpl-${++nextId}`;
-  protected readonly filters = MODE_FILTERS;
+  /** The mode filters; Forward only where the endpoint has a teammate's tools. */
+  protected readonly filters = computed(() =>
+    this.groups().some((g) => g.group.tools.some((t) => t.shared)) ? [...MODE_FILTERS, FORWARD_FILTER] : [...MODE_FILTERS]);
   protected readonly modes = MODES;
   protected readonly modeValue = MODE_VALUE;
+  protected readonly shownMode = shownMode;
   protected readonly absoluteTime = absoluteTime;
   /** Modes picked here and not yet answered by new groups from the page. */
   private readonly localModes = signal<Readonly<Record<string, ToolMode>>>({});
@@ -177,6 +201,9 @@ export class GwToolPolicyList {
   protected readonly confirming = signal<{ readonly row: RowView; readonly group: GroupView } | null>(null);
   protected readonly acknowledged = signal(false);
   private readonly confirmDialog = viewChild<GwDialog>('confirmDialog');
+  /** "Set all to…" Bypass, or Read only for a server's tools, on more than one tool: what the dialog asks about. */
+  protected readonly bulkConfirm = signal<{ readonly change: ToolBulkChange; readonly title: string; readonly count: number; readonly external: boolean } | null>(null);
+  private readonly bulkDialog = viewChild<GwDialog>('bulkDialog');
 
   constructor() {
     // New groups from the page are the truth: local picks and errors were answered (or refused) by them.
@@ -190,7 +217,7 @@ export class GwToolPolicyList {
   }
 
   protected readonly picker = computed(() => this.variant() === 'picker');
-  protected readonly filterLabel = computed(() => MODE_FILTERS.find((f) => f.value === this.modeFilter())?.label ?? 'All');
+  protected readonly filterLabel = computed(() => this.filters().find((f) => f.value === this.modeFilter())?.label ?? 'All');
 
   private readonly all = computed<GroupView[]>(() =>
     this.groups().map((g) => {
@@ -199,14 +226,18 @@ export class GwToolPolicyList {
       const local = this.localModes();
       const rows: RowView[] = g.group.tools.map((t) => {
         const key = `${connection ?? 'core'}/${t.toolKey}`;
-        // A Read only picked here on an external tool was allowed in its confirmation first: onMode takes it no other way.
-        const tool = local[key] ? { ...t, mode: local[key], readOnlyConfirmed: t.readOnlyConfirmed || local[key] === 'READ_ONLY' } : t;
+        // Plugin reads require confirmation before onMode picks Read only; eligible MCP reads need no confirmation.
+        const picked = local[key];
+        const tool = picked ? {
+          ...t, mode: picked, storedMode: t.shared ? picked : t.storedMode,
+          readOnlyConfirmed: t.readOnlyConfirmed || picked === 'READ_ONLY',
+        } : t;
         const fields = limitFields(g.type);
         return {
           tool,
           key,
           id: `${this.uid}-${(connection ?? 'core').replace(/[^A-Za-z0-9_-]/g, '_')}-${t.toolKey.replace(/[^A-Za-z0-9_-]/g, '_')}`,
-          description: this.descriptions()[t.name] ?? null,
+          description: t.description ?? this.descriptions()[t.name] ?? null,
           note: modeNote(tool, { slug: this.slug(), readOnly: this.readOnly() }),
           fields,
           env,
@@ -215,6 +246,7 @@ export class GwToolPolicyList {
       });
       const external = rows.length > 0 && rows.every((r) => !!r.tool.declaredBy);
       const builtIn = connection === null;
+      const shared = rows.length > 0 && rows.every((r) => !!r.tool.shared);
       return {
         source: g,
         id: `${this.uid}-g-${(connection ?? 'core').replace(/[^A-Za-z0-9_-]/g, '_')}`,
@@ -225,8 +257,10 @@ export class GwToolPolicyList {
         rows,
         external,
         builtIn,
+        shared,
         hints: bulkHints(connection ?? g.group.group, rows.map((r) => r.tool), { readOnly: this.readOnly() }),
         total: rows.length,
+        hasBypassChoice: rows.some((r) => !r.tool.requiresHumanApproval),
       };
     }),
   );
@@ -302,8 +336,16 @@ export class GwToolPolicyList {
 
   /** `picked`: the radio of an option that may first ask for a confirmation (Read only). */
   protected onMode(g: GroupView, r: RowView, value: string, picked?: HTMLInputElement): void {
+    if (r.tool.shared) {
+      // A teammate's tool: Forward is whichever mode stores it for this tool; nothing else but Off and Approval.
+      const wanted = value === 'forward' ? (r.tool.forward ?? null) : value === 'off' ? 'OFF' : value === 'approval' ? 'APPROVAL' : null;
+      if (!wanted || (wanted === r.tool.mode && wanted === r.tool.storedMode)) return;
+      this.localModes.update((m) => ({ ...m, [r.key]: wanted }));
+      this.modeChange.emit({ toolKey: r.tool.toolKey, connection: g.connection, mode: wanted, definitionHash: r.tool.definitionHash, version: r.tool.version });
+      return;
+    }
     const mode = (Object.keys(MODE_VALUE) as ToolMode[]).find((m) => MODE_VALUE[m] === value);
-    if (!mode || mode === r.tool.mode || r.note?.locked || (mode === 'BYPASS' && this.readOnly())) return;
+    if (!mode || mode === r.tool.mode || r.note?.locked || (mode === 'BYPASS' && (this.readOnly() || r.tool.requiresHumanApproval))) return;
     if (mode === 'READ_ONLY' && r.note?.needsConfirmation) {
       // The current mode keeps the check until "Allow read only"; closing the dialog returns the keyboard here.
       const current = picked?.closest('fieldset')?.querySelector<HTMLInputElement>(`input[value="${MODE_VALUE[r.tool.mode]}"]`);
@@ -312,12 +354,12 @@ export class GwToolPolicyList {
       return;
     }
     this.localModes.update((m) => ({ ...m, [r.key]: mode }));
-    this.modeChange.emit({ toolKey: r.tool.toolKey, connection: g.connection, mode, version: r.tool.version });
+    this.modeChange.emit({ toolKey: r.tool.toolKey, connection: g.connection, mode, definitionHash: r.tool.definitionHash, version: r.tool.version });
   }
 
   protected canManageTemporaryBypass(g: GroupView, r: RowView): boolean {
     return !!g.connection && this.endpointEnv() !== 'prod' && (g.source.group.env === 'dev' || g.source.group.env === 'stage')
-      && !this.readOnly() && (!!r.tool.temporaryBypassAllowed || !!r.tool.bypassUntil);
+      && !this.readOnly() && !r.tool.requiresHumanApproval && (!!r.tool.temporaryBypassAllowed || !!r.tool.bypassUntil);
   }
 
   protected openTemporaryBypass(g: GroupView, r: RowView, opener: HTMLElement): void {
@@ -325,10 +367,37 @@ export class GwToolPolicyList {
     this.temporaryBypass.emit({ toolKey: r.tool.toolKey, connection: g.connection, toolName: r.tool.name, opener });
   }
 
+  /**
+   * "Set all to…" sets the rows the group shows now, not the ones a search or the mode filter hides, each with the
+   * definition it showed. Bypass, and Read only for a server's tools (declared read only, not verified), let calls run
+   * without a person: on more than one tool the dialog asks first, naming how many.
+   */
   protected onBulk(g: GroupView, pick: MenuPick): void {
-    const mode = pick.value as ToolMode;
-    if (mode === 'BYPASS' && this.readOnly()) return;
-    this.bulk.emit({ connection: g.connection, mode });
+    const mode = pick.value as ToolMode | 'DEFAULT';
+    if (mode === 'BYPASS' && (this.readOnly() || !g.hasBypassChoice)) return;
+    // A teammate's tools take Off, Approval, or their defaults (Forward where the teammate lets them through).
+    if (g.shared && mode !== 'OFF' && mode !== 'APPROVAL' && mode !== 'DEFAULT') return;
+    const eligible = mode === 'BYPASS' ? g.rows.filter((r) => !r.tool.requiresHumanApproval) : g.rows;
+    const change: ToolBulkChange = {
+      connection: g.connection,
+      mode,
+      tools: eligible.map((r) => ({ toolKey: r.tool.toolKey, definitionHash: r.tool.definitionHash })),
+    };
+    const count = unattended(eligible.map((r) => r.tool), mode, g.external);
+    if (count > 1) {
+      const trigger = pick.item.closest('.gw-menu-host')?.querySelector<HTMLElement>('button[aria-haspopup="menu"]') ?? null;
+      this.bulkConfirm.set({ change, title: g.title, count, external: g.external });
+      this.bulkDialog()?.openAfterRender(trigger);
+      return;
+    }
+    this.bulk.emit(change);
+  }
+
+  protected confirmBulk(): void {
+    const c = this.bulkConfirm();
+    if (!c) return;
+    this.bulkDialog()?.close('set');
+    this.bulk.emit(c.change);
   }
 
   protected policyValue(r: RowView, f: LimitField): number | null {

@@ -13,7 +13,7 @@ import { clientName } from '../../kit/elements/shared/client-mark';
 import { ToastOptions } from '../../kit/toast.service';
 
 /**
- * The words and small computations of Settings (design/pages/settings.html), as pure functions of the core's answers
+ * The words and small computations of Settings, as pure functions of the core's answers
  * and "now": what each section says, which toast a change gives, what a form accepts. The page and its tests share
  * them, so the wording is checked once against the kit.
  */
@@ -104,7 +104,9 @@ export function runtimeRows(info: CoreInfo | null): KvRow[] {
   const p = info.pluginRuntime;
   const major = p.version ? p.version.split(/[.+-]/)[0] : null;
   const plugins: TextPart[] = !p.present
-    ? [t('Not found: Java plugins can’t start')]
+    ? [t(p.message ?? (p.state === 'missing' ? 'Downloads on first plugin use' : 'Not found: Java plugins can’t start'))]
+    : p.source === 'downloaded'
+      ? [t(major ? `Java ${major} support, cached for offline use` : 'Java support, cached for offline use')]
     : p.bundledJre
       ? [t(major ? `Bundled JRE ${major}` : 'Bundled JRE'), t(', started only for Java plugins')]
       : [t(major ? `JRE ${major} at ` : 'JRE at '), m(p.home)];
@@ -200,13 +202,13 @@ export function updateView(state: UpdateState | null, version: string | null, de
     case 'up-to-date':
       return { ...base, tone: 'success', label: 'Up to date · version', version: state.version ?? version };
     case 'available':
-      return { ...base, tone: 'info', label: 'Update available · version', version: state.version ?? null };
+      return { ...base, tone: 'info', label: state.beta ? 'Beta update available · version' : 'Update available · version', version: state.version ?? null };
     case 'downloading': {
       const percent = downloadPercent(state.percent);
       return { ...base, tone: 'checking', label: percent === null ? 'Downloading update' : `Downloading update · ${percent}%`, version: null, busy: true };
     }
     case 'downloaded':
-      return { ...base, tone: 'info', label: 'Ready to install · version', version: state.version ?? null };
+      return { ...base, tone: 'info', label: state.beta ? 'Beta update ready to install · version' : 'Ready to install · version', version: state.version ?? null };
     case 'installing':
       return { ...base, tone: 'checking', label: 'Restarting to install update', version: null, busy: true };
     case 'error':
@@ -220,9 +222,9 @@ export function updateToast(state: UpdateState, version: string | null): ToastOp
     case 'up-to-date':
       return { tone: 'success', title: 'You’re on the latest version', body: `GateRook ${state.version ?? version ?? ''}`.trim() };
     case 'available':
-      return { tone: 'info', title: `Version ${state.version ?? ''} is available`.replace('  ', ' '), body: 'Choose Update and restart in the sidebar to download and install it.' };
+      return { tone: 'info', title: `${state.beta ? 'Beta version' : 'Version'} ${state.version ?? ''} is available`.replace('  ', ' '), body: 'Choose Update and restart in the sidebar to download and install it.' };
     case 'downloaded':
-      return { tone: 'info', title: `Version ${state.version ?? ''} is ready`.replace('  ', ' '), body: 'Choose Restart to update in the sidebar to install it.' };
+      return { tone: 'info', title: `${state.beta ? 'Beta version' : 'Version'} ${state.version ?? ''} is ready`.replace('  ', ' '), body: 'Choose Restart to update in the sidebar to install it.' };
     case 'error':
       return { tone: 'danger', title: state.version ? 'Couldn’t install update' : 'Couldn’t check for updates', body: state.message };
     default:
@@ -464,8 +466,8 @@ export function exportCard(d: AuditExportDestination): ExportCard {
 
 // ── Backup ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
-export function dailyHint(at: string, keep: number): string {
-  return `At ${at}, or at the next start if the computer was off. The last ${count(keep)} copies are kept.`;
+export function weeklyHint(at: string, keep: number): string {
+  return `Every Sunday at ${at} (local time). At startup, a copy is made if the last backup is at least 7 days old or none exists. The last ${count(keep)} copies are kept.`;
 }
 
 /** "Today at 03:00", "Yesterday at 03:00", "Oct 20 at 03:00". */

@@ -1,13 +1,14 @@
 # Catalog
 
 The signed catalog of plugins, templates and MCP servers (ARCHITECTURE.md §7.5 "Catalog", report 11 §4.4).
+The source index currently lists Java plugins. The signing format also supports SQL templates and MCP servers.
+The catalog integration tests install examples from a local signed index.
 The core shows it in Connectors › Catalog, installs from it, and trusts it only by an Ed25519 signature over the raw
 bytes of `index.json`, made with a key whose public half a release ships (`gateway.plugins.catalog-keys`).
 
 | File | What |
 |---|---|
 | `index.json` | The source index: the entries as the kit's Catalog shows them. Artifact hashes, `sequence` and the times are filled in when it is signed. |
-| `mcp-servers/github-mcp-0.6.2.package-lock.json` | The lockfile `npm ci --ignore-scripts` installs `github-mcp` from; the index pins its SHA-256. |
 | `sign-index.mjs` | Signs the index: pins every artifact, sets `sequence`, `generatedAt`, `expiresAt` (≤ 90 days), keeps `revoked[]`. |
 | `sign-index.test.mjs` | `node --test 'catalog/*.test.mjs'` |
 | `publish.sh` | Builds the plugin JARs, signs, verifies and creates the GitHub release (only when explicitly requested). |
@@ -21,8 +22,17 @@ bytes of `index.json`, made with a key whose public half a release ships (`gatew
 - `mcp-server`: `npm {package, version, integrity, lockfile {url, sha256, size}, bin, node, ignoreScripts}`, `env[]`,
   `serverName`, `toolPrefix` — installed by the C10 runtime with `npm ci --ignore-scripts` and started as `node <bin>`.
 
+- `module`: one version of one of GateRook's own connector modules, in the list of modules rather than in this
+  catalog ([connector delivery](../docs/connector-delivery.md#connector-modules)): `requires {gateway, connectorApi}`,
+  `artifact {url, sha256, size}` and `types[]` with each connector type's tool names. A version that is listed keeps
+  its pin; the script refuses to pin other bytes to it.
+
 An artifact `url` is a file name (or an `https://` URL): the core resolves it against the folder the index came from,
 so one GitHub release carries the index, its signature and every file it pins.
+
+## PostgreSQL monitoring templates
+
+The current catalog omits `pg-slow-queries@1.0.0`. GateRook refuses its two definitions when an older signed catalog offers them. On connections that previously installed the recipe, use `sql_activity` for active reads and lock waits and `sql_top_queries` for recent slow reads. Both tools report activity for the authenticated client on the selected endpoint, connection and database. [SQL diagnostics](../docs/sql-diagnostics.md)
 
 ## Signing and publishing
 
@@ -38,3 +48,5 @@ The release's core gets `gateway.plugins.catalog-keys=catalog-2026-1=<base64url>
 must have a larger `sequence` (the core refuses a rollback) and be published before the last one expires (the core
 then shows the cached catalog with "Checked … ago" and installs nothing new from it). To revoke a build:
 `--revoke <sha256>=<reason>`; revocations stay in every later index.
+
+The RabbitMQ plugin supports a bounded dead-letter redrive on an owner-configured route. Each transfer requires approval and can produce duplicate deliveries. [RabbitMQ redrive configuration and delivery semantics](../plugins/rabbitmq/README.md)

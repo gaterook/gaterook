@@ -16,6 +16,8 @@ import {
   idOf,
   isFiltered,
   isMcpServer,
+  isCopy,
+  isShared,
   lastChecked,
   nextHealth,
   parseEnv,
@@ -33,7 +35,7 @@ import {
 } from './connections-view';
 import { SECRETS, SHORT_LIVED, at, detail, kitRows, outcome, row, secret } from './connections.fixtures';
 
-/** The page's wording and grouping against the kit page (design/pages/connections.html). */
+/** The page's wording and grouping against the kit page. */
 
 describe('Connections view: filters and counts', () => {
   it('sorts by name and filters by search, type, environment and health together', () => {
@@ -61,6 +63,20 @@ describe('Connections view: filters and counts', () => {
     expect(parseHealth(undefined)).toBe('all');
     expect(parseEnv('prod')).toBe('prod');
     expect(parseEnv('production')).toBe('all');
+  });
+
+  it('combines endpoint exclusion with search, type, environment and health', () => {
+    const rows = [
+      row('available-dev', { usedBy: [] }),
+      row('available-prod', { usedBy: ['incident-prod'], env: 'prod' }),
+      row('available-cache', { usedBy: [], type: 'redis', typeName: 'Redis' }),
+      row('available-unchecked', { usedBy: [], setupRequired: true, health: { state: 'unknown', latencyMs: null, message: null, checkedAt: null } }),
+      row('connected-dev', { usedBy: ['dev'] }),
+      row('connected-multiple', { usedBy: ['stage', 'dev'] }),
+    ];
+    expect(filtered(rows, { ...NO_FILTERS, notConnectedTo: 'dev' }).map((r) => r.name)).toEqual(['available-dev', 'available-prod', 'available-cache', 'available-unchecked']);
+    expect(filtered(rows, { ...NO_FILTERS, notConnectedTo: 'dev', q: 'available', type: 'postgres', env: 'dev', health: 'healthy' }).map((r) => r.name)).toEqual(['available-dev']);
+    expect(isFiltered({ ...NO_FILTERS, notConnectedTo: 'dev' })).toBe(true);
   });
 
   it('lists the types the connections have in the kit’s order, with counts', () => {
@@ -110,7 +126,7 @@ describe('Connections view: filters and counts', () => {
     expect(countText(0, 12)).toBe('0 of 12 connections');
   });
 
-  it('writes health like BLUEPRINT §7', () => {
+  it('writes health like status vocabulary', () => {
     const [, , billing, redis, , devDb] = kitRows();
     expect(healthCell(devDb)).toMatchObject({ tone: 'success', text: 'Healthy · 12 ms' });
     expect(healthCell(redis)).toMatchObject({ tone: 'warning', text: 'Slow · 1.8 s' });
@@ -231,6 +247,12 @@ describe('Connections view: the alert under a row', () => {
     expect(filtered([row('dev-db', { typeLabel: 'PostgreSQL 16' })], { ...NO_FILTERS, q: 'postgresql 16' })).toHaveLength(1);
     expect(isMcpServer(row('github-mcp', { type: 'mcp-server' }))).toBe(true);
     expect(isMcpServer(row('dev-db'))).toBe(false);
+    // A teammate's shared endpoint is neither: it opens in Teams, with no Edit or Duplicate.
+    expect(isShared(row('priya-stage', { type: 'peer-endpoint' }))).toBe(true);
+    expect(isCopy(row('alice-stage-db', { badges: ['Teammate\'s copy'] }))).toBe(true);
+    expect(isCopy(row('billing-db'))).toBe(false);
+    expect(isShared(row('github-mcp', { type: 'mcp-server' }))).toBe(false);
+    expect(isMcpServer(row('priya-stage', { type: 'peer-endpoint' }))).toBe(false);
   });
 });
 
@@ -287,6 +309,9 @@ describe('Connections view: delete', () => {
     expect(secretsSentence([s('stage-db/password', 'vault', 'reference', 7)])).toBe('The Vault reference is removed; the secret itself stays in Vault.');
     expect(secretsSentence([s('billing-api/token', 'gcp-sm', 'reference'), s('billing-api/webhook-secret', 'aws-sm', 'not-connected', null)])).toBe(
       'Its two references are removed; the secrets stay in GCP Secret Manager and AWS Secrets Manager.',
+    );
+    expect(secretsSentence([s('billing-db/password', 'azure-kv', 'reference', null)])).toBe(
+      'The Azure KV reference is removed; the secret itself stays in Azure Key Vault.',
     );
     expect(andList(['a', 'b', 'c'])).toBe('a, b and c');
   });

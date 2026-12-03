@@ -4,8 +4,7 @@ import { formatCount } from '../../../core/time/time-format';
 
 /**
  * What the tool-policy-list element shows, from the admin API's tool groups (ARCHITECTURE.md §6 endpoint-detail,
- * `GET /api/endpoints/{slug}/tools`). Pure functions, tested against the kit's wording
- * (design/elements/tool-policy-list.html).
+ * `GET /api/endpoints/{slug}/tools`). Pure functions, tested for consistent display wording.
  */
 
 /** One group as the element draws it: the API's group plus what the page knows about its connection. */
@@ -16,8 +15,7 @@ export interface ToolPolicyGroup {
   /** What the connection is, before the counts: "PostgreSQL 16", "SSH · 10.20.0.14", "Kubernetes · namespace app-dev". */
   readonly detail: string | null;
   /**
-   * The group's heading when the page names it itself: Playground calls the core's own tools "General" (kit
-   * playground.html), endpoint detail "Built-in tools" (the default without a connection).
+   * The group's heading when the page names it itself: Playground calls the core's own tools "General", endpoint detail "Built-in tools" (the default without a connection).
    */
   readonly title?: string | null;
 }
@@ -49,14 +47,28 @@ export const MODE_FILTERS = [
   { value: 'BYPASS', label: 'Bypass', icon: 'shield-off' },
 ] as const;
 
-export type ModeFilter = (typeof MODE_FILTERS)[number]['value'];
+/** The filter for a teammate's forwarded tools: offered only on an endpoint that has a teammate's tools. */
+export const FORWARD_FILTER = { value: 'FORWARD', label: 'Forward', icon: 'route' } as const;
+
+export type ModeFilter = (typeof MODE_FILTERS)[number]['value'] | 'FORWARD';
+
+/** A mode as the list shows it: a tool's own, or Forward for a teammate's tool whose calls go to their computer. */
+export type ShownMode = ToolMode | 'FORWARD';
+
+/**
+ * How a tool's mode shows. A teammate's tool (docs/teams.md §7) has Off, Forward and Approval: whichever mode stores
+ * Forward for it, it shows as Forward.
+ */
+export function shownMode(t: { readonly mode: ToolMode; readonly shared?: boolean }): ShownMode {
+  return t.shared && (t.mode === 'READ_ONLY' || t.mode === 'BYPASS') ? 'FORWARD' : t.mode;
+}
 
 /** "6 read only", "3 approval", "5 off": the summary chips and group descriptions, in this order. */
-export function modeCounts(tools: readonly { readonly mode: ToolMode }[]): { readonly mode: ToolMode; readonly count: number; readonly text: string }[] {
-  const order: ToolMode[] = ['READ_ONLY', 'APPROVAL', 'BYPASS', 'OFF'];
-  const words: Record<ToolMode, string> = { READ_ONLY: 'read only', APPROVAL: 'approval', BYPASS: 'bypass', OFF: 'off' };
+export function modeCounts(tools: readonly { readonly mode: ToolMode; readonly shared?: boolean }[]): { readonly mode: ShownMode; readonly count: number; readonly text: string }[] {
+  const order: ShownMode[] = ['READ_ONLY', 'APPROVAL', 'BYPASS', 'FORWARD', 'OFF'];
+  const words: Record<ShownMode, string> = { READ_ONLY: 'read only', APPROVAL: 'approval', BYPASS: 'bypass', FORWARD: 'forwarded', OFF: 'off' };
   return order
-    .map((mode) => ({ mode, count: tools.filter((t) => t.mode === mode).length }))
+    .map((mode) => ({ mode, count: tools.filter((t) => shownMode(t) === mode).length }))
     .filter((c) => c.count > 0)
     .map((c) => ({ ...c, text: `${c.count} ${words[c.mode]}` }));
 }
@@ -67,7 +79,7 @@ export function toolCount(n: number): string {
 
 /** Search over the tool's name and description; the mode filter over its current mode. */
 export function matches(tool: ToolRow, description: string | null, query: string, mode: ModeFilter): boolean {
-  if (mode !== 'ALL' && tool.mode !== mode) return false;
+  if (mode !== 'ALL' && shownMode(tool) !== mode) return false;
   const q = query.trim().toLowerCase();
   if (!q) return true;
   return `${tool.name} ${description ?? ''}`.toLowerCase().includes(q);
@@ -94,7 +106,20 @@ export function mutates(t: ToolRow): boolean {
   return !!t.annotations.destructiveHint || (!t.readOnlyAllowed && !t.declaredBy);
 }
 
+/** What a teammate's tool says under its picker: who decides, and why Forward may be missing. */
+export function sharedNote(t: ToolRow): ModeNote {
+  const text = t.forward == null
+    ? 'Your teammate left approving this tool to you: its calls wait for you here, then run on their computer'
+    : t.mode === 'APPROVAL' && t.storedMode !== 'APPROVAL'
+      ? 'Review the changed tool before forwarding it again.'
+      : shownMode(t) === 'FORWARD'
+        ? 'Forwarded: it runs on your teammate\'s computer, where their rules decide what waits for approval'
+        : 'A teammate\'s tool: it runs on their computer, never here';
+  return { icon: t.forward == null ? 'lock' : 'info', text, locked: false, readOnlyDisabled: false, needsConfirmation: false };
+}
+
 export function modeNote(t: ToolRow, endpoint: { readonly slug: string; readonly readOnly: boolean }): ModeNote | null {
+  if (t.shared) return sharedNote(t);
   if (endpoint.readOnly && mutates(t)) {
     return {
       icon: 'lock',
@@ -104,6 +129,7 @@ export function modeNote(t: ToolRow, endpoint: { readonly slug: string; readonly
       needsConfirmation: false,
     };
   }
+  if (t.requiresHumanApproval) return lock('Every call requires human approval');
   if (t.mode === 'BYPASS') {
     const readOnlyDisabled = t.declaredBy ? !!t.annotations.destructiveHint || !t.annotations.readOnlyHint : !t.readOnlyAllowed;
     return {
@@ -111,13 +137,13 @@ export function modeNote(t: ToolRow, endpoint: { readonly slug: string; readonly
       text: 'Bypass runs without approval, including changes to data. Policy limits still apply.',
       locked: false,
       readOnlyDisabled,
-      needsConfirmation: !!t.declaredBy && !readOnlyDisabled && !t.readOnlyConfirmed,
+      needsConfirmation: !!t.declaredBy && !readOnlyDisabled && !t.readOnlyAllowed && !t.readOnlyConfirmed,
     };
   }
   if (t.declaredBy) {
     if (t.annotations.destructiveHint) return lock('Declared destructive: approval, bypass or off');
     if (!t.annotations.readOnlyHint) return lock('Not declared read only: approval, bypass or off');
-    if (!t.readOnlyConfirmed) {
+    if (!t.readOnlyAllowed && !t.readOnlyConfirmed) {
       return { icon: 'info', text: 'Read only needs your confirmation for this tool', locked: false, readOnlyDisabled: false, needsConfirmation: true };
     }
     return null;
@@ -131,6 +157,20 @@ function lock(text: string): ModeNote {
   return { icon: 'lock', text, locked: false, readOnlyDisabled: true, needsConfirmation: false };
 }
 
+/**
+ * How many of `tools` "Set all to…" `mode` lets run without a person that don't now: Bypass on a tool that isn't in
+ * Bypass; for a server's tools (`external`: their read-only declaration is the server's, not verified) Read only, or
+ * Restore defaults, on a tool declared read only that may take it without a confirmation of its own. A tool that
+ * changes data never takes Read only.
+ */
+export function unattended(tools: readonly ToolRow[], mode: ToolMode | 'DEFAULT', external: boolean): number {
+  if (mode === 'BYPASS') return tools.filter((t) => !t.requiresHumanApproval && t.mode !== 'BYPASS').length;
+  if ((mode === 'READ_ONLY' || mode === 'DEFAULT') && external) {
+    return tools.filter((t) => t.mode !== 'READ_ONLY' && !!t.declaredBy && t.annotations.readOnlyHint && !t.annotations.destructiveHint && (t.readOnlyAllowed || t.readOnlyConfirmed)).length;
+  }
+  return 0;
+}
+
 /** The hints of "Set all to…": what each choice does to this group, and what stays as it is. */
 export function bulkHints(
   connection: string,
@@ -138,7 +178,8 @@ export function bulkHints(
   endpoint: { readonly readOnly: boolean },
 ): { readonly off: string; readonly read: string; readonly approval: string; readonly bypass: string } {
   const changing = tools.filter((t) => mutates(t)).map((t) => t.name);
-  const unconfirmed = tools.filter((t) => t.declaredBy && !mutates(t) && !t.readOnlyConfirmed).map((t) => t.name);
+  const unconfirmed = tools.filter((t) => t.declaredBy && t.annotations.readOnlyHint && !mutates(t) && !t.readOnlyAllowed && !t.readOnlyConfirmed).map((t) => t.name);
+  const undeclared = tools.filter((t) => t.declaredBy && !t.annotations.readOnlyHint && !mutates(t)).map((t) => t.name);
   const names = (list: readonly string[]) =>
     list.length <= 1 ? list.join('') : `${list.slice(0, -1).join(', ')} and ${list.at(-1)}`;
   let read = 'Calls run at once and can\'t change data';
@@ -150,7 +191,13 @@ export function bulkHints(
     read = `${names(changing)} ${changing.length === 1 ? 'stays as it is: it changes' : 'stay as they are: they change'} data`;
   }
   if (unconfirmed.length) read += `; ${names(unconfirmed)} ${unconfirmed.length === 1 ? 'needs' : 'need'} your confirmation first`;
-  return { off: `Agents can't call any ${connection} tool`, read, approval, bypass: endpoint.readOnly ? 'Unavailable: the endpoint is read only' : 'Calls run without approval, including changes to data; policy limits still apply' };
+  if (undeclared.length) read += `; ${names(undeclared)} ${undeclared.length === 1 ? 'stays as it is: it is' : 'stay as they are: they are'} not declared read only`;
+  const protectedCount = tools.filter((t) => t.requiresHumanApproval).length;
+  let bypass = 'Calls run without approval, including changes to data; policy limits still apply';
+  if (endpoint.readOnly) bypass = 'Unavailable: the endpoint is read only';
+  else if (protectedCount === tools.length && protectedCount > 0) bypass = 'Every listed tool requires human approval';
+  else if (protectedCount) bypass = `${protectedCount} ${protectedCount === 1 ? 'tool requires' : 'tools require'} human approval and will keep ${protectedCount === 1 ? 'its' : 'their'} current mode`;
+  return { off: `Agents can't call any ${connection} tool`, read, approval, bypass };
 }
 
 /** One per-tool limit field: a key of the environment policy that a pair may narrow (`overrides`). */
@@ -173,6 +220,7 @@ export function limitFields(type: string | null): LimitField[] {
     case 'mysql':
     case 'oracle':
     case 'sqlserver':
+    case 'sqlite':
       return [field('rowLimit', 'Row limit', 'rows', 'sql'), field('statementTimeoutMs', 'Timeout', 's', 'sql', 1000), field('maxResponseKb', 'Max response size', 'KB', 'sql')];
     case 'ssh':
       return [field('commandTimeoutSeconds', 'Timeout', 's', 'ssh'), field('maxOutputKb', 'Max output size', 'KB', 'ssh')];
@@ -181,6 +229,7 @@ export function limitFields(type: string | null): LimitField[] {
     case 'logs':
     case 'gcp-logging':
     case 'cloudwatch':
+    case 'azure-monitor':
     case 'loki':
       return [field('logLines', 'Line limit', 'lines', 'limits'), field('toolTimeoutSeconds', 'Timeout', 's', 'limits'), field('maxResponseKb', 'Max response size', 'KB', 'limits')];
     case 'http':
@@ -190,11 +239,22 @@ export function limitFields(type: string | null): LimitField[] {
   }
 }
 
-/** The value the environment policy gives a field (shown in the field's unit), or null when unknown. */
+/**
+ * The value the environment policy gives a field (shown in the field's unit), or null when unknown. A connector
+ * section only narrows the Limits value of the same key, as the core applies them: the response size of an SQL
+ * tool, and the response size and timeout of an HTTP tool, are the stricter of their section's value and Limits'.
+ */
 export function inherited(f: LimitField, sections: JsonObject | null | undefined): number | null {
-  const section = sections?.[f.section];
-  const v = section && typeof section === 'object' && !Array.isArray(section) ? (section as JsonObject)[f.key] : undefined;
-  return typeof v === 'number' ? v / f.scale : null;
+  const own = numberIn(sections, f.section, f.key);
+  const limits = f.section === 'limits' ? null : numberIn(sections, 'limits', f.key);
+  const v = own === null ? limits : limits === null ? own : Math.min(own, limits);
+  return v === null ? null : v / f.scale;
+}
+
+function numberIn(sections: JsonObject | null | undefined, name: string, key: string): number | null {
+  const section = sections?.[name];
+  const v = section && typeof section === 'object' && !Array.isArray(section) ? (section as JsonObject)[key] : undefined;
+  return typeof v === 'number' ? v : null;
 }
 
 /** The pair's own value for a field (in the field's unit), or null when it inherits. */

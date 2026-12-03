@@ -17,8 +17,7 @@ import { toSignal } from '@angular/core/rxjs-interop';
 import { FormField, form, maxLength, validate } from '@angular/forms/signals';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { isApiError } from '../../core/api/api-error';
-import { ConnectionPreview, IssuedToken, SplitPreview, TokenRow, ToolGroup, WiredConnection } from '../../core/api/endpoints.api';
-import { ToolMode } from '../../core/api/types';
+import { ConnectionPreview, IssuedToken, SplitPreview, TokenRow, ToolGroup, WiredConnection, toolTotal } from '../../core/api/endpoints.api';
 import { CoreStore } from '../../core/stores/core.store';
 import { EndpointsStore } from '../../core/stores/endpoints.store';
 import { TimeService } from '../../core/time/time.service';
@@ -33,13 +32,14 @@ import { GwSplitDialog, SplitRequest } from '../../kit/elements/risk-callout/spl
 import { GwSetupWiring, SetupWiring } from '../../kit/elements/setup-map/setup-map';
 import { connectorIcon } from '../../kit/elements/shared/connector-icons';
 import { GwTokenIssueDialog, GwTokens } from '../../kit/elements/token-issue/token-issue';
-import { GwToolPolicyList, TemporaryBypassOpen, ToolModeChange, ToolOverridesChange } from '../../kit/elements/tool-policy-list/tool-policy-list';
+import { GwToolPolicyList, TemporaryBypassOpen, ToolBulkChange, ToolModeChange, ToolOverridesChange } from '../../kit/elements/tool-policy-list/tool-policy-list';
 import { GwTemporaryBypassDialog } from '../../kit/elements/tool-policy-list/temporary-bypass-dialog';
 import { toolPolicyGroups } from '../../kit/elements/tool-policy-list/tool-policy-view';
 import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../../kit/menu';
 import { GwTabs } from '../../kit/tabs';
 import { ToastService } from '../../kit/toast.service';
+import { deletedToast } from '../endpoints/endpoints-view';
 import { jumpTo } from '../secrets/jump';
 import { GwEndpointClients } from './endpoint-clients';
 import { EndpointDetailData } from './endpoint-detail.data';
@@ -82,6 +82,7 @@ import {
   withTargets,
 } from './endpoint-detail-view';
 import { GwEndpointSettings } from './endpoint-settings';
+import { GwEndpointShare } from './endpoint-share.component';
 
 /** The first render waits this long before it shows placeholders (kit: "when it takes longer than 300 ms"). */
 export const SKELETON_DELAY_MS = 300;
@@ -94,12 +95,12 @@ const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringif
 export const SPLIT_FRAGMENT = 'ep-dlg-split';
 
 /**
- * Endpoint detail (design/pages/endpoint-detail.html; ARCHITECTURE.md §8.4 "endpoint-detail"): one endpoint, the
+ * Endpoint detail (ARCHITECTURE.md §8.4 "endpoint-detail"): one endpoint, the
  * URL a client calls, and everything that decides what an agent can do through it.
  *
  * - The header: slug, what it is for, Running or Disabled, the URL to copy, the MCP revisions it answers, how
- *   clients sign in, the requests waiting for approval; View activity, Open in Playground and a menu (Duplicate,
- *   Disable with Undo, Delete).
+ *   clients sign in, the requests waiting for approval; View activity and a menu (Share with team, Export to file, Import with AI,
+ *   Open in Playground, Duplicate, Disable with Undo, Delete).
  * - The risk callout (present / partial, limited / contained, dismissed) with Split endpoint and Dismiss.
  * - How it connects: clients → endpoint → connections (setup-map wiring), each card leading to its tab.
  * - Tabs, mirrored in `?tab=`: Tools & policies (tool-policy-list), Connections (unreachable ones first, Add and
@@ -132,6 +133,7 @@ export const SPLIT_FRAGMENT = 'ep-dlg-split';
     GwTokenIssueDialog,
     GwEndpointSettings,
     GwEndpointClients,
+    GwEndpointShare,
   ],
   providers: [EndpointDetailData],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -218,7 +220,7 @@ export class EndpointDetailPage {
       slug: e.slug,
       url: e.url,
       tools: e.status === 'disabled'
-        ? { read: 0, approval: 0, off: e.tools.read + e.tools.approval + e.tools.off + (e.tools.bypass ?? 0) }
+        ? { read: 0, approval: 0, off: toolTotal(e.tools) }
         : e.tools,
       tokens: this.counts()?.tokens ?? e.tokens.active,
       oauth: d.settings.oauthEnabled,
@@ -418,7 +420,7 @@ export class EndpointDetailPage {
 
   protected async setMode(c: ToolModeChange): Promise<void> {
     try {
-      await this.data.setMode({ toolKey: c.toolKey, connection: c.connection, mode: c.mode, version: c.version });
+      await this.data.setMode({ toolKey: c.toolKey, connection: c.connection, mode: c.mode, definitionHash: c.definitionHash, version: c.version });
     } catch (e) {
       this.toast({ tone: 'danger', title: "The mode wasn't changed", body: this.errorText(e) });
     }
@@ -444,6 +446,7 @@ export class EndpointDetailPage {
     const row = this.data.groups()?.find((g) => g.connection === c.connection)?.tools.find((t) => t.toolKey === c.toolKey);
     if (!row) return;
     try {
+      // The limits alone: no definition, so a tool held in Approval stays held until a person picks its mode.
       await this.data.setMode({ toolKey: c.toolKey, connection: c.connection, mode: row.storedMode, overrides: c.overrides, version: c.version });
       this.toast({ tone: 'success', title: c.overrides ? `Limits of ${row.name} saved` : `${row.name} follows the policy again` });
     } catch (e) {
@@ -451,12 +454,15 @@ export class EndpointDetailPage {
     }
   }
 
-  /** "Set all to…": tools that can't take the mode stay as they are, and the announcement names them (kit). */
-  protected async bulk(b: { readonly connection: string | null; readonly mode: ToolMode }): Promise<void> {
+  /**
+   * "Set all to…": only the tools the list showed change; tools that can't take the mode stay as they are, and the
+   * announcement names them (kit).
+   */
+  protected async bulk(b: ToolBulkChange): Promise<void> {
     try {
-      const result = await this.data.bulk(b.connection, b.mode);
+      const result = await this.data.bulk(b.connection, b.mode, b.tools);
       const names = result.skipped.map((s) => s.toolKey.split('/').at(-1) ?? s.toolKey);
-      const label = b.mode === 'READ_ONLY' ? 'Read only' : b.mode === 'APPROVAL' ? 'Approval' : b.mode === 'BYPASS' ? 'Bypass' : 'Off';
+      const label = b.mode === 'DEFAULT' ? 'default modes' : b.mode === 'READ_ONLY' ? 'Read only' : b.mode === 'APPROVAL' ? 'Approval' : b.mode === 'BYPASS' ? 'Bypass' : 'Off';
       this.announcer.announce(`Set to ${label}${names.length ? `. ${names.join(' and ')} kept ${names.length > 1 ? 'their modes' : 'its mode'}` : ''}`);
     } catch (e) {
       this.toast({ tone: 'danger', title: "The modes weren't changed", body: this.errorText(e) });
@@ -475,23 +481,27 @@ export class EndpointDetailPage {
   // ── Risk ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
   protected async dismissRisk(reason: string): Promise<void> {
+    const slug = this.ep();
     try {
       await this.data.dismissRisk(reason);
-      this.announcer.announce(`Risk warning dismissed for ${this.ep()}. The reason is in Setup changes.`);
+      this.announcer.announce(`Risk warning dismissed for ${slug}. The reason is in Setup changes.`);
       // The callout became its dismissed line: the keyboard goes to its one action, Show warning (kit).
-      this.focusAfterRender(() => this.host.querySelector<HTMLElement>('#ep-risk .gw-alert__actions .gw-btn'));
+      if (this.shows(slug)) this.focusAfterRender(() => this.host.querySelector<HTMLElement>('#ep-risk .gw-alert__actions .gw-btn'));
     } catch (e) {
       this.toast({ tone: 'danger', title: "The warning wasn't dismissed", body: this.errorText(e) });
     }
   }
 
   protected async restoreRisk(): Promise<void> {
+    const slug = this.ep();
     try {
       await this.data.restoreRisk();
-      this.announcer.announce(`Risk warning shown again for ${this.ep()}`);
-      this.focusAfterRender(
-        () => this.host.querySelector<HTMLElement>('#ep-risk .gw-alert__actions .gw-btn--link') ?? this.host.querySelector<HTMLElement>('#ep-risk .gw-alert__actions .gw-btn'),
-      );
+      this.announcer.announce(`Risk warning shown again for ${slug}`);
+      if (this.shows(slug)) {
+        this.focusAfterRender(
+          () => this.host.querySelector<HTMLElement>('#ep-risk .gw-alert__actions .gw-btn--link') ?? this.host.querySelector<HTMLElement>('#ep-risk .gw-alert__actions .gw-btn'),
+        );
+      }
     } catch (e) {
       this.toast({ tone: 'danger', title: "The warning wasn't shown again", body: this.errorText(e) });
     }
@@ -525,9 +535,10 @@ export class EndpointDetailPage {
 
   protected async onSplitCreate(request: SplitRequest): Promise<void> {
     const remaining = this.splitPreview()?.remaining ?? null;
+    const slug = this.ep();
     try {
       const created = await this.data.split(request);
-      const t = splitToast(created.slug, request.move[0] ?? '', this.ep(), remaining, request.clients);
+      const t = splitToast(created.slug, request.move[0] ?? '', slug, remaining, request.clients);
       this.toasts.show({
         tone: t.tone,
         title: t.title,
@@ -540,7 +551,7 @@ export class EndpointDetailPage {
           },
         ],
       });
-      this.focusAfterRender(() => this.host.querySelector<HTMLElement>('#ep-risk .gw-alert__actions .gw-btn') ?? this.host.querySelector<HTMLElement>('#ep-title'), true);
+      if (this.shows(slug)) this.focusAfterRender(() => this.host.querySelector<HTMLElement>('#ep-risk .gw-alert__actions .gw-btn') ?? this.host.querySelector<HTMLElement>('#ep-title'), true);
     } catch (e) {
       this.toast({ tone: 'danger', title: `${request.newSlug} wasn't created`, body: this.errorText(e) });
     }
@@ -570,12 +581,13 @@ export class EndpointDetailPage {
       return;
     }
     const newSlug = this.duplicateModel().slug.trim();
+    const slug = this.ep();
     this.duplicateBusy.set(true);
     this.duplicateError.set(null);
     try {
       await this.data.duplicate(newSlug);
       this.duplicateDialog()?.close('duplicate');
-      this.toast({ tone: 'success', title: `Endpoint ${newSlug} created`, body: `A copy of ${this.ep()} without tokens or AI app links.` });
+      this.toast({ tone: 'success', title: `Endpoint ${newSlug} created`, body: `A copy of ${slug} without tokens or AI app links.` });
     } catch (err) {
       this.duplicateError.set(this.errorText(err));
     } finally {
@@ -583,7 +595,7 @@ export class EndpointDetailPage {
     }
   }
 
-  /** Disable is reversible: it acts at once and offers Undo (kit, DESIGN §8). */
+  /** Disable is reversible: it acts at once and offers Undo. */
   protected async disable(): Promise<void> {
     if (this.toggling()) return;
     this.toggling.set(true);
@@ -594,7 +606,8 @@ export class EndpointDetailPage {
         tone: 'neutral',
         title: `Endpoint ${slug} disabled`,
         body: disableBody(this.cards(), slug, (this.data.tokens() ?? []).some((t) => t.state === 'active')),
-        actions: [{ label: 'Undo', onClick: () => void this.enable(true) }],
+        // The toast stays until it is dismissed: its Undo is for this endpoint, whichever one the page shows by then.
+        actions: [{ label: 'Undo', onClick: () => void this.enable(true, slug) }],
       });
     } catch (e) {
       this.toast({ tone: 'danger', title: `${slug} wasn't disabled`, body: this.errorText(e) });
@@ -603,12 +616,11 @@ export class EndpointDetailPage {
     }
   }
 
-  protected async enable(undo = false): Promise<void> {
+  protected async enable(undo = false, slug = this.ep()): Promise<void> {
     if (this.toggling()) return;
     this.toggling.set(true);
-    const slug = this.ep();
     try {
-      await this.data.enable();
+      await this.data.enable(slug);
       if (undo) this.announcer.announce(`Endpoint ${slug} is running again`);
       else this.toast({ tone: 'success', title: `Endpoint ${slug} is running again`, body: 'AI apps can call it from their next call.' });
     } catch (e) {
@@ -630,9 +642,9 @@ export class EndpointDetailPage {
     this.deleteBusy.set(true);
     this.deleteError.set(null);
     try {
-      await this.data.remove();
+      const result = await this.data.remove();
       this.deleteDialog()?.close('delete');
-      this.toast({ tone: 'success', title: `Endpoint ${slug} deleted`, body: 'Its URL stops answering. The audit log keeps every call.' });
+      this.toast(deletedToast(slug, result));
       void this.router.navigate(['/endpoints']);
     } catch (e) {
       this.deleteError.set(this.errorText(e));
@@ -648,13 +660,14 @@ export class EndpointDetailPage {
 
   protected async confirmKeep(): Promise<void> {
     if (this.keepBusy()) return;
+    const slug = this.ep();
     this.keepBusy.set(true);
     this.keepError.set(null);
     try {
       await this.data.confirmIntegrity();
       this.keepDialog()?.close('kept');
-      this.toast({ tone: 'success', title: `${this.ep()} is in use again`, body: 'Agents can call it from their next call.' });
-      this.focusAfterRender(() => this.host.querySelector<HTMLElement>('#ep-title'));
+      this.toast({ tone: 'success', title: `${slug} is in use again`, body: 'Agents can call it from their next call.' });
+      if (this.shows(slug)) this.focusAfterRender(() => this.host.querySelector<HTMLElement>('#ep-title'));
     } catch (e) {
       this.keepError.set(this.errorText(e));
     } finally {
@@ -698,14 +711,15 @@ export class EndpointDetailPage {
     this.addTried.set(true);
     const names = [...this.picked()];
     if (this.addBusy() || !names.length) return;
+    const slug = this.ep();
     this.addBusy.set(true);
     try {
       const chosen = this.candidates().filter((c) => names.includes(c.row.name));
       const result = await this.data.addConnections(names);
       this.addDialog()?.close('add');
-      this.toast(addedToast(this.ep(), chosen.filter((c) => result.added.includes(c.row.name)), result.refused));
+      this.toast(addedToast(slug, chosen.filter((c) => result.added.includes(c.row.name)), result.refused));
       const first = result.added[0];
-      if (first) this.focusAfterRender(() => this.host.querySelector<HTMLElement>(`#ep-conn-${CSS.escape(first)}`));
+      if (first && this.shows(slug)) this.focusAfterRender(() => this.host.querySelector<HTMLElement>(`#ep-conn-${CSS.escape(first)}`));
     } finally {
       this.addBusy.set(false);
     }
@@ -721,14 +735,15 @@ export class EndpointDetailPage {
   protected async confirmRemove(): Promise<void> {
     const c = this.removing();
     if (!c || this.removeBusy()) return;
+    const slug = this.ep();
     this.removeBusy.set(true);
     this.removeError.set(null);
     try {
       await this.data.removeConnection(c.name);
       this.removeDialog()?.close('remove');
-      this.toast({ tone: 'success', title: `${c.name} removed from ${this.ep()}`, body: 'Add it back any time with Add connection.' });
+      this.toast({ tone: 'success', title: `${c.name} removed from ${slug}`, body: 'Add it back any time with Add connection.' });
       // The row is gone: the keyboard goes to Add connection (or to the empty state's).
-      this.focusAfterRender(() => this.host.querySelector<HTMLElement>('#ep-conn-add, #ep-conn-empty-add'));
+      if (this.shows(slug)) this.focusAfterRender(() => this.host.querySelector<HTMLElement>('#ep-conn-add, #ep-conn-empty-add'));
     } catch (e) {
       this.removeError.set(this.errorText(e));
     } finally {
@@ -806,6 +821,15 @@ export class EndpointDetailPage {
   /** The menu that held the item closes: focus goes back to its trigger (kit), not to the hidden item. */
   private menuTrigger(e: Event): HTMLElement | null {
     return (e.target as Element | null)?.closest('.gw-menu-host')?.querySelector<HTMLElement>('[aria-haspopup="menu"]') ?? null;
+  }
+
+  /**
+   * Whether the page still shows `slug`. An action can be answered after the route moved to another endpoint (a link,
+   * the palette, Back): what it did is still said, with the name of the endpoint it was done to, and the focus of the
+   * page shown by then is left where it is.
+   */
+  private shows(slug: string): boolean {
+    return this.ep() === slug;
   }
 
   /** Moves focus once the view shows the change; `onlyIfLost` leaves it alone unless it fell back to the body. */

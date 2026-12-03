@@ -32,6 +32,10 @@ export interface GatewayEvents {
     readonly endpoint: string;
     readonly token: string | null;
     readonly durationMs: number | null;
+    /** What the app sent: set on the call's received row only. */
+    readonly requestBytes?: number | null;
+    /** What went back to the app: set on its completed row. */
+    readonly resultBytes?: number | null;
     readonly rule: string | null;
     readonly approvalId: string | null;
     readonly traceId: string | null;
@@ -59,7 +63,7 @@ export interface GatewayEvents {
    * toast (shell/desktop-notice-toasts.ts). Texts are the core's, already masked and cut.
    */
   'notify.desktop': {
-    readonly kind: 'request' | 'summary' | 'test';
+    readonly kind: 'request' | 'summary' | 'team' | 'test';
     readonly id: string;
     readonly env?: Env;
     readonly prod?: boolean;
@@ -70,6 +74,7 @@ export interface GatewayEvents {
     readonly expiresAt?: Iso | null;
     readonly [key: string]: unknown;
   };
+  'notify.resolved': { readonly id: string };
   'notify.link.updated': { readonly id: string; readonly [key: string]: unknown };
   /**
    * "Open in app" from Slack or Telegram (notifications.internal Slack/TelegramChannel): the path to show,
@@ -77,10 +82,43 @@ export interface GatewayEvents {
    */
   'ui.open': { readonly path?: string };
   'plugin.state': { readonly id: string; readonly state: string; readonly [key: string]: unknown };
+  /**
+   * One of GateRook's connector modules moved a step in its installation: `queued`, `runtime` (the Java runtime it
+   * runs on), `downloading`, `verifying`, `installing`, then `ready` or `failed` (`message` says why).
+   */
+  'module.state': {
+    readonly id: string;
+    readonly version: string;
+    readonly step: string;
+    readonly sizeBytes: number;
+    readonly message?: string;
+    readonly types?: readonly string[];
+  };
+  /**
+   * The core accepted another list of GateRook's connector modules than it held: the pages that show the listed
+   * modules (Add connection, Connectors › Catalog) read them again. `modules`: how many it lists now.
+   */
+  'module.list': { readonly modules: number };
   'mcp-server.state': { readonly name: string; readonly state: string; readonly [key: string]: unknown };
   /** A sign-in in the browser changed (`id`), or a stored server's sign-in did (`server`, `needs-sign-in`). */
   'mcp-server.sign-in': { readonly id?: string; readonly server: string; readonly state: string; readonly message?: string };
+  /** A GateRook Teams sign-in moved on: `signed-in`, `failed`, `cancelled` or `expired` (docs/teams.md §3). */
+  'team.sign-in': { readonly id: string; readonly state: string };
+  /** A teammate asked the host to open access through this computer (an "ask me each time" share). */
+  'team.window-request': { readonly grant: string; readonly share: string; readonly title: string; readonly person: string };
+  /** What waits for the person changed at the Team Service (a request arrived, an invitation, a proxy role). */
+  'team.inbox': Record<string, never>;
+  /** What this computer received from teammates changed: an approval was taken, a share ended, a session opened. */
+  'team.received': Record<string, never>;
   'clients.drift': { readonly client: string; readonly [key: string]: unknown };
+  /** A tracker connection changed (connected, token replaced, disconnected): read the connections again. */
+  'development.trackers': { readonly changed: boolean; readonly connectionId?: string };
+  /** Agents or their accounts changed (a scan, an install, a sign-in); never what changed. */
+  'development.agents': { readonly changed: boolean };
+  /** A tracker sign-in in the browser moved on: read the flow again. */
+  'development.sign-in': { readonly flowId: string; readonly state: string };
+  /** A run changed (at most every 250 ms): its state, what it waits for and its latest item; read `items?after=`. */
+  'development.run': { readonly runId: string; readonly state: string; readonly waiting: string | null; readonly seq: number };
 }
 
 export type GatewayEventType = keyof GatewayEvents;

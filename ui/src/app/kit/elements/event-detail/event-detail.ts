@@ -16,8 +16,9 @@ import {
   actionMatch,
   approvalPath,
   argumentsJson,
+  callClientText,
   callRows,
-  clientLabel,
+  callerLabel,
   decisionBadge,
   durationText,
   errorAlert,
@@ -28,12 +29,13 @@ import {
   sizeText,
   timing,
   tokenParts,
+  trafficText,
 } from './event-view';
 
 let nextId = 0;
 
 /**
- * `<article gwEventDetail [detail]="d" [approval]="a">` (elements/event-detail.html): everything about one logged
+ * `<article gwEventDetail [detail]="d" [approval]="a">`: everything about one logged
  * call, in the order a developer asks: what happened (decision, call, time, duration) · who asked (client, token,
  * endpoint, protocol, trace) · the arguments as stored (masked values stay masked) · why the policy decided so ·
  * who approved, and whether what ran is byte for byte what was approved · what came back · where the time went · the
@@ -76,9 +78,13 @@ export class GwEventDetail {
   protected readonly e = computed(() => this.detail().event);
   protected readonly rows = computed(() => callRows(this.detail()));
   protected readonly badge = computed(() => decisionBadge(this.e().decision));
-  protected readonly who = computed(() => clientLabel(this.e().client));
+  /** Who made the call: the client its credential implies, else the credential's label. */
+  protected readonly who = computed(() => callerLabel(this.detail()));
+  /** The Client row: the implied client with its mark, or what the client reports about itself, said as such. */
+  protected readonly clientRow = computed(() => callClientText(this.detail()));
   protected readonly duration = computed(() => durationText(this.detail()));
-  /** Copy link: the app's own scheme (decision 11, BLUEPRINT §9 "Links"), opened through shell/deep-links.ts. */
+  protected readonly traffic = computed(() => trafficText(this.detail()));
+  /** Copy link: the app's own scheme (decision 11), opened through shell/deep-links.ts. */
   protected readonly link = computed(() => `gaterook://activity/events/${this.e().id}`);
   protected readonly token = computed(() => tokenParts(this.rows().received ?? this.rows().last, this.e().tokenLabel));
   protected readonly protocol = computed(() => (this.rows().received ?? this.rows().last)?.protocolVersion ?? null);

@@ -10,11 +10,12 @@ import {
   ShortLivedCredential,
 } from '../../core/api/secrets.api';
 import { Env, JsonObject, JsonValue } from '../../core/api/types';
+import { compactReferenceError } from '../../core/secret-reference-feedback';
 import { isVaultDynamicCredential } from '../../core/secret-visibility';
 import { duration, relativeTime, shortDate } from '../../core/time/time-format';
 
 /**
- * The Secrets page's wording and view models (design/pages/secrets.html), as pure functions of the core's answers
+ * The Secrets page's wording and view models, as pure functions of the core's answers
  * (ARCHITECTURE.md §6 secrets) and "now", so every sentence the page shows is tested without a browser or a clock.
  */
 
@@ -57,9 +58,16 @@ export interface StoreKindInfo {
   readonly pitch: string;
   /** The URI scheme of its references. */
   readonly scheme: string;
+  /** What the dashed card of a kind without a store says under its title. */
+  readonly subtitle: string;
+  /**
+   * A kind whose stores each read one place (a Vault cluster, a key vault): the dashed card after its stores that
+   * connects another one.
+   */
+  readonly another?: { readonly title: string; readonly description: string; readonly body: string; readonly action: string };
 }
 
-/** The three kinds, in the kit's order (External stores: Vault, GCP SM, AWS SM). */
+/** The kinds, in the kit's order (External stores: Vault, GCP SM, AWS SM), then Azure Key Vault. */
 export const STORE_KINDS: readonly StoreKindInfo[] = [
   {
     kind: 'vault',
@@ -68,6 +76,13 @@ export const STORE_KINDS: readonly StoreKindInfo[] = [
     icon: 'vault',
     pitch: 'The gateway signs in with AppRole or a token and reads references at call time. Vault can also issue SSH certificates.',
     scheme: 'vault://',
+    subtitle: 'Or OpenBao, its open-source fork',
+    another: {
+      title: 'Another Vault',
+      description: 'HashiCorp Vault or OpenBao',
+      body: 'Connect each Vault your passwords live in, such as one for prod and one for stage. A connection reads its secrets from the Vault you choose for it.',
+      action: 'Connect another Vault',
+    },
   },
   {
     kind: 'gcp-sm',
@@ -76,6 +91,7 @@ export const STORE_KINDS: readonly StoreKindInfo[] = [
     icon: 'cloud',
     pitch: 'The gateway reads references with your gcloud credentials, optionally as a read-only service account. No key file is needed.',
     scheme: 'gcp-sm://',
+    subtitle: 'Read with your gcloud credentials',
   },
   {
     kind: 'aws-sm',
@@ -84,6 +100,22 @@ export const STORE_KINDS: readonly StoreKindInfo[] = [
     icon: 'cloud',
     pitch: 'The gateway assumes a read-only role in your account. No static AWS keys go into references.',
     scheme: 'aws-sm://',
+    subtitle: 'Read with AssumeRole and an ExternalId',
+  },
+  {
+    kind: 'azure-kv',
+    title: 'Azure Key Vault',
+    short: 'Azure KV',
+    icon: 'cloud',
+    pitch: 'The gateway signs in to Entra ID as a service principal that may only get secrets, and reads one vault at call time.',
+    scheme: 'azure-kv://',
+    subtitle: 'Read with a service principal of Entra ID',
+    another: {
+      title: 'Another key vault',
+      description: 'Azure Key Vault',
+      body: 'A store reads one key vault. Connect each vault your references name, such as one for prod and one for stage.',
+      action: 'Connect another key vault',
+    },
   },
 ];
 
@@ -113,22 +145,23 @@ export function storeAnchors(stores: readonly SecretStore[]): Map<string, string
   return anchors;
 }
 
-/** The kit's short anchors: `#store-vault`, `#store-gcp`, `#store-aws`. */
+/** The kit's short anchors: `#store-vault`, `#store-gcp`, `#store-aws`, and `#store-azure`. */
 export function anchorKind(kind: string): string {
-  return kind.replace(/-sm$/, '');
+  return kind.replace(/-(sm|kv)$/, '');
 }
 
 // ── Stored secrets: filters, sort, rows ──────────────────────────────────────────────────────────────────────────
 
 export type SourceFilter = '' | 'local' | SecretStoreKind;
 
-/** The Source select (kit: All sources · Encrypted here · Vault · GCP SM · AWS SM). */
+/** The Source select (kit: All sources · Encrypted here · Vault · GCP SM · AWS SM; then Azure KV). */
 export const SOURCE_OPTIONS: readonly { readonly value: SourceFilter; readonly label: string }[] = [
   { value: '', label: 'All sources' },
   { value: 'local', label: 'Encrypted here' },
   { value: 'vault', label: 'Vault' },
   { value: 'gcp-sm', label: 'GCP SM' },
   { value: 'aws-sm', label: 'AWS SM' },
+  { value: 'azure-kv', label: 'Azure KV' },
 ];
 
 export interface Filters {
@@ -253,6 +286,9 @@ export function sourceCell(row: SecretRow): SourceCell {
   if (row.source === 'local') {
     if (row.state === 'needs-value') return { label: 'Encrypted here · needs a value', icon: null, tone: 'warning' };
     if (row.state === 'testing') return { label: 'Encrypted here · new value failed its test', icon: null, tone: 'warning' };
+    if (row.state === 'unconfirmed') return { label: 'Encrypted here · rotation unconfirmed', icon: null, tone: 'warning' };
+    // Its row doesn't verify: no call gets the value until the person replaces it.
+    if (row.state === 'changed-outside') return { label: 'Encrypted here · changed outside GateRook', icon: null, tone: 'warning' };
     return { label: 'Encrypted here', icon: 'lock-keyhole', tone: null };
   }
   const info = storeKind(row.source) ?? storeKind(kindOfRef(row.ref));
@@ -328,10 +364,17 @@ export interface SecretSubject {
   readonly version: number | null;
   /** On prod a comment is required to change a secret (it goes to Setup changes). */
   readonly prod: boolean;
-  /** Whether the owner can test a new value before switching (connections and stores can). */
+  /**
+   * Whether the owner can test a new value before switching (connections and stores can). Not a value stored here
+   * whose row was changed outside GateRook: the core refuses the test, which would read through the same check.
+   */
   readonly testable: boolean;
   readonly ref: string | null;
   readonly store: string | null;
+  /** An earlier rotation at the source got no clear answer; the next Rotate settles it first. */
+  readonly unconfirmed?: boolean;
+  /** A value stored here whose row doesn't verify: no call gets it, and Replace is its review. */
+  readonly changedOutside?: boolean;
 }
 
 export function subjectOf(row: SecretRow, ctx: RowContext): SecretSubject {
@@ -340,20 +383,29 @@ export function subjectOf(row: SecretRow, ctx: RowContext): SecretSubject {
     const store = ctx.stores?.find((s) => s.name === row.owner);
     usedBy = hostOf(stringAt(store?.config, 'address')) ?? usedBy;
   }
+  const changedOutside = row.source === 'local' && row.state === 'changed-outside';
   return {
     id: row.id,
     name: row.name,
     usedBy,
     version: row.version,
     prod: row.ownerKind === 'connection' && ctx.envOf.get(row.owner ?? '') === 'prod',
-    testable: row.ownerKind === 'connection' || row.ownerKind === 'store',
+    testable: !changedOutside && (row.ownerKind === 'connection' || row.ownerKind === 'store'),
     ref: row.ref ?? null,
     store: row.store ?? null,
+    ...(row.state === 'unconfirmed' ? { unconfirmed: true } : {}),
+    ...(changedOutside ? { changedOutside: true } : {}),
   };
 }
 
-/** The Replace hint: "Saving creates version 4. Version 3 stays in use until then." */
+/**
+ * The Replace hint: "Saving creates version 4. Version 3 stays in use until then." For a value changed outside
+ * GateRook it says what saving settles: the stored value is in use nowhere, and the new one goes to the owner shown.
+ */
 export function replaceHint(s: SecretSubject): string {
+  if (s.changedOutside) {
+    return `This secret was changed outside GateRook, so no call gets its stored value. Saving puts the new value in use for ${s.usedBy}.`;
+  }
   return s.version === null
     ? 'Saving creates a new version and puts it in use.'
     : `Saving creates version ${s.version + 1}. Version ${s.version} stays in use until then.`;
@@ -375,6 +427,9 @@ export function replaceFailedText(s: SecretSubject, testMessage: string | null):
 
 export function rotateLead(s: SecretSubject): string {
   if (s.version === null) return `The connector sets a new value at the source, stores it and tests ${s.usedBy}.`;
+  if (s.unconfirmed) {
+    return `An earlier rotation got no clear answer. GateRook first tests which value ${s.usedBy} accepts: if it took the kept new version, that one goes in use; if it still uses version ${s.version}, the kept one is discarded and the connector sets a new value.`;
+  }
   return `The connector sets a new value at the source, stores it as version ${s.version + 1} and tests ${s.usedBy}. Version ${s.version} keeps working until the test passes.`;
 }
 
@@ -384,7 +439,7 @@ export function rotateStartedToast(s: SecretSubject): ToastText {
 
 export function refTestToast(name: string, t: SecretRefTest): ToastText {
   if (!t.found) {
-    return { tone: 'danger', title: `Reference ${name} doesn't resolve`, body: t.error ?? 'The store didn\'t find it. Check the reference, then test again.' };
+    return { tone: 'danger', title: `Reference ${name} doesn't resolve`, body: compactReferenceError(t.error, 'Check the reference and the selected store access, then test again.') };
   }
   const took = t.latencyMs !== null && t.latencyMs !== undefined ? ` in ${duration(t.latencyMs)}` : '';
   const version = t.resolvedVersion ? `Version ${t.resolvedVersion.replace(/^(\d+)$/, 'v$1')}. ` : '';
@@ -393,18 +448,18 @@ export function refTestToast(name: string, t: SecretRefTest): ToastText {
 
 /** The reference field's own result line in the Replace reference dialog. */
 export function refTestLine(t: SecretRefTest): { readonly ok: boolean; readonly text: string } {
-  if (!t.found) return { ok: false, text: t.error ?? 'The store didn\'t find it. Check the reference.' };
+  if (!t.found) return { ok: false, text: compactReferenceError(t.error, 'Check the reference and the selected store access, then test again.') };
   const parts = ['Found'];
   if (t.resolvedVersion) parts.push(t.resolvedVersion.replace(/^(\d+)$/, 'v$1'));
   if (t.keys?.length) parts.push(`keys ${t.keys.join(', ')}`);
   return { ok: true, text: `${parts.join(' · ')}. The value was neither shown nor kept.` };
 }
 
-/** A reference typed into Replace reference: one of the three schemes (the core checks the rest). */
+/** A reference typed into Replace reference: one of the stores' schemes (the core checks the rest). */
 export function refProblem(uri: string): string | null {
   const v = uri.trim();
   if (!v) return 'Enter a reference such as vault://kv/stage/db#password.';
-  if (!kindOfRef(v)) return 'A reference starts with vault://, gcp-sm:// or aws-sm://.';
+  if (!kindOfRef(v)) return 'A reference starts with vault://, gcp-sm://, aws-sm:// or azure-kv://.';
   return null;
 }
 
@@ -663,13 +718,20 @@ export function storeStatus(s: SecretStore): { readonly tone: Tone; readonly lab
   return { tone: 'neutral', label: 'Not checked yet' };
 }
 
-/** The card's description: Vault's fork, GCP's project, AWS's region and how it reads. */
+/** The sovereign Azure clouds by the id a store keeps; the public cloud goes without saying. */
+const AZURE_CLOUDS: Readonly<Record<string, string>> = { AzureUSGovernment: 'Azure Government', AzureChinaCloud: 'Azure China (21Vianet)' };
+
+/** The card's description: Vault's fork, GCP's project, AWS's region and how it reads, Azure's sign-in and cloud. */
 export function storeDescription(s: SecretStore): string {
   switch (s.kind) {
     case 'vault':
       return 'Or OpenBao, its open-source fork';
     case 'gcp-sm':
       return stringAt(s.config, 'project') ? `Project ${stringAt(s.config, 'project')}` : 'Google Cloud';
+    case 'azure-kv': {
+      const cloud = AZURE_CLOUDS[stringAt(s.config, 'cloud') ?? ''];
+      return `Read with a service principal of Entra ID${cloud ? ` · ${cloud}` : ''}`;
+    }
     default: {
       const region = stringAt(s.config, 'region');
       const how = stringAt(s.config, 'credentials.roleArn') ? 'Read with AssumeRole and an ExternalId' : 'Read with your AWS credentials';
@@ -690,12 +752,23 @@ export function storeSignIn(s: SecretStore): TextPart[] {
       return name ? [{ text: 'A token stored here: ' }, { text: name, mono: true }] : [{ text: 'A token stored here' }];
     }
     if (method === 'cli-token') return [{ text: 'Your ' }, { text: 'vault login', mono: true }, { text: ' on this computer (' }, { text: stringAt(s.config, 'auth.file') ?? '~/.vault-token', mono: true }, { text: ')' }];
+    if (method === 'token-file') return [{ text: 'A token read from ' }, { text: stringAt(s.config, 'auth.file') ?? 'a file', mono: true }, { text: ' each time it signs in. It isn’t stored here.' }];
     const role = stringAt(s.config, 'auth.roleId');
     const parts: TextPart[] = [{ text: 'AppRole ' }];
     if (role) parts.push({ text: role, mono: true }, { text: ' ' });
     parts.push({ text: `gets a token, renewed every ${renewText(stringAt(s.config, 'renewIncrement') ?? '1h')}.` });
     const secret = secretName('/auth/secretId');
     if (secret) parts.push({ text: ' Secret ID: ' }, { text: secret, mono: true });
+    return parts;
+  }
+  if (s.kind === 'azure-kv') {
+    const certificate = stringAt(s.config, 'credentials.source') === 'clientCertificate';
+    const parts: TextPart[] = [{ text: 'Service principal ' }];
+    const client = stringAt(s.config, 'credentials.clientId');
+    if (client) parts.push({ text: client, mono: true }, { text: ' ' });
+    parts.push({ text: certificate ? 'with a certificate stored here' : 'with a client secret stored here' });
+    const stored = secretName(certificate ? '/credentials/certificate' : '/credentials/clientSecret');
+    if (stored) parts.push({ text: ': ' }, { text: stored, mono: true });
     return parts;
   }
   if (s.kind === 'gcp-sm') {
@@ -839,7 +912,10 @@ export function storeTestToast(title: string, t: SecretStoreTest): ToastText {
 
 export function connectedToast(title: string, store: SecretStore, test: SecretStoreTest | null): ToastText {
   const refs = storeReferences(store).map((r) => r.name);
-  if (test && !test.ok) {
+  if (!test) {
+    return { tone: 'warning', title: `${title} saved, but its test did not finish`, body: 'The store settings were saved. Check its connection in Secrets and test it again.' };
+  }
+  if (!test.ok) {
     return { tone: 'warning', title: `${title} connected, but its test failed`, body: test.error ?? 'Check its settings, then test it again.' };
   }
   return {

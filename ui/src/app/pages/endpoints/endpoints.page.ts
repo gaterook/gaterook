@@ -2,6 +2,7 @@ import { GwAccessSwitch } from '../../kit/access-switch';
 import {
   ChangeDetectionStrategy,
   Component,
+  DestroyRef,
   ElementRef,
   Injector,
   afterNextRender,
@@ -13,11 +14,11 @@ import {
   viewChild,
 } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
-import { FormField, SchemaPath, form, maxLength, required, submit, validate } from '@angular/forms/signals';
+import { FormField, form, submit } from '@angular/forms/signals';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { isApiError } from '../../core/api/api-error';
-import { EndpointSummary } from '../../core/api/endpoints.api';
-import { Env } from '../../core/api/types';
+import { EndpointDetail, EndpointSummary, EndpointsApi } from '../../core/api/endpoints.api';
+import { DesktopBridge } from '../../core/desktop/desktop-bridge';
 import { CoreStore } from '../../core/stores/core.store';
 import { TimeService } from '../../core/time/time.service';
 import { GwCodeBlock } from '../../code/code-block';
@@ -30,19 +31,16 @@ import { GwClientMark } from '../../kit/elements/shared/client-mark';
 import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../../kit/menu';
 import { ToastService } from '../../kit/toast.service';
+import { GwEndpointShare } from '../endpoint-detail/endpoint-share.component';
 import { EndpointsData } from './endpoints.data';
+import { GwEndpointCreate, endpointSlugRules } from './endpoint-create';
 import {
-  DESCRIPTION_MAX,
   DeleteFacts,
-  SLUG_MAX,
-  StartFrom,
   ToastText,
   blockedText,
   clientParts,
   connectionsByEnv,
   copySlug,
-  createField,
-  createdToast,
   deleteFacts,
   deletedToast,
   disableBody,
@@ -51,8 +49,6 @@ import {
   headerStatuses,
   healthParts,
   plural,
-  slugError,
-  startFromMeta,
   tokensFact,
   toolParts,
 } from './endpoints-view';
@@ -62,56 +58,17 @@ export const SKELETON_DELAY_MS = 300;
 
 const NO_ANSWER = 'The core didn’t answer. Try again.';
 
-interface CreateModel {
-  slug: string;
-  description: string;
-  startFrom: StartFrom;
-}
-
 /**
- * The slug field of Create and Duplicate, the kit's `required`, `maxlength="40"` and `pattern` as Signal Forms rules
- * (it sets `required` and `maxlength` on the input itself). The form is `novalidate`: the messages are the page's, at
- * the field, after a submit attempt (DESIGN §8 "Forms"), worded by {@link slugError}.
- */
-function slugRules(path: SchemaPath<string>): void {
-  required(path, { message: slugError('') ?? undefined });
-  maxLength(path, SLUG_MAX, { message: `Use at most ${SLUG_MAX} characters.` });
-  validate(path, ({ value }) => {
-    const message = value().trim() ? slugError(value()) : null;
-    return message ? { kind: 'pattern', message } : null;
-  });
-}
-
-/** The Start from cards of Create endpoint, in the kit's order and words. */
-const START_FROM: readonly { readonly id: StartFrom; readonly env: Env; readonly icon: string; readonly title: string; readonly description: string }[] = [
-  { id: 'empty', env: 'dev', icon: 'square-dashed', title: 'Empty', description: 'No connections and every tool off. Add only what the agent needs.' },
-  {
-    id: 'read-only-dev',
-    env: 'dev',
-    icon: 'eye',
-    title: 'Read-only dev',
-    description: 'All dev connections with their read-only tools on. Tools that change data stay off.',
-  },
-  {
-    id: 'incident-response',
-    env: 'prod',
-    icon: 'siren',
-    title: 'Incident response',
-    description: 'Prod replica and logs read only, runbooks on prod-vm after approval.',
-  },
-];
-
-/**
- * Endpoints (design/pages/endpoints.html; ARCHITECTURE.md §8.4 "endpoints"): every MCP URL with what it gives an
+ * Endpoints (ARCHITECTURE.md §8.4 "endpoints"): every MCP URL with what it gives an
  * agent, one card each.
  *
  * - The header counts the endpoints and says whether they run; Create endpoint is the page's one primary.
  * - A card: the slug (a link to its page) and description; Running / Disabled and the
- *   menu (Duplicate, Disable or Enable, Delete endpoint); the URL to copy; connections by environment; connection
+ *   menu (Duplicate, Share with team, Export, Disable or Enable, Delete endpoint); the URL to copy; connections by environment; connection
  *   health that names what is slow or unreachable; tools by mode; the clients; tokens (active, expired, one expiring
  *   soon); the approvals waiting; the compact risk callout with Review; View activity, Open in Playground, Configure.
  *   An endpoint changed outside GateRook says so and can be kept after review.
- * - Create asks for a slug (the URL shows as it is typed), a description and where to start, then opens the new
+ * - Create asks for a slug (the URL shows as it is typed), a description, a preset and explicit connections, then opens the new
  *   endpoint's page; Duplicate asks for the copy's slug; Disable acts at once with Undo in a toast; Delete asks in a
  *   `gw-dialog--danger` that names what stops working, Cancel has the focus.
  *
@@ -134,6 +91,8 @@ const START_FROM: readonly { readonly id: StartFrom; readonly env: Env; readonly
     GwCodeBlock,
     GwRiskCallout,
     GwClientMark,
+    GwEndpointShare,
+    GwEndpointCreate,
   ],
   providers: [EndpointsData],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -148,20 +107,20 @@ export class EndpointsPage {
   private readonly announcer = inject(Announcer);
   private readonly router = inject(Router);
   private readonly injector = inject(Injector);
+  private readonly destroyRef = inject(DestroyRef);
+  private readonly endpointsApi = inject(EndpointsApi);
+  private readonly desktop = inject(DesktopBridge);
   private readonly host: HTMLElement = inject(ElementRef<HTMLElement>).nativeElement;
   private readonly fragment = toSignal(inject(ActivatedRoute).fragment, { initialValue: null });
 
-  private readonly createDialog = viewChild.required<GwDialog>('createDialog');
+  private readonly createDialog = viewChild.required(GwEndpointCreate);
   private readonly duplicateDialog = viewChild.required<GwDialog>('duplicateDialog');
   private readonly deleteDialog = viewChild.required<GwDialog>('deleteDialog');
   private readonly keepDialog = viewChild.required<GwDialog>('keepDialog');
+  private readonly shareDialog = viewChild.required<GwEndpointShare>('shareDialog');
 
-  protected readonly slugMax = SLUG_MAX;
-  protected readonly descriptionMax = DESCRIPTION_MAX;
-  protected readonly startFrom = computed(() => {
-    const starts = this.data.starts();
-    return START_FROM.map((s) => ({ ...s, env: starts?.find((preview) => preview.startFrom === s.id)?.env ?? s.env }));
-  });
+  protected readonly sharing = signal<EndpointDetail | null>(null);
+  protected readonly exportingSlug = signal<string | null>(null);
 
   /** Placeholders only when the first answer is slow. */
   protected readonly slow = signal(false);
@@ -207,24 +166,11 @@ export class EndpointsPage {
     });
   });
 
-  // ── Create ────────────────────────────────────────────────────────────────────────────────────────────────────
-
-  protected readonly createModel = signal<CreateModel>({ slug: '', description: '', startFrom: 'empty' });
-  protected readonly createForm = form(this.createModel, (p) => {
-    slugRules(p.slug);
-    maxLength(p.description, DESCRIPTION_MAX, { message: `Use at most ${DESCRIPTION_MAX} characters.` });
-  });
-  /** Errors show once the person tried to create (DESIGN §8 "Forms"), not while typing the first letters. */
-  protected readonly createTried = signal(false);
-  protected readonly createError = signal<string | null>(null);
-  protected readonly startFromError = signal<string | null>(null);
-  protected readonly startFromMeta = computed(() => startFromMeta(this.data.connections(), this.data.starts()));
-
   // ── Duplicate ─────────────────────────────────────────────────────────────────────────────────────────────────
 
   protected readonly duplicating = signal<EndpointSummary | null>(null);
   protected readonly duplicateModel = signal({ slug: '' });
-  protected readonly duplicateForm = form(this.duplicateModel, (p) => slugRules(p.slug));
+  protected readonly duplicateForm = form(this.duplicateModel, (p) => endpointSlugRules(p.slug));
   protected readonly duplicateTried = signal(false);
   protected readonly duplicateError = signal<string | null>(null);
 
@@ -274,69 +220,48 @@ export class EndpointsPage {
     return `${this.base()}${slug.trim() || 'your-slug'}`;
   }
 
+  protected exportUnavailableReason(endpoint: EndpointSummary): string | null {
+    if (!this.desktop.endpointShareAvailable) return 'Available in an up-to-date GateRook desktop app';
+    if (endpoint.blockedReason) return 'Review the endpoint before exporting it';
+    return this.exportingSlug() ? 'Loading endpoint for export' : null;
+  }
+
+  protected async exportEndpoint(endpoint: EndpointSummary, event: Event): Promise<void> {
+    if (this.exportUnavailableReason(endpoint)) return;
+    const opener = this.menuTrigger(event);
+    this.exportingSlug.set(endpoint.slug);
+    try {
+      const detail = await this.endpointsApi.get(endpoint.slug);
+      if (this.destroyRef.destroyed) return;
+      if (detail.endpoint.blockedReason) {
+        this.toast({ tone: 'warning', title: `Endpoint ${endpoint.slug} needs review`, body: 'Review the endpoint before exporting it.' });
+        return;
+      }
+      this.sharing.set(detail);
+      afterNextRender(() => this.shareDialog().openFrom(opener), { injector: this.injector });
+    } catch (err) {
+      if (!this.destroyRef.destroyed) {
+        this.toast({ tone: 'warning', title: `Endpoint ${endpoint.slug} couldn't be loaded for export`, body: this.errorText(err, NO_ANSWER) });
+      }
+    } finally {
+      this.exportingSlug.set(null);
+    }
+  }
+
   // ── Create ────────────────────────────────────────────────────────────────────────────────────────────────────
 
   protected openCreate(opener: HTMLElement | null): void {
-    this.resetCreate();
-    // The cards' counts as the core would start the endpoint now.
-    void this.data.loadStarts();
-    this.createDialog().openAfterRender(opener);
+    this.createDialog().open(opener);
   }
 
-  protected setStartFrom(id: StartFrom): void {
-    this.createModel.update((m) => ({ ...m, startFrom: id }));
-    this.startFromError.set(null);
-  }
-
-  protected async submitCreate(e: Event): Promise<void> {
-    e.preventDefault();
-    this.createTried.set(true);
-    this.createError.set(null);
-    this.startFromError.set(null);
-    await submit(this.createForm, {
-      action: async () => {
-        const m = this.createModel();
-        const slug = m.slug.trim();
-        try {
-          await this.data.create(slug, m.description.trim() || null, m.startFrom);
-        } catch (err) {
-          return this.createProblem(err);
-        }
-        this.createDialog().close('create');
-        this.toast(createdToast(slug, m.startFrom));
-        // "You add connections and pick modes on the next page" (the dialog's own words): open it.
-        void this.router.navigate(['/endpoints', slug]);
-        return undefined;
-      },
-      onInvalid: () => this.focusFirstInvalid(this.createDialog().element),
-    });
-  }
-
-  /** The core's refusal, on the field it names (409: the slug is taken), else in the dialog's alert. */
-  private createProblem(err: unknown) {
-    const field = isApiError(err) ? (err.kind === 'conflict' ? 'slug' : createField(err.field)) : null;
-    const message = this.errorText(err, NO_ANSWER);
-    const dialog = this.createDialog().element;
-    this.focusAfterRender(() => this.firstInvalid(dialog) ?? dialog.querySelector<HTMLElement>('[role="alert"]'));
-    if (field === 'slug') return [{ kind: 'server', message, fieldTree: this.createForm.slug }];
-    if (field === 'description') return [{ kind: 'server', message, fieldTree: this.createForm.description }];
-    if (field === 'startFrom') this.startFromError.set(message);
-    else this.createError.set(message);
-    return undefined;
+  protected onEndpointCreated(endpoint: EndpointSummary): void {
+    void this.data.refresh('full');
+    void this.router.navigate(['/endpoints', endpoint.slug]);
   }
 
   protected onCreateClosed(): void {
-    // Opened from the fragment link: drop `#create`, so the same link opens it again.
+    // Drop the fragment so the same Create endpoint link can open the dialog again.
     if (this.fragment() === 'create') void this.router.navigate([], { fragment: undefined, replaceUrl: true });
-    this.resetCreate();
-  }
-
-  private resetCreate(): void {
-    this.createModel.set({ slug: '', description: '', startFrom: 'empty' });
-    this.createForm().reset();
-    this.createTried.set(false);
-    this.createError.set(null);
-    this.startFromError.set(null);
   }
 
   // ── Duplicate ─────────────────────────────────────────────────────────────────────────────────────────────────
@@ -390,7 +315,7 @@ export class EndpointsPage {
 
   // ── Disable, enable ───────────────────────────────────────────────────────────────────────────────────────────
 
-  /** Disable is reversible, so it acts at once and offers Undo in a toast instead of asking first (DESIGN §8). */
+  /** Disable is reversible, so it acts at once and offers Undo in a toast instead of asking first. */
   protected async disable(e: EndpointSummary): Promise<void> {
     if (this.data.busy().has(e.slug)) return;
     // Said before the change: the tokens and clients it names are the ones the endpoint has now.
@@ -540,7 +465,7 @@ export class EndpointsPage {
     return scope.querySelector<HTMLElement>('[aria-invalid="true"]');
   }
 
-  /** Focus on the first field in error, once its error shows (DESIGN §8 "Forms"). */
+  /** Focus on the first field in error, once its error shows. */
   private focusFirstInvalid(scope: HTMLElement): void {
     this.focusAfterRender(() => this.firstInvalid(scope));
   }

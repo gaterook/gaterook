@@ -1,0 +1,619 @@
+import { Component, signal } from '@angular/core';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
+import { ApiError } from '../../core/api/api-error';
+import { ApprovalItem } from '../../core/api/approvals.api';
+import { DevelopmentApi } from '../../core/api/development.api';
+import { DesktopBridge } from '../../core/desktop/desktop-bridge';
+import { CoreStore } from '../../core/stores/core.store';
+import { TimeService } from '../../core/time/time.service';
+import { AriaDisabledGuard } from '../../kit/aria-disabled';
+import { ClipboardWriter } from '../../kit/clipboard';
+import { provideKitIcons } from '../../kit/icons';
+import { ToastService } from '../../kit/toast.service';
+import { GwRunTimeline } from './run-timeline';
+import { Entry, conversation } from './task.data';
+import { ITEMS, item, run } from './task.fixtures';
+
+const PERMISSION = item(8, 'permission', {
+  kind: 'execute',
+  state: 'waiting',
+  command: 'curl https://billing.acme.example/health',
+  options: [
+    { id: 'allow_once', label: 'Allow once', kind: 'allow_once' },
+    { id: 'reject_once', label: 'Deny', kind: 'reject_once' },
+  ],
+});
+
+@Component({
+  imports: [GwRunTimeline],
+  template: `<ol
+    gwRunTimeline
+    [entries]="entries()"
+    [run]="run()"
+    agent="Claude Code"
+    account="Personal"
+    [messagesOnly]="messagesOnly()"
+    [calls]="calls()"
+    (diff)="diffs = diffs + 1"
+  ></ol>`,
+})
+class Host {
+  readonly entries = signal<readonly Entry[]>(conversation(ITEMS, 'edit', null));
+  readonly run = signal(run({ waiting: 'question' }));
+  readonly messagesOnly = signal(false);
+  readonly calls = signal<readonly ApprovalItem[]>([]);
+  diffs = 0;
+}
+
+let api: Record<string, ReturnType<typeof vi.fn>>;
+const desktop = {
+  available: true,
+  openTrackerLink: vi.fn(),
+  openExternal: vi.fn(),
+  openChatLink: vi.fn().mockResolvedValue(true),
+};
+
+beforeEach(() => {
+  api = { answer: vi.fn().mockResolvedValue(run()), decide: vi.fn().mockResolvedValue(run()) };
+  TestBed.configureTestingModule({
+    providers: [
+      provideRouter([]),
+      provideKitIcons(),
+      { provide: DesktopBridge, useValue: desktop },
+      { provide: CoreStore, useValue: { address: () => '127.0.0.1:7475' } },
+      { provide: DevelopmentApi, useValue: api },
+      {
+        provide: TimeService,
+        useValue: {
+          clock: (t: string) => t?.slice(11, 16) ?? '',
+          iso: (t: string) => t,
+          absolute: (t: string) => t,
+          secondsUntil: () => 180,
+        },
+      },
+    ],
+  });
+  TestBed.inject(AriaDisabledGuard).install();
+});
+afterEach(() => (document.body.innerHTML = ''));
+
+async function render(setup: (h: Host) => void = () => undefined) {
+  const fixture: ComponentFixture<Host> = TestBed.createComponent(Host);
+  setup(fixture.componentInstance);
+  document.body.appendChild(fixture.nativeElement);
+  const settle = async () => {
+    for (let i = 0; i < 3; i++) {
+      await fixture.whenStable();
+      await new Promise((r) => setTimeout(r));
+    }
+  };
+  await settle();
+  const el = fixture.nativeElement as HTMLElement;
+  const squash = (s: string | null | undefined) => s?.replace(/\s+/g, ' ').trim() ?? '';
+  /** The rows of the conversation itself; the steps inside a folded row are `steps()`. */
+  const titles = (within = 'ol[gwRunTimeline]') =>
+    Array.from(
+      el.querySelectorAll(`${within} > .gw-timeline__item > .gw-timeline__content > .gw-timeline__title`),
+    ).map((t) => squash(t.textContent));
+  const steps = () => titles('ol[gwRunTimeline] ol.gw-timeline');
+  const button = (label: string) =>
+    Array.from(el.querySelectorAll<HTMLButtonElement>('button')).find(
+      (b) => squash(b.textContent) === label,
+    )!;
+  return { fixture, el, settle, titles, steps, button, squash, host: fixture.componentInstance };
+}
+
+describe('Conversation', () => {
+  it('shows what you sent and what the agent said and did, and keeps raw HTML inert', async () => {
+    const { el, titles, steps, button, host, settle, squash } = await render();
+    expect(titles()).toEqual([
+      'You started the run',
+      'Read 2 files, changed a file and ran a command',
+      'Claude Code',
+      'Claude Code asks you',
+    ]);
+    expect(squash(el.querySelector('.gw-timeline__meta')!.textContent)).toBe(
+      'Claude Code · Personal, here in GateRook, from PAY-311 in Jira',
+    );
+    // Tool calls in a row are one row that opens to them.
+    const fold = button('Read 2 files, changed a file and ran a command');
+    const folded = el.querySelector<HTMLElement>(`#${fold.getAttribute('aria-controls')}`)!;
+    expect(steps()).toEqual(['Read 2 files', 'Changed 1 file', 'Ran a command in its worktree']);
+    expect([fold.getAttribute('aria-expanded'), folded.hidden]).toEqual(['false', true]);
+    fold.click();
+    await settle();
+    expect([fold.getAttribute('aria-expanded'), folded.hidden]).toEqual(['true', false]);
+    el.querySelector<HTMLButtonElement>('.gw-timeline__meta .gw-btn--link')!.click();
+    expect(host.diffs).toBe(1);
+
+    // One more call joins the open row, which stays open and counts what failed.
+    host.entries.set(
+      conversation(
+        [...ITEMS.slice(0, 5), item(9, 'tool', { kind: 'execute', command: 'npm run lint', status: 'failed' }), ...ITEMS.slice(5)],
+        'edit',
+        null,
+      ),
+    );
+    await settle();
+    expect(titles()[1]).toBe('Read 2 files, changed a file and ran 2 commands');
+    expect(steps()).toHaveLength(4);
+    expect(folded.isConnected && !folded.hidden).toBe(true);
+    expect(squash(folded.parentElement!.querySelector(':scope > .gw-timeline__meta')!.textContent)).toBe('1 failed');
+
+    // Markup in a message stays text.
+    host.entries.set([
+      { id: 'x', at: '2026-10-22T12:00:00Z', kind: 'agent', text: '<img src=x onerror=alert(1)>' },
+    ]);
+    await settle();
+    expect(el.querySelector('img')).toBeNull();
+    expect(el.querySelector('.gw-text-body')!.textContent).toBe('<img src=x onerror=alert(1)>');
+
+    host.entries.set(conversation(ITEMS, 'edit', null));
+    host.messagesOnly.set(true);
+    await settle();
+    expect(titles()).toEqual(['You started the run', 'Claude Code', 'Claude Code asks you']);
+  });
+
+  it('renders Markdown as a message streams, with links to this core and the tracker', async () => {
+    const id = 'ap_0123456789ab';
+    const at = '2026-10-22T12:00:00Z';
+    const text = 'Review **the following**.';
+    const { el, host, settle } = await render((h) => h.entries.set([{ id: 'one', at, kind: 'agent', text }]));
+    expect(el.querySelector('strong')?.textContent).toBe('the following');
+    host.entries.set([{ id: 'one', at, kind: 'agent', text: [
+      text, '', '## Checks', '', '1. Read `status`', '2. *Verify* the result', '',
+      '```sh', 'git status', '```', '',
+      `[Review](http://127.0.0.1:7475/approvals/${id})`,
+      '[Issue](https://acme.atlassian.net/browse/PAY-311)', '[Docs](https://modelcontextprotocol.io/docs)',
+    ].join('\n') }]);
+    await settle();
+    expect(el.querySelector('[role=heading]')?.textContent).toBe('Checks');
+    expect(el.querySelector('ol ol li code')?.textContent).toBe('status');
+    expect(el.querySelector('ol ol li em')?.textContent).toBe('Verify');
+    expect(el.querySelector('pre')?.textContent).toContain('git status');
+    const links = Array.from(el.querySelectorAll<HTMLAnchorElement>('a'));
+    expect(links.map((a) => a.textContent)).toEqual(['Review', 'Issue', 'Docs']);
+    expect(links[0].getAttribute('href')).toBe('/approvals/' + id);
+    links[1].click();
+    expect(desktop.openTrackerLink).toHaveBeenCalledWith('tc_1', links[1].href);
+    links[2].click();
+    expect(desktop.openChatLink).toHaveBeenLastCalledWith(links[2].href);
+    expect(desktop.openExternal).not.toHaveBeenCalled();
+  });
+
+  it('opens any web link once main has the person confirm it, and shows a file link as its name', async () => {
+    const text = [
+      '[Preview](http://localhost:4200/orders)',
+      'The PR: https://github.com/acme/web/pull/7',
+      '[Comment](https://acme.atlassian.net/browse/PAY-311#comment-7)',
+      '[task.data.ts:42](ui/src/app/pages/task/task.data.ts#L42)',
+    ].join('\n\n');
+    const { el, settle, squash } = await render((h) =>
+      h.entries.set([{ id: 'one', at: '', kind: 'agent', text }]),
+    );
+    const links = Array.from(el.querySelectorAll<HTMLAnchorElement>('a'));
+    expect(links.map((a) => a.textContent)).toEqual([
+      'Preview',
+      'https://github.com/acme/web/pull/7',
+      'Comment',
+    ]);
+    expect(links[0].title).toBe('http://localhost:4200/orders');
+    links[0].click();
+    expect(desktop.openChatLink).toHaveBeenLastCalledWith('http://localhost:4200/orders');
+    const middleClick = new MouseEvent('auxclick', { button: 1, bubbles: true, cancelable: true });
+    links[1].dispatchEvent(middleClick);
+    expect(middleClick.defaultPrevented).toBe(true);
+    expect(desktop.openChatLink).toHaveBeenLastCalledWith(links[1].href);
+    const calls = desktop.openChatLink.mock.calls.length;
+    const rightClick = new MouseEvent('auxclick', { button: 2, bubbles: true, cancelable: true });
+    links[1].dispatchEvent(rightClick);
+    expect(rightClick.defaultPrevented).toBe(false);
+    expect(desktop.openChatLink).toHaveBeenCalledTimes(calls);
+    links[2].click();
+    expect(desktop.openChatLink).toHaveBeenLastCalledWith('https://acme.atlassian.net/browse/PAY-311#comment-7');
+    const file = el.querySelector('span[title="ui/src/app/pages/task/task.data.ts#L42"]');
+    expect(file?.textContent).toBe('task.data.ts:42');
+    expect(squash(el.textContent)).not.toContain('](');
+
+    desktop.openChatLink.mockRejectedValueOnce(
+      new Error('GateRook could not open the link. Try again.'),
+    );
+    links[1].click();
+    await settle();
+    expect(TestBed.inject(ToastService).toasts().at(-1)).toMatchObject({
+      tone: 'danger',
+      title: 'The page didn’t open',
+      body: 'GateRook could not open the link. Try again.',
+    });
+  });
+
+  it('copies a message as its Markdown, yours and the agent’s', async () => {
+    const write = vi.spyOn(TestBed.inject(ClipboardWriter), 'write').mockResolvedValue(true);
+    const { el, settle } = await render((h) =>
+      h.entries.set([
+        { id: 'one', at: '', kind: 'you', text: 'Use **3** retries', attachments: [] },
+        { id: 'two', at: '', kind: 'agent', text: 'Done: see `retry.ts`.' },
+      ]),
+    );
+    const copies = Array.from(el.querySelectorAll<HTMLButtonElement>('button[aria-label^="Copy"]'));
+    expect(copies.map((b) => b.getAttribute('aria-label'))).toEqual([
+      'Copy your message',
+      'Copy the message of Claude Code',
+    ]);
+    copies[1].click();
+    await settle();
+    expect(write).toHaveBeenCalledWith('Done: see `retry.ts`.');
+    expect(copies[1].hasAttribute('data-copied')).toBe(true);
+  });
+
+  it('keeps active markup, images, unsafe schemes and other local instances inert', async () => {
+    const text = [
+      '[Action](javascript:alert(1))', '[File](file:///tmp/x)', '[Auth](https://user:password@github.com)',
+      '[Wrong port](http://127.0.0.1:7465/approvals/ap_0123456789ab)', '[Private](/api/settings)',
+      '[Fake](//other.example/approvals/ap_0123456789ab)', '![pixel](https://other.example/pixel)',
+      '<script>bad()</script>',
+    ].join('\n\n');
+    const { el } = await render((h) => h.entries.set([{ id: 'one', at: '', kind: 'you', text, attachments: [] }]));
+    expect(el.querySelector('a,img,script')).toBeNull();
+    expect(el.textContent).toContain('<script>bad()</script>');
+  });
+
+  it('lists what went with your message, and ends with the calls that wait in Approvals', async () => {
+    const { el, squash } = await render((h) => {
+      h.entries.set(
+        conversation(
+          [
+            item(1, 'user', { text: 'Work on SUP-1182' }),
+            item(2, 'user', {
+              text: 'See the log',
+              attachments: [
+                { kind: 'file', name: 'error.log' },
+                { kind: 'folder', name: '~/code/shared' },
+              ],
+            }),
+          ],
+          'edit',
+          null,
+        ),
+      );
+      h.calls.set([
+        {
+          id: 'ap_1',
+          tool: 'sql_execute',
+          connection: 'orders-db',
+          env: 'dev',
+          endpoint: 'default',
+          client: 'claude-code',
+          tokenLabel: null,
+          requestedAt: '2026-10-22T12:28:00Z',
+          expiresAt: '2026-10-22T12:33:00Z',
+          status: 'pending',
+          summary: 'UPDATE orders SET state = 1',
+          decidedVia: null,
+          decidedAt: null,
+          commentPolicy: 'optional',
+        },
+      ]);
+    });
+    const added = el.querySelector('[aria-label="Added to your message"]')!;
+    expect(Array.from(added.querySelectorAll('li')).map((l) => squash(l.textContent))).toEqual([
+      'error.log',
+      '~/code/shared · read only',
+    ]);
+    const waiting = el.querySelector('#tk-waiting')!;
+    expect(waiting.getAttribute('aria-current')).toBe('step');
+    expect(squash(waiting.querySelector('.gw-timeline__title')!.textContent)).toBe(
+      'Waiting for your approval',
+    );
+    expect(squash(waiting.querySelector('.gw-timeline__meta')!.textContent)).toBe(
+      "Claude Code can't go on until you decide. A request you don't answer is denied when its timer runs out.",
+    );
+    expect(
+      waiting
+        .querySelector('[aria-label="Requests of this run in Approvals, 1"] a')!
+        .getAttribute('href'),
+    ).toBe('/approvals/ap_1');
+    // The run is the agent's: its rows don't repeat who asked.
+    expect(squash(waiting.querySelector('.gw-approval-request__title')!.textContent)).toBe(
+      'sql_execute on orders-db environment dev',
+    );
+    expect(waiting.querySelector('time')!.textContent).toBe('12:28');
+  });
+
+  it('shows the ticket and literal comment before the person decides', async () => {
+    const requested = item(1, 'permission', {
+      kind: 'mcp', state: 'waiting', title: 'Add a comment to PAY-42', command: 'A **draft**',
+      options: [{ id: 'allow', kind: 'allow_once', label: 'Post comment' }],
+    });
+    const { el } = await render((h) => h.entries.set(conversation([requested], 'ask', null)));
+    const waiting = el.querySelector('#tk-waiting')!;
+    expect(waiting.querySelector('.gw-text-body')?.textContent).toBe('Add a comment to PAY-42');
+    expect(waiting.querySelector('pre')?.textContent).toBe('A **draft**');
+    expect(waiting.querySelector('button')?.textContent?.trim()).toBe('Post comment');
+  });
+
+  it('says the agent works while its turn goes on and it waits for nobody', async () => {
+    const working = (el: HTMLElement) => el.querySelector('.gw-spinner')?.closest('li')?.textContent?.trim() ?? null;
+    const { el, host, settle } = await render((h) => h.run.set(run()));
+    expect(working(el)).toBe('Claude Code is working…');
+    for (const waits of [run({ waiting: 'permission' }), run({ approvals: 1 }), run({ state: 'idle' })]) {
+      host.run.set(waits);
+      await settle();
+      expect(working(el)).toBeNull();
+    }
+    host.run.set(run({ state: 'starting' }));
+    await settle();
+    expect(working(el)).toBe('Claude Code is working…');
+  });
+
+  it('answers a question with one of its suggested answers', async () => {
+    const { el, button, settle, squash, host } = await render();
+    const asked = el.querySelector('#tk-waiting')!;
+    expect(asked.getAttribute('aria-current')).toBe('step');
+    // The question stands out: its text, the suggested answers and the hint in one callout.
+    const callout = asked.querySelector('.gw-alert.gw-alert--warning')!;
+    expect(squash(callout.textContent)).toBe('Retry 3 times or 5 times? 3 times 5 times Or write your own answer below.');
+    // The answers stand in a column, a card each.
+    const answers = () =>
+      Array.from(el.querySelectorAll('.gw-alert ul[role="list"] > li.gw-card')).map((a) => squash(a.textContent));
+    expect(answers()).toEqual(['3 times', '5 times']);
+    expect(callout.querySelector('ul')!.getAttribute('aria-label')).toBe('Suggested answers from Claude Code');
+
+    const question = {
+      id: 'q', itemId: 'q', at: '2026-10-22T12:12:00Z', kind: 'question', text: 'Which one?', header: '', options: [],
+      multiple: false, position: 0, count: 0,
+    } as const;
+    host.entries.set([{ ...question, state: 'waiting', answer: '' }]);
+    await settle();
+    expect(squash(el.querySelector('.gw-alert')!.textContent)).toBe('Which one? Write your answer below.');
+    // The agent's own pick carries a badge, and the answer that goes back is the agent's text.
+    host.entries.set([{
+      ...question,
+      options: [{ label: 'Now (Recommended)', description: '' }, { label: 'Later', description: '' }],
+      state: 'waiting',
+      answer: '',
+    }]);
+    await settle();
+    expect(answers()).toEqual(['Now Recommended', 'Later']);
+    expect(el.querySelector('.gw-card .gw-badge')!.textContent).toBe('Recommended');
+    button('Now Recommended').click();
+    await settle();
+    expect(api['answer']).toHaveBeenCalledWith('run_1', 'q', 'Now (Recommended)');
+    host.entries.set([{ ...question, state: 'answered', answer: 'The second' }]);
+    await settle();
+    expect(el.querySelector('.gw-alert')).toBeNull();
+    expect(squash(el.querySelector('.gw-timeline__item')!.textContent)).toBe('Claude Code asked you Which one? Your answer The second 12:12');
+    expect(el.querySelector('blockquote.gw-timeline__comment')!.textContent).toBe('The second');
+
+    host.entries.set(conversation(ITEMS, 'edit', null));
+    await settle();
+    button('3 times').click();
+    await settle();
+    expect(api['answer']).toHaveBeenCalledWith('run_1', 'it_7', '3 times');
+    expect(TestBed.inject(ToastService).toasts().at(-1)).toMatchObject({
+      title: 'Answer sent',
+      body: 'Claude Code goes on with your answer.',
+    });
+  });
+
+  it('shows a question’s header, its place and what each answer means', async () => {
+    const asked = item(9, 'question', {
+      text: 'Which database?',
+      header: 'Database',
+      choices: ['PostgreSQL', 'Redis'],
+      descriptions: ['Relational, durable', ''],
+      position: 1,
+      count: 2,
+      state: 'waiting',
+    });
+    const { el, button, settle, squash } = await render((h) =>
+      h.entries.set(conversation([asked], 'edit', null)),
+    );
+    const waiting = el.querySelector('#tk-waiting')!;
+    expect(squash(waiting.querySelector('.gw-timeline__meta')!.textContent)).toBe(
+      'Database · Question 1 of 2',
+    );
+    const pg = button('PostgreSQL');
+    expect(document.getElementById(pg.getAttribute('aria-describedby')!)?.textContent).toBe(
+      'Relational, durable',
+    );
+    expect(button('Redis').hasAttribute('aria-describedby')).toBe(false);
+    pg.click();
+    await settle();
+    expect(api['answer']).toHaveBeenCalledWith('run_1', 'it_9', 'PostgreSQL');
+  });
+
+  it('lets you pick several answers and sends them together, in the order offered', async () => {
+    const asked = item(9, 'question', {
+      text: 'Which checks?',
+      choices: ['Lint', 'Tests', 'Docs'],
+      descriptions: ['', 'Unit and integration', ''],
+      multiple: true,
+      state: 'waiting',
+    });
+    const { el, button, settle, host } = await render((h) =>
+      h.entries.set(conversation([asked], 'edit', null)),
+    );
+    const boxes = Array.from(
+      el.querySelectorAll<HTMLInputElement>('#tk-waiting input[type=checkbox]'),
+    );
+    expect(boxes.map((b) => el.querySelector(`label[for="${b.id}"]`)?.textContent)).toEqual([
+      'Lint',
+      'Tests',
+      'Docs',
+    ]);
+    expect(document.getElementById(boxes[1].getAttribute('aria-describedby')!)?.textContent).toBe(
+      'Unit and integration',
+    );
+    button('Send answers').click();
+    await settle();
+    expect(api['answer']).not.toHaveBeenCalled();
+
+    boxes[2].click();
+    boxes[1].click();
+    await settle();
+    button('Send answers').click();
+    await settle();
+    expect(api['answer']).toHaveBeenCalledWith('run_1', 'it_9', 'Tests\nDocs');
+
+    host.entries.set(
+      conversation(
+        [item(9, 'question', { ...asked.payload, state: 'answered', answer: 'Tests\nDocs' })],
+        'edit',
+        null,
+      ),
+    );
+    await settle();
+    expect(el.querySelector('.gw-timeline__comment')?.textContent).toBe('Tests, Docs');
+  });
+
+  it('keeps the picks of simultaneous questions separate when one is answered', async () => {
+    const payload = { choices: ['Lint', 'Tests'], multiple: true, state: 'waiting' };
+    const first = item(9, 'question', { ...payload, text: 'Which checks run locally?' });
+    const second = item(10, 'question', { ...payload, text: 'Which checks run in CI?' });
+    const { el, host, settle } = await render((h) =>
+      h.entries.set(conversation([first, second], 'edit', null)),
+    );
+    const [local, ci] = el.querySelectorAll<HTMLElement>('.gw-alert');
+    const localChecks = local.querySelectorAll<HTMLInputElement>('input');
+    const ciChecks = ci.querySelectorAll<HTMLInputElement>('input');
+    localChecks[0].click();
+    await settle();
+    expect(ciChecks[0].checked).toBe(false);
+    expect(ci.querySelector('button')!.getAttribute('aria-disabled')).toBe('true');
+
+    ciChecks[1].click();
+    await settle();
+    local.querySelector('button')!.click();
+    await settle();
+    expect(api['answer']).toHaveBeenCalledWith('run_1', 'it_9', 'Lint');
+    const answered = item(9, 'question', { ...first.payload, state: 'answered', answer: 'Lint' });
+    host.entries.set(conversation([answered, second], 'edit', null));
+    await settle();
+    expect(ciChecks[1].checked).toBe(true);
+    ci.querySelector('button')!.click();
+    await settle();
+    expect(api['answer']).toHaveBeenLastCalledWith('run_1', 'it_10', 'Tests');
+  });
+
+  it('decides a request with the options the agent offered, and says a refusal as it comes', async () => {
+    api['decide'].mockRejectedValueOnce(
+      new ApiError('conflict', 409, { title: 'Already decided', detail: 'The request ended.' }),
+    );
+    const { el, button, settle } = await render((h) =>
+      h.entries.set(conversation([...ITEMS.slice(0, 6), PERMISSION], 'edit', null)),
+    );
+    expect(el.querySelector('#tk-waiting')!.textContent).toContain(
+      'Asks to run a command outside its worktree',
+    );
+    expect(el.querySelector('[role="group"]')!.getAttribute('aria-label')).toBe(
+      'Your decision on the request of Claude Code',
+    );
+    button('Allow once').click();
+    await settle();
+    expect(api['decide']).toHaveBeenCalledWith('run_1', 'it_8', 'allow_once');
+    expect(TestBed.inject(ToastService).toasts().at(-1)).toMatchObject({
+      tone: 'danger',
+      title: 'Already decided',
+    });
+  });
+
+  it('asks you to approve a plan with the modes to go on in, and says how you decided', async () => {
+    const plan = (more: Record<string, unknown>) =>
+      item(9, 'permission', {
+        kind: 'switch_mode',
+        options: [
+          { id: 'approve-edit', label: 'Approve, edit in its worktree', kind: 'allow_once' },
+          { id: 'approve-ask', label: 'Approve, ask me first', kind: 'allow_once' },
+          { id: 'keep-planning', label: 'Keep planning', kind: 'reject_once' },
+        ],
+        ...more,
+      });
+    const { el, button, settle, squash, host } = await render((h) =>
+      h.entries.set(conversation([plan({ state: 'waiting' })], 'plan', null)),
+    );
+    expect(squash(el.querySelector('#tk-waiting .gw-timeline__title')!.textContent)).toBe(
+      'Asks you to approve its plan',
+    );
+    button('Approve, edit in its worktree').click();
+    await settle();
+    expect(api['decide']).toHaveBeenCalledWith('run_1', 'it_9', 'approve-edit');
+
+    host.entries.set(
+      conversation(
+        [
+          plan({
+            state: 'denied',
+            by: 'person',
+            answer: 'Keep planning',
+            message: 'Split the migration first',
+          }),
+        ],
+        'plan',
+        null,
+      ),
+    );
+    await settle();
+    expect(squash(el.querySelector('.gw-timeline__item')!.textContent)).toBe(
+      'Asked you to approve its plan Sent back by you Your note: Split the migration first 12:14',
+    );
+  });
+
+  it('shows the change a request would make, without line numbers of the file', async () => {
+    const asked = item(9, 'permission', {
+      kind: 'edit',
+      state: 'waiting',
+      paths: ['src/retry.ts'],
+      detail: '@@ -1,2 +1,2 @@\n const tries = 3;\n-retry(tries);\n+retry(tries, backoff);',
+      options: [
+        { id: 'allow', label: 'Allow', kind: 'allow_once' },
+        { id: 'deny', label: 'Deny', kind: 'reject_once' },
+      ],
+    });
+    const { el, squash } = await render((h) => h.entries.set(conversation([asked], 'ask', null)));
+    const diff = el.querySelector('#tk-waiting .gw-diff')!;
+    expect(squash(diff.querySelector('.gw-diff__header')!.textContent)).toBe('src/retry.ts +1 −1');
+    expect(
+      Array.from(
+        diff.querySelectorAll(
+          '.gw-diff__line--del .gw-diff__text, .gw-diff__line--add .gw-diff__text',
+        ),
+      ).map((t) => t.textContent),
+    ).toEqual(['retry(tries);', 'retry(tries, backoff);']);
+    expect(
+      Array.from(diff.querySelectorAll('.gw-diff__gutter')).every((g) => g.textContent === ''),
+    ).toBe(true);
+  });
+
+  it('shows how a request ended: decided by you, denied by the mode, or not answered', async () => {
+    const options = [
+      { id: 'allow_always', label: 'Always allow', kind: 'allow_always' },
+      { id: 'reject_once', label: 'Deny', kind: 'reject_once' },
+    ];
+    const decided = (seq: number, more: Record<string, unknown>) =>
+      item(seq, 'permission', { kind: 'edit', options, ...more });
+    const { el, squash } = await render((h) =>
+      h.entries.set(
+        conversation(
+          [
+            decided(1, { state: 'allowed', answer: 'Always allow' }),
+            decided(2, { state: 'denied', by: 'mode' }),
+            decided(3, { state: 'ended', reason: 'the run stopped' }),
+          ],
+          'ask',
+          '2026-10-22T12:30:00Z',
+        ),
+      ),
+    );
+    const items = Array.from(el.querySelectorAll('.gw-timeline__item')).map((i) =>
+      squash(i.textContent),
+    );
+    expect(items).toEqual([
+      'Asked to change files Always allowed by you 12:06',
+      'Asked to change files Denied by the mode 12:07',
+      'Asked to change files Not answered: the run stopped 12:08',
+      'Claude Code finished Its summary is in the review above 12:30',
+    ]);
+  });
+});

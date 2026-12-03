@@ -1,0 +1,706 @@
+package com.gaterook.core.development;
+
+import com.gaterook.core.development.internal.DisplayPaths;
+import com.gaterook.core.development.internal.git.Worktrees;
+import com.gaterook.core.development.internal.tracker.IssueTracker;
+import com.gaterook.core.development.internal.tracker.Link;
+import com.gaterook.core.development.internal.tracker.Problems;
+import com.gaterook.core.development.internal.tracker.RunOptions;
+import com.gaterook.core.development.internal.tracker.TrackerConnections;
+import com.gaterook.core.development.internal.tracker.TrackerException;
+import com.gaterook.core.development.internal.tracker.TrackerRegistry;
+import com.gaterook.core.development.internal.tracker.TrackerScopes;
+import com.gaterook.core.development.internal.tracker.TrackerSignIns;
+import com.gaterook.core.platform.MaskPolicy;
+import com.gaterook.core.platform.Masker;
+import com.gaterook.core.platform.ProblemException;
+import com.gaterook.core.platform.Taint;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.function.BiFunction;
+import java.util.regex.Pattern;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Service;
+import tools.jackson.databind.JsonNode;
+
+/**
+ * The issue trackers of Development: what can be connected, the connections, the issues of one connection or of all of
+ * them, a new issue and the comment and moves of a hand-off. Every call names its connection; a call made for one
+ * connection is made through that connection's address and token and no other.
+ *
+ * <p>What reaches a tracker is cleaned here first: the summary, the description and a comment go through the core's
+ * masker (secrets always), so a token pasted into an issue never leaves the computer, and pictures are checked to be
+ * what they say. Nothing returned holds a token.
+ */
+@Service
+public class Trackers {
+
+  /** A kind of tracker that can be connected. */
+  public record Kind(String kind, String label, Capabilities capabilities, ConnectForm connectForm) {}
+
+  /**
+   * A project or repository with what was set for it. {@code folder} is the real path of its code on this computer,
+   * {@code folderDisplay} the same written from the home folder ({@code ~/code/api}); {@code version} is {@code null}
+   * until the first save.
+   */
+  public record ScopeView(String key, String name, String folder, String baseBranch, String defaultAgent,
+      String defaultAccountId, Long version, String folderDisplay, List<FolderView> folders) {}
+
+  public record FolderView(String id, String folder, String folderDisplay, String baseBranch) {}
+
+  /** Exactly one of a saved folder id in this scope and a new native picker grant. */
+  public record FolderChoice(String id, String folderToken, String baseBranch) {}
+
+  public record BranchList(List<String> branches, String defaultBranch) {}
+
+  /** A picture as the renderer sends it: base64 of the file. */
+  public record ImageInput(String mimeType, String data) {
+    @Override
+    public String toString() {
+      return "ImageInput[" + mimeType + "]";
+    }
+  }
+
+  /** A new issue: what the tracker made, how many values the masker replaced and what the tracker didn't do. */
+  public record Created(IssueRef ref, String url, int masked, List<String> warnings) {}
+
+  /** A small raster image read for an assignee through the issue's tracker connection. */
+  public record Avatar(String mimeType, byte[] data) {}
+
+  public Avatar avatar(String connectionId, String id) {
+    return connections.avatar(connectionId, id);
+  }
+
+  /** Pictures: at most this many, each this large when decoded, in all. */
+  public static final int MAX_IMAGES = 5;
+  public static final int MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+  public static final int MAX_IMAGES_BYTES = 15 * 1024 * 1024;
+
+  private static final int MAX_QUERY = 200;
+
+  private final TrackerRegistry registry;
+  private final TrackerConnections connections;
+  private final TrackerScopes scopes;
+  private final TrackerSignIns signIns;
+  private final Masker masker;
+  /** The folder paths are shown from. */
+  private final Path userHome;
+
+  public Trackers(TrackerRegistry registry, TrackerConnections connections, TrackerScopes scopes,
+      TrackerSignIns signIns, Masker masker, @Value("${gateway.development.user-home:${user.home}}") String userHome) {
+    this.registry = registry;
+    this.connections = connections;
+    this.scopes = scopes;
+    this.signIns = signIns;
+    this.masker = masker;
+    this.userHome = Path.of(userHome);
+  }
+
+  // ── Kinds and connections ───────────────────────────────────────────────────────────────────────────────────
+
+  public List<Kind> kinds() {
+    return registry.all().stream().map(t -> new Kind(t.kind(), t.label(), t.capabilities(), signIns.connectForm(t)))
+        .toList();
+  }
+
+  public List<ConnectionView> connections() {
+    return connections.list();
+  }
+
+  public ConnectionView connection(String id) {
+    return connections.get(id);
+  }
+
+  /** @param answers the connect form's answers except the token, which is {@code token} and is zeroed here */
+  public ConnectionView connect(String kind, String name, String baseUrl, boolean allowPrivate,
+      Map<String, String> answers, char[] token) {
+    return connections.connect(kind, name, baseUrl, allowPrivate, answers, token);
+  }
+
+  public ConnectionView update(String id, long version, String name, Boolean allowPrivate,
+      Map<String, String> answers) {
+    return connections.update(id, version, name, allowPrivate, answers);
+  }
+
+  public ConnectionView replaceCredential(String id, char[] token, String reason) {
+    return connections.replaceCredential(id, token, reason);
+  }
+
+  public void disconnect(String id, String reason) {
+    connections.disconnect(id, reason);
+  }
+
+  // ── Sign-in in the browser ──────────────────────────────────────────────────────────────────────────────────
+
+  /** Starts "Sign in with Atlassian" or "Sign in with GitHub" for a new connection of {@code kind}. */
+  public SignInView startSignIn(String kind) {
+    return signIns.start(kind);
+  }
+
+  /** Starts a sign-in again for a connection signed in in the browser: the same account and site keep it. */
+  public SignInView signInAgain(String connectionId) {
+    return signIns.again(connectionId);
+  }
+
+  public SignInView signIn(String flowId) {
+    return signIns.view(flowId);
+  }
+
+  public SignInView chooseSite(String flowId, String cloudId) {
+    return signIns.chooseSite(flowId, cloudId);
+  }
+
+  public void cancelSignIn(String flowId) {
+    signIns.cancel(flowId);
+  }
+
+  /** The page Electron main opens for a sign-in; never handed to the renderer. */
+  public String signInPage(String flowId) {
+    return signIns.authorizationUrl(flowId);
+  }
+
+  /** The origin of a connection's web pages ({@code https://acme.atlassian.net}): Electron main checks links. */
+  public String webOrigin(String connectionId) {
+    return connections.webOrigin(connectionId);
+  }
+
+  // ── Projects and repositories ───────────────────────────────────────────────────────────────────────────────
+
+  /** What the tracker lists plus what was set for each; settings of a place that is no longer listed are kept apart. */
+  public List<ScopeView> scopes(String connectionId) {
+    List<TrackerScope> listed = call(connectionId, IssueTracker::scopes);
+    Map<String, TrackerScopes.Settings> set = scopes.of(connectionId);
+    List<ScopeView> out = new ArrayList<>();
+    for (TrackerScope scope : listed) {
+      TrackerScopes.Settings s = set.get(scope.key());
+      out.add(scopeView(scope.key(), scope.name(), s));
+    }
+    return out;
+  }
+
+  /** @param folderToken a grant of the folder the person picked ({@code project-folder}); {@code null} keeps it */
+  public ScopeView saveScope(String connectionId, String scope, String folderToken, String baseBranch,
+      String defaultAgent, String defaultAccountId, Long version, List<FolderChoice> folders) {
+    connections.open(connectionId);
+    TrackerScopes.Settings s = scopes.save(connectionId, scope, folderToken, baseBranch, defaultAgent,
+        defaultAccountId, version, folders);
+    return scopeView(s.scopeKey(), s.scopeKey(), s);
+  }
+
+  private ScopeView scopeView(String key, String name, TrackerScopes.Settings set) {
+    List<FolderView> folders = folderViews(set);
+    FolderView primary = folders.isEmpty() ? null : folders.getFirst();
+    return set == null ? new ScopeView(key, name, null, null, null, null, null, null, List.of())
+        : new ScopeView(key, name, primary == null ? null : primary.folder(), set.baseBranch(), set.defaultAgent(),
+            set.defaultAccountId(), set.version(), primary == null ? null : primary.folderDisplay(), folders);
+  }
+
+  List<FolderView> folderViews(TrackerScopes.Settings set) {
+    return set == null ? List.of() : set.folders().stream().map(f -> new FolderView(f.id(), f.path(),
+        DisplayPaths.display(Path.of(f.path()), userHome), f.baseBranch())).toList();
+  }
+
+  public BranchList branches(String connectionId, String scope, String id, String token) {
+    connections.open(connectionId);
+    Worktrees.Branches list = scopes.branches(connectionId, scope, id, token);
+    return new BranchList(list.branches(), list.defaultBranch());
+  }
+
+  /** The project or repository an issue of the connection lives in ({@code PAY} for {@code PAY-311}), or null. */
+  public String scopeOf(String connectionId, String key) {
+    return call(connectionId, (tracker, link) -> tracker.scopeOf(key));
+  }
+
+  // ── Issues ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+  /** Which issues a list holds. */
+  public enum IssueList {
+    /** The open issues assigned to the account. */
+    MINE,
+    /** The issues matching the query. */
+    ALL,
+    /** The open issues nobody is assigned to, matching the query. */
+    UNASSIGNED,
+    /** Issues whose workflow status is Released. */
+    RELEASED
+  }
+
+  /** {@link #issues(String, IssueList, String, String, IssueSort)} of {@link IssueList#MINE} or {@link IssueList#ALL}. */
+  public IssuePage issues(String connectionId, boolean mine, String query, String cursor) {
+    return issues(connectionId, mine ? IssueList.MINE : IssueList.ALL, query, cursor, IssueSort.UPDATED);
+  }
+
+  /**
+   * One page of issues.
+   *
+   * @param connectionId one connection, or {@code null} for every connection, merged by time of change (no cursor)
+   * @param list         which issues ({@code query} is ignored for {@link IssueList#MINE})
+   */
+  public IssuePage issues(String connectionId, IssueList list, String query, String cursor, IssueSort sort) {
+    String text = queryText(query);
+    if (connectionId != null && !connectionId.isBlank()) {
+      return call(connectionId, (tracker, link) -> page(tracker, link, list, text, blank(cursor), sort));
+    }
+    if (cursor != null && !cursor.isBlank()) {
+      throw ProblemException.unprocessable("Choose a connection", "A list of every connection has no next page.",
+          "/cursor");
+    }
+    List<Issue> all = new ArrayList<>();
+    List<String> failed = new ArrayList<>();
+    for (String id : connections.ids()) {
+      try {
+        all.addAll(call(id, (tracker, link) -> page(tracker, link, list, text, null, sort)).items());
+      } catch (ProblemException e) {
+        failed.add(connections.get(id).name());
+      }
+    }
+    all.sort(sort.byDate());
+    return new IssuePage(all, null, failed);
+  }
+
+  private static String queryText(String query) {
+    String text = query == null ? "" : query.strip();
+    if (text.length() > MAX_QUERY) {
+      throw ProblemException.unprocessable("Search too long", "Search for at most 200 characters.", "/q");
+    }
+    return text;
+  }
+
+  private static IssuePage page(IssueTracker tracker, com.gaterook.core.development.internal.tracker.Link link,
+      IssueList list, String text, String cursor, IssueSort sort) {
+    return switch (list) {
+      case MINE -> tracker.myIssues(link, cursor, sort);
+      case ALL -> tracker.search(link, text, cursor, sort);
+      case UNASSIGNED -> tracker.unassigned(link, text, cursor, sort);
+      case RELEASED -> tracker.released(link, text, cursor, sort);
+    };
+  }
+
+  public ConnectionView saveIssueFilter(String id, long version, String jql) {
+    String filter = jql == null ? null : jql.strip();
+    if (filter != null && (filter.isEmpty() || filter.length() > 2000
+        || filter.chars().anyMatch(c -> Character.isISOControl(c) && c != '\n' && c != '\r' && c != '\t'))) {
+      throw ProblemException.unprocessable("Invalid JQL", "Enter a query of up to 2,000 characters.", "/jql");
+    }
+    call(id, (tracker, link) -> {
+      tracker.validateIssueFilter(link, filter);
+      return null;
+    });
+    return connections.saveIssueFilter(id, version, filter);
+  }
+
+  public Issue issue(String connectionId, String key) {
+    return call(connectionId, (tracker, link) -> tracker.get(link, key));
+  }
+
+  public List<IssueTransition> transitions(String connectionId, String key) {
+    return call(connectionId, (tracker, link) -> tracker.statusChoices(link, key).transitions());
+  }
+
+  public IssueTransition transition(String connectionId, String key, String id, String fromStatus) {
+    if (id == null || id.isBlank() || id.length() > 64 || fromStatus == null || fromStatus.isBlank()
+        || fromStatus.length() > 64) {
+      throw ProblemException.unprocessable("Invalid transition", "Choose a transition for the current status.", null);
+    }
+    return call(connectionId, (tracker, link) -> {
+      IssueTracker.StatusChoices choices = tracker.statusChoices(link, key);
+      if (!fromStatus.equals(choices.currentStatus())) {
+        throw ProblemException.conflict("The issue status has changed", "Refresh the list and choose a transition again.");
+      }
+      IssueTransition choice = choices.transitions().stream().filter(t -> id.equals(t.id())).findFirst()
+          .orElseThrow(() -> ProblemException.conflict("Transition unavailable",
+              "The ticket system no longer offers this transition. Choose another status."));
+      tracker.applyStatus(link, choices.target(), choice);
+      return choice;
+    });
+  }
+
+  /** The run's own project, supplied by its caller from the authorized run record. */
+  public IssuePage runIssues(String connectionId, String scope, String query, String cursor) {
+    String text = mask(queryText(query)).text();
+    return call(connectionId, (tracker, link) -> {
+      IssuePage page = tracker.searchScope(link, scope, text, blank(cursor));
+      List<Issue> allowed = page.items().stream().filter(issue -> inScope(tracker, link, scope, issue))
+          .map(this::maskedIssue).toList();
+      return new IssuePage(allowed, page.next());
+    });
+  }
+
+  public Issue runIssue(String connectionId, String scope, String key) {
+    return call(connectionId, (tracker, link) -> maskedIssue(tracker.currentIssue(link, checkedKey(tracker, scope, key))));
+  }
+
+  public int runComment(String connectionId, String scope, String key, String markdown) {
+    Masker.MaskedText text = mask(markdown);
+    return call(connectionId, (tracker, link) -> {
+      tracker.commentCurrent(link, checkedKey(tracker, scope, key), text.text());
+      return text.outcome().fields();
+    });
+  }
+
+  private static String checkedKey(IssueTracker tracker, String scope, String key) {
+    if (scope == null || scope.isBlank() || !scope.equalsIgnoreCase(tracker.scopeOf(key))) {
+      throw ProblemException.notFound("Issue unavailable", "Choose an issue in this run's project.");
+    }
+    return key;
+  }
+
+  private static boolean inScope(IssueTracker tracker, Link link, String scope, Issue issue) {
+    return scope != null && !scope.isBlank() && link.connectionId().equals(issue.connectionId())
+        && scope.equalsIgnoreCase(issue.projectKey()) && scope.equalsIgnoreCase(tracker.scopeOf(issue.key()));
+  }
+
+  private Issue maskedIssue(Issue i) {
+    return new Issue(i.connectionId(), masked(i.key()), masked(i.title()), masked(i.status()), masked(i.priority()),
+        masked(i.assignee()), masked(i.url()), i.updatedAt(), masked(i.description()), masked(i.projectKey()),
+        masked(i.projectName()), masked(i.type()), masked(i.statusCategory()), i.createdAt(), i.sprints().stream()
+            .map(s -> new Issue.Sprint(masked(s.id()), masked(s.name()), masked(s.state()), s.startDate(), s.endDate()))
+            .toList());
+  }
+
+  private String masked(String text) {
+    return text == null ? null : mask(text).text();
+  }
+
+  public CreateMeta createMeta(String connectionId, String scope) {
+    return call(connectionId, (tracker, link) -> tracker.createMeta(link, scope));
+  }
+
+  /**
+   * Makes an issue. Summary and description are masked first; pictures are refused unless the tracker takes them.
+   *
+   * @param type   the issue type's id (Jira), or {@code null}
+   * @param fields chosen values by field id, or {@code null}
+   */
+  public Created create(String connectionId, String scope, String type, String summary, String description,
+      List<ImageInput> images, JsonNode fields) {
+    return create(connectionId, scope, type, summary, description, null, images, fields);
+  }
+
+  public Created create(String connectionId, String scope, String type, String summary, String description,
+      JsonNode descriptionDoc, List<ImageInput> images, JsonNode fields) {
+    TrackerConnections.Opened opened = connections.open(connectionId);
+    List<CreateRequest.Image> pictures = pictures(images, opened.tracker().capabilities().attachments());
+    Masker.MaskedText title = mask(summary);
+    IssueDescription.Rendered body = IssueDescription.render(description, descriptionDoc, pictures.size(),
+        "jira".equals(opened.tracker().kind()), this::mask);
+    CreateRequest request = new CreateRequest(scope, type, title.text(), body.text(), pictures, fields,
+        body.imagePositions());
+    try {
+      CreateResult made = opened.tracker().create(opened.link(), request);
+      return new Created(made.ref(), made.url(), title.outcome().fields() + body.masked(), made.warnings());
+    } catch (TrackerException e) {
+      throw Problems.of(e);
+    }
+  }
+
+  // ── Hand-off ────────────────────────────────────────────────────────────────────────────────────────────────
+
+  /** Adds a comment (masked) to the issue of {@code ref}'s own connection. */
+  public int comment(IssueRef ref, String markdown) {
+    Masker.MaskedText text = mask(markdown);
+    call(ref.connectionId(), (tracker, link) -> {
+      tracker.comment(link, ref.key(), text.text());
+      return null;
+    });
+    return text.outcome().fields();
+  }
+
+  public List<HandOffMove> handOffMoves(IssueRef ref) {
+    return call(ref.connectionId(), (tracker, link) -> tracker.handOffMoves(link, ref.key()));
+  }
+
+  public void applyMove(IssueRef ref, String moveId) {
+    call(ref.connectionId(), (tracker, link) -> {
+      tracker.applyMove(link, ref.key(), moveId);
+      return null;
+    });
+  }
+
+  /**
+   * Opens a pull request through a connection that hosts code (GitHub): title and description masked. Returns its
+   * address; a tracker that refuses is the person's problem.
+   */
+  public String openPullRequest(String connectionId, String repository, String head, String base, String title,
+      String body, boolean draft) {
+    String cleanTitle = mask(title).text();
+    String cleanBody = mask(body).text();
+    return call(connectionId, (tracker, link) -> tracker.openPullRequest(link, repository, head, base, cleanTitle,
+        cleanBody, draft));
+  }
+
+  // ── Runs: settings, what an agent gets, moves and work ──────────────────────────────────────────────────────
+
+  /** The placeholders every first message may use, besides the parts' own. */
+  private static final List<String> PLACEHOLDERS = List.of("key", "summary", "title", "description", "url",
+      "repository", "branch");
+  private static final int MAX_TEMPLATE = 10_000;
+  private static final Pattern STATUS = Pattern.compile("[^\\p{Cntrl}]{1,64}");
+  /** How a saved move to no status is kept: the settings drop a {@code null}. */
+  private static final String NONE = "";
+
+  /**
+   * A connection's settings for runs: its tracker's defaults with what the person saved. {@code withStatuses} asks the
+   * tracker for its statuses too; when it can't say, the list is empty.
+   */
+  public RunSettings runSettings(String connectionId, boolean withStatuses) {
+    TrackerConnections.RunSettingsRow row = connections.runSettings(connectionId);
+    RunOptions options = registry.get(row.kind()).runOptions();
+    Map<String, Object> saved = row.saved();
+    Map<?, ?> on = saved.get("parts") instanceof Map<?, ?> m ? m : Map.of();
+    List<RunSettings.Part> parts = options.parts().stream().map(p -> new RunSettings.Part(p.id(), p.label(),
+        p.placeholder(), on.get(p.id()) instanceof Boolean b ? b : p.on())).toList();
+    String template = saved.get("template") instanceof String t && !t.isBlank() ? t : options.template();
+    RunSettings.Offers offers = options.offers();
+    String startStatus = !offers.statuses() ? null : !(saved.get("startStatus") instanceof String s)
+        ? options.startStatus() : s.isEmpty() ? null : s;
+    String handOffStatus = !offers.statuses() ? null : !(saved.get("handOffStatus") instanceof String s)
+        ? options.handOffStatus() : s.isEmpty() ? null : s;
+    List<String> placeholders = new ArrayList<>(PLACEHOLDERS);
+    options.parts().stream().map(RunSettings.Part::placeholder).filter(Objects::nonNull).forEach(placeholders::add);
+    List<String> statuses = List.of();
+    if (withStatuses && offers.statuses()) {
+      try {
+        statuses = call(connectionId, (tracker, link) -> tracker.statuses(link));
+      } catch (ProblemException e) {
+        statuses = List.of();
+      }
+    }
+    return new RunSettings(connectionId, row.kind(), parts, template, options.template(), placeholders, offers,
+        startStatus, !Boolean.FALSE.equals(saved.get("handOffComment")), handOffStatus,
+        offers.worklog() && Boolean.TRUE.equals(saved.get("worklog")),
+        offers.fixes() && !Boolean.FALSE.equals(saved.get("fixes")), statuses);
+  }
+
+  /**
+   * Saves what {@code body} sets of a connection's run settings; a field it leaves out stays as it was. {@code parts}
+   * maps part ids to whether agents get them; a blank or null {@code template} goes back to the tracker's; a null or
+   * blank status is no move. What the tracker doesn't offer can't be turned on.
+   */
+  public RunSettings saveRunSettings(String connectionId, JsonNode body) {
+    TrackerConnections.RunSettingsRow row = connections.runSettings(connectionId);
+    IssueTracker tracker = registry.get(row.kind());
+    RunOptions options = tracker.runOptions();
+    Map<String, Object> saved = new LinkedHashMap<>(row.saved());
+    JsonNode parts = body.get("parts");
+    if (parts != null) {
+      if (!parts.isObject()) {
+        throw ProblemException.unprocessable("Parts", "Name each part by its id with true or false.", "/parts");
+      }
+      Map<String, Object> on = new LinkedHashMap<>();
+      if (saved.get("parts") instanceof Map<?, ?> m) {
+        m.forEach((k, v) -> on.put(String.valueOf(k), v));
+      }
+      for (Map.Entry<String, JsonNode> e : parts.properties()) {
+        if (options.parts().stream().noneMatch(p -> p.id().equals(e.getKey())) || !e.getValue().isBoolean()) {
+          throw ProblemException.unprocessable("Part", "Choose the parts " + tracker.label() + " offers, each true or "
+              + "false.", "/parts/" + e.getKey().replaceAll("[^A-Za-z0-9_-]", "?"));
+        }
+        on.put(e.getKey(), e.getValue().asBoolean());
+      }
+      saved.put("parts", on);
+    }
+    JsonNode template = body.get("template");
+    if (template != null) {
+      if (template.isNull() || template.isString() && template.asString().isBlank()) {
+        saved.remove("template");
+      } else if (!template.isString() || template.asString().length() > MAX_TEMPLATE) {
+        throw ProblemException.unprocessable("First message", "Write the first message as text of at most 10,000 "
+            + "characters.", "/template");
+      } else {
+        saved.put("template", template.asString());
+      }
+    }
+    for (String field : List.of("startStatus", "handOffStatus")) {
+      JsonNode v = body.get(field);
+      if (v == null) {
+        continue;
+      }
+      String status = v.isNull() ? NONE : v.isString() ? v.asString().strip() : null;
+      if (status == null || !status.isEmpty() && !STATUS.matcher(status).matches()) {
+        throw ProblemException.unprocessable("Status", "Name a status of at most 64 characters, or none.", "/"
+            + field);
+      }
+      if (!status.isEmpty() && !options.offers().statuses()) {
+        throw ProblemException.unprocessable("Status", tracker.label() + " issues have no status to move.", "/"
+            + field);
+      }
+      saved.put(field, status);
+    }
+    for (String field : List.of("handOffComment", "worklog", "fixes")) {
+      JsonNode v = body.get(field);
+      if (v == null) {
+        continue;
+      }
+      if (!v.isBoolean()) {
+        throw ProblemException.unprocessable("Field " + field, field + " is true or false.", "/" + field);
+      }
+      boolean offered = switch (field) {
+        case "worklog" -> options.offers().worklog();
+        case "fixes" -> options.offers().fixes();
+        default -> true;
+      };
+      if (v.asBoolean() && !offered) {
+        throw ProblemException.unprocessable("Field " + field, tracker.label() + " doesn't offer that.", "/" + field);
+      }
+      saved.put(field, v.asBoolean());
+    }
+    connections.saveRunSettings(connectionId, saved);
+    return runSettings(connectionId, false);
+  }
+
+  /**
+   * The parts of an issue an agent gets besides its title and description, as {@link RunSettings} chose them. Its
+   * pictures are checked like the person's own: at most 5, a kind GateRook knows, bytes of that kind, the sizes of
+   * their bytes. Those that fail are named in {@link IssueContext#leftOut()}.
+   */
+  public IssueContext context(String connectionId, String key, Set<String> parts) {
+    if (parts.isEmpty()) {
+      return IssueContext.NONE;
+    }
+    IssueContext got = call(connectionId, (tracker, link) -> tracker.context(link, key, parts));
+    List<IssueContext.Image> images = new ArrayList<>();
+    List<String> leftOut = new ArrayList<>(got.leftOut());
+    long total = 0;
+    for (IssueContext.Image image : got.images()) {
+      int size = image.data() == null ? 0 : image.data().length;
+      if (image.data() != null && image.mimeType() != null && images.size() < MAX_IMAGES
+          && extension(image.mimeType()) != null && size <= MAX_IMAGE_BYTES && total + size <= MAX_IMAGES_BYTES
+          && matches(image.mimeType(), image.data())) {
+        images.add(image);
+        total += size;
+      } else {
+        leftOut.add(image.name() == null || image.name().isBlank() ? "a picture without a name" : image.name());
+      }
+    }
+    return new IssueContext(got.acceptanceCriteria(), got.comments(), got.labels(), got.linked(), images, leftOut);
+  }
+
+  /**
+   * What a move to a status did: {@code moved}, or the issue was in it already; {@code status} is the tracker's name
+   * of it, {@code from} the issue's status when no move leads there ({@code status} is then {@code null}).
+   */
+  public record Moved(boolean moved, String status, String from) {}
+
+  /** Moves the issue to the status named {@code status} (in any case), through the tracker's move that leads there. */
+  public Moved moveTo(IssueRef ref, String status) {
+    return call(ref.connectionId(), (tracker, link) -> {
+      for (HandOffMove move : tracker.handOffMoves(link, ref.key())) {
+        if (move.status() != null && move.status().equalsIgnoreCase(status)) {
+          tracker.applyMove(link, ref.key(), move.id());
+          return new Moved(true, move.status(), null);
+        }
+      }
+      String now = tracker.get(link, ref.key()).status();
+      return now != null && now.equalsIgnoreCase(status) ? new Moved(false, now, null) : new Moved(false, null, now);
+    });
+  }
+
+  /** Logs {@code spent} as work on the issue, begun at {@code started}; the comment is masked. */
+  public void logWork(IssueRef ref, Instant started, Duration spent, String comment) {
+    String clean = mask(comment).text();
+    call(ref.connectionId(), (tracker, link) -> {
+      tracker.logWork(link, ref.key(), started, spent, clean);
+      return null;
+    });
+  }
+
+  // ── Plumbing ────────────────────────────────────────────────────────────────────────────────────────────────
+
+  /** Runs {@code action} on one connection's tracker and link; a tracker's refusal becomes the person's problem. */
+  private <T> T call(String connectionId, BiFunction<IssueTracker, com.gaterook.core.development.internal.tracker.Link,
+      T> action) {
+    TrackerConnections.Opened opened = connections.open(connectionId);
+    try {
+      return action.apply(opened.tracker(), opened.link());
+    } catch (TrackerException e) {
+      throw Problems.of(e);
+    }
+  }
+
+  private Masker.MaskedText mask(String text) {
+    return masker.text(text == null ? "" : text, new Taint(), MaskPolicy.SECRETS_ONLY);
+  }
+
+  private static String blank(String text) {
+    return text == null || text.isBlank() ? null : text;
+  }
+
+  /** The pictures decoded and checked: count, sizes, a kind GateRook knows and bytes that are that kind. */
+  private static List<CreateRequest.Image> pictures(List<ImageInput> images, boolean accepted) {
+    if (images == null || images.isEmpty()) {
+      return List.of();
+    }
+    if (!accepted) {
+      throw ProblemException.unprocessable("No pictures here", "This ticket system can't take pictures from GateRook. "
+          + "Describe the picture in words, or add it in the ticket system itself.", "/images");
+    }
+    if (images.size() > MAX_IMAGES) {
+      throw ProblemException.unprocessable("Too many pictures", "Add at most " + MAX_IMAGES + " pictures.",
+          "/images");
+    }
+    List<CreateRequest.Image> out = new ArrayList<>();
+    long total = 0;
+    for (int i = 0; i < images.size(); i++) {
+      ImageInput in = images.get(i);
+      String pointer = "/images/" + i;
+      String ext = in == null || in.mimeType() == null ? null : extension(in.mimeType());
+      if (ext == null || in.data() == null) {
+        throw ProblemException.unprocessable("Picture not accepted", "Pictures must be PNG, JPEG, GIF or WebP.",
+            pointer + "/mimeType");
+      }
+      // Base64 is 4 characters for 3 bytes: refuse a long text before decoding it.
+      if (in.data().length() > (MAX_IMAGE_BYTES / 3 + 1) * 4) {
+        throw ProblemException.unprocessable("Picture too large", "A picture can be at most 5 MiB.", pointer + "/data");
+      }
+      byte[] data;
+      try {
+        data = Base64.getDecoder().decode(in.data());
+      } catch (IllegalArgumentException e) {
+        throw ProblemException.unprocessable("Picture not accepted", "The picture is not valid base64.",
+            pointer + "/data");
+      }
+      total += data.length;
+      if (data.length > MAX_IMAGE_BYTES || total > MAX_IMAGES_BYTES) {
+        throw ProblemException.unprocessable("Picture too large", "A picture can be at most 5 MiB and all of them "
+            + "15 MiB.", pointer + "/data");
+      }
+      if (!matches(in.mimeType(), data)) {
+        throw ProblemException.unprocessable("Picture not accepted", "The file is not the kind of picture it says.",
+            pointer + "/data");
+      }
+      out.add(new CreateRequest.Image("screenshot-" + (i + 1) + "." + ext, in.mimeType(), data));
+    }
+    return out;
+  }
+
+  private static String extension(String mime) {
+    return switch (mime) {
+      case "image/png" -> "png";
+      case "image/jpeg" -> "jpg";
+      case "image/gif" -> "gif";
+      case "image/webp" -> "webp";
+      default -> null;
+    };
+  }
+
+  /** Whether the bytes have the signature of the supported raster format. */
+  public static boolean matches(String mime, byte[] d) {
+    return switch (mime) {
+      case "image/png" -> d.length > 8 && (d[0] & 0xff) == 0x89 && d[1] == 'P' && d[2] == 'N' && d[3] == 'G';
+      case "image/jpeg" -> d.length > 3 && (d[0] & 0xff) == 0xff && (d[1] & 0xff) == 0xd8 && (d[2] & 0xff) == 0xff;
+      case "image/gif" -> d.length > 6 && d[0] == 'G' && d[1] == 'I' && d[2] == 'F' && d[3] == '8';
+      case "image/webp" -> d.length > 12 && d[0] == 'R' && d[1] == 'I' && d[2] == 'F' && d[3] == 'F' && d[8] == 'W'
+          && d[9] == 'E' && d[10] == 'B' && d[11] == 'P';
+      default -> false;
+    };
+  }
+}

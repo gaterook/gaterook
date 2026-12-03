@@ -4,9 +4,9 @@ import { onboardingGuard } from './shell/onboarding.guard';
 
 /**
  * What the shell needs from a route: the titlebar's section name and the frame around the page.
- * - `app` (default): titlebar, sidebar and main (pages/_shell.html);
+ * - `app` (default): titlebar, sidebar and main;
  * - `welcome`: the no-sidebar variant of Onboarding (titlebar with Appearance only);
- * - `none`: no frame at all, the page is the whole document (the dev-only element gallery, like design/elements).
+ * - `none`: no frame at all, the page is the whole document (the dev-only element gallery).
  */
 export interface GwRouteData {
   readonly section: string;
@@ -74,6 +74,18 @@ export const routes: Routes = [
         loadComponent: () => import('./pages/http-import/http-import.page').then(m => m.HttpImportPage),
       },
       {
+        path: 'connection-import',
+        title: 'Import connections with AI',
+        data: data('Connections'),
+        loadComponent: () => import('./pages/connection-import/connection-import.page').then(m => m.ConnectionImportPage),
+      },
+      {
+        path: 'connection-import/:id',
+        title: 'Review connection import',
+        data: data('Connections'),
+        loadComponent: () => import('./pages/connection-import/connection-import.page').then(m => m.ConnectionImportPage),
+      },
+      {
         // The same page in edit mode (kit: connection-new.html?edit=<name>, titled "dev-db · Connections").
         path: 'connections/:name',
         title: (route: ActivatedRouteSnapshot) => `${route.paramMap.get('name') ?? ''} · Connections`,
@@ -97,6 +109,12 @@ export const routes: Routes = [
         title: 'Endpoints',
         data: data('Endpoints'),
         loadComponent: () => import('./pages/endpoints/endpoints.page').then((m) => m.EndpointsPage),
+      },
+      {
+        path: 'endpoint-import',
+        title: 'Import shared endpoint',
+        data: data('Endpoints'),
+        loadComponent: () => import('./pages/endpoint-import/endpoint-import.page').then((m) => m.EndpointImportPage),
       },
       {
         path: 'endpoints/:slug',
@@ -135,6 +153,86 @@ export const routes: Routes = [
         title: 'Insights',
         data: data('Insights'),
         loadComponent: () => import('./pages/insights/insights.page').then((m) => m.InsightsPage),
+      },
+      {
+        path: 'companies/:company/people',
+        title: 'Team',
+        data: { ...data('Team'), companyView: 'people' },
+        loadComponent: () => import('./pages/teams/teams.page').then((m) => m.TeamsPage),
+      },
+      {
+        path: 'companies/:company/people/:teamId',
+        title: 'Team members',
+        data: { ...data('Team'), companyView: 'members' },
+        loadComponent: () => import('./pages/teams/teams.page').then((m) => m.TeamsPage),
+      },
+      {
+        path: 'companies/:company/shares',
+        title: 'Endpoint sharing',
+        data: { ...data('Endpoint sharing'), companyView: 'shares' },
+        loadComponent: () => import('./pages/teams/teams.page').then((m) => m.TeamsPage),
+      },
+      {
+        path: 'companies/:company/shares/:shareId',
+        title: 'Share details',
+        data: { ...data('Endpoint sharing'), companyView: 'detail' },
+        loadComponent: () => import('./pages/teams/teams.page').then((m) => m.TeamsPage),
+      },
+      {
+        path: 'companies/:company/settings',
+        title: 'Company settings',
+        data: { ...data('Company settings'), companyView: 'settings' },
+        loadComponent: () => import('./pages/teams/teams.page').then((m) => m.TeamsPage),
+      },
+      {
+        path: 'companies/:company/logs',
+        title: 'Logs',
+        data: { ...data('Logs'), companyView: 'logs' },
+        loadComponent: () => import('./pages/teams/teams.page').then((m) => m.TeamsPage),
+      },
+      {
+        path: 'teams',
+        title: 'Sharing',
+        data: { ...data('Sharing'), overviewRoute: true },
+        loadComponent: () => import('./pages/teams/teams.page').then((m) => m.TeamsPage),
+      },
+      {
+        // ?dialog=new-issue opens New ticket (the palette's action), as the kit's tasks.html?dialog=new-issue.
+        path: 'tasks',
+        title: 'Tasks',
+        data: data('Tasks'),
+        loadComponent: () => import('./pages/tasks/tasks.page').then((m) => m.TasksPage),
+      },
+      {
+        path: 'tasks/trackers',
+        title: 'Ticket systems',
+        data: data('Tasks'),
+        loadComponent: () => import('./pages/tasks/trackers.page').then((m) => m.TrackersPage),
+      },
+      {
+        // `?connection=&key=`: an issue's key may hold a slash (acme/web#412), which a path segment can't.
+        path: 'tasks/task',
+        title: 'Task',
+        data: data('Tasks'),
+        loadComponent: () => import('./pages/task/task.page').then((m) => m.TaskPage),
+      },
+      {
+        path: 'agents/skills',
+        title: 'Skill sets',
+        data: data('Skill sets'),
+        loadComponent: () => import('./pages/agents/skill-sets.page').then((m) => m.SkillSetsPage),
+      },
+      {
+        path: 'agents',
+        title: 'AI agents',
+        data: data('AI agents'),
+        loadComponent: () => import('./pages/agents/agents.page').then((m) => m.AgentsPage),
+      },
+      {
+        path: 'request-map',
+        title: 'Request map',
+        data: data('Request map'),
+        loadComponent: () => import('./pages/request-map/request-map.page').then((m) => m.RequestMapPage),
       },
       { path: 'settings', pathMatch: 'full', redirectTo: 'settings/general' },
       {

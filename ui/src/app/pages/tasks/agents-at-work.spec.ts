@@ -1,0 +1,58 @@
+import { signal } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
+import { Run } from '../../core/api/development.api';
+import { DevelopmentStore } from '../../core/stores/development.store';
+import { TimeService } from '../../core/time/time.service';
+import { provideKitIcons } from '../../kit/icons';
+import { run } from '../task/task.fixtures';
+import { GwAgentsAtWork, planLine } from './agents-at-work';
+
+describe('planLine', () => {
+  it('says the step the agent is on, or that all are done', () => {
+    expect(planLine({ state: 'working', plan: { done: 1, total: 3, current: 'Fix it' } })).toBe('Step 2 of 3: Fix it');
+    expect(planLine({ state: 'idle', plan: { done: 3, total: 3, current: null } })).toBe('All 3 steps done');
+    expect(planLine({ state: 'idle', plan: { done: 1, total: 1, current: null } })).toBe('All 1 step done');
+  });
+
+  it('says the agent is making its plan until it reports one, and when an ended run never did', () => {
+    expect(planLine({ state: 'starting', plan: null })).toBe('Making a plan');
+    expect(planLine({ state: 'working' })).toBe('Making a plan');
+    expect(planLine({ state: 'idle', plan: null })).toBe('No plan reported');
+    expect(planLine({ state: 'working', plan: { done: 0, total: 0, current: null } })).toBe('Making a plan');
+  });
+});
+
+describe('Agents at work on Overview', () => {
+  afterEach(() => TestBed.resetTestingModule());
+
+  function mount(runs: readonly Run[]) {
+    TestBed.configureTestingModule({
+      providers: [
+        provideKitIcons(),
+        provideRouter([]),
+        { provide: DevelopmentStore, useValue: { runs: signal(runs), agents: signal(null) } },
+        { provide: TimeService, useValue: { iso: (s: string) => s, absolute: (s: string) => s, relative: () => '2 min ago' } },
+      ],
+    });
+    const fixture = TestBed.createComponent(GwAgentsAtWork);
+    fixture.componentRef.setInput('where', 'overview');
+    fixture.detectChanges();
+    return fixture.nativeElement as HTMLElement;
+  }
+
+  it('lists the runs under their own heading with a link to all tasks', () => {
+    const host = mount([
+      run({ key: 'ORD-482', state: 'working', waiting: null, plan: { done: 2, total: 5, current: 'Run the web tests' } }),
+    ]);
+    expect(host.querySelector('#ov-runs-t')!.textContent!.trim()).toBe('Agents at work');
+    expect(host.querySelector('.gw-section__actions a')!.getAttribute('href')).toBe('/tasks');
+    expect(host.querySelector('.gw-section__actions a')!.textContent!.trim()).toBe('All tasks');
+    expect(host.querySelector('li .gw-text-small')!.textContent).toBe('Step 3 of 5: Run the web tests');
+  });
+
+  it('is left out while no agent is at work', () => {
+    const host = mount([run({ state: 'stopped' })]);
+    expect(host.querySelector('section')).toBeNull();
+  });
+});

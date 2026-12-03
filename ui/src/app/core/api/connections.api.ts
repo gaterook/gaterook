@@ -30,6 +30,11 @@ export function nextHealth(previous: ConnectionHealth | null | undefined, next: 
 
 /** One row of Connections (admin.connections.ConnectionsController.Row). */
 export interface ConnectionRow {
+  readonly sharedServices?: readonly { readonly name: string; readonly type: string; readonly tools: number }[] | null;
+  readonly catalogPending?: boolean;
+  readonly setupRequired?: boolean;
+  readonly setupMissingFields?: readonly string[];
+  readonly setupSources?: readonly JsonObject[];
   readonly name: string;
   readonly type: string;
   readonly typeName: string;
@@ -41,7 +46,7 @@ export interface ConnectionRow {
   readonly host: string | null;
   /** "Read replica", "Runbooks only": from the config and the last test. */
   readonly badges: string[];
-  /** `encrypted`, `vault`, `gcp-sm`, `aws-sm`, `short-lived`. */
+  /** `encrypted`, `vault`, `gcp-sm`, `aws-sm`, `azure-kv`, `short-lived`. */
   readonly secretSource: string | null;
   readonly health: ConnectionHealth;
   readonly usedBy: string[];
@@ -71,6 +76,8 @@ export interface ConnectionList {
 }
 
 export interface StoredSecret {
+  /** Renderer-only import placeholder: prepared in the core, not yet saved as a connection secret. */
+  readonly staged?: boolean;
   readonly field: string;
   readonly secretId: string | null;
   readonly name: string | null;
@@ -79,6 +86,8 @@ export interface StoredSecret {
   readonly version: number | null;
   readonly source: string | null;
   readonly store?: string | null;
+  /** Where a reference points (`vault://kv/prod/db#password`), from `GET /api/secrets`; not a secret. */
+  readonly ref?: string | null;
   /**
    * What `GET /api/secrets` adds to the row of the same secret (the connection's detail doesn't carry it): when the
    * current version was set, and whether Rotate can issue a new value at the source (else why not).
@@ -96,6 +105,9 @@ export interface ConnectionUsedBy {
 
 /** `GET /api/connections/{name}` (connection-new `?edit=`). */
 export interface ConnectionDetail {
+  readonly setupRequired?: boolean;
+  readonly setupMissingFields?: readonly string[];
+  readonly setupSources?: readonly JsonObject[];
   readonly name: string;
   readonly type: string;
   readonly typeName: string;
@@ -176,7 +188,7 @@ export interface TestOutcome {
 export interface TestConfirmed {
   readonly kind: string;
   readonly config: JsonObject;
-  readonly retest: TestOutcome;
+  readonly retest: TestOutcome | null;
 }
 
 export interface TestDraftRequest {
@@ -187,6 +199,68 @@ export interface TestDraftRequest {
   /** The connection being edited, so its stored secrets take part in the test. */
   readonly existing?: string | null;
   readonly confirm?: string | null;
+}
+
+/** Where suggestions may look: `local` (this computer and what was typed) or `service` (signs in like a test). */
+export type SuggestScope = 'local' | 'service';
+
+export interface SuggestRequest extends TestDraftRequest {
+  readonly scope: SuggestScope;
+}
+
+/** One value a setup form offers under a field. */
+export interface SuggestedOption {
+  readonly value: string;
+  /** How it reads when it isn't the value itself ("kind-dev (current)"). */
+  readonly label: string | null;
+  /** One short fact: the server a context points to, a region. */
+  readonly detail: string | null;
+}
+
+/** What one field is offered: its options, a value to fill in while it is empty or at its default, and from where. */
+export interface SuggestedField {
+  readonly options: readonly SuggestedOption[];
+  readonly value: string | null;
+  /** "your kubeconfig", "the cluster", "~/.aws/config". */
+  readonly source: string | null;
+  /** False when more exist than are offered. */
+  readonly complete: boolean;
+}
+
+/** `POST /api/connections/suggest`: fields by JSON Pointer of the config (`/context`), notes on what comes next. */
+export interface Suggested {
+  readonly fields: { readonly [pointer: string]: SuggestedField };
+  readonly notes: readonly string[];
+}
+
+/**
+ * The answer as the core sends it: an offered value is `option` and the value to fill in is `fill`, as no admin answer
+ * has a property named like a secret's value.
+ */
+export interface SuggestedWire {
+  readonly fields: {
+    readonly [pointer: string]: {
+      readonly options: readonly { readonly option: string; readonly label: string | null; readonly detail: string | null }[];
+      readonly fill: string | null;
+      readonly source: string | null;
+      readonly complete: boolean;
+    };
+  };
+  readonly notes: readonly string[];
+}
+
+/** The core's answer in the form's terms: each option and the value to fill in as `value`. */
+export function suggestedFromWire(wire: SuggestedWire): Suggested {
+  const fields: { [pointer: string]: SuggestedField } = {};
+  for (const [pointer, f] of Object.entries(wire.fields ?? {})) {
+    fields[pointer] = {
+      options: (f.options ?? []).map((o) => ({ value: o.option, label: o.label ?? null, detail: o.detail ?? null })),
+      value: f.fill ?? null,
+      source: f.source ?? null,
+      complete: f.complete !== false,
+    };
+  }
+  return { fields, notes: wire.notes ?? [] };
 }
 
 export interface CreateConnectionRequest extends WithReason {
@@ -200,9 +274,16 @@ export interface CreateConnectionRequest extends WithReason {
 }
 
 export interface UpdateConnectionRequest extends WithReason {
+  /**
+   * A new name, saved with the settings: endpoints, policies and the secrets' names follow it, past calls keep the old
+   * one. 409 when another connection has it, 422 (`/name`) when it isn't a slug.
+   */
+  readonly name?: string;
   readonly config: JsonObject;
   readonly env: Env;
   readonly version: number;
+  /** Missing credentials supplied while finishing an imported connection's setup. */
+  readonly secrets?: SecretInputs;
   /**
    * What the person confirmed after the core asked (409 with `confirm`): `send-secret-to-new-host`, `danger`, or both,
    * separated by a comma.
@@ -234,6 +315,10 @@ export interface ConnectionQuery {
 export class ConnectionsApi {
   private readonly api = inject(ApiClient);
 
+  sharedHealth(name: string): Promise<Record<string, string>> {
+    return this.api.get(ApiClient.path`/api/teams/received/connections/${name}/health`);
+  }
+
   list(query: ConnectionQuery = {}): Promise<ConnectionList> {
     return this.api.get('/api/connections', { ...query });
   }
@@ -260,6 +345,11 @@ export class ConnectionsApi {
   /** Optional project suggestions using the draft's credentials; no connection is saved. */
   projects(request: TestDraftRequest): Promise<TestOutcome> {
     return this.api.post('/api/connections/projects', request);
+  }
+
+  /** Help for the setup form: values found on this computer or, with `service`, on the service; saves nothing. */
+  async suggest(request: SuggestRequest): Promise<Suggested> {
+    return suggestedFromWire(await this.api.post<SuggestedWire>('/api/connections/suggest', request));
   }
 
   /** Read-only remote folder browsing for a draft; no connection is saved. */

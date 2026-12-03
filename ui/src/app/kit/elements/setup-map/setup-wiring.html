@@ -14,8 +14,8 @@
           @for (c of w.clients; track c.client) {
             @let look = clientLook(c);
             <li class="gw-setup-map__item">
-              <span [gwClientMark]="c.client" size="sm"></span>
-              <span class="gw-setup-map__name"><span>{{ clientName(c.client) }}</span></span>
+              <span [gwClientMark]="c.client" [letter]="c.name ? c.name.slice(0, 1).toUpperCase() : null" size="sm"></span>
+              <span class="gw-setup-map__name"><span>{{ c.name ?? clientName(c.client) }}</span></span>
               <span [class]="'gw-status gw-status--' + look.tone"><span class="gw-status__dot" aria-hidden="true"></span><span class="gw-status__label">{{ look.text }}</span></span>
             </li>
           }
@@ -63,7 +63,7 @@
           }
           <div class="gw-kv__row">
             <dt class="gw-kv__key">Tools</dt>
-            <dd class="gw-kv__value"><span class="gw-setup-map__chips">@if (w.tools.read) {<span class="gw-mode gw-mode--read"><svg lucideIcon="eye" class="gw-icon"></svg>{{ w.tools.read }} read only</span>}@if (w.tools.approval) {<span class="gw-mode gw-mode--approval"><svg lucideIcon="user-check" class="gw-icon"></svg>{{ w.tools.approval }} approval</span>}@if (w.tools.bypass) {<span class="gw-mode gw-mode--bypass"><svg lucideIcon="shield-off" class="gw-icon"></svg>{{ w.tools.bypass }} bypass</span>}<span class="gw-mode gw-mode--off"><svg lucideIcon="circle-off" class="gw-icon"></svg>{{ w.tools.off }} off</span></span></dd>
+            <dd class="gw-kv__value"><span class="gw-setup-map__chips">@if (w.tools.read) {<span class="gw-mode gw-mode--read"><svg lucideIcon="eye" class="gw-icon"></svg>{{ w.tools.read }} read only</span>}@if (w.tools.approval) {<span class="gw-mode gw-mode--approval"><svg lucideIcon="user-check" class="gw-icon"></svg>{{ w.tools.approval }} approval</span>}@if (w.tools.bypass) {<span class="gw-mode gw-mode--bypass"><svg lucideIcon="shield-off" class="gw-icon"></svg>{{ w.tools.bypass }} bypass</span>}@if (w.tools.forward) {<span class="gw-mode gw-mode--read"><svg lucideIcon="route" class="gw-icon"></svg>{{ w.tools.forward }} forwarded</span>}<span class="gw-mode gw-mode--off"><svg lucideIcon="circle-off" class="gw-icon"></svg>{{ w.tools.off }} off</span></span></dd>
           </div>
           <div class="gw-kv__row">
             <dt class="gw-kv__key">Policy</dt>

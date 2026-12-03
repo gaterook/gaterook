@@ -7,8 +7,8 @@ import { EndpointRisk, IssuedToken, SplitPreview } from '../core/api/endpoints.a
 import { SplitClient, SplitOption } from '../kit/elements/risk-callout/split-dialog';
 
 /**
- * The demo world of BLUEPRINT §9 for the gallery (dev only, never imported by production code). Shapes are the
- * admin API's; values are the ones the kit's pages show, so each demo can be compared with design/elements/*.html.
+ * The demo world for the gallery (dev only, never imported by production code). Shapes follow the
+ * admin API, and the shared values keep component states consistent across the gallery.
  */
 
 const steps = (states: string[], details: Record<string, object> = {}): GettingStarted['steps'] =>
@@ -258,7 +258,7 @@ export const DEMO_REQUESTS: Record<'sql' | 'prod' | 'approved' | 'expired', Noti
 export const DEMO_CONNECTOR_CARDS: ConnectorCardView[] = [
   { type: 'postgres', variant: null, name: 'PostgreSQL', icon: 'database', kind: 'built-in', version: 'v1.4.0', signed: null, description: 'Queries, schema and EXPLAIN. Writes wait for approval.', tools: 4, action: 'add' },
   { type: 'template', variant: 'pg-slow-queries', name: 'PostgreSQL slow queries', icon: 'file-code', kind: 'template', version: 'v1.0.0', signed: true, description: 'pg_slow_queries and pg_locks as read-only SQL tools.', literals: ['pg_slow_queries', 'pg_locks'], tools: 2, action: 'install' },
-  { type: 'clickhouse', variant: null, name: 'ClickHouse', icon: 'database', kind: 'plugin', version: 'v0.6.1', signed: true, description: 'Analytics queries with row and time limits. Read only.', tools: 6, action: 'install' },
+  { type: 'clickhouse', variant: null, name: 'ClickHouse', icon: 'database', kind: 'plugin', version: 'v0.7.0', signed: true, description: 'Analytics queries with row and time limits. Read only.', tools: 6, action: 'install' },
   {
     type: 'rabbitmq',
     variant: null,
@@ -277,7 +277,7 @@ export const DEMO_CONNECTOR_CARDS: ConnectorCardView[] = [
 ];
 
 /**
- * Secret sources as a gateway with Vault, GCP and AWS stores connected shows them (the demo world connects none, so
+ * Secret sources as a gateway with Vault, GCP, AWS and Azure stores connected shows them (the demo world connects none, so
  * the live form spec marks them unavailable).
  */
 export const DEMO_SECRET_SOURCES: SecretSourceOption[] = [
@@ -285,6 +285,7 @@ export const DEMO_SECRET_SOURCES: SecretSourceOption[] = [
   { id: 'vault', label: 'HashiCorp Vault', available: true, reason: null },
   { id: 'gcp-sm', label: 'GCP Secret Manager', available: true, reason: null },
   { id: 'aws-sm', label: 'AWS Secrets Manager', available: true, reason: null },
+  { id: 'azure-kv', label: 'Azure Key Vault', available: true, reason: null },
 ];
 
 /** stage-db and prod-replica passwords from Vault KV (connection-form). */

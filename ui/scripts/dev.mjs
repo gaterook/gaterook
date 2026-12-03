@@ -2,33 +2,53 @@
 // The UI's development loop in one command (ARCHITECTURE.md §8.1, README "UI development"):
 //
 //   npm run dev -w ui            # or: node ui/scripts/dev.mjs [--port 4300] [--core-port 7465] [--keep] [--no-demo]
+//                                #     [--no-plugins] [--home <folder>] [--core-flag <JVM flag>]...
 //
-// 1. app/target/app.jar is built once if it is missing (mvn -pl app -am -DskipTests package; under the shared
+// 1. app/target/app.jar is built once if it is missing (mvn -pl app -am -DskipTests -Pall-bundled package; under the shared
 //    heavy-build lock when `flock` exists).
 // 2. A fresh launch secret (32 random bytes, base64url) and free local ports.
 // 3. The core on the JVM in dev mode (-Dgateway.dev=true + GW_DEV_INTERNAL_SECRET), with GW_DEMO=1 on an empty home
-//    under ui/target/dev-home: the demo world of BLUEPRINT §9, the data every page is compared with the kit on.
+//    under ui/target/dev-home: the shared demo data used by application pages and component examples.
 //    --keep reuses the home of the last run (the demo seeds an empty home only); --no-demo starts empty: Overview's
 //    and AI apps' first run, then setup once a connection is added. The AI apps it finds then live in a sandbox
 //    (<home>/demo-user-home, -Dgateway.clients.user-home) where Claude Desktop, Codex and Cursor are installed, so
 //    Connect never touches this computer's real apps (the demo world does the same on its own).
+//    --home puts the home in another folder. It is cleared at the start only when an earlier run made it (it holds
+//    .gaterook-dev-home) or it is empty; any other folder is refused and left as it is, so a real GateRook home
+//    named by mistake is never deleted (ui/scripts/dev-home.mjs).
+//    The plugins of this checkout come from a local signed catalog on loopback (ui/scripts/dev-catalog.mjs: the
+//    plugin JARs and plugin-host.jar are built once if missing), so Add connection and Connectors › Catalog offer
+//    and install them as a release does. The connector modules whose source lives in the modules repository
+//    (ClickHouse, DuckDB, H2, Microsoft Access) come from a local signed list of modules beside it, made of the
+//    packages built in a checkout of gaterook/gaterook-plugins (GATEROOK_MODULES_REPO, or gaterook-plugins beside
+//    this checkout), and install when one is chosen, as in a release. Without a built package there, the core reads
+//    the list GateRook publishes, as every build does, and downloads from it.
+//    --no-plugins starts without a catalog, a list of modules or a plugin host: the core is told to read no list
+//    (-Dgateway.lists=none), since it couldn't run a module.
+//    --core-flag passes one more flag to the core's JVM, as often as it is given. To see connector modules arrive as
+//    in a release whatever is built beside this checkout, build app.jar without -Pall-bundled and start with
+//    --no-plugins --core-flag -Dgateway.lists=official --core-flag -Dgateway.pluginHostJar=<plugin-host.jar>:
+//    the core then reads GateRook's published list of modules and downloads from it.
 // 4. Waits for the core's ready line, then `ng serve` with ui/proxy.conf.mjs signing every /api request with the
 //    secret as Electron's main process does.
 //
 // Ctrl+C stops both. The secret lives only in this process tree's environment and is never written to disk.
 import { spawn, spawnSync } from 'node:child_process';
 import { createHmac, randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
 import { createRequire } from 'node:module';
+import { startDevCatalog } from './dev-catalog.mjs';
+import { prepareHome } from './dev-home.mjs';
 
 const UI = join(dirname(fileURLToPath(import.meta.url)), '..');
 const ROOT = join(UI, '..');
 const JAR = join(ROOT, 'app', 'target', 'app.jar');
+const DEFAULT_HOME = join(UI, 'target', 'dev-home');
 
 const args = process.argv.slice(2);
 const option = (name, fallback) => {
@@ -36,6 +56,8 @@ const option = (name, fallback) => {
   return i >= 0 && args[i + 1] ? args[i + 1] : fallback;
 };
 const flag = (name) => args.includes(name);
+/** Every value of an option that may be given several times. */
+const options = (name) => args.flatMap((a, i) => (a === name && args[i + 1] ? [args[i + 1]] : []));
 
 /** A port the OS says is free right now (0 = let it choose). */
 function freePort(preferred = 0) {
@@ -55,8 +77,9 @@ function java() {
 }
 
 function buildJar() {
-  console.log('[dev] app/target/app.jar is missing: building it once (mvn -pl app -am -DskipTests package)');
-  const mvn = ['mvn', '-B', '-ntp', '-pl', 'app', '-am', '-DskipTests', 'package'];
+  // -Pall-bundled: the development core also holds the connectors that connectors/delivery.json delivers as modules.
+  console.log('[dev] app/target/app.jar is missing: building it once (mvn -pl app -am -DskipTests -Pall-bundled package)');
+  const mvn = ['mvn', '-B', '-ntp', '-pl', 'app', '-am', '-DskipTests', '-Pall-bundled', 'package'];
   const lock = join(homedir(), '.cache', 'mcp-gateway', 'heavy.lock');
   const hasFlock = spawnSync('flock', ['--version'], { stdio: 'ignore' }).status === 0;
   if (hasFlock) mkdirSync(dirname(lock), { recursive: true });
@@ -77,16 +100,22 @@ process.on('SIGINT', () => stopAll(0));
 process.on('SIGTERM', () => stopAll(0));
 
 async function main() {
+  const home = option('--home', DEFAULT_HOME);
+  try {
+    // Before anything is built or started: the home starts empty unless --keep, and a folder that isn't a
+    // development home is never cleared (dev-home.mjs).
+    prepareHome({ home, keep: flag('--keep'), defaultHome: DEFAULT_HOME });
+  } catch (e) {
+    console.error(`[dev] ${e.message}`);
+    process.exit(1);
+  }
   if (!existsSync(JAR)) buildJar();
 
   const secret = randomBytes(32).toString('base64url');
   const corePort = await freePort(Number(option('--core-port', 0)));
   const publicPort = await freePort(0);
   const uiPort = await freePort(Number(option('--port', 4200)));
-  const home = option('--home', join(UI, 'target', 'dev-home'));
   const demo = !flag('--no-demo');
-  if (!flag('--keep') && existsSync(home)) rmSync(home, { recursive: true, force: true });
-  mkdirSync(home, { recursive: true });
 
   // Without the demo: an empty gateway whose AI apps are found in a sandbox, never this user's real ones.
   const userHome = join(home, 'demo-user-home');
@@ -97,6 +126,8 @@ async function main() {
   }
   const coreEnv = { ...process.env, GW_DEV_INTERNAL_SECRET: secret, ...(demo ? { GW_DEMO: '1' } : {}) };
   if (!demo) delete coreEnv.CODEX_HOME; // Codex's real home would win over the sandbox's ~/.codex
+  const catalog = flag('--no-plugins') ? null : await startDevCatalog({ root: ROOT, home, java: java() });
+  if (catalog) process.on('exit', catalog.stop);
 
   console.log(`[dev] core: 127.0.0.1:${corePort} (public ${publicPort}), home ${home}${demo ? ', demo world' : `, empty; AI apps in ${userHome}`}`);
   const core = spawn(
@@ -112,6 +143,11 @@ async function main() {
       // recorded; the deferred first round is a second lock for a core before that. Test connection and Test all
       // still check for real.
       ...(demo ? ['-Dgateway.connections.health-interval=1m', '-Dgateway.connections.health-initial-delay=7d'] : [`-Dgateway.clients.user-home=${userHome}`]),
+      ...(catalog?.properties ?? []),
+      // A core without a plugin host can run no connector module, so it doesn't offer the ones GateRook publishes
+      // either; a --core-flag -Dgateway.lists=… decides otherwise.
+      ...(catalog || options('--core-flag').some((f) => f.startsWith('-Dgateway.lists=')) ? [] : ['-Dgateway.lists=none']),
+      ...options('--core-flag'),
       '-jar',
       JAR,
     ],
@@ -148,9 +184,9 @@ async function main() {
   }
 
   if (demo && !flag('--keep')) {
-    // The demo world is a gateway in the middle of its setup (BLUEPRINT §9), but its home was empty at this start,
+    // The demo world is a gateway in the middle of its setup, but its home was empty at this start,
     // so the ready line says firstRun and the app would open on Welcome. Mark onboarding skipped, as "Skip setup"
-    // does: every page opens as in the kit; /onboarding stays reachable.
+    // does: every page opens as in the kit.
     await api(corePort, secret, 'POST', '/api/onboarding/skip').catch((e) => console.warn(`[dev] ${e.message}`));
   }
 

@@ -103,6 +103,14 @@ describe('Playground view: picker', () => {
     const twice = [...DEV_GROUPS, { group: 'PostgreSQL', connection: 'stage-db', env: 'stage' as const, tools: [{ ...DEV_GROUPS[0].tools[1], mode: 'OFF' as const }] }];
     expect(findPair(twice, 'sql_query', 'stage-db')).toMatchObject({ connection: 'stage-db', mode: 'OFF' });
     expect(findPair(twice, 'sql_query', 'gone')).toMatchObject({ connection: 'dev-db' });
+    // A teammate's tool shows the mode the picker shows for it: Forward, whichever stored mode means it.
+    const theirs = [...DEV_GROUPS, { group: 'Shared by a teammate', connection: 'priya-staging', env: 'dev' as const, tools: [
+      { ...DEV_GROUPS[0].tools[1], name: 'stage_sql_query', mode: 'READ_ONLY' as const, shared: true, forward: 'READ_ONLY' as const },
+      { ...DEV_GROUPS[0].tools[1], name: 'stage_sql_execute', mode: 'APPROVAL' as const, shared: true, forward: null },
+    ] }];
+    expect(findPair(theirs, 'stage_sql_query')).toEqual({ name: 'stage_sql_query', connection: 'priya-staging', env: 'dev', mode: 'FORWARD' });
+    expect(findPair(theirs, 'stage_sql_execute')?.mode).toBe('APPROVAL');
+    expect(runState(findPair(theirs, 'stage_sql_query')!, null)).toBe('run');
   });
 
   it('opens on sql_query, else the first tool that runs, General first', () => {
@@ -126,6 +134,7 @@ describe('Playground view: picker', () => {
     expect(chosenAnnouncement('sql_execute', 'APPROVAL', 'dev')).toBe('sql_execute chosen. Mode on dev: approval. This call needs approval.');
     expect(chosenAnnouncement('ssh_exec', 'OFF', 'dev')).toBe("ssh_exec chosen. Mode on dev: off. It can't run.");
     expect(chosenAnnouncement('sql_query', 'READ_ONLY', 'dev')).toBe('sql_query chosen. Mode on dev: read only.');
+    expect(chosenAnnouncement('stage_sql_query', 'FORWARD', 'dev')).toBe("stage_sql_query chosen. Mode on dev: forward. It runs on a teammate's computer, under their rules.");
     expect(endpointAnnouncement('incident-prod', 10, ['prod-replica', 'prod-logs', 'prod-vm'], 'sql_query')).toBe('Endpoint incident-prod: 10 tools. Warning: calls run on prod-replica, prod-logs and prod-vm. sql_query chosen.');
     expect(endpointAnnouncement('dev', 1, null, null)).toBe('Endpoint dev: 1 tool.');
   });

@@ -1,0 +1,10 @@
+Atlassian Editor and Atlassian Icon
+Copyright 2019 Atlassian Pty Ltd
+Licensed under the Apache License, Version 2.0.
+https://www.apache.org/licenses/LICENSE-2.0
+
+GateRook modified the empty editor mount in @atlaskit/editor-core and the SVG
+path rendering in @atlaskit/icon for compatibility with Trusted Types.
+
+The desktop application's 3rdpartylicenses.txt contains the license notices
+of dependencies included in the user interface.

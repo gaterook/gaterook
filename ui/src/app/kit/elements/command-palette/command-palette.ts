@@ -12,7 +12,7 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
-import { NavigationStart, Router, RouterLink } from '@angular/router';
+import { NavigationStart, Router, RouterLink, UrlTree } from '@angular/router';
 import { filter } from 'rxjs';
 import { CoreApi, SearchResult } from '../../../core/api/core.api';
 import { ApprovalsStore } from '../../../core/stores/approvals.store';
@@ -58,27 +58,31 @@ const GROUPS: readonly { readonly id: PaletteOption['group']; readonly label: st
 
 /**
  * The kit's pages: the label the sidebar gives each (the core's search names a page by its id; the words are the
- * kit's — "AI apps", not the core's "Clients"), its icon, sidebar group (hint) and the words of `data-keywords`
- * (pages/_shell.html).
+ * kit's — "AI apps", not the core's "Clients"), its icon, sidebar group (hint) and the words of `data-keywords`.
  */
 const PAGES: Record<string, { readonly label: string; readonly icon: string; readonly hint: string | null; readonly keywords: string }> = {
   overview: { label: 'Overview', icon: 'layout-dashboard', hint: null, keywords: 'home dashboard setup map health' },
   approvals: { label: 'Approvals', icon: 'user-check', hint: null, keywords: 'requests pending queue decide' },
-  connections: { label: 'Connections', icon: 'database', hint: 'Resources', keywords: 'databases servers logs clusters' },
-  connectors: { label: 'Connectors', icon: 'puzzle', hint: 'Resources', keywords: 'plugins templates mcp servers catalog' },
-  secrets: { label: 'Secrets', icon: 'key-round', hint: 'Resources', keywords: 'master key vault encryption' },
-  endpoints: { label: 'Endpoints', icon: 'waypoints', hint: 'Access', keywords: 'mcp url tools tokens' },
-  clients: { label: 'AI apps', icon: 'app-window', hint: 'Access', keywords: 'clients mcp claude desktop codex cursor antigravity' },
-  policies: { label: 'Policies', icon: 'shield', hint: 'Access', keywords: 'limits allowlist environments' },
-  playground: { label: 'Playground', icon: 'flask-conical', hint: 'Access', keywords: 'try call tool' },
-  activity: { label: 'Activity', icon: 'activity', hint: 'Observe', keywords: 'log audit calls events traces' },
-  insights: { label: 'Insights', icon: 'chart-column', hint: 'Observe', keywords: 'analytics charts latency errors' },
+  connections: { label: 'Connections', icon: 'database', hint: null, keywords: 'databases servers logs clusters' },
+  connectors: { label: 'Connectors', icon: 'puzzle', hint: 'Connections', keywords: 'plugins templates mcp servers catalog' },
+  secrets: { label: 'Secrets', icon: 'key-round', hint: 'Connections', keywords: 'master key vault encryption' },
+  endpoints: { label: 'Endpoints', icon: 'waypoints', hint: 'AI apps', keywords: 'mcp url tools tokens' },
+  clients: { label: 'AI apps', icon: 'app-window', hint: null, keywords: 'clients mcp claude desktop codex cursor antigravity' },
+  policies: { label: 'Policies', icon: 'shield', hint: 'AI apps', keywords: 'limits allowlist environments' },
+  playground: { label: 'Playground', icon: 'flask-conical', hint: 'AI apps', keywords: 'try call tool' },
+  activity: { label: 'Activity', icon: 'activity', hint: null, keywords: 'log audit calls events traces' },
+  insights: { label: 'Insights', icon: 'chart-column', hint: 'Activity', keywords: 'analytics charts latency errors' },
+  teams: { label: 'Sharing', icon: 'share-2', hint: null, keywords: 'sharing teamwork gaterook team enterprise share teams company group people members invite access requests' },
+  tasks: { label: 'Tasks', icon: 'list-todo', hint: null, keywords: 'development jira github issues tickets ticket systems trackers sprint runs agents worktree pull request' },
+  agents: { label: 'AI agents', icon: 'bot', hint: 'Tasks', keywords: 'development claude code codex cursor github copilot antigravity accounts subscriptions sign in install update ide' },
+  trackers: { label: 'Ticket systems', icon: 'plug-zap', hint: 'Tasks', keywords: 'development jira github enterprise server data center ticket systems issue trackers tokens connect projects repositories folders jql' },
   settings: { label: 'Settings', icon: 'settings', hint: null, keywords: 'preferences notifications authorization appearance' },
 };
 
-/** The core's actions in the kit's words (verb + object), icon, hint and keywords. */
+/** The core's actions in the kit's words (verb + object), icon, hint and keywords, in the kit's order. */
 const ACTIONS: Record<string, { readonly label: string; readonly icon: string; readonly hint: string; readonly keywords: string }> = {
-  'add-connection': { label: 'Add connection', icon: 'plus', hint: 'Database, SSH, logs, cluster', keywords: 'new resource postgres mysql oracle sqlserver sql server mongodb redis kubernetes' },
+  'add-connection': { label: 'Add connection', icon: 'plus', hint: 'Database, SSH, logs, cluster', keywords: 'new resource postgres mysql oracle sqlserver sqlite dynamodb bigquery spanner snowflake firestore firebase sql server cassandra cql scylla keyspaces neo4j graph cypher cosmos cosmosdb azure athena trino presto databricks redshift influxdb prometheus alertmanager alerts silences pinecone qdrant milvus zilliz weaviate chroma vector algolia meilisearch typesense mongodb redis kubernetes cloudflare s3 r2 minio object storage bucket' },
+  'new-issue': { label: 'New ticket', icon: 'file-plus-2', hint: 'From a user\'s report', keywords: 'new issue jira github bug report ticket task create screenshot support customer' },
   'create-endpoint': { label: 'Create endpoint', icon: 'square-plus', hint: 'New MCP URL', keywords: 'new mcp url' },
   'test-all': { label: 'Test all connections', icon: 'activity', hint: 'Check every connection', keywords: 'health check' },
   'back-up-key': { label: 'Back up master key', icon: 'key-round', hint: 'Master key', keywords: 'backup export key' },
@@ -104,7 +108,9 @@ export function paletteOptions(result: SearchResult, opts: { readonly pending: n
       keywords: p.keywords,
     });
   }
-  for (const a of result.actions) {
+  const order = Object.keys(ACTIONS);
+  const rank = (id: string) => (order.includes(id) ? order.indexOf(id) : order.length);
+  for (const a of [...result.actions].sort((x, y) => rank(x.id) - rank(y.id))) {
     const meta = ACTIONS[a.id] ?? { label: a.label, icon: 'circle-dot', hint: '', keywords: '' };
     out.push({ id: a.id, group: 'actions', label: meta.label, icon: meta.icon, hint: meta.hint, route: a.route, keywords: meta.keywords });
   }
@@ -157,7 +163,7 @@ export function paletteOptions(result: SearchResult, opts: { readonly pending: n
   return out;
 }
 
-/** kit.js palette filter: the option's text plus its keywords, case-insensitive, whitespace collapsed. */
+/** Palette filter: the option's text plus its keywords, case-insensitive, whitespace collapsed. */
 export function matches(o: PaletteOption, query: string): boolean {
   const q = query.trim().toLowerCase();
   if (!q) return true;
@@ -166,7 +172,7 @@ export function matches(o: PaletteOption, query: string): boolean {
 }
 
 /**
- * `<gw-command-palette>`: the kit's ⌘K palette (elements/command-palette.html, kit.js "palette"): an APG combobox
+ * `<gw-command-palette>`: the kit's ⌘K palette: an APG combobox
  * whose DOM focus never leaves the field. Typing filters the rows (text + keywords) and hides empty groups; ↑/↓
  * wrap, Home / End, and a pointer that really moves set the active row (`aria-activedescendant`, `aria-selected`,
  * `gw-menu__item--active`, scrolled into view inside the results only); Enter runs it. "4 results" / "No results"
@@ -222,6 +228,10 @@ export class GwCommandPalette implements OnInit {
     return result ? paletteOptions(result, { pending: this.pending() ?? this.approvals.pendingCount(), address: this.address() }) : [];
   });
   protected readonly visible = computed(() => this.options().filter((o) => matches(o, this.query())));
+  /** Each row's route as a URL tree: a route may carry a query (`/tasks?dialog=new-issue`) or a fragment. */
+  protected readonly links = computed(
+    () => new Map<string, UrlTree>(this.options().flatMap((o) => (o.route ? [[o.id, this.router.parseUrl(o.route)] as const] : []))),
+  );
   protected readonly visibleIds = computed(() => new Set(this.visible().map((o) => o.id)));
   protected readonly status = computed(() => {
     const q = this.query().trim();
@@ -245,7 +255,7 @@ export class GwCommandPalette implements OnInit {
     // A palette link navigates in place: close the palette when navigation starts.
     this.router.events.pipe(filter((e) => e instanceof NavigationStart)).subscribe(() => this.close());
     effect(() => {
-      // The first visible row is active whenever the filter changes (kit.js `filter()`).
+      // The first visible row is active whenever the filter changes.
       const first = this.visible()[0]?.id ?? null;
       const current = this.activeId();
       if (!current || !this.visibleIds().has(current)) this.activeId.set(first);

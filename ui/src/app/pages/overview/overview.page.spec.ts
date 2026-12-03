@@ -1,24 +1,22 @@
 import { signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { Router, provideRouter } from '@angular/router';
+import { provideRouter, Router } from '@angular/router';
 import { ApiError } from '../../core/api/api-error';
 import { ApprovalDetail, ApprovalsApi } from '../../core/api/approvals.api';
 import { ClientsApi, ClientsView } from '../../core/api/clients.api';
 import { ConnectionRow, ConnectionsApi, TestOutcome } from '../../core/api/connections.api';
 import { EndpointSummary, EndpointsApi } from '../../core/api/endpoints.api';
 import { Overview, OverviewApi } from '../../core/api/overview.api';
-import { TunnelState } from '../../core/api/tunnel.api';
-import { DesktopBridge } from '../../core/desktop/desktop-bridge';
 import { EventStream } from '../../core/events/event-stream';
 import { CoreStore } from '../../core/stores/core.store';
-import { TunnelStore } from '../../core/stores/tunnel.store';
 import { TimeService } from '../../core/time/time.service';
 import { AriaDisabledGuard } from '../../kit/aria-disabled';
 import { provideKitIcons } from '../../kit/icons';
 import { ToastService } from '../../kit/toast.service';
-import { NOW, ROWS, browserSignedIn, clientsBrowserSignedIn, clientsFound, clientsInUse, devDb, firstRun, overview, setup, tunnelOff } from './overview.fixtures';
-import { OverviewPage, SKELETON_DELAY_MS } from './overview.page';
+import { NOW, ROWS, busySummary, card, clientsFound, clientsInUse, devDb, firstRun, link, overview, row } from './overview.fixtures';
+import { ENDPOINT_STORAGE_KEY, OverviewPage, SKELETON_DELAY_MS } from './overview.page';
 import { endpoint, kitEndpoints } from '../endpoints/endpoints.fixtures';
+import { detail as endpointDetail, groups as endpointTools } from '../endpoint-detail/endpoint-detail.fixtures';
 
 /** The page against fake admin API services: what it shows in each state, and what it asks the core to do. */
 
@@ -79,23 +77,38 @@ let endpointsAnswer: () => Promise<EndpointSummary[]>;
 let connectionsAnswer: () => Promise<readonly ConnectionRow[]>;
 let events: FakeEvents;
 let tests: { name: string; answer: ReturnType<typeof deferred<TestOutcome>> }[];
-let tunnel: ReturnType<typeof signal<TunnelState | null>>;
+let savedConnections: ConnectionRow[];
+let savedEndpoints: EndpointSummary[];
+let connectionWrite: (name: string, enabled: boolean) => Promise<ConnectionRow>;
 
 function setupPage(first: () => Promise<Overview> = () => Promise.resolve(overview()), clients: () => Promise<ClientsView> = () => Promise.resolve(clientsInUse())): void {
   calls = [];
   overviewAnswers = [first];
-  clientsAnswer = clients;
-  endpointsAnswer = () => Promise.resolve(kitEndpoints());
-  connectionsAnswer = () => Promise.resolve(ROWS.map((row) => ['aws-stage', 'billing-api'].includes(row.name) ? { ...row, usedBy: [...row.usedBy, 'stage-readonly'] } : row));
+  clientsAnswer = async () => {
+    const view = await clients();
+    return { ...view, clients: view.clients.map((card) => ({ ...card, methods: [{ id: 'token', label: 'Token', prodAllowed: true, reason: null }] })) };
+  };
+  savedEndpoints = kitEndpoints();
+  savedConnections = ROWS.map((connection) => connection.name === 'github-mcp'
+    ? { ...connection, type: 'mcp-server', typeName: 'GitHub MCP' }
+    : ['aws-stage', 'billing-api'].includes(connection.name)
+      ? { ...connection, usedBy: [...connection.usedBy, 'stage-readonly'] } : connection);
+  endpointsAnswer = () => Promise.resolve(savedEndpoints);
+  connectionsAnswer = () => Promise.resolve(savedConnections);
+  connectionWrite = async (name, enabled) => {
+    savedConnections = savedConnections.map((connection) => connection.name === name ? { ...connection, enabled } : connection);
+    return savedConnections.find((connection) => connection.name === name)!;
+  };
   events = new FakeEvents();
   tests = [];
-  tunnel = signal<TunnelState | null>(tunnelOff());
   const overviewApi: Partial<OverviewApi> = {
     get: () => {
       calls.push('GET /api/overview');
       const next = overviewAnswers.length > 1 ? overviewAnswers.shift()! : overviewAnswers[0];
       return next();
     },
+    // The last 30 days read on their own (GwOverviewSummary); not among the calls the page's actions make.
+    summary: () => Promise.resolve(busySummary()),
   };
   const approvalsApi: Partial<ApprovalsApi> = {
     get: (id) =>
@@ -105,9 +118,15 @@ function setupPage(first: () => Promise<Overview> = () => Promise.resolve(overvi
       } as unknown as ApprovalDetail),
   };
   const connectionsApi: Partial<ConnectionsApi> = {
-    list: async () => ({ items: [...await connectionsAnswer()], facets: { health: {}, env: {}, type: {} }, total: ROWS.length }),
-    get: () => Promise.resolve(devDb()),
+    list: async () => {
+      calls.push('GET /api/connections');
+      const items = [...await connectionsAnswer()];
+      return { items, facets: { health: {}, env: {}, type: {} }, total: items.length };
+    },
+    setEnabled: (name, enabled) => { calls.push(`connection ${name} ${enabled}`); return connectionWrite(name, enabled); },
+    get: (name) => Promise.resolve({ ...devDb(), name, usedBy: name === 'dev-db' ? devDb().usedBy : [] }),
     test: (name) => {
+      calls.push(`test ${name}`);
       const answer = deferred<TestOutcome>();
       tests.push({ name, answer });
       return answer.promise;
@@ -120,12 +139,37 @@ function setupPage(first: () => Promise<Overview> = () => Promise.resolve(overvi
       { provide: TimeService, useValue: fakeTime },
       { provide: OverviewApi, useValue: overviewApi },
       { provide: ApprovalsApi, useValue: approvalsApi },
-      { provide: ClientsApi, useValue: { list: () => clientsAnswer() } },
-      { provide: EndpointsApi, useValue: { list: () => endpointsAnswer() } },
+      { provide: ClientsApi, useValue: { list: () => { calls.push('GET /api/clients'); return clientsAnswer(); } } },
+      { provide: EndpointsApi, useValue: {
+        list: () => { calls.push('GET /api/endpoints'); return endpointsAnswer(); },
+        starts: async () => [],
+        create: async (request: Parameters<EndpointsApi['create']>[0]) => {
+          calls.push(`create endpoint ${request.slug}`);
+          const created = endpoint(request.slug);
+          savedEndpoints.push(created);
+          return created;
+        },
+        get: async (slug: string) => endpointDetail({ endpoint: savedEndpoints.find((endpoint) => endpoint.slug === slug) }),
+        tools: async () => endpointTools(),
+        disable: async (slug: string) => {
+          calls.push(`endpoint ${slug} false`);
+          savedEndpoints = savedEndpoints.map((endpoint) => endpoint.slug === slug ? { ...endpoint, status: 'disabled' } : endpoint);
+          return savedEndpoints.find((endpoint) => endpoint.slug === slug)!;
+        },
+        enable: async (slug: string) => {
+          calls.push(`endpoint ${slug} true`);
+          savedEndpoints = savedEndpoints.map((endpoint) => endpoint.slug === slug ? { ...endpoint, status: 'running' } : endpoint);
+          return savedEndpoints.find((endpoint) => endpoint.slug === slug)!;
+        },
+        previewConnection: async (slug: string, name: string) => {
+          calls.push(`preview ${slug} ${name}`);
+          return { connection: name, env: 'dev', tools: [{ toolKey: 'mcp:list', tool: 'List issues', mode: 'READ_ONLY', locked: null, declaredBy: 'server' }], warnings: [], refusal: null };
+        },
+        addConnection: async (slug: string, name: string) => { calls.push(`add ${slug} ${name}`); savedConnections = savedConnections.map((row) => row.name === name ? { ...row, usedBy: [...new Set([...row.usedBy, slug])] } : row); return {}; },
+      } },
       { provide: ConnectionsApi, useValue: connectionsApi },
       { provide: EventStream, useValue: events },
-      { provide: TunnelStore, useValue: { start: () => undefined, available: signal(true), state: tunnel } },
-      { provide: CoreStore, useValue: { running: signal(true), instanceChanges: signal(0) } },
+      { provide: CoreStore, useValue: { running: signal(true), instanceChanges: signal(0), address: signal('127.0.0.1:7465') } },
     ],
   });
   TestBed.inject(AriaDisabledGuard).install();
@@ -157,481 +201,1064 @@ async function settle(fixture: ComponentFixture<unknown>): Promise<void> {
 const text = (el: Element | null | undefined) => (el?.textContent ?? '').replace(/\s+/g, ' ').trim();
 const byText = <T extends HTMLElement>(root: ParentNode, selector: string, name: string) =>
   Array.from(root.querySelectorAll<T>(selector)).find((b) => text(b) === name || text(b).startsWith(name + ' ')) ?? null;
-/** A tile by its title; its name, state, meta and action as a person reads them. */
-const tile = (root: ParentNode, name: string) => Array.from(root.querySelectorAll<HTMLElement>('.gw-status-tile')).find((t) => text(t.querySelector('.gw-status-tile__title')).startsWith(name)) ?? null;
 const href = (a: Element | null) => a?.getAttribute('href') ?? null;
 
-describe('Overview page', () => {
-  it('leads Store users to the selected client setup card', async () => {
-    setupPage(() => Promise.resolve(setup()));
-    Object.assign(TestBed.inject(DesktopBridge), { windowsStore: true });
+
+const service = (root: ParentNode, name: string) => [...root.querySelectorAll<HTMLElement>('[data-map-service]')].find((node) => node.dataset['mapService'] === name) ?? null;
+const services = (root: ParentNode) => [...root.querySelectorAll<HTMLElement>('[data-map-service]')].map((node) => node.dataset['mapService']);
+const app = (root: ParentNode, name: string) => root.querySelector<HTMLElement>(`[data-map-app="${name}"]`)!;
+/** The app card's setup action (Connect, Manage or Repair) after its settings link; null when it has none. */
+const appAction = (root: ParentNode, name: string) => app(root, name).querySelector<HTMLAnchorElement>('.gw-setup-map__network-actions > a');
+const switchOf = (root: ParentNode) => root.querySelector<HTMLInputElement>('input[role="switch"]')!;
+const findButton = (root: ParentNode, name: string) => byText<HTMLButtonElement>(root, 'button', name)!;
+
+/** An endpoint choice with its access switch and health action. */
+const endpointCard = (root: ParentNode, slug: string) => root.querySelector(`[data-map-endpoint="${slug}"]`)!.closest<HTMLElement>('.gw-setup-map__network-endpoint')!;
+/** The bands that mark the next thing to do: "services: Start here". */
+const nextSteps = (root: ParentNode) => [...root.querySelectorAll<HTMLElement>('[data-map-next]')].map((badge) => `${badge.dataset['mapNext']}: ${text(badge)}`);
+
+const selectedEndpoint = (root: ParentNode) => root.querySelector<HTMLInputElement>('input[name="overview-endpoint"]:checked')?.value ?? null;
+
+/** Leaves Overview and opens it again: a new page instance, as after navigating back to the home page. */
+async function reopen(fixture: ComponentFixture<OverviewPage>): Promise<{ fixture: ComponentFixture<OverviewPage>; el: HTMLElement }> {
+  fixture.destroy();
+  document.body.innerHTML = '';
+  return render();
+}
+
+async function selectEndpoint(fixture: ComponentFixture<unknown>, el: HTMLElement, slug: string): Promise<void> {
+  const radio = [...el.querySelectorAll<HTMLInputElement>('input[name="overview-endpoint"]')].find((input) => input.value === slug)!;
+  radio.click();
+  await settle(fixture);
+}
+
+async function searchFor(fixture: ComponentFixture<unknown>, el: HTMLElement, value: string): Promise<HTMLInputElement> {
+  const input = el.querySelector<HTMLInputElement>('input[aria-label="Find a connection"]')!;
+  input.value = value;
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  await settle(fixture);
+  return input;
+}
+
+async function showAll(fixture: ComponentFixture<unknown>, el: HTMLElement): Promise<void> {
+  findButton(el.querySelector('[aria-labelledby="ov-services-title"]')!, 'Show all').click();
+  await settle(fixture);
+}
+
+function healthyMcp(name: string, usedBy: string[]): ConnectionRow {
+  return { ...row(name, 'dev', usedBy), type: 'mcp-server', typeName: 'External MCP server' };
+}
+
+function openReview(el: HTMLElement): HTMLDialogElement | null {
+  return [...el.querySelectorAll<HTMLDialogElement>('dialog[open]')].find((dialog) => text(dialog).includes('Review service access')) ?? null;
+}
+
+beforeEach(() => {
+  localStorage.clear();
+  setupPage();
+});
+
+describe('Overview last 30 days', () => {
+  it('sums up the month under the connection map, above the line about the last 24 hours', async () => {
     const { el } = await render();
-    expect(text(el)).toContain('click Connect');
-    expect(el.querySelector('a[href="/clients#cl-cd-t"]')).not.toBeNull();
-    expect(el.querySelector('a[href="/clients#cl-manual-t"]')).toBeNull();
+    const month = el.querySelector('#ov-month')!;
+    expect(text(month.querySelector('#ov-month-title'))).toBe('Last 30 days');
+    expect([...month.querySelectorAll('.gw-stat__label')].map(text)).toEqual(['Calls', 'Denied by policy', 'Traffic in', 'Traffic out']);
+    expect(month.querySelectorAll('.gw-chart[role="img"]')).toHaveLength(2);
+    const order = [el.querySelector('#ov-detail')!, month, byText(el, 'p', '1,287 calls from your AI apps')!];
+    expect(order.every(Boolean)).toBe(true);
+    expect(order[0].compareDocumentPosition(order[1]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(order[1].compareDocumentPosition(order[2]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+});
+
+describe('Overview connection map', () => {
+  it('shows the OpenSSF Best Practices seal beside the GateRook logo, named by its tooltip and opening the public record', async () => {
+    const { el } = await render();
+    const identity = el.querySelector('[data-map-hub] .gw-setup-map__network-identity')!;
+    expect(identity.querySelector('#ov-gateway-title')).not.toBeNull();
+    const seal = identity.querySelector<HTMLAnchorElement>('a.gw-trust-badge--seal')!;
+    expect(seal.getAttribute('href')).toBe('https://www.bestpractices.dev/projects/17310');
+    expect(seal.getAttribute('target')).toBe('_blank');
+    expect(seal.getAttribute('rel')).toBe('noopener noreferrer');
+    expect(seal.querySelector('img')?.getAttribute('src')).toBe('assets/openssf/bestpracticesbadge.svg');
+    expect(seal.querySelector('img')?.getAttribute('alt')).toBe('');
+    const tip = el.querySelector(`#${seal.getAttribute('aria-labelledby')}`)!;
+    expect(tip.getAttribute('role')).toBe('tooltip');
+    expect(text(tip)).toBe('OpenSSF Best Practices: passing (opens in your browser)');
   });
 
-  it('shows nothing for a moment, then the skeleton until the core answers', async () => {
+  it.each([6, 5, 4])('lists %i connections and the MCP services in one list, six at first, each with its settings', async (nativeCount) => {
+    savedConnections = [
+      ...Array.from({ length: nativeCount }, (_, index) => row(`database-${index}`, 'dev', ['dev'])),
+      row('stage-database', 'stage', ['stage-readonly']),
+      ...Array.from({ length: 5 }, (_, index) => healthyMcp(`docs-mcp-${index}`, index < 2 ? ['dev'] : [])),
+    ];
+    const { fixture, el } = await render();
+    const list = el.querySelector('#ov-services')!;
+    const onDev = [...Array.from({ length: nativeCount }, (_, index) => `database-${index}`), 'docs-mcp-0', 'docs-mcp-1'];
+    const installed = ['docs-mcp-2', 'docs-mcp-3', 'docs-mcp-4'];
+    expect(el.querySelector('#ov-mcp')).toBeNull();
+    expect(byText(el, 'button', 'Add an MCP service')).toBeNull();
+    expect(list.querySelectorAll(':scope > li')).toHaveLength(6);
+    expect(services(list)).toEqual(onDev.slice(0, 6));
+
+    await showAll(fixture, el);
+    expect(services(el)).toEqual(onDev);
+    expect([...list.querySelectorAll(':scope > li')].map((item) => text(item.querySelector('strong')))).toEqual([...onDev, ...installed]);
+    expect([...list.querySelectorAll('button[aria-label^="Connect "]')].map((button) => button.getAttribute('aria-label')))
+      .toEqual(installed.map((name) => `Connect ${name} to endpoint dev`));
+    for (const name of [...onDev, ...installed]) {
+      expect(href(list.querySelector(`a[aria-label="Open settings for ${name}"]`))).toBe(`/connections/${name}`);
+    }
+    expect(text(service(el, 'docs-mcp-0'))).toContain('External MCP server');
+    expect(switchOf(service(el, 'docs-mcp-0')!)).not.toBeNull();
+    const card = list.querySelector('button[aria-label="Connect docs-mcp-4 to endpoint dev"]')!.closest('li')!;
+    expect(text(card)).toContain('Not connected to dev');
+    expect(card.querySelector('input[role="switch"]')).toBeNull();
+    expect(card.querySelector('[aria-pressed]')).toBeNull();
+
+    await searchFor(fixture, el, 'docs-mcp-0');
+    expect(services(el)).toEqual(['docs-mcp-0']);
+    await searchFor(fixture, el, 'database-0');
+    expect(services(el)).toEqual(['database-0']);
+    await searchFor(fixture, el, '');
+    await selectEndpoint(fixture, el, 'stage-readonly');
+    expect(services(el)).toEqual(['stage-database']);
+  });
+
+  it('selects an AI app without changing access and clears selection when its endpoint changes', async () => {
+    const { fixture, el } = await render();
+    const before = [...calls];
+    const codex = app(el, 'codex');
+    const select = codex.querySelector<HTMLButtonElement>('button')!;
+    select.click();
+    await settle(fixture);
+    expect(codex.getAttribute('data-selected')).toBe('true');
+    expect(select.getAttribute('aria-pressed')).toBe('true');
+    expect(text(el.querySelector('#ov-detail-title'))).toBe('Codex');
+    expect(app(el, 'claude-desktop').getAttribute('data-selected')).toBe('false');
+    expect(calls).toEqual(before);
+    expect(tests).toEqual([]);
+
+    await selectEndpoint(fixture, el, 'incident-prod');
+    // Codex leaves Connected for Not connected, so its card there is a new one.
+    const moved = app(el, 'codex');
+    expect(moved.getAttribute('data-selected')).toBe('false');
+    expect(moved.querySelector('button')!.getAttribute('aria-pressed')).toBe('false');
+    expect(text(moved)).toContain('Not connected');
+    expect(text(el.querySelector('#ov-detail-title'))).toBe('Access through incident-prod');
+  });
+
+  it('opens connection settings directly without selecting the card or changing access, including unfinished connections', async () => {
+    savedConnections = savedConnections.map((connection) => connection.name === 'dev-db'
+      ? { ...connection, enabled: false, setupRequired: true } : connection);
+    TestBed.inject(Router).resetConfig([{ path: 'connections/:name', children: [] }]);
+    const { fixture, el } = await render();
+    await showAll(fixture, el);
+    const card = service(el, 'dev-db')!;
+    const settings = card.querySelector<HTMLAnchorElement>('a[aria-label="Open settings for dev-db"]')!;
+    expect(href(settings)).toBe('/connections/dev-db');
+    expect(settings.closest('button')).toBeNull();
+    expect(settings.getAttribute('aria-disabled')).toBeNull();
+    settings.focus();
+    expect(document.activeElement).toBe(settings);
+    settings.click();
+    await settle(fixture);
+    expect(TestBed.inject(Router).url).toBe('/connections/dev-db');
+    expect(card.getAttribute('data-selected')).toBe('false');
+    expect(calls.some((call) => call.startsWith('connection ') || call.startsWith('endpoint '))).toBe(false);
+  });
+
+  it('opens an AI app’s settings from its card, before its setup action, without selecting it', async () => {
+    TestBed.inject(Router).resetConfig([{ path: 'clients', children: [] }]);
+    const { fixture, el } = await render();
+    const codex = app(el, 'codex');
+    const settings = codex.querySelector<HTMLAnchorElement>('a[aria-label="Open settings for Codex"]')!;
+    expect(settings.classList).toContain('gw-setup-map__network-settings');
+    expect(href(settings)).toBe('/clients?endpoint=dev#cl-cx-t');
+    expect(settings.closest('button')).toBeNull();
+    expect(text(el.querySelector(`#${settings.getAttribute('aria-describedby')}`))).toBe('Open AI app settings');
+    expect(appAction(el, 'codex'), 'a connected app has no setup action').toBeNull();
+    const cursor = app(el, 'cursor').querySelector('.gw-setup-map__network-actions')!;
+    expect([...cursor.children].map((child) => (child.matches('.gw-tooltip') ? 'settings' : text(child)))).toEqual(['settings', 'Connect']);
+    settings.click();
+    await settle(fixture);
+    expect(TestBed.inject(Router).url).toBe('/clients?endpoint=dev#cl-cx-t');
+    expect(codex.getAttribute('data-selected')).toBe('false');
+    expect(calls.some((call) => call.startsWith('connection ') || call.startsWith('endpoint '))).toBe(false);
+  });
+
+  it('marks Claude Desktop while an extension needs a reinstall, on every endpoint, until the new bridge connects', async () => {
+    const extension = (bridgeUpdate: string | null): ClientsView => {
+      const inUse = clientsInUse();
+      return { ...inUse, clients: inUse.clients.map((c) => c.client === 'claude-desktop'
+        ? { ...c, links: c.links.map((l) => (l.endpoint === 'incident-prod' ? { ...l, bridgeVersion: '0.6.0', bridgeUpdate } : l)) }
+        : c) };
+    };
+    clientsAnswer = async () => extension('0.9.2');
+    const { fixture, el } = await render();
+    const badge = (name: string) => app(el, name).querySelector('.gw-setup-map__network-node .gw-badge--warning');
+    expect(selectedEndpoint(el)).toBe('dev');
+    expect(text(badge('claude-desktop')), 'the outdated extension is incident-prod’s').toBe('Needs reinstall');
+    expect(text(app(el, 'claude-desktop'))).toContain('Connected');
+    expect(appAction(el, 'claude-desktop'), 'the badge only, no extra action').toBeNull();
+    expect(badge('codex')).toBeNull();
+    await selectEndpoint(fixture, el, 'incident-prod');
+    expect(text(badge('claude-desktop'))).toBe('Needs reinstall');
+
+    clientsAnswer = async () => extension(null);
+    events.emit('clients.drift', { link: 'cl_claude-desktop_incident-prod', client: 'claude-desktop', status: 'connected', bridgeUpdate: false });
+    await sleep(1_050);
+    await settle(fixture);
+    expect(badge('claude-desktop')).toBeNull();
+    expect(text(app(el, 'claude-desktop'))).toContain('Connected');
+  });
+
+  it('marks received endpoints when the share arrives while Overview is open', async () => {
+    const { fixture, el } = await render();
+    savedEndpoints.push({ ...endpoint('grshare-default'), holdsShared: true }, endpoint('grshare-local'));
+    events.emit('team.received', {});
+    await sleep(1_050);
+    await settle(fixture);
+    expect(text(endpointCard(el, 'grshare-default'))).toContain('Shared with you');
+    expect(text(endpointCard(el, 'grshare-local'))).not.toContain('Shared with you');
+  });
+
+  it('gives every endpoint its own keyboard-accessible team sharing link, independent of endpoint selection and access', async () => {
+    savedEndpoints.push({ ...endpoint('received'), holdsShared: true });
+    const { el } = await render();
+    const initialCalls = [...calls];
+    const ids = new Set<string>();
+    for (const ep of savedEndpoints) {
+      const card = endpointCard(el, ep.slug);
+      const links = card.querySelectorAll<HTMLAnchorElement>('a[href*="/teams?share="]');
+      expect(links).toHaveLength(1);
+      const [link] = links;
+      expect(link.getAttribute('href')).toBe('/teams?share=' + ep.slug);
+      expect(link.getAttribute('aria-label')).toBe('Share ' + ep.slug + ' with your team');
+      expect(link.closest('label, button, gw-access-switch')).toBeNull();
+      const tooltip = card.querySelector('#' + link.getAttribute('aria-describedby'));
+      expect(tooltip?.getAttribute('role')).toBe('tooltip');
+      expect(tooltip?.textContent?.trim()).toBe('Share this endpoint with your team.');
+      expect(card.querySelector('gw-access-switch')).not.toBeNull();
+      ids.add(tooltip!.id);
+      link.focus();
+      expect(document.activeElement).toBe(link);
+      expect(selectedEndpoint(el)).toBe('dev');
+    }
+    expect(ids.size).toBe(savedEndpoints.length);
+    expect(calls).toEqual(initialCalls);
+  });
+
+  it('toggles an endpoint from its card without selecting it or changing connections', async () => {
+    const { fixture, el } = await render();
+    const card = el.querySelector('[data-map-endpoint="stage-readonly"]')!.parentElement!;
+    const control = switchOf(card);
+    expect(control.checked).toBe(true);
+    control.click();
+    await settle(fixture);
+    expect(control.checked).toBe(false);
+    expect(calls).toContain('endpoint stage-readonly false');
+    expect(calls.some((call) => call.startsWith('connection '))).toBe(false);
+    expect(el.querySelector<HTMLInputElement>('input[name="overview-endpoint"]:checked')!.value).toBe('dev');
+    expect(localStorage.getItem(ENDPOINT_STORAGE_KEY)).toBeNull();
+    expect(text(el.querySelector('#ov-detail-title'))).toBe('Access through dev');
+    expect(text(card)).toContain('Access paused');
+  });
+
+  it('shows scoped connection tools and restores endpoint details when the selected endpoint is clicked', async () => {
+    const { fixture, el } = await render();
+    await showAll(fixture, el);
+    const details = el.querySelector('#ov-detail')!;
+    // The endpoint's switch lives on its card; its address stays in the hub, whatever the card below inspects.
+    expect(details.querySelector('gw-access-switch')).toBeNull();
+    expect(text(el.querySelector('#ov-address #ov-endpoint-url'))).toBe('http://127.0.0.1:7465/mcp/dev');
+    service(el, 'dev-db')!.querySelector<HTMLButtonElement>('button')!.click();
+    await settle(fixture);
+    expect(text(details)).toContain('sql_query');
+    expect(details.querySelector('gw-overview-connection-tools')).not.toBeNull();
+    expect(text(el.querySelector('#ov-address #ov-endpoint-url'))).toBe('http://127.0.0.1:7465/mcp/dev');
+    await selectEndpoint(fixture, el, 'dev');
+    expect(details.querySelector('gw-overview-connection-tools')).toBeNull();
+    expect(text(details)).toContain('Access through dev');
+  });
+
+  it('scopes services and detected AI apps to the selected endpoint and refreshes app detection', async () => {
+    const installedApps = await clientsAnswer();
+    clientsAnswer = async () => ({ ...installedApps, clients: [...installedApps.clients, {
+      ...card('vscode', 'VS Code', 'detected'),
+      methods: [{ id: 'oauth', label: 'Browser sign-in', prodAllowed: true, reason: null }],
+    }] });
+    const { fixture, el } = await render();
+    await showAll(fixture, el);
+    expect(services(el)).toContain('dev-db');
+    expect(services(el)).not.toContain('prod-replica');
+    expect(text(service(el, 'dev-db')!.querySelector('.gw-env--dev'))).toBe('dev');
+    expect(text(service(el, 'aws-stage')!.querySelector('.gw-env--stage'))).toBe('stage');
+    expect(text(app(el, 'codex'))).toContain('Connected');
+    expect(appAction(el, 'codex')).toBeNull();
+
+    await selectEndpoint(fixture, el, 'incident-prod');
+    expect(services(el)).toEqual(['prod-logs', 'prod-replica', 'prod-vm']);
+    expect(text(service(el, 'prod-replica')!.querySelector('.gw-env--prod'))).toBe('prod');
+    expect(text(app(el, 'codex'))).toContain('Not connected');
+    const connect = appAction(el, 'codex')!;
+    expect(href(connect)).toBe('/clients?endpoint=incident-prod&connect=codex#cl-cx-t');
+    expect(connect.getAttribute('aria-label')).toBe('Connect Codex');
+    expect(connect.hasAttribute('aria-disabled')).toBe(false);
+    expect(text(app(el, 'claude-desktop'))).toContain('Connected');
+    expect(app(el, 'antigravity')).toBeNull();
+    expect(href(appAction(el, 'vscode'))).toBe('/clients?endpoint=incident-prod&connect=vscode#cl-vs-t');
+    expect(appAction(el, 'vscode')!.hasAttribute('aria-disabled')).toBe(false);
+    expect(findButton(el, 'Add endpoint').getAttribute('aria-haspopup')).toBe('dialog');
+
+    clientsAnswer = async () => ({ ...installedApps, clients: [...installedApps.clients, card('vscode', 'VS Code', 'not-installed')]
+      .map((client) => ({ ...client, detected: false })) });
+    events.emit('clients.drift', { client: 'vscode' });
+    await sleep(1_050);
+    await settle(fixture);
+    expect(el.querySelector('[data-map-app]')).toBeNull();
+    expect(text(el)).toContain('No AI apps found on this computer.');
+  });
+
+  it('creates an endpoint in place on Overview and returns focus after cancelling', async () => {
+    const { fixture, el } = await render();
+    const router = TestBed.inject(Router);
+    const navigate = vi.spyOn(router, 'navigate');
+    const url = router.url;
+    const opener = findButton(el, 'Add endpoint');
+    opener.focus();
+    opener.click();
+    await settle(fixture);
+    const dialog = el.querySelector<HTMLDialogElement>('#ep-create')!;
+    const slug = dialog.querySelector<HTMLInputElement>('#ep-create-slug')!;
+    expect(dialog.open).toBe(true);
+    expect(document.activeElement).toBe(slug);
+    expect(text(el.querySelector('h1'))).toBe('Overview');
+    expect(router.url).toBe(url);
+    findButton(dialog, 'Cancel').click();
+    await settle(fixture);
+    expect(dialog.open).toBe(false);
+    expect(document.activeElement).toBe(opener);
+
+    opener.click();
+    await settle(fixture);
+    slug.value = 'new-dev';
+    slug.dispatchEvent(new Event('input', { bubbles: true }));
+    await settle(fixture);
+    findButton(dialog, 'Create endpoint').click();
+    await settle(fixture);
+    expect(calls.filter((call) => call.startsWith('create endpoint'))).toEqual(['create endpoint new-dev']);
+    expect(dialog.open).toBe(false);
+    expect(text(el.querySelector('#ov-services-scope'))).toBe('0 services on new-dev');
+    expect(el.querySelector<HTMLInputElement>('[data-map-endpoint="new-dev"] input')?.checked).toBe(true);
+    expect(localStorage.getItem(ENDPOINT_STORAGE_KEY)).toBe('new-dev');
+    expect(text(el.querySelector('h1'))).toBe('Overview');
+    expect(router.url).toBe(url);
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it('starts compact, searches hidden long connection names and service types, and clears the filter', async () => {
+    const longName = 'orders-reporting-read-replica-for-international-finance-team';
+    savedConnections.push({ ...row(longName, 'dev', ['dev']), typeName: 'Reporting database' });
+    const { fixture, el } = await render();
+    expect(services(el)).toHaveLength(6);
+    expect(service(el, longName)).toBeNull();
+    const input = await searchFor(fixture, el, 'international-finance');
+    expect(services(el)).toEqual([longName]);
+    expect(text(service(el, longName))).toContain(longName);
+    expect(text(el.querySelector('#ov-services-scope'))).toBe('1 of 9 services on dev');
+    expect(text(service(el, longName)?.querySelector('button'))).toContain(longName);
+    await searchFor(fixture, el, 'Reporting database');
+    expect(services(el)).toEqual([longName]);
+    el.querySelector<HTMLButtonElement>('button[aria-label="Clear connection search"]')!.click();
+    await settle(fixture);
+    expect(input.value).toBe('');
+    expect(document.activeElement).toBe(input);
+    expect(services(el)).toHaveLength(6);
+    await showAll(fixture, el);
+    expect(services(el)).toContain(longName);
+    expect(services(el)).toHaveLength(9);
+  });
+
+  it('preserves a search while its scope changes and offers a usable empty state', async () => {
+    const { fixture, el } = await render();
+    await searchFor(fixture, el, 'prod-replica');
+    expect(text(el)).toContain('No matching connections');
+    expect(byText(el.querySelector('#ov-services')!, 'a', 'Import with AI')).toBeNull();
+    await selectEndpoint(fixture, el, 'incident-prod');
+    expect(services(el)).toEqual(['prod-replica']);
+    await searchFor(fixture, el, 'does-not-exist');
+    findButton(el.querySelector('#ov-services')!, 'Clear search').click();
+    await settle(fixture);
+    expect(services(el)).toEqual(['prod-logs', 'prod-replica', 'prod-vm']);
+  });
+
+  it('offers the one thing that fills an empty selected endpoint and keeps the repository import in context', async () => {
+    savedConnections = savedConnections.map((connection) => ({ ...connection,
+      usedBy: connection.usedBy.filter((slug) => slug !== 'incident-prod') }));
+    TestBed.inject(Router).resetConfig([{ path: 'connection-import', children: [] }, { path: 'connections/new', children: [] }]);
+    const { fixture, el } = await render();
+    expect(el.querySelector('.gw-setup-map__network-empty')).toBeNull();
+    await selectEndpoint(fixture, el, 'incident-prod');
+    const list = el.querySelector('#ov-services')!;
+    const empty = list.querySelector('.gw-setup-map__network-empty')!;
+    expect(text(empty.querySelector('.gw-empty__title'))).toBe('No services on this endpoint');
+    expect(text(empty.querySelector('.gw-empty__text'))).toBe('Add a database, a log source, a cloud account or an MCP server. You decide what AI may do with it.');
+    expect([...empty.querySelectorAll('.gw-empty__actions > *')].map(text)).toEqual(['Add service']);
+    // An installed MCP server that no endpoint uses yet follows the empty state, ready to connect.
+    expect(text(list.querySelector('li:last-child'))).toContain('Not connected to incident-prod');
+    expect(list.querySelector('li:last-child button[aria-label="Connect github-mcp to endpoint incident-prod"]')).not.toBeNull();
+    // The repository import stays in the page's actions, for the endpoint the map shows.
+    const importLink = el.querySelector<HTMLAnchorElement>('#overview-import-menu a[href^="/connection-import"]')!;
+    expect(href(importLink)).toBe('/connection-import?endpoint=incident-prod');
+    const before = [...calls];
+    findButton(empty, 'Add service').click();
+    await settle(fixture);
+    expect(TestBed.inject(Router).url).toBe('/connections/new?endpoint=incident-prod');
+    expect(calls).toEqual(before);
+  });
+
+  it('shows only enabled unreachable connections from the endpoint badge and resets both filters', async () => {
+    savedConnections.push({ ...row('disabled-service', 'dev', ['dev']), enabled: false, health: { state: 'unreachable', latencyMs: null, message: null, checkedAt: new Date(NOW).toISOString() } });
+    const { fixture, el } = await render();
+    await searchFor(fixture, el, 'redis');
+    const problems = el.querySelector<HTMLButtonElement>('button[aria-label="Show 1 unreachable connections on dev"]')!;
+    expect(problems).not.toBeNull();
+    expect(text(document.getElementById(problems.getAttribute('aria-describedby')!))).toContain('1 enabled connection is unreachable');
+    problems.click();
+    await settle(fixture);
+    expect(services(el)).toEqual(['billing-api']);
+    expect(problems.getAttribute('aria-pressed')).toBe('true');
+    expect(service(el, 'billing-api')?.classList).toContain('gw-card--invalid');
+    expect((el.querySelector('#ov-service-search') as HTMLInputElement).value).toBe('');
+    expect(service(el, 'cache-redis')).toBeNull();
+    expect(service(el, 'disabled-service')).toBeNull();
+    findButton(el.querySelector('.gw-alert--danger')!, 'Show all').click();
+    await settle(fixture);
+    expect(services(el)).toContain('cache-redis');
+    expect(services(el)).toContain('disabled-service');
+    expect(service(el, 'cache-redis')?.classList.contains('gw-card--invalid')).toBe(false);
+    expect(service(el, 'disabled-service')?.classList.contains('gw-card--invalid')).toBe(false);
+  });
+
+  it('distinguishes actual connected MCP services from installed services and opens an exact access review', async () => {
+    savedConnections.push(healthyMcp('issue-tracker-mcp', ['dev']));
+    savedConnections.push(healthyMcp('docs-mcp', ['stage-readonly']));
+    const { fixture, el } = await render();
+    await showAll(fixture, el);
+    expect(text(service(el, 'issue-tracker-mcp')?.querySelector('.gw-status__label'))).toBe('Connected');
+    const list = el.querySelector('#ov-services')!;
+    const installed = () => list.querySelector('button[aria-label^="Connect github-mcp"]')?.closest('li') ?? null;
+    expect(service(el, 'github-mcp')).toBeNull();
+    expect(text(installed())).toContain('github-mcp');
+    expect(text(installed())).toContain('Not connected to dev');
+    expect(text(list)).not.toContain('docs-mcp');
+    expect(list.querySelector('a[target="_blank"]')).toBeNull();
+    await searchFor(fixture, el, 'docs-mcp');
+    expect(text(list)).not.toContain('docs-mcp');
+    expect(text(list)).toContain('No matching connections');
+    await searchFor(fixture, el, 'github');
+    expect(text(installed())).toContain('github-mcp');
+    expect(text(list)).not.toContain('No matching connections');
+    await searchFor(fixture, el, '');
+    await selectEndpoint(fixture, el, 'stage-readonly');
+    expect(text(service(el, 'docs-mcp')?.querySelector('.gw-status__label'))).toBe('Connected');
+    expect(text(list)).not.toContain('issue-tracker-mcp');
+    expect(text(installed())).toContain('Not connected to stage-readonly');
+    await selectEndpoint(fixture, el, 'dev');
+    await showAll(fixture, el);
+    expect(text(list)).not.toContain('docs-mcp');
+    installed()!.querySelector<HTMLButtonElement>('button[aria-label="Connect github-mcp to endpoint dev"]')!.click();
+    await settle(fixture);
+    expect(text(openReview(el))).toContain('Connect github-mcp to dev');
+    expect(text(openReview(el))).toContain('List issues');
+    expect(calls).toContain('preview dev github-mcp');
+    expect(calls.some((call) => call.startsWith('add '))).toBe(false);
+  });
+
+  it('opens Add connection for the chosen endpoint from the services list’s Add service, without a dialog', async () => {
+    TestBed.inject(Router).resetConfig([{ path: 'connections/new', children: [] }]);
+    const { fixture, el } = await render();
+    await selectEndpoint(fixture, el, 'stage-readonly');
+    findButton(el.querySelector('[aria-labelledby="ov-services-title"]')!, 'Add service').click();
+    await settle(fixture);
+    // Every kind of service is chosen there: connector types and MCP servers, by hand, from the catalog or a paste.
+    expect(el.querySelector('dialog[open]')).toBeNull();
+    expect(TestBed.inject(Router).url).toBe('/connections/new?endpoint=stage-readonly');
+    expect(calls.some((call) => call.startsWith('add '))).toBe(false);
+  });
+
+  it('opens Add connection for the selected endpoint from the header’s Add service', async () => {
+    TestBed.inject(Router).resetConfig([{ path: 'connections/new', children: [] }]);
+    const { fixture, el } = await render();
+    findButton(el.querySelector('.gw-page-header__actions')!, 'Add service').click();
+    await settle(fixture);
+    expect(el.querySelector('dialog[open]')).toBeNull();
+    expect(TestBed.inject(Router).url).toBe('/connections/new?endpoint=dev');
+  });
+
+  it('waits for the global switch write, restores filtered rows and carries the saved setting across endpoints', async () => {
+    const write = deferred<ConnectionRow>();
+    connectionWrite = () => write.promise;
+    const { fixture, el } = await render();
+    el.querySelector<HTMLButtonElement>('button[aria-label="Show 1 unreachable connections on dev"]')!.click();
+    await settle(fixture);
+    const control = switchOf(service(el, 'billing-api')!);
+    expect(control.checked).toBe(true);
+    expect(control.getAttribute('aria-label')).toContain('across all endpoints');
+    control.click();
+    fixture.detectChanges();
+    expect(control.checked).toBe(true);
+    expect(control.disabled).toBe(true);
+    expect(calls.filter((call) => call.startsWith('connection '))).toEqual(['connection billing-api false']);
+    savedConnections = savedConnections.map((connection) => connection.name === 'billing-api' ? { ...connection, enabled: false } : connection);
+    write.resolve(savedConnections.find((connection) => connection.name === 'billing-api')!);
+    await settle(fixture);
+    expect(switchOf(service(el, 'billing-api')!).checked).toBe(false);
+    expect(text(service(el, 'billing-api'))).toContain('Connection off');
+    expect(services(el)).toContain('dev-db');
+    expect(el.querySelector('button[aria-label="Show 1 unreachable connections on dev"]')).toBeNull();
+    await selectEndpoint(fixture, el, 'stage-readonly');
+    expect(switchOf(service(el, 'billing-api')!).checked).toBe(false);
+    expect(text(service(el, 'billing-api'))).toContain('Connection off');
+  });
+
+  it('keeps the saved switch value and explains a failed access change', async () => {
+    connectionWrite = async () => { throw new ApiError('conflict', 409, { detail: 'This connection changed. Refresh and try again.' }); };
+    const { fixture, el } = await render();
+    const control = switchOf(service(el, 'billing-api')!);
+    control.click();
+    await settle(fixture);
+    expect(control.checked).toBe(true);
+    expect(control.disabled).toBe(false);
+    expect(text(service(el, 'billing-api'))).toContain('Unreachable');
+    expect(TestBed.inject(ToastService).toasts().at(-1)).toMatchObject({ tone: 'danger', title: 'Could not disable billing-api', body: 'This connection changed. Refresh and try again.' });
+  });
+
+  it('pauses only the endpoint while retaining connection settings and access through other endpoints', async () => {
+    const { fixture, el } = await render();
+    expect(el.querySelector('#ov-notice')).toBeNull();
+    switchOf(endpointCard(el, 'dev')).click();
+    await settle(fixture);
+    // A paused endpoint is what the bands can't say: the notice above the map does, and no band marks a next step.
+    expect(text(el.querySelector('#ov-notice .gw-alert__title'))).toBe('This endpoint is paused');
+    expect(el.querySelector('[data-map-next]')).toBeNull();
+    const billing = service(el, 'billing-api')!;
+    const control = switchOf(billing);
+    expect(text(billing)).toContain('Endpoint off');
+    expect(control.checked).toBe(true);
+    expect(control.getAttribute('aria-disabled')).not.toBe('true');
+    expect(text(billing.querySelector('.gw-setup-map__network-toggle > span'))).toBe('On');
+    expect(text(document.getElementById(control.getAttribute('aria-describedby')!))).toContain('Changing this connection does not turn the endpoint on');
+    expect(text(app(el, 'codex'))).toContain('Endpoint off');
+    expect(text(el.querySelector('#ov-detail'))).toContain('All tools are off on this endpoint');
+    expect(calls).toContain('endpoint dev false');
+    expect(calls.some((call) => call.startsWith('connection '))).toBe(false);
+    await selectEndpoint(fixture, el, 'stage-readonly');
+    expect(switchOf(service(el, 'billing-api')!).checked).toBe(true);
+    expect(text(service(el, 'billing-api'))).toContain('Unreachable');
+    await selectEndpoint(fixture, el, 'dev');
+    switchOf(endpointCard(el, 'dev')).click();
+    await settle(fixture);
+    expect(switchOf(service(el, 'billing-api')!).checked).toBe(true);
+    expect(text(service(el, 'billing-api'))).toContain('Unreachable');
+    expect(el.querySelector('#ov-notice')).toBeNull();
+  });
+
+  it('clears the problem-only view after an external pause so service switches remain visible', async () => {
+    const { fixture, el } = await render();
+    el.querySelector<HTMLButtonElement>('button[aria-label="Show 1 unreachable connections on dev"]')!.click();
+    await settle(fixture);
+    savedEndpoints = savedEndpoints.map((endpoint) => endpoint.slug === 'dev' ? { ...endpoint, status: 'disabled' } : endpoint);
+    events.emit('approval.requested', { id: 'refresh' });
+    await sleep(180);
+    await settle(fixture);
+    expect(el.querySelector('[aria-pressed="true"][aria-controls="ov-services"]')).toBeNull();
+    expect(services(el)).toContain('billing-api');
+    expect(services(el)).toContain('app-logs');
+    expect(text(service(el, 'billing-api'))).toContain('Endpoint off');
+  });
+
+  it('tests the selected unreachable connection once, reports its result and keeps the endpoint scope', async () => {
+    const { fixture, el } = await render();
+    service(el, 'billing-api')!.querySelector<HTMLButtonElement>('button')!.click();
+    await settle(fixture);
+    const test = findButton(el.querySelector('#ov-detail')!, 'Test connection again');
+    test.click();
+    fixture.detectChanges();
+    test.click();
+    expect(tests.map((request) => request.name)).toEqual(['billing-api']);
+    expect(test.getAttribute('aria-busy')).toBe('true');
+    tests[0].answer.resolve(unreachable);
+    await settle(fixture);
+    expect(test.hasAttribute('aria-busy')).toBe(false);
+    expect(text(service(el, 'billing-api'))).toContain('Unreachable');
+    expect(TestBed.inject(ToastService).toasts().at(-1)).toMatchObject({ tone: 'danger', title: 'billing-api is still unreachable', body: unreachable.error!.message });
+    expect((el.querySelector('input[name="overview-endpoint"]:checked') as HTMLInputElement).value).toBe('dev');
+  });
+
+  it('drops an obsolete problem filter when its endpoint is removed externally', async () => {
+    const { fixture, el } = await render();
+    el.querySelector<HTMLButtonElement>('button[aria-label="Show 1 unreachable connections on dev"]')!.click();
+    await settle(fixture);
+    savedEndpoints = savedEndpoints.filter((endpoint) => endpoint.slug !== 'dev');
+    events.emit('approval.requested', { id: 'refresh' });
+    await sleep(180);
+    await settle(fixture);
+    expect((el.querySelector('input[name="overview-endpoint"]:checked') as HTMLInputElement).value).toBe('stage-readonly');
+    expect(services(el)).toEqual(['aws-stage', 'billing-api', 'stage-db']);
+    expect(el.querySelector('[aria-pressed="true"][aria-controls="ov-services"]')).toBeNull();
+  });
+
+  it('shows the selected service path automatically and can replay, clear and restore it without sending a request', async () => {
+    const { fixture, el } = await render();
+    expect(text(el.querySelector('#ov-approvals'))).toContain('3 requests need your approval');
+    expect(href(byText(el.querySelector('#ov-approvals')!, 'a', 'Review requests'))).toBe('/approvals');
+    const before = [...calls];
+    service(el, 'billing-api')!.querySelector<HTMLButtonElement>('button')!.click();
+    await settle(fixture);
+    const showPath = findButton(el.querySelector('#ov-detail')!, 'Replay path');
+    expect(showPath.getAttribute('aria-controls')).toBe('ov-request-path');
+    expect(showPath.getAttribute('aria-expanded')).toBe('true');
+    const route = el.querySelector('ol[aria-label="Request route"]')!;
+    expect(route.children).toHaveLength(3);
+    expect(text(route.children[0])).toContain('Claude Desktop');
+    expect(text(route.children[1])).toContain('GateRook');
+    expect(text(route.children[1])).toContain('Endpoint dev');
+    expect(text(route.children[2])).toContain('billing-api');
+    expect(text(el.querySelector('#ov-detail'))).toContain('Example path only; no request is sent.');
+    expect(text(el.querySelector('#ov-detail'))).toContain('An unreachable service cannot complete the call.');
+    showPath.click();
+    await settle(fixture);
+    expect(el.querySelector('ol[aria-label="Request route"]')).not.toBe(route);
+    expect(calls).toEqual(before);
+    expect(tests).toEqual([]);
+    findButton(el.querySelector('#ov-detail')!, 'Clear').click();
+    await settle(fixture);
+    expect(text(el.querySelector('#ov-detail'))).not.toContain('Example path only');
+    expect(showPath.getAttribute('aria-expanded')).toBe('false');
+    expect(text(showPath)).toBe('Show path');
+    expect(document.activeElement).toBe(showPath);
+    showPath.click();
+    await settle(fixture);
+    expect(text(el.querySelector('ol[aria-label="Request route"]'))).toContain('billing-api');
+    service(el, 'cache-redis')!.querySelector<HTMLButtonElement>('button')!.click();
+    await settle(fixture);
+    expect(text(el.querySelector('ol[aria-label="Request route"]'))).toContain('cache-redis');
+    expect(text(el.querySelector('ol[aria-label="Request route"]'))).not.toContain('billing-api');
+    expect(calls).toEqual(before);
+    expect(tests).toEqual([]);
+    expect(href(byText(el, 'a', 'Activity'))).toBe('/activity');
+  });
+
+  it('keeps request paths hidden for disabled services and disconnected apps', async () => {
+    savedConnections = savedConnections.map((connection) => connection.name === 'cache-redis'
+      ? { ...connection, enabled: false } : connection);
+    const { fixture, el } = await render();
+    service(el, 'billing-api')!.querySelector<HTMLButtonElement>('button')!.click();
+    await settle(fixture);
+    expect(el.querySelector('ol[aria-label="Request route"]')).not.toBeNull();
+    service(el, 'cache-redis')!.querySelector<HTMLButtonElement>('button')!.click();
+    await settle(fixture);
+    expect(el.querySelector('ol[aria-label="Request route"]')).toBeNull();
+    expect(findButton(el.querySelector('#ov-detail')!, 'Show path').getAttribute('aria-disabled')).toBe('true');
+    expect(text(el.querySelector('#ov-trace-reason'))).toContain('Enable this connection');
+    app(el, 'cursor').querySelector<HTMLButtonElement>('button')!.click();
+    await settle(fixture);
+    expect(el.querySelector('ol[aria-label="Request route"]')).toBeNull();
+    expect(text(el.querySelector('#ov-trace-reason'))).toContain('This app is not connected');
+  });
+});
+
+describe('Overview guide', () => {
+  it('marks the band with the next thing to do, and a map in use marks none', async () => {
+    const { fixture, el } = await render();
+    expect(nextSteps(el)).toEqual([]);
+    // Services but no AI app on stage-readonly yet.
+    await selectEndpoint(fixture, el, 'stage-readonly');
+    expect(nextSteps(el)).toEqual(['apps: Next step']);
+    expect(el.querySelector('#ov-notice')).toBeNull();
+    expect([...el.querySelectorAll('.gw-setup-map__network-step-text > .gw-text-overline')].map(text))
+      .toEqual(['Step 1 · Choose what AI can use', 'Step 2 · Set the boundaries', 'Step 3 · Use it in your AI app']);
+    expect(text(el.querySelector('[data-map-hub] .gw-text-overline'))).toBe('Step 2 · Set the boundaries');
+  });
+
+  it('says in one line when the selected endpoint isn’t connected to an AI app, and puts each app’s Connect first', async () => {
+    TestBed.inject(Router).resetConfig([{ path: 'clients', children: [] }]);
+    const { fixture, el } = await render();
+    const line = () => text(el.querySelector('[aria-labelledby="ov-apps-title"] .gw-setup-map__network-step-text > p:last-child'));
+    const connects = () => [...el.querySelectorAll<HTMLAnchorElement>('[data-map-app] .gw-setup-map__network-actions > a')]
+      .filter((action) => text(action) === 'Connect');
+    // Claude Desktop and Codex use dev: nothing to ask, and Cursor's Connect stays a plain button.
+    expect(el.querySelector('#ov-connect-app')).toBeNull();
+    expect(connects().map((action) => action.classList.contains('gw-btn--primary'))).toEqual([false]);
+    await selectEndpoint(fixture, el, 'stage-readonly');
+    expect(nextSteps(el)).toEqual(['apps: Next step']);
+    expect(line()).toBe('Access through stage-readonly. Disconnected apps have no access.');
+    const note = el.querySelector('#ov-connect-app')!;
+    expect([...note.classList]).toEqual(['gw-alert', 'gw-alert--brand', 'gw-alert--compact']);
+    expect(note.parentElement!.id).toBe('ov-apps');
+    // No app is set up for the endpoint, so no access line runs to the apps: the note leads them.
+    expect(note.parentElement!.firstElementChild).toBe(note);
+    expect(text(note.querySelector('.gw-alert__title'))).toBe('Connect an AI app to use stage-readonly');
+    expect(text(note.querySelector('.gw-alert__body'))).toBe('3 services wait for an app: connect one below and review the access it gets.');
+    expect(note.querySelector('a, button')).toBeNull();
+    // Each app's Connect is the way on, so each is primary while no app is connected.
+    expect(connects().map((action) => [text(action.closest('[data-map-app]')!.querySelector('strong')), action.classList.contains('gw-btn--primary')]))
+      .toEqual([['Claude Desktop', true], ['Codex', true], ['Cursor', true]]);
+    const codex = connects()[1];
+    expect(href(codex)).toBe('/clients?endpoint=stage-readonly&connect=codex#cl-cx-t');
+    const before = [...calls];
+    codex.click();
+    await settle(fixture);
+    expect(TestBed.inject(Router).url).toBe('/clients?endpoint=stage-readonly&connect=codex#cl-cx-t');
+    expect(calls).toEqual(before);
+  });
+
+  it('keeps asking while an app’s setup on the endpoint is only prepared, and names what is left', async () => {
+    clientsAnswer = async () => ({
+      ...clientsInUse(),
+      clients: [
+        card('claude-desktop', 'Claude Desktop', 'detected', [link('claude-desktop', 'dev', 'dev', { status: 'pending', statusText: 'Waiting for Claude Desktop' })]),
+        card('codex', 'Codex', 'detected'),
+      ],
+    });
+    const { el } = await render();
+    expect(nextSteps(el)).toEqual(['apps: Next step']);
+    expect(text(app(el, 'claude-desktop'))).toContain('Awaiting connection');
+    const note = el.querySelector('#ov-connect-app')!;
+    expect(text(note.querySelector('.gw-alert__body')))
+      .toBe('Claude Desktop isn’t connected yet: finish its setup in AI apps, or connect another app.');
+    // After the apps, so the dashed line to the app being set up doesn't run under it.
+    expect(note.parentElement!.lastElementChild).toBe(note);
+    expect(appAction(el, 'codex')!.classList).toContain('gw-btn--primary');
+  });
+
+  it('still asks for an AI app on an endpoint that shares no service, after the service, and nothing while it is paused', async () => {
+    savedConnections = savedConnections.map((connection) => ({ ...connection,
+      usedBy: connection.usedBy.filter((slug) => slug !== 'stage-readonly') }));
+    const { fixture, el } = await render();
+    await selectEndpoint(fixture, el, 'stage-readonly');
+    // The services come first, Start here is theirs; the note still says that the endpoint needs an app.
+    expect(nextSteps(el)).toEqual(['services: Start here']);
+    const note = el.querySelector('#ov-connect-app')!;
+    expect(note.parentElement!.firstElementChild).toBe(note);
+    expect(text(note.querySelector('.gw-alert__title'))).toBe('Connect an AI app to use stage-readonly');
+    expect(text(note.querySelector('.gw-alert__body'))).toBe('Connect an app below, and add a service so it has something to use.');
+    expect(appAction(el, 'codex')!.classList).toContain('gw-btn--primary');
+    await selectEndpoint(fixture, el, 'dev');
+    switchOf(endpointCard(el, 'dev')).click();
+    await settle(fixture);
+    expect(el.querySelector('#ov-connect-app')).toBeNull();
+    expect(text(el.querySelector('#ov-apps-scope'))).toBe('Access through dev');
+  });
+
+  it('lists the AI apps connected to the selected endpoint under Connected, then the rest under Not connected', async () => {
+    const groups = (root: ParentNode) => [...root.querySelectorAll<HTMLElement>('#ov-apps > .gw-stack')].map((group) =>
+      `${text(group.querySelector('h4'))}: ${[...group.querySelectorAll<HTMLElement>('[data-map-app]')].map((li) => li.dataset['mapApp']).join(' ')}`);
+    // VS Code, last in the apps' order, is the one connected to dev; Cursor's setup there is only prepared.
+    clientsAnswer = async () => ({
+      ...clientsInUse(),
+      clients: [
+        card('claude-desktop', 'Claude Desktop', 'detected'),
+        card('codex', 'Codex', 'detected'),
+        card('cursor', 'Cursor', 'detected', [link('cursor', 'dev', 'dev', { status: 'needs-restart' })]),
+        card('vscode', 'VS Code', 'connected', [link('vscode', 'dev', 'dev')]),
+      ],
+    });
+    const { fixture, el } = await render();
+    expect(groups(el)).toEqual(['Connected: vscode', 'Not connected: cursor claude-desktop codex']);
+    expect([...el.querySelectorAll('#ov-apps ul')].map((list) => text(el.querySelector(`#${list.getAttribute('aria-labelledby')}`))))
+      .toEqual(['Connected', 'Not connected']);
+    // A setup that is only prepared connects nothing: it leads the rest, so its dashed line stays short.
+    expect(text(app(el, 'cursor'))).toContain('Needs restart');
+    await selectEndpoint(fixture, el, 'incident-prod');
+    expect(groups(el)).toEqual(['Not connected: claude-desktop codex cursor vscode']);
+    await selectEndpoint(fixture, el, 'dev');
+    switchOf(endpointCard(el, 'dev')).click();
+    await settle(fixture);
+    expect(groups(el)).toEqual(['Not connected: cursor vscode claude-desktop codex']);
+  });
+
+  it('marks nothing while part of the map is unknown, and the notice offers to load it again', async () => {
+    connectionsAnswer = () => Promise.reject(new Error('No connection data'));
+    const { fixture, el } = await render();
+    expect(nextSteps(el)).toEqual([]);
+    const notice = el.querySelector('#ov-notice')!;
+    expect(text(notice.querySelector('.gw-alert__title'))).toBe('Part of the map didn’t load');
+    expect(text(notice.querySelector('.gw-alert__body'))).toContain('Connections couldn’t be loaded.');
+    expect(el.querySelector('#ov-connect-existing')).toBeNull();
+    connectionsAnswer = () => Promise.resolve(savedConnections);
+    findButton(notice, 'Try again').click();
+    await settle(fixture);
+    expect(el.querySelector('#ov-notice')).toBeNull();
+    expect(service(el, 'billing-api')).not.toBeNull();
+  });
+
+  it('counts the saved services the selected endpoint doesn’t use yet for Connect existing', async () => {
+    TestBed.inject(Router).resetConfig([{ path: 'connections', children: [] }]);
+    const { fixture, el } = await render();
+    const link = () => el.querySelector<HTMLAnchorElement>('#ov-connect-existing')!;
+    expect(href(link())).toBe('/connections?notConnectedTo=dev');
+    expect(text(link().querySelector('.gw-counter'))).toBe('4');
+    expect(link().getAttribute('aria-label')).toBe('Connect existing services to dev, 4 not connected yet');
+    await selectEndpoint(fixture, el, 'stage-readonly');
+    expect(href(link())).toBe('/connections?notConnectedTo=stage-readonly');
+    // The installed MCP server that no endpoint uses has its own card and Connect in the list: it isn't counted.
+    expect(text(link().querySelector('.gw-counter'))).toBe('9');
+    const before = [...calls];
+    link().click();
+    await settle(fixture);
+    expect(TestBed.inject(Router).url).toBe('/connections?notConnectedTo=stage-readonly');
+    expect(calls).toEqual(before);
+  });
+
+  it('shows the selected endpoint’s address in the hub with Copy and its tools and rules', async () => {
+    const { fixture, el } = await render();
+    const address = () => el.querySelector('#ov-address')!;
+    expect(text(address().querySelector('#ov-address-label'))).toBe('Address for your AI apps');
+    expect(address().querySelector('.gw-copy-field')?.getAttribute('aria-labelledby')).toBe('ov-address-label');
+    expect(text(address().querySelector('code'))).toBe('http://127.0.0.1:7465/mcp/dev');
+    expect(text(address().querySelector('.gw-copy-field__copy'))).toBe('Copy endpoint URL');
+    expect(href(byText(address(), 'a', 'Tools and rules'))).toBe('/endpoints/dev');
+    await selectEndpoint(fixture, el, 'incident-prod');
+    expect(text(address().querySelector('code'))).toBe('http://127.0.0.1:7465/mcp/incident-prod');
+    expect(href(byText(address(), 'a', 'Tools and rules'))).toBe('/endpoints/incident-prod');
+  });
+
+  it('names the inspected node with its mark and links to its settings and its own calls', async () => {
+    savedConnections.push(healthyMcp('docs-mcp', ['dev']));
+    const { fixture, el } = await render();
+    await showAll(fixture, el);
+    const detail = el.querySelector('#ov-detail')!;
+    const mark = () => detail.querySelector('#ov-detail-mark')!;
+    const links = () => [text(detail.querySelector('#ov-manage')), href(detail.querySelector('#ov-manage')), href(detail.querySelector('#ov-activity'))];
+    expect(mark().getAttribute('aria-hidden')).toBe('true');
+    expect(mark().querySelector('.gw-icon-tile--lg.gw-icon-tile--brand svg')).not.toBeNull();
+    expect(links()).toEqual(['Manage access', '/endpoints/dev', '/activity?q=endpoint:dev']);
+    service(el, 'dev-db')!.querySelector<HTMLButtonElement>('button')!.click();
+    await settle(fixture);
+    expect(mark().querySelector('.gw-icon-tile--lg.gw-icon-tile--mark img')?.getAttribute('src')).toBe('assets/integrations/postgresql.svg');
+    expect(links()).toEqual(['Edit connection', '/connections/dev-db', '/activity?q=connection:dev-db']);
+    service(el, 'docs-mcp')!.querySelector<HTMLButtonElement>('button')!.click();
+    await settle(fixture);
+    expect(mark().querySelector('.gw-icon-tile--lg.gw-icon-tile--neutral svg')).not.toBeNull();
+    expect(links()).toEqual(['Manage server', '/connectors#mcp-servers', '/activity?q=connection:docs-mcp']);
+    app(el, 'codex').querySelector<HTMLButtonElement>('button')!.click();
+    await settle(fixture);
+    expect(text(mark().querySelector('.gw-client-mark--codex'))).toBe('Cx');
+    expect(links()).toEqual(['Manage app', '/clients#cl-cx-t', '/activity?q=client:codex']);
+  });
+
+  it('shows a service with its mark on a large tile, its environment and its type with a tool count', async () => {
+    const { fixture, el } = await render();
+    await showAll(fixture, el);
+    const card = service(el, 'dev-db')!;
+    expect(text(card.querySelector('.gw-setup-map__network-name strong'))).toBe('dev-db');
+    expect(text(card.querySelector('.gw-setup-map__network-name .gw-env--dev'))).toBe('dev');
+    expect(card.querySelector('.gw-icon-tile--lg.gw-icon-tile--mark img')).not.toBeNull();
+    expect(el.querySelector('.gw-setup-map__network-mark')).toBeNull();
+    expect(text(card.querySelector('.gw-setup-map__network-label > .gw-text-caption'))).toBe('PostgreSQL · 4 tools');
+    expect(text(service(el, 'dev-vm')!.querySelector('.gw-setup-map__network-label > .gw-text-caption'))).toBe('PostgreSQL · 2 tools');
+    // A connection the endpoint's tools don't list has no known count: it isn't claimed to be zero.
+    await selectEndpoint(fixture, el, 'incident-prod');
+    expect(text(service(el, 'prod-logs')!.querySelector('.gw-setup-map__network-label > .gw-text-caption'))).toBe('PostgreSQL');
+  });
+
+  it('keeps the scope line beside the search: the count, what a switch reaches and Show all', async () => {
+    const { fixture, el } = await render();
+    const scope = el.querySelector('.gw-setup-map__network-scope')!;
+    expect(scope.querySelector('search #ov-service-search')).not.toBeNull();
+    expect(text(scope.querySelector('p'))).toBe('8 services on dev · A connection\'s switch applies to all endpoints.');
+    const fold = scope.querySelector<HTMLButtonElement>('#ov-show-services')!;
+    expect(fold.hidden).toBe(false);
+    expect(fold.getAttribute('aria-expanded')).toBe('false');
+    await showAll(fixture, el);
+    expect(text(fold)).toBe('Show fewer');
+    await selectEndpoint(fixture, el, 'incident-prod');
+    // Three services fit without folding; the control keeps its place, hidden.
+    expect(fold.hidden).toBe(true);
+  });
+});
+
+describe('Overview remembered endpoint', () => {
+  it('opens the endpoint chosen last, including one chosen from its problem badge', async () => {
+    let { fixture, el } = await render();
+    expect(selectedEndpoint(el)).toBe('dev');
+    expect(localStorage.getItem(ENDPOINT_STORAGE_KEY)).toBeNull();
+    await selectEndpoint(fixture, el, 'incident-prod');
+    expect(localStorage.getItem(ENDPOINT_STORAGE_KEY)).toBe('incident-prod');
+
+    ({ fixture, el } = await reopen(fixture));
+    expect(selectedEndpoint(el)).toBe('incident-prod');
+    expect(text(el.querySelector('#ov-services-scope'))).toMatch(/ services on incident-prod$/);
+    expect(text(el.querySelector('#ov-detail-title'))).toBe('Access through incident-prod');
+
+    el.querySelector<HTMLButtonElement>('button[aria-label="Show 1 unreachable connections on dev"]')!.click();
+    await settle(fixture);
+    expect(localStorage.getItem(ENDPOINT_STORAGE_KEY)).toBe('dev');
+    ({ el } = await reopen(fixture));
+    expect(selectedEndpoint(el)).toBe('dev');
+    expect(el.querySelector('[aria-pressed="true"][aria-controls="ov-services"]')).toBeNull();
+  });
+
+  it('lets an endpoint link take precedence without replacing the remembered endpoint', async () => {
+    localStorage.setItem(ENDPOINT_STORAGE_KEY, 'incident-prod');
+    await TestBed.inject(Router).navigateByUrl('/?endpoint=stage-readonly');
+    const { el } = await render();
+    expect(selectedEndpoint(el)).toBe('stage-readonly');
+    expect(localStorage.getItem(ENDPOINT_STORAGE_KEY)).toBe('incident-prod');
+  });
+
+  it('falls back to the first endpoint while the remembered one is missing and keeps it for later', async () => {
+    localStorage.setItem(ENDPOINT_STORAGE_KEY, 'incident-prod');
+    const removed = savedEndpoints;
+    savedEndpoints = removed.filter((endpoint) => endpoint.slug !== 'incident-prod');
+    let { fixture, el } = await render();
+    expect(selectedEndpoint(el)).toBe('dev');
+    expect(text(el.querySelector('#ov-detail-title'))).toBe('Access through dev');
+    expect(localStorage.getItem(ENDPOINT_STORAGE_KEY)).toBe('incident-prod');
+
+    savedEndpoints = removed;
+    ({ fixture, el } = await reopen(fixture));
+    expect(selectedEndpoint(el)).toBe('incident-prod');
+
+    savedEndpoints = removed.filter((endpoint) => endpoint.slug !== 'incident-prod');
+    events.emit('approval.requested', { id: 'refresh' });
+    await sleep(180);
+    await settle(fixture);
+    expect(selectedEndpoint(el)).toBe('dev');
+    expect(localStorage.getItem(ENDPOINT_STORAGE_KEY)).toBe('incident-prod');
+  });
+
+  it('still opens and switches endpoints when storage is blocked', async () => {
+    const getItem = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new DOMException('Blocked', 'SecurityError'); });
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('Blocked', 'SecurityError'); });
+    try {
+      const { fixture, el } = await render();
+      expect(selectedEndpoint(el)).toBe('dev');
+      await selectEndpoint(fixture, el, 'stage-readonly');
+      expect(selectedEndpoint(el)).toBe('stage-readonly');
+      expect(setItem).toHaveBeenCalledWith(ENDPOINT_STORAGE_KEY, 'stage-readonly');
+    } finally {
+      getItem.mockRestore();
+      setItem.mockRestore();
+    }
+  });
+});
+
+describe('Overview availability', () => {
+  it('waits briefly before showing loading placeholders and replaces them with the real map', async () => {
     const answer = deferred<Overview>();
-    setupPage(() => answer.promise);
+    overviewAnswers = [() => answer.promise];
     const { fixture, el } = await render();
     expect(el.querySelector('.gw-skeleton')).toBeNull();
     await sleep(SKELETON_DELAY_MS + 20);
     fixture.detectChanges();
-    expect(el.querySelectorAll('.gw-skeleton').length).toBeGreaterThan(0);
-    expect(text(el.querySelector('[role=status]'))).toBe('Loading the overview');
+    expect(el.querySelector('[aria-label="Loading connection map"]')).not.toBeNull();
+    expect(el.querySelector('.gw-skeleton')).not.toBeNull();
     answer.resolve(overview());
     await settle(fixture);
     expect(el.querySelector('.gw-skeleton')).toBeNull();
+    expect(service(el, 'billing-api')).not.toBeNull();
   });
 
-  describe('in use', () => {
-    it('puts what waits for approval first, then the connections, the AI apps and one line about Activity', async () => {
-      setupPage();
-      const { el } = await render();
-      expect(text(el.querySelector('.gw-page-header__description'))).toBe('What waits for your approval and what is connected.');
-      // The page's one action is a plain button: nothing on this screen is a primary.
-      expect(byText(el, '.gw-page-header__actions a', 'Add connection')!.classList.contains('gw-btn--primary')).toBe(false);
-      expect(el.querySelector('.gw-btn--primary')).toBeNull();
-
-      const wait = el.querySelector('#ov-wait')!;
-      expect(text(wait.querySelector('h2'))).toBe('Waiting for your approval , 3 requests');
-      expect(wait.querySelector('ul')!.getAttribute('aria-label')).toBe('Waiting for approval, 3 requests');
-      expect(Array.from(wait.querySelectorAll('.gw-approval-request__title')).map(text)).toEqual([
-        'k8s_rollout_restart on dev-cluster environment dev from Claude Desktop',
-        'sql_execute on dev-db environment dev from Codex',
-        'http_request on billing-api environment stage from Codex',
-      ]);
-      expect(href(byText(wait, 'a', 'Review'))).toBe('/approvals/ap_k8s000000001');
-
-      const sections = Array.from(el.querySelectorAll('h2')).map(text);
-      expect(sections).toEqual(['Waiting for your approval , 3 requests', 'Your connections', 'AI apps']);
-      expect(text(el.querySelector(':scope > p.gw-text-small:last-child'))).toBe('1,287 calls from your AI apps in the last 24 hours, 17 denied by policy. Each one is in Activity.');
-      expect(href(byText(el, 'a', 'Activity'))).toBe('/activity');
-    });
-
-    it('keeps health tiles and retry available when endpoint grouping cannot load', async () => {
-      setupPage();
-      endpointsAnswer = () => Promise.reject(new Error('Unavailable'));
-      const { fixture, el } = await render();
-      const section = el.querySelector('section[aria-labelledby="ov-conn-title"]')!;
-      expect(text(section.querySelector('.gw-section__description'))).toBe(
-        "12 connections: 10 healthy, 1 slow, 1 unreachable. The tag shows each one's environment: dev, stage or prod.",
-      );
-      const first = section.querySelector('ul[aria-label="Connections that need attention first"]')!;
-      expect(Array.from(first.querySelectorAll('.gw-status-tile__title')).map(text)).toEqual([
-        'billing-api environment stage',
-        'cache-redis environment dev',
-        'app-logs environment dev',
-        'dev-cluster environment dev',
-        'dev-db environment dev',
-        'dev-vm environment dev',
-      ]);
-
-      const billing = tile(first, 'billing-api')!;
-      expect(billing.classList).toContain('gw-card--interactive');
-      expect(href(billing.querySelector('.gw-card__link'))).toBe('/connections/billing-api');
-      expect(text(billing.querySelector('.gw-status'))).toBe('Unreachable');
-      expect(text(billing.querySelector('.gw-status-tile__main p'))).toBe('HTTP API · billing.stage.acme.dev');
-      expect(text(billing.querySelector('button'))).toBe('Test again billing-api');
-      expect(text(tile(first, 'cache-redis')!.querySelector('.gw-status'))).toBe('Slow · 1.8 s');
-      expect(tile(first, 'cache-redis')!.querySelector('button')).toBeNull();
-
-      // The disclosure sits before the folded list, which opens and closes with it.
-      const toggle = byText<HTMLButtonElement>(section, 'button', '6 more connections, all healthy')!;
-      const more = section.querySelector<HTMLElement>('#ov-conn-more')!;
-      expect(toggle.getAttribute('aria-controls')).toBe('ov-conn-more');
-      expect(toggle.getAttribute('aria-expanded')).toBe('false');
-      expect(more.hidden).toBe(true);
-      expect(more.getAttribute('aria-label')).toBe('More connections, all healthy');
-      toggle.click();
-      fixture.detectChanges();
-      expect(more.hidden).toBe(false);
-      expect(more.querySelectorAll('.gw-status-tile')).toHaveLength(6);
-    });
-
-    it('groups all connections by endpoint, repeats shared connections and names each endpoint\'s AI apps', async () => {
-      setupPage();
-      const { el } = await render();
-      const section = el.querySelector('section[aria-labelledby="ov-conn-title"]')!;
-      const groups = Array.from(section.querySelectorAll('section.gw-card'));
-      expect(groups.map((g) => text(g.querySelector('h3')))).toEqual(['Endpoint dev', 'Endpoint stage-readonly', 'Endpoint incident-prod', 'Not on an endpoint']);
-      expect(href(byText(section, 'a', 'All endpoints'))).toBe('/endpoints');
-      expect(href(groups[0].querySelector('h3 a'))).toBe('/endpoints/dev');
-      expect(groups.map((g) => g.querySelectorAll('.gw-status-tile').length)).toEqual([8, 3, 3, 1]);
-      expect(section.querySelectorAll('gw-access-switch[kind=endpoint] input[role=switch]')).toHaveLength(3);
-      expect(section.querySelectorAll('gw-access-switch[kind=connection] input[role=switch]')).toHaveLength(15);
-      expect(section.querySelector('#ov-conn-more')).toBeNull();
-      expect(section.querySelectorAll('.gw-status-tile h3')).toHaveLength(0);
-      expect(section.querySelectorAll('.gw-status-tile h4')).toHaveLength(15);
-      expect(text(groups[0].querySelector('.gw-tag-list'))).toContain('Claude Desktop · Connected');
-      expect(text(groups[0].querySelector('.gw-tag-list'))).toContain('Codex · Connected');
-      expect(text(groups[2].querySelector('.gw-tag-list'))).toBe('Claude Desktop · Connected');
-      expect(text(groups[1])).toContain('No AI apps linked.');
-      expect(href(byText(groups[1], 'a', 'Connect an AI app'))).toBe('/clients?endpoint=stage-readonly');
-      expect(text(groups[3])).toContain('github-mcp');
-      // The same unhealthy connection stays visible first in both endpoint groups.
-      for (const group of groups.slice(0, 2)) {
-        expect(text(group.querySelector('.gw-status-tile__title'))).toBe('billing-api environment stage');
-        expect(href(tile(group, 'billing-api')!.querySelector('.gw-card__link'))).toBe('/connections/billing-api');
-      }
-    });
-
-    it.each([false, true])('keeps each Store endpoint selected in client setup when AI app lookup fails: %s', async (lookupFails) => {
-      setupPage(undefined, () => lookupFails ? Promise.reject(new Error('Unavailable')) : Promise.resolve(clientsFound()));
-      Object.assign(TestBed.inject(DesktopBridge), { windowsStore: true });
-      endpointsAnswer = () => Promise.resolve([endpoint('default'), endpoint('reporting')]);
-      connectionsAnswer = () => Promise.resolve([{ ...ROWS[0], usedBy: ['default', 'reporting'] }]);
-      const { el } = await render();
-      const groups = el.querySelectorAll('section[aria-labelledby="ov-conn-title"] section.gw-card');
-      expect(groups).toHaveLength(2);
-      for (const [index, slug] of ['default', 'reporting'].entries()) {
-        expect(href(byText(groups[index], 'a', lookupFails ? 'Open AI apps' : 'Connect an AI app'))).toBe(`/clients?endpoint=${slug}`);
-      }
-    });
-
-    it('keeps empty and disabled endpoints visible with a useful next step', async () => {
-      setupPage();
-      endpointsAnswer = () => Promise.resolve([endpoint('empty', { status: 'disabled' }), endpoint('review', { blockedReason: 'Changed outside GateRook' })]);
-      connectionsAnswer = () => Promise.resolve([]);
-      const { el } = await render();
-      const groups = el.querySelectorAll('section[aria-labelledby="ov-conn-title"] section.gw-card');
-      expect(text(groups[0])).toContain('0 connections');
-      expect(text(groups[0])).toContain('Disabled');
-      expect(text(groups[0])).toContain('No connections on this endpoint.');
-      expect(href(byText(groups[0], 'a', 'Add connections'))).toBe('/endpoints/empty');
-      expect(text(groups[1])).toContain('Needs review');
-    });
-
-    it('shows every connection off only inside the disabled endpoint, including shared connections', async () => {
-      setupPage();
-      endpointsAnswer = () => Promise.resolve(kitEndpoints().map((e) => e.slug === 'dev' ? { ...e, status: 'disabled' } : e));
-      const { fixture, el } = await render();
-      const group = el.querySelector('section[aria-labelledby="ov-group-0"]')!;
-      expect(text(group)).toContain('All tools are off on this endpoint.');
-      expect(text(group.querySelector('.gw-tag-list'))).toContain('Claude Desktop · Endpoint off');
-      const tiles = Array.from(group.querySelectorAll('.gw-status-tile'));
-      expect(tiles).toHaveLength(8);
-      for (const tile of tiles) {
-        expect(tile.classList.contains('gw-card--muted')).toBe(true);
-        expect(text(tile.querySelector('.gw-status__label'))).toBe('Endpoint off');
-        const toggle = tile.querySelector<HTMLInputElement>('input[role="switch"]')!;
-        expect(toggle.checked).toBe(false);
-        expect(toggle.getAttribute('aria-disabled')).toBe('true');
-      }
-      const active = el.querySelector('section[aria-labelledby="ov-group-1"]')!;
-      expect(active.querySelector<HTMLInputElement>('input[aria-label="Access to connection billing-api across all endpoints"]')!.checked).toBe(true);
-      TestBed.inject(EndpointsApi).enable = async () => {
-        endpointsAnswer = () => Promise.resolve(kitEndpoints());
-        return kitEndpoints()[0];
-      };
-      group.querySelector<HTMLInputElement>('gw-access-switch[kind="endpoint"] input')!.click();
-      await settle(fixture);
-      expect(text(group)).not.toContain('All tools are off on this endpoint.');
-      expect(group.querySelector<HTMLInputElement>('input[aria-label="Access to connection billing-api across all endpoints"]')!.checked).toBe(true);
-    });
-
-    it('distinguishes unavailable AI app data from an endpoint with no connected apps', async () => {
-      setupPage(undefined, () => Promise.reject(new Error('Unavailable')));
-      const { el } = await render();
-      const section = el.querySelector('section[aria-labelledby="ov-conn-title"]')!;
-      expect(text(section)).toContain("AI app connections couldn't be loaded.");
-      expect(href(byText(section, 'a', 'Open AI apps'))).toBe('/clients?endpoint=dev');
-      expect(text(section)).not.toContain('No AI apps linked.');
-      expect(section.querySelectorAll('.gw-status-tile')).toHaveLength(15);
-    });
-
-    it('does not label connections as unassigned when their endpoint wiring cannot load', async () => {
-      setupPage();
-      connectionsAnswer = () => Promise.reject(new Error('Unavailable'));
-      const { fixture, el } = await render();
-      const section = el.querySelector('section[aria-labelledby="ov-conn-title"]')!;
-      expect(text(section)).toContain("Endpoint groups couldn't be loaded.");
-      expect(text(section)).not.toContain('Not on an endpoint');
-      connectionsAnswer = () => Promise.resolve(ROWS);
-      byText<HTMLButtonElement>(section, 'button', 'Try again')!.click();
-      await settle(fixture);
-      expect(text(section)).not.toContain("Endpoint groups couldn't be loaded.");
-      expect(section.querySelector('h3 a')).not.toBeNull();
-    });
-
-    it('synchronizes Test again and health updates across every copy of a shared connection', async () => {
-      setupPage();
-      const { fixture, el } = await render();
-      const shared = () => Array.from(el.querySelectorAll('.gw-status-tile')).filter((t) => text(t.querySelector('.gw-status-tile__title')) === 'billing-api environment stage');
-      expect(shared()).toHaveLength(2);
-      shared()[0].querySelector('button')!.click();
-      fixture.detectChanges();
-      shared()[1].querySelector('button')!.click();
-      fixture.detectChanges();
-      expect(tests).toHaveLength(1);
-      expect(shared().every((t) => t.querySelector('button')?.getAttribute('aria-busy') === 'true')).toBe(true);
-      tests[0].answer.resolve(unreachable);
-      await settle(fixture);
-      events.emit('connection.health', { name: 'billing-api', env: 'stage', state: 'healthy', latencyMs: 40, message: null, checkedAt: new Date(NOW).toISOString() });
-      fixture.detectChanges();
-      expect(shared().every((t) => text(t.querySelector('.gw-status')) === 'Healthy' && !t.querySelector('button'))).toBe(true);
-    });
-
-    it('lists the AI apps: the one to connect first, the connected local apps with what they can use', async () => {
-      setupPage();
-      const { el } = await render();
-      const apps = el.querySelector('section[aria-labelledby="ov-apps-title"]')!;
-      expect(apps.querySelector('ul')!.getAttribute('aria-label')).toBe('AI apps, the one to connect first');
-      expect(href(byText(apps, '.gw-section__actions a', 'All AI apps'))).toBe('/clients');
-      const tiles = Array.from(apps.querySelectorAll('.gw-status-tile'));
-      expect(tiles.map((t) => text(t.querySelector('.gw-status-tile__title')))).toEqual(['Cursor', 'Claude Desktop', 'Codex']);
-
-      const cursor = tile(apps, 'Cursor')!;
-      // Its action is the tile's only destination: no link of its own, not interactive.
-      expect(cursor.classList).not.toContain('gw-card--interactive');
-      expect(cursor.querySelector('.gw-card__link')).toBeNull();
-      expect(text(cursor.querySelector('.gw-status'))).toBe('Not connected');
-      expect(href(byText(cursor, 'a', 'Connect'))).toBe('/clients#cl-cu-t');
-      expect(text(byText(cursor, 'a', 'Connect'))).toBe('Connect Cursor');
-      expect(cursor.querySelector('.gw-tag-list')).toBeNull();
-
-      const claude = tile(apps, 'Claude Desktop')!;
-      expect(href(claude.querySelector('.gw-card__link'))).toBe('/clients#cl-cd-t');
-      expect(text(claude.querySelector('.gw-status-tile__main p'))).toBe('Can use 11 connections, 3 of them prod');
-      const endpoints = claude.querySelector('.gw-status-tile__main .gw-tag-list')!;
-      expect(endpoints.getAttribute('aria-label')).toBe('Connected endpoints for Claude Desktop');
-      expect(Array.from(endpoints.querySelectorAll('.gw-badge')).map(text)).toEqual(['dev', 'incident-prod']);
-      expect(text(tile(apps, 'Codex')!.querySelector('.gw-status-tile__main p'))).toBe('Can use 8 connections');
-      expect(Array.from(tile(apps, 'Codex')!.querySelectorAll('.gw-badge')).map(text)).toEqual(['dev']);
-      expect(tile(apps, 'claude.ai')).toBeNull();
-      // Antigravity isn't installed: it stays on AI apps.
-      expect(tile(apps, 'Antigravity')).toBeNull();
-    });
-
-    it('says quietly that nothing waits when the queue is empty', async () => {
-      setupPage(() => Promise.resolve(overview({ waiting: [], stats: { ...overview().stats, pending: 0 } })));
-      const { el } = await render();
-      expect(el.querySelector('#ov-wait')).toBeNull();
-      expect(text(el.querySelector('#ov-wait-none'))).toBe(
-        'Nothing waits for your approval. Calls that need your approval appear here and as a desktop notification. Tools in Bypass run without asking.',
-      );
-    });
-
-    it('Test again is busy in place while it tests, ignores more clicks, then says what it found', async () => {
-      setupPage();
-      const { fixture, el } = await render();
-      const billing = () => tile(el, 'billing-api')!;
-      const button = billing().querySelector('button')!;
-      button.click();
-      fixture.detectChanges();
-      button.click();
-      fixture.detectChanges();
-      expect(tests.map((t) => t.name)).toEqual(['billing-api']);
-      expect(button.getAttribute('aria-busy')).toBe('true');
-      expect(button.getAttribute('aria-disabled')).toBe('true');
-      expect(button.querySelector('.gw-spinner')).not.toBeNull();
-      const state = billing().querySelector('.gw-status--checking')!;
-      expect(state.getAttribute('role')).toBe('status');
-      expect(text(state)).toBe('Checking… billing-api');
-      expect(button.getAttribute('aria-describedby')).toBe(state.id);
-
-      tests[0].answer.resolve(unreachable);
-      await settle(fixture);
-      expect(button.hasAttribute('aria-busy')).toBe(false);
-      expect(text(billing().querySelector('.gw-status'))).toBe('Unreachable');
-      expect(TestBed.inject(ToastService).toasts().at(-1)).toMatchObject({
-        tone: 'danger',
-        title: 'billing-api is still unreachable',
-        body: 'billing.stage.acme.dev did not answer. Check the VPN or the host, then test again.',
-      });
-    });
-
-    it('a request that runs out here leaves at once; after the last one the quiet line takes its place', async () => {
-      setupPage(() => Promise.resolve(overview({ waiting: [overview().waiting[0]], stats: { ...overview().stats, pending: 1 } })));
-      const { fixture, el } = await render();
-      expect(el.querySelectorAll('#ov-wait li')).toHaveLength(1);
-      // The countdown hit zero (gw-countdown-end): the row goes, and the core is asked again shortly.
-      now.set(Date.parse(overview().waiting[0].expiresAt) + 1000);
-      await sleep(1100);
-      await settle(fixture);
-      expect(el.querySelector('#ov-wait')).toBeNull();
-      expect(el.querySelector('#ov-wait-none')).not.toBeNull();
-      now.set(NOW);
-    });
-
-    it("follows the core's events: a decided request leaves, a health change shows at once", async () => {
-      setupPage();
-      const { fixture, el } = await render();
-      events.emit('approval.resolved', { id: 'ap_sql000000001', status: 'rejected', via: 'app' });
-      fixture.detectChanges();
-      expect(el.querySelectorAll('#ov-wait li')).toHaveLength(2);
-      events.emit('connection.health', { name: 'billing-api', env: 'stage', state: 'healthy', latencyMs: 40, message: null, checkedAt: new Date(NOW).toISOString() });
-      fixture.detectChanges();
-      expect(text(tile(el, 'billing-api')!.querySelector('.gw-status'))).toBe('Healthy');
-      expect(tile(el, 'billing-api')!.querySelector('button')).toBeNull();
-    });
-  });
-
-  describe('first run', () => {
-    it('is a three-step guide: Add your first connection is current and the one primary', async () => {
-      setupPage(() => Promise.resolve(firstRun()), () => Promise.resolve(clientsFound()));
-      const { el } = await render();
-      expect(text(el.querySelector('.gw-page-header__description'))).toBe('Let your AI apps use your databases and servers without ever seeing a password.');
-      expect(el.querySelector('.gw-page-header__actions')).toBeNull();
-      const card = el.querySelector('section[aria-labelledby="ov-first-title"]')!;
-      expect(text(card.querySelector('h2'))).toBe('Get started');
-      expect(text(card.querySelector('.gw-card__description'))).toBe(
-        'Your AI app asks GateRook, and GateRook works with your database or server for it. Passwords stay on this computer.',
-      );
-      const guide = card.querySelector('ol.gw-stepper.gw-stepper--guide')!;
-      expect(guide.getAttribute('aria-labelledby')).toBe('ov-first-title');
-      const steps = Array.from(guide.querySelectorAll<HTMLElement>(':scope > li'));
-      expect(steps.map((s) => [s.dataset['state'], s.getAttribute('aria-current'), text(s.querySelector('h3'))])).toEqual([
-        ['current', 'step', 'Add your first connection'],
-        ['upcoming', null, 'Connect your AI app'],
-        ['upcoming', null, 'Check that it works'],
-      ]);
-      expect(steps.map((s) => text(s.querySelector('.gw-stepper__marker')))).toEqual(['1', '2', '3']);
-
-      const primaries = el.querySelectorAll('.gw-btn--primary');
-      expect(primaries).toHaveLength(1);
-      expect(text(primaries[0])).toBe('Add connection');
-      expect(href(primaries[0])).toBe('/connections/new');
-      expect(text(steps[2].querySelector('.gw-stepper__description'))).toBe(
-        'Restart your AI app if GateRook says so, then ask it: “Show me the tables in my database”. Its first request shows up here.',
-      );
-    });
-
-    it('shows the AI apps of this computer ahead; Connect waits and says why, How to install leads to the app', async () => {
-      setupPage(() => Promise.resolve(firstRun()), () => Promise.resolve(clientsFound()));
-      const { fixture, el } = await render();
-      const step = el.querySelectorAll<HTMLElement>('ol.gw-stepper--guide > li')[1];
-      const list = step.querySelector('ul')!;
-      expect(list.getAttribute('aria-label')).toBe('AI apps on this computer');
-      expect(Array.from(list.querySelectorAll('h4')).map(text)).toEqual(['Claude Desktop', 'Codex', 'Cursor', 'Antigravity']);
-      const connect = byText<HTMLButtonElement>(tile(list, 'Claude Desktop')!, 'button', 'Connect')!;
-      expect(text(connect)).toBe('Connect Claude Desktop');
-      expect(connect.getAttribute('aria-disabled')).toBe('true');
-      expect(connect.getAttribute('aria-describedby')).toBe('ov-first-why');
-      expect(text(el.querySelector('#ov-first-why'))).toBe('Add a connection first: your AI app needs something to work with.');
-      // aria-disabled: it stays in the Tab order and does nothing.
-      const router = TestBed.inject(Router);
-      const go = vi.spyOn(router, 'navigateByUrl');
-      connect.click();
-      fixture.detectChanges();
-      expect(go).not.toHaveBeenCalled();
-
-      const antigravity = tile(list, 'Antigravity')!;
-      expect(text(antigravity.querySelector('.gw-status'))).toBe('Not installed');
-      expect(text(antigravity.querySelector('.gw-status-tile__main p'))).toBe('Not found on this computer');
-      const install = byText(antigravity, 'a', 'How to install')!;
-      expect(install.classList).toContain('gw-btn--link');
-      expect(href(install)).toBe('/clients#cl-ag-t');
-    });
-
-    it('leaves the apps out when this core has no clients area', async () => {
-      setupPage(() => Promise.resolve(firstRun()), () => Promise.reject(new ApiError('not-available', 404, {})));
-      const { el } = await render();
-      expect(el.querySelector('.gw-status-tile')).toBeNull();
-      expect(el.querySelector('#ov-first-why')).toBeNull();
-      expect(el.querySelectorAll('ol.gw-stepper--guide > li')).toHaveLength(3);
-    });
-  });
-
-  describe('setup', () => {
-    it('marks step 1 done with the connection, makes Connect your AI app current and waits for the first request', async () => {
-      setupPage(() => Promise.resolve(setup()), () => Promise.resolve(clientsFound()));
-      const { el } = await render();
-      const card = el.querySelector('section[aria-labelledby="ov-setup-title"]')!;
-      expect(text(card.querySelector('h2'))).toBe('Almost done');
-      expect(text(card.querySelector('.gw-card__description'))).toBe('Your connection works. Connect the AI app you use, and it can start reading dev-db.');
-      const steps = Array.from(card.querySelectorAll<HTMLElement>('ol.gw-stepper--guide > li'));
-      expect(steps.map((s) => s.dataset['state'])).toEqual(['complete', 'current', 'upcoming']);
-      expect(text(steps[0].querySelector('h3'))).toBe('Add your first connection, completed');
-      expect(steps[0].querySelector('.gw-stepper__marker svg')).not.toBeNull();
-      expect(text(steps[0].querySelector('.gw-stepper__description'))).toBe('dev-db · PostgreSQL 16 · changes need your approval · Healthy');
-      expect(href(steps[0].querySelector('.gw-stepper__description a'))).toBe('/connections/dev-db');
-      // The master key was backed up (its getting-started step is done): no reminder, only Add another connection.
-      expect(text(steps[0].querySelector('.gw-stepper__content'))).toBe('The password is encrypted with a key kept on this computer. · Add another connection');
-
-      const connect = byText(tile(steps[1], 'Codex')!, 'a', 'Connect')!;
-      expect(href(connect)).toBe('/clients#cl-cx-t');
-      expect(connect.classList.contains('gw-btn--primary')).toBe(false);
-      expect(el.querySelector('.gw-btn--primary')).toBeNull();
-      expect(text(steps[2].querySelector('.gw-stepper__description'))).toBe(
-        'Restart your AI app if GateRook says so, then ask it: “Show me the tables in dev-db”. Its first request shows up here.',
-      );
-      expect(text(steps[2].querySelector('.gw-status'))).toBe('Waiting for the first request');
-    });
-
-    it('reminds to back up the master key until it is', async () => {
-      const o = setup();
-      const steps = o.gettingStarted.steps.map((s) => (s.id === 'master-key' ? { ...s, state: 'current' as const } : s));
-      setupPage(() => Promise.resolve({ ...o, gettingStarted: { ...o.gettingStarted, steps } }), () => Promise.resolve(clientsFound()));
-      const { el } = await render();
-      const content = el.querySelector('ol.gw-stepper--guide > li .gw-stepper__content')!;
-      expect(text(content)).toBe('The password is encrypted with a key kept on this computer. Back up the key so you can restore it. · Add another connection');
-      expect(href(byText(content, 'a', 'Back up the key'))).toBe('/secrets#master-key');
-    });
-
-    it('shows an observed browser sign-in as connected while setup progress catches up', async () => {
-      setupPage(() => Promise.resolve(setup()), () => Promise.resolve(clientsBrowserSignedIn()));
-      const { el } = await render();
-      const cursor = tile(el, 'Cursor')!;
-      expect(text(cursor.querySelector('.gw-status__label'))).toBe('Connected');
-      expect(byText(cursor, 'a', 'Connect')).toBeNull();
-      expect(href(cursor.querySelector('.gw-card__link'))).toBe('/clients#cl-cu-t');
-      expect(text(el)).toContain('Waiting for the first request');
-    });
-
-    it('leaves setup on OAuth authentication alone and keeps the first request unrecorded', async () => {
-      setupPage(() => Promise.resolve(setup()), () => Promise.resolve(clientsFound()));
-      const { fixture, el } = await render();
-      expect(el.querySelector('#ov-setup-title')).not.toBeNull();
-      overviewAnswers = [() => Promise.resolve(browserSignedIn())];
-      clientsAnswer = () => Promise.resolve(clientsBrowserSignedIn());
-      calls = [];
-      events.emit('oauth.grant.changed', { id: 'og_cursor', endpoint: 'dev' });
-      await sleep(1_050);
-      await settle(fixture);
-      expect(calls).toEqual(['GET /api/overview']);
-      expect(el.querySelector('#ov-setup-title')).toBeNull();
-      expect(text(tile(el, 'Cursor')?.querySelector('.gw-status__label'))).toBe('Connected');
-      expect(byText(tile(el, 'Cursor')!, 'a', 'Connect')).toBeNull();
-      expect(text(el)).toContain('No calls from your AI apps in the last 24 hours');
-    });
-
-    it('becomes the home screen once the core says an AI app is connected', async () => {
-      setupPage(() => Promise.resolve(setup()), () => Promise.resolve(clientsFound()));
-      const { fixture, el } = await render();
-      expect(el.querySelector('#ov-setup-title')).not.toBeNull();
-      overviewAnswers = [() => Promise.resolve(overview())];
-      clientsAnswer = () => Promise.resolve(clientsInUse());
-      events.emit('approval.requested', { id: 'ap_new' });
-      await sleep(200);
-      await settle(fixture);
-      expect(el.querySelector('#ov-setup-title')).toBeNull();
-      expect(text(el.querySelector('#ov-conn-title'))).toBe('Your connections');
-    });
-  });
-
-  it('says what failed when nothing loaded, and Try again loads it', async () => {
-    setupPage(() => Promise.reject(new ApiError('server', 500, { title: 'Internal error', detail: 'The database is locked.' })));
+  it('explains a failed first load and lets the user retry', async () => {
+    overviewAnswers = [() => Promise.reject(new ApiError('network', 0, { detail: 'The local gateway did not answer.' })), () => Promise.resolve(overview())];
     const { fixture, el } = await render();
-    const alert = el.querySelector('.gw-alert--danger')!;
-    expect(text(alert.querySelector('.gw-alert__title'))).toBe("The overview didn't load");
-    expect(text(alert.querySelector('.gw-alert__body'))).toBe('The database is locked.');
+    expect(text(el.querySelector('[role="alert"]'))).toContain('The local gateway did not answer.');
+    expect(el.querySelector('#ov-network')).toBeNull();
+    findButton(el, 'Try again').click();
+    await settle(fixture);
+    expect(service(el, 'billing-api')).not.toBeNull();
+    expect(text(el)).not.toContain("The overview didn't load");
+  });
+
+  it('keeps the last map after a failed refresh but blocks access mutations until it reloads', async () => {
+    const { fixture, el } = await render();
+    overviewAnswers = [() => Promise.reject(new Error('Gateway unavailable'))];
+    events.emit('approval.requested', { id: 'refresh' });
+    await sleep(180);
+    await settle(fixture);
+    expect(text(el)).toContain('This overview may be out of date.');
+    expect(service(el, 'billing-api')).not.toBeNull();
+    const control = switchOf(service(el, 'billing-api')!);
+    expect(control.getAttribute('aria-disabled')).toBe('true');
+    control.click();
+    expect(calls.some((call) => call.startsWith('connection '))).toBe(false);
+    expect(text(el)).toContain('Status unavailable');
     overviewAnswers = [() => Promise.resolve(overview())];
-    byText<HTMLButtonElement>(alert, 'button', 'Try again')!.click();
+    findButton(el, 'Try again').click();
     await settle(fixture);
-    expect(el.querySelector('.gw-alert--danger')).toBeNull();
-    expect(el.querySelector('#ov-conn-title')).not.toBeNull();
+    expect(control.hasAttribute('aria-disabled')).toBe(false);
+    expect(text(el)).not.toContain('This overview may be out of date.');
   });
 
-  it('keeps what it showed when a refresh fails, and says it may be out of date', async () => {
-    setupPage();
+  it.each(['connections', 'endpoints', 'clients'])('shows an unavailable %s area as unknown instead of invented access', async (area) => {
+    if (area === 'connections') connectionsAnswer = () => Promise.reject(new Error('No connection data'));
+    if (area === 'endpoints') endpointsAnswer = () => Promise.reject(new Error('No endpoint data'));
+    if (area === 'clients') clientsAnswer = () => Promise.reject(new Error('No client data'));
+    const { el } = await render();
+    if (area === 'connections') {
+      expect(text(el)).toContain('Connections could not be loaded.');
+      expect(text(el)).toContain('Connection data unavailable');
+      expect((el.querySelector('#ov-service-search') as HTMLInputElement).disabled).toBe(true);
+      expect(services(el)).toEqual([]);
+      expect(el.querySelector('button[aria-label^="Show 1 unreachable"]')).toBeNull();
+    } else if (area === 'endpoints') {
+      expect(text(el)).toContain('Endpoints could not be loaded.');
+      expect(el.querySelector('input[name="overview-endpoint"]')).toBeNull();
+      expect((el.querySelector('#ov-service-search') as HTMLInputElement).disabled).toBe(true);
+      expect(appAction(el, 'codex')?.getAttribute('aria-disabled')).toBe('true');
+      // Without endpoints the apps can't be told apart: one list, no Connected or Not connected heading.
+      expect(el.querySelectorAll('#ov-apps ul').length).toBe(1);
+      expect(el.querySelector('#ov-apps h4')).toBeNull();
+      expect(text(el.querySelector('#ov-services'))).not.toContain('Not connected to an endpoint');
+      expect(el.querySelector('button[aria-label^="Connect github-mcp"]')).toBeNull();
+    } else {
+      expect(text(el)).toContain('AI app status is unavailable.');
+      expect(el.querySelector('[data-map-app]')).toBeNull();
+      expect(text(el)).toContain('Unknown apps');
+      expect(text(el)).not.toContain('0 apps');
+    }
+  });
+
+  it('supports first run without inventing endpoints and enables explicit setup once an empty endpoint exists', async () => {
+    overviewAnswers = [() => Promise.resolve(firstRun())];
+    savedConnections = [];
+    savedEndpoints = [];
+    clientsAnswer = async () => clientsFound();
     const { fixture, el } = await render();
-    overviewAnswers = [() => Promise.reject(new ApiError('server', 500, { title: 'Internal error', detail: 'Try again later.' }))];
-    events.emit('approval.requested', { id: 'ap_new' });
-    await sleep(200);
+    // No endpoint yet: the hub's band is where to start, and the empty list offers Add endpoint.
+    expect(nextSteps(el)).toEqual(['endpoints: Start here']);
+    expect(el.querySelector('#ov-notice')).toBeNull();
+    expect(services(el)).toEqual([]);
+    const empty = el.querySelector('#ov-services .gw-setup-map__network-empty')!;
+    expect(text(empty.querySelector('.gw-empty__title'))).toBe('Create an endpoint to share services');
+    expect([...empty.querySelectorAll('.gw-empty__actions > *')].map(text)).toEqual(['Add endpoint']);
+    expect(el.querySelector('#ov-address')).toBeNull();
+    expect(el.querySelector('#ov-connect-existing')).toBeNull();
+    expect(href(el.querySelector('#overview-import-menu a[href^="/connection-import"]'))).toBe('/connection-import');
+    expect(el.querySelector('input[name="overview-endpoint"]')).toBeNull();
+    expect(appAction(el, 'codex')?.getAttribute('aria-disabled')).toBe('true');
+    // No endpoint yet: Add connection's first run creates one with the first service.
+    TestBed.inject(Router).resetConfig([{ path: 'connections/new', children: [] }]);
+    findButton(el.querySelector('.gw-page-header__actions')!, 'Add service').click();
     await settle(fixture);
-    expect(text(el.querySelector('.gw-alert--warning .gw-alert__title'))).toBe('This overview may be out of date.');
-    expect(el.querySelector('#ov-conn-title')).not.toBeNull();
+    expect(el.querySelector('dialog[open]')).toBeNull();
+    expect(TestBed.inject(Router).url).toBe('/connections/new');
+    savedEndpoints = [endpoint('empty')];
+    clientsAnswer = async () => ({ ...clientsFound(), clients: clientsFound().clients.map((card) => ({ ...card, methods: [{ id: 'token', label: 'Token', prodAllowed: true, reason: null }] })) });
+    events.emit('approval.requested', { id: 'refresh' });
+    await sleep(180);
+    await settle(fixture);
+    const connect = appAction(el, 'codex')!;
+    expect(href(connect)).toBe('/clients?endpoint=empty&connect=codex#cl-cx-t');
+    expect(connect.hasAttribute('aria-disabled')).toBe(false);
+    expect(text(el)).toContain('No services on this endpoint');
+    expect(nextSteps(el)).toEqual(['services: Start here']);
+    expect(href(el.querySelector('#overview-import-menu a[href^="/connection-import"]'))).toBe('/connection-import?endpoint=empty');
   });
 });

@@ -10,6 +10,11 @@
 // sends again. It never exits on an error, so Claude doesn't mark the server as failed; it answers the request with
 // a JSON-RPC error saying what to do. Logs go to stderr, never a token.
 //
+// What the bridge holds is bounded, whatever the client or the endpoint sends: a line of stdin is read up to 1 MiB
+// (the most the core takes; a longer one is answered with an error when the part that was read says its id, else
+// dropped and logged), at most 64 messages are in flight (stdin is paused meanwhile), and an answer is read up to
+// 64 MiB (a larger one is answered with an error for its request).
+//
 // One client needs the bridge to end: Claude Desktop's agent mode, which serves its Code and Cowork sessions, lists
 // the tools once per connection and ignores notifications/tools/list_changed. It connects again, and lists again,
 // when a session next needs the server after the process has ended. So once that client's list no longer matches the
@@ -23,7 +28,6 @@ import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
 // Maven and staging replace this token; running the source uses the synchronized workspace manifest.
@@ -32,6 +36,13 @@ const VERSION = BUILD_VERSION.startsWith('@')
   ? JSON.parse(fs.readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version
   : BUILD_VERSION;
 const MAX_ANSWER = 64 * 1024 * 1024;
+/**
+ * The most of one message of the client, in bytes: the most the core takes as a request, so a longer one would be
+ * refused there anyway. The Java bridge has the same limit (StdioBridge.MAX_LINE).
+ */
+export const MAX_LINE = 1024 * 1024;
+/** The messages in flight at once: while there are as many, stdin isn't read (StdioBridge.MAX_IN_FLIGHT). */
+export const MAX_IN_FLIGHT = 64;
 const BROKER_WAIT_MS = 60_000;
 const REQUEST_WAIT_MS = 120_000;
 const INSTANCE_HEADER = 'x-gateway-bridge-instance';
@@ -112,6 +123,9 @@ export function brokerCall(address, request, waitMs = BROKER_WAIT_MS) {
   });
 }
 
+/** The methods of the 2026-07-28 Tasks extension, whose Mcp-Name is the task's id. */
+const TASK_METHODS = new Set(['tasks/get', 'tasks/update', 'tasks/cancel']);
+
 /** The header value of Mcp-Name: as is when plain ASCII, else the base64 sentinel of the 2026-07-28 transport. */
 export function headerName(value) {
   return /^[\x20-\x7e]*$/.test(value) && value.trim() === value ? value
@@ -135,6 +149,180 @@ export function clientHeader(params) {
   }
   const value = Buffer.from(JSON.stringify(declaration), 'utf8').toString('base64url');
   return value.length <= MAX_CLIENT_HEADER ? value : null;
+}
+
+/**
+ * The id of the JSON-RPC message that `start` begins, when that part says it: a string or a number that is a member
+ * of the message itself, not of anything in it, and is whole there. Undefined when it doesn't (the id comes later,
+ * there is none, or this isn't the start of a JSON object).
+ */
+export function leadingId(start) {
+  const n = start.length;
+  let i = 0;
+  const space = () => {
+    while (i < n && (start[i] === ' ' || start[i] === '\t' || start[i] === '\n' || start[i] === '\r')) i++;
+  };
+  /** Passes the string that starts at i; false when the part ends in it. */
+  const string = () => {
+    for (i++; i < n; i++) {
+      if (start[i] === '\\') i++;
+      else if (start[i] === '"') {
+        i++;
+        return true;
+      }
+    }
+    return false;
+  };
+  /** Passes one value; false when the part ends in it. A number is whole only when something follows it. */
+  const value = () => {
+    if (start[i] === '"') return string();
+    if (start[i] !== '{' && start[i] !== '[') {
+      while (i < n && !',}] \t\n\r'.includes(start[i])) i++;
+      return i < n;
+    }
+    for (let depth = 0; i < n;) {
+      const c = start[i];
+      if (c === '"') {
+        if (!string()) return false;
+        continue;
+      }
+      if (c === '{' || c === '[') depth++;
+      else if ((c === '}' || c === ']') && --depth === 0) {
+        i++;
+        return true;
+      }
+      i++;
+    }
+    return false;
+  };
+  space();
+  if (start[i] !== '{') return undefined;
+  i++;
+  for (;;) {
+    space();
+    const name = i;
+    if (start[i] !== '"' || !string()) return undefined;
+    const isId = start.slice(name, i) === '"id"';
+    space();
+    if (start[i] !== ':') return undefined;
+    i++;
+    space();
+    const from = i;
+    if (!value()) return undefined;
+    if (isId) {
+      try {
+        const id = JSON.parse(start.slice(from, i));
+        return typeof id === 'string' || typeof id === 'number' ? id : undefined;
+      } catch {
+        return undefined;
+      }
+    }
+    space();
+    if (start[i] !== ',') return undefined;
+    i++;
+  }
+}
+
+/**
+ * Reads the client's messages from `input` (stdin) without ever holding more than it chose to, which readline would:
+ * a line is read up to `maxLine` bytes, and one that goes on is cut there, the rest of it skipped, and its start
+ * given to `onTooLong`; at most `maxInFlight` lines are handled at once (`onLine` returns a promise), and while more
+ * wait the input is paused, so a client that doesn't wait for its answers fills its pipe, not the bridge's memory.
+ * A line ends with \n, \r\n or \r, as readline has it, and the last one may end with the input. `onEnd` is called
+ * when the input ended, `onIdle` each time nothing is in flight or waiting any more.
+ */
+export function readMessages(input, { onLine, onTooLong = () => {}, onEnd = () => {}, onIdle = () => {},
+  maxLine = MAX_LINE, maxInFlight = MAX_IN_FLIGHT }) {
+  const waiting = [];
+  // The line being read: its pieces, their bytes (at most maxLine) and whether it went on beyond them.
+  let parts = [];
+  let length = 0;
+  let cut = false;
+  // A \r ended the last line: a \n right after it is part of that end.
+  let afterCr = false;
+  let inFlight = 0;
+  let ended = false;
+  let stopped = false;
+
+  const idle = () => inFlight === 0 && waiting.length === 0;
+
+  function pump() {
+    while (!stopped && waiting.length > 0 && inFlight < maxInFlight) {
+      const line = waiting.shift();
+      inFlight++;
+      Promise.resolve().then(() => onLine(line.toString('utf8'))).catch(() => {
+        // A handler answers its own failures; nothing a message does ends the reader.
+      }).finally(() => {
+        inFlight--;
+        pump();
+        if (!stopped && idle()) onIdle();
+      });
+    }
+    if (stopped || ended) return;
+    if (waiting.length > 0) input.pause();
+    else input.resume();
+  }
+
+  function take(chunk, from, to) {
+    const keep = Math.min(to - from, maxLine - length);
+    if (keep > 0) {
+      parts.push(chunk.subarray(from, from + keep));
+      length += keep;
+    }
+    if (to - from > keep) cut = true;
+  }
+
+  function finish() {
+    const line = Buffer.concat(parts, length);
+    const tooLong = cut;
+    parts = [];
+    length = 0;
+    cut = false;
+    if (tooLong) onTooLong(line.toString('utf8'));
+    else if (line.length > 0) waiting.push(line);
+  }
+
+  function onData(chunk) {
+    let from = 0;
+    for (let i = 0; i < chunk.length; i++) {
+      const c = chunk[i];
+      if (afterCr) {
+        afterCr = false;
+        if (c === 10) {
+          from = i + 1;
+          continue;
+        }
+      }
+      if (c === 10 || c === 13) {
+        take(chunk, from, i);
+        finish();
+        afterCr = c === 13;
+        from = i + 1;
+      }
+    }
+    take(chunk, from, chunk.length);
+    pump();
+  }
+
+  function onInputEnd() {
+    ended = true;
+    if (length > 0 || cut) finish();
+    onEnd();
+    pump();
+  }
+
+  input.on('data', onData);
+  input.on('end', onInputEnd);
+  return {
+    idle,
+    /** Stops reading: nothing more is taken from the input or started. */
+    stop() {
+      stopped = true;
+      input.off('data', onData);
+      input.off('end', onInputEnd);
+      input.pause();
+    },
+  };
 }
 
 /** Data lines of an SSE body, joined per event. */
@@ -324,7 +512,8 @@ export function createBridge({ endpoint, grant, client, env = process.env, write
   /**
    * The token to send with. `force` asks the broker for a new one — unless another message already replaced `stale`,
    * the token that was just refused. Messages that need a token at the same moment share one broker request, so a
-   * burst of calls (or of 401s after the token expired) takes one token, not one each: a grant keeps only four.
+   * burst of calls (or of 401s after the token expired) takes one token, not one each: a grant keeps one live token
+   * for each program that uses it, up to a small bound.
    */
   function tokenFor(force, stale = null) {
     const usable = token && token.exp - Date.now() > 60_000;
@@ -357,7 +546,12 @@ export function createBridge({ endpoint, grant, client, env = process.env, write
     return token;
   }
 
-  function post(t, body, msg) {
+  /**
+   * One POST to the core. An event stream that the core run of the token answers goes to `onEvent` event by event as
+   * it arrives (a call's progress and log messages, then its answer); anything else is read whole, so that an answer
+   * of another run can be checked before any of it is passed on.
+   */
+  function post(t, body, msg, onEvent = null) {
     const headers = {
       'Content-Type': 'application/json',
       Accept: 'application/json, text/event-stream',
@@ -369,7 +563,8 @@ export function createBridge({ endpoint, grant, client, env = process.env, write
       headers['MCP-Protocol-Version'] = modern;
       headers['Mcp-Method'] = msg.method;
       const name = msg.method === 'resources/read' ? msg.params.uri
-        : (msg.method === 'tools/call' || msg.method === 'prompts/get') ? msg.params.name : null;
+        : (msg.method === 'tools/call' || msg.method === 'prompts/get') ? msg.params.name
+          : TASK_METHODS.has(msg.method) ? msg.params.taskId : null;
       if (typeof name === 'string') headers['Mcp-Name'] = headerName(name);
     } else if (msg && msg.method !== 'initialize') {
       if (negotiated) headers['MCP-Protocol-Version'] = negotiated;
@@ -382,6 +577,32 @@ export function createBridge({ endpoint, grant, client, env = process.env, write
         host: '127.0.0.1', port: Number(t.url.port), path: t.url.pathname, method: 'POST', headers,
         timeout: REQUEST_WAIT_MS, agent: false,
       }, (res) => {
+        const type = String(res.headers['content-type'] || '');
+        if (onEvent && res.statusCode === 200 && type.startsWith('text/event-stream')
+          && (!t.instance || res.headers[INSTANCE_HEADER] === t.instance)) {
+          let buffer = '';
+          let size = 0;
+          res.setEncoding('utf8');
+          res.on('data', (c) => {
+            size += Buffer.byteLength(c);
+            if (size > MAX_ANSWER) {
+              req.destroy(new Error('The answer is larger than 64 MiB.'));
+              return;
+            }
+            buffer += c;
+            for (let m = /\r?\n\r?\n/.exec(buffer); m; m = /\r?\n\r?\n/.exec(buffer)) {
+              const event = buffer.slice(0, m.index);
+              buffer = buffer.slice(m.index + m[0].length);
+              for (const data of sseData(event)) onEvent(data);
+            }
+          });
+          res.on('end', () => {
+            for (const data of sseData(buffer)) onEvent(data);
+            resolve({ status: res.statusCode, type, instance: res.headers[INSTANCE_HEADER], body: '', streamed: true });
+          });
+          res.on('error', reject);
+          return;
+        }
         const chunks = [];
         let size = 0;
         res.on('data', (c) => {
@@ -420,6 +641,19 @@ export function createBridge({ endpoint, grant, client, env = process.env, write
     }
   }
 
+  /**
+   * A line longer than MAX_LINE, of which `start` was read: answered when that part says the message's id, else only
+   * logged (a notification, or a request whose id comes later: there is nobody to answer).
+   */
+  function tooLong(start) {
+    const id = leadingId(start);
+    if (id === undefined) {
+      log('dropped a message longer than 1 MiB: the part that was read doesn\'t say its id');
+      return;
+    }
+    reply(id, -32600, 'The message is larger than 1 MiB, the most GateRook takes.');
+  }
+
   async function handle(line) {
     if (!line.trim()) return;
     let msg;
@@ -442,8 +676,12 @@ export function createBridge({ endpoint, grant, client, env = process.env, write
       const held = token;
       let t = await tokenFor(false);
       let r;
+      const onEvent = (data) => {
+        noteList(msg, data);
+        write(data.trim());
+      };
       try {
-        r = await post(t, line, msg);
+        r = await post(t, line, msg, onEvent);
       } catch (e) {
         // Nobody got the request. A token kept from before may name the port of a core that has since moved
         // (Settings › Local API, a restart): the broker knows the current URL, and sending again is safe.
@@ -452,11 +690,11 @@ export function createBridge({ endpoint, grant, client, env = process.env, write
           throw e;
         }
         t = await tokenFor(true, held);
-        r = await post(t, line, msg);
+        r = await post(t, line, msg, onEvent);
       }
       if (r.status === 401) {
         t = await tokenFor(true, t);
-        r = await post(t, line, msg);
+        r = await post(t, line, msg, onEvent);
       }
       if (t.instance && r.instance !== t.instance) {
         // Another run of the core has another id, and it may still accept a token issued before its restart. The
@@ -480,9 +718,8 @@ export function createBridge({ endpoint, grant, client, env = process.env, write
         return;
       }
       if (r.type.startsWith('text/event-stream')) {
-        for (const data of sseData(r.body)) {
-          noteList(msg, data);
-          write(data.trim());
+        if (!r.streamed) {
+          for (const data of sseData(r.body)) onEvent(data);
         }
         return;
       }
@@ -507,7 +744,7 @@ export function createBridge({ endpoint, grant, client, env = process.env, write
     }
   }
 
-  return { handle, tokenFor, close, state: () => ({ negotiated, hasToken: token !== null }) };
+  return { handle, tooLong, tokenFor, close, state: () => ({ negotiated, hasToken: token !== null }) };
 }
 
 async function main() {
@@ -528,13 +765,12 @@ async function main() {
     return;
   }
   const client = args.client || process.env.GW_CLIENT || 'claude-desktop';
-  const pending = new Set();
   let ending = false;
-  const lines = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  let messages = null;
   // Stop reading once nothing is in flight; Node exits when stdout has written every answer.
   const endWhenIdle = () => {
-    if (!ending || pending.size > 0) return;
-    lines.close();
+    if (!ending || !messages.idle()) return;
+    messages.stop();
     process.stdin.destroy();
     setTimeout(() => process.exit(0), 5_000).unref();
   };
@@ -546,16 +782,12 @@ async function main() {
       endWhenIdle();
     },
   });
-  lines.on('line', (line) => {
-    const p = bridge.handle(line).finally(() => {
-      pending.delete(p);
-      endWhenIdle();
-    });
-    pending.add(p);
-  });
-  lines.on('close', async () => {
-    bridge.close();
-    await Promise.allSettled([...pending]);
+  // Lines of bounded length, a bounded number of them in flight: the client can't make the bridge hold more.
+  messages = readMessages(process.stdin, {
+    onLine: (line) => bridge.handle(line),
+    onTooLong: (start) => bridge.tooLong(start),
+    onIdle: endWhenIdle,
+    onEnd: () => bridge.close(),
   });
 }
 

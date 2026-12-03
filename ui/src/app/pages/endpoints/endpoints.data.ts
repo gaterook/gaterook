@@ -1,6 +1,6 @@
 import { DestroyRef, Injectable, inject, signal } from '@angular/core';
 import { ConnectionRow, ConnectionsApi } from '../../core/api/connections.api';
-import { EndpointStart, EndpointSummary, EndpointsApi, TokenRow, TokensApi } from '../../core/api/endpoints.api';
+import { EndpointDeleted, EndpointStart, EndpointSummary, EndpointsApi, TokenRow, TokensApi } from '../../core/api/endpoints.api';
 import { TemplatesApi } from '../../core/api/templates.api';
 import { OAuthApi, OAuthGrant } from '../../core/api/tunnel.api';
 import { JsonValue } from '../../core/api/types';
@@ -49,6 +49,7 @@ export class EndpointsData {
   private readonly runbooksSignal = signal<ReadonlyMap<string, number> | null>(null);
   private readonly busySignal = signal<ReadonlySet<string>>(new Set());
   private readonly startsSignal = signal<readonly EndpointStart[] | null>(null);
+  private readonly startsLoadingSignal = signal(false);
 
   /** The endpoints in the core's order; null until the first answer. */
   readonly rows = this.rowsSignal.asReadonly();
@@ -67,15 +68,20 @@ export class EndpointsData {
   readonly runbooks = this.runbooksSignal.asReadonly();
   /** Endpoints with an action in flight (Disable, Enable, Show warning): their items don't start a second one. */
   readonly busy = this.busySignal.asReadonly();
-  /** What each way to start a new endpoint would give now (step API); null until it answered, or from an older core. */
+  /** Available connections for each preset; null until the core answers or when the request fails. */
   readonly starts = this.startsSignal.asReadonly();
+  readonly startsLoading = this.startsLoadingSignal.asReadonly();
 
   /** Asks the core what each Start from card would give now (the Create dialog opens). */
   async loadStarts(): Promise<void> {
+    this.startsSignal.set(null);
+    this.startsLoadingSignal.set(true);
     try {
       this.startsSignal.set(await this.api.starts());
     } catch {
       this.startsSignal.set(null);
+    } finally {
+      this.startsLoadingSignal.set(false);
     }
   }
 
@@ -196,8 +202,8 @@ export class EndpointsData {
 
   // ── Actions ───────────────────────────────────────────────────────────────────────────────────────────────────
 
-  async create(slug: string, description: string | null, startFrom: StartFrom): Promise<EndpointSummary> {
-    const row = await this.api.create({ slug, description, startFrom });
+  async create(slug: string, description: string | null, startFrom: StartFrom, connections: readonly string[] = []): Promise<EndpointSummary> {
+    const row = await this.api.create({ slug, description, startFrom, connections });
     void this.refresh('full');
     return row;
   }
@@ -232,7 +238,7 @@ export class EndpointsData {
   }
 
   /** Deletes (the dialog names it, so its slug is the confirmation the core asks for); the card goes at once. */
-  async remove(slug: string): Promise<{ readonly clients: string[]; readonly tokensRevoked: string[]; readonly rejectedApprovals: number }> {
+  async remove(slug: string): Promise<EndpointDeleted> {
     const result = await this.api.delete(slug, slug);
     this.rowsSignal.update((rows) => (rows ? rows.filter((r) => r.slug !== slug) : rows));
     this.tokensSignal.update((m) => {

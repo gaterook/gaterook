@@ -1,6 +1,18 @@
 import { ClientCard, ClientsView } from '../../core/api/clients.api';
 import { ConnectionRow } from '../../core/api/connections.api';
-import { ConnectionPreview, EndpointRisk, EndpointSettings, EndpointSummary, ToolGroup, TokenRow, WiredConnection } from '../../core/api/endpoints.api';
+import {
+  ConnectionPreview,
+  EndpointRisk,
+  EndpointSettings,
+  EndpointSummary,
+  EndpointToolListState,
+  ToolCounts,
+  ToolGroup,
+  ToolListMode,
+  TokenRow,
+  WiredConnection,
+  toolTotal,
+} from '../../core/api/endpoints.api';
 import { Env, JsonObject, JsonValue } from '../../core/api/types';
 import { formatCount } from '../../core/time/time-format';
 import { SplitClient, SplitOption } from '../../kit/elements/risk-callout/split-dialog';
@@ -11,7 +23,7 @@ import { ToolPolicyGroup } from '../../kit/elements/tool-policy-list/tool-policy
 import { ToastTone } from '../../kit/toast.service';
 
 /**
- * What the endpoint page says (design/pages/endpoint-detail.html; ARCHITECTURE.md §8.4 "endpoint-detail"), from the
+ * What the endpoint page says (ARCHITECTURE.md §8.4 "endpoint-detail"), from the
  * admin API's answers. Pure functions: the page and its tests share them, and each states the kit wording it follows.
  */
 
@@ -46,8 +58,11 @@ export function headerDescription(e: EndpointSummary, connections: number): stri
   if (e.status === 'disabled') return `${what}${on}. Disabled: tools stay visible, but calls are blocked until you enable access; tokens and settings are kept.`;
   if (e.access === 'read-only') return `${what}${on}. Read only: agents read, and no tool that changes data is offered.`;
   const bypass = e.tools.bypass ?? 0;
-  if (bypass) return `${what}${on}. ${plural(bypass, 'tool')} in Bypass ${bypass === 1 ? 'runs' : 'run'} without approval, including changes to data. Policy denials and limits still apply.`;
-  return `${what}${on}. Agents read freely; anything that changes data waits for your approval.`;
+  const forward = e.tools.forward ?? 0;
+  // A teammate's tools run on their computer: what waits for approval there is theirs to say.
+  const forwarded = forward ? ` ${plural(forward, 'tool')} of a teammate ${forward === 1 ? 'is' : 'are'} forwarded to their computer, whose rules decide.` : '';
+  if (bypass) return `${what}${on}. ${plural(bypass, 'tool')} in Bypass ${bypass === 1 ? 'runs' : 'run'} without approval, including changes to data. Policy denials and limits still apply.${forwarded}`;
+  return `${what}${on}. Agents read freely; anything that changes data waits for your approval.${forwarded}`;
 }
 
 /** The status in the header: Running (success) or Disabled (neutral), as the kit's `#ep-status` toggles it. */
@@ -61,6 +76,40 @@ export function statusLook(e: EndpointSummary): Look {
 export function servedRevisions(settings: EndpointSettings | null): string[] {
   const revs = settings?.protocol?.['revisions'];
   return Array.isArray(revs) ? revs.filter((r): r is string => typeof r === 'string').sort() : [];
+}
+
+/** `settings.toolList` with its defaults, pins sorted: `auto` and none unless the person chose (ARCHITECTURE.md §5.7). */
+/** How many of the tools agents call most a searched list shows unless the person chose (`ToolCatalog.MOST_USED`). */
+export const MOST_USED_DEFAULT = 10;
+
+/** The choices of Settings › Tool list › Most-used tools. */
+export const MOST_USED_CHOICES: readonly number[] = [0, 5, 10, 20, 30, 40];
+
+export function toolListOf(settings: EndpointSettings | null): { readonly mode: ToolListMode; readonly pinned: string[]; readonly mostUsed: number } {
+  const t = settings?.toolList;
+  const mode: ToolListMode = t?.mode === 'all' || t?.mode === 'search' ? t.mode : 'auto';
+  return { mode, pinned: [...(t?.pinned ?? [])].sort(), mostUsed: typeof t?.mostUsed === 'number' ? t.mostUsed : MOST_USED_DEFAULT };
+}
+
+/** "186 tools · 351 KB of definitions, about 90,000 tokens": what an AI app that loads every definition reads. */
+export function toolListSize(state: EndpointToolListState): string {
+  const kb = Math.max(1, Math.round(state.bytes / 1024));
+  // About 4 bytes a token: English and JSON.
+  const tokens = state.bytes / 4;
+  const rounded = tokens < 10_000 ? Math.max(100, Math.round(tokens / 100) * 100) : Math.round(tokens / 1000) * 1000;
+  return `${plural(state.tools, 'tool')} · ${formatCount(kb)} KB of definitions, about ${formatCount(rounded)} tokens`;
+}
+
+/** What `tools/list` gives AI apps now. */
+export function toolListShown(state: EndpointToolListState): string {
+  if (!state.search) return 'Every tool.';
+  const found = state.tools - state.listedTools;
+  const mostUsed = state.mostUsedTools?.length ?? 0;
+  const pinned = state.listedTools - mostUsed;
+  const parts = ["GateRook's own tools"];
+  if (mostUsed) parts.push(mostUsed === 1 ? 'the most used one' : `the ${formatCount(mostUsed)} most used`);
+  if (pinned) parts.push(plural(pinned, 'pinned tool'));
+  return `${andList(parts)}; find_tools finds the other ${formatCount(found)}.`;
 }
 
 /** "Tokens · OAuth off" (the kit's sign-in badge; it follows the OAuth switch of Settings). */
@@ -78,13 +127,14 @@ export function signInText(oauth: boolean): string {
 export function endpointClients(view: ClientsView | null, slug: string): ClientCard[] {
   if (!view) return [];
   const linked = view.clients.filter((c) => c.links.some((l) => l.endpoint === slug));
-  const installed = view.clients.filter((c) => !linked.includes(c) && c.status !== 'not-installed');
+  const installed = view.clients.filter((c) => !linked.includes(c) && !c.manual && c.status !== 'not-installed');
   return [...linked, ...installed];
 }
 
 export function wiringClients(cards: readonly ClientCard[], slug: string): WiringClient[] {
   return cards.map((c) => {
     const link = c.links.find((l) => l.endpoint === slug);
+    if (c.manual) return { client: c.client, name: c.name, status: link?.status === 'connected' || link?.status === 'pending' ? link.status : 'error' };
     if (!link) return { client: c.client, status: 'detected' };
     return { client: c.client, status: link.status === 'connected' || link.status === 'needs-restart' ? link.status : 'error' };
   });
@@ -186,7 +236,7 @@ export interface TabCounts {
 
 export function tabCounts(e: EndpointSummary, connections: number, tokens: readonly TokenRow[] | null, cards: readonly ClientCard[], slug: string): TabCounts {
   return {
-    tools: e.tools.read + e.tools.approval + e.tools.off + (e.tools.bypass ?? 0),
+    tools: toolTotal(e.tools),
     connections,
     tokens: tokens ? activeTokens(tokens) : e.tokens.active,
     clients: cards.filter((c) => c.links.some((l) => l.endpoint === slug && l.status === 'connected')).length,
@@ -206,13 +256,14 @@ export function envCounts(connections: readonly WiredConnection[]): { readonly e
 }
 
 /** "4" and "· 3 read only, 1 approval" (Tools on dev). */
-export function toolsCell(t: { readonly read: number; readonly approval: number; readonly off: number; readonly bypass?: number }): { readonly total: number; readonly modes: string } {
+export function toolsCell(t: ToolCounts): { readonly total: number; readonly modes: string } {
   const parts: string[] = [];
   if (t.read) parts.push(`${t.read} read only`);
   if (t.approval) parts.push(`${t.approval} approval`);
   if (t.bypass) parts.push(`${t.bypass} bypass`);
+  if (t.forward) parts.push(`${t.forward} forwarded`);
   if (t.off) parts.push(`${t.off} off`);
-  return { total: t.read + t.approval + t.off + (t.bypass ?? 0), modes: parts.join(', ') };
+  return { total: toolTotal(t), modes: parts.join(', ') };
 }
 
 /** One row of the Connections table: the endpoint's wiring with what the connections list knows (host, latency). */
@@ -295,6 +346,8 @@ export function secretText(source: string | null | undefined): string | null {
       return 'secret in GCP Secret Manager';
     case 'aws-sm':
       return 'secret in AWS Secrets Manager';
+    case 'azure-kv':
+      return 'secret in Azure Key Vault';
     case 'short-lived':
       return 'short-lived credentials';
     default:
@@ -377,12 +430,13 @@ export function deleteFacts(e: EndpointSummary, cards: readonly ClientCard[], to
   const clients = cards.filter((c) => c.links.some((l) => l.endpoint === e.slug)).map((c) => c.name);
   const named = tokens ? revocableNames(tokens) : [];
   const waiting = e.approvalsWaiting;
-  const who = clients.length ? `${andList(clients)} lose${clients.length === 1 ? 's' : ''} access at once` : 'AI apps lose access at once';
+  // Deleting disconnects them as Disconnect does: their entries leave their configs, their access ends.
+  const who = clients.length ? `${andList(clients)} ${clients.length === 1 ? 'is' : 'are'} disconnected at once` : 'AI apps lose access at once';
   const toks = named.length || !tokens ? ', its tokens are revoked' : '';
   const reqs = waiting ? ` and the ${plural(waiting, 'request')} waiting for approval ${waiting === 1 ? 'is' : 'are'} denied` : '';
   return {
     description: `${who}${toks}${reqs}. Connections, their secrets and the audit log stay.`,
-    clients: clients.length ? clients.join(', ') : 'None',
+    clients: clients.length ? `${clients.join(', ')} (disconnected)` : 'None',
     tokens: !tokens ? 'Unknown' : named.length ? `${named.join(', ')} (revoked)` : 'None active',
     waiting: waiting ? `${plural(waiting, 'approval request')} (denied)` : null,
   };

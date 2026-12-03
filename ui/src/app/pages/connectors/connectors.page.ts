@@ -1,19 +1,18 @@
-import { ChangeDetectionStrategy, Component, Injector, afterNextRender, computed, effect, inject, input, signal, untracked, viewChild } from '@angular/core';
+import { DOCUMENT, ChangeDetectionStrategy, Component, Injector, afterNextRender, computed, effect, inject, input, signal, untracked, viewChild } from '@angular/core';
+import { toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { CoreStore } from '../../core/stores/core.store';
 import { Announcer } from '../../kit/announcer';
 import { GwHowItWorks, GwHowItWorksStep } from '../../kit/elements/how-it-works/how-it-works';
+import { connectorMark } from '../../kit/elements/shared/connector-categories';
 import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../../kit/menu';
-import { GwTabs } from '../../kit/tabs';
+import { GwTabs, selectFromFragment } from '../../kit/tabs';
 import { ToastService } from '../../kit/toast.service';
-import { InstalledView, installedViews, plural, v } from './connectors-view';
+import { CatalogView, InstalledView, catalogOffer, installedViews, joinAnd, listsCheckToast, plural, v } from './connectors-view';
 import { ConnectorsData } from './connectors.data';
 import { GwConfirmDialog } from './dialogs/confirm.dialog';
 import { failureText } from './dialogs/failure';
-import { GwMcpAddDialog, McpReviewed } from './dialogs/mcp-add.dialog';
-import { GwMcpEndpointDialog, McpServerConnected } from './dialogs/mcp-endpoint.dialog';
-import { GwMcpReviewDialog } from './dialogs/mcp-review.dialog';
 import { GwMcpSignInDialog } from './dialogs/mcp-sign-in.dialog';
 import { GwPluginInstallDialog, PluginChecked } from './dialogs/plugin-install.dialog';
 import { GwPluginReviewDialog } from './dialogs/plugin-review.dialog';
@@ -27,15 +26,28 @@ import { GwTemplatesPanel, TemplateAction } from './panels/templates.panel';
 /** The first render waits this long before it shows placeholders (kit: "when it takes longer than 300 ms"). */
 export const SKELETON_DELAY_MS = 300;
 
+/** Built-in types whose vendor marks the first way to add a connector shows first, where they are installed and on. */
+const FEATURED_TYPES = ['postgres', 'mysql', 'mongodb', 'redis', 'opensearch', 'kubernetes', 'aws'];
+/** How many marks the first way shows; a badge counts the other built-in types. */
+const WAY_MARKS = 7;
+
+/** A built-in type's mark on the first way's card: it opens Add connection at that type. */
+export interface WayMark {
+  readonly type: string;
+  readonly name: string;
+  readonly src: string;
+}
+
 /**
- * Connectors (design/pages/connectors.html; ARCHITECTURE.md §8.4 "connectors"): the types of resource the gateway
+ * Connectors (ARCHITECTURE.md §8.4 "connectors"): the types of resource the gateway
  * can reach and the tools each brings, and the three ways to add one without rebuilding — a template, a plugin or an
  * MCP server.
  *
- * - Header: "Add connector" (the page's one primary) — New template (Templates tab), Install plugin, Add MCP server.
+ * - Header: "Add connector" (the page's one primary) — New template (Templates tab), Install plugin or module (a
+ *   JAR from this computer: a plugin, or a connector module, GateRook's own or the person's), Add MCP server.
  * - How it works: the three levels of connectors, folded and remembered.
  * - Tabs Installed / Catalog / Templates / MCP servers with their counts; `#installed|catalog|templates|mcp-servers`
- *   deep-links a tab (the app's fragment follower, kit.js `tabFromHash`).
+ *   deep-links a tab (the app's fragment follower).
  * - The dialogs of the kit page live here, outside the tabs (a dialog inside a hidden panel can't show): Install
  *   plugin → its review (signed, or unsigned in `--danger` with an acknowledgement), Update with the manifest diff,
  *   Uninstall, Add MCP server → its review (`--danger`), Remove MCP server, and the confirmations of templates.
@@ -61,10 +73,7 @@ export const SKELETON_DELAY_MS = 300;
     GwPluginInstallDialog,
     GwPluginReviewDialog,
     GwPluginUpdateDialog,
-    GwMcpAddDialog,
-    GwMcpReviewDialog,
     GwMcpSignInDialog,
-    GwMcpEndpointDialog,
     GwConfirmDialog,
     GwTemplateInstallDialog,
   ],
@@ -81,17 +90,16 @@ export class ConnectorsPage {
   private readonly router = inject(Router);
   private readonly route = inject(ActivatedRoute);
   private readonly injector = inject(Injector);
+  private readonly doc = inject(DOCUMENT);
+  private readonly fragment = toSignal(this.route.fragment);
 
-  /** `?add=mcp-server` (the connection wizard's External MCP server): Add MCP server opens on the MCP servers tab. */
+  /** `?add=mcp-server` (an older link to Add MCP server): Add connection, on its MCP servers. */
   readonly add = input<string | null>(null);
 
   private readonly installDialog = viewChild.required(GwPluginInstallDialog);
   private readonly reviewDialog = viewChild.required(GwPluginReviewDialog);
   private readonly updateDialog = viewChild.required(GwPluginUpdateDialog);
-  private readonly addServerDialog = viewChild.required(GwMcpAddDialog);
-  private readonly serverReviewDialog = viewChild.required(GwMcpReviewDialog);
   private readonly serverSignInDialog = viewChild.required(GwMcpSignInDialog);
-  private readonly serverEndpointDialog = viewChild.required(GwMcpEndpointDialog);
   private readonly confirmDialog = viewChild.required(GwConfirmDialog);
   private readonly templateInstallDialog = viewChild.required(GwTemplateInstallDialog);
   private readonly templatesPanel = viewChild.required(GwTemplatesPanel);
@@ -100,6 +108,8 @@ export class ConnectorsPage {
   protected readonly slow = signal(false);
   /** The card whose action waits for the core (Update's preview, Install's check, Turn on). */
   protected readonly busyKey = signal<string | null>(null);
+  /** The Catalog's Check now waits for the core. */
+  protected readonly checking = signal(false);
 
   protected readonly installed = computed<InstalledView[] | null>(() => {
     const types = this.data.types.value();
@@ -110,15 +120,71 @@ export class ConnectorsPage {
   /** Tab counts, once their list answered (the kit's "Installed 12 · Catalog 5 · Templates 7 · MCP servers 1"). */
   protected readonly counts = computed(() => ({
     installed: this.installed()?.length ?? null,
-    catalog: this.data.catalog.value()?.entries.length ?? null,
+    catalog: this.catalogCount(),
     templates: this.data.templates.value()?.length ?? null,
     servers: this.data.connections.value() ? this.data.servers().length : null,
   }));
 
   protected readonly plural = plural;
 
+  /**
+   * What each of the three ways to add a connector holds (how-it-works cards): the built-in types, with the marks
+   * that open Add connection at their type; the templates, with two of their names; and what is installed from
+   * plugins, modules of your own and MCP servers. A way's part is unknown until its list answered.
+   */
+  protected readonly ways = computed(() => {
+    const views = this.installed();
+    const builtIn = views?.filter((view) => view.kind === 'built-in') ?? null;
+    const rank = (type: string) => (FEATURED_TYPES.indexOf(type) + FEATURED_TYPES.length + 1) % (FEATURED_TYPES.length + 1);
+    const marks = (builtIn ?? [])
+      .filter((view) => view.state === 'enabled')
+      .map((view) => ({ type: view.id, name: view.name, src: connectorMark(view.id) }))
+      .filter((mark): mark is WayMark => mark.src !== null)
+      .sort((a, b) => rank(a.type) - rank(b.type))
+      .slice(0, WAY_MARKS);
+    const templates = this.data.templates.value() ?? null;
+    const modules = views ? new Set(views.filter((view) => view.kind === 'module').map((view) => view.module?.id ?? view.id)).size : 0;
+    const plugins = views?.filter((view) => view.kind === 'plugin').length ?? 0;
+    const servers = views?.filter((view) => view.kind === 'mcp-server').length ?? 0;
+    // Each card's marks are null while there is nothing to list (or it isn't known yet), so the card shows none.
+    return {
+      builtIn: builtIn && { count: plural(builtIn.length, 'type'), marks: marks.length ? { marks, more: builtIn.length - marks.length } : null },
+      templates: templates && {
+        count: plural(templates.length, 'template'),
+        marks: templates.length ? { names: templates.slice(0, 2).map((template) => template.name), more: Math.max(0, templates.length - 2) } : null,
+      },
+      extensions: views && {
+        count: `${(plugins + modules + servers).toLocaleString('en-US')} installed`,
+        marks: plugins || modules || servers ? { plugins, modules, servers } : null,
+      },
+    };
+  });
+
+  /**
+   * What the Catalog offers: GateRook's own modules that aren't installed, and the signed catalog's entries. Known
+   * once the catalog answered, as the panel shows its cards only then.
+   */
+  private catalogCount(): number | null {
+    return this.data.catalog.value() ? this.catalogOffer().length : null;
+  }
+
+  private catalogOffer(): CatalogView[] {
+    return catalogOffer(this.data.types.value()?.groups, this.data.catalog.value());
+  }
+
   constructor() {
     void this.data.start();
+    // Back to a plain /connectors URL restores the default tab on the reused page.
+    let hadFragment = false;
+    effect(() => {
+      const fragment = this.fragment();
+      if (!fragment && hadFragment) {
+        afterNextRender(() => {
+          if (!this.route.snapshot.fragment) selectFromFragment(this.doc, 'installed');
+        }, { injector: this.injector });
+      }
+      hadFragment = !!fragment;
+    });
     const timer = setTimeout(() => this.slow.set(true), SKELETON_DELAY_MS);
     effect((onCleanup) => {
       if (this.installed()) clearTimeout(timer);
@@ -126,16 +192,7 @@ export class ConnectorsPage {
     });
     effect(() => {
       if (this.add() !== 'mcp-server') return;
-      untracked(() =>
-        afterNextRender(
-          () => {
-            this.addServerDialog().open(null);
-            // Once: a reload or Back doesn't open it again.
-            void this.router.navigate([], { relativeTo: this.route, queryParams: { add: null }, queryParamsHandling: 'merge', fragment: 'mcp-servers', replaceUrl: true });
-          },
-          { injector: this.injector },
-        ),
-      );
+      untracked(() => void this.router.navigate(['/connections/new'], { queryParams: { show: 'mcp' }, replaceUrl: true }));
     });
     // The core came back (it was away, or another instance answers): everything may be stale.
     let wasRunning = this.core.running();
@@ -153,12 +210,19 @@ export class ConnectorsPage {
 
   // ── Header menu ───────────────────────────────────────────────────────────────────────────────────────────────
 
+  protected onTabSelected(tab: string): void {
+    const fragment = tab === 'tab-mcp' ? 'mcp-servers' : tab.replace(/^tab-/, '');
+    // Keep sidebar shortcuts reusable after switching tabs, without adding a Back entry for each tab.
+    void this.router.navigate([], { relativeTo: this.route, fragment, queryParamsHandling: 'preserve', replaceUrl: true });
+  }
+
   protected openInstall(e: Event): void {
     this.installDialog().open(this.triggerOf(e));
   }
 
-  protected openAddServer(e: Event): void {
-    this.addServerDialog().open(this.triggerOf(e));
+  /** Add MCP server: Add connection, on its MCP servers (External MCP server first, then the catalog). */
+  protected openAddServer(): void {
+    void this.router.navigate(['/connections/new'], { queryParams: { show: 'mcp' } });
   }
 
   // ── Plugins ───────────────────────────────────────────────────────────────────────────────────────────────────
@@ -204,6 +268,10 @@ export class ConnectorsPage {
           },
           a.opener,
         );
+      case 'uninstall-module':
+        return this.uninstallModule(view, a.opener);
+      case 'replace-module':
+        return this.replaceModule(view, a.opener);
       case 'turn-on':
         return this.turnOn(view);
       case 'keep':
@@ -227,6 +295,69 @@ export class ConnectorsPage {
           a.opener,
         );
     }
+  }
+
+  /** Every card of the module behind `view`: a module may add several connector types. */
+  private moduleCards(view: InstalledView): InstalledView[] {
+    const id = view.module?.id;
+    return id ? (this.installed() ?? []).filter((x) => x.module?.id === id) : [];
+  }
+
+  /** Removing the person's own module takes all of its connector types; the core refuses while connections use one. */
+  private uninstallModule(view: InstalledView, opener: HTMLElement | null): void {
+    const module = view.module;
+    if (!module) return;
+    const cards = this.moduleCards(view);
+    const names = cards.map((x) => x.name);
+    const connections = cards.reduce((n, x) => n + x.connections, 0);
+    const what = names.length > 1 ? `the connector types ${joinAnd(names)}` : `the connector type ${view.name}`;
+    this.confirmDialog().ask(
+      {
+        tone: 'danger',
+        icon: 'trash-2',
+        title: `Uninstall module ${module.id}?`,
+        description: [
+          {
+            text: connections
+              ? `${plural(connections, 'connection')} ${connections === 1 ? 'uses' : 'use'} it: remove ${connections === 1 ? 'that connection' : 'those connections'} first, or the module stays. Uninstalling unloads its code, deletes its package and removes ${what}.`
+              : `Its code is unloaded, its package deleted and ${what} removed. No connection uses it, so nothing stops working. Install it from its file again to use it.`,
+            code: false,
+          },
+        ],
+        confirm: `Uninstall module ${module.id}`,
+        run: async () => {
+          await this.data.uninstallModule(module.id);
+          this.toasts.show({ tone: 'success', title: `Module ${module.id} uninstalled`, body: 'Past calls stay in Activity.' });
+        },
+      },
+      opener,
+    );
+  }
+
+  /** Back to GateRook's build of a module the person had their own build of: its tools are GateRook's own again. */
+  private replaceModule(view: InstalledView, opener: HTMLElement | null): void {
+    const module = view.module;
+    if (!module?.listedVersion) return;
+    const to = v(module.listedVersion);
+    this.confirmDialog().ask(
+      {
+        tone: 'warning',
+        icon: 'replace',
+        title: `Replace your ${view.name} module with GateRook's ${to}?`,
+        description: [
+          {
+            text: `GateRook downloads its own build, which its signed list has, and switches to it. Requests that wait for approval on its connections are rejected. Each tool keeps the mode it has; GateRook's list updates the module from then on.`,
+            code: false,
+          },
+        ],
+        confirm: `Use GateRook's ${to}`,
+        run: async () => {
+          await this.data.replaceOwnModule(module.id);
+          this.toasts.show({ tone: 'success', title: `GateRook's ${view.name} ${to} is installing`, body: 'Its card follows the download. Calls go on with your module until then.' });
+        },
+      },
+      opener,
+    );
   }
 
   private async openUpdate(key: string, id: string, to: string, connections: number, tools: number | null, opener: HTMLElement | null): Promise<void> {
@@ -293,6 +424,24 @@ export class ConnectorsPage {
 
   // ── Catalog ───────────────────────────────────────────────────────────────────────────────────────────────────
 
+  /**
+   * Check now: the core checks both signed lists at once instead of when they are six hours old, and a toast says
+   * what the check found. The panel shows the rest: the cards, when the lists were checked, and why one couldn't be.
+   */
+  protected async checkCatalog(): Promise<void> {
+    if (this.checking()) return;
+    const before = this.catalogOffer();
+    this.checking.set(true);
+    try {
+      const found = await this.data.checkLists();
+      this.toasts.show(listsCheckToast(before, this.catalogOffer(), found.catalog, found.modules));
+    } catch (e) {
+      this.toasts.show({ tone: 'danger', title: "The catalog wasn't checked", body: failureText(e) });
+    } finally {
+      this.checking.set(false);
+    }
+  }
+
   protected async onCatalogAction(a: CatalogAction): Promise<void> {
     const view = a.view;
     if (a.type === 'install-file' || !view) {
@@ -300,6 +449,8 @@ export class ConnectorsPage {
       return;
     }
     const e = view.entry;
+    // One of GateRook's own modules has no entry and nothing to install by hand: its card links to Add connection.
+    if (!e) return;
     switch (a.type) {
       case 'install-plugin':
         return this.runBusy(
@@ -320,24 +471,9 @@ export class ConnectorsPage {
         this.templateInstallDialog().show(e, a.opener);
         return;
       case 'install-server':
-        return this.runBusy(
-          view.key,
-          async () => {
-            const source = { catalog: `${e.id}@${e.version}` } as const;
-            const review = await this.data.reviewServer(source);
-            this.serverReviewDialog().show({
-              review,
-              source,
-              name: review.name || e.id,
-              transport: review.transport ?? 'stdio',
-              target: '',
-              variables: [],
-              opener: a.opener,
-            });
-          },
-          `${e.name} wasn't reviewed`,
-          'This build of the gateway core can’t run MCP servers yet.',
-        );
+        // Add connection sets it up: its environment, the review of what runs, then its endpoints.
+        void this.router.navigate(['/connections/new'], { queryParams: { catalog: `${e.id}@${e.version}` } });
+        return;
       default:
         return;
     }
@@ -395,9 +531,23 @@ export class ConnectorsPage {
 
   // ── MCP servers ───────────────────────────────────────────────────────────────────────────────────────────────
 
+  /** A server to add opens Add connection on its Configure (the catalog cards) or on the MCP servers (Add MCP server). */
   protected onServerAction(a: McpServerAction): void {
+    if (a.type === 'use-registry') {
+      // The result the person chose, from the registry it was found in; a Popular shortcut trusts only the official one.
+      void this.router.navigate(['/connections/new'], { queryParams: { registryServer: a.result.server.name } });
+      return;
+    }
+    if (a.type === 'add-registry') {
+      void this.router.navigate(['/connections/new'], { queryParams: { registry: a.registryName } });
+      return;
+    }
+    if (a.type === 'add-profile') {
+      void this.router.navigate(['/connections/new'], { queryParams: { profile: a.profile.id } });
+      return;
+    }
     if (a.type === 'add' || !a.server) {
-      this.addServerDialog().open(a.opener);
+      this.openAddServer();
       return;
     }
     const s = a.server;
@@ -458,16 +608,13 @@ export class ConnectorsPage {
     );
   }
 
-  protected onReviewed(r: McpReviewed): void {
-    this.serverReviewDialog().show(r);
-  }
-
-  /** The server connected: its tools join an endpoint next, as a connection's do at the end of the wizard. */
-  protected onConnected(c: McpServerConnected): void {
-    void this.serverEndpointDialog().show(c);
-  }
-
   /** The menu item's menu trigger: the item itself is hidden once the menu closes. */
+  /** "an" before a vowel sound: an OpenSearch, an AWS, an SSH connection; a PostgreSQL, a GCP one. */
+  protected article(name: string): 'a' | 'an' {
+    const acronym = /^[A-Z0-9]{2,}$/.test(name.split(/\s/)[0]);
+    return /^[aeiou]/i.test(name) || (acronym && /^[FHLMNRSX]/.test(name)) ? 'an' : 'a';
+  }
+
   private triggerOf(e: Event): HTMLElement | null {
     const target = e.currentTarget as HTMLElement | null;
     return target?.closest('.gw-menu-host')?.querySelector<HTMLElement>('[aria-haspopup="menu"]') ?? target;

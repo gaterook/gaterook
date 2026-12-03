@@ -19,13 +19,14 @@ export interface EndpointRisk {
 
 /** One endpoint of the Endpoints list (admin.endpoints.EndpointDtos.Summary). */
 export interface EndpointSummary {
+  readonly holdsShared?: boolean;
   readonly slug: string;
   readonly description: string | null;
   readonly url: string;
   readonly env: Env;
   readonly access: 'standard' | 'read-only';
   readonly status: 'running' | 'disabled';
-  readonly tools: { readonly read: number; readonly approval: number; readonly off: number; readonly bypass?: number };
+  readonly tools: ToolCounts;
   readonly connections: { readonly total: number; readonly byEnv: { readonly [env: string]: number } };
   readonly health: { readonly [state: string]: number };
   readonly approvalsWaiting: number;
@@ -38,6 +39,16 @@ export interface EndpointSummary {
   readonly version: number;
 }
 
+/** What `DELETE /api/endpoints/{slug}` did (admin.endpoints.EndpointsController.Deleted). */
+export interface EndpointDeleted {
+  /** The AI apps disconnected, by name: their entries left their configs and their access ended. */
+  readonly clients: string[];
+  readonly tokensRevoked: string[];
+  readonly rejectedApprovals: number;
+  /** What is left for the person in an AI app ("Remove the extension … in Claude Desktop: Settings › Extensions."). */
+  readonly notes: string[];
+}
+
 export interface WiredConnection {
   readonly enabled?: boolean;
   readonly name: string;
@@ -46,7 +57,7 @@ export interface WiredConnection {
   readonly env: Env;
   readonly health: string;
   readonly problem: string | null;
-  readonly tools: { readonly read: number; readonly approval: number; readonly off: number; readonly bypass?: number };
+  readonly tools: ToolCounts;
 }
 
 export interface EndpointSettings {
@@ -66,23 +77,52 @@ export interface EndpointSettings {
    * what Settings › Instructions shows in the empty field (step API).
    */
   readonly defaultInstructions?: string | null;
+  /** `settings.toolList` as set: `auto` and no pins unless the person chose (ARCHITECTURE.md §5.7). */
+  readonly toolList?: EndpointToolList;
+  /** What `tools/list` shows now. */
+  readonly toolListState?: EndpointToolListState;
+}
+
+/** Whether `tools/list` shows every tool, or GateRook's own and the pinned connections' (`find_tools` finds the rest). */
+export type ToolListMode = 'auto' | 'all' | 'search';
+
+export interface EndpointToolList {
+  readonly mode: ToolListMode;
+  /** Connections whose tools are listed while the endpoint searches the others. */
+  readonly pinned?: string[];
+  /** How many of the tools agents call most are listed while the endpoint searches (10 unless set). */
+  readonly mostUsed?: number;
+}
+
+export interface EndpointToolListState {
+  readonly search: boolean;
+  /** The tools the model may call. */
+  readonly tools: number;
+  /** How many of them `tools/list` shows. */
+  readonly listedTools: number;
+  /** Their names, titles, descriptions and input schemas as AI apps get them, in UTF-8 bytes. */
+  readonly bytes: number;
+  readonly searchAboveTools: number;
+  readonly searchAboveBytes: number;
+  /** The tools listed because agents call them most here (30 days, counted daily), most called first. */
+  readonly mostUsedTools?: string[];
 }
 
 /** The ways to start a new endpoint (`POST /api/endpoints` `startFrom`). */
-export type StartFrom = 'empty' | 'read-only-dev' | 'incident-response';
+export type StartFrom = 'empty' | 'read-only-dev' | 'read-only-stage' | 'incident-response';
 
 /**
- * One "Start from" card of New endpoint (`GET /api/endpoint-starts`, step API): what the endpoint would start with
- * now, counted as its list row counts after Create ("Read-only dev · 6 dev connections · 12 tools").
+ * One "Start from" card of New endpoint (`GET /api/endpoint-starts`): eligible connections and the tool modes
+ * available if all candidates are explicitly selected.
  */
 export interface EndpointStart {
   readonly startFrom: StartFrom;
   readonly env: Env;
   readonly access: 'standard' | 'read-only';
-  /** The connections it would wire (external MCP servers never: the person adds those). */
+  /** Eligible connections; none join until explicitly selected. External MCP servers are added separately. */
   readonly connections: string[];
   /** Its pairs by mode, the core's own tools included (read + approval + bypass are on). */
-  readonly tools: { readonly read: number; readonly approval: number; readonly off: number; readonly bypass?: number };
+  readonly tools: ToolCounts;
 }
 
 /** `GET /api/endpoints/{slug}`: header, wiring, risk, settings. */
@@ -92,8 +132,33 @@ export interface EndpointDetail {
   readonly settings: EndpointSettings;
 }
 
+/** A tool "Set all to…" sets: its key and the definition its row showed (`ToolRow.definitionHash`). */
+export interface BulkTool {
+  readonly toolKey: string;
+  readonly definitionHash: string | null;
+}
+
 /** One tool × connection pair of the tool-policy-list. */
+/**
+ * Tools by mode. `forward`: a teammate's tools whose calls are forwarded to their computer (docs/teams.md §7); they
+ * count in no other number. Absent on older cores, like `bypass`.
+ */
+export interface ToolCounts {
+  readonly read: number;
+  readonly approval: number;
+  readonly off: number;
+  readonly bypass?: number;
+  readonly forward?: number;
+}
+
+/** How many tools the counts cover, in every mode. */
+export function toolTotal(t: ToolCounts): number {
+  return t.read + t.approval + t.off + (t.bypass ?? 0) + (t.forward ?? 0);
+}
+
 export interface ToolRow {
+  /** A shared tool’s current catalog description, scoped to this connection. */
+  readonly description?: string | null;
   readonly toolKey: string;
   readonly name: string;
   readonly annotations: ToolAnnotations;
@@ -102,7 +167,7 @@ export interface ToolRow {
   readonly mode: ToolMode;
   readonly storedMode: ToolMode;
   readonly readOnlyAllowed: boolean;
-  /** Why Read only is unavailable or the mode is locked. */
+  /** Why Read only is unavailable or the mode is locked, or why a stored Read only or Bypass is held in Approval. */
   readonly reason: string | null;
   readonly readOnlyConfirmed: boolean;
   readonly definitionHash: string | null;
@@ -110,8 +175,17 @@ export interface ToolRow {
   readonly version: number;
   /** Active temporary bypass deadline. Absent on older cores. The saved mode remains in storedMode. */
   readonly bypassUntil?: Iso | null;
+  /** Every local execution of this tool requires a person's approval. */
+  readonly requiresHumanApproval?: boolean;
   readonly temporaryBypassAllowed?: boolean;
   readonly temporaryBypassReason?: string | null;
+  /**
+   * A teammate's tool (docs/teams.md §7): it runs on their computer, and its modes here are Off, Forward and
+   * Approval. `forward` is the stored mode that means Forward for it (`READ_ONLY` or `BYPASS`), or null when the
+   * teammate left approving its calls to this computer's person: Approval or Off then.
+   */
+  readonly shared?: boolean;
+  readonly forward?: ToolMode | null;
 }
 
 export interface ToolGroup {
@@ -157,6 +231,8 @@ export interface EndpointSettingsUpdate extends WithReason {
   readonly protocol?: JsonObject;
   readonly approvalWait?: JsonObject;
   readonly oauthEnabled?: boolean;
+  /** A merge patch: `pinned: null` clears the pins. */
+  readonly toolList?: { readonly mode?: ToolListMode; readonly pinned?: string[] | null; readonly mostUsed?: number };
   readonly version: number;
   readonly confirm?: string | null;
 }
@@ -169,7 +245,7 @@ export class EndpointsApi {
     return this.api.get('/api/endpoints');
   }
 
-  create(request: { readonly slug: string; readonly description?: string | null; readonly startFrom: StartFrom } & WithReason): Promise<EndpointSummary> {
+  create(request: { readonly slug: string; readonly description?: string | null; readonly startFrom: StartFrom; readonly connections?: readonly string[]; readonly env?: Env } & WithReason): Promise<EndpointSummary> {
     return this.api.post('/api/endpoints', request);
   }
 
@@ -191,7 +267,7 @@ export class EndpointsApi {
     return this.api.post(ApiClient.path`/api/endpoints/${slug}/enable`, body);
   }
 
-  delete(slug: string, confirmSlug: string, reason?: string | null): Promise<{ readonly clients: string[]; readonly tokensRevoked: string[]; readonly rejectedApprovals: number }> {
+  delete(slug: string, confirmSlug: string, reason?: string | null): Promise<EndpointDeleted> {
     return this.api.delete(ApiClient.path`/api/endpoints/${slug}`, { confirmSlug, reason });
   }
 
@@ -219,10 +295,15 @@ export class EndpointsApi {
     return this.api.get(ApiClient.path`/api/endpoints/${slug}/tools`);
   }
 
-  /** The core answers with every group again (admin.endpoints `setMode`): one change can move other pairs' locks. */
+  /**
+   * The core answers with every group again (admin.endpoints `setMode`): one change can move other pairs' locks.
+   * `definitionHash` is the row's, sent when the person picks the mode: an external MCP server's tool keeps Read only
+   * or Bypass for that definition, and a tool that changed since gets 409 for those two modes. A save of the limits
+   * alone leaves it out.
+   */
   setMode(
     slug: string,
-    request: { readonly toolKey: string; readonly connection: string | null; readonly mode: ToolMode; readonly overrides?: JsonObject | null; readonly version: number } & WithReason,
+    request: { readonly toolKey: string; readonly connection: string | null; readonly mode: ToolMode; readonly definitionHash?: string | null; readonly overrides?: JsonObject | null; readonly version: number } & WithReason,
   ): Promise<ToolGroup[]> {
     return this.api.put(ApiClient.path`/api/endpoints/${slug}/tools`, request);
   }
@@ -241,7 +322,7 @@ export class EndpointsApi {
     return this.api.delete(ApiClient.path`/api/endpoints/${slug}/tools/temporary-bypass`, request);
   }
 
-  /** Answers with every group again, like {@link setMode}. */
+  /** Records trust without changing the mode. Returns fresh groups and versions for the following {@link setMode}. */
   confirmReadOnly(
     slug: string,
     request: { readonly toolKey: string; readonly connection: string | null; readonly definitionHash: string } & WithReason,
@@ -249,8 +330,15 @@ export class EndpointsApi {
     return this.api.post(ApiClient.path`/api/endpoints/${slug}/tools/confirm-read-only`, request);
   }
 
-  /** "Set all to…": `DEFAULT` restores defaults; mutating and "Declared by" tools are skipped for Read only. */
-  bulk(slug: string, request: { readonly group: string; readonly mode: ToolMode | 'DEFAULT' } & WithReason): Promise<{ readonly changed: string[]; readonly skipped: { readonly toolKey: string; readonly reason: string }[] }> {
+  /**
+   * "Set all to…": `DEFAULT` restores defaults; ineligible reads and unconfirmed plugin tools are skipped for Read only.
+   * `tools` are the tools the person saw, each with the `definitionHash` its row showed: only those change, and the
+   * core answers 409 when one of them changed since (for Read only and Bypass).
+   */
+  bulk(
+    slug: string,
+    request: { readonly group: string; readonly mode: ToolMode | 'DEFAULT'; readonly tools: readonly BulkTool[] } & WithReason,
+  ): Promise<{ readonly changed: string[]; readonly skipped: { readonly toolKey: string; readonly reason: string }[] }> {
     return this.api.post(ApiClient.path`/api/endpoints/${slug}/tools/bulk`, request);
   }
 

@@ -6,7 +6,7 @@ import { PoliciesByEnv, PolicySchemas } from './policy-model';
 
 /*
  * Test data only (imported by the specs, never by the page): the core's own answers for the demo world (GW_DEMO=1)
- * with the kit's values set (design/pages/policies.html): `GET /api/policies/schema`, `GET /api/policies`,
+ * with the kit's values set: `GET /api/policies/schema`, `GET /api/policies`,
  * `GET /api/connections`, `GET /api/endpoints` and `GET /api/templates?kind=ssh-runbook`, recorded from a running core.
  */
 
@@ -201,9 +201,9 @@ const SCHEMA = {
           title: 'Allowed verbs',
           uniqueItems: true,
           items: {
-            enum: ['get', 'list', 'describe', 'logs', 'rollout-restart', 'apply'],
+            enum: ['get', 'list', 'describe', 'logs', 'top', 'rollout-restart', 'rollout-undo', 'scale', 'apply', 'delete', 'exec'],
           },
-          default: ['get', 'list', 'describe', 'logs', 'rollout-restart', 'apply'],
+          default: ['get', 'list', 'describe', 'logs', 'top', 'rollout-restart', 'rollout-undo', 'scale', 'apply', 'delete', 'exec'],
           'x-stricter': 'intersect',
           'x-env-default': {
             prod: ['get', 'list', 'describe', 'logs'],
@@ -684,7 +684,7 @@ const POLICIES = {
         maxRequestKb: 256,
       },
       k8s: {
-        verbs: ['get', 'list', 'describe', 'logs', 'rollout-restart', 'apply'],
+        verbs: ['get', 'list', 'describe', 'logs', 'top', 'rollout-restart', 'rollout-undo', 'scale', 'apply', 'delete', 'exec'],
         resources: ['deployments', 'pods', 'services', 'configmaps', 'events', 'jobs'],
         namespaces: ['app-dev'],
         applyMaxObjects: 20,
@@ -854,7 +854,7 @@ const POLICIES = {
         maxRequestKb: 256,
       },
       k8s: {
-        verbs: ['get', 'list', 'describe', 'logs', 'rollout-restart', 'apply'],
+        verbs: ['get', 'list', 'describe', 'logs', 'top', 'rollout-restart', 'rollout-undo', 'scale', 'apply', 'delete', 'exec'],
         resources: ['deployments', 'pods', 'services', 'configmaps', 'events', 'jobs'],
         namespaces: [],
         applyMaxObjects: 20,

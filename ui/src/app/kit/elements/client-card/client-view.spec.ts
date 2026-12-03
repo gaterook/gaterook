@@ -11,6 +11,7 @@ import {
   bridgeUpdateWords,
   browserInstallUrl,
   cursorInstallLink,
+  vsCodeInstallLink,
   changeSummary,
   choiceMeta,
   clientFailure,
@@ -27,13 +28,26 @@ import {
   toolsCell,
   viaText,
 } from './client-view';
-import { answerWithin, consentTools, consentWants, oauthClientLabel, tunnelHistory, tunnelLook, whilePublic } from './tunnel-view';
+import { answerWithin, consentAsks, consentClient, consentTools, consentWants, oauthClientLabel, tunnelHistory, tunnelLook, whilePublic } from './tunnel-view';
 import { DEMO_GRANTS, DEMO_TUNNEL_OFF, DEMO_TUNNEL_ON, DEMO_CONSENT } from '../../../dev/fixtures-clients';
 
 const words = (parts: readonly { text: string }[]) => parts.map((p) => p.text).join('');
 const [dev, stage, prod] = DEMO_CLIENT_ENDPOINTS;
 
-describe('client-card view (design/elements/client-card.html)', () => {
+describe('client-card view', () => {
+  it('hands VS Code only a loopback HTTP endpoint and rejects command or credential installation links', () => {
+    const link = vsCodeInstallLink(dev);
+    const browser = new URL(browserInstallUrl(link)!);
+    expect(browser.origin + browser.pathname).toBe('https://vscode.dev/redirect');
+    expect(browser.searchParams.get('url')).toBe(link);
+    const payload = JSON.parse(decodeURIComponent(new URL(link).search.slice(1)));
+    expect(payload).toEqual({ name: 'gaterook-dev', type: 'http', url: dev.url });
+    for (const config of [{ ...payload, command: 'sh' }, { ...payload, headers: {} },
+      { ...payload, name: 'gaterook-other' }, { ...payload, url: 'https://example.com/mcp/dev' }]) {
+      expect(browserInstallUrl(`vscode:mcp/install?${encodeURIComponent(JSON.stringify(config))}`)).toBeNull();
+    }
+  });
+
   it('labels registered OAuth clients by name and metadata clients by host', () => {
     const grant = { ...DEMO_GRANTS[0], client: 'localhost', clientName: ' Cursor ', clientKind: 'dcr' as const };
     expect(oauthClientLabel(grant)).toBe('Cursor');
@@ -77,6 +91,7 @@ describe('client-card view (design/elements/client-card.html)', () => {
   it('counts bypass tools and does not describe their OAuth grant as read access', () => {
     const tools = { read: 2, approval: 0, bypass: 1, off: 0 };
     expect(toolsCell({ ...dev, tools })).toEqual({ total: '3', modes: '2 read only, 1 bypass' });
+    expect(toolsCell({ ...dev, tools: { read: 2, approval: 0, off: 1, forward: 4 } })).toEqual({ total: '7', modes: '2 read only, 4 forwarded, 1 off' });
     const consent = { ...DEMO_CONSENT, tools };
     expect(consentWants(consent)).toBe('Access to');
     expect(consentTools(consent)).toBe('2 read only, 1 bypass approval');
@@ -124,7 +139,27 @@ describe('client-card view (design/elements/client-card.html)', () => {
     expect(changeSummary({ added: 7, removed: 0 })).toBe('7 additions');
   });
 
-  it('lists what Disconnect removes, revokes and keeps (pages/clients.html, pages/endpoint-detail.html)', () => {
+  it('says what the person removes by hand when the core can’t change the file, and removes nothing itself', () => {
+    const link = DEMO_CLIENTS.codex.links[0];
+    const preview = {
+      ...DEMO_DISCONNECT_CODEX,
+      files: [],
+      byHand: { file: '~/.codex/config.toml', entry: 'gaterook-dev', reason: "The file isn't valid TOML (line 3, column 7). GateRook changes nothing." },
+    };
+    const f = disconnectFacts(DEMO_CLIENTS.codex, link, preview);
+    expect(f.removes).toBeNull();
+    expect(f.backup).toBeNull();
+    expect(words(f.revokes!)).toBe("The helper's grant codex-laptop; no new tokens are issued to it");
+    expect(words(f.byHand!.title)).toBe("GateRook can't change ~/.codex/config.toml");
+    expect(words(f.byHand!.body)).toBe(
+      "The file isn't valid TOML (line 3, column 7). GateRook changes nothing. Disconnect still revokes the access; remove [mcp_servers.gaterook-dev] from ~/.codex/config.toml by hand.",
+    );
+    expect(f.byHand!.body.filter((p) => p.code).map((p) => p.text)).toContain('[mcp_servers.gaterook-dev]');
+    // An ordinary preview has nothing for the person to do by hand.
+    expect(disconnectFacts(DEMO_CLIENTS.codex, link, DEMO_DISCONNECT_CODEX).byHand).toBeNull();
+  });
+
+  it('lists what Disconnect removes, revokes and keeps', () => {
     const link = DEMO_CLIENTS.codex.links[0];
     const f = disconnectFacts(DEMO_CLIENTS.codex, link, DEMO_DISCONNECT_CODEX);
     expect(words(f.removes!)).toBe('[mcp_servers.gaterook-dev] from ~/.codex/config.toml');
@@ -143,7 +178,7 @@ describe('client-card view (design/elements/client-card.html)', () => {
     const row = disconnectWords(DEMO_CLIENTS.claudeDesktop, cdDev, true);
     expect(row.title).toBe('Disconnect Claude Desktop from dev?');
     expect(words(row.body)).toBe('Claude Desktop loses access to endpoint dev at once. The bridge stays installed for incident-prod.');
-    expect(row.button).toBe('Disconnect Claude Desktop from dev');
+    expect(row.button).toBe('Disconnect from dev');
     expect(words(disconnectWords(DEMO_CLIENTS.claudeDesktop, cdProd, true).body)).toBe(
       'Claude Desktop loses access to endpoint incident-prod and its prod connections at once. The bridge stays installed for dev.',
     );
@@ -153,7 +188,7 @@ describe('client-card view (design/elements/client-card.html)', () => {
     expect(single.button).toBe('Disconnect Codex');
   });
 
-  it('words the Clients screen as pages/clients.html does', () => {
+  it('words the Clients screen as clients screen does', () => {
     expect(words(authParts(DEMO_CLIENTS.claudeDesktop, DEMO_CLIENTS.claudeDesktop.links[0], false, true))).toBe(
       'A short-lived token per endpoint, issued on the fly and never written to the config',
     );
@@ -180,6 +215,11 @@ describe('client-card view (design/elements/client-card.html)', () => {
 
   it('names the restart a client needs', () => {
     expect(restartAlert(DEMO_CLIENTS.codexRestart)).toEqual({ title: 'Restart Codex to load the server', body: 'The config is written. Codex reads it only when it starts.' });
+    // Cursor 3.32 calls itself Grok Build and keeps the same ~/.cursor/mcp.json; its Cloud chats can't reach this computer.
+    expect(restartAlert(DEMO_CLIENTS.cursor)).toEqual({
+      title: 'Turn the server on in Cursor',
+      body: "The config is written. Cursor lists it in Settings › MCP, Grok Build in Customize › MCPs; turn it on there. A chat in the Cloud can't reach GateRook on this computer: in Grok Build, choose a folder on this computer for the chat, then pick this computer under Run on.",
+    });
   });
 
   it('says which extension runs an older bridge, and only an extension', () => {
@@ -250,6 +290,21 @@ describe('claude.ai card view (tunnel and OAuth)', () => {
     expect(tunnelHistory({ ...DEMO_TUNNEL_OFF, history: [] }, NOW, () => '')).toMatch(/never published$/);
     expect(tunnelHistory(DEMO_TUNNEL_ON, NOW, () => 'just now')).toBe('Public since just now');
     expect(whilePublic(DEMO_TUNNEL_OFF, DEMO_GRANTS)).toEqual({ calls: 19, lastAt: '2026-10-22T12:08:14+02:00' });
+  });
+
+  it('names a local sign-in by the app that registered, a tunnel one by its host', () => {
+    // VS Code registers insiders.vscode.dev as its first callback, whichever VS Code signs in.
+    const vsCode = { ...DEMO_CONSENT, ingress: 'LOCAL' as const, clientHost: 'insiders.vscode.dev', clientName: 'Visual Studio Code', clientKind: 'dcr' as const, redirectHost: '127.0.0.1' };
+    expect(consentClient(vsCode)).toBe('Visual Studio Code');
+    expect(consentAsks(vsCode)).toBe('An app on this computer registered as Visual Studio Code asked to connect. Allow it only if you started this sign-in and the code matches the one in your browser.');
+    expect(consentClient({ ...vsCode, clientName: ' ' })).toBe('insiders.vscode.dev');
+    const unnamed = { ...vsCode, clientHost: '127.0.0.1', clientName: '127.0.0.1' };
+    expect(consentClient(unnamed)).toBe('127.0.0.1');
+    expect(consentAsks(unnamed)).toBe('An app on this computer asked to connect. Allow it only if you started this sign-in and the code matches the one in your browser.');
+    // Through the tunnel anyone can register any name: the consent keeps the host its redirect vouches for.
+    expect(consentClient({ ...DEMO_CONSENT, ingress: 'TUNNEL', clientName: 'Visual Studio Code', clientKind: 'dcr' })).toBe('claude.ai');
+    expect(consentClient(DEMO_CONSENT)).toBe('claude.ai');
+    expect(consentAsks(DEMO_CONSENT)).toBe('Someone signed in to claude.ai asked to connect. Allow it only if it was you and the code matches the one on the claude.ai page.');
   });
 
   it('a consent says what it wants and how long it waits', () => {

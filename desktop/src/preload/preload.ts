@@ -1,11 +1,11 @@
 // `window.gwDesktop` (ARCHITECTURE.md §7.1 "Preload"; the UI's contract: ui/src/app/core/desktop/desktop-bridge.ts).
 // A sandboxed preload: only `electron` can be required, and only `contextBridge` and `ipcRenderer` are used. The page
 // gets plain functions and structured-cloned data — never `ipcRenderer`, an IPC event (its `sender` would be
-// `ipcRenderer` itself) or a secret. The private-key picker returns only the explicitly chosen path. Arguments are
+// `ipcRenderer` itself) or a secret. File and repository pickers return only explicitly chosen paths. Arguments are
 // coerced to the types main expects; main checks them again,
 // and checks that the call comes from this window's top frame on app://gw/.
 import { contextBridge, ipcRenderer } from 'electron';
-import { IPC, type DesktopCoreState, type GeneralSettings, type RelayedEvent, type UpdateState } from '../shared/contract.ts';
+import { IPC, type DesktopCoreState, type EndpointShareExport, type EndpointShareFile, type EndpointShareImport, type GeneralSettings, type GrantedPath, type OpenInApp, type Promotion, type RelayedEvent, type UpdateState } from '../shared/contract.ts';
 
 type Off = () => void;
 
@@ -28,9 +28,18 @@ const platform = process.platform === 'darwin' || process.platform === 'win32' ?
 
 const gwDesktop = {
   platform,
+  multiTeamInvitations: true,
+  shareAudienceChanges: true,
   windowsStore: platform === 'win32' && process.windowsStore === true,
   setNativeTheme(theme: 'system' | 'light' | 'dark'): void {
     ipcRenderer.send(IPC.setNativeTheme, String(theme));
+  },
+  getPromotions(): Promise<readonly Promotion[]> {
+    return ipcRenderer.invoke(IPC.getPromotions);
+  },
+  openPromotion(id: string): Promise<void> {
+    if (!navigator.userActivation?.isActive) return Promise.reject(new Error('Choose a promotion in the GateRook window.'));
+    return ipcRenderer.invoke(IPC.openPromotion, id);
   },
   openExternal(url: string): Promise<void> {
     return ipcRenderer.invoke(IPC.openExternal, String(url));
@@ -47,6 +56,24 @@ const gwDesktop = {
   choosePrivateKeyFile(): Promise<string | null> {
     return ipcRenderer.invoke(IPC.choosePrivateKeyFile);
   },
+  chooseDatabaseFile(kind?: 'sqlite' | 'duckdb' | 'access'): Promise<string | null> {
+    return kind === undefined ? ipcRenderer.invoke(IPC.chooseDatabaseFile) : ipcRenderer.invoke(IPC.chooseDatabaseFile, String(kind));
+  },
+  chooseRepository(): Promise<string | null> {
+    return ipcRenderer.invoke(IPC.chooseRepository);
+  },
+  chooseVaultTokenFile(): Promise<{ readonly token: string; readonly path: string } | null> {
+    return ipcRenderer.invoke(IPC.chooseVaultTokenFile);
+  },
+  chooseProjectFolder(): Promise<GrantedPath | null> {
+    return ipcRenderer.invoke(IPC.chooseProjectFolder);
+  },
+  chooseAgentFiles(): Promise<readonly GrantedPath[] | null> {
+    return ipcRenderer.invoke(IPC.chooseAgentFiles);
+  },
+  chooseAgentFolder(): Promise<GrantedPath | null> {
+    return ipcRenderer.invoke(IPC.chooseAgentFolder);
+  },
   signInToGoogle(): Promise<void> {
     return ipcRenderer.invoke(IPC.signInToGoogle);
   },
@@ -55,6 +82,56 @@ const gwDesktop = {
   },
   openMcpSignIn(id: string): Promise<void> {
     return ipcRenderer.invoke(IPC.openMcpSignIn, String(id));
+  },
+  openTeamSignIn(id: string): Promise<void> {
+    return ipcRenderer.invoke(IPC.openTeamSignIn, String(id));
+  },
+  openDevelopmentSignIn(flowId: string): Promise<void> {
+    return ipcRenderer.invoke(IPC.openDevelopmentSignIn, String(flowId));
+  },
+  listOpenInApps(): Promise<readonly OpenInApp[]> {
+    return ipcRenderer.invoke(IPC.listOpenInApps);
+  },
+  openWorktree(runId: string, app: string): Promise<void> {
+    return ipcRenderer.invoke(IPC.openWorktree, String(runId), String(app));
+  },
+  openCompareUrl(runId: string, folderId?: string, kind?: 'compare' | 'pull-request'): Promise<void> {
+    return folderId === undefined ? ipcRenderer.invoke(IPC.openCompareUrl, String(runId))
+      : ipcRenderer.invoke(IPC.openCompareUrl, String(runId), folderId, kind ?? 'compare');
+  },
+  openTrackerLink(connectionId: string, url: string): Promise<void> {
+    return ipcRenderer.invoke(IPC.openTrackerLink, String(connectionId), String(url));
+  },
+  openChatLink(url: string): Promise<boolean> {
+    // Only right after the person clicked a link in this window: a page can't put the dialog in front of them alone.
+    const activation = (navigator as Navigator & { userActivation?: { isActive: boolean } }).userActivation;
+    if (activation && !activation.isActive) {
+      return Promise.reject(new Error('Open the link from the GateRook window.'));
+    }
+    return ipcRenderer.invoke(IPC.openChatLink, String(url));
+  },
+  teamAction(action: unknown): Promise<unknown> {
+    // A confirmation follows something the person just did in this window. A page that asks by itself, with nobody
+    // at it, gets no prompt to put in front of them.
+    const activation = (navigator as Navigator & { userActivation?: { isActive: boolean } }).userActivation;
+    if (activation && !activation.isActive) {
+      return Promise.reject(new Error('Confirm this from the GateRook window.'));
+    }
+    return ipcRenderer.invoke(IPC.teamAction, action);
+  },
+  onIncomingChanged(cb: () => void): Off {
+    return subscribe(IPC.incomingChanged, () => cb());
+  },
+  incomingConnections(): Promise<unknown> {
+    return ipcRenderer.invoke(IPC.incomingConnections);
+  },
+  allowIncomingConnections(): Promise<unknown> {
+    // It can bring up a question of the operating system, or its settings: only for someone who just asked for it.
+    const activation = (navigator as Navigator & { userActivation?: { isActive: boolean } }).userActivation;
+    if (activation && !activation.isActive) {
+      return Promise.reject(new Error('Choose this from the GateRook window.'));
+    }
+    return ipcRenderer.invoke(IPC.allowIncomingConnections);
   },
   openClientConfig(client: string): Promise<void> {
     return ipcRenderer.invoke(IPC.openClientConfig, String(client));
@@ -100,6 +177,33 @@ const gwDesktop = {
   },
   resetApplication(confirmation: string): Promise<void> {
     return ipcRenderer.invoke(IPC.resetApplication, String(confirmation));
+  },
+  createEndpointShare(options: EndpointShareExport, passphrase: string): Promise<{ cancelled: boolean; fileName?: string }> {
+    return ipcRenderer.invoke(IPC.createEndpointShare, options, passphrase);
+  },
+  chooseEndpointShare(): Promise<EndpointShareFile | null> {
+    return ipcRenderer.invoke(IPC.chooseEndpointShare);
+  },
+  previewEndpointShare(passphrase: string): Promise<{ handle: string; preview: unknown }> {
+    return ipcRenderer.invoke(IPC.previewEndpointShare, passphrase);
+  },
+  importEndpointShare(options: EndpointShareImport): Promise<unknown> {
+    return ipcRenderer.invoke(IPC.importEndpointShare, options);
+  },
+  discardEndpointShare(handle?: string): Promise<void> {
+    return ipcRenderer.invoke(IPC.discardEndpointShare, handle);
+  },
+  onEndpointShareFile(cb: (file: EndpointShareFile) => void): Off {
+    let active = true;
+    let pushed = false;
+    const off = subscribe<EndpointShareFile>(IPC.endpointSharePush, (file) => {
+      pushed = true;
+      if (active) cb(file);
+    });
+    void ipcRenderer.invoke(IPC.pendingEndpointShare).then((file: EndpointShareFile | null) => {
+      if (active && !pushed && file) cb(file);
+    }).catch((e: unknown) => console.error('gwDesktop: could not read pending endpoint share', e));
+    return () => { active = false; off(); };
   },
   createFullBackup(passphrase: string): Promise<{ cancelled: boolean; fileName?: string }> {
     return ipcRenderer.invoke(IPC.createFullBackup, passphrase);

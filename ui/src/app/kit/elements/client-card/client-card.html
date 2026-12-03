@@ -34,7 +34,7 @@
     <span [gwClientMark]="c().client"></span>
     <div class="gw-client-card__main">
       <span class="gw-text-ui">{{ c().name }}</span>
-      <!-- pages/endpoint-detail.html › Clients: how it reaches this endpoint, its other endpoints, how it gets a token. -->
+      <!-- endpoint detail screen › Clients: how it reaches this endpoint, its other endpoints, how it gets a token. -->
       @if (scoped(); as l) {
         @let others = compactOthers();
         @if (bridge()) {
@@ -332,7 +332,7 @@
       <header class="gw-dialog__header">
         <span class="gw-icon-tile"><svg lucideIcon="plug-zap" class="gw-icon"></svg></span>
         <h2 class="gw-dialog__title" [id]="uid + '-cn-t'">Connect {{ c().name }}</h2>
-        <p class="gw-dialog__description" [id]="uid + '-cn-d'">@if (bridge()) {Installs the bridge extension in Claude Desktop. Nothing is written to its config, and no token is stored.} @else {Adds one server to <span class="gw-mono">{{ c().configDisplay }}</span>. Nothing else in the file changes, and a backup is kept.}</p>
+        <p class="gw-dialog__description" [id]="uid + '-cn-d'">@if (c().client === 'vscode' || (c().client === 'cursor' && flow.method() === 'oauth')) {Opens {{ c().name }}'s installation dialog to add the endpoint and sign in.} @else if (bridge()) {Installs the bridge extension in Claude Desktop. Nothing is written to its config, and no token is stored.} @else {Adds one server to <span class="gw-mono">{{ c().configDisplay }}</span>. Nothing else in the file changes, and a backup is kept.}</p>
         <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close" type="button" aria-label="Close" gwDialogClose><svg lucideIcon="x" class="gw-icon"></svg></button>
       </header>
       <div class="gw-dialog__body">
@@ -394,11 +394,21 @@
           @if (f.revokes) {
             <div class="gw-kv__row"><dt class="gw-kv__key">Revokes</dt><dd class="gw-kv__value">@for (p of f.revokes; track $index) {@if (p.code) {<span class="gw-mono">{{ p.text }}</span>} @else {{{ p.text }}}}</dd></div>
           }
-          @if (l.method !== 'mcpb') {
+          @if (l.method !== 'mcpb' && !f.byHand) {
             <!-- A config file is edited: its copy is kept first (the extension has no file to back up). -->
             <div class="gw-kv__row"><dt class="gw-kv__key">Backup</dt>@if (matchingPreview()) {<dd class="gw-kv__value gw-mono">{{ f.backup ?? 'None: the file is gone' }}</dd>} @else {<dd class="gw-kv__value"><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span> Preparing…</dd>}</div>
           }
         </dl>
+        @if (f.byHand; as b) {
+          <!-- The core can't change the file (it doesn't parse, can't be written, sits where this edition doesn't write): the access still ends. -->
+          <div class="gw-alert gw-alert--warning gw-alert--compact">
+            <svg lucideIcon="triangle-alert" class="gw-icon gw-alert__icon"></svg>
+            <div class="gw-alert__content">
+              <p class="gw-alert__title">@for (p of b.title; track $index) {@if (p.code) {<span class="gw-mono">{{ p.text }}</span>} @else {{{ p.text }}}}</p>
+              <p class="gw-alert__body">@for (p of b.body; track $index) {@if (p.code) {<span class="gw-mono">{{ p.text }}</span>} @else {{{ p.text }}}}</p>
+            </div>
+          </div>
+        }
       }
       <!-- The core's notes: what stays (an extension Claude Desktop keeps until removed there, an entry changed outside). -->
       @for (n of leavingNotes(); track $index) {

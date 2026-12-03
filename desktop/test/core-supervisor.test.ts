@@ -136,6 +136,28 @@ describe('the core process', () => {
     assert.equal(runs().length, 2, 'quit cannot be undone by maintenance cleanup');
   });
 
+  it('says while a start still waits for its file key, and no longer once the key came or was refused', async () => {
+    let give: (key: { fileKey: Buffer | null; protection: string }) => void = () => undefined;
+    let refuse: (error: Error) => void = () => undefined;
+    const waiting = (): Promise<{ fileKey: Buffer | null; protection: string }> =>
+      new Promise((resolve, reject) => { give = resolve; refuse = reject; });
+    const { supervisor } = await setup({}, { fileKey: waiting });
+    assert.equal(supervisor.awaitingKey(), false);
+    const starting = supervisor.start();
+    assert.equal(supervisor.awaitingKey(), true, 'the person has not unlocked yet');
+    assert.equal(supervisor.pid(), null);
+    refuse(new Error('provider preparation failed'));
+    await starting;
+    assert.equal(supervisor.awaitingKey(), false);
+    assert.equal(supervisor.state().kind, 'failed');
+    const again = supervisor.start();
+    assert.equal(supervisor.awaitingKey(), true);
+    give({ fileKey: Buffer.alloc(32, 9), protection: 'os' });
+    await again;
+    assert.equal(supervisor.awaitingKey(), false);
+    await waitFor('ready', () => supervisor.endpoint());
+  });
+
   it('a taken port is PORT_IN_USE with the exit code and the log', async () => {
     const { supervisor, port } = await setup();
     const squatter: Server = createServer();

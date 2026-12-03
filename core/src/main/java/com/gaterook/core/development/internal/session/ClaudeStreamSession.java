@@ -1,0 +1,641 @@
+package com.gaterook.core.development.internal.session;
+
+import com.gaterook.connectors.support.LocalPrograms;
+import com.gaterook.core.development.internal.process.AgentProcessLauncher;
+import com.gaterook.core.development.internal.process.PipedProcess;
+import com.gaterook.core.development.internal.session.AgentSession.Attachment;
+import com.gaterook.core.development.internal.session.SessionSink.PermissionAsk;
+import com.gaterook.core.development.internal.session.SessionSink.PermissionDecision;
+import com.gaterook.core.development.internal.session.SessionSink.PermissionOption;
+import com.gaterook.core.development.internal.session.SessionSink.Question;
+import com.gaterook.core.development.internal.session.SessionSink.TurnEnd;
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.nio.file.Path;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.io.Reader;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.regex.Pattern;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
+
+/**
+ * A conversation with Claude Code over its stream-json protocol (the Agent SDK's): one JSON object per line on
+ * standard input and output. GateRook initializes the program, sends each turn as a {@code user} line, answers its
+ * {@code can_use_tool} requests through the sink (on a virtual thread of their own, so the reader keeps reading), and
+ * stops a turn with an {@code interrupt} request. Answers allow or refuse once: {@code permission_suggestions} (new
+ * rules, more folders) are never applied. {@code AskUserQuestion} reaches the person as questions and returns their
+ * answers. A new mode or model applies from the next turn: between Plan only and Ask me, and for the model, through
+ * control requests; any other change relaunches the program on the same conversation ({@code --resume}), because the
+ * sandbox and the bypass permission are fixed at launch.
+ */
+public final class ClaudeStreamSession implements AgentSession {
+
+  public static final String PROTOCOL = "claude-stream";
+
+  static final Duration START = Duration.ofSeconds(60);
+  static final Duration CONTROL = Duration.ofSeconds(15);
+  static final int MAX_LINE = 32 << 20;
+  private static final Pattern SESSION_ID = Pattern.compile(
+      "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");
+  private static final List<PermissionOption> OPTIONS = List.of(
+      new PermissionOption("allow", "Allow", PermissionOption.Kind.ALLOW_ONCE),
+      new PermissionOption("deny", "Deny", PermissionOption.Kind.REJECT_ONCE));
+  /** Claude Desktop's answers to a plan: approving switches the run's mode first, as the person chooses. */
+  private static final List<PermissionOption> PLAN_OPTIONS = List.of(
+      new PermissionOption("approve-edit", "Approve, edit in its worktree", PermissionOption.Kind.ALLOW_ONCE,
+          Mode.EDIT),
+      new PermissionOption("approve-ask", "Approve, ask me first", PermissionOption.Kind.ALLOW_ONCE, Mode.ASK),
+      new PermissionOption("keep-planning", "Keep planning", PermissionOption.Kind.REJECT_ONCE));
+
+  /** Makes Claude Code sessions; {@code sandbox} says whether Claude's sandbox works on this computer. */
+  public static final class Factory implements AgentSession.Factory {
+
+    private final AgentProcessLauncher launcher;
+    private final boolean sandbox;
+
+    public Factory(AgentProcessLauncher launcher, boolean sandbox) {
+      this.launcher = launcher;
+      this.sandbox = sandbox;
+    }
+
+    public static Factory forThisComputer(AgentProcessLauncher launcher) {
+      return new Factory(launcher, ClaudeLaunch.sandboxAvailable(System.getProperty("os.name"),
+          name -> LocalPrograms.find(name, List.of())));
+    }
+
+    @Override
+    public String protocol() {
+      return PROTOCOL;
+    }
+
+    @Override
+    public AgentSession create(Spec spec, SessionSink sink) {
+      return new ClaudeStreamSession(spec, sink, launcher, sandbox);
+    }
+  }
+
+  /** One start of the program; a relaunch replaces it, and the replaced one's end is not the session's. */
+  private static final class Program {
+
+    final PipedProcess process;
+    volatile Thread reader;
+    volatile boolean started;
+    volatile boolean replaced;
+
+    Program(PipedProcess process) {
+      this.process = process;
+    }
+  }
+
+  private final Spec spec;
+  private final SessionSink sink;
+  private final AgentProcessLauncher launcher;
+  private final boolean sandbox;
+  /** Pictures Claude takes inline, up to its size for one image; the rest are named as files. */
+  static final Set<String> IMAGE_TYPES = Set.of("image/png", "image/jpeg", "image/gif", "image/webp");
+  static final long MAX_IMAGE = 5L * 1024 * 1024;
+
+  private final JsonMapper json = ClaudeLaunch.json();
+  private final ClaudeFrames frames;
+  private final Object writing = new Object();
+  private final AtomicLong requests = new AtomicLong();
+  private final Map<String, CompletableFuture<JsonNode>> controls = new ConcurrentHashMap<>();
+  private final Map<String, Thread> asks = new ConcurrentHashMap<>();
+  private final Set<String> withdrawn = ConcurrentHashMap.newKeySet();
+
+  private volatile Program program;
+  private volatile boolean turn;
+  private volatile boolean interrupted;
+  private volatile boolean closing;
+  private volatile Settings next;
+  /** What Claude runs with now; read by the threads that answer its requests. */
+  private volatile Settings current;
+  private String sessionId;
+  private boolean spoken;
+
+  ClaudeStreamSession(Spec spec, SessionSink sink, AgentProcessLauncher launcher, boolean sandbox) {
+    this.spec = spec;
+    this.sink = sink;
+    this.launcher = launcher;
+    this.sandbox = sandbox;
+    this.frames = new ClaudeFrames(sink, json);
+  }
+
+  @Override
+  public synchronized String open() throws SessionException {
+    if (spec.resumeId() != null && !SESSION_ID.matcher(spec.resumeId()).matches()) {
+      throw new SessionException("This run's Claude Code conversation id isn't one Claude Code made.");
+    }
+    sessionId = spec.resumeId() != null ? spec.resumeId() : UUID.randomUUID().toString();
+    spoken = spec.resumeId() != null;
+    current = spec.settings();
+    next = current;
+    launch(current);
+    return sessionId;
+  }
+
+  @Override
+  public synchronized void prompt(Prompt prompt) throws SessionException {
+    if (turn) {
+      throw new SessionException("Claude Code is still working on the last message.");
+    }
+    apply(next);
+    ObjectNode message = object().put("role", "user");
+    message.set("content", content(prompt));
+    ObjectNode frame = object().put("type", "user");
+    frame.set("message", message);
+    frame.putNull("parent_tool_use_id");
+    frame.put("session_id", sessionId);
+    interrupted = false;
+    turn = true;
+    try {
+      send(frame);
+    } catch (SessionException e) {
+      turn = false;
+      throw e;
+    }
+    spoken = true;
+  }
+
+  /**
+   * The message's content: its text, with a line naming each attached file or folder, then each attached picture of
+   * a kind Claude takes as an image block; a larger one is named like a file.
+   */
+  private static tools.jackson.databind.node.ArrayNode content(Prompt prompt) throws SessionException {
+    StringBuilder text = new StringBuilder(prompt.text());
+    List<ObjectNode> images = new ArrayList<>();
+    for (Attachment a : prompt.attachments()) {
+      try {
+        if (a.kind() == Attachment.Kind.IMAGE && a.mimeType() != null && IMAGE_TYPES.contains(a.mimeType())
+            && java.nio.file.Files.size(a.path()) <= MAX_IMAGE) {
+          ObjectNode image = JsonNodeFactory.instance.objectNode().put("type", "image");
+          image.putObject("source").put("type", "base64").put("media_type", a.mimeType()).put("data",
+              java.util.Base64.getEncoder().encodeToString(java.nio.file.Files.readAllBytes(a.path())));
+          images.add(image);
+          continue;
+        }
+      } catch (IOException e) {
+        throw new SessionException("The attachment " + a.name() + " can't be read: " + e.getMessage(), e);
+      }
+      text.append(text.isEmpty() ? "" : "\n\n").append(a.kind() == Attachment.Kind.FOLDER
+          ? "Attached folder (read only): " : "Attached file: ").append(a.path());
+    }
+    tools.jackson.databind.node.ArrayNode content = JsonNodeFactory.instance.arrayNode();
+    content.addObject().put("type", "text").put("text", text.toString());
+    images.forEach(content::add);
+    return content;
+  }
+
+  @Override
+  public void cancel() {
+    if (!turn || closing) {
+      return;
+    }
+    interrupted = true;
+    // The turn ends with Claude's result frame; a program that doesn't answer ends it when it is closed.
+    Thread.ofVirtual().name("claude-interrupt-" + spec.runId()).start(() -> {
+      try {
+        control(object().put("subtype", "interrupt"), CONTROL);
+      } catch (SessionException e) {
+        // Nothing to add: the run shows the turn as working until Claude ends it or the run stops.
+      }
+    });
+  }
+
+  @Override
+  public boolean configure(Settings settings) {
+    if (closing || settings == null || settings.mode() == null) {
+      return false;
+    }
+    next = settings;
+    return true;
+  }
+
+  @Override
+  public boolean alive() {
+    Program p = program;
+    return !closing && p != null && p.process.alive();
+  }
+
+  @Override
+  public void close() {
+    closing = true;
+    Program p = program;
+    if (p == null) {
+      return;
+    }
+    p.process.stop();
+    Thread reader = p.reader;
+    if (reader != null && reader != Thread.currentThread()) {
+      try {
+        reader.join(Duration.ofSeconds(5));
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+      }
+    }
+  }
+
+  // ── Launch and settings ──────────────────────────────────────────────────────────────────────────────────────
+
+  private void launch(Settings settings) throws SessionException {
+    if (closing) {
+      throw new SessionException("The run was stopped.");
+    }
+    String spelled;
+    try {
+      spelled = null;
+      for (Path root : spec.projectRoots()) {
+        spelled = ClaudeLaunch.otherSpelling(root);
+        if (spelled != null) break;
+      }
+    } catch (IOException e) {
+      throw new SessionException("GateRook can't check the worktree's .claude folder: " + e.getMessage(), e);
+    }
+    if (spelled != null) {
+      throw new SessionException("The worktree holds " + spelled + ", which Claude Code reads as its .claude folder "
+          + "of settings and hooks, while its sandbox guards only the name .claude. Check what it holds, remove it or "
+          + "rename it .claude, then continue the run.");
+    }
+    Spec launch = new Spec(spec.runId(), spec.agent(), spec.program(), spec.worktree(), spec.runDir(),
+        spec.accountEnv(), settings, spec.endpoints(), spec.readOnly(), spoken ? sessionId : null, spec.worktrees());
+    List<String> args;
+    try {
+      args = ClaudeLaunch.prepare(launch, sessionId, sandbox);
+    } catch (IOException e) {
+      throw new SessionException("GateRook could not write the run's settings: " + e.getMessage(), e);
+    }
+    PipedProcess process;
+    try {
+      process = launcher.startPiped(spec.program(), args, spec.worktree(), spec.launchEnvironment());
+    } catch (IOException e) {
+      throw new SessionException("Claude Code could not start: " + e.getMessage(), e);
+    }
+    Program p = new Program(process);
+    program = p;
+    p.reader = Thread.ofVirtual().name("claude-" + spec.runId()).start(() -> read(p));
+    if (closing) {
+      // Closed while starting: the program goes at once.
+      p.replaced = true;
+      process.stop();
+      throw new SessionException("The run was stopped.");
+    }
+    try {
+      control(object().put("subtype", "initialize"), START);
+    } catch (SessionException e) {
+      p.replaced = true;
+      process.stop();
+      List<String> lines = process.lastErrorLines();
+      throw new SessionException("Claude Code did not start" + (lines.isEmpty() ? ": " + e.getMessage()
+          : ": " + lines.getLast()), e);
+    }
+    p.started = true;
+    if (!process.alive()) {
+      throw new SessionException("Claude Code ended as it started.");
+    }
+  }
+
+  /** Brings the program to {@code target}: control requests where Claude takes them, else a relaunch. */
+  private void apply(Settings target) throws SessionException {
+    if (target.equals(current)) {
+      return;
+    }
+    boolean asking = light(target.mode()) && light(current.mode());
+    if (!Objects.equals(target.effort(), current.effort()) || (target.mode() != current.mode() && !asking)) {
+      Program old = program;
+      old.replaced = true;
+      old.process.stop();
+      Thread reader = old.reader;
+      if (reader != null) {
+        try {
+          reader.join(Duration.ofSeconds(5));
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          throw new SessionException("Interrupted while Claude Code restarted.", e);
+        }
+      }
+      launch(target);
+      current = target;
+      return;
+    }
+    if (!Objects.equals(target.model(), current.model())) {
+      control(object().put("subtype", "set_model").put("model", target.model()), CONTROL);
+      current = new Settings(current.mode(), target.model(), current.effort());
+    }
+    if (target.mode() != current.mode()) {
+      control(object().put("subtype", "set_permission_mode").put("mode", ClaudeLaunch.permissionMode(target.mode())),
+          CONTROL);
+    }
+    current = target;
+  }
+
+  /** Plan only and Ask me share their launch: no sandbox of commands, no bypass. */
+  private static boolean light(Mode mode) {
+    return mode == Mode.PLAN || mode == Mode.ASK;
+  }
+
+  // ── Reading ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+  private void read(Program p) {
+    try (Reader in = new BufferedReader(new InputStreamReader(p.process.stdout(), StandardCharsets.UTF_8), 1 << 16)) {
+      StringBuilder line = new StringBuilder();
+      String text;
+      while ((text = line(in, line)) != null) {
+        JsonNode frame;
+        try {
+          frame = json.readTree(text);
+        } catch (JacksonException e) {
+          continue;
+        }
+        if (frame != null && frame.isObject()) {
+          dispatch(frame);
+        }
+      }
+    } catch (IOException e) {
+      // The program ended or closed its output.
+    } catch (RuntimeException e) {
+      // A sink that failed: the program is stopped below, so the run sees it end.
+      p.process.stop();
+    }
+    ended(p);
+  }
+
+  private void dispatch(JsonNode f) {
+    switch (Objects.requireNonNullElse(ClaudeTools.text(f, "type"), "")) {
+      case "control_response" -> {
+        JsonNode r = f.get("response");
+        String id = ClaudeTools.text(r, "request_id");
+        CompletableFuture<JsonNode> reply = id == null ? null : controls.get(id);
+        if (reply != null) {
+          if ("error".equals(ClaudeTools.text(r, "subtype"))) {
+            String error = ClaudeTools.text(r, "error");
+            reply.completeExceptionally(new SessionException(error == null ? "Claude Code refused." : error));
+          } else {
+            JsonNode body = r.get("response");
+            reply.complete(body == null ? object() : body);
+          }
+        }
+      }
+      case "control_request" -> request(ClaudeTools.text(f, "request_id"), f.get("request"));
+      case "control_cancel_request" -> withdraw(ClaudeTools.text(f, "request_id"));
+      case "result" -> {
+        boolean stopped = interrupted;
+        turn = false;
+        interrupted = false;
+        sink.turnEnded(frames.result(f, stopped));
+      }
+      default -> frames.frame(f);
+    }
+  }
+
+  private void ended(Program p) {
+    Integer code = null;
+    try {
+      code = p.process.exited().get(5, TimeUnit.SECONDS);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      p.process.stop();
+    } catch (ExecutionException | TimeoutException e) {
+      // Its output closed and it runs on: it is stopped before the run hears that it ended.
+      p.process.stop();
+    }
+    if (p.replaced || program != p) {
+      return;
+    }
+    controls.values().forEach(c -> c.completeExceptionally(new SessionException("Claude Code ended.")));
+    asks.forEach((id, thread) -> {
+      withdrawn.add(id);
+      thread.interrupt();
+    });
+    if (!p.started) {
+      return;
+    }
+    frames.closeOpen();
+    if (turn) {
+      turn = false;
+      sink.turnEnded(closing ? new TurnEnd("cancelled", null, null) : new TurnEnd("error", "Claude Code ended "
+          + "during the turn" + (code == null ? "." : " with exit code " + code + "."), null));
+    }
+    sink.exited(closing ? null : code, p.process.lastErrorLines());
+  }
+
+  /** The next line without its end, {@code null} at the end; a line over {@link #MAX_LINE} is left out. */
+  private String line(Reader in, StringBuilder line) throws IOException {
+    while (true) {
+      line.setLength(0);
+      boolean cut = false;
+      int c;
+      while ((c = in.read()) >= 0 && c != '\n') {
+        if (line.length() < MAX_LINE) {
+          line.append((char) c);
+        } else {
+          cut = true;
+        }
+      }
+      if (!cut) {
+        return c < 0 && line.isEmpty() ? null : line.toString();
+      }
+      sink.item(new RunItem.Notice("too-long-" + System.nanoTime(), RunItem.Notice.Level.WARNING,
+          "Claude Code sent a message too large to show; GateRook left it out."));
+      if (c < 0) {
+        return null;
+      }
+    }
+  }
+
+  // ── Requests from Claude ─────────────────────────────────────────────────────────────────────────────────────
+
+  private void request(String id, JsonNode request) {
+    if (id == null) {
+      return;
+    }
+    String subtype = ClaudeTools.text(request, "subtype");
+    if (!"can_use_tool".equals(subtype)) {
+      respond(id, null, "GateRook does not take " + subtype + " requests.");
+      return;
+    }
+    Thread ask = Thread.ofVirtual().name("claude-ask-" + id).unstarted(() -> decide(id, request));
+    asks.put(id, ask);
+    ask.start();
+  }
+
+  /** Decides one {@code can_use_tool}; a request Claude withdrew meanwhile gets no answer. */
+  private void decide(String id, JsonNode request) {
+    JsonNode answer;
+    try {
+      String tool = ClaudeTools.text(request, "tool_name");
+      JsonNode input = request.get("input") == null || !request.get("input").isObject() ? object()
+          : request.get("input");
+      String toolUse = ClaudeTools.text(request, "tool_use_id");
+      String itemId = toolUse != null ? toolUse : "ask-" + id;
+      answer = ClaudeTools.QUESTION.equals(tool) ? questions(itemId, input) : permission(itemId, tool, input,
+          request);
+    } catch (RuntimeException e) {
+      answer = deny("GateRook could not decide this request.");
+    } finally {
+      asks.remove(id);
+    }
+    if (!withdrawn.remove(id)) {
+      respond(id, answer, null);
+    }
+  }
+
+  private JsonNode permission(String itemId, String tool, JsonNode input, JsonNode request) {
+    List<String> paths = new ArrayList<>(ClaudeTools.paths(tool, input));
+    String blocked = ClaudeTools.text(request, "blocked_path");
+    if (blocked != null && !paths.contains(blocked)) {
+      paths.add(blocked);
+    }
+    String title = ClaudeTools.text(request, "title");
+    if (title == null) {
+      title = ClaudeTools.text(request, "description");
+    }
+    PermissionDecision d = sink.permission(new PermissionAsk(itemId, ClaudeTools.kind(tool),
+        title == null ? ClaudeTools.title(tool, input) : title, ClaudeTools.command(tool, input), paths,
+        // Only a plan made in Plan only may switch the mode: elsewhere it is allowed or refused like any request.
+        ClaudeTools.EXIT_PLAN.equals(tool) && current.mode() == Mode.PLAN ? PLAN_OPTIONS : OPTIONS,
+        paths.isEmpty() && ClaudeTools.wholeWorktree(tool, input), ClaudeTools.change(tool, input)));
+    return d != null && d.allowed() ? allow(input) : deny(d == null || d.message() == null
+        ? "The person refused this." : d.message());
+  }
+
+  /** The person's answers to Claude's questions, keyed by question as {@code AskUserQuestion} takes them. */
+  private JsonNode questions(String itemId, JsonNode input) {
+    JsonNode questions = input.get("questions");
+    if (questions == null || !questions.isArray() || questions.isEmpty()) {
+      return deny("There was no question to ask.");
+    }
+    ObjectNode answers = object();
+    int n = 0;
+    for (JsonNode q : questions) {
+      String text = ClaudeTools.text(q, "question");
+      if (text == null) {
+        return deny("A question had no text.");
+      }
+      List<String> choices = new ArrayList<>();
+      List<String> descriptions = new ArrayList<>();
+      JsonNode options = q.get("options");
+      if (options != null && options.isArray()) {
+        for (JsonNode o : options) {
+          String label = ClaudeTools.text(o, "label");
+          if (label != null) {
+            choices.add(label);
+            descriptions.add(Objects.requireNonNullElse(ClaudeTools.text(o, "description"), ""));
+          }
+        }
+      }
+      boolean multiple = q.get("multiSelect") != null && q.get("multiSelect").asBoolean(false);
+      String answer = sink.question(new Question(itemId + ":q" + n, text, choices, multiple,
+          ClaudeTools.text(q, "header"), descriptions, n + 1, questions.size()));
+      n++;
+      if (answer == null) {
+        return deny("The person did not answer.");
+      }
+      // The page names the picks one per line; Claude Desktop sends them to Claude comma-separated.
+      answers.put(text, multiple ? String.join(", ", answer.lines().map(String::strip).filter(s -> !s.isEmpty())
+          .toList()) : answer);
+    }
+    ObjectNode updated = ((ObjectNode) input).deepCopy();
+    updated.set("answers", answers);
+    return allow(updated);
+  }
+
+  private void withdraw(String id) {
+    if (id == null) {
+      return;
+    }
+    Thread ask = asks.get(id);
+    if (ask != null) {
+      withdrawn.add(id);
+      ask.interrupt();
+    }
+  }
+
+  private static JsonNode allow(JsonNode input) {
+    ObjectNode a = object().put("behavior", "allow");
+    a.set("updatedInput", input);
+    return a;
+  }
+
+  private static JsonNode deny(String message) {
+    return object().put("behavior", "deny").put("message", message);
+  }
+
+  // ── Writing ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+  /** Sends a control request and waits for Claude's answer. */
+  private JsonNode control(ObjectNode request, Duration timeout) throws SessionException {
+    String id = "gaterook-" + requests.incrementAndGet();
+    CompletableFuture<JsonNode> reply = new CompletableFuture<>();
+    controls.put(id, reply);
+    try {
+      ObjectNode frame = object().put("type", "control_request").put("request_id", id);
+      frame.set("request", request);
+      send(frame);
+      return reply.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
+    } catch (TimeoutException e) {
+      throw new SessionException("Claude Code did not answer in time.");
+    } catch (ExecutionException e) {
+      throw e.getCause() instanceof SessionException s ? s : new SessionException("Claude Code refused.", e);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new SessionException("Interrupted.", e);
+    } finally {
+      controls.remove(id);
+    }
+  }
+
+  private void respond(String id, JsonNode answer, String error) {
+    ObjectNode response = object().put("subtype", error == null ? "success" : "error").put("request_id", id);
+    if (error == null) {
+      response.set("response", answer);
+    } else {
+      response.put("error", error);
+    }
+    ObjectNode frame = object().put("type", "control_response");
+    frame.set("response", response);
+    try {
+      send(frame);
+    } catch (SessionException e) {
+      // The program is gone: nothing waits for the answer.
+    }
+  }
+
+  private void send(JsonNode frame) throws SessionException {
+    Program p = program;
+    if (p == null || !p.process.alive()) {
+      throw new SessionException("Claude Code is not running.");
+    }
+    byte[] line = (json.writeValueAsString(frame) + "\n").getBytes(StandardCharsets.UTF_8);
+    synchronized (writing) {
+      try {
+        OutputStream out = p.process.stdin();
+        out.write(line);
+        out.flush();
+      } catch (IOException e) {
+        throw new SessionException("Claude Code stopped reading: " + e.getMessage(), e);
+      }
+    }
+  }
+
+  private static ObjectNode object() {
+    return JsonNodeFactory.instance.objectNode();
+  }
+}

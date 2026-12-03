@@ -1,18 +1,23 @@
-import { Component } from '@angular/core';
+import { Component, signal } from '@angular/core';
 import { provideLocationMocks } from '@angular/common/testing';
 import { provideHttpClient, withInterceptors } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
 import { App } from '../app';
+import { routes } from '../app.routes';
 import { problemJsonInterceptor } from '../core/api/problem-json.interceptor';
 import { Onboarding } from '../core/api/overview.api';
+import { ConnectionImportTask } from '../core/api/connection-imports.api';
+import { ConnectionImportsStore } from '../core/stores/connection-imports.store';
+import { TimeService } from '../core/time/time.service';
 import { DesktopBridge } from '../core/desktop/desktop-bridge';
 import { EVENT_STREAM_FETCH, EventStream } from '../core/events/event-stream';
 import { DEMO_CONSENT as REMOTE_CONSENT } from '../dev/fixtures-clients';
 import { ACTIVATION_DELAY_MS } from '../kit/activation-guard';
 import { provideKitIcons } from '../kit/icons';
 import { ToastService } from '../kit/toast.service';
+import { ConnectorsPage } from '../pages/connectors/connectors.page';
 import { requestToast } from './desktop-notice-toasts';
 import { onboardingGuard, resetOnboardingGuard } from './onboarding.guard';
 
@@ -115,6 +120,219 @@ describe('titlebar navigation', () => {
   });
 });
 
+describe('the sidebar’s sections', () => {
+  beforeEach(() => {
+    configure([
+      { path: 'overview', component: Page, data: { section: 'Overview' } },
+      { path: 'tasks', component: Page, data: { section: 'Tasks' } },
+      { path: 'tasks/trackers', component: Page, data: { section: 'Tasks' } },
+      { path: 'tasks/task', component: Page, data: { section: 'Tasks' } },
+      { path: 'agents', component: Page, data: { section: 'AI agents' } },
+      { path: 'agents/skills', component: Page, data: { section: 'Skill sets' } },
+    ]);
+  });
+
+  const current = (el: HTMLElement) => Array.from(el.querySelectorAll('.gw-nav__item[aria-current="page"]')).map(text);
+
+  it('has eight rows for the jobs GateRook is for, each section’s own pages under its row', async () => {
+    const { fixture, el } = await runningApp();
+    await TestBed.inject(Router).navigateByUrl('/overview');
+    await fixture.whenStable();
+    const nav = el.querySelector('nav[data-gw-nav]')!;
+    const rows = Array.from(nav.querySelectorAll(':scope > .gw-nav__group > .gw-nav__list > li > a.gw-nav__item'));
+    expect(rows.map((a) => [text(a), a.getAttribute('href')])).toEqual([
+      ['Overview', '/overview'],
+      ['Approvals', '/approvals'],
+      ['Tasks', '/tasks'],
+      ['Connections', '/connections'],
+      ['AI apps', '/clients'],
+      ['Sharing', '/teams'],
+      ['Activity', '/activity'],
+      ['Settings', '/settings'],
+    ]);
+    const pages = (row: string) => Array.from(rows.find((a) => text(a) === row)!.parentElement!
+      .querySelectorAll(':scope > .gw-nav__list--section a.gw-nav__item')).map((a) => [text(a), a.getAttribute('href')]);
+    expect(pages('Tasks')).toEqual([['Ticket systems', '/tasks/trackers'], ['AI agents', '/agents'], ['Skill sets', '/agents/skills']]);
+    expect(pages('Connections')).toEqual([['Connectors', '/connectors'], ['Secrets', '/secrets']]);
+    expect(pages('AI apps')).toEqual([['Endpoints', '/endpoints'], ['Policies', '/policies'], ['Playground', '/playground']]);
+    expect(pages('Activity')).toEqual([['Insights', '/insights'], ['Request map', '/request-map']]);
+    // Without a company of GateRook Teams, Sharing has no list under it.
+    expect(pages('Sharing')).toEqual([]);
+    expect(current(el)).toEqual(['Overview']);
+  });
+
+  it('marks only the page you are on: a section page, not its row; the task page keeps Tasks', async () => {
+    const { fixture, el } = await runningApp();
+    const router = TestBed.inject(Router);
+    for (const [url, row] of [
+      ['/tasks', 'Tasks'],
+      ['/tasks/trackers', 'Ticket systems'],
+      ['/tasks/task?connection=tc_1&key=PAY-311', 'Tasks'],
+      ['/agents', 'AI agents'],
+      ['/agents/skills', 'Skill sets'],
+    ]) {
+      await router.navigateByUrl(url);
+      await fixture.whenStable();
+      expect(current(el), url).toEqual([row]);
+    }
+    // The attention counter of Tasks counts runs waiting for you: it arrives with runs.
+    expect(el.querySelector('a.gw-nav__item[href="/tasks"] .gw-counter')).toBeNull();
+  });
+
+  it('routes the sections with the kit’s window titles and section names', () => {
+    const pages = routes.find((r) => r.children)!.children!;
+    const route = (path: string) => pages.find((r) => r.path === path)!;
+    expect([route('tasks').title, route('tasks').data]).toEqual([
+      'Tasks',
+      { section: 'Tasks', shell: 'app' },
+    ]);
+    expect([route('tasks/trackers').title, route('tasks/trackers').data]).toEqual([
+      'Ticket systems',
+      { section: 'Tasks', shell: 'app' },
+    ]);
+    expect([route('agents').title, route('agents').data]).toEqual([
+      'AI agents',
+      { section: 'AI agents', shell: 'app' },
+    ]);
+    expect([route('agents/skills').title, route('agents/skills').data]).toEqual([
+      'Skill sets',
+      { section: 'Skill sets', shell: 'app' },
+    ]);
+    expect([route('teams').title, route('teams').data]).toEqual([
+      'Sharing',
+      { section: 'Sharing', shell: 'app', overviewRoute: true },
+    ]);
+  });
+});
+
+describe('Connectors in the sidebar', () => {
+  beforeEach(() => {
+    configure([
+      { path: 'overview', component: Page, data: { section: 'Overview' } },
+      { path: 'connectors', component: ConnectorsPage, data: { section: 'Connectors' } },
+    ]);
+    TestBed.configureTestingModule({ providers: [provideLocationMocks()] });
+  });
+
+  it('stays the current page on each of its tabs, which add no Back entry', async () => {
+    const { fixture, el } = await runningApp();
+    const router = TestBed.inject(Router);
+    router.setUpLocationChangeListener();
+    await router.navigateByUrl('/overview');
+    await fixture.whenStable();
+    const link = (label: string) => Array.from(el.querySelectorAll<HTMLAnchorElement>('.gw-nav__item')).find((a) => text(a) === label)!;
+    const expectSelection = async (tab: string) => {
+      await vi.waitFor(() => expect(el.querySelector(`#${tab}`)?.getAttribute('aria-selected')).toBe('true'));
+      await fixture.whenStable();
+      expect(Array.from(el.querySelectorAll('.gw-nav__item[aria-current="page"]')).map(text)).toEqual(['Connectors']);
+    };
+
+    link('Connectors').click();
+    await expectSelection('tab-installed');
+    expect(router.url).toBe('/connectors');
+
+    button(el, 'MCP servers').click();
+    await expectSelection('tab-mcp');
+    expect(router.url).toBe('/connectors#mcp-servers');
+    expect(el.querySelector<HTMLElement>('#mcp-servers')!.hidden).toBe(false);
+
+    button(el, 'Catalog').click();
+    await expectSelection('tab-catalog');
+    expect(router.url).toBe('/connectors#catalog');
+
+    el.querySelector<HTMLButtonElement>('.gw-titlebar__drag button')!.click();
+    await vi.waitFor(() => expect(router.url).toBe('/overview'));
+  });
+});
+
+describe('import tasks in the sidebar', () => {
+  const sidebarPreference = 'gw-sidebar-collapsed';
+  let previousSidebarPreference: string | null;
+  const startedAt = '2026-11-07T12:00:00Z';
+  const task: ConnectionImportTask = {
+    id: 'ci_abcdefgh1234', repository: '/workspace/example', endpoint: 'default',
+    expiresAt: '2026-11-07T14:00:00Z', status: 'awaiting',
+    progress: { startedAt, updatedAt: startedAt, message: 'Checking repository configuration' },
+  };
+
+  beforeEach(() => {
+    previousSidebarPreference = localStorage.getItem(sidebarPreference);
+    localStorage.setItem(sidebarPreference, '');
+    configure([
+      { path: 'overview', component: Page, data: { section: 'Overview' } },
+      { path: 'connections', component: Page, data: { section: 'Connections' } },
+      { path: 'connection-import/:id', component: Page, data: { section: 'Import connections' } },
+    ]);
+  });
+
+  afterEach(() => {
+    if (previousSidebarPreference === null) localStorage.removeItem(sidebarPreference);
+    else localStorage.setItem(sidebarPreference, previousSidebarPreference);
+  });
+
+  it('restores active imports from the core and links back from other screens and a collapsed sidebar', async () => {
+    vi.spyOn(TestBed.inject(TimeService), 'now').mockReturnValue(Date.parse(startedAt));
+    const { fixture, http, el } = await runningApp();
+    expect(el.querySelector('.gw-shell')!.hasAttribute('data-collapsed')).toBe(false);
+    const router = TestBed.inject(Router);
+    await router.navigateByUrl('/overview');
+    http.expectOne('/api/connection-imports').flush({ items: [task,
+      { ...task, id: 'ci_1234abcdefgh', repository: 'C:\\workspace\\example', endpoint: 'stage' },
+    ] });
+    await fixture.whenStable();
+    const links = () => Array.from(el.querySelectorAll<HTMLAnchorElement>('[aria-labelledby="gw-nav-imports"] a'));
+    expect(links().map(link => link.getAttribute('aria-label'))).toEqual([
+      'Import example, In progress, endpoint default', 'Import example, In progress, endpoint stage',
+    ]);
+    expect(text(links()[0])).toContain('In progress');
+    expect(links()[0].title).toContain(task.progress!.message);
+    expect(links()[0].getAttribute('href')).toBe('/connection-import/' + task.id);
+    links()[0].click();
+    await vi.waitFor(() => expect(router.url).toBe('/connection-import/' + task.id));
+    await fixture.whenStable();
+    expect(links()[0].getAttribute('aria-current')).toBe('page');
+    await router.navigateByUrl('/connection-import/' + task.id + '?app=cursor');
+    await fixture.whenStable();
+    expect(links()[0].getAttribute('aria-current')).toBe('page');
+    await router.navigateByUrl('/connections');
+    await fixture.whenStable();
+    expect(links()).toHaveLength(2);
+    expect(links()[0].hasAttribute('aria-current')).toBe(false);
+    el.querySelector<HTMLButtonElement>('.gw-sidebar__toggle')!.click();
+    expect(el.querySelector('.gw-shell')!.hasAttribute('data-collapsed')).toBe(true);
+    links()[0].click();
+    await vi.waitFor(() => expect(router.url).toBe('/connection-import/' + task.id));
+    expect(links()[0].getAttribute('aria-label')).toBe('Import example, In progress, endpoint default');
+  });
+
+  it('shows pause, resume and review status, then removes finished imports', async () => {
+    const now = signal(Date.parse(startedAt));
+    vi.spyOn(TestBed.inject(TimeService), 'now').mockImplementation(now);
+    const { fixture, http, el } = await runningApp();
+    await TestBed.inject(Router).navigateByUrl('/overview');
+    http.expectOne('/api/connection-imports').flush({ items: [task] });
+    await fixture.whenStable();
+    const group = () => el.querySelector('[aria-labelledby="gw-nav-imports"]');
+    expect(text(group())).toContain('In progress');
+    now.update(value => value + 15 * 60_000 + 1);
+    fixture.detectChanges();
+    expect(text(group())).toContain('Paused');
+    const refresh = async (items: readonly ConnectionImportTask[]) => {
+      const pending = TestBed.inject(ConnectionImportsStore).refresh();
+      http.expectOne('/api/connection-imports').flush({ items });
+      await pending;
+      await fixture.whenStable();
+    };
+    await refresh([{ ...task, progress: { ...task.progress!, updatedAt: new Date(now()).toISOString(), message: 'Preparing results' } }]);
+    expect(text(group())).toContain('In progress');
+    await refresh([{ ...task, status: 'review' }]);
+    expect(text(group())).toContain('Ready to review');
+    expect(text(group())).not.toContain('Paused');
+    await refresh([]);
+    expect(group()).toBeNull();
+  });
+});
+
 describe('the OAuth consent dialog is the window’s, on any page (§7.3)', () => {
   beforeEach(() => configure([{ path: '**', component: Page }]));
 
@@ -129,6 +347,21 @@ describe('the OAuth consent dialog is the window’s, on any page (§7.3)', () =
     const dialog = app.el.querySelector<HTMLDialogElement>('gw-oauth-consent dialog')!;
     return { ...app, dialog };
   }
+
+  it('names a local app by the name it registered with, not the host of its first callback', async () => {
+    const app = await runningApp();
+    const consents = app.http.match('/api/oauth/consents');
+    expect(consents.length).toBe(1);
+    consents[0].flush([{ ...DEMO_CONSENT, clientHost: 'insiders.vscode.dev', clientName: 'Visual Studio Code', clientKind: 'dcr' }]);
+    await settle();
+    await app.fixture.whenStable();
+    await Promise.resolve();
+    const dialog = app.el.querySelector<HTMLDialogElement>('gw-oauth-consent dialog')!;
+    expect(dialog.hasAttribute('open')).toBe(true);
+    expect(text(dialog.querySelector('.gw-dialog__title'))).toBe('Allow Visual Studio Code to sign in to stage-readonly?');
+    expect(text(dialog.querySelector('.gw-dialog__description'))).toBe('An app on this computer registered as Visual Studio Code asked to connect. Allow it only if you started this sign-in and the code matches the one in your browser.');
+    expect(text(dialog)).not.toContain('insiders.vscode.dev');
+  });
 
   it('opens for the oldest sign-in with Deny focused; Allow waits 700 ms and sends the core’s decision', async () => {
     const { fixture, http, dialog } = await withConsent();

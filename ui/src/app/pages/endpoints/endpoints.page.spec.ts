@@ -4,9 +4,10 @@ import { ActivatedRoute, Router, provideRouter } from '@angular/router';
 import { BehaviorSubject } from 'rxjs';
 import { ApiError } from '../../core/api/api-error';
 import { ConnectionsApi } from '../../core/api/connections.api';
-import { EndpointStart, EndpointSummary, EndpointsApi, TokensApi } from '../../core/api/endpoints.api';
+import { EndpointDeleted, EndpointDetail, EndpointStart, EndpointSummary, EndpointsApi, TokensApi } from '../../core/api/endpoints.api';
 import { Template, TemplatesApi } from '../../core/api/templates.api';
 import { OAuthApi } from '../../core/api/tunnel.api';
+import { DesktopBridge } from '../../core/desktop/desktop-bridge';
 import { EventStream } from '../../core/events/event-stream';
 import { CoreStore } from '../../core/stores/core.store';
 import { TunnelStore } from '../../core/stores/tunnel.store';
@@ -16,6 +17,7 @@ import { Announcer } from '../../kit/announcer';
 import { AriaDisabledGuard } from '../../kit/aria-disabled';
 import { provideKitIcons } from '../../kit/icons';
 import { ToastService } from '../../kit/toast.service';
+import { detail, wired } from '../endpoint-detail/endpoint-detail.fixtures';
 import { NOW, TUNNEL_OFF, at, kitConnections, kitEndpoints, kitTokens } from './endpoints.fixtures';
 import { EndpointsPage, SKELETON_DELAY_MS } from './endpoints.page';
 
@@ -58,26 +60,41 @@ const RUNBOOKS: Template[] = [
 ];
 
 let calls: string[];
+let createRequests: Parameters<EndpointsApi['create']>[0][];
 let events: FakeEvents;
 let fragment: BehaviorSubject<string | null>;
 let rows: EndpointSummary[];
 let listAnswer: () => Promise<EndpointSummary[]>;
+let detailAnswer: (slug: string) => Promise<EndpointDetail>;
+const desktop = { endpointShareAvailable: false, createEndpointShare: vi.fn() };
 let createAnswer: () => Promise<EndpointSummary>;
 let duplicateAnswer: (slug: string, newSlug: string) => Promise<EndpointSummary>;
-let deleteAnswer: () => Promise<{ clients: string[]; tokensRevoked: string[]; rejectedApprovals: number }>;
+let deleteAnswer: () => Promise<EndpointDeleted>;
 let keepAnswer: (confirm: string | undefined) => Promise<EndpointSummary>;
 /** `GET /api/endpoint-starts` (step API); null: a core without it. */
 let startsAnswer: (() => Promise<EndpointStart[]>) | null = null;
 afterEach(() => (startsAnswer = null));
 
+/** The core's answer to deleting dev: its AI apps disconnected, and what is left to do in Claude Desktop. */
+const DELETED: EndpointDeleted = {
+  clients: ['Claude Desktop', 'Codex'],
+  tokensRevoked: ['inspector-debug', 'codex-laptop'],
+  rejectedApprovals: 3,
+  notes: ['Remove the extension "GateRook · dev" in Claude Desktop: Settings › Extensions.'],
+};
+
 const byslug = (slug: string) => rows.find((r) => r.slug === slug)!;
 
-function setup(list: EndpointSummary[] = kitEndpoints()): void {
+function setup(list: EndpointSummary[] = kitEndpoints(), exportAvailable = false): void {
   calls = [];
+  createRequests = [];
   events = new FakeEvents();
   fragment = new BehaviorSubject<string | null>(null);
   rows = list;
   listAnswer = () => Promise.resolve(rows);
+  detailAnswer = (slug) => Promise.resolve(detail({ endpoint: byslug(slug) }));
+  desktop.endpointShareAvailable = exportAvailable;
+  desktop.createEndpointShare.mockReset().mockResolvedValue({ cancelled: false, fileName: 'endpoint.grshare' });
   createAnswer = () => Promise.resolve({ ...kitEndpoints()[0], slug: 'payments-dev' });
   duplicateAnswer = (slug, newSlug) => {
     const copy = { ...byslug(slug), slug: newSlug, url: `http://127.0.0.1:7465/mcp/${newSlug}` };
@@ -85,15 +102,20 @@ function setup(list: EndpointSummary[] = kitEndpoints()): void {
     rows = [...rows.slice(0, i + 1), copy, ...rows.slice(i + 1)];
     return Promise.resolve(copy);
   };
-  deleteAnswer = () => Promise.resolve({ clients: ['claude-desktop', 'codex'], tokensRevoked: ['inspector-debug', 'codex-laptop'], rejectedApprovals: 3 });
+  deleteAnswer = () => Promise.resolve(DELETED);
   keepAnswer = () => Promise.resolve({ ...byslug('dev'), blockedReason: null });
   const endpoints: Partial<Record<keyof EndpointsApi, unknown>> = {
     list: () => {
       calls.push('list');
       return listAnswer();
     },
-    create: (r: { slug: string; description: string | null; startFrom: string }) => {
+    get: (slug: string) => {
+      calls.push(`get ${slug}`);
+      return detailAnswer(slug);
+    },
+    create: (r: Parameters<EndpointsApi['create']>[0]) => {
       calls.push(`create ${r.slug} ${r.description ?? '-'} ${r.startFrom}`);
+      createRequests.push(r);
       return createAnswer();
     },
     duplicate: (slug: string, newSlug: string) => {
@@ -131,6 +153,7 @@ function setup(list: EndpointSummary[] = kitEndpoints()): void {
       { provide: ActivatedRoute, useValue: { fragment } },
       { provide: TimeService, useValue: fakeTime },
       { provide: EndpointsApi, useValue: endpoints },
+      { provide: DesktopBridge, useValue: desktop },
       { provide: TokensApi, useValue: { list: (slug: string) => Promise.resolve(kitTokens()[slug] ?? []) } },
       { provide: ConnectionsApi, useValue: { list: () => Promise.resolve({ items: kitConnections(), facets: { health: {}, env: {}, type: {} }, total: 12 }) } },
       { provide: TemplatesApi, useValue: { list: () => Promise.resolve(RUNBOOKS) } },
@@ -187,6 +210,7 @@ const type = (input: HTMLInputElement, value: string) => {
   input.dispatchEvent(new Event('input'));
 };
 const click = (el: HTMLElement, selector: string) => el.querySelector<HTMLElement>(selector)!.click();
+const button = (el: ParentNode, label: string) => Array.from(el.querySelectorAll<HTMLButtonElement>('button')).find((b) => text(b) === label)!;
 
 describe('Endpoints page', () => {
   it('shows nothing for a moment, then skeleton cards, then the endpoints', async () => {
@@ -241,7 +265,7 @@ describe('Endpoints page', () => {
     ]);
     const menu = el.querySelector('#ep-dev-menu')!;
     expect(menu.getAttribute('aria-label')).toBe('Actions for endpoint dev');
-    expect(Array.from(menu.querySelectorAll('[role="menuitem"]')).map(text)).toEqual(['Duplicate', 'Disable', 'Delete endpoint']);
+    expect(Array.from(menu.querySelectorAll('[role="menuitem"]')).map(text)).toEqual(['Duplicate', 'Share with team', 'Export', 'Disable', 'Delete endpoint']);
 
     const stage = card(el, 'stage-readonly');
     expect(stage.querySelector('.gw-card__actions .gw-badge')).toBeNull();
@@ -311,11 +335,12 @@ describe('Endpoints page', () => {
     expect(el.querySelectorAll('article.gw-card')).toHaveLength(3);
   });
 
-  it("says how many tools each way to start turns on, as the core would start it now (step API)", async () => {
+  it("shows available connection counts without implying that selecting a preset adds them", async () => {
     startsAnswer = () =>
       Promise.resolve([
         { startFrom: 'empty', env: 'dev', access: 'standard', connections: [], tools: { read: 0, approval: 0, off: 0 } },
         { startFrom: 'read-only-dev', env: 'dev', access: 'read-only', connections: ['a', 'b', 'c', 'd', 'e', 'f'], tools: { read: 12, approval: 0, off: 9 } },
+        { startFrom: 'read-only-stage', env: 'stage', access: 'read-only', connections: ['stage-db'], tools: { read: 2, approval: 0, off: 1 } },
         { startFrom: 'incident-response', env: 'prod', access: 'standard', connections: ['p', 'q', 'r'], tools: { read: 7, approval: 0, off: 3 } },
       ]);
     setup();
@@ -325,8 +350,9 @@ describe('Endpoints page', () => {
     expect(calls).toContain('starts');
     expect(Array.from(el.querySelectorAll('#ep-create .gw-choice-card__meta')).map(text)).toEqual([
       'Start from scratch',
-      '6 dev connections · 12 tools',
-      '3 prod connections · stricter prod limits',
+      '6 dev connections available',
+      '1 stage connection available',
+      '3 prod connections available · stricter prod limits',
     ]);
   });
 
@@ -344,8 +370,9 @@ describe('Endpoints page', () => {
     expect(text(dialog.querySelector('#ep-create-url'))).toBe('URL: http://127.0.0.1:7465/mcp/your-slug');
     expect(Array.from(dialog.querySelectorAll('.gw-choice-card__meta')).map(text)).toEqual([
       'Start from scratch',
-      '6 dev connections',
-      '3 prod connections · stricter prod limits',
+      '6 dev connections available',
+      '3 stage connections available',
+      '3 prod connections available · stricter prod limits',
     ]);
 
     // Nothing typed: no error yet; a try shows it at the field, with the focus there.
@@ -381,9 +408,95 @@ describe('Endpoints page', () => {
     click(dialog, 'button[type="submit"]');
     await settle(fixture);
     expect(calls).toContain('create payments-dev Payments service on dev incident-response');
+    expect(createRequests.at(-1)?.connections).toEqual([]);
     expect(dialog.open).toBe(false);
-    expect(toasts().at(-1)).toMatchObject({ tone: 'success', title: 'Endpoint payments-dev created', body: 'Check its connections and tool modes next.' });
+    expect(toasts().at(-1)).toMatchObject({ tone: 'success', title: 'Endpoint payments-dev created', body: 'No connections added. Add connections and pick tool modes next.' });
     expect(TestBed.inject(Router).navigate).toHaveBeenCalledWith(['/endpoints', 'payments-dev']);
+  });
+
+  it.each(['read-only-dev', 'read-only-stage', 'incident-response'] as const)('creates %s without adding its available connections by default', async (preset) => {
+    startsAnswer = () => Promise.resolve([
+      { startFrom: preset, env: preset === 'incident-response' ? 'prod' : preset === 'read-only-stage' ? 'stage' : 'dev', access: preset === 'incident-response' ? 'standard' : 'read-only', connections: ['database', 'logs'], tools: { read: 4, approval: 0, off: 2 } },
+    ]);
+    setup();
+    const { fixture, el } = await render();
+    click(el, '#ep-create-open');
+    await settle(fixture);
+    type(el.querySelector<HTMLInputElement>('#ep-create-slug')!, 'fresh-endpoint');
+    click(el, `input[name="ep-create-start"][value="${preset}"]`);
+    await settle(fixture);
+    const choices = Array.from(el.querySelectorAll<HTMLInputElement>('input[name="ep-create-connections"]'));
+    expect(choices.map((choice) => [choice.value, choice.checked])).toEqual([['database', false], ['logs', false]]);
+    expect(text(el.querySelector('#ep-create-connections-hint'))).toContain('Leave all unchecked to create an empty endpoint.');
+    click(el, '#ep-create button[type="submit"]');
+    await settle(fixture);
+    expect(createRequests).toEqual([{ slug: 'fresh-endpoint', description: null, startFrom: preset, connections: [] }]);
+  });
+
+  it('offers the stage preset with its environment and creates it with only the selected stage connection', async () => {
+    startsAnswer = () => Promise.resolve([
+      { startFrom: 'read-only-dev', env: 'dev', access: 'read-only', connections: ['dev-db'], tools: { read: 2, approval: 0, off: 1 } },
+      { startFrom: 'read-only-stage', env: 'stage', access: 'read-only', connections: ['stage-db', 'stage-logs'], tools: { read: 4, approval: 0, off: 2 } },
+      { startFrom: 'incident-response', env: 'prod', access: 'standard', connections: ['prod-db'], tools: { read: 2, approval: 0, off: 1 } },
+    ]);
+    setup();
+    const { fixture, el } = await render();
+    click(el, '#ep-create-open');
+    await settle(fixture);
+    const radio = el.querySelector<HTMLInputElement>('input[name="ep-create-start"][value="read-only-stage"]')!;
+    const title = el.querySelector('#' + radio.getAttribute('aria-labelledby'))!;
+    expect(text(title)).toBe('Read-only stage environment stage');
+    expect(text(title.querySelector('.gw-env--stage'))).toBe('stage');
+    expect(text(el.querySelector('#ep-create-tpl-read-only-stage-d'))).toContain('tools that change data stay off.');
+    click(el, 'input[name="ep-create-start"][value="read-only-dev"]');
+    await settle(fixture);
+    click(el, 'input[name="ep-create-connections"][value="dev-db"]');
+    radio.click();
+    await settle(fixture);
+    expect(Array.from(el.querySelectorAll<HTMLInputElement>('input[name="ep-create-connections"]')).map((choice) => [choice.value, choice.checked]))
+      .toEqual([['stage-db', false], ['stage-logs', false]]);
+    click(el, 'input[name="ep-create-connections"][value="stage-logs"]');
+    type(el.querySelector<HTMLInputElement>('#ep-create-slug')!, 'logs-stage');
+    createAnswer = () => Promise.resolve({ ...kitEndpoints()[1], slug: 'logs-stage' });
+    click(el, '#ep-create button[type="submit"]');
+    await settle(fixture);
+    expect(createRequests).toEqual([{ slug: 'logs-stage', description: null, startFrom: 'read-only-stage', connections: ['stage-logs'] }]);
+    expect(TestBed.inject(Router).navigate).toHaveBeenCalledWith(['/endpoints', 'logs-stage']);
+  });
+
+  it('adds only checked connections and clears selection when changing presets or reopening Create', async () => {
+    startsAnswer = () => Promise.resolve([
+      { startFrom: 'read-only-dev', env: 'dev', access: 'read-only', connections: ['dev-db'], tools: { read: 2, approval: 0, off: 1 } },
+      { startFrom: 'incident-response', env: 'prod', access: 'standard', connections: ['prod-db', 'prod-logs'], tools: { read: 4, approval: 0, off: 2 } },
+    ]);
+    setup();
+    const { fixture, el } = await render();
+    click(el, '#ep-create-open');
+    await settle(fixture);
+    click(el, 'input[name="ep-create-start"][value="incident-response"]');
+    await settle(fixture);
+    click(el, 'input[name="ep-create-connections"][value="prod-db"]');
+    click(el, 'input[name="ep-create-start"][value="read-only-dev"]');
+    await settle(fixture);
+    expect(el.querySelector<HTMLInputElement>('input[name="ep-create-connections"]')!.checked).toBe(false);
+    click(el, 'input[name="ep-create-start"][value="incident-response"]');
+    await settle(fixture);
+    expect(el.querySelector<HTMLInputElement>('input[name="ep-create-connections"][value="prod-db"]')!.checked).toBe(false);
+    click(el, 'input[name="ep-create-connections"][value="prod-db"]');
+    click(el, '#ep-create .gw-dialog__footer button[type="button"]');
+    await settle(fixture);
+    click(el, '#ep-create-open');
+    await settle(fixture);
+    expect(el.querySelector<HTMLInputElement>('input[name="ep-create-start"][value="empty"]')!.checked).toBe(true);
+    click(el, 'input[name="ep-create-start"][value="incident-response"]');
+    await settle(fixture);
+    expect(el.querySelector<HTMLInputElement>('input[name="ep-create-connections"][value="prod-db"]')!.checked).toBe(false);
+    click(el, 'input[name="ep-create-connections"][value="prod-logs"]');
+    type(el.querySelector<HTMLInputElement>('#ep-create-slug')!, 'logs-review');
+    click(el, '#ep-create button[type="submit"]');
+    await settle(fixture);
+    expect(createRequests).toEqual([{ slug: 'logs-review', description: null, startFrom: 'incident-response', connections: ['prod-logs'] }]);
+    expect(toasts().at(-1)?.body).toBe('1 connection added. Review their tool modes next.');
   });
 
   it('shows a refusal that names no field in the dialog, and resets the form on close', async () => {
@@ -446,11 +559,164 @@ describe('Endpoints page', () => {
     ]);
   });
 
+  it('opens team sharing for the selected card through its keyboard menu', async () => {
+    setup();
+    const { fixture, el } = await render();
+    const router = TestBed.inject(Router);
+    const navigation = vi.spyOn(router, 'navigateByUrl').mockResolvedValue(true);
+    for (const row of rows) {
+      const menu = card(el, row.slug).querySelector<HTMLElement>('[role="menu"]')!;
+      const link = menu.querySelector<HTMLAnchorElement>('a[role="menuitem"]')!;
+      expect(text(link)).toBe('Share with team');
+      expect(link.getAttribute('aria-label')).toBe('Share with team, endpoint ' + row.slug);
+      expect(link.getAttribute('href')).toBe('/teams?share=' + row.slug);
+      expect(link.getAttribute('tabindex')).toBe('-1');
+    }
+    const selected = card(el, 'stage-readonly');
+    const trigger = selected.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')!;
+    const link = selected.querySelector<HTMLAnchorElement>('a[role="menuitem"]')!;
+    const down = () => new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true });
+    trigger.focus();
+    trigger.dispatchEvent(down());
+    expect(document.activeElement?.textContent?.trim()).toBe('Duplicate');
+    document.activeElement!.dispatchEvent(down());
+    expect(document.activeElement).toBe(link);
+    link.click();
+    await settle(fixture);
+    expect(navigation).toHaveBeenCalledOnce();
+    expect(navigation.mock.calls[0][0].toString()).toBe('/teams?share=stage-readonly');
+    expect(selected.querySelector<HTMLElement>('[role="menu"]')?.hidden).toBe(true);
+    expect(desktop.createEndpointShare).not.toHaveBeenCalled();
+  });
+
+  it('exports the selected endpoint with its freshly loaded connections and excludes secrets by default', async () => {
+    setup(undefined, true);
+    const connections = wired().slice(0, 2).map((c) => ({ ...c, name: `stage-${c.name}` }));
+    detailAnswer = (slug) => Promise.resolve(detail({ endpoint: byslug(slug), connections }));
+    const { fixture, el } = await render();
+    const menu = el.querySelector<HTMLElement>('#ep-stage-readonly-menu')!;
+    const trigger = card(el, 'stage-readonly').querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')!;
+    trigger.click();
+    await settle(fixture);
+    const exportButton = button(menu, 'Export');
+    expect(exportButton.getAttribute('role')).toBe('menuitem');
+    expect(exportButton.getAttribute('tabindex')).toBe('-1');
+    expect(exportButton.getAttribute('aria-haspopup')).toBe('dialog');
+    expect(exportButton.querySelector('svg[lucideIcon="upload"]')).not.toBeNull();
+    exportButton.click();
+    await settle(fixture);
+
+    expect(calls.filter((c) => c.startsWith('get '))).toEqual(['get stage-readonly']);
+    expect(menu.hidden).toBe(true);
+    expect(el.querySelectorAll('#ep-share-dialog')).toHaveLength(1);
+    const dialog = el.querySelector<HTMLDialogElement>('#ep-share-dialog')!;
+    expect(dialog.open).toBe(true);
+    expect(text(dialog.querySelector('h2'))).toBe('Share stage-readonly');
+    expect(document.activeElement?.id).toBe('ep-share-pass');
+    expect(Array.from(dialog.querySelectorAll('fieldset .gw-checkbox__label .gw-mono')).map(text)).toEqual(connections.map((c) => c.name));
+    const choices = dialog.querySelectorAll<HTMLInputElement>('fieldset input[type="checkbox"]');
+    expect(Array.from(choices).map((c) => c.checked)).toEqual([true, true]);
+    choices[1].click();
+    dialog.querySelector<HTMLInputElement>('#ep-share-pass')!.value = 'a unique shared passphrase';
+    dialog.querySelector<HTMLInputElement>('#ep-share-repeat')!.value = 'a unique shared passphrase';
+    button(dialog, 'Save share file').click();
+    await settle(fixture);
+    expect(desktop.createEndpointShare).toHaveBeenCalledExactlyOnceWith(
+      { endpointSlug: 'stage-readonly', connectionNames: [connections[0].name], includeSecrets: false },
+      'a unique shared passphrase',
+    );
+    expect(dialog.open).toBe(false);
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it('returns focus to the selected card menu trigger after cancelling export', async () => {
+    setup(undefined, true);
+    const { fixture, el } = await render();
+    const trigger = card(el, 'dev').querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')!;
+    trigger.click();
+    await settle(fixture);
+    button(el.querySelector('#ep-dev-menu')!, 'Export').click();
+    await settle(fixture);
+    const dialog = el.querySelector<HTMLDialogElement>('#ep-share-dialog')!;
+    expect(dialog.open).toBe(true);
+    button(dialog, 'Cancel').click();
+    await settle(fixture);
+    expect(dialog.open).toBe(false);
+    expect(document.activeElement).toBe(trigger);
+    expect(desktop.createEndpointShare).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { available: false, blockedReason: null, reason: /GateRook desktop app/ },
+    { available: true, blockedReason: 'tool sql_execute', reason: /Review/ },
+  ])('explains why export is unavailable ($available, $blockedReason)', async ({ available, blockedReason, reason }) => {
+    setup(kitEndpoints().map((e) => ({ ...e, blockedReason })), available);
+    const { fixture, el } = await render();
+    const exportButton = button(el.querySelector('#ep-dev-menu')!, 'Export');
+    expect(exportButton.getAttribute('aria-disabled')).toBe('true');
+    expect(exportButton.getAttribute('title')).toMatch(reason);
+    exportButton.click();
+    await settle(fixture);
+    expect(calls.some((c) => c.startsWith('get '))).toBe(false);
+    expect(el.querySelector<HTMLDialogElement>('#ep-share-dialog')!.open).toBe(false);
+    expect(desktop.createEndpointShare).not.toHaveBeenCalled();
+  });
+
+  it('prevents concurrent export loads and lets a failed load be retried', async () => {
+    setup(undefined, true);
+    const answer = deferred<EndpointDetail>();
+    detailAnswer = () => answer.promise;
+    const { fixture, el } = await render();
+    const exportButton = button(el.querySelector('#ep-dev-menu')!, 'Export');
+    exportButton.click();
+    button(el.querySelector('#ep-stage-readonly-menu')!, 'Export').click();
+    await settle(fixture);
+    expect(calls.filter((c) => c.startsWith('get '))).toEqual(['get dev']);
+    expect(el.querySelector<HTMLDialogElement>('#ep-share-dialog')!.open).toBe(false);
+    answer.reject(new ApiError('server', 500, { detail: 'Connections could not be loaded.' }));
+    await settle(fixture);
+    expect(toasts().at(-1)).toMatchObject({ tone: 'warning', body: 'Connections could not be loaded.' });
+    expect(el.querySelector<HTMLDialogElement>('#ep-share-dialog')!.open).toBe(false);
+    expect(exportButton.getAttribute('aria-disabled')).not.toBe('true');
+    detailAnswer = (slug) => Promise.resolve(detail({ endpoint: byslug(slug) }));
+    exportButton.click();
+    await settle(fixture);
+    expect(calls.filter((c) => c.startsWith('get '))).toEqual(['get dev', 'get dev']);
+    expect(el.querySelector<HTMLDialogElement>('#ep-share-dialog')!.open).toBe(true);
+    expect(desktop.createEndpointShare).not.toHaveBeenCalled();
+  });
+
+  it('requires review when the endpoint becomes blocked after the cards loaded', async () => {
+    setup(undefined, true);
+    detailAnswer = (slug) => Promise.resolve(detail({ endpoint: { ...byslug(slug), blockedReason: 'tool sql_execute' } }));
+    const { fixture, el } = await render();
+    button(el.querySelector('#ep-dev-menu')!, 'Export').click();
+    await settle(fixture);
+    expect(calls).toContain('get dev');
+    expect(toasts().at(-1)).toMatchObject({ tone: 'warning' });
+    expect(el.querySelector<HTMLDialogElement>('#ep-share-dialog')!.open).toBe(false);
+    expect(desktop.createEndpointShare).not.toHaveBeenCalled();
+  });
+
+  it('does not open export after leaving the page while connections load', async () => {
+    setup(undefined, true);
+    const answer = deferred<EndpointDetail>();
+    detailAnswer = () => answer.promise;
+    const { fixture, el } = await render();
+    button(el.querySelector('#ep-dev-menu')!, 'Export').click();
+    fixture.destroy();
+    answer.resolve(detail());
+    await sleep(0);
+    expect(el.querySelector<HTMLDialogElement>('#ep-share-dialog')!.open).toBe(false);
+    expect(toasts()).toHaveLength(0);
+    expect(desktop.createEndpointShare).not.toHaveBeenCalled();
+  });
+
   it('disables at once with Undo in a toast', async () => {
     setup();
     const { fixture, el } = await render();
     const announce = vi.spyOn(TestBed.inject(Announcer), 'announce');
-    click(el, '#ep-dev-menu .gw-menu__item:nth-of-type(2)');
+    button(el.querySelector('#ep-dev-menu')!, 'Disable').click();
     await settle(fixture);
     expect(calls).toContain('disable dev');
     expect(text(el.querySelector('#ep-dev-status'))).toBe('Disabled');
@@ -459,7 +725,7 @@ describe('Endpoints page', () => {
     const toast = toasts().at(-1)!;
     expect(toast).toMatchObject({ tone: 'neutral', title: 'Endpoint dev disabled', body: 'Claude Desktop and Codex get an error on their next call. Tokens and settings are kept.' });
     // The menu offers Enable now.
-    expect(Array.from(el.querySelectorAll('#ep-dev-menu [role="menuitem"]')).map(text)).toEqual(['Duplicate', 'Enable', 'Delete endpoint']);
+    expect(Array.from(el.querySelectorAll('#ep-dev-menu [role="menuitem"]')).map(text)).toEqual(['Duplicate', 'Share with team', 'Export', 'Enable', 'Delete endpoint']);
 
     toast.actions[0].onClick!();
     await settle(fixture);
@@ -468,7 +734,7 @@ describe('Endpoints page', () => {
     expect(announce).toHaveBeenCalledWith('Endpoint dev is running again');
   });
 
-  it('deletes after a danger confirmation that says what stops working', async () => {
+  it('deletes after a danger confirmation that says what stops working and that the AI apps are disconnected', async () => {
     setup();
     const { fixture, el } = await render();
     click(el, '#ep-dev-menu .gw-menu__item--danger');
@@ -479,11 +745,11 @@ describe('Endpoints page', () => {
     expect(text(dialog.querySelector('#ep-del-title'))).toBe('Delete endpoint dev?');
     expect(text(document.activeElement)).toBe('Cancel');
     expect(text(dialog.querySelector('#ep-del-desc'))).toBe(
-      'Claude Desktop and Codex lose access at once, its tokens are revoked and the 3 requests waiting for approval are denied. Connections, their secrets and the audit log stay.',
+      'Claude Desktop and Codex are disconnected at once, its tokens are revoked and the 3 requests waiting for approval are denied. Connections, their secrets and the audit log stay.',
     );
     expect(Array.from(dialog.querySelectorAll('.gw-kv__row')).map((r) => `${text(r.querySelector('dt'))}: ${text(r.querySelector('dd'))}`)).toEqual([
       'URL: http://127.0.0.1:7465/mcp/dev',
-      'AI apps: Claude Desktop, Codex',
+      'AI apps: Claude Desktop, Codex (disconnected)',
       'Tokens: codex-laptop, inspector-debug (revoked)',
       'Waiting: 3 approval requests (denied)',
     ]);
@@ -495,7 +761,7 @@ describe('Endpoints page', () => {
     expect(dialog.open).toBe(true);
     expect(text(dialog.querySelector('[role="alert"]'))).toBe("dev wasn't deleted Type dev to confirm.");
 
-    deleteAnswer = () => Promise.resolve({ clients: ['claude-desktop', 'codex'], tokensRevoked: ['inspector-debug', 'codex-laptop'], rejectedApprovals: 3 });
+    deleteAnswer = () => Promise.resolve(DELETED);
     rows = rows.filter((r) => r.slug !== 'dev');
     click(dialog, '.gw-btn--danger');
     await settle(fixture);
@@ -505,7 +771,9 @@ describe('Endpoints page', () => {
     expect(toasts().at(-1)).toMatchObject({
       tone: 'success',
       title: 'Endpoint dev deleted',
-      body: 'Its URL stops answering. The audit log keeps every call. 2 tokens revoked, 3 waiting requests denied.',
+      body:
+        'Claude Desktop and Codex are disconnected. Its URL stops answering. The audit log keeps every call. 2 tokens revoked, 3 waiting requests denied. '
+        + 'Remove the extension "GateRook · dev" in Claude Desktop: Settings › Extensions.',
     });
     // The card that took its place has the keyboard.
     expect(document.activeElement).toBe(el.querySelector('#ep-stage-readonly-link'));

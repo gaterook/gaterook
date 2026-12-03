@@ -1,14 +1,14 @@
 // GateRook's main process after the switch check (main.ts): the window and its app:// scheme, the core it starts
 // and supervises, the signing proxy, the event stream that drives notifications, badge and tray, the token broker,
 // the IPC of `window.gwDesktop`, updates, deep links (ARCHITECTURE.md §7.1–§7.4, A20).
-import { app, dialog, ipcMain, Menu, nativeTheme, protocol, safeStorage, session, shell, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron';
-import { existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { app, dialog, ipcMain, Menu, nativeTheme, protocol, safeStorage, session, shell, systemPreferences, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron';
+import { existsSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { Broker } from '@gaterook/broker';
 import { IPC, type DesktopCoreState, type GeneralSettings } from '../shared/contract.ts';
 import { routeAppUrl, serveUi } from './app-protocol.ts';
-import { finishApplicationReset, hasPendingReset, requestApplicationReset, type ResetPaths } from './application-reset.ts';
+import { checkResetConfirmation, finishApplicationReset, hasPendingReset, requestApplicationReset, type ResetPaths } from './application-reset.ts';
 import { startTokenBroker } from './broker.ts';
 import { prepareBridgeLibraries } from './bridge-libraries.ts';
 import { callCore } from './core-client.ts';
@@ -24,24 +24,35 @@ import { planFileKey } from './file-key.ts';
 import { FileKeyUnlock } from './file-key-unlock.ts';
 import { NativeUnlockClient } from './native-unlock.ts';
 import { OsFileKey } from './os-file-key.ts';
-import { chooseFile, choosePrivateKeyFile, openClientConfig, openMcpb, reveal, type FilesOptions } from './files.ts';
+import { chooseAgentFiles, chooseAgentFolder, chooseDatabaseFile, chooseFile, choosePrivateKeyFile, chooseProjectFolder, chooseRepository, chooseVaultTokenFile, openClientConfig, openMcpb, reveal, type FilesOptions } from './files.ts';
+import { databaseKind } from './database-file-picker.ts';
+import { developmentCompareUrl, developmentTrackerLink, openChatLink, openInApps, openWorktree } from './development-runs.ts';
+import { developmentSignInEnded, developmentSignInUrl } from './development-sign-in.ts';
 import { mcpSignInPage, signInEnded } from './mcp-sign-in.ts';
+import { VerificationGate, runTeamAction, teamSignInUrl, type DetailedKind } from './team-sign-in.ts';
 import { isTrustedSender } from './ipc-guard.ts';
+import { IncomingConnections } from './incoming-connections.ts';
 import { GoogleSignIn } from './google-sign-in.ts';
 import { resolveLayout, type Layout } from './layout.ts';
 import { applyLoginItem, launchedHidden } from './login.ts';
 import { createLogger, type Logger } from './log.ts';
 import { DesktopNotifications } from './notifications.ts';
 import { canBind, findFreePort } from './ports.ts';
+import { promotionInstallTime } from './promotion-age.ts';
+import { Promotions } from './promotions.ts';
+import { PeerTransportPump, type OpenTransportPage } from './peer-transport.ts';
 import { mayUnlock, proxyToCore } from './proxy.ts';
 import { ShutdownSequence } from './shutdown.ts';
 import { createFullBackup, restoreFullBackup, type FullBackupHost, type RestoreContext } from './full-backup.ts';
+import { EndpointShares, endpointShareInArgv } from './endpoint-shares.ts';
 import { recoverFullRestore } from './full-backup-restore.ts';
-import { privateDirectory } from './full-backup-files.ts';
+import { RestoreValidation, startRestoreValidator } from './full-backup-validator.ts';
+import { reportStartupFailure, StartupProblem } from './startup-failure.ts';
 import { findDangerousSwitches } from './switches.ts';
+import { transportPages } from './transport-window.ts';
 import { AppTray, markImage, setBadge } from './tray.ts';
 import { Updates } from './updater.ts';
-import { autoUpdateWanted } from './updates.ts';
+import { autoUpdateWanted, betaUpdatesWanted } from './updates.ts';
 import { APP_URL, createAppWindow, hardenAllContents, safeUrl, type AppWindow } from './window.ts';
 
 /** Replaced by esbuild: true in a development bundle, false in a release (scripts/build.mjs). */
@@ -50,6 +61,16 @@ const DEV_BUILD = typeof __GW_DEV_BUILD__ === 'boolean' ? __GW_DEV_BUILD__ : fal
 
 /** The Windows AppUserModelID: electron-builder's appId, so notifications belong to the installed app. */
 export const APP_ID = 'ai.msrv.gaterook.desktop';
+
+/** The title and message of main's dialog that shows a team action's detail before its prompt. */
+const REVIEWS: Readonly<Record<DetailedKind, readonly [string, string]>> = {
+  'share-audience': ['Change endpoint access', 'Review the affected participants'],
+  'share-create-hosts': ['Share an endpoint', 'Review who gets access and the hosts'],
+  'share-invite': ['Add people to a share', 'Review everyone it adds'],
+  'share-tools': ['Share more tools', 'Review everything it widens'],
+  'org-admit': ['Invite people', 'Review everyone it invites'],
+  'org-widen': ['Loosen a policy', 'Review every setting it loosens'],
+};
 
 export function main(): Desktop | null {
   const layout = resolveLayout({ devBuild: DEV_BUILD, packaged: app.isPackaged, appPath: app.getAppPath(),
@@ -97,16 +118,27 @@ export function main(): Desktop | null {
   // clients, behind a dialog nobody may be there to close).
   process.on('uncaughtException', (e) => log(`uncaught: ${e.stack ?? e.message}`));
   process.on('unhandledRejection', (e) => log(`unhandled rejection: ${e instanceof Error ? e.stack ?? e.message : String(e)}`));
+  const shareFile = endpointShareInArgv(process.argv);
+  if (shareFile) desktop.openShareFile(shareFile);
   const first = deepLinkInArgv(process.argv);
   if (first) desktop.deepLink(first);
   app.whenReady().then(async () => {
-    if (existsSync(layout.home)) recoverFullRestore(realpathSync(layout.home));
+    if (existsSync(layout.home)) {
+      try {
+        recoverFullRestore(realpathSync(layout.home));
+      } catch (e) {
+        // Its messages say what to keep and do; they belong in front of the person, not only in the log.
+        throw new StartupProblem(`GateRook couldn't finish restoring a full backup: ${(e as Error).message}`,
+          { cause: e });
+      }
+    }
     if (hasPendingReset(layout.home)) await desktop.finishReset();
     else await desktop.start();
-  }).catch((e: Error) => {
-    log(`could not start: ${e.stack ?? e.message}`);
-    app.exit(1);
-  });
+  }).catch((e: unknown) => reportStartupFailure(e, {
+    log, logFile: join(layout.home, 'logs', 'desktop.log'),
+    showErrorBox: (title, content) => dialog.showErrorBox(title, content),
+    exit: (code) => app.exit(code),
+  }));
   return desktop;
 }
 
@@ -120,6 +152,16 @@ export class Desktop {
   private readonly osFileKey: OsFileKey;
   private readonly events: CoreEventFeed;
   private readonly googleSignIn = new GoogleSignIn();
+  private readonly promotions: Promotions;
+  /** The pump between the core and the hidden transport renderer of team sessions (docs/teams.md §10). */
+  private peerTransport: PeerTransportPump | null = null;
+  private openTransportPage: OpenTransportPage | null = null;
+  /** What the operating system's firewall says about connections to GateRook, and asking it again. */
+  private readonly incoming = new IncomingConnections({
+    directIncoming: () => this.peerTransport?.hasDirectIncoming() ?? false,
+    platform: process.platform, execPath: process.execPath, packaged: app.isPackaged,
+    openPage: () => this.openTransportPage, openExternal: (url) => shell.openExternal(url), log: (line) => this.log(line),
+  });
   private window: AppWindow | null = null;
   private windowReady = false;
   private tray: AppTray | null = null;
@@ -143,13 +185,28 @@ export class Desktop {
   private shutdown: ShutdownSequence | null = null;
   private resetting = false;
   private fullBackupBusy = false;
+  /** A user-verification prompt of a team action is open. */
+  private readonly verification = new VerificationGate((reason) => this.promptUser(reason));
+  /** A restore that still validates its backup: a quit request ends it (`beforeQuit`). */
+  private restoreValidation: RestoreValidation | null = null;
+  private readonly endpointShares: EndpointShares;
+  private endpointSharesSubscribed = false;
   /** A development smoke run (smoke.ts): no focus stealing, no notifications on screen. */
   private readonly smoke: boolean;
   private readonly smokeConsole: string[] = [];
+  /** Set only by the development smoke: its answer to main's reset question, which it can't click. */
+  private smokeResetAnswer: boolean | null = null;
 
   constructor(layout: Layout, log: Logger) {
     this.layout = layout;
     this.log = log;
+    this.promotions = new Promotions({ platform: process.platform,
+      installedAt: process.platform === 'darwin' || process.platform === 'win32' ? promotionInstallTime(app.getPath('userData')) : null });
+    this.endpointShares = new EndpointShares({
+      home: layout.home, core: () => this.supervisor.endpoint(),
+      saveDialog: (options) => this.window ? dialog.showSaveDialog(this.window.win, options) : dialog.showSaveDialog(options),
+      openDialog: (options) => this.window ? dialog.showOpenDialog(this.window.win, options) : dialog.showOpenDialog(options),
+    });
     this.smoke = layout.dev && !!process.env['GW_SMOKE'];
     this.config = readDesktopConfig(layout.home).config;
     this.nativeUnlock = new NativeUnlockClient(join(app.isPackaged ? process.resourcesPath : join(app.getAppPath(), 'dist'),
@@ -175,7 +232,8 @@ export class Desktop {
       home: layout.home,
       ports: () => ({ port: this.config.port, publicPort: this.config.publicPort }),
       command: () => {
-        const { file, args } = coreArgv(layout.core, { home: layout.home, resources: layout.resources, bridgeJar: layout.bridgeJar });
+        const { file, args } = coreArgv(layout.core, { home: layout.home, resources: layout.resources, bridgeJar: layout.bridgeJar,
+          pluginHostJar: layout.pluginHostJar });
         return { file, args, env: coreEnv(process.env, layout.dev, { home: layout.home }) };
       },
       fileKey: () => this.prepareFileKey(),
@@ -234,12 +292,16 @@ export class Desktop {
       // A new document in the window (a reload, a crash recovery): it subscribes again, and the proxy waits until it
       // has `ready` again. Not `did-start-loading`: that also fires for loads inside the page that keep the document.
       this.log(`page loaded: ${safeUrl(url)}`);
+      this.promotions.forgetWindow();
       this.rendererSubscribed = false;
       this.deepLinksSubscribed = false;
+      this.endpointSharesSubscribed = false;
+      this.endpointShares.invalidateReview();
       this.readyDeliveredFor = null;
       this.relayEvents = false;
     });
     window.win.webContents.on('render-process-gone', (_event, details) => {
+      this.promotions.forgetWindow();
       this.log(`renderer gone (${details.reason}); reloading`);
       if (!this.quitting) setTimeout(() => window.win.loadURL(APP_URL), 1000).unref();
     });
@@ -282,12 +344,18 @@ export class Desktop {
     this.updates = new Updates({
       packaged: app.isPackaged,
       resourcesPath: process.resourcesPath,
+      userDataPath: app.getPath('userData'),
       log: this.log,
       push: (state) => this.send(IPC.updateStatePush, state),
       autoUpdate: async () => {
         const general = await this.generalSettings();
-        if (general) this.rememberAutoUpdate(general.autoUpdate);
+        if (general) this.rememberUpdateSettings(general);
         return autoUpdateWanted(general?.autoUpdate, this.config.autoUpdate);
+      },
+      betaUpdates: async () => {
+        const general = await this.generalSettings();
+        if (general) this.rememberUpdateSettings(general);
+        return betaUpdatesWanted(general?.betaUpdates, this.config.betaUpdates);
       },
       prepareInstall: async () => {
         if (this.resetting || this.quitting || this.fullBackupBusy) throw new Error('GateRook is busy or closing.');
@@ -304,6 +372,12 @@ export class Desktop {
       },
     });
     this.updates.schedule();
+    this.openTransportPage = transportPages({ preload: this.layout.transportPreload, script: this.layout.transportScript,
+      dev: this.layout.dev, log: this.log });
+    this.peerTransport = new PeerTransportPump({ openPage: this.openTransportPage, log: this.log, incomingChanged: () => {
+      this.incoming.invalidate();
+      this.send(IPC.incomingChanged, null);
+    } });
 
     this.supervisor.onState((state) => this.onCoreState(state));
     this.supervisor.onReady((core) => this.onCoreReady(core));
@@ -323,6 +397,7 @@ export class Desktop {
   }
 
   private onCoreState(state: DesktopCoreState): void {
+    this.endpointShares.coreChanged();
     if (this.resetting) return;
     if (!(this.fullBackupBusy && state.kind === 'starting')) this.send(IPC.coreStatePush, state);
     // A hidden login launch may finish loading before the broker starts and the unlock gate is published.
@@ -341,20 +416,22 @@ export class Desktop {
 
   private async afterReady(core: ReadyCore): Promise<void> {
     if (core.locked) return; // a locked core answers only the master key's routes
+    // Team sessions reach other computers through main's transport; without its stream the core says so.
+    if (!this.resetting && !this.quitting) this.peerTransport?.start(core);
     await this.refreshCounters();
     await this.syncConsents(core);
     const general = await this.generalSettings();
     if (general) {
       this.storeLoginSettings({ openAtLogin: general.openAtLogin, startHidden: general.startHidden });
-      this.rememberAutoUpdate(general.autoUpdate);
+      this.rememberUpdateSettings(general);
     }
   }
 
-  /** Main's copy of "Check for updates automatically", for the hours the core doesn't answer. */
-  private rememberAutoUpdate(value: boolean): void {
+  /** Main's copy of "Check for updates automatically" and "Get beta versions", for the hours the core doesn't answer. */
+  private rememberUpdateSettings(s: { autoUpdate: boolean; betaUpdates: boolean }): void {
     if (this.resetting || this.quitting) return;
-    if (this.config.autoUpdate === value) return;
-    this.config = { ...this.config, autoUpdate: value };
+    if (this.config.autoUpdate === s.autoUpdate && this.config.betaUpdates === s.betaUpdates) return;
+    this.config = { ...this.config, autoUpdate: s.autoUpdate, betaUpdates: s.betaUpdates };
     try {
       writeDesktopConfig(this.layout.home, this.config);
     } catch (e) {
@@ -364,6 +441,7 @@ export class Desktop {
 
   private onCoreDown(): void {
     this.events.stop();
+    this.peerTransport?.stop();
     this.readyDeliveredFor = null;
     this.consents.clear();
     this.requestedConsents.clear();
@@ -379,6 +457,19 @@ export class Desktop {
       case 'notify.desktop':
         this.notifications?.onNotice(e.data);
         break;
+      case 'notify.resolved':
+        this.notifications?.resolved(data['id']);
+        break;
+      case 'team.inbox':
+      case 'team.window-request': {
+        // The main window may be closed to the tray. Reading the inbox also reconciles its desktop notice.
+        const core = this.supervisor.endpoint();
+        if (core && !core.locked && !this.window?.win.isFocused()) {
+          void callCore(core, 'GET', e.type === 'team.window-request' ? '/api/teams/inbox?fresh=true' : '/api/teams/inbox')
+            .catch((err: Error) => this.log(`team inbox: ${err.message}`));
+        }
+        break;
+      }
       case 'approval.resolved':
         this.notifications?.resolved(data['id']);
         void this.refreshCounters();
@@ -406,6 +497,10 @@ export class Desktop {
       case 'mcp-server.sign-in':
         // The person signed in to an MCP server in the browser: GateRook comes back to the front with the result.
         if (signInEnded(e.type, e.data)) this.showWindow();
+        break;
+      case 'development.sign-in':
+        // A tracker sign-in came back from the browser: GateRook comes forward with the result, or the sites to choose.
+        if (developmentSignInEnded(e.type, e.data)) this.showWindow();
         break;
       case 'ui.open': {
         // "Open in app" in Slack or Telegram (§7.4 `ui.open {path}`): the window comes forward on that path, through
@@ -487,17 +582,45 @@ export class Desktop {
     setBadge(this.window?.win ?? null, pending);
   }
 
-  private async generalSettings(): Promise<{ openAtLogin: boolean; startHidden: boolean; autoUpdate: boolean } | null> {
+  private async generalSettings(): Promise<{ openAtLogin: boolean; startHidden: boolean; autoUpdate: boolean;
+    betaUpdates: boolean } | null> {
     const core = this.supervisor.endpoint();
     if (!core || core.locked) return null;
     try {
       const answer = await callCore<{ values?: Record<string, unknown> }>(core, 'GET', '/api/settings/general');
       const v = answer.status === 200 ? answer.body.values : undefined;
       if (!v) return null;
-      return { openAtLogin: v['openAtLogin'] !== false, startHidden: v['startHidden'] !== false, autoUpdate: v['autoUpdate'] !== false };
+      return { openAtLogin: v['openAtLogin'] !== false, startHidden: v['startHidden'] !== false,
+        autoUpdate: v['autoUpdate'] !== false, betaUpdates: v['betaUpdates'] === true };
     } catch {
       return null;
     }
+  }
+
+  /**
+   * The person confirms a team action (docs/teams.md §6): Touch ID where the Mac has it, otherwise a dialog of main's
+   * own that the page can't answer. `reason` is the core's description of the action, completing "GateRook is trying
+   * to …". Resolves false when they cancel. {@link VerificationGate} lets one prompt through at a time.
+   */
+  private async promptUser(reason: string): Promise<boolean> {
+    if (process.platform === 'darwin' && systemPreferences.canPromptTouchID()) {
+      try {
+        await systemPreferences.promptTouchID(reason);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    const options = {
+      type: 'question' as const,
+      buttons: ['Confirm', 'Cancel'],
+      defaultId: 1,
+      cancelId: 1,
+      message: 'Confirm in GateRook',
+      detail: `GateRook is trying to ${reason}.`,
+    };
+    const answer = this.window ? await dialog.showMessageBox(this.window.win, options) : await dialog.showMessageBox(options);
+    return answer.response === 0;
   }
 
   private storeLoginSettings(s: { openAtLogin: boolean; startHidden: boolean }): void {
@@ -567,6 +690,17 @@ export class Desktop {
     this.openRoute(route);
   }
 
+  /** Opening a shared file only presents the import screen; decryption and writes need explicit UI actions. */
+  openShareFile(path: string): void {
+    const file = this.endpointShares.openFile(path);
+    if (!file) return;
+    if (this.window) {
+      this.showWindow();
+      this.window.gate.rearm();
+      if (this.endpointSharesSubscribed) this.window.win.webContents.send(IPC.endpointSharePush, file);
+    }
+  }
+
   secondInstance(argv: string[]): void {
     // The other process checked its own switches before it got here; a launch that carries dangerous ones is
     // ignored all the same (only the deep link would be used, never the switches).
@@ -574,6 +708,8 @@ export class Desktop {
       this.log('ignored a second launch with dangerous switches');
       return;
     }
+    const shareFile = endpointShareInArgv(argv);
+    if (shareFile) { this.openShareFile(shareFile); return; }
     const link = deepLinkInArgv(argv);
     if (link) this.deepLink(link);
     else this.showWindow();
@@ -687,7 +823,29 @@ export class Desktop {
       this.pendingLink = null;
       return link;
     });
+    handle(IPC.pendingEndpointShare, () => {
+      this.endpointSharesSubscribed = true;
+      return this.endpointShares.selectedFile();
+    });
+    handle(IPC.createEndpointShare, (options, passphrase) => this.endpointShares.create(options, passphrase));
+    handle(IPC.chooseEndpointShare, () => this.endpointShares.choose());
+    handle(IPC.previewEndpointShare, (passphrase) => this.endpointShares.preview(passphrase));
+    handle(IPC.importEndpointShare, (options) => this.endpointShares.import(options));
+    handle(IPC.discardEndpointShare, (handle) => this.endpointShares.discard(handle));
     handle(IPC.updateState, () => this.updates?.current() ?? null);
+    handle(IPC.getPromotions, (...args) => {
+      if (args.length) throw new Error('Promotion selection does not accept arguments.');
+      return this.promotions.list();
+    });
+    handle(IPC.openPromotion, (...args) => {
+      if (args.length !== 1 || !this.window?.win.isFocused()) throw new Error('Choose a promotion in the GateRook window.');
+      return this.promotions.open(args[0], async url => {
+        if (this.resetting || this.quitting || this.fullBackupBusy || !this.window?.win.isFocused()) {
+          throw new Error('Choose a promotion in the GateRook window.');
+        }
+        await shell.openExternal(url);
+      });
+    });
     handle(IPC.openExternal, async (url) => {
       const allowed = allowedExternalUrl(url);
       if (!allowed) throw new Error('GateRook opens only https links to documentation.');
@@ -699,6 +857,27 @@ export class Desktop {
     handle(IPC.saveFile, (purpose) => chooseFile(files, purpose, true));
     handle(IPC.openFile, (purpose) => chooseFile(files, purpose, false));
     handle(IPC.choosePrivateKeyFile, () => choosePrivateKeyFile(files));
+    handle(IPC.chooseDatabaseFile, (...args) => chooseDatabaseFile(files, databaseKind(args)));
+    handle(IPC.chooseRepository, (...args) => {
+      if (args.length) throw new Error('Repository selection does not accept arguments.');
+      return chooseRepository(files);
+    });
+    handle(IPC.chooseVaultTokenFile, (...args) => {
+      if (args.length) throw new Error('Choosing a Vault token file does not accept arguments.');
+      return chooseVaultTokenFile(files);
+    });
+    handle(IPC.chooseProjectFolder, (...args) => {
+      if (args.length) throw new Error('Choosing a project folder does not accept arguments.');
+      return chooseProjectFolder(files);
+    });
+    handle(IPC.chooseAgentFiles, (...args) => {
+      if (args.length) throw new Error('Choosing files for an agent does not accept arguments.');
+      return chooseAgentFiles(files);
+    });
+    handle(IPC.chooseAgentFolder, (...args) => {
+      if (args.length) throw new Error('Choosing a folder for an agent does not accept arguments.');
+      return chooseAgentFolder(files);
+    });
     handle(IPC.signInToGoogle, (...args) => {
       if (args.length) throw new Error('Google sign-in does not accept arguments.');
       return this.googleSignIn.signIn();
@@ -706,6 +885,59 @@ export class Desktop {
     handle(IPC.openMcpb, (id) => openMcpb(files, id));
     handle(IPC.openMcpSignIn, async (id) => {
       await shell.openExternal(await mcpSignInPage(this.supervisor.endpoint(), id));
+    });
+    handle(IPC.openTeamSignIn, async (id) => {
+      // Only a development build has a sign-in page on this computer (the test provider).
+      await shell.openExternal(await teamSignInUrl(this.supervisor.endpoint(), id, DEV_BUILD && !app.isPackaged));
+    });
+    handle(IPC.openDevelopmentSignIn, async (...args) => {
+      if (args.length !== 1) throw new Error('Opening a sign-in takes its id only.');
+      // Only a development build opens a page on this computer: a stand-in provider of the tests.
+      await shell.openExternal(await developmentSignInUrl(this.supervisor.endpoint(), args[0], DEV_BUILD && !app.isPackaged));
+    });
+    handle(IPC.listOpenInApps, (...args) => {
+      if (args.length) throw new Error('Listing the apps for a worktree does not accept arguments.');
+      return openInApps();
+    });
+    handle(IPC.openWorktree, (...args) => {
+      if (args.length !== 2) throw new Error('Opening a worktree takes a run and an app only.');
+      // It starts another program on the run's files: only for someone at GateRook's own window.
+      if (!this.window?.win.isFocused()) throw new Error('Choose this from the GateRook window.');
+      return openWorktree(this.supervisor.endpoint(), args[0], args[1], { openPath: (dir) => shell.openPath(dir) });
+    });
+    handle(IPC.openCompareUrl, async (...args) => {
+      if (args.length !== 1 && args.length !== 3) throw new Error('Choose a run and its repository page.');
+      await shell.openExternal(await developmentCompareUrl(this.supervisor.endpoint(), args[0], args[1], args[2]));
+    });
+    handle(IPC.openTrackerLink, async (...args) => {
+      if (args.length !== 2) throw new Error('Opening a ticket system link takes a connection and a link only.');
+      await shell.openExternal(await developmentTrackerLink(this.supervisor.endpoint(), args[0], args[1]));
+    });
+    handle(IPC.openChatLink, (...args) => {
+      if (args.length !== 1) throw new Error('Opening a link from a conversation takes the link only.');
+      return openChatLink(args[0], {
+        confirm: async (page) => {
+          const options = { type: 'question' as const, title: 'Open link', message: 'Open this link in your browser?',
+            detail: page, buttons: ['Cancel', 'Open'], defaultId: 0, cancelId: 0 };
+          const answer = this.window ? await dialog.showMessageBox(this.window.win, options) : await dialog.showMessageBox(options);
+          return answer.response === 1;
+        },
+        open: (page) => shell.openExternal(page),
+      });
+    });
+    handle(IPC.teamAction, (action) =>
+      runTeamAction(this.supervisor.endpoint(), (reason) => this.verification.verify(reason), action, undefined,
+        async (detail, kind) => {
+          const [title, message] = REVIEWS[kind];
+          const options = { type: 'question' as const, title, message, detail, buttons: ['Cancel', 'Continue'], defaultId: 0, cancelId: 0 };
+          const answer = this.window ? await dialog.showMessageBox(this.window.win, options) : await dialog.showMessageBox(options);
+          return answer.response === 1;
+        }));
+    handle(IPC.incomingConnections, () => this.incoming.status());
+    handle(IPC.allowIncomingConnections, () => {
+      // It may bring up a window of the operating system: only for someone who is at GateRook's own window.
+      if (!this.window?.win.isFocused()) throw new Error('Choose this from the GateRook window.');
+      return this.incoming.allow();
     });
     handle(IPC.openClientConfig, (id) => openClientConfig(files, id));
     handle(IPC.reveal, (kind) => reveal(files, kind));
@@ -722,8 +954,15 @@ export class Desktop {
     });
     handle(IPC.createFullBackup, (passphrase) => this.fullBackup(false, passphrase));
     handle(IPC.restoreFullBackup, (passphrase, confirmation) => this.fullBackup(true, passphrase, confirmation));
-    handle(IPC.resetApplication, (confirmation) => {
+    handle(IPC.resetApplication, async (confirmation) => {
       if (this.quitting) throw new Error('GateRook is closing.');
+      checkResetConfirmation(confirmation);
+      // The page's typed RESET is not enough for deleting the vault, its keys and backups for good: main asks the
+      // person itself, at GateRook's own window, as a full restore does.
+      if (!(this.smokeResetAnswer ?? await this.confirmReset())) throw new Error('Reset cancelled. Nothing was deleted.');
+      if (this.quitting) throw new Error('GateRook is closing.');
+      if (this.endpointShares.isBusy()) throw new Error('Wait for the endpoint share operation to finish.');
+      this.endpointShares.discard();
       requestApplicationReset(this.resetPaths(), confirmation, this.supervisor.pid());
       return this.finishReset();
     });
@@ -767,68 +1006,62 @@ export class Desktop {
 
   // ── Quit ────────────────────────────────────────────────────────────────────────────────────────────────────
 
-  /** Imported SQLite data is validated in an isolated, empty home, including when the main database cannot start. */
-  private async fullRestoreContext(): Promise<RestoreContext> {
-    const paused = !this.supervisor.endpoint();
-    if (paused) await this.supervisor.pause();
-    let home: string | null = null;
-    let helper: CoreSupervisor | null = null;
-    try {
-      const temporary = join(realpathSync(this.layout.home), 'tmp');
-      privateDirectory(temporary);
-      home = mkdtempSync(join(temporary, 'full-validator-'));
-      const validatorHome = home;
-      const port = await findFreePort(17465, [this.config.port, this.config.publicPort]);
-      if (port === null) throw new Error('No local port is available for backup validation.');
-      const publicPort = await findFreePort(port + 1, [port, this.config.port, this.config.publicPort]);
-      if (publicPort === null) throw new Error('No second local port is available for backup validation.');
-      helper = new CoreSupervisor({ version: app.getVersion(), home: validatorHome, ports: () => ({ port, publicPort }),
-        command: () => {
-          const command = coreArgv(this.layout.core, { home: validatorHome, resources: this.layout.resources, bridgeJar: this.layout.bridgeJar });
-          return { ...command, env: coreEnv(process.env, false, { home: validatorHome }) };
-        },
-        fileKey: () => this.prepareFileKey(), log: () => undefined, restartDelaysMs: [],
-      });
-      const validator = helper;
-      const prepared = new Promise<ReadyCore>((resolve, reject) => {
-        validator.onReady((core) => resolve(core));
-        validator.onState((state) => {
-          if (state.kind === 'failed' || state.kind === 'stopped') reject(new Error('The recovery validator could not start. Check the core installation and try again.'));
-        });
-      });
-      await validator.start();
-      const core = await prepared;
-      return { home: validatorHome, core, current: () => validator.endpoint(), close: async () => {
-        try {
-          await validator.stop();
-          rmSync(validatorHome, { recursive: true, force: true });
-        } finally { if (paused) await this.supervisor.resume(false); }
-      } };
-    } catch (error) {
-      try {
-        await helper?.stop();
-        if (home) rmSync(home, { recursive: true, force: true });
-      } finally { if (paused) await this.supervisor.resume(false); }
-      throw error;
-    }
+  /**
+   * Imported SQLite data is validated in an isolated, empty home, including when the main database cannot start. The
+   * validator gets the file key this session already unlocked, never the unlock gate (full-backup-validator.ts).
+   */
+  private fullRestoreContext(signal: AbortSignal): Promise<RestoreContext> {
+    return startRestoreValidator({
+      home: this.layout.home, version: app.getVersion(), live: this.supervisor,
+      ports: () => ({ port: this.config.port, publicPort: this.config.publicPort }),
+      command: (home) => {
+        const command = coreArgv(this.layout.core, { home, resources: this.layout.resources,
+          bridgeJar: this.layout.bridgeJar, pluginHostJar: this.layout.pluginHostJar });
+        return { ...command, env: coreEnv(process.env, false, { home }) };
+      },
+      sessionKey: () => this.fileKeyUnlock.unlocked(),
+      signal,
+    });
+  }
+
+  /** Main's own question before a reset; only the development smoke answers it instead (smokeHost). */
+  private async confirmReset(): Promise<boolean> {
+    if (!this.window?.win.isFocused()) throw new Error('Choose this from the GateRook window.');
+    const answer = await dialog.showMessageBox(this.window.win, {
+      type: 'warning', title: 'Reset GateRook', message: 'Delete all GateRook data on this computer?',
+      detail: 'Connections, stored credentials, the master key, settings, history and local backups are deleted. '
+        + 'This cannot be undone.',
+      buttons: ['Cancel', 'Delete all local data'], defaultId: 0, cancelId: 0,
+    });
+    return answer.response === 1;
   }
 
   private async fullBackup(restore: boolean, passphrase: unknown, confirmation?: unknown): Promise<{ cancelled: boolean; fileName?: string }> {
     if (this.fullBackupBusy) throw new Error('A full backup or restore is already running.');
+    if (this.endpointShares.isBusy()) throw new Error('Wait for the endpoint share operation to finish.');
+    this.endpointShares.discard();
     this.fullBackupBusy = true;
+    // Until the person is asked to confirm, a restore has replaced nothing: a quit request ends it (beforeQuit).
+    const validation = new RestoreValidation();
+    this.restoreValidation = restore ? validation : null;
     let stopped = false;
     const host: FullBackupHost = {
       home: this.layout.home, version: app.getVersion(),
       saveDialog: (options) => this.window ? dialog.showSaveDialog(this.window.win, options) : dialog.showSaveDialog(options),
       openDialog: (options) => this.window ? dialog.showOpenDialog(this.window.win, options) : dialog.showOpenDialog(options),
-      confirmRestore: (options) => this.window ? dialog.showMessageBox(this.window.win, options) : dialog.showMessageBox(options),
+      confirmRestore: async (options) => {
+        validation.confirming();
+        return this.window ? dialog.showMessageBox(this.window.win, options) : dialog.showMessageBox(options);
+      },
       core: () => this.supervisor.endpoint(),
-      restoreContext: () => this.fullRestoreContext(),
+      restoreContext: () => this.fullRestoreContext(validation.signal),
       pause: async () => { await this.supervisor.pause(); },
       resume: async () => { await this.supervisor.resume(); },
       stop: async () => {
         this.updates?.stop();
         this.events.stop();
+        // As on quit and reset: a live start that waits at the unlock gate is released, so stopping never waits for it.
+        this.fileKeyUnlock.close();
         this.googleSignIn.close();
         await this.supervisor.stop();
         stopped = true;
@@ -854,10 +1087,13 @@ export class Desktop {
       if (stopped) dialog.showErrorBox('GateRook restore needs attention',
         'GateRook will close. Reopen it to complete recovery before using this gateway.\n\n'
         + (error instanceof Error ? error.message : 'The restore did not finish.'));
-      throw error;
+      // A restore that quitting ended says so, whatever its interrupted step reported.
+      throw validation.signal.aborted ? validation.signal.reason : error;
     } finally {
+      this.restoreValidation = null;
       this.fullBackupBusy = false;
-      if (stopped) app.quit();
+      // The quit request that ended the validation is carried out now that its temporary core and files are gone.
+      if (stopped || validation.signal.aborted) app.quit();
     }
   }
 
@@ -919,8 +1155,15 @@ export class Desktop {
 
   /** Quit stops the core first (stdin EOF), then lets Electron go. */
   beforeQuit(event: { preventDefault(): void }): void {
-    if (this.resetting || this.fullBackupBusy) { event.preventDefault(); return; }
+    if (this.resetting || this.fullBackupBusy) {
+      event.preventDefault();
+      // A reset, a backup being written and a confirmed restore finish first. A restore that still validates its backup
+      // has replaced nothing: the request ends it, a validator that hangs included, and fullBackup quits afterwards.
+      this.restoreValidation?.quit();
+      return;
+    }
     this.quitting = true;
+    this.endpointShares.discard();
     if (this.stopped || this.shutdown?.completed) return;
     event.preventDefault();
     // Repeated quit events must not bypass an in-flight shutdown, including an update's shutdown.
@@ -933,6 +1176,7 @@ export class Desktop {
     this.shutdown ??= new ShutdownSequence([
       { name: 'updates', run: () => this.updates?.stop() },
       { name: 'events', run: () => this.events.stop() },
+      { name: 'peer transport', run: () => this.peerTransport?.stop() },
       { name: 'unlock', run: () => this.fileKeyUnlock.close() },
       { name: 'native unlock', run: () => this.nativeUnlock.close() },
       { name: 'Google sign-in', run: () => this.googleSignIn.close() },
@@ -957,6 +1201,8 @@ export class Desktop {
       unlockState: () => this.fileKeyUnlock.state(),
       cancelUnlock: () => this.fileKeyUnlock.close(),
       window: () => this.window,
+      peerTransport: () => this.peerTransport,
+      openTransportPage: () => this.openTransportPage,
       tray: () => this.tray,
       notifications: () => this.notifications,
       openRoute: (route: string) => this.openRoute(route),
@@ -966,6 +1212,7 @@ export class Desktop {
       config: () => this.config,
       consents: () => [...this.consents],
       console: () => [...this.smokeConsole],
+      answerResetConfirmation: (yes: boolean) => { this.smokeResetAnswer = yes; },
     };
   }
 }

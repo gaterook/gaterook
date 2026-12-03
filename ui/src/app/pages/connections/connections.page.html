@@ -16,7 +16,8 @@
       }
     </div>
     <div class="gw-page-header__actions">
-      <a class="gw-btn gw-btn--primary" routerLink="/connections/new"><svg lucideIcon="plus" class="gw-icon"></svg> Add connection</a>
+      <a class="gw-btn gw-btn--primary" routerLink="/connection-import"><svg lucideIcon="lightbulb" class="gw-icon"></svg> Import with AI</a>
+      <a class="gw-btn" routerLink="/connections/new"><svg lucideIcon="plus" class="gw-icon"></svg> Add connection</a>
     </div>
   </div>
 </header>
@@ -127,11 +128,14 @@
             }
           </div>
         </div>
+        @if (filters().notConnectedTo; as endpoint) {
+          <span class="gw-tag gw-tag--brand"><span class="gw-tag__label" [title]="'Not connected to ' + endpoint">Not connected to <span class="gw-mono">{{ endpoint }}</span></span><button class="gw-tag__remove" type="button" [attr.aria-label]="'Remove not connected to ' + endpoint + ' filter'" (click)="clearEndpointFilter()"><svg lucideIcon="x" class="gw-icon"></svg></button></span>
+        }
         <span class="gw-divider gw-divider--vertical" aria-hidden="true"></span>
         <p class="gw-text-small gw-fg-muted" id="conn-count" role="status">{{ countLabel() }}</p>
       </div>
       <div class="gw-toolbar__end">
-        <!-- In work: aria-busy + aria-disabled, a spinner, and the count line says what runs (DESIGN §8 "Action hierarchy and disabled behavior"). -->
+        <!-- In work: aria-busy + aria-disabled, a spinner, and the count line says what runs. -->
         <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" id="conn-test-all" (click)="testAll()" [attr.aria-busy]="data.testingAll() ? 'true' : null" [attr.aria-disabled]="data.testingAll() ? 'true' : null" [attr.aria-describedby]="data.testingAll() ? 'conn-count' : null">@if (data.testingAll()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}<svg lucideIcon="refresh-cw" class="gw-icon gw-icon--sm"></svg> Test all<span class="gw-sr-only"> connections</span></button>
       </div>
     </div>
@@ -154,7 +158,7 @@
           @for (v of view(); track v.row.name) {
             <tr>
               <th scope="row" class="gw-table__cell--truncate">
-                <a class="gw-link gw-mono" [id]="idOf('conn-link', v.row.name)" [routerLink]="['/connections', v.row.name]">{{ v.row.name }}</a> <span class="gw-sr-only">environment</span> <span [class]="'gw-env gw-env--sm gw-env--' + v.row.env">{{ v.row.env }}</span>
+                <a class="gw-link gw-mono" [id]="idOf('conn-link', v.row.name)" [routerLink]="v.shared ? ['/teams'] : ['/connections', v.row.name]" [fragment]="v.shared ? 'received' : undefined">{{ v.row.name }}</a> <span class="gw-sr-only">environment</span> <span [class]="'gw-env gw-env--sm gw-env--' + v.row.env">{{ v.row.env }}</span>
                 @if (v.row.host) {
                   <div class="gw-text-code-sm gw-fg-muted gw-truncate" [title]="v.row.host">{{ v.row.host }}</div>
                 }
@@ -190,19 +194,33 @@
                   <span class="gw-text-small gw-fg-muted">No endpoint</span>
                 }
               </td>
-              <td><gw-access-switch kind="connection" [name]="v.row.name" [enabled]="v.row.enabled !== false" [blocked]="v.row.verified ? null : 'Review the change outside GateRook first.'" (changed)="data.refresh()" /></td>
+              <td>
+                @if (v.row.setupRequired) {
+                  <a class="gw-btn gw-btn--sm" [routerLink]="['/connections', v.row.name]">Finish setup<span class="gw-sr-only"> for {{ v.row.name }}</span></a>
+                } @else {
+                  <gw-access-switch kind="connection" [name]="v.row.name" [enabled]="v.row.enabled !== false" [blocked]="v.row.verified ? null : 'Review the change outside GateRook first.'" (changed)="data.refresh()" />
+                }
+              </td>
               <td class="gw-table__cell--actions">
                 <div class="gw-menu-host">
                   <button class="gw-btn gw-btn--ghost gw-btn--sm gw-btn--icon" type="button" [attr.aria-label]="'Actions for connection ' + v.row.name" aria-haspopup="menu" [gwMenuTrigger]="rowMenu"><svg lucideIcon="ellipsis" class="gw-icon"></svg></button>
                   <div class="gw-menu gw-menu--right" gwMenu #rowMenu="gwMenu" [id]="idOf('conn-menu', v.row.name)" role="menu" [attr.aria-label]="'Actions for connection ' + v.row.name" hidden>
                     <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" [attr.aria-disabled]="v.testBlocked ? 'true' : null" (click)="test(v.row)"><svg lucideIcon="plug-zap" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Test connection@if (v.testBlocked; as why) {<span class="gw-menu__hint">{{ why }}</span>}</span></button>
-                    <a class="gw-menu__item" role="menuitem" tabindex="-1" [routerLink]="['/connections', v.row.name]"><svg lucideIcon="pencil" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Edit</span></a>
+                    @if (v.shared) {
+                      <a class="gw-menu__item" role="menuitem" tabindex="-1" routerLink="/teams" fragment="received"><svg lucideIcon="users" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Open in Teams<span class="gw-menu__hint">A teammate shares it: nothing is set here</span></span></a>
+                    } @else {
+                      <a class="gw-menu__item" role="menuitem" tabindex="-1" [routerLink]="['/connections', v.row.name]"><svg lucideIcon="pencil" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Edit</span></a>
+                    }
                     <a class="gw-menu__item" role="menuitem" tabindex="-1" routerLink="/activity" [queryParams]="{ q: 'connection:' + v.row.name }"><svg lucideIcon="activity" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">View activity<span class="gw-menu__hint gw-mono">connection:{{ v.row.name }}</span></span></a>
-                    @if (!v.mcpServer) {
+                    @if (!v.mcpServer && !v.shared && !v.copy) {
                       <a class="gw-menu__item" role="menuitem" tabindex="-1" routerLink="/connections/new" [queryParams]="{ duplicate: v.row.name }"><svg lucideIcon="copy-plus" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Duplicate</span></a>
                     }
                     <div class="gw-menu__divider" role="separator"></div>
+                    @if (v.copy) {
+                      <a class="gw-menu__item" role="menuitem" tabindex="-1" routerLink="/teams" fragment="received"><svg lucideIcon="users" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Remove in Teams<span class="gw-menu__hint">It came with a teammate's copy</span></span></a>
+                    } @else {
                     <button class="gw-menu__item gw-menu__item--danger" type="button" role="menuitem" tabindex="-1" aria-haspopup="dialog" (click)="askDelete(v.row, $event)"><svg lucideIcon="trash-2" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Delete connection</span></button>
+                    }
                   </div>
                 </div>
               </td>

@@ -19,6 +19,8 @@ export interface CoreArgsOptions {
   readonly resources: string | null;
   /** Development only: the Java bridge jar the core's `gw-bridge` shim points at. */
   readonly bridgeJar?: string | null;
+  /** Development only: the host of connector modules and plugins, which an installed app has in its bundle. */
+  readonly pluginHostJar?: string | null;
 }
 
 export function coreArgv(cmd: CoreCommand, o: CoreArgsOptions): { file: string; args: string[] } {
@@ -30,6 +32,7 @@ export function coreArgv(cmd: CoreCommand, o: CoreArgsOptions): { file: string; 
     `-Dgateway.home=${o.home}`,
     `-Dgateway.clients.windows-store=${(o.platform ?? process.platform) === 'win32' && (o.windowsStore ?? process.windowsStore === true)}`,
     ...(o.resources ? [`-Dgateway.resources=${o.resources}`] : []),
+    ...(o.pluginHostJar ? [`-Dgateway.pluginHostJar=${o.pluginHostJar}`] : []),
   ];
   switch (cmd.kind) {
     case 'native':
@@ -77,9 +80,12 @@ export const CORE_ENV_ALLOWLIST: readonly string[] = [
   'ComSpec', 'PATHEXT', 'windir', 'ProgramFiles', 'ProgramFiles(x86)', 'ProgramData',
   // Network settings MCP servers inherit (the core itself never uses a proxy for its own egress).
   'HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', 'https_proxy', 'http_proxy', 'no_proxy', 'NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE',
+  // Coding agents and git need the SSH agent; on Linux the desktop session lets a sign-in open the browser and reach the keyring.
+  // Only the core's agent launcher and git pass these on: MCP servers, plugins and the tunnel get environments of their own.
+  'SSH_AUTH_SOCK', 'DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'DBUS_SESSION_BUS_ADDRESS',
 ];
 
-/** Development builds pass these on too (the demo world of BLUEPRINT §9). */
+/** Development builds pass these on too (the demo world). */
 export const DEV_ENV_PASSTHROUGH: readonly string[] = ['GW_DEMO'];
 
 export function coreEnv(source: NodeJS.ProcessEnv, dev: boolean, options?: Pick<CoreArgsOptions, 'home' | 'platform'>): Record<string, string> {

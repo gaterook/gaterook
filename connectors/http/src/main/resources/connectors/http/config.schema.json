@@ -44,6 +44,17 @@
       "description": "GET requests here change state: http_get refuses them, every other tool asks a person first. Globs like allowedPaths.",
       "x-agent-visible": true
     },
+    "graphqlPaths": {
+      "type": "array",
+      "title": "GraphQL paths",
+      "items": {
+        "type": "string",
+        "maxLength": 256
+      },
+      "x-person-only": true,
+      "description": "GraphQL endpoints such as /graphql: a query that http_graphql POSTs here runs as a read without approval, a mutation asks a person first. Globs like allowedPaths, and within them. Only you set it: an AI import can't.",
+      "x-agent-visible": true
+    },
     "auth": {
       "type": "object",
       "title": "Credentials",
@@ -53,12 +64,15 @@
       ],
       "properties": {
         "type": {
+          "title": "Authentication",
           "enum": [
             "none",
             "bearer",
             "apiKeyHeader",
             "apiKeyQuery",
-            "basic"
+            "basic",
+            "oauthClient",
+            "sigv4"
           ],
           "default": "bearer",
           "x-enumTitles": [
@@ -66,7 +80,9 @@
             "Bearer token",
             "API key in a header",
             "API key in the query (not on prod)",
-            "User and password"
+            "User and password",
+            "OAuth client credentials",
+            "AWS Signature Version 4"
           ],
           "x-forbidden-env-values": {
             "prod": [
@@ -77,7 +93,7 @@
         }
       },
       "patternProperties": {
-        "^(token|headerName|queryName|apiKey|username|password)$": {}
+        "^(token|headerName|queryName|apiKey|username|password|resourceOrigin|tokenUrl|clientId|clientSecret|scope|service|region|accessKeyId|secretAccessKey|sessionToken)$": {}
       },
       "allOf": [
         {
@@ -95,6 +111,7 @@
             "properties": {
               "token": {
                 "type": "string",
+                "title": "Token",
                 "writeOnly": true,
                 "x-gateway-secret": "value"
               }
@@ -119,11 +136,15 @@
             "properties": {
               "headerName": {
                 "type": "string",
+                "title": "Header name",
                 "default": "X-API-Key",
-                "pattern": "^[A-Za-z0-9-]{1,64}$"
+                "pattern": "^[A-Za-z0-9-]{1,64}$",
+                "x-advanced": false,
+                "description": "The header the API reads the key from, such as X-API-Key or api-key."
               },
               "apiKey": {
                 "type": "string",
+                "title": "API key",
                 "writeOnly": true,
                 "x-gateway-secret": "value"
               }
@@ -148,11 +169,15 @@
             "properties": {
               "queryName": {
                 "type": "string",
+                "title": "Query parameter name",
                 "default": "api_key",
-                "maxLength": 64
+                "maxLength": 64,
+                "x-advanced": false,
+                "description": "The query parameter the API reads the key from, such as api_key or key."
               },
               "apiKey": {
                 "type": "string",
+                "title": "API key",
                 "writeOnly": true,
                 "x-gateway-secret": "value"
               }
@@ -177,10 +202,13 @@
             "properties": {
               "username": {
                 "type": "string",
-                "maxLength": 256
+                "title": "User",
+                "maxLength": 256,
+                "description": "Empty sends only the password."
               },
               "password": {
                 "type": "string",
+                "title": "Password",
                 "writeOnly": true,
                 "x-gateway-secret": "value",
                 "format": "password"
@@ -188,6 +216,111 @@
             },
             "required": [
               "password"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "oauthClient"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "resourceOrigin": {
+                "type": "string",
+                "title": "HTTPS resource origin",
+                "x-person-only": true,
+                "description": "The exact HTTPS origin allowed to receive these credentials, for example https://api.example.com."
+              },
+              "tokenUrl": {
+                "type": "string",
+                "title": "HTTPS token URL",
+                "x-person-only": true
+              },
+              "clientId": {
+                "type": "string",
+                "title": "Client ID",
+                "x-person-only": true,
+                "maxLength": 256
+              },
+              "clientSecret": {
+                "type": "string",
+                "title": "Client secret",
+                "writeOnly": true,
+                "x-gateway-secret": "value"
+              },
+              "scope": {
+                "type": "string",
+                "title": "OAuth scopes",
+                "x-person-only": true,
+                "maxLength": 1024
+              }
+            },
+            "required": [
+              "resourceOrigin",
+              "tokenUrl",
+              "clientId",
+              "clientSecret"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "sigv4"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "resourceOrigin": {
+                "type": "string",
+                "title": "HTTPS resource origin",
+                "x-person-only": true,
+                "description": "The exact HTTPS origin allowed to receive these credentials, for example https://api.example.com."
+              },
+              "service": {
+                "type": "string",
+                "title": "AWS signing service",
+                "x-person-only": true
+              },
+              "region": {
+                "type": "string",
+                "title": "AWS signing region",
+                "x-person-only": true
+              },
+              "accessKeyId": {
+                "type": "string",
+                "title": "AWS access key ID",
+                "x-person-only": true
+              },
+              "secretAccessKey": {
+                "type": "string",
+                "title": "AWS secret access key",
+                "writeOnly": true,
+                "x-gateway-secret": "value"
+              },
+              "sessionToken": {
+                "type": "string",
+                "title": "AWS session token (optional)",
+                "writeOnly": true,
+                "x-gateway-secret": "value"
+              }
+            },
+            "required": [
+              "resourceOrigin",
+              "accessKeyId",
+              "secretAccessKey"
             ]
           }
         }
@@ -249,18 +382,23 @@
       "properties": {
         "caCertificates": {
           "type": "string",
+          "title": "CA certificates",
+          "x-person-only": true,
           "x-widget": "textarea",
           "maxLength": 64000,
           "description": "PEM of an internal CA or of one trusted certificate. Filled by Test connection after you trust it."
         },
         "pins": {
           "type": "array",
+          "title": "Certificate pins",
+          "x-person-only": true,
           "items": {
             "type": "string",
             "pattern": "^sha256/[A-Za-z0-9+/=]{44}$"
           }
         },
         "minVersion": {
+          "title": "Minimum TLS version",
           "enum": [
             "TLSv1.2",
             "TLSv1.3"
@@ -277,12 +415,14 @@
       "properties": {
         "connectTimeoutSeconds": {
           "type": "integer",
+          "title": "Connect timeout",
           "minimum": 1,
           "maximum": 30,
           "default": 5,
           "x-unit": "s"
         },
         "followRedirects": {
+          "title": "Follow redirects",
           "enum": [
             "off",
             "same-origin"
@@ -297,6 +437,7 @@
         },
         "allowPlainHttp": {
           "type": "boolean",
+          "title": "Allow plain HTTP",
           "default": false,
           "x-forbidden-env": [
             "prod"
@@ -305,6 +446,7 @@
         },
         "maxConcurrentCalls": {
           "type": "integer",
+          "title": "Concurrent calls",
           "minimum": 1,
           "maximum": 16,
           "default": 4,
@@ -314,9 +456,11 @@
         },
         "test": {
           "type": "object",
+          "title": "Test request",
           "additionalProperties": false,
           "properties": {
             "method": {
+              "title": "Method",
               "enum": [
                 "GET",
                 "HEAD"
@@ -325,7 +469,9 @@
             },
             "path": {
               "type": "string",
-              "default": "/"
+              "title": "Path",
+              "default": "/",
+              "description": "Under the first base URL. A path that needs the credentials shows that they work."
             }
           }
         }

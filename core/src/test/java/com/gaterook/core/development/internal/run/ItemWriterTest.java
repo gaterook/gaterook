@@ -1,0 +1,187 @@
+package com.gaterook.core.development.internal.run;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+import com.gaterook.core.development.internal.persistence.DevelopmentRunItemEntity;
+import com.gaterook.core.development.internal.persistence.DevelopmentRunItemRepository;
+import com.gaterook.core.development.internal.session.RunItem;
+import com.gaterook.core.platform.Masker;
+import java.time.Clock;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.transaction.PlatformTransactionManager;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.JsonNodeFactory;
+
+/** One row per item, masked as a whole, with the last word of a streaming text held back. */
+class ItemWriterTest {
+
+  private static final JsonMapper JSON = JsonMapper.builder().build();
+  private static final String LEAKED = "ghp_" + "Zq81LmN0pR4sT7uV2wX5yA9bC3dE6fG1hJ4k";
+
+  private final Map<DevelopmentRunItemEntity.Key, DevelopmentRunItemEntity> rows = new ConcurrentHashMap<>();
+  private final AtomicInteger inserts = new AtomicInteger();
+  private DevelopmentRunItemRepository repository;
+  private ItemWriter writer;
+
+  @BeforeEach
+  void writer() {
+    repository = mock(DevelopmentRunItemRepository.class);
+    when(repository.save(any())).thenAnswer(a -> {
+      DevelopmentRunItemEntity e = a.getArgument(0);
+      inserts.incrementAndGet();
+      rows.put(new DevelopmentRunItemEntity.Key(e.getRunId(), e.getItemId()), e);
+      return e;
+    });
+    when(repository.findById(any())).thenAnswer(a -> Optional.ofNullable(rows.get(a.getArgument(0))));
+    writer = new ItemWriter("dr_1", 7, repository, mock(PlatformTransactionManager.class), Masker.standard(),
+        Clock.systemUTC());
+  }
+
+  private JsonNode stored(String itemId) {
+    return JSON.readTree(rows.get(new DevelopmentRunItemEntity.Key("dr_1", itemId)).getPayload());
+  }
+
+  @Test
+  void deltasOfAnItemAreOneRowUpdatedInPlaceWithTheRunsNextSequenceNumbers() {
+    assertThat(writer.flush()).isFalse();
+    writer.write(new RunItem.AgentText("msg_1:0", "Hello ", false));
+    writer.write(new RunItem.AgentText("msg_1:0", "there ", false));
+    writer.write(new RunItem.AgentText("msg_1:1", "Second ", false));
+
+    assertThat(writer.flush()).isTrue();
+    assertThat(stored("msg_1:0").get("text").asString()).isEqualTo("Hello there ");
+    assertThat(rows.get(new DevelopmentRunItemEntity.Key("dr_1", "msg_1:0")).getSeq()).isEqualTo(8);
+    assertThat(writer.seq()).isEqualTo(9);
+
+    writer.write(new RunItem.AgentText("msg_1:0", "friend.", true));
+    assertThat(writer.flush()).isTrue();
+    DevelopmentRunItemEntity row = rows.get(new DevelopmentRunItemEntity.Key("dr_1", "msg_1:0"));
+    assertThat(row.getSeq()).isEqualTo(10);
+    assertThat(row.getPosition()).isEqualTo(8);
+    assertThat(row.isDone()).isTrue();
+    assertThat(stored("msg_1:0").get("text").asString()).isEqualTo("Hello there friend.");
+    assertThat(inserts).hasValue(2);
+    assertThat(writer.flush()).isFalse();
+  }
+
+  @Test
+  void aMessageWrittenInAnotherAppIsStoredAsThePersonsMaskedAndKnownToTheRunsNextStart() {
+    when(repository.existsById(any())).thenAnswer(a -> rows.containsKey(a.getArgument(0)));
+    writer.write(new RunItem.UserText("01a23c10-ide", "Deploy with " + LEAKED));
+    assertThat(writer.has("01a23c10-ide")).isTrue();
+    writer.flush();
+
+    JsonNode user = stored("01a23c10-ide");
+    assertThat(user.get("type").asString()).isEqualTo("user");
+    assertThat(user.get("text").asString()).startsWith("Deploy with ").doesNotContain(LEAKED);
+    assertThat(user.get("done").asBoolean()).isTrue();
+    ItemWriter next = new ItemWriter("dr_1", writer.seq(), repository, mock(PlatformTransactionManager.class),
+        Masker.standard(), Clock.systemUTC());
+    assertThat(next.has("01a23c10-ide")).isTrue();
+    assertThat(next.has("01a23c10-other")).isFalse();
+  }
+
+  @Test
+  void itemsAnotherWriterOfTheRunStoredMeanwhileComeBeforeThisOnes() {
+    // The run's last start stored its last items as it ended, after this writer read the run's last number.
+    when(repository.maxSeq("dr_1")).thenReturn(12L);
+    writer.write(new RunItem.AgentText("msg_3:0", "Resumed.", true));
+
+    assertThat(writer.flush()).isTrue();
+
+    assertThat(rows.get(new DevelopmentRunItemEntity.Key("dr_1", "msg_3:0")).getSeq()).isEqualTo(13);
+    assertThat(writer.seq()).isEqualTo(13);
+  }
+
+  @Test
+  void aSecretCutAcrossDeltasIsNeverStoredInPart() {
+    writer.write(new RunItem.AgentText("msg_2:0", "The key is " + LEAKED.substring(0, 20), false));
+    writer.flush();
+    assertThat(stored("msg_2:0").get("text").asString()).isEqualTo("The key is ");
+
+    writer.write(new RunItem.AgentText("msg_2:0", LEAKED.substring(20) + " for the sandbox", false));
+    writer.flush();
+    String partial = stored("msg_2:0").get("text").asString();
+    assertThat(partial).startsWith("The key is ").endsWith(" for the ").doesNotContain(LEAKED.substring(4, 20),
+        LEAKED.substring(20));
+
+    writer.write(new RunItem.Thinking("think-1", "token " + LEAKED, true));
+    writer.write(new RunItem.AgentText("msg_2:0", "", true));
+    writer.flush();
+    assertThat(stored("msg_2:0").get("text").asString()).endsWith(" for the sandbox").doesNotContain(LEAKED);
+    assertThat(stored("think-1").get("text").asString()).startsWith("token ").doesNotContain(LEAKED);
+  }
+
+  @Test
+  void anEmptyThinkingBlockAndAFirstWordStillStreamingAreNotStored() {
+    writer.write(new RunItem.Thinking("think-0", "", true));
+    writer.write(new RunItem.AgentText("msg_3:0", "Hel", false));
+    assertThat(writer.flush()).isFalse();
+    assertThat(rows).isEmpty();
+
+    writer.write(new RunItem.AgentText("msg_3:0", "lo there", true));
+    assertThat(writer.flush()).isTrue();
+    assertThat(stored("msg_3:0").get("text").asString()).isEqualTo("Hello there");
+    assertThat(rows).hasSize(1);
+    assertThat(writer.seq()).isEqualTo(8);
+  }
+
+  @Test
+  void textFieldsOfToolsAndOwnItemsAreMaskedAndIdsKindsAndNumbersAreNot() {
+    writer.write(new RunItem.ToolCall("toolu_1", RunItem.ToolKind.EXECUTE, "Run curl", RunItem.ToolStatus.COMPLETED,
+        "curl -H 'Authorization: token " + LEAKED + "' https://example.test", java.util.List.of("/tmp/" + LEAKED),
+        "answered " + LEAKED));
+    writer.put("perm:toolu_1", "permission", JsonNodeFactory.instance.objectNode().put("state", "waiting")
+        .put("command", "echo " + LEAKED).put("toolItemId", "toolu_1"), false);
+    writer.flush();
+
+    JsonNode tool = stored("toolu_1");
+    assertThat(tool.toString()).doesNotContain(LEAKED);
+    assertThat(tool.get("kind").asString()).isEqualTo("execute");
+    assertThat(tool.get("status").asString()).isEqualTo("completed");
+    assertThat(tool.get("done").asBoolean()).isTrue();
+    JsonNode ask = stored("perm:toolu_1");
+    assertThat(ask.toString()).doesNotContain(LEAKED);
+    assertThat(ask.get("toolItemId").asString()).isEqualTo("toolu_1");
+    assertThat(ask.get("done").asBoolean()).isFalse();
+  }
+
+  @Test
+  void headersDescriptionsRequestedChangesAndThePersonsNoteAreMaskedToo() {
+    var question = JsonNodeFactory.instance.objectNode().put("text", "Which key?").put("header", "Key " + LEAKED);
+    question.putArray("descriptions").add("The token " + LEAKED).add("");
+    writer.put("question:toolu_3:q0", "question", question, false);
+    writer.put("perm:toolu_4", "permission", JsonNodeFactory.instance.objectNode().put("state", "denied")
+        .put("detail", "+token = " + LEAKED).put("message", "Don't print " + LEAKED), true);
+    writer.flush();
+
+    JsonNode asked = stored("question:toolu_3:q0");
+    assertThat(asked.toString()).doesNotContain(LEAKED);
+    assertThat(asked.get("descriptions")).hasSize(2);
+    assertThat(stored("perm:toolu_4").toString()).doesNotContain(LEAKED).contains("Don't print");
+  }
+
+  @Test
+  void anIdThatIsntPlainIsStoredAsAHashAndAReusedIdOfAnotherKindIsAnItemOfItsOwn() {
+    assertThat(ItemWriter.storedId("toolu_01AbC:2")).isEqualTo("toolu_01AbC:2");
+    assertThat(ItemWriter.storedId("../../etc/passwd")).matches("h[0-9a-f]{24}");
+    assertThat(ItemWriter.storedId(null)).matches("h[0-9a-f]{24}");
+
+    writer.write(new RunItem.AgentText("same", "text ", true));
+    writer.notice("same", RunItem.Notice.Level.INFO, "a notice");
+    writer.flush();
+
+    assertThat(stored("same").get("type").asString()).isEqualTo("text");
+    assertThat(rows.values()).extracting(DevelopmentRunItemEntity::getKind).containsExactlyInAnyOrder("text",
+        "notice");
+  }
+}

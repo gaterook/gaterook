@@ -1,18 +1,18 @@
 package gaterook.plugins.rabbitmq;
 
-import ai.msrv.gaterook.connector.api.ActionPreview;
-import ai.msrv.gaterook.connector.api.Classification;
-import ai.msrv.gaterook.connector.api.ConnectionConfig;
-import ai.msrv.gaterook.connector.api.Connector;
-import ai.msrv.gaterook.connector.api.ConnectorException;
-import ai.msrv.gaterook.connector.api.ConnectorManifest;
-import ai.msrv.gaterook.connector.api.ExecContext;
-import ai.msrv.gaterook.connector.api.PolicyView;
-import ai.msrv.gaterook.connector.api.SecretResolver;
-import ai.msrv.gaterook.connector.api.TestResult;
-import ai.msrv.gaterook.connector.api.ToolCall;
-import ai.msrv.gaterook.connector.api.ToolDefinition;
-import ai.msrv.gaterook.connector.api.ToolResult;
+import com.gaterook.connector.api.ActionPreview;
+import com.gaterook.connector.api.Classification;
+import com.gaterook.connector.api.ConnectionConfig;
+import com.gaterook.connector.api.Connector;
+import com.gaterook.connector.api.ConnectorException;
+import com.gaterook.connector.api.ConnectorManifest;
+import com.gaterook.connector.api.ExecContext;
+import com.gaterook.connector.api.PolicyView;
+import com.gaterook.connector.api.SecretResolver;
+import com.gaterook.connector.api.TestResult;
+import com.gaterook.connector.api.ToolCall;
+import com.gaterook.connector.api.ToolDefinition;
+import com.gaterook.connector.api.ToolResult;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -28,10 +28,8 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * RabbitMQ for agents (catalog plugin {@code rabbitmq} 0.3.0, listed unsigned, step K6): queue depth, consumers and
- * dead letters of one virtual host over the management API, and publishing a message, which waits for a person's
- * approval in the gateway and runs here only with {@code ctx.approved()}. Every tool stays in the connection's virtual
- * host; nothing here takes a message off a queue.
+ * RabbitMQ queue depth, consumers, dead-letter diagnostics, publishing and approved queue operations in the
+ * virtual host configured by the owner. Queue changes require a human approval bound to the prepared HTTP request.
  *
  * <p>Answers of RabbitMQ about the request (not found, no permission) are results the agent reads ({@code isError});
  * trouble reaching RabbitMQ is an exception the gateway counts against the connection.
@@ -73,6 +71,21 @@ public final class RabbitMqConnector implements Connector {
       return Classification.deny(policy.rule("unknown-tool"), call.tool() + " isn't a tool of RabbitMQ "
           + manifest.version() + ".", null);
     }
+    if (Redrive.TOOL.equals(call.tool())) {
+      try {
+        return Classification.mutation(Redrive.plan(call, cfg, RabbitConfig.of(cfg), policy.limits()).summary());
+      } catch (ConnectorException e) {
+        return Classification.deny(policy.rule("redrive-route"), e.getMessage(), null);
+      }
+    }
+    if (QueueOperations.TOOLS.contains(call.tool())) {
+      try {
+        QueueOperations.Request r = QueueOperations.plan(call, cfg, RabbitConfig.of(cfg), policy.limits());
+        return Classification.mutation(r.summary());
+      } catch (ConnectorException e) {
+        return Classification.deny(policy.rule("queue-operation"), e.getMessage(), null);
+      }
+    }
     return t.get().nature() == ToolDefinition.Nature.READ ? Classification.read()
         : Classification.mutation("rabbitmq_publish puts a message on the broker.");
   }
@@ -89,6 +102,22 @@ public final class RabbitMqConnector implements Connector {
     }
     String target = cfg.name() + " · " + config.host() + " · vhost " + config.vhost();
     String vhost = config.vhostSegment();
+    if (Redrive.TOOL.equals(call.tool())) {
+      try {
+        return Redrive.plan(call, cfg, config, null).preview(target);
+      } catch (ConnectorException e) {
+        return ActionPreview.of(ActionPreview.Kind.TEXT, "text", e.getMessage(), target, call.tool())
+            .withWarnings(List.of(Redrive.WARNING));
+      }
+    }
+    if (QueueOperations.TOOLS.contains(call.tool())) {
+      try {
+        QueueOperations.Request r = QueueOperations.plan(call, cfg, config, null);
+        return http(r.method(), config, r.path(), r.body(), target, r.summary()).withPayload(r.payload());
+      } catch (ConnectorException e) {
+        return ActionPreview.of(ActionPreview.Kind.TEXT, "text", e.getMessage(), target, call.tool());
+      }
+    }
     return switch (call.tool()) {
       case "rabbitmq_publish" -> {
         String exchange = exchange(call);
@@ -182,10 +211,24 @@ public final class RabbitMqConnector implements Connector {
         + " isn't a tool of RabbitMQ " + manifest.version() + "."));
     if (t.nature() != ToolDefinition.Nature.READ && !ctx.approved()) {
       // Defence in depth: the gateway sends a change only after a person approved it.
-      throw ConnectorException.denied(call.tool() + " puts a message on the broker: it runs only after a person "
+      throw ConnectorException.denied(call.tool() + " changes the broker: it runs only after a person "
           + "approved it.");
     }
+    if ((QueueOperations.TOOLS.contains(call.tool()) || Redrive.TOOL.equals(call.tool()))
+        && ctx.approvalId().filter(id -> !id.isBlank()).isEmpty()) {
+      throw ConnectorException.denied("A person must approve this queue operation.");
+    }
     RabbitClient rabbit = RabbitClient.of(cfg, secrets, ctx);
+    if (Redrive.TOOL.equals(call.tool())) {
+      Redrive plan = Redrive.plan(call, cfg, rabbit.config(), ctx.limits());
+      checkPayload(ctx, plan.payload());
+      return AmqpRedrive.run(plan, rabbit, secrets, ctx);
+    }
+    if (QueueOperations.TOOLS.contains(call.tool())) {
+      QueueOperations.Request r = QueueOperations.plan(call, cfg, rabbit.config(), ctx.limits());
+      checkPayload(ctx, r.payload());
+      return QueueOperations.execute(r, rabbit, ctx);
+    }
     return switch (call.tool()) {
       case "rabbitmq_queues" -> queues(rabbit, call);
       case "rabbitmq_consumers" -> consumers(rabbit, call);
@@ -193,6 +236,13 @@ public final class RabbitMqConnector implements Connector {
       case "rabbitmq_publish" -> publish(rabbit, call);
       default -> throw ConnectorException.badInput(call.tool() + " isn't implemented here.");
     };
+  }
+
+  private static void checkPayload(ExecContext ctx, JsonNode expected) throws ConnectorException {
+    // For unsigned plugins GateRook executes the stored, revalidated call and strips the plugin's preview payload.
+    if (ctx.approvedPayload().isPresent() && !expected.equals(ctx.approvedPayload().get())) {
+      throw ConnectorException.denied("This queue operation does not match the approved request.");
+    }
   }
 
   // ── Reads ───────────────────────────────────────────────────────────────────────────────────────────────────
@@ -514,31 +564,39 @@ public final class RabbitMqConnector implements Connector {
     };
   }
 
-  /** AMQP topic matching: {@code *} is one word, {@code #} zero or more, words split on dots. */
+  /**
+   * AMQP topic matching: {@code *} is one word, {@code #} zero or more, words split on dots. One pass over the
+   * pattern's words keeps how many of the key's first words they can have taken so far, so the time is the pattern's
+   * words times the key's, however many {@code #} a binding key holds (trying every length at each {@code #} in turn
+   * doubles the time with each of them, and a binding key is whatever somebody declared on the broker).
+   */
   static boolean topicMatches(String pattern, String key) {
-    return topic(pattern.split("\\.", -1), 0, key.split("\\.", -1), 0);
-  }
-
-  private static boolean topic(String[] p, int i, String[] k, int j) {
-    if (i == p.length) {
-      return j == k.length;
-    }
-    if (p[i].equals("#")) {
-      for (int skip = j; skip <= k.length; skip++) {
-        if (topic(p, i + 1, k, skip)) {
-          return true;
+    String[] words = key.split("\\.", -1);
+    // taken[n]: the pattern's words so far match the key's first n words exactly.
+    boolean[] taken = new boolean[words.length + 1];
+    taken[0] = true;
+    for (String p : pattern.split("\\.", -1)) {
+      if (p.equals("#")) {
+        // Zero or more words: after any count that was reached, every larger one.
+        for (int n = 1; n <= words.length; n++) {
+          taken[n] |= taken[n - 1];
         }
+      } else {
+        // Exactly one word: each count that was reached grows by one where the next word is the pattern's.
+        for (int n = words.length; n > 0; n--) {
+          taken[n] = taken[n - 1] && (p.equals("*") || p.equals(words[n - 1]));
+        }
+        taken[0] = false;
       }
-      return false;
     }
-    return j < k.length && (p[i].equals("*") || p[i].equals(k[j])) && topic(p, i + 1, k, j + 1);
+    return taken[words.length];
   }
 
   /**
    * What RabbitMQ's refusal means for the agent: credentials, permissions, the request itself. Overload and outages
    * are exceptions instead.
    */
-  private static ToolResult failure(RabbitClient.Response r, String what) throws ConnectorException {
+  static ToolResult failure(RabbitClient.Response r, String what) throws ConnectorException {
     int s = r.status();
     if (s == 401) {
       return ToolResult.error("RabbitMQ rejected the user or the password. Test the connection.");

@@ -1,0 +1,116 @@
+<header class="gw-section__header">
+  <h2 class="gw-section__title" id="company-share-map-title">Connection map</h2>
+  <div class="gw-section__actions gw-page-header__actions">
+    @if (localRoutes()) {
+      <button class="gw-btn gw-btn--sm" type="button" [disabled]="refreshing()" (click)="refresh()"><svg lucideIcon="refresh-cw" class="gw-icon gw-icon--sm"></svg>Check connection</button>
+    }
+    <ng-content />
+  </div>
+</header>
+@let map = network();
+<div class="gw-stage gw-setup-map gw-setup-map--network gw-setup-map--wiring" role="group" aria-labelledby="company-share-map-title" aria-describedby="share-map-caption">
+  <svg #canvas class="gw-setup-map__network-wires" aria-hidden="true" focusable="false">
+    @for (wire of wires(); track $index) {
+      <path class="gw-setup-map__network-path" [attr.d]="wire.path" [attr.data-active]="wire.active" [attr.data-pending]="wire.pending"></path>
+    }
+  </svg>
+  <section class="gw-setup-map__network-side" aria-labelledby="share-map-clients">
+    <h3 class="gw-text-overline gw-fg-muted" id="share-map-clients">{{ map.copyOnly ? 'Copy recipients' : 'Clients' }} · {{ map.clients.length }}</h3>
+    <ul class="gw-setup-map__network-grid">
+      @for (c of map.clients; track c.key) {
+        <li class="gw-card gw-setup-map__network-node" data-map-client [attr.data-key]="c.key">
+          <span class="gw-avatar" aria-hidden="true">{{ initials(c.name) }}</span>
+          <div class="gw-setup-map__network-label">
+            <strong class="gw-text-ui">{{ c.name }} @if (c.address?.toLowerCase() === localName().toLowerCase()) {<span class="gw-badge gw-badge--sm gw-badge--info">You</span>}</strong>
+            @if (c.address && c.address !== c.name) {<span class="gw-text-caption gw-fg-muted">{{ c.address }}</span>}
+            @for (p of c.paths; track $index) {
+              <span class="gw-status" [class.gw-status--success]="p.live" [class.gw-status--neutral]="!p.live">
+                <span class="gw-status__dot" aria-hidden="true"></span>
+                <span class="gw-status__label">{{ p.status }}@if (map.hosts.size > 1) { · {{ map.hosts.get(p.host)?.name }} }</span>
+              </span>
+            } @empty {<span class="gw-text-caption gw-fg-secondary">Assigned · no host reported</span>}
+          </div>
+        </li>
+      } @empty {<li class="gw-text-small gw-fg-secondary">{{ map.copyOnly ? 'No copy recipients' : 'No clients assigned' }}</li>}
+    </ul>
+  </section>
+  <section class="gw-setup-map__network-side" aria-labelledby="share-map-hosts">
+    <header class="gw-setup-map__network-step-title">
+      <h3 class="gw-text-overline gw-fg-muted" id="share-map-hosts">{{ map.copyOnly ? 'Copy source' : map.hosts.size === 1 ? 'Host' : 'Hosts' }} · {{ map.hosts.size }}</h3>
+      @if (!map.copyOnly) {<span class="gw-badge gw-badge--sm gw-badge--wrap" [class.gw-badge--success]="hostSummary() === 'Failover ready'">{{ hostSummary() }}</span>}
+    </header>
+    <article class="gw-card gw-setup-map__network-hub" aria-labelledby="share-map-endpoint">
+      <div class="gw-setup-map__network-brand">
+        <span class="gw-logo"><img class="gw-logo__mark" src="assets/logo-mark.svg" alt="GateRook"></span>
+        <div class="gw-setup-map__network-label">
+          <h4 class="gw-text-h3" id="share-map-endpoint">{{ title() }}</h4>
+          @if (hosted()?.endpoint; as slug) {<code class="gw-text-caption gw-mono gw-fg-secondary">/mcp/{{ slug }}</code>}
+        </div>
+        @if (env(); as e) {<span [class]="'gw-env gw-env--sm gw-env--' + e">{{ e }}</span>}
+      </div>
+      <ul role="list" aria-labelledby="share-map-hosts">
+        @for (h of map.hosts.values(); track h.key) {
+          <li class="gw-setup-map__network-node" data-map-host [attr.data-key]="h.key">
+            <span class="gw-avatar" aria-hidden="true">{{ initials(h.name) }}</span>
+            <div class="gw-setup-map__network-label">
+              <strong class="gw-text-ui">{{ h.name }} @if (h.address?.toLowerCase() === localName().toLowerCase()) {<span class="gw-badge gw-badge--sm gw-badge--info">You</span>}</strong>
+              @if (h.address && h.address !== h.name) {<span class="gw-text-caption gw-fg-muted">{{ h.address }}</span>}
+              <span class="gw-status" [class.gw-status--success]="h.live" [class.gw-status--neutral]="!h.live">
+                <span class="gw-status__dot" aria-hidden="true"></span><span class="gw-status__label">{{ h.status }}</span>
+              </span>
+            </div>
+          </li>
+        } @empty {<li class="gw-text-small gw-fg-secondary">No host assigned</li>}
+      </ul>
+    </article>
+  </section>
+  <section class="gw-setup-map__network-side" aria-labelledby="share-map-services">
+    <h3 class="gw-text-overline gw-fg-muted" id="share-map-services">Shared services@if (map.servicesKnown) { · {{ map.services.length }}}</h3>
+    <div class="gw-stack gw-stack--sm">
+      <ul class="gw-setup-map__network-grid" id="share-map-service-list">
+        @for (service of visibleServices(); track service) {
+          <li class="gw-card gw-setup-map__network-node" data-map-service [attr.data-key]="service">
+            @let type = serviceTypes().get(service);
+            @let mark = type && connectorMark(type);
+            <span class="gw-icon-tile gw-icon-tile--lg" [class.gw-icon-tile--mark]="mark" [class.gw-icon-tile--neutral]="!mark">
+              @if (mark) {<img [src]="mark" alt="">} @else {<svg [lucideIcon]="type ? connectorIcon(type) : 'server'" class="gw-icon" aria-hidden="true"></svg>}
+            </span>
+            <span class="gw-setup-map__network-label">
+              <strong class="gw-text-ui">{{ service }}</strong>
+              @if (type) {<span class="gw-text-caption gw-fg-secondary">{{ connectorName(type) }}</span>}
+            </span>
+          </li>
+        } @empty {<li class="gw-text-small gw-fg-secondary">{{ map.servicesKnown ? 'No services shared' : 'Service list unavailable on this computer' }}</li>}
+      </ul>
+      @if (map.services.length > 3) {
+        <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" aria-controls="share-map-service-list" [attr.aria-expanded]="expanded()" (click)="expanded.set(!expanded())">
+          {{ expanded() ? 'Show fewer services' : 'Show ' + (map.services.length - 3) + ' more' + (map.services.length === 4 ? ' service' : ' services') }}
+        </button>
+      }
+    </div>
+  </section>
+</div>
+<footer class="gw-stack gw-stack--sm">
+  <p class="gw-text-small gw-fg-secondary" id="share-map-caption">
+    @if (map.copyOnly) {Recipients run their own copies of the shared services.}
+    @else if (paused() || stopped()) {The map shows saved assignments.}
+    @else {A client’s request goes through a host to a shared service. <span data-map-wire-key>Highlighted lines connect clients to the host they are using.</span>}
+  </p>
+  @if (!map.copyOnly && !stopped()) {
+    <div class="gw-toolbar">
+      <p class="gw-text-small gw-fg-secondary">
+        @switch (hostSummary()) {
+          @case ('Original host only') {Company rules keep this endpoint on its original host.}
+          @case ('No host assigned') {This endpoint needs a host that can reach its shared services.}
+          @case ('Sharing paused') {Resume sharing to make this endpoint available to clients.}
+          @case ('Failover ready') {If the active host disconnects, the standby can handle the next call.}
+          @case ('No backup host') {A second host can take over if the first goes offline.}
+          @case ('Backup availability unconfirmed') {Failover needs an active host and an online standby for this endpoint.}
+        }
+      </p>
+      @if (assignAt(); as id) {
+        <a class="gw-btn gw-btn--link" [routerLink]="['/companies', company().id, 'shares', id]" fragment="participants">{{ map.hosts.size ? 'Assign a backup host' : 'Assign a host' }}</a>
+      }
+    </div>
+  }
+</footer>

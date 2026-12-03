@@ -1,0 +1,507 @@
+import { Component, signal } from '@angular/core';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
+import { ApiError } from '../../core/api/api-error';
+import { AgentModelList, DevelopmentApi, Run, RunPreview } from '../../core/api/development.api';
+import { TimeService } from '../../core/time/time.service';
+import { AriaDisabledGuard } from '../../kit/aria-disabled';
+import { provideKitIcons } from '../../kit/icons';
+import { ToastService } from '../../kit/toast.service';
+import { GwRunStart } from './run-start';
+import { StartChoice } from './task.data';
+import { preview, run } from './task.fixtures';
+
+const CHOICES: StartChoice[] = [
+  {
+    agent: 'claude-code',
+    agentName: 'Claude Code',
+    accountId: 'ac_cc_1',
+    accountName: 'Work',
+    note: 'Free now',
+    unavailable: false,
+    back: null,
+  },
+  {
+    agent: 'claude-code',
+    agentName: 'Claude Code',
+    accountId: 'ac_cc_2',
+    accountName: 'Personal',
+    note: '1 run now, on ORD-482',
+    unavailable: false,
+    back: null,
+  },
+  {
+    agent: 'codex',
+    agentName: 'Codex',
+    accountId: 'ac_cx_1',
+    accountName: 'Work',
+    note: 'Sign-in needed',
+    unavailable: true,
+    back: null,
+  },
+];
+
+@Component({
+  imports: [GwRunStart],
+  template: `<form
+    gwRunStart
+    [preview]="preview()"
+    [choices]="choices"
+    host="github.com"
+    [confirmBypass]="confirm"
+    (choose)="chosen = $event"
+    (started)="started = $event"
+    (expired)="expired = true"
+  ></form>`,
+})
+class Host {
+  readonly preview = signal<RunPreview>(preview());
+  readonly choices = CHOICES;
+  readonly confirm = vi.fn().mockResolvedValue(false);
+  chosen: StartChoice | null = null;
+  started: Run | null = null;
+  expired = false;
+}
+
+let api: { scopeBranches: ReturnType<typeof vi.fn>; startRun: ReturnType<typeof vi.fn>; accountModels: ReturnType<typeof vi.fn>; recommendSkills: ReturnType<typeof vi.fn> };
+
+beforeEach(() => {
+  api = {
+    scopeBranches: vi.fn().mockResolvedValue({ branches: ['main'], defaultBranch: 'main' }),
+    accountModels: vi.fn().mockResolvedValue({ models: [{ id: 'sonnet', label: 'Account Sonnet' }], message: null }),
+    startRun: vi.fn().mockResolvedValue({ run: run(), masked: 0, warnings: [] }),
+    recommendSkills: vi.fn().mockResolvedValue({ recommended: [] }),
+  };
+  TestBed.configureTestingModule({
+    providers: [
+      provideRouter([]),
+      provideKitIcons(),
+      { provide: DevelopmentApi, useValue: api },
+      { provide: TimeService, useValue: { clock: () => '14:28' } },
+    ],
+  });
+  TestBed.inject(AriaDisabledGuard).install();
+});
+afterEach(() => (document.body.innerHTML = ''));
+
+async function render(p: RunPreview = preview()) {
+  const fixture: ComponentFixture<Host> = TestBed.createComponent(Host);
+  fixture.componentInstance.preview.set(p);
+  document.body.appendChild(fixture.nativeElement);
+  await fixture.whenStable();
+  const el = fixture.nativeElement as HTMLElement;
+  const text = (sel: string) =>
+    el.querySelector(sel)?.textContent?.replace(/\s+/g, ' ').trim() ?? null;
+  const submit = async () => {
+    el.querySelector<HTMLButtonElement>('button[type="submit"]')!.click();
+    await fixture.whenStable();
+    await new Promise((r) => setTimeout(r));
+    await fixture.whenStable();
+  };
+  return { fixture, el, text, submit, host: fixture.componentInstance };
+}
+
+describe('Start review', () => {
+  const bug = '/ecc:orch-fix-defect';
+  const feature = '/ecc:orch-add-feature';
+  const skillBox = (el: HTMLElement, id: string) =>
+    el.querySelector<HTMLInputElement>(`input[name="tk-skills"][value="${id}"]`);
+  const browse = (el: HTMLElement) => el.querySelector<HTMLButtonElement>('button[aria-controls="tk-skill-list"]')!.click();
+  function pendingRecommendations() {
+    let resolve!: (result: { recommended: string[] }) => void;
+    const promise = new Promise<{ recommended: string[] }>(r => { resolve = r; });
+    return { promise, resolve };
+  }
+
+  it('selects skills beyond the first page and keeps them when a new search hides them', async () => {
+    const skills = Array.from({ length: 330 }, (_, i) => ({ id: '/ecc:test-' + i, name: 'Test ' + i, description: 'Run checks.', provider: 'ECC' }));
+    const { el, fixture, submit } = await render(preview({ skills }));
+    browse(el);
+    await fixture.whenStable();
+    expect(el.querySelectorAll('input[name=tk-skills]')).toHaveLength(12);
+    const query = el.querySelector<HTMLInputElement>('#tk-skill-search')!;
+    query.value = 'ecc 329';
+    query.dispatchEvent(new Event('input'));
+    await fixture.whenStable();
+    skillBox(el, '/ecc:test-329')!.click();
+    query.value = '';
+    query.dispatchEvent(new Event('input'));
+    await fixture.whenStable();
+    expect(skillBox(el, '/ecc:test-329')).toBeNull();
+    await submit();
+    expect(api.startRun.mock.lastCall?.[0].skills).toEqual(['/ecc:test-329']);
+  });
+
+  it('selects the recommended skill, searches the catalog and remembers a manual choice for this issue', async () => {
+    api.recommendSkills.mockResolvedValue({ recommended: [bug] });
+    const { el, fixture, host, submit } = await render();
+    expect(api.recommendSkills).toHaveBeenCalledWith('pv_1');
+    expect(skillBox(el, bug)?.checked).toBe(true);
+    expect(skillBox(el, feature)).toBeNull();
+    expect(el.querySelector('#tk-skill-list label')?.textContent).toContain('Recommended');
+    await submit();
+    expect(api.startRun.mock.lastCall?.[0].skills).toEqual([bug]);
+    skillBox(el, bug)!.click();
+    browse(el);
+    await fixture.whenStable();
+    const search = el.querySelector<HTMLInputElement>('#tk-skill-search')!;
+    search.value = 'capability';
+    search.dispatchEvent(new Event('input'));
+    await fixture.whenStable();
+    expect(skillBox(el, bug)).toBeNull();
+    skillBox(el, feature)!.click();
+    host.preview.set(preview({ previewId: 'pv_2', accountId: 'ac_cc_2' }));
+    await fixture.whenStable();
+    await submit();
+    expect(api.startRun.mock.lastCall?.[0].skills).toEqual([feature]);
+    skillBox(el, feature)!.click();
+    await submit();
+    expect(api.startRun.mock.lastCall?.[0].skills).toEqual([]);
+    host.preview.set(preview({ previewId: 'pv_3', key: 'PAY-312' }));
+    await fixture.whenStable();
+    await submit();
+    expect(api.startRun.mock.lastCall?.[0].skills).toEqual([bug]);
+  });
+
+  it('lets the core finish a fast start and keeps a manual choice when suggestions arrive late', async () => {
+    const pending = pendingRecommendations();
+    api.recommendSkills.mockReturnValueOnce(pending.promise);
+    const fixture = TestBed.createComponent(Host);
+    const el = fixture.nativeElement as HTMLElement;
+    fixture.detectChanges();
+    await Promise.resolve();
+    const form = el.querySelector('form')!;
+    form.dispatchEvent(new Event('submit'));
+    expect(api.startRun.mock.lastCall?.[0]).not.toHaveProperty('skills');
+    await Promise.resolve();
+    browse(el);
+    fixture.detectChanges();
+    skillBox(el, feature)!.click();
+    pending.resolve({ recommended: [bug] });
+    await fixture.whenStable();
+    expect(skillBox(el, bug)?.checked).toBe(false);
+    expect(skillBox(el, feature)?.checked).toBe(true);
+    form.dispatchEvent(new Event('submit'));
+    expect(api.startRun.mock.lastCall?.[0].skills).toEqual([feature]);
+  });
+
+  it('discards recommendations from a previous task, and keeps manual choices available on errors', async () => {
+    const pending = pendingRecommendations();
+    api.recommendSkills.mockReturnValueOnce(pending.promise).mockRejectedValueOnce(new Error());
+    const fixture = TestBed.createComponent(Host);
+    const el = fixture.nativeElement as HTMLElement;
+    fixture.detectChanges();
+    await Promise.resolve();
+    fixture.componentInstance.preview.set(preview({ previewId: 'pv_2', key: 'OTHER-2' }));
+    fixture.detectChanges();
+    pending.resolve({ recommended: [bug] });
+    await fixture.whenStable();
+    expect(el.textContent).toContain('Skill recommendations are unavailable');
+    browse(el);
+    await fixture.whenStable();
+    expect(skillBox(el, bug)?.checked).toBe(false);
+    skillBox(el, feature)!.click();
+    el.querySelector('form')!.dispatchEvent(new Event('submit'));
+    expect(api.startRun.mock.lastCall?.[0].skills).toEqual([feature]);
+  });
+
+  it('shows what the selected mode lets the agent do with project tickets', async () => {
+    const { el, text, fixture } = await render();
+    expect(text('#tk-ticket-access')).toContain('search and read tickets in PAY without asking');
+    expect(text('#tk-ticket-access')).toContain('post comments on those tickets without asking');
+    el.querySelector<HTMLInputElement>('#tk-perm-plan')!.click();
+    await fixture.whenStable();
+    expect(text('#tk-ticket-access')).toContain('Ticket access is read-only');
+    el.querySelector<HTMLInputElement>('#tk-perm-ask')!.click();
+    await fixture.whenStable();
+    expect(text('#tk-ticket-access')).toContain('You review each comment before it is posted.');
+  });
+
+  it('shows the run exactly as the core previewed it', async () => {
+    const { el, text } = await render(preview({ masked: 2 }));
+    expect(text('#tk-start-t')).toBe('Start an agent on PAY-311');
+    const radios = Array.from(el.querySelectorAll<HTMLInputElement>('input[name="tk-agent"]'));
+    expect(radios.map((r) => [r.value, r.checked, r.disabled])).toEqual([
+      ['claude-code:ac_cc_1', true, false],
+      ['claude-code:ac_cc_2', false, false],
+      ['codex:ac_cx_1', false, true],
+    ]);
+    expect(text('#tk-a-2-d')).toBe('Sign-in needed');
+    expect(text('#tk-folder-hint')).toBe('The folder of project PAY in Ticket systems.');
+    expect(el.querySelector<HTMLInputElement>('#tk-branch')!.value).toBe('gaterook/pay-311');
+    expect(el.querySelector<HTMLInputElement>('#tk-perm-edit')!.checked).toBe(true);
+    expect(text('#tk-prompt-masked')).toBe(
+      '2 values that look like passwords were replaced with ‹masked› before the agent sees them.',
+    );
+    expect(el.querySelector<HTMLTextAreaElement>('#tk-prompt')!.value).toBe(
+      'Work on PAY-311: Retry failed refund webhooks.',
+    );
+  });
+
+  it('previews a custom branch in the suggested first message and validates the name before starting', async () => {
+    const p = preview({ message: 'Use gaterook/pay-311. Keep gaterook/pay-311-backup.' });
+    const { el, submit, fixture, host } = await render(p);
+    const field = el.querySelector<HTMLInputElement>('#tk-branch')!;
+    const change = async (name: string) => {
+      field.value = name;
+      field.dispatchEvent(new Event('input'));
+      await fixture.whenStable();
+    };
+    for (const name of ['', 'feature/../checkout', 'feature.lock/test', 'feature checkout', 'HEAD', 'refs/heads/new', 'main']) {
+      await change(name);
+      expect(field.getAttribute('aria-invalid')).toBe('true');
+      el.querySelector('form')!.dispatchEvent(new Event('submit'));
+    }
+    expect(api.startRun).not.toHaveBeenCalled();
+    await change('feature/pay-311');
+    expect(el.querySelector<HTMLTextAreaElement>('#tk-prompt')!.value).toBe('Use feature/pay-311. Keep gaterook/pay-311-backup.');
+    await submit();
+    expect(api.startRun.mock.lastCall?.[0]).toMatchObject({ branch: 'feature/pay-311' });
+    expect(api.startRun.mock.lastCall?.[0]).not.toHaveProperty('message');
+    host.preview.set(preview({ key: 'PAY-312', branch: 'gaterook/pay-312' }));
+    await fixture.whenStable();
+    expect(field.value).toBe('gaterook/pay-312');
+  });
+
+  it('asks the selected account for its models and clears the last account’s choices on failure', async () => {
+    const { el, fixture, host } = await render();
+    const openPicker = async () => {
+      const trigger = el.querySelector<HTMLButtonElement>('#tk-model')!;
+      if (trigger.getAttribute('aria-expanded') !== 'true') trigger.click();
+      await fixture.whenStable();
+    };
+    const options = () => Array.from(el.querySelectorAll('#tk-model-menu [role="option"]')).map(o => o.textContent?.trim());
+    expect(api.accountModels).toHaveBeenCalledWith('ac_cc_1');
+    await openPicker();
+    expect(options()).toEqual(['Default', 'Account Sonnet']);
+    api.accountModels.mockResolvedValueOnce({ models: [], message: 'The CLI did not offer any models.' });
+    host.preview.set(preview({ accountId: 'ac_cc_2' }));
+    await fixture.whenStable();
+    expect(api.accountModels).toHaveBeenCalledWith('ac_cc_2');
+    await openPicker();
+    expect(options()).toEqual(['Default']);
+    expect(el.querySelector('#tk-model-hint')?.textContent).toContain('did not offer any models');
+  });
+
+  it('starts with the last available model and preserves a manual quick pick when its preview refreshes', async () => {
+    api.accountModels.mockResolvedValue({
+      models: [{ id: 'recent', label: 'Recent model' }, { id: 'other', label: 'Other model' }],
+      recentModelIds: ['retired', 'recent', 'other'], message: null,
+    });
+    const { el, text, fixture, submit, host } = await render();
+    const account = el.querySelector('input[name="tk-agent"]')!.closest('fieldset')!;
+    expect(account.nextElementSibling?.querySelector('#tk-model')).toBeTruthy();
+    expect(text('#tk-model')).toBe('Recent model');
+    await submit();
+    expect(api.startRun.mock.lastCall?.[0].model).toBe('recent');
+
+    const shortcuts = el.querySelector('[aria-label="Recently used models"]')!;
+    shortcuts.querySelector<HTMLButtonElement>('[data-value="other"]')!.click();
+    host.preview.set(preview({ previewId: 'pv_updated' }));
+    await fixture.whenStable();
+    await submit();
+    expect(api.startRun.mock.lastCall?.[0].model).toBe('other');
+
+    api.accountModels.mockResolvedValue({ models: [{ id: 'other', label: 'Other model' }], recentModelIds: ['', 'other'] });
+    host.preview.set(preview({ accountId: 'ac_cc_2' }));
+    await fixture.whenStable();
+    expect(text('#tk-model')).toBe('Default');
+  });
+
+  it('shows loading in the picker and ignores a late catalog from the previous account', async () => {
+    const { el, fixture, host } = await render();
+    let finishPrevious!: (models: AgentModelList) => void;
+    const previous = new Promise<AgentModelList>(resolve => { finishPrevious = resolve; });
+    api.accountModels.mockReturnValueOnce(previous).mockResolvedValueOnce({
+      models: [{ id: 'third', label: 'Third account model' }], recentModelIds: ['third'], message: null,
+    });
+    host.preview.set(preview({ accountId: 'ac_cc_2', model: 'remembered' }));
+    TestBed.tick();
+    const trigger = el.querySelector<HTMLButtonElement>('#tk-model')!;
+    expect(trigger.textContent).toContain('remembered');
+    expect(el.querySelector('[type="submit"]')?.getAttribute('aria-describedby')).toBe('tk-model-hint');
+    expect(trigger.querySelector('.gw-spinner')).not.toBeNull();
+    trigger.click();
+    TestBed.tick();
+    expect(el.querySelector('#tk-model-menu [data-value="sonnet"]')).toBeNull();
+    host.preview.set(preview({ accountId: 'ac_cc_3' }));
+    TestBed.tick();
+    finishPrevious({ models: [{ id: 'late', label: 'Late account model' }], recentModelIds: ['late'], message: null });
+    await fixture.whenStable();
+    expect(trigger.querySelector('.gw-spinner')).toBeNull();
+    expect(trigger.textContent).toContain('Third account model');
+    expect(el.querySelector('#tk-model-menu [data-value="third"]')).not.toBeNull();
+    expect(el.querySelector('#tk-model-menu [data-value="late"]')).toBeNull();
+  });
+
+  it('can start with an explicit Default before a remembered model finishes loading', async () => {
+    const { el, fixture, host } = await render();
+    let finish!: (list: AgentModelList) => void;
+    api.accountModels.mockReturnValueOnce(new Promise<AgentModelList>(resolve => { finish = resolve; }));
+    host.preview.set(preview({ accountId: 'ac_cc_2', model: 'saved' }));
+    TestBed.tick();
+    el.querySelector<HTMLButtonElement>('#tk-model')!.click();
+    TestBed.tick();
+    el.querySelector<HTMLButtonElement>('#tk-model-menu [role="option"][data-value=""]')!.click();
+    TestBed.tick();
+    el.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    expect(api.startRun.mock.lastCall?.[0].model).toBe('');
+    finish({ models: [{ id: 'saved', label: 'Saved model' }], recentModelIds: ['saved'], message: null });
+    await fixture.whenStable();
+    expect(el.querySelector('#tk-model')!.textContent).toContain('Default');
+  });
+
+  it('starts with the chosen mode, model, effort and endpoints, and the message only when edited', async () => {
+    const { el, submit, host, fixture } = await render();
+    el.querySelector<HTMLButtonElement>('#tk-model')!.click();
+    await fixture.whenStable();
+    el.querySelector<HTMLButtonElement>('#tk-model-menu [data-value="sonnet"]')!.click();
+    const effort = el.querySelector<HTMLSelectElement>('#tk-effort')!;
+    effort.value = 'high';
+    effort.dispatchEvent(new Event('change'));
+    el.querySelector<HTMLInputElement>('#tk-perm-ask')!.dispatchEvent(new Event('change'));
+    const billing = el.querySelector<HTMLInputElement>(
+      'input[name="tk-endpoints"][value="billing"]',
+    )!;
+    billing.checked = false;
+    billing.dispatchEvent(new Event('change'));
+    await fixture.whenStable();
+    await submit();
+    expect(api.startRun).toHaveBeenCalledWith({
+      previewId: 'pv_1',
+      mode: 'ask',
+      model: 'sonnet',
+      effort: 'high',
+      endpoints: ['default'],
+      skills: [],
+    });
+    expect(host.started?.id).toBe('run_1');
+    expect(TestBed.inject(ToastService).toasts().at(-1)).toMatchObject({
+      title: 'Starting the agent',
+    });
+
+    const prompt = el.querySelector<HTMLTextAreaElement>('#tk-prompt')!;
+    prompt.value = 'Only the webhook, please.';
+    prompt.dispatchEvent(new Event('input'));
+    await submit();
+    expect(api.startRun).toHaveBeenLastCalledWith(
+      expect.objectContaining({ message: 'Only the webhook, please.' }),
+    );
+  });
+
+  it('keeps restricted permissions and excluded endpoints when reviewing a different folder', async () => {
+    const { el, submit, host, fixture } = await render();
+    el.querySelector<HTMLInputElement>('#tk-perm-ask')!.click();
+    el.querySelector<HTMLInputElement>('input[name="tk-endpoints"][value="billing"]')!.click();
+    const refreshed = preview({ previewId: 'pv_web', folderId: 'web', folderIds: ['web'],
+      folders: [{ id: 'web', folder: '/code/web', folderDisplay: '/code/web', baseBranch: 'main' }] });
+    host.preview.set({ ...refreshed, endpoints: [...refreshed.endpoints, { slug: 'new', env: 'dev', description: null }] });
+    await fixture.whenStable();
+    await submit();
+    expect(api.startRun).toHaveBeenCalledWith({ previewId: 'pv_web', mode: 'ask', endpoints: ['default'], skills: [] });
+  });
+
+  it('takes Bypass permissions only once the person confirms it, and puts the mode back if not', async () => {
+    const { el, submit, host, fixture } = await render();
+    const bypass = el.querySelector<HTMLInputElement>('#tk-perm-bypass')!;
+    bypass.checked = true;
+    bypass.dispatchEvent(new Event('change'));
+    await fixture.whenStable();
+    expect(host.confirm).toHaveBeenCalledTimes(1);
+    expect(el.querySelector<HTMLInputElement>('#tk-perm-edit')!.checked).toBe(true);
+    expect(bypass.checked).toBe(false);
+
+    host.confirm.mockResolvedValue(true);
+    bypass.checked = true;
+    bypass.dispatchEvent(new Event('change'));
+    await fixture.whenStable();
+    expect(bypass.checked).toBe(true);
+    await submit();
+    expect(api.startRun.mock.calls[0][0].mode).toBe('bypass');
+  });
+
+  it('sends the pictures you leave in, says the start status, and what wasn’t done', async () => {
+    api.startRun.mockResolvedValue({
+      run: run(),
+      masked: 0,
+      warnings: ['GateRook could not move PAY-311 to In Progress: no move leads there.'],
+    });
+    const image = (id: string, name: string) =>
+      ({ id, name, mimeType: 'image/png', size: 68, data: 'iVBORw0KGgo=' }) as const;
+    const { el, text, submit, fixture } = await render(
+      preview({
+        startStatus: 'In Progress',
+        images: [image('im_1', 'checkout.png'), image('im_2', 'error.png')],
+      }),
+    );
+    expect(el.querySelector<HTMLInputElement>('input[name="tk-folders"]')!.labels?.[0].textContent?.trim()).toBe('~/code/payments-api');
+    const boxes = Array.from(el.querySelectorAll<HTMLInputElement>('input[id^="tk-get-image-"]'));
+    expect(boxes.map((b) => b.checked)).toEqual([true, true]);
+    expect(text('#tk-get-images-hint')).toBe(
+      "GateRook can't mask a secret inside an image. Look at it in From Jira before the agent does.",
+    );
+    expect(Array.from(el.querySelectorAll('.gw-text-caption')).map((c) => c.textContent)).toContain(
+      'Starting moves PAY-311 to In Progress in Jira.',
+    );
+    boxes[1].checked = false;
+    boxes[1].dispatchEvent(new Event('change'));
+    await fixture.whenStable();
+    await submit();
+    expect(api.startRun.mock.calls[0][0].images).toEqual(['im_1']);
+    expect(TestBed.inject(ToastService).toasts().at(-1)).toMatchObject({
+      tone: 'warning',
+      title: 'PAY-311: not everything was done',
+      body: 'GateRook could not move PAY-311 to In Progress: no move leads there.',
+    });
+  });
+
+  it('asks the page for another account’s preview, and never for the one shown', async () => {
+    const { el, host, fixture } = await render();
+    el.querySelector<HTMLInputElement>('input[value="claude-code:ac_cc_1"]')!.dispatchEvent(
+      new Event('change'),
+    );
+    expect(host.chosen).toBeNull();
+    el.querySelector<HTMLInputElement>('input[value="claude-code:ac_cc_2"]')!.dispatchEvent(
+      new Event('change'),
+    );
+    await fixture.whenStable();
+    expect(host.chosen?.accountId).toBe('ac_cc_2');
+  });
+
+  it('can’t start while the core names problems, and says them', async () => {
+    const { el, text, submit } = await render(
+      preview({ problems: ['Choose a folder for PAY in Ticket systems.'] }),
+    );
+    const start = el.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    expect(start.getAttribute('aria-disabled')).toBe('true');
+    expect(start.getAttribute('aria-describedby')).toBe('tk-start-problems');
+    expect(text('#tk-start-problems')).toBe(
+      "Claude Code can't start yet Choose a folder for PAY in Ticket systems.",
+    );
+    await submit();
+    expect(api.startRun).not.toHaveBeenCalled();
+  });
+
+  it('asks for a new preview when this one expired, and says other failures as they come', async () => {
+    api.startRun.mockRejectedValueOnce(
+      new ApiError('conflict', 409, { title: 'Preview expired', detail: 'Review the run again.' }),
+    );
+    const { submit, host } = await render();
+    await submit();
+    expect(host.expired).toBe(true);
+    api.startRun.mockRejectedValueOnce(
+      new ApiError('unprocessable', 422, {
+        title: 'Worktree not made',
+        detail: 'main is checked out elsewhere.',
+      }),
+    );
+    host.expired = false;
+    await submit();
+    expect(host.expired).toBe(false);
+    expect(TestBed.inject(ToastService).toasts().at(-1)).toMatchObject({
+      tone: 'danger',
+      title: 'Worktree not made',
+      body: 'main is checked out elsewhere.',
+    });
+  });
+});

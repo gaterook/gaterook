@@ -28,7 +28,8 @@
         "host": {
           "type": "string",
           "title": "Host",
-          "maxLength": 253
+          "maxLength": 253,
+          "description": "The server's host name or IP address, not a ~/.ssh/config alias."
         },
         "port": {
           "type": "integer",
@@ -56,17 +57,20 @@
         "method": {
           "enum": [
             "password",
-            "privateKeyFile"
+            "privateKeyFile",
+            "privateKey"
           ],
           "default": "password",
           "x-enumTitles": [
             "Password",
-            "Private key file"
+            "Private key file",
+            "Private key"
           ],
           "title": "Authentication"
         },
         "password": true,
         "privateKeyPath": true,
+        "privateKey": true,
         "passphrase": true
       },
       "allOf": [
@@ -116,7 +120,39 @@
               },
               "passphrase": {
                 "type": "string",
-                "title": "Key passphrase (optional)",
+                "title": "Key passphrase",
+                "writeOnly": true,
+                "x-gateway-secret": "value",
+                "format": "password"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "privateKey"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "privateKey"
+            ],
+            "properties": {
+              "privateKey": {
+                "type": "string",
+                "title": "Private key",
+                "writeOnly": true,
+                "x-gateway-secret": "pem",
+                "x-widget": "textarea",
+                "maxLength": 20000,
+                "description": "OpenSSH or PEM (PKCS#1, PKCS#8): ed25519, ECDSA or RSA ≥ 2048. Stored encrypted by GateRook."
+              },
+              "passphrase": {
+                "type": "string",
+                "title": "Key passphrase",
                 "writeOnly": true,
                 "x-gateway-secret": "value",
                 "format": "password"
@@ -216,6 +252,7 @@
       "properties": {
         "pinned": {
           "type": "array",
+          "x-person-only": true,
           "maxItems": 8,
           "items": {
             "type": "string",
@@ -226,6 +263,7 @@
         },
         "knownHosts": {
           "type": "string",
+          "x-person-only": true,
           "x-widget": "textarea",
           "maxLength": 64000,
           "description": "Optional known_hosts lines, hashed lines too.",

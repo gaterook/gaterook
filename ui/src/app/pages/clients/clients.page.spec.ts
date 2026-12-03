@@ -3,7 +3,7 @@ import { signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
 import { ApiError } from '../../core/api/api-error';
-import { ClientsApi, ClientsView, ConnectPreview, ConnectRequest, ConnectResult } from '../../core/api/clients.api';
+import { ClientCard, ClientsApi, ClientsView, ConnectPreview, ConnectRequest, ConnectResult, DisconnectResult, ManualAppResult } from '../../core/api/clients.api';
 import { CoreApi } from '../../core/api/core.api';
 import { EndpointSummary, EndpointsApi, TokensApi, ToolGroup, ToolRow } from '../../core/api/endpoints.api';
 import { Overview, OverviewApi } from '../../core/api/overview.api';
@@ -18,6 +18,7 @@ import { DEMO_GRANTS, DEMO_PUBLISH, DEMO_TUNNEL_OFF } from '../../dev/fixtures-c
 import { Announcer } from '../../kit/announcer';
 import { ClipboardWriter } from '../../kit/clipboard';
 import { AriaDisabledGuard } from '../../kit/aria-disabled';
+import { browserInstallUrl, vsCodeInstallLink } from '../../kit/elements/client-card/client-view';
 import { provideKitIcons } from '../../kit/icons';
 import { ToastService } from '../../kit/toast.service';
 import { SKELETON_DELAY_MS, ClientsPage } from './clients.page';
@@ -25,7 +26,7 @@ import { firstRun as firstRunOverview, setup as setupOverview } from '../overvie
 import { NOW, bridgeDisconnect, codexDisconnect, connected, foundClients, kitClients, kitEndpoints, kitManual, kitTokens, noneFound, previewFor, setupEndpoints } from './clients.fixtures';
 
 /**
- * The Clients page against fake API services in the kit's world (design/pages/clients.html): what it shows, what each
+ * The Clients page against fake API services in the kit's world: what it shows, what each
  * control asks the core, where the keyboard goes, and that nothing is written before its exact change is on screen.
  */
 
@@ -61,6 +62,8 @@ interface World {
   overview: () => Promise<Overview>;
   endpoints: () => Promise<EndpointSummary[]>;
   tools: (slug: string) => Promise<ToolGroup[]>;
+  disconnectPreview: (id: string) => Promise<ConnectPreview>;
+  disconnect: (id: string, previewId: string) => Promise<DisconnectResult>;
 }
 
 let calls: string[];
@@ -79,6 +82,25 @@ const fakeTime: Partial<TimeService> = {
   clock: (at, withSeconds = false) => (at ? clockTime(at, withSeconds) : ''),
 };
 
+function manualAppResult(): ManualAppResult {
+  const client: ClientCard = {
+    ...kitClients().clients[2], client: 'manual-local-assistant', name: 'Local assistant', manual: true,
+    status: 'pending', statusText: 'Awaiting connection', detected: false,
+    configPath: null, configDisplay: null, evidence: [], methods: [],
+    links: [{
+      ...connected('cursor', { endpoint: 'dev', method: 'token' }).link,
+      id: 'manual-local-assistant', client: 'manual-local-assistant', endpoint: 'dev', method: 'manual',
+      status: 'pending', statusText: 'Awaiting connection', tokenName: 'app-local-assistant',
+      configPath: null, configDisplay: null, entryName: null, grantPrefix: 'gwt_once',
+      usedAt: null, lastCallAt: null,
+    }],
+  };
+  return {
+    client, setup: kitManual(),
+    token: { id: 'tok_manual', name: 'app-local-assistant', prefix: 'gwt_once', token: 'gwt_once_manual_test_secret', expiresAt: '2027-04-24T12:30:00Z' },
+  };
+}
+
 function configure(): void {
   calls = [];
   announced = [];
@@ -91,6 +113,8 @@ function configure(): void {
     overview: () => Promise.reject(notAvailable()),
     endpoints: () => Promise.resolve(kitEndpoints()),
     tools: () => Promise.reject(notAvailable()),
+    disconnectPreview: (id) => Promise.resolve(id === 'cl_cx_dev' ? codexDisconnect() : bridgeDisconnect(id === 'cl_cd_dev' ? 'dev' : 'incident-prod')),
+    disconnect: (id) => Promise.resolve({ linkId: id, entryRemoved: id === 'cl_cx_dev', rejectedApprovals: 0, notes: [] }),
   };
   const clients: Partial<ClientsApi> = {
     list: () => (calls.push('list'), world.list()),
@@ -98,8 +122,8 @@ function configure(): void {
     browserSignIn: (client, endpoint) => (calls.push(`browser-sign-in ${client} ${endpoint}`), Promise.resolve({ link: previewFor(client, { endpoint, method: 'oauth' }).link! })),
     connectPreview: (client, r) => (calls.push(`preview ${client} ${r.endpoint} ${r.method}`), world.preview(client, r)),
     connect: (client, id) => (calls.push(`connect ${client} ${id}`), Promise.resolve(connected(client, { endpoint: 'dev', method: 'token', token: { name: 'cursor-laptop', ttlDays: 184 } }))),
-    disconnectPreview: (id) => (calls.push(`disconnect-preview ${id}`), Promise.resolve(id === 'cl_cx_dev' ? codexDisconnect() : bridgeDisconnect(id === 'cl_cd_dev' ? 'dev' : 'incident-prod'))),
-    disconnect: (id, previewId) => (calls.push(`disconnect ${id} ${previewId}`), Promise.resolve({ linkId: id, entryRemoved: id === 'cl_cx_dev', rejectedApprovals: 0, notes: [] })),
+    disconnectPreview: (id) => (calls.push(`disconnect-preview ${id}`), world.disconnectPreview(id)),
+    disconnect: (id, previewId) => (calls.push(`disconnect ${id} ${previewId}`), world.disconnect(id, previewId)),
     removeClaudeBridge: () => (calls.push('remove-bridge'), Promise.resolve({ revoked: [], removedFiles: [], rejectedApprovals: 0, notes: [] })),
     reinstall: (id) => (calls.push(`reinstall ${id}`), Promise.resolve(reinstalled(id))),
     manual: (slug) => (calls.push(`manual ${slug}`), Promise.resolve(kitManual())),
@@ -171,7 +195,7 @@ const $$ = <E extends Element = HTMLElement>(sel: string, root: ParentNode = doc
 /** A control by its words (sr-only parts included, as a screen reader reads it). */
 const control = (root: ParentNode, words: string) => $$<HTMLElement>('button, a', root).find((b) => text(b) === words || text(b).startsWith(words))!;
 /** A client's card by its stable app identity, independent of the compact heading's status text. */
-const clientId: Readonly<Record<string, string>> = { 'Claude Desktop': 'claude-desktop', Codex: 'codex', Cursor: 'cursor', Antigravity: 'antigravity' };
+const clientId: Readonly<Record<string, string>> = { 'Claude Desktop': 'claude-desktop', Codex: 'codex', Cursor: 'cursor', Antigravity: 'antigravity', 'VS Code': 'vscode', 'Microsoft Copilot': 'microsoft-copilot' };
 const card = (name: string) => $(`article[data-client="${clientId[name]}"]`)!;
 const disclosure = (app: ParentNode) => $<HTMLButtonElement>('button.gw-client-card__row[aria-controls]', app)!;
 const details = (app: ParentNode) => document.getElementById(disclosure(app).getAttribute('aria-controls')!)!;
@@ -197,6 +221,91 @@ async function choose(select: HTMLSelectElement, value: string): Promise<void> {
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+describe('Clients page: manually added apps', () => {
+  it('adds a named app to the common list, retains it after scanning, and never keeps the token in its card', async () => {
+    const result = manualAppResult();
+    let added = false;
+    world.list = async () => ({ ...kitClients(), clients: [...kitClients().clients, ...(added ? [result.client] : [])] });
+    const addManual = vi.fn(async () => { added = true; return result; });
+    Object.assign(TestBed.inject(ClientsApi), { addManual });
+    const el = await render();
+    await click(control(el, 'Add app manually'));
+    const name = $<HTMLInputElement>('#manual-app-name')!;
+    name.value = '  Local assistant  ';
+    name.dispatchEvent(new Event('input', { bubbles: true }));
+    await settle();
+    await click(control(openDialog()!, 'Add app'));
+    expect(addManual).toHaveBeenCalledExactlyOnceWith({ name: 'Local assistant', endpoint: 'dev', ttlDays: 184 });
+
+    const saved = $('article[data-client="manual-local-assistant"]', el)!;
+    expect(saved.closest('ul')?.getAttribute('aria-label')).toBe('AI apps on this computer');
+    expect(text($('.gw-status__label', saved))).toBe('Awaiting connection');
+    expect(text(saved)).toContain('Added manually');
+    expect(text(saved)).toContain('No request yet');
+    expect(text(saved)).not.toContain(result.token.token);
+    expect(disclosure(saved).getAttribute('aria-expanded')).toBe('true');
+    expect(text(openDialog())).toContain(result.token.token);
+    await click($<HTMLInputElement>('input[type="checkbox"]', openDialog()!)!);
+    await click(control(openDialog()!, 'Done'));
+    expect(text(el)).not.toContain(result.token.token);
+
+    await click(control(el, 'Scan again'));
+    expect($$('article[data-client="manual-local-assistant"]', el)).toHaveLength(1);
+    expect(calls.some((call) => /^(preview|connect|disconnect-preview) manual-/.test(call))).toBe(false);
+  });
+
+  it('opens a pending manual app by its anchor when no built-in app is detected and updates on connection events', async () => {
+    const result = manualAppResult();
+    let current = result.client;
+    world.list = async () => ({ ...noneFound(), clients: [...noneFound().clients, current] });
+    const router = TestBed.inject(Router);
+    await router.navigateByUrl('/clients#cl-manual-local-assistant-t');
+    const el = await render();
+    const saved = $('article[data-client="manual-local-assistant"]', el)!;
+    expect(text(el)).not.toContain('No AI apps found');
+    expect(disclosure(saved).getAttribute('aria-expanded')).toBe('true');
+    expect(control(saved, 'Open config')).toBeUndefined();
+    expect(control(saved, 'Disconnect')).toBeUndefined();
+    expect(control(saved, 'View activity').getAttribute('href')).toContain('token:app-local-assistant');
+    current = { ...current, status: 'connected', statusText: 'Connected', links: current.links.map((link) => ({ ...link, status: 'connected', statusText: 'Connected', usedAt: '2026-10-22T14:29:00+02:00' })) };
+    events.emit('clients.drift', {});
+    await settle();
+    expect(text($('.gw-status__label', saved))).toBe('Connected');
+    expect(text(saved)).not.toContain('No request yet');
+  });
+
+  it('requires removal confirmation, preserves the app on failure, and revokes access through the manual API on retry', async () => {
+    const result = manualAppResult();
+    let removed = false;
+    world.list = async () => ({ ...kitClients(), clients: [...kitClients().clients, ...(removed ? [] : [result.client])] });
+    const removeManual = vi.fn(async () => {
+      removed = true;
+      return { linkId: result.client.client, entryRemoved: false, rejectedApprovals: 0, notes: [] };
+    });
+    removeManual.mockRejectedValueOnce(problem(503, { title: 'Unavailable', detail: 'The core is restarting. Try again.' }));
+    Object.assign(TestBed.inject(ClientsApi), { removeManual });
+    const el = await render();
+    const saved = $('article[data-client="manual-local-assistant"]', el)!;
+    await click(disclosure(saved));
+    await click(control(saved, 'Remove app'));
+    expect(removeManual).not.toHaveBeenCalled();
+    expect(text(openDialog())).toContain('Its token will be revoked');
+    expect(document.activeElement).toBe(control(openDialog()!, 'Cancel'));
+    await click(control(openDialog()!, 'Cancel'));
+    expect(removeManual).not.toHaveBeenCalled();
+    await click(control(saved, 'Remove app'));
+    await click(control(openDialog()!, 'Remove Local assistant'));
+    expect(text(openDialog())).toContain('The core is restarting. Try again.');
+    expect($('article[data-client="manual-local-assistant"]', el)).not.toBeNull();
+    await click(control(openDialog()!, 'Remove Local assistant'));
+    expect(removeManual).toHaveBeenNthCalledWith(2, 'manual-local-assistant');
+    expect($('article[data-client="manual-local-assistant"]', el)).toBeNull();
+    expect(openDialog()).toBeNull();
+    expect(toasts().at(-1)?.title).toBe('Local assistant removed');
+    expect(calls.some((call) => call.startsWith('disconnect '))).toBe(false);
+  });
+});
 
 describe('Clients page: what it shows', () => {
   it('shows an observed OAuth connection and routes its management to sign-ins without disconnecting a config', async () => {
@@ -473,6 +582,42 @@ describe('Clients page: Connect inline', () => {
     expect(calls).toEqual(['browser-sign-in cursor dev', 'open https://cursor.com/install-mcp?name=gaterook-dev&config=eyJ1cmwiOiJodHRwOi8vMTI3LjAuMC4xOjc0NjUvbWNwL2RldiJ9']);
   });
 
+  it.each(['dev', 'incident-prod'])('connects VS Code to %s through its installation dialog without a config write', async (endpoint) => {
+    const card: ClientCard = { ...kitClients().clients[2], client: 'vscode', name: 'VS Code', status: 'detected',
+      detected: true, links: [], configPath: null, configDisplay: null,
+      methods: [{ id: 'oauth', label: 'Sign in through the browser', prodAllowed: true, reason: null }] };
+    world.list = async () => ({ scannedAt: null, clients: [card] });
+    await render();
+    const vscode = await expandCard('VS Code');
+    await choose($<HTMLSelectElement>('select', vscode)!, endpoint);
+    const link = vsCodeInstallLink({ slug: endpoint, url: `http://127.0.0.1:7465/mcp/${endpoint}` });
+    const prepare = vi.spyOn(TestBed.inject(ClientsApi), 'browserSignIn').mockResolvedValue({ link });
+    const connect = vi.spyOn(TestBed.inject(ClientsApi), 'connect');
+    expect(calls.some((c) => c.startsWith('preview vscode'))).toBe(false);
+    expect(control(vscode, 'Open config')).toBeUndefined();
+    await click(control(vscode, 'Connect VS Code'));
+    expect(prepare).toHaveBeenCalledExactlyOnceWith('vscode', endpoint);
+    expect(calls).toContain(`open ${browserInstallUrl(link)}`);
+    expect(connect).not.toHaveBeenCalled();
+    expect(toasts().at(-1)?.title).toBe('Continue in VS Code');
+  });
+
+  it('shows the Store Copilot limitation without offering a working Connect action', async () => {
+    const warning = 'Microsoft Copilot cannot connect to custom MCP servers. Use GitHub Copilot in VS Code.';
+    const card: ClientCard = { ...kitClients().clients[2], client: 'microsoft-copilot', name: 'Microsoft Copilot',
+      status: 'detected', detected: true, links: [], configPath: null, configDisplay: null, methods: [], warnings: [warning] };
+    world.list = async () => ({ scannedAt: null, clients: [card] });
+    await render();
+    const copilot = await expandCard('Microsoft Copilot');
+    expect(text(copilot)).toContain(warning);
+    const connect = control(copilot, 'Connect Microsoft Copilot');
+    expect(connect.getAttribute('aria-disabled')).toBe('true');
+    calls = [];
+    await click(connect);
+    expect(calls).toEqual([]);
+    expect(control(copilot, 'Open config')).toBeUndefined();
+  });
+
   it('opens the browser after OAuth preparation and never writes client config', async () => {
     await render();
     const cursor = await expandCard('Cursor');
@@ -573,6 +718,29 @@ describe('Clients page: Disconnect and Remove bridge', () => {
     expect(toasts().map((t) => t.title)).toContain('Codex disconnected');
   });
 
+  it('a Codex file the core can’t change: the confirm says so, Disconnect still ends the access, and the warning stays', async () => {
+    const byHand = { file: '~/.codex/config.toml', entry: 'gaterook-dev', reason: "The file isn't valid TOML (line 3, column 7). GateRook changes nothing." };
+    world.disconnectPreview = () => Promise.resolve({ ...codexDisconnect(), files: [], byHand });
+    world.disconnect = (id) => Promise.resolve({ linkId: id, entryRemoved: false, rejectedApprovals: 0, notes: [], byHand });
+    await render();
+    const codex = await expandCard('Codex');
+    await click(control(codex, 'Disconnect Codex'));
+    const dialog = openDialog()!;
+    expect(text(dialog)).toContain("GateRook can't change ~/.codex/config.toml");
+    expect(text(dialog)).toContain('Disconnect still revokes the access; remove [mcp_servers.gaterook-dev] from ~/.codex/config.toml by hand.');
+    expect(text(dialog)).not.toContain('.bak-');
+    expect(text(dialog)).not.toContain('Removes');
+    expect(text(dialog)).toContain("The helper's grant codex-laptop");
+
+    await click(control(dialog, 'Disconnect Codex'));
+    expect(calls).toContain('disconnect cl_cx_dev pv_codex_out');
+    const toast = toasts().at(-1)!;
+    expect(toast.tone).toBe('warning');
+    expect(toast.timeout).toBe(0);
+    expect(toast.title).toBe('Codex disconnected');
+    expect(toast.body).toContain('Remove [mcp_servers.gaterook-dev] from it by hand.');
+  });
+
   it('Claude Desktop from one endpoint keeps the other; Remove bridge takes every endpoint', async () => {
     await render();
     const cd = await expandCard('Claude Desktop');
@@ -580,7 +748,7 @@ describe('Clients page: Disconnect and Remove bridge', () => {
     const dialog = openDialog()!;
     expect(text($('.gw-dialog__title', dialog))).toBe('Disconnect Claude Desktop from dev?');
     expect(text(dialog)).toContain('The bridge stays installed for incident-prod.');
-    await click(control(dialog, 'Disconnect Claude Desktop from dev'));
+    await click(control(dialog, 'Disconnect from dev'));
     expect(calls).toContain('disconnect cl_cd_dev pv_cd_dev_out');
     expect(toasts().at(-1)?.body).toBe('incident-prod still works through the bridge.');
 
@@ -745,15 +913,15 @@ describe('Clients page: first run and setup (kit ?state=first-run | setup)', () 
     return render();
   }
 
-  it('first run: the apps found are quiet rows whose Connect waits for a connection, and says why', async () => {
+  it('first run: the apps found are quiet rows whose Connect waits for an endpoint, and says why', async () => {
     firstRun();
     const el = await render();
     expect(text($('.gw-page-header__description', el))).toBe(
-      'Claude Desktop, Codex and Cursor are already on this computer. Add a connection first, so they have something to work with. Connect then shows the exact change before anything is written.',
+      'Claude Desktop, Codex and Cursor are already on this computer. Create an endpoint first, then connect your AI app. Connect shows the exact change before anything is written.',
     );
     expect($$('.gw-page-header__meta .gw-status__label', el).map(text)).toEqual(['3 detected, not connected', '1 not installed']);
     // The header's Add connection is the page's only primary; nothing explains Connect yet, nothing to set up by hand.
-    expect($$('.gw-btn--primary', el).map((b) => [text(b), b.getAttribute('href')])).toEqual([['Add connection', '/connections/new']]);
+    expect($$('.gw-btn--primary', el).filter((b) => !b.closest('dialog')).map((b) => [text(b), b.getAttribute('href')])).toEqual([['Add connection', '/connections/new']]);
     expect($('.gw-how-it-works', el)).toBeNull();
     expect($('#cl-manual-t', el)).toBeNull();
     expect(text($('section[aria-labelledby="cl-local-t"] .gw-section__description', el))).toBe('These apps reach the gateway at 127.0.0.1:7465 directly, once you connect them.');
@@ -767,7 +935,7 @@ describe('Clients page: first run and setup (kit ?state=first-run | setup)', () 
     ]);
     const connect = control($('#cl-cx-row', el)!, 'Connect Codex');
     expect([connect.tagName, connect.getAttribute('aria-disabled'), connect.getAttribute('aria-describedby')]).toEqual(['BUTTON', 'true', 'cl-first-why']);
-    expect(text($('#cl-first-why', el))).toBe('Add a connection first: your AI app needs something to work with.');
+    expect(text($('#cl-first-why', el))).toBe('Create an endpoint first to connect your AI app. Open endpoints');
     await click(connect);
     expect(calls.filter((c) => c.startsWith('preview'))).toEqual([]);
     const ag = $('#cl-ag-row', el)!;
@@ -782,6 +950,51 @@ describe('Clients page: first run and setup (kit ?state=first-run | setup)', () 
     await arrive('cl-ag-t');
     await settle();
     expect(document.activeElement?.id).toBe('cl-ag-row-t');
+  });
+
+  it('first run: an empty endpoint enables Connect and waits for confirmation before writing', async () => {
+    firstRun();
+    world.endpoints = async () => setupEndpoints().map((endpoint) => ({ ...endpoint, connections: { total: 0, byEnv: {} }, tools: { read: 0, approval: 0, off: 0 } }));
+    const el = await render();
+    expect($('#cl-first-why', el)).toBeNull();
+    expect(text($('.gw-page-header__description', el))).toContain('Connect your AI app to an endpoint to import connections with AI');
+    for (const app of ['Claude Desktop', 'Codex', 'Cursor']) {
+      expect(control(el, `Connect ${app}`).getAttribute('aria-disabled')).toBeNull();
+    }
+    expect($('#cl-manual-t', el)).not.toBeNull();
+    await click(control($('#cl-cx-row', el)!, 'Connect Codex'));
+    const review = $('article[aria-labelledby="cl-cx-s-t"]', el)!;
+    expect(review).not.toBeNull();
+    expect(text(review)).not.toContain('dev-db');
+    expect(calls).toContain('preview codex dev helper');
+    expect(calls.some((call) => call.startsWith('connect '))).toBe(false);
+    await click(control(review, 'Connect Codex'));
+    expect(calls).toContain('connect codex pv_codex_dev_helper');
+  });
+
+  it('first run: an Overview link waits for endpoints, then opens the empty endpoint review', async () => {
+    firstRun();
+    let finish!: (endpoints: EndpointSummary[]) => void;
+    world.endpoints = () => new Promise((resolve) => { finish = resolve; });
+    const el = await arrive('cl-cx-t');
+    expect(control(el, 'Connect Codex').getAttribute('aria-disabled')).toBe('true');
+    expect(text($('#cl-first-why', el))).toContain('Loading endpoints');
+    expect(calls.some((call) => call.startsWith('preview '))).toBe(false);
+    finish(setupEndpoints().map((endpoint) => ({ ...endpoint, connections: { total: 0, byEnv: {} } })));
+    await settle();
+    expect($('article[aria-labelledby="cl-cx-s-t"]', el)).not.toBeNull();
+    expect(calls).toContain('preview codex dev helper');
+    expect(document.activeElement?.id).toBe('cl-cx-s-t');
+  });
+
+  it('first run: a failed endpoint load explains why Connect is unavailable', async () => {
+    firstRun();
+    world.endpoints = () => Promise.reject(problem(503, { status: 503, detail: 'Try again later.' }));
+    const el = await arrive('cl-cx-t');
+    expect(control(el, 'Connect Codex').getAttribute('aria-disabled')).toBe('true');
+    expect(text($('#cl-first-why', el))).toContain("Endpoints couldn't be loaded");
+    expect(control(el, 'Open endpoints').getAttribute('href')).toBe('/endpoints');
+    expect(calls.some((call) => call.startsWith('preview '))).toBe(false);
   });
 
   it('setup: Overview’s Connect (#cl-cx-t) opens Codex’s review on top, heading focused, with what it can use', async () => {
@@ -895,6 +1108,49 @@ describe('Clients page: first run and setup (kit ?state=first-run | setup)', () 
 });
 
 
+describe('Overview Connect links', () => {
+  it('opens a real review for the exact requested endpoint when the app already has another connection', async () => {
+    await TestBed.inject(Router).navigateByUrl('/clients?connect=codex&endpoint=incident-prod#cl-cx-t');
+    const el = await render();
+    const review = el.querySelector('[data-requested-client="codex"]');
+    expect(review).not.toBeNull();
+    expect(text(review)).toContain('incident-prod');
+    expect(calls.some((call) => call.startsWith('preview codex incident-prod '))).toBe(true);
+    expect(calls.some((call) => call.startsWith('preview codex dev '))).toBe(false);
+    expect(calls.some((call) => call.startsWith('connect '))).toBe(false);
+    expect(document.activeElement?.id).toBe('cl-cx-requested-t');
+  });
+
+  it.each(['missing', 'paused', 'blocked'])('does not silently substitute another endpoint when the requested endpoint is %s', async (state) => {
+    if (state !== 'missing') world.endpoints = async () => kitEndpoints().map((endpoint) => endpoint.slug === 'incident-prod' ? {
+      ...endpoint, status: state === 'paused' ? 'disabled' : endpoint.status, blockedReason: state === 'blocked' ? 'Review endpoint configuration.' : null,
+    } : endpoint);
+    await TestBed.inject(Router).navigateByUrl(`/clients?connect=codex&endpoint=${state === 'missing' ? 'removed' : 'incident-prod'}#cl-cx-t`);
+    const el = await render();
+    expect(el.querySelector('[data-requested-client]')).toBeNull();
+    expect(text(el)).toContain(state === 'missing' ? 'requested endpoint is unavailable' : state === 'paused' ? 'Turn on incident-prod' : 'Review endpoint configuration.');
+    expect(calls.some((call) => /^(preview|connect) codex /.test(call))).toBe(false);
+  });
+
+  it('reports an existing connection without creating another one', async () => {
+    await TestBed.inject(Router).navigateByUrl('/clients?connect=codex&endpoint=dev#cl-cx-t');
+    const el = await render();
+    expect(text(el)).toContain('Codex is already connected to dev.');
+    expect(calls.some((call) => /^(preview|connect) codex /.test(call))).toBe(false);
+  });
+
+  it('lets an app reconnect through the normal review when its previous link was revoked', async () => {
+    world.list = async () => ({ ...kitClients(), clients: kitClients().clients.map((client) => client.client === 'codex' ? {
+      ...client, links: client.links.map((link) => ({ ...link, status: 'revoked' as const })),
+    } : client) });
+    await TestBed.inject(Router).navigateByUrl('/clients?connect=codex&endpoint=dev#cl-cx-t');
+    const el = await render();
+    expect(el.querySelector('[data-requested-client="codex"]')).not.toBeNull();
+    expect(calls.some((call) => call.startsWith('preview codex dev '))).toBe(true);
+    expect(calls.some((call) => call.startsWith('connect '))).toBe(false);
+  });
+});
+
 describe('Microsoft Store client setup', () => {
   function storeEdition(): void {
     Object.assign(TestBed.inject(DesktopBridge), { available: true, windowsStore: true });
@@ -969,7 +1225,7 @@ describe('Microsoft Store client setup', () => {
     expect(toasts().some((toast) => toast.title === 'Claude Desktop connected to dev')).toBe(false);
   });
 
-  it('keeps first-run client choices unavailable until a connection exists', async () => {
+  it('keeps first-run client choices unavailable until an endpoint exists', async () => {
     storeEdition();
     world.overview = () => Promise.resolve(firstRunOverview());
     world.list = () => Promise.resolve(foundClients());

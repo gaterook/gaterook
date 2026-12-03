@@ -1,0 +1,662 @@
+package com.gaterook.core.development.internal.session;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+import com.gaterook.core.development.internal.agents.AgentCatalog;
+import com.gaterook.core.development.internal.process.AgentProcessLauncher;
+import com.gaterook.core.development.internal.process.ProcessReaper;
+import com.gaterook.core.development.internal.session.AgentSession.Mode;
+import com.gaterook.core.development.internal.session.AgentSession.Prompt;
+import com.gaterook.core.development.internal.session.AgentSession.SessionException;
+import com.gaterook.core.development.internal.session.AgentSession.Settings;
+import com.gaterook.core.development.internal.session.AgentSession.Spec;
+import com.gaterook.core.development.internal.session.SessionSink.PermissionAsk;
+import com.gaterook.core.development.internal.session.SessionSink.PermissionDecision;
+import com.gaterook.core.development.internal.session.SessionSink.PermissionOption;
+import com.gaterook.core.development.internal.session.SessionSink.Question;
+import com.gaterook.core.development.internal.session.SessionSink.TurnEnd;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+/** Claude Code's stream-json protocol against a fake {@code claude}: launch, turns, permissions, questions, ends. */
+@DisabledOnOs(OS.WINDOWS)
+class ClaudeStreamSessionTest {
+
+  private static final JsonMapper JSON = JsonMapper.builder().build();
+
+  @TempDir
+  Path dir;
+
+  private Path claude;
+  private Path worktree;
+  private Path runDir;
+  private Path account;
+  private AgentProcessLauncher launcher;
+  private Sink sink;
+  private AgentSession session;
+
+  /** Records what the session reports; permissions and questions are answered by the test's functions. */
+  static final class Sink implements SessionSink {
+
+    final List<RunItem> items = new ArrayList<>();
+    final List<PermissionAsk> asks = new ArrayList<>();
+    final List<Question> questions = new ArrayList<>();
+    final BlockingQueue<TurnEnd> turns = new LinkedBlockingQueue<>();
+    final CompletableFuture<List<Object>> exit = new CompletableFuture<>();
+    volatile Function<PermissionAsk, PermissionDecision> permission = a -> PermissionDecision.allow("allow");
+    volatile Function<Question, String> answer = q -> "Yes";
+
+    @Override
+    public synchronized void item(RunItem item) {
+      items.add(item);
+    }
+
+    @Override
+    public PermissionDecision permission(PermissionAsk ask) {
+      synchronized (this) {
+        asks.add(ask);
+      }
+      return permission.apply(ask);
+    }
+
+    @Override
+    public String question(Question question) {
+      synchronized (this) {
+        questions.add(question);
+      }
+      return answer.apply(question);
+    }
+
+    @Override
+    public void turnEnded(TurnEnd end) {
+      turns.add(end);
+    }
+
+    @Override
+    public void exited(Integer exitCode, List<String> lastLines) {
+      List<Object> e = new ArrayList<>();
+      e.add(exitCode);
+      e.add(lastLines);
+      exit.complete(e);
+    }
+
+    TurnEnd turn() throws InterruptedException {
+      TurnEnd end = turns.poll(30, TimeUnit.SECONDS);
+      assertThat(end).as("the turn ended").isNotNull();
+      return end;
+    }
+
+    synchronized List<RunItem> items() {
+      return List.copyOf(items);
+    }
+
+    /** The whole text of each answer item, in order of first appearance. */
+    synchronized Map<String, String> texts() {
+      Map<String, String> texts = new java.util.LinkedHashMap<>();
+      for (RunItem i : items) {
+        if (i instanceof RunItem.AgentText t) {
+          texts.merge(t.itemId(), t.delta(), String::concat);
+        }
+      }
+      return texts;
+    }
+  }
+
+  @BeforeEach
+  void setUp() throws Exception {
+    claude = FakeClaude.install(dir.resolve("bin"));
+    worktree = Files.createDirectories(dir.resolve("project/.worktrees/pay-311")).toRealPath();
+    runDir = Files.createDirectories(dir.resolve("home/agents/runs/dr_1"));
+    account = Files.createDirectories(dir.resolve("home/agents/claude-code/work"));
+    launcher = new AgentProcessLauncher(new ProcessReaper(dir.resolve("run/processes.json")), System::getenv,
+        program -> "/usr/bin:/bin", Duration.ofMillis(500));
+    sink = new Sink();
+  }
+
+  @AfterEach
+  void tearDown() {
+    if (session != null) {
+      session.close();
+    }
+  }
+
+  private Spec spec(Mode mode, String model, String resumeId) {
+    return new Spec("dr_1", AgentCatalog.find("claude-code").orElseThrow(), claude, worktree, runDir,
+        Map.of("CLAUDE_CONFIG_DIR", account.toString()), new Settings(mode, model, null), List.of(), List.of(),
+        resumeId);
+  }
+
+  private AgentSession open(Mode mode) throws Exception {
+    session = new ClaudeStreamSession.Factory(launcher, true).create(spec(mode, null, null), sink);
+    session.open();
+    return session;
+  }
+
+  private List<JsonNode> lines(String file) throws Exception {
+    Path p = runDir.resolve(file);
+    if (!Files.exists(p)) {
+      return List.of();
+    }
+    List<JsonNode> out = new ArrayList<>();
+    for (String l : Files.readAllLines(p)) {
+      out.add(JSON.readTree(l));
+    }
+    return out;
+  }
+
+  private static List<String> strings(JsonNode array) {
+    List<String> out = new ArrayList<>();
+    array.forEach(a -> out.add(a.asString()));
+    return out;
+  }
+
+  private static List<String> argv(JsonNode launch) {
+    List<String> argv = new ArrayList<>();
+    launch.get("argv").forEach(a -> argv.add(a.asString()));
+    return argv;
+  }
+
+  @Test
+  void aSharedWorkspaceGuardsGitAndAgentSettingsOfEveryRepository() throws Exception {
+    Spec base = spec(Mode.EDIT, null, null);
+    Path one = Files.createDirectory(worktree.resolve("1-api"));
+    Path two = Files.createDirectory(worktree.resolve("2-web"));
+    Spec shared = new Spec(base.runId(), base.agent(), base.program(), worktree, runDir, base.accountEnv(),
+        base.settings(), List.of(), List.of(), null, List.of(one, two));
+    session = new ClaudeStreamSession.Factory(launcher, true).create(shared, sink);
+    session.open();
+
+    assertThat(lines("launches.jsonl").getFirst().get("gitCeiling").asString())
+        .isEqualTo(worktree.getParent().toString());
+    JsonNode settings = ClaudeLaunch.settings(shared, true);
+    for (Path repository : List.of(one, two)) {
+      assertThat(settings.at("/sandbox/filesystem/denyWrite")).extracting(JsonNode::asString)
+          .contains(repository.resolve(".git").toString(), repository.resolve(".claude").toString());
+      assertThat(settings.at("/permissions/ask")).extracting(JsonNode::asString)
+          .contains("Edit(" + ClaudeLaunch.rulePath(repository) + "/.git)");
+    }
+  }
+
+  @Test
+  void eachModeLaunchesWithItsOwnPermissionModeSandboxAndPrivateFiles() throws Exception {
+    Spec base = spec(Mode.EDIT, "haiku", null);
+    String wt = worktree.toString();
+    String runs = runDir.getParent().toString();
+    String off = "{\"enabled\":false,\"autoAllowBashIfSandboxed\":false}";
+    record Expect(Mode mode, String flag, String sandbox, boolean dangerous) {}
+    for (Expect e : List.of(
+        new Expect(Mode.PLAN, "plan", off, false),
+        new Expect(Mode.ASK, "manual", off, false),
+        new Expect(Mode.EDIT, "acceptEdits", null, false),
+        new Expect(Mode.BYPASS, "bypassPermissions", null, true))) {
+      Spec s = new Spec(base.runId(), base.agent(), base.program(), base.worktree(), base.runDir(),
+          base.accountEnv(), new Settings(e.mode(), "haiku", "high"), List.of(new AgentSession.Endpoint("payments",
+              "http://127.0.0.1:9/mcp/payments", "gwt_example"), AgentSession.Endpoint.tickets(
+                  "http://127.0.0.1:9/mcp/run/tickets", "test-ticket-token")), List.of(), null);
+      List<String> args = ClaudeLaunch.prepare(s, "11111111-2222-4333-8444-555555555555", true);
+
+      assertThat(args).containsSubsequence("-p", "--output-format", "stream-json", "--input-format", "stream-json");
+      assertThat(args).containsSubsequence("--permission-prompts", "host", "--permission-prompt-tool", "stdio");
+      assertThat(args).containsSubsequence("--settings", runDir.resolve("settings.json").toString());
+      assertThat(args).containsSubsequence("--mcp-config", runDir.resolve("mcp.json").toString(),
+          "--strict-mcp-config");
+      assertThat(args).containsSubsequence("--permission-mode", e.flag());
+      assertThat(args).contains("--setting-sources=user,project,local");
+      assertThat(args).containsSubsequence("--model", "haiku").containsSubsequence("--effort", "high")
+          .containsSubsequence("--session-id", "11111111-2222-4333-8444-555555555555");
+      assertThat(args.contains("--allow-dangerously-skip-permissions")).isEqualTo(e.dangerous());
+      assertThat(args).doesNotContain("--add-dir", "--dangerously-skip-permissions", "--resume");
+      JsonNode settings = JSON.readTree(Files.readString(runDir.resolve("settings.json")));
+      if (e.mode() == Mode.BYPASS) {
+        assertThat(settings.toString()).as("Bypass permissions adds nothing").isEqualTo("{}");
+      } else {
+        List<String> ask = strings(settings.at("/permissions/ask"));
+        assertThat(ask).as("the repository's allow rules can't skip GateRook")
+            .startsWith("Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch");
+        assertThat(ask).as("what configures git and the agents, also through acceptEdits").contains(
+            "Edit(/" + wt + "/.git)", "Edit(/" + wt + "/.git/**)", "Edit(/" + wt + "/.claude/**)",
+            "Edit(/" + wt + "/.mcp.json)", "Edit(/" + wt + "/.cursor/**)", "Edit(/" + wt + "/.codex/**)",
+            "Edit(/" + wt + "/.gemini/**)", "Edit(/" + wt + "/.agents/**)", "Edit(/" + wt + "/.agent/**)",
+            "Edit(/" + wt + "/.github/copilot/**)", "Edit(/" + wt + "/.github/hooks/**)",
+            "Edit(/" + wt + "/.vscode/**)", "Edit(/" + wt + "/.idea/**)", "Edit(/" + wt + "/.windsurf/**)",
+            "Edit(/" + wt + "/.zed/**)", "Edit(/" + wt + "/.devcontainer/**)", "Edit(/" + wt + "/.husky/**)",
+            "Edit(/" + wt + "/.githooks/**)", "Edit(/" + wt + "/.envrc)", "Edit(/" + wt + "/.github/workflows/**)",
+            "Edit(/" + wt + "/Jenkinsfile)", "Edit(/" + wt + "/.gitlab-ci.yml)")
+            .hasSize(6 + 2 * AgentSession.PROTECTED.size());
+        assertThat(ask.subList(6, ask.size())).as("absolute, never relative to the settings file's folder")
+            .allMatch(r -> r.startsWith("Edit(//"));
+        List<String> allowed = new ArrayList<>(List.of("mcp__gaterook_tickets__list_tickets",
+            "mcp__gaterook_tickets__get_ticket", "mcp__gaterook_tickets__add_comment", "mcp__gaterook_tickets__list_skills",
+            "mcp__gaterook_tickets__get_skill"));
+        if (e.mode() == Mode.EDIT) {
+          allowed.add("mcp__payments");
+        }
+        assertThat(strings(settings.at("/permissions/allow"))).containsExactlyInAnyOrderElementsOf(allowed);
+        assertThat(strings(settings.at("/permissions/deny"))).as("no run reads another run's tokens")
+            .containsExactly("Read(/" + runs + "/**)", "Edit(/" + runs + "/**)");
+        JsonNode box = settings.get("sandbox");
+        if (e.sandbox() != null) {
+          assertThat(box.toString()).isEqualTo(e.sandbox());
+        } else {
+          assertThat(box.get("enabled").asBoolean()).isTrue();
+          assertThat(box.get("autoAllowBashIfSandboxed").asBoolean()).isTrue();
+          assertThat(box.get("allowUnsandboxedCommands").asBoolean()).isFalse();
+          assertThat(strings(box.at("/filesystem/denyWrite"))).as("plain absolute paths").contains(wt + "/.git",
+              wt + "/.claude", wt + "/.mcp.json", wt + "/.cursor", wt + "/.github/skills")
+              .hasSize(AgentSession.PROTECTED.size());
+          assertThat(strings(box.at("/filesystem/denyRead"))).containsExactly(runs);
+        }
+      }
+      assertThat(JSON.readTree(Files.readString(runDir.resolve("mcp.json"))).at("/mcpServers/payments/headers"
+          + "/Authorization").asString()).isEqualTo("Bearer gwt_example");
+      for (String f : List.of("settings.json", "mcp.json")) {
+        assertThat(PosixFilePermissions.toString(Files.getPosixFilePermissions(runDir.resolve(f))))
+            .isEqualTo("rw-------");
+      }
+    }
+    // Without a sandbox on this computer, Edit's commands ask like every other mode's.
+    assertThat(ClaudeLaunch.settings(spec(Mode.EDIT, null, null), false).get("sandbox").toString()).isEqualTo(off);
+    assertThat(ClaudeLaunch.rulePath(Path.of("C:\\Users\\dev\\shop"))).isEqualTo("//c/Users/dev/shop");
+    assertThat(ClaudeLaunch.sandboxAvailable("Mac OS X", n -> java.util.Optional.empty())).isTrue();
+    assertThat(ClaudeLaunch.sandboxAvailable("Linux", n -> java.util.Optional.empty())).isFalse();
+    assertThat(ClaudeLaunch.sandboxAvailable("Linux", n -> java.util.Optional.of(Path.of("/usr/bin/" + n))))
+        .isTrue();
+    assertThat(ClaudeLaunch.sandboxAvailable("Windows 11", n -> java.util.Optional.of(Path.of("x")))).isFalse();
+  }
+
+  @Test
+  void theProgramRunsInTheWorktreeWithTheAccountAndNoApiKey() throws Exception {
+    open(Mode.EDIT);
+
+    JsonNode launch = lines("launches.jsonl").getFirst();
+    assertThat(launch.get("cwd").asString()).isEqualTo(worktree.toString());
+    assertThat(launch.get("configDir").asString()).isEqualTo(account.toString());
+    assertThat(launch.get("apiKey").asBoolean()).isFalse();
+    assertThat(argv(launch)).containsSubsequence("--permission-mode", "acceptEdits");
+    assertThat(lines("stdin.jsonl").getFirst().at("/request/subtype").asString()).isEqualTo("initialize");
+  }
+
+  @Test
+  void attachedPicturesGoInlineAndFilesAndFoldersAreNamedInTheText() throws Exception {
+    Path files = Files.createDirectories(dir.resolve("home/agents/attachments/dr_1"));
+    byte[] png = {(byte) 0x89, 'P', 'N', 'G', 13, 10, 26, 10, 0, 0};
+    Path picture = Files.write(files.resolve("1-screen.png"), png);
+    Path log = Files.writeString(files.resolve("2-error.log"), "boom\n");
+    Path big = Files.write(files.resolve("3-huge.png"), new byte[(int) ClaudeStreamSession.MAX_IMAGE + 1]);
+    Path specs = Files.createDirectories(dir.resolve("specs"));
+    open(Mode.ASK);
+
+    session.prompt(new Prompt("say look", List.of(
+        new AgentSession.Attachment(AgentSession.Attachment.Kind.IMAGE, picture, "screen.png", "image/png"),
+        new AgentSession.Attachment(AgentSession.Attachment.Kind.FILE, log, "error.log", null),
+        new AgentSession.Attachment(AgentSession.Attachment.Kind.IMAGE, big, "huge.png", "image/png"),
+        new AgentSession.Attachment(AgentSession.Attachment.Kind.FOLDER, specs, "specs", null))));
+    sink.turn();
+
+    JsonNode content = lines("stdin.jsonl").stream().filter(l -> "user".equals(l.path("type").asString()))
+        .findFirst().orElseThrow().at("/message/content");
+    assertThat(content.get(0).get("text").asString()).startsWith("say look").contains("Attached file: " + log)
+        .contains("Attached file: " + big).contains("Attached folder (read only): " + specs)
+        .doesNotContain(picture.toString());
+    assertThat(content).hasSize(2);
+    assertThat(content.get(1).at("/source/media_type").asString()).isEqualTo("image/png");
+    assertThat(java.util.Base64.getDecoder().decode(content.get(1).at("/source/data").asString())).isEqualTo(png);
+    assertThat(sink.texts().values()).contains("look");
+  }
+
+  @Test
+  void aTurnStreamsTheAnswerAndEndsWithItsUsage() throws Exception {
+    open(Mode.ASK);
+    session.prompt(new Prompt("say Hello there\nsubagent\ntodo", List.of()));
+
+    TurnEnd end = sink.turn();
+    assertThat(end.stopReason()).isEqualTo("end_turn");
+    assertThat(end.usage().inputTokens()).isEqualTo(10L);
+    assertThat(end.usage().costUsd()).isEqualTo(0.0123);
+    assertThat(sink.texts().values()).containsExactly("Hello there");
+    assertThat(sink.items()).filteredOn(i -> i instanceof RunItem.AgentText t && t.done()).hasSize(1);
+    // The subagent's text, the replayed message and the to-do tool are not the conversation's text.
+    assertThat(sink.items()).noneMatch(i -> i.toString().contains("subagent text") || i.toString().contains("say "));
+    assertThat(sink.items()).filteredOn(RunItem.ToolCall.class::isInstance).isEmpty();
+    RunItem.Plan plan = (RunItem.Plan) sink.items().stream().filter(RunItem.Plan.class::isInstance).findFirst()
+        .orElseThrow();
+    assertThat(plan.steps()).extracting(RunItem.Plan.Step::text).containsExactly("Find the bug", "Fix it");
+    assertThat(sink.items()).filteredOn(i -> i instanceof RunItem.Usage u && "rate-limit".equals(u.itemId()))
+        .singleElement().satisfies(i -> assertThat(((RunItem.Usage) i).limit()).contains("five hour")
+            .contains("42% used"));
+    assertThat(session.alive()).isTrue();
+  }
+
+  @Test
+  void permissionsAreAnsweredOnceWithTheOptionsOfferedAndNeverWidened() throws Exception {
+    sink.permission = a -> a.paths().contains("a.txt") ? PermissionDecision.allow("allow")
+        : PermissionDecision.deny("deny", "nope");
+    open(Mode.ASK);
+    session.prompt(new Prompt("write a.txt hi\nwrite b.txt no\nread /etc/hosts\ngrep TODO", List.of()));
+    sink.turn();
+
+    assertThat(Files.readString(worktree.resolve("a.txt"))).isEqualTo("hi");
+    assertThat(worktree.resolve("b.txt")).doesNotExist();
+    assertThat(sink.asks).hasSize(4);
+    PermissionAsk first = sink.asks.getFirst();
+    assertThat(first.kind()).isEqualTo(RunItem.ToolKind.EDIT);
+    assertThat(first.paths()).containsExactly("a.txt");
+    assertThat(first.itemId()).startsWith("toolu_");
+    assertThat(first.options()).extracting(PermissionOption::kind)
+        .containsExactly(PermissionOption.Kind.ALLOW_ONCE, PermissionOption.Kind.REJECT_ONCE);
+    assertThat(sink.asks.get(2).kind()).isEqualTo(RunItem.ToolKind.READ);
+    assertThat(sink.asks.get(2).paths()).containsExactly("/etc/hosts");
+    assertThat(sink.asks.get(2).wholeWorktree()).isFalse();
+    assertThat(sink.asks.get(3).kind()).isEqualTo(RunItem.ToolKind.SEARCH);
+    assertThat(sink.asks.get(3).paths()).isEmpty();
+    assertThat(sink.asks.get(3).wholeWorktree()).as("a Grep without a path searches the worktree").isTrue();
+
+    Map<String, RunItem.ToolStatus> statuses = sink.items().stream().filter(RunItem.ToolCall.class::isInstance)
+        .map(RunItem.ToolCall.class::cast).filter(t -> t.status() != null)
+        .collect(Collectors.toMap(RunItem.ToolCall::itemId, RunItem.ToolCall::status, (a, b) -> b));
+    assertThat(statuses.get(first.itemId())).isEqualTo(RunItem.ToolStatus.COMPLETED);
+    assertThat(statuses.get(sink.asks.get(1).itemId())).isEqualTo(RunItem.ToolStatus.FAILED);
+
+    List<JsonNode> answers = lines("stdin.jsonl").stream().filter(l -> "control_response".equals(
+        l.get("type").asString())).toList();
+    assertThat(answers).hasSize(4);
+    JsonNode allow = answers.getFirst().at("/response/response");
+    assertThat(allow.get("behavior").asString()).isEqualTo("allow");
+    assertThat(allow.get("updatedInput").get("file_path").asString()).isEqualTo("a.txt");
+    assertThat(answers).allSatisfy(a -> assertThat(a.toString()).doesNotContain("updatedPermissions",
+        "addDirectories", "addRules"));
+    assertThat(answers.get(1).at("/response/response/behavior").asString()).isEqualTo("deny");
+    assertThat(answers.get(1).at("/response/response/message").asString()).isEqualTo("nope");
+  }
+
+  @Test
+  void claudesQuestionsReachThePersonAndTheirAnswersGoBack() throws Exception {
+    sink.answer = q -> q.choices().contains("Yes") ? "Yes" : null;
+    open(Mode.EDIT);
+    session.prompt(new Prompt("ask Proceed with the refund?", List.of()));
+    sink.turn();
+
+    assertThat(sink.questions).singleElement().satisfies(q -> {
+      assertThat(q.text()).isEqualTo("Proceed with the refund?");
+      assertThat(q.choices()).containsExactly("Yes", "No");
+      assertThat(q.itemId()).endsWith(":q0");
+    });
+    assertThat(sink.asks).isEmpty();
+    assertThat(sink.texts().values()).contains("answer: Yes");
+  }
+
+  @Test
+  void aFileChangeAsksWithTheChangeItWouldMake() throws Exception {
+    sink.permission = a -> PermissionDecision.deny("deny", "Keep two as it is");
+    open(Mode.ASK);
+    session.prompt(new Prompt("edit notes.txt one\\ntwo\\nthree|one\\nTWO\\nthree\nwrite new.txt hello", List.of()));
+    sink.turn();
+
+    assertThat(sink.asks).hasSize(2);
+    List<String> edit = sink.asks.getFirst().detail().lines().toList();
+    assertThat(edit.getFirst()).startsWith("@@ ");
+    assertThat(edit.subList(1, edit.size())).containsExactly(" one", "-two", "+TWO", " three");
+    assertThat(sink.asks.get(1).detail().lines().skip(1).toList()).containsExactly("+hello");
+    assertThat(lines("stdin.jsonl")).filteredOn(l -> "control_response".equals(l.get("type").asString()))
+        .first().satisfies(r -> assertThat(r.at("/response/response/message").asString())
+            .isEqualTo("Keep two as it is"));
+  }
+
+  @Test
+  void aPlanWaitsForApprovalWithTheModesGateRookOffersAndIsNeverWidened() throws Exception {
+    sink.permission = a -> PermissionDecision.allow("approve-edit");
+    open(Mode.PLAN);
+    session.prompt(new Prompt("plan 1. Retry webhooks\\n2. Test them", List.of()));
+    sink.turn();
+
+    PermissionAsk plan = sink.asks.getFirst();
+    assertThat(plan.kind()).isEqualTo(RunItem.ToolKind.SWITCH_MODE);
+    assertThat(plan.options()).extracting(PermissionOption::id)
+        .containsExactly("approve-edit", "approve-ask", "keep-planning");
+    assertThat(plan.options()).extracting(PermissionOption::mode).containsExactly(Mode.EDIT, Mode.ASK, null);
+    assertThat(plan.options()).extracting(PermissionOption::kind).containsExactly(PermissionOption.Kind.ALLOW_ONCE,
+        PermissionOption.Kind.ALLOW_ONCE, PermissionOption.Kind.REJECT_ONCE);
+    assertThat(sink.texts().values()).contains("1. Retry webhooks\n2. Test them", "plan approved");
+    assertThat(lines("stdin.jsonl")).filteredOn(l -> "control_response".equals(l.get("type").asString()))
+        .singleElement().satisfies(r -> {
+          assertThat(r.at("/response/response/behavior").asString()).isEqualTo("allow");
+          assertThat(r.toString()).doesNotContain("updatedPermissions", "setMode");
+        });
+  }
+
+  @Test
+  void aPlanOutsidePlanOnlyCantSwitchTheMode() throws Exception {
+    sink.permission = a -> PermissionDecision.deny("deny", "No");
+    open(Mode.ASK);
+    session.prompt(new Prompt("plan Edit everything", List.of()));
+    sink.turn();
+
+    PermissionAsk plan = sink.asks.getFirst();
+    assertThat(plan.kind()).isEqualTo(RunItem.ToolKind.SWITCH_MODE);
+    assertThat(plan.options()).extracting(PermissionOption::id).containsExactly("allow", "deny");
+    assertThat(plan.options()).extracting(PermissionOption::mode).containsOnlyNulls();
+  }
+
+  @Test
+  void questionsAskedAtOnceKeepTheirHeadersAndDescriptionsAndPicksGoBackAsClaudeDesktopSendsThem()
+      throws Exception {
+    sink.answer = q -> q.multiple() ? "Lint\nTests\n" : "PostgreSQL";
+    open(Mode.EDIT);
+    session.prompt(new Prompt("survey", List.of()));
+    sink.turn();
+
+    assertThat(sink.questions).hasSize(2);
+    Question db = sink.questions.getFirst();
+    assertThat(db.header()).isEqualTo("Database");
+    assertThat(db.choices()).containsExactly("PostgreSQL", "Redis");
+    assertThat(db.descriptions()).containsExactly("Relational, durable", "In memory");
+    assertThat(db.multiple()).isFalse();
+    assertThat(List.of(db.position(), db.count())).containsExactly(1, 2);
+    Question checks = sink.questions.get(1);
+    assertThat(checks.multiple()).isTrue();
+    assertThat(checks.descriptions()).containsExactly("", "");
+    assertThat(List.of(checks.position(), checks.count())).containsExactly(2, 2);
+    assertThat(checks.itemId()).isEqualTo(db.itemId().replace(":q0", ":q1"));
+    assertThat(sink.texts().values()).contains(
+        "answers: {\"Which database?\":\"PostgreSQL\",\"Which checks?\":\"Lint, Tests\"}");
+  }
+
+  @Test
+  void cancelInterruptsTheTurn() throws Exception {
+    open(Mode.ASK);
+    session.prompt(new Prompt("wait", List.of()));
+    long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+    while (!sink.texts().containsValue("waiting") && System.nanoTime() < until) {
+      Thread.sleep(20);
+    }
+
+    session.cancel();
+
+    assertThat(sink.turn().stopReason()).isEqualTo("cancelled");
+    assertThat(lines("stdin.jsonl")).anyMatch(l -> "interrupt".equals(l.at("/request/subtype").asString()));
+    assertThat(session.alive()).isTrue();
+  }
+
+  @Test
+  void aRequestClaudeWithdrawsGetsNoAnswer() throws Exception {
+    CountDownLatch never = new CountDownLatch(1);
+    CompletableFuture<Boolean> interrupted = new CompletableFuture<>();
+    CompletableFuture<Thread> asker = new CompletableFuture<>();
+    sink.permission = a -> {
+      asker.complete(Thread.currentThread());
+      try {
+        never.await();
+        return PermissionDecision.allow("allow");
+      } catch (InterruptedException e) {
+        interrupted.complete(true);
+        return PermissionDecision.deny("deny", "withdrawn");
+      }
+    };
+    open(Mode.ASK);
+    session.prompt(new Prompt("bash ls", List.of()));
+    long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+    while (sink.asks.isEmpty() && System.nanoTime() < until) {
+      Thread.sleep(20);
+    }
+
+    session.cancel();
+
+    assertThat(sink.turn().stopReason()).isEqualTo("cancelled");
+    assertThat(interrupted.get(10, TimeUnit.SECONDS)).isTrue();
+    // The request's thread is done, and Claude has read everything written before the next turn.
+    assertThat(asker.get(10, TimeUnit.SECONDS).join(Duration.ofSeconds(10))).isTrue();
+    session.prompt(new Prompt("say after", List.of()));
+    sink.turn();
+    assertThat(lines("stdin.jsonl")).noneMatch(l -> "control_response".equals(l.get("type").asString()));
+  }
+
+  @Test
+  void textLeftStreamingEndsWithItsTurnOrItsProgram() throws Exception {
+    open(Mode.ASK);
+    session.prompt(new Prompt("half Hello there", List.of()));
+    assertThat(sink.turn().stopReason()).isEqualTo("end_turn");
+    session.prompt(new Prompt("half Stopped mid\nhold", List.of()));
+    long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+    while (!sink.texts().containsValue("Stopped mid") && System.nanoTime() < until) {
+      Thread.sleep(20);
+    }
+    session.cancel();
+    assertThat(sink.turn().stopReason()).isEqualTo("cancelled");
+    session.prompt(new Prompt("half Ended with\ndie", List.of()));
+    sink.turn();
+    sink.exit.get(10, TimeUnit.SECONDS);
+
+    assertThat(sink.texts().values()).containsExactly("Hello there", "Stopped mid", "Ended with");
+    assertThat(sink.items()).filteredOn(i -> i instanceof RunItem.AgentText t && t.done())
+        .extracting(RunItem::itemId).as("every text ends").containsExactlyInAnyOrderElementsOf(sink.texts().keySet());
+  }
+
+  @Test
+  void aProgramThatClosesItsOutputButRunsOnIsStoppedBeforeItsEndIsReported() throws Exception {
+    open(Mode.ASK);
+    session.prompt(new Prompt("closeout", List.of()));
+
+    assertThat(sink.turn().stopReason()).isEqualTo("error");
+    sink.exit.get(20, TimeUnit.SECONDS);
+    long pid = lines("launches.jsonl").getLast().get("pid").asLong();
+    assertThat(ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false)).as("the program still runs")
+        .isFalse();
+  }
+
+  @Test
+  void theProgramsDeathEndsTheTurnAndReportsItsLastLines() throws Exception {
+    open(Mode.ASK);
+    session.prompt(new Prompt("die", List.of()));
+
+    TurnEnd end = sink.turn();
+    assertThat(end.stopReason()).isEqualTo("error");
+    assertThat(end.error()).contains("exit code 3");
+    List<Object> exit = sink.exit.get(10, TimeUnit.SECONDS);
+    assertThat(exit.getFirst()).isEqualTo(3);
+    assertThat(exit.get(1)).asString().contains("fatal: boom");
+    assertThat(session.alive()).isFalse();
+    assertThatThrownBy(() -> session.prompt(new Prompt("say again", List.of())))
+        .isInstanceOf(SessionException.class);
+  }
+
+  @Test
+  void aNewModeOrModelAppliesFromTheNextTurn() throws Exception {
+    open(Mode.PLAN);
+    session.prompt(new Prompt("say first", List.of()));
+    sink.turn();
+
+    // Plan only to Ask me: the same program, through a control request.
+    assertThat(session.configure(new Settings(Mode.ASK, null, null))).isTrue();
+    session.prompt(new Prompt("mode", List.of()));
+    sink.turn();
+    assertThat(sink.texts().values()).contains("mode manual");
+    assertThat(lines("launches.jsonl")).hasSize(1);
+
+    // To Edit: the sandbox is fixed at launch, so Claude starts again on the same conversation.
+    assertThat(session.configure(new Settings(Mode.EDIT, "sonnet", null))).isTrue();
+    session.prompt(new Prompt("mode\nmodel", List.of()));
+    sink.turn();
+    assertThat(sink.texts().values()).contains("mode acceptEdits", "model sonnet");
+    List<JsonNode> launches = lines("launches.jsonl");
+    assertThat(launches).hasSize(2);
+    String conversation = argv(launches.getFirst()).get(argv(launches.getFirst()).indexOf("--session-id") + 1);
+    assertThat(argv(launches.get(1))).containsSubsequence("--resume", conversation)
+        .doesNotContain("--session-id");
+    assertThat(Files.readString(runDir.resolve("settings.json"))).contains("\"enabled\":true");
+    assertThat(sink.exit).isNotDone();
+
+    // A model Claude refuses fails the turn before it is sent.
+    assertThat(session.configure(new Settings(Mode.EDIT, "broken", null))).isTrue();
+    assertThatThrownBy(() -> session.prompt(new Prompt("say never", List.of())))
+        .isInstanceOf(SessionException.class).hasMessageContaining("Unknown model broken");
+  }
+
+  @Test
+  void closeStopsTheProgramWithoutAnExitCode() throws Exception {
+    open(Mode.ASK);
+
+    session.close();
+
+    assertThat(session.alive()).isFalse();
+    assertThat(sink.exit.get(10, TimeUnit.SECONDS).getFirst()).isNull();
+  }
+
+  @Test
+  void aConversationIdToResumeMustBeOneClaudeMade() {
+    session = new ClaudeStreamSession.Factory(launcher, true).create(spec(Mode.ASK, null, "--dangerous"), sink);
+
+    assertThatThrownBy(session::open).isInstanceOf(SessionException.class);
+    assertThat(runDir.resolve("launches.jsonl")).doesNotExist();
+  }
+
+  @Test
+  void claudeDoesntStartWhereItsFolderIsSpelledAnotherWay() throws Exception {
+    open(Mode.ASK);
+    session.prompt(new Prompt("say first", List.of()));
+    sink.turn();
+    // A command in the sandbox can make .CLAUDE where there was no .claude: the sandbox guards the exact name only.
+    Files.createDirectories(worktree.resolve(".CLAUDE"));
+    assumeTrue(Files.exists(worktree.resolve(".claude")), "a disk that ignores case");
+    String refused = "The worktree holds .CLAUDE, which Claude Code reads as its .claude folder of settings and "
+        + "hooks, while its sandbox guards only the name .claude. Check what it holds, remove it or rename it "
+        + ".claude, then continue the run.";
+
+    // Edit starts Claude again, and so does a resume: neither with that folder there.
+    assertThat(session.configure(new Settings(Mode.EDIT, null, null))).isTrue();
+    assertThatThrownBy(() -> session.prompt(new Prompt("say never", List.of())))
+        .isInstanceOf(SessionException.class).hasMessage(refused);
+    session.close();
+    session = new ClaudeStreamSession.Factory(launcher, true).create(spec(Mode.EDIT, null, null), sink);
+    assertThatThrownBy(session::open).isInstanceOf(SessionException.class).hasMessage(refused);
+    assertThat(lines("launches.jsonl")).hasSize(1);
+
+    // Its usual spelling: the person's call, as with any .claude of theirs.
+    Files.move(worktree.resolve(".CLAUDE"), worktree.resolve(".claude-renamed"));
+    Files.move(worktree.resolve(".claude-renamed"), worktree.resolve(".claude"));
+    session.close();
+    open(Mode.EDIT);
+    assertThat(lines("launches.jsonl")).hasSize(2);
+  }
+}

@@ -3,7 +3,7 @@ import { TestBed } from '@angular/core/testing';
 import { CONNECTOR_FORMS, CONNECTOR_GOLDENS } from '../../testing/connector-schemas';
 import { ApiError } from '../core/api/api-error';
 import { JsonObject } from '../core/api/types';
-import { cleanValue, compileSchema, getAt, initialValue, isVisible, layoutRows, setAt } from './compile';
+import { cleanValue, compileSchema, getAt, inUse, initialValue, isVisible, layoutRows, setAt } from './compile';
 import { golden } from './goldens';
 import { SchemaForm, SchemaFormOptions, createSchemaForm } from './schema-form';
 
@@ -20,8 +20,19 @@ describe('schema-form goldens: every connector form the core serves', () => {
 
   it('covers the connector types of the catalog', () => {
     expect(Object.keys(CONNECTOR_FORMS).sort()).toEqual(
-      ['aws', 'gcp', 'gcp-logging', 'cloudwatch', 'loki', 'opensearch', 'elasticsearch', 'http', 'kubernetes', 'logs', 'mcp-server', 'mongodb', 'mysql', 'oracle', 'sqlserver', 'postgres', 'redis', 'ssh', 'ssh-logs'].sort(),
+      ['aws', 'azure', 'azure-monitor', 'cloudflare', 'gcp', 'gcp-logging', 'cloudwatch', 'loki', 'opensearch', 'elasticsearch', 'http', 'kubernetes', 'logs', 'mcp-server', 'cassandra', 'neo4j', 'cosmosdb', 'athena', 'trino', 'databricks', 'redshift', 'influxdb', 'prometheus', 'alertmanager', 'pinecone', 'qdrant', 'milvus', 'weaviate', 'chroma', 'algolia', 'meilisearch', 'typesense', 'azure-ai-search', 'mongodb', 'mysql', 'oracle', 'sqlserver', 'sqlite', 'dynamodb', 'bigquery', 'spanner', 'snowflake', 'firestore', 'firebase-rtdb', 'postgres', 'redis', 's3', 'ssh', 'ssh-logs'].sort(),
     );
+  });
+
+  it('labels the fields of the infrastructure connectors with titles, never with their property names', () => {
+    // The log backend and OpenSearch-style API access are constants of the type, which the form never shows.
+    const constants = new Set(['/backend', '/apiAccess']);
+    for (const type of ['aws', 'azure', 'gcp', 'gcp-logging', 'cloudwatch', 'azure-monitor', 'loki', 'opensearch', 'elasticsearch', 'logs', 'http', 's3', 'ssh', 'ssh-logs']) {
+      const raw = CONNECTOR_GOLDENS[type].fields
+        .filter((f) => !constants.has(f.pointer) && /^[a-z][A-Za-z0-9]*$/.test(f.title) && f.pointer.endsWith(`/${f.title}`))
+        .map((f) => f.pointer);
+      expect(raw, type).toEqual([]);
+    }
   });
 
   it('never puts a secret into what is sent, and every secret field is a secret widget', () => {
@@ -37,17 +48,31 @@ describe('schema-form goldens: every connector form the core serves', () => {
 
   it('SQL Server: certificate verification, SQL login and dbo schema are the defaults', () => {
     const g = CONNECTOR_GOLDENS['sqlserver'];
-    expect(g.sections).toEqual(['/connection', '/credentials', '/advanced']);
+    expect(g.sections).toEqual(['/connection', '/credentials', '/sshTunnel', '/advanced']);
     expect(g.defaults).toMatchObject({ connection: { port: 1433, sslMode: 'verify-full' }, advanced: { defaultSchema: 'dbo' } });
     expect(g.fields.find((f) => f.pointer === '/credentials/password')).toMatchObject({ kind: 'secret', secret: 'value' });
   });
 
   it('PostgreSQL: Host · Port · Database share a row, the password is a value secret', () => {
     const g = CONNECTOR_GOLDENS['postgres'];
-    expect(g.sections).toEqual(['/connection', '/credentials', '/advanced']);
+    expect(g.sections).toEqual(['/connection', '/credentials', '/sshTunnel', '/advanced']);
     expect(g.rows['/connection'][0]).toEqual(['/connection/host', '/connection/port', '/connection/database']);
     expect(g.fields.find((f) => f.pointer === '/credentials/password')).toMatchObject({ kind: 'secret', secret: 'value' });
-    expect(g.defaults).toMatchObject({ connection: { port: 5432, sslMode: 'verify-full' } });
+    expect(g.defaults).toMatchObject({ connection: { port: 5432, sslMode: 'auto' } });
+  });
+
+  it('SSH tunnel: the section goes to the core only once its host is filled, then with its sign-in', () => {
+    expect(CONNECTOR_GOLDENS['postgres'].defaults).not.toHaveProperty('sshTunnel');
+    const schema = CONNECTOR_FORMS['postgres'];
+    const form = compileSchema(schema);
+    let model = initialValue(schema);
+    expect(cleanValue(form, model)).not.toHaveProperty('sshTunnel');
+    model = setAt(model, ['sshTunnel', 'host'], 'bastion.example.test');
+    model = setAt(model, ['sshTunnel', 'username'], 'tunnel');
+    expect(cleanValue(form, model)['sshTunnel']).toMatchObject({ host: 'bastion.example.test', port: 22, username: 'tunnel',
+      credentials: { method: 'privateKeyFile' } });
+    const host = form.all.find((n) => n.pointer === '/sshTunnel/host')!;
+    expect(isVisible(host, initialValue(schema))).toBe(true);
   });
 });
 
@@ -184,6 +209,79 @@ describe('schema-form: branches and conditions', () => {
   });
 });
 
+describe('schema-form: objects the config may leave out although they require members', () => {
+  const schema: JsonObject = {
+    type: 'object',
+    required: ['url', 'proxy'],
+    properties: {
+      url: { type: 'string' },
+      proxy: { type: 'object', title: 'Proxy', required: ['host'], properties: { host: { type: 'string' } } },
+      auth: {
+        type: 'object',
+        title: 'Sign-in',
+        required: ['type'],
+        properties: {
+          type: { enum: ['oauth', 'token'] },
+          callbackHost: { enum: ['127.0.0.1', 'localhost'], default: '127.0.0.1' },
+          token: { type: 'string', 'x-gateway-secret': 'value' },
+          client: { type: 'object', required: ['id'], properties: { id: { type: 'string' }, lifetime: { type: 'integer', default: 900 } } },
+        },
+      },
+      share: { type: 'object', properties: { resources: { type: 'boolean', default: false } } },
+    },
+  };
+  const stored = { url: 'https://mcp.example.test', proxy: { host: 'proxy.example.test' } };
+  const node = (pointer: string) => compileSchema(schema).all.find((n) => n.pointer === pointer)!;
+
+  it('are the objects neither required nor defaulted that require members, and their fields know it', () => {
+    expect(['/proxy', '/auth', '/auth/client', '/share'].map((p) => node(p).omittable)).toEqual([false, true, true, false]);
+    expect(node('/auth/type').within).toEqual([['auth']]);
+    expect(node('/auth/client/id').within).toEqual([['auth'], ['auth', 'client']]);
+    expect(node('/proxy/host').within).toEqual([]);
+  });
+
+  it('are left out until a field in them holds a value of its own: defaults alone are not one', () => {
+    const form = compileSchema(schema);
+    const blank = initialValue(schema, stored);
+    expect(blank['auth']).toMatchObject({ callbackHost: '127.0.0.1', client: { lifetime: 900 } });
+    expect(inUse(form, ['auth'], blank)).toBe(false);
+    expect(cleanValue(form, blank)).toEqual({ ...stored, share: { resources: false } });
+    expect(inUse(form, ['auth'], blank, new Set(['/auth/token']))).toBe(true);
+    const localhost = setAt(blank, ['auth', 'callbackHost'], 'localhost');
+    expect([inUse(form, ['auth'], localhost), inUse(form, ['auth', 'client'], localhost)]).toEqual([true, false]);
+    expect(cleanValue(form, localhost)['auth']).toEqual({ callbackHost: 'localhost' });
+    expect(cleanValue(form, setAt(blank, ['auth', 'type'], 'oauth'))['auth']).toEqual({ type: 'oauth', callbackHost: '127.0.0.1' });
+  });
+
+  it('require their members only while in use, a typed secret included', () => {
+    const f = createSchemaForm(schema, { idPrefix: 'o', current: stored, injector: TestBed.inject(Injector) });
+    const at = (pointer: string) => f.compiled.all.find((n) => n.pointer === pointer)!;
+    expect(f.submit()).toBe(true);
+    expect(f.value()).not.toHaveProperty('auth');
+    expect(f.needed(at('/auth/type'))).toBe(false);
+
+    f.setSecret(at('/auth/token'), 'test-only-token');
+    expect(f.submit()).toBe(false);
+    expect(f.invalidNodes().map((n) => n.pointer)).toEqual(['/auth/type']);
+    f.set(at('/auth/type'), 'token');
+    expect(f.submit()).toBe(true);
+    expect(f.value()['auth']).toEqual({ type: 'token', callbackHost: '127.0.0.1' });
+
+    f.set(at('/auth/client/lifetime'), 600);
+    expect(f.submit()).toBe(false);
+    expect(f.invalidNodes().map((n) => n.pointer)).toEqual(['/auth/client/id']);
+    f.set(at('/auth/client/id'), 'gaterook');
+    expect(f.submit()).toBe(true);
+    expect(f.value()['auth']).toEqual({ type: 'token', callbackHost: '127.0.0.1', client: { id: 'gaterook', lifetime: 600 } });
+  });
+
+  it('leave the members of a required object required', () => {
+    const f = createSchemaForm(schema, { idPrefix: 'o', current: { url: 'https://mcp.example.test' }, injector: TestBed.inject(Injector) });
+    expect(f.submit()).toBe(false);
+    expect(f.invalidNodes().map((n) => n.pointer)).toEqual(['/proxy/host']);
+  });
+});
+
 describe('schema-form: display sections', () => {
   const schema: JsonObject = {
     type: 'object',
@@ -252,6 +350,23 @@ describe('schema-form: display sections', () => {
       .toEqual(['/kind', '/auth/first', '/auth/second', '/connection/certificate']);
   });
 
+  it('keeps a message of the core until its value changes, and leaves Save to the core', () => {
+    const f = make({ connection: { host: 'db', caCertificate: 'longer than the allowed length' } });
+    const at = (pointer: string) => f.compiled.all.find((n) => n.pointer === pointer)!;
+    f.applyServerErrors(new ApiError('unprocessable', 422, {
+      errors: [{ field: '/config/connection/host', message: 'Use an allowed host.' }],
+    }));
+    expect(f.error(at('/connection/host'))).toBe('Use an allowed host.');
+    // The form's own rules still hold Save back; the core's message is shown beside them.
+    expect(f.submit()).toBe(false);
+    expect(f.invalidNodes().map((n) => n.pointer)).toEqual(['/connection/host', '/connection/caCertificate']);
+    f.set(at('/connection/caCertificate'), 'short CA');
+    expect(f.submit()).toBe(true);
+    expect(f.error(at('/connection/host'))).toBe('Use an allowed host.');
+    f.set(at('/connection/host'), 'db.example.test');
+    expect(f.error(at('/connection/host'))).toBeNull();
+  });
+
   it('opens the display section for server errors at the original config path', () => {
     const f = make({ connection: { caCertificate: 'invalid CA' } });
     const advanced = f.compiled.sections[1];
@@ -314,13 +429,13 @@ describe('schema-form: environments, locks, confirmations (x-env-default, x-forb
 
   it('MongoDB: picking prod moves the defaults the person left alone, and keeps what they chose', () => {
     const f = make('mongodb');
-    expect(f.value()['connection']).toMatchObject({ tls: false, readPreference: 'primary' });
+    expect(f.value()['connection']).toMatchObject({ tls: 'auto', readPreference: 'primary' });
     f.set(node(f, '/connection/readPreference'), 'nearest');
     f.setEnv('prod');
     expect(f.value()['connection']).toMatchObject({ tls: true, readPreference: 'nearest' });
     // Back to dev, a new connection follows the defaults again.
     f.setEnv('dev');
-    expect(f.value()['connection']).toMatchObject({ tls: false, readPreference: 'nearest' });
+    expect(f.value()['connection']).toMatchObject({ tls: 'auto', readPreference: 'nearest' });
   });
 
   it('a stored config is only tightened by an env change', () => {
@@ -410,9 +525,9 @@ describe('schema-form: environments, locks, confirmations (x-env-default, x-forb
     expect(getAt(f.model(), ['credentials', 'user'])).toBe('');
     // A number field keeps null, and what is sent drops empty values as before.
     expect(getAt(f.model(), ['advanced', 'statementTimeoutMs'])).toBeNull();
-    expect(f.value()['connection']).toEqual({ port: 5432, sslMode: 'verify-full' });
+    expect(f.value()['connection']).toEqual({ port: 5432, sslMode: 'auto' });
     f.field(node(f, '/connection/host'))().value.set('db.dev.internal');
-    expect(f.value()['connection']).toEqual({ host: 'db.dev.internal', port: 5432, sslMode: 'verify-full' });
+    expect(f.value()['connection']).toEqual({ host: 'db.dev.internal', port: 5432, sslMode: 'auto' });
     f.reset(null, CONNECTOR_FORMS['postgres']);
     expect(getAt(f.model(), ['connection', 'host'])).toBe('');
   });

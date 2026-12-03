@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 // Bundles main and preload with esbuild into desktop/dist (ARCHITECTURE.md §7.1):
-//   dist/main.cjs     main process: our code, @gaterook/broker and electron-updater in one file (`electron` stays
-//                     external), so the installer packs no node_modules at all
-//   dist/preload.cjs  the sandboxed preload: requires `electron` only
+//   dist/main.cjs               main process: our code, @gaterook/broker and electron-updater in one file (`electron`
+//                               stays external), so the installer packs no node_modules at all
+//   dist/preload.cjs            the sandboxed preload: requires `electron` only
+//   dist/transport-preload.cjs  the preload of the hidden transport page of team sessions: requires `electron` only
+//   dist/transport.js           that page's script: the browser's WebRTC, no imports at all
 //
 //   node scripts/build.mjs             development build: dev-only switches, variables and the smoke are in
 //   node scripts/build.mjs --release   release build: __GW_DEV_BUILD__ is false and every dev-only branch is dropped
@@ -38,20 +40,26 @@ const common = {
 
 await build({ ...common, entryPoints: ['src/main/main.ts'], outfile: join(dist, 'main.cjs') });
 await build({ ...common, entryPoints: ['src/preload/preload.ts'], outfile: join(dist, 'preload.cjs') });
+await build({ ...common, entryPoints: ['src/preload/transport-preload.ts'], outfile: join(dist, 'transport-preload.cjs') });
+// A page script, not Node code: one self-contained file for Electron's own Chromium.
+await build({ ...common, platform: 'browser', format: 'iife', target: 'chrome140', external: [],
+  entryPoints: ['src/transport/renderer.ts'], outfile: join(dist, 'transport.js') });
 buildNativeUnlock({ root, dist });
 
-// Runtime and installer icons consume the design kit's exports without redrawing the artwork.
+// Runtime and installer icons consume the versioned application assets without redrawing the artwork.
 mkdirSync(join(dist, 'icons'), { recursive: true });
 for (const name of ['gaterook-icon.png', 'gaterook-mark-mono.png', 'gaterook-icon-macos.png']) {
-  copyFileSync(join(root, '..', 'design', 'assets', 'gaterook', name), join(dist, 'icons', name));
+  copyFileSync(join(root, '..', 'assets', 'gaterook', name), join(dist, 'icons', name));
 }
 
-// The preload runs sandboxed: only `electron` can be required there.
-const preload = readFileSync(join(dist, 'preload.cjs'), 'utf8');
-const required = [...preload.matchAll(/require\("([^"]+)"\)/g)].map((m) => m[1]);
-if (required.some((r) => r !== 'electron')) {
-  console.error(`preload requires ${required.join(', ')}: only electron is available to a sandboxed preload`);
-  process.exit(1);
+// The preloads run sandboxed: only `electron` can be required there. The transport page's script requires nothing.
+for (const [name, allowed] of [['preload.cjs', ['electron']], ['transport-preload.cjs', ['electron']], ['transport.js', []]]) {
+  const text = readFileSync(join(dist, name), 'utf8');
+  const required = [...text.matchAll(/require\("([^"]+)"\)/g)].map((m) => m[1]);
+  if (required.some((r) => !allowed.includes(r))) {
+    console.error(`${name} requires ${required.join(', ')}: ${allowed.length ? 'only electron is' : 'nothing is'} available there`);
+    process.exit(1);
+  }
 }
 if (release) {
   const main = readFileSync(join(dist, 'main.cjs'), 'utf8');

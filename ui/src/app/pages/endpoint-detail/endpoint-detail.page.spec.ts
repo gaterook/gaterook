@@ -1,5 +1,6 @@
 import { signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
 import { Router, provideRouter, withComponentInputBinding } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
 import { ActivityApi } from '../../core/api/activity.api';
@@ -11,18 +12,21 @@ import { EndpointDetail, EndpointSettings, EndpointSettingsUpdate, EndpointsApi,
 import { PoliciesApi } from '../../core/api/policies.api';
 import { SettingsApi } from '../../core/api/settings.api';
 import { OAuthApi, OAuthGrant } from '../../core/api/tunnel.api';
+import { JsonObject, ToolMode } from '../../core/api/types';
 import { DesktopBridge } from '../../core/desktop/desktop-bridge';
 import { EventStream } from '../../core/events/event-stream';
 import { CoreStore } from '../../core/stores/core.store';
 import { EndpointsStore } from '../../core/stores/endpoints.store';
 import { TimeService } from '../../core/time/time.service';
+import { Announcer } from '../../kit/announcer';
 import { AriaDisabledGuard } from '../../kit/aria-disabled';
+import { GwToolPolicyList } from '../../kit/elements/tool-policy-list/tool-policy-list';
 import { provideKitIcons } from '../../kit/icons';
 import { ToastService } from '../../kit/toast.service';
 import { connected, kitClients, previewFor } from '../clients/clients.fixtures';
 import { EndpointDetailPage, SKELETON_DELAY_MS } from './endpoint-detail.page';
 import { EndpointDetailData } from './endpoint-detail.data';
-import { NOW, clientsView, connectionRow, connectionRows, detail, groups, policies, preview, settings, summary, tokens, wired } from './endpoint-detail.fixtures';
+import { NOW, clientsView, connectionRow, connectionRows, detail, groups, policies, preview, risk, settings, summary, tokens, wired } from './endpoint-detail.fixtures';
 
 /** The page against fake admin API services: what it shows for each answer, and what it asks the core to do. */
 
@@ -94,7 +98,12 @@ function setup(
     },
     delete: (slug, confirm) => {
       calls.push(`delete ${slug} ${confirm}`);
-      return Promise.resolve({ clients: ['claude-desktop', 'codex'], tokensRevoked: ['codex-laptop'], rejectedApprovals: 3 });
+      return Promise.resolve({
+        clients: ['Claude Desktop', 'Codex'],
+        tokensRevoked: ['codex-laptop'],
+        rejectedApprovals: 3,
+        notes: ['Remove the extension "GateRook · dev" in Claude Desktop: Settings › Extensions.'],
+      });
     },
     previewConnection: (slug, name) =>
       Promise.resolve(name === 'prod-replica' ? preview(name, { refusal: 'prod-replica is a prod connection: it goes only on a prod endpoint, and dev is stage' }) : preview(name)),
@@ -226,6 +235,18 @@ async function cursorConnection(method: 'oauth' | 'token' = 'oauth') {
 }
 
 describe('Endpoint detail page', () => {
+  it('shows a manual app with its name and setup status and routes management to AI apps', async () => {
+    const base = clientsView().clients[0];
+    const manual = { ...base, client: 'manual-example' as const, name: 'Research assistant', manual: true, status: 'pending' as const, methods: [], links: [{ ...base.links[0], client: 'manual-example' as const, endpoint: 'dev', method: 'manual' as const, status: 'pending' as const }] };
+    setup(undefined, { api: { list: () => Promise.resolve({ ...clientsView(), clients: [manual] }) }, desktop: { available: false } });
+    const { el } = await render({ slug: 'dev', tab: 'clients' });
+    const panel = el.querySelector('#clients')!;
+    expect(text(panel)).toContain('Research assistant');
+    expect(text(panel)).toContain('Awaiting connection');
+    expect(panel.querySelector('[gwClientCard]')).toBeNull();
+    expect(panel.querySelector('a[href="/clients#cl-manual-example-t"]')).not.toBeNull();
+  });
+
   it('offers managed client cards on the selected endpoint in the Store Clients panel', async () => {
     const disconnectPreview = vi.fn();
     setup(undefined, { api: { list: () => Promise.resolve(clientsView()), disconnectPreview }, desktop: { available: true, windowsStore: true } });
@@ -424,10 +445,25 @@ describe('Endpoint detail page', () => {
     expect(text(el.querySelector('.gw-page-header__meta'))).toContain('MCP 2025-11-25 · 2026-07-28');
     expect(text(el.querySelector('#ep-signin'))).toBe('Tokens · OAuth off');
     expect(text(el.querySelector('a[href="/approvals"]'))).toBe('3 waiting for approval');
-    expect(el.querySelector('a[href="/activity?q=endpoint:dev"]')).not.toBeNull();
-    expect(el.querySelector('a[href="/playground?endpoint=dev"]')).not.toBeNull();
-    // One primary per level: none in the header.
-    expect(el.querySelectorAll('.gw-page-header .gw-btn--primary')).toHaveLength(0);
+    const actions = el.querySelector('.gw-page-header__actions')!;
+    expect(Array.from(actions.querySelectorAll('a, button')).filter(action => !action.closest('[role="menu"]')).map(action =>
+      action.getAttribute('aria-label') ?? text(action),
+    )).toEqual(['View activity of endpoint dev', 'More actions for endpoint dev']);
+    expect(actions.querySelector('a[href="/activity?q=endpoint:dev"]')).not.toBeNull();
+    const menu = actions.querySelector<HTMLElement>('#ep-menu')!;
+    expect(menu.hidden).toBe(true);
+    expect(menu.querySelector('a[href="/playground?endpoint=dev"]')?.getAttribute('role')).toBe('menuitem');
+    const teamLink = menu.querySelector('a[href="/teams?share=dev"]')!;
+    expect(text(teamLink)).toBe('Share with team');
+    expect(teamLink.getAttribute('role')).toBe('menuitem');
+    expect(teamLink.getAttribute('aria-label')).toBe('Share with team, endpoint dev');
+    const importLink = menu.querySelector('a[href="/connection-import?endpoint=dev"]')!;
+    expect(text(importLink)).toBe('Import with AI');
+    expect(importLink.getAttribute('role')).toBe('menuitem');
+    expect(importLink.getAttribute('tabindex')).toBe('-1');
+    expect(importLink.querySelector('svg[lucideIcon="lightbulb"]')).not.toBeNull();
+    expect(button(menu, 'Export to file').getAttribute('aria-disabled')).toBe('true');
+    expect(button(menu, 'Export to file').getAttribute('title')).toContain('GateRook desktop app');
 
     expect(text(el.querySelector('#ep-map-title'))).toBe('How dev connects');
     expect(text(el.querySelector('.gw-setup-map--wiring'))).toContain('120 calls per min per token · 512 KB per result, from the dev policy');
@@ -441,6 +477,31 @@ describe('Endpoint detail page', () => {
     expect(el.querySelector('#tools')?.hasAttribute('hidden')).toBe(false);
     expect(el.querySelector('#connections')?.hasAttribute('hidden')).toBe(true);
     expect(text(el.querySelector('#ep-risk .gw-alert__title'))).toBe('Risky combination in endpoint dev');
+  });
+
+  it('opens file export from the actions menu and returns focus to the menu trigger after cancel', async () => {
+    const createEndpointShare = vi.fn();
+    setup(undefined, {
+      api: { list: () => Promise.resolve(clientsView()) },
+      desktop: { endpointShareAvailable: true, createEndpointShare },
+    });
+    const { fixture, el } = await render();
+    const trigger = el.querySelector<HTMLButtonElement>('.gw-page-header__actions [aria-haspopup="menu"]')!;
+    const menu = el.querySelector<HTMLElement>('#ep-menu')!;
+    trigger.click();
+    await settle(fixture);
+    expect(menu.hidden).toBe(false);
+    button(menu, 'Export to file').click();
+    await settle(fixture);
+    const dialog = el.querySelector<HTMLDialogElement>('#ep-share-dialog')!;
+    expect(menu.hidden).toBe(true);
+    expect(dialog.open).toBe(true);
+    expect(document.activeElement?.id).toBe('ep-share-pass');
+    button(dialog, 'Cancel').click();
+    await settle(fixture);
+    expect(dialog.open).toBe(false);
+    expect(document.activeElement).toBe(trigger);
+    expect(createEndpointShare).not.toHaveBeenCalled();
   });
 
   it('opens the tab named in ?tab= and mirrors a picked tab in the URL', async () => {
@@ -501,8 +562,10 @@ describe('Endpoint detail page', () => {
       expect(row.querySelector('input[type="radio"]')).toBeNull();
     }
     for (const toggle of el.querySelectorAll<HTMLInputElement>('#connections input[role="switch"]')) {
-      expect(toggle.checked).toBe(false);
-      expect(toggle.getAttribute('aria-disabled')).toBe('true');
+      expect(toggle.checked).toBe(true);
+      expect(toggle.getAttribute('aria-disabled')).toBeNull();
+      expect(toggle.getAttribute('aria-label')).toContain('across all endpoints');
+      expect(text(el.querySelector('#' + toggle.getAttribute('aria-describedby')))).toContain('Endpoint dev is off');
     }
     const t = toasts().at(-1)!;
     expect(t.title).toBe('Endpoint dev disabled');
@@ -516,7 +579,29 @@ describe('Endpoint detail page', () => {
     expect(calls.some((call) => call.startsWith('mode '))).toBe(false);
   });
 
-  it('deletes after the confirmation, with what stops working, then goes to Endpoints', async () => {
+  it('undoes Disable on the endpoint it was offered for when the page shows another one by then', async () => {
+    setup();
+    const { fixture, el } = await render();
+    button(el.querySelector('#ep-menu')!, 'Disable').click();
+    await settle(fixture);
+    const undo = toasts().at(-1)!;
+    expect(undo.title).toBe('Endpoint dev disabled');
+
+    // The toast stays; a link opens another endpoint on the same page, one that is switched off on purpose.
+    detailAnswers = [() => Promise.resolve(detail({ endpoint: { slug: 'dev-copy', status: 'disabled' } }))];
+    fixture.componentRef.setInput('slug', 'dev-copy');
+    await settle(fixture);
+    expect(text(el.querySelector('#ep-status'))).toBe('Disabled');
+    calls.length = 0;
+    undo.actions[0].onClick?.();
+    await settle(fixture);
+
+    expect(calls.filter((c) => c.startsWith('enable'))).toEqual(['enable dev']);
+    // dev-copy stays as it is, on the page too.
+    expect(text(el.querySelector('#ep-status'))).toBe('Disabled');
+  });
+
+  it('deletes after the confirmation, with what stops working and the AI apps it disconnects, then goes to Endpoints', async () => {
     setup();
     const { fixture, el } = await render();
     const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
@@ -524,11 +609,11 @@ describe('Endpoint detail page', () => {
     await settle(fixture);
     const dialog = el.querySelector('#ep-dlg-delete')!;
     expect(text(dialog.querySelector('#ep-del-desc'))).toBe(
-      'Claude Desktop and Codex lose access at once, its tokens are revoked and the 3 requests waiting for approval are denied. Connections, their secrets and the audit log stay.',
+      'Claude Desktop and Codex are disconnected at once, its tokens are revoked and the 3 requests waiting for approval are denied. Connections, their secrets and the audit log stay.',
     );
     expect(Array.from(dialog.querySelectorAll('.gw-kv__row')).map(kv)).toEqual([
       'URL http://127.0.0.1:7465/mcp/dev',
-      'AI apps Claude Desktop, Codex',
+      'AI apps Claude Desktop, Codex (disconnected)',
       'Tokens codex-laptop, inspector-debug (revoked)',
       'Waiting 3 approval requests (denied)',
     ]);
@@ -536,7 +621,14 @@ describe('Endpoint detail page', () => {
     button(dialog, 'Delete endpoint dev').click();
     await settle(fixture);
     expect(calls).toContain('delete dev dev');
-    expect(toasts().at(-1)?.title).toBe('Endpoint dev deleted');
+    // The toast says what the core did: who was disconnected, what it revoked and denied, what is left to do.
+    expect(toasts().at(-1)).toMatchObject({
+      tone: 'success',
+      title: 'Endpoint dev deleted',
+      body:
+        'Claude Desktop and Codex are disconnected. Its URL stops answering. The audit log keeps every call. 1 token revoked, 3 waiting requests denied. '
+        + 'Remove the extension "GateRook · dev" in Claude Desktop: Settings › Extensions.',
+    });
     expect(navigate).toHaveBeenCalledWith(['/endpoints']);
   });
 
@@ -741,6 +833,66 @@ describe('Endpoint detail page', () => {
     expect(grant.client).toBe('localhost');
   });
 
+  it('sends the definition a mode was picked for, and none when only the limits are saved', async () => {
+    setup();
+    const bodies: unknown[] = [];
+    const api = TestBed.inject(EndpointsApi);
+    api.setMode = (_slug, request) => {
+      bodies.push(request);
+      return Promise.resolve(groups());
+    };
+    const { fixture } = await render();
+    const list = fixture.debugElement.query(By.directive(GwToolPolicyList)).componentInstance as GwToolPolicyList;
+
+    list.modeChange.emit({ toolKey: 'sql_execute', connection: 'dev-db', mode: 'BYPASS', definitionHash: 'hash-sql_execute', version: 1 });
+    await settle(fixture);
+    list.overridesChange.emit({ toolKey: 'sql_execute', connection: 'dev-db', overrides: { rowLimit: 5 }, version: 1 });
+    await settle(fixture);
+
+    expect(bodies).toEqual([
+      { toolKey: 'sql_execute', connection: 'dev-db', mode: 'BYPASS', definitionHash: 'hash-sql_execute', version: 1 },
+      // The stored mode with the new limits: a tool held in Approval stays held until a person picks its mode.
+      { toolKey: 'sql_execute', connection: 'dev-db', mode: 'APPROVAL', overrides: { rowLimit: 5 }, version: 1 },
+    ]);
+  });
+
+  it('saves a limit and the mode picked on leaving its field one after the other, without a conflict', async () => {
+    setup();
+    // A core that checks every change against the version of the tool's row, as the real one does.
+    const row = { mode: 'READ_ONLY' as ToolMode, overrides: null as JsonObject | null, version: 0 };
+    const answer = () => groups().map((g) => g.connection === 'dev-db'
+      ? { ...g, tools: g.tools.map((t) => t.toolKey === 'sql_query' ? { ...t, mode: row.mode, storedMode: row.mode, overrides: row.overrides, version: row.version } : t) }
+      : g);
+    const bodies: { readonly mode: ToolMode; readonly overrides?: JsonObject | null; readonly version: number }[] = [];
+    const api = TestBed.inject(EndpointsApi);
+    api.tools = () => Promise.resolve(answer());
+    api.setMode = (_slug, request) => {
+      bodies.push(request);
+      if (request.version !== row.version) return Promise.reject(new ApiError('conflict', 409, { detail: 'The tool changed since you opened it.' }));
+      row.mode = request.mode;
+      if (request.overrides !== undefined) row.overrides = request.overrides;
+      row.version += 1;
+      return Promise.resolve(answer());
+    };
+    const { fixture, el } = await render();
+    const limit = el.querySelector<HTMLInputElement>('input[id$="-dev-db-sql_query-rowLimit"]')!;
+    const approval = el.querySelector<HTMLInputElement>('input[name$="-dev-db-sql_query-mode"][value="approval"]')!;
+
+    // The field is left by clicking a mode of the same tool: its change event comes first, then the radio's, and
+    // both were read from the row as it was shown.
+    limit.value = '100';
+    limit.dispatchEvent(new Event('change', { bubbles: true }));
+    approval.click();
+    await settle(fixture);
+
+    expect(bodies.map((b) => [b.mode, b.overrides ?? null, b.version])).toEqual([['READ_ONLY', { rowLimit: 100 }, 0], ['APPROVAL', null, 1]]);
+    expect(toasts().filter((t) => t.tone === 'danger')).toEqual([]);
+    expect(toasts().map((t) => t.title)).toContain('Limits of sql_query saved');
+    expect(row).toEqual({ mode: 'APPROVAL', overrides: { rowLimit: 100 }, version: 2 });
+    expect(el.querySelector<HTMLInputElement>('input[name$="-dev-db-sql_query-mode"][value="approval"]')!.checked).toBe(true);
+    expect(el.querySelector<HTMLInputElement>('input[id$="-dev-db-sql_query-rowLimit"]')!.value).toBe('100');
+  });
+
   describe('settings', () => {
     it('saves the instructions with a Save bar that shows only while they changed', async () => {
       setup();
@@ -894,6 +1046,43 @@ describe('Endpoint detail page', () => {
       expect(text(el.querySelector('#ep-st-proto-err'))).toBe('Keep at least one revision: with none, no AI app can call dev.');
       expect(calls.some((c) => c.startsWith('settings'))).toBe(false);
     });
+
+    it('searches a long tool list and pins the connections whose tools stay listed (ARCHITECTURE.md §5.7)', async () => {
+      const state = { search: true, tools: 186, listedTools: 2, bytes: 359_000, searchAboveTools: 40, searchAboveBytes: 102_400, mostUsedTools: ['sql_query', 'redis_get'] };
+      setup(() => Promise.resolve(detail({ settings: { toolList: { mode: 'auto' }, toolListState: state } })));
+      const { fixture, el } = await render({ slug: 'dev', tab: 'settings' });
+      expect(Array.from(el.querySelectorAll('#ep-st-tools .gw-kv__row')).map(kv)).toEqual([
+        'Tools of dev 186 tools · 351 KB of definitions, about 90,000 tokens',
+        "AI apps get GateRook's own tools and the 2 most used; find_tools finds the other 184.",
+        'Most used here sql_query, redis_get',
+      ]);
+      const most = el.querySelector<HTMLSelectElement>('#ep-st-tools-most')!;
+      expect(most.value).toBe('10');
+      expect(Array.from(most.options).map((o) => o.textContent?.trim())).toEqual(['None', '5', '10 (default)', '20', '30', '40']);
+      expect(el.querySelector<HTMLInputElement>('#ep-st-tools-auto')!.checked).toBe(true);
+      expect(text(el.querySelector('#ep-st-tools-auto-hint'))).toBe('Every tool up to 40 tools and 100 KB of definitions, a searched list above that.');
+      const bar = el.querySelector('#ep-st-tools .gw-form__actions')!;
+      expect(bar.hasAttribute('hidden')).toBe(true);
+
+      el.querySelector<HTMLInputElement>('#ep-st-tools-search')!.click();
+      await settle(fixture);
+      el.querySelector<HTMLInputElement>('#ep-st-pin-orders-mongo')!.click();
+      el.querySelector<HTMLInputElement>('#ep-st-pin-dev-db')!.click();
+      most.value = '20';
+      most.dispatchEvent(new Event('change'));
+      await settle(fixture);
+      expect(bar.hasAttribute('hidden')).toBe(false);
+      el.querySelector('#ep-st-tools-form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+      await settle(fixture);
+      expect(calls).toContain('settings {"toolList":{"mode":"search","pinned":["dev-db","orders-mongo"],"mostUsed":20},"version":8}');
+      expect(toasts().at(-1)?.title).toBe('Tool list settings saved');
+
+      // Every tool: nothing is left to pin or count.
+      el.querySelector<HTMLInputElement>('#ep-st-tools-all')!.click();
+      await settle(fixture);
+      expect(el.querySelector('#ep-st-pin-dev-db')).toBeNull();
+      expect(el.querySelector('#ep-st-tools-most')).toBeNull();
+    });
   });
 
   it('shows the endpoint wired to a different set when the route changes to another slug', async () => {
@@ -905,5 +1094,134 @@ describe('Endpoint detail page', () => {
     await settle(fixture);
     expect(calls).toContain('get dev-billing');
     expect(text(el.querySelector('.gw-page-header__description'))).toBe('Billing on 1 connection. Agents read freely; anything that changes data waits for your approval.');
+  });
+
+  describe('an action answered after the route moved to another endpoint', () => {
+    /** The route goes to dev-copy while the core still works on what was asked for dev. */
+    async function moveOn(fixture: ComponentFixture<EndpointDetailPage>): Promise<void> {
+      detailAnswers = [() => Promise.resolve(detail({ endpoint: { slug: 'dev-copy' } }))];
+      fixture.componentRef.setInput('slug', 'dev-copy');
+      await settle(fixture);
+    }
+
+    /** Answers one call of the endpoints API only once `release` is called. */
+    function hold<T>(set: (answer: () => Promise<T>) => void, value: () => T): () => void {
+      const gate = deferred<void>();
+      set(() => gate.promise.then(value));
+      return () => gate.resolve();
+    }
+
+    it('says which endpoint a connection was removed from, and leaves the focus of the page shown now', async () => {
+      setup();
+      const api = TestBed.inject(EndpointsApi);
+      const release = hold((answer) => (api.removeConnection = answer), () => ({ stoppedTools: [] }));
+      const { fixture, el } = await render({ slug: 'dev', tab: 'connections' });
+      button(el.querySelector('#connections tbody tr')!, 'Remove').click();
+      await settle(fixture);
+      button(el.querySelector('#ep-dlg-remove')!, 'Remove dev-db from dev').click();
+      await settle(fixture);
+      await moveOn(fixture);
+      release();
+      await settle(fixture);
+
+      expect(toasts().at(-1)?.title).toBe('dev-db removed from dev');
+      // Add connection of dev-copy's page doesn't take the focus for a row that left dev.
+      expect(el.querySelector('#ep-conn-add')).not.toBeNull();
+      expect(document.activeElement).not.toBe(el.querySelector('#ep-conn-add'));
+    });
+
+    it('says which endpoint connections were added to', async () => {
+      setup();
+      const api = TestBed.inject(EndpointsApi);
+      const release = hold((answer) => (api.addConnection = answer), () => detail());
+      const { fixture, el } = await render({ slug: 'dev', tab: 'connections' });
+      el.querySelector<HTMLElement>('#ep-conn-add')!.click();
+      await settle(fixture);
+      const dialog = el.querySelector('#ep-dlg-add-conn')!;
+      dialog.querySelector<HTMLInputElement>('#ep-add-stage-db')!.click();
+      await settle(fixture);
+      dialog.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+      await settle(fixture);
+      await moveOn(fixture);
+      release();
+      await settle(fixture);
+
+      expect(toasts().at(-1)?.title).toBe('stage-db added to dev');
+    });
+
+    it('says which endpoint a copy was made of', async () => {
+      setup();
+      const api = TestBed.inject(EndpointsApi);
+      const release = hold((answer) => (api.duplicate = answer), () => summary({ slug: 'dev-two' }));
+      const { fixture, el } = await render();
+      button(el.querySelector('#ep-menu')!, 'Duplicate').click();
+      await settle(fixture);
+      const input = el.querySelector<HTMLInputElement>('#ep-dup-slug')!;
+      input.value = 'dev-two';
+      input.dispatchEvent(new Event('input'));
+      await settle(fixture);
+      el.querySelector<HTMLFormElement>('#ep-dlg-duplicate form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+      await settle(fixture);
+      await moveOn(fixture);
+      release();
+      await settle(fixture);
+
+      expect(toasts().at(-1)).toMatchObject({ title: 'Endpoint dev-two created', body: 'A copy of dev without tokens or AI app links.' });
+    });
+
+    it('says which endpoint is in use again after Keep as stored', async () => {
+      setup(() => Promise.resolve(detail({ endpoint: { blockedReason: 'The stored row does not match its signature.' } })));
+      const api = TestBed.inject(EndpointsApi);
+      const release = hold((answer) => (api.confirmIntegrity = answer), () => summary());
+      const { fixture, el } = await render();
+      button(el, 'Keep as stored').click();
+      await settle(fixture);
+      button(el.querySelector('#ep-dlg-keep')!, 'Keep dev').click();
+      await settle(fixture);
+      await moveOn(fixture);
+      release();
+      await settle(fixture);
+
+      expect(toasts().at(-1)?.title).toBe('dev is in use again');
+    });
+
+    it('says which endpoint a risk warning was dismissed for, and shown again for', async () => {
+      setup();
+      const api = TestBed.inject(EndpointsApi);
+      const announce = vi.spyOn(TestBed.inject(Announcer), 'announce');
+      const dismissed = hold((answer) => (api.dismissRisk = answer), () => risk({ state: 'dismissed', dismissed: { by: 'you', reason: 'Reviewed' } }));
+      const { fixture } = await render();
+      fixture.debugElement.query(By.css('#ep-risk')).triggerEventHandler('dismiss', 'Reviewed');
+      await settle(fixture);
+      await moveOn(fixture);
+      dismissed();
+      await settle(fixture);
+      expect(announce.mock.calls.map((c) => c[0])).toContain('Risk warning dismissed for dev. The reason is in Setup changes.');
+
+      // Now from dev-copy, with the route going back to dev before the answer.
+      const restored = hold((answer) => (api.restoreRisk = answer), () => risk());
+      fixture.debugElement.query(By.css('#ep-risk')).triggerEventHandler('restore');
+      await settle(fixture);
+      detailAnswers = [() => Promise.resolve(detail())];
+      fixture.componentRef.setInput('slug', 'dev');
+      await settle(fixture);
+      restored();
+      await settle(fixture);
+      expect(announce.mock.calls.map((c) => c[0])).toContain('Risk warning shown again for dev-copy');
+    });
+
+    it('says which endpoint a split took a connection from', async () => {
+      setup();
+      const api = TestBed.inject(EndpointsApi);
+      const release = hold((answer) => (api.split = answer), () => summary({ slug: 'dev-billing' }));
+      const { fixture } = await render();
+      fixture.debugElement.query(By.css('gw-split-dialog')).triggerEventHandler('create', { move: ['billing-api'], newSlug: 'dev-billing', clients: [] });
+      await settle(fixture);
+      await moveOn(fixture);
+      release();
+      await settle(fixture);
+
+      expect(toasts().at(-1)).toMatchObject({ title: 'Endpoint dev-billing created', body: 'billing-api and its tools moved from dev.' });
+    });
   });
 });
