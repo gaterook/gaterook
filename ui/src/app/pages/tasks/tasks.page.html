@@ -34,10 +34,10 @@
   </div>
 </header>
 
-<ng-template #loadingCard let-label>
+<ng-template #loadingCard>
   <div id="tk-loading" class="gw-card gw-empty gw-empty--compact" role="status">
     <span class="gw-spinner gw-spinner--lg gw-fg-brand" aria-hidden="true"></span>
-    <p class="gw-empty__title">{{ label }}</p>
+    <p class="gw-empty__title">Loading tickets</p>
   </div>
 </ng-template>
 
@@ -51,7 +51,7 @@
     </div>
   </div>
 } @else if (store.connections() === null) {
-  <ng-container *ngTemplateOutlet="loadingCard; context: { $implicit: 'Loading ticket systems…' }"></ng-container>
+  <ng-container *ngTemplateOutlet="loadingCard"></ng-container>
 }
 
 @if (inUse() && working().length) {
@@ -143,7 +143,7 @@
     </div>
 
     @if (loading() || syncing()) {
-      <ng-container *ngTemplateOutlet="loadingCard; context: { $implicit: page() ? 'Refreshing issues…' : 'Loading issues…' }"></ng-container>
+      <ng-container *ngTemplateOutlet="loadingCard"></ng-container>
     }
     @if (error(); as e) {
       <div class="gw-alert gw-alert--danger" role="alert">

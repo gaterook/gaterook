@@ -263,7 +263,7 @@ describe('Tasks: before any ticket system', () => {
     const connections = deferred<TrackerConnection[]>();
     api['connections'].mockReturnValueOnce(connections.promise);
     await click(button('Try again'));
-    expect(text('#tk-loading[role="status"]')).toBe('Loading ticket systems…');
+    expect(text('#tk-loading[role="status"]')).toBe('Loading tickets');
     expect(el.querySelector('[role="alert"]')).toBeNull();
     connections.resolve([]);
     await settle(fixture);
@@ -331,13 +331,13 @@ describe('Tasks: issues', () => {
     api['issues'].mockReturnValueOnce(issues.promise);
     const { el, fixture, text, rows } = await render();
     const status = '#tk-loading[role="status"]';
-    expect(text(status)).toBe('Loading ticket systems…');
+    expect(text(status)).toBe('Loading tickets');
     expect(el.querySelector(status + ' .gw-spinner[aria-hidden="true"]')).not.toBeNull();
     expect(el.querySelector('#tk-first-t')).toBeNull();
 
     connections.resolve([JIRA]);
     await settle(fixture);
-    expect(text(status)).toBe('Loading issues…');
+    expect(text(status)).toBe('Loading tickets');
     expect(text('#tk-none')).toBeNull();
 
     issues.resolve(page([ORD]));
@@ -823,7 +823,7 @@ describe('Tasks: issues', () => {
     api['issues'].mockReturnValueOnce(recovered.promise);
     button('Try again').click();
     await settle(fixture);
-    expect(text('#tk-loading[role="status"]')).toBe('Loading issues…');
+    expect(text('#tk-loading[role="status"]')).toBe('Loading tickets');
     expect(el.querySelector('[role="alert"]')).toBeNull();
     recovered.resolve(page([ORD, PAY]));
     await settle(fixture);
@@ -840,10 +840,10 @@ describe('Tasks: issues', () => {
     api['issues'].mockReturnValueOnce(issues.promise);
     button('Sync now').click();
     await settle(fixture);
-    expect(text('#tk-loading[role="status"]')).toBe('Refreshing issues…');
+    expect(text('#tk-loading[role="status"]')).toBe('Loading tickets');
     connections.resolve([JIRA]);
     await settle(fixture);
-    expect(text('#tk-loading[role="status"]')).toBe('Refreshing issues…');
+    expect(text('#tk-loading[role="status"]')).toBe('Loading tickets');
     expect(rows().map((r) => text('th .gw-mono', r))).toEqual(['ORD-482', 'PAY-311']);
     issues.resolve(page([ORD, PAY]));
     await settle(fixture);
