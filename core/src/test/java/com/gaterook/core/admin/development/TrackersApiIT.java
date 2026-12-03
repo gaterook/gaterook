@@ -702,9 +702,9 @@ class TrackersApiIT {
   // ── Search and leaks ────────────────────────────────────────────────────────────────────────────────────────
 
   @Test
-  void theSearchOffersTheNewPagesAndTheNewIssueAction() {
+  void theSearchOffersTheNewPagesAndTheNewTicketAction() {
     JsonNode found = api.ok("/api/search?q=tasks");
-    JsonNode actions = api.ok("/api/search?q=new%20issue");
+    JsonNode actions = api.ok("/api/search?q=new%20ticket");
 
     assertThat(found.toString()).contains("/tasks");
     assertThat(api.ok("/api/search?q=ticket%20system").toString()).contains("/tasks/trackers");
@@ -712,6 +712,7 @@ class TrackersApiIT {
         .contains("/tasks/trackers");
     assertThat(api.ok("/api/search?q=agents").toString()).contains("/agents");
     assertThat(actions.toString()).contains("New ticket");
+    assertThat(api.ok("/api/search?q=new%20issue").toString()).contains("New ticket");
   }
 
   @Test

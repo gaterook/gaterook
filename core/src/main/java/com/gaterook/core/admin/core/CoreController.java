@@ -101,7 +101,7 @@ class CoreController {
       new String[] {"back-up-key", "Back up master key", "/secrets#master-key", "backup export key"},
       new String[] {"back-up-db", "Back up the database now", "/settings/backup", "backup copy database"},
       new String[] {"connect-client", "Connect a client", "/clients", "claude codex cursor"},
-      new String[] {"new-issue", "New ticket", "/tasks?dialog=new-issue", "create task jira github ticket"});
+      new String[] {"new-issue", "New ticket", "/tasks?dialog=new-issue", "new issue create task jira github ticket"});
 
   private final Bootstrap bootstrap;
   private final LocalListener listener;

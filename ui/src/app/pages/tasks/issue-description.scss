@@ -5,8 +5,10 @@ gw-issue-description {
     --ds-text: var(--gw-color-text-primary);
     --ds-text-subtle: var(--gw-color-text-secondary);
     --ds-text-subtlest: var(--gw-color-text-muted);
+    --ds-text-disabled: var(--gw-color-text-disabled);
     --ds-text-selected: var(--gw-color-text-primary);
     --ds-icon: var(--gw-color-text-secondary);
+    --ds-icon-disabled: var(--gw-color-text-disabled);
     --ds-surface: var(--gw-color-bg-field);
     --ds-background-input: var(--gw-color-bg-field);
     --ds-surface-raised: var(--gw-color-bg-raised);
@@ -19,6 +21,16 @@ gw-issue-description {
     --ds-border-focused: var(--gw-color-border-focus);
     color: var(--gw-color-text-primary);
     background: var(--gw-color-bg-field);
+  }
+  // Formatting announcements remain available to screen readers.
+  .assistive[aria-live] {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
   .ProseMirror {
     overflow-wrap: anywhere;
