@@ -27,6 +27,7 @@ import {
   RunDiff,
   RunItem,
   RunPreview,
+  SwitchContext,
 } from '../../core/api/development.api';
 import { Env } from '../../core/api/types';
 import { DesktopBridge, OpenInApp } from '../../core/desktop/desktop-bridge';
@@ -35,7 +36,7 @@ import { DevelopmentStore } from '../../core/stores/development.store';
 import { TimeService } from '../../core/time/time.service';
 import { GwDialog, GwDialogClose } from '../../kit/dialog';
 import { GwToggle } from '../../kit/disclosure';
-import { GwClientMark } from '../../kit/elements/shared/client-mark';
+import { clientName, GwClientMark } from '../../kit/elements/shared/client-mark';
 import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../../kit/menu';
 import { ToastService } from '../../kit/toast.service';
@@ -112,6 +113,7 @@ const NEAR_END = 80;
   host: { class: 'gw-page', '[style.--gw-page-head-size]': 'headSize()' },
   templateUrl: './task.page.html',
   styles: `
+    .switch-summary { white-space: pre-wrap; }
     @media (min-width: 1280px) {
       .gw-split {
         grid-template-columns: minmax(0, var(--gw-split-detail)) minmax(0, var(--gw-split-list));
@@ -134,6 +136,7 @@ export class TaskPage {
   private readonly fragment = toSignal(inject(ActivatedRoute).fragment, { initialValue: null });
   private readonly stopDialog = viewChild.required<GwDialog>('stopDlg');
   private readonly switchDialog = viewChild.required<GwDialog>('switchDlg');
+  private readonly composer = viewChild(GwRunComposer);
   private readonly discardDialog = viewChild.required<GwDialog>('discardDlg');
   private readonly diffDialog = viewChild.required<GwDialog>('diffDlg');
   private readonly bypassDialog = viewChild.required<GwDialog>('bypassDlg');
@@ -184,6 +187,11 @@ export class TaskPage {
   protected readonly busy = signal<'interrupt' | 'stop' | 'discard' | 'resume' | 'switch' | null>(null);
   protected readonly switchReview = signal<Run | null>(null);
   protected readonly switchAccount = signal('');
+  protected readonly includeSummary = signal(true);
+  protected readonly switchContext = signal<SwitchContext | null>(null);
+  protected readonly switchContextError = signal(false);
+  private switchContextReads = 0;
+  private readonly focusAfterSwitch = signal<Run | null>(null);
   /** The file the review shows; the first one until another is chosen. */
   protected readonly shownFile = signal<string | null>(null);
 
@@ -212,8 +220,11 @@ export class TaskPage {
   );
   private readonly lastSwitch = computed(() => this.items().map(i => i.kind).lastIndexOf('agent-switch'));
   private readonly agentItems = computed(() => this.items().slice(this.lastSwitch() + 1));
-  protected readonly awaitingMessage = computed(() => this.run()?.state === 'idle' &&
-    this.lastSwitch() !== -1 && !this.agentItems().some(i => i.kind === 'user'));
+  protected readonly awaitingMessage = computed(() => {
+    const r = this.run();
+    return r?.state === 'idle' && (r.needsContext ??
+      (this.lastSwitch() !== -1 && !this.agentItems().some(i => i.kind === 'user')));
+  });
   /** Null until the runs are read. */
   protected readonly phase = computed(() =>
     this.store.runs() === null ? null : this.awaitingMessage() ? 'work' : phaseOf(this.run()),
@@ -257,7 +268,7 @@ export class TaskPage {
   protected readonly agentInfo = computed(
     () => this.store.agents()?.find((a) => a.id === this.run()?.agent) ?? null,
   );
-  protected readonly agentName = computed(() => this.agentInfo()?.name ?? this.run()?.agent ?? '');
+  protected readonly agentName = computed(() => this.agentInfo()?.name ?? clientName(this.run()?.agent ?? ''));
   protected readonly runAccount = computed(() => {
     const r = this.run();
     return r ? accountOf(this.store.agents(), r.agent, r.accountId) : null;
@@ -269,8 +280,9 @@ export class TaskPage {
     return conversation(this.items(), r.mode, this.phase() === 'review' ? r.updatedAt : null, this.store.agents());
   });
   protected readonly question = computed(() => {
-    const q = this.entries().find((e) => e.kind === 'question' && e.state === 'waiting');
-    return q?.kind === 'question' ? q.itemId : null;
+    if (this.awaitingMessage()) return null;
+    const q = this.agentItems().find(i => i.kind === 'question' && i.payload['state'] === 'waiting');
+    return q?.itemId ?? null;
   });
   /** The agent's requests and its calls in Approvals that wait for the person. */
   protected readonly approvals = computed(
@@ -416,6 +428,9 @@ export class TaskPage {
     const current = this.run();
     return !reviewed || current?.id !== reviewed.id || current.version !== reviewed.version;
   });
+  protected readonly switchBlocked = computed(() =>
+    !this.switchTarget() || this.switchStale() || !!this.busy() || (this.includeSummary() && !this.switchContext()),
+  );
   protected readonly host = computed(() => {
     try {
       const h = new URL(this.connectionInfo()?.baseUrl ?? '').host;
@@ -518,6 +533,22 @@ export class TaskPage {
       if (!end || (id === this.shownEnd && Math.abs(end.below) >= NEAR_END)) return;
       this.shownEnd = id;
       afterNextRender(() => this.toNewest(), { injector: this.injector });
+    });
+    effect(() => {
+      const target = this.focusAfterSwitch();
+      if (!target) return;
+      const run = this.run();
+      if (run?.id === target.id && run.agentGeneration === target.agentGeneration && run.state === 'starting') return;
+      this.focusAfterSwitch.set(null);
+      if (run?.id !== target.id || run.agentGeneration !== target.agentGeneration || !this.awaitingMessage()) return;
+      afterNextRender(() => {
+        const current = this.run();
+        const active = this.doc.activeElement;
+        if (current?.id === target.id && current.agentGeneration === target.agentGeneration && this.awaitingMessage()
+            && (!active || active === this.doc.body || active.matches('[aria-controls="tk-switch"]'))) {
+          this.composer()?.focusAfterSwitch();
+        }
+      }, { injector: this.injector });
     });
     // `#tk-reply`, `#tk-waiting`, `#tk-review`: once, when what it names is there.
     effect(() => {
@@ -899,28 +930,60 @@ export class TaskPage {
     if (!this.canSwitch() || this.busy()) return;
     this.switchReview.set(this.run());
     this.switchAccount.set('');
+    this.includeSummary.set(true);
+    void this.readSwitchContext();
     this.switchDialog().openAfterRender(opener);
+  }
+
+  protected closeSwitchReview(): void {
+    this.switchReview.set(null);
+    this.switchContext.set(null);
+  }
+
+  protected async readSwitchContext(): Promise<void> {
+    const review = this.switchReview();
+    if (!review || this.switchStale()) return;
+    const read = ++this.switchContextReads;
+    this.switchContext.set(null);
+    this.switchContextError.set(false);
+    const current = () => read === this.switchContextReads && this.switchReview() === review && !this.switchStale();
+    try {
+      const preview = await this.api.switchContext(review.id);
+      if (!current()) return;
+      if (preview.text && !preview.digest) this.switchContextError.set(true);
+      else this.switchContext.set(preview);
+    } catch {
+      if (current()) this.switchContextError.set(true);
+    }
   }
 
   protected async switchAgent(): Promise<void> {
     const r = this.switchReview();
     const target = this.switchTarget();
-    if (!r || !target || !this.canSwitch() || this.switchStale() || this.busy()) return;
+    if (!r || !target || !this.canSwitch() || this.switchBlocked()) return;
+    const preview = this.switchContext();
+    const digest = this.includeSummary() && preview?.text ? preview.digest : null;
     this.busy.set('switch');
     try {
-      const updated = await this.api.switchAgent(r, target.agent, target.accountId);
+      const updated = await this.api.switchAgent(r, target.agent, target.accountId, digest ?? undefined);
+      this.store.applySwitchedRun(updated);
       this.switchDialog().close('switched');
       if (updated.state === 'failed') {
         this.toasts.show({ tone: 'danger', title: `${target.agentName} couldn’t start`,
           body: updated.error ?? 'Check the account in AI agents and try again.' });
       } else {
+        this.focusAfterSwitch.set(updated);
+        this.shownEnd = null;
         this.toasts.show({ title: `Switched to ${target.agentName} · ${target.accountName}`,
-          body: 'Send a message to continue the task.' });
+          body: `Choose “Continue in ${target.agentName}?” in the message box or send your own instructions.` });
       }
       void this.pull();
     } catch (error) {
       const p = problem(error, 'The agent didn’t switch');
       this.toasts.show({ tone: 'danger', title: p.title, body: p.detail });
+      if (isApiError(error) && error.status === 409 && error.title === 'Conversation changed') {
+        void this.readSwitchContext();
+      }
       void this.store.refreshAgents();
     } finally {
       void this.store.refreshRuns();

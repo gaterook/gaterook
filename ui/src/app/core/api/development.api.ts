@@ -458,6 +458,8 @@ export interface Run {
   readonly accountId: string;
   /** Increases when a different agent or account takes over the run. Older cores omit the initial zero. */
   readonly agentGeneration?: number;
+  /** The newly selected agent still needs its first message. */
+  readonly needsContext?: boolean;
   readonly state:
     | 'starting'
     | 'working'
@@ -531,6 +533,12 @@ export interface RunSent {
   readonly masked: number;
   readonly warnings: readonly string[];
   readonly queued?: boolean;
+}
+
+/** The exact conversation summary offered for the next agent and its server-issued digest. */
+export interface SwitchContext {
+  readonly text: string;
+  readonly digest: string | null;
 }
 
 /** A message that waits for the agent: the start of its masked text and the names of what goes with it. */
@@ -988,9 +996,16 @@ export class DevelopmentApi {
   }
 
   /** The person's next message, with the grants of the files and folders added to it. */
-  sendMessage(id: string, text: string, attachments: readonly string[] = [], agentGeneration = 0): Promise<RunSent> {
+  sendMessage(
+    id: string,
+    text: string,
+    attachments: readonly string[] = [],
+    agentGeneration = 0,
+    onlyAfterSwitch = false,
+  ): Promise<RunSent> {
     return this.api.post(ApiClient.path`/api/development/runs/${id}/messages`, {
       text, agentGeneration,
+      ...(onlyAfterSwitch ? { onlyAfterSwitch: true } : {}),
       ...(attachments.length ? { attachments: attachments.map((token) => ({ token })) } : {}),
     });
   }
@@ -1046,9 +1061,16 @@ export class DevelopmentApi {
     return this.api.post(ApiClient.path`/api/development/runs/${id}/resume`);
   }
 
-  switchAgent(run: Pick<Run, 'id' | 'agent' | 'accountId' | 'version'>, agent: string, accountId: string): Promise<Run> {
+  switchContext(id: string): Promise<SwitchContext> {
+    return this.api.get(ApiClient.path`/api/development/runs/${id}/switch-context`);
+  }
+
+  switchAgent(
+    run: Pick<Run, 'id' | 'agent' | 'accountId' | 'version'>, agent: string, accountId: string, contextDigest?: string,
+  ): Promise<Run> {
     return this.api.post(ApiClient.path`/api/development/runs/${run.id}/switch-agent`, {
       fromAgent: run.agent, fromAccountId: run.accountId, version: run.version, agent, accountId,
+      ...(contextDigest ? { contextDigest } : {}),
     });
   }
 

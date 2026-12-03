@@ -92,6 +92,12 @@ public class DevelopmentRunEntity {
   @Column(name = "needs_context", nullable = false)
   private boolean needsContext;
 
+  @Column(name = "switch_context", columnDefinition = "TEXT")
+  private String switchContext;
+
+  @Column(name = "switch_position")
+  private Long switchPosition;
+
   /** JSON array of the endpoint ids the agent may use. */
   @Lob
   @Column(name = "endpoints", nullable = false)
@@ -272,7 +278,7 @@ public class DevelopmentRunEntity {
     this.repositories = repositories;
   }
 
-  public void switchAgent(String agent, String accountId) {
+  public void switchAgent(String agent, String accountId, String switchContext, long position) {
     this.agent = Objects.requireNonNull(agent);
     this.accountId = Objects.requireNonNull(accountId);
     this.sessionId = null;
@@ -280,6 +286,8 @@ public class DevelopmentRunEntity {
     this.effort = null;
     this.agentGeneration++;
     this.needsContext = true;
+    this.switchContext = switchContext;
+    this.switchPosition = position;
   }
 
   public long getAgentGeneration() {
@@ -290,8 +298,17 @@ public class DevelopmentRunEntity {
     return needsContext;
   }
 
+  public String getSwitchContext() {
+    return switchContext;
+  }
+
+  public Long getSwitchPosition() {
+    return switchPosition;
+  }
+
   public void contextSent() {
     needsContext = false;
+    switchContext = null;
   }
 
   public String getSessionId() {

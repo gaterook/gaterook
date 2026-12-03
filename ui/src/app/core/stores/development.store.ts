@@ -105,6 +105,16 @@ export class DevelopmentStore {
     }
   }
 
+  /** A successful switch can reach the page before its list refresh or the agent's next state event. */
+  applySwitchedRun(updated: Run): void {
+    const runs = this.runs();
+    const current = runs?.find(r => r.id === updated.id);
+    if (!runs || !current || current.version >= updated.version
+        || (current.agentGeneration ?? 0) > (updated.agentGeneration ?? 0)) return;
+    ++this.runsRead;
+    this.runs.set(runs.map(r => r.id === updated.id ? updated : r));
+  }
+
   /** The sidebar's counter; it stays as it was when the core doesn't answer. */
   async refreshSummary(): Promise<void> {
     try {
