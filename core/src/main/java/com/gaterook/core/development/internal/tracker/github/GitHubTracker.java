@@ -85,7 +85,7 @@ public class GitHubTracker implements IssueTracker {
       new RunSettings.Part(RunOptions.LABELS, "Labels", "labels", true),
       new RunSettings.Part(RunOptions.LINKED, "Titles of linked issues and pull requests", "linked issues", false)),
       "You are working on GitHub issue {key}: {title}.\n{description}\n{labels}\n{comments}\n{linked issues}\n"
-          + RunOptions.CLOSING, new RunSettings.Offers(false, false, true), null);
+          + RunOptions.CLOSING, new RunSettings.Offers(false, false, true), null, null);
 
   private final TrackerHttp http;
   private final TrackerCursors cursors;

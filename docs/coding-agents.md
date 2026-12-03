@@ -124,13 +124,13 @@ What GateRook writes back:
 
 | Setting | Jira | GitHub |
 | --- | --- | --- |
-| `startStatus`: the status a run's start moves the issue to | None by default | Not offered: GitHub issues have no status |
+| `startStatus`: the status a run's start moves the issue to | `In Progress` | Not offered: GitHub issues have no status |
 | `handOffComment`: whether a hand-off comments with the agent's summary and the pull request | On | On |
 | `handOffStatus`: the move a hand-off prefers | `In Review` | Not offered |
 | `worklog`: whether a hand-off logs the run's time as work | Off | Not offered |
 | `fixes`: whether the pull request's description says it fixes the issue | Not offered | On |
 
-A status is at most 64 characters without control characters, or none. The person may change the comment, the move and the work log at each hand-off.
+A status is at most 64 characters without control characters, or none; a move saved as none stays none, whatever the default. The person may change the comment, the move and the work log at each hand-off.
 
 ## 3. Agents and accounts
 

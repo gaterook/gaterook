@@ -103,7 +103,8 @@ public class JiraTracker implements IssueTracker {
       new RunSettings.Part(RunOptions.IMAGES, "Images, such as pasted screenshots", null, true),
       new RunSettings.Part(RunOptions.LINKED, "Titles of linked issues", "linked issues", false)),
       "You are working on Jira issue {key}: {summary}.\n{description}\n{acceptance criteria}\n{comments}\n"
-          + "{linked issues}\n" + RunOptions.CLOSING, new RunSettings.Offers(true, true, false), "In Review");
+          + "{linked issues}\n" + RunOptions.CLOSING, new RunSettings.Offers(true, true, false), "In Progress",
+      "In Review");
 
   private final TrackerHttp http;
   private final TrackerCursors cursors;

@@ -435,6 +435,7 @@ class GitHubTrackerTest {
     assertThat(options.parts()).extracting(p -> p.id() + "=" + p.on()).containsExactly("comments=true", "labels=true",
         "linked=false");
     assertThat(options.offers()).isEqualTo(new RunSettings.Offers(false, false, true));
+    assertThat(options.startStatus()).isNull();
     assertThat(options.handOffStatus()).isNull();
     assertThat(github.statuses(link(Map.of()))).isEmpty();
     assertThatThrownBy(() -> github.logWork(link(Map.of()), "acme/api#1", Instant.EPOCH,

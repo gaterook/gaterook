@@ -787,6 +787,7 @@ class JiraTrackerTest {
     assertThat(options.parts()).filteredOn(p -> p.id().equals(RunOptions.IMAGES))
         .extracting(RunSettings.Part::placeholder).containsExactly((String) null);
     assertThat(options.offers()).isEqualTo(new RunSettings.Offers(true, true, false));
+    assertThat(options.startStatus()).isEqualTo("In Progress");
     assertThat(options.handOffStatus()).isEqualTo("In Review");
     assertThat(options.template()).startsWith("You are working on Jira issue {key}: {summary}.\n{description}\n")
         .endsWith("on the branch {branch}. Run the tests before you finish, then summarize what you changed and why.");
