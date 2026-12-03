@@ -274,8 +274,8 @@ public final class ItemWriter {
     if (value.isArray()) {
       ArrayNode out = JsonNodeFactory.instance.arrayNode();
       for (JsonNode v : value) {
-        // Paths and choices are texts too; steps and options mask their own texts.
-        out.add(v.isString() && (field.equals("paths") || field.equals("choices"))
+        // Paths, choices and their descriptions are texts too; steps and options mask their own texts.
+        out.add(v.isString() && (field.equals("paths") || field.equals("choices") || field.equals("descriptions"))
             ? JsonNodeFactory.instance.stringNode(mask(v.asString())) : masked(field, v));
       }
       return out;

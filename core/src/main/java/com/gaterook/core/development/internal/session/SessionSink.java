@@ -78,11 +78,25 @@ public interface SessionSink {
     }
   }
 
-  /** A question of the agent, with the choices it offers (empty for a free answer). */
-  record Question(String itemId, String text, List<String> choices, boolean multiple) {
+  /**
+   * A question of the agent, with the choices it offers (empty for a free answer).
+   *
+   * @param descriptions what each choice means, in the choices' order and {@code ""} where the agent said nothing;
+   *                     empty when the agent describes no choice
+   */
+  record Question(String itemId, String text, List<String> choices, List<String> descriptions, boolean multiple) {
 
     public Question {
       choices = List.copyOf(choices);
+      descriptions = List.copyOf(descriptions);
+      if (!descriptions.isEmpty() && descriptions.size() != choices.size()) {
+        throw new IllegalArgumentException("A question describes each of its choices or none");
+      }
+    }
+
+    /** A question whose choices come without descriptions. */
+    public Question(String itemId, String text, List<String> choices, boolean multiple) {
+      this(itemId, text, choices, List.of(), multiple);
     }
   }
 

@@ -946,6 +946,8 @@ class RunsApiIT {
 
     JsonNode question = awaitItem(id, "question", i -> "waiting".equals(i.at("/payload/state").asString()));
     assertThat(question.at("/payload/choices").valueStream().map(JsonNode::asString)).containsExactly("Yes", "No");
+    assertThat(question.at("/payload/descriptions").valueStream().map(JsonNode::asString))
+        .containsExactly("Go on", "");
     JsonNode refused = items(id, "permission").getFirst();
     assertThat(refused.at("/payload/state").asString()).isEqualTo("denied");
     assertThat(refused.at("/payload/by").asString()).isEqualTo("mode");

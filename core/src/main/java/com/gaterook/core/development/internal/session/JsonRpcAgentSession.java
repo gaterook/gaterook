@@ -364,7 +364,8 @@ abstract class JsonRpcAgentSession implements AgentSession {
   /** Asks the person a question, with whole tokens of the run masked out; {@code null} as for a permission. */
   protected final String askQuestion(Object key, SessionSink.Question q) {
     SessionSink.Question shown = new SessionSink.Question(q.itemId(), unTainted(q.text()),
-        q.choices().stream().map(this::unTainted).toList(), q.multiple());
+        q.choices().stream().map(this::unTainted).toList(),
+        q.descriptions().stream().map(this::unTainted).toList(), q.multiple());
     return ask(key, () -> sink.question(shown));
   }
 

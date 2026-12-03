@@ -401,6 +401,8 @@ class ClaudeStreamSessionTest {
     assertThat(sink.questions).singleElement().satisfies(q -> {
       assertThat(q.text()).isEqualTo("Proceed with the refund?");
       assertThat(q.choices()).containsExactly("Yes", "No");
+      assertThat(q.descriptions()).as("what Claude says each choice means, in the choices' order")
+          .containsExactly("Go on", "");
       assertThat(q.itemId()).endsWith(":q0");
     });
     assertThat(sink.asks).isEmpty();

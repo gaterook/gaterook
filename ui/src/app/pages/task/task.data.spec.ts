@@ -316,8 +316,8 @@ describe('the conversation', () => {
     expect(choiceOf('(Recommended)')).toEqual({ label: '(Recommended)', recommended: false });
   });
 
-  it('takes a request’s options and a question’s choices as text, and drops malformed ones', () => {
-    const [perm, question] = conversation(
+  it('takes a request’s options, a question’s choices and what they mean as text, and drops malformed ones', () => {
+    const [perm, question, described, uneven] = conversation(
       [
         item(1, 'permission', {
           kind: 'execute',
@@ -330,6 +330,8 @@ describe('the conversation', () => {
           ],
         }),
         item(2, 'question', { text: 'Three or five?', choices: ['3', 5, '5'], state: 'waiting' }),
+        item(3, 'question', { text: 'Now?', choices: ['Yes', 'No'], descriptions: ['Starts today', ''], state: 'waiting' }),
+        item(4, 'question', { text: 'Now?', choices: ['Yes', 'No'], descriptions: ['Only one'], state: 'waiting' }),
       ],
       'edit',
       null,
@@ -340,7 +342,10 @@ describe('the conversation', () => {
       title: 'Asks to run a command outside its worktree',
       options: [{ id: 'allow_once', label: 'Allow once', kind: 'allow_once' }],
     });
-    expect(question).toMatchObject({ kind: 'question', itemId: 'it_2', choices: ['3', '5'] });
+    expect(question).toMatchObject({ kind: 'question', itemId: 'it_2', choices: ['3', '5'], descriptions: [] });
+    expect(described).toMatchObject({ choices: ['Yes', 'No'], descriptions: ['Starts today', ''] });
+    // One for each choice or none.
+    expect(uneven).toMatchObject({ choices: ['Yes', 'No'], descriptions: [] });
   });
 
   it('lists what went with your message by kind and name, and drops malformed ones', () => {
