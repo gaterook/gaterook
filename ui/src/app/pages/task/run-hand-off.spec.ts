@@ -12,6 +12,7 @@ import { DesktopBridge } from '../../core/desktop/desktop-bridge';
 import { AriaDisabledGuard } from '../../kit/aria-disabled';
 import { provideKitIcons } from '../../kit/icons';
 import { ToastService } from '../../kit/toast.service';
+import { ReviewBranches } from './review-branch-action';
 import { GwRunHandOff } from './run-hand-off';
 import { PLAN, run } from './task.fixtures';
 
@@ -24,6 +25,7 @@ import { PLAN, run } from './task.fixtures';
     agent="Claude Code"
     (handedOff)="result = $event"
     (stale)="stale = stale + 1"
+    (publish)="published = $event"
   ></form>`,
 })
 class Host {
@@ -31,8 +33,21 @@ class Host {
   readonly run = signal<Run>(run({ state: 'idle' }));
   readonly plan = signal<HandOffPlan>(PLAN);
   result: HandedOff | null = null;
+  published: ReviewBranches | null = null;
   stale = 0;
 }
+
+/** The hand-off pushed the branch and left the pull request out; nothing changed since. */
+const LEFT_OUT: HandOffPlan = {
+  ...PLAN,
+  files: [],
+  repositories: [{
+    id: 'web', folderDisplay: 'payments-api', branch: PLAN.branch, baseBranch: 'main', defaultTarget: 'release/2.4',
+    repository: PLAN.repository, pullRequestVia: 'cli', pullRequestUrl: null, changed: false, pullRequestPending: true,
+    pushDestinations: ['github.com/acme/payments-api'], targetBranches: { main: 'aaa111' }, targetBranchOrder: ['main'],
+    localMergeChanged: true, localTargetBranches: { develop: 'ccc333' }, localTargetBranchOrder: ['develop'],
+  }],
+};
 
 const GITHUB_RUN = run({
   state: 'idle',
@@ -270,6 +285,73 @@ describe('Hand off', () => {
       pullRequest: false,
       comment: 'Refund webhooks are retried 3 times.',
     });
+  });
+
+  it('after a hand-off that left the pull request out, opens only the pull request and writes nothing more to the ticket', async () => {
+    api.handOff.mockResolvedValue(done({ pullRequestUrl: 'https://github.com/acme/payments-api/pull/215', commented: true }));
+    const { el, squash, submit, toggle, toasts } = await render(LEFT_OUT, run({ state: 'handed-off' }));
+    expect(squash(el.querySelector('#tk-handoff-t')!.textContent)).toBe('Merge or open a pull request');
+    expect(squash(el.querySelector('#tk-handoff-d')!.textContent)).toBe('The hand-off of PAY-311 pushed gaterook/pay-311 and '
+      + 'left the pull request out. Nothing leaves this computer until you confirm, and PAY-311 stays as it is in Jira.');
+    expect(Array.from(el.querySelectorAll('.gw-radio__label')).map((l) => squash(l.textContent))).toEqual([
+      'Open a pull request',
+      'Ask Claude Code to open the pull request',
+      'Ask Claude Code to merge into a local branch',
+    ]);
+    expect(squash(el.querySelector('#tk-ho-how-gaterook-h')!.textContent)).toBe(
+      'GateRook opens it from the branch it pushed. The agent does none of it.',
+    );
+    // The hand-off updated the ticket already: no comment, move or work log, and nothing to push.
+    expect(el.querySelector('#tk-ho-push, #tk-ho-comment, #tk-ho-status, #tk-ho-worklog')).toBeNull();
+    expect(squash(el.querySelector('label[for="tk-commit"]')!.textContent)).toBe('Title');
+    const into = el.querySelector<HTMLSelectElement>('#tk-ho-into-0')!;
+    expect(Array.from(into.options).map((o) => o.value)).toEqual(['main', 'release/2.4']);
+    expect(squash(el.querySelector('#tk-ho-into-0-h')!.textContent)).toBe('From gaterook/pay-311 on acme/payments-api.');
+    into.value = 'release/2.4';
+    into.dispatchEvent(new Event('change'));
+    toggle('#tk-ho-draft', true);
+    expect(squash(el.querySelector('button[type="submit"]')!.textContent)).toBe('Open pull request');
+    await submit();
+    expect(api.handOff).toHaveBeenCalledWith('run_1', {
+      headSha: 'def456',
+      treeSha: 'fed654',
+      commitMessage: 'PAY-311: Retry failed refund webhooks',
+      pullRequest: true,
+      draft: true,
+      pullRequestTargets: { web: 'release/2.4' },
+      worklog: false,
+    });
+    expect(toasts().at(-1)).toMatchObject({
+      tone: 'success',
+      title: 'Pull request opened',
+      body: 'GateRook opened pull request #215 from gaterook/pay-311 into release/2.4.',
+    });
+  });
+
+  it('asks the agent for a pull request GateRook has no way to open, or to merge the pushed branch locally', async () => {
+    const repo = { ...LEFT_OUT.repositories![0], pullRequestVia: null };
+    const { el, squash, submit, settle, host } = await render(
+      { ...LEFT_OUT, pullRequestVia: null, repositories: [repo] }, run({ state: 'handed-off' }));
+    expect(Array.from(el.querySelectorAll('.gw-radio__label')).map((l) => squash(l.textContent))).toEqual([
+      'Ask Claude Code to open the pull request',
+      'Ask Claude Code to merge into a local branch',
+    ]);
+    expect(el.querySelector<HTMLInputElement>('#tk-ho-how-agent-pr')!.checked).toBe(true);
+    expect(squash(el.querySelector('#tk-ho-how-agent-pr-h')!.textContent)).toBe(
+      'Claude Code writes the pull request itself, from the branch GateRook pushed.',
+    );
+    expect(squash(el.querySelector('#tk-review-pr-targets-0-h')!.textContent)).toBe('Claude Code opens the pull request from '
+      + 'gaterook/pay-311 on acme/payments-api. Outside its worktree it asks you first, unless permissions are bypassed.');
+    await submit();
+    expect(host.published).toEqual({ action: 'pr', headSha: 'def456', treeSha: 'fed654', targets: { web: { branch: 'main', sha: 'aaa111' } } });
+    const merge = el.querySelector<HTMLInputElement>('#tk-ho-how-agent-merge')!;
+    merge.checked = true;
+    merge.dispatchEvent(new Event('change'));
+    await settle();
+    expect(squash(el.querySelector('#tk-ho-how-agent-merge-h')!.textContent)).toBe('Nothing is pushed.');
+    await submit();
+    expect(host.published).toEqual({ action: 'merge', headSha: 'cab321', treeSha: 'fed654', targets: { web: { branch: 'develop', sha: 'ccc333' } } });
+    expect(api.handOff).not.toHaveBeenCalled();
   });
 
   it('sends a GitHub pull request’s description as edited, says what was masked and what wasn’t done', async () => {
