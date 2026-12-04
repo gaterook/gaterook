@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, ChangeDetectorRef, Component, inject, input, linkedSignal, signal, viewChild } from '@angular/core';
+import { ChangeDetectionStrategy, ChangeDetectorRef, Component, effect, inject, input, linkedSignal, signal, viewChild } from '@angular/core';
 import { GwDialog, GwDialogClose } from '../../kit/dialog';
 import { GwIcon } from '../../kit/icons';
 
@@ -36,7 +36,7 @@ import { GwIcon } from '../../kit/icons';
         <div class="image-stage" [class.actual-size]="actualSize()" [attr.tabindex]="actualSize() ? 0 : null"
           role="region" aria-label="Image preview">
           <div #canvas data-image-stage class="image-canvas">
-            <img class="full-image" [src]="src()" [alt]="name()" (error)="failed()" />
+            <img class="full-image" [src]="src()" [alt]="name()" [style.zoom]="actualSize() ? pixelScale() : null" (error)="failed()" />
           </div>
         </div>
       </dialog>
@@ -79,12 +79,29 @@ export class GwAttachmentImage {
   readonly src = input.required<string>();
   readonly name = input.required<string>();
   protected readonly actualSize = signal(false);
+  protected readonly pixelScale = signal(1);
   protected readonly state = linkedSignal({
     source: () => [this.src(), this.name()],
     computation: (): 'thumbnail' | 'open' | 'failed' => 'thumbnail',
   });
   private readonly dialog = viewChild(GwDialog);
   private readonly cdr = inject(ChangeDetectorRef);
+
+  constructor() {
+    effect(onCleanup => {
+      if (this.state() !== 'open' || !this.actualSize()) return;
+      let resolution: MediaQueryList;
+      const updateScale = () => {
+        // At 100%, one image pixel occupies one screen pixel, including when the window changes displays.
+        const ratio = window.devicePixelRatio;
+        this.pixelScale.set(1 / ratio);
+        resolution = window.matchMedia(`(resolution: ${ratio}dppx)`);
+        resolution.addEventListener('change', updateScale, { once: true });
+      };
+      updateScale();
+      onCleanup(() => resolution.removeEventListener('change', updateScale));
+    });
+  }
 
   protected open(opener: HTMLButtonElement): void {
     this.actualSize.set(false);
