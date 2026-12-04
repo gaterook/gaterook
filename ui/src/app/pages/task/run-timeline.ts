@@ -11,6 +11,7 @@ import {
 import { NgTemplateOutlet } from '@angular/common';
 import { ApprovalItem } from '../../core/api/approvals.api';
 import { DevelopmentApi, Run } from '../../core/api/development.api';
+import { DesktopBridge } from '../../core/desktop/desktop-bridge';
 import { TimeService } from '../../core/time/time.service';
 import { GwCodeBlock } from '../../code/code-block';
 import { GwCopy } from '../../kit/copy';
@@ -166,6 +167,10 @@ export class GwRunTimeline {
   /** The text of a waiting message taken back to edit in the message box. */
   readonly edit = output<string>();
   readonly refresh = output<void>();
+  /** View in browser: the run's browser, at the tab of a page the agent opened ('' for the current one). */
+  readonly viewBrowser = output<string>();
+  /** The desktop app can show the run's browser; a browser tab can't. */
+  protected readonly browserView = inject(DesktopBridge).runBrowserAvailable;
   protected readonly queueAction = signal<string | null>(null);
   /** A turn that takes messages reads one sent now at its next step; any other turn is interrupted for it. */
   protected readonly sendNowTitle = computed(() => {

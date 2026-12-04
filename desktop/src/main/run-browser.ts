@@ -1,0 +1,897 @@
+// The browsers of task runs in Electron main (docs/coding-agents.md §6.8). The core runs the run server
+// `gaterook_browser`, decides what a call may do and sends main one command per call over a stream of its own
+// (`GET /internal/development/browser/commands`); main answers each (`POST /internal/development/browser/answers`).
+//
+// - A run's browser is a session of its own in memory (`gw-run-<run id>`): it starts empty, holds nothing of the
+//   person's browser or of another run, and is cleared when the run's browser closes.
+// - A tab is a WebContentsView in a hidden window, so it keeps painting. The task page asks for a run's current tab
+//   in its pane (`showRunBrowser`); main then places the view over the pane, scaled to fit, and takes it back when
+//   the pane closes, when another screen comes, or when the window shows a decision.
+// - Every request of a run's pages passes the rules of run-browser-policy.ts. Permissions, downloads, client
+//   certificates and external programs are refused. A page's new window becomes a tab of the run in the window's own
+//   contents, so that it keeps its opener (a sign-in popup reports back to its page).
+// - The agent uses a tab through its debugger only. While the agent has control, the person's mouse and keys don't
+//   reach the page; after Take over, every command of that run answers `person_in_control`, and the person's tabs may
+//   go to any site. The agent uses no page on a site it may not open: it asks for the site first.
+import {
+  app, BrowserWindow, nativeImage, session, WebContentsView,
+  type BrowserWindowConstructorOptions, type Session, type WebContents, type WebPreferences, type WindowOpenHandlerResponse,
+} from 'electron';
+import { request as httpRequest, type ClientRequest } from 'node:http';
+import { randomBytes } from 'node:crypto';
+import { signRequest } from '@gaterook/broker';
+import type { PaneRect, RunBrowserState } from '../shared/contract.ts';
+import { callCore } from './core-client.ts';
+import { developmentRunId } from './development-runs.ts';
+import type { CoreEndpoint } from './proxy.ts';
+import { CdpTab, ToolError, type Picture } from './run-browser-cdp.ts';
+import { judge, localAddress, localName, NO_SITES, needsAddress, policyOf, siteOf, type BrowserPolicy } from './run-browser-policy.ts';
+import { SseParser } from './sse.ts';
+
+export interface RunBrowserOptions {
+  readonly log: (line: string) => void;
+  /** The app window, where the pane is. */
+  readonly window: () => BrowserWindow | null;
+  /** The window shows an approval, an import review or a sign-in consent: no page sits over it then. */
+  readonly decisionScreen: () => boolean;
+  /** A run's browser changed: the task page shows it. */
+  readonly push: (state: RunBrowserState) => void;
+  /** Asks the person about a page's alert, confirm or prompt while they use the page; true for OK. */
+  readonly askDialog: (type: string, message: string) => Promise<boolean>;
+}
+
+const COMMANDS = '/internal/development/browser/commands';
+const ANSWERS = '/internal/development/browser/answers';
+const MAX_RUN_TABS = 8;
+const MAX_TABS = 16;
+/** A tab's preferences; a page's new window gets them too (its session is its opener's). */
+const TAB_PREFERENCES: WebPreferences = { sandbox: true, contextIsolation: true, nodeIntegration: false,
+  nodeIntegrationInSubFrames: false, nodeIntegrationInWorker: false, webSecurity: true, allowRunningInsecureContent: false,
+  webviewTag: false, spellcheck: false, navigateOnDragDrop: false, enableWebSQL: false, backgroundThrottling: false,
+  devTools: false, safeDialogs: true, focusOnNavigation: false };
+/** A run's tabs close after this long without a call or a look by the person; its sign-ins stay. */
+const IDLE_MS = 30 * 60_000;
+const NAVIGATION_MS = 20_000;
+const ADDRESS_MS = 60_000;
+
+interface Tab {
+  readonly id: string;
+  readonly contentsId: number;
+  readonly view: WebContentsView;
+  /** Its contents are `cdp.contents`: the view lets go of them once a page closes itself. */
+  readonly cdp: CdpTab;
+  crashed: boolean;
+  /** The tab whose page opened this one: it comes back when this one closes. */
+  opener: string | null;
+  /** What the page tried and the rules refused, for the agent's next act: a window on a site it may not open. */
+  readonly notes: string[];
+}
+
+interface Run {
+  readonly id: string;
+  readonly session: Session;
+  policy: BrowserPolicy;
+  readonly tabs: Map<string, Tab>;
+  current: string | null;
+  owner: 'agent' | 'person';
+  lastUse: number;
+  nextTab: number;
+  /** What host names resolved to: whether any address is this computer or a private network. */
+  readonly addresses: Map<string, { local: string | undefined; until: number }>;
+}
+
+type Answer = { text?: string; image?: string; mime?: string; page?: { tabId: string; url: string; title: string } } & Record<string, unknown>;
+
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+/** The agent's picture: a JPEG, its longer edge 1280 pixels at most, 1 MiB at most. */
+function picture(bytes: Buffer): Picture {
+  let image = nativeImage.createFromBuffer(bytes);
+  const { width, height } = image.getSize();
+  const fit = Math.min(1, 1280 / Math.max(width, height, 1));
+  if (fit < 1) {
+    image = image.resize({ width: Math.max(1, Math.round(width * fit)), height: Math.max(1, Math.round(height * fit)), quality: 'good' });
+  }
+  let quality = 80;
+  let jpeg = image.toJPEG(quality);
+  while (jpeg.length > 1024 * 1024 && quality > 20) {
+    quality -= 20;
+    jpeg = image.toJPEG(quality);
+  }
+  const size = image.getSize();
+  return { data: jpeg.toString('base64'), width: size.width, height: size.height };
+}
+
+function rectOf(raw: unknown): PaneRect | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const r = raw as Record<string, unknown>;
+  const n = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) && v >= 0 && v < 20_000 ? v : null);
+  const x = n(r['x']);
+  const y = n(r['y']);
+  const width = n(r['width']);
+  const height = n(r['height']);
+  return x === null || y === null || width === null || height === null || width < 40 || height < 40 ? null : { x, y, width, height };
+}
+
+export class RunBrowserHost {
+  private readonly options: RunBrowserOptions;
+  private readonly runs = new Map<string, Run>();
+  /** Tab by its contents' id: the app-wide handlers decide by it. */
+  private readonly byContents = new Map<number, { run: string; tab: string }>();
+  private readonly queues = new Map<string, Promise<void>>();
+  private readonly prepared = new WeakSet<Session>();
+  private host: BrowserWindow | null = null;
+  /** The pane: the run it shows, its rectangle in the app window, and the tab placed there. */
+  private pane: { run: string; rect: PaneRect; tab: Tab | null } | null = null;
+  private paneWatch: NodeJS.Timeout | null = null;
+  private readonly dirty = new Set<string>();
+  private pushTimer: NodeJS.Timeout | null = null;
+  private core: CoreEndpoint | null = null;
+  private request: ClientRequest | null = null;
+  private retryTimer: NodeJS.Timeout | null = null;
+  private generation = 0;
+  private failures = 0;
+  private readonly idle: NodeJS.Timeout;
+
+  constructor(options: RunBrowserOptions) {
+    this.options = options;
+    this.idle = setInterval(() => this.closeIdle(), 60_000);
+    this.idle.unref();
+    app.on('select-client-certificate', (event, contents, _url, _list, callback) => {
+      if (!this.owns(contents)) return;
+      event.preventDefault();
+      callback();
+    });
+    app.on('certificate-error', (event, contents, url, _error, _certificate, callback) => {
+      // A self-signed certificate passes only on an allowed site of this computer: a dev server's own.
+      const run = this.runOf(contents);
+      const site = siteOf(url);
+      if (!run || !site || !localName(new URL(url).hostname) || !(run.policy.any || run.policy.sites.includes(site))) return;
+      event.preventDefault();
+      callback(true);
+    });
+  }
+
+  // ── The core's stream ───────────────────────────────────────────────────────────────────────────────────────
+
+  /** Follows the command stream of this core launch. The same launch again changes nothing. */
+  start(core: CoreEndpoint): void {
+    if (this.core && this.core.instanceNonce === core.instanceNonce && this.core.port === core.port) return;
+    this.disconnect();
+    this.core = core;
+    this.failures = 0;
+    this.connect(++this.generation);
+  }
+
+  /** The core went away. The runs' pages stay; the next commands bring their sites again. */
+  disconnect(): void {
+    this.generation++;
+    this.core = null;
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = null;
+    this.request?.destroy();
+    this.request = null;
+  }
+
+  /** GateRook quits or resets: every run's browser closes. */
+  stop(): void {
+    this.disconnect();
+    this.closeAll();
+    clearInterval(this.idle);
+    if (this.host && !this.host.isDestroyed()) this.host.destroy();
+    this.host = null;
+  }
+
+  private connect(generation: number): void {
+    const core = this.core;
+    if (!core || generation !== this.generation) return;
+    let ended = false;
+    const end = (why: string): void => {
+      if (ended || generation !== this.generation) return;
+      ended = true;
+      if (this.failures === 0) this.options.log(`run browser: ${why}`);
+      this.request?.destroy();
+      this.request = null;
+      this.failures++;
+      const next = ++this.generation;
+      this.retryTimer = setTimeout(() => {
+        this.retryTimer = null;
+        this.connect(next);
+      }, Math.min(30_000, 1000 * 2 ** Math.min(this.failures - 1, 5)));
+      this.retryTimer.unref();
+    };
+    const req = httpRequest({ host: '127.0.0.1', port: core.port, path: COMMANDS, method: 'GET', agent: false, timeout: 45_000,
+      headers: {
+        host: `127.0.0.1:${core.port}`,
+        accept: 'text/event-stream',
+        'x-gateway-auth': signRequest(core.launchSecret, 'GET', COMMANDS, Date.now(), randomBytes(16).toString('base64url')),
+      } }, (res) => {
+      if (generation !== this.generation) {
+        res.destroy();
+        return;
+      }
+      if (res.statusCode !== 200 || res.headers['x-gateway-instance'] !== core.instanceNonce) {
+        res.destroy();
+        end(`HTTP ${res.statusCode ?? 0}${res.headers['x-gateway-instance'] === core.instanceNonce ? '' : ', not our core'}`);
+        return;
+      }
+      this.failures = 0;
+      const parser = new SseParser((m) => {
+        if (generation === this.generation) this.command(m.data);
+      });
+      res.setEncoding('utf8');
+      res.socket.setTimeout(45_000, () => res.destroy(new Error('no heartbeat')));
+      res.on('data', (chunk: string) => parser.push(chunk));
+      res.on('close', () => end('the command stream ended'));
+      res.on('error', () => undefined);
+    });
+    req.on('timeout', () => req.destroy(new Error('no answer')));
+    req.on('error', (e) => end(e.message));
+    req.end();
+    this.request = req;
+  }
+
+  /** One command: those of a run one after another, each answered when it has an id. */
+  private command(raw: string): void {
+    let c: Record<string, unknown>;
+    try {
+      c = JSON.parse(raw) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+    if (typeof c !== 'object' || c === null) return;
+    const id = typeof c['id'] === 'string' && c['id'].length <= 64 ? c['id'] : null;
+    const key = typeof c['runId'] === 'string' ? c['runId'] : '*';
+    const work = async (): Promise<void> => {
+      let answer: Record<string, unknown>;
+      try {
+        answer = { ok: true, ...(await this.handle(c)) };
+      } catch (e) {
+        if (!(e instanceof ToolError)) this.options.log(`run browser: ${String(c['op'])} failed: ${(e as Error).message}`);
+        answer = e instanceof ToolError ? { ok: false, code: e.code, message: e.message }
+          : { ok: false, code: 'unavailable', message: 'The browser couldn\'t do that.' };
+      }
+      const core = this.core;
+      if (id && core) {
+        await callCore(core, 'POST', ANSWERS, { id, ...answer }, 15_000)
+          .catch((e: Error) => this.options.log(`run browser: an answer didn't reach the core: ${e.message}`));
+      }
+    };
+    const next = (this.queues.get(key) ?? Promise.resolve()).then(work, work);
+    this.queues.set(key, next);
+    void next.finally(() => {
+      if (this.queues.get(key) === next) this.queues.delete(key);
+    });
+  }
+
+  private async handle(c: Record<string, unknown>): Promise<Answer> {
+    const op = c['op'];
+    if (op === 'close-all') {
+      this.closeAll();
+      return {};
+    }
+    const runId = developmentRunId(c['runId']);
+    if (!runId) throw new ToolError('unavailable', 'Unknown run.');
+    if (op === 'close') {
+      this.closeRun(runId);
+      return {};
+    }
+    const known = this.runs.get(runId);
+    if (op === 'policy' || op === 'control') {
+      if (known && op === 'policy') this.apply(known, c['policy']);
+      if (known && op === 'control') this.giveBack(known);
+      return {};
+    }
+    const run = known ?? this.newRun(runId);
+    this.apply(run, c['policy']);
+    run.lastUse = Date.now();
+    if (run.owner === 'person') {
+      throw new ToolError('person_in_control', 'The person is using this browser now. Wait until they give it back, or '
+        + 'ask with browser_request_takeover.');
+    }
+    const a = (typeof c['args'] === 'object' && c['args'] !== null ? c['args'] : {}) as Record<string, unknown>;
+    if (op === 'tabs') return this.tabs(run, a);
+    if (op === 'navigate') return this.navigate(run, a);
+    // describe tells the person what an act in Ask me would do: the same tab and the same check as the act.
+    const tab = this.tab(run, a['tabId']);
+    const shown = tab.cdp.url();
+    if (siteOf(shown) !== null && !judge(run.policy, shown, true).allow) {
+      throw new ToolError('not_granted', `The tab shows ${new URL(shown).host}, which this run may not use. Ask for it `
+        + 'with browser_request_access, or open an allowed page with browser_navigate.');
+    }
+    if (c['localOnly'] === true && !this.local(tab)) {
+      throw new ToolError('not_local', 'The page is on another computer.');
+    }
+    const cdp = tab.cdp;
+    switch (op) {
+      case 'describe': return cdp.describe(a['refs']);
+      case 'snapshot': return { text: await cdp.snapshot(a) };
+      case 'find': return { text: await cdp.find(a) };
+      case 'get_text': return { text: await cdp.getText(a) };
+      case 'take_screenshot': {
+        const shot = await cdp.screenshot(a);
+        return { text: shot.text, image: shot.picture.data, mime: 'image/jpeg' };
+      }
+      case 'click': return this.act(run, tab, a, () => cdp.click(a));
+      case 'hover': return this.act(run, tab, a, () => cdp.hover(a));
+      case 'type': return this.act(run, tab, a, () => cdp.type(a));
+      case 'fill_form': return this.act(run, tab, a, () => cdp.fillForm(a));
+      case 'press_key': return this.act(run, tab, a, () => cdp.pressKey(a));
+      case 'drag': return this.act(run, tab, a, () => cdp.drag(a));
+      case 'scroll': return { text: await cdp.scroll(a) };
+      case 'wait_for': return { text: await cdp.waitFor(a) };
+      case 'handle_dialog': return this.act(run, tab, a, () => cdp.handleDialog(a));
+      case 'file_upload': return this.act(run, tab, a, () => cdp.fileUpload(a));
+      case 'evaluate': return { text: await cdp.run(a) };
+      case 'console_messages': return { text: cdp.consoleMessages(a) };
+      case 'network_requests': return { text: await cdp.networkRequests(a) };
+      case 'resize': {
+        const text = await cdp.resize(a);
+        this.placePane();
+        return { text };
+      }
+      default:
+        throw new ToolError('unavailable', 'This version of GateRook\'s browser doesn\'t know that tool.');
+    }
+  }
+
+  /**
+   * The sites of a command: a tab on a site the run no longer may open closes. A page the person went to on a site the
+   * run never had stays: the agent can't use it anyway.
+   */
+  private apply(run: Run, raw: unknown): void {
+    const policy = policyOf(raw, run.policy);
+    if (!policy) return;
+    const before = run.policy;
+    run.policy = policy;
+    for (const tab of [...run.tabs.values()]) {
+      const url = tab.cdp.url();
+      if (siteOf(url) !== null && judge(before, url, true).allow && !judge(policy, url, true).allow) this.closeTab(run, tab.id);
+    }
+  }
+
+  private local(tab: Tab): boolean {
+    try {
+      return localName(new URL(tab.cdp.url()).hostname);
+    } catch {
+      return false;
+    }
+  }
+
+  // ── Runs and tabs ───────────────────────────────────────────────────────────────────────────────────────────
+
+  private newRun(id: string): Run {
+    const s = session.fromPartition(`gw-run-${id}`);
+    const run: Run = { id, session: s, policy: NO_SITES, tabs: new Map(), current: null, owner: 'agent', lastUse: Date.now(),
+      nextTab: 1, addresses: new Map() };
+    if (!this.prepared.has(s)) {
+      this.prepared.add(s);
+      s.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+      s.setPermissionCheckHandler(() => false);
+      s.setDevicePermissionHandler(() => false);
+      s.setDisplayMediaRequestHandler((_request, callback) => callback({}));
+      s.setSpellCheckerEnabled(false);
+      s.on('will-download', (event) => event.preventDefault());
+      // Chromium's own user agent: the pages needn't know the app.
+      s.setUserAgent(s.getUserAgent().replace(/\s(?:Electron|GateRook[^/]*)\/\S+/g, ''));
+    }
+    // Set again for each new run of the same id: the handlers read this run.
+    s.webRequest.onBeforeRequest((details, callback) => {
+      const current = this.runs.get(id);
+      const tab = details.resourceType === 'mainFrame';
+      const finish = (address?: string): void => {
+        const verdict = judge(current?.policy ?? NO_SITES, details.url, tab, address, current?.owner === 'person');
+        if (!verdict.allow && tab && current) {
+          const t = this.tabOf(current, details.webContentsId);
+          if (t) t.cdp.refusedHost = verdict.host;
+        }
+        callback({ cancel: !verdict.allow });
+      };
+      if (!current || !needsAddress(current.policy, details.url, tab)) {
+        finish();
+        return;
+      }
+      void this.address(current, new URL(details.url).hostname).then(finish, () => finish());
+    });
+    // Electron reports the server's address only for redirects; a tab's responses report theirs over CDP (newTab).
+    s.webRequest.onBeforeRedirect((details) => void this.rebound(id, details.url, details.ip, details.webContentsId));
+    this.runs.set(id, run);
+    return run;
+  }
+
+  /** Whether a host name resolves to this computer or a private network: that address, or undefined. */
+  private async address(run: Run, host: string): Promise<string | undefined> {
+    const known = run.addresses.get(host);
+    if (known && known.until > Date.now()) return known.local;
+    const { endpoints } = await run.session.resolveHost(host);
+    const local = endpoints.map((e) => e.address).find((a) => localAddress(a));
+    run.addresses.set(host, { local, until: Date.now() + ADDRESS_MS });
+    if (run.addresses.size > 500) run.addresses.delete(run.addresses.keys().next().value as string);
+    return local;
+  }
+
+  /**
+   * A public name answered from this computer or a private network (DNS rebinding): the tab closes. Not behind a
+   * proxy, whose own address is what the response reports.
+   */
+  private async rebound(id: string, url: string, ip: string | undefined, contentsId: number | undefined): Promise<void> {
+    const run = this.runs.get(id);
+    const site = siteOf(url);
+    if (!run || !ip || !site || run.policy.any || run.policy.sites.includes(site) || !localAddress(ip)) return;
+    if (localName(new URL(url).hostname) || (await run.session.resolveProxy(url)) !== 'DIRECT') return;
+    const tab = this.tabOf(run, contentsId);
+    if (!tab) return;
+    this.options.log(`run browser: ${new URL(url).hostname} answered from a local address; the tab closed`);
+    this.closeTab(run, tab.id);
+  }
+
+  private tabOf(run: Run, contentsId: number | undefined): Tab | undefined {
+    const at = contentsId === undefined ? undefined : this.byContents.get(contentsId);
+    return at && at.run === run.id ? run.tabs.get(at.tab) : undefined;
+  }
+
+  private runOf(contents: WebContents | null | undefined): Run | undefined {
+    const at = contents ? this.byContents.get(contents.id) : undefined;
+    return at ? this.runs.get(at.run) : undefined;
+  }
+
+  /** Whether a web contents is a tab of a run's browser. */
+  owns(contents: WebContents | null | undefined): boolean {
+    return !!contents && this.byContents.has(contents.id);
+  }
+
+  private hostWindow(): BrowserWindow {
+    if (this.host && !this.host.isDestroyed()) return this.host;
+    this.host = new BrowserWindow({ show: false, width: 1280, height: 800, title: 'GateRook browser', skipTaskbar: true,
+      focusable: false, paintWhenInitiallyHidden: true,
+      webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, devTools: false } });
+    return this.host;
+  }
+
+  private tabCount(): number {
+    let n = 0;
+    for (const run of this.runs.values()) n += run.tabs.size;
+    return n;
+  }
+
+  /** Why the run can't have another tab, or null. */
+  private full(run: Run): string | null {
+    if (run.tabs.size >= MAX_RUN_TABS) return `This run has ${MAX_RUN_TABS} tabs, the most it may have. Close one with browser_tabs.`;
+    if (this.tabCount() >= MAX_TABS) return `GateRook has ${MAX_TABS} tabs open across its runs. Close one with browser_tabs.`;
+    return null;
+  }
+
+  private async newTab(run: Run, select = true): Promise<Tab> {
+    const full = this.full(run);
+    if (full) throw new ToolError('too_many_tabs', full);
+    const tab = this.makeTab(run);
+    try {
+      await tab.cdp.contents.loadURL('about:blank');
+      await tab.cdp.attach();
+    } catch (e) {
+      this.closeTab(run, tab.id);
+      throw new ToolError('unavailable', `The tab couldn't be made: ${(e as Error).message}`);
+    }
+    if (select || run.current === null) this.select(run, tab.id);
+    this.changed(run.id);
+    return tab;
+  }
+
+  private select(run: Run, id: string): void {
+    run.current = id;
+    if (this.pane?.run === run.id) this.placePane();
+  }
+
+  /**
+   * A page opens a window. On an address its tab may go to, the window becomes a tab of the run in the contents
+   * Chromium made for it, so it keeps its opener; the person's own window comes to the front. Otherwise the agent hears
+   * of it after its act.
+   */
+  private openWindow(run: Run, opener: Tab, url: string, disposition: string): WindowOpenHandlerResponse {
+    const person = run.owner === 'person';
+    const verdict = judge(run.policy, url, true, undefined, person);
+    const full = this.full(run);
+    if (!verdict.allow || full !== null || this.runs.get(run.id) !== run) {
+      opener.notes.push(!verdict.allow ? `The page tried to open a window on ${verdict.host || url.slice(0, 200)}, which `
+        + 'this run may not open. Ask for it with browser_request_access.' : `The page's new window didn't open: ${full ?? 'the browser closed.'}`);
+      return { action: 'deny' };
+    }
+    return { action: 'allow', overrideBrowserWindowOptions: { webPreferences: TAB_PREFERENCES },
+      createWindow: (options) => this.adopt(run, opener, options, url, person && disposition !== 'background-tab') };
+  }
+
+  private adopt(run: Run, opener: Tab, options: BrowserWindowConstructorOptions, url: string, select: boolean): WebContents {
+    // shortcut: without the contents Chromium made (a window without its opener), the page loads in contents of our own.
+    const guest = (options as { webContents?: WebContents }).webContents;
+    const tab = this.makeTab(run, guest);
+    tab.opener = opener.id;
+    const contents = tab.cdp.contents;
+    void (async () => {
+      if (!guest) await contents.loadURL('about:blank');
+      await tab.cdp.attach();
+    })().then(() => {
+      if (!guest) void contents.loadURL(url).catch(() => undefined);
+    }, () => this.closeTab(run, tab.id));
+    if (select) this.select(run, tab.id);
+    this.changed(run.id);
+    return contents;
+  }
+
+  /** A tab in new contents of the run's session, or in `guest`: the contents Chromium made for a page's new window. */
+  private makeTab(run: Run, guest?: WebContents): Tab {
+    const view = guest ? new WebContentsView({ webContents: guest })
+      : new WebContentsView({ webPreferences: { ...TAB_PREFERENCES, session: run.session } });
+    const contents = view.webContents;
+    const id = `t${run.nextTab++}`;
+    const cdp = new CdpTab(contents, { picture, changed: () => this.dialogChanged(run.id, id),
+      responded: (url, ip) => void this.rebound(run.id, url, ip, contents.id) });
+    const tab: Tab = { id, contentsId: contents.id, view, cdp, crashed: false, opener: null, notes: [] };
+    run.tabs.set(id, tab);
+    this.byContents.set(contents.id, { run: run.id, tab: id });
+    contents.setAudioMuted(true);
+    contents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
+    contents.setWindowOpenHandler(({ url, disposition }) => this.openWindow(run, tab, url, disposition));
+    // A popup that closes itself (a sign-in that finished) leaves the run.
+    contents.once('destroyed', () => this.closeTab(run, id));
+    // A page's dialog waits for the debugger (the agent) or the person; Electron's own message box never shows.
+    const emitter = contents as unknown as NodeJS.EventEmitter;
+    emitter.removeAllListeners('-run-dialog');
+    emitter.on('-run-dialog', () => undefined);
+    contents.on('will-prevent-unload', (event) => event.preventDefault());
+    const agentHas = (): boolean => run.owner === 'agent' && cdp.injecting === 0;
+    contents.on('before-mouse-event', (event) => {
+      if (agentHas()) event.preventDefault();
+    });
+    contents.on('before-input-event', (event) => {
+      if (agentHas()) event.preventDefault();
+    });
+    contents.on('render-process-gone', () => {
+      tab.crashed = true;
+      this.changed(run.id);
+    });
+    for (const name of ['did-navigate', 'did-navigate-in-page', 'page-title-updated', 'did-start-loading', 'did-stop-loading'] as const) {
+      contents.on(name as 'did-stop-loading', () => this.changed(run.id));
+    }
+    this.hostWindow().contentView.addChildView(view);
+    view.setBounds({ x: 0, y: 0, width: cdp.viewport.width, height: cdp.viewport.height });
+    return tab;
+  }
+
+  private tab(run: Run, tabId: unknown): Tab {
+    const id = typeof tabId === 'string' ? tabId : run.current;
+    const tab = id ? run.tabs.get(id) : undefined;
+    if (!tab) {
+      throw new ToolError('no_tab', typeof tabId === 'string' ? `There is no tab ${tabId}. List them with browser_tabs.`
+        : 'No page is open. Open one with browser_navigate.');
+    }
+    if (tab.crashed) throw new ToolError('tab_crashed', 'The page crashed. Load it again with browser_navigate.');
+    return tab;
+  }
+
+  private closeTab(run: Run, id: string): void {
+    const tab = run.tabs.get(id);
+    if (!tab) return;
+    run.tabs.delete(id);
+    this.byContents.delete(tab.contentsId);
+    if (this.pane?.tab === tab) this.pane.tab = null;
+    for (const w of [this.host, this.options.window()]) {
+      if (w && !w.isDestroyed()) w.contentView.removeChildView(tab.view);
+    }
+    if (!tab.cdp.contents.isDestroyed()) tab.cdp.contents.close();
+    if (run.current === id) {
+      run.current = tab.opener !== null && run.tabs.has(tab.opener) ? tab.opener : [...run.tabs.keys()].at(-1) ?? null;
+      if (this.pane?.run === run.id) this.placePane();
+    }
+    this.changed(run.id);
+  }
+
+  /** Closes the run's browser: its tabs, its sign-ins and its sites. */
+  closeRun(id: string): void {
+    const run = this.runs.get(id);
+    if (!run) return;
+    for (const tabId of [...run.tabs.keys()]) this.closeTab(run, tabId);
+    this.runs.delete(id);
+    if (this.pane?.run === id) this.hidePane();
+    void Promise.all([run.session.clearStorageData(), run.session.clearCache(), run.session.clearAuthCache(),
+      run.session.clearHostResolverCache()]).catch((e: Error) => this.options.log(`run browser: clearing ${id}: ${e.message}`));
+    this.changed(id);
+  }
+
+  closeAll(): void {
+    for (const id of [...this.runs.keys()]) this.closeRun(id);
+  }
+
+  private closeIdle(): void {
+    const now = Date.now();
+    for (const run of this.runs.values()) {
+      if (run.tabs.size > 0 && this.pane?.run !== run.id && now - run.lastUse > IDLE_MS) {
+        for (const tabId of [...run.tabs.keys()]) this.closeTab(run, tabId);
+      }
+    }
+  }
+
+  // ── Tools that are about tabs ──────────────────────────────────────────────────────────────────────────────
+
+  private list(run: Run): string {
+    if (run.tabs.size === 0) return 'No tabs are open.';
+    return [...run.tabs.values()].map((t) => `- ${t.id}${t.id === run.current ? ' (current)' : ''}: ${t.cdp.title() || 'Untitled'} `
+      + `${t.cdp.url()}${t.crashed ? ' (crashed)' : ''}`).join('\n');
+  }
+
+  private page(tab: Tab): { tabId: string; url: string; title: string } {
+    return { tabId: tab.id, url: tab.cdp.url(), title: tab.cdp.title() };
+  }
+
+  private async tabs(run: Run, a: Record<string, unknown>): Promise<Answer> {
+    switch (a['action']) {
+      case 'new': {
+        const tab = await this.newTab(run);
+        if (typeof a['url'] === 'string' && a['url']) await this.load(tab, a['url']);
+        return { text: this.list(run), page: this.page(tab) };
+      }
+      case 'select': {
+        const tab = this.tab(run, a['tabId']);
+        run.current = tab.id;
+        if (this.pane?.run === run.id) this.placePane();
+        this.changed(run.id);
+        return { text: this.list(run) };
+      }
+      case 'close':
+        this.closeTab(run, this.tab(run, a['tabId']).id);
+        return { text: this.list(run) };
+      default:
+        return { text: this.list(run) };
+    }
+  }
+
+  private async navigate(run: Run, a: Record<string, unknown>): Promise<Answer> {
+    let tab = typeof a['tabId'] === 'string' || run.current ? run.tabs.get(typeof a['tabId'] === 'string' ? a['tabId'] : run.current ?? '') : undefined;
+    if (!tab && typeof a['tabId'] === 'string') this.tab(run, a['tabId']);
+    tab ??= await this.newTab(run);
+    tab.crashed = false;
+    let slow = false;
+    if (typeof a['url'] === 'string' && a['url']) {
+      slow = await this.load(tab, a['url']);
+    } else {
+      const contents = tab.cdp.contents;
+      const history = contents.navigationHistory;
+      tab.cdp.refusedHost = null;
+      if (a['action'] === 'back' && history.canGoBack()) history.goBack();
+      else if (a['action'] === 'forward' && history.canGoForward()) history.goForward();
+      else if (a['action'] === 'reload') contents.reload();
+      else throw new ToolError('not_found', `There is no page to go ${String(a['action'])} to.`);
+      slow = !(await this.settled(tab, NAVIGATION_MS));
+    }
+    const cdp = tab.cdp;
+    return { text: `${cdp.url()}\nTitle: ${cdp.title()}${cdp.status ? `\nHTTP ${cdp.status}` : ''}${slow
+      ? '\nThe page is still loading after 20 seconds.' : ''}`, page: this.page(tab) };
+  }
+
+  /** Opens `url` in the tab; true when it still loads after the time a navigation gets. */
+  private async load(tab: Tab, url: string): Promise<boolean> {
+    const cdp = tab.cdp;
+    cdp.refusedHost = null;
+    cdp.status = null;
+    const outcome = await Promise.race([tab.cdp.contents.loadURL(url).then(() => null, (e: Error & { code?: string }) => e),
+      sleep(NAVIGATION_MS).then(() => 'slow' as const)]);
+    if (outcome === 'slow') return true;
+    if (outcome instanceof Error) {
+      if (cdp.refusedHost !== null) {
+        throw new ToolError('not_granted', `The page went to ${cdp.refusedHost}, which this run may not open. Ask for it `
+          + 'with browser_request_access.');
+      }
+      if (outcome.code !== 'ERR_ABORTED') {
+        throw new ToolError('load_failed', `The page didn't load: ${outcome.code ?? outcome.message.slice(0, 200)}.`);
+      }
+    }
+    return false;
+  }
+
+  /** Waits until the tab stops loading; false when it still loads after `ms`. */
+  private async settled(tab: Tab, ms: number): Promise<boolean> {
+    const contents = tab.cdp.contents;
+    await sleep(100);
+    if (contents.isDestroyed() || !contents.isLoading()) return true;
+    return Promise.race([new Promise<boolean>((resolve) => contents.once('did-stop-loading', () => resolve(true))),
+      sleep(ms).then(() => false)]);
+  }
+
+  /** An act, and in a few lines what changed: where the page went, a new tab, a dialog, new console errors. */
+  private async act(run: Run, tab: Tab, a: Record<string, unknown>, act: () => Promise<string>): Promise<Answer> {
+    const url = tab.cdp.url();
+    const tabs = new Set(run.tabs.keys());
+    const errors = tab.cdp.errors;
+    tab.cdp.refusedHost = null;
+    tab.notes.length = 0;
+    const lines = [await act()];
+    await sleep(300);
+    if (!tab.cdp.dialog) await this.settled(tab, 5000);
+    if (tab.cdp.refusedHost !== null) {
+      lines.push(`The page tried to go to ${tab.cdp.refusedHost}, which this run may not open. Ask for it with `
+        + 'browser_request_access; browser_navigate with action back returns to the page.');
+    }
+    lines.push(...tab.notes.splice(0));
+    if (tab.cdp.url() !== url) lines.push(`The page went to ${tab.cdp.url()}.`);
+    for (const [id, t] of run.tabs) if (!tabs.has(id)) lines.push(`A new tab opened: ${id} ${t.cdp.url()}.`);
+    if (tab.cdp.dialog) {
+      lines.push(`A ${tab.cdp.dialog.type} opened: ${JSON.stringify(tab.cdp.dialog.message)}. Answer it with browser_handle_dialog.`);
+    }
+    const more = tab.cdp.errors - errors;
+    if (more > 0) lines.push(`${more} new console error${more === 1 ? '' : 's'}: see browser_console_messages.`);
+    if (a['snapshot'] === true && !tab.cdp.dialog) lines.push('', await tab.cdp.snapshot({}));
+    return { text: lines.join('\n') };
+  }
+
+  // ── Control ─────────────────────────────────────────────────────────────────────────────────────────────────
+
+  private giveBack(run: Run): void {
+    if (run.owner === 'agent') return;
+    run.owner = 'agent';
+    const win = this.options.window();
+    if (win && !win.isDestroyed()) win.webContents.focus();
+    this.changed(run.id);
+  }
+
+  /** A page's dialog while the person uses the page goes to them; the agent answers its own with handle_dialog. */
+  private dialogChanged(runId: string, tabId: string): void {
+    this.changed(runId);
+    const run = this.runs.get(runId);
+    const tab = run?.tabs.get(tabId);
+    if (run?.owner === 'person' && tab?.cdp.dialog) void this.askPerson(tab);
+  }
+
+  private async askPerson(tab: Tab): Promise<void> {
+    const d = tab.cdp.dialog;
+    if (!d) return;
+    const accept = await this.options.askDialog(d.type, d.message);
+    if (tab.cdp.dialog === d) await tab.cdp.handleDialog({ accept }).catch(() => undefined);
+  }
+
+  // ── The pane ────────────────────────────────────────────────────────────────────────────────────────────────
+
+  /** The task page shows a run's browser in `rect`, or stops (null). Answers the run's browser, or null for none. */
+  show(runId: unknown, rect: unknown): RunBrowserState | null {
+    const id = developmentRunId(runId);
+    const run = id ? this.runs.get(id) : undefined;
+    const r = rectOf(rect);
+    if (!run || !r || this.options.decisionScreen()) {
+      if (this.pane && (!id || this.pane.run === id)) this.hidePane();
+      return run ? this.state(run) : null;
+    }
+    if (this.pane && this.pane.run !== run.id) this.hidePane();
+    this.pane = { run: run.id, rect: r, tab: this.pane?.run === run.id ? this.pane.tab : null };
+    run.lastUse = Date.now();
+    this.placePane();
+    this.paneWatch ??= setInterval(() => {
+      if (this.pane && this.options.decisionScreen()) this.hidePane();
+    }, 500);
+    return this.state(run);
+  }
+
+  /** Puts the pane's run's current tab over the pane, scaled to fit, and the tab that was there back. */
+  private placePane(): void {
+    const pane = this.pane;
+    const win = this.options.window();
+    if (!pane || !win || win.isDestroyed()) return;
+    const run = this.runs.get(pane.run);
+    const tab = run?.current ? run.tabs.get(run.current) ?? null : null;
+    if (pane.tab && pane.tab !== tab) this.unplace(pane.tab);
+    pane.tab = tab;
+    if (!tab) return;
+    const vp = tab.cdp.viewport;
+    // The rectangle is in the task page's CSS pixels; the window's zoom makes them larger or smaller than its own.
+    const zoom = win.webContents.getZoomFactor();
+    const rect = { x: pane.rect.x * zoom, y: pane.rect.y * zoom, width: pane.rect.width * zoom, height: pane.rect.height * zoom };
+    const scale = Math.min(1, rect.width / vp.width, rect.height / vp.height);
+    const width = Math.floor(vp.width * scale);
+    const height = Math.floor(vp.height * scale);
+    this.hostWindow().contentView.removeChildView(tab.view);
+    win.contentView.addChildView(tab.view);
+    tab.view.setBounds({ x: Math.round(rect.x + (rect.width - width) / 2), y: Math.round(rect.y), width, height });
+    tab.cdp.scale = scale;
+    void tab.cdp.emulate().catch(() => undefined);
+  }
+
+  /** A tab goes back to the hidden window at its own size. */
+  private unplace(tab: Tab): void {
+    const win = this.options.window();
+    if (win && !win.isDestroyed()) win.contentView.removeChildView(tab.view);
+    if (tab.cdp.contents.isDestroyed()) return;
+    this.hostWindow().contentView.addChildView(tab.view);
+    tab.view.setBounds({ x: 0, y: 0, width: tab.cdp.viewport.width, height: tab.cdp.viewport.height });
+    tab.cdp.scale = 1;
+    void tab.cdp.emulate().catch(() => undefined);
+  }
+
+  /** The pane closes: its tab goes back, and a person who had taken over gives the page back. */
+  hidePane(): void {
+    const pane = this.pane;
+    this.pane = null;
+    if (this.paneWatch) clearInterval(this.paneWatch);
+    this.paneWatch = null;
+    if (!pane) return;
+    if (pane.tab) this.unplace(pane.tab);
+    const run = this.runs.get(pane.run);
+    if (run) this.giveBack(run);
+  }
+
+  /** What the person does in the pane. Never an address: the agent's sites are the core's to grant. */
+  async action(runId: unknown, action: unknown, tabId?: unknown): Promise<RunBrowserState | null> {
+    const id = developmentRunId(runId);
+    const run = id ? this.runs.get(id) : undefined;
+    if (!run) return null;
+    const tab = run.current ? run.tabs.get(run.current) : undefined;
+    const contents = tab && !tab.cdp.contents.isDestroyed() ? tab.cdp.contents : null;
+    run.lastUse = Date.now();
+    switch (action) {
+      case 'back':
+        if (contents?.navigationHistory.canGoBack()) contents.navigationHistory.goBack();
+        break;
+      case 'forward':
+        if (contents?.navigationHistory.canGoForward()) contents.navigationHistory.goForward();
+        break;
+      case 'reload':
+        contents?.reload();
+        break;
+      case 'select-tab':
+        if (typeof tabId === 'string' && run.tabs.has(tabId)) {
+          run.current = tabId;
+          if (this.pane?.run === run.id) this.placePane();
+        }
+        break;
+      case 'close-tab':
+        if (typeof tabId === 'string') this.closeTab(run, tabId);
+        break;
+      case 'take-over':
+        run.owner = 'person';
+        contents?.focus();
+        if (tab?.cdp.dialog) void this.askPerson(tab);
+        break;
+      case 'give-back':
+        this.giveBack(run);
+        break;
+      default:
+        throw new Error('Unknown browser action');
+    }
+    this.changed(run.id);
+    return this.state(run);
+  }
+
+  /** The address of the run's current page, for Open in my browser. */
+  currentUrl(runId: unknown): string | null {
+    const id = developmentRunId(runId);
+    const run = id ? this.runs.get(id) : undefined;
+    const tab = run?.current ? run.tabs.get(run.current) : undefined;
+    return tab ? tab.cdp.url() : null;
+  }
+
+  private state(run: Run): RunBrowserState {
+    const current = run.current ? run.tabs.get(run.current) : undefined;
+    const contents = current && !current.cdp.contents.isDestroyed() ? current.cdp.contents : null;
+    const dialog = current?.cdp.dialog;
+    return {
+      runId: run.id,
+      tabs: [...run.tabs.values()].map((t) => ({ id: t.id, url: t.cdp.url(), title: t.cdp.title(),
+        loading: !t.cdp.contents.isDestroyed() && t.cdp.contents.isLoading(), crashed: t.crashed })),
+      current: run.current,
+      owner: run.owner,
+      dialog: dialog ? `${dialog.type}: ${dialog.message}` : null,
+      canGoBack: !!contents && contents.navigationHistory.canGoBack(),
+      canGoForward: !!contents && contents.navigationHistory.canGoForward(),
+    };
+  }
+
+  /** The task page hears of a run's change once per tenth of a second at most. */
+  private changed(runId: string): void {
+    this.dirty.add(runId);
+    this.pushTimer ??= setTimeout(() => {
+      this.pushTimer = null;
+      for (const id of this.dirty) {
+        const run = this.runs.get(id);
+        this.options.push(run ? this.state(run) : { runId: id, tabs: [], current: null, owner: 'agent', dialog: null,
+          canGoBack: false, canGoForward: false });
+      }
+      this.dirty.clear();
+    }, 100);
+  }
+}

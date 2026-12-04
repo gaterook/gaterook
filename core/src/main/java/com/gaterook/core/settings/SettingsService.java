@@ -258,6 +258,7 @@ public class SettingsService {
           "autoUpdate":{"type":"boolean","default":true,"title":"Check for updates automatically"},
           "betaUpdates":{"type":"boolean","default":false,"title":"Get beta versions"},
           "singleKeyShortcuts":{"type":"boolean","default":true,"title":"Single-key shortcuts"},
+          "agentBrowser":{"type":"boolean","default":true,"title":"Browser for task agents"},
           "toastDurationSeconds":{"type":"integer","enum":[5,10,15,30,60,120],"default":10,
             "title":"In-app notification duration","x-unit":"seconds"}}}"""));
     out.put("appearance", parse("""

@@ -172,6 +172,19 @@ public interface AgentSession extends AutoCloseable {
       return new Endpoint(TICKET_SERVER, url, token);
     }
 
+    /** The run's own browser (docs/coding-agents.md §6.8). Its server decides every call by the run's mode. */
+    public static final String BROWSER_SERVER = "gaterook_browser";
+    public static final List<String> BROWSER_TOOLS = List.of("browser_request_access", "browser_request_takeover",
+        "browser_tabs", "browser_navigate", "browser_snapshot", "browser_find", "browser_get_text",
+        "browser_take_screenshot", "browser_click", "browser_hover", "browser_type", "browser_fill_form",
+        "browser_press_key", "browser_scroll", "browser_drag", "browser_wait_for", "browser_handle_dialog",
+        "browser_file_upload", "browser_evaluate", "browser_console_messages", "browser_network_requests",
+        "browser_resize", "browser_batch");
+
+    public static Endpoint browser(String url, String token) {
+      return new Endpoint(BROWSER_SERVER, url, token);
+    }
+
     @Override
     public String toString() {
       return "Endpoint[name=" + name + ", url=" + url + ", token=‹masked›]";

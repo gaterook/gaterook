@@ -182,6 +182,9 @@
               @if (replyChoices().includes(e.itemId)) {
                 <button class="gw-btn gw-btn--sm" type="button" aria-controls="tk-reply-text" (click)="reply.emit(e.itemId)">Write a refusal note</button>
               }
+              @if (e.browser && browserView) {
+                <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" aria-haspopup="dialog" (click)="viewBrowser.emit('')"><svg lucideIcon="app-window" class="gw-icon gw-icon--sm"></svg> View in browser</button>
+              }
             </div>
           </div>
           <time class="gw-timeline__time" [attr.datetime]="time.iso(e.at)" [attr.title]="time.absolute(e.at)">{{ time.clock(e.at) }}</time>
@@ -269,6 +272,9 @@
                       }
                     </ul>
                   }
+                  @if (e.browser && browserView) {
+                    <div><button class="gw-btn gw-btn--sm" type="button" aria-haspopup="dialog" (click)="viewBrowser.emit('')"><svg lucideIcon="app-window" class="gw-icon gw-icon--sm"></svg> Open the browser</button></div>
+                  }
                   @if (replyChoices().includes(e.itemId)) {
                     <div><button class="gw-btn gw-btn--link gw-btn--sm" type="button" aria-controls="tk-reply-text" (click)="reply.emit(e.itemId)">Write your own answer</button></div>
                   } @else {
@@ -299,6 +305,19 @@
           <time class="gw-timeline__time" [attr.datetime]="time.iso(e.at)" [attr.title]="time.absolute(e.at)">{{ time.clock(e.at) }}</time>
         </li>
       }
+    }
+    @case ('browser') {
+      <li class="gw-timeline__item">
+        <span class="gw-timeline__marker"><svg lucideIcon="globe" class="gw-icon gw-icon--sm"></svg></span>
+        <div class="gw-timeline__content">
+          <p class="gw-timeline__title">{{ name }} opened {{ e.title || 'a page' }}</p>
+          <p class="gw-timeline__meta gw-truncate" [attr.title]="e.url"><span class="gw-mono">{{ e.url }}</span></p>
+          @if (browserView) {
+            <div><button class="gw-btn gw-btn--link gw-btn--sm" type="button" aria-haspopup="dialog" (click)="viewBrowser.emit(e.tabId)"><svg lucideIcon="app-window" class="gw-icon gw-icon--sm"></svg> View in browser</button></div>
+          }
+        </div>
+        <time class="gw-timeline__time" [attr.datetime]="time.iso(e.at)" [attr.title]="time.absolute(e.at)">{{ time.clock(e.at) }}</time>
+      </li>
     }
     @case ('agent-switch') {
       <li class="gw-timeline__item">

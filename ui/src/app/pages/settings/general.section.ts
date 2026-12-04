@@ -31,7 +31,7 @@ import {
 const NO_ANSWER = 'The core didn’t answer. Try again.';
 
 /** The switches of General and the key each one saves (`PUT /api/settings/general`). */
-type GeneralKey = 'openAtLogin' | 'startHidden' | 'autoUpdate' | 'betaUpdates' | 'singleKeyShortcuts';
+type GeneralKey = 'openAtLogin' | 'startHidden' | 'autoUpdate' | 'betaUpdates' | 'singleKeyShortcuts' | 'agentBrowser';
 
 /**
  * Settings › General: how the app starts, stays up to date, answers
@@ -40,6 +40,8 @@ type GeneralKey = 'openAtLogin' | 'startHidden' | 'autoUpdate' | 'betaUpdates' |
  * (`gwDesktop.applyGeneral`), updates come from Electron's updater (`checkForUpdates`, `onUpdateState`), single-key
  * shortcuts switch the app's "/" hook at once (`GwSingleKeysToggle`). "Get beta versions" adds the beta channel to
  * every check; Electron reads the choice from the core, and a change of it checks again, so the status follows.
+ * "Browser for task agents" gives the agents of task runs a browser in the app (docs/coding-agents.md §6.8); turning
+ * it off closes every run's browser.
  *
  * Core: the port is read only here; "Change port" asks first (`gw-dialog--warning`, static, the field has focus):
  * which URLs change, who connects again, what happens to calls in flight and waiting requests. The core refuses a
@@ -70,6 +72,7 @@ export class GwGeneralSettings {
   protected readonly startHidden = computed(() => boolOf(this.values(), 'startHidden', true));
   protected readonly autoUpdate = computed(() => boolOf(this.values(), 'autoUpdate', true));
   protected readonly betaUpdates = computed(() => boolOf(this.values(), 'betaUpdates', false));
+  protected readonly agentBrowser = computed(() => boolOf(this.values(), 'agentBrowser', true));
   protected readonly busy = signal<GeneralKey | null>(null);
 
   // ── Updates ───────────────────────────────────────────────────────────────────────────────────────────────────
@@ -143,7 +146,8 @@ export class GwGeneralSettings {
   protected async setGeneral(key: GeneralKey, e: Event, label: string): Promise<void> {
     const input = e.target as HTMLInputElement;
     const on = input.checked;
-    if (this.desktop.windowsStore && key !== 'singleKeyShortcuts') {
+    // Windows manages startup and updates of a Store app; the other switches are GateRook's own.
+    if (this.desktop.windowsStore && key !== 'singleKeyShortcuts' && key !== 'agentBrowser') {
       input.checked = !on;
       return;
     }

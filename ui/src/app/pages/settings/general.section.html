@@ -81,6 +81,21 @@
     </div>
   </section>
 
+  <section class="gw-form__section" aria-labelledby="st-agents-t">
+    <header class="gw-form__section-header">
+      <h3 class="gw-form__legend" id="st-agents-t">Task agents</h3>
+      <p class="gw-form__description">What the agents of task runs may use besides their worktree.</p>
+    </header>
+    <div class="gw-form__rows">
+      <div class="gw-switch">
+        <input class="gw-switch__input" type="checkbox" role="switch" id="st-agent-browser" [checked]="agentBrowser()" [attr.aria-busy]="busy() === 'agentBrowser' ? 'true' : null" aria-describedby="st-agent-browser-hint" (change)="setGeneral('agentBrowser', $event, 'Browser for task agents')">
+        <span class="gw-switch__control" aria-hidden="true"></span>
+        <label class="gw-switch__label" for="st-agent-browser">Browser for task agents</label>
+        <p class="gw-switch__hint" id="st-agent-browser-hint">Agents open and use web pages in a browser of their own in this app. They ask you before each new site, except in Bypass permissions. Open it from View in browser in a task's conversation. Turning this off closes every run's browser.</p>
+      </div>
+    </div>
+  </section>
+
   <section class="gw-form__section" aria-labelledby="st-core-t">
     <header class="gw-form__section-header">
       <h3 class="gw-form__legend" id="st-core-t">Core</h3>

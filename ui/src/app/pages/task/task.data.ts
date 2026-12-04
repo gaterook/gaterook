@@ -684,6 +684,8 @@ export type Entry =
       readonly reason: string;
       /** The note the person gave the agent with a refusal, or ''. */
       readonly message: string;
+      /** A request of the run's browser: the person can look at the page it is about. */
+      readonly browser?: boolean;
     })
   | (Base & {
       readonly kind: 'question';
@@ -700,6 +702,15 @@ export type Entry =
       readonly state: string;
       /** As shown: the options picked together are comma-separated. */
       readonly answer: string;
+      /** The agent asks the person to take over its browser. */
+      readonly browser?: boolean;
+    })
+  | (Base & {
+      /** A page the agent opened in its browser. */
+      readonly kind: 'browser';
+      readonly url: string;
+      readonly title: string;
+      readonly tabId: string;
     })
   | (Base & {
       readonly kind: 'notice';
@@ -992,9 +1003,13 @@ export function conversation(
           answer: str(p, 'answer'),
           reason: str(p, 'reason'),
           message: str(p, 'message'),
+          browser: /(^|@)browser-/.test(str(p, 'toolItemId')),
         });
         break;
       }
+      case 'browser':
+        out.push({ ...base, kind: 'browser', url: str(p, 'url'), title: str(p, 'title'), tabId: str(p, 'tabId') });
+        break;
       case 'question': {
         const multiple = p['multiple'] === true;
         const choices = Array.isArray(p['choices']) ? (p['choices'] as unknown[]) : [];
@@ -1024,6 +1039,7 @@ export function conversation(
                 .filter(Boolean)
                 .join(', ')
             : str(p, 'answer'),
+          browser: item.itemId.includes('question:browser-takeover-'),
         });
         break;
       }

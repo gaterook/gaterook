@@ -463,6 +463,8 @@ public class RunService {
   private final Supplier<List<EndpointService.Summary>> endpoints;
   private final RunTokens tokens;
   private final RunTickets tickets;
+  /** The runs' browsers; {@code null} where no browser is offered (tests). */
+  private final RunBrowser browser;
   private final TaskSkills skills;
   private final TaskSkillRecommender recommender;
   private final FileGrants grants;
@@ -507,7 +509,7 @@ public class RunService {
       DevelopmentRunItemRepository items, Supplier<List<EndpointService.Summary>> endpoints, RunTokens tokens,
       RunTickets tickets, FileGrants grants, SettingStore settings, Masker masker, RunEvents events, GatewayPaths paths,
       Clock clock, PlatformTransactionManager transactions, Path userHome, TaskSkills skills,
-      TaskSkillRecommender recommender) {
+      TaskSkillRecommender recommender, RunBrowser browser) {
     factories.forEach(f -> this.factories.put(f.protocol(), f));
     for (AgentSpec agent : AgentCatalog.all()) {
       if (!this.factories.containsKey(agent.protocol())) {
@@ -528,6 +530,7 @@ public class RunService {
     this.tickets = tickets;
     this.skills = skills;
     this.recommender = recommender;
+    this.browser = browser;
     this.grants = grants;
     this.settings = settings;
     this.masker = masker;
@@ -955,7 +958,8 @@ public class RunService {
         : mask(said);
     int masked = task.outcome().fields() + (text == null ? p.masked() : 0);
     String taskMessage = skillInstructions.isEmpty() ? task.text() : skillInstructions + "\n\n" + task.text();
-    String first = FirstMessage.instructions(p.key(), prepared.repositories()) + "\n\n" + taskMessage;
+    String first = FirstMessage.instructions(p.key(), prepared.repositories())
+        + (browser != null && browser.offered() ? "\n\n" + RunBrowser.GUIDANCE : "") + "\n\n" + taskMessage;
     List<String> gitWarnings = prepared.warnings().stream().map(this::shown).toList();
     List<String> warnings = new ArrayList<>(gitWarnings);
     ActiveRun run = new ActiveRun(row.getId(), itemWriter(row.getId(), 0, 0), broker, host());
@@ -981,7 +985,7 @@ public class RunService {
       }
       AgentSession session = factory.create(new AgentSession.Spec(row.getId(), pending.agent(), found.program(),
           workingDirectory, runDir, accountEnv, new AgentSession.Settings(mode, cleanModel, cleanEffort),
-          tickets.endpoints(run, issued.endpoints()), run.broker().paths().readOnly(), null, roots), run);
+          servers(run, issued.endpoints()), run.broker().paths().readOnly(), null, roots), run);
       run.session(session);
       if (p.startStatus() != null) {
         moveAtStart(run, p, warnings);
@@ -1795,7 +1799,7 @@ public class RunService {
         }
         AgentSession session = factories.get(agent.protocol()).create(new AgentSession.Spec(id, agent,
             found.program(), worktree, runDir, accountEnv, new AgentSession.Settings(mode, starting.getModel(),
-                starting.getEffort()), tickets.endpoints(run, issued.endpoints()), run.broker().paths().readOnly(),
+                starting.getEffort()), servers(run, issued.endpoints()), run.broker().paths().readOnly(),
             starting.getSessionId(), roots), run);
         run.session(session);
         run.items().flush();
@@ -1936,6 +1940,9 @@ public class RunService {
         throw ProblemException.conflict("Not discarded", shown(e.getMessage()));
       }
       revoke(row, "The run was discarded.");
+      if (browser != null) {
+        browser.closeBrowser(id);
+      }
       for (Path parent : discardParents()) {
         for (long generation = 0; generation <= row.getAgentGeneration(); generation++) {
           deleteTree(parent.resolve(privateFolderId(id, generation)));
@@ -2944,6 +2951,9 @@ public class RunService {
       }
     });
     revoke(row, "The work was handed off.");
+    if (browser != null) {
+      browser.closeBrowser(id);
+    }
     events.changed(id, HANDED_OFF, null, done.getLastSeq());
     events.forget(id);
     return new HandedOff(get(id), view, masked.outcome().fields() + maskedElsewhere);
@@ -3433,9 +3443,18 @@ public class RunService {
     }
   }
 
+  /** The endpoints a start of the program gets: the person's selection, the ticket server and the browser. */
+  private List<AgentSession.Endpoint> servers(ActiveRun run, List<AgentSession.Endpoint> selected) {
+    List<AgentSession.Endpoint> all = tickets.endpoints(run, selected);
+    return browser == null ? all : browser.endpoints(run, all);
+  }
+
   /** The program ended: the run gives up its place and its tokens. */
   private void ended(ActiveRun run) {
     tickets.close(run);
+    if (browser != null) {
+      browser.close(run);
+    }
     synchronized (run) {
       if (active.get(run.id()) != run) return;
       try {

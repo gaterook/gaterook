@@ -38,6 +38,7 @@ const PERMISSION = item(8, 'permission', {
     [calls]="calls()"
     (diff)="diffs = diffs + 1"
     (queueChanged)="changed = $event"
+    (viewBrowser)="browsed.push($event)"
   ></ol>`,
 })
 class Host {
@@ -48,11 +49,13 @@ class Host {
   readonly calls = signal<readonly ApprovalItem[]>([]);
   diffs = 0;
   changed: Run | null = null;
+  readonly browsed: string[] = [];
 }
 
 let api: Record<string, ReturnType<typeof vi.fn>>;
 const desktop = {
   available: true,
+  runBrowserAvailable: true,
   openTrackerLink: vi.fn(),
   openExternal: vi.fn(),
   openChatLink: vi.fn().mockResolvedValue(true),
@@ -353,6 +356,35 @@ describe('Conversation', () => {
       title: 'The page didn’t open',
       body: 'GateRook could not open the link. Try again.',
     });
+  });
+
+  it('opens the run’s browser from a page the agent opened, its site request and its take-over question', async () => {
+    const browserItems = [
+      item(1, 'browser', { url: 'http://localhost:5173/login', title: 'Sign in', tabId: 't2' }),
+      item(2, 'permission', { kind: 'mcp', state: 'waiting', title: 'Let the agent’s browser open https://docs.example.com',
+        toolItemId: '4@browser-2', options: [{ id: 'allow', label: 'Allow for this run', kind: 'allow_once' }] }),
+      { ...item(3, 'question', { text: 'Take over its browser.', choices: ['I’m done', 'Decline'], state: 'waiting' }),
+        itemId: '4@question:browser-takeover-3' },
+      item(4, 'permission', { ...PERMISSION.payload, toolItemId: '4@bash-1' }),
+    ];
+    const { el, titles, host } = await render((h) => h.entries.set(conversation(browserItems, 'edit', null)));
+    expect(titles()[0]).toBe('Claude Code opened Sign in');
+    expect(el.textContent).toContain('http://localhost:5173/login');
+    const opens = Array.from(el.querySelectorAll<HTMLButtonElement>('button'))
+      .filter((b) => /^(View in browser|Open the browser)$/.test(b.textContent?.trim() ?? ''));
+    expect(opens.map((b) => b.textContent?.trim())).toEqual(['View in browser', 'View in browser', 'Open the browser']);
+    opens.forEach((b) => b.click());
+    expect(host.browsed).toEqual(['t2', '', '']);
+
+    // Without the desktop app's browser there is nothing to open.
+    desktop.runBrowserAvailable = false;
+    try {
+      const without = await render((h) => h.entries.set(conversation(browserItems, 'edit', null)));
+      expect(without.el.textContent).not.toMatch(/View in browser|Open the browser/);
+      expect(without.titles()[0]).toBe('Claude Code opened Sign in');
+    } finally {
+      desktop.runBrowserAvailable = true;
+    }
   });
 
   it('copies a message as its Markdown, yours and the agent’s', async () => {

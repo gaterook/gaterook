@@ -6,7 +6,7 @@
 // and checks that the call comes from this window's top frame on app://gw/.
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import { isAgentFilePaste, readPastedAttachments, type PastedAttachment } from './pasted-attachments.ts';
-import { IPC, type DesktopCoreState, type EndpointShareExport, type EndpointShareFile, type EndpointShareImport, type GeneralSettings, type GrantedPath, type OpenInApp, type Promotion, type RelayedEvent, type UpdateState } from '../shared/contract.ts';
+import { IPC, type DesktopCoreState, type EndpointShareExport, type EndpointShareFile, type EndpointShareImport, type GeneralSettings, type GrantedPath, type OpenInApp, type PaneRect, type Promotion, type RelayedEvent, type RunBrowserState, type UpdateState } from '../shared/contract.ts';
 
 type Off = () => void;
 
@@ -138,6 +138,18 @@ const gwDesktop = {
       return Promise.reject(new Error('Open the link from the GateRook window.'));
     }
     return ipcRenderer.invoke(IPC.openChatLink, String(url));
+  },
+  /** Shows a task run's browser over `rect` of this page, or stops (null). */
+  showRunBrowser(runId: string, rect: PaneRect | null): Promise<RunBrowserState | null> {
+    return ipcRenderer.invoke(IPC.showRunBrowser, String(runId), rect === null ? null
+      : { x: Number(rect.x), y: Number(rect.y), width: Number(rect.width), height: Number(rect.height) });
+  },
+  runBrowserAction(runId: string, action: string, tabId?: string): Promise<RunBrowserState | null> {
+    return tabId === undefined ? ipcRenderer.invoke(IPC.runBrowserAction, String(runId), String(action))
+      : ipcRenderer.invoke(IPC.runBrowserAction, String(runId), String(action), String(tabId));
+  },
+  onRunBrowserState(cb: (state: RunBrowserState) => void): Off {
+    return subscribe(IPC.runBrowserStatePush, cb);
   },
   teamAction(action: unknown): Promise<unknown> {
     // A confirmation follows something the person just did in this window. A page that asks by itself, with nobody

@@ -14,6 +14,7 @@ class LocalGuardFilterRoutesTest {
   @CsvSource({
       "POST, /mcp/dev, MCP",
       "POST, /mcp/run/tickets, MCP",
+      "POST, /mcp/run/browser, MCP",
       "POST, /mcp/run/ticket, NONE",
       "POST, /mcp/run/tickets/extra, NONE",
       "GET, /mcp/incident-prod, MCP",

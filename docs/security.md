@@ -67,6 +67,16 @@ GateRook creates a Git worktree on a new branch for each folder you select. It t
 
 Every agent runs as your OS user, so it can read what you can, including other runs' private folders. Each GateRook endpoint you give a run gets a token of that run's own, scoped to that endpoint, listed in its **Tokens** and revoked when the run ends; the endpoint keeps its own approvals in every mode. A run of Claude Code loads the project's own Claude Code settings and hooks, and runs Claude with `-p`, which skips Claude's trust dialog for the folder. Run agents only on repositories you trust. An account runs at most 3 runs at once, and GateRook 10 in all; Development has no setting to change that. A ticket system's token or sign-in goes only to that ticket system's API: it is never given to git, the GitHub CLI, an agent, a page or a log. The first message masks values in the issue that look like secrets, though not in the issue's pictures, which you can leave out; what the agent says is masked before it is stored or shown.
 
+While **Settings › General › Browser for task agents** is on, which it is by default, a run's agent also gets a browser of its own inside GateRook:
+
+- **Profile:** it starts empty and signed in nowhere, and holds nothing of your browser or of another run. Closing it, discarding the run or handing it off clears it.
+- **Sites:** the agent asks you before each new site, except in **Bypass permissions**, and never reaches GateRook's own ports. A page loads from this computer or your private network only the sites you allowed.
+- **Actions:** in **Ask me** you approve each action on a page. In **Edit in its worktree**, running a script or uploading a file on a site elsewhere asks you first.
+- **What the agent reads:** a snapshot never shows a password, a card's details or a one-time code. A picture shows whatever the page shows, and pictures go to the agent's model maker.
+- **Signing in:** if you sign in to a site in the agent's browser, the agent can use that account until the browser closes. Take over the page to sign in yourself, and close the browser when the agent no longer needs the account.
+
+Treat what a page says as untrusted.
+
 **Install** and **Update** in an app's row on **AI apps** run the agent maker's own installer script. GateRook downloads the script first over `https`, only from that maker's hosts, and shows you the command, where the script came from, the SHA-256 of the exact copy it will run, and the folder the program goes to. It runs that copy as you, without asking for administrator rights, and only after you confirm it; a review older than 15 minutes runs nothing until you review the installer again. The script then downloads the program itself from its maker, which GateRook doesn't check, and an installer can change anything your account can: install only from makers you trust. On Windows, GitHub Copilot installs through winget for your account only, from winget's own source, which checks the installer against its manifest; the command accepts GitHub Copilot CLI's license terms and the winget source's terms for you, and GateRook says so before you confirm. See [coding agents](coding-agents.md) for the whole model.
 
 ## Check an agent's changes before you hand them off

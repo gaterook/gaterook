@@ -1,0 +1,86 @@
+package com.gaterook.core.mcp.internal.web;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import com.gaterook.core.development.BrowserHost;
+import com.gaterook.core.development.RunBrowser;
+import com.gaterook.core.mcp.internal.JsonRpc;
+import com.gaterook.core.platform.SchemaValidator;
+import java.time.Clock;
+import java.util.List;
+import java.util.Optional;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.mock.web.MockHttpServletRequest;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
+
+class RunBrowserControllerTest {
+  private final JsonMapper json = JsonMapper.builder().build();
+  private final RunBrowser browser = mock(RunBrowser.class);
+  private final RunBrowser.Access access = mock(RunBrowser.Access.class);
+  private final RunBrowserController controller = new RunBrowserController(browser,
+      new RequestBudget(64 * 1024, Clock.systemUTC()), json, new SchemaValidator());
+
+  @BeforeEach
+  void active() {
+    when(browser.authenticate("active")).thenReturn(Optional.of(access));
+    when(access.runId()).thenReturn("run-1");
+  }
+
+  @Test
+  void aBatchAnswersEachResultInOrderAndEndsWithWhatStoppedIt() throws Exception {
+    when(access.batch(any(), eq("1"))).thenReturn(new RunBrowser.Batch(List.of(
+        new RunBrowser.Result("Clicked.", null, null), new RunBrowser.Result("The viewport.", "AAAA", "image/jpeg")),
+        new BrowserHost.Failure("stale_ref", "Take a new snapshot.")));
+    JsonNode result = post(batch("""
+        [{"name":"browser_click","input":{"ref":"e1"}},{"name":"browser_take_screenshot","input":{}},
+         {"name":"browser_snapshot","input":{}}]""")).path("result");
+    assertThat(result.path("isError").asBoolean()).isFalse();
+    assertThat(result.path("content")).extracting(c -> c.path("type").asString() + ":" + c.path("text").asString(""))
+        .containsExactly("text:[1] browser_click\nClicked.", "text:[2] browser_take_screenshot\nThe viewport.",
+            "image:", "text:[3] browser_snapshot stopped the batch: stale_ref: Take a new snapshot.");
+
+    // When the first action fails, the batch fails as that call would.
+    when(access.batch(any(), eq("1"))).thenReturn(new RunBrowser.Batch(List.of(),
+        new BrowserHost.Failure("not_granted", "Ask for it.")));
+    result = post(batch("[{\"name\":\"browser_snapshot\",\"input\":{}}]")).path("result");
+    assertThat(result.path("isError").asBoolean()).isTrue();
+    assertThat(result.at("/content/0/text").asString()).isEqualTo("not_granted: Ask for it.");
+  }
+
+  @Test
+  void eachActionMustMatchItsOwnToolAndNoneMayWaitForThePerson() throws Exception {
+    for (String actions : List.of("[{\"name\":\"browser_click\",\"input\":{\"ref\":7}}]",
+        "[{\"name\":\"browser_snapshot\",\"input\":{}},{\"name\":\"browser_request_takeover\","
+            + "\"input\":{\"reason\":\"Sign in\"}}]",
+        "[{\"name\":\"browser_batch\",\"input\":{\"actions\":[]}}]", "[{\"name\":\"browser_open\",\"input\":{}}]",
+        "[]")) {
+      assertThat(post(batch(actions)).at("/error/code").asInt()).as(actions).isEqualTo(JsonRpc.INVALID_PARAMS);
+    }
+    verify(access, times(0)).batch(any(), anyString());
+  }
+
+  private ObjectNode batch(String actions) {
+    ObjectNode request = json.createObjectNode().put("jsonrpc", "2.0").put("id", 1).put("method", "tools/call");
+    request.putObject("params").put("name", "browser_batch").putObject("arguments")
+        .set("actions", json.readTree(actions));
+    return request;
+  }
+
+  private JsonNode post(ObjectNode body) throws Exception {
+    MockHttpServletRequest request = new MockHttpServletRequest("POST", RunBrowser.PATH);
+    request.addHeader("Authorization", "Bearer active");
+    request.setContentType("application/json");
+    request.setContent(json.writeValueAsBytes(body));
+    return json.readTree(controller.post(request).getBody());
+  }
+}
