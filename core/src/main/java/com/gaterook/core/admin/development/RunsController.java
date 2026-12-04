@@ -196,6 +196,12 @@ class RunsController {
     return runs.interrupt(id);
   }
 
+  /** Applies a mode chosen during a turn at once: the turn is interrupted and continues in that mode. */
+  @PostMapping("/api/development/runs/{id}/mode/apply")
+  RunService.RunView applyMode(@PathVariable String id) {
+    return runs.applyMode(id);
+  }
+
   @PostMapping("/api/development/runs/{id}/stop")
   RunService.RunView stop(@PathVariable String id) {
     return runs.stop(id);

@@ -312,6 +312,11 @@
         }
         <div class="gw-timeline__content">
           <p class="gw-timeline__title">@for (l of lines(e.text); track $index) {@if (!$first) {<br>}{{ l }}}</p>
+          @if (e.id === modeOffer()) {
+            <div><button class="gw-btn gw-btn--sm" type="button" title="Interrupt this turn and continue it in this mode"
+              [attr.aria-disabled]="applyingMode() ? 'true' : null" [attr.aria-busy]="applyingMode() ? 'true' : null"
+              (click)="applyMode()">Apply now</button></div>
+          }
           @if (e.detail) {
             <details>
               <summary class="gw-timeline__meta">Last diagnostic from the agent</summary>

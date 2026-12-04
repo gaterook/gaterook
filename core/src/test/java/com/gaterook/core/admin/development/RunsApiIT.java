@@ -1041,8 +1041,10 @@ class RunsApiIT {
     JsonNode decided = items(id, "permission").getFirst();
     assertThat(decided.at("/payload/state").asString()).isEqualTo("allowed");
     assertThat(decided.at("/payload/answer").asString()).isEqualTo("Approve, edit in its worktree");
-    assertThat(items(id, "notice")).anySatisfy(n -> assertThat(n.at("/payload/text").asString())
-        .startsWith("Mode: Edit in its worktree."));
+    assertThat(items(id, "notice")).anySatisfy(n -> {
+      assertThat(n.at("/payload/text").asString()).startsWith("Mode: Edit in its worktree.");
+      assertThat(n.at("/payload/apply").asBoolean(true)).as("an approved plan offers no Apply now").isFalse();
+    });
     api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/stop", null);
   }
 
@@ -1297,6 +1299,31 @@ class RunsApiIT {
         .satisfies(t -> assertThat(t.at("/payload/status").asString()).isEqualTo("stopped"));
     api.expect(200, HttpMethod.POST, path + "/stop", null);
     api.expect(409, HttpMethod.POST, path + "/subagents/" + working + "/stop", null);
+  }
+
+  @Test
+  void aModeChosenDuringATurnAppliesAtOnceWhenThePersonAsks() {
+    String id = start("wait", "edit", "").at("/run/id").asString();
+    String path = "/api/development/runs/" + id;
+    awaitItem(id, "text", t -> t.at("/payload/text").asString().equals("waiting"));
+    assertThat(run(id).get("modePending").asBoolean()).isFalse();
+    api.expect(409, HttpMethod.POST, path + "/mode/apply", null);
+
+    assertThat(api.expect(200, HttpMethod.PATCH, path, "{\"mode\":\"bypass\",\"confirm\":\"bypass-permissions\"}")
+        .get("modePending").asBoolean()).isTrue();
+    assertThat(items(id, "notice")).anySatisfy(n -> assertThat(n.at("/payload/apply").asBoolean()).isTrue());
+    api.expect(200, HttpMethod.POST, path + "/mode/apply", null);
+
+    // The fake answers a message it doesn't know with its text: the turn after the interrupt took this one.
+    String go = "This run's mode is now Bypass permissions. Continue from where you stopped.";
+    awaitItem(id, "text", t -> t.at("/payload/text").asString().equals("unknown " + go));
+    JsonNode idle = awaitRun(id, RunsApiIT::idle, "the turn in the new mode to end");
+    assertThat(idle.get("modePending").asBoolean()).isFalse();
+    List<String> order = items(id).stream().filter(i -> Set.of("notice", "user").contains(i.get("kind").asString()))
+        .map(i -> i.at("/payload/text").asString()).toList();
+    assertThat(order).containsSubsequence("wait", "The turn was interrupted.", go);
+    api.expect(409, HttpMethod.POST, path + "/mode/apply", null);
+    api.expect(200, HttpMethod.POST, path + "/stop", null);
   }
 
   @Test

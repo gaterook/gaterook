@@ -3,7 +3,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { ApiError } from '../../core/api/api-error';
 import { ApprovalItem } from '../../core/api/approvals.api';
-import { DevelopmentApi } from '../../core/api/development.api';
+import { DevelopmentApi, Run } from '../../core/api/development.api';
 import { DesktopBridge } from '../../core/desktop/desktop-bridge';
 import { CoreStore } from '../../core/stores/core.store';
 import { TimeService } from '../../core/time/time.service';
@@ -37,6 +37,7 @@ const PERMISSION = item(8, 'permission', {
     [working]="working()"
     [calls]="calls()"
     (diff)="diffs = diffs + 1"
+    (queueChanged)="changed = $event"
   ></ol>`,
 })
 class Host {
@@ -46,6 +47,7 @@ class Host {
   readonly working = signal<Working | null>(null);
   readonly calls = signal<readonly ApprovalItem[]>([]);
   diffs = 0;
+  changed: Run | null = null;
 }
 
 let api: Record<string, ReturnType<typeof vi.fn>>;
@@ -125,6 +127,48 @@ describe('Conversation', () => {
     expect(details[0].querySelector('pre')?.textContent).toBe('ERROR <b>MCP HTTP headers helper exited with status 2</b>');
     expect(details[0].querySelector('b')).toBeNull();
     expect(details[1].querySelector('pre')?.textContent).toBe('bad arguments');
+  });
+
+  it('offers to apply a mode chosen during a turn at once, under the notice of the latest one', async () => {
+    const applied = run({ mode: 'bypass' });
+    api['applyRunMode'] = vi.fn().mockResolvedValue(applied);
+    const { el, button, settle, host } = await render((h) => {
+      h.entries.set(conversation([
+        item(1, 'notice', { level: 'info', text: 'Mode: Plan only.', apply: true }),
+        item(2, 'notice', { level: 'info', text: 'Mode: Bypass permissions.', apply: true }),
+        item(3, 'notice', { level: 'info', text: 'Model: Opus.' }),
+      ], 'bypass', null));
+      h.run.set(applied);
+    });
+    // The agent already works in the run's mode.
+    expect(button('Apply now')).toBeUndefined();
+    host.run.set(run({ mode: 'bypass', modePending: true, state: 'idle' }));
+    await settle();
+    expect(button('Apply now')).toBeUndefined();
+    host.run.set(run({ mode: 'bypass', modePending: true }));
+    await settle();
+    const offers = Array.from(el.querySelectorAll('button')).filter((b) => b.textContent?.trim() === 'Apply now');
+    expect(offers).toHaveLength(1);
+    expect(offers[0].title).toBe('Interrupt this turn and continue it in this mode');
+    expect(offers[0].closest('.gw-timeline__content')!.querySelector('.gw-timeline__title')!.textContent).toBe('Mode: Bypass permissions.');
+    offers[0].click();
+    await settle();
+    expect(api['applyRunMode']).toHaveBeenCalledWith('run_1');
+    expect(host.changed).toBe(applied);
+
+    api['applyRunMode'].mockRejectedValueOnce(new ApiError('conflict', 409, { title: 'Nothing to apply' }));
+    button('Apply now').click();
+    await settle();
+    expect(TestBed.inject(ToastService).toasts().at(-1)).toMatchObject({ tone: 'danger', title: 'Nothing to apply' });
+    expect(button('Apply now').hasAttribute('aria-disabled')).toBe(false);
+
+    // A mode that came with an approved plan: the agent already goes on with it.
+    host.entries.update((now) => [
+      ...now,
+      ...conversation([item(4, 'notice', { level: 'info', text: 'Mode: Edit in its worktree.', apply: false })], 'edit', null),
+    ]);
+    await settle();
+    expect(button('Apply now')).toBeUndefined();
   });
 
   it('shows what you sent and what the agent said and did, and keeps raw HTML inert', async () => {

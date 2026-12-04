@@ -198,6 +198,13 @@ public final class ClaudeStreamSession implements AgentSession {
   }
 
   @Override
+  public boolean modePending() {
+    Settings now = current;
+    Settings chosen = next;
+    return turn && !closing && now != null && chosen != null && now.mode() != chosen.mode();
+  }
+
+  @Override
   public boolean steer(Prompt prompt) throws SessionException {
     if (!supportsSteering()) return false;
     ObjectNode frame = userFrame(prompt).put("priority", "next");

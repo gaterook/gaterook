@@ -337,12 +337,18 @@ class ClaudeStreamSessionTest {
     open(Mode.ASK);
     session.prompt(new Prompt("steer-join", List.of()));
     assertThat(sink.steerable.await(10, TimeUnit.SECONDS)).isTrue();
+    assertThat(session.modePending()).isFalse();
     session.configure(new Settings(Mode.PLAN, null, null));
+    assertThat(session.modePending()).isTrue();
     assertThat(session.steer(new Prompt("For the next mode", List.of()))).isFalse();
+    session.configure(new Settings(Mode.ASK, "opus", "high"));
+    assertThat(session.modePending()).isFalse();
     // A wider mode, model and effort wait for the next turn themselves: the message joins this one.
     session.configure(new Settings(Mode.BYPASS, "opus", "high"));
+    assertThat(session.modePending()).isTrue();
     assertThat(session.steer(new Prompt("Check the logs", List.of()))).isTrue();
     assertThat(sink.turn().stopReason()).isEqualTo("end_turn");
+    assertThat(session.modePending()).isFalse();
     assertThat(sink.texts().values()).contains("Received Check the logs");
     assertThat(lines("stdin.jsonl")).filteredOn(f -> "next".equals(f.path("priority").asString("")))
         .singleElement().satisfies(f -> assertThat(f.at("/origin/kind").asString()).isEqualTo("human"));
