@@ -57,10 +57,9 @@ export interface Refusal {
   imports: [GwIcon, GwMenu, GwMenuTrigger, GwModelPicker, GwAttachmentImage],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
-    class: 'gw-composer',
+    class: 'gw-composer gw-composer--sticky',
     id: 'tk-reply',
     method: 'dialog',
-    '[class.gw-composer--sticky]': '!review()',
     '[attr.aria-label]': 'label()',
     '(submit)': 'submit($event)',
   },

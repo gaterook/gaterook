@@ -366,37 +366,47 @@ export function spent(seconds: number): string {
 }
 
 /**
- * What a hand-off did, as the kit's toast says it: "Pushed x, opened pull request #215, commented on ORD-482 and moved
- * it to In review." The move is named only by `movedTo`, the status chosen; `fixes` is the issue the description fixes.
+ * What a hand-off did, one step each: "Pushed x", "opened pull request #215", "commented on ORD-482", "moved it to In
+ * review". The move is named only by `movedTo`, the status chosen; `fixes` is the issue the description fixes.
  */
-export function handOffText(
+export function handOffSteps(
   key: string,
   done: HandOffDone,
   movedTo: string | null,
   fixes: string | null,
-): string {
+): string[] {
   if (done.partial || (done.repositories?.length ?? 0) > 1) {
     const pushed = done.repositories?.filter((repo) => repo.pushed).length ?? 0;
     const prs = done.repositories?.filter((repo) => repo.pullRequestUrl).length ?? 0;
-    const message = listOf([
+    return [
       `Pushed ${pushed} ${pushed === 1 ? 'repository' : 'repositories'}`,
       ...(prs ? [`linked ${prs} pull ${prs === 1 ? 'request' : 'requests'}`] : []),
       ...(done.commented ? [`commented on ${key}`] : []),
       ...(done.moved ? [`moved it to ${movedTo ?? done.moved}`] : []),
       ...(done.loggedSeconds ? [`logged ${spent(done.loggedSeconds)} of work`] : []),
-    ]);
-    return done.partial ? `${message}. Review the remaining steps and retry the hand-off.` : `${message}.`;
+    ];
   }
   const number = done.pullRequestUrl ? /\/pull\/(\d+)\/?$/.exec(done.pullRequestUrl)?.[1] : null;
   const opened = number ? `opened pull request #${number}` : 'opened the pull request';
-  return `${listOf([
+  return [
     `Pushed ${done.branch}`,
     // A pull request open already gets the push; only a new one is news.
     ...(done.pullRequestUrl && done.via !== 'open' ? [`${opened}${fixes ? ` that fixes ${fixes}` : ''}`] : []),
     ...(done.commented ? [`commented on ${key}`] : []),
     ...(done.moved && movedTo ? [`moved it to ${movedTo}`] : []),
     ...(done.loggedSeconds ? [`logged ${spent(done.loggedSeconds)} of work`] : []),
-  ])}.`;
+  ];
+}
+
+/** The same in one sentence, as the kit's toast says it: "Pushed x, opened pull request #215 and commented on ORD-482." */
+export function handOffText(
+  key: string,
+  done: HandOffDone,
+  movedTo: string | null,
+  fixes: string | null,
+): string {
+  const message = listOf(handOffSteps(key, done, movedTo, fixes));
+  return done.partial ? `${message}. Review the remaining steps and retry the hand-off.` : `${message}.`;
 }
 
 export type Phase = 'start' | 'work' | 'review' | 'ended';
@@ -429,6 +439,8 @@ export function stepsOf(
     readonly approvals: number;
     readonly changed: number | null;
     readonly awaitingMessage?: boolean;
+    /** The agent works and hasn't reported its plan yet. */
+    readonly planning?: boolean;
   },
 ): readonly Step[] {
   const handOff: Step = {
@@ -439,7 +451,7 @@ export function stepsOf(
   const review: Step = { label: 'Review', state: 'upcoming', text: 'You check the changes' };
   if (!run)
     return [
-      { label: 'Prepare', state: 'current', text: 'Choose the agent and what it gets' },
+      { label: 'Prepare', state: 'current', text: 'Check the task and start the agent' },
       { label: 'Work', state: 'upcoming', text: 'The agent works, you answer' },
       review,
       handOff,
@@ -468,7 +480,9 @@ export function stepsOf(
               : `${ctx.agent} waits for your approval`
             : run.state === 'starting'
               ? `${ctx.agent} is starting`
-              : `${ctx.agent} is working`;
+              : ctx.planning
+                ? `${ctx.agent} is making a plan`
+                : `${ctx.agent} is working`;
       return [prepare, { label: 'Work', state: 'current', text }, review, handOff];
     }
     case 'review':

@@ -1,8 +1,7 @@
-import { ChangeDetectionStrategy, Component, OnChanges, OnDestroy, SimpleChanges, computed, inject, input, output, signal, viewChild } from '@angular/core';
+import { ChangeDetectionStrategy, Component, OnChanges, OnDestroy, SimpleChanges, inject, input, output, signal, viewChild } from '@angular/core';
 import { ApiError } from '../../core/api/api-error';
-import { ChangedFile, DevelopmentApi, Run, RunDiff, RunFileDiff } from '../../core/api/development.api';
+import { ChangedFile, DevelopmentApi, RunDiff, RunFileDiff } from '../../core/api/development.api';
 import { GwDialog, GwDialogClose } from '../../kit/dialog';
-import { GwToggle } from '../../kit/disclosure';
 import { GwIcon } from '../../kit/icons';
 import { problem } from '../tasks/trackers.data';
 import { GwRunDiff } from './run-diff';
@@ -19,15 +18,13 @@ const MAX_FILE_READS = 8;
 const CACHE_LIFETIME_MS = 30_000;
 
 @Component({
-  selector: 'section[gwRunChanges]',
-  imports: [GwDialog, GwDialogClose, GwIcon, GwRunDiff, GwRunFileList, GwToggle],
+  selector: 'gw-run-changes',
+  imports: [GwDialog, GwDialogClose, GwIcon, GwRunDiff, GwRunFileList],
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: { class: 'gw-card', 'aria-labelledby': 'tk-changes-t' },
   templateUrl: './run-changes.html',
   styleUrl: './run-changes.css',
 })
 export class GwRunChanges implements OnChanges, OnDestroy {
-  readonly run = input.required<Run>();
   readonly diff = input.required<RunDiff>();
   readonly refreshRequested = output<void>();
   private readonly api = inject(DevelopmentApi);
@@ -35,12 +32,6 @@ export class GwRunChanges implements OnChanges, OnDestroy {
   private readonly reads = new Map<string, Promise<RunFileDiff>>();
   private expiryTimer?: ReturnType<typeof setTimeout>;
   protected readonly view = signal<FileView | null>(null);
-  protected readonly repository = computed(() => {
-    const run = this.run();
-    const repos = run.repositories;
-    if (repos && repos.length > 1) return `${repos.length} repositories`;
-    return (run.folderDisplay ?? repos?.[0]?.folder ?? '').split(/[\\/]/).pop();
-  });
 
   ngOnChanges(changes: SimpleChanges): void {
     const previous: RunDiff | undefined = changes['diff']?.previousValue;

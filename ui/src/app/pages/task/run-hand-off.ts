@@ -7,38 +7,33 @@ import {
   linkedSignal,
   output,
   signal,
+  viewChild,
 } from '@angular/core';
 import { DevelopmentApi, HandOffPlan, HandedOff, Run } from '../../core/api/development.api';
 import { DesktopBridge } from '../../core/desktop/desktop-bridge';
+import { GwDialogClose } from '../../kit/dialog';
 import { GwIcon } from '../../kit/icons';
 import { ToastService } from '../../kit/toast.service';
 import { problem } from '../tasks/trackers.data';
+import { GwReviewBranchAction, ReviewBranches } from './review-branch-action';
 import { handOffText } from './task.data';
 
+/** Who hands the run off: GateRook's own steps, or a request to the run's agent. */
+export type HandOffWay = 'gaterook' | 'agent-pr' | 'agent-merge';
+
 /**
- * Hand off (kit task.html): exactly what GateRook does with a reviewed run (commit and push its branch, the pull
- * request, the comment, the issue's new status and its work log), as the core planned it. The plan's head and tree go
- * back with it, so a worktree that changed since is refused (409) instead of pushed unseen.
+ * The hand-off dialog's form (kit task.html, `#tk-handoff`). GateRook's way is exactly what GateRook does with a
+ * reviewed run (commit and push its branch, the pull request, the comment, the issue's new status and its work log),
+ * as the core planned it: the plan's head and tree go back with it, so a worktree that changed since is refused (409)
+ * instead of pushed unseen. The other two ways ask the run's agent to open the pull request or to merge locally.
  */
 @Component({
   selector: 'form[gwRunHandOff]',
-  imports: [GwIcon],
+  imports: [GwDialogClose, GwIcon, GwReviewBranchAction],
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: {
-    '[class.gw-card]': '!embedded()',
-    method: 'dialog',
-    '[attr.aria-labelledby]': "embedded() ? 'tk-handoff-review' : 'tk-handoff-t'",
-    '(submit)': 'submit($event)',
-  },
+  host: { method: 'dialog', '(submit)': 'submit($event)' },
   templateUrl: './run-hand-off.html',
-  styles: `
-    :host:not(.gw-card) { display: block; min-inline-size: 0; overflow-wrap: anywhere; }
-    :host:not(.gw-card) > .gw-card__body { padding-inline: 0; }
-    :host:not(.gw-card) > .gw-card__footer {
-      flex-direction: column; align-items: stretch; padding-inline: 0; padding-block-end: 0;
-    }
-    :host:not(.gw-card) .gw-btn { white-space: normal; height: auto; min-height: var(--gw-size-control-md); }
-  `,
+  styles: `.gw-dialog__body { overflow-wrap: anywhere; }`,
 })
 export class GwRunHandOff {
   private readonly api = inject(DevelopmentApi);
@@ -49,10 +44,28 @@ export class GwRunHandOff {
   readonly plan = input.required<HandOffPlan>();
   /** The agent's name: the description is made from its summary. */
   readonly agent = input('');
-  readonly embedded = input(false);
+  /** The agent can take a request: its turn ended and it waits for the next message (Review). */
+  readonly askAgent = input(true);
+  /** A request to the agent is on its way. */
+  readonly agentSending = input(false);
   readonly handedOff = output<HandedOff>();
   /** The worktree changed since the plan was read: the page reads it again. */
   readonly stale = output<void>();
+  /** The person asks the agent to open the pull request or to merge locally. */
+  readonly publish = output<ReviewBranches>();
+
+  protected readonly how = signal<HandOffWay>('gaterook');
+  private readonly branches = viewChild(GwReviewBranchAction);
+  /** Why the chosen way can't be sent yet, and the id of the text that says so. */
+  protected readonly why = computed(() => {
+    if (this.how() === 'gaterook') {
+      return this.plan().problems.length ? 'tk-ho-problems' : null;
+    }
+    const branches = this.branches();
+    return branches?.blocked() ? branches.id() + '-reason' : null;
+  });
+  protected readonly unsendable = computed(() =>
+    this.how() === 'gaterook' ? this.blocked() : this.agentSending() || !!this.branches()?.blocked());
 
   protected readonly github = computed(() => this.run().trackerKind === 'github');
   protected readonly multi = computed(() => (this.plan().repositories?.length ?? 0) > 1);
@@ -93,6 +106,7 @@ export class GwRunHandOff {
 
   /** Prepare only targets offered for this run. The person still reviews and submits the form. */
   suggestTarget(target?: string): void {
+    this.how.set('gaterook');
     this.unavailableTarget.set(null);
     if (!target) return;
     const plan = this.plan();
@@ -138,6 +152,10 @@ export class GwRunHandOff {
 
   protected async submit(e: Event): Promise<void> {
     e.preventDefault();
+    if (this.how() !== 'gaterook') {
+      this.branches()?.submit();
+      return;
+    }
     if (this.blocked()) return;
     this.sending.set(true);
     const run = this.run();

@@ -1,32 +1,23 @@
-import { NgTemplateOutlet } from '@angular/common';
 import {
-  ChangeDetectionStrategy, Component, ElementRef, OnDestroy, afterRenderEffect, computed, effect, inject,
-  input, linkedSignal, output, untracked, viewChild,
+  ChangeDetectionStrategy, Component, computed, input, linkedSignal, output, signal,
 } from '@angular/core';
 import { AgentPublicationRequest, HandOffPlan, Run } from '../../core/api/development.api';
-import { GwIcon } from '../../kit/icons';
-import { GwMenu, GwMenuTrigger } from '../../kit/menu';
-import { MenuService } from '../../kit/menu.service';
+import { GwSearchSelect } from '../../kit/search-select';
 
 export type ReviewBranches = Omit<AgentPublicationRequest, 'agentGeneration'>;
 
-/** A branch pick asks the current agent to merge locally or open a pull request. */
+/**
+ * The branch the current agent merges into locally or opens its pull request into, one per changed repository, in
+ * the hand-off dialog. Recent targets come first; the dialog's button sends the request through `submit()`.
+ */
 @Component({
   selector: 'gw-review-branch-action',
-  imports: [GwIcon, GwMenu, GwMenuTrigger, NgTemplateOutlet],
+  imports: [GwSearchSelect],
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: { class: 'gw-menu-host' },
+  host: { class: 'gw-stack' },
   templateUrl: './review-branch-action.html',
-  styles: [`
-    .branch-panel { min-width: 0; max-height: min(60dvh, 22rem); }
-    .gw-menu.branch-panel { width: 18rem; }
-    .gw-popover.branch-panel { overflow-y: auto; overscroll-behavior: contain; }
-    .gw-popover__body .gw-btn { height: auto; white-space: normal; overflow-wrap: anywhere; }
-    .gw-search { flex: none; }
-    .branch-results { overflow-y: auto; overscroll-behavior: contain; }
-  `],
 })
-export class GwReviewBranchAction implements OnDestroy {
+export class GwReviewBranchAction {
   readonly kind = input.required<AgentPublicationRequest['action']>();
   readonly plan = input<HandOffPlan | null>(null);
   readonly run = input.required<Run>();
@@ -34,37 +25,7 @@ export class GwReviewBranchAction implements OnDestroy {
   readonly sending = input(false);
   readonly publish = output<ReviewBranches>();
 
-  private readonly menus = inject(MenuService);
-  private readonly menu = viewChild(GwMenu);
-  private readonly list = viewChild<ElementRef<HTMLElement>>('branchList');
-  private readonly recipient = computed(() => this.run().id + '/' + (this.run().agentGeneration ?? 0));
-
-  constructor() {
-    effect(() => {
-      this.plan();
-      this.recipient();
-      untracked(() => this.menu()?.close());
-    });
-    afterRenderEffect(() => {
-      if (!this.menu()?.open) return;
-      this.visibleBranches();
-      this.menus.place();
-      const list = this.list()?.nativeElement;
-      if (!list) return;
-      const option = list.children.item(this.active());
-      if (option) option.scrollIntoView?.({ block: 'nearest' });
-      else if (list.parentElement) list.parentElement.scrollTop = 0;
-    });
-  }
-
-  ngOnDestroy(): void {
-    this.menu()?.close(false);
-  }
-
-  protected readonly id = computed(() => 'tk-review-' + this.kind() + '-targets');
-  protected readonly label = computed(() => this.kind() === 'merge' ? 'Merge into local branch' : 'Create PR into');
-  protected readonly operation = computed(() => this.kind() === 'merge' ? 'merge locally' : 'push the task branch and create a PR');
-  protected readonly instruction = computed(() => `Ask ${this.agent()} to ${this.operation()}`);
+  readonly id = computed(() => 'tk-review-' + this.kind() + '-targets');
   protected readonly choices = computed(() => (this.plan()?.repositories ?? [])
     .filter(repo => this.kind() === 'merge' ? repo.localMergeChanged : repo.changed)
     .map(repo => {
@@ -73,28 +34,27 @@ export class GwReviewBranchAction implements OnDestroy {
       const order = (local ? repo.localTargetBranchOrder : repo.targetBranchOrder) ?? [];
       const branches = new Set(order.filter(branch => Object.hasOwn(tips, branch)));
       for (const branch of Object.keys(tips)) branches.add(branch);
-      return { repo, tips, branches: [...branches] };
+      return { repo, tips, branches: [...branches], options: [...branches].map(value => ({ value, label: value })) };
     }));
   protected readonly multiple = computed(() => this.choices().length > 1);
-  protected readonly query = linkedSignal({ source: () => this.menu()?.open, computation: () => '' });
-  protected readonly visibleBranches = computed(() => {
-    const branches = this.choices()[0]?.branches ?? [];
-    const query = this.query().trim().toLowerCase();
-    return query ? branches.filter(branch => branch.toLowerCase().includes(query)) : branches;
-  });
-  protected readonly active = linkedSignal<number>(() => this.menu()?.open && this.query().trim() && this.visibleBranches().length ? 0 : -1);
+  // The most recent target of each repository until the person picks another.
   protected readonly selected = linkedSignal({
-    source: this.choices, computation: (): Record<string, string> => ({}),
+    source: this.choices,
+    computation: (choices): Record<string, string> => Object.fromEntries(choices.map(c => [c.repo.id, c.branches[0] ?? ''])),
   });
+  /** The field shows typed text that names no branch yet. */
+  protected readonly searching = signal(false);
   protected readonly ready = computed(() => this.choices().every(c => c.branches.includes(this.selected()[c.repo.id])));
-  protected readonly unavailable = computed(() => {
+  readonly unavailable = computed(() => {
     const plan = this.plan();
     if (this.sending()) return 'Sending the request to the agent.';
+    // The dialog's button reads this as soon as the field is created, before its run and plan are bound.
+    if (!plan) return 'Waiting for the hand-off plan.';
     const run = this.run();
     if (run.mode === 'plan') return 'Plan only mode cannot change branches.';
     if (run.state !== 'idle' && run.state !== 'ready') return 'Wait for the agent to finish its turn.';
     if (run.handoff?.partial) return 'Finish the pending hand-off first.';
-    if (!plan || plan.runId !== run.id) return 'Waiting for the hand-off plan.';
+    if (plan.runId !== run.id) return 'Waiting for the hand-off plan.';
     if (this.kind() === 'merge' && (!plan.localMergeHeadSha || !plan.localMergeProblems)) {
       return 'Refresh Review to load the local branches.';
     }
@@ -115,31 +75,15 @@ export class GwReviewBranchAction implements OnDestroy {
     this.selected.update(current => ({ ...current, [id]: branch }));
   }
 
-  protected searchKey(event: KeyboardEvent): void {
-    // Keep the editing keys and focus in the search field while navigating the list.
-    if (event.key !== 'Tab' && event.key !== 'Escape') event.stopPropagation();
-    if (event.isComposing || event.ctrlKey || event.altKey || event.metaKey) return;
-    const branches = this.visibleBranches();
-    if (event.key === 'Enter') {
-      event.preventDefault();
-      const branch = branches[this.active()];
-      if (branch) this.sendOne(branch);
-    } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-      event.preventDefault();
-      if (!branches.length) return;
-      const index = this.active();
-      this.active.set(event.key === 'ArrowDown' ? (index + 1) % branches.length : (index <= 0 ? branches.length : index) - 1);
-    }
+  /** Why the dialog can't send the request yet, or null. */
+  readonly blocked = computed(() => this.unavailable()
+    ?? (this.searching() ? 'Select a branch from the list.' : this.ready() ? null : 'Choose a branch for each repository.'));
+
+  submit(): void {
+    if (!this.blocked()) this.send(this.selected());
   }
 
-  protected sendOne(branch: string): void {
-    const choice = this.choices()[0];
-    if (!choice || this.multiple()) return;
-    this.send({ [choice.repo.id]: branch });
-    this.menu()?.close();
-  }
-
-  protected send(selection: Readonly<Record<string, string>>): void {
+  private send(selection: Readonly<Record<string, string>>): void {
     const plan = this.plan();
     if (!plan || this.unavailable()) return;
     const targets: Record<string, { branch: string; sha: string }> = Object.create(null);

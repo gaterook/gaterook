@@ -1,4 +1,5 @@
-import { Component, signal } from '@angular/core';
+import { NgTemplateOutlet } from '@angular/common';
+import { Component, signal, viewChild } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { ApiError } from '../../core/api/api-error';
@@ -41,8 +42,9 @@ const CHOICES: StartChoice[] = [
   },
 ];
 
+// The page shows the start box's Run card and options beside it, as here.
 @Component({
-  imports: [GwRunStart],
+  imports: [GwRunStart, NgTemplateOutlet],
   template: `<form
     gwRunStart
     [preview]="preview()"
@@ -52,9 +54,11 @@ const CHOICES: StartChoice[] = [
     (choose)="chosen = $event"
     (started)="started = $event"
     (expired)="expired = true"
-  ></form>`,
+  ></form>
+  @if (start(); as s) {<aside><ng-container [ngTemplateOutlet]="s.aside()" /></aside>}`,
 })
 class Host {
+  readonly start = viewChild(GwRunStart);
   readonly preview = signal<RunPreview>(preview());
   readonly choices = CHOICES;
   readonly confirm = vi.fn().mockResolvedValue(false);
@@ -100,6 +104,22 @@ async function render(p: RunPreview = preview()) {
   };
   return { fixture, el, text, submit, host: fixture.componentInstance };
 }
+
+/** Opens one of the start box's menus (`tk-agent`, `tk-effort`, `tk-mode`) and picks the option with this value. */
+async function pick(el: HTMLElement, menu: string, value: string) {
+  const trigger = el.querySelector('#' + menu)!.closest('.gw-menu-host')!.querySelector<HTMLButtonElement>('[aria-haspopup]')!;
+  if (trigger.getAttribute('aria-expanded') !== 'true') trigger.click();
+  el.querySelector<HTMLElement>(`#${menu} [data-value="${value}"]`)!.click();
+  await new Promise((r) => setTimeout(r));
+}
+
+const selected = (el: HTMLElement, menu: string) =>
+  el.querySelector(`#${menu} [aria-selected="true"]`)?.getAttribute('data-value') ?? null;
+
+/** A line of the Run card beside the box. */
+const runLine = (el: HTMLElement, key: string) =>
+  Array.from(el.querySelectorAll('.gw-kv__row')).find((r) => r.querySelector('dt')?.textContent === key)
+    ?.querySelector('dd')?.textContent?.replace(/\s+/g, ' ').trim() ?? null;
 
 describe('Start review', () => {
   const bug = '/ecc:orch-fix-defect';
@@ -209,10 +229,10 @@ describe('Start review', () => {
     const { el, text, fixture } = await render();
     expect(text('#tk-ticket-access')).toContain('search and read tickets in PAY without asking');
     expect(text('#tk-ticket-access')).toContain('post comments on those tickets without asking');
-    el.querySelector<HTMLInputElement>('#tk-perm-plan')!.click();
+    await pick(el, 'tk-mode', 'plan');
     await fixture.whenStable();
     expect(text('#tk-ticket-access')).toContain('Ticket access is read-only');
-    el.querySelector<HTMLInputElement>('#tk-perm-ask')!.click();
+    await pick(el, 'tk-mode', 'ask');
     await fixture.whenStable();
     expect(text('#tk-ticket-access')).toContain('You review each comment before it is posted.');
   });
@@ -220,16 +240,20 @@ describe('Start review', () => {
   it('shows the run exactly as the core previewed it', async () => {
     const { el, text } = await render(preview({ masked: 2 }));
     expect(text('#tk-start-t')).toBe('Start an agent on PAY-311');
-    const radios = Array.from(el.querySelectorAll<HTMLInputElement>('input[name="tk-agent"]'));
-    expect(radios.map((r) => [r.value, r.checked, r.disabled])).toEqual([
-      ['claude-code:ac_cc_1', true, false],
-      ['claude-code:ac_cc_2', false, false],
-      ['codex:ac_cx_1', false, true],
+    const options = Array.from(el.querySelectorAll<HTMLElement>('#tk-agent [role="option"]'));
+    expect(options.map((o) => [o.dataset['value'], o.getAttribute('aria-selected'), o.getAttribute('aria-disabled')])).toEqual([
+      ['claude-code:ac_cc_1', 'true', null],
+      ['claude-code:ac_cc_2', 'false', null],
+      ['codex:ac_cx_1', 'false', 'true'],
     ]);
-    expect(text('#tk-a-2-d')).toBe('Sign-in needed');
+    expect(options[2].querySelector('.gw-menu__hint')?.textContent).toBe('Sign-in needed');
+    expect(runLine(el, 'Works in')).toBe('A new worktree of ~/code/payments-api on gaterook/pay-311, from main');
+    expect(runLine(el, 'Can use')).toBe('All 2 endpoints');
+    expect(runLine(el, 'Gets')).toBe('The first message from the template · 2 values masked');
+    expect(runLine(el, 'On start')).toBe('Starting leaves PAY-311 as it is in Jira.');
     expect(text('#tk-folder-hint')).toBe('The folder of project PAY in Ticket systems.');
     expect(el.querySelector<HTMLInputElement>('#tk-branch')!.value).toBe('gaterook/pay-311');
-    expect(el.querySelector<HTMLInputElement>('#tk-perm-edit')!.checked).toBe(true);
+    expect(selected(el, 'tk-mode')).toBe('edit');
     expect(text('#tk-prompt-masked')).toBe(
       '2 values that look like passwords were replaced with ‹masked› before the agent sees them.',
     );
@@ -292,15 +316,20 @@ describe('Start review', () => {
       recentModelIds: ['retired', 'claude-sonnet-4-6'], message: null,
     });
     const { el, text, fixture, submit, host } = await render();
-    const account = el.querySelector('input[name="tk-agent"]')!.closest('fieldset')!;
+    const account = el.querySelector('#tk-agent')!.closest('.gw-menu-host')!;
     expect(account.nextElementSibling?.querySelector('#tk-model')).toBeTruthy();
     expect(text('#tk-model')).toBe('Sonnet 4.6');
     await submit();
     expect(api.startRun.mock.lastCall?.[0].model).toBe('claude-sonnet-4-6');
 
-    const shortcuts = el.querySelector('[aria-label="Latest models"]')!;
-    expect(shortcuts.querySelectorAll('button')).toHaveLength(1);
-    shortcuts.querySelector<HTMLButtonElement>('[data-value="claude-sonnet-4-10"]')!.click();
+    // The compact picker lists the latest models first in its menu.
+    const options = async () => {
+      el.querySelector<HTMLButtonElement>('#tk-model')!.click();
+      await fixture.whenStable();
+      return Array.from(el.querySelectorAll<HTMLElement>('#tk-model-menu [role="option"]'));
+    };
+    expect((await options()).map((o) => o.textContent?.trim())).toEqual(['Default', 'Sonnet 4.10']);
+    el.querySelector<HTMLButtonElement>('#tk-model-menu [data-value="claude-sonnet-4-10"]')!.click();
     host.preview.set(preview({ previewId: 'pv_updated' }));
     await fixture.whenStable();
     await submit();
@@ -312,7 +341,7 @@ describe('Start review', () => {
     host.preview.set(preview({ agent: 'codex', accountId: 'ac_cx_1' }));
     await fixture.whenStable();
     expect(text('#tk-model')).toBe('Default');
-    expect(text('[aria-label="Latest models"] button')).toBe('GPT-6.2 Sol');
+    expect((await options()).map((o) => o.textContent?.trim())).toEqual(['Default', 'GPT-6.2 Sol']);
   });
 
   it('shows loading in the picker and ignores a late catalog from the previous account', async () => {
@@ -326,7 +355,7 @@ describe('Start review', () => {
     TestBed.tick();
     const trigger = el.querySelector<HTMLButtonElement>('#tk-model')!;
     expect(trigger.textContent).toContain('remembered');
-    expect(el.querySelector('[type="submit"]')?.getAttribute('aria-describedby')).toBe('tk-model-hint');
+    expect(el.querySelector('[type="submit"]')?.getAttribute('aria-describedby')).toBe('tk-model-hint tk-start-keys');
     expect(trigger.querySelector('.gw-spinner')).not.toBeNull();
     trigger.click();
     TestBed.tick();
@@ -363,10 +392,8 @@ describe('Start review', () => {
     el.querySelector<HTMLButtonElement>('#tk-model')!.click();
     await fixture.whenStable();
     el.querySelector<HTMLButtonElement>('#tk-model-menu [data-value="sonnet"]')!.click();
-    const effort = el.querySelector<HTMLSelectElement>('#tk-effort')!;
-    effort.value = 'high';
-    effort.dispatchEvent(new Event('change'));
-    el.querySelector<HTMLInputElement>('#tk-perm-ask')!.dispatchEvent(new Event('change'));
+    await pick(el, 'tk-effort', 'high');
+    await pick(el, 'tk-mode', 'ask');
     const billing = el.querySelector<HTMLInputElement>(
       'input[name="tk-endpoints"][value="billing"]',
     )!;
@@ -398,7 +425,7 @@ describe('Start review', () => {
 
   it('keeps restricted permissions and excluded endpoints when reviewing a different folder', async () => {
     const { el, submit, host, fixture } = await render();
-    el.querySelector<HTMLInputElement>('#tk-perm-ask')!.click();
+    await pick(el, 'tk-mode', 'ask');
     el.querySelector<HTMLInputElement>('input[name="tk-endpoints"][value="billing"]')!.click();
     const refreshed = preview({ previewId: 'pv_web', folderId: 'web', folderIds: ['web'],
       folders: [{ id: 'web', folder: '/code/web', folderDisplay: '/code/web', baseBranch: 'main' }] });
@@ -410,19 +437,15 @@ describe('Start review', () => {
 
   it('takes Bypass permissions only once the person confirms it, and puts the mode back if not', async () => {
     const { el, submit, host, fixture } = await render();
-    const bypass = el.querySelector<HTMLInputElement>('#tk-perm-bypass')!;
-    bypass.checked = true;
-    bypass.dispatchEvent(new Event('change'));
+    await pick(el, 'tk-mode', 'bypass');
     await fixture.whenStable();
     expect(host.confirm).toHaveBeenCalledTimes(1);
-    expect(el.querySelector<HTMLInputElement>('#tk-perm-edit')!.checked).toBe(true);
-    expect(bypass.checked).toBe(false);
+    expect(selected(el, 'tk-mode')).toBe('edit');
 
     host.confirm.mockResolvedValue(true);
-    bypass.checked = true;
-    bypass.dispatchEvent(new Event('change'));
+    await pick(el, 'tk-mode', 'bypass');
     await fixture.whenStable();
-    expect(bypass.checked).toBe(true);
+    expect(selected(el, 'tk-mode')).toBe('bypass');
     await submit();
     expect(api.startRun.mock.calls[0][0].mode).toBe('bypass');
   });
@@ -447,9 +470,7 @@ describe('Start review', () => {
     expect(text('#tk-get-images-hint')).toBe(
       "GateRook can't mask a secret inside an image. Look at it in From Jira before the agent does.",
     );
-    expect(Array.from(el.querySelectorAll('.gw-text-caption')).map((c) => c.textContent)).toContain(
-      'Starting moves PAY-311 to In Progress in Jira.',
-    );
+    expect(runLine(el, 'On start')).toBe('Starting moves PAY-311 to In Progress in Jira.');
     boxes[1].checked = false;
     boxes[1].dispatchEvent(new Event('change'));
     await fixture.whenStable();
@@ -464,13 +485,10 @@ describe('Start review', () => {
 
   it('asks the page for another account’s preview, and never for the one shown', async () => {
     const { el, host, fixture } = await render();
-    el.querySelector<HTMLInputElement>('input[value="claude-code:ac_cc_1"]')!.dispatchEvent(
-      new Event('change'),
-    );
+    await pick(el, 'tk-agent', 'claude-code:ac_cc_1');
+    await pick(el, 'tk-agent', 'codex:ac_cx_1');
     expect(host.chosen).toBeNull();
-    el.querySelector<HTMLInputElement>('input[value="claude-code:ac_cc_2"]')!.dispatchEvent(
-      new Event('change'),
-    );
+    await pick(el, 'tk-agent', 'claude-code:ac_cc_2');
     await fixture.whenStable();
     expect(host.chosen?.accountId).toBe('ac_cc_2');
   });
@@ -481,7 +499,7 @@ describe('Start review', () => {
     );
     const start = el.querySelector<HTMLButtonElement>('button[type="submit"]')!;
     expect(start.getAttribute('aria-disabled')).toBe('true');
-    expect(start.getAttribute('aria-describedby')).toBe('tk-start-problems');
+    expect(start.getAttribute('aria-describedby')).toBe('tk-start-problems tk-start-keys');
     expect(text('#tk-start-problems')).toBe(
       "Claude Code can't start yet Choose a folder for PAY in Ticket systems.",
     );

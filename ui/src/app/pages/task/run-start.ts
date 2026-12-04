@@ -9,6 +9,8 @@ import {
   output,
   resource,
   signal,
+  TemplateRef,
+  viewChild,
 } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import {
@@ -19,15 +21,17 @@ import {
   RunPreviewImage,
 } from '../../core/api/development.api';
 import { TimeService } from '../../core/time/time.service';
+import { GwDialog, GwDialogClose } from '../../kit/dialog';
 import { GwClientMark } from '../../kit/elements/shared/client-mark';
 import { GwIcon } from '../../kit/icons';
+import { GwMenu, GwMenuTrigger } from '../../kit/menu';
 import { ToastService } from '../../kit/toast.service';
 import { matchingSkills, SKILLS_PER_PAGE } from '../agents/skill-search';
 import { problem } from '../tasks/trackers.data';
 import { accountModels } from './account-models';
 import { GwModelPicker } from './model-picker';
 import { GwRunBaseBranch } from './run-base-branch';
-import { EFFORTS, MODES, StartChoice, trackerName } from './task.data';
+import { EFFORTS, MODES, StartChoice, effortLabel, modeLabel, trackerName } from './task.data';
 
 /** Worktree directories use the server's generated name, even when the person edits the Git branch. */
 export function worktreeOf(folder: string, branch: string): string {
@@ -45,16 +49,18 @@ export function pictureSrc(image: Pick<RunPreviewImage, 'mimeType' | 'data'>): s
 }
 
 /**
- * The start review of a ticket (kit task.html, `#tk-start`): the agent and account, where it works, the model, effort
- * and mode, the endpoints it may use and its first message, exactly as the core previewed them. Choosing another
- * account asks the core for a new preview; the message the person edited stays as they wrote it.
+ * The box that starts a run on a ticket (kit task.html, `#tk-start`): optional instructions, the agent and account,
+ * model, effort and mode under it. `aside` is the run as it will start, one line each, with Options for this run (where
+ * it works, the endpoints it may use, its skills and first message), exactly as the core previewed them; the page shows
+ * it beside the box. Choosing another account asks the core for a new preview; the message the person edited stays as
+ * they wrote it.
  */
 @Component({
   selector: 'form[gwRunStart]',
-  imports: [RouterLink, GwIcon, GwClientMark, GwModelPicker, GwRunBaseBranch],
+  imports: [RouterLink, GwDialog, GwDialogClose, GwIcon, GwClientMark, GwMenu, GwMenuTrigger, GwModelPicker, GwRunBaseBranch],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
-    class: 'gw-card',
+    class: 'gw-composer gw-composer--sticky',
     id: 'tk-start',
     method: 'dialog',
     'aria-labelledby': 'tk-start-t',
@@ -89,6 +95,10 @@ export class GwRunStart {
 
   protected readonly modes = MODES;
   protected readonly efforts = EFFORTS;
+  protected readonly effortLabel = effortLabel;
+  protected readonly modeLabel = modeLabel;
+  /** The Run card and its options drawer, for the page's side column. */
+  readonly aside = viewChild.required<TemplateRef<unknown>>('aside');
 
   protected readonly folderIds = computed(() => this.requestedFolders() ?? this.preview().folderIds);
   protected readonly missingFolder = computed(() => this.preview().folders.length > 0 && !this.folderIds().length);
@@ -130,6 +140,8 @@ export class GwRunStart {
   }
   /** The first message as the person edited it; null while it is the suggested one. */
   protected readonly edited = this.issueDraft<string>();
+  /** What the person adds in the box: it goes after the first message. */
+  protected readonly instructions = this.issueDraft<string>();
   protected readonly editedBranch = this.issueDraft<string>();
   protected readonly branch = computed(() => this.editedBranch() ?? this.preview().branch);
   protected readonly branchError = computed(() => {
@@ -171,6 +183,28 @@ export class GwRunStart {
       this.preview().problems.length > 0 ||
       !this.message().trim(),
   );
+  /** The text that says why Start agent waits. */
+  protected readonly why = computed(() => this.missingFolder() ? 'tk-folder-hint' : this.branchError() ? 'tk-branch-hint'
+    : this.preview().problems.length ? 'tk-start-problems' : this.waitingForModel() ? 'tk-model-hint' : null);
+  private readonly oneFolder = computed(() => {
+    const p = this.preview();
+    const ids = this.folderIds();
+    return p.folders.length && ids.length === 1 ? p.folders.find(f => f.id === ids[0]) ?? null : null;
+  });
+  protected readonly workFolder = computed(() => this.oneFolder()?.folderDisplay ?? this.preview().folderDisplay);
+  protected readonly workBase = computed(() => {
+    const p = this.preview();
+    const folder = this.oneFolder();
+    if (folder) return this.baseBranchFor(folder.id, folder.baseBranch);
+    return p.folders.length ? null : this.baseBranchFor(p.folderSource === 'remote' ? 'remote' : '', p.baseBranch);
+  });
+  protected readonly canUse = computed(() => {
+    const all = this.preview().endpoints.length;
+    const on = this.endpoints().size;
+    const endpoints = !on ? 'No endpoints' : on < all ? `${on} of ${all} endpoints` : all === 1 ? '1 endpoint' : `All ${all} endpoints`;
+    const skills = this.skills().size;
+    return skills ? `${endpoints} · ${skills} ${skills === 1 ? 'skill' : 'skills'}` : endpoints;
+  });
   protected readonly tracker = computed(() => trackerName(this.preview().trackerKind));
   protected readonly worktree = computed(() => {
     const p = this.preview();
@@ -217,15 +251,22 @@ export class GwRunStart {
     this.searchingBases.update(current => toggled(current, id, searching));
   }
 
-  protected pick(c: StartChoice): void {
-    if (`${c.agent}:${c.accountId}` !== this.chosen()) this.choose.emit(c);
+  protected pickChoice(value: string): void {
+    const c = this.choices().find(choice => `${choice.agent}:${choice.accountId}` === value);
+    if (c && !c.unavailable && value !== this.chosen()) this.choose.emit(c);
+  }
+
+  /** Enter starts the agent, Shift+Enter starts a new line. */
+  protected key(e: KeyboardEvent): void {
+    if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+    void this.submit(e);
   }
 
   /** Bypass permissions never asks, outside the worktree too: only on the person's word, else the mode goes back. */
   protected async pickMode(id: RunMode): Promise<void> {
     const was = this.mode();
     this.mode.set(id);
-    // The radio already shows the pick: render it, so putting it back reaches the screen.
+    // The menu already shows the pick: render it, so putting it back reaches the screen.
     this.cdr.detectChanges();
     if (id === 'bypass' && !(await this.confirmBypass()()) && this.mode() === id) this.mode.set(was);
   }
@@ -247,11 +288,12 @@ export class GwRunStart {
     if (this.blocked()) return;
     this.starting.set(true);
     const p = this.preview();
+    const extra = this.instructions()?.trim();
     try {
       const sent = await this.api.startRun({
         previewId: p.previewId,
         ...(this.branch() !== p.branch ? { branch: this.branch() } : {}),
-        ...(this.edited() !== null ? { message: this.message() } : {}),
+        ...(this.edited() !== null || extra ? { message: extra ? `${this.message()}\n\n${extra}` : this.message() } : {}),
         mode: this.mode(),
         ...(this.model() || this.modelChoice() === '' ? { model: this.model() } : {}),
         ...(this.effort() ? { effort: this.effort() } : {}),

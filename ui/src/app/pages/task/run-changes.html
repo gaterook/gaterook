@@ -1,25 +1,5 @@
 @let changes = diff();
-<h2 class="changes-heading">
-  <button #toggle="gwToggle" gwToggle type="button" class="gw-btn gw-btn--ghost changes-toggle" aria-controls="tk-change-list">
-    <span class="changes-line">
-      <span class="gw-card__title" id="tk-changes-t">Changes <svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron gw-fg-muted"></svg></span>
-      <span class="gw-text-caption gw-fg-muted">{{ changes.files.length }} {{ changes.files.length === 1 ? 'file' : 'files' }}</span>
-    </span>
-    <span class="changes-line gw-text-small">
-      <svg lucideIcon="file-diff" class="gw-icon gw-icon--sm"></svg>
-      @if (repository(); as name) {<span class="gw-truncate" [title]="name">{{ name }}</span>}
-      <span class="changes-counts gw-tabular">
-        <span class="gw-fg-success">+{{ changes.insertions }}</span>
-        <span class="gw-fg-danger">−{{ changes.deletions }}</span>
-      </span>
-    </span>
-  </button>
-</h2>
-<div id="tk-change-list" [hidden]="!toggle.expanded()">
-  @if (toggle.expanded()) {
-    <gw-run-file-list [files]="changes.files" (picked)="openFile($event.file, $event.opener)" />
-  }
-</div>
+<gw-run-file-list [files]="changes.files" (picked)="openFile($event.file, $event.opener)" />
 
 <dialog #fileDialog="gwDialog" gwDialog id="tk-file-diff" class="gw-dialog gw-dialog--lg"
   aria-labelledby="tk-file-diff-title" (closed)="view.set(null)">
