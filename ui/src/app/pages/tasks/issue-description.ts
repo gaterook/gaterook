@@ -21,7 +21,7 @@ import { flushSync } from 'react-dom';
 import { createRoot, Root } from 'react-dom/client';
 import type { IssueImage } from '../../core/api/development.api';
 import { GwIcon } from '../../kit/icons';
-import { readIssueAdf } from './issue-adf';
+import { IssueAdfNode, readIssueAdf } from './issue-adf';
 import { IssueEditor } from './issue-description-model';
 import { issueImageLimit } from './issue-image-limits';
 
@@ -31,6 +31,12 @@ interface Screenshot {
   readonly mimeType: string;
   readonly size: number;
   readonly alt: string;
+}
+
+export interface IssueEditorDraft {
+  readonly document: IssueAdfNode;
+  readonly images: ReadonlyMap<string, Screenshot>;
+  readonly text: string;
 }
 function readFile(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -52,6 +58,7 @@ function readFile(file: File): Promise<string> {
 export class GwIssueDescription {
   readonly allowImages = input(false);
   readonly initialText = input('');
+  readonly initialDraft = input<IssueEditorDraft | null>(null);
   private readonly mount = viewChild.required<ElementRef<HTMLElement>>('mount');
   private readonly nonce = inject(CSP_NONCE, { optional: true });
   private readonly images = new Map<string, Screenshot>();
@@ -123,6 +130,7 @@ export class GwIssueDescription {
       for (const kind of ['cut', 'copy'] as const)
         mount.addEventListener(kind, (event) => this.copy(event, kind === 'cut'), true);
       this.root = createRoot(mount);
+      for (const [id, image] of this.initialDraft()?.images ?? []) this.images.set(id, image);
       this.render();
     });
     inject(DestroyRef).onDestroy(() => {
@@ -138,6 +146,7 @@ export class GwIssueDescription {
         createElement(IssueEditor, {
           key: this.draft,
           initialText: this.draft === 0 ? this.initialText() : '',
+          savedDocument: this.draft === 0 ? this.initialDraft()?.document : undefined,
           nonce: this.nonce,
           image: this.image,
           viewChanged: this.viewChanged,
@@ -165,6 +174,20 @@ export class GwIssueDescription {
         ? { mimeType: image.mimeType, data: image.url.slice(image.url.indexOf(',') + 1) }
         : undefined;
     }, attachedImages);
+  }
+
+  snapshot(): IssueEditorDraft | null {
+    const doc = this.view?.state.doc;
+    if (!doc) return this.initialDraft();
+    doc.check();
+    const images = new Map<string, Screenshot>();
+    doc.descendants(node => {
+      if (node.type.name !== 'localScreenshot') return;
+      const id = String(node.attrs['id']);
+      const image = this.images.get(id);
+      if (image) images.set(id, image);
+    });
+    return { document: doc.toJSON(), text: doc.textBetween(0, doc.content.size, '\n'), images };
   }
 
   clear(): void {

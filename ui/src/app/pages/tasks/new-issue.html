@@ -1,4 +1,4 @@
-<dialog class="gw-dialog gw-dialog--lg" gwDialog gwDialogStatic #dlg="gwDialog" id="tk-new" aria-labelledby="tk-new-t" (closed)="onClosed()"
+<dialog class="gw-dialog gw-dialog--lg" gwDialog gwDialogStatic #dlg="gwDialog" id="tk-new" aria-labelledby="tk-new-t" (closed)="onClosed($event)"
   (cancel)="onCancel($event)">
   <form method="dialog" novalidate (submit)="submit($event)">
     <header class="gw-dialog__header">
@@ -6,7 +6,7 @@
       <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close" type="button" aria-label="Close" [disabled]="!!agentDraft() && busy()" gwDialogClose><svg lucideIcon="x" class="gw-icon"></svg></button>
     </header>
     @if (shown()) {
-      <div class="gw-dialog__body gw-stack">
+      <div class="gw-dialog__body gw-stack" [inert]="!!agentDraft() && busy()">
         <div class="gw-field">
           <label class="gw-field__label" for="tk-new-destination">Ticket system</label>
           <select class="gw-select" id="tk-new-destination" #destinationSelect required
@@ -79,7 +79,8 @@
 
           @if (where()) {
             @defer (on immediate) {
-              <gw-issue-description #descriptionEditor [allowImages]="withImages()" [initialText]="agentDraft()?.description ?? ''" />
+              <gw-issue-description #descriptionEditor [allowImages]="withImages()" [initialText]="agentDraft()?.description ?? ''"
+                [initialDraft]="initialReview()?.editor ?? null" />
             } @loading (after 200ms) {
               <p class="gw-status gw-status--checking" role="status"><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>Loading the description editor…</p>
             } @error {

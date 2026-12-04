@@ -5,7 +5,7 @@
   <div class="gw-page-header__heading">
     <h1 class="gw-page-header__title" tabindex="-1" #title>New task</h1>
     @if (current(); as draft) {
-      <p class="gw-page-header__description">{{ draft.input.projectLabel }} · {{ draft.input.agentLabel }}</p>
+      <p class="gw-page-header__description">{{ draft.reviewFields()?.projectLabel ?? draft.input.projectLabel }} · {{ draft.input.agentLabel }}</p>
     }
   </div>
 </header>
@@ -20,7 +20,7 @@
         <ul gwDraftAttachments aria-label="Task attachments" [attachments]="draft.files()"
           [locked]="(phase !== 'question' && phase !== 'draft-error' && phase !== 'review') || dialogOpen()"
           (removed)="remove(draft, $event); title.focus()"></ul>
-        <p class="gw-text-caption gw-fg-muted">{{ fileHint(draft.files(), draft.input.publishImages, true) }}</p>
+        <p class="gw-text-caption gw-fg-muted">{{ fileHint(draft.files(), draft.reviewFields()?.publishImages ?? draft.input.publishImages, true) }}</p>
       }
       @for (turn of draft.clarifications(); track $index) {
         <div class="gw-stack gw-stack--sm">
@@ -49,21 +49,20 @@
         <div class="gw-card__body gw-stack">
           <label class="gw-field__label" for="task-draft-answer">{{ draft.question() }}</label>
           <textarea #reply class="gw-textarea" id="task-draft-answer" rows="3" maxlength="4000" [value]="draft.answer()"
-            (input)="draft.answer.set(reply.value)" required></textarea>
+            (input)="draft.answer.set(reply.value)" (keydown)="answerKey(draft, $event)"
+            aria-describedby="task-draft-answer-keys" required></textarea>
+          <p class="gw-field__hint" id="task-draft-answer-keys">Shift+Enter sends your answer. Enter starts a new line.</p>
         </div>
         <div class="gw-card__footer">
-          <button class="gw-btn gw-btn--primary" type="submit" [disabled]="!draft.answer().trim()">Send answer</button>
+          <button class="gw-btn gw-btn--primary" type="submit" aria-keyshortcuts="Shift+Enter" [disabled]="!draft.answer().trim()">Send answer</button>
         </div>
       </form>
     }
     @case ('drafting') {
       <p class="gw-status gw-status--checking" role="status"><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>The agent is drafting the issue…</p>
     }
-    @case ('checking') {
-      <p class="gw-status gw-status--checking" role="status"><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>Checking ticket fields…</p>
-    }
     @case ('creating') {
-      <p class="gw-status gw-status--checking" role="status"><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>Creating the issue in {{ draft.input.projectLabel }}…</p>
+      <p class="gw-status gw-status--checking" role="status"><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>Creating the issue…</p>
     }
     @case ('review') {
       <section class="gw-card" aria-labelledby="draft-heading">

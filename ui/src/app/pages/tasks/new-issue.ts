@@ -19,13 +19,14 @@ import {
   trackerHost,
 } from '../../core/api/development.api';
 import { DevelopmentStore } from '../../core/stores/development.store';
+import { isApiError } from '../../core/api/api-error';
 import { GwDialog, GwDialogClose } from '../../kit/dialog';
 import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger, MenuPick } from '../../kit/menu';
 import { ToastService } from '../../kit/toast.service';
 import { DraftAttachment, GwDraftAttachments, draftImages, filesForRun, taskFileHint } from '../task/draft-attachments';
 import { TaskStartAttachments } from '../task/task-start-attachments';
-import { GwIssueDescription } from './issue-description';
+import { GwIssueDescription, IssueEditorDraft } from './issue-description';
 import { base64Bytes, issueImageLimit } from './issue-image-limits';
 import { preferredTaskType, priorityMark } from './issues.data';
 import { problem } from './trackers.data';
@@ -40,6 +41,25 @@ export interface AgentIssueDraft {
   readonly summary: string;
   readonly description: string;
   readonly files: readonly DraftAttachment[];
+}
+
+export interface IssueReviewFields extends AgentIssueDraft {
+  readonly connection: string;
+  readonly projectLabel: string | null;
+  readonly publishImages: boolean | null;
+  readonly typeId: string;
+  readonly picks: Readonly<Record<string, string>>;
+  readonly checked: Readonly<Record<string, readonly string[]>>;
+  readonly editor: IssueEditorDraft | null;
+}
+
+export function issueCreationError(error: unknown) {
+  if (isApiError(error) && error.kind !== 'network' && error.kind !== 'server') {
+    return problem(error, 'The ticket wasn’t created');
+  }
+  const detail = isApiError(error) ? error.detail + ' ' : '';
+  return { title: 'Couldn’t confirm issue creation',
+    detail: detail + 'Check the ticket system for this issue before trying again.' };
 }
 
 /** One of a tracker's pickers under the text: one value (a listbox) or several (checkboxes in a menu). */
@@ -81,7 +101,7 @@ export class GwNewIssue {
   /** The preparation page can follow publication to completion even when navigation destroys this dialog. */
   readonly publishing = output<Promise<CreatedIssue>>();
   readonly created = output<CreatedIssue>();
-  readonly closed = output<void>();
+  readonly closed = output<IssueReviewFields | null>();
 
   private readonly dialog = viewChild.required<GwDialog>('dlg');
   private readonly editor = viewChild<GwIssueDescription>('descriptionEditor');
@@ -91,6 +111,7 @@ export class GwNewIssue {
   protected readonly destinationValue = signal('');
   protected readonly initialTracker = signal('');
   protected readonly agentDraft = signal<AgentIssueDraft | null>(null);
+  protected readonly initialReview = signal<IssueReviewFields | null>(null);
   protected readonly meta = signal<CreateMeta | null>(null);
   protected readonly loadError = signal<{ readonly title: string; readonly detail: string } | null>(
     null,
@@ -278,14 +299,19 @@ export class GwNewIssue {
   });
 
   /** A task filter or deep link can supply the initial tracker connection. */
-  open(opener: HTMLElement | null = null, where: string | null = null, draft: AgentIssueDraft | null = null): void {
-    if (this.busy() && this.agentDraft()) return;
+  open(opener: HTMLElement | null = null, where: string | null = null, draft: AgentIssueDraft | null = null,
+    review: IssueReviewFields | null = null): boolean {
+    if (this.busy() && this.agentDraft()) return false;
     const trackers = this.trackers();
-    if (!trackers.length) return;
+    if (!trackers.length) return false;
     const preferred = trackers.find((t) => t.c.id === where) ?? trackers.find((t) => t.c.kind === where);
     this.initialTracker.set(draft ? where ?? '' : preferred?.c.id ?? '');
     this.agentDraft.set(draft);
+    this.initialReview.set(review);
     this.title.set(draft?.summary ?? '');
+    this.typeId.set(review?.typeId ?? '');
+    this.picks.set(review?.picks ?? {});
+    this.checked.set(review?.checked ?? {});
     this.another.set(false);
     this.error.set(null);
     this.destinationValue.set('');
@@ -297,18 +323,35 @@ export class GwNewIssue {
     this.metaRead++;
     this.scopeLists.set(Object.fromEntries(trackers.map((t) => [t.c.id, null])));
     for (const t of trackers) void this.loadScopes(t.c.id, read);
+    return true;
+  }
+
+  snapshot(): IssueReviewFields | null {
+    const draft = this.agentDraft();
+    if (!draft) return null;
+    const destination = this.destination();
+    const editor = this.editor()?.snapshot() ?? this.initialReview()?.editor ?? null;
+    return {
+      connection: destination?.tracker.c.id ?? this.initialTracker(), scope: destination?.scope.key ?? draft.scope,
+      projectLabel: destination?.label ?? this.initialReview()?.projectLabel ?? null,
+      publishImages: destination ? this.withImages() : this.initialReview()?.publishImages ?? null,
+      summary: this.title(), description: editor?.text ?? draft.description, files: draft.files, editor,
+      typeId: this.typeId(), picks: this.picks(), checked: this.checked(),
+    };
   }
 
   protected onCancel(event: Event): void {
     if (this.agentDraft() && this.busy()) event.preventDefault();
   }
 
-  protected onClosed(): void {
+  protected onClosed(result: string): void {
+    const review = result === 'created' ? null : this.snapshot();
     this.scopeRead++;
     this.metaRead++;
     this.shown.set(false);
     this.agentDraft.set(null);
-    this.closed.emit();
+    this.initialReview.set(null);
+    this.closed.emit(review);
   }
 
   protected removeAgentFile(file: DraftAttachment): void {
@@ -317,13 +360,14 @@ export class GwNewIssue {
     this.host.querySelector<HTMLInputElement>('#tk-new-title')?.focus();
   }
 
-  protected chooseDestination(value: string): void {
+  protected chooseDestination(value: string, review: IssueReviewFields | null = null): void {
     if (this.busy()) return;
     if (!this.destinations().some((d) => d.value === value)) return;
     this.destinationValue.set(value);
     this.error.set(null);
-    this.picks.set({});
-    this.checked.set({});
+    this.picks.set(review?.picks ?? {});
+    this.checked.set(review?.checked ?? {});
+    this.typeId.set(review?.typeId ?? '');
     void this.loadFields();
   }
 
@@ -375,7 +419,7 @@ export class GwNewIssue {
     const draft = this.agentDraft();
     const preferred = choices.find((d) => d.tracker.c.id === this.initialTracker()
       && (!draft || d.scope.key === draft.scope));
-    if (preferred) this.chooseDestination(preferred.value);
+    if (preferred) this.chooseDestination(preferred.value, this.initialReview());
     else if (
       !draft && !this.initialTracker() &&
       choices.length === 1 &&
@@ -395,7 +439,9 @@ export class GwNewIssue {
       const meta = await this.api.createMeta(target.tracker.c.id, target.scope.key);
       if (read !== this.metaRead) return;
       this.meta.set(meta);
-      this.typeId.set((this.agentDraft() ? preferredTaskType(meta) : meta.types[0])?.id ?? '');
+      if (!meta.types.some(type => type.id === this.typeId())) {
+        this.typeId.set((this.agentDraft() ? preferredTaskType(meta) : meta.types[0])?.id ?? '');
+      }
     } catch (e) {
       if (read === this.metaRead) this.loadError.set(problem(e, 'The fields didn’t load'));
     }
@@ -432,7 +478,9 @@ export class GwNewIssue {
         const on = this.checked()[p.id] ?? [];
         const values = p.options.filter((o) => on.includes(o.value)).map((o) => o.value);
         if (values.length) fields[p.field] = values;
-      } else if (this.picks()[p.id]) fields[p.field] = this.picks()[p.id];
+      } else if (p.options.some(option => option.value && option.value === this.picks()[p.id])) {
+        fields[p.field] = this.picks()[p.id];
+      }
     }
     this.busy.set(true);
     this.error.set(null);
@@ -483,7 +531,7 @@ export class GwNewIssue {
         injector: this.injector,
       });
     } catch (err) {
-      const failure = problem(err, 'The ticket wasn’t created');
+      const failure = issueCreationError(err);
       if (opening === this.scopeRead) this.error.set(failure);
       else this.toasts.show({ tone: 'danger', title: failure.title, body: failure.detail });
     } finally {

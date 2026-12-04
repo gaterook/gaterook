@@ -20,10 +20,12 @@ import { createElement, useEffect, useMemo } from 'react';
 import { IntlProvider } from 'react-intl';
 import createCache from '@emotion/cache';
 import { CacheProvider } from '@emotion/react';
+import type { IssueAdfNode } from './issue-adf';
 
 interface EditorProps {
   readonly nonce: string | null;
   readonly initialText: string;
+  readonly savedDocument?: IssueAdfNode;
   readonly image: (id: string) => { readonly url: string; readonly alt: string } | undefined;
   readonly codeBlock: () => void;
   readonly viewChanged: (view: EditorView) => void;
@@ -111,12 +113,14 @@ export function IssueEditor(props: EditorProps) {
       { locale: 'en' },
       createElement(ComposableEditor, {
         preset,
-        defaultValue: props.initialText ? {
+        // A saved document was checked against this editor's schema, which also defines localScreenshot.
+        skipValidation: !!props.savedDocument,
+        defaultValue: props.savedDocument ?? (props.initialText ? {
           version: 1,
           type: 'doc',
           content: props.initialText.split(/\r?\n/).map(line =>
             ({ type: 'paragraph', content: line ? [{ type: 'text', text: line }] : [] })),
-        } : undefined,
+        } : undefined),
         appearance: 'comment',
         minHeight: 160,
         maxHeight: 340,

@@ -1,6 +1,7 @@
 import { Injectable, computed, signal } from '@angular/core';
 import type { CreatedIssue } from '../../core/api/development.api';
 import type { DraftAttachment } from './draft-attachments';
+import type { IssueReviewFields } from '../tasks/new-issue';
 
 export interface TaskDraftInput {
   readonly connection: string;
@@ -12,11 +13,9 @@ export interface TaskDraftInput {
   readonly agentLabel: string;
   readonly files: readonly DraftAttachment[];
   readonly publishImages: boolean;
-  readonly moreFields: boolean;
 }
 
-type Phase = 'new' | 'drafting' | 'question' | 'draft-error' | 'generated' | 'checking' | 'creating'
-  | 'needs-fields' | 'review' | 'opening' | 'created';
+type Phase = 'new' | 'drafting' | 'question' | 'draft-error' | 'generated' | 'review' | 'creating' | 'opening' | 'created';
 
 export class TaskPreparation {
   readonly phase = signal<Phase>('new');
@@ -26,6 +25,7 @@ export class TaskPreparation {
   readonly files;
   readonly summary = signal('');
   readonly description = signal('');
+  readonly reviewFields = signal<IssueReviewFields | null>(null);
   readonly issue = signal<CreatedIssue['ref'] | null>(null);
   readonly error = signal<{ title: string; detail: string } | null>(null);
 
