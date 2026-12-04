@@ -160,7 +160,8 @@ public class RunService {
    * {@code worktreeDisplay} are {@code folder} and {@code worktree} as the pages show them: from {@code ~} under the
    * home folder. {@code plan} is the agent's latest plan in short, {@code null} until it reported one. {@code queue}
    * holds the person's messages that wait for the agent, the oldest first. {@code stopsSubagents} says that the
-   * agent's session stops one of its subagents on the person's word ({@link #stopSubagent}).
+   * agent's session stops one of its subagents on the person's word ({@link #stopSubagent}). {@code modePending}
+   * says that the agent's turn in progress still runs in another mode than the run's ({@link #applyMode}).
    */
   public record RunView(String id, String connectionId, String trackerKind, String key, String title, String url,
       String scope, String folder, String folderDisplay, String agent, String accountId, String state, String waiting,
@@ -168,7 +169,7 @@ public class RunService {
       String worktree, String worktreeDisplay, List<String> endpoints, String error, String prUrl,
       HandOffView handoff, long seq, Instant createdAt, Instant updatedAt, Instant endedAt, long version,
       List<RunRepository> repositories, PlanSummary plan, long agentGeneration, boolean needsContext,
-      List<QueuedView> queue, boolean stopsSubagents) {}
+      List<QueuedView> queue, boolean stopsSubagents, boolean modePending) {}
 
   /**
    * A waiting message's conversation id, masked text and attachment names. The run list truncates long messages
@@ -1276,14 +1277,41 @@ public class RunService {
       if (ActiveRun.IDLE.equals(state)) {
         send(run, message);
       } else {
-        run.sendNow(message);
-        announce(run);
-        // Under the run's lock: the turn in progress can't end and the message's own turn start before the interrupt.
-        run.endWaits("The person interrupted the turn.");
-        run.session().cancel();
+        interruptFor(run, message);
       }
     }
     return get(id);
+  }
+
+  /**
+   * Applies the mode the person chose during a turn at once, where the agent would follow it from its next turn: the
+   * turn is interrupted, and the next one starts in that mode with a message of the person's that says so. 409 when
+   * the agent isn't working on a turn or its turn already runs in the run's mode.
+   */
+  public RunView applyMode(String id) {
+    ActiveRun run = active(id);
+    synchronized (run) {
+      DevelopmentRunEntity row = verified(id);
+      requireRecipient(run, row, run.items().generation());
+      AgentSession session = run.session();
+      if (!ActiveRun.WORKING.equals(sendable(run)) || session == null || !session.modePending()) {
+        throw ProblemException.conflict("Nothing to apply", "The agent already works in this run's mode, or takes "
+            + "it with its next turn.");
+      }
+      interruptFor(run, new ActiveRun.Queued(run.nextId("user"), "This run's mode is now "
+          + label(Mode.of(row.getMode())) + ". Continue from where you stopped.", List.of(), clock.instant(),
+          run.items().seq()));
+    }
+    return get(id);
+  }
+
+  /** Interrupts the turn in progress; {@code message} starts the next one. Under the run's lock. */
+  private void interruptFor(ActiveRun run, ActiveRun.Queued message) {
+    run.sendNow(message);
+    announce(run);
+    // Under the run's lock: the turn in progress can't end and the message's own turn start before the interrupt.
+    run.endWaits("The person interrupted the turn.");
+    run.session().cancel();
   }
 
   /** Takes a waiting message back: it is never sent. 404 for one that no longer waits. */
@@ -1367,7 +1395,8 @@ public class RunService {
     String note = message == null ? null : mask(text(message, MAX_ANSWER, "/message")).text();
     run.broker().answer(itemId == null ? "" : itemId, optionId, note, chosen -> {
       if (chosen.mode() != null) {
-        configure(id, chosen.mode().id(), null, null, null, run.items().generation());
+        // The agent goes on with the plan it was approved: nothing to offer.
+        configure(id, chosen.mode().id(), null, null, null, run.items().generation(), false);
       }
     });
     return get(id);
@@ -1378,6 +1407,12 @@ public class RunService {
    * follows it from its next turn; GateRook's own decisions on its requests follow the new mode at once.
    */
   public RunView configure(String id, String modeId, String model, String effort, String confirm, long agentGeneration) {
+    return configure(id, modeId, model, effort, confirm, agentGeneration, true);
+  }
+
+  /** {@code offer}: whether the notice of a new mode may offer to apply it at once ({@link #applyMode}). */
+  private RunView configure(String id, String modeId, String model, String effort, String confirm, long agentGeneration,
+      boolean offer) {
     ActiveRun run = active(id);
     Mode was;
     Mode mode;
@@ -1405,9 +1440,14 @@ public class RunService {
       });
     }
     if (mode != was) {
-      run.notice(RunItem.Notice.Level.INFO, "Mode: " + label(mode) + ". GateRook decides the agent's requests this "
-          + "way from now on; the agent follows it from its next turn.");
+      run.items().put(run.nextId("notice"), "notice", JsonNodeFactory.instance.objectNode().put("level", "info")
+          .put("text", "Mode: " + label(mode) + ". GateRook decides the agent's requests this way from now on; the "
+              + "agent follows it from its next turn.").put("apply", offer), true);
       run.items().flush();
+      synchronized (run) {
+        // The pages read the run again: whether its turn still runs in the earlier mode.
+        if (active.get(id) == run) announce(run);
+      }
     }
     return get(id);
   }
@@ -3413,7 +3453,8 @@ public class RunService {
         r.getUpdatedAt(), r.getEndedAt(), r.getVersion(), all, verified ? plan(r.getId()) : null, r.getAgentGeneration(),
         verified && r.needsContext() && (run == null || !run.switchContextClaimed()),
         run == null ? List.of() : run.queue().stream().map(q -> queued(q, previewQueue, run.sending(q.id()))).toList(),
-        run != null && run.session() != null && run.session().stopsSubagents());
+        run != null && run.session() != null && run.session().stopsSubagents(),
+        run != null && run.session() != null && ActiveRun.WORKING.equals(state) && run.session().modePending());
   }
 
   private static QueuedView queued(ActiveRun.Queued q, boolean preview, boolean sending) {

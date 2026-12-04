@@ -514,6 +514,8 @@ export interface Run {
   readonly queue?: readonly QueuedMessage[];
   /** The agent stops one of its subagents on the person's word (`stopSubagent`). */
   readonly stopsSubagents?: boolean;
+  /** The turn in progress still runs in the mode the run had before; `applyRunMode` moves it at once. */
+  readonly modePending?: boolean;
   readonly repositories?: readonly {
     readonly id: string;
     readonly folder: string;
@@ -1106,6 +1108,11 @@ export class DevelopmentApi {
   /** Sends a waiting message now: the agent's turn in progress is interrupted for it. */
   sendQueuedNow(id: string, messageId: string): Promise<Run> {
     return this.api.post(ApiClient.path`/api/development/runs/${id}/queue/${messageId}/send`);
+  }
+
+  /** Interrupts the turn in progress and continues it in the mode chosen during it. */
+  applyRunMode(id: string): Promise<Run> {
+    return this.api.post(ApiClient.path`/api/development/runs/${id}/mode/apply`);
   }
 
   /** Takes a waiting message back: it is never sent. */

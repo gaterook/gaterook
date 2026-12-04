@@ -446,6 +446,12 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
   }
 
   @Override
+  public boolean modePending() {
+    CodexTurn active = codexTurn;
+    return active != null && currentTurn() == active.turn() && mode(active.settings()) != mode(settings);
+  }
+
+  @Override
   public boolean steer(Prompt prompt) throws SessionException {
     CodexTurn active = codexTurn;
     if (!steeringSupported || active == null || active.id() == null || currentTurn() != active.turn()

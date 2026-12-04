@@ -703,6 +703,8 @@ export type Entry =
       readonly level: string;
       readonly text: string;
       readonly detail?: string;
+      /** On the notice of a new mode: whether it may offer to apply the mode at once. */
+      readonly apply?: boolean;
     })
   | (Base & { readonly kind: 'agent-switch'; readonly text: string })
   | (Base & { readonly kind: 'finished'; readonly summary?: string });
@@ -1038,6 +1040,7 @@ export function conversation(
           level: str(p, 'level'),
           text: summary,
           detail: detail.replace(TERMINAL_CONTROL, '').trim(),
+          apply: typeof p['apply'] === 'boolean' ? p['apply'] : undefined,
         });
         break;
       }

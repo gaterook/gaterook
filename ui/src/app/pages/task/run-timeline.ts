@@ -161,6 +161,7 @@ export class GwRunTimeline {
   readonly reply = output<string>();
   /** View diff of a step that changed files. */
   readonly diff = output<HTMLElement>();
+  /** The run as the core answered a change made here: a queued message sent or removed, the mode applied. */
   readonly queueChanged = output<Run>();
   readonly refresh = output<void>();
   protected readonly queueAction = signal<string | null>(null);
@@ -171,6 +172,15 @@ export class GwRunTimeline {
       default: return 'Queued';
     }
   });
+
+  /** The latest notice of a mode, while the turn in progress doesn't run in it yet: it offers to apply it at once. */
+  protected readonly modeOffer = computed(() => {
+    const run = this.run();
+    if (run.state !== 'working' || !run.modePending) return null;
+    const last = this.entries().filter((e) => e.kind === 'notice' && e.apply !== undefined).at(-1);
+    return last?.kind === 'notice' && last.apply ? last.id : null;
+  });
+  protected readonly applyingMode = signal(false);
 
   protected readonly lines = lines;
   /** When the first of the waiting calls was made. */
@@ -216,6 +226,20 @@ export class GwRunTimeline {
       this.refresh.emit();
     } finally {
       this.queueAction.set(null);
+    }
+  }
+
+  protected async applyMode(): Promise<void> {
+    if (this.applyingMode()) return;
+    this.applyingMode.set(true);
+    try {
+      this.queueChanged.emit(await this.api.applyRunMode(this.run().id));
+    } catch (e) {
+      const p = problem(e, 'The mode wasn’t applied');
+      this.toasts.show({ tone: 'danger', title: p.title, body: p.detail });
+      this.refresh.emit();
+    } finally {
+      this.applyingMode.set(false);
     }
   }
 

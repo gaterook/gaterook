@@ -278,7 +278,9 @@ class CodexAppServerSessionTest {
     session(new Settings(Mode.EDIT, "model-a", "high"), null).open();
     session.prompt(new Prompt("Go", List.of()));
     Prompt message = new Prompt("Review without editing", List.of(), "user-2");
+    assertThat(session.modePending()).isFalse();
     assertThat(session.configure(new Settings(Mode.PLAN, "model-a", "high"))).isTrue();
+    assertThat(session.modePending()).isTrue();
     assertThat(session.steer(message)).isFalse();
     assertThat(fake.sent().stream().map(m -> m.path("method").asString(""))).doesNotContain("turn/steer");
     // A wider mode, another model and another effort start with the next turn: none of them holds a message back.
@@ -287,6 +289,8 @@ class CodexAppServerSessionTest {
       assertThat(session.configure(next)).isTrue();
       assertThat(session.steer(message)).isTrue();
     }
+    // Another model or effort is no other mode: there is nothing to apply at once.
+    assertThat(session.modePending()).isFalse();
   }
 
   @Test

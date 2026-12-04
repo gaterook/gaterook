@@ -232,6 +232,11 @@ public interface AgentSession extends AutoCloseable {
     return false;
   }
 
+  /** Whether the turn in progress still runs in another mode than the one chosen since: its next turn takes it. */
+  default boolean modePending() {
+    return false;
+  }
+
   /**
    * Offers the message to the current turn without starting, cancelling or widening the permissions of a turn.
    * Called on a worker outside the run's lock. Returns true on acceptance, false only when the message definitely
