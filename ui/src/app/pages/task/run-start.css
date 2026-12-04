@@ -18,7 +18,7 @@
 .repository-base { max-inline-size: 14ch; }
 
 .repository-panel {
-  width: 24rem;
+  width: 28rem;
   padding-block: var(--gw-space-2);
 }
 .repository-panel > .repository-columns {
@@ -30,6 +30,11 @@
   align-items: baseline;
   gap: var(--gw-space-3);
   padding: var(--gw-space-1) var(--gw-space-3);
+}
+.repository-list .repository-columns {
+  /* Let the branch results use both columns beneath the matching repository. */
+  container-type: inline-size;
+  --gw-picker-results-width: 100cqi;
 }
 .repository-list {
   min-height: 0;

@@ -29,8 +29,10 @@ export interface SearchOption {
     .gw-input-group__values .gw-tag-list { max-width: 100%; gap: var(--gw-space-1); }
     .gw-menu--picker { position: static; width: 100%; min-width: 0; max-height: min(45dvh, var(--gw-layout-dialog-sm)); }
     .gw-menu--picker:popover-open { position: fixed; inset: auto; margin: 0; }
-    .gw-menu--embedded { max-height: min(30dvh, 12rem); box-shadow: none; }
-    .gw-menu__item { min-height: var(--gw-size-control-lg); padding-block: var(--gw-space-2); gap: var(--gw-space-3); }
+    .gw-menu--embedded { width: var(--gw-picker-results-width, 100%); justify-self: end;
+      max-height: min(35dvh, 14rem); box-shadow: none; }
+    .gw-menu__item { flex: none; min-height: var(--gw-size-control-lg); padding-block: var(--gw-space-2); gap: var(--gw-space-3); }
+    .gw-menu--embedded .gw-menu__item { min-height: var(--gw-size-control-md); padding-block: var(--gw-space-1); }
     .gw-menu__label { display: grid; gap: var(--gw-space-0-5); }
     .gw-menu__item--active { background: var(--gw-color-bg-hover); box-shadow: inset var(--gw-focus-width) 0 0 var(--gw-color-brand-fg); }
   `],
