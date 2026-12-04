@@ -114,10 +114,12 @@ class WorktreesTest {
   }
 
   @Test
-  void theDefaultBranchIsOriginsThenTheCheckedOutOne() throws Exception {
-    assertThat(worktrees.defaultBranch(project)).isEqualTo("main");
-    git(project, "checkout", "-q", "-b", "develop");
-    assertThat(worktrees.defaultBranch(project)).isEqualTo("develop");
+  void theDefaultBranchIsTheOneTheBranchListProposes() throws Exception {
+    git(project, "checkout", "-q", "-b", "feature/refunds");
+    assertThat(worktrees.defaultBranch(project)).as("main beats the branch checked out").isEqualTo("main");
+    git(project, "branch", "develop");
+    assertThat(worktrees.defaultBranch(project)).isEqualTo("develop")
+        .isEqualTo(worktrees.branches(project).defaultBranch());
   }
 
   @Test
@@ -185,19 +187,27 @@ class WorktreesTest {
   }
 
   @Test
-  void branchChoicesPreferMainOrMasterAndIncludeOnlyDirectLocalAndOriginBranches() throws Exception {
-    git(project, "checkout", "-q", "-b", "develop");
+  void branchChoicesProposeDevelopThenOriginsDefaultThenMainOrMasterAndIncludeOnlyDirectLocalAndOriginBranches()
+      throws Exception {
+    git(project, "checkout", "-q", "-b", "work/refunds");
     git(project, "update-ref", "refs/remotes/origin/develop", "HEAD");
+    git(project, "update-ref", "refs/remotes/origin/trunk", "HEAD");
     git(project, "update-ref", "refs/remotes/origin/release/2.1", "HEAD");
-    git(project, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/develop");
+    git(project, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk");
     git(project, "update-ref", "refs/remotes/other/unrelated", "HEAD");
 
-    assertThat(worktrees.branches(project).branches()).containsExactly("develop", "main", "release/2.1");
+    assertThat(worktrees.branches(project).branches())
+        .containsExactly("develop", "main", "release/2.1", "trunk", "work/refunds");
+    assertThat(worktrees.branches(project).defaultBranch()).as("git-flow's develop, on origin only")
+        .isEqualTo("develop");
+    git(project, "update-ref", "-d", "refs/remotes/origin/develop");
+    assertThat(worktrees.branches(project).defaultBranch()).isEqualTo("trunk");
+    git(project, "symbolic-ref", "-d", "refs/remotes/origin/HEAD");
     assertThat(worktrees.branches(project).defaultBranch()).isEqualTo("main");
     git(project, "branch", "-m", "main", "master");
     assertThat(worktrees.branches(project).defaultBranch()).isEqualTo("master");
-    git(project, "branch", "-d", "master");
-    assertThat(worktrees.branches(project).defaultBranch()).isEqualTo("develop");
+    git(project, "branch", "-D", "master");
+    assertThat(worktrees.branches(project).defaultBranch()).isEqualTo("work/refunds");
 
     Path empty = Files.createDirectory(project.resolveSibling("empty"));
     git(empty, "init", "-q", "-b", "main");
