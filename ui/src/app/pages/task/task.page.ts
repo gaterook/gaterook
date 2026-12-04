@@ -100,15 +100,16 @@ interface ReplyTarget {
 }
 
 /**
- * A task (kit task.html): one issue and the agent run on it, from the start to the hand-off. The stepper says where it
- * is, and each stage shows one thing to do. The first column holds the conversation (the issue before a run) with the
- * message box under it; the second holds what the person checks: the plan, the changes, the review with its Hand off,
- * what the hand-off did, and the run with its details folded. The header keeps the issue, its status and at most one
- * action of the stage; the rest wait under More actions. On smaller screens the conversation comes first. The whole
- * page scrolls, with the second column in view and the message box on the window's edge; the header and the stepper
- * leave while it scrolls down and come back as soon as it scrolls up. The run's events say when to read its new items;
- * no text comes with them. An issue with several runs shows them as tabs in the header, and everything under the tabs
- * is the selected run's; Start another run adds a New run tab with the start again.
+ * A task (kit task.html): one issue and the agent run on it, from the start to the hand-off. A one-line stepper in the
+ * header says where the run is, and each stage shows one thing to do. The first column holds the conversation (the
+ * issue before a run) with the message box under it; the second holds what the person checks: the plan, the changes,
+ * the review with its Hand off, what the hand-off did, and the run with its details folded. The header keeps the issue,
+ * its status, the stepper and at most one action of the stage; the rest wait under More actions. On smaller screens
+ * the conversation comes first. The whole page scrolls, with the second column in view and the message box on the
+ * window's edge; the header leaves while it scrolls down and comes back as soon as it scrolls up. The run's events say
+ * when to read its new items; no text comes with them. An issue with several runs shows them as tabs in the header,
+ * ended by New run with the start again; the header's stepper and actions and everything under the tabs are the
+ * selected run's.
  *
  * Route: `/tasks/task?connection=&key=` (an issue key may hold a slash or a `#`), `&agent=&account=` from Tasks' Start
  * menu, `&run=` for the run in view (`new` for one being prepared); `#tk-reply`, `#tk-waiting` and `#tk-review` take
@@ -179,9 +180,9 @@ export class TaskPage {
   private readonly moreButton = viewChild<ElementRef<HTMLElement>>('moreBtn');
   private readonly pageEl: HTMLElement = inject(ElementRef).nativeElement;
   private readonly destroyRef = inject(DestroyRef);
-  /** The header and the stepper are out of the way while the page scrolls down (kit `gw-page__head`). */
+  /** The header is out of the way while the page scrolls down (kit `gw-page__head`). */
   protected readonly away = signal(false);
-  /** Their height: the sticky sidebar stays under them while they show. */
+  /** Its height: the sticky sidebar stays under it while it shows. */
   protected readonly headSize = signal<string | null>(null);
 
   readonly connection = input<string | undefined>();
@@ -457,17 +458,7 @@ export class TaskPage {
       return src ? [{ id: i.id, name: i.name, src }] : [];
     }),
   );
-  protected readonly steps = computed(() =>
-    stepsOf(this.run(), {
-      agent: this.agentName(),
-      tracker: this.tracker(),
-      clock: (iso) => this.time.clock(iso),
-      approvals: this.approvals(),
-      changed: this.diff()?.files.length ?? null,
-      awaitingMessage: this.awaitingMessage(),
-      planning: !this.planned(),
-    }),
-  );
+  protected readonly steps = computed(() => stepsOf(this.run(), this.awaitingMessage()));
   protected modeSentence(mode: string): string {
     return MODES.find(m => m.id === mode)?.sentence ?? mode;
   }
@@ -713,8 +704,8 @@ export class TaskPage {
   }
 
   /**
-   * The page scrolls in the shell's main: the header and the stepper leave while it scrolls down past them and come
-   * back as soon as it scrolls up. 4px of travel counts as a direction, so a slow wheel doesn't flicker them.
+   * The page scrolls in the shell's main: the header leaves while it scrolls down past it and comes back as soon as it
+   * scrolls up. 4px of travel counts as a direction, so a slow wheel doesn't flicker it.
    */
   private watchScroll(): void {
     const main = this.pageEl.closest<HTMLElement>('.gw-shell__main');

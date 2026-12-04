@@ -209,55 +209,27 @@ describe('startChoices', () => {
 });
 
 describe('the stepper', () => {
-  const ctx = {
-    agent: 'Claude Code',
-    tracker: 'Jira',
-    clock: (t: string) => t.slice(11, 16),
-    approvals: 0,
-    changed: null,
-  };
+  const states = (...args: Parameters<typeof stepsOf>) => stepsOf(...args).map((s) => s.state);
 
   it('follows a run from Prepare to Review', () => {
-    expect(stepsOf(null, ctx).map((s) => [s.label, s.state])).toEqual([
+    expect(stepsOf(null).map((s) => [s.label, s.state])).toEqual([
       ['Prepare', 'current'],
       ['Work', 'upcoming'],
       ['Review', 'upcoming'],
       ['Hand off', 'upcoming'],
     ]);
-    const asking = stepsOf(run({ waiting: 'permission' }), { ...ctx, approvals: 2 });
-    expect(asking[0]).toEqual({
-      label: 'Prepare',
-      state: 'complete',
-      text: 'Worktree from {branch} at 12:05',
-      branch: 'main',
-    });
-    expect(asking[1]).toEqual({
-      label: 'Work',
-      state: 'current',
-      text: 'Claude Code waits for 2 approvals',
-    });
-    const review = stepsOf(run({ state: 'idle' }), { ...ctx, changed: 3 });
-    expect(review.slice(1, 3).map((s) => [s.state, s.text])).toEqual([
-      ['complete', 'Finished at 12:23 after 18 min'],
-      ['current', 'Your turn: 3 files changed'],
-    ]);
+    expect(states(run({ waiting: 'permission' }))).toEqual(['complete', 'current', 'upcoming', 'upcoming']);
+    expect(states(run({ state: 'idle' }))).toEqual(['complete', 'complete', 'current', 'upcoming']);
+    // A run that waits for a message, such as another agent's first one, is back on Work.
+    expect(states(run({ state: 'idle' }), true)).toEqual(['complete', 'current', 'upcoming', 'upcoming']);
     expect(phaseOf(run({ state: 'idle' }))).toBe('review');
   });
 
   it('marks a failed or changed run as an error, and a stopped one as where it stays', () => {
-    const at = { endedAt: '2026-10-22T12:40:00Z' };
-    expect(stepsOf(run({ state: 'failed', ...at }), ctx)[1]).toMatchObject({
-      state: 'error',
-      text: 'Failed at 12:40',
-    });
-    expect(stepsOf(run({ state: 'changed' }), ctx)[1]).toMatchObject({
-      state: 'error',
-      text: 'Changed outside GateRook',
-    });
-    expect(stepsOf(run({ state: 'stopped', ...at }), ctx)[1]).toMatchObject({
-      state: 'current',
-      text: 'Stopped at 12:40',
-    });
+    expect(states(run({ state: 'failed' }))).toEqual(['complete', 'error', 'upcoming', 'upcoming']);
+    expect(states(run({ state: 'changed' }))).toEqual(['complete', 'error', 'upcoming', 'upcoming']);
+    expect(states(run({ state: 'stopped' }))).toEqual(['complete', 'current', 'upcoming', 'upcoming']);
+    expect(states(run({ state: 'interrupted' }))).toEqual(['complete', 'current', 'upcoming', 'upcoming']);
     expect(phaseOf(run({ state: 'interrupted' }))).toBe('ended');
   });
 
@@ -267,15 +239,7 @@ describe('the stepper', () => {
       endedAt: '2026-10-22T12:40:00Z',
       handoff: { at: '2026-10-22T12:41:00Z' } as HandOffDone,
     });
-    expect(
-      stepsOf(done, ctx)
-        .slice(1)
-        .map((s) => [s.state, s.text]),
-    ).toEqual([
-      ['complete', 'Claude Code finished'],
-      ['complete', 'You checked the changes'],
-      ['complete', 'Handed off at 12:41'],
-    ]);
+    expect(states(done)).toEqual(['complete', 'complete', 'complete', 'complete']);
     expect(phaseOf(done)).toBe('ended');
   });
 });

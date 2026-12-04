@@ -29,45 +29,56 @@
           }
         </div>
       </div>
-      @if (r && r.state !== 'changed') {
-        <!-- At most one action of the stage; the rest wait under More actions. -->
+      @if (ph !== null) {
+        <!-- Where the run is, then what you can do: a one-line stepper that names only the step the run is on, then
+             at most one action of the stage, the rest under More actions. Before a run the stepper stands alone. -->
         <div class="gw-page-header__actions">
-          @if (ph === 'work' && r.state !== 'ready' && !interruptWhy()) {
-            <button class="gw-btn" type="button" [attr.aria-disabled]="busy() ? 'true' : null" [attr.aria-busy]="busy() === 'interrupt' ? 'true' : null" (click)="interrupt()"><svg lucideIcon="circle-pause" class="gw-icon"></svg> Interrupt</button>
-          } @else if (ph === 'ended' && resumable(r) && r.state !== 'handed-off') {
-            <button class="gw-btn" type="button" [attr.aria-disabled]="busy() ? 'true' : null" [attr.aria-busy]="busy() === 'resume' ? 'true' : null" (click)="resume()"><svg lucideIcon="play" class="gw-icon"></svg> Continue run</button>
-          }
-          <div class="gw-menu-host">
-            <button class="gw-btn gw-btn--icon" #moreBtn type="button" aria-label="More actions" aria-haspopup="menu" [gwMenuTrigger]="moreMenu"><svg lucideIcon="ellipsis" class="gw-icon"></svg></button>
-            <div class="gw-menu gw-menu--right gw-menu--wide" gwMenu #moreMenu="gwMenu" id="tk-more" role="menu" aria-label="More actions" hidden>
-              @if (r.worktree && openIn(); as o) {
-                @for (a of o.all; track a.id) {
-                  <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" (click)="openWorktree(a)"><svg [lucideIcon]="appIcon(a.id)" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">{{ a.id === 'files' ? 'Show in' : 'Open in' }} {{ a.name }}</span></button>
+          <ol class="gw-stepper gw-stepper--inline" [attr.aria-label]="r ? 'Task ' + k : 'Task, not started'">
+            @for (s of steps(); track s.label) {
+              <li class="gw-stepper__step" [attr.data-state]="s.state" [attr.aria-current]="s.state === 'current' || s.state === 'error' ? 'step' : null">
+                <span class="gw-stepper__marker" aria-hidden="true">@switch (s.state) {@case ('complete') {<svg lucideIcon="check" class="gw-icon gw-icon--sm"></svg>} @case ('error') {<svg lucideIcon="x" class="gw-icon gw-icon--sm"></svg>} @default {{{ $index + 1 }}}}</span>
+                <span class="gw-stepper__label">{{ s.label }}@if (s.state === 'complete') {<span class="gw-sr-only">, completed</span>} @else if (s.state === 'error') {<span class="gw-sr-only">, failed</span>}</span>
+              </li>
+            }
+          </ol>
+          @if (r && r.state !== 'changed') {
+            @if (ph === 'work' && r.state !== 'ready' && !interruptWhy()) {
+              <button class="gw-btn" type="button" [attr.aria-disabled]="busy() ? 'true' : null" [attr.aria-busy]="busy() === 'interrupt' ? 'true' : null" (click)="interrupt()"><svg lucideIcon="circle-pause" class="gw-icon"></svg> Interrupt</button>
+            } @else if (ph === 'ended' && resumable(r) && r.state !== 'handed-off') {
+              <button class="gw-btn" type="button" [attr.aria-disabled]="busy() ? 'true' : null" [attr.aria-busy]="busy() === 'resume' ? 'true' : null" (click)="resume()"><svg lucideIcon="play" class="gw-icon"></svg> Continue run</button>
+            }
+            <div class="gw-menu-host">
+              <button class="gw-btn gw-btn--icon" #moreBtn type="button" aria-label="More actions" aria-haspopup="menu" [gwMenuTrigger]="moreMenu"><svg lucideIcon="ellipsis" class="gw-icon"></svg></button>
+              <div class="gw-menu gw-menu--right gw-menu--wide" gwMenu #moreMenu="gwMenu" id="tk-more" role="menu" aria-label="More actions" hidden>
+                @if (r.worktree && openIn(); as o) {
+                  @for (a of o.all; track a.id) {
+                    <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" (click)="openWorktree(a)"><svg [lucideIcon]="appIcon(a.id)" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">{{ a.id === 'files' ? 'Show in' : 'Open in' }} {{ a.name }}</span></button>
+                  }
+                  <div class="gw-menu__divider" role="separator"></div>
                 }
+                @if (canSwitch() || (ph === 'work' && r.worktree)) {
+                  <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" aria-haspopup="dialog" aria-controls="tk-switch" [attr.aria-disabled]="!canSwitch() || busy() ? 'true' : null" (click)="askSwitch($any($event.currentTarget))"><svg lucideIcon="replace" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Switch agent<span class="gw-menu__hint">{{ canSwitch() ? 'Another agent goes on with this run, in its worktree' : interruptWhy() ? 'Stop the run to switch agents now' : 'Interrupt the turn or wait for it to finish' }}</span></span></button>
+                }
+                <!-- Says which it is beside Switch agent: this run goes on as it is. -->
+                <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" (click)="startAnotherRun()"><svg lucideIcon="plus" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Start another run<span class="gw-menu__hint">Beside this one, in a worktree of its own</span></span></button>
+                <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" [gwCopy]="k"><svg lucideIcon="copy" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Copy ticket key</span></button>
                 <div class="gw-menu__divider" role="separator"></div>
-              }
-              @if (canSwitch() || (ph === 'work' && r.worktree)) {
-                <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" aria-haspopup="dialog" aria-controls="tk-switch" [attr.aria-disabled]="!canSwitch() || busy() ? 'true' : null" (click)="askSwitch($any($event.currentTarget))"><svg lucideIcon="replace" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Switch agent<span class="gw-menu__hint">{{ canSwitch() ? 'Another agent goes on with this run, in its worktree' : interruptWhy() ? 'Stop the run to switch agents now' : 'Interrupt the turn or wait for it to finish' }}</span></span></button>
-              }
-              <!-- Says which it is beside Switch agent: this run goes on as it is. -->
-              <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" (click)="startAnotherRun()"><svg lucideIcon="plus" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Start another run<span class="gw-menu__hint">Beside this one, in a worktree of its own</span></span></button>
-              <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" [gwCopy]="k"><svg lucideIcon="copy" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Copy ticket key</span></button>
-              <div class="gw-menu__divider" role="separator"></div>
-              @if (ph === 'work' && r.state !== 'ready') {
-                <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" aria-haspopup="dialog" aria-controls="tk-stop" (click)="askStop($any($event.currentTarget))"><svg lucideIcon="circle-stop" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Stop run</span></button>
-              } @else {
-                @if (r.state === 'handed-off' && resumable(r)) {
-                  <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" [attr.aria-disabled]="busy() ? 'true' : null" (click)="resume()"><svg lucideIcon="play" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Continue run</span></button>
+                @if (ph === 'work' && r.state !== 'ready') {
+                  <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" aria-haspopup="dialog" aria-controls="tk-stop" (click)="askStop($any($event.currentTarget))"><svg lucideIcon="circle-stop" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Stop run</span></button>
+                } @else {
+                  @if (r.state === 'handed-off' && resumable(r)) {
+                    <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" [attr.aria-disabled]="busy() ? 'true' : null" (click)="resume()"><svg lucideIcon="play" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Continue run</span></button>
+                  }
+                  <button class="gw-menu__item gw-menu__item--danger" type="button" role="menuitem" tabindex="-1" aria-haspopup="dialog" aria-controls="tk-discard" (click)="askDiscard($any($event.currentTarget))"><svg lucideIcon="trash-2" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Discard run</span></button>
                 }
-                <button class="gw-menu__item gw-menu__item--danger" type="button" role="menuitem" tabindex="-1" aria-haspopup="dialog" aria-controls="tk-discard" (click)="askDiscard($any($event.currentTarget))"><svg lucideIcon="trash-2" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Discard run</span></button>
-              }
+              </div>
             </div>
-          </div>
+          }
         </div>
       }
     </div>
     @if (tabs(); as ts) {
-      <!-- The issue's runs, oldest first, and New run, a plus, at the end: everything under them is the selected one's. -->
+      <!-- The issue's runs, oldest first, and New run, a plus, at the end: the stepper and actions above and everything under them are the selected one's. -->
       <div class="gw-page-header__tabs gw-tabs">
         <div class="gw-tabs__list" role="tablist" gwTabs [attr.aria-label]="'Runs of ' + k" (selectedChange)="tabSelected($event)">
           @for (t of ts; track t.id) {
@@ -80,21 +91,6 @@
       </div>
     }
   </header>
-  @if (ph !== null) {
-    <ol class="gw-stepper" [attr.aria-label]="r ? 'Task ' + k : 'Task, not started'">
-      @for (s of steps(); track s.label) {
-        @let parts = s.text.split('{branch}');
-        <li class="gw-stepper__step" [attr.data-state]="s.state" [attr.aria-current]="s.state === 'current' || s.state === 'error' ? 'step' : null">
-          <span class="gw-stepper__marker" aria-hidden="true">@if (s.state === 'complete') {<svg lucideIcon="check" class="gw-icon gw-icon--sm"></svg>} @else {{{ $index + 1 }}}</span>
-          <span class="gw-stepper__label">{{ s.label }}@if (s.state === 'complete') {<span class="gw-sr-only">, completed</span>}</span>
-          <!-- Only where the task is says more: the current step, or the last one once it is done. -->
-          @if (s.state === 'current' || s.state === 'error' || ($last && s.state === 'complete')) {
-            <span class="gw-stepper__description">@if (s.branch) {{{ parts[0] }}<span class="gw-mono">{{ s.branch }}</span>{{ parts[1] }}} @else {{{ s.text }}}</span>
-          }
-        </li>
-      }
-    </ol>
-  }
 </div>
 
 @if (ph === null) {

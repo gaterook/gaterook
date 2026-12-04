@@ -7229,24 +7229,62 @@ legend.gw-form__legend {
   background: var(--gw-color-bg-surface);
 }
 
+.gw-stepper--inline {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gw-space-1) var(--gw-space-1-5);
+}
+.gw-stepper--inline > .gw-stepper__step {
+  display: flex;
+  align-items: center;
+  gap: var(--gw-space-1-5);
+  padding-bottom: 0;
+}
+.gw-stepper--inline > .gw-stepper__step:not([data-state=current], [data-state=error], :last-child[data-state=complete]) > .gw-stepper__label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+.gw-stepper--inline > .gw-stepper__step:not(:last-child)::after {
+  position: static;
+  width: var(--gw-space-4);
+  height: var(--gw-border-width-default);
+}
+.gw-stepper--inline > .gw-stepper__step > .gw-stepper__marker {
+  flex: none;
+  width: var(--gw-size-icon-lg);
+  height: var(--gw-size-icon-lg);
+}
+.gw-stepper--inline > .gw-stepper__step > .gw-stepper__label {
+  padding-block: 0;
+  white-space: nowrap;
+}
+
 @media (min-width: 960px) {
-  .gw-stepper:not(.gw-stepper--vertical):not(.gw-stepper--guide) {
+  .gw-stepper:not(.gw-stepper--vertical):not(.gw-stepper--guide):not(.gw-stepper--inline) {
     flex-direction: row;
     align-items: flex-start;
   }
-  .gw-stepper:not(.gw-stepper--vertical):not(.gw-stepper--guide) > .gw-stepper__step {
+  .gw-stepper:not(.gw-stepper--vertical):not(.gw-stepper--guide):not(.gw-stepper--inline) > .gw-stepper__step {
     flex: 1 1 0;
     grid-template-columns: auto minmax(0, max-content) minmax(var(--gw-space-6), 1fr);
     grid-template-areas: "marker label connector" ". description description";
     column-gap: var(--gw-space-2);
     padding-bottom: 0;
   }
-  .gw-stepper:not(.gw-stepper--vertical):not(.gw-stepper--guide) > .gw-stepper__step:last-child {
+  .gw-stepper:not(.gw-stepper--vertical):not(.gw-stepper--guide):not(.gw-stepper--inline) > .gw-stepper__step:last-child {
     flex: 0 0 auto;
     grid-template-columns: auto minmax(0, max-content);
     grid-template-areas: "marker label" ". description";
   }
-  .gw-stepper:not(.gw-stepper--vertical):not(.gw-stepper--guide) > .gw-stepper__step:not(:last-child)::after {
+  .gw-stepper:not(.gw-stepper--vertical):not(.gw-stepper--guide):not(.gw-stepper--inline) > .gw-stepper__step:not(:last-child)::after {
     position: static;
     grid-area: connector;
     align-self: center;

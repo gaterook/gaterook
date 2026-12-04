@@ -213,11 +213,7 @@ async function open(url = '/tasks/task?connection=tc_1&key=PAY-311') {
         return [squash(r.querySelector('dt')!.textContent), squash(value.textContent)];
       }),
     );
-  const steps = () =>
-    Array.from(el.querySelectorAll('.gw-stepper__step')).map((s) => [
-      s.getAttribute('data-state'),
-      squash(s.querySelector('.gw-stepper__description')?.textContent),
-    ]);
+  const steps = () => Array.from(el.querySelectorAll('.gw-stepper__step')).map((s) => s.getAttribute('data-state'));
   const emit = (type: string, e: unknown) =>
     handlers.filter(([t]) => t === type).forEach(([, fn]) => fn(e));
   const lastToast = () => TestBed.inject(ToastService).toasts().at(-1);
@@ -461,13 +457,19 @@ describe('Task: the agent at work', () => {
     expect(status.className).toContain('gw-badge--info');
     expect(status.getAttribute('aria-label')).toBe('Change status for PAY-311, In Progress');
     expect(text('#tk-status-menu .gw-menu__note')).toBe('Moves the issue in Jira');
-    // Only the step the task is on says more.
-    expect(steps()).toEqual([
-      ['complete', null],
-      ['current', 'Claude Code waits for your answer'],
-      ['upcoming', null],
-      ['upcoming', null],
+    // One line in the header, first among its actions; every step keeps its name for assistive technology.
+    const stepper = el.querySelector('.gw-page-header__actions > .gw-stepper:first-child')!;
+    expect(stepper.classList).toContain('gw-stepper--inline');
+    expect(stepper.getAttribute('aria-label')).toBe('Task PAY-311');
+    expect([...stepper.querySelectorAll('.gw-stepper__label')].map((l) => squash(l.textContent))).toEqual([
+      'Prepare, completed',
+      'Work',
+      'Review',
+      'Hand off',
     ]);
+    expect(squash(stepper.querySelector('[aria-current="step"] .gw-stepper__label')?.textContent)).toBe('Work');
+    expect(el.querySelector('.gw-stepper__description')).toBeNull();
+    expect(steps()).toEqual(['complete', 'current', 'upcoming', 'upcoming']);
     expect(text('#tk-plan-n')).toBe('2 of 4 steps done');
     expect(text('[aria-labelledby="tk-plan-t"] [aria-current="step"]')).toBe(
       'Choose the retry limit, waiting for your answer',
@@ -709,7 +711,7 @@ describe('Task: the agent at work', () => {
     api['runItems'].mockResolvedValue({ runId: 'run_1', items: ITEMS.filter((i) => i.kind !== 'plan'), seq: 9, more: false });
     api['runs'].mockResolvedValue([run({ state: 'working', waiting: null })]);
     const { el, text, steps } = await open();
-    expect(steps()[1]).toEqual(['current', 'Claude Code is making a plan']);
+    expect(steps()[1]).toBe('current');
     expect(text('#tk-plan-t')).toBe('Plan');
     expect(text('#tk-plan-n')).toBe(
       'Claude Code is making a plan. Its steps show here and are marked as it works through them.',
@@ -934,7 +936,7 @@ describe('Task: the agent at work', () => {
       more: false,
     });
     const { steps } = await open('/tasks/task?connection=tc_1&key=SUP-1182#tk-waiting');
-    expect(steps()[1]).toEqual(['current', 'Claude Code waits for your approval']);
+    expect(steps()[1]).toBe('current');
     expect(document.activeElement?.id).toBe('tk-waiting');
   });
 });
@@ -977,16 +979,16 @@ describe('Task: scrolling', () => {
     };
   }
 
-  it('moves the header and the stepper away while the page scrolls down and back as soon as it scrolls up', async () => {
+  it('moves the header away while the page scrolls down and back as soon as it scrolls up', async () => {
     const { el, settle } = await open();
     const head = el.querySelector<HTMLElement>(':scope > .gw-page__head')!;
-    expect(head.firstElementChild?.classList).toContain('gw-page-header');
-    expect(head.lastElementChild?.classList).toContain('gw-stepper');
+    // The header is all of it: the stepper is one of its actions, with no row of its own.
+    expect([...head.children].map((c) => c.className)).toEqual(['gw-page-header']);
     const scroll = layout(el.closest('main')!, { height: 3000 });
     Object.defineProperty(head, 'offsetHeight', { configurable: true, get: () => 200 });
     resize(head);
     await settle();
-    // The sticky sidebar stays under them while they show.
+    // The sticky sidebar stays under it while it shows.
     expect(el.style.getPropertyValue('--gw-page-head-size')).toBe('200px');
 
     const away = async (y: number) => {
@@ -994,7 +996,7 @@ describe('Task: scrolling', () => {
       await settle();
       return head.hasAttribute('data-away');
     };
-    expect(await away(150)).toBe(false); // they haven't scrolled by yet
+    expect(await away(150)).toBe(false); // it hasn't scrolled by yet
     expect(await away(600)).toBe(true);
     expect(await away(598)).toBe(true); // 2px is no direction
     expect(await away(500)).toBe(false);
@@ -1092,7 +1094,7 @@ describe('Task: calls that wait in Approvals', () => {
       '/tasks/task?connection=tc_1&key=SUP-1182#tk-waiting',
     );
     expect(api['runApprovals']).toHaveBeenCalledWith('run_1');
-    expect(steps()[1]).toEqual(['current', 'Claude Code waits for your approval']);
+    expect(steps()[1]).toBe('current');
     expect(text('[aria-labelledby="tk-plan-t"] [aria-current="step"]')).toBe(
       'Choose the retry limit, waiting for your approval',
     );
@@ -1167,10 +1169,7 @@ describe('Task: review and hand-off', () => {
     const { el, text, button, click, steps } = await open(
       '/tasks/task?connection=tc_1&key=ORD-482#tk-review',
     );
-    expect(steps().slice(1, 3)).toEqual([
-      ['complete', null],
-      ['current', 'Your turn: 2 files changed'],
-    ]);
+    expect(steps().slice(1, 3)).toEqual(['complete', 'current']);
     expect(document.activeElement?.id).toBe('tk-review-t');
     const history = el.querySelector('ol[gwRunTimeline]')!;
     const summary = 'Retries now back off 3 times. Tests pass.';
@@ -1600,7 +1599,7 @@ describe('Task: a run that ended', () => {
     expect(dialog.open).toBe(false);
     expect(el.querySelector('#tk-usage-limit')).toBeNull();
     expect(el.querySelector('form[aria-label="Message Codex"]')).not.toBeNull();
-    expect(steps()[1]).toEqual(['current', 'Codex is ready for your message']);
+    expect(steps()[1]).toBe('current');
     expect(text('.gw-timeline__meta')).toContain('Claude Code · Personal');
     const titles = [...el.querySelectorAll('.gw-timeline__title')].map(t => t.textContent?.trim());
     expect(titles).toContain('Claude Code');
@@ -1759,10 +1758,10 @@ describe('Task: a run that ended', () => {
       expect(el.querySelector('#tk-reply-mode')).toBeNull();
       if (state === 'interrupted') {
         expect(text('.gw-alert__title')).toBe('The agent session ended');
-        expect(steps()[1][1]).toContain('Session ended at');
+        expect(steps()[1]).toBe('current');
       }
       if (state === 'ready') {
-        expect(steps()[2][0]).toBe('current');
+        expect(steps()[2]).toBe('current');
         expect(el.querySelector('ol[gwRunTimeline] #tk-summary')).not.toBeNull();
         expect(el.querySelector('aside #tk-review')).not.toBeNull();
         expect(api['handOffPlan']).toHaveBeenCalledWith(source.id);
@@ -1786,7 +1785,7 @@ describe('Task: a run that ended', () => {
   it('opens a switched agent’s first message after its session ended with the worktree ready', async () => {
     api['runs'].mockResolvedValue([run({ state: 'ready', needsContext: true, agentGeneration: 2 })]);
     const { el, button, steps } = await open();
-    expect(steps()[1]).toEqual(['current', 'Claude Code is ready for your message']);
+    expect(steps()[1]).toBe('current');
     expect(el.querySelector('form[aria-label="Message Claude Code"]')).not.toBeNull();
     expect(el.querySelector('#tk-review')).toBeNull();
     expect(button('Stop run', el.querySelector('.gw-page-header__actions')!)).toBeNull();
@@ -1819,9 +1818,14 @@ describe('Task: a run that ended', () => {
 
   it('a failed run says why, and can be continued or discarded', async () => {
     api['runs'].mockResolvedValue([run({ state: 'failed', error: 'The agent could not start.' })]);
-    const { text, steps, button } = await open();
+    const { el, text, steps, button, squash } = await open();
     expect(text('.gw-alert--danger')).toBe('The run failed The agent could not start.');
-    expect(steps()[1]).toEqual(['error', 'Failed at 12:27']);
+    // Not by colour alone: the step that failed has an x and says so.
+    expect(steps()[1]).toBe('error');
+    const failed = el.querySelector('.gw-stepper__step[data-state="error"]')!;
+    expect(squash(failed.textContent)).toBe('Work, failed');
+    expect(failed.getAttribute('aria-current')).toBe('step');
+    expect(failed.querySelector('.gw-stepper__marker svg')).not.toBeNull();
     expect(button('Continue run')).not.toBeNull();
     expect(button('Discard run')).not.toBeNull();
   });
@@ -1848,11 +1852,7 @@ describe('Task: a run that ended', () => {
       'Pushed gaterook/pay-311, done',
       'Commented on PAY-311, done',
     ]);
-    expect(steps().slice(1)).toEqual([
-      ['complete', null],
-      ['complete', null],
-      ['complete', 'Handed off at 12:31'],
-    ]);
+    expect(steps()).toEqual(['complete', 'complete', 'complete', 'complete']);
     // The plan is done with; the message box continues the run.
     expect(el.querySelector('[aria-labelledby="tk-plan-t"]')).toBeNull();
     expect(el.querySelector('form[gwRunComposer] textarea')).not.toBeNull();
@@ -1881,11 +1881,13 @@ describe('Task: a run that ended', () => {
 
   it('a run changed outside GateRook offers nothing to do', async () => {
     api['runs'].mockResolvedValue([run({ state: 'changed' })]);
-    const { el, text } = await open();
+    const { el, text, steps } = await open();
     expect(text('.gw-alert--danger')).toBe(
       "Changed outside GateRook This run was changed outside GateRook, so GateRook doesn't act on it. Its worktree stays where it is.",
     );
-    expect(el.querySelector('.gw-page-header__actions')).toBeNull();
+    // The stepper stands alone in the header's actions.
+    expect([...el.querySelector('.gw-page-header__actions')!.children].map((c) => c.tagName)).toEqual(['OL']);
+    expect(steps()).toEqual(['complete', 'error', 'upcoming', 'upcoming']);
     expect(el.querySelector('ol.gw-timeline')).toBeNull();
     expect(api['runDiff']).not.toHaveBeenCalled();
     expect(api['handOffPlan']).not.toHaveBeenCalled();
@@ -1925,7 +1927,7 @@ describe('Task: several runs', () => {
     )!;
 
   it('shows the runs as tabs, oldest first, each with its state, and opens on the one that waits for you', async () => {
-    const { el } = await open();
+    const { el, steps } = await open();
     const list = el.querySelector('[role="tablist"]')!;
     expect(list.getAttribute('aria-label')).toBe('Runs of PAY-311');
     const all = Array.from(list.querySelectorAll<HTMLElement>('[role="tab"]'));
@@ -1936,18 +1938,20 @@ describe('Task: several runs', () => {
       ['tk-run-run_2', 'false', -1],
       ['tk-run-new', 'false', -1],
     ]);
-    // Everything under the tabs is the selected run's.
+    // Everything under the tabs is the selected run's, and so is the header's stepper: Codex's run is on Review.
     expect(el.querySelector('[role="tabpanel"]')!.getAttribute('aria-labelledby')).toBe('tk-run-run_1');
+    expect(steps()).toEqual(['complete', 'complete', 'current', 'upcoming']);
     expect(api['runItems']).toHaveBeenCalledExactlyOnceWith('run_1', 0);
   });
 
   it('switches runs from their tabs, by click or arrow key, and keeps the one in view in the address', async () => {
-    const { el, click, settle, squash } = await open();
+    const { el, click, settle, squash, steps } = await open();
     await click(el.querySelector('#tk-run-run_2'));
     expect(tabs(el)).toEqual([['tk-run-run_1', 'false'], ['tk-run-run_2', 'true'], ['tk-run-new', 'false']]);
     expect(el.querySelector('[role="tabpanel"]')!.getAttribute('aria-labelledby')).toBe('tk-run-run_2');
     expect(api['runItems']).toHaveBeenLastCalledWith('run_2', 0);
     expect([...el.querySelectorAll('.gw-alert__title')].map((t) => squash(t.textContent))).toContain('You stopped the run');
+    expect(steps()).toEqual(['complete', 'current', 'upcoming', 'upcoming']);
     expect(url()).toContain('run=run_2');
 
     el.querySelector('#tk-run-run_2')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
@@ -1996,12 +2000,16 @@ describe('Task: several runs', () => {
   });
 
   it('opens New run, the plus that ends several runs, by click or arrow key, and makes nothing when you leave it', async () => {
-    const { el, click, settle } = await open();
+    const { el, click, settle, steps } = await open();
     await click(el.querySelector('#tk-run-new'));
     expect(tabs(el)).toEqual([['tk-run-run_1', 'false'], ['tk-run-run_2', 'false'], ['tk-run-new', 'true']]);
     expect(el.querySelector('[role="tabpanel"]')!.getAttribute('aria-labelledby')).toBe('tk-run-new');
     expect(el.querySelector('form#tk-start')).not.toBeNull();
     expect(url()).toContain('run=new');
+    // The start again: the header's stepper is back on Prepare, alone.
+    expect(steps()).toEqual(['current', 'upcoming', 'upcoming', 'upcoming']);
+    expect(el.querySelector('.gw-stepper')!.getAttribute('aria-label')).toBe('Task, not started');
+    expect([...el.querySelector('.gw-page-header__actions')!.children].map((c) => c.tagName)).toEqual(['OL']);
     // Clicked again, it keeps the start being prepared.
     await click(el.querySelector('#tk-run-new'));
     expect(api['previewRun']).toHaveBeenCalledOnce();
@@ -2094,7 +2102,7 @@ describe('Task: not started', () => {
     const { el, text, steps, button } = await open('/tasks/task?connection=tc_1&key=ORD-485');
     expect(api['previewRun']).toHaveBeenCalledWith('tc_1', 'ORD-485', undefined, undefined, undefined, undefined);
     expect(el.querySelector('.gw-stepper')!.getAttribute('aria-label')).toBe('Task, not started');
-    expect(steps()).toEqual([['current', 'Check the task and start the agent'], ['upcoming', null], ['upcoming', null], ['upcoming', null]]);
+    expect(steps()).toEqual(['current', 'upcoming', 'upcoming', 'upcoming']);
     expect(el.querySelector('form#tk-start')).not.toBeNull();
     // One layout: the issue and the box that starts the run first, the run as it will start last.
     const detail = el.querySelector('.gw-split__detail')!;
@@ -2108,7 +2116,8 @@ describe('Task: not started', () => {
       ),
     ).toEqual(['Stock stays reserved.', '<script>x</script>']);
     expect(el.querySelector('script')).toBeNull();
-    expect(el.querySelector('.gw-page-header__actions')).toBeNull();
+    // Before the run the stepper stands alone in the header: the box below starts it.
+    expect([...el.querySelector('.gw-page-header__actions')!.children].map((c) => c.tagName)).toEqual(['OL']);
   });
 
   it('renders a numbered Jira checklist between the original paragraphs', async () => {

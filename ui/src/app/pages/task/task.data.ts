@@ -428,118 +428,21 @@ export function phaseOf(run: Pick<Run, 'state'> | null): Phase {
 export interface Step {
   readonly label: string;
   readonly state: 'complete' | 'current' | 'upcoming' | 'error';
-  /** `{branch}` stands for `branch`, shown in mono. */
-  readonly text: string;
-  readonly branch?: string;
 }
 
 /**
- * The stepper: Prepare, Work, Review, Hand off. `clock` formats a time; `approvals` counts the agent's requests and
- * its calls in Approvals that wait; `changed` is how many files the run changed, null while unknown.
+ * The stepper: Prepare, Work, Review, Hand off, and the step the run is on. It says no more: the conversation and the
+ * cards beside it say whose turn it is. A run that waits for a message is on Work.
  */
-export function stepsOf(
-  run: Run | null,
-  ctx: {
-    readonly agent: string;
-    readonly tracker: string;
-    readonly clock: (iso: string) => string;
-    readonly approvals: number;
-    readonly changed: number | null;
-    readonly awaitingMessage?: boolean;
-    /** The agent works and hasn't reported its plan yet. */
-    readonly planning?: boolean;
-  },
-): readonly Step[] {
-  const handOff: Step = {
-    label: 'Hand off',
-    state: 'upcoming',
-    text: `Pull request and ${ctx.tracker}`,
-  };
-  const review: Step = { label: 'Review', state: 'upcoming', text: 'You check the changes' };
-  if (!run)
-    return [
-      { label: 'Prepare', state: 'current', text: 'Check the task and start the agent' },
-      { label: 'Work', state: 'upcoming', text: 'The agent works, you answer' },
-      review,
-      handOff,
-    ];
-  const count = run.repositories?.length ?? 1;
-  const base = count === 1 ? run.baseBranch : null;
-  const when = ctx.clock(run.createdAt);
-  const prepare: Step = {
-    label: 'Prepare',
-    state: 'complete',
-    text: base ? `Worktree from {branch} at ${when}` : `${count > 1 ? count + ' worktrees' : 'Worktree'} made at ${when}`,
-    ...(base ? { branch: base } : {}),
-  };
-  const end = run.endedAt ?? run.updatedAt;
-  if (ctx.awaitingMessage) {
-    return [prepare, { label: 'Work', state: 'current', text: `${ctx.agent} is ready for your message` }, review, handOff];
-  }
-  switch (phaseOf(run)) {
-    case 'work': {
-      const text =
-        run.waiting === 'question'
-          ? `${ctx.agent} waits for your answer`
-          : run.waiting === 'permission' || ctx.approvals > 0
-            ? ctx.approvals > 1
-              ? `${ctx.agent} waits for ${ctx.approvals} approvals`
-              : `${ctx.agent} waits for your approval`
-            : run.state === 'starting'
-              ? `${ctx.agent} is starting`
-              : ctx.planning
-                ? `${ctx.agent} is making a plan`
-                : `${ctx.agent} is working`;
-      return [prepare, { label: 'Work', state: 'current', text }, review, handOff];
-    }
-    case 'review':
-      return [
-        prepare,
-        {
-          label: 'Work',
-          state: 'complete',
-          text: `Finished at ${ctx.clock(end)} after ${took(run.createdAt, end)}`,
-        },
-        {
-          label: 'Review',
-          state: 'current',
-          text:
-            ctx.changed === null
-              ? 'Your turn'
-              : `Your turn: ${ctx.changed} ${ctx.changed === 1 ? 'file' : 'files'} changed`,
-        },
-        handOff,
-      ];
-    default: {
-      if (run.state === 'handed-off')
-        return [
-          prepare,
-          { label: 'Work', state: 'complete', text: `${ctx.agent} finished` },
-          { label: 'Review', state: 'complete', text: 'You checked the changes' },
-          {
-            label: 'Hand off',
-            state: 'complete',
-            text: `Handed off at ${ctx.clock(run.handoff?.at ?? end)}`,
-          },
-        ];
-      const ended: Readonly<Record<string, string>> = {
-        failed: `Failed at ${ctx.clock(end)}`,
-        interrupted: `Session ended at ${ctx.clock(end)}`,
-        changed: 'Changed outside GateRook',
-      };
-      const error = run.state === 'failed' || run.state === 'changed';
-      return [
-        prepare,
-        {
-          label: 'Work',
-          state: error ? 'error' : 'current',
-          text: ended[run.state] ?? `Stopped at ${ctx.clock(end)}`,
-        },
-        review,
-        handOff,
-      ];
-    }
-  }
+export function stepsOf(run: Run | null, awaitingMessage = false): readonly Step[] {
+  const phase = awaitingMessage ? 'work' : phaseOf(run);
+  // An ended run stays on Work; a handed-off one is past the last step, so every step is complete.
+  const at = { start: 0, work: 1, review: 2, ended: run?.state === 'handed-off' ? 4 : 1 }[phase];
+  const failed = phase === 'ended' && (run?.state === 'failed' || run?.state === 'changed');
+  return ['Prepare', 'Work', 'Review', 'Hand off'].map((label, i): Step => ({
+    label,
+    state: i < at ? 'complete' : i > at ? 'upcoming' : failed ? 'error' : 'current',
+  }));
 }
 
 // ── The conversation ─────────────────────────────────────────────────────────────────────────────────────────
