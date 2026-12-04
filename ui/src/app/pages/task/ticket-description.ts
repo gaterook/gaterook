@@ -77,6 +77,7 @@ function descriptionBlocks(text: string, jira: boolean): TicketBlock[] {
   selector: 'gw-ticket-description',
   imports: [NgTemplateOutlet],
   changeDetection: ChangeDetectionStrategy.OnPush,
+  preserveWhitespaces: false,
   host: { class: 'gw-stack gw-stack--sm gw-text-body-read' },
   templateUrl: './ticket-description.html',
   styles: `
