@@ -2207,6 +2207,8 @@ class RunsApiIT {
       JsonNode repository = plan.at("/repositories/0");
       String repoId = repository.get("id").asString();
       assertThat(repository.get("localTargetBranches").get(target).asString()).isEqualTo(localTip);
+      assertThat(repository.get("localTargetBranchOrder").valueStream().map(JsonNode::asString))
+          .containsSubsequence("main", target);
       assertThat(repository.path("localMergeChanged").asBoolean()).isTrue();
       assertThat(repository.path("targetBranches")).isEmpty();
       assertThat(plan.path("localMergeProblems")).isEmpty();
@@ -2239,6 +2241,8 @@ class RunsApiIT {
           TestRepos.git(repo, "update-ref", "refs/remotes/origin/remote-only", baseSha);
           JsonNode withOrigin = plan(id);
           assertThat(withOrigin.at("/repositories/0/targetBranches").get(target).asString()).isEqualTo(baseSha);
+          assertThat(withOrigin.at("/repositories/0/targetBranchOrder").valueStream().map(JsonNode::asString))
+              .containsSubsequence("remote-only", target);
           assertThat(withOrigin.at("/repositories/0/localTargetBranches").get(target).asString()).isEqualTo(localTip);
           choice.put("sha", baseSha);
           api.expect(409, HttpMethod.POST, publish, request); // Remote tip differs from the selected local tip.

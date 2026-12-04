@@ -268,7 +268,17 @@ public class RunService {
   public record RepositoryPlan(String id, String folderDisplay, String branch, String baseBranch, String repository,
       String pullRequestVia, String pullRequestUrl, boolean changed, List<String> pushDestinations,
       String defaultTarget, List<String> suggestedTargets, Map<String, String> targetBranches,
-      boolean localMergeChanged, Map<String, String> localTargetBranches) {}
+      boolean localMergeChanged, Map<String, String> localTargetBranches) {
+
+    // Expose the display order as arrays because JSON object keys can be reordered by clients.
+    public List<String> getTargetBranchOrder() {
+      return List.copyOf(targetBranches.keySet());
+    }
+
+    public List<String> getLocalTargetBranchOrder() {
+      return List.copyOf(localTargetBranches.keySet());
+    }
+  }
 
   public record BranchTip(String branch, String sha) {}
 

@@ -13,6 +13,7 @@ import com.gaterook.core.development.internal.tracker.TrackerScopes.Folder;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -154,6 +155,33 @@ class WorktreesTest {
         .containsEntry("main", head(project)).containsEntry("release/next", task.baseSha());
     assertThat(worktrees.reviewBranches(task.worktree(), BRANCH))
         .containsOnlyKeys("main", "remote-only").containsEntry("main", task.baseSha());
+  }
+
+  @Test
+  void reviewOrdersUnprefixedTargetsFirstThenEachGroupByTipCommitterDateAndName() throws Exception {
+    String early = "2001-01-01T00:00:00Z";
+    String late = "2002-01-01T00:00:00Z";
+    String old = commitWithDates(early, late);
+    String recent = commitWithDates(late, early);
+    for (String prefix : List.of("refs/heads/", "refs/remotes/origin/")) {
+      git(project, "update-ref", prefix + "100", old);
+      git(project, "update-ref", prefix + "develop", recent);
+      git(project, "update-ref", prefix + "feature/a", old);
+      git(project, "update-ref", prefix + "feature/b", old);
+      git(project, "update-ref", prefix + "feature/z", recent);
+    }
+    for (var targets : List.of(worktrees.localReviewBranches(project, "main"), worktrees.reviewBranches(project, "main"))) {
+      assertThat(targets.keySet()).containsExactly("develop", "100", "feature/z", "feature/a", "feature/b");
+      assertThat(targets).containsEntry("100", old).containsEntry("feature/z", recent);
+    }
+  }
+
+  private String commitWithDates(String committed, String authored) throws GitException {
+    var result = TestRepos.GIT.run(project, GitRunner.TIMEOUT,
+        Map.of("GIT_COMMITTER_DATE", committed, "GIT_AUTHOR_DATE", authored),
+        "-c", "user.name=Test", "-c", "user.email=test@example.test", "commit-tree", "HEAD^{tree}", "-m", "Branch tip");
+    assertThat(result.ok()).as(result.err()).isTrue();
+    return result.line();
   }
 
   @Test
