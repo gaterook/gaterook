@@ -48,6 +48,7 @@ import { GwNewIssue } from './new-issue';
 import { GwIssueAssignee } from './issue-assignee';
 import { GwIssueStatus } from './issue-status';
 import { KIT_KINDS, kitKind, kitKindInfo, listOf, openTrackerPage, problem } from './trackers.data';
+import { appAnchor } from '../clients/clients-view';
 
 /** How long a remote search waits for typing to stop. */
 const SEARCH_DELAY_MS = 300;
@@ -125,6 +126,8 @@ const plural = (n: number) => `${n} ${n === 1 ? 'ticket' : 'tickets'}`;
 export class TasksPage {
   protected readonly store = inject(DevelopmentStore);
   protected readonly time = inject(TimeService);
+  /** An agent's row on AI apps, where its accounts are. */
+  protected readonly appAnchor = appAnchor;
   private readonly api = inject(DevelopmentApi);
   private readonly toasts = inject(ToastService);
   private readonly desktop = inject(DesktopBridge);

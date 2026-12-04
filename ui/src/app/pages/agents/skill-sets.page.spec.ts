@@ -169,7 +169,7 @@ describe('Skill sets', () => {
 
   it('lists bundled skills and connects only the chosen folder’s SKILL.md documents after submit', async () => {
     const { el, api, fixture, select, open } = await render();
-    expect(el.querySelector('nav a')?.getAttribute('href')).toBe('/agents');
+    expect(el.querySelector('nav a')?.getAttribute('href')).toBe('/tasks');
     expect(el.querySelector('details')?.textContent).toContain('/ecc:orch-fix-defect');
     expect(el.querySelector('ul button')).toBeNull();
     const skill = file('Team 東京/review/SKILL.md');

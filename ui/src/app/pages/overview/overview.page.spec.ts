@@ -287,7 +287,7 @@ describe('Overview', () => {
     expect(cards.map((c) => c.querySelector('h2')!.textContent!.trim())).toEqual(['AI agents', 'Connections for your agents']);
     expect(text('ul[aria-label="What else a first task needs"] .gw-badge')).toBe('2 found');
     expect(cards[0].textContent).toContain('Claude Code and Codex are on this computer.');
-    expect(cards.map((c) => c.querySelector('.gw-card__footer a')!.getAttribute('href'))).toEqual(['/agents', '/connections/new']);
+    expect(cards.map((c) => c.querySelector('.gw-card__footer a')!.getAttribute('href'))).toEqual(['/clients', '/connections/new']);
     expect([...cards[1].querySelectorAll('img')].map((i) => i.getAttribute('src'))).toContain('assets/integrations/postgresql.svg');
   });
 });

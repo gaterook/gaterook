@@ -232,7 +232,7 @@ describe('observed OAuth client cards', () => {
     expect(manages.map((a) => a.getAttribute('href'))).toEqual(['/endpoints/dev?tab=tokens#ep-oauth-sessions', '/endpoints/stage-readonly?tab=tokens#ep-oauth-sessions']);
     expect(button(card, 'Disconnect')).toBeUndefined();
     expect(button(card, 'Open config')).toBeUndefined();
-    expect(button(card, 'Add endpoint')).toBeUndefined();
+    expect(button(card, 'Connect endpoint')).toBeUndefined();
   });
 
   it('does not count an older managed link as another endpoint in the compact row', async () => {
@@ -272,7 +272,7 @@ describe('observed OAuth client cards', () => {
     const card = el.querySelector('article')!;
     expect(text(card.querySelector('.gw-card__description'))).toBe('~/.cursor/mcp.json');
     expect(button(card, 'Open config')).toBeTruthy();
-    expect(button(card, 'Add endpoint')).toBeTruthy();
+    expect(button(card, 'Connect endpoint')).toBeTruthy();
     expect(Array.from(card.querySelectorAll('a')).filter((a) => text(a).startsWith('Manage sign-in'))).toHaveLength(1);
     button(card, 'Disconnect Cursor from stage-readonly').click();
     expect(host.starts).toEqual([managed]);

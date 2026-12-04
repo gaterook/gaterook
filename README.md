@@ -50,7 +50,7 @@ Most connectors are part of the installer and need no download. A few of GateRoo
 
 ## Connect your AI apps in one place
 
-Use the AI apps page to connect detected applications and see their access status. Each app reaches only the connections and tools exposed by its selected endpoint.
+Use the AI apps page to connect detected applications and see their access status. Each app reaches only the connections and tools exposed by its selected endpoint. An app that is also a coding agent, such as Codex or Cursor, keeps its accounts for **Tasks** in the same row.
 
 | AI app | Setup in GateRook |
 | --- | --- |
@@ -148,13 +148,13 @@ Inspect calls, approval decisions, execution outcomes, and configuration changes
 
 ## Hand issues to coding agents
 
-**Tasks** and the pages under it connect your ticket system to the coding agents on your computer.
+**Tasks**, the pages under it and **AI apps** connect your ticket system to the coding agents on your computer.
 
 | Page | What it does |
 | --- | --- |
 | **Tasks** | Lists Jira and GitHub issues by assignee, with active and upcoming Jira sprints above the backlog. View released Jira tickets in **Released** or select a ticket’s status to change it from the list. Sort by creation or update time and draft an issue from its summary. Pick an issue, choose an agent and an account, and the agent works on it in isolated Git worktrees while you follow it, send it files and folders, answer its questions, and decide what it may do. Review its changes, then hand them off or discard the run. |
 | **Ticket systems** | Connects Jira Cloud and github.com with **Sign in with Atlassian** or **Sign in with GitHub**, and Jira Data Center and GitHub Enterprise Server with a token. Connect one or more Git folders per project and choose a base branch for each. All folders are selected by default. Before starting a run, choose which folders to include, change their base branches for this run, or edit the suggested new branch name. Jira connections also support a custom JQL filter. |
-| **AI agents** | Finds Claude Code, Codex, Cursor, GitHub Copilot and Antigravity on your computer, installs or updates them with their maker's installer after you review it, and keeps several accounts of an agent apart, each signed in with the agent's own sign-in. |
+| **AI apps** | Keeps each coding agent in its app's row, next to the endpoints that app is connected to. Finds Claude Code, Codex, Cursor, GitHub Copilot and Antigravity on your computer, installs or updates them with their maker's installer after you review it, and keeps several accounts of an agent apart, each signed in with the agent's own sign-in. |
 
 **Tasks → Skill sets** includes all 328 skills from ECC 2.2.3. Choose **Add skill set** to connect a public GitHub repository or folder link, or to import a local folder containing `SKILL.md` files. When you open a task, GateRook recommends skills from all connected sets. You can search the full catalog, add skills or clear the selection before starting. The agent receives the selected instructions in its first message.
 

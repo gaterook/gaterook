@@ -10,13 +10,16 @@ import {
   ManualSetup,
   configEditProblem,
 } from '../../core/api/clients.api';
+import { DevelopmentAgent } from '../../core/api/development.api';
 import { EndpointSummary, TokenRow } from '../../core/api/endpoints.api';
 import { Overview } from '../../core/api/overview.api';
 import { OAuthGrant, PublishPreview, TunnelState } from '../../core/api/tunnel.api';
 import { Env, Iso } from '../../core/api/types';
 import { clockTime, formatCount, shortDate } from '../../core/time/time-format';
 import { ClientFailure, ConfigEntry, andList, clientFailure, entryLabel, fileName, keeps } from '../../kit/elements/client-card/client-view';
+import { clientStatusLook } from '../../kit/elements/shared/dictionaries';
 import { TextPart, literalParts } from '../../kit/elements/shared/literals';
+import { agentStatus } from '../agents/agents.data';
 
 /**
  * What the Clients screen says (ARCHITECTURE.md §8.4 "clients"), as pure functions of
@@ -68,13 +71,65 @@ export function checkSummary(after: readonly ClientCard[], client: ClientCard['c
   return `${name} found on this computer: ${card.statusText.toLowerCase()}.`;
 }
 
+// ── An app's row: its accounts and its endpoints together (kit clients.html) ────────────────────────────────────
+
+/** The coding agents no client card stands for (Claude Code, GitHub Copilot CLI): they get rows of their own. */
+export function agentsWithoutCard(cards: readonly ClientCard[], agents: readonly DevelopmentAgent[]): DevelopmentAgent[] {
+  return agents.filter((a) => !cards.some((c) => c.client === a.id));
+}
+
+const plural = (n: number, one: string) => `${formatCount(n)} ${one}${n === 1 ? '' : 's'}`;
+
+/** What a closed row says the app has: "2 accounts · 1 endpoint", "1 account · no endpoint", "2 endpoints, one of them prod". */
+export function appCaption(card: ClientCard | null, agent: DevelopmentAgent | null): string {
+  const parts: string[] = [];
+  if (card?.manual) parts.push('added manually');
+  if (agent?.state === 'ready') parts.push(plural(agent.accounts.length, 'account'));
+  const links = card?.links.length ?? 0;
+  if (card && links) {
+    const prod = card.links.filter((l) => l.env === 'prod').length;
+    const which = !prod ? '' : links === 1 ? ', prod' : prod === links ? ', all prod' : `, ${prod === 1 ? 'one' : formatCount(prod)} of them prod`;
+    parts.push(`${plural(links, 'endpoint')}${which}`);
+  } else if (card && (card.detected || parts.length)) {
+    parts.push(card.methods.length ? 'no endpoint' : 'integration unavailable');
+  }
+  if (!parts.length) return agent && agent.state !== 'missing' ? agentStatus(agent).caption : 'Not found on this computer';
+  const text = parts.join(' · ');
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/**
+ * A closed row's status: only what needs a look (kit: a calm row), null when nothing does. The client side first
+ * (a restart, an error, not installed), then the agent side: an account at its usage limit, a sign-in, an update.
+ */
+export function appStatus(card: ClientCard | null, agent: DevelopmentAgent | null, now: number): { readonly tone: string; readonly text: string } | null {
+  const usable = !!agent && agent.state !== 'missing';
+  if (card && card.status !== 'connected' && card.status !== 'detected' && !(card.status === 'not-installed' && usable)) {
+    return { tone: clientStatusLook(card.status).tone, text: card.manual ? card.statusText : clientStatusLook(card.status).text };
+  }
+  if (!agent) return null;
+  const status = agentStatus(agent);
+  if (agent.state === 'ready') {
+    const limited = agent.accounts.filter((a) => a.limitedUntil && Date.parse(a.limitedUntil) > now).length;
+    if (limited) return { tone: 'warning', text: `${plural(limited, 'account')} at ${limited === 1 ? 'its' : 'their'} limit` };
+    return status.label === 'Ready' ? null : { tone: status.tone, text: status.label };
+  }
+  // An app works without its command-line agent: a missing one is no exception next to an app that is there.
+  return agent.state === 'missing' && card ? null : { tone: status.tone, text: status.label };
+}
+
 // ── First run and setup (kit clients.html ?state=first-run | setup) ─────────────────────────────────────────────
 
-const ANCHOR: Readonly<Record<string, string>> = { 'claude-desktop': 'cd', codex: 'cx', cursor: 'cu', antigravity: 'ag', vscode: 'vs', 'microsoft-copilot': 'mc', 'claude-ai': 'ai' };
+const ANCHOR: Readonly<Record<string, string>> = { 'claude-desktop': 'cd', codex: 'cx', cursor: 'cu', antigravity: 'ag', vscode: 'vs', 'microsoft-copilot': 'mc', 'claude-ai': 'ai', 'claude-code': 'cc', copilot: 'cp' };
 
 /** `cl-cd`: the base of an app's ids on this page (`cl-cd-t` its card's heading, `cl-cd-row` its row, `cl-cd-s` its review). */
 export function anchorBase(client: string): string {
   return `cl-${ANCHOR[client] ?? client}`;
+}
+
+/** `cl-cx-t`: the address of an app's row on AI apps, for links from other pages. */
+export function appAnchor(client: string): string {
+  return `${anchorBase(client)}-t`;
 }
 
 /** The app a fragment names (`#cl-cu-t`, from Overview's tiles and guide), or null. */

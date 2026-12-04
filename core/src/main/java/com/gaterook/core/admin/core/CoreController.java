@@ -82,14 +82,14 @@ class CoreController {
       new String[] {"connectors", "Connectors", "/connectors", "plugins catalog templates mcp servers"},
       new String[] {"secrets", "Secrets", "/secrets", "passwords tokens master key vault"},
       new String[] {"endpoints", "Endpoints", "/endpoints", "mcp urls tools modes"},
-      new String[] {"clients", "Clients", "/clients", "claude codex cursor antigravity tunnel"},
+      new String[] {"clients", "Clients", "/clients", "claude codex cursor antigravity copilot coding agents accounts "
+          + "tunnel"},
       new String[] {"policies", "Policies", "/policies/dev", "limits masking prod dev stage approvals"},
       new String[] {"playground", "Playground", "/playground", "try call tool"},
       new String[] {"activity", "Activity", "/activity", "audit log calls traces setup changes"},
       new String[] {"insights", "Insights", "/insights", "charts latency usage"},
       new String[] {"teams", "Teams", "/teams", "share team company group people members invite access"},
       new String[] {"tasks", "Tasks", "/tasks", "issues jira github work development"},
-      new String[] {"agents", "Agents", "/agents", "coding claude codex cursor copilot antigravity development"},
       new String[] {"trackers", "Ticket systems", "/tasks/trackers", "jira github issue trackers connect token projects "
           + "repositories"},
       new String[] {"settings", "Settings", "/settings/general", "preferences port backup audit retention"});

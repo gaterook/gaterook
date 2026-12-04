@@ -299,7 +299,7 @@ describe('Tasks: before any ticket system', () => {
       title: 'Claude Code',
       caption: 'Signed in as alex@acme.example',
       status: 'Ready',
-      link: '/agents#ag-claude-code-t',
+      link: '/clients#cl-cc-t',
     });
     expect(tile(1)).toMatchObject({
       caption: 'Found on this computer, not signed in yet',
@@ -309,11 +309,11 @@ describe('Tasks: before any ticket system', () => {
       title: 'GitHub Copilot CLI',
       caption: 'Version 1.0.71 found, 1.0.88 or later needed',
       status: 'Update needed',
-      link: '/agents?dialog=install&agent=copilot',
+      link: '/clients?dialog=install&agent=copilot',
     });
     expect(text('.gw-btn', tiles[3])).toBe('Install Antigravity');
     expect(tiles[3].querySelector('a')!.getAttribute('href')).toBe(
-      '/agents?dialog=install&agent=antigravity',
+      '/clients?dialog=install&agent=antigravity',
     );
 
     expect(el.querySelector('#tk-issues-t')).toBeNull();
@@ -417,7 +417,7 @@ describe('Tasks: tickets', () => {
     const { el, text, rows, click, href } = await render();
     expect(api['issues']).toHaveBeenCalledWith({ connection: 'tc_1', scope: 'mine' });
     expect(text('.gw-page-header__meta')).toBe(
-      '1 ticket system connected Synced 2 min ago Ticket systems Agents and accounts',
+      '1 ticket system connected Synced 2 min ago Ticket systems AI apps and accounts',
     );
     expect(el.querySelector('#tk-runs-t')).toBeNull();
     expect(text('#tk-issues-t')).toBe('Tickets , 3 tickets');
@@ -713,7 +713,7 @@ describe('Tasks: tickets', () => {
     ]);
     const { el, text, rows, href } = await render();
     expect(text('.gw-page-header__meta')).toBe(
-      '1 ticket system connected Synced 2 min ago Ticket systems 4 runs, 3 need you Agents and accounts',
+      '1 ticket system connected Synced 2 min ago Ticket systems 4 runs, 3 need you AI apps and accounts',
     );
     expect(text('#tk-runs-t')).toBe('Agents at work , 3 need you');
     const section = el.querySelector('[aria-labelledby="tk-runs-t"]')!;
@@ -844,7 +844,7 @@ describe('Tasks: tickets', () => {
         '/tasks/task?connection=tc_1&key=ORD-482&agent=codex&account=ac_4',
         null,
       ],
-      ['Agents and accounts', null, '/agents', null],
+      ['AI apps and accounts', null, '/clients', null],
     ]);
     expect(el.querySelectorAll('.gw-menu:not([hidden])')).toHaveLength(1);
 

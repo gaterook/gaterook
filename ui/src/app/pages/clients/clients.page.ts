@@ -1,11 +1,13 @@
 import { NgTemplateOutlet } from '@angular/common';
 import { ChangeDetectionStrategy, Component, DOCUMENT, Injector, afterNextRender, computed, effect, inject, signal, untracked, viewChild } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
-import { ActivatedRoute, RouterLink } from '@angular/router';
+import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { isApiError } from '../../core/api/api-error';
 import { ClientCard, ClientId, ClientLink, ConnectRequest, ManualClientId } from '../../core/api/clients.api';
+import { AgentAccount, DevelopmentAgent, DevelopmentApi } from '../../core/api/development.api';
 import { DesktopBridge } from '../../core/desktop/desktop-bridge';
 import { CoreStore } from '../../core/stores/core.store';
+import { DevelopmentStore } from '../../core/stores/development.store';
 import { TimeService } from '../../core/time/time.service';
 import { Announcer } from '../../kit/announcer';
 import { GwCopy } from '../../kit/copy';
@@ -17,15 +19,21 @@ import { ConfigEntry, INSTALL_URL, browserInstallUrl, reinstallToast, viaText } 
 import { GwClientMark } from '../../kit/elements/shared/client-mark';
 import { clientStatusLook } from '../../kit/elements/shared/dictionaries';
 import { literalParts } from '../../kit/elements/shared/literals';
-import { GwHowItWorks, GwHowItWorksStep } from '../../kit/elements/how-it-works/how-it-works';
 import { GwIcon } from '../../kit/icons';
 import { ToastService } from '../../kit/toast.service';
 import { GwCodeBlock } from '../../code/code-block';
+import { GwAddAccount } from '../agents/add-account';
+import { addChoice, agentName, agentStatus, programName, scanSummary as agentScanSummary } from '../agents/agents.data';
+import { GwInstallAgent } from '../agents/install-agent';
 import { checkPrompt } from '../overview/overview-view';
+import { GwAgentAccounts } from './agent-accounts';
 import { ClientsData } from './clients.data';
 import {
+  agentsWithoutCard,
   anchorBase,
   anchorClient,
+  appCaption,
+  appStatus,
   bridgeRemovedToast,
   checkSummary,
   connectToast,
@@ -33,7 +41,6 @@ import {
   endpointAddedToast,
   errorSentence,
   handTokens,
-  headerCounts,
   leftByHand,
   noClients,
   scanSummary,
@@ -49,20 +56,23 @@ import { ManualAppDialog } from './manual-app-dialog';
 export const SKELETON_DELAY_MS = 300;
 
 /**
- * Clients (ARCHITECTURE.md §8.4 "clients"): which AI apps reach the gateway, and how.
- * Top to bottom, as the kit answers it:
- * 1. What does Connect do? — How it works (find → show the diff → back up and write → Disconnect undoes).
- * 2. Which apps are connected? — compact app rows with live status, in a stable order. Opening a row reveals the
- *    existing connection details and actions, or the Connect review for a detected app. Folding preserves choices.
+ * AI apps (ARCHITECTURE.md §8.4 "clients", kit clients.html): the AI apps of this computer, the accounts GateRook
+ * starts them with on tasks and the endpoints they can use when you run them yourself.
+ * 1. One compact row per app, closed, in a stable order: its caption says what it has ("2 accounts · 1 endpoint"), a
+ *    status is there only when something needs a look. An app's MCP client and its coding agent share one row; an
+ *    agent no client stands for (Claude Code, GitHub Copilot CLI) has a row of its own.
+ * 2. An open row: how it connects, its accounts (`gwAgentAccounts`), its endpoints, and Add account and Connect
+ *    endpoint. An old or missing agent program offers its maker's installer; `?dialog=install&agent=<id>` (Tasks)
+ *    opens it.
  * 3. "No AI apps found" when the scan finds none.
  * 4. Anything else? — manual setup: the endpoint URL, the snippets, where tokens come from.
  *
- * Nothing is written blind: Connect shows the exact change first, Disconnect its reverse and backup. Live: the
- * cards follow `clients.drift` and the calls (`audit.call`). Placeholders only when the
- * first answer is slow; a failed reload with data on screen says the page may be out of date.
+ * Nothing is written blind: Connect shows the exact change in a dialog first, Disconnect its reverse and backup. Live:
+ * the cards follow `clients.drift` and the calls (`audit.call`), the accounts `development.agents`. Placeholders only
+ * when the first answer is slow; a failed reload with data on screen says the page may be out of date.
  *
- * Outside "in use" (the page's state is Overview's, from the core's facts; kit `?state=setup | first-run`): no How it
- * works; the apps are quiet rows. Setup — a connection, no AI app yet — opens the app Overview's Connect names
+ * Outside "in use" (the page's state is Overview's, from the core's facts; kit `?state=setup | first-run`) an app with
+ * nothing to open is a quiet row. Setup — a connection, no AI app yet — opens the app Overview's Connect names
  * (`#cl-<app>-t`) as one Connect review on top, its heading focused: what it can use (the connection, its tools, the
  * endpoint), what will change, "Connect <app>"; once connected here, "Check that it works" with the prompt to copy.
  * Manual setup is collapsed. First run keeps the same review flow when an endpoint exists, even without
@@ -78,14 +88,15 @@ export const SKELETON_DELAY_MS = 300;
     GwCopy,
     GwClientMark,
     GwCodeBlock,
-    GwHowItWorks,
-    GwHowItWorksStep,
     GwClientCard,
     GwInlineConnectCard,
     GwManualSetup,
     GwDialog,
     GwClientDisclosure,
     ManualAppDialog,
+    GwAgentAccounts,
+    GwAddAccount,
+    GwInstallAgent,
   ],
   providers: [ClientsData],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -102,6 +113,11 @@ export class ClientsPage {
   private readonly doc = inject(DOCUMENT);
   private readonly route = inject(ActivatedRoute);
   private readonly injector = inject(Injector);
+  private readonly router = inject(Router);
+  private readonly dev = inject(DevelopmentStore);
+  private readonly devApi = inject(DevelopmentApi);
+  private readonly add = viewChild.required(GwAddAccount);
+  private readonly install = viewChild.required(GwInstallAgent);
   private readonly fragment = toSignal(this.route.fragment, { initialValue: this.route.snapshot.fragment });
   private readonly queryParams = toSignal(this.route.queryParamMap, { initialValue: this.route.snapshot.queryParamMap });
   protected readonly clientAnchor = (id: ClientId) => `${anchorBase(id)}-t`;
@@ -145,9 +161,15 @@ export class ClientsPage {
   protected readonly requestedEndpoints = computed(() => this.requestedEndpoint() ? [this.requestedEndpoint()!] : []);
   protected readonly listedCards = computed(() => this.cards().filter((card) => card !== this.requestedSetup()));
   protected readonly selectedCard = computed(() => this.cards().find((c) => this.clientAnchor(c.client) === this.fragment()) ?? null);
-  protected readonly counts = computed(() => headerCounts(this.cards()));
   protected readonly expandedApps = signal<ReadonlySet<string>>(new Set());
-  protected readonly none = computed(() => this.cards().length > 0 && noClients(this.cards()));
+  /** The coding agents of this computer; an app's accounts sit in its row. */
+  private readonly agents = computed(() => this.dev.agents() ?? []);
+  private readonly agentsRead = computed(() => this.dev.agents() !== null);
+  /** Agents no client card stands for: the ready ones lead the list, the others end it. */
+  protected readonly readyAgents = computed(() => agentsWithoutCard(this.cards(), this.agents()).filter((a) => a.state === 'ready'));
+  protected readonly otherAgents = computed(() => agentsWithoutCard(this.cards(), this.agents()).filter((a) => a.state !== 'ready'));
+  /** No app at all: no client found, and no agent's program either. */
+  protected readonly none = computed(() => this.cards().length > 0 && noClients(this.cards()) && this.agents().every((a) => a.state === 'missing'));
   /** A link from an endpoint keeps that endpoint first in each Connect review. */
   protected readonly endpoints = computed(() => {
     const endpoints = this.data.endpointList();
@@ -208,8 +230,31 @@ export class ClientsPage {
   protected readonly statusLook = clientStatusLook;
   protected readonly viaOf = viaText;
   protected readonly installUrl = (c: ClientCard) => INSTALL_URL[c.client];
+  protected readonly agentName = agentName;
+  protected readonly programName = programName;
+  protected readonly caption = appCaption;
 
   constructor() {
+    void this.dev.load();
+    void this.dev.loadRuns();
+    // `?dialog=install&agent=<id>` (Tasks' Install and Update) opens that agent's installer once, then clears itself.
+    let deepLinked = false;
+    effect(() => {
+      const query = this.queryParams();
+      const agents = this.dev.agents();
+      if (query.get('dialog') !== 'install') {
+        deepLinked = false;
+        return;
+      }
+      if (!agents || deepLinked) return;
+      deepLinked = true;
+      untracked(() => {
+        void this.router.navigate([], { queryParams: { dialog: null, agent: null }, queryParamsHandling: 'merge', preserveFragment: true, replaceUrl: true });
+        const agent = agents.find((a) => a.id === query.get('agent'));
+        const action = agent ? agentStatus(agent).action : null;
+        if (agent && action) afterNextRender(() => this.install().open(agent, action.method), { injector: this.injector });
+      });
+    });
     this.data.selectManualEndpoint(this.route.snapshot.queryParamMap.get('endpoint'));
     effect(() => {
       const endpoint = this.queryParams().get('endpoint');
@@ -226,6 +271,8 @@ export class ClientsPage {
     effect(() => {
       const f = this.fragment();
       this.canConnect();
+      // An agent's own row is there once the agents are read (not on every later change of them).
+      this.agentsRead();
       if (this.requestedClient()) {
         const card = this.requestedSetup();
         if (card) this.focus(`${anchorBase(card.client)}-requested-t`);
@@ -245,6 +292,44 @@ export class ClientsPage {
         instance = changes;
       });
     });
+  }
+
+  // ── Accounts ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+  /** The coding agent an app's card shares its row with (the same id on both sides: Codex, Cursor, Antigravity). */
+  protected agentOf(client: string): DevelopmentAgent | null {
+    return this.agents().find((a) => a.id === client) ?? null;
+  }
+
+  /** A closed row's status: only what needs a look. */
+  protected attention(card: ClientCard | null, agent: DevelopmentAgent | null): { readonly tone: string; readonly text: string } | null {
+    return appStatus(card, agent, this.time.minute());
+  }
+
+  /** Outside "in use" an app is a quiet row unless its agent gives it something to open. */
+  protected opens(card: ClientCard): boolean {
+    const agent = this.agentOf(card.client);
+    return !!agent && agent.state !== 'missing';
+  }
+
+  protected canAdd(agent: DevelopmentAgent): boolean {
+    return addChoice(agent).enabled;
+  }
+
+  protected agentAction(agent: DevelopmentAgent) {
+    return agentStatus(agent).action;
+  }
+
+  protected openAdd(agentId: string | null, opener: EventTarget | null): void {
+    this.add().open(agentId, opener as HTMLElement | null);
+  }
+
+  protected openInstall(agent: DevelopmentAgent, method: 'install' | 'update', opener: EventTarget | null): void {
+    this.install().open(agent, method, opener as HTMLElement | null);
+  }
+
+  protected signInAgain(agent: DevelopmentAgent, e: { readonly account: AgentAccount; readonly opener: HTMLElement | null }): void {
+    this.add().signInAgain(e.account, agent, e.opener);
   }
 
   /** Codex's entry as it is in its file, when the page read it. */
@@ -283,7 +368,13 @@ export class ClientsPage {
     if (!client) return;
     if (client === 'claude-ai') return;
     const card = this.cards().find((c) => c.client === client);
-    if (!card) return;
+    if (!card) {
+      // An agent's own row (Tasks' link to its accounts).
+      if (!this.agentOf(client)) return;
+      this.expandApp(client, true);
+      this.focus(`${anchorBase(client)}-heading`);
+      return;
+    }
     const base = anchorBase(client);
     const st = this.stage();
     this.expandApp(client, true);
@@ -381,10 +472,13 @@ export class ClientsPage {
   protected async scan(origin: 'page' | ClientCard): Promise<void> {
     if (this.data.scanning()) return;
     const before = this.cards();
+    const agentsBefore = this.dev.agents();
     this.announcer.announce(origin === 'page' ? 'Scanning this computer for AI apps' : `Looking for ${origin.name}`);
     try {
-      const view = await this.data.scan(origin === 'page' ? 'page' : origin.client);
-      this.announcer.announce(origin === 'page' ? scanSummary(before, view.clients) : checkSummary(view.clients, origin.client, origin.name));
+      // Scan again looks for the apps' config files and for the agents' programs.
+      const [view, agents] = await Promise.all([this.data.scan(origin === 'page' ? 'page' : origin.client), origin === 'page' ? this.devApi.scan() : null]);
+      if (agents) this.dev.setAgents(agents);
+      this.announcer.announce(origin === 'page' ? [scanSummary(before, view.clients), agents ? agentScanSummary(agents, agentsBefore) : ''].join(' ').trim() : checkSummary(view.clients, origin.client, origin.name));
     } catch (e) {
       this.toasts.show({ tone: 'danger', title: "The scan didn't finish", body: errorSentence(e) });
     }

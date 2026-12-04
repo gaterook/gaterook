@@ -127,7 +127,6 @@ describe('the sidebar’s sections', () => {
       { path: 'tasks', component: Page, data: { section: 'Tasks' } },
       { path: 'tasks/trackers', component: Page, data: { section: 'Tasks' } },
       { path: 'tasks/task', component: Page, data: { section: 'Tasks' } },
-      { path: 'agents', component: Page, data: { section: 'AI agents' } },
       { path: 'agents/skills', component: Page, data: { section: 'Skill sets' } },
     ]);
   });
@@ -152,7 +151,7 @@ describe('the sidebar’s sections', () => {
     ]);
     const pages = (row: string) => Array.from(rows.find((a) => text(a) === row)!.parentElement!
       .querySelectorAll(':scope > .gw-nav__list--section a.gw-nav__item')).map((a) => [text(a), a.getAttribute('href')]);
-    expect(pages('Tasks')).toEqual([['Ticket systems', '/tasks/trackers'], ['AI agents', '/agents'], ['Skill sets', '/agents/skills']]);
+    expect(pages('Tasks')).toEqual([['Ticket systems', '/tasks/trackers'], ['Skill sets', '/agents/skills']]);
     expect(pages('Connections')).toEqual([['Connectors', '/connectors'], ['Secrets', '/secrets']]);
     expect(pages('AI apps')).toEqual([['Endpoints', '/endpoints'], ['Policies', '/policies'], ['Playground', '/playground']]);
     expect(pages('Activity')).toEqual([['Insights', '/insights'], ['Request map', '/request-map']]);
@@ -168,7 +167,6 @@ describe('the sidebar’s sections', () => {
       ['/tasks', 'Tasks'],
       ['/tasks/trackers', 'Ticket systems'],
       ['/tasks/task?connection=tc_1&key=PAY-311', 'Tasks'],
-      ['/agents', 'AI agents'],
       ['/agents/skills', 'Skill sets'],
     ]) {
       await router.navigateByUrl(url);
@@ -233,10 +231,8 @@ describe('the sidebar’s sections', () => {
       'Ticket systems',
       { section: 'Tasks', shell: 'app' },
     ]);
-    expect([route('agents').title, route('agents').data]).toEqual([
-      'AI agents',
-      { section: 'AI agents', shell: 'app' },
-    ]);
+    // The agents' accounts moved into AI apps: the old address still lands there.
+    expect(route('agents').redirectTo).toBe('clients');
     expect([route('agents/skills').title, route('agents/skills').data]).toEqual([
       'Skill sets',
       { section: 'Skill sets', shell: 'app' },

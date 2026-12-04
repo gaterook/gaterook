@@ -989,7 +989,8 @@ class TrackersApiIT {
     assertThat(api.ok("/api/search?q=ticket%20system").toString()).contains("/tasks/trackers");
     assertThat(api.ok("/api/search?q=trackers").toString()).as("the former name still finds it")
         .contains("/tasks/trackers");
-    assertThat(api.ok("/api/search?q=agents").toString()).contains("/agents");
+    assertThat(api.ok("/api/search?q=agents").toString()).as("their accounts are on the AI apps page")
+        .contains("/clients");
     assertThat(actions.toString()).contains("New ticket");
     assertThat(api.ok("/api/search?q=new%20issue").toString()).contains("New ticket");
   }

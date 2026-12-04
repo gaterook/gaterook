@@ -304,7 +304,7 @@
           <div class="gw-card__body gw-stack gw-stack--sm" id="tk-run" [hidden]="!runToggle.expanded()">
             <dl class="gw-kv gw-kv--dense">
               <div class="gw-kv__row"><dt class="gw-kv__key">Agent</dt><dd class="gw-kv__value"><span [gwClientMark]="r.agent" size="sm"></span> {{ agentName() }}</dd></div>
-              <div class="gw-kv__row"><dt class="gw-kv__key">Account</dt><dd class="gw-kv__value"><a class="gw-link" routerLink="/agents" [fragment]="'ag-' + r.agent + '-t'">{{ runAccount()?.name ?? r.accountId }}</a>@if (runAccount()?.signedInAs; as who) { · {{ who }}}</dd></div>
+              <div class="gw-kv__row"><dt class="gw-kv__key">Account</dt><dd class="gw-kv__value"><a class="gw-link" routerLink="/clients" [fragment]="appAnchor(r.agent)">{{ runAccount()?.name ?? r.accountId }}</a>@if (runAccount()?.signedInAs; as who) { · {{ who }}}</dd></div>
               <div class="gw-kv__row"><dt class="gw-kv__key">Follow it</dt><dd class="gw-kv__value">Here in GateRook</dd></div>
               @if (r.worktreeDisplay) {
                 <div class="gw-kv__row"><dt class="gw-kv__key">Worktree</dt><dd class="gw-kv__value gw-mono">{{ r.worktreeDisplay }}</dd></div>
@@ -405,7 +405,7 @@
           <p class="gw-alert__body">Continue this task with another agent or account.</p>
           <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" aria-haspopup="dialog" aria-controls="tk-switch" (click)="askSwitch($any($event.currentTarget))">Choose another agent</button></div>
         } @else {
-          <p class="gw-alert__body">To continue with another account, <a class="gw-link" routerLink="/agents">set one up in AI agents</a>.</p>
+          <p class="gw-alert__body">To continue with another account, <a class="gw-link" routerLink="/clients">set one up in AI apps</a>.</p>
         }
       </div>
     </div>
@@ -492,7 +492,7 @@
         } @else if (!store.agents()) {
           <p class="gw-field__hint" role="status">Checking available accounts…</p>
         } @else if (!hasAlternative()) {
-          <p class="gw-field__hint">No other account is available. <a class="gw-link" routerLink="/agents">Manage AI agents and accounts</a></p>
+          <p class="gw-field__hint">No other account is available. <a class="gw-link" routerLink="/clients">Manage AI apps and accounts</a></p>
         }
       </div>
       @if (!switchStale()) {

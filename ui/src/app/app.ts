@@ -68,7 +68,6 @@ const NAV: readonly NavGroup[] = [
       {
         label: 'Tasks', route: '/tasks', icon: 'list-todo', exact: true, also: ['/tasks/task'], pages: [
           { label: 'Ticket systems', route: '/tasks/trackers', icon: 'plug-zap' },
-          { label: 'AI agents', route: '/agents', icon: 'bot', exact: true },
           { label: 'Skill sets', route: '/agents/skills', icon: 'library' },
         ],
       },

@@ -82,6 +82,7 @@ import {
   usageLimit,
   workingOf,
 } from './task.data';
+import { appAnchor } from '../clients/clients-view';
 
 /** Other tools, including shell commands, can write to the worktree. */
 const READ_ONLY_TOOLS = new Set(['read', 'search', 'fetch', 'think']);
@@ -148,6 +149,8 @@ export class TaskPage {
   private readonly desktop = inject(DesktopBridge);
   private readonly toasts = inject(ToastService);
   protected readonly time = inject(TimeService);
+  /** An agent's row on AI apps, where its accounts are. */
+  protected readonly appAnchor = appAnchor;
   private readonly events = inject(EventStream);
   private readonly doc = inject(DOCUMENT);
   private readonly injector = inject(Injector);

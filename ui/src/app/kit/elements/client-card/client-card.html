@@ -74,7 +74,7 @@
   </div>
 } @else {
   @if (collapsible()) {
-    <header gwClientDisclosure [client]="c().client" [name]="c().name" [tone]="look().tone" [status]="look().text" [headingId]="uid + '-t'" [panelId]="uid + '-details'" [(expanded)]="expanded"></header>
+    <header gwClientDisclosure [client]="c().client" [name]="c().name" [caption]="caption()" [tone]="head()?.tone ?? null" [status]="head()?.text ?? null" [headingId]="uid + '-t'" [panelId]="uid + '-details'" [(expanded)]="expanded"></header>
     <div [id]="uid + '-details'" [hidden]="!expanded()">
       <ng-container [ngTemplateOutlet]="details" />
     </div>
@@ -100,6 +100,9 @@
   <div class="gw-card__body gw-stack gw-client-card__body">
     @if (collapsible()) {
       <p class="gw-card__description gw-client-card__via" [class.gw-mono]="via().mono">{{ via().text }}</p>
+    }
+    @if (accounts(); as tpl) {
+      <ng-container [ngTemplateOutlet]="tpl" />
     }
     @switch (state()) {
       @case ('error') {
@@ -179,12 +182,19 @@
                   <td>@if (r.tools; as t) {<span class="gw-tabular">{{ t.total }}</span> @if (t.modes) {<span class="gw-fg-muted">· {{ t.modes }}</span>}} @else {<span class="gw-fg-muted">Unknown</span>}</td>
                   <td><ng-container [ngTemplateOutlet]="lastCallTime" [ngTemplateOutletContext]="{ $implicit: r.link.lastCallAt }" /></td>
                   <td class="gw-table__cell--actions">
-                    <a class="gw-btn gw-btn--ghost gw-btn--sm" routerLink="/activity" [queryParams]="activity(c().client, r.link.endpoint)">View activity<span class="gw-sr-only"> of {{ c().name }} on {{ r.link.endpoint }}</span></a>
-                    @if (observedSignIn(r.link)) {
-                      <ng-container [ngTemplateOutlet]="manageSignIn" [ngTemplateOutletContext]="{ $implicit: r.link }" />
-                    } @else {
-                      <button class="gw-btn gw-btn--danger-ghost gw-btn--sm" type="button" aria-haspopup="dialog" (click)="askDisconnect(r.link, $any($event.currentTarget))">Disconnect<span class="gw-sr-only"> {{ c().name }} from {{ r.link.endpoint }}</span></button>
-                    }
+                    <!-- A row's actions fold into one menu, so the table reads as facts (kit). -->
+                    <div class="gw-menu-host">
+                      <button class="gw-btn gw-btn--ghost gw-btn--sm gw-btn--icon" type="button" [attr.aria-label]="'Actions for ' + c().name + ' on ' + r.link.endpoint" aria-haspopup="menu" [gwMenuTrigger]="epMenu"><svg lucideIcon="ellipsis" class="gw-icon"></svg></button>
+                      <div class="gw-menu gw-menu--right" gwMenu #epMenu="gwMenu" [id]="uid + '-ep-' + r.link.id + '-menu'" role="menu" [attr.aria-label]="c().name + ' on ' + r.link.endpoint" hidden>
+                        <a class="gw-menu__item" role="menuitem" tabindex="-1" routerLink="/activity" [queryParams]="activity(c().client, r.link.endpoint)"><svg lucideIcon="activity" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">View activity<span class="gw-sr-only"> of {{ c().name }} on {{ r.link.endpoint }}</span></span></a>
+                        @if (observedSignIn(r.link)) {
+                          <a class="gw-menu__item" role="menuitem" tabindex="-1" [routerLink]="['/endpoints', r.link.endpoint]" [queryParams]="{ tab: 'tokens' }" fragment="ep-oauth-sessions"><svg lucideIcon="log-in" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Manage sign-in<span class="gw-sr-only"> of {{ c().name }} on {{ r.link.endpoint }}</span></span></a>
+                        } @else {
+                          <div class="gw-menu__divider" role="separator"></div>
+                          <button class="gw-menu__item gw-menu__item--danger" type="button" role="menuitem" tabindex="-1" aria-haspopup="dialog" (click)="askDisconnect(r.link, $any($event.currentTarget))"><svg lucideIcon="unplug" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Disconnect<span class="gw-sr-only"> {{ c().name }} from {{ r.link.endpoint }}</span></span></button>
+                        }
+                      </div>
+                    </div>
                   </td>
                 </tr>
               }
@@ -246,12 +256,15 @@
       <footer class="gw-card__footer gw-card__footer--split gw-client-card__footer">
         <a class="gw-btn gw-btn--link gw-btn--sm" routerLink="/activity" [queryParams]="activity(c().client)">View activity<span class="gw-sr-only"> of {{ c().name }}{{ table() ? ' on every endpoint' : '' }}</span></a>
         <div class="gw-client-card__actions">
+          @if (actions(); as tpl) {
+            <ng-container [ngTemplateOutlet]="tpl" />
+          }
           @if (hasConfig()) {
             <ng-container [ngTemplateOutlet]="openConfigButton" />
           }
           @if (table()) {
             @if (free().length && !observedOnly()) {
-              <button class="gw-btn gw-btn--sm" type="button" aria-haspopup="dialog" (click)="bridge() ? openAdd($any($event.currentTarget)) : openConnect($any($event.currentTarget))"><svg lucideIcon="plus" class="gw-icon gw-icon--sm"></svg>Add endpoint<span class="gw-sr-only"> to {{ c().name }}</span></button>
+              <button class="gw-btn gw-btn--sm" type="button" aria-haspopup="dialog" (click)="bridge() ? openAdd($any($event.currentTarget)) : openConnect($any($event.currentTarget))"><svg lucideIcon="plug-zap" class="gw-icon gw-icon--sm"></svg>Connect endpoint<span class="gw-sr-only"> to {{ c().name }}</span></button>
             }
             @if (bridge()) {
               <button class="gw-btn gw-btn--danger-ghost gw-btn--sm" type="button" aria-haspopup="dialog" (click)="askRemoveBridge($any($event.currentTarget))">Remove bridge<span class="gw-sr-only"> from {{ c().name }}</span></button>
@@ -269,10 +282,13 @@
     @case ('detected') {
       <footer class="gw-card__footer gw-client-card__footer">
         <div class="gw-client-card__actions">
+          @if (actions(); as tpl) {
+            <ng-container [ngTemplateOutlet]="tpl" />
+          }
           @if (hasConfig()) {
             <ng-container [ngTemplateOutlet]="openConfigButton" />
           }
-          <button class="gw-btn" [class.gw-btn--primary]="alone()" [class.gw-btn--sm]="!alone()" type="button" aria-haspopup="dialog" [attr.aria-disabled]="setupUnavailable() ? 'true' : null" [attr.aria-describedby]="setupUnavailable() ? uid + '-unavailable' : null" (click)="openConnect($any($event.currentTarget))"><svg lucideIcon="plug-zap" class="gw-icon" [class.gw-icon--sm]="!alone()"></svg>Connect<span class="gw-sr-only"> {{ c().name }}</span></button>
+          <button class="gw-btn" [class.gw-btn--primary]="alone()" [class.gw-btn--sm]="!alone()" type="button" aria-haspopup="dialog" [attr.aria-disabled]="setupUnavailable() ? 'true' : null" [attr.aria-describedby]="setupUnavailable() ? uid + '-unavailable' : null" (click)="openConnect($any($event.currentTarget))"><svg lucideIcon="plug-zap" class="gw-icon" [class.gw-icon--sm]="!alone()"></svg>@if (collapsible()) {Connect endpoint<span class="gw-sr-only"> to {{ c().name }}</span>} @else {Connect<span class="gw-sr-only"> {{ c().name }}</span>}</button>
         </div>
       </footer>
     }
@@ -280,6 +296,9 @@
       <footer class="gw-card__footer gw-card__footer--split gw-client-card__footer">
         <a class="gw-btn gw-btn--link gw-btn--sm" [href]="installUrl()" target="_blank" rel="noopener noreferrer">How to install<span class="gw-sr-only"> {{ c().name }} (opens in your browser)</span><svg lucideIcon="external-link" class="gw-icon gw-icon--sm"></svg></a>
         <div class="gw-client-card__actions">
+          @if (actions(); as tpl) {
+            <ng-container [ngTemplateOutlet]="tpl" />
+          }
           <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" [attr.aria-busy]="scanning() ? 'true' : null" [attr.aria-disabled]="scanning() ? 'true' : null" (click)="scanning() || scan.emit()">@if (scanning()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>} @else {<svg lucideIcon="refresh-cw" class="gw-icon gw-icon--sm"></svg>}Check again<span class="gw-sr-only"> for {{ c().name }}</span></button>
         </div>
       </footer>
@@ -287,6 +306,9 @@
     @case ('needs-restart') {
       <footer class="gw-card__footer gw-client-card__footer">
         <div class="gw-client-card__actions">
+          @if (actions(); as tpl) {
+            <ng-container [ngTemplateOutlet]="tpl" />
+          }
           @if (hasConfig()) {
             <ng-container [ngTemplateOutlet]="openConfigButton" />
           }
@@ -303,6 +325,9 @@
     @case ('error') {
       <footer class="gw-card__footer gw-client-card__footer">
         <div class="gw-client-card__actions">
+          @if (actions(); as tpl) {
+            <ng-container [ngTemplateOutlet]="tpl" />
+          }
           @if (hasConfig()) {
             <ng-container [ngTemplateOutlet]="openConfigButton" />
           }

@@ -1,0 +1,134 @@
+@let a = agent();
+@if (a.state === 'ready') {
+  <p class="gw-card__description gw-client-card__via"><span class="gw-mono">{{ bin() }}</span> {{ a.version }}@if (a.programDisplay) { · <span class="gw-mono">{{ a.programDisplay }}</span>}</p>
+  <div class="gw-table-wrap" role="region" [attr.aria-labelledby]="'ag-' + a.id + '-cap'" tabindex="0">
+    <table class="gw-table gw-table--dense">
+      <caption class="gw-sr-only" [id]="'ag-' + a.id + '-cap'">Accounts of {{ name() }}</caption>
+      <thead><tr><th scope="col">Account</th><th scope="col">Signed in as</th><th scope="col">Runs now</th><th scope="col" class="gw-table__cell--actions"><span class="gw-sr-only">Actions</span></th></tr></thead>
+      <tbody>
+        @for (acc of a.accounts; track acc.id) {
+          @let signed = signInOf(acc);
+          @let offerSignIn = signed === 'notSignedIn' || (signed === 'unknown' && !acc.signedInAs);
+          <tr>
+            <th scope="row">{{ acc.name }}@if (acc.isDefault) { <span class="gw-badge gw-badge--sm gw-badge--brand"><svg lucideIcon="star" class="gw-icon gw-badge__icon"></svg>Default</span>}@if (!acc.verified) { <span class="gw-badge gw-badge--sm gw-badge--warning"><svg lucideIcon="triangle-alert" class="gw-icon gw-badge__icon"></svg>Changed outside GateRook</span>}</th>
+            <td #signInCell tabindex="-1">
+              @switch (signed) {
+                @case ('signedIn') {
+                  <div>{{ acc.signedInAsVerified && acc.signedInAs ? acc.signedInAs : 'Signed in' }}@if (acc.plan) { <span class="gw-fg-muted">· {{ acc.plan }}</span>}</div>
+                }
+                @case ('notSignedIn') {
+                  <div><span class="gw-status gw-status--warning"><span class="gw-status__dot" aria-hidden="true"></span><span class="gw-status__label">Sign-in needed</span></span></div>
+                }
+                @default {
+                  @if (acc.signedInAs) {
+                    <div>{{ acc.signedInAs }} <span class="gw-fg-muted">(not checked)@if (acc.plan) { · {{ acc.plan }}}</span></div>
+                  } @else {
+                    <div class="gw-fg-muted">Not known yet</div>
+                  }
+                }
+              }
+              @if (offerSignIn && acc.verified && !a.interactiveLogin) {
+                <button class="gw-btn gw-btn--sm" type="button" aria-haspopup="dialog" (click)="signIn.emit({ account: acc, opener: signInCell })"><svg lucideIcon="log-in" class="gw-icon gw-icon--sm"></svg> Sign in<span class="gw-sr-only"> to {{ name() }} account {{ acc.name }}</span></button>
+              }
+            </td>
+            <td>
+              @if (backAt(acc); as back) {
+                <span class="gw-text-small gw-fg-warning"><svg lucideIcon="gauge" class="gw-icon gw-icon--sm"></svg> Usage limit, back at {{ back }}</span>
+              } @else if (store.runs()) {
+                @let on = runsOn(acc.id);
+                <span class="gw-tabular">{{ on.length }}</span>@for (r of on; track r.id) {{{ $first ? ' · ' : ', ' }}<a class="gw-link gw-mono" routerLink="/tasks/task" [queryParams]="{ connection: r.connectionId, key: r.key }">{{ r.key }}</a>}
+              }
+            </td>
+            <td class="gw-table__cell--actions">
+              @if (acc.verified || !acc.usual) {
+                <div class="gw-menu-host">
+                  <button class="gw-btn gw-btn--ghost gw-btn--sm gw-btn--icon" type="button" [attr.aria-label]="'Actions for ' + name() + ' account ' + acc.name" aria-haspopup="menu" [gwMenuTrigger]="rowMenu"><svg lucideIcon="ellipsis" class="gw-icon"></svg></button>
+                  <div class="gw-menu gw-menu--right gw-menu--wide" gwMenu #rowMenu="gwMenu" [id]="'ag-' + acc.id + '-menu'" role="menu" [attr.aria-label]="name() + ' account ' + acc.name" hidden>
+                    <!-- Where the sign-in lives is a fact of the account, not a column of every row (kit). -->
+                    @if (acc.folderDisplay) {
+                      <p class="gw-menu__note">Sign-in kept in <span class="gw-mono">{{ acc.folderDisplay }}</span></p>
+                    } @else if (!acc.folder) {
+                      <p class="gw-menu__note">Sign-in kept in the OS keyring</p>
+                    }
+                    @if (acc.verified) {
+                      <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" [attr.aria-disabled]="acc.isDefault ? 'true' : null" (click)="makeDefault(acc)"><svg lucideIcon="star" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Make default@if (acc.isDefault) {<span class="gw-menu__hint">Already the default</span>}</span></button>
+                      @if (!a.interactiveLogin) {
+                        <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" aria-haspopup="dialog" (click)="signIn.emit({ account: acc, opener: $any($event.currentTarget) })"><svg lucideIcon="log-in" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">{{ offerSignIn ? 'Sign in' : 'Sign in again' }}</span></button>
+                      }
+                      <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" aria-haspopup="dialog" (click)="openRename(acc, $event.currentTarget)"><svg lucideIcon="pencil" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Rename</span></button>
+                    }
+                    @if (!acc.usual) {
+                      @if (acc.verified) {
+                        <div class="gw-menu__divider" role="separator"></div>
+                      }
+                      <button class="gw-menu__item gw-menu__item--danger" type="button" role="menuitem" tabindex="-1" aria-haspopup="dialog" (click)="openRemove(acc, $event.currentTarget)"><svg lucideIcon="trash-2" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Remove account</span></button>
+                    }
+                  </div>
+                </div>
+              }
+            </td>
+          </tr>
+        }
+      </tbody>
+    </table>
+  </div>
+} @else {
+  <!-- Old, missing or not checked: no accounts until the program runs; its maker's installer. -->
+  <p class="gw-text-small gw-fg-secondary">
+    @switch (a.state) {
+      @case ('tooOld') {To start {{ name() }} on your tasks, GateRook needs <span class="gw-mono">{{ bin() }}</span> {{ a.minimum }} or later; this computer has {{ a.version }}.}
+      @case ('missing') {To start {{ name() }} on your tasks, GateRook needs <span class="gw-mono">{{ a.programs[0] }}</span>, which isn't on this computer.}
+      @default {GateRook couldn't check <span class="gw-mono">{{ bin() }}</span>, so it can't start {{ name() }} on your tasks yet.}
+    }
+  </p>
+  @if (action(); as act) {
+    <div><button class="gw-btn gw-btn--sm" type="button" aria-haspopup="dialog" (click)="install.emit({ method: act.method, opener: $any($event.currentTarget) })"><svg [lucideIcon]="act.icon" class="gw-icon gw-icon--sm"></svg>{{ act.label }}<span class="gw-sr-only"> {{ name() }}</span></button></div>
+  }
+}
+
+<dialog class="gw-dialog gw-dialog--sm" gwDialog gwDialogStatic #renameDlg="gwDialog" [attr.aria-labelledby]="'ag-' + a.id + '-rename-t'" (closed)="renaming.set(null)">
+  @if (renaming()) {
+    <form method="dialog" novalidate (submit)="rename($event)">
+      <header class="gw-dialog__header">
+        <h2 class="gw-dialog__title" [id]="'ag-' + a.id + '-rename-t'">Rename account</h2>
+        <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close" type="button" aria-label="Close" gwDialogClose><svg lucideIcon="x" class="gw-icon"></svg></button>
+      </header>
+      <div class="gw-dialog__body">
+        <div class="gw-field">
+          <label class="gw-field__label" [for]="'ag-' + a.id + '-rename-name'">Name</label>
+          <input class="gw-input" [id]="'ag-' + a.id + '-rename-name'" maxlength="40" autocomplete="off" autofocus [attr.aria-describedby]="renameError() ? 'ag-' + a.id + '-rename-error' : null" [attr.aria-invalid]="renameError() ? 'true' : null" [value]="newName()" (input)="typeNewName($any($event.target).value)">
+          @if (renameError(); as e) {
+            <p class="gw-field__error" [id]="'ag-' + a.id + '-rename-error'" role="alert"><svg lucideIcon="circle-alert" class="gw-icon"></svg>{{ e }}</p>
+          }
+        </div>
+      </div>
+      <footer class="gw-dialog__footer">
+        <button class="gw-btn" type="button" gwDialogClose>Cancel</button>
+        <button class="gw-btn gw-btn--primary" type="submit" [attr.aria-busy]="renameBusy() ? 'true' : null" [attr.aria-disabled]="renameBusy() ? 'true' : null">@if (renameBusy()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span> }Save name</button>
+      </footer>
+    </form>
+  }
+</dialog>
+
+<!-- Remove account: the account's own folder goes with it. Irreversible: a danger confirmation with Cancel in focus. -->
+<dialog class="gw-dialog gw-dialog--sm gw-dialog--danger" gwDialog #removeDlg="gwDialog" [attr.aria-labelledby]="'ag-' + a.id + '-remove-t'" [attr.aria-describedby]="'ag-' + a.id + '-remove-d'" (closed)="removing.set(null)">
+  @if (removing(); as r) {
+    <header class="gw-dialog__header">
+      <span class="gw-icon-tile gw-icon-tile--danger"><svg lucideIcon="trash-2" class="gw-icon"></svg></span>
+      <h2 class="gw-dialog__title" [id]="'ag-' + a.id + '-remove-t'">Remove account {{ r.name }} of {{ name() }}?</h2>
+      @if (r.verified) {
+        <p class="gw-dialog__description" [id]="'ag-' + a.id + '-remove-d'">Signs out and deletes @if (r.folderDisplay) {<span class="gw-mono">{{ r.folderDisplay }}</span>} @else {its folder}, with the conversations {{ name() }} kept there. This can't be undone.</p>
+      } @else {
+        <p class="gw-dialog__description" [id]="'ag-' + a.id + '-remove-d'">GateRook forgets this account. It was changed outside GateRook, so its folder isn't trusted and stays where it is.</p>
+      }
+      <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close" type="button" aria-label="Close" gwDialogClose><svg lucideIcon="x" class="gw-icon"></svg></button>
+    </header>
+    <div class="gw-dialog__body">
+      <p class="gw-text-small gw-fg-secondary">Your subscription itself doesn't change.</p>
+    </div>
+    <footer class="gw-dialog__footer">
+      <button class="gw-btn" type="button" gwDialogClose autofocus>Cancel</button>
+      <button class="gw-btn gw-btn--danger" type="button" [attr.aria-busy]="removeBusy() ? 'true' : null" [attr.aria-disabled]="removeBusy() ? 'true' : null" (click)="remove()">@if (removeBusy()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span> }Remove account {{ r.name }}</button>
+    </footer>
+  }
+</dialog>

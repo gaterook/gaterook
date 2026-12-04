@@ -1,8 +1,7 @@
-import { ChangeDetectionStrategy, Component, Injector, TemplateRef, afterNextRender, booleanAttribute, computed, effect, inject, input, model, output, signal, viewChild } from '@angular/core';
+import { ChangeDetectionStrategy, Component, Injector, TemplateRef, afterNextRender, booleanAttribute, computed, effect, inject, input, output, viewChild } from '@angular/core';
 import { ClientCard, ConnectPreview, ConnectRequest } from '../../core/api/clients.api';
 import { DEFAULT_TOKEN_TTL_DAYS, tokenTtlDays } from '../../core/api/token-lifetime';
 import { GwClientConnectFlow } from '../../kit/elements/client-card/client-connect-flow';
-import { GwClientDisclosure } from '../../kit/elements/client-card/client-disclosure';
 import { ClientEndpoint, ClientFailure, viaText } from '../../kit/elements/client-card/client-view';
 import { clientStatusLook } from '../../kit/elements/shared/dictionaries';
 import { GwClientMark } from '../../kit/elements/shared/client-mark';
@@ -12,7 +11,7 @@ let nextId = 0;
 
 /**
  * `<article gwInlineConnectCard [card]="cursor" …>` (clients screen, Cursor): a detected client's connection
- * review, revealed by its compact row on AI apps — the endpoint, how
+ * review: the endpoint, how
  * it signs in, the token it would get, the exact change of its config and the backup — and Connect as the card's
  * primary. Cursor browser sign-in opens its install link without editing configuration. Other methods write only
  * the change on screen: without a preview of the
@@ -25,13 +24,10 @@ let nextId = 0;
  */
 @Component({
   selector: 'article[gwInlineConnectCard]',
-  imports: [GwIcon, GwClientMark, GwClientConnectFlow, GwClientDisclosure],
+  imports: [GwIcon, GwClientMark, GwClientConnectFlow],
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: { class: 'gw-card gw-client-card', '[class.gw-client-card--compact]': 'collapsible()', '[attr.aria-labelledby]': 'headingId()' },
+  host: { class: 'gw-card gw-client-card', '[attr.aria-labelledby]': 'headingId()' },
   template: `
-    @if (collapsible()) {
-      <header gwClientDisclosure [client]="card().client" [name]="card().name" [tone]="look().tone" [status]="look().text" [headingId]="headingId()" [panelId]="uid + '-details'" [(expanded)]="expanded"></header>
-    } @else {
     <header class="gw-card__header gw-client-card__header">
       <div class="gw-client-card__identity">
         <span [gwClientMark]="card().client" size="lg"></span>
@@ -42,13 +38,7 @@ let nextId = 0;
       </div>
       <span class="gw-status gw-status--{{ look().tone }} gw-client-card__status"><span class="gw-status__dot" aria-hidden="true"></span><span class="gw-status__label">{{ look().text }}</span></span>
     </header>
-    }
-    <div [id]="uid + '-details'" [hidden]="collapsible() && !expanded()">
-    @if (!collapsible() || opened()) {
-    <div class="gw-card__body gw-client-card__body" [class.gw-stack]="collapsible()">
-      @if (collapsible()) {
-        <p class="gw-card__description gw-client-card__via" [class.gw-mono]="via().mono">{{ via().text }}</p>
-      }
+    <div class="gw-card__body gw-client-card__body">
       <div gwClientConnectFlow #flow page [single]="review()" [lead]="uses()" [card]="card()" [defaultTtlDays]="defaultTtlDays()" [endpoints]="endpoints()" [preview]="preview()" [loading]="loading()" [connecting]="connecting()" [failure]="failure()" [idPrefix]="anchor() ?? uid" [level]="4" [wrap]="true" [canOpenConfig]="canOpenConfig()" (openConfig)="openConfig.emit()" (requestChange)="onRequest($event)" (browserSignIn)="onConnect()"></div>
     </div>
     <footer class="gw-card__footer gw-client-card__footer">
@@ -68,15 +58,11 @@ let nextId = 0;
         <button class="gw-btn gw-btn--primary" type="button" [attr.aria-busy]="connecting() ? 'true' : null" [attr.aria-disabled]="busy() || unavailable() ? 'true' : null" [attr.aria-describedby]="describedBy()" (click)="onConnect()">@if (connecting()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>} @else {<svg lucideIcon="plug-zap" class="gw-icon"></svg>} Connect {{ card().name }}</button>
       </div>
     </footer>
-    }
-    </div>
   `,
 })
 export class GwInlineConnectCard {
   readonly card = input.required<ClientCard>();
   readonly defaultTtlDays = input(DEFAULT_TOKEN_TTL_DAYS, { transform: tokenTtlDays });
-  readonly collapsible = input(false, { transform: booleanAttribute });
-  readonly expanded = model(false);
   readonly endpoints = input.required<readonly ClientEndpoint[]>();
   readonly preview = input<ConnectPreview | null>(null);
   readonly loading = input(false, { transform: booleanAttribute });
@@ -99,7 +85,6 @@ export class GwInlineConnectCard {
   protected readonly uid = `icc-${++nextId}`;
   private readonly injector = inject(Injector);
   private readonly flow = viewChild<GwClientConnectFlow>('flow');
-  protected readonly opened = signal(false);
   protected readonly look = computed(() => clientStatusLook(this.failure() ? 'error' : this.card().status));
   protected readonly browserOnly = computed(() => ['cursor', 'vscode'].includes(this.card().client) && this.flow()?.method() === 'oauth');
   protected readonly via = computed(() => this.browserOnly() ? { text: 'Sign in through the browser', mono: false } : viaText(this.card()));
@@ -114,10 +99,6 @@ export class GwInlineConnectCard {
   });
 
   constructor() {
-    // Prepare the change only after the user opens this app; folding keeps their choices intact.
-    effect(() => {
-      if (this.expanded()) this.opened.set(true);
-    });
     effect(() => {
       const flow = this.flow();
       if (flow) afterNextRender(() => flow.emit(), { injector: this.injector });

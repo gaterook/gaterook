@@ -2,6 +2,7 @@ import { NgTemplateOutlet } from '@angular/common';
 import {
   ChangeDetectionStrategy,
   Component,
+  TemplateRef,
   booleanAttribute,
   computed,
   inject,
@@ -20,6 +21,7 @@ import { GwCodeBlock } from '../../../code/code-block';
 import { GwDialog, GwDialogClose } from '../../dialog';
 import { GwToggle } from '../../disclosure';
 import { GwIcon } from '../../icons';
+import { GwMenu, GwMenuTrigger } from '../../menu';
 import { GwClientMark } from '../shared/client-mark';
 import { clientStatusLook } from '../shared/dictionaries';
 import { GwClientConnectFlow } from './client-connect-flow';
@@ -64,7 +66,8 @@ export interface ClientPreviewRequest {
 /**
  * `<article gwClientCard [card]="codex" [endpoints]="endpoints" …>`: one MCP client of
  * this computer: installed or not, connected to which endpoints, through which file or channel, how it
- * authenticates, and the next step. States follow the clients module (`connected`, `detected`, `not-installed`,
+ * authenticates, and the next step. On AI apps the page adds the app's accounts (`accounts`, `actions`) and a calm
+ * closed row (`caption`, `attention`). States follow the clients module (`connected`, `detected`, `not-installed`,
  * `needs-restart`, `error`); a failed Connect (`failure`) shows what failed, the fix, and Try again. Claude Desktop
  * through its bridge, and any client on several endpoints, lists one row per endpoint.
  *
@@ -76,7 +79,7 @@ export interface ClientPreviewRequest {
  */
 @Component({
   selector: 'article[gwClientCard], li[gwClientCard]',
-  imports: [NgTemplateOutlet, RouterLink, GwIcon, GwClientMark, GwCodeBlock, GwDialog, GwDialogClose, GwToggle, GwClientConnectFlow, GwClientDisclosure],
+  imports: [NgTemplateOutlet, RouterLink, GwIcon, GwMenu, GwMenuTrigger, GwClientMark, GwCodeBlock, GwDialog, GwDialogClose, GwToggle, GwClientConnectFlow, GwClientDisclosure],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     class: 'gw-card gw-client-card',
@@ -93,6 +96,16 @@ export class GwClientCard {
   /** AI apps starts with the name and status; details stay mounted while folded. */
   readonly collapsible = input(false, { transform: booleanAttribute });
   readonly expanded = model(false);
+  /** AI apps: what the closed row says the app has ("2 accounts · 1 endpoint"). */
+  readonly caption = input<string | null>(null);
+  /**
+   * AI apps: the closed row's status, there only when something needs a look (null: nothing does). Left out, the row
+   * says the card's own status; a failed Connect always shows.
+   */
+  readonly attention = input<{ readonly tone: string; readonly text: string } | null | undefined>(undefined);
+  /** AI apps: the app's accounts, above its endpoints, and their action in the footer (the page's templates). */
+  readonly accounts = input<TemplateRef<unknown> | null>(null);
+  readonly actions = input<TemplateRef<unknown> | null>(null);
   /** The endpoints of this computer (tools per endpoint, the Connect choices). */
   readonly endpoints = input<readonly ClientEndpoint[]>([]);
   /** The client's name heading level (3 on Clients; sections inside are one below). */
@@ -157,6 +170,11 @@ export class GwClientCard {
   protected readonly setupUnavailable = computed(() => this.card().methods.length === 0);
   protected readonly state = computed(() => (this.failure() ? 'error' : this.card().status));
   protected readonly look = computed(() => clientStatusLook(this.state()));
+  /** The closed row's status on AI apps. */
+  protected readonly head = computed(() => {
+    const attention = this.attention();
+    return attention === undefined || this.failure() ? this.look() : attention;
+  });
   protected readonly via = computed(() => viaText(this.card()));
   protected readonly bridge = computed(() => usesBridgeExtension(this.card()));
   protected readonly table = computed(() => tableLayout(this.card()));

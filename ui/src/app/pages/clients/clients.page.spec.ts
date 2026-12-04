@@ -5,6 +5,7 @@ import { Router, provideRouter } from '@angular/router';
 import { ApiError } from '../../core/api/api-error';
 import { ClientCard, ClientsApi, ClientsView, ConnectPreview, ConnectRequest, ConnectResult, DisconnectResult, ManualAppResult } from '../../core/api/clients.api';
 import { CoreApi } from '../../core/api/core.api';
+import { AgentAccount, DevelopmentAgent, DevelopmentApi } from '../../core/api/development.api';
 import { EndpointSummary, EndpointsApi, TokensApi, ToolGroup, ToolRow } from '../../core/api/endpoints.api';
 import { Overview, OverviewApi } from '../../core/api/overview.api';
 import { SettingsApi } from '../../core/api/settings.api';
@@ -64,10 +65,14 @@ interface World {
   tools: (slug: string) => Promise<ToolGroup[]>;
   disconnectPreview: (id: string) => Promise<ConnectPreview>;
   disconnect: (id: string, previewId: string) => Promise<DisconnectResult>;
+  /** `GET /api/development/agents`: the coding agents GateRook starts on tasks (none unless a test says so). */
+  agents: () => Promise<DevelopmentAgent[]>;
 }
 
 let calls: string[];
 let world: World;
+/** The coding agents' API: what the page asked of it, apart from `calls`. */
+let dev: Record<string, ReturnType<typeof vi.fn>>;
 let events: FakeEvents;
 let announced: string[];
 const now = signal(NOW);
@@ -115,6 +120,18 @@ function configure(): void {
     tools: () => Promise.reject(notAvailable()),
     disconnectPreview: (id) => Promise.resolve(id === 'cl_cx_dev' ? codexDisconnect() : bridgeDisconnect(id === 'cl_cd_dev' ? 'dev' : 'incident-prod')),
     disconnect: (id) => Promise.resolve({ linkId: id, entryRemoved: id === 'cl_cx_dev', rejectedApprovals: 0, notes: [] }),
+    agents: () => Promise.resolve([]),
+  };
+  dev = {
+    trackers: vi.fn().mockResolvedValue([]),
+    connections: vi.fn().mockResolvedValue([]),
+    agents: vi.fn(() => world.agents()),
+    scan: vi.fn(() => world.agents()),
+    runs: vi.fn().mockResolvedValue([]),
+    summary: vi.fn().mockResolvedValue({ attention: 0 }),
+    signIn: vi.fn().mockResolvedValue({ jobId: 'job_1' }),
+    job: vi.fn().mockResolvedValue({ id: 'job_1', kind: 'sign-in', subject: '', state: 'running', exitCode: null, lines: [], last: 0, startedAt: '', endedAt: null }),
+    installPlan: vi.fn().mockResolvedValue({ agent: 'copilot', methodId: 'update', command: 'bash install.sh', source: null, redirects: [], sha256: 'a'.repeat(64), bytes: 10, explanation: 'winget' }),
   };
   const clients: Partial<ClientsApi> = {
     list: () => (calls.push('list'), world.list()),
@@ -134,6 +151,7 @@ function configure(): void {
       provideRouter([{ path: '**', children: [] }]),
       provideKitIcons(),
       { provide: ClientsApi, useValue: clients },
+      { provide: DevelopmentApi, useValue: dev },
       { provide: EndpointsApi, useValue: { list: () => world.endpoints(), tools: (slug: string) => (calls.push(`tools ${slug}`), world.tools(slug)) } },
       { provide: OverviewApi, useValue: { get: () => world.overview() } },
       { provide: TokensApi, useValue: { list: () => Promise.resolve(kitTokens()) } },
@@ -214,6 +232,12 @@ async function expandCard(name: string): Promise<HTMLElement> {
   return app;
 }
 
+/** An app's Connect review: its row opened, then Connect endpoint, which opens the card's dialog. */
+async function review(name: string): Promise<HTMLDialogElement> {
+  await click(control(await expandCard(name), 'Connect endpoint'));
+  return openDialog()!;
+}
+
 async function choose(select: HTMLSelectElement, value: string): Promise<void> {
   select.value = value;
   select.dispatchEvent(new Event('change', { bubbles: true }));
@@ -268,10 +292,12 @@ describe('Clients page: manually added apps', () => {
     expect(control(saved, 'Open config')).toBeUndefined();
     expect(control(saved, 'Disconnect')).toBeUndefined();
     expect(control(saved, 'View activity').getAttribute('href')).toContain('token:app-local-assistant');
+    expect(text($('.gw-status__label', saved))).toBe('Awaiting connection');
     current = { ...current, status: 'connected', statusText: 'Connected', links: current.links.map((link) => ({ ...link, status: 'connected', statusText: 'Connected', usedAt: '2026-10-22T14:29:00+02:00' })) };
     events.emit('clients.drift', {});
     await settle();
-    expect(text($('.gw-status__label', saved))).toBe('Connected');
+    expect($('.gw-status__label', saved)).toBeNull();
+    expect(text($('[id$="-caption"]', saved))).toBe('Added manually · 1 endpoint');
     expect(text(saved)).not.toContain('No request yet');
   });
 
@@ -313,7 +339,8 @@ describe('Clients page: what it shows', () => {
     world.list = () => Promise.resolve(kitClients({ clients: kitClients().clients.map((c) => c.client === 'cursor' ? { ...c, status: 'connected', links: [link] } : c) }));
     await render();
     const cursor = card('Cursor');
-    expect(text($('.gw-status__label', cursor))).toBe('Connected');
+    expect($('.gw-status__label', disclosure(cursor))).toBeNull();
+    expect(text($('[id$="-caption"]', disclosure(cursor)))).toBe('1 endpoint');
     expect(text($('.gw-card__description', cursor))).toBe('Signed in through the browser');
     expect(text(cursor)).toContain('No call yet');
     expect(control(cursor, 'Disconnect')).toBeUndefined();
@@ -337,28 +364,33 @@ describe('Clients page: what it shows', () => {
     expect(el.querySelector('#cl-empty-t')).not.toBeNull();
   });
 
-  it('opens the requested welcome-guide app with its Connect review inline and keyboard focus', async () => {
+  it('opens the app a link names with the keyboard on it, and asks the core for nothing yet', async () => {
     world.list = () => Promise.resolve(kitClients({ clients: kitClients().clients.map((c) => c.client === 'codex' || c.client === 'cursor'
       ? { ...c, status: 'detected', statusText: 'Not connected', links: [] }
       : c) }));
     await TestBed.inject(Router).navigateByUrl('/clients#cl-cx-t');
     const el = await render();
     const selected = $('#cl-cx-t', el)!;
-    expect(selected.hasAttribute('gwInlineConnectCard')).toBe(true);
+    expect(selected.hasAttribute('gwClientCard')).toBe(true);
     expect(disclosure(selected).getAttribute('aria-expanded')).toBe('true');
     expect(details(selected).hidden).toBe(false);
     expect(document.activeElement).toBe($('.gw-card__title', selected));
-    expect(calls).toContain('preview codex dev helper');
-    expect(calls.some((call) => call.startsWith('preview cursor '))).toBe(false);
+    expect(control(selected, 'Connect endpoint to Codex')).toBeTruthy();
+    expect(calls.some((call) => call.startsWith('preview '))).toBe(false);
     expect(calls.some((call) => call.startsWith('connect '))).toBe(false);
   });
 
-  it('starts with compact app statuses and reveals the existing details only when opened', async () => {
+  it('starts with one calm row per app and reveals the existing details only when opened', async () => {
     const el = await render();
     expect(text($('h1', el))).toBe('AI apps');
-    expect($$('.gw-page-header__meta .gw-status__label', el).map(text)).toEqual(['2 connected', '1 detected, not connected', '1 not installed']);
+    expect(text($('.gw-page-header__description', el))).toBe('The AI apps on this computer, the accounts they sign in with and the endpoints they can use.');
+    // No counters in the header, no How it works: each row says what it has.
+    expect(text($('.gw-page-header__meta', el))).toBe('Scanned this computer 1 min ago');
     expect(text($('#cl-scanned', el))).toBe('1 min ago');
-    expect(text($('section[aria-labelledby="cl-local-t"] .gw-section__description', el))).toContain('127.0.0.1:7465');
+    expect($('.gw-how-it-works', el)).toBeNull();
+    expect(text($('section[aria-labelledby="cl-local-t"] .gw-section__description', el))).toBe('Open an app for the accounts GateRook starts it with on your tasks, and for the endpoints it can use when you run it yourself.');
+    // The trust boundary is said once, under the list.
+    expect(text($('section[aria-labelledby="cl-local-t"] > p', el))).toContain('Sign-ins and tokens stay on this computer, readable by your OS account only');
 
     const articles = $$('section[aria-labelledby="cl-local-t"] article', el);
     expect(articles).toHaveLength(4);
@@ -368,16 +400,22 @@ describe('Clients page: what it shows', () => {
       expect(toggle.tagName).toBe('BUTTON');
       expect(toggle.getAttribute('aria-expanded')).toBe('false');
       expect(details(app).hidden).toBe(true);
-      expect($('.gw-status__label', toggle)?.closest('[hidden]')).toBeNull();
     }
+    // A caption says what each app has; a status only where something needs a look.
+    expect(articles.map((app) => [text($('[id$="-caption"]', disclosure(app))), text($('.gw-status__label', disclosure(app)))])).toEqual([
+      ['2 endpoints, one of them prod', ''],
+      ['1 endpoint', ''],
+      ['No endpoint', ''],
+      ['Not found on this computer', 'Not installed'],
+    ]);
     expect(calls.some((call) => call.startsWith('preview '))).toBe(false);
-    expect($('.gw-how-it-works button[aria-expanded]', el)?.getAttribute('aria-expanded')).toBe('false');
 
     const cursor = await expandCard('Cursor');
     expect(disclosure(cursor).getAttribute('aria-expanded')).toBe('true');
     expect(details(cursor).hidden).toBe(false);
-    expect(text(cursor)).toContain('Found on this computer. Pick an endpoint and how Cursor signs in, then check the change; nothing is written until you connect.');
-    expect($$('.gw-btn--primary', cursor).map(text)).toEqual(['Connect Cursor']);
+    expect(text(details(cursor))).toContain('None yet');
+    expect(control(details(cursor), 'Connect endpoint to Cursor')).toBeTruthy();
+    expect(calls.some((call) => call.startsWith('preview '))).toBe(false);
 
     const cd = await expandCard('Claude Desktop');
     expect(text(cd)).toContain('A short-lived token per endpoint, issued on the fly and never written to the config');
@@ -480,47 +518,38 @@ describe('Clients page: what it shows', () => {
   });
 });
 
-describe('Clients page: Connect inline', () => {
-  it('keeps the chosen endpoint and sign-in when details are closed and reopened', async () => {
+describe('Clients page: Connect from an app’s row', () => {
+  const radios = (root: ParentNode) => $$<HTMLInputElement>('input[type="radio"]', root);
+  const label = (r: HTMLInputElement) => text(document.getElementById(r.getAttribute('aria-labelledby')!));
+
+  it('opens the review in a dialog only when asked; closing it writes nothing', async () => {
     await render();
     const cursor = await expandCard('Cursor');
-    const endpoint = $<HTMLSelectElement>('select', cursor)!;
-    await choose(endpoint, 'incident-prod');
-    const previews = calls.filter((call) => call.startsWith('preview '));
-    const toggle = disclosure(cursor);
+    expect(calls.some((call) => call.startsWith('preview '))).toBe(false);
 
-    toggle.focus();
-    await click(toggle);
-    expect(toggle.getAttribute('aria-expanded')).toBe('false');
-    expect(details(cursor).hidden).toBe(true);
-    expect(document.activeElement).toBe(toggle);
-    expect($('.gw-status__label', toggle)?.closest('[hidden]')).toBeNull();
-
-    await click(toggle);
-    expect(toggle.getAttribute('aria-expanded')).toBe('true');
-    expect(details(cursor).hidden).toBe(false);
-    expect($('select', cursor)).toBe(endpoint);
-    expect(endpoint.value).toBe('incident-prod');
-    const selected = $<HTMLInputElement>('input[type="radio"]:checked', cursor)!;
-    expect(text(document.getElementById(selected.getAttribute('aria-labelledby')!))).toBe('Through the bridge');
-    expect(calls.filter((call) => call.startsWith('preview '))).toEqual(previews);
+    const dialog = await review('Cursor');
+    expect(cursor.contains(dialog)).toBe(true);
+    expect(text($('.gw-dialog__title', dialog))).toBe('Connect Cursor');
+    expect(text($('.gw-dialog__description', dialog))).toBe('Adds one server to ~/.cursor/mcp.json. Nothing else in the file changes, and a backup is kept.');
+    expect(calls).toContain('preview cursor dev token');
+    await click(control(dialog, 'Cancel'));
+    expect(openDialog()).toBeNull();
+    expect(disclosure(cursor).getAttribute('aria-expanded')).toBe('true');
     expect(calls.some((call) => call.startsWith('connect '))).toBe(false);
   });
 
-  it('shows the exact change before anything is written; Connect writes exactly that change', async () => {
+  it('shows the exact change before anything is written; Confirm writes exactly that change', async () => {
     await render();
-    const cursor = await expandCard('Cursor');
+    const dialog = await review('Cursor');
     expect(calls).toContain('preview cursor dev token');
-    expect(text(cursor)).toContain('Token cursor-laptop · expires in 184 days · written in plain text to ~/.cursor/mcp.json · Revoke');
-    expect(text(cursor)).toContain('7 additions, 1 deletion');
-    expect(text(cursor)).toContain('~/.cursor/mcp.json.bak-2026-10-22');
-    // The token line is shown once, in the token step.
-    expect(text(cursor).match(/written in plain text to/g)).toHaveLength(1);
+    expect(text(dialog)).toContain('7 additions, 1 deletion');
+    expect(text(dialog)).toContain('~/.cursor/mcp.json.bak-2026-10-22');
     expect(calls.some((c) => c.startsWith('connect '))).toBe(false);
 
-    await click(control(cursor, 'Connect Cursor'));
+    await click(control(dialog, 'Confirm and connect'));
     expect(calls).toContain('connect cursor pv_cursor_dev_token');
     expect(calls.some((c) => c.startsWith('open '))).toBe(false);
+    expect(openDialog()).toBeNull();
     expect(toasts().map((t) => [t.title, t.body])).toContainEqual([
       'Cursor connected to dev',
       'One server added to ~/.cursor/mcp.json with token cursor-laptop, which expires in 184 days. Backup: ~/.cursor/mcp.json.bak-2026-10-22.',
@@ -529,56 +558,36 @@ describe('Clients page: Connect inline', () => {
 
   it('a prod endpoint: the sign-in follows before the change is asked for; what prod refuses stays, unavailable', async () => {
     await render();
-    const cursor = await expandCard('Cursor');
+    const dialog = await review('Cursor');
     calls = [];
-    await choose($<HTMLSelectElement>('select', cursor)!, 'incident-prod');
+    await choose($<HTMLSelectElement>('select', dialog)!, 'incident-prod');
     expect(calls).toEqual(['preview cursor incident-prod config-bridge']);
-
-    const radios = $$<HTMLInputElement>('input[type="radio"]', cursor);
-    const label = (r: HTMLInputElement) => text(document.getElementById(r.getAttribute('aria-labelledby')!));
-    expect(radios.map((r) => [label(r), r.getAttribute('aria-disabled'), r.checked])).toEqual([
-      ['Token in the file', 'true', false],
-      ['Sign in through the browser', 'true', false],
-      ['Through the bridge', null, true],
-    ]);
-    expect(text(cursor)).toContain('Not on prod endpoints');
-    // The endpoint's warning sits under its select, and Connect points at it.
-    const warning = 'Endpoint incident-prod reaches prod. Connect it only to the app you use for incidents';
-    expect(text(cursor)).toContain(warning);
-    const connect = control(cursor, 'Connect Cursor');
-    const described = (connect.getAttribute('aria-describedby') ?? '').split(' ').map((id) => text(document.getElementById(id)));
-    expect(described.some((d) => d.includes(warning))).toBe(true);
-    // The bridge's 15-minute token is on its choice card already: the core's note isn't repeated.
-    expect(text(cursor)).not.toContain('No token is written: the bridge gets');
-
-    // A refused choice can't be picked.
-    radios[0].click();
-    await settle();
-    expect(radios[2].checked).toBe(true);
-    expect(calls).toEqual(['preview cursor incident-prod config-bridge']);
+    // The dialog offers only what prod allows: a token in the file and the browser sign-in can't be picked here.
+    expect(radios(dialog).map(label).filter((l) => l !== 'Through the bridge')).toEqual([]);
+    expect(text(dialog)).not.toContain('Token for Cursor');
 
     // Back on dev the bridge prod forced goes: the endpoint's first sign-in again (kit: "Token in the file").
-    await choose($<HTMLSelectElement>('select', cursor)!, 'dev');
+    await choose($<HTMLSelectElement>('select', dialog)!, 'dev');
     expect(calls.at(-1)).toBe('preview cursor dev token');
-    const again = $$<HTMLInputElement>('input[type="radio"]', cursor);
-    expect(again.find((r) => r.checked) && label(again.find((r) => r.checked)!)).toBe('Token in the file');
+    expect(label(radios(dialog).find((r) => r.checked)!)).toBe('Token in the file');
+    expect(calls.some((c) => c.startsWith('connect '))).toBe(false);
   });
 
   it('offers browser sign-in without a config preview, with a subtle copy action', async () => {
     await render();
-    const cursor = await expandCard('Cursor');
+    const dialog = await review('Cursor');
     calls = [];
-    await click($$<HTMLInputElement>('input[type="radio"]', cursor)[1]);
+    await click(radios(dialog)[1]);
     expect(calls).toEqual([]);
-    expect(text(cursor)).toContain('The link carries only the endpoint URL');
-    expect(text(cursor)).not.toContain('What will change');
-    expect(control(cursor, 'Open config')).toBeUndefined();
-    const copy = $<HTMLButtonElement>('button[aria-label="Copy Add to Cursor link"]', cursor)!;
+    expect(text($('.gw-dialog__description', dialog))).toBe("Opens Cursor's installation dialog to add the endpoint and sign in.");
+    expect(text(dialog)).toContain('The link carries only the endpoint URL');
+    expect(text(dialog)).not.toContain('What will change');
+    const copy = $<HTMLButtonElement>('button[aria-label="Copy Add to Cursor link"]', dialog)!;
     const write = vi.spyOn(TestBed.inject(ClipboardWriter), 'write').mockResolvedValue(true);
     await click(copy);
     expect(write).toHaveBeenCalledWith('cursor://anysphere.cursor-deeplink/mcp/install?name=gaterook-dev&config=eyJ1cmwiOiJodHRwOi8vMTI3LjAuMC4xOjc0NjUvbWNwL2RldiJ9');
     expect(copy.hasAttribute('data-copied')).toBe(true);
-    await click(control(cursor, 'Open in browser'));
+    await click(control(dialog, 'Open in browser'));
     expect(calls).toEqual(['browser-sign-in cursor dev', 'open https://cursor.com/install-mcp?name=gaterook-dev&config=eyJ1cmwiOiJodHRwOi8vMTI3LjAuMC4xOjc0NjUvbWNwL2RldiJ9']);
   });
 
@@ -588,14 +597,14 @@ describe('Clients page: Connect inline', () => {
       methods: [{ id: 'oauth', label: 'Sign in through the browser', prodAllowed: true, reason: null }] };
     world.list = async () => ({ scannedAt: null, clients: [card] });
     await render();
-    const vscode = await expandCard('VS Code');
-    await choose($<HTMLSelectElement>('select', vscode)!, endpoint);
+    const dialog = await review('VS Code');
+    await choose($<HTMLSelectElement>('select', dialog)!, endpoint);
     const link = vsCodeInstallLink({ slug: endpoint, url: `http://127.0.0.1:7465/mcp/${endpoint}` });
     const prepare = vi.spyOn(TestBed.inject(ClientsApi), 'browserSignIn').mockResolvedValue({ link });
     const connect = vi.spyOn(TestBed.inject(ClientsApi), 'connect');
     expect(calls.some((c) => c.startsWith('preview vscode'))).toBe(false);
-    expect(control(vscode, 'Open config')).toBeUndefined();
-    await click(control(vscode, 'Connect VS Code'));
+    expect(control(document, 'Open config')).toBeUndefined();
+    await click(control(dialog, 'Confirm and connect'));
     expect(prepare).toHaveBeenCalledExactlyOnceWith('vscode', endpoint);
     expect(calls).toContain(`open ${browserInstallUrl(link)}`);
     expect(connect).not.toHaveBeenCalled();
@@ -609,24 +618,26 @@ describe('Clients page: Connect inline', () => {
     world.list = async () => ({ scannedAt: null, clients: [card] });
     await render();
     const copilot = await expandCard('Microsoft Copilot');
+    expect(text($('[id$="-caption"]', disclosure(copilot)))).toBe('Integration unavailable');
     expect(text(copilot)).toContain(warning);
-    const connect = control(copilot, 'Connect Microsoft Copilot');
+    const connect = control(copilot, 'Connect endpoint to Microsoft Copilot');
     expect(connect.getAttribute('aria-disabled')).toBe('true');
     calls = [];
     await click(connect);
     expect(calls).toEqual([]);
+    expect(openDialog()).toBeNull();
     expect(control(copilot, 'Open config')).toBeUndefined();
   });
 
   it('opens the browser after OAuth preparation and never writes client config', async () => {
     await render();
-    const cursor = await expandCard('Cursor');
-    await click($$<HTMLInputElement>('input[type="radio"]', cursor)[1]);
+    const dialog = await review('Cursor');
+    await click(radios(dialog)[1]);
     calls = [];
     let finish!: (value: { link: string }) => void;
     const prepare = vi.spyOn(TestBed.inject(ClientsApi), 'browserSignIn').mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
     const connect = vi.spyOn(TestBed.inject(ClientsApi), 'connect');
-    control(cursor, 'Connect Cursor').click();
+    control(dialog, 'Confirm and connect').click();
     expect(prepare).toHaveBeenCalledExactlyOnceWith('cursor', 'dev');
     expect(calls.some((c) => c.startsWith('open '))).toBe(false);
     finish({ link: previewFor('cursor', { endpoint: 'dev', method: 'oauth' }).link! });
@@ -638,23 +649,27 @@ describe('Clients page: Connect inline', () => {
 
   it('does not open the browser when OAuth preparation fails', async () => {
     await render();
-    const cursor = await expandCard('Cursor');
-    await click($$<HTMLInputElement>('input[type="radio"]', cursor)[1]);
+    const dialog = await review('Cursor');
+    await click(radios(dialog)[1]);
     vi.spyOn(TestBed.inject(ClientsApi), 'browserSignIn').mockRejectedValue(problem(409, { status: 409, detail: 'The endpoint is unavailable.' }));
-    await click(control(cursor, 'Connect Cursor'));
+    await click(control(dialog, 'Confirm and connect'));
     expect(calls.some((c) => c.startsWith('open ') || c.startsWith('connect '))).toBe(false);
     expect(toasts().at(-1)?.title).toBe('Cursor sign-in did not open');
   });
 
   it('allows retrying browser sign-in after the browser fails to open', async () => {
     await render();
-    const cursor = await expandCard('Cursor');
-    await click($$<HTMLInputElement>('input[type="radio"]', cursor)[1]);
+    const signIn = async () => {
+      const dialog = await review('Cursor');
+      const browser = radios(dialog)[1];
+      if (!browser.checked) await click(browser);
+      await click(control(dialog, 'Confirm and connect'));
+    };
     const open = vi.spyOn(TestBed.inject(DesktopBridge), 'openExternal').mockRejectedValueOnce(new Error('Browser unavailable'));
-    await click(control(cursor, 'Connect Cursor'));
+    await signIn();
     expect(toasts().at(-1)?.title).toBe('Cursor sign-in did not open');
     expect(calls.some((c) => c.startsWith('connect '))).toBe(false);
-    await click(control(cursor, 'Connect Cursor'));
+    await signIn();
     expect(open).toHaveBeenCalledTimes(2);
     expect(toasts().at(-1)?.title).toBe('Continue in Cursor');
   });
@@ -662,40 +677,121 @@ describe('Clients page: Connect inline', () => {
   it('lets browser sign-in proceed even when the config preview fails', async () => {
     world.preview = () => Promise.reject(problem(422, { status: 422, detail: 'Invalid JSON', reason: 'invalid' }));
     await render();
-    const cursor = await expandCard('Cursor');
-    await click($$<HTMLInputElement>('input[type="radio"]', cursor)[1]);
-    expect($('.gw-alert--danger', cursor)).toBeNull();
-    expect(text(cursor)).not.toContain('What will change');
-    await click(control(cursor, 'Connect Cursor'));
+    const dialog = await review('Cursor');
+    await click(radios(dialog)[1]);
+    expect($('.gw-alert--danger', dialog)).toBeNull();
+    expect(text(dialog)).not.toContain('What will change');
+    await click(control(dialog, 'Confirm and connect'));
     expect(calls).toContain('browser-sign-in cursor dev');
     expect(calls.some((c) => c.startsWith('connect '))).toBe(false);
   });
 
-  it('a change the core refuses is the kit’s "Connect failed": nothing written, Open config, Details', async () => {
+  it('a change the core refuses says why and can’t be confirmed: nothing is written blind', async () => {
     world.preview = () => Promise.reject(problem(422, { title: 'Not editable', status: 422, detail: 'The file isn’t valid JSON (line 7, column 5).', reason: 'invalid', line: 7, column: 5 }));
     await render();
-    const cursor = await expandCard('Cursor');
-    const alert = $('.gw-alert--danger', cursor)!;
+    const dialog = await review('Cursor');
+    const alert = $('.gw-alert--danger', dialog)!;
     expect(alert.getAttribute('role')).toBe('alert');
     expect(text($('.gw-alert__title', alert))).toBe("Can't connect Cursor: ~/.cursor/mcp.json is not valid JSON");
     expect(text($('.gw-alert__body', alert))).toBe('The file is unchanged. Fix line 7 in Cursor or an editor, then connect again.');
-    expect(text(cursor)).not.toContain('What will change');
 
-    // Open config needs the desktop app: unavailable here, with the reason.
-    const open = control(alert, 'Open config of Cursor');
-    expect(open.getAttribute('aria-disabled')).toBe('true');
-    expect(text(document.getElementById(open.getAttribute('aria-describedby')!))).toBe('Opens the file in the desktop app');
-
-    const details = control(alert, 'Details of the error');
-    const pane = document.getElementById(details.getAttribute('aria-controls')!)!;
-    await click(details);
-    expect(pane.hidden).toBe(false);
-    expect(text(pane)).toContain('client-config: invalid, nothing written');
-
-    // Connect without a change on screen asks the core again; it never writes blind.
+    const confirm = control(dialog, 'Confirm and connect');
+    expect(confirm.getAttribute('aria-disabled')).toBe('true');
+    expect(text(document.getElementById(confirm.getAttribute('aria-describedby')!))).toBe('The change can’t be written');
     calls = [];
-    await click(control(cursor, 'Connect Cursor'));
-    expect(calls).toEqual(['preview cursor dev token']);
+    await click(confirm);
+    expect(calls).toEqual([]);
+    expect(openDialog()).toBe(dialog);
+  });
+});
+
+describe('Clients page: the accounts of coding agents', () => {
+  const account = (id: string, name: string, more: Partial<AgentAccount> = {}): AgentAccount => ({
+    id, name, folder: null, usual: false, isDefault: false, signedInAs: null, signedInAsVerified: false, plan: null,
+    limitedUntil: null, createdAt: '2026-10-22T12:00:00Z', version: 3, verified: true, ...more,
+  });
+  const agent = (id: string, name: string, more: Partial<DevelopmentAgent> = {}) => ({
+    id, name, programs: [id], program: `/usr/local/bin/${id}`, protocol: 'acp', accountEnv: null, loginCommand: `${id} login`,
+    interactiveLogin: false, maxAccounts: 0, state: 'ready', version: '1.0.0', minimum: null, methods: ['install', 'update'], accounts: [], ...more,
+  }) as DevelopmentAgent;
+  /** Claude Code and Copilot CLI have no client card; Codex and Antigravity share a row with theirs. */
+  const agents = (): DevelopmentAgent[] => [
+    agent('claude-code', 'Claude Code', { programs: ['claude'], accounts: [
+      account('ac_cc_1', 'Work', { usual: true, isDefault: true, signIn: 'signedIn', signedInAs: 'alex@acme.example', signedInAsVerified: true }),
+      account('ac_cc_2', 'Personal', { signIn: 'signedIn', signedInAs: 'alex.morgan@mail.example', signedInAsVerified: true }),
+    ] }),
+    agent('codex', 'Codex', { accounts: [account('ac_cx_1', 'Usual', { usual: true, isDefault: true, signIn: 'notSignedIn' })] }),
+    agent('copilot', 'GitHub Copilot', { state: 'tooOld', version: '1.0.71', minimum: '1.0.88' }),
+    agent('antigravity', 'Antigravity', { programs: ['agy'], program: null, state: 'missing', version: null }),
+  ];
+  const head = (app: ParentNode) => $('.gw-client-card__row', app)!;
+  const apps = () => $$('section[aria-labelledby="cl-local-t"] article');
+  const dialog = (id: string) => $<HTMLDialogElement>(`#${id}`)!;
+
+  beforeEach(() => (world.agents = () => Promise.resolve(agents())));
+
+  it('gives every app one row: its accounts and its endpoints together, agents without a client too', async () => {
+    await render();
+    // Ready agents with no client lead, the clients keep the core's order, what needs an install ends the list.
+    expect(apps().map((app) => [app.dataset['client'], text($('.gw-text-caption', head(app))), text($('.gw-status__label', head(app)))])).toEqual([
+      ['claude-code', '2 accounts', ''],
+      ['claude-desktop', '2 endpoints, one of them prod', ''],
+      ['codex', '1 account · 1 endpoint', 'Sign-in needed'],
+      ['cursor', 'No endpoint', ''],
+      ['antigravity', 'Not found on this computer', 'Not installed'],
+      ['copilot', 'copilot 1.0.71 · GateRook needs 1.0.88 or later', 'Update needed'],
+    ]);
+    expect(apps().map((app) => app.id)).toEqual(['cl-cc-t', 'cl-cd-t', 'cl-cx-t', 'cl-cu-t', 'cl-ag-t', 'cl-cp-t']);
+
+    // Codex: the accounts GateRook starts it with, above the endpoint it reaches when you run it yourself.
+    const codex = await expandCard('Codex');
+    expect(text($('caption', codex))).toBe('Accounts of Codex');
+    expect(control(codex, 'Disconnect Codex')).toBeTruthy();
+    await click(control(codex, 'Sign in to Codex account Usual'));
+    expect(dev['signIn']).toHaveBeenCalledWith('ac_cx_1');
+    expect(dialog('ag-add').open).toBe(true);
+    dialog('ag-add').close();
+    await click(control(codex, 'Add account of Codex'));
+    expect(dialog('ag-add').querySelector<HTMLInputElement>('input[value="codex"]')!.checked).toBe(true);
+    dialog('ag-add').close();
+
+    // Claude Code has no MCP client here: its row holds its accounts only.
+    const claude = $('#cl-cc-t')!;
+    await click(disclosure(claude));
+    expect($$('tbody tr th', claude).map(text)).toEqual(['Work Default', 'Personal']);
+    expect(control(claude, 'View activity of Claude Code').getAttribute('href')).toBe('/activity?q=client:claude-code');
+    expect(control(claude, 'Connect endpoint')).toBeUndefined();
+    await click(control(claude, 'Add account of Claude Code'));
+    expect(dialog('ag-add').querySelector<HTMLInputElement>('input[value="claude-code"]')!.checked).toBe(true);
+    dialog('ag-add').close();
+
+    // An old program: its maker's installer, after the exact command is shown.
+    await click(control($('#cl-cp-t')!, 'Update GitHub Copilot CLI'));
+    expect(dev['installPlan']).toHaveBeenCalledWith('copilot', 'update');
+    expect(dialog('ag-install').open).toBe(true);
+    // Nothing here touched an app's config: no Connect or Disconnect was asked for.
+    expect(calls.filter((c) => /^(preview|connect|disconnect) /.test(c))).toEqual([]);
+  });
+
+  it('opens an agent’s row from a link of Tasks, and the installer an address asks for', async () => {
+    const router = TestBed.inject(Router);
+    await router.navigateByUrl('/clients?dialog=install&agent=antigravity#cl-cc-t');
+    await render();
+    expect(disclosure($('#cl-cc-t')!).getAttribute('aria-expanded')).toBe('true');
+    expect(dev['installPlan']).toHaveBeenCalledWith('antigravity', 'install');
+    expect(dialog('ag-install').open).toBe(true);
+    // The address is cleared, so a reload doesn't open the installer again.
+    expect(router.url).toBe('/clients#cl-cc-t');
+  });
+
+  it('Scan again looks for the apps and for the agents’ programs', async () => {
+    const el = await render();
+    world.agents = () => Promise.resolve(agents().map((a) => (a.id === 'copilot' ? { ...a, state: 'ready', version: '1.0.90' } as DevelopmentAgent : a)));
+    await click(control(el, 'Scan again'));
+    expect(calls).toContain('scan');
+    expect(dev['scan']).toHaveBeenCalledTimes(1);
+    expect(announced.at(-1)).toContain('Claude Code, Codex and GitHub Copilot CLI found.');
+    expect(apps().map((app) => app.dataset['client']).slice(0, 2)).toEqual(['claude-code', 'copilot']);
   });
 });
 
@@ -863,7 +959,7 @@ describe('Clients page: live', () => {
     await settle();
     expect(calls[0]).toBe('list');
     expect(card('Codex')).toBeNull();
-    expect($$('.gw-page-header__meta .gw-status__label').map(text)).toEqual(['1 connected', '1 detected, not connected', '1 not installed']);
+    expect($$('section[aria-labelledby="cl-local-t"] article').map((app) => app.dataset['client'])).toEqual(['claude-desktop', 'cursor', 'antigravity']);
   });
 });
 
@@ -919,7 +1015,7 @@ describe('Clients page: first run and setup (kit ?state=first-run | setup)', () 
     expect(text($('.gw-page-header__description', el))).toBe(
       'Claude Desktop, Codex and Cursor are already on this computer. Create an endpoint first, then connect your AI app. Connect shows the exact change before anything is written.',
     );
-    expect($$('.gw-page-header__meta .gw-status__label', el).map(text)).toEqual(['3 detected, not connected', '1 not installed']);
+    expect($$('.gw-page-header__meta .gw-status__label', el)).toHaveLength(0);
     // The header's Add connection is the page's only primary; nothing explains Connect yet, nothing to set up by hand.
     expect($$('.gw-btn--primary', el).filter((b) => !b.closest('dialog')).map((b) => [text(b), b.getAttribute('href')])).toEqual([['Add connection', '/connections/new']]);
     expect($('.gw-how-it-works', el)).toBeNull();
@@ -1103,7 +1199,6 @@ describe('Clients page: first run and setup (kit ?state=first-run | setup)', () 
     expect(disclosure(card('Claude Desktop')).getAttribute('aria-expanded')).toBe('true');
     expect(details(card('Claude Desktop')).hidden).toBe(false);
     expect(disclosure(card('Cursor')).getAttribute('aria-expanded')).toBe('false');
-    expect($('.gw-how-it-works')).not.toBeNull();
   });
 });
 
@@ -1162,7 +1257,6 @@ describe('Microsoft Store client setup', () => {
     expect(card('Claude Desktop')).not.toBeNull();
     expect(card('Codex')).not.toBeNull();
     expect(card('Cursor')).not.toBeNull();
-    expect(el.querySelector('[gwHowItWorks]')).not.toBeNull();
     expect(el.querySelector<HTMLElement>('#cl-manual-p')?.hidden).toBe(true);
     expect(control(el, 'Scan again')).toBeDefined();
     expect(calls.some((c) => /^(connect |disconnect |remove-bridge)/.test(c))).toBe(false);
@@ -1183,9 +1277,11 @@ describe('Microsoft Store client setup', () => {
     world.preview = () => Promise.reject(problem(403, { title: 'Setup unavailable', status: 403, detail: 'Use a configuration path outside AppData.' }));
     await TestBed.inject(Router).navigateByUrl('/clients?endpoint=incident-prod#cl-cu-t');
     await render();
-    const cursor = card('Cursor');
+    expect(disclosure(card('Cursor')).getAttribute('aria-expanded')).toBe('true');
+    const cursor = await review('Cursor');
     expect(calls).toContain('preview cursor incident-prod config-bridge');
     expect(text(cursor)).toContain('Use a configuration path outside AppData.');
+    expect(control(cursor, 'Confirm and connect').getAttribute('aria-disabled')).toBe('true');
     expect(calls.some((c) => c.startsWith('connect '))).toBe(false);
   });
 
@@ -1196,10 +1292,11 @@ describe('Microsoft Store client setup', () => {
       : client) });
     await render();
     const codex = await expandCard('Codex');
-    const connect = control(codex, 'Connect Codex');
+    const connect = control(codex, 'Connect endpoint to Codex');
     expect(connect.getAttribute('aria-disabled')).toBe('true');
     expect(text(codex)).toContain('Move CODEX_HOME outside AppData');
     await click(connect);
+    expect(openDialog()).toBeNull();
     expect(calls.some((call) => /^(preview|connect) codex/.test(call))).toBe(false);
   });
 
@@ -1215,10 +1312,10 @@ describe('Microsoft Store client setup', () => {
     const open = vi.spyOn(TestBed.inject(DesktopBridge), 'openMcpb');
     if (openFails) open.mockRejectedValueOnce(new Error('Claude Desktop has no file association.'));
     await render();
-    const claude = await expandCard('Claude Desktop');
+    const claude = await review('Claude Desktop');
     expect(calls).toContain('preview claude-desktop dev mcpb');
-    expect(text(claude)).not.toContain('Bridge entry in claude_desktop_config.json');
-    await click(control(claude, 'Connect Claude Desktop'));
+    expect(text(card('Claude Desktop'))).not.toContain('Bridge entry in claude_desktop_config.json');
+    await click(control(claude, 'Confirm and connect'));
     expect(open).toHaveBeenCalledWith(result.link.id);
     expect(toasts().at(-1)?.title).toBe(openFails ? 'The extension could not be opened' : 'Finish connecting Claude Desktop');
     expect(text(card('Claude Desktop'))).toContain('Install the extension in Claude Desktop');

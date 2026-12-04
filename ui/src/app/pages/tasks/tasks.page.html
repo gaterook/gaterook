@@ -18,7 +18,7 @@
           @if (working().length) {
             <span>{{ runsText() }}</span>
           }
-          <a class="gw-link" routerLink="/agents">Agents and accounts</a>
+          <a class="gw-link" routerLink="/clients">AI apps and accounts</a>
         </div>
       }
     </div>
@@ -240,7 +240,7 @@
                                       }
                                     }
                                     <div class="gw-menu__divider" role="separator"></div>
-                                    <a class="gw-menu__item" role="menuitem" tabindex="-1" routerLink="/agents"><svg lucideIcon="bot" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Agents and accounts</span></a>
+                                    <a class="gw-menu__item" role="menuitem" tabindex="-1" routerLink="/clients"><svg lucideIcon="app-window" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">AI apps and accounts</span></a>
                                   </div>
                                 </div>
                               } @else {
@@ -320,7 +320,7 @@
         <h2 class="gw-section__title" id="tk-first-agents-t">Agents on this computer</h2>
         <p class="gw-section__description">The agents that can work on your tickets. Each signs in with the account you choose, so the work runs on your subscription, without API keys.</p>
         <div class="gw-section__actions">
-          <a class="gw-btn gw-btn--ghost gw-btn--sm" routerLink="/agents">Agents and accounts</a>
+          <a class="gw-btn gw-btn--ghost gw-btn--sm" routerLink="/clients">AI apps and accounts</a>
         </div>
       </header>
       <ul class="gw-grid gw-grid--2" role="list" aria-label="Agents on this computer">
@@ -331,14 +331,14 @@
               @if (t.status.action) {
                 <h3 class="gw-status-tile__title gw-text-ui">{{ t.name }}</h3>
               } @else {
-                <h3 class="gw-status-tile__title gw-text-ui"><a class="gw-card__link" routerLink="/agents" [fragment]="'ag-' + t.agent.id + '-t'">{{ t.name }}</a></h3>
+                <h3 class="gw-status-tile__title gw-text-ui"><a class="gw-card__link" routerLink="/clients" [fragment]="appAnchor(t.agent.id)">{{ t.name }}</a></h3>
               }
               <p class="gw-text-caption gw-fg-muted gw-truncate">{{ t.status.caption }}</p>
             </div>
             <div class="gw-status-tile__end">
               <span class="gw-status" [class]="'gw-status gw-status--' + t.status.tone"><span class="gw-status__dot" aria-hidden="true"></span><span class="gw-status__label">{{ t.status.label }}</span></span>
               @if (t.status.action; as a) {
-                <a class="gw-btn gw-btn--sm" routerLink="/agents" [queryParams]="{ dialog: 'install', agent: t.agent.id }"><svg [lucideIcon]="a.icon" class="gw-icon gw-icon--sm"></svg> {{ a.label }}<span class="gw-sr-only"> {{ t.name }}</span></a>
+                <a class="gw-btn gw-btn--sm" routerLink="/clients" [queryParams]="{ dialog: 'install', agent: t.agent.id }"><svg [lucideIcon]="a.icon" class="gw-icon gw-icon--sm"></svg> {{ a.label }}<span class="gw-sr-only"> {{ t.name }}</span></a>
               }
             </div>
           </li>

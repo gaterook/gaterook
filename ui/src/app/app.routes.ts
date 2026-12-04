@@ -131,7 +131,8 @@ export const routes: Routes = [
       },
       {
         path: 'clients',
-        // The kit's AI apps (the page file is still clients.html, the route stays /clients).
+        // The kit's AI apps (the page file is still clients.html, the route stays /clients): the apps of this
+        // computer, their accounts and their endpoints.
         title: 'AI apps',
         data: data('AI apps'),
         loadComponent: () => import('./pages/clients/clients.page').then((m) => m.ClientsPage),
@@ -229,12 +230,8 @@ export const routes: Routes = [
         data: data('Skill sets'),
         loadComponent: () => import('./pages/agents/skill-sets.page').then((m) => m.SkillSetsPage),
       },
-      {
-        path: 'agents',
-        title: 'AI agents',
-        data: data('AI agents'),
-        loadComponent: () => import('./pages/agents/agents.page').then((m) => m.AgentsPage),
-      },
+      // The agents and their accounts are on AI apps now; an address kept from before leads there.
+      { path: 'agents', pathMatch: 'full', redirectTo: 'clients' },
       {
         path: 'request-map',
         title: 'Request map',

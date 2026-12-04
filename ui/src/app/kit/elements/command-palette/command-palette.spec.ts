@@ -92,7 +92,7 @@ describe('command palette: Tasks', () => {
   const result: SearchResult = {
     goTo: [
       { id: 'tasks', label: 'Tasks', route: '/tasks' },
-      { id: 'agents', label: 'Agents', route: '/agents' },
+      { id: 'clients', label: 'Clients', route: '/clients' },
       { id: 'trackers', label: 'Ticket systems', route: '/tasks/trackers' },
     ],
     // The core lists New ticket last; the kit puts it right after Add connection.
@@ -105,13 +105,13 @@ describe('command palette: Tasks', () => {
     endpoints: [],
   };
 
-  it('names Tasks, then AI agents and Ticket systems under Tasks, and puts New ticket after Add connection', () => {
+  it('names Tasks, AI apps and Ticket systems under Tasks, and puts New ticket after Add connection', () => {
     const options = paletteOptions(result, { pending: 0, address: '127.0.0.1:7465' }).filter(
       (o) => o.id !== 'theme',
     );
     expect(options.map((o) => [o.id, o.label, o.icon, o.hint])).toEqual([
       ['tasks', 'Tasks', 'list-todo', null],
-      ['agents', 'AI agents', 'bot', 'Tasks'],
+      ['clients', 'AI apps', 'app-window', null],
       ['trackers', 'Ticket systems', 'plug-zap', 'Tasks'],
       ['add-connection', 'Add connection', 'plus', 'Database, SSH, logs, cluster'],
       ['new-issue', 'New ticket', 'file-plus-2', "From a user's report"],
@@ -122,7 +122,7 @@ describe('command palette: Tasks', () => {
       'trackers',
       'new-issue',
     ]);
-    expect(options.filter((o) => matches(o, 'copilot')).map((o) => o.id)).toEqual(['agents']);
+    expect(options.filter((o) => matches(o, 'copilot')).map((o) => o.id)).toEqual(['clients']);
   });
 
   it('links New ticket to Tasks with its dialog open, and keeps fragments of other rows', async () => {
