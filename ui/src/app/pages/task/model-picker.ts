@@ -26,6 +26,9 @@ const UNRANKED_PREVIEW_SIZE = 3;
     .gw-select + .gw-menu { width: 100%; }
     .gw-select + .gw-menu[popover] { position-anchor: --model-control; width: anchor-size(width, 320px); }
     .gw-search, .gw-menu__note, .other-models { flex: none; }
+    .gw-search__input { border: 0; background: transparent; }
+    .gw-search__input:focus-visible { outline: none; background: var(--gw-color-bg-hover); }
+    .gw-search:focus-within .gw-search__icon { color: var(--gw-color-border-focus); }
     .model-shortcuts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--gw-space-1); padding-block-start: var(--gw-space-1); }
     .model-list { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
   `],

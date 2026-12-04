@@ -59,6 +59,7 @@ import { GwRunSubagents } from './run-subagents';
 import { GwRunHandOff } from './run-hand-off';
 import { GwRunStart, pictureSrc } from './run-start';
 import { GwRunTimeline } from './run-timeline';
+import { GwTicketDescription } from './ticket-description';
 import {
   MODES,
   StartChoice,
@@ -69,7 +70,6 @@ import {
   handOffSteps,
   matchingFiles,
   modelLine,
-  paragraphs,
   phaseOf,
   planOf,
   resumable,
@@ -132,6 +132,7 @@ interface ReplyTarget {
     GwRunChanges,
     GwRunDiff,
     GwRunSubagents,
+    GwTicketDescription,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'gw-page', '[style.--gw-page-head-size]': 'headSize()' },
@@ -295,7 +296,6 @@ export class TaskPage {
     const i = this.issue();
     return !i ? '' : i.assignee ? `${i.status}, assigned to ${i.assignee}` : i.status;
   });
-  protected readonly description = computed(() => paragraphs(this.issue()?.description));
   protected readonly priority = computed(() => {
     const p = this.issue()?.priority;
     return p ? { text: p, mark: priorityMark(p) } : null;
