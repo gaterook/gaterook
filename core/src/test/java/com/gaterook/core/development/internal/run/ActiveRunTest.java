@@ -59,6 +59,8 @@ class ActiveRunTest {
   private final Map<DevelopmentRunItemEntity.Key, DevelopmentRunItemEntity> rows = new ConcurrentHashMap<>();
   private final AtomicInteger ended = new AtomicInteger();
   private final List<ActiveRun.Queued> sent = new ArrayList<>();
+  /** What each turn the run started sent to the agent. */
+  private final List<AgentSession.Prompt> turns = new ArrayList<>();
   private final LinkedBlockingQueue<Boolean> queueChanges = new LinkedBlockingQueue<>();
   private DevelopmentRunItemRepository repository;
   private PermissionBroker broker;
@@ -90,8 +92,9 @@ class ActiveRunTest {
       }
 
       @Override
-      public void send(ActiveRun r, ActiveRun.Queued message) {
-        sent.add(message);
+      public void send(ActiveRun r, List<ActiveRun.Queued> messages) {
+        sent.addAll(messages);
+        turns.add(ActiveRun.Queued.prompt(messages));
         r.state(ActiveRun.WORKING, null);
       }
 
@@ -108,7 +111,12 @@ class ActiveRunTest {
   }
 
   private ActiveRun.Queued waiting(String text) {
-    ActiveRun.Queued message = new ActiveRun.Queued(run.nextId("user"), text, List.of(), Instant.EPOCH, run.items().seq());
+    return waiting(text, false);
+  }
+
+  private ActiveRun.Queued waiting(String text, boolean later) {
+    ActiveRun.Queued message = new ActiveRun.Queued(run.nextId("user"), text, List.of(), Instant.EPOCH,
+        run.items().seq(), later);
     run.enqueue(message);
     return message;
   }
@@ -277,23 +285,43 @@ class ActiveRunTest {
   }
 
   @Test
-  void aTurnThatEndsOnItsOwnSendsTheOldestWaitingMessage() {
+  void aTurnThatEndsOnItsOwnSendsEveryWaitingMessageAsOne() {
     run.state(ActiveRun.WORKING, null);
     ActiveRun.Queued first = waiting("Also add a test");
-    ActiveRun.Queued second = waiting("And update the README");
+    ActiveRun.Queued second = waiting("And update the README", true);
 
     run.turnEnded(end("end_turn"));
 
-    assertThat(sent).containsExactly(first);
-    assertThat(run.state()).as("the next turn starts with it: the run never waits for the person in between")
+    assertThat(sent).as("each keeps its own conversation item").containsExactly(first, second);
+    assertThat(turns).singleElement().satisfies(p -> {
+      assertThat(p.text()).isEqualTo("Also add a test\n\nAnd update the README");
+      assertThat(p.itemId()).isEqualTo(first.id());
+    });
+    assertThat(run.state()).as("the next turn starts with them: the run never waits for the person in between")
         .isEqualTo(ActiveRun.WORKING);
-    assertThat(run.queue()).containsExactly(second);
+    assertThat(run.queue()).isEmpty();
 
     run.turnEnded(end("end_turn"));
-    run.turnEnded(end("end_turn"));
 
-    assertThat(sent).containsExactly(first, second);
+    assertThat(turns).hasSize(1);
     assertThat(run.state()).isEqualTo(ActiveRun.IDLE);
+  }
+
+  @Test
+  void aSlashCommandStartsATurnOfItsOwn() {
+    run.state(ActiveRun.WORKING, null);
+    ActiveRun.Queued note = waiting("Keep the old API");
+    ActiveRun.Queued command = waiting("  /review");
+    ActiveRun.Queued after = waiting("Then fix what it finds", true);
+    ActiveRun.Queued last = waiting("And add a test", true);
+
+    run.turnEnded(end("end_turn"));
+    run.turnEnded(end("end_turn"));
+    run.turnEnded(end("end_turn"));
+
+    assertThat(turns).extracting(AgentSession.Prompt::text).containsExactly("Keep the old API", "  /review",
+        "Then fix what it finds\n\nAnd add a test");
+    assertThat(sent).containsExactly(note, command, after, last);
   }
 
   @Test
@@ -328,6 +356,50 @@ class ActiveRunTest {
 
     assertThat(sent).as("only the message asked for now passes an interrupted turn").containsExactly(second);
     assertThat(run.state()).isEqualTo(ActiveRun.IDLE);
+  }
+
+  @Test
+  void aMessageForAfterTheTurnIsNeverOfferedToIt() throws Exception {
+    AgentSession session = steeringSession();
+    when(session.steer(any())).thenReturn(true);
+    ActiveRun.Queued later = waiting("When you are done, update the changelog", true);
+    ActiveRun.Queued now = waiting("Use the existing helper");
+    awaitQueueChange();
+    awaitQueueChange();
+
+    assertThat(run.queue()).as("a message for now passes one that waits for the turn's end").containsExactly(later);
+    verify(session).steer(now.prompt());
+    run.steerable();
+    verify(session, times(1)).steer(any());
+
+    run.turnEnded(end("end_turn"));
+    assertThat(sent).containsExactly(later);
+  }
+
+  @Test
+  void aMessageAskedForNowJoinsATurnThatTakesInput() throws Exception {
+    AgentSession session = steeringSession();
+    when(session.steer(any())).thenReturn(true);
+    ActiveRun.Queued later = waiting("Also check the docs", true);
+
+    assertThat(run.promote(run.unqueue(later.id()))).isTrue();
+    awaitQueueChange();
+    awaitQueueChange();
+
+    assertThat(run.queue()).isEmpty();
+    verify(session).steer(later.prompt());
+    assertThat(stored(later.id()).path("steered").asBoolean()).isTrue();
+  }
+
+  @Test
+  void aTurnWithoutAnInputWindowRefusesAPromotion() {
+    run.state(ActiveRun.WORKING, null);
+    ActiveRun.Queued later = waiting("Also check the docs", true);
+    ActiveRun.Queued message = run.unqueue(later.id());
+
+    assertThat(run.takesInput()).isFalse();
+    assertThat(run.promote(message)).isFalse();
+    assertThat(run.queue()).isEmpty();
   }
 
   @Test

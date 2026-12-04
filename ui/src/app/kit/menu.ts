@@ -1,4 +1,4 @@
-import { Directive, ElementRef, inject, input, output } from '@angular/core';
+import { Directive, ElementRef, OnDestroy, inject, input, output } from '@angular/core';
 import { MenuService } from './menu.service';
 
 /** What a pick in a menu or listbox was: the item element and its value (`data-value`, else its label). */
@@ -85,7 +85,7 @@ export class GwMenu {
     '(keydown)': 'onKeydown($event)',
   },
 })
-export class GwMenuTrigger {
+export class GwMenuTrigger implements OnDestroy {
   private readonly menus = inject(MenuService);
   private readonly element: HTMLElement = inject(ElementRef<HTMLElement>).nativeElement;
 
@@ -98,6 +98,11 @@ export class GwMenuTrigger {
   protected onClick(e: MouseEvent): void {
     e.preventDefault();
     this.menus.toggle(this.element, this.gwMenuTrigger().element);
+  }
+
+  /** A trigger that leaves the page takes its open panel along: nothing else would close it. */
+  ngOnDestroy(): void {
+    if (this.menus.current?.trigger === this.element) this.menus.close(false);
   }
 
   protected onKeydown(e: KeyboardEvent): void {

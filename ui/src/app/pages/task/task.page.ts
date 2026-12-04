@@ -1383,6 +1383,11 @@ export class TaskPage {
     if (!this.destroyRef.destroyed) await this.refreshHandOff(runId);
   }
 
+  /** A waiting message taken back to edit goes to the message box. */
+  protected editQueued(text: string): void {
+    this.composer()?.restore(text);
+  }
+
   /** A suggested next message goes to the message box; one with a pull request target opens Hand off with it. */
   protected chooseReviewAction(action: ReviewAction): void {
     if (action.kind === 'handoff' || action.target) {

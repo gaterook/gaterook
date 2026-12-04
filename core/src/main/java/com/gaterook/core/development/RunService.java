@@ -163,6 +163,7 @@ public class RunService {
    * holds the person's messages that wait for the agent, the oldest first. {@code stopsSubagents} says that the
    * agent's session stops one of its subagents on the person's word ({@link #stopSubagent}). {@code modePending}
    * says that the agent's turn in progress still runs in another mode than the run's ({@link #applyMode}).
+   * {@code takesInput} says that the agent's turn in progress takes the person's messages now, at its next step.
    */
   public record RunView(String id, String connectionId, String trackerKind, String key, String title, String url,
       String scope, String folder, String folderDisplay, String agent, String accountId, String state, String waiting,
@@ -170,14 +171,15 @@ public class RunService {
       String worktree, String worktreeDisplay, List<String> endpoints, String error, String prUrl,
       HandOffView handoff, long seq, Instant createdAt, Instant updatedAt, Instant endedAt, long version,
       List<RunRepository> repositories, PlanSummary plan, long agentGeneration, boolean needsContext,
-      List<QueuedView> queue, boolean stopsSubagents, boolean modePending) {}
+      List<QueuedView> queue, boolean stopsSubagents, boolean modePending, boolean takesInput) {}
 
   /**
    * A waiting message's conversation id, masked text and attachment names. The run list truncates long messages
-   * to a preview, while the individual run returns their full text.
+   * to a preview, while the individual run returns their full text. A {@code later} message waits for the end of the
+   * turn in progress.
    */
   public record QueuedView(String id, String text, List<QueuedAttachment> attachments, Instant at, long afterSeq,
-      boolean truncated, boolean sending) {}
+      boolean truncated, boolean sending, boolean later) {}
 
   /** A file, a picture or a folder that goes with a waiting message: {@code file}, {@code image} or {@code folder}. */
   public record QueuedAttachment(String kind, String name, boolean preview) {}
@@ -409,8 +411,16 @@ public class RunService {
     }
   }
 
-  /** Masked text and validated, unredeemed file choices for the agent's next turn. */
-  private record MessageDraft(String text, List<SelectedAttachment> attachments) {}
+  /**
+   * Masked text and validated, unredeemed file choices for the agent's next turn. A {@code later} message sent while
+   * the agent works waits for the end of its turn.
+   */
+  private record MessageDraft(String text, List<SelectedAttachment> attachments, boolean later) {
+
+    MessageDraft(String text, List<SelectedAttachment> attachments) {
+      this(text, attachments, false);
+    }
+  }
 
   /** How a hand-off reached its pull request. */
   private record PullRequest(String url, String compareUrl, String via) {}
@@ -1211,16 +1221,17 @@ public class RunService {
   /**
    * The person's next message, with pasted screenshots and chosen files and folders ({@code agent-file} and
    * {@code agent-folder} grants). An idle agent takes it at once. A working agent can take it during the turn or
-   * after the turn ends. Up to ten messages wait. Files are copied into the run's private folder (pictures go to
-   * the agent as pictures). Folders are read-only for the run. A conversation whose agent finished reopens on
-   * a message. Other resumable states require the person's request to restart the agent.
+   * after the turn ends; a {@code later} message waits for the end. Up to ten messages wait. Files are copied into
+   * the run's private folder (pictures go to the agent as pictures). Folders are read-only for the run. A
+   * conversation whose agent finished reopens on a message. Other resumable states require the person's request to
+   * restart the agent.
    */
   public Sent message(String id, String text, List<MessageAttachment> attachments, long agentGeneration,
-      boolean onlyAfterSwitch, boolean resumeIfNeeded) {
+      boolean onlyAfterSwitch, boolean resumeIfNeeded, boolean later) {
     DevelopmentRunEntity seen = verified(id);
     rejectHandOff(id);
     Masker.MaskedText masked = mask(text(text, MAX_MESSAGE, "/text"));
-    MessageDraft draft = new MessageDraft(masked.text(), chosen(attachments, List.of()));
+    MessageDraft draft = new MessageDraft(masked.text(), chosen(attachments, List.of()), later);
     boolean queued;
     synchronized (lock(id)) {
       queued = deliverMessage(seen, draft, agentGeneration, onlyAfterSwitch, resumeIfNeeded);
@@ -1266,21 +1277,22 @@ public class RunService {
           + "wait for the agent at once. Send one of them now or remove one.");
     }
     List<Attachment> files = prepare(run.id(), agentGeneration, run.broker(), draft.attachments());
+    // Only a turn in progress has an end to wait for.
     ActiveRun.Queued message = new ActiveRun.Queued(run.nextId("user"), draft.text(), files, clock.instant(),
-        run.items().seq());
+        run.items().seq(), draft.later() && ActiveRun.WORKING.equals(run.state()));
     if (queued) {
       run.enqueue(message);
       announce(run);
     } else {
-      send(run, message);
+      send(run, List.of(message));
     }
     return queued;
   }
 
   /**
-   * Sends a waiting message now. While the agent works its turn is interrupted, and the end of that turn starts the
-   * next one with this message; an agent that waits for the person takes it at once. 404 for a message that no longer
-   * waits (sent or removed meanwhile).
+   * Sends a waiting message now. A turn in progress that takes the person's messages gets it first, at the agent's
+   * next step. Any other turn in progress is interrupted, and its end starts the next one with this message; an agent
+   * that waits for the person takes it at once. 404 for a message that no longer waits (sent or removed meanwhile).
    */
   public RunView sendNow(String id, String messageId) {
     ActiveRun run = active(id);
@@ -1293,7 +1305,9 @@ public class RunService {
       }
       ActiveRun.Queued message = waiting(run, messageId);
       if (ActiveRun.IDLE.equals(state)) {
-        send(run, message);
+        send(run, List.of(message));
+      } else if (run.promote(message)) {
+        announce(run);
       } else {
         interruptFor(run, message);
       }
@@ -1369,13 +1383,17 @@ public class RunService {
     return message;
   }
 
-  /** Starts a turn with the person's message: it joins the conversation and goes to the agent. Under the run's lock. */
-  private void send(ActiveRun run, ActiveRun.Queued message) {
-    run.recordSent(message, false);
+  /**
+   * Starts a turn with the person's messages: each joins the conversation, and they go to the agent as one message.
+   * Under the run's lock.
+   */
+  private void send(ActiveRun run, List<ActiveRun.Queued> messages) {
+    messages.forEach(m -> run.recordSent(m, false));
     // Persist the turn boundary before the provider can update an existing quota item.
     run.items().flush();
     run.state(ActiveRun.WORKING, null);
-    Thread.ofVirtual().name("development-run-" + run.id()).start(() -> prompt(run, message.prompt()));
+    AgentSession.Prompt prompt = ActiveRun.Queued.prompt(messages);
+    Thread.ofVirtual().name("development-run-" + run.id()).start(() -> prompt(run, prompt));
   }
 
   /** Tells the pages that the run's waiting messages changed; its state stays as it is. */
@@ -3164,12 +3182,12 @@ public class RunService {
         if (active.get(run.id()) != run || run.ending()) return;
         var reopened = rows.update(run.id(), r -> r.setSessionId(sessionId));
         if (!reopened.needsContext()) run.requestReviewReminder();
-        // A message the person sent while the agent started is the one it would wait for.
-        List<ActiveRun.Queued> waiting = run.queue();
+        // The messages the person sent while the agent started are the ones it would wait for.
+        List<ActiveRun.Queued> waiting = run.takeTurn();
         if (waiting.isEmpty()) {
           run.state(ActiveRun.IDLE, null);
         } else {
-          send(run, run.unqueue(waiting.getFirst().id()));
+          send(run, waiting);
         }
       }
     } catch (SessionException | RuntimeException e) {
@@ -3355,8 +3373,8 @@ public class RunService {
       }
 
       @Override
-      public void send(ActiveRun run, ActiveRun.Queued message) {
-        RunService.this.send(run, message);
+      public void send(ActiveRun run, List<ActiveRun.Queued> messages) {
+        RunService.this.send(run, messages);
       }
 
       @Override
@@ -3821,14 +3839,15 @@ public class RunService {
         verified && r.needsContext() && (run == null || !run.switchContextClaimed()),
         run == null ? List.of() : run.queue().stream().map(q -> queued(q, previewQueue, run.sending(q.id()))).toList(),
         run != null && run.session() != null && run.session().stopsSubagents(),
-        run != null && run.session() != null && ActiveRun.WORKING.equals(state) && run.session().modePending());
+        run != null && run.session() != null && ActiveRun.WORKING.equals(state) && run.session().modePending(),
+        run != null && ActiveRun.WORKING.equals(state) && run.takesInput());
   }
 
   private static QueuedView queued(ActiveRun.Queued q, boolean preview, boolean sending) {
     String text = preview ? cut(q.text(), 2000) : q.text();
     return new QueuedView(q.id(), text, q.attachments().stream().map(a -> new QueuedAttachment(
         a.kind().name().toLowerCase(Locale.ROOT), a.name(), a.previewDigest() != null)).toList(), q.at(), q.afterSeq(),
-        text.length() < q.text().length(), sending);
+        text.length() < q.text().length(), sending, q.later());
   }
 
   /** The run's latest plan in short (the task page shows it whole), {@code null} until its agent reported one. */

@@ -163,15 +163,24 @@ export class GwRunTimeline {
   readonly diff = output<HTMLElement>();
   /** The run as the core answered a change made here: a queued message sent or removed, the mode applied. */
   readonly queueChanged = output<Run>();
+  /** The text of a waiting message taken back to edit in the message box. */
+  readonly edit = output<string>();
   readonly refresh = output<void>();
   protected readonly queueAction = signal<string | null>(null);
-  protected readonly queueStatus = computed(() => {
+  /** A turn that takes messages reads one sent now at its next step; any other turn is interrupted for it. */
+  protected readonly sendNowTitle = computed(() => {
+    const run = this.run();
+    if (run.state !== 'working') return null;
+    return run.takesInput ? `${this.agent()} reads it at its next step` : 'Interrupt this turn and send the message';
+  });
+
+  protected queueStatus(later: boolean): string {
     switch (this.run().state) {
       case 'starting': return `Queued · ${this.agent()} is starting`;
       case 'idle': return 'Queued · Waiting for the next turn';
-      default: return 'Queued';
+      default: return later ? 'Queued · After this turn' : 'Queued';
     }
-  });
+  }
 
   /** The latest notice of a mode, while the turn in progress doesn't run in it yet: it offers to apply it at once. */
   protected readonly modeOffer = computed(() => {
@@ -211,7 +220,8 @@ export class GwRunTimeline {
     if (picks.length) void this.choose(itemId, picks.join('\n'));
   }
 
-  protected async changeQueued(id: string, action: 'send' | 'remove'): Promise<void> {
+  /** Edit takes the message out of the queue, then puts its text in the message box. */
+  protected async changeQueued(id: string, action: 'send' | 'remove' | 'edit', text = ''): Promise<void> {
     const run = this.run();
     if (this.queueAction() || (action === 'send' && run.state === 'starting')) return;
     this.queueAction.set(id);
@@ -220,8 +230,10 @@ export class GwRunTimeline {
         ? await this.api.sendQueuedNow(run.id, id)
         : await this.api.removeQueued(run.id, id);
       this.queueChanged.emit(updated);
+      if (action === 'edit') this.edit.emit(text);
     } catch (e) {
-      const p = problem(e, action === 'send' ? 'The message wasn’t sent' : 'The message wasn’t removed');
+      const p = problem(e, action === 'send' ? 'The message wasn’t sent'
+        : action === 'edit' ? 'The message can’t be edited' : 'The message wasn’t removed');
       this.toasts.show({ tone: 'danger', title: p.title, body: p.detail });
       this.refresh.emit();
     } finally {
