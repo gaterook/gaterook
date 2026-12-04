@@ -113,7 +113,7 @@ class CodexAppServerSessionTest {
     assertThat(server.at("/http_headers/Authorization").asString()).isEqualTo("Bearer ticket-token");
     JsonNode tools = server.get("tools");
     assertThat(tools.propertyNames()).containsExactlyInAnyOrder("list_tickets", "get_ticket", "add_comment",
-        "list_skills", "get_skill");
+        "list_skills", "get_skill", "merge_branch", "update_from_branch");
     tools.forEach(tool -> assertThat(tool.path("approval_mode").asString()).isEqualTo("approve"));
     assertThat(config.get("mcp_servers.dev-db").has("tools")).isFalse();
   }

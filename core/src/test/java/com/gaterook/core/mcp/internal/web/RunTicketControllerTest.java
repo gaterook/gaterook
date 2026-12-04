@@ -8,6 +8,7 @@ import static org.mockito.Mockito.when;
 
 import com.gaterook.core.development.Issue;
 import com.gaterook.core.development.IssuePage;
+import com.gaterook.core.development.RunService;
 import com.gaterook.core.development.RunTickets;
 import com.gaterook.core.mcp.internal.Era;
 import com.gaterook.core.mcp.internal.EraResolver;
@@ -29,7 +30,8 @@ class RunTicketControllerTest {
   private final JsonMapper json = JsonMapper.builder().build();
   private final RunTickets tickets = mock(RunTickets.class);
   private final RunTickets.Access access = mock(RunTickets.Access.class);
-  private final RunTicketController controller = new RunTicketController(tickets,
+  private final RunService runs = mock(RunService.class);
+  private final RunTicketController controller = new RunTicketController(tickets, runs,
       new RequestBudget(64 * 1024, Clock.systemUTC()), json, new SchemaValidator());
 
   @BeforeEach
@@ -60,7 +62,8 @@ class RunTicketControllerTest {
     assertThat(init.at("/result/protocolVersion").asString()).isEqualTo(Era.LEGACY_VERSION);
     assertThat(init.at("/result/capabilities").propertyNames()).containsExactly("tools");
     assertThat(post(rpc("tools/list")).at("/result/tools")).extracting(t -> t.path("name").asString())
-        .containsExactly("list_tickets", "get_ticket", "add_comment", "list_skills", "get_skill");
+        .containsExactly("list_tickets", "get_ticket", "add_comment", "list_skills", "get_skill", "merge_branch",
+            "update_from_branch");
     ObjectNode discover = rpc("server/discover");
     ObjectNode meta = discover.putObject("params").putObject("_meta");
     meta.put(EraResolver.META_VERSION, Era.MODERN_VERSION);
@@ -92,6 +95,25 @@ class RunTicketControllerTest {
     assertThat(post(call("add_comment", json.createObjectNode().put("key", "PAY-2").put("body", "Fixed")))
         .at("/result/structuredContent/masked").asInt()).isOne();
     verify(access).comment("PAY-2", "Fixed", "1");
+  }
+
+  @Test
+  void mergesGoThroughGateRookForTheAuthenticatedRunAndConflictsTellTheAgentWhatToDo() throws Exception {
+    when(runs.mergeForAgent(access, null, "develop")).thenReturn("Merged task into develop as abc.");
+    when(runs.bringInForAgent(access, "api", "develop"))
+        .thenReturn(new RunService.BroughtIn(null, "r1", "develop", null, List.of("app.js")));
+    assertThat(post(call("merge_branch", json.createObjectNode().put("target", "develop")))
+        .at("/result/structuredContent/message").asString()).isEqualTo("Merged task into develop as abc.");
+    JsonNode brought = post(call("update_from_branch", json.createObjectNode().put("target", "develop")
+        .put("repository", "api"))).at("/result/structuredContent");
+    assertThat(brought.at("/conflicts/0").asString()).isEqualTo("app.js");
+    assertThat(brought.path("next").asString()).contains("Resolve the conflict markers", "don't run git yourself");
+    when(runs.mergeForAgent(access, null, "main")).thenThrow(ProblemException.conflict("Declined", "The person declined."));
+    JsonNode declined = post(call("merge_branch", json.createObjectNode().put("target", "main"))).path("result");
+    assertThat(declined.path("isError").asBoolean()).isTrue();
+    assertThat(declined.at("/content/0/text").asString()).isEqualTo("The person declined.");
+    assertThat(post(call("merge_branch", json.createObjectNode())).at("/error/code").asInt())
+        .isEqualTo(JsonRpc.INVALID_PARAMS);
   }
 
   @Test

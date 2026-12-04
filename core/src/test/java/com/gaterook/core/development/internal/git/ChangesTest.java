@@ -27,6 +27,7 @@ class ChangesTest {
   private static final String SECRET = "ghp_" + "Zq81LmN0pR4sT7uV2wX5yA9bC3dE6fG1hJ4k";
 
   private final Changes changes = new Changes(TestRepos.GIT);
+  private Path project;
   private Path worktree;
   private Path scratch;
   private String base;
@@ -34,7 +35,7 @@ class ChangesTest {
 
   @BeforeEach
   void repo() throws Exception {
-    Path project = init(dir.resolve("shop")).toRealPath();
+    project = init(dir.resolve("shop")).toRealPath();
     commit(project, "app.js", "one\ntwo\n", "app");
     commit(project, "old.txt", "a\nb\nc\nd\ne\n", "old");
     for (String[] c : new String[][] {{"user.name", "Test"}, {"user.email", "test@example.test"},
@@ -338,6 +339,176 @@ class ChangesTest {
         .isInstanceOf(GitRunner.GitException.class).hasMessageContaining("could not push");
     assertThatThrownBy(() -> changes.handOff(worktree, "--force", r, base, base, message))
         .hasMessageContaining("not a branch name");
+  }
+
+  @Test
+  void aMergeIntoABranchCheckedOutElsewhereFastForwardsThatCheckoutAndKeepsItsUncommittedWork() throws Exception {
+    commit(project, "other.txt", "main moved on\n", "main moves on");
+    String target = TestRepos.head(project);
+    Files.writeString(project.resolve("README.md"), "my unsaved notes\n");
+    Files.writeString(project.resolve("scratch.txt"), "untracked\n");
+    String commit = reviewedCommit("app.js", "fixed\n");
+
+    Changes.Merged m = changes.mergeInto(worktree, branch, commit, "main", target);
+
+    assertThat(m.checkout()).isEqualTo(project);
+    assertThat(TestRepos.head(project)).isEqualTo(m.sha());
+    assertThat(git(project, "rev-list", "--parents", "-n", "1", m.sha())).isEqualTo(m.sha() + " " + target + " " + commit);
+    assertThat(git(project, "log", "-1", "--format=%s", m.sha())).isEqualTo("Merge " + branch + " into main");
+    assertThat(Files.readString(project.resolve("app.js"))).isEqualTo("fixed\n");
+    assertThat(TestRepos.GIT.run(project, "status", "--porcelain").out()).as("the checkout keeps its own work, and only that")
+        .isEqualTo(" M README.md\n?? scratch.txt\n");
+    assertThat(TestRepos.head(worktree)).isEqualTo(commit);
+    assertThatThrownBy(() -> changes.mergeInto(worktree, branch, commit, "main", m.sha()))
+        .hasMessageContaining("has these changes already");
+  }
+
+  @Test
+  void aMergeIntoABranchNobodyHasCheckedOutMovesThatBranchOnly() throws Exception {
+    git(project, "branch", "release", base);
+    String main = TestRepos.head(project);
+    String commit = reviewedCommit("app.js", "fixed\n");
+
+    Changes.Merged m = changes.mergeInto(worktree, branch, commit, "release", base);
+
+    assertThat(m.checkout()).isNull();
+    assertThat(git(project, "rev-parse", "release")).isEqualTo(m.sha());
+    assertThat(git(project, "show", "release:app.js")).isEqualTo("fixed");
+    assertThat(TestRepos.head(project)).isEqualTo(main);
+    assertThat(git(project, "status", "--porcelain")).isEmpty();
+  }
+
+  @Test
+  void aMergeChangesNothingWhenTheTargetMovedConflictsOrWouldOverwriteWorkInItsCheckout() throws Exception {
+    String commit = reviewedCommit("app.js", "fixed\n");
+    commit(project, "other.txt", "main moved on\n", "main moves on");
+    String target = TestRepos.head(project);
+    git(project, "branch", "release", base);
+    git(project, "update-ref", "refs/heads/release", target, base);
+    assertThatThrownBy(() -> changes.mergeInto(worktree, branch, commit, "release", base))
+        .isInstanceOf(Changes.Stale.class);
+    assertThat(git(project, "rev-parse", "release")).isEqualTo(target);
+
+    Files.writeString(project.resolve("app.js"), "my own edit\n");
+    assertThatThrownBy(() -> changes.mergeInto(worktree, branch, commit, "main", target))
+        .hasMessageContaining("could not update main");
+    assertThat(Files.readString(project.resolve("app.js"))).isEqualTo("my own edit\n");
+    assertThat(TestRepos.head(project)).isEqualTo(target);
+
+    commit(project, "app.js", "someone else's fix\n", "competing fix");
+    String moved = TestRepos.head(project);
+    assertThatThrownBy(() -> changes.mergeInto(worktree, branch, commit, "main", moved))
+        .isInstanceOf(Changes.Conflict.class).hasMessageContaining("conflict with main in app.js")
+        .satisfies(e -> assertThat(((Changes.Conflict) e).files()).containsExactly("app.js"));
+    assertThat(TestRepos.head(project)).isEqualTo(moved);
+    assertThatThrownBy(() -> changes.mergeInto(worktree, branch, commit, branch, commit))
+        .hasMessageContaining("git doesn't take");
+  }
+
+  @Test
+  void hooksInsideTheTargetsCheckoutNeverRunWhenGateRookMergesIntoIt() throws Exception {
+    Path marks = dir.resolve("marks.txt");
+    for (String h : List.of("post-merge", "reference-transaction", "post-checkout")) {
+      hook(project.resolve(".husky"), h, "husky " + h, marks);
+    }
+    git(project, "config", "core.hooksPath", ".husky");
+    String commit = reviewedCommit("app.js", "fixed\n");
+    String target = TestRepos.head(project);
+
+    changes.mergeInto(worktree, branch, commit, "main", target);
+
+    assertThat(Files.exists(marks)).isFalse();
+    assertThat(Files.readString(project.resolve("app.js"))).isEqualTo("fixed\n");
+  }
+
+  @Test
+  void bringingInABranchThatMergesCleanlyCommitsTheMergeAndChecksItOut() throws Exception {
+    String commit = reviewedCommit("app.js", "fixed\n");
+    commit(project, "other.txt", "main moved on\n", "main moves on");
+    String target = TestRepos.head(project);
+
+    Changes.Brought b = changes.bringIn(worktree, branch, commit, "main", target);
+
+    assertThat(b.conflicts()).isEmpty();
+    assertThat(TestRepos.head(worktree)).isEqualTo(b.sha());
+    assertThat(git(worktree, "rev-list", "--parents", "-n", "1", b.sha())).isEqualTo(b.sha() + " " + commit + " " + target);
+    assertThat(git(worktree, "log", "-1", "--format=%s", b.sha())).isEqualTo("Merge main into " + branch);
+    assertThat(Files.readString(worktree.resolve("other.txt"))).isEqualTo("main moved on\n");
+    assertThat(TestRepos.GIT.run(worktree, "status", "--porcelain").out()).isEmpty();
+    assertThat(changes.bringIn(worktree, branch, b.sha(), "main", target).sha()).as("it has main already")
+        .isEqualTo(b.sha());
+  }
+
+  @Test
+  void aBranchBroughtInWithConflictsWaitsForTheirMarkersToGoAndBecomesTheNextCommitsSecondParent() throws Exception {
+    String commit = reviewedCommit("app.js", "task fix\n");
+    commit(project, "app.js", "main fix\n", "competing fix");
+    String target = TestRepos.head(project);
+
+    Changes.Brought b = changes.bringIn(worktree, branch, commit, "main", target);
+
+    assertThat(b.sha()).isNull();
+    assertThat(b.conflicts()).containsExactly("app.js");
+    assertThat(changes.mergingFrom(worktree)).isEqualTo(target);
+    assertThat(Files.readString(worktree.resolve("app.js"))).contains("<<<<<<< HEAD", ">>>>>>> refs/heads/main");
+    assertThatThrownBy(() -> changes.bringIn(worktree, branch, commit, "main", target))
+        .hasMessageContaining("already waiting");
+    Path message = Files.writeString(scratch.resolve("message"), "PAY-311: Fix\n");
+    Changes.Review marked = changes.review(worktree, target, scratch);
+    assertThatThrownBy(() -> changes.commit(worktree, branch, marked, List.of(commit, target), message))
+        .hasMessageContaining("Conflict markers are still in app.js:1");
+
+    Files.writeString(worktree.resolve("app.js"), "both fixes\n");
+    Changes.Review resolved = changes.review(worktree, target, scratch);
+    String merge = changes.commit(worktree, branch, resolved, List.of(commit, target), message);
+
+    assertThat(git(worktree, "rev-list", "--parents", "-n", "1", merge)).isEqualTo(merge + " " + commit + " " + target);
+    assertThat(changes.mergingFrom(worktree)).isNull();
+    assertThat(TestRepos.GIT.run(worktree, "status", "--porcelain").out()).isEmpty();
+  }
+
+  @Test
+  void aBranchBroughtInWithConflictsCanBeCancelledAndAMovedBranchIsNotBroughtIn() throws Exception {
+    String commit = reviewedCommit("app.js", "task fix\n");
+    commit(project, "app.js", "main fix\n", "competing fix");
+    String target = TestRepos.head(project);
+    assertThatThrownBy(() -> changes.bringIn(worktree, branch, commit, "main", base)).isInstanceOf(Changes.Stale.class);
+    assertThat(changes.mergingFrom(worktree)).isNull();
+
+    changes.bringIn(worktree, branch, commit, "main", target);
+    changes.abortBringIn(worktree, branch);
+
+    assertThat(changes.mergingFrom(worktree)).isNull();
+    assertThat(TestRepos.head(worktree)).isEqualTo(commit);
+    assertThat(Files.readString(worktree.resolve("app.js"))).isEqualTo("task fix\n");
+    assertThatThrownBy(() -> changes.abortBringIn(worktree, branch)).hasMessageContaining("No merge");
+  }
+
+  @Test
+  void aHandOffThatTookInTheMovedBaseBranchAdvancesTheRemoteFromItsLastPush() throws Exception {
+    Path remote = origin();
+    Files.writeString(worktree.resolve("app.js"), "fixed\n");
+    Changes.Review first = changes.review(worktree, base, scratch);
+    Path message = Files.writeString(scratch.resolve("message"), "PAY-311: Fix\n");
+    String pushed = changes.handOff(worktree, branch, first, base, base, message);
+    commit(project, "other.txt", "main moved on\n", "main moves on");
+    String target = TestRepos.head(project);
+    changes.bringIn(worktree, branch, pushed, "main", target);
+
+    Changes.Review again = changes.review(worktree, target, scratch);
+    String next = changes.commit(worktree, branch, again, List.of(pushed, target), message);
+    changes.push(worktree, branch, next, target);
+
+    assertThat(git(remote, "rev-parse", branch)).isEqualTo(next);
+    assertThat(git(remote, "rev-list", "--parents", "-n", "1", next)).isEqualTo(next + " " + pushed + " " + target);
+  }
+
+  /** The worktree's change to {@code file}, committed on the run's branch as a hand-off would. */
+  private String reviewedCommit(String file, String text) throws Exception {
+    Files.writeString(worktree.resolve(file), text);
+    Changes.Review r = changes.review(worktree, base, scratch);
+    Path message = Files.writeString(scratch.resolve("message"), "PAY-311: Fix\n");
+    return changes.commit(worktree, branch, r, r.headSha(), message);
   }
 
   private Path origin() throws Exception {

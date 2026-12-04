@@ -16,6 +16,16 @@
   <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close" type="button" aria-label="Close" gwDialogClose [attr.autofocus]="askAgent() ? null : ''"><svg lucideIcon="x" class="gw-icon"></svg></button>
 </header>
 <div class="gw-dialog__body gw-stack">
+  @for (m of merging(); track m.id) {
+    <div class="gw-alert gw-alert--warning gw-alert--compact" role="status">
+      <svg lucideIcon="git-merge" class="gw-icon gw-alert__icon"></svg>
+      <div class="gw-alert__content">
+        <p class="gw-alert__title">A merge into {{ multi() ? m.folderDisplay : 'the task' }} waits for its conflicts</p>
+        <p class="gw-alert__body">Resolve the conflict markers, or ask {{ agentName }} to. GateRook records the merge with its next commit.</p>
+        <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" [attr.aria-disabled]="cancelling() ? 'true' : null" (click)="cancelMerge(m.id)">Cancel merge<span class="gw-sr-only"> into {{ m.folderDisplay }}</span></button></div>
+      </div>
+    </div>
+  }
   @if (askAgent()) {
     <fieldset class="gw-field">
       <legend class="gw-field__label">How</legend>
@@ -37,11 +47,11 @@
           <p class="gw-radio__hint" id="tk-ho-how-agent-pr-h">@if (followUp()) {{{ agentName }} writes the pull request itself, from the branch GateRook pushed.} @else {{{ agentName }} pushes the branch and writes the pull request itself. {{ r.key }} stays as it is {{ github() ? 'on GitHub' : 'in Jira' }}.}</p>
         </div>
         <div class="gw-radio">
-          <input class="gw-radio__input" type="radio" name="tk-ho-how" id="tk-ho-how-agent-merge" value="agent-merge"
-            aria-describedby="tk-ho-how-agent-merge-h" [checked]="how() === 'agent-merge'" (change)="how.set('agent-merge')">
+          <input class="gw-radio__input" type="radio" name="tk-ho-how" id="tk-ho-how-merge" value="merge"
+            aria-describedby="tk-ho-how-merge-h" [checked]="how() === 'merge'" (change)="how.set('merge')">
           <span class="gw-radio__control" aria-hidden="true"></span>
-          <label class="gw-radio__label" for="tk-ho-how-agent-merge">Ask {{ agentName }} to merge into a local branch</label>
-          <p class="gw-radio__hint" id="tk-ho-how-agent-merge-h">Nothing is pushed{{ followUp() ? '' : ', and ' + r.key + ' stays as it is ' + (github() ? 'on GitHub' : 'in Jira') }}.</p>
+          <label class="gw-radio__label" for="tk-ho-how-merge">Merge into a local branch</label>
+          <p class="gw-radio__hint" id="tk-ho-how-merge-h">GateRook commits the task's work and merges it. Nothing is pushed{{ followUp() ? '' : ', and ' + r.key + ' stays as it is ' + (github() ? 'on GitHub' : 'in Jira') }}.</p>
         </div>
       </div>
     </fieldset>
@@ -177,7 +187,7 @@
     @case ('agent-pr') {
       <gw-review-branch-action kind="pr" [plan]="p" [run]="r" [agent]="agentName" [sending]="agentSending()" (publish)="publish.emit($event)" />
     }
-    @case ('agent-merge') {
+    @case ('merge') {
       <gw-review-branch-action kind="merge" [plan]="p" [run]="r" [agent]="agentName" [sending]="agentSending()" (publish)="publish.emit($event)" />
     }
   }
@@ -186,6 +196,6 @@
   <button class="gw-btn" type="button" gwDialogClose>Cancel</button>
   <button class="gw-btn gw-btn--primary" type="submit" [attr.aria-disabled]="unsendable() ? 'true' : null"
     [attr.aria-busy]="sending() || (how() !== 'gaterook' && agentSending()) ? 'true' : null" [attr.aria-describedby]="why()">
-    @if (sending()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>} @else {<svg lucideIcon="git-pull-request" class="gw-icon"></svg>}
-    {{ how() !== 'gaterook' ? 'Ask ' + agentName : followUp() ? 'Open pull request' : 'Hand off ' + r.key }}</button>
+    @if (sending()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>} @else {<svg [lucideIcon]="how() === 'merge' ? 'git-merge' : 'git-pull-request'" class="gw-icon"></svg>}
+    {{ how() === 'merge' ? 'Merge' : how() !== 'gaterook' ? 'Ask ' + agentName : followUp() ? 'Open pull request' : 'Hand off ' + r.key }}</button>
 </footer>

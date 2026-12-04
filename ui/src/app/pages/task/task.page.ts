@@ -24,6 +24,7 @@ import {
   HandOffPlan,
   HandedOff,
   Issue,
+  LocalMerge,
   Run,
   RunApproval,
   RunDiff,
@@ -1302,11 +1303,12 @@ export class TaskPage {
   protected async publishWithAgent(request: ReviewBranches): Promise<void> {
     const run = this.run();
     if (!run || this.busy() || this.publicationPending() || this.phase() !== 'review' && run.state !== 'handed-off') return;
+    if (request.action === 'merge') return this.mergeLocally(run, request);
     const current = () => !this.destroyRef.destroyed && this.run()?.id === run.id &&
       (this.run()?.agentGeneration ?? 0) === (run.agentGeneration ?? 0);
     this.publishing.update(ids => [...ids, run.id]);
     try {
-      const sent = await this.api.publishWithAgent(run.id, { ...request, agentGeneration: run.agentGeneration ?? 0 });
+      const sent = await this.api.publishWithAgent(run.id, { ...request, action: 'pr', agentGeneration: run.agentGeneration ?? 0 });
       if (!current()) return;
       this.handoffDialog().close('sent');
       this.messageChanged(sent.run);
@@ -1320,6 +1322,65 @@ export class TaskPage {
     } finally {
       this.publishing.update(ids => ids.filter(id => id !== run.id));
     }
+  }
+
+  /**
+   * GateRook commits the run's work and merges it into the chosen local branches. A repository whose changes conflict
+   * is left as it was: its toast offers to bring the branch into the task, where the conflicts can be resolved.
+   */
+  private async mergeLocally(run: Run, request: ReviewBranches): Promise<void> {
+    const { headSha, treeSha, targets } = request;
+    this.publishing.update(ids => [...ids, run.id]);
+    try {
+      const done = await this.api.mergeLocally(run.id, { headSha, treeSha, targets });
+      if (this.destroyRef.destroyed || this.run()?.id !== run.id) return;
+      const merged = done.merges.filter(m => m.sha);
+      const where = (m: LocalMerge) => this.multiRepo(done.merges) ? m.folderDisplay + ' into ' + m.target : m.target;
+      if (merged.length) {
+        const moved = merged.filter(m => m.checkout).map(m => m.checkout);
+        this.toasts.show({ tone: 'success', title: 'Merged into ' + merged.map(where).join(', '),
+          body: 'GateRook committed the task’s work and merged it. Nothing was pushed.'
+            + (moved.length ? ' The checkout in ' + moved.join(', ') + ' moved with it.' : '') });
+      }
+      for (const m of done.merges.filter(c => c.conflicts.length)) {
+        const tip = targets[m.id];
+        this.toasts.show({ tone: 'warning', title: 'Nothing merged into ' + where(m),
+          body: 'The task’s changes conflict with ' + m.target + ' in ' + m.conflicts.join(', ') + '. Bring '
+            + m.target + ' into the task, resolve the conflicts there, then merge again.',
+          actions: tip ? [{ label: 'Bring ' + m.target + ' into the task', onClick: () => void this.bringIn(run.id, m.id, tip) }] : [] });
+      }
+      if (done.merges.every(m => m.sha)) this.handoffDialog().close('merged');
+      await this.refreshHandOff(run.id);
+    } catch (error) {
+      if (this.destroyRef.destroyed || this.run()?.id !== run.id) return;
+      const p = problem(error, 'Nothing was merged');
+      this.toasts.show({ tone: 'danger', title: p.title, body: p.detail });
+      if (isApiError(error) && error.status === 409) await this.refreshHandOff(run.id);
+    } finally {
+      this.publishing.update(ids => ids.filter(id => id !== run.id));
+    }
+  }
+
+  private multiRepo(merges: readonly LocalMerge[]): boolean {
+    return merges.length > 1 || (this.plan()?.repositories?.length ?? 0) > 1;
+  }
+
+  /** Brings a local branch into the task, as Update branch does; conflicts stay in the files to resolve. */
+  private async bringIn(runId: string, repository: string, target: { readonly branch: string; readonly sha: string }): Promise<void> {
+    try {
+      const b = await this.api.bringIn(runId, { repository, branch: target.branch, sha: target.sha });
+      if (b.conflicts.length) {
+        this.toasts.show({ tone: 'warning', title: target.branch + ' is in the task, with conflicts',
+          body: 'Resolve the conflict markers in ' + b.conflicts.join(', ') + ', or ask ' + this.agentName()
+            + ' to. GateRook records the merge with its next commit.' });
+      } else {
+        this.toasts.show({ tone: 'success', title: 'Brought ' + target.branch + ' into the task' });
+      }
+    } catch (error) {
+      const p = problem(error, target.branch + ' wasn’t brought in');
+      this.toasts.show({ tone: 'danger', title: p.title, body: p.detail });
+    }
+    if (!this.destroyRef.destroyed) await this.refreshHandOff(runId);
   }
 
   /** A suggested next message goes to the message box; one with a pull request target opens Hand off with it. */

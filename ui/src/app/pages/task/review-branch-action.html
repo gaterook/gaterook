@@ -10,7 +10,7 @@
     } @else if (kind() === 'pr') {
       {{ agent() }} pushes <span class="gw-mono">{{ repo.branch }}</span> to <span class="gw-mono">{{ repo.pushDestinations?.[0] ?? 'origin' }}</span>@if (repo.repository) { and opens the pull request on <span class="gw-mono">{{ repo.repository }}</span>}. Outside its worktree it asks you first, unless permissions are bypassed.
     } @else {
-      A local branch of <span class="gw-mono">{{ repo.folderDisplay }}</span>. {{ agent() }} merges <span class="gw-mono">{{ repo.branch }}</span> into it there; you push it when you want.
+      A local branch of <span class="gw-mono">{{ repo.folderDisplay }}</span>. GateRook commits the task's work on <span class="gw-mono">{{ repo.branch }}</span> and merges it into this branch, also when another folder has it checked out; you push it when you want.
     }</p>
   </div>
 }

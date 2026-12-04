@@ -346,6 +346,23 @@ public final class Worktrees {
     return new Created(real, branch, baseBranch, sha.line(), warnings);
   }
 
+  /** The worktree of {@code worktree}'s repository that has {@code branch} checked out, or {@code null}. */
+  public Path checkedOut(Path worktree, String branch) throws GitException {
+    GitRunner.Result list = git.run(worktree, "worktree", "list", "--porcelain", "-z");
+    if (!list.ok() || list.cut()) {
+      throw new GitException("Git could not list the repository's worktrees: " + list.problem());
+    }
+    String path = null;
+    for (String line : list.out().split("\0", -1)) {
+      if (line.startsWith("worktree ")) {
+        path = line.substring("worktree ".length());
+      } else if (path != null && line.equals("branch refs/heads/" + branch)) {
+        return Path.of(path);
+      }
+    }
+    return null;
+  }
+
   /**
    * Removes the worktree of a run with whatever changes it has: only {@code <project>/.worktrees/<name>}, not a link,
    * whose {@code .git} file points at a worktree record of this project's repository.

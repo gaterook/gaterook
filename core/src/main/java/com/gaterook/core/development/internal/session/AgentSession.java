@@ -165,7 +165,8 @@ public interface AgentSession extends AutoCloseable {
 
     /** The underscore keeps this MCP server distinct from every user-configurable endpoint slug. */
     public static final String TICKET_SERVER = "gaterook_tickets";
-    static final List<String> TICKET_TOOLS = List.of("list_tickets", "get_ticket", "add_comment", "list_skills", "get_skill");
+    static final List<String> TICKET_TOOLS = List.of("list_tickets", "get_ticket", "add_comment", "list_skills", "get_skill",
+        "merge_branch", "update_from_branch");
 
     public static Endpoint tickets(String url, String token) {
       return new Endpoint(TICKET_SERVER, url, token);

@@ -2391,62 +2391,57 @@ class RunsApiIT {
       assertThat(plan.path("localMergeProblems")).isEmpty();
       assertThat(plan.path("problems").toString()).contains("no remote named origin");
       var choice = JSON.createObjectNode().put("branch", target).put("sha", localTip);
-      var request = JSON.createObjectNode().put("action", "merge").put("agentGeneration", run.get("agentGeneration").asLong())
-          .put("headSha", plan.get("localMergeHeadSha").asString()).put("treeSha", plan.get("treeSha").asString());
-      request.putObject("targets").set(repoId, choice);
-      assertThat(api.sendUnsigned(HttpMethod.POST, publish, request).status()).isEqualTo(401);
-      api.expect(422, HttpMethod.POST, publish, request.deepCopy().put("action", "discard"));
-      api.expect(409, HttpMethod.POST, publish, request.deepCopy().put("agentGeneration", 1));
-      api.expect(409, HttpMethod.POST, publish, request.deepCopy().put("headSha", plan.path("headSha").asString()));
+      // GateRook makes local merges itself (see aMergeIntoALocalBranch…); it checks the same confirmation.
+      String merge = route + "/merge";
+      var mergeRequest = JSON.createObjectNode().put("headSha", plan.get("localMergeHeadSha").asString())
+          .put("treeSha", plan.get("treeSha").asString());
+      mergeRequest.putObject("targets").set(repoId, choice);
+      assertThat(api.sendUnsigned(HttpMethod.POST, merge, mergeRequest).status()).isEqualTo(401);
+      api.expect(409, HttpMethod.POST, merge, mergeRequest.deepCopy().put("headSha", plan.path("headSha").asString()));
       choice.put("branch", "missing-target");
-      api.expect(409, HttpMethod.POST, publish, request);
+      api.expect(409, HttpMethod.POST, merge, mergeRequest);
       choice.put("branch", target);
       TestRepos.git(repo, "update-ref", localRef, baseSha, localTip);
-      api.expect(409, HttpMethod.POST, publish, request);
+      api.expect(409, HttpMethod.POST, merge, mergeRequest);
       TestRepos.git(repo, "update-ref", localRef, localTip, baseSha);
       Path late = Files.writeString(tree.resolve("late.txt"), "New since review");
-      api.expect(409, HttpMethod.POST, publish, request);
+      api.expect(409, HttpMethod.POST, merge, mergeRequest);
       Files.delete(late);
+      var request = JSON.createObjectNode().put("action", "pr").put("agentGeneration", run.get("agentGeneration").asLong())
+          .put("headSha", plan.get("headSha").asString()).put("treeSha", plan.get("treeSha").asString());
+      request.putObject("targets").set(repoId, choice);
+      assertThat(api.sendUnsigned(HttpMethod.POST, publish, request).status()).isEqualTo(401);
+      api.expect(422, HttpMethod.POST, publish, request.deepCopy().put("action", "merge"));
+      api.expect(422, HttpMethod.POST, publish, request.deepCopy().put("action", "discard"));
+      api.expect(409, HttpMethod.POST, publish, request.deepCopy().put("agentGeneration", 1));
+      api.expect(409, HttpMethod.POST, publish, request); // No origin to open a pull request from.
       assertThat(said(id)).containsExactly(initial);
       assertThat(lines(runDir(id).resolve("launches.jsonl"))).hasSize(1);
+      assertThat(TestRepos.git(repo, "rev-parse", localRef)).isEqualTo(localTip);
 
-      Path bare = null;
-      for (String action : List.of("merge", "pr")) {
-        if ("pr".equals(action)) {
-          bare = origin("https://github.com/acme/shop.git");
-          TestRepos.git(repo, "push", "origin", baseSha + ":" + localRef);
-          TestRepos.git(repo, "update-ref", "refs/remotes/origin/remote-only", baseSha);
-          JsonNode withOrigin = plan(id);
-          assertThat(withOrigin.at("/repositories/0/targetBranches").get(target).asString()).isEqualTo(baseSha);
-          assertThat(withOrigin.at("/repositories/0/targetBranchOrder").valueStream().map(JsonNode::asString))
-              .containsSubsequence("remote-only", target);
-          assertThat(withOrigin.at("/repositories/0/localTargetBranches").get(target).asString()).isEqualTo(localTip);
-          choice.put("sha", baseSha);
-          api.expect(409, HttpMethod.POST, publish, request); // Remote tip differs from the selected local tip.
-          choice.put("branch", "remote-only");
-          api.expect(409, HttpMethod.POST, publish, request);
-          choice.put("branch", target);
-          request.put("headSha", withOrigin.path("headSha").asString());
-        }
-        request.put("action", action);
-        JsonNode sent = api.expect(200, HttpMethod.POST, publish, request);
-        assertThat(sent.at("/run/id").asString()).isEqualTo(id);
-        awaitRun(id, RunsApiIT::idle, "the agent to finish its publication turn");
-        String message = said(id).getLast();
-        assertThat(message).contains(target, run.get("branch").asString(), "Worktree \".\"");
-        if ("pr".equals(action)) {
-          assertThat(message).contains("PR base repository \"github.com/acme/shop\"", "Push URL SHA-256", baseSha);
-        } else {
-          assertThat(message).contains("Local target ref \"" + localRef + "\" at \"" + localTip + "\"", "Do not push")
-              .doesNotContain("PR base repository", "Push URL SHA-256", "origin");
-        }
-        assertThat(message.toLowerCase(java.util.Locale.ROOT)).contains("merge".equals(action) ? "merge" : "pull request");
-        assertThat(lines(runDir(id).resolve("stdin.jsonl")).stream().filter(f -> "user".equals(f.path("type").asString()))
-            .map(f -> f.at("/message/content/0/text").asString())).last().asString().contains(message);
-      }
+      Path bare = origin("https://github.com/acme/shop.git");
+      TestRepos.git(repo, "push", "origin", baseSha + ":" + localRef);
+      TestRepos.git(repo, "update-ref", "refs/remotes/origin/remote-only", baseSha);
+      JsonNode withOrigin = plan(id);
+      assertThat(withOrigin.at("/repositories/0/targetBranches").get(target).asString()).isEqualTo(baseSha);
+      assertThat(withOrigin.at("/repositories/0/targetBranchOrder").valueStream().map(JsonNode::asString))
+          .containsSubsequence("remote-only", target);
+      assertThat(withOrigin.at("/repositories/0/localTargetBranches").get(target).asString()).isEqualTo(localTip);
+      api.expect(409, HttpMethod.POST, publish, request); // The remote tip differs from the selected local tip.
+      choice.put("sha", baseSha);
+      request.put("headSha", withOrigin.path("headSha").asString());
+      JsonNode sent = api.expect(200, HttpMethod.POST, publish, request);
+      assertThat(sent.at("/run/id").asString()).isEqualTo(id);
+      awaitRun(id, RunsApiIT::idle, "the agent to finish its publication turn");
+      String message = said(id).getLast();
+      assertThat(message).contains(target, run.get("branch").asString(), "Worktree \".\"",
+          "PR base repository \"github.com/acme/shop\"", "Push URL SHA-256", baseSha);
+      assertThat(message.toLowerCase(java.util.Locale.ROOT)).contains("pull request");
+      assertThat(lines(runDir(id).resolve("stdin.jsonl")).stream().filter(f -> "user".equals(f.path("type").asString()))
+          .map(f -> f.at("/message/content/0/text").asString())).last().asString().contains(message);
       api.expect(200, HttpMethod.PATCH, route, "{\"mode\":\"plan\"}");
       api.expect(409, HttpMethod.POST, publish, request);
-      assertThat(said(id)).hasSize(3);
+      assertThat(said(id)).hasSize(2);
       api.expect(200, HttpMethod.PATCH, route, "{\"mode\":\"edit\"}");
       api.expect(200, HttpMethod.POST, route + "/messages", "{\"text\":\"hold\"}");
       awaitRun(id, r -> "working".equals(r.path("state").asString()), "the next turn to start");
@@ -2467,6 +2462,95 @@ class RunsApiIT {
       if ("ready".equals(run(id).path("state").asString())) {
         api.expect(200, HttpMethod.POST, route + "/discard", Map.of("confirm", run.get("branch").asString()));
       }
+    }
+  }
+
+  @Test
+  void gateRookMergesIntoABranchCheckedOutElsewhereAfterAConflictingTargetIsBroughtInAndResolved() throws Exception {
+    JsonNode run = start("write review.txt reviewed", "edit", "").get("run");
+    String id = run.get("id").asString();
+    String route = "/api/development/runs/" + id;
+    String merge = route + "/merge";
+    Path tree = Path.of(run.get("worktree").asString());
+    String target = "release/merge";
+    Path checkout = Files.createTempDirectory(base, "target-").resolve("checkout");
+    try {
+      awaitRun(id, RunsApiIT::idle, "the turn to end");
+      String baseSha = TestRepos.head(tree);
+      // The target is checked out in another folder and added review.txt too.
+      TestRepos.git(repo, "worktree", "add", "-q", "-b", target, checkout.toString(), baseSha);
+      Files.writeString(checkout.resolve("review.txt"), "theirs\n");
+      TestRepos.git(checkout, "add", "review.txt");
+      TestRepos.git(checkout, "commit", "-qm", "Their review");
+      String theirs = TestRepos.head(checkout);
+      JsonNode plan = plan(id);
+      String repoId = plan.at("/repositories/0/id").asString();
+      assertThat(plan.at("/repositories/0/localTargetBranches").get(target).asString()).isEqualTo(theirs);
+      var request = JSON.createObjectNode().put("headSha", plan.get("localMergeHeadSha").asString())
+          .put("treeSha", plan.get("treeSha").asString());
+      request.putObject("targets").putObject(repoId).put("branch", target).put("sha", theirs);
+
+      // GateRook commits the task's work, but a conflicting merge leaves the target as it was.
+      JsonNode refused = api.expect(200, HttpMethod.POST, merge, request);
+      assertThat(refused.at("/merges/0/conflicts").valueStream().map(JsonNode::asString)).containsExactly("review.txt");
+      assertThat(refused.at("/merges/0/sha").isNull()).isTrue();
+      assertThat(TestRepos.git(repo, "rev-parse", "refs/heads/" + target)).isEqualTo(theirs);
+      String committed = TestRepos.head(tree);
+      assertThat(committed).isNotEqualTo(baseSha);
+      assertThat(TestRepos.git(tree, "status", "--porcelain")).isEmpty();
+
+      // The agent brings the target in; the conflict markers wait in the worktree.
+      String url = mcpUrl(id, "gaterook_tickets"), bearer = token(id, "gaterook_tickets");
+      JsonNode brought = ticketCall(url, bearer, "update_from_branch", Map.of("target", target))
+          .path("structuredContent");
+      assertThat(brought.path("conflicts").valueStream().map(JsonNode::asString)).containsExactly("review.txt");
+      assertThat(brought.path("next").asString()).contains("Resolve the conflict markers");
+      assertThat(Files.readString(tree.resolve("review.txt"))).contains("<<<<<<< ", "theirs",
+          ">>>>>>> refs/heads/" + target);
+      assertThat(ticketCall(url, bearer, "update_from_branch", Map.of("target", target)).path("isError").asBoolean())
+          .as("one merge at a time").isTrue();
+      JsonNode waiting = plan(id);
+      assertThat(waiting.at("/repositories/0/merging").asBoolean()).isTrue();
+      assertThat(waiting.path("localMergeProblems").toString()).contains("Resolve the merge conflicts", "review.txt");
+      api.expect(409, HttpMethod.POST, merge, request.deepCopy().put("headSha", waiting.get("localMergeHeadSha")
+          .asString()).put("treeSha", waiting.get("treeSha").asString()));
+      assertThat(TestRepos.git(repo, "rev-parse", "refs/heads/" + target)).isEqualTo(theirs);
+
+      // Cancelling returns the worktree to the task's commit.
+      api.expect(200, HttpMethod.POST, route + "/bring-in/cancel", Map.of("repository", repoId));
+      assertThat(Files.readString(tree.resolve("review.txt"))).doesNotContain("<<<<<<<", "theirs");
+      assertThat(plan(id).at("/repositories/0/merging").asBoolean()).isFalse();
+      assertThat(TestRepos.head(tree)).isEqualTo(committed);
+
+      // The person brings it in again and resolves it; Review shows only the task's change on top of the target.
+      JsonNode again = api.expect(200, HttpMethod.POST, route + "/bring-in", Map.of("repository", repoId,
+          "branch", target, "sha", theirs));
+      assertThat(again.path("conflicts").valueStream().map(JsonNode::asString)).containsExactly("review.txt");
+      Files.writeString(tree.resolve("review.txt"), "reviewed and theirs\n");
+      JsonNode resolved = plan(id);
+      assertThat(resolved.path("localMergeProblems")).isEmpty();
+      assertThat(resolved.get("files").valueStream().map(f -> f.get("path").asString())).containsExactly("review.txt");
+
+      // The agent's merge waits for the person in Edit mode, then lands in the other folder's checkout too.
+      CompletableFuture<JsonNode> merging = CompletableFuture.supplyAsync(() -> ticketCall(url, bearer,
+          "merge_branch", Map.of("target", target)));
+      JsonNode ask = awaitItem(id, "permission", i -> "waiting".equals(i.at("/payload/state").asString()));
+      assertThat(ask.at("/payload/title").asString()).isEqualTo("Merge " + run.get("branch").asString() + " into "
+          + target);
+      api.expect(200, HttpMethod.POST, route + "/permissions/" + ask.get("itemId").asString(), "{\"optionId\":\"allow\"}");
+      JsonNode done = merging.get(30, TimeUnit.SECONDS);
+      assertThat(done.path("isError").asBoolean()).isFalse();
+      assertThat(done.at("/structuredContent/message").asString()).startsWith("Merged ").contains("updated its checkout");
+      String head = TestRepos.head(tree);
+      assertThat(TestRepos.git(tree, "rev-list", "--parents", "-n", "1", "HEAD"))
+          .isEqualTo(head + " " + committed + " " + theirs);
+      String tip = TestRepos.git(repo, "rev-parse", "refs/heads/" + target);
+      assertThat(TestRepos.git(repo, "rev-list", "--parents", "-n", "1", tip)).isEqualTo(tip + " " + theirs + " " + head);
+      assertThat(Files.readString(checkout.resolve("review.txt"))).isEqualTo("reviewed and theirs\n");
+      assertThat(TestRepos.git(checkout, "status", "--porcelain")).isEmpty();
+    } finally {
+      TestRepos.GIT.run(repo, "worktree", "remove", "--force", checkout.toString());
+      TestRepos.GIT.run(repo, "branch", "-D", target);
     }
   }
 
@@ -2560,30 +2644,19 @@ class RunsApiIT {
       assertThat(plan.get("repositories")).hasSize(2);
       assertThat(plan.get("files").valueStream().map(f -> f.get("path").asString()))
           .containsExactly("1-shop/fix.txt", "2-handoff-web/fix.txt");
-      String agentPublication = "/api/development/runs/" + id + "/agent-publication";
-      var merge = JSON.createObjectNode().put("action", "merge").put("agentGeneration", run.path("agentGeneration").asLong())
-          .put("headSha", previousDestination.path("localMergeHeadSha").asString())
-          .put("treeSha", previousDestination.path("treeSha").asString());
-      var localTargets = merge.putObject("targets");
-      for (JsonNode project : previousDestination.path("repositories")) {
-        localTargets.putObject(project.path("id").asString()).put("branch", "main")
-            .put("sha", project.at("/localTargetBranches/main").asString());
-      }
       // Only the push URL and origin-tracking refs changed. The local merge confirmation is still current.
-      api.expect(200, HttpMethod.POST, agentPublication, merge);
-      awaitRun(id, RunsApiIT::idle, "the agent to receive both local branches");
-      assertThat(said(id)).hasSize(2).last().asString().contains("Worktree \"1-shop\"", "Worktree \"2-handoff-web\"",
-          "Local target ref \"refs/heads/main\"", "Do not push").doesNotContain("origin", "pushurl", "test-secret");
+      assertThat(plan.path("localMergeHeadSha").asString()).isEqualTo(previousDestination.path("localMergeHeadSha").asString());
+      String agentPublication = "/api/development/runs/" + id + "/agent-publication";
       var publish = JSON.createObjectNode().put("action", "pr").put("agentGeneration", run.get("agentGeneration").asLong())
           .put("headSha", plan.get("headSha").asString()).put("treeSha", plan.get("treeSha").asString());
       var targets = publish.putObject("targets");
       targets.putObject(repos.get(0).get("id").asString()).put("branch", "release/server").put("sha", TestRepos.head(repo));
       api.expect(409, HttpMethod.POST, agentPublication, publish);
-      assertThat(said(id)).hasSize(2);
+      assertThat(said(id)).hasSize(1);
       targets.putObject(repos.get(1).get("id").asString()).put("branch", "release/web").put("sha", TestRepos.head(web));
       api.expect(200, HttpMethod.POST, agentPublication, publish);
       awaitRun(id, RunsApiIT::idle, "the agent to receive both publication destinations");
-      assertThat(said(id)).hasSize(3).last().asString().contains("release/server", "release/web");
+      assertThat(said(id)).hasSize(2).last().asString().contains("release/server", "release/web");
       String route = "/api/development/runs/" + id + "/handoff";
       String options = ",\"comment\":\"Both fixes.\",\"moveId\":\"31\",\"worklog\":true";
       String request = handOff(plan, "PAY-311: Fix refunds", options);
@@ -2624,8 +2697,37 @@ class RunsApiIT {
           .contains("https://github.com/acme/shop/pull/42", "https://github.com/acme/web/pull/42");
       assertThat(jira.to("POST", "/rest/api/2/issue/PAY-311/transitions")).hasSize(transitions + 1);
       assertThat(jira.to("POST", "/rest/api/2/issue/PAY-311/worklog")).hasSize(logs + 1);
+
+      // GateRook brings a newer web branch into the second repository, which moves only that one's base, then merges
+      // both repositories into their own local branches.
+      TestRepos.git(repo, "branch", "merge/both", "HEAD");
+      TestRepos.git(web, "branch", "merge/both", "HEAD");
+      String newer = TestRepos.git(web, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "Newer web");
+      TestRepos.git(web, "update-ref", "refs/heads/merge/both", newer);
+      String webBase = run(id).at("/repositories/1/baseSha").asString();
+      String serverBase = run(id).at("/repositories/0/baseSha").asString();
+      JsonNode brought = api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/bring-in",
+          Map.of("repository", repos.get(1).get("id").asString(), "branch", "merge/both", "sha", newer));
+      assertThat(brought.path("conflicts")).isEmpty();
+      assertThat(brought.path("sha").asString()).isEqualTo(TestRepos.head(webTree));
+      assertThat(brought.at("/run/repositories/1/baseSha").asString()).isEqualTo(newer).isNotEqualTo(webBase);
+      assertThat(brought.at("/run/repositories/0/baseSha").asString()).isEqualTo(serverBase);
+      JsonNode last = plan(id);
+      var both = JSON.createObjectNode().put("headSha", last.get("localMergeHeadSha").asString())
+          .put("treeSha", last.get("treeSha").asString());
+      var mains = both.putObject("targets");
+      for (JsonNode project : last.path("repositories")) {
+        mains.putObject(project.path("id").asString()).put("branch", "merge/both")
+            .put("sha", project.at("/localTargetBranches/merge~1both").asString());
+      }
+      JsonNode merged = api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/merge", both);
+      assertThat(merged.get("merges").valueStream().map(m -> m.path("conflicts").isEmpty())).containsExactly(true, true);
+      assertThat(TestRepos.git(repo, "show", "merge/both:fix.txt")).isEqualTo("backend fix");
+      assertThat(TestRepos.git(web, "show", "merge/both:fix.txt")).isEqualTo("frontend fix");
     } finally {
       noOrigin();
+      TestRepos.GIT.run(repo, "branch", "-D", "merge/both");
+      TestRepos.GIT.run(web, "branch", "-D", "merge/both");
       api.expect(200, HttpMethod.PUT, scopes, "{\"scope\":\"PAY\",\"folders\":[" + keep
           + "],\"version\":" + saved.get("version") + "}");
     }
@@ -2842,7 +2944,7 @@ class RunsApiIT {
   }
 
   @Test
-  void aHandOffThatLeftThePullRequestOutLetsTheAgentMergeAndGateRookOpenItLater() throws Exception {
+  void aHandOffThatLeftThePullRequestOutLetsGateRookMergeAndOpenItLater() throws Exception {
     int comments = jira.to("POST", "/rest/api/2/issue/PAY-311/comment").size();
     JsonNode r = start("write fix.txt round half up\nsay Refunds now round half up.", "edit", "").get("run");
     String id = r.get("id").asString();
@@ -2863,7 +2965,7 @@ class RunsApiIT {
       assertThat(TestRepos.git(bare, "rev-parse", "refs/heads/" + branch)).isEqualTo(commit);
       assertThat(jira.to("POST", "/rest/api/2/issue/PAY-311/comment")).hasSize(comments + 1);
 
-      // What is left: the pull request from the pushed branch, or the agent's merge into a local branch.
+      // What is left: the pull request from the pushed branch, or GateRook's merge into a local branch.
       JsonNode plan = plan(id);
       assertThat(plan.get("problems")).isEmpty();
       assertThat(plan.get("pullRequestVia").asString()).isEqualTo("cli");
@@ -2874,14 +2976,17 @@ class RunsApiIT {
       assertThat(repository.get("defaultTarget").asString()).isEqualTo("master");
       assertThat(repository.get("targetBranches").has("master")).isTrue();
       String local = repository.get("localTargetBranchOrder").get(0).asString();
-      var request = JSON.createObjectNode().put("action", "merge").put("agentGeneration",
-          run(id).get("agentGeneration").asLong()).put("headSha", plan.get("localMergeHeadSha").asString())
+      var request = JSON.createObjectNode().put("headSha", plan.get("localMergeHeadSha").asString())
           .put("treeSha", plan.get("treeSha").asString());
       request.putObject("targets").putObject(repoId).put("branch", local)
           .put("sha", repository.get("localTargetBranches").get(local).asString());
-      api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/agent-publication", request);
-      awaitRun(id, RunsApiIT::idle, "the agent to finish its publication turn");
-      assertThat(said(id).getLast()).contains("Local target ref \"refs/heads/" + local + "\"", "Do not push");
+      int said = said(id).size();
+      JsonNode merged = api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/merge", request);
+      assertThat(merged.at("/merges/0/conflicts")).isEmpty();
+      assertThat(TestRepos.GIT.run(repo, "merge-base", "--is-ancestor", commit, "refs/heads/" + local).ok()).isTrue();
+      assertThat(merged.at("/merges/0/sha").asString()).isEqualTo(TestRepos.git(repo, "rev-parse", "refs/heads/" + local));
+      assertThat(said(id)).hasSize(said);
+      assertThat(TestRepos.git(bare, "rev-parse", "refs/heads/" + branch)).isEqualTo(commit);
 
       // GateRook opens the pull request; the issue was updated by the hand-off and gets nothing more.
       JsonNode opened = api.expect(200, HttpMethod.POST, handoff, handOff(plan(id), "PAY-311: Round refunds half up",
