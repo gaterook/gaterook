@@ -40,9 +40,10 @@ describe('DevelopmentApi', () => {
     http.get.mockResolvedValue({ text: 'Recovered conversation context', digest: 'approved' });
     const context = await api.switchContext(run.id);
     expect(http.get).toHaveBeenCalledExactlyOnceWith('/api/development/runs/run%2F1/switch-context');
-    await api.switchAgent(run, 'codex', 'b2', context.digest!);
+    await api.switchAgent(run, 'codex', 'b2', context.digest!, true);
     expect(http.post).toHaveBeenCalledExactlyOnceWith('/api/development/runs/run%2F1/switch-agent', {
       fromAgent: 'claude-code', fromAccountId: 'a1', version: 4, agent: 'codex', accountId: 'b2', contextDigest: 'approved',
+      interruptActiveTurn: true,
     });
   });
 

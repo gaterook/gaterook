@@ -42,30 +42,31 @@
     </button>
   </div>
 </div>
-@if (canConfigure()) {
 <div class="gw-composer__options" role="group" [attr.aria-label]="'How ' + agent() + ' goes on'">
-  <gw-model-picker controlId="tk-reply-model" [compact]="true" [agent]="run().agent" [accountId]="run().accountId"
-    [options]="catalog.options()" [recentIds]="recentModelIds()" [value]="model()" [loading]="catalog.loading()"
-    [note]="catalog.message() || 'For the next message'" (picked)="change('model', $event)" />
-  <div class="gw-menu-host">
-    <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" aria-haspopup="listbox" [gwMenuTrigger]="effortMenu"><svg lucideIcon="gauge" class="gw-icon gw-icon--sm"></svg><span class="gw-sr-only">Effort: </span><span data-gw-menu-value>{{ effortLabel(effort()) }}</span><svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg></button>
-    <div class="gw-menu gw-menu--wide" gwMenu #effortMenu="gwMenu" id="tk-reply-effort" role="listbox" aria-label="Effort" hidden (picked)="change('effort', $event.value)">
-      <p class="gw-menu__note">More effort thinks longer and spends the account's limits faster</p>
-      <button class="gw-menu__item" type="button" role="option" tabindex="-1" [attr.aria-selected]="effort() === ''" data-value=""><svg lucideIcon="check" class="gw-icon gw-menu__check"></svg><span class="gw-menu__label">Default</span></button>
-      @for (e of efforts; track e.id) {
-        <button class="gw-menu__item" type="button" role="option" tabindex="-1" [attr.aria-selected]="e.id === effort()" [attr.data-value]="e.id"><svg lucideIcon="check" class="gw-icon gw-menu__check"></svg><span class="gw-menu__label">{{ e.label }}</span></button>
-      }
+  <ng-content select="gw-agent-account-picker" />
+  @if (canConfigure()) {
+    <gw-model-picker controlId="tk-reply-model" [compact]="true" [agent]="run().agent" [accountId]="run().accountId"
+      [options]="catalog.options()" [recentIds]="recentModelIds()" [value]="model()" [loading]="catalog.loading()"
+      [note]="catalog.message() || 'For the next message'" (picked)="change('model', $event)" />
+    <div class="gw-menu-host">
+      <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" aria-haspopup="listbox" [gwMenuTrigger]="effortMenu"><svg lucideIcon="gauge" class="gw-icon gw-icon--sm"></svg><span class="gw-sr-only">Effort: </span><span data-gw-menu-value>{{ effortLabel(effort()) }}</span><svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg></button>
+      <div class="gw-menu gw-menu--wide" gwMenu #effortMenu="gwMenu" id="tk-reply-effort" role="listbox" aria-label="Effort" hidden (picked)="change('effort', $event.value)">
+        <p class="gw-menu__note">More effort thinks longer and spends the account's limits faster</p>
+        <button class="gw-menu__item" type="button" role="option" tabindex="-1" [attr.aria-selected]="effort() === ''" data-value=""><svg lucideIcon="check" class="gw-icon gw-menu__check"></svg><span class="gw-menu__label">Default</span></button>
+        @for (e of efforts; track e.id) {
+          <button class="gw-menu__item" type="button" role="option" tabindex="-1" [attr.aria-selected]="e.id === effort()" [attr.data-value]="e.id"><svg lucideIcon="check" class="gw-icon gw-menu__check"></svg><span class="gw-menu__label">{{ e.label }}</span></button>
+        }
+      </div>
     </div>
-  </div>
-  <div class="gw-menu-host">
-    <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" aria-haspopup="listbox" [gwMenuTrigger]="modeMenu"><svg lucideIcon="shield-check" class="gw-icon gw-icon--sm"></svg><span class="gw-sr-only">Mode: </span><span data-gw-menu-value>{{ modeLabel(mode()) }}</span><svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg></button>
-    <div class="gw-menu gw-menu--wide" gwMenu #modeMenu="gwMenu" id="tk-reply-mode" role="listbox" aria-label="Mode" hidden (picked)="change('mode', $event.value)">
-      <p class="gw-menu__note">Bypass permissions never asks, outside the worktree too; your services keep their approvals</p>
-      @for (m of modes; track m.id) {
-        <button class="gw-menu__item" type="button" role="option" tabindex="-1" [attr.aria-selected]="m.id === mode()" [attr.data-value]="m.id"><svg lucideIcon="check" class="gw-icon gw-menu__check"></svg><span class="gw-menu__label">{{ m.label }}</span></button>
-      }
+    <div class="gw-menu-host">
+      <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" aria-haspopup="listbox" [gwMenuTrigger]="modeMenu"><svg lucideIcon="shield-check" class="gw-icon gw-icon--sm"></svg><span class="gw-sr-only">Mode: </span><span data-gw-menu-value>{{ modeLabel(mode()) }}</span><svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg></button>
+      <div class="gw-menu gw-menu--wide" gwMenu #modeMenu="gwMenu" id="tk-reply-mode" role="listbox" aria-label="Mode" hidden (picked)="change('mode', $event.value)">
+        <p class="gw-menu__note">Bypass permissions never asks, outside the worktree too; your services keep their approvals</p>
+        @for (m of modes; track m.id) {
+          <button class="gw-menu__item" type="button" role="option" tabindex="-1" [attr.aria-selected]="m.id === mode()" [attr.data-value]="m.id"><svg lucideIcon="check" class="gw-icon gw-menu__check"></svg><span class="gw-menu__label">{{ m.label }}</span></button>
+        }
+      </div>
     </div>
-  </div>
+  }
 </div>
-}
 <p class="gw-sr-only" id="tk-reply-keys">Enter sends, Shift+Enter starts a new line. @if (!question()) { @if (desktop.agentFilePasteAvailable) {Paste files here to attach them. }{{ agent() }} has read-only access to an attached folder for the rest of this run. }</p>

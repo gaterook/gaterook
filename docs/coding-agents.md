@@ -313,7 +313,7 @@ A message may carry up to 10 attachments. Paste a screenshot directly into the m
 
 **Interrupt** stops the agent's current turn. **Stop run** ends the program, revokes the run's tokens and keeps the worktree, the branch and the conversation. When GateRook closes between turns or the agent exits normally while idle, the run becomes `ready` for review or a follow-up. If GateRook closes during startup or work, the run becomes `interrupted`. Startup recovery makes the same distinction from the saved state.
 
-**Switch agent** in the task's **Run** card lets you continue with another installed agent or another account. If a turn is in progress, interrupt it or wait for it to finish. When the provider reports that it has reached a token or usage limit, the task also offers this choice. You select the destination and confirm each switch.
+The agent picker below the task's message box shows the current agent and account. Choose another agent or account to review the switch. The same dialog opens from **More actions → Switch agent** or from a usage-limit notice. Confirming during an active turn ends that turn, closes its pending requests and marks queued messages as unsent in the conversation. Cancelling keeps the current agent at work.
 
 Messages, agent switches, review and hand-off use the registered task worktree on any local branch or detached commit. Switching agents preserves the current checkout and any unresolved conflicts. The hand-off form shows the destination of each push. Select a branch badge in the Run sidebar to copy its name.
 
@@ -469,7 +469,7 @@ Development has no settings route of its own. At most 3 runs of one account are 
 | `POST /api/development/runs/{id}/interrupt`, `POST /api/development/runs/{id}/stop` | Stops the current turn; stops the run and keeps its worktree |
 | `POST /api/development/runs/{id}/resume` | Reopens a ready, stopped, failed, interrupted or handed-off run without sending a message |
 | `GET /api/development/runs/{id}/switch-context` | Returns the local summary preview and its digest. An empty text means there is no summary to share. |
-| `POST /api/development/runs/{id}/switch-agent` `{agent, accountId, fromAgent, fromAccountId, version, contextDigest}` | Starts the selected agent and account in the existing worktrees. Send the source agent, account and version from the reviewed run. Include the preview digest to share that exact summary on the first message. A stale choice or summary returns 409. |
+| `POST /api/development/runs/{id}/switch-agent` `{agent, accountId, fromAgent, fromAccountId, version, contextDigest, interruptActiveTurn}` | Starts the selected agent and account in the existing worktrees. Send the source agent, account and version from the reviewed run. Include the preview digest to share that exact summary on the first message. Set the optional `interruptActiveTurn` flag to true when the user confirms ending the active turn. A stale choice or summary returns 409. |
 | `POST /api/development/runs/{id}/catch-up` | `202`: in the background, brings into such a run the turns another Codex app took in its conversation (section 6.7); nothing for a running run or another agent |
 | `POST /api/development/runs/{id}/discard` `{confirm}` | Deletes the worktree and the branch; `confirm` is the run's branch name |
 | `GET /api/development/runs/{id}/diff` | What the run changed since its base, masked, each file with `protectedPlace`; 409 when the worktree no longer checks out or lists more changed files than GateRook reads |

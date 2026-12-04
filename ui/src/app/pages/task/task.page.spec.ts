@@ -363,15 +363,88 @@ describe('Task: the agent at work', () => {
   it('shows a reported usage limit during an active turn without stopping or switching automatically', async () => {
     api['runs'].mockResolvedValue([run()]);
     api['runItems'].mockResolvedValue({ items: [item(1, 'usage', { limitReached: true, limitScope: 'turn' })], seq: 1, more: false });
-    const { el, text } = await open();
+    const { el, text, button, click } = await open();
     expect(text('#tk-usage-limit .gw-alert__title')).toContain('token limit for this turn');
-    expect(text('#tk-usage-limit .gw-alert__body')).toContain('Interrupt the active turn');
     const switchAgent = el.querySelector<HTMLElement>('#tk-more [aria-controls="tk-switch"]')!;
-    expect(switchAgent.getAttribute('aria-disabled')).toBe('true');
-    expect(text('.gw-menu__hint', switchAgent)).toBe('Interrupt the turn or wait for it to finish');
+    expect(switchAgent.getAttribute('aria-disabled')).not.toBe('true');
+    await click(button('Choose another agent', el.querySelector('#tk-usage-limit')!));
+    expect(el.querySelector<HTMLDialogElement>('#tk-switch')!.open).toBe(true);
     expect(api['switchAgent']).not.toHaveBeenCalled();
     expect(api['interruptRun']).not.toHaveBeenCalled();
     expect(api['stopRun']).not.toHaveBeenCalled();
+  });
+
+  it('confirms the agent and account picked under a working conversation before switching', async () => {
+    const source = run();
+    const target = run({ agent: 'codex', accountId: 'ac_cx_1', state: 'idle', version: 4,
+      agentGeneration: 1, needsContext: true });
+    api['runs'].mockResolvedValue([source]);
+    api['agents'].mockResolvedValue(AGENTS.map(a => a.id === 'codex'
+      ? { ...a, accounts: a.accounts.map(acc => ({ ...acc, signIn: 'signedIn' })) } : a));
+    api['runItems'].mockResolvedValue({ items: [], seq: 0, more: false });
+    api['switchContext'].mockResolvedValue({ text: 'Reviewed progress', digest: 'reviewed-digest' });
+    api['switchAgent'].mockImplementation(async () => {
+      api['runs'].mockResolvedValue([target]);
+      return target;
+    });
+
+    const { el, click, button, settle } = await open();
+    const composer = el.querySelector('form[gwRunComposer]')!;
+    const picker = composer.querySelector<HTMLButtonElement>('[aria-controls="tk-reply-agent"]')!;
+    const menu = composer.querySelector<HTMLElement>('#tk-reply-agent[role="listbox"]')!;
+    const option = (label: string) => [...menu.querySelectorAll<HTMLElement>('[role="option"]')]
+      .find(row => row.textContent?.includes(label))!;
+    const draft = composer.querySelector('textarea')!;
+    draft.value = 'Keep this for the current agent.';
+    draft.dispatchEvent(new Event('input'));
+    await settle();
+
+    await click(picker);
+    expect(picker.textContent).toContain('Claude Code · Personal');
+    expect(option('Claude Code · Personal').getAttribute('aria-selected')).toBe('true');
+    await click(option('Codex · Work'));
+    const dialog = el.querySelector<HTMLDialogElement>('#tk-switch')!;
+    expect(dialog.open).toBe(true);
+    expect(dialog.querySelector('select')!.value).toBe(target.accountId);
+    expect(dialog.textContent).toMatch(/ends [^.]*current turn/);
+    expect(api['switchAgent']).not.toHaveBeenCalled();
+    await click(button('Cancel', dialog));
+    expect(dialog.open).toBe(false);
+    expect(document.activeElement).toBe(picker);
+    expect(draft.value).toBe('Keep this for the current agent.');
+    expect(picker.textContent).toContain('Claude Code · Personal');
+    expect(api['switchAgent']).not.toHaveBeenCalled();
+
+    await click(picker);
+    expect(option('Claude Code · Personal').getAttribute('aria-selected')).toBe('true');
+    expect(option('Codex · Work').getAttribute('aria-selected')).toBe('false');
+    await click(option('Codex · Work'));
+    await click(button('Switch agent', dialog));
+    expect(api['switchAgent']).toHaveBeenCalledExactlyOnceWith(source, 'codex', target.accountId, 'reviewed-digest', true);
+    expect(api['interruptRun']).not.toHaveBeenCalled();
+    expect(api['stopRun']).not.toHaveBeenCalled();
+    expect(dialog.open).toBe(false);
+    expect(picker.textContent).toContain('Codex · Work');
+    expect(button('Continue in Codex?', composer)).not.toBeNull();
+    expect(draft.value).toBe('');
+    expect(api['sendMessage']).not.toHaveBeenCalled();
+  });
+
+  it('keeps the current agent when choosing its account or an unavailable destination', async () => {
+    api['runs'].mockResolvedValue([run()]);
+    const { el, click } = await open();
+    const picker = el.querySelector<HTMLElement>('#tk-reply [aria-controls="tk-reply-agent"]')!;
+    const menu = el.querySelector<HTMLElement>('#tk-reply-agent')!;
+    await click(picker);
+    const unavailable = [...menu.querySelectorAll<HTMLElement>('[role="option"]')]
+      .find(row => row.textContent?.includes('Codex · Work'))!;
+    expect(unavailable.getAttribute('aria-disabled')).toBe('true');
+    expect(unavailable.textContent).toContain('Sign-in needed');
+    await click(unavailable);
+    await click(menu.querySelector('[aria-selected="true"]'));
+    expect(el.querySelector<HTMLDialogElement>('#tk-switch')!.open).toBe(false);
+    expect(api['switchContext']).not.toHaveBeenCalled();
+    expect(api['switchAgent']).not.toHaveBeenCalled();
   });
 
   it('copies the chosen branch from the Run card and marks its badge only after the write succeeds', async () => {
@@ -1595,7 +1668,7 @@ describe('Task: a run that ended', () => {
       return target;
     });
     await click(button('Switch agent', dialog));
-    expect(api['switchAgent']).toHaveBeenCalledExactlyOnceWith(source, 'codex', 'ac_cx_1', 'previewed-summary');
+    expect(api['switchAgent']).toHaveBeenCalledExactlyOnceWith(source, 'codex', 'ac_cx_1', 'previewed-summary', false);
     expect(dialog.open).toBe(false);
     expect(el.querySelector('#tk-usage-limit')).toBeNull();
     expect(el.querySelector('form[aria-label="Message Codex"]')).not.toBeNull();
@@ -1635,12 +1708,17 @@ describe('Task: a run that ended', () => {
     await settle();
     await click(button('Switch agent', dialog));
     expect(button('Continue in Claude Code?')).toBeNull();
+    const picker = el.querySelector<HTMLElement>('#tk-reply [aria-controls="tk-reply-agent"]')!;
+    expect(picker.getAttribute('aria-disabled')).toBe('true');
+    await click(picker);
+    expect(picker.getAttribute('aria-expanded')).toBe('false');
     const input = el.querySelector<HTMLTextAreaElement>('#tk-reply-text')!;
     input.focus();
     api['runs'].mockResolvedValue([{ ...target, state: 'idle', version: 5 }]);
     await TestBed.inject(DevelopmentStore).refreshRuns();
     await settle();
     expect(button('Continue in Claude Code?')).not.toBeNull();
+    expect(picker.getAttribute('aria-disabled')).not.toBe('true');
     expect(document.activeElement).toBe(input);
   });
 
@@ -1666,11 +1744,11 @@ describe('Task: a run that ended', () => {
     await settle();
     expect(dialog.querySelector('.switch-summary')?.textContent).toBe('First review');
     await click(button('Switch agent', dialog));
-    expect(api['switchAgent']).toHaveBeenCalledExactlyOnceWith(source, 'claude-code', 'ac_cc_1', 'first');
+    expect(api['switchAgent']).toHaveBeenCalledExactlyOnceWith(source, 'claude-code', 'ac_cc_1', 'first', false);
     expect(dialog.open).toBe(true);
     expect(dialog.querySelector('.switch-summary')?.textContent).toBe('New information');
     await click(button('Switch agent', dialog));
-    expect(api['switchAgent']).toHaveBeenLastCalledWith(source, 'claude-code', 'ac_cc_1', 'updated');
+    expect(api['switchAgent']).toHaveBeenLastCalledWith(source, 'claude-code', 'ac_cc_1', 'updated', false);
   });
 
   it('allows an explicit switch without context when a preview is unavailable', async () => {
@@ -1692,7 +1770,7 @@ describe('Task: a run that ended', () => {
     expect(api['switchAgent']).not.toHaveBeenCalled();
     await click(dialog.querySelector('#tk-switch-include'));
     await click(button('Switch agent', dialog));
-    expect(api['switchAgent']).toHaveBeenCalledExactlyOnceWith(source, 'claude-code', 'ac_cc_1', undefined);
+    expect(api['switchAgent']).toHaveBeenCalledExactlyOnceWith(source, 'claude-code', 'ac_cc_1', undefined, false);
   });
 
   it('opens the composer for a switched agent while the timeline still shows the previous agent’s question', async () => {
