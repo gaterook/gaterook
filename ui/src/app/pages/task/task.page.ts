@@ -50,6 +50,7 @@ import { runCard } from '../tasks/agents-at-work';
 import { GwIssueStatus } from '../tasks/issue-status';
 import { issueKind, priorityMark, statusTone } from '../tasks/issues.data';
 import { openTrackerPage, problem } from '../tasks/trackers.data';
+import { GwAgentAccountPicker } from './agent-account-picker';
 import { GwBranchBadge } from './branch-badge';
 import { GwRunComposer, Refusal } from './run-composer';
 import { fullQueue } from './full-queue';
@@ -135,6 +136,7 @@ interface ReplyTarget {
     GwTabs,
     GwClientMark,
     GwBranchBadge,
+    GwAgentAccountPicker,
     GwRunTimeline,
     GwRunComposer,
     GwRunStart,
@@ -538,7 +540,7 @@ export class TaskPage {
   );
   protected readonly canSwitch = computed(() => {
     const r = this.run();
-    return !!r?.worktree && (r.state === 'idle' || resumable(r));
+    return !!r?.worktree && (r.state === 'working' || r.state === 'idle' || resumable(r));
   });
   protected readonly limit = computed(() => usageLimit(this.items(), this.time.minute()));
   protected readonly switchChoices = computed(() => {
@@ -546,6 +548,11 @@ export class TaskPage {
     return this.choices().filter(c => c.agent !== r?.agent || c.accountId !== r?.accountId);
   });
   protected readonly hasAlternative = computed(() => this.switchChoices().some(c => !c.unavailable));
+  protected readonly agentPickerNote = computed(() => {
+    if (this.store.agentsError()) return 'GateRook couldn’t check the available accounts.';
+    if (!this.store.agents()) return 'Checking available accounts…';
+    return this.hasAlternative() ? '' : 'No other account is available.';
+  });
   protected readonly switchTarget = computed(() =>
     this.switchChoices().find(c => c.accountId === this.switchAccount() && !c.unavailable),
   );
@@ -684,7 +691,7 @@ export class TaskPage {
         const dialog = this.switchDialog().element;
         if (current?.id === target.id && current.agentGeneration === target.agentGeneration && this.awaitingMessage()
             && !dialog.open && (!active || active === this.doc.body || dialog.contains(active)
-              || active.matches('[aria-controls="tk-switch"]'))) {
+              || active.matches('[aria-controls="tk-switch"], [aria-controls="tk-reply-agent"]'))) {
           this.composer()?.focusAfterSwitch();
         }
       }, { injector: this.injector });
@@ -1178,10 +1185,10 @@ export class TaskPage {
       });
   }
 
-  protected askSwitch(opener: HTMLElement): void {
+  protected askSwitch(opener: HTMLElement, accountId = ''): void {
     if (!this.canSwitch() || this.busy()) return;
     this.switchReview.set(this.run());
-    this.switchAccount.set('');
+    this.switchAccount.set(accountId);
     this.includeSummary.set(true);
     void this.readSwitchContext();
     this.switchDialog().openAfterRender(opener);
@@ -1217,7 +1224,9 @@ export class TaskPage {
     const digest = this.includeSummary() && preview?.text ? preview.digest : null;
     this.busy.set('switch');
     try {
-      const updated = await this.api.switchAgent(r, target.agent, target.accountId, digest ?? undefined);
+      const updated = await this.api.switchAgent(
+        r, target.agent, target.accountId, digest ?? undefined, r.state === 'working',
+      );
       this.store.applySwitchedRun(updated);
       this.switchDialog().close('switched');
       if (updated.state === 'failed') {

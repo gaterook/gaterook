@@ -22,13 +22,13 @@ import {
 } from '../../core/api/development.api';
 import { TimeService } from '../../core/time/time.service';
 import { GwDialog, GwDialogClose } from '../../kit/dialog';
-import { GwAgentLogo } from '../../kit/elements/shared/agent-logo';
 import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../../kit/menu';
 import { ToastService } from '../../kit/toast.service';
 import { matchingSkills, SKILLS_PER_PAGE } from '../agents/skill-search';
 import { problem } from '../tasks/trackers.data';
 import { accountModels } from './account-models';
+import { GwAgentAccountPicker } from './agent-account-picker';
 import { GwModelPicker } from './model-picker';
 import { GwRunBaseBranch } from './run-base-branch';
 import { EFFORTS, MODES, StartChoice, effortLabel, modeLabel, trackerName } from './task.data';
@@ -57,7 +57,7 @@ export function pictureSrc(image: Pick<RunPreviewImage, 'mimeType' | 'data'>): s
  */
 @Component({
   selector: 'form[gwRunStart]',
-  imports: [RouterLink, GwDialog, GwDialogClose, GwIcon, GwAgentLogo, GwMenu, GwMenuTrigger, GwModelPicker, GwRunBaseBranch],
+  imports: [RouterLink, GwDialog, GwDialogClose, GwIcon, GwMenu, GwMenuTrigger, GwAgentAccountPicker, GwModelPicker, GwRunBaseBranch],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     class: 'gw-composer gw-composer--sticky',
@@ -107,7 +107,6 @@ export class GwRunStart {
   protected readonly folderIds = computed(() => this.requestedFolders() ?? this.preview().folderIds);
   protected readonly missingFolder = computed(() => this.preview().folders.length > 0 && !this.folderIds().length);
   private readonly searchingBases = signal<ReadonlySet<string>>(new Set());
-  protected readonly chosen = computed(() => `${this.preview().agent}:${this.preview().accountId}`);
   protected readonly catalog = accountModels(() => this.preview().accountId);
   protected readonly modelChoice = this.reviewChoice<string | null>(() => null);
   protected readonly waitingForModel = computed(() =>
@@ -256,11 +255,6 @@ export class GwRunStart {
 
   protected setBaseSearching(id: string, searching: boolean): void {
     this.searchingBases.update(current => toggled(current, id, searching));
-  }
-
-  protected pickChoice(value: string): void {
-    const c = this.choices().find(choice => `${choice.agent}:${choice.accountId}` === value);
-    if (c && !c.unavailable && value !== this.chosen()) this.choose.emit(c);
   }
 
   /** Enter starts the agent, Shift+Enter starts a new line. */
