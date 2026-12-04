@@ -88,6 +88,7 @@ describe('taskLists', () => {
 describe('Overview', () => {
   let api: Record<'scopes' | 'cachedIssues' | 'issues' | 'createMeta' | 'createIssue', ReturnType<typeof vi.fn>>;
 
+  beforeAll(() => import('../tasks/issue-description'), 60_000);
   beforeEach(() => localStorage.clear());
   afterEach(() => {
     document.body.replaceChildren();
