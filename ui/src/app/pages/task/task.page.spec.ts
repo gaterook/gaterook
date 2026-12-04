@@ -2208,6 +2208,10 @@ describe('Task: several runs', () => {
 describe('Task: not started', () => {
   beforeEach(() => api['runs'].mockResolvedValue([]));
 
+  const repositoryTrigger = (page: Element) => page.querySelector<HTMLButtonElement>('#tk-repositories-button')!;
+  const repoCheckbox = (panel: Element, id: string) =>
+    panel.querySelector<HTMLInputElement>(`input[name="tk-run-repos"][value="${id}"]`)!;
+
   it('shows the latest discarded conversation read-only beside the new run setup', async () => {
     api['runs'].mockResolvedValue([
       run({ id: 'old', state: 'discarded', createdAt: '2026-10-01T00:00:00Z' }),
@@ -2351,22 +2355,30 @@ describe('Task: not started', () => {
 
   it('blocks an empty selection and lets the user restore the last repository from the composer', async () => {
     const folder = preview().folders[0];
-    const { el, click, button } = await open();
+    const { el, click } = await open();
     const composer = el.querySelector<HTMLFormElement>('form#tk-start')!;
     const start = composer.querySelector('button[type="submit"]')!;
-    await click(composer.querySelector(`[aria-label="Remove ${folder.folderDisplay} from this run"]`));
+    const trigger = repositoryTrigger(composer);
+    await click(trigger);
+    const panel = composer.querySelector('#tk-repositories-panel[role="dialog"]')!;
+    const box = repoCheckbox(panel, folder.id);
+    box.focus();
+    await click(box);
+    expect(trigger.textContent).toContain('Add repository');
     expect(start.getAttribute('aria-disabled')).toBe('true');
     expect(start.getAttribute('aria-describedby')?.split(' ')).toContain('tk-repositories-hint');
     expect(composer.querySelector('#tk-repositories-hint')?.textContent).toMatch(/repository/i);
-    expect(document.activeElement).toBe(button('Add repository', composer));
+    expect(document.activeElement).toBe(box);
+    expect(box.checked).toBe(false);
     expect(api['previewRun']).toHaveBeenCalledTimes(1);
     composer.dispatchEvent(new Event('submit', { cancelable: true }));
     expect(api['startRun']).not.toHaveBeenCalled();
-    await click(button('Add repository', composer));
-    await click(composer.querySelector(`#tk-add-repository [role="menuitem"][data-value="${folder.id}"]`));
+    await click(box);
     expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', [folder.id], undefined);
     expect(start.getAttribute('aria-disabled')).toBeNull();
-    expect(document.activeElement).toBe(composer.querySelector('[role="combobox"]'));
+    expect(box.checked).toBe(true);
+    expect(document.activeElement).toBe(box);
+    expect(trigger.textContent).toContain('payments-api');
   });
 
   it('shares base branch choices between the composer and run options and discards unfinished searches', async () => {
@@ -2385,9 +2397,20 @@ describe('Task: not started', () => {
       await click(field);
       return [...el.querySelectorAll<HTMLElement>(`#${field.getAttribute('aria-controls')} [role="option"]`)];
     };
+    const trigger = repositoryTrigger(composer);
+    await click(trigger);
     const inlineChoices = await choices(editor(composer));
     expect(inlineChoices.map(option => option.dataset['value'])).toEqual(['main', 'master', 'release']);
     await click(inlineChoices[2]);
+    const filter = editor(composer);
+    filter.value = 'unused';
+    filter.dispatchEvent(new Event('input'));
+    await settle();
+    expect(start.getAttribute('aria-disabled')).toBe('true');
+    await click(composer.querySelector('#tk-start-text'));
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(start.getAttribute('aria-disabled')).toBeNull();
+    expect(trigger.textContent).toContain('release');
     await click(button('Change', el.querySelector('aside')!));
     const drawer = el.querySelector<HTMLDialogElement>('#tk-options')!;
     const field = editor(drawer);
@@ -2402,12 +2425,14 @@ describe('Task: not started', () => {
     await click(button('Done', drawer));
     expect(drawer.open).toBe(false);
     expect(start.getAttribute('aria-disabled')).toBeNull();
+    expect(trigger.textContent).toContain('master');
+    await click(trigger);
     expect(editor(composer).value).toBe('master');
     expect(api['previewRun']).toHaveBeenCalledTimes(3);
     expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', undefined, { [folder.id]: 'master' });
   });
 
-  it('starts with the repositories and base branches chosen above the instructions, even after a late preview', async () => {
+  it('starts with the repositories and base branches chosen from the composer menu, even after a late preview', async () => {
     const folder = preview().folders[0];
     const docs = { id: 'pf_docs', folder: '/code/docs', folderDisplay: '/code/docs', baseBranch: 'master' };
     const folders = [folder, docs];
@@ -2423,10 +2448,20 @@ describe('Task: not started', () => {
     const { el, click, button, settle } = await open();
     const composer = el.querySelector<HTMLFormElement>('form#tk-start')!;
     const instructions = composer.querySelector<HTMLTextAreaElement>('#tk-start-text')!;
-    const repositories = composer.querySelector('[role="group"][aria-label="Repositories for this run"]')!;
+    const trigger = repositoryTrigger(composer);
+    expect(composer.querySelectorAll('[aria-controls="tk-repositories-panel"]')).toHaveLength(1);
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(trigger.textContent).toContain('payments-api');
+    expect(trigger.textContent).toContain('main');
+    expect(trigger.textContent).toMatch(/\+1/);
+    expect(trigger.textContent).not.toContain('docs');
+    expect(instructions.compareDocumentPosition(trigger) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(trigger.closest('.gw-composer__options')?.contains(composer.querySelector('gw-agent-account-picker'))).toBe(true);
+    expect(composer.querySelector('gw-run-base-branch')).toBeNull();
+    await click(trigger);
+    const repositories = composer.querySelector('#tk-repositories-panel[role="dialog"]')!;
     const branches = () => [...repositories.querySelectorAll<HTMLInputElement>('[role="combobox"]')];
     expect(branches().map(field => field.value)).toEqual(['main', 'master']);
-    expect(branches()[1].compareDocumentPosition(instructions) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(api['scopeBranches']).not.toHaveBeenCalled();
     instructions.value = 'Keep the API compatible.';
     instructions.dispatchEvent(new Event('input'));
@@ -2442,20 +2477,28 @@ describe('Task: not started', () => {
     search.dispatchEvent(new Event('input'));
     await settle();
     expect(composer.querySelector('[type="submit"]')?.getAttribute('aria-disabled')).toBe('true');
+    search.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+    await settle();
+    expect(document.activeElement).toBe(search);
     await click(composer.querySelector(`#${search.getAttribute('aria-controls')} [data-value="release"]`));
     expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', undefined, { [folder.id]: 'release' });
     composer.dispatchEvent(new Event('submit', { cancelable: true }));
     expect(api['startRun']).not.toHaveBeenCalled();
-    await click(repositories.querySelector(`[aria-label="Remove ${folder.folderDisplay} from this run"]`));
+    const box = repoCheckbox(repositories, folder.id);
+    await click(box);
     expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', [docs.id], undefined);
     expect(branches().map(field => field.value)).toEqual(['master']);
-    await click(button('Add repository', composer));
-    await click(composer.querySelector(`#tk-add-repository [role="menuitem"][data-value="${folder.id}"]`));
+    await click(box);
     expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', all, { [folder.id]: 'release' });
     finishOld({ ...edited, previewId: 'pv_late' });
     await settle();
     expect(branches().map(field => field.value)).toEqual(['release', 'master']);
     expect(instructions.value).toBe('Keep the API compatible.');
+    box.focus();
+    box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await settle();
+    expect(document.activeElement).toBe(trigger);
+    expect(composer.querySelector('gw-run-base-branch')).toBeNull();
     await click(button('Start agent', composer));
     expect(api['startRun']).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       previewId: 'pv_final', message: initial.message + '\n\nKeep the API compatible.',
@@ -2466,21 +2509,23 @@ describe('Task: not started', () => {
     const p = preview({ trackerKind: 'github', folderSource: 'remote', folders: [], folderIds: [], folderId: null,
       baseBranch: 'main', remoteBranches: ['main', 'release'] });
     api['previewRun'].mockResolvedValueOnce(p).mockResolvedValue({ ...p, baseBranch: 'release' });
-    const { el, click, button } = await open();
+    const { el, click } = await open();
     const composer = el.querySelector<HTMLFormElement>('form#tk-start')!;
     expect(el.querySelector('input[name="tk-folders"]')).toBeNull();
+    const trigger = repositoryTrigger(composer);
+    await click(trigger);
+    const box = repoCheckbox(composer, 'remote');
     const search = composer.querySelector<HTMLInputElement>('[role="combobox"]')!;
     expect(search.value).toBe('main');
     await click(search);
     await click(el.querySelector(`#${search.getAttribute('aria-controls')} [role="option"][data-value="release"]`));
     expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', undefined, { remote: 'release' });
     expect(search.value).toBe('release');
-    await click(composer.querySelector(`[aria-label="Remove ${p.folderDisplay} from this run"]`));
+    await click(box);
     composer.dispatchEvent(new Event('submit', { cancelable: true }));
     expect(api['startRun']).not.toHaveBeenCalled();
     expect(api['previewRun']).toHaveBeenCalledTimes(2);
-    await click(button('Add repository', composer));
-    await click(composer.querySelector('#tk-add-repository [role="menuitem"][data-value="remote"]'));
+    await click(box);
     expect(api['previewRun']).toHaveBeenCalledTimes(3);
     expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', undefined, { remote: 'release' });
     expect(composer.querySelector('[type="submit"]')?.getAttribute('aria-disabled')).toBeNull();

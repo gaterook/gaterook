@@ -12,47 +12,6 @@
     </div>
   }
 <div class="gw-card gw-composer__box">
-  @if (repositories().length) {
-    <div class="run-repositories" role="group" aria-label="Repositories for this run">
-      @for (repo of selectedRepositories(); track repo.id) {
-        <div class="gw-tag run-repository">
-          <svg lucideIcon="folder" class="gw-icon gw-icon--sm"></svg>
-          <span class="gw-tag__label" [title]="repo.path">{{ repo.name }}</span>
-          @if (!optionsOpen()) {
-            <gw-run-base-branch [inline]="true" [folderId]="repo.id" [connection]="p.connectionId" [scope]="p.scope"
-              [label]="'Base branch for ' + repo.path" [base]="repo.base"
-              [remoteBranches]="p.folderSource === 'remote' ? p.remoteBranches : undefined"
-              [disabled]="starting()" (chosen)="pickBaseBranch(repo.id, $event)" (unresolved)="setBaseSearching(repo.id, $event)" />
-          } @else {
-            <span class="gw-mono gw-fg-muted">{{ repo.base ?? 'Unavailable' }}</span>
-          }
-          <button class="gw-tag__remove" type="button" [disabled]="starting()"
-            [attr.aria-label]="'Remove ' + repo.path + ' from this run'" [title]="'Remove ' + repo.name + ' from this run'"
-            (click)="changeRepository(repo.id, false)"><svg lucideIcon="x" class="gw-icon"></svg></button>
-        </div>
-      }
-      @if (excluded().length) {
-        <div class="gw-menu-host">
-          <button class="gw-btn gw-btn--ghost gw-btn--sm" id="tk-add-repository-button" type="button" aria-haspopup="menu"
-            [gwMenuTrigger]="addMenu" [disabled]="starting()"><svg lucideIcon="folder-plus" class="gw-icon gw-icon--sm"></svg>Add repository</button>
-          <div gwMenu #addMenu="gwMenu" id="tk-add-repository" class="gw-menu gw-menu--wide" role="menu"
-            aria-label="Add repository" hidden (picked)="changeRepository($event.value, true)">
-            @for (repo of excluded(); track repo.id) {
-              <button type="button" class="gw-menu__item" role="menuitem" tabindex="-1" [attr.data-value]="repo.id">
-                <svg lucideIcon="folder" class="gw-icon gw-icon--sm"></svg>
-                <span class="gw-menu__label">{{ repo.name }}<span class="gw-menu__hint gw-wrap-anywhere">{{ repo.path }}</span></span>
-              </button>
-            }
-          </div>
-        </div>
-      }
-    </div>
-    @if (missingFolder()) {
-      <p class="gw-field__hint" id="tk-repositories-hint" role="status">Select at least one repository to start the agent.</p>
-    } @else if (unresolvedBase()) {
-      <p class="gw-field__hint" id="tk-repositories-hint" role="status">Select a branch from the list or press Escape to keep the current branch.</p>
-    }
-  }
   @if (files.items().length) {
     <ul gwDraftAttachments [attachments]="files.items()" aria-label="Files for the agent" [locked]="starting()" (removed)="removeFile($event)"></ul>
   }
@@ -72,6 +31,52 @@
   </div>
 </div>
 <div class="gw-composer__options" role="group" aria-label="Who works on it and how" [attr.aria-busy]="reading() ? 'true' : null">
+  @if (repositories().length) {
+    <div class="gw-menu-host repository-picker">
+      <button id="tk-repositories-button" class="gw-btn gw-btn--ghost gw-btn--sm" type="button" aria-haspopup="dialog"
+        [gwMenuTrigger]="repoMenu" [disabled]="starting()" [attr.aria-describedby]="missingFolder() ? 'tk-repositories-hint' : null">
+        <svg lucideIcon="folder" class="gw-icon gw-icon--sm"></svg>
+        @if (selectedRepositories()[0]; as first) {
+          <span class="gw-sr-only">Repositories for this run: </span>
+          <span class="repository-name gw-truncate" [title]="first.path">{{ first.name }}</span>
+          @if (first.base) {
+            <svg lucideIcon="git-branch" class="gw-icon gw-icon--sm gw-fg-muted"></svg>
+            <span class="gw-sr-only">Base branch </span><span class="repository-base gw-truncate gw-fg-muted" [title]="first.base">{{ first.base }}</span>
+          }
+          @if (selectedRepositories().length > 1) {
+            <span class="gw-fg-muted">+{{ selectedRepositories().length - 1 }}<span class="gw-sr-only"> more repositories</span></span>
+          }
+        } @else {Add repository}
+        <svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg>
+      </button>
+      <div id="tk-repositories-panel" class="gw-popover repository-panel" role="dialog" aria-label="Repositories for this run"
+        gwMenu #repoMenu="gwMenu" hidden>
+        <div class="repository-columns gw-text-caption gw-fg-muted" aria-hidden="true"><span>Repository</span><span>Base branch</span></div>
+        <div class="repository-list">
+          @for (repo of repositories(); track repo.id) {
+            <div class="repository-columns">
+              <label class="gw-checkbox" [title]="repo.path">
+                <input class="gw-checkbox__input" type="checkbox" name="tk-run-repos" [value]="repo.id"
+                  [checked]="repo.selected" [disabled]="starting()" (change)="toggleFolder(repo.id, $any($event.target).checked)">
+                <span class="gw-checkbox__control" aria-hidden="true"></span>
+                <span class="gw-checkbox__label gw-wrap-anywhere">{{ repo.name }}</span>
+              </label>
+              @if (repo.selected && repoMenu.open) {
+                <gw-run-base-branch [embedded]="true" [folderId]="repo.id" [connection]="p.connectionId" [scope]="p.scope"
+                  [label]="'Base branch for ' + repo.path" [base]="repo.base"
+                  [remoteBranches]="p.folderSource === 'remote' ? p.remoteBranches : undefined" [disabled]="starting()"
+                  (chosen)="pickBaseBranch(repo.id, $event)" (unresolved)="setBaseSearching(repo.id, $event)"
+                  (click)="$event.stopPropagation()" (keydown.arrowdown)="$event.stopPropagation()" (keydown.arrowup)="$event.stopPropagation()"
+                  (keydown.home)="$event.stopPropagation()" (keydown.end)="$event.stopPropagation()" />
+              } @else {
+                <span class="gw-text-caption gw-fg-muted gw-truncate" [title]="repo.base ?? ''">{{ repo.base ?? 'Unavailable' }}</span>
+              }
+            </div>
+          }
+        </div>
+      </div>
+    </div>
+  }
   <gw-agent-account-picker controlId="tk-agent" [agent]="p.agent" [agentName]="p.agentName" [accountId]="p.accountId"
     [accountName]="p.accountName" [choices]="choices()" [disabled]="starting()" [choicesDisabled]="reading()" (picked)="choose.emit($event.choice)" />
   <gw-model-picker controlId="tk-model" [compact]="true" describedBy="tk-model-hint" [agent]="p.agent" [accountId]="p.accountId"
@@ -100,6 +105,11 @@
     </div>
   </div>
 </div>
+@if (missingFolder()) {
+  <p class="gw-field__hint" id="tk-repositories-hint" role="status">Select at least one repository to start the agent.</p>
+} @else if (unresolvedBase()) {
+  <p class="gw-field__hint" id="tk-repositories-hint" role="status">Select a branch from the list or press Escape to keep the current branch.</p>
+}
 <p class="gw-sr-only" id="tk-model-hint" role="status">{{ catalog.loading() ? 'Loading models for this account…' : catalog.message() }}</p>
 <p class="gw-sr-only" id="tk-start-keys">Enter starts the agent, Shift+Enter starts a new line. The instructions are optional: the agent gets the {{ p.trackerKind === 'github' ? 'issue' : 'ticket' }} either way.</p>
 
@@ -156,7 +166,7 @@
   </section>
 
   <dialog class="gw-drawer gw-drawer--lg" gwDialog #optionsDlg="gwDialog" id="tk-options" aria-labelledby="tk-options-t" aria-describedby="tk-options-d"
-    (opened)="showOptions(true)" (closed)="showOptions(false)">
+    (opened)="optionsOpen.set(true)" (closed)="optionsOpen.set(false)">
     <header class="gw-drawer__header">
       <h2 class="gw-drawer__title" id="tk-options-t">Options for this run</h2>
       <p class="gw-drawer__description" id="tk-options-d">For this run of <span class="gw-mono">{{ pv.key }}</span> only. The defaults are in <a class="gw-link" routerLink="/tasks/trackers" fragment="tr-settings">Ticket systems</a>.</p>

@@ -4,8 +4,7 @@ import {
   Component,
   DestroyRef,
   ElementRef,
-  Injector,
-  afterNextRender,
+  afterRenderEffect,
   computed,
   inject,
   input,
@@ -27,6 +26,7 @@ import { TimeService } from '../../core/time/time.service';
 import { GwDialog, GwDialogClose } from '../../kit/dialog';
 import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../../kit/menu';
+import { MenuService } from '../../kit/menu.service';
 import { ToastService } from '../../kit/toast.service';
 import { matchingSkills, SKILLS_PER_PAGE } from '../agents/skill-search';
 import { problem } from '../tasks/trackers.data';
@@ -72,7 +72,8 @@ export class GwRunStart {
   private readonly cdr = inject(ChangeDetectorRef);
   private readonly handoff = inject(TaskStartAttachments);
   private readonly lifetime = inject(DestroyRef);
-  private readonly injector = inject(Injector);
+  private readonly menus = inject(MenuService);
+  private readonly repositoryMenu = viewChild<GwMenu>('repoMenu');
   private readonly instructionsField = viewChild.required<ElementRef<HTMLTextAreaElement>>('instructionsField');
   protected readonly time = inject(TimeService);
 
@@ -126,11 +127,13 @@ export class GwRunStart {
       selected: remote ? this.requestedFolders() === undefined : this.folderIds().includes(f.id),
     }));
   });
-  protected readonly excluded = computed(() => this.repositories().filter(r => !r.selected));
   protected readonly selectedRepositories = computed(() => this.repositories().filter(r => r.selected));
   protected readonly missingFolder = computed(() => this.repositories().length > 0 && !this.selectedRepositories().length);
   protected readonly optionsOpen = signal(false);
-  private readonly searchingBases = signal<ReadonlySet<string>>(new Set());
+  private readonly searchingBases = linkedSignal({
+    source: () => this.optionsOpen() ? 'drawer' : this.repositoryMenu()?.open ? 'popover' : null,
+    computation: (): ReadonlySet<string> => new Set(),
+  });
   protected readonly unresolvedBase = computed(() => this.selectedRepositories().some(r => this.searchingBases().has(r.id)));
   protected readonly catalog = accountModels(() => this.preview().accountId);
   protected readonly modelChoice = this.reviewChoice<string | null>(() => null);
@@ -237,7 +240,17 @@ export class GwRunStart {
   });
 
   constructor() {
+    afterRenderEffect(onCleanup => {
+      const menu = this.repositoryMenu();
+      if (!menu?.open) return;
+      this.menus.place();
+      if (typeof ResizeObserver === 'undefined') return;
+      const observer = new ResizeObserver(() => { if (menu.open) this.menus.place(); });
+      observer.observe(menu.element);
+      onCleanup(() => observer.disconnect());
+    });
     this.lifetime.onDestroy(() => {
+      this.repositoryMenu()?.close(false);
       if (this.starting()) return;
       const p = this.preview();
       this.handoff.restore(p.connectionId, p.key, this.files.items());
@@ -274,19 +287,6 @@ export class GwRunStart {
     }
     const selected = toggled(new Set(this.folderIds()), id, checked);
     this.chooseFolders.emit(this.preview().folders.map(f => f.id).filter(folder => selected.has(folder)));
-  }
-
-  protected changeRepository(id: string, include: boolean): void {
-    this.toggleFolder(id, include);
-    afterNextRender(() => {
-      const doc = this.instructionsField().nativeElement.ownerDocument;
-      doc.getElementById(include ? 'tk-inline-base-' + id : 'tk-add-repository-button')?.focus();
-    }, { injector: this.injector });
-  }
-
-  protected showOptions(open: boolean): void {
-    this.optionsOpen.set(open);
-    this.searchingBases.set(new Set());
   }
 
   protected baseBranchFor(id: string, fallback: string | null): string | null {

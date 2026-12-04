@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, ElementRef, afterRenderEffect, computed, inject, input, linkedSignal, model, output, signal, viewChild } from '@angular/core';
+import { ChangeDetectionStrategy, Component, ElementRef, computed, inject, input, linkedSignal, model, output, signal, viewChild } from '@angular/core';
 import { GwIcon } from './icons';
 
 export interface SearchOption {
@@ -27,10 +27,9 @@ export interface SearchOption {
     .gw-input-group__values .gw-input { flex: 1 1 8rem; min-width: 0; height: var(--gw-size-control-sm);
       padding: 0; border: 0; outline: none; box-shadow: none; background: transparent; }
     .gw-input-group__values .gw-tag-list { max-width: 100%; gap: var(--gw-space-1); }
-    .gw-input-group--inline { gap: var(--gw-space-1); padding-inline-start: var(--gw-space-1-5); }
-    .gw-input-group--inline .gw-input { text-overflow: ellipsis; }
     .gw-menu--picker { position: static; width: 100%; min-width: 0; max-height: min(45dvh, var(--gw-layout-dialog-sm)); }
     .gw-menu--picker:popover-open { position: fixed; inset: auto; margin: 0; }
+    .gw-menu--embedded { max-height: min(30dvh, 12rem); box-shadow: none; }
     .gw-menu__item { min-height: var(--gw-size-control-lg); padding-block: var(--gw-space-2); gap: var(--gw-space-3); }
     .gw-menu__label { display: grid; gap: var(--gw-space-0-5); }
     .gw-menu__item--active { background: var(--gw-color-bg-hover); box-shadow: inset var(--gw-focus-width) 0 0 var(--gw-color-brand-fg); }
@@ -38,7 +37,7 @@ export interface SearchOption {
   template: `
     <div class="gw-field">
       <label class="gw-field__label" [class.gw-sr-only]="compact()" [for]="id()">{{ label() }}</label>
-      <div #control class="gw-input-group gw-input-group--picker" [class.gw-input-group--compact]="compact()" [class.gw-input-group--inline]="inline()">
+      <div #control class="gw-input-group gw-input-group--picker" [class.gw-input-group--compact]="compact()">
         <svg [lucideIcon]="icon()" class="gw-icon gw-icon--sm"></svg>
         <div class="gw-input-group__values">
       @if (multiple() && choices().length) {
@@ -64,7 +63,8 @@ export interface SearchOption {
           <svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm"></svg>
         </button>
       </div>
-      <div #panel class="gw-menu gw-menu--picker" popover="manual" [hidden]="!expanded()" [id]="id() + '-options'" role="listbox"
+      <div #panel class="gw-menu gw-menu--picker" [class.gw-menu--embedded]="embedded()" [attr.popover]="embedded() ? null : 'manual'"
+        [hidden]="!expanded()" [id]="id() + '-options'" role="listbox"
         [attr.aria-label]="label()" [attr.aria-multiselectable]="multiple() || null">
         @if (loadingMessage()) { <span class="gw-menu__note">{{ loadingMessage() }}</span> }
         @for (option of matches(); track option.value; let i = $index) {
@@ -88,8 +88,8 @@ export class GwSearchSelect {
   readonly multiple = input(false);
   /** A shorter control for rows with a shared visible column label. */
   readonly compact = input(false);
-  /** A low-profile control for a row of tags, with room to read longer choices in the list. */
-  readonly inline = input(false);
+  /** Show the list below the field inside an existing popup. */
+  readonly embedded = input(false);
   readonly loadingMessage = input('');
   readonly requireSearchSelection = input(false);
   readonly icon = input('search');
@@ -115,23 +115,11 @@ export class GwSearchSelect {
   private readonly control = viewChild.required<ElementRef<HTMLElement>>('control');
   private readonly panel = viewChild.required<ElementRef<HTMLElement>>('panel');
 
-  constructor() {
-    afterRenderEffect(() => {
-      if (!this.expanded() || !this.inline()) return;
-      // A sticky row can move as branch results or validation hints arrive.
-      this.matches();
-      this.describedBy();
-      this.loadingMessage();
-      const panel = this.panel().nativeElement;
-      if (typeof panel.showPopover === 'function') this.place(panel);
-    });
-  }
-
   protected show(): void {
     if (this.expanded()) return;
     this.opened.emit();
     const panel = this.panel().nativeElement;
-    if (typeof panel.showPopover === 'function') {
+    if (!this.embedded() && typeof panel.showPopover === 'function') {
       this.place(panel);
       panel.showPopover();
     }
@@ -144,14 +132,8 @@ export class GwSearchSelect {
     const below = viewport.clientHeight - rect.bottom - 8;
     const above = rect.top - 8;
     const upward = below < Math.min(224, above);
-    let width = rect.width;
-    let left = rect.left;
-    if (this.inline()) {
-      width = Math.min(Math.max(width, 224), Math.max(0, viewport.clientWidth - 16));
-      left = Math.max(8, Math.min(left, viewport.clientWidth - width - 8));
-    }
-    panel.style.width = width + 'px';
-    panel.style.left = left + 'px';
+    panel.style.width = rect.width + 'px';
+    panel.style.left = rect.left + 'px';
     panel.style.top = upward ? 'auto' : rect.bottom + 4 + 'px';
     panel.style.bottom = upward ? viewport.clientHeight - rect.top + 4 + 'px' : 'auto';
     panel.style.maxHeight = Math.max(0, Math.min(viewport.clientHeight * .45, upward ? above : below)) + 'px';
@@ -171,8 +153,7 @@ export class GwSearchSelect {
     this.query.set('');
     if (this.editing()) this.unresolvedChange.emit(false);
     this.editing.set(false);
-    this.panel().nativeElement.hidePopover?.();
-    this.expanded.set(false);
+    this.hideOptions();
     this.active.set(-1);
   }
 
@@ -197,10 +178,13 @@ export class GwSearchSelect {
 
   protected leave(event: FocusEvent): void {
     if (this.host.nativeElement.contains(event.relatedTarget as Node | null)) return;
-    if (this.editing()) {
-      this.panel().nativeElement.hidePopover?.();
-      this.expanded.set(false);
-    } else this.close();
+    if (this.editing()) this.hideOptions();
+    else this.close();
+  }
+
+  private hideOptions(): void {
+    if (!this.embedded()) this.panel().nativeElement.hidePopover?.();
+    this.expanded.set(false);
   }
 
   protected keydown(event: KeyboardEvent): void {
@@ -209,7 +193,7 @@ export class GwSearchSelect {
       event.preventDefault();
       event.stopPropagation();
       this.close();
-    } else if (event.key === 'Enter' && (this.expanded() || this.inline())) {
+    } else if (event.key === 'Enter' && (this.expanded() || this.embedded())) {
       event.preventDefault();
       if (this.expanded()) {
         const option = this.matches()[this.active()];

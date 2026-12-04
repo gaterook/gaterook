@@ -345,6 +345,27 @@ describe('Start review', () => {
     );
   });
 
+  it('keeps a large repository selection behind one closed button', async () => {
+    const folders = Array.from({ length: 24 }, (_, index) => ({
+      id: 'repo-' + index, folder: '/code/project-' + index, folderDisplay: '/code/project-' + index, baseBranch: 'main',
+    }));
+    const { el, fixture } = await render(preview({ folders, folderIds: folders.map(f => f.id), folderId: null }));
+    const form = el.querySelector('form')!;
+    const trigger = form.querySelector<HTMLButtonElement>('#tk-repositories-button')!;
+    expect(trigger.textContent).toContain('project-0');
+    expect(trigger.textContent).toContain('+23');
+    expect(trigger.textContent).not.toContain('project-1');
+    expect(form.querySelectorAll('[aria-controls="tk-repositories-panel"]')).toHaveLength(1);
+    expect(form.querySelector('gw-run-base-branch')).toBeNull();
+    trigger.click();
+    await fixture.whenStable();
+    expect(form.querySelectorAll('#tk-repositories-panel input[name="tk-run-repos"]:checked')).toHaveLength(folders.length);
+    trigger.click();
+    await fixture.whenStable();
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(form.querySelector('gw-run-base-branch')).toBeNull();
+  });
+
   it('previews a custom branch in the suggested first message and validates the name before starting', async () => {
     const p = preview({ message: 'Use gaterook/pay-311. Keep gaterook/pay-311-backup.' });
     const { el, submit, fixture, host } = await render(p);
