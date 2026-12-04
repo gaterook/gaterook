@@ -27,6 +27,7 @@ import com.gaterook.core.development.internal.run.RunRows;
 import com.gaterook.core.development.internal.run.RunTokens;
 import com.gaterook.core.development.internal.run.RunWorkspace;
 import com.gaterook.core.development.internal.run.RunWorkspace.Checkout;
+import com.gaterook.core.development.internal.run.RunWorkspace.Scope;
 import com.gaterook.core.development.internal.session.AgentModelCatalog;
 import com.gaterook.core.development.internal.session.AgentSession;
 import com.gaterook.core.development.internal.session.AgentSession.Attachment;
@@ -1149,16 +1150,16 @@ public class RunService {
   }
 
   /** A repository of a verified run, with its exact membership and git back-reference intact. */
-  private void checkRepository(DevelopmentRunEntity row, RunRepository repo) throws GitException {
+  private void checkRepository(DevelopmentRunEntity row, RunRepository repo, Scope scope) throws GitException {
     List<RunRepository> all = repositories(row);
-    RunWorkspace.checkLayout(all);
+    RunWorkspace.checkLayout(all, scope);
     RunWorkspace.check(new Worktrees(git), repo, all.size() > 1 ? RunWorkspace.workingDirectory(all) : null,
         Checkout.REGISTERED);
   }
 
   private Path checkedWorkspace(DevelopmentRunEntity row) throws GitException {
     List<RunRepository> all = repositories(row);
-    RunWorkspace.checkLayout(all);
+    RunWorkspace.checkLayout(all, Scope.ENTIRE_WORKSPACE);
     Path directory = RunWorkspace.workingDirectory(all);
     Worktrees trees = new Worktrees(git);
     for (RunRepository repo : all) {
@@ -1918,7 +1919,7 @@ public class RunService {
         if (treeSha != null) {
           RunDiffSnapshots.Repository snapshot = snapshot(row, treeSha, repos).get(i);
           try {
-            checkRepository(row, repo);
+            checkRepository(row, repo, Scope.RECORDED_REPOSITORIES);
             Changes.File selected = Changes.selectedFile(snapshot.files(), name);
             if (selected != null) {
               Changes.Patch patch = changes.patch(Path.of(repo.worktree()), snapshot.base(), snapshot.tree(), selected);
@@ -1929,7 +1930,7 @@ public class RunService {
           }
           break;
         }
-        Changes.Review r = review(row, repo, name);
+        Changes.Review r = review(row, repo, name, Scope.RECORDED_REPOSITORIES);
         if (!r.files().isEmpty()) {
           return fileDiff(file(r.files().getFirst(), prefix), r.diff(), r.truncated());
         }
@@ -2041,8 +2042,9 @@ public class RunService {
     HandOffView last = handoff(row);
     List<RunRepository> repos = repositories(row);
     List<Reviewed> out = new ArrayList<>();
+    Scope scope = forHandOff ? Scope.ENTIRE_WORKSPACE : Scope.RECORDED_REPOSITORIES;
     for (RunRepository repo : repos) {
-      Changes.Review r = review(row, repo, null);
+      Changes.Review r = review(row, repo, null, scope);
       RepositoryHandOff previous = last == null ? null : last.repositories().stream()
           .filter(x -> repo.id().equals(x.id())).findFirst().orElse(null);
       if (last != null && last.repositories().isEmpty() && repos.size() == 1 && last.commitSha() != null) {
@@ -2464,7 +2466,7 @@ public class RunService {
           checkpoint(row, results, warnings, issueUpdatesStarted);
         }
         try {
-          checkRepository(row, repo);
+          checkRepository(row, repo, Scope.ENTIRE_WORKSPACE);
           if (!Objects.equals(t.pushTarget(), pushTarget(worktree))) {
             throw stale();
           }
@@ -2591,7 +2593,7 @@ public class RunService {
     }
     Path file = dir.resolve("commit-message.txt");
     try {
-      checkRepository(row, repo);
+      checkRepository(row, repo, Scope.ENTIRE_WORKSPACE);
       writePrivate(file, Changes.message(message));
       return changes.commit(worktree, repo.branch(), r, parent, file);
     } catch (Changes.Stale e) {
@@ -3541,14 +3543,14 @@ public class RunService {
   }
 
   /** The worktree reviewed as a hand-off would commit it, after checking it is still the run's. */
-  private Changes.Review review(DevelopmentRunEntity row, RunRepository repo, String selectedPath) {
+  private Changes.Review review(DevelopmentRunEntity row, RunRepository repo, String selectedPath, Scope scope) {
     if (git == null) {
       throw gitMissing();
     }
     Path worktree = Path.of(repo.worktree());
     Path scratch = null;
     try {
-      checkRepository(row, repo);
+      checkRepository(row, repo, scope);
       scratch = Files.createTempDirectory(runDir(row.getId()), "review-");
       return changes.review(worktree, repo.baseSha(), scratch, selectedPath);
     } catch (GitException e) {
