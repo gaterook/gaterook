@@ -2,19 +2,26 @@
 // General"), checking every hour on macOS and every day elsewhere. Pure rules in updates.ts. The updater module is
 // loaded only where it may run (an installed Windows or macOS build with an update source), so a development run
 // never reaches the network for it.
+//
+// Two channels (update-provider.ts): every installation reads the stable one; with General › "Get beta versions" on,
+// a check reads the beta channel too and offers the newer version. The choice is asked for before each check, and a
+// pre-release is installed only while it still stands.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { UpdateState } from '../shared/contract.ts';
 import type { Logger } from './log.ts';
 import { downloadMacUpdate } from './mac-update.ts';
+import { installId, redactInstallId } from './install-id.ts';
+import { checkStoreMetadata, siteUpdateOptions, updateFeedUrl } from './update-provider.ts';
 import { ASK_AGAIN_AFTER_MS, CHECK_TICK_MS, checkEveryMs, due, FIRST_CHECK_AFTER_MS, updatesUnavailable, updateStateFor,
   type UpdaterEvent } from './updates.ts';
 
 export type UpdateDriver = Pick<import('electron-updater').AppUpdater,
   'logger' | 'autoDownload' | 'autoInstallOnAppQuit' | 'allowPrerelease' | 'allowDowngrade'
-  | 'checkForUpdates' | 'downloadUpdate' | 'quitAndInstall'> & {
+  | 'checkForUpdates' | 'downloadUpdate' | 'quitAndInstall' | 'setFeedURL'> & {
     on(event: 'checking-for-update', listener: () => void): unknown;
-    on(event: 'update-available' | 'update-not-available', listener: (info: { version: string }) => void): unknown;
+    on(event: 'update-available' | 'update-not-available',
+      listener: (info: { version: string; beta?: boolean }) => void): unknown;
     on(event: 'download-progress', listener: (info: { percent: number }) => void): unknown;
     on(event: 'error', listener: (error: Error) => void): unknown;
   };
@@ -22,15 +29,20 @@ export type UpdateDriver = Pick<import('electron-updater').AppUpdater,
 export interface UpdatesOptions {
   readonly packaged: boolean;
   readonly resourcesPath: string;
+  readonly userDataPath: string;
   readonly log: Logger;
   readonly push: (state: UpdateState) => void;
   /** General › "Check for updates automatically", asked before every automatic check. */
   readonly autoUpdate: () => Promise<boolean>;
+  /** General › "Get beta versions", asked before every check and before a pre-release is installed. */
+  readonly betaUpdates: () => Promise<boolean>;
   /** Stop the core and broker before the installer can replace their files. */
   readonly prepareInstall: () => Promise<void>;
   /** Recover the desktop if launching the installer fails after its services have stopped. */
   readonly installFailed: (message: string) => void;
   readonly platform?: NodeJS.Platform;
+  readonly arch?: string;
+  readonly storeMetadataCheck?: (url: string) => Promise<void>;
   /** MSIX packages receive updates through Microsoft Store, never an external installer. */
   readonly windowsStore?: boolean;
   readonly loadUpdater?: () => Promise<UpdateDriver>;
@@ -55,7 +67,11 @@ export class Updates {
   private checking: Promise<void> | null = null;
   private installing: Promise<void> | null = null;
   private availableVersion: string | null = null;
+  /** Whether the available version is a pre-release: one that only the beta channel has. */
+  private availableBeta = false;
   private downloadedVersion: string | null = null;
+  /** Whether the updater reads the beta channel too; null until the first check has set its feed. */
+  private beta: boolean | null = null;
   private operationError: Error | null = null;
   private closed = false;
   private prepared = false;
@@ -63,21 +79,39 @@ export class Updates {
   private timer: NodeJS.Timeout | null = null;
   private readonly unavailable: string | null;
   private readonly platform: NodeJS.Platform;
+  private readonly identity: string | null;
+  private readonly storeMetadata: boolean;
 
   constructor(o: UpdatesOptions) {
     this.o = o;
     this.platform = o.platform ?? process.platform;
+    const windowsStore = o.windowsStore ?? process.windowsStore === true;
+    this.storeMetadata = o.packaged && this.platform === 'win32' && windowsStore;
+    let identity: string | null = null;
+    if (o.packaged) {
+      try { identity = installId(o.userDataPath); }
+      catch { o.log('Could not load the installation identity; update checks will continue without activity counting.'); }
+    }
+    this.identity = identity;
     this.unavailable = updatesUnavailable(o.packaged, this.platform, o.packaged ? updateConfig(o.resourcesPath) : null,
-      o.windowsStore ?? process.windowsStore === true);
+      windowsStore);
   }
 
   current(): UpdateState | null {
     return this.state;
   }
 
-  /** "Check now" in Settings › General. */
+  /** "Check now" in Settings › General, and the check that follows a change of "Get beta versions". */
   check(): Promise<void> {
-    return this.checkFrom(Date.now());
+    const joined = this.checking !== null;
+    let checking = this.checkFrom(Date.now());
+    // A check that was already running asked for the channels before this request did.
+    if (joined && !this.unavailable) checking = checking.then(() => this.checkAgainIfChannelsChanged());
+    if (!this.storeMetadata) return checking;
+    // A manual check still explains Store ownership, including when it shares an in-flight background request.
+    return checking.then(() => {
+      if (!this.closed) this.set({ state: 'error', message: this.unavailable!, ...this.checkedAt() });
+    });
   }
 
   /**
@@ -87,23 +121,64 @@ export class Updates {
   private checkFrom(at: number): Promise<void> {
     if (this.closed || this.installing || this.downloadedVersion) return Promise.resolve();
     if (this.checking) return this.checking;
+    return this.runCheck(at);
+  }
+
+  /** Starts a check; the caller has made sure that none is running. */
+  private runCheck(at: number): Promise<void> {
     this.lastCheckAt = at;
     this.lastCheckedAt = new Date(at).toISOString();
-    if (this.unavailable) {
+    if (this.unavailable && !this.storeMetadata) {
       this.set({ state: 'error', message: this.unavailable, lastCheckedAt: this.lastCheckedAt });
       return Promise.resolve();
     }
-    this.checking = this.checkNow().finally(() => { this.checking = null; });
+    this.checking = (this.storeMetadata ? this.checkStore() : this.checkNow()).finally(() => { this.checking = null; });
     return this.checking;
+  }
+
+  private async checkAgainIfChannelsChanged(): Promise<void> {
+    if (this.closed || this.beta === null || await this.betaWanted() === this.beta) return;
+    await this.checkFrom(Date.now());
+  }
+
+  private async checkStore(): Promise<void> {
+    try {
+      const url = new URL('store.json', updateFeedUrl(this.platform, this.o.arch ?? process.arch));
+      if (this.identity) url.searchParams.set('install_id', this.identity);
+      await (this.o.storeMetadataCheck ?? checkStoreMetadata)(url.href);
+    } catch {
+      // Metadata availability never changes Microsoft Store's update authority or exposes a request URL.
+      this.o.log('Store update metadata check unavailable.');
+    }
   }
 
   private async checkNow(): Promise<void> {
     try {
       const updater = await this.load();
       if (this.closed) return;
+      await this.selectChannels(updater);
+      if (this.closed) return;
       await updater.checkForUpdates();
     } catch (e) {
       this.fail(e);
+    }
+  }
+
+  /** Points the updater at the channels the person chose; a changed choice takes effect with this check. */
+  private async selectChannels(updater: UpdateDriver): Promise<void> {
+    const beta = await this.betaWanted();
+    if (this.closed || beta === this.beta) return;
+    updater.setFeedURL(siteUpdateOptions(this.platform, this.o.arch ?? process.arch, this.identity, beta));
+    this.beta = beta;
+  }
+
+  /** The person's choice now; while it can't be asked for, the one the last check used (off before any). */
+  private async betaWanted(): Promise<boolean> {
+    try {
+      return await this.o.betaUpdates();
+    } catch (e) {
+      this.o.log(`beta updates setting unavailable: ${redactInstallId((e as Error).message, this.identity)}`);
+      return this.beta ?? false;
     }
   }
 
@@ -121,13 +196,21 @@ export class Updates {
       await this.checking;
       if (this.closed) return;
       if (this.unavailable) throw new Error(this.unavailable);
+      // An offer can be older than the person's choice. A pre-release they no longer ask for isn't installed: the
+      // stable channel is checked instead, and what it offers waits for their next request.
+      if (this.availableBeta && !this.downloadedVersion && !await this.betaWanted()) {
+        if (!this.closed) await this.runCheck(Date.now());
+        return;
+      }
+      if (this.closed) return;
       const version = this.availableVersion;
       if (!version) throw new Error('Check for an available update before installing.');
+      const offer = { version, ...(this.availableBeta ? { beta: true } : {}) };
       const updater = await this.load();
       if (this.closed) return;
       this.operationError = null;
       if (this.downloadedVersion !== version) {
-        this.set({ state: 'downloading', version, percent: 0, ...this.checkedAt() });
+        this.set({ state: 'downloading', ...offer, percent: 0, ...this.checkedAt() });
         if (this.platform === 'darwin') {
           // The library's download event precedes Squirrel's signature verification on macOS.
           const { autoUpdater: nativeUpdater } = await import('electron');
@@ -139,9 +222,9 @@ export class Updates {
         if (this.closed) return;
         if (this.operationError) throw this.operationError;
         this.downloadedVersion = version;
-        this.set({ state: 'downloaded', version, ...this.checkedAt() });
+        this.set({ state: 'downloaded', ...offer, ...this.checkedAt() });
       }
-      this.set({ state: 'installing', version, ...this.checkedAt() });
+      this.set({ state: 'installing', ...offer, ...this.checkedAt() });
       preparing = true;
       await this.o.prepareInstall();
       // prepareInstall stops further checks while completing the user's already requested installation.
@@ -158,7 +241,7 @@ export class Updates {
 
   /** Automatic checks: a minute after start, then hourly on macOS and daily elsewhere, while the setting is on. */
   schedule(): void {
-    if (this.closed || this.unavailable || this.timer) return;
+    if (this.closed || (this.unavailable && !this.storeMetadata) || this.timer) return;
     const every = checkEveryMs(this.platform);
     let askedAt: number | null = null;
     const tick = async (): Promise<void> => {
@@ -170,7 +253,7 @@ export class Updates {
         // "Check now" may have run while the core answered.
         if (await this.o.autoUpdate() && due(this.lastCheckAt, at, every)) await this.checkFrom(at);
       } catch (e) {
-        this.o.log(`automatic update check skipped: ${(e as Error).message}`);
+        this.o.log(`automatic update check skipped: ${redactInstallId((e as Error).message, this.identity)}`);
       }
     };
     // Minute ticks against the wall clock: a check is due an interval after the last one, so a laptop that slept
@@ -202,8 +285,9 @@ export class Updates {
   private fail(error: unknown): void {
     this.operationError = error instanceof Error ? error : new Error(String(error));
     if (this.closed && !this.prepared) return;
-    const state = updateStateFor({ type: 'error', message: this.operationError.message }, this.lastCheckedAt);
-    this.set({ ...state, ...(this.availableVersion ? { version: this.availableVersion } : {}) });
+    const state = updateStateFor({ type: 'error', message: redactInstallId(this.operationError.message, this.identity) }, this.lastCheckedAt);
+    this.set({ ...state, ...(this.availableVersion ? { version: this.availableVersion } : {}),
+      ...(this.availableVersion && this.availableBeta ? { beta: true } : {}) });
     if (this.prepared && !this.installFailureReported) {
       this.installFailureReported = true;
       this.o.installFailed(state.state === 'error' ? state.message : this.operationError.message);
@@ -219,11 +303,12 @@ export class Updates {
   private async loadOnce(): Promise<UpdateDriver> {
     const autoUpdater = this.o.loadUpdater ? await this.o.loadUpdater() : (await import('electron-updater')).autoUpdater;
     autoUpdater.logger = {
-      info: (m: unknown) => this.o.log(`updater: ${String(m)}`),
-      warn: (m: unknown) => this.o.log(`updater warning: ${String(m)}`),
-      error: (m: unknown) => this.o.log(`updater error: ${String(m)}`),
+      info: (m: unknown) => this.o.log(`updater: ${redactInstallId(m, this.identity)}`),
+      warn: (m: unknown) => this.o.log(`updater warning: ${redactInstallId(m, this.identity)}`),
+      error: (m: unknown) => this.o.log(`updater error: ${redactInstallId(m, this.identity)}`),
       debug: () => undefined,
     };
+    // The feed is set before each check (selectChannels): which channels it reads is the person's choice then.
     autoUpdater.autoDownload = false;
     autoUpdater.autoInstallOnAppQuit = false;
     autoUpdater.allowPrerelease = false;
@@ -234,10 +319,12 @@ export class Updates {
     autoUpdater.on('checking-for-update', () => on({ type: 'checking-for-update' }));
     autoUpdater.on('update-available', (info) => {
       this.availableVersion = info.version;
-      on({ type: 'update-available', version: info.version });
+      this.availableBeta = info.beta === true;
+      on({ type: 'update-available', version: info.version, beta: this.availableBeta });
     });
     autoUpdater.on('update-not-available', (info) => {
       this.availableVersion = null;
+      this.availableBeta = false;
       on({ type: 'update-not-available', version: info.version });
     });
     autoUpdater.on('download-progress', (info) => {

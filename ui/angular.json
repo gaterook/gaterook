@@ -23,6 +23,8 @@
           "builder": "@angular/build:application",
           "options": {
             "browser": "src/main.ts",
+            "define": { "process.env.REACT_SSR": "false", "process.env.CLOUD_ENV": "undefined" },
+            "loader": { ".png": "empty", ".svg": "empty" },
             "tsConfig": "tsconfig.app.json",
             "inlineStyleLanguage": "scss",
             "assets": [
@@ -31,14 +33,14 @@
                 "input": "public"
               }
             ],
-            "styles": ["src/styles.scss"]
+            "styles": ["../assets/gw-kit.css", "src/styles.scss"]
           },
           "configurations": {
             "production": {
               "budgets": [
                 {
                   "type": "initial",
-                  "maximumWarning": "900kB",
+                  "maximumWarning": "960kB",
                   "maximumError": "1.4MB"
                 },
                 {

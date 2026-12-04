@@ -1,10 +1,19 @@
 import { NgTemplateOutlet } from '@angular/common';
-import { ChangeDetectionStrategy, Component, booleanAttribute, computed, input, numberAttribute, output, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  booleanAttribute,
+  computed,
+  input,
+  numberAttribute,
+  output,
+  signal,
+} from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { ActionSegment, ApprovalItem } from '../../../core/api/approvals.api';
 import { GwClientMark } from '../shared/client-mark';
 import { GwApprovalCountdown } from './approval-countdown';
-import { previewParts, who, windowSeconds } from './approval-view';
+import { previewParts, verifiedClient, who, windowSeconds } from './approval-view';
 
 let nextId = 0;
 
@@ -23,28 +32,73 @@ let nextId = 0;
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     class: 'gw-card gw-approval-request gw-approval-request--compact',
-    '[attr.data-state]': 'expiredHere() ? "expired" : item().status === "pending" ? "pending" : item().status',
+    '[attr.data-state]':
+      'expiredHere() ? "expired" : item().status === "pending" ? "pending" : item().status',
     '[attr.aria-labelledby]': 'uid',
   },
   template: `
-    @if (item().client) {
-      <span [gwClientMark]="item().client!" size="sm"></span>
+    @if (mark(); as m) {
+      <span [gwClientMark]="m" size="sm"></span>
     }
     <div class="gw-approval-request__summary">
       @switch (level()) {
-        @case (2) { <h2 class="gw-text-h3 gw-approval-request__title" [id]="uid"><ng-container *ngTemplateOutlet="title" /></h2> }
-        @case (4) { <h4 class="gw-text-h3 gw-approval-request__title" [id]="uid"><ng-container *ngTemplateOutlet="title" /></h4> }
-        @default { <h3 class="gw-text-h3 gw-approval-request__title" [id]="uid"><ng-container *ngTemplateOutlet="title" /></h3> }
+        @case (2) {
+          <h2 class="gw-text-h3 gw-approval-request__title" [id]="uid">
+            <ng-container *ngTemplateOutlet="title" />
+          </h2>
+        }
+        @case (4) {
+          <h4 class="gw-text-h3 gw-approval-request__title" [id]="uid">
+            <ng-container *ngTemplateOutlet="title" />
+          </h4>
+        }
+        @default {
+          <h3 class="gw-text-h3 gw-approval-request__title" [id]="uid">
+            <ng-container *ngTemplateOutlet="title" />
+          </h3>
+        }
       }
-      <p class="gw-approval-request__preview gw-text-code-sm gw-fg-secondary gw-truncate" [title]="line()">@for (p of parts(); track $index) {@if (p.cls) {<span [class]="p.cls" [attr.title]="p.title">{{ p.text }}</span>} @else {{{ p.text }}}}</p>
+      <p
+        class="gw-approval-request__preview gw-text-code-sm gw-fg-secondary gw-truncate"
+        [title]="line()"
+      >
+        @for (p of parts(); track $index) {
+          @if (p.cls) {
+            <span [class]="p.cls" [attr.title]="p.title">{{ p.text }}</span>
+          } @else {
+            {{ p.text }}
+          }
+        }
+      </p>
     </div>
     <div class="gw-approval-request__end">
       @if (item().status === 'pending') {
-        <div gwApprovalCountdown [expiresAt]="item().expiresAt" [total]="total()" [announce]="announce()" (ended)="onEnded()"></div>
+        <div
+          gwApprovalCountdown
+          [expiresAt]="item().expiresAt"
+          [total]="total()"
+          [announce]="announce()"
+          (ended)="onEnded()"
+        ></div>
       }
-      <a class="gw-btn gw-btn--sm" [routerLink]="review()" [fragment]="reviewFragment() ?? undefined" [attr.aria-current]="current() ? 'true' : null">Review<span class="gw-sr-only"> {{ what() }}</span></a>
+      <a
+        class="gw-btn gw-btn--sm"
+        [routerLink]="review()"
+        [fragment]="reviewFragment() ?? undefined"
+        [attr.aria-current]="current() ? 'true' : null"
+        >Review<span class="gw-sr-only"> {{ what() }}</span></a
+      >
     </div>
-    <ng-template #title><code class="gw-code">{{ item().tool }}</code> on <span class="gw-approval-request__target"><code class="gw-code">{{ target() }}</code> <span class="gw-sr-only">environment</span> <span [class]="'gw-env gw-env--sm gw-env--' + item().env">{{ item().env }}</span></span> <span class="gw-approval-request__from gw-text-small gw-fg-muted">from {{ client() }}</span></ng-template>
+    <ng-template #title
+      ><code class="gw-code">{{ item().tool }}</code> on
+      <span class="gw-approval-request__target"
+        ><code class="gw-code">{{ target() }}</code> <span class="gw-sr-only">environment</span>
+        <span [class]="'gw-env gw-env--sm gw-env--' + item().env">{{ item().env }}</span></span
+      >
+      @if (!hideFrom()) {
+        <span class="gw-approval-request__from gw-text-small gw-fg-muted">from {{ client() }}</span>
+      }
+    </ng-template>
   `,
 })
 export class GwApprovalRequestCompact {
@@ -69,16 +123,26 @@ export class GwApprovalRequestCompact {
    * the kit marks it; the page puts `gw-card--selected` on the row itself.
    */
   readonly current = input(false, { transform: booleanAttribute });
+  /** Leaves out "from {client}" where the page already says who asked (a task's own run, as the kit draws it). */
+  readonly hideFrom = input(false, { transform: booleanAttribute });
   readonly expired = output<void>();
 
   protected readonly uid = `arc-${++nextId}`;
   protected readonly expiredHere = signal(false);
   protected readonly target = computed(() => this.item().connection ?? this.item().endpoint);
-  protected readonly client = computed(() => who(this.item().client));
+  /** Who asked: the client the credential implies (with its mark), else the credential's label. */
+  protected readonly client = computed(() => who(this.item()));
+  protected readonly mark = computed(() => verifiedClient(this.item()));
   protected readonly what = computed(() => `${this.item().tool} on ${this.target()}`);
-  protected readonly parts = computed(() => previewParts(this.segments(), this.preview() ?? this.item().summary ?? ''));
+  protected readonly parts = computed(() =>
+    previewParts(this.segments(), this.preview() ?? this.item().summary ?? ''),
+  );
   /** The whole line for `title`, escapes included: the tooltip can't be reordered either. */
-  protected readonly line = computed(() => this.parts().map((p) => p.text).join(''));
+  protected readonly line = computed(() =>
+    this.parts()
+      .map((p) => p.text)
+      .join(''),
+  );
   protected readonly total = computed(() => windowSeconds(this.item()));
 
   protected onEnded(): void {

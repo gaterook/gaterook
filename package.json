@@ -1,8 +1,8 @@
 {
   "name": "gaterook",
-  "version": "0.6.0",
+  "version": "2.1.0",
   "private": true,
-  "description": "GateRook: a desktop MCP gateway with scoped access and human-reviewed infrastructure changes.",
+  "description": "GateRook: a desktop MCP Firewall for AI access to production, with encrypted credentials, action approvals, and tamper-evident audit logs.",
   "packageManager": "npm@11.19.1",
   "engines": {
     "node": ">=24.15.0"
@@ -16,15 +16,24 @@
     "version:sync": "node scripts/sync-version.mjs",
     "pretest": "npm run version:sync",
     "test": "node --test \"scripts/*.test.mjs\"",
-    "verify:design": "npm --prefix design run verify",
     "prebuild:java": "npm run version:sync",
-    "build:java": "mvn -B -ntp -DskipTests package",
+    "build:java": "mvn -B -ntp -DskipTests -Pall-bundled package",
     "prebuild": "npm run version:sync",
-    "build": "npm run build --prefix design && npm run build:java && npm run build -w ui && npm run build -w desktop",
+    "build": "npm run build:java && npm run build -w ui && npm run build -w desktop",
     "start": "node desktop/scripts/dev.mjs",
     "dev:ui": "npm run dev -w ui --"
   },
   "overrides": {
-    "vite": "^8.3.5"
+    "vite": "^8.3.5",
+    "minimatch@>=7.0.0 <11.0.1": "11.0.5",
+    "@atlaskit/editor-plugins": {
+      ".": "17.0.80",
+      "@atlaskit/editor-common": "137.10.3"
+    },
+    "@types/react": "18.3.32"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "typescript": "~6.0.2"
   }
 }

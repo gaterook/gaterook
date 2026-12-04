@@ -1,16 +1,16 @@
 import { ActivityEvent } from '../../core/api/activity.api';
 import { ConnectionRow } from '../../core/api/connections.api';
-import { EndpointSummary, ToolGroup } from '../../core/api/endpoints.api';
+import { EndpointSummary, ToolGroup, toolTotal } from '../../core/api/endpoints.api';
 import { Era, PlaygroundCallView, PlaygroundTool } from '../../core/api/playground.api';
-import { Decision, Env, JsonObject, JsonValue, ToolMode } from '../../core/api/types';
+import { Decision, Env, JsonObject, JsonValue } from '../../core/api/types';
 import { duration, formatBytes, formatCount } from '../../core/time/time-format';
 import { Look, decisionLook } from '../../kit/elements/shared/dictionaries';
-import { ToolPolicyGroup } from '../../kit/elements/tool-policy-list/tool-policy-view';
+import { ShownMode, ToolPolicyGroup, shownMode } from '../../kit/elements/tool-policy-list/tool-policy-view';
 import { SchemaNode } from '../../schema-form/compile';
 import { valueProblem } from '../../schema-form/messages';
 
 /**
- * What the Playground shows (design/pages/playground.html, ARCHITECTURE.md §8.4 "playground"), from the core's answers:
+ * What the Playground shows (ARCHITECTURE.md §8.4 "playground"), from the core's answers:
  * `GET /api/playground/tools`, `GET /api/endpoints/{slug}/tools` (the mode of every tool × connection pair),
  * `POST /api/playground/call` and `GET /api/playground/history`. Pure functions, tested against the kit's wording.
  */
@@ -30,7 +30,7 @@ export function endpointOption(e: EndpointSummary): string {
   if (e.access === 'read-only') text = `${e.slug} · ${n} ${word}, read only`;
   else if (e.env === 'prod') text = `${e.slug} · ${n} prod ${word}`;
   else {
-    const tools = e.tools.read + e.tools.approval + e.tools.off + (e.tools.bypass ?? 0);
+    const tools = toolTotal(e.tools);
     text = `${e.slug} · ${n} ${word}, ${formatCount(tools)} ${tools === 1 ? 'tool' : 'tools'}`;
   }
   return e.status === 'disabled' ? `${text}, disabled` : text;
@@ -95,13 +95,16 @@ export function toolDescriptions(tools: readonly PlaygroundTool[]): Record<strin
   return Object.fromEntries(tools.filter((t) => t.description).map((t) => [t.name, t.description]));
 }
 
-/** The tool a person picked: one row of the picker, i.e. one tool × connection pair, and its mode there. */
+/**
+ * The tool a person picked: one row of the picker, i.e. one tool × connection pair, and its mode there as the picker
+ * shows it (Forward for a teammate's tool whose calls go to their computer).
+ */
 export interface Chosen {
   readonly name: string;
   /** The connection of the row; null for the endpoint's own tools (list_connections, describe_connection). */
   readonly connection: string | null;
   readonly env: Env | null;
-  readonly mode: ToolMode;
+  readonly mode: ShownMode;
 }
 
 /**
@@ -109,7 +112,7 @@ export interface Chosen {
  * Off, else the first row of the tool. Null when the endpoint has no such tool.
  */
 export function findPair(groups: readonly ToolGroup[], tool: string, connection?: string | null): Chosen | null {
-  const rows = groups.flatMap((g) => g.tools.filter((t) => t.name === tool).map((t) => ({ name: t.name, connection: g.connection, env: g.env, mode: t.mode })));
+  const rows = groups.flatMap((g) => g.tools.filter((t) => t.name === tool).map((t) => ({ name: t.name, connection: g.connection, env: g.env, mode: shownMode(t) })));
   if (!rows.length) return null;
   if (connection !== undefined) {
     const exact = rows.find((r) => r.connection === connection);
@@ -127,7 +130,7 @@ export function defaultPair(groups: readonly ToolGroup[]): Chosen | null {
   const ordered = [...groups.filter((g) => g.connection === null), ...groups.filter((g) => g.connection !== null)];
   const sql = findPair(ordered, 'sql_query');
   if (sql) return sql;
-  const rows = ordered.flatMap((g) => g.tools.map((t) => ({ name: t.name, connection: g.connection, env: g.env, mode: t.mode })));
+  const rows = ordered.flatMap((g) => g.tools.map((t) => ({ name: t.name, connection: g.connection, env: g.env, mode: shownMode(t) })));
   return rows.find((r) => r.mode !== 'OFF') ?? rows[0] ?? null;
 }
 
@@ -146,11 +149,11 @@ export function runState(chosen: Chosen, tool: PlaygroundTool | null): RunState 
   return chosen.mode === 'APPROVAL' ? 'approval' : 'run';
 }
 
-const MODE_WORDS: Record<ToolMode, string> = { OFF: 'off', READ_ONLY: 'read only', APPROVAL: 'approval', BYPASS: 'bypass' };
+const MODE_WORDS: Record<ShownMode, string> = { OFF: 'off', READ_ONLY: 'read only', APPROVAL: 'approval', BYPASS: 'bypass', FORWARD: 'forward' };
 
 /** "sql_execute chosen. Mode on dev: approval. This call needs approval." (kit `choose()`). */
-export function chosenAnnouncement(tool: string, mode: ToolMode, slug: string): string {
-  const tail = mode === 'APPROVAL' ? '. This call needs approval.' : mode === 'OFF' ? ". It can't run." : '.';
+export function chosenAnnouncement(tool: string, mode: ShownMode, slug: string): string {
+  const tail = mode === 'APPROVAL' ? '. This call needs approval.' : mode === 'OFF' ? ". It can't run." : mode === 'FORWARD' ? ". It runs on a teammate's computer, under their rules." : '.';
   return `${tool} chosen. Mode on ${slug}: ${MODE_WORDS[mode]}${tail}`;
 }
 
@@ -358,7 +361,7 @@ export function maskedFacts(call: PlaygroundCallView, table: ResultTable | null)
 export function traceIdOf(call: PlaygroundCallView): string | null {
   const result = call.wire.response?.['result'];
   const meta = isObject(result) ? result['_meta'] : null;
-  const id = isObject(meta) ? meta['ai.msrv.gaterook/traceId'] : null;
+  const id = isObject(meta) ? meta['com.gaterook/traceId'] : null;
   return typeof id === 'string' && id ? id : null;
 }
 

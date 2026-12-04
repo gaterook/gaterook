@@ -9,9 +9,10 @@ const MARKER = '.reset-pending';
 // development home intact; a configured GW_HOME is not permission to recursively erase an arbitrary folder.
 const OWNED_ENTRIES = new Set(['gateway.db', 'gateway.db-wal', 'gateway.db-shm', 'gateway.db-journal', 'core.lock',
   'master.keyset', 'master.keyset.osk', 'desktop.json', 'backups', 'logs', 'tmp', 'run', 'plugins', 'plugin-data',
-  'cache', 'connectors', 'clients', 'bin', 'mcp', 'demo-user-home', 'electron']);
+  'cache', 'connectors', 'clients', 'bin', 'mcp', 'connection-imports', 'demo-user-home', 'electron']);
 function ownedEntry(name: string): boolean {
   return OWNED_ENTRIES.has(name) || /^master\.keyset\.replaced-\d+$/.test(name)
+    || /^master\.keyset\.osk\.unreadable-\d+$/.test(name)
     || /^\.master\.keyset\.tmp-\d+$/.test(name)
     || /^(desktop\.json|master\.keyset\.osk|\.reset-pending)\.\d+\.[a-f0-9]{12}\.tmp$/.test(name);
 }
@@ -50,9 +51,13 @@ export function validateResetPaths(paths: ResetPaths): void {
 
 export function hasPendingReset(home: string): boolean { return existsSync(join(home, MARKER)); }
 
+export function checkResetConfirmation(confirmation: unknown): void {
+  if (confirmation !== 'RESET') throw new Error('Type RESET to confirm deleting all GateRook data.');
+}
+
 /** Validate in main too: a renderer cannot bypass the confirmation or select a deletion target. */
 export function requestApplicationReset(paths: ResetPaths, confirmation: unknown, corePid: number | null): void {
-  if (confirmation !== 'RESET') throw new Error('Type RESET to confirm deleting all GateRook data.');
+  checkResetConfirmation(confirmation);
   validateResetPaths(paths);
   const pending: PendingReset = { version: 1, corePid };
   writeFileAtomic(join(paths.home, MARKER), JSON.stringify(pending) + '\n');

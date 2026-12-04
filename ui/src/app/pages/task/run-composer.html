@@ -1,0 +1,61 @@
+<div class="gw-card gw-composer__box">
+  @if (attachments().length) {
+    <ul class="gw-tag-list gw-composer__added" aria-label="Added to your message">
+      @for (a of attachments(); track a.token) {
+        <li class="gw-tag">
+          @if (a.folder) {
+            <svg lucideIcon="folder" class="gw-icon"></svg><span class="gw-tag__label"><span class="gw-mono">{{ a.display }}</span> · read only</span><button class="gw-tag__remove" type="button" [attr.aria-label]="'Remove the folder ' + a.display" (click)="remove(a)"><svg lucideIcon="x" class="gw-icon"></svg></button>
+          } @else {
+            <svg lucideIcon="file-text" class="gw-icon"></svg><span class="gw-tag__label">{{ a.display }}</span><button class="gw-tag__remove" type="button" [attr.aria-label]="'Remove ' + a.display" (click)="remove(a)"><svg lucideIcon="x" class="gw-icon"></svg></button>
+          }
+        </li>
+      }
+    </ul>
+  }
+  @if (tooMany()) {
+    <p class="gw-text-caption gw-fg-danger" id="tk-reply-limit" role="status">A message takes at most 10 files.</p>
+  }
+  <label class="gw-text-caption gw-truncate" [class.gw-sr-only]="!replyContext()" [attr.title]="replyContext() || null" for="tk-reply-text">{{ replyContext() || fieldLabel() }}</label>
+  <div class="gw-composer__row">
+    @if (canAdd()) {
+      <div class="gw-menu-host">
+        <button class="gw-btn gw-btn--ghost gw-btn--icon" type="button" aria-label="Add files or a folder to your message" aria-haspopup="menu" [gwMenuTrigger]="addMenu"><svg lucideIcon="plus" class="gw-icon"></svg></button>
+        <div class="gw-menu gw-menu--wide" gwMenu #addMenu="gwMenu" id="tk-reply-add" role="menu" aria-label="Add to your message" hidden>
+          @if (desktop.agentFilesPickerAvailable) {
+            <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" (click)="addFiles()"><svg lucideIcon="file-plus-2" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Files<span class="gw-menu__hint">Sent with your message</span></span></button>
+          }
+          @if (desktop.agentFolderPickerAvailable) {
+            <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" (click)="addFolder()"><svg lucideIcon="folder-plus" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Folder<span class="gw-menu__hint">{{ agent() }} may read it for this run, not change it</span></span></button>
+          }
+        </div>
+      </div>
+    }
+    <textarea class="gw-composer__input" id="tk-reply-text" rows="1" [attr.maxlength]="question() || refusing() ? 10000 : 100000" [placeholder]="label()" aria-describedby="tk-reply-keys" [value]="text()" (input)="writeDraft($any($event.target).value)" (keydown)="key($event)"></textarea>
+    <button class="gw-btn gw-btn--icon" [class.gw-btn--primary]="!review()" [class.gw-btn--secondary]="review()" type="submit" [attr.aria-label]="'Send to ' + agent()" [attr.aria-disabled]="blocked() ? 'true' : null" [attr.aria-busy]="sending() ? 'true' : null" [attr.aria-describedby]="tooMany() ? 'tk-reply-keys tk-reply-limit' : 'tk-reply-keys'">@if (sending()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>} @else {<svg lucideIcon="corner-down-left" class="gw-icon"></svg>}</button>
+  </div>
+</div>
+<div class="gw-composer__options" role="group" [attr.aria-label]="'How ' + agent() + ' goes on'">
+  <gw-model-picker controlId="tk-reply-model" [compact]="true" [accountId]="run().accountId"
+    [options]="catalog.options()" [recentIds]="recentModelIds()" [value]="model()" [loading]="catalog.loading()"
+    [note]="catalog.message() || 'For the next message'" (picked)="change('model', $event)" />
+  <div class="gw-menu-host">
+    <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" aria-haspopup="listbox" [gwMenuTrigger]="effortMenu"><svg lucideIcon="gauge" class="gw-icon gw-icon--sm"></svg><span class="gw-sr-only">Effort: </span><span data-gw-menu-value>{{ effortLabel(effort()) }}</span><svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg></button>
+    <div class="gw-menu gw-menu--wide" gwMenu #effortMenu="gwMenu" id="tk-reply-effort" role="listbox" aria-label="Effort" hidden (picked)="change('effort', $event.value)">
+      <p class="gw-menu__note">More effort thinks longer and spends the account's limits faster</p>
+      <button class="gw-menu__item" type="button" role="option" tabindex="-1" [attr.aria-selected]="effort() === ''" data-value=""><svg lucideIcon="check" class="gw-icon gw-menu__check"></svg><span class="gw-menu__label">Default</span></button>
+      @for (e of efforts; track e.id) {
+        <button class="gw-menu__item" type="button" role="option" tabindex="-1" [attr.aria-selected]="e.id === effort()" [attr.data-value]="e.id"><svg lucideIcon="check" class="gw-icon gw-menu__check"></svg><span class="gw-menu__label">{{ e.label }}</span></button>
+      }
+    </div>
+  </div>
+  <div class="gw-menu-host">
+    <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" aria-haspopup="listbox" [gwMenuTrigger]="modeMenu"><svg lucideIcon="shield-check" class="gw-icon gw-icon--sm"></svg><span class="gw-sr-only">Mode: </span><span data-gw-menu-value>{{ modeLabel(mode()) }}</span><svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg></button>
+    <div class="gw-menu gw-menu--wide" gwMenu #modeMenu="gwMenu" id="tk-reply-mode" role="listbox" aria-label="Mode" hidden (picked)="change('mode', $event.value)">
+      <p class="gw-menu__note">Bypass permissions never asks, outside the worktree too; your services keep their approvals</p>
+      @for (m of modes; track m.id) {
+        <button class="gw-menu__item" type="button" role="option" tabindex="-1" [attr.aria-selected]="m.id === mode()" [attr.data-value]="m.id"><svg lucideIcon="check" class="gw-icon gw-menu__check"></svg><span class="gw-menu__label">{{ m.label }}</span></button>
+      }
+    </div>
+  </div>
+</div>
+<p class="gw-sr-only" id="tk-reply-keys">Enter sends, Shift+Enter starts a new line. Files go with the message; {{ agent() }} may read a folder for the rest of this run and never changes it.</p>

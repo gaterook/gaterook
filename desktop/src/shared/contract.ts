@@ -4,6 +4,18 @@
 // the renderer gets exactly these shapes, never a secret or an Electron object. The private-key picker returns the
 // explicitly chosen path for connection settings; no desktop method accepts it back to read or open the file.
 
+/** Campaign content for display. The main process retains its destination and eligibility rules. */
+export interface Promotion {
+  readonly id: string;
+  readonly title: string;
+  readonly description: string;
+  readonly actionLabel: string;
+  readonly icon: 'star' | 'messages-square' | 'book-open';
+  readonly illustration?: string;
+  readonly startsAt: string;
+  readonly endsAt: string;
+}
+
 /** A progress line of the core's start, plus the `runtime` step main adds itself. */
 export interface CoreStep {
   readonly step: string;
@@ -19,7 +31,7 @@ export type DesktopCoreState =
       readonly kind: 'unlock-required';
       readonly unlocking: boolean;
       readonly error: string | null;
-      readonly authentication?: 'touch-id' | 'windows-hello' | 'system';
+      readonly authentication?: 'touch-id' | 'mac-password' | 'windows-hello' | 'windows-password' | 'system';
       /** The compatibility name shown by macOS in its access dialog. */
       readonly keychainService?: string;
     }
@@ -61,14 +73,28 @@ export type DesktopCoreState =
       readonly port?: number;
     };
 
+/** `beta` marks an offered `version` that only the beta channel has: a pre-release, not yet a stable release. */
 export type UpdateState =
   | {
       readonly state: 'checking' | 'available' | 'downloaded' | 'installing' | 'up-to-date';
       readonly version?: string;
+      readonly beta?: boolean;
       readonly lastCheckedAt?: string;
     }
-  | { readonly state: 'downloading'; readonly version?: string; readonly percent?: number; readonly lastCheckedAt?: string }
-  | { readonly state: 'error'; readonly message: string; readonly version?: string; readonly lastCheckedAt?: string };
+  | {
+      readonly state: 'downloading';
+      readonly version?: string;
+      readonly beta?: boolean;
+      readonly percent?: number;
+      readonly lastCheckedAt?: string;
+    }
+  | {
+      readonly state: 'error';
+      readonly message: string;
+      readonly version?: string;
+      readonly beta?: boolean;
+      readonly lastCheckedAt?: string;
+    };
 
 /** One server-sent event of the core, relayed to the renderer when it asked for the IPC fallback. */
 export interface RelayedEvent {
@@ -83,6 +109,41 @@ export interface GeneralSettings {
   readonly startHidden?: boolean;
 }
 
+/** A path the person chose in main's dialog and main granted to the core: the one-time token, and the path to show. */
+export interface GrantedPath {
+  readonly token: string;
+  readonly display: string;
+}
+
+/** An app a run's worktree opens in: the id main takes, and the name to show. */
+export interface OpenInApp {
+  readonly id: string;
+  readonly name: string;
+}
+
+export interface EndpointShareFile { readonly fileName: string }
+export interface EndpointShareExport {
+  readonly endpointSlug: string;
+  readonly connectionNames: readonly string[];
+  readonly includeSecrets: boolean;
+}
+export interface EndpointShareImport {
+  readonly handle: string;
+  readonly connectionIds: readonly string[];
+  readonly includeEndpoint: boolean;
+  readonly includeSecrets: boolean;
+  readonly endpointSlug?: string;
+  readonly reason?: string;
+  readonly confirm?: 'danger';
+}
+export interface EndpointShareConfirmation {
+  readonly confirm: 'danger';
+  readonly status: 409;
+  readonly title: string;
+  readonly detail: string;
+  readonly errors: readonly { readonly field: string; readonly message: string }[];
+}
+
 /**
  * IPC channels. `invoke` ones answer; `send` ones are fire-and-forget; `push` ones go from main to the renderer.
  * Main handles a fixed list (ipc.ts) and checks every sender (ipc-guard.ts).
@@ -94,19 +155,44 @@ export const IPC = {
   pendingDeepLink: 'gw:pending-deep-link',
   updateState: 'gw:update-state',
   openExternal: 'gw:open-external',
+  getPromotions: 'gw:get-promotions',
+  openPromotion: 'gw:open-promotion',
   openAiPrompt: 'gw:open-ai-prompt',
   saveFile: 'gw:save-file',
   openFile: 'gw:open-file',
   choosePrivateKeyFile: 'gw:choose-private-key-file',
+  chooseDatabaseFile: 'gw:choose-database-file',
+  chooseRepository: 'gw:choose-repository',
+  chooseVaultTokenFile: 'gw:choose-vault-token-file',
+  chooseProjectFolder: 'gw:choose-project-folder',
+  chooseAgentFiles: 'gw:choose-agent-files',
+  chooseAgentFolder: 'gw:choose-agent-folder',
   signInToGoogle: 'gw:sign-in-to-google',
   openMcpb: 'gw:open-mcpb',
   openMcpSignIn: 'gw:open-mcp-sign-in',
+  openTeamSignIn: 'gw:open-team-sign-in',
+  openDevelopmentSignIn: 'gw:open-development-sign-in',
+  listOpenInApps: 'gw:list-open-in-apps',
+  openWorktree: 'gw:open-worktree',
+  openCompareUrl: 'gw:open-compare-url',
+  openTrackerLink: 'gw:open-tracker-link',
+  openChatLink: 'gw:open-chat-link',
+  teamAction: 'gw:team-action',
+  incomingConnections: 'gw:incoming-connections',
+  incomingChanged: 'gw:incoming-changed',
+  allowIncomingConnections: 'gw:allow-incoming-connections',
   openClientConfig: 'gw:open-client-config',
   reveal: 'gw:reveal',
   applyGeneral: 'gw:apply-general',
   unlock: 'gw:unlock',
   restartCore: 'gw:restart-core',
   resetApplication: 'gw:reset-application',
+  createEndpointShare: 'gw:create-endpoint-share',
+  chooseEndpointShare: 'gw:choose-endpoint-share',
+  previewEndpointShare: 'gw:preview-endpoint-share',
+  importEndpointShare: 'gw:import-endpoint-share',
+  discardEndpointShare: 'gw:discard-endpoint-share',
+  pendingEndpointShare: 'gw:pending-endpoint-share',
   createFullBackup: 'gw:create-full-backup',
   restoreFullBackup: 'gw:restore-full-backup',
   usePort: 'gw:use-port',
@@ -120,6 +206,7 @@ export const IPC = {
   // push
   coreStatePush: 'gw:core-state-push',
   deepLinkPush: 'gw:deep-link-push',
+  endpointSharePush: 'gw:endpoint-share-push',
   eventPush: 'gw:event-push',
   updateStatePush: 'gw:update-state-push',
 } as const;

@@ -221,7 +221,10 @@ describe('PlaygroundData', () => {
     };
     await data.run({ tool: 'sql_execute', arguments: { connection: 'dev-db', sql: 'UPDATE orders SET status = 1' }, connection: 'dev-db', env: 'dev' });
     expect(data.requestSent()).toEqual({ id: 'ap_7f3k', tool: 'sql_execute', connection: 'dev-db' });
-    expect(data.pending()).toEqual({ handle: 'ap_7f3k', tool: 'sql_execute', connection: 'dev-db', env: 'dev' });
+    expect(data.pending()).toEqual({
+      handle: 'ap_7f3k', tool: 'sql_execute', connection: 'dev-db', env: 'dev',
+      endpoint: 'dev', url: 'http://127.0.0.1:7465/mcp/dev', era: '2026-07-28',
+    });
 
     // Another request's decision changes nothing.
     calls = [];
@@ -297,5 +300,76 @@ describe('PlaygroundData', () => {
     expect(data.history()).toBeNull();
     await opening;
     expect(data.tools()?.slug).toBe('incident-prod');
+  });
+
+  describe('another endpoint opens', () => {
+    /** A run on dev that waits for approval: the last run, with its request pending. */
+    async function waitingOnDev(data: PlaygroundData): Promise<void> {
+      await data.start();
+      await data.open('dev');
+      callAnswer = (body) => {
+        if (body.tool === 'sql_execute') {
+          events.emit('approval.requested', { id: 'ap_7f3k', endpoint: 'dev', tool: 'sql_execute', connection: 'dev-db' });
+          return Promise.resolve(callView({ tool: 'sql_execute', callId: 'tc_p', approval: { handle: 'ap_7f3k', status: 'pending' } }));
+        }
+        return Promise.resolve(callView({ tool: 'approval_status', callId: 'tc_s', text: 'Approved and ran: 1 row changed.' }));
+      };
+      await data.run({ tool: 'sql_execute', arguments: { connection: 'dev-db', sql: 'UPDATE orders SET status = 1' }, connection: 'dev-db', env: 'dev' });
+      expect(data.lastRun()?.endpoint).toBe('dev');
+      expect(data.pending()?.handle).toBe('ap_7f3k');
+    }
+
+    it('forgets the last run and its approval request, and asks nothing of the new endpoint when the request is decided', async () => {
+      const data = setup();
+      await waitingOnDev(data);
+      await data.open('incident-prod');
+      expect(data.lastRun()).toBeNull();
+      expect(data.pending()).toBeNull();
+      expect(data.requestSent()).toBeNull();
+
+      calls = [];
+      events.emit('approval.resolved', { id: 'ap_7f3k', status: 'approved' });
+      await sleep(0);
+      await sleep(0);
+      expect(calls.filter((c) => c.startsWith('call'))).toEqual([]);
+      expect(data.lastRun()).toBeNull();
+    });
+
+    it('asks for the outcome of a decided request on the endpoint its call was made on, and shows it only there', async () => {
+      const data = setup();
+      revisions = ['2025-11-25'];
+      await waitingOnDev(data);
+      // The decision arrives; its outcome is still on its way when another endpoint opens.
+      let outcome!: (call: PlaygroundCallView) => void;
+      callAnswer = () => new Promise((done) => { outcome = done; });
+      calls = [];
+      events.emit('approval.resolved', { id: 'ap_7f3k', status: 'approved' });
+      await sleep(0);
+      expect(calls).toEqual(['call dev approval_status 2025-11-25 {"handle":"ap_7f3k"}']);
+      revisions = ['2026-07-28', '2025-11-25'];
+      await data.open('incident-prod');
+      outcome(callView({ tool: 'approval_status', callId: 'tc_s', text: 'Approved and ran: 1 row changed.' }));
+      await sleep(0);
+      await sleep(0);
+      expect(data.lastRun()).toBeNull();
+      expect(calls.filter((c) => c.startsWith('call'))).toEqual(['call dev approval_status 2025-11-25 {"handle":"ap_7f3k"}']);
+    });
+
+    it('does not take a call that comes back afterwards for the new endpoint’s last run', async () => {
+      const data = setup();
+      await data.start();
+      await data.open('dev');
+      let answer!: (call: PlaygroundCallView) => void;
+      callAnswer = () => new Promise((done) => { answer = done; });
+      const running = data.run({ tool: 'sql_execute', arguments: { connection: 'dev-db', sql: 'UPDATE orders SET status = 1' }, connection: 'dev-db', env: 'dev' });
+      await data.open('incident-prod');
+      answer(callView({ tool: 'sql_execute', callId: 'tc_p', approval: { handle: 'ap_7f3k', status: 'pending' } }));
+      const outcome = await running;
+      // The caller still learns what its call answered (the page says an approval request was sent).
+      expect(outcome).toMatchObject({ ok: true, run: { endpoint: 'dev', url: 'http://127.0.0.1:7465/mcp/dev', tool: 'sql_execute' } });
+      expect(data.lastRun()).toBeNull();
+      expect(data.pending()).toBeNull();
+      expect(data.running()).toBeNull();
+    });
   });
 });

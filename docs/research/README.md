@@ -1,6 +1,6 @@
 # Architecture research
 
-These reports preserve the technical research behind GateRook's desktop application. They cover protocol contracts, connector safety, credentials, the interface, and the runtime. They are curated reference documents, not an implementation progress log.
+These reports preserve the technical research behind GateRook's desktop MCP Firewall. They cover protocol contracts, connector safety, credentials, the interface, and the runtime. They are curated reference documents, not an implementation progress log. The current [security model](../security.md) describes the supported protection claims; historical gateway terminology and protocol identifiers below retain their original context.
 
 Most evidence was collected on **2026-10-23**. Version tables, benchmark figures, API observations, and unresolved questions are dated evidence. A report's description of a prototype is not a claim that the current application or every supported operating system has passed the same checks. Consult the [architecture](../ARCHITECTURE.md), [decisions](../DECISIONS.md), current source, and build manifests for the integrated implementation.
 
@@ -26,4 +26,4 @@ Most evidence was collected on **2026-10-23**. Version tables, benchmark figures
 
 Read the reports as a sequence of decisions. Report 16 replaces report 11's initial proposal to load Java plugins in the core. Report 15 replaces report 14's JVM-only shipping-core proposal while keeping JVM development, and refines its JPA/native mapping requirements. Other historical discrepancies are called out where they affect trust or compatibility.
 
-The [design kit](../../design/README.md), [design rules](../../design/DESIGN.md), and [screen blueprint](../../design/BLUEPRINT.md) provide the interface contracts used alongside this research. Temporary investigation files and working notes belong in the ignored root `ai/` directory and must never be committed.
+The [application architecture](../ARCHITECTURE.md) records interface and runtime contracts alongside this research. Temporary investigation files and working notes belong in the ignored root `ai/` directory and must never be committed.

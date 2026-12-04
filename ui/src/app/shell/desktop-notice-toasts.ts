@@ -10,9 +10,14 @@ import { deepLinkUrl } from './deep-links';
 
 type Notice = GatewayEvents['notify.desktop'];
 
-/** The kit's in-app toast of one request (design/elements/approval-notification.html "In-app toast"). */
-export function requestToast(r: Pick<ApprovalDetail, 'tool' | 'connection' | 'endpoint' | 'env' | 'client' | 'expiresAt'>): Pick<ToastOptions, 'title' | 'body'> {
-  const who = r.client ? clientName(r.client) : 'an agent';
+/**
+ * The kit's in-app toast of one request (approval-notification component "In-app toast"). It names who asked as the
+ * core's notices do: the client the credential implies, else the credential's label.
+ */
+export function requestToast(
+  r: Pick<ApprovalDetail, 'tool' | 'connection' | 'endpoint' | 'env' | 'client' | 'expiresAt'> & Partial<Pick<ApprovalDetail, 'tokenLabel' | 'clientReported'>>,
+): Pick<ToastOptions, 'title' | 'body'> {
+  const who = r.client && !r.clientReported ? clientName(r.client) : r.tokenLabel || 'an agent';
   const deadline = r.expiresAt ? ` Auto-deny at ${clockTime(r.expiresAt, true)}.` : '';
   return {
     title: `${r.env === 'prod' ? 'PROD · ' : ''}Approval needed`,
@@ -45,6 +50,7 @@ export class DesktopNoticeToasts {
     if (this.started) return;
     this.started = true;
     this.events.on('notify.desktop', (n) => void this.onNotice(n));
+    this.events.on('notify.resolved', (e) => this.drop(e.id));
     this.events.on('approval.resolved', (e) => this.drop(e.id));
   }
 
@@ -66,13 +72,14 @@ export class DesktopNoticeToasts {
         this.show(n.id, { ...text, tone: 'warning', icon: 'hourglass', actions: [{ label: 'Review', onClick: () => this.open(url) }] });
         return;
       }
+      case 'team':
       case 'summary':
         this.show(n.id, {
           title: n.title,
           body: n.body ?? null,
           tone: 'warning',
           icon: 'hourglass',
-          actions: [{ label: 'Review', onClick: () => this.open('/approvals') }],
+          actions: [{ label: 'Review', onClick: () => this.open(n.kind === 'team' ? '/teams' : '/approvals') }],
         });
         return;
       case 'test':

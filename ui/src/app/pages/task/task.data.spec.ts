@@ -1,0 +1,667 @@
+import {
+  ChangedFile,
+  DevelopmentAgent,
+  HandOffDone,
+  Run,
+  RunDiff,
+  RunItem,
+} from '../../core/api/development.api';
+import {
+  byUrgency,
+  checksOf,
+  choiceOf,
+  conversation,
+  decisionLabel,
+  diffLines,
+  effortLabel,
+  filesOf,
+  folded,
+  handOffText,
+  modelLine,
+  needsYou,
+  paragraphs,
+  permissionTitle,
+  phaseOf,
+  planOf,
+  questionMeta,
+  runOfIssue,
+  runStatus,
+  scopeOf,
+  spent,
+  startChoices,
+  stepsOf,
+  summaryOf,
+  took,
+} from './task.data';
+
+const run = (more: Partial<Run> = {}): Run =>
+  ({
+    id: 'run_1',
+    connectionId: 'tc_1',
+    key: 'PAY-311',
+    state: 'working',
+    waiting: null,
+    baseBranch: 'main',
+    createdAt: '2026-10-22T12:05:00Z',
+    updatedAt: '2026-10-22T12:23:00Z',
+    endedAt: null,
+    ...more,
+  }) as Run;
+
+const item = (seq: number, kind: string, payload: Record<string, unknown>): RunItem => ({
+  itemId: `it_${seq}`,
+  seq,
+  position: seq,
+  kind,
+  payload,
+  done: true,
+  at: `2026-10-22T12:${String(seq).padStart(2, '0')}:00Z`,
+});
+
+describe('a run’s status', () => {
+  it('puts what waits for you first: a request, a question, a finished turn, then the rest', () => {
+    const working = run({ id: 'w', createdAt: '2026-10-22T12:20:00Z' });
+    const asked = run({ id: 'q', waiting: 'question' });
+    const request = run({ id: 'p', waiting: 'permission' });
+    const review = run({ id: 'i', state: 'idle' });
+    expect([working, review, asked, request].sort(byUrgency).map((r) => r.id)).toEqual([
+      'p',
+      'q',
+      'i',
+      'w',
+    ]);
+    expect(runStatus(request)).toMatchObject({
+      label: 'Waiting for approval',
+      fragment: 'tk-waiting',
+    });
+    expect(runStatus(asked)).toMatchObject({ label: 'Asked a question', fragment: 'tk-reply' });
+    expect(runStatus(review)).toMatchObject({ label: 'Ready for review', fragment: 'tk-review' });
+    expect(runStatus(working)).toMatchObject({ label: 'Working', badge: false, fragment: null });
+    expect([working, asked, review].map(needsYou)).toEqual([false, true, true]);
+    // An ended run waits for nothing, whatever its last request was.
+    expect(needsYou(run({ state: 'stopped', waiting: 'question' }))).toBe(false);
+  });
+
+  it('finds an issue’s run: one still running before any that ended, the newest of each', () => {
+    const old = run({ id: 'old', state: 'stopped', createdAt: '2026-10-22T13:00:00Z' });
+    const live = run({ id: 'live', state: 'idle', createdAt: '2026-10-22T10:00:00Z' });
+    const other = run({ id: 'other', key: 'PAY-312' });
+    expect(runOfIssue([old, live, other], 'tc_1', 'PAY-311')?.id).toBe('live');
+    expect(runOfIssue([old], 'tc_1', 'PAY-311')?.id).toBe('old');
+    expect(runOfIssue([old], 'tc_2', 'PAY-311')).toBeNull();
+    expect(runOfIssue(null, 'tc_1', 'PAY-311')).toBeNull();
+  });
+
+  it('counts calls that wait in Approvals, names a handed-off or discarded run, and lets a discarded one go', () => {
+    const calling = run({ approvals: 1 });
+    expect(runStatus(calling)).toMatchObject({
+      label: 'Waiting for approval',
+      fragment: 'tk-waiting',
+    });
+    expect(needsYou(calling)).toBe(true);
+    expect(runStatus(run({ state: 'handed-off' }))).toMatchObject({
+      label: 'Handed off',
+      tone: 'success',
+    });
+    expect(runStatus(run({ state: 'discarded' }))).toMatchObject({ label: 'Discarded' });
+    // Discarded, the run is gone: the issue starts again.
+    expect(runOfIssue([run({ state: 'discarded' })], 'tc_1', 'PAY-311')).toBeNull();
+  });
+});
+
+describe('startChoices', () => {
+  const agents = [
+    {
+      id: 'claude-code',
+      name: 'Claude Code',
+      state: 'ready',
+      accounts: [
+        { id: 'a1', name: 'Work', verified: true, signIn: 'signedIn', limitedUntil: null },
+        {
+          id: 'a2',
+          name: 'Personal',
+          verified: true,
+          signIn: 'unknown',
+          limitedUntil: '2026-10-22T14:00:00Z',
+        },
+        { id: 'a3', name: 'Old', verified: false, signIn: 'signedIn', limitedUntil: null },
+        { id: 'a4', name: 'Home', verified: true, signIn: 'notSignedIn', limitedUntil: null },
+      ],
+    },
+    {
+      id: 'codex',
+      name: 'Codex',
+      state: 'missing',
+      accounts: [{ id: 'c1', name: 'Work', verified: true }],
+    },
+  ] as unknown as DevelopmentAgent[];
+
+  it('offers the verified accounts of ready agents, and says which are busy, limited or signed out', () => {
+    const choices = startChoices(
+      agents,
+      [
+        run({ accountId: 'a1', key: 'ORD-482' }),
+        run({ accountId: 'a1', key: 'ORD-1', state: 'failed' }),
+      ],
+      () => '16:00',
+      Date.parse('2026-10-22T12:30:00Z'),
+    );
+    expect(choices.map((c) => [c.accountName, c.unavailable, c.back, c.note])).toEqual([
+      ['Work', false, null, '1 run now, on ORD-482'],
+      ['Personal', true, '16:00', 'Usage limit reached, back at 16:00'],
+      ['Home', true, null, 'Sign-in needed'],
+    ]);
+    expect(choices[0]).toMatchObject({
+      agent: 'claude-code',
+      agentName: 'Claude Code',
+      accountId: 'a1',
+    });
+  });
+
+  it('frees an account once its usage limit has passed', () => {
+    const later = startChoices(agents, [], () => '16:00', Date.parse('2026-10-22T14:00:01Z'));
+    expect(later.find((c) => c.accountId === 'a2')).toMatchObject({
+      unavailable: false,
+      note: 'Free now',
+    });
+  });
+});
+
+describe('the stepper', () => {
+  const ctx = {
+    agent: 'Claude Code',
+    tracker: 'Jira',
+    clock: (t: string) => t.slice(11, 16),
+    approvals: 0,
+    changed: null,
+  };
+
+  it('follows a run from Prepare to Review', () => {
+    expect(stepsOf(null, ctx).map((s) => [s.label, s.state])).toEqual([
+      ['Prepare', 'current'],
+      ['Work', 'upcoming'],
+      ['Review', 'upcoming'],
+      ['Hand off', 'upcoming'],
+    ]);
+    const asking = stepsOf(run({ waiting: 'permission' }), { ...ctx, approvals: 2 });
+    expect(asking[0]).toEqual({
+      label: 'Prepare',
+      state: 'complete',
+      text: 'Worktree from {branch} at 12:05',
+      branch: 'main',
+    });
+    expect(asking[1]).toEqual({
+      label: 'Work',
+      state: 'current',
+      text: 'Claude Code waits for 2 approvals',
+    });
+    const review = stepsOf(run({ state: 'idle' }), { ...ctx, changed: 3 });
+    expect(review.slice(1, 3).map((s) => [s.state, s.text])).toEqual([
+      ['complete', 'Finished at 12:23 after 18 min'],
+      ['current', 'Your turn: 3 files changed'],
+    ]);
+    expect(phaseOf(run({ state: 'idle' }))).toBe('review');
+  });
+
+  it('marks a failed or changed run as an error, and a stopped one as where it stays', () => {
+    const at = { endedAt: '2026-10-22T12:40:00Z' };
+    expect(stepsOf(run({ state: 'failed', ...at }), ctx)[1]).toMatchObject({
+      state: 'error',
+      text: 'Failed at 12:40',
+    });
+    expect(stepsOf(run({ state: 'changed' }), ctx)[1]).toMatchObject({
+      state: 'error',
+      text: 'Changed outside GateRook',
+    });
+    expect(stepsOf(run({ state: 'stopped', ...at }), ctx)[1]).toMatchObject({
+      state: 'current',
+      text: 'Stopped at 12:40',
+    });
+    expect(phaseOf(run({ state: 'interrupted' }))).toBe('ended');
+  });
+
+  it('completes every step of a handed-off run', () => {
+    const done = run({
+      state: 'handed-off',
+      endedAt: '2026-10-22T12:40:00Z',
+      handoff: { at: '2026-10-22T12:41:00Z' } as HandOffDone,
+    });
+    expect(
+      stepsOf(done, ctx)
+        .slice(1)
+        .map((s) => [s.state, s.text]),
+    ).toEqual([
+      ['complete', 'Claude Code finished'],
+      ['complete', 'You checked the changes'],
+      ['complete', 'Handed off at 12:41'],
+    ]);
+    expect(phaseOf(done)).toBe('ended');
+  });
+});
+
+describe('the conversation', () => {
+  it('starts with the first message, groups reads and changes, and leaves the plan out', () => {
+    const items = [
+      item(1, 'user', { text: 'Work on PAY-311' }),
+      item(2, 'tool', { kind: 'read', paths: ['src/refunds/webhook.ts'] }),
+      item(3, 'tool', { kind: 'read', paths: ['src/refunds/retry.ts', 'src/refunds/webhook.ts'] }),
+      item(4, 'plan', { steps: [{ text: 'Read', status: 'completed' }] }),
+      item(5, 'tool', { kind: 'edit', paths: ['C:\\code\\api\\retry.ts'] }),
+      item(6, 'tool', { kind: 'execute', command: 'npm test', status: 'completed' }),
+      item(7, 'tool', { kind: 'other', title: '' }),
+      item(8, 'text', { text: 'Done.' }),
+      item(9, 'user', { text: 'Thanks' }),
+      item(10, 'notice', { level: 'warning', text: 'Low on usage' }),
+    ];
+    const entries = conversation(items, 'edit', '2026-10-22T12:30:00Z');
+    expect(entries.map((e) => e.kind)).toEqual([
+      'start',
+      'read',
+      'changed',
+      'command',
+      'tool',
+      'agent',
+      'you',
+      'notice',
+      'finished',
+    ]);
+    expect(entries[1]).toMatchObject({
+      files: ['webhook.ts', 'retry.ts'],
+      at: '2026-10-22T12:03:00Z',
+    });
+    expect(entries[2]).toMatchObject({ files: ['retry.ts'] });
+    expect(entries[3]).toMatchObject({ command: 'npm test', status: 'completed' });
+    expect(entries[4]).toMatchObject({ title: 'A tool call' });
+    expect(summaryOf(entries)).toBe('Done.');
+    expect(checksOf(entries)).toEqual([
+      { command: 'npm test', status: 'completed', at: '2026-10-22T12:06:00Z' },
+    ]);
+  });
+
+  it('folds tool calls in a row into one row that says what they were', () => {
+    const rows = folded(
+      conversation(
+        [
+          item(1, 'user', { text: 'Work on PAY-311' }),
+          item(2, 'tool', { kind: 'other', title: 'ToolSearch' }),
+          item(3, 'tool', { kind: 'read', paths: ['a.ts', 'b.ts'] }),
+          item(4, 'tool', { kind: 'execute', command: 'npm test', status: 'failed' }),
+          item(5, 'tool', { kind: 'read', paths: ['b.ts', 'c.ts'] }),
+          item(6, 'tool', { kind: 'other', title: 'WebFetch', status: 'failed' }),
+          item(7, 'text', { text: 'Found it.' }),
+          item(8, 'tool', { kind: 'edit', paths: ['a.ts'] }),
+          item(9, 'permission', { kind: 'execute', state: 'denied', by: 'mode' }),
+          item(10, 'tool', { kind: 'execute', command: 'npm test', status: 'completed' }),
+        ],
+        'edit',
+        null,
+      ),
+    );
+    expect(rows.map((r) => r.kind)).toEqual(['start', 'tools', 'agent', 'tools', 'permission', 'tools']);
+    expect(rows[1]).toMatchObject({
+      id: 'tools-it_2',
+      at: '2026-10-22T12:06:00Z',
+      title: 'Read 3 files, ran a command and used 2 tools',
+      failed: 2,
+    });
+    expect(rows[1].kind === 'tools' && rows[1].steps.map((s) => s.kind)).toEqual(['tool', 'read', 'command', 'read', 'tool']);
+    expect(rows[3]).toMatchObject({ id: 'tools-it_8', title: 'Changed a file', failed: 0 });
+    expect(rows[5]).toMatchObject({ title: 'Ran a command' });
+    expect(folded([])).toEqual([]);
+  });
+
+  it('shows the answer an agent recommends with a mark, and other answers as they are', () => {
+    expect(choiceOf('A to D (Recommended)')).toEqual({ label: 'A to D', recommended: true });
+    expect(choiceOf('Use it (recommended) ')).toEqual({ label: 'Use it', recommended: true });
+    expect(choiceOf('Not (Recommended) here')).toEqual({ label: 'Not (Recommended) here', recommended: false });
+    expect(choiceOf('(Recommended)')).toEqual({ label: '(Recommended)', recommended: false });
+  });
+
+  it('takes a request’s options and a question’s choices as text, and drops malformed ones', () => {
+    const [perm, question] = conversation(
+      [
+        item(1, 'permission', {
+          kind: 'execute',
+          state: 'waiting',
+          command: 'curl https://example.com',
+          options: [
+            { id: 'allow_once', label: 'Allow once', kind: 'allow_once' },
+            { id: '', label: 'x' },
+            'junk',
+          ],
+        }),
+        item(2, 'question', { text: 'Three or five?', choices: ['3', 5, '5'], state: 'waiting' }),
+      ],
+      'edit',
+      null,
+    );
+    expect(perm).toMatchObject({
+      kind: 'permission',
+      itemId: 'it_1',
+      title: 'Asks to run a command outside its worktree',
+      options: [{ id: 'allow_once', label: 'Allow once', kind: 'allow_once' }],
+    });
+    expect(question).toMatchObject({
+      kind: 'question',
+      itemId: 'it_2',
+      options: [
+        { label: '3', description: '' },
+        { label: '5', description: '' },
+      ],
+      header: '',
+      multiple: false,
+    });
+  });
+
+  it('shows the change a request would make, the note you gave with a refusal, and a plan to approve', () => {
+    const [edit, plan] = conversation(
+      [
+        item(1, 'permission', {
+          kind: 'edit',
+          state: 'denied',
+          by: 'person',
+          answer: 'Deny',
+          paths: ['src/retry.ts'],
+          detail: '@@ -1,2 +1,2 @@\n const tries = 3;\n-retry(tries);\n+retry(tries, backoff);',
+          message: 'Keep the old call',
+          options: [{ id: 'deny', label: 'Deny', kind: 'reject_once' }],
+        }),
+        item(2, 'permission', {
+          kind: 'switch_mode',
+          state: 'waiting',
+          options: [
+            { id: 'approve-edit', label: 'Approve, edit in its worktree', kind: 'allow_once' },
+            { id: 'keep-planning', label: 'Keep planning', kind: 'reject_once' },
+          ],
+        }),
+      ],
+      'plan',
+      null,
+    );
+    expect(edit).toMatchObject({
+      action: 'edit',
+      message: 'Keep the old call',
+      change: { path: 'src/retry.ts', insertions: 1, deletions: 1, status: 'modified' },
+    });
+    expect(edit.kind === 'permission' && edit.change?.patch).toContain('+retry(tries, backoff);');
+    expect(plan).toMatchObject({
+      action: 'switch_mode',
+      title: 'Asks you to approve its plan',
+      change: null,
+    });
+    expect(permissionTitle('switch_mode', false, 'plan')).toBe('Asked you to approve its plan');
+    expect(
+      decisionLabel({
+        action: 'switch_mode',
+        options: [],
+        answer: 'Keep planning',
+        state: 'denied',
+      }),
+    ).toBe('Sent back');
+    expect(
+      decisionLabel({
+        action: 'switch_mode',
+        options: [],
+        answer: 'Approve, ask me first',
+        state: 'allowed',
+      }),
+    ).toBe('Approved');
+  });
+
+  it('keeps a question’s header, what each choice means, whether several go together, and its place', () => {
+    const [question] = conversation(
+      [
+        item(1, 'question', {
+          text: 'Which checks?',
+          header: 'Checks',
+          choices: ['Lint', 7, 'Tests'],
+          descriptions: ['Style only', 'x', 'Unit and integration'],
+          multiple: true,
+          position: 2,
+          count: 3,
+          state: 'waiting',
+        }),
+      ],
+      'edit',
+      null,
+    );
+    expect(question).toMatchObject({
+      header: 'Checks',
+      multiple: true,
+      position: 2,
+      count: 3,
+      options: [
+        { label: 'Lint', description: 'Style only' },
+        { label: 'Tests', description: 'Unit and integration' },
+      ],
+    });
+    expect(questionMeta({ header: 'Checks', position: 2, count: 3 })).toBe(
+      'Checks · Question 2 of 3',
+    );
+    expect(questionMeta({ header: '', position: 2, count: 3 })).toBe('Question 2 of 3');
+    expect(questionMeta({ header: 'Checks', position: 0, count: 0 })).toBe('Checks');
+  });
+
+  it('lists what went with your message by kind and name, and drops malformed ones', () => {
+    const [, you] = conversation(
+      [
+        item(1, 'user', { text: 'Work on PAY-311' }),
+        item(2, 'user', {
+          text: 'See the log',
+          attachments: [
+            { kind: 'file', name: 'error.log' },
+            { kind: 'folder', name: 'shared' },
+            { kind: 'image', name: 'checkout.png' },
+            { kind: 'unheard-of', name: 'x.bin' },
+            { kind: 'file' },
+            'junk',
+          ],
+        }),
+      ],
+      'edit',
+      null,
+    );
+    expect(you).toMatchObject({
+      kind: 'you',
+      attachments: [
+        { kind: 'file', name: 'error.log' },
+        { kind: 'folder', name: 'shared' },
+        { kind: 'image', name: 'checkout.png' },
+        { kind: 'file', name: 'x.bin' },
+      ],
+    });
+  });
+
+  it('names a request and its decision', () => {
+    expect(permissionTitle('edit', false, 'ask')).toBe('Asked to change files');
+    expect(permissionTitle('unheard-of', true, 'ask')).toBe('Asks for your permission');
+    const options = [
+      { id: 'o1', label: 'Allow', kind: 'allow_once' },
+      { id: 'o2', label: 'Never', kind: 'reject_always' },
+    ];
+    expect(decisionLabel({ options, answer: 'Never', state: 'denied' })).toBe('Always denied');
+    expect(decisionLabel({ options, answer: 'Something else', state: 'allowed' })).toBe(
+      'Something else',
+    );
+    expect(decisionLabel({ options: [], answer: '', state: 'allowed' })).toBe('Allowed');
+  });
+});
+
+describe('the plan and the diff', () => {
+  it('reads the latest plan', () => {
+    expect(planOf([])).toBeNull();
+    const plan = planOf([
+      item(1, 'plan', { steps: [{ text: 'Old', status: 'pending' }] }),
+      item(2, 'plan', {
+        steps: [
+          { text: 'Read the handler', status: 'completed' },
+          { text: 'Add retries', status: 'in_progress' },
+          { text: 'Test', status: 'pending' },
+          { status: 'pending' },
+        ],
+      }),
+    ]);
+    expect(plan).toEqual({
+      steps: [
+        { text: 'Read the handler', status: 'done' },
+        { text: 'Add retries', status: 'current' },
+        { text: 'Test', status: 'pending' },
+      ],
+      done: 1,
+    });
+  });
+
+  it('numbers a unified diff’s lines and leaves out its headers', () => {
+    const patch = [
+      'diff --git a/x.ts b/x.ts',
+      '--- a/x.ts',
+      '+++ b/x.ts',
+      '@@ -10,3 +10,3 @@ export function x() {',
+      ' keep',
+      '-old',
+      '+new',
+      '\\ No newline at end of file',
+      '',
+    ].join('\n');
+    expect(diffLines(patch)).toEqual([
+      { kind: 'hunk', old: null, new: null, text: '@@ -10,3 +10,3 @@ export function x() {' },
+      { kind: 'context', old: 10, new: 10, text: 'keep' },
+      { kind: 'del', old: 11, new: null, text: 'old' },
+      { kind: 'add', old: null, new: 11, text: 'new' },
+    ]);
+    expect(diffLines(null)).toEqual([]);
+  });
+
+  it('splits the run’s diff by file: renames, deletions, mode changes and paths with spaces', () => {
+    const file = (path: string, more: Partial<ChangedFile> = {}): ChangedFile => ({
+      path,
+      from: null,
+      status: 'modified',
+      insertions: 1,
+      deletions: 1,
+      binary: false,
+      protectedPlace: false,
+      ...more,
+    });
+    const diff = {
+      files: [
+        file('docs/new name.md', { from: 'docs/old.md', status: 'renamed' }),
+        file('gone.ts', { status: 'deleted', insertions: 0 }),
+        file('run me.sh', { insertions: 0, deletions: 0 }),
+        file('shot.png', { binary: true }),
+      ],
+      diff: [
+        'diff --git a/docs/old.md b/docs/new name.md',
+        'rename from docs/old.md',
+        'rename to docs/new name.md',
+        '--- a/docs/old.md',
+        '+++ b/docs/new name.md\t',
+        '@@ -1 +1 @@',
+        '-a',
+        '+b',
+        'diff --git a/gone.ts b/gone.ts',
+        'deleted file mode 100644',
+        '--- a/gone.ts',
+        '+++ /dev/null',
+        '@@ -1 +0,0 @@',
+        '-x',
+        'diff --git a/run me.sh b/run me.sh',
+        'old mode 100644',
+        'new mode 100755',
+        '',
+      ].join('\n'),
+    } as unknown as RunDiff;
+    expect(filesOf(diff).map((f) => [f.path, f.patch?.split('\n')[0] ?? null])).toEqual([
+      ['docs/new name.md', 'diff --git a/docs/old.md b/docs/new name.md'],
+      ['gone.ts', 'diff --git a/gone.ts b/gone.ts'],
+      ['run me.sh', 'diff --git a/run me.sh b/run me.sh'],
+      ['shot.png', null],
+    ]);
+    expect(filesOf(null)).toEqual([]);
+  });
+
+  it('keeps same-name files in separate repositories when patch content resembles a section header', () => {
+    const header = 'diff --git a/README b/README\n--- a/README\n+++ b/README\n@@ -0,0 +1 @@\n';
+    const api = header + '+Repository 2-web 🐙\n';
+    const web = header + '+web only\n';
+    const first = 'Repository 1-api\n';
+    const second = 'Repository 2-web\n';
+    const diff = {
+      files: [{ path: '1-api/README' }, { path: '2-web/README' }, { path: '3-cut/README' }],
+      diff: first + api + second + web,
+      repositoryPatches: [
+        { prefix: '1-api', offset: first.length, length: api.length },
+        { prefix: '2-web', offset: first.length + api.length + second.length, length: web.length },
+        { prefix: '3-cut', offset: first.length + api.length + second.length + web.length, length: 0 },
+      ],
+    } as unknown as RunDiff;
+    expect(filesOf(diff).map((f) => f.patch)).toEqual([api, web, null]);
+  });
+});
+
+describe('the hand-off toast', () => {
+  const done = (more: Partial<HandOffDone> = {}): HandOffDone => ({
+    commitSha: 'c0ffee',
+    branch: 'gaterook/ord-482',
+    pullRequestUrl: null,
+    compareUrl: null,
+    via: 'cli',
+    commented: false,
+    moved: null,
+    warnings: [],
+    at: '2026-10-22T12:41:00Z',
+    loggedSeconds: null,
+    ...more,
+  });
+
+  it('says what the hand-off did, as the kit’s toast says it', () => {
+    expect(
+      handOffText(
+        'ORD-482',
+        done({
+          pullRequestUrl: 'https://github.com/acme/orders-service/pull/215',
+          commented: true,
+          moved: 'Move to In review',
+          loggedSeconds: 4500,
+        }),
+        'In review',
+        null,
+      ),
+    ).toBe(
+      'Pushed gaterook/ord-482, opened pull request #215, commented on ORD-482, moved it to In review and logged 1 h 15 min of work.',
+    );
+    // A move that failed isn't claimed, and an open pull request only got the push.
+    expect(
+      handOffText(
+        'acme/web#412',
+        done({ pullRequestUrl: 'https://github.com/acme/web/pull/7', via: 'open' }),
+        'In review',
+        '#412',
+      ),
+    ).toBe('Pushed gaterook/ord-482.');
+    expect(
+      handOffText(
+        'acme/web#412',
+        done({ pullRequestUrl: 'https://github.com/acme/web/pull/7' }),
+        null,
+        '#412',
+      ),
+    ).toBe('Pushed gaterook/ord-482 and opened pull request #7 that fixes #412.');
+    expect(spent(30)).toBe('1 min');
+    expect(spent(3600)).toBe('1 h');
+  });
+});
+
+describe('text helpers', () => {
+  it('splits a description into paragraphs of lines, and names times and models', () => {
+    expect(paragraphs('One\ntwo\n\n\n<b>three</b>\n')).toEqual([['One', 'two'], ['<b>three</b>']]);
+    expect(paragraphs('  \n\n ')).toEqual([]);
+    expect(scopeOf('PAY-311')).toBe('PAY');
+    expect(scopeOf('acme/web#412')).toBe('acme/web');
+    expect(took('2026-10-22T12:00:00Z', '2026-10-22T13:05:00Z')).toBe('1 h 5 min');
+    expect(took('2026-10-22T12:00:00Z', '2026-10-22T12:00:10Z')).toBe('1 min');
+    expect(modelLine({ model: 'opus', effort: 'max' })).toBe('opus · Max effort');
+    expect(modelLine({ model: null, effort: null })).toBe('Default model');
+    expect(effortLabel('xhigh')).toBe('Extra high');
+  });
+});

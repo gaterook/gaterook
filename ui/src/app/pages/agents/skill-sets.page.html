@@ -1,0 +1,116 @@
+<header class="gw-page-header">
+  <nav class="gw-breadcrumb gw-page-header__breadcrumb" aria-label="Breadcrumb">
+    <ol>
+      <li><a routerLink="/agents">AI agents</a></li>
+      <li><svg lucideIcon="chevron-right" class="gw-icon"></svg><span aria-current="page">Skill sets</span></li>
+    </ol>
+  </nav>
+  <div class="gw-page-header__row">
+    <div class="gw-page-header__heading">
+      <h1 class="gw-page-header__title">Skill sets</h1>
+      <p class="gw-page-header__description">GateRook recommends skills when you open a task. Agents with task MCP access can look up instructions from every connected set.</p>
+    </div>
+    <div class="gw-page-header__actions">
+      <button class="gw-btn gw-btn--primary" type="button" [gwDialogOpen]="addDialog"><svg lucideIcon="plus" class="gw-icon"></svg> Add skill set</button>
+    </div>
+  </div>
+</header>
+<section class="gw-section" aria-labelledby="ag-skill-sets">
+  <header class="gw-section__header">
+    <h2 #listHeading id="ag-skill-sets" tabindex="-1" class="gw-section__title">Connected sets</h2>
+  </header>
+  @if (sets.hasValue()) {
+    <div class="gw-field">
+      <label for="ag-skill-search" class="gw-field__label">Find skills</label>
+      <input id="ag-skill-search" class="gw-input" type="search" placeholder="Name, skill set or description" [value]="query()" (input)="query.set($any($event.target).value)">
+    </div>
+    <ul class="gw-stack gw-stack--sm" aria-label="Connected skill sets">
+      @for (group of groups(); track group.set.id) {
+        @let set = group.set;
+        <li class="gw-card">
+          <div class="gw-card__header">
+            <details #disclosure class="gw-stack gw-stack--sm" [open]="isExpanded(set)" (toggle)="toggleSet(set, disclosure.open)">
+              <summary class="gw-text-ui">{{ set.name }} · {{ group.count }} {{ query().trim() ? (group.count === 1 ? 'match' : 'matches') : (group.count === 1 ? 'skill' : 'skills') }}
+                @if (set.bundled) { <span class="gw-badge gw-badge--sm">Built in</span> }
+              </summary>
+              <ul class="gw-stack gw-stack--sm">
+                @for (skill of group.visible; track skill.id) {
+                  <li class="gw-text-small"><strong>{{ skill.name }}</strong> · <code class="gw-code">{{ skill.id }}</code><p class="gw-fg-muted">{{ skill.description }}</p></li>
+                }
+              </ul>
+              @if (group.count > group.visible.length) {
+                <div class="gw-card__actions">
+                  <button type="button" class="gw-btn gw-btn--sm" (click)="showMore(set.id)">Show more skills<span class="gw-sr-only"> in {{ set.name }}</span></button>
+                  <span class="gw-text-caption gw-fg-muted" role="status">Showing {{ group.visible.length }} of {{ group.count }}</span>
+                </div>
+              }
+            </details>
+            @if (!set.bundled) {
+              <button #disconnectButton type="button" class="gw-btn gw-btn--sm" aria-haspopup="dialog" [disabled]="busy() || sets.isLoading()" (click)="reviewDisconnect(set, disconnectButton)">Disconnect<span class="gw-sr-only"> {{ set.name }}</span></button>
+            }
+          </div>
+        </li>
+      } @empty { <li class="gw-field__hint" role="status">No matching skills.</li> }
+    </ul>
+  } @else if (sets.error()) {
+    <p class="gw-field__error" role="alert">The skill sets could not be loaded. <button class="gw-btn gw-btn--link gw-btn--sm" type="button" (click)="sets.reload()">Try again</button></p>
+  } @else {
+    <p class="gw-field__hint" role="status">Loading skill sets…</p>
+  }
+</section>
+
+<dialog class="gw-dialog gw-dialog--md" gwDialog gwDialogStatic #addDialog="gwDialog" id="ag-add-skill-set"
+  aria-labelledby="ag-connect-skills" (closed)="resetForm()" (cancel)="busy() ? $event.preventDefault() : undefined">
+  <form method="dialog" (submit)="connect($event)">
+    <header class="gw-dialog__header">
+      <h2 class="gw-dialog__title" id="ag-connect-skills">Add skill set</h2>
+    </header>
+    <div class="gw-dialog__body gw-stack">
+      <fieldset class="gw-segmented" [disabled]="busy()">
+        <legend class="gw-sr-only">Skill set source</legend>
+        <label class="gw-segmented__option"><input class="gw-segmented__input" type="radio" name="skill-source" value="github" [checked]="source() === 'github'" (change)="changeSource('github')"><span class="gw-segmented__label">GitHub</span></label>
+        <label class="gw-segmented__option"><input class="gw-segmented__input" type="radio" name="skill-source" value="folder" [checked]="source() === 'folder'" (change)="changeSource('folder')"><span class="gw-segmented__label">Folder</span></label>
+      </fieldset>
+      @if (source() === 'github') {
+        <div class="gw-field">
+          <label class="gw-field__label" for="ag-skill-url">GitHub URL</label>
+          <input class="gw-input gw-input--mono" id="ag-skill-url" type="url" required autofocus spellcheck="false" autocomplete="off"
+            placeholder="https://github.com/owner/repository" aria-describedby="ag-skill-url-hint" [disabled]="busy()" [value]="url()" (input)="changeUrl($any($event.target).value)">
+          <p class="gw-field__hint" id="ag-skill-url-hint">Paste a public github.com repository or folder link. GateRook imports its SKILL.md files.</p>
+        </div>
+      } @else {
+        <div class="gw-field">
+          <span class="gw-field__label">Skill folder</span>
+          <div class="gw-card__actions">
+            <input type="file" #folder hidden webkitdirectory multiple (change)="choose(folder)">
+            <button type="button" class="gw-btn gw-btn--sm" [disabled]="busy()" (click)="folder.click()"><svg lucideIcon="folder-open" class="gw-icon gw-icon--sm"></svg>Choose folder</button>
+            @if (files().length; as n) { <span class="gw-text-small" role="status">{{ n }} {{ n === 1 ? 'skill file selected' : 'skill files selected' }}</span> }
+          </div>
+          <p class="gw-field__hint">Choose a folder of skills you trust. GateRook imports a copy of each SKILL.md file.</p>
+        </div>
+      }
+      <div class="gw-field">
+        <label for="ag-skill-set-name" class="gw-field__label">Set name</label>
+        <input id="ag-skill-set-name" class="gw-input" required [disabled]="busy()" [value]="name()" (input)="name.set($any($event.target).value)">
+      </div>
+      @if (error(); as e) { <p class="gw-field__error" role="alert">{{ e }}</p> }
+    </div>
+    <footer class="gw-dialog__footer">
+      <button type="button" class="gw-btn" gwDialogClose [disabled]="busy()">Cancel</button>
+      <button type="submit" class="gw-btn gw-btn--primary" [disabled]="!canConnect()" [attr.aria-busy]="busy()">{{ busy() ? 'Connecting…' : 'Connect skill set' }}</button>
+    </footer>
+  </form>
+</dialog>
+
+<dialog class="gw-dialog gw-dialog--sm gw-dialog--danger" gwDialog #removeDialog="gwDialog" aria-labelledby="ag-disconnect-t" aria-describedby="ag-disconnect-d" (closed)="removing.set(null)">
+  @if (removing(); as set) {
+    <header class="gw-dialog__header">
+      <h2 class="gw-dialog__title" id="ag-disconnect-t">Disconnect {{ set.name }}?</h2>
+      <p class="gw-dialog__description" id="ag-disconnect-d">This set will disappear from task recommendations and skill lookups. You can connect it again from the original source.</p>
+    </header>
+    <footer class="gw-dialog__footer">
+      <button type="button" class="gw-btn" gwDialogClose autofocus>Cancel</button>
+      <button type="button" class="gw-btn gw-btn--danger" [disabled]="busy()" (click)="disconnect()">Disconnect set</button>
+    </footer>
+  }
+</dialog>

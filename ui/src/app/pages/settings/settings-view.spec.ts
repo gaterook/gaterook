@@ -8,7 +8,7 @@ import { clockTime } from '../../core/time/time-format';
 import {
   announceParts,
   channelStatus,
-  dailyHint,
+  weeklyHint,
   dbBackedUpToast,
   endpointUrlsAt,
   envRuleRows,
@@ -41,7 +41,7 @@ import {
   updateView,
 } from './settings-view';
 
-/** The words of Settings against the kit (design/pages/settings.html and its page script). */
+/** The words of Settings against the kit (settings behavior). */
 
 const NOW = Date.parse('2026-10-22T12:30:00Z');
 const DAY = 24 * 60 * 60 * 1000;
@@ -66,6 +66,10 @@ describe('settings-view: General › Core', () => {
     const dev = { ...info, runtime: 'jvm', vm: 'OpenJDK 25', pluginRuntime: { bundledJre: false, home: '/opt/jdk', version: '25.0.5', present: true } };
     expect(runtimeRows(dev).map((r) => text(r.value))).toEqual(['Java VM, a development build · OpenJDK 25', 'JRE 25 at /opt/jdk']);
     expect(text(runtimeRows({ ...dev, pluginRuntime: { ...dev.pluginRuntime, present: false } })[1].value)).toBe('Not found: Java plugins can’t start');
+    expect(text(runtimeRows({ ...dev, pluginRuntime: { ...dev.pluginRuntime, source: 'downloaded', state: 'ready' } })[1].value))
+      .toBe('Java 25 support, cached for offline use');
+    expect(text(runtimeRows({ ...dev, pluginRuntime: { ...dev.pluginRuntime, present: false, state: 'missing' } })[1].value))
+      .toBe('Downloads on first plugin use');
     expect(runtimeRows(null)).toEqual([]);
   });
 
@@ -107,6 +111,14 @@ describe('settings-view: General › Core', () => {
     expect(updateView({ state: 'error', version: '0.4.1', message: 'Offline' }, '0.4.0', true).label).toBe('Couldn’t install update');
     expect(updateToast({ state: 'available', version: '0.4.1' }, null)).toEqual({ tone: 'info', title: 'Version 0.4.1 is available', body: 'Choose Update and restart in the sidebar to download and install it.' });
     expect(updateToast({ state: 'up-to-date', version: '0.4.0' } as never, null)).toEqual({ tone: 'success', title: 'You’re on the latest version', body: 'GateRook 0.4.0' });
+    // A pre-release from the beta channel is named as one wherever it is offered.
+    expect(updateView({ state: 'available', version: '0.5.0', beta: true }, '0.4.0', true)).toMatchObject({ tone: 'info', label: 'Beta update available · version', version: '0.5.0' });
+    expect(updateView({ state: 'downloaded', version: '0.5.0', beta: true }, '0.4.0', true)).toMatchObject({ label: 'Beta update ready to install · version', version: '0.5.0' });
+    expect(updateView({ state: 'downloaded', version: '0.4.1' }, '0.4.0', true).label).toBe('Ready to install · version');
+    expect(updateView({ state: 'available', version: '0.4.1', beta: false }, '0.4.0', true).label).toBe('Update available · version');
+    expect(updateToast({ state: 'available', version: '0.5.0', beta: true }, null)?.title).toBe('Beta version 0.5.0 is available');
+    expect(updateToast({ state: 'downloaded', version: '0.5.0', beta: true }, null)?.title).toBe('Beta version 0.5.0 is ready');
+    expect(updateToast({ state: 'downloaded', version: '0.4.1' }, null)?.title).toBe('Version 0.4.1 is ready');
   });
 });
 
@@ -321,8 +333,8 @@ describe('settings-view: Audit & retention', () => {
 });
 
 describe('settings-view: Backup', () => {
-  it('the daily hint, the copy’s toast, what the key protects', () => {
-    expect(dailyHint('03:00', 7)).toBe('At 03:00, or at the next start if the computer was off. The last 7 copies are kept.');
+  it('the weekly hint, the copy’s toast, what the key protects', () => {
+    expect(weeklyHint('03:00', 7)).toBe('Every Sunday at 03:00 (local time). At startup, a copy is made if the last backup is at least 7 days old or none exists. The last 7 copies are kept.');
     expect(dbBackedUpToast({ path: '/Users/you/.gaterook/backups/gateway-2026-10-22-1430.db', file: 'gateway-2026-10-22-1430.db', at: '2026-10-22T12:30:00Z', sizeBytes: 1 })).toEqual({
       tone: 'success',
       title: 'Database backed up',

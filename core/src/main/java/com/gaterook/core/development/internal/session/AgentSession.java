@@ -1,0 +1,221 @@
+package com.gaterook.core.development.internal.session;
+
+import com.gaterook.core.development.internal.agents.AgentSpec;
+import java.nio.file.Path;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+/**
+ * One conversation with a coding agent's own program, whatever its protocol: ACP (Cursor, GitHub Copilot,
+ * Antigravity), the Codex app-server, or Claude Code's stream-json. A session starts the program in the run's
+ * worktree, opens or resumes the agent's conversation, sends the person's turns, and reports everything back through
+ * its {@link SessionSink}: what the agent says and does as {@link RunItem}s, its permission requests and questions
+ * (which wait for an answer), the end of each turn and the end of the program. GateRook, not the agent, decides
+ * permissions: a session never answers a permission request itself and never applies an agent's suggestion to widen
+ * its own rules or folders.
+ *
+ * <p>Threads: the run's owner calls {@link #open}, {@link #prompt}, {@link #cancel}, {@link #configure} and
+ * {@link #close}, one at a time. The sink is called from the session's own threads. {@link SessionSink#permission}
+ * and {@link SessionSink#question} block until the person or the broker answers, so a session never calls them on the
+ * thread that reads the protocol: JsonRpcPeer already runs incoming requests on their own virtual threads; a line
+ * protocol hands them to one.
+ *
+ * <p>Text passes as the agent sent it; the sink masks secrets before anything is stored or shown.
+ */
+public interface AgentSession extends AutoCloseable {
+
+  /**
+   * What configures git and the coding agents in a worktree, or runs code when the folder is opened, built or
+   * committed, as paths from its top folder: the worktree's {@code .git} file, Claude Code's {@code .claude/} and
+   * {@code .mcp.json}, the folders of Cursor, Codex and Gemini, Antigravity's {@code .agents/} (and the older
+   * {@code .agent/}), GitHub Copilot's settings, agents, hooks and skills under {@code .github/}, the editors' folders
+   * ({@code .vscode/}, {@code .idea/}, {@code .windsurf/}, {@code .zed/}, {@code .devcontainer/}), git hook folders
+   * ({@code .husky/}, {@code .githooks/}), direnv's {@code .envrc}, and CI's configuration (GitHub's workflows and
+   * actions, CircleCI, Buildkite, GitLab, Jenkins, Azure Pipelines, Bitbucket Pipelines, Travis CI and Drone), which
+   * runs with the repository's secrets once a hand-off pushes the branch. A change there could widen what an agent may
+   * do in its next turn or run, or run code on the person's computer or in CI, so it is never allowed on GateRook's
+   * own: Edit in its worktree asks the person, Plan only refuses.
+   */
+  List<String> PROTECTED = List.of(".git", ".claude", ".mcp.json", ".cursor", ".codex", ".gemini", ".agents", ".agent",
+      ".github/copilot", ".github/agents", ".github/hooks", ".github/skills", ".vscode", ".idea", ".windsurf", ".zed",
+      ".devcontainer", ".husky", ".githooks", ".envrc", ".github/workflows", ".github/actions", ".circleci",
+      ".buildkite", ".gitlab-ci.yml", "Jenkinsfile", "azure-pipelines.yml", "bitbucket-pipelines.yml", ".travis.yml",
+      ".drone.yml");
+
+  /** Makes the sessions of one protocol ({@link AgentSpec#protocol()}). */
+  interface Factory {
+
+    /** {@code claude-stream}, {@code acp} or {@code codex-app-server}. */
+    String protocol();
+
+    AgentSession create(Spec spec, SessionSink sink);
+  }
+
+  /**
+   * What a session starts with. Every path is the core's own, never one from the renderer.
+   *
+   * @param runId      the run, for names and logs
+   * @param agent      the agent: program names, launch arguments and variables
+   * @param program    the agent's program found on this computer
+   * @param worktree   the run's git worktree: the agent's working folder and the only place it may write
+   * @param runDir     the run's private folder (owner-only) under GateRook's home; settings or MCP files a session
+   *                   writes go there, never into the worktree
+   * @param accountEnv the variables that point the program at the chosen account ({@code CLAUDE_CONFIG_DIR} …), as
+   *                   {@code AgentCatalog.launch} makes them
+   * @param settings   mode, model and effort of the first turn
+   * @param endpoints  the run's ticket tools and the GateRook endpoints the person chose, each with its own token
+   * @param readOnly   folders the person attached: the agent may read them, never write
+   * @param resumeId   the agent's own conversation id to resume, or {@code null} for a new conversation
+   */
+  record Spec(String runId, AgentSpec agent, Path program, Path worktree, Path runDir, Map<String, String> accountEnv,
+      Settings settings, List<Endpoint> endpoints, List<Path> readOnly, String resumeId, List<Path> worktrees) {
+
+    public Spec(String runId, AgentSpec agent, Path program, Path worktree, Path runDir, Map<String, String> accountEnv,
+        Settings settings, List<Endpoint> endpoints, List<Path> readOnly, String resumeId) {
+      this(runId, agent, program, worktree, runDir, accountEnv, settings, endpoints, readOnly, resumeId,
+          List.of(worktree));
+    }
+
+    /** Keep git invoked in the shared workspace from discovering the primary source checkout above it. */
+    Map<String, String> launchEnvironment() throws SessionException {
+      if (worktrees.size() < 2) {
+        return accountEnv;
+      }
+      String ceiling = worktree.getParent().toString();
+      if (ceiling.indexOf(java.io.File.pathSeparatorChar) >= 0) {
+        throw new SessionException("Git cannot isolate this shared workspace because the primary project path "
+            + "contains the path-list separator. Choose another primary folder.");
+      }
+      Map<String, String> env = new HashMap<>(accountEnv);
+      env.put("GIT_CEILING_DIRECTORIES", ceiling);
+      return env;
+    }
+
+    /** Each location where Git or a coding agent may load project configuration. */
+    List<Path> projectRoots() {
+      return java.util.stream.Stream.concat(java.util.stream.Stream.of(worktree), worktrees.stream()).distinct().toList();
+    }
+
+    public Spec {
+      accountEnv = Map.copyOf(accountEnv);
+      endpoints = List.copyOf(endpoints);
+      readOnly = List.copyOf(readOnly);
+      worktrees = List.copyOf(worktrees);
+    }
+  }
+
+  /** The run's mode, as the person chose it on the task page. */
+  enum Mode {
+    /** Plan only: the agent reads and proposes; it changes nothing. */
+    PLAN("plan"),
+    /** Ask me: every action that needs permission waits for the person. */
+    ASK("ask"),
+    /** Edit in its worktree: free inside the worktree (sandboxed where the agent has a sandbox), asks for the rest. */
+    EDIT("edit"),
+    /** Bypass permissions: chosen explicitly; the agent's own checks are off. */
+    BYPASS("bypass");
+
+    private final String id;
+
+    Mode(String id) {
+      this.id = id;
+    }
+
+    public String id() {
+      return id;
+    }
+
+    /** The mode with this id, or {@code null} for anything else. */
+    public static Mode of(String id) {
+      if (id == null) {
+        return null;
+      }
+      for (Mode m : values()) {
+        if (m.id.equals(id.toLowerCase(Locale.ROOT))) {
+          return m;
+        }
+      }
+      return null;
+    }
+  }
+
+  /** Mode, model and effort; a {@code null} model or effort is the agent's own default. */
+  record Settings(Mode mode, String model, String effort) {}
+
+  /** A GateRook endpoint over MCP with the run's bearer token for it; the token never shows in {@link #toString}. */
+  record Endpoint(String name, String url, String token) {
+
+    /** The underscore keeps this MCP server distinct from every user-configurable endpoint slug. */
+    public static final String TICKET_SERVER = "gaterook_tickets";
+    static final List<String> TICKET_TOOLS = List.of("list_tickets", "get_ticket", "add_comment", "list_skills", "get_skill");
+
+    public static Endpoint tickets(String url, String token) {
+      return new Endpoint(TICKET_SERVER, url, token);
+    }
+
+    @Override
+    public String toString() {
+      return "Endpoint[name=" + name + ", url=" + url + ", token=‹masked›]";
+    }
+  }
+
+  /** Something the person attached to a message: an image or file copied into the run's folder, or a folder. */
+  record Attachment(Kind kind, Path path, String name, String mimeType) {
+
+    public enum Kind { IMAGE, FILE, FOLDER }
+  }
+
+  /**
+   * One turn of the person. {@code itemId} is the message's item in the run, or {@code null}: Codex keeps it with the
+   * turn, so that a later resume tells the run's own turns from those taken in another app.
+   */
+  record Prompt(String text, List<Attachment> attachments, String itemId) {
+
+    public Prompt {
+      attachments = List.copyOf(attachments);
+    }
+
+    public Prompt(String text, List<Attachment> attachments) {
+      this(text, attachments, null);
+    }
+  }
+
+  /** The program could not start, or the agent refused or broke the protocol; the message is for the person. */
+  final class SessionException extends Exception {
+
+    public SessionException(String message) {
+      super(message);
+    }
+
+    public SessionException(String message, Throwable cause) {
+      super(message, cause);
+    }
+  }
+
+  /** Starts the program and opens or resumes the conversation; returns the agent's own conversation id. */
+  String open() throws SessionException;
+
+  /**
+   * For a run that isn't running: reads the conversation {@link Spec#resumeId} without taking it over, reports the
+   * finished turns another app took in it (those {@link SessionSink#known} doesn't know) and stops the program. An
+   * agent whose conversation GateRook can't read while another app has it does nothing.
+   */
+  default void catchUp() throws SessionException {}
+
+  /** Sends one turn and returns once the agent accepted it; the turn's end arrives as {@link SessionSink#turnEnded}. */
+  void prompt(Prompt prompt) throws SessionException;
+
+  /** Asks the agent to stop the turn in progress; that turn still ends through the sink, as "cancelled". */
+  void cancel();
+
+  /** Applies a new mode, model or effort from the next turn on; {@code false} when this agent can't change it now. */
+  boolean configure(Settings settings);
+
+  boolean alive();
+
+  /** Stops the program and everything it started. */
+  @Override
+  void close();
+}

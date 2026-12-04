@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, ElementRef, computed, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, computed, inject, signal } from '@angular/core';
 import { PluginUpdatePreview } from '../../../core/api/plugins.api';
 import { GwDiff } from '../../../code/diff';
 import { GwDialog, GwDialogClose } from '../../../kit/dialog';
@@ -14,7 +14,8 @@ let nextId = 0;
 /**
  * `<dialog gwPluginUpdateDialog>` (kit `dlg-update-jira`): the same checks as an install plus what changes in the
  * manifest, as a diff (`GET /api/plugins/{id}/update-preview`). Only the confirm loads the new code, side by side:
- * calls in flight finish on the old version, new tools start Off on every endpoint (§7.5). Focus starts on Cancel.
+ * calls in flight finish on the old version, new tools join the endpoints it is on in their default modes (§7.5).
+ * Focus starts on Cancel.
  * Decision 2 (ARCHITECTURE §8.6.5): "in a new plugin process", not "in a new classloader".
  *
  * An unsigned release (the catalog can list one: `signed: false`) loads unverified code like an unsigned install, so
@@ -37,7 +38,7 @@ let nextId = 0;
         @if (p.signed) {
           <span class="gw-icon-tile gw-icon-tile--success"><svg lucideIcon="badge-check" class="gw-icon"></svg></span>
           <h2 class="gw-dialog__title" [id]="uid + '-t'">Update {{ p.name }} to {{ to() }}</h2>
-          <p class="gw-dialog__description" [id]="uid + '-d'">Loads without a restart, in a new plugin process; calls in flight finish on {{ from() }}. New tools start Off on every endpoint.</p>
+          <p class="gw-dialog__description" [id]="uid + '-d'">Loads without a restart, in a new plugin process; calls in flight finish on {{ from() }}. New tools join the endpoints it is on: reads as Read only, the others as Approval.</p>
         } @else {
           <span class="gw-icon-tile"><svg lucideIcon="shield-alert" class="gw-icon"></svg></span>
           <h2 class="gw-dialog__title" [id]="uid + '-t'">Update {{ p.name }} to unsigned {{ to() }}?</h2>
@@ -63,6 +64,9 @@ let nextId = 0;
               <span class="gw-checkbox__control" aria-hidden="true"></span>
               <span class="gw-checkbox__label" [id]="uid + '-ack-label'">I understand this code is not verified and runs on this computer as my user</span>
             </label>
+          }
+          @if (progress()) {
+            <p class="gw-text-caption gw-fg-muted" role="status">{{ progress() }}</p>
           }
           @if (error()) {
             <div class="gw-alert gw-alert--danger gw-alert--compact" role="alert">
@@ -96,6 +100,13 @@ export class GwPluginUpdateDialog {
   /** Tools of the installed version, for "The 5 existing tools keep their modes". */
   private readonly toolsBefore = signal<number | null>(null);
   protected readonly busy = signal(false);
+  protected readonly progress = signal<string | null>(null);
+  private operation = 0;
+
+  constructor() {
+    this.dialog.closed.subscribe(() => { this.operation++; });
+    inject(DestroyRef).onDestroy(() => { this.operation++; });
+  }
   protected readonly error = signal<string | null>(null);
 
   protected readonly from = computed(() => v(this.preview()?.from) ?? '');
@@ -103,8 +114,9 @@ export class GwPluginUpdateDialog {
   protected readonly size = computed(() => formatBytes(this.preview()?.package?.size));
 
   /**
-   * The paragraph under the diff (kit): the new tools start Off and come in as Approval (their annotations are the
-   * plugin's word), the existing ones keep their modes, removed ones leave every endpoint; and who uses the plugin.
+   * The paragraph under the diff (kit): the new tools join the endpoints the plugin is on — reads as Read only when the
+   * catalog key signed the build, the rest as Approval (an unsigned build's annotations are the plugin's word) — the
+   * existing ones keep their modes, removed ones leave every endpoint; and who uses the plugin.
    */
   protected readonly consequence = computed(() => {
     const p = this.preview();
@@ -120,7 +132,9 @@ export class GwPluginUpdateDialog {
     });
     if (added.length) {
       say(
-        `${added.length === 1 ? ' starts' : ' start'} Off on every endpoint; added to one, ${added.length === 1 ? 'it starts' : 'each starts'} as Approval: ${added.length === 1 ? 'its annotations are' : 'their annotations are'} declared by the plugin, not verified. `,
+        p.signed
+          ? `${added.length === 1 ? ' joins' : ' join'} the endpoints the plugin is on: reads as Read only, the others as Approval. `
+          : `${added.length === 1 ? ' joins' : ' join'} the endpoints the plugin is on as Approval: ${added.length === 1 ? 'its annotations are' : 'their annotations are'} declared by the plugin, not verified. `,
       );
     }
     if (p.toolsRemoved.length) say(`${joinAnd(p.toolsRemoved)} ${p.toolsRemoved.length === 1 ? 'leaves' : 'leave'} every endpoint. `);
@@ -145,6 +159,8 @@ export class GwPluginUpdateDialog {
     this.preview.set(preview);
     this.connections.set(connections);
     this.toolsBefore.set(toolsBefore);
+    this.operation++;
+    this.progress.set(null);
     this.busy.set(false);
     this.error.set(null);
     this.dialog.openAfterRender(opener);
@@ -158,8 +174,12 @@ export class GwPluginUpdateDialog {
     if (!p.signed && !this.host.querySelector<HTMLInputElement>(`#${this.uid}-ack`)?.checked) return;
     this.busy.set(true);
     this.error.set(null);
+    const operation = ++this.operation;
+    const cancelled = () => operation !== this.operation || !this.host.open;
+    const preparation = { cancelled, progress: (message: string | null) => { if (!cancelled()) this.progress.set(message); } };
     try {
-      await this.data.updatePlugin(p.id, p.to, !p.signed);
+      await this.data.updatePlugin(p.id, p.to, !p.signed, preparation);
+      if (cancelled()) return;
       this.dialog.close('updated');
       const added = p.toolsAdded;
       this.toasts.show({
@@ -170,9 +190,10 @@ export class GwPluginUpdateDialog {
           : 'Loaded without a restart. The tools keep their modes.',
       });
     } catch (e) {
+      if (cancelled()) return;
       this.error.set(failureText(e, 'This build of the gateway core can’t update plugins yet.'));
     } finally {
-      this.busy.set(false);
+      if (operation === this.operation) { this.busy.set(false); this.progress.set(null); }
     }
   }
 }

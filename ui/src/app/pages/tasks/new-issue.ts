@@ -1,0 +1,440 @@
+import {
+  ChangeDetectionStrategy,
+  Component,
+  ElementRef,
+  Injector,
+  afterNextRender,
+  computed,
+  inject,
+  output,
+  signal,
+  viewChild,
+} from '@angular/core';
+import {
+  CreateMeta,
+  CreatedIssue,
+  DevelopmentApi,
+  TrackerScope,
+  trackerHost,
+} from '../../core/api/development.api';
+import { DevelopmentStore } from '../../core/stores/development.store';
+import { GwDialog, GwDialogClose } from '../../kit/dialog';
+import { GwIcon } from '../../kit/icons';
+import { GwMenu, GwMenuTrigger, MenuPick } from '../../kit/menu';
+import { ToastService } from '../../kit/toast.service';
+import { GwIssueDescription } from './issue-description';
+import { priorityMark } from './issues.data';
+import { problem } from './trackers.data';
+
+interface ScopeList {
+  readonly scopes: readonly TrackerScope[];
+  readonly error?: { readonly title: string; readonly detail: string };
+}
+
+/** One of a tracker's pickers under the text: one value (a listbox) or several (checkboxes in a menu). */
+interface Picker {
+  readonly id: string;
+  /** Its name in the request's `fields`. */
+  readonly field: string;
+  readonly label: string;
+  readonly icon: string;
+  readonly multi: boolean;
+  readonly options: readonly {
+    readonly value: string;
+    readonly label: string;
+    readonly hint?: string;
+    /** Priority's mark, after the check (no tone in a listbox). */
+    readonly icon?: string;
+  }[];
+  readonly note?: string;
+  /** The value it has before anything is picked (Assignee: Automatic); none: its button shows its name. */
+  readonly initial?: string;
+}
+
+/** Creates an issue in one tracker project or repository, using the fields available at that destination. */
+@Component({
+  selector: 'gw-new-issue',
+  imports: [GwIcon, GwDialog, GwDialogClose, GwMenu, GwMenuTrigger, GwIssueDescription],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  templateUrl: './new-issue.html',
+})
+export class GwNewIssue {
+  private readonly api = inject(DevelopmentApi);
+  private readonly store = inject(DevelopmentStore);
+  private readonly toasts = inject(ToastService);
+  private readonly host: HTMLElement = inject(ElementRef<HTMLElement>).nativeElement;
+  private readonly injector = inject(Injector);
+
+  readonly created = output<CreatedIssue>();
+
+  private readonly dialog = viewChild.required<GwDialog>('dlg');
+  private readonly editor = viewChild<GwIssueDescription>('descriptionEditor');
+
+  protected readonly shown = signal(false);
+  protected readonly scopeLists = signal<Readonly<Record<string, ScopeList | null>>>({});
+  protected readonly destinationValue = signal('');
+  protected readonly initialTracker = signal('');
+  protected readonly meta = signal<CreateMeta | null>(null);
+  protected readonly loadError = signal<{ readonly title: string; readonly detail: string } | null>(
+    null,
+  );
+  protected readonly typeId = signal('');
+  protected readonly title = signal('');
+  /** The pickers' values: one per single picker, a list per multi one. */
+  protected readonly picks = signal<Readonly<Record<string, string>>>({});
+  protected readonly checked = signal<Readonly<Record<string, readonly string[]>>>({});
+  protected readonly another = signal(false);
+  protected readonly busy = signal(false);
+  protected readonly error = signal<{ readonly title: string; readonly detail: string } | null>(
+    null,
+  );
+  private scopeRead = 0;
+  private metaRead = 0;
+
+  protected readonly trackers = computed(() => {
+    const connections = (this.store.connections() ?? []).map((c) => ({
+      c,
+      github: c.kind === 'github',
+      label: `${c.label} · ${trackerHost(c.baseUrl)}`,
+    }));
+    return connections.map((t) => ({
+      ...t,
+      label: connections.some((other) => other !== t && other.label === t.label)
+        ? `${t.label} · ${t.c.name}`
+        : t.label,
+    }));
+  });
+  protected readonly destinations = computed(() =>
+    this.trackers().flatMap((tracker) =>
+      (this.scopeLists()[tracker.c.id]?.scopes ?? []).map((scope) => ({
+        tracker,
+        scope,
+        value: JSON.stringify([tracker.c.id, scope.key]),
+        label:
+          tracker.label +
+          ' — ' +
+          (tracker.github || scope.key === scope.name ? scope.key : `${scope.key} · ${scope.name}`),
+      })),
+    ),
+  );
+  private readonly destination = computed(() =>
+    this.destinations().find((d) => d.value === this.destinationValue()),
+  );
+  protected readonly where = computed(() => this.destination()?.tracker);
+  protected readonly scopeKey = computed(() => this.destination()?.scope.key ?? '');
+  protected readonly readingScopes = computed(() =>
+    Object.values(this.scopeLists()).includes(null),
+  );
+  protected readonly github = computed(() => !!this.where()?.github);
+  private readonly caps = computed(
+    () => this.store.kinds()?.find((k) => k.kind === this.where()?.c.kind)?.capabilities ?? null,
+  );
+  protected readonly withImages = computed(() => !!this.caps()?.attachments);
+  protected readonly type = computed(
+    () => this.meta()?.types.find((t) => t.id === this.typeId()) ?? this.meta()?.types[0] ?? null,
+  );
+
+  protected readonly pickers = computed<readonly Picker[]>(() => {
+    const caps = this.caps();
+    const meta = this.meta();
+    const type = this.type();
+    const where = this.where();
+    if (!caps || !meta || !type || !where) return [];
+    const field = (id: string) => type.fields.find((f) => f.id === id && f.options.length) ?? null;
+    const options = (id: string) =>
+      (field(id)?.options ?? []).map((o) => ({ value: o.id, label: o.name }));
+    const out: Picker[] = [];
+    if (where.github) {
+      if (caps.labels && field('labels'))
+        out.push({
+          id: 'labels',
+          field: 'labels',
+          label: 'Labels',
+          icon: 'tags',
+          multi: true,
+          options: options('labels'),
+          note: `Labels of ${this.scopeKey()}`,
+        });
+      if (caps.assignee && meta.assignees.length)
+        out.push({
+          id: 'assignees',
+          field: 'assignees',
+          label: 'Assignees',
+          icon: 'users-round',
+          multi: true,
+          options: meta.assignees.map((a) => ({
+            value: a.id,
+            label: a.name,
+            ...(a.id === where.c.login ? { hint: 'You' } : {}),
+          })),
+        });
+      if (caps.milestone && field('milestone'))
+        out.push({
+          id: 'milestone',
+          field: 'milestone',
+          label: 'Milestone',
+          icon: 'milestone',
+          multi: false,
+          options: [...options('milestone'), { value: '', label: 'No milestone' }],
+        });
+      return out;
+    }
+    if (caps.sprints && meta.sprints.length)
+      out.push({
+        id: 'sprint',
+        field: 'sprint',
+        label: 'Sprint',
+        icon: 'iteration-cw',
+        multi: false,
+        options: [
+          ...meta.sprints.map((s) => ({ value: s.id, label: s.name })),
+          { value: '', label: 'Backlog' },
+        ],
+        note: `${this.scopeKey()}'s sprints`,
+      });
+    if (caps.assignee) {
+      const me = meta.assignees.find((a) => a.name === where.c.accountName);
+      out.push({
+        id: 'assignee',
+        field: 'assignee',
+        label: 'Assignee',
+        icon: 'user-round',
+        multi: false,
+        initial: '',
+        options: [
+          { value: '', label: 'Automatic' },
+          ...(me ? [{ value: me.id, label: 'Assign to me' }] : []),
+          ...meta.assignees.filter((a) => a !== me).map((a) => ({ value: a.id, label: a.name })),
+        ],
+      });
+    }
+    if (caps.priority && field('priority')) {
+      const chosen = field('priority')!.options.find((o) => o.id === this.picks()['priority']);
+      out.push({
+        id: 'priority',
+        field: 'priority',
+        label: 'Priority',
+        icon: (chosen && priorityMark(chosen.name)?.icon) || 'equal',
+        multi: false,
+        options: field('priority')!.options.map((o) => ({
+          value: o.id,
+          label: o.name,
+          icon: priorityMark(o.name)?.icon,
+        })),
+      });
+    }
+    if (caps.components && field('components'))
+      out.push({
+        id: 'components',
+        field: 'components',
+        label: 'Components',
+        icon: 'component',
+        multi: true,
+        options: options('components'),
+      });
+    if (caps.fixVersions && field('fixVersions'))
+      out.push({
+        id: 'versions',
+        field: 'fixVersions',
+        label: 'Fix versions',
+        icon: 'tag',
+        multi: true,
+        options: options('fixVersions'),
+      });
+    return out;
+  });
+
+  protected readonly ready = computed(() => {
+    const editor = this.editor();
+    const title = this.title().trim();
+    return (
+      !!editor?.initialized() &&
+      !editor.pendingImages() &&
+      !editor.unsupportedImages() &&
+      !!title &&
+      title.length <= (this.github() ? 256 : 255) &&
+      !!this.destination() &&
+      !!this.type() &&
+      !this.busy()
+    );
+  });
+
+  /** A task filter or deep link can supply the initial tracker connection. */
+  open(opener: HTMLElement | null = null, where: string | null = null): void {
+    const trackers = this.trackers();
+    if (!trackers.length) return;
+    const preferred = trackers.find((t) => t.c.id === where) ?? trackers.find((t) => t.c.kind === where);
+    this.initialTracker.set(preferred?.c.id ?? '');
+    this.title.set('');
+    this.another.set(false);
+    this.error.set(null);
+    this.destinationValue.set('');
+    this.meta.set(null);
+    this.loadError.set(null);
+    this.shown.set(true);
+    this.dialog().openAfterRender(opener);
+    const read = ++this.scopeRead;
+    this.metaRead++;
+    this.scopeLists.set(Object.fromEntries(trackers.map((t) => [t.c.id, null])));
+    for (const t of trackers) void this.loadScopes(t.c.id, read);
+  }
+
+  protected onClosed(): void {
+    this.scopeRead++;
+    this.metaRead++;
+    this.shown.set(false);
+  }
+
+  protected chooseDestination(value: string): void {
+    if (!this.destinations().some((d) => d.value === value)) return;
+    this.destinationValue.set(value);
+    this.error.set(null);
+    this.picks.set({});
+    this.checked.set({});
+    void this.loadFields();
+  }
+
+  protected pickType(e: MenuPick): void {
+    this.typeId.set(e.value);
+  }
+
+  protected pick(p: Picker, e: MenuPick): void {
+    if (!p.multi) {
+      this.picks.update((v) => ({ ...v, [p.id]: e.value }));
+      return;
+    }
+    const on = e.item.getAttribute('aria-checked') === 'true';
+    this.checked.update((v) => {
+      const rest = (v[p.id] ?? []).filter((x) => x !== e.value);
+      return { ...v, [p.id]: on ? [...rest, e.value] : rest };
+    });
+  }
+
+  /** What a picker's button shows: its value or values, else its name. */
+  protected shows(p: Picker): string {
+    if (p.multi) {
+      const on = this.checked()[p.id] ?? [];
+      const labels = p.options.filter((o) => on.includes(o.value)).map((o) => o.label);
+      return labels.length ? labels.join(', ') : p.label;
+    }
+    const value = this.picks()[p.id] ?? p.initial;
+    return p.options.find((o) => o.value === value)?.label ?? p.label;
+  }
+
+  protected selected(p: Picker, value: string): boolean {
+    return p.multi
+      ? (this.checked()[p.id] ?? []).includes(value)
+      : (this.picks()[p.id] ?? p.initial) === value;
+  }
+
+  protected async loadScopes(id: string, read = this.scopeRead): Promise<void> {
+    this.scopeLists.update((lists) => ({ ...lists, [id]: null }));
+    let result: ScopeList;
+    try {
+      result = { scopes: await this.api.scopes(id) };
+    } catch (e) {
+      result = { scopes: [], error: problem(e, 'The projects and repositories didn’t load') };
+    }
+    if (read !== this.scopeRead) return;
+    this.scopeLists.update((lists) => ({ ...lists, [id]: result }));
+    if (this.destinationValue()) return;
+    const choices = this.destinations();
+    const preferred = choices.find((d) => d.tracker.c.id === this.initialTracker());
+    if (preferred) this.chooseDestination(preferred.value);
+    else if (
+      !this.initialTracker() &&
+      choices.length === 1 &&
+      Object.values(this.scopeLists()).every((list) => list && !list.error)
+    ) {
+      this.chooseDestination(choices[0].value);
+    }
+  }
+
+  protected async loadFields(): Promise<void> {
+    const target = this.destination();
+    if (!target) return;
+    const read = ++this.metaRead;
+    this.meta.set(null);
+    this.loadError.set(null);
+    try {
+      const meta = await this.api.createMeta(target.tracker.c.id, target.scope.key);
+      if (read !== this.metaRead) return;
+      this.meta.set(meta);
+      this.typeId.set(meta.types[0]?.id ?? '');
+    } catch (e) {
+      if (read === this.metaRead) this.loadError.set(problem(e, 'The fields didn’t load'));
+    }
+  }
+
+  protected async submit(e: Event): Promise<void> {
+    e.preventDefault();
+    const where = this.where();
+    const type = this.type();
+    const editor = this.editor();
+    if (!this.ready() || !where || !type || !editor) return;
+    const opening = this.scopeRead;
+    let body: ReturnType<GwIssueDescription['read']>;
+    try {
+      body = editor.read();
+    } catch {
+      this.error.set({
+        title: 'Review the description',
+        detail: 'Remove unsupported formatting or attachments and try again.',
+      });
+      return;
+    }
+    const fields: Record<string, string | string[]> = {};
+    for (const p of this.pickers()) {
+      if (p.multi) {
+        const on = this.checked()[p.id] ?? [];
+        const values = p.options.filter((o) => on.includes(o.value)).map((o) => o.value);
+        if (values.length) fields[p.field] = values;
+      } else if (this.picks()[p.id]) fields[p.field] = this.picks()[p.id];
+    }
+    this.busy.set(true);
+    this.error.set(null);
+    try {
+      const made = await this.api.createIssue({
+        connection: where.c.id,
+        scope: this.scopeKey(),
+        type: type.id,
+        summary: this.title().trim(),
+        ...body,
+        fields,
+      });
+      const another = opening === this.scopeRead && this.another();
+      const masked = made.masked
+        ? ` GateRook masked ${made.masked} ${made.masked === 1 ? 'value' : 'values'} that looked like a card number, password or key.`
+        : '';
+      this.toasts.show({
+        tone: 'success',
+        title: `${made.ref.key} created ${where.github ? 'on GitHub' : 'in Jira'}`,
+        body: `${another ? 'The form is ready for the next one.' : 'Your ticket list will refresh.'}${masked}`,
+      });
+      if (made.warnings.length)
+        this.toasts.show({
+          tone: 'warning',
+          title: `${made.ref.key}: not everything was set`,
+          body: made.warnings.join(' '),
+        });
+      this.created.emit(made);
+      if (opening !== this.scopeRead) return;
+      if (!another) {
+        this.dialog().close('created');
+        return;
+      }
+      // Create another: where it goes and its fields stay; the text goes.
+      this.title.set('');
+      editor.clear();
+      afterNextRender(() => this.host.querySelector<HTMLElement>('#tk-new-title')?.focus(), {
+        injector: this.injector,
+      });
+    } catch (err) {
+      const failure = problem(err, 'The ticket wasn’t created');
+      if (opening === this.scopeRead) this.error.set(failure);
+      else this.toasts.show({ tone: 'danger', title: failure.title, body: failure.detail });
+    } finally {
+      this.busy.set(false);
+    }
+  }
+}

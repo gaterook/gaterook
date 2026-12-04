@@ -1,5 +1,5 @@
 import { ConnectionRow } from '../../core/api/connections.api';
-import { EndpointStart, EndpointSummary, TokenRow } from '../../core/api/endpoints.api';
+import { EndpointDeleted, EndpointStart, EndpointSummary, StartFrom, TokenRow, toolTotal } from '../../core/api/endpoints.api';
 import { OAuthGrant, TunnelState } from '../../core/api/tunnel.api';
 import { Env } from '../../core/api/types';
 import { duration } from '../../core/time/time-format';
@@ -9,7 +9,7 @@ import { tokenView } from '../../kit/elements/token-issue/token-issue';
 import { ToastTone } from '../../kit/toast.service';
 
 /*
- * What the Endpoints page (design/pages/endpoints.html) says about the core's endpoints, as pure functions: the
+ * What the Endpoints page says about the core's endpoints, as pure functions: the
  * header meta, each card's facts (connections by environment, connection health, tools by mode, clients, tokens,
  * approvals), the Disable / Undo toast, the Delete confirmation, the slug rules and the Start from meta of Create.
  * The page and its data service only wire them to the API and the DOM.
@@ -25,8 +25,8 @@ export const SLUG_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 export const SLUG_MAX = 40;
 export const DESCRIPTION_MAX = 120;
 
-/** What the Create dialog's "Start from" sends (`POST /api/endpoints {startFrom}`), in the kit's order. */
-export type StartFrom = 'empty' | 'read-only-dev' | 'incident-response';
+/** What the Create dialog's "Start from" sends (`POST /api/endpoints {startFrom}`). */
+export type { StartFrom } from '../../core/api/endpoints.api';
 
 export function plural(n: number, one: string, many = `${one}s`): string {
   return `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
@@ -159,8 +159,9 @@ export function toolParts(e: EndpointSummary): { readonly total: number; readonl
   add(t.read, 'READ_ONLY', 'read only');
   add(t.approval, 'APPROVAL', 'approval');
   add(t.bypass ?? 0, 'BYPASS', 'bypass');
+  add(t.forward ?? 0, 'FORWARD', 'forwarded');
   add(t.off, 'OFF', 'off');
-  return { total: t.read + t.approval + t.off + (t.bypass ?? 0), modes };
+  return { total: toolTotal(t), modes };
 }
 
 /** One client of an endpoint: its kit mark and name. */
@@ -311,8 +312,10 @@ export function deleteFacts(e: EndpointSummary, tokens: readonly TokenRow[] | nu
   const waiting = e.approvalsWaiting;
   const parts: string[] = [];
   if (clients.length) {
-    const prod = e.env === 'prod' ? ' to the prod connections' : '';
-    parts.push(`${andList(clients)} ${clients.length === 1 ? 'loses' : 'lose'} access${prod} at once`);
+    // Deleting disconnects them as Disconnect does: their entries leave their configs, their access ends.
+    const one = clients.length === 1;
+    const prod = e.env === 'prod' ? ` and ${one ? 'loses' : 'lose'} access to the prod connections` : '';
+    parts.push(`${andList(clients)} ${one ? 'is' : 'are'} disconnected${prod} at once`);
   }
   if (revokes) parts.push('its tokens are revoked');
   if (waiting) parts.push(waiting === 1 ? 'the request waiting for approval is denied' : `the ${waiting} requests waiting for approval are denied`);
@@ -329,25 +332,32 @@ export function deleteFacts(e: EndpointSummary, tokens: readonly TokenRow[] | nu
   else tokenText = e.tokens.active ? `${plural(e.tokens.active, 'active token')} (revoked)` : 'None stored';
   return {
     description,
-    clients: clientNames.length ? clientNames.join(', ') : 'None',
+    clients: clientNames.length ? `${clientNames.join(', ')} (disconnected)` : 'None',
     tokens: tokenText,
     waiting: waiting ? `${plural(waiting, 'approval request')} (denied)` : null,
   };
 }
 
-export function deletedToast(slug: string, result: { readonly tokensRevoked: readonly string[]; readonly rejectedApprovals: number }): ToastText {
+/**
+ * The toast after Delete, on the Endpoints list and the endpoint's page: the AI apps the core disconnected, what it
+ * revoked and denied, then what is left for the person in an app (Claude Desktop keeps an installed extension).
+ */
+export function deletedToast(slug: string, result: EndpointDeleted): ToastText {
+  const { clients, notes } = result;
   const facts: string[] = [];
   if (result.tokensRevoked.length) facts.push(`${plural(result.tokensRevoked.length, 'token')} revoked`);
   if (result.rejectedApprovals) facts.push(`${plural(result.rejectedApprovals, 'waiting request')} denied`);
+  const lead = clients.length ? `${andList(clients)} ${clients.length === 1 ? 'is' : 'are'} disconnected. ` : '';
   const tail = facts.length ? ` ${facts.join(', ')}.` : '';
-  return { tone: 'success', title: `Endpoint ${slug} deleted`, body: `Its URL stops answering. The audit log keeps every call.${tail}` };
+  const todo = notes.map((n) => ` ${n}`).join('');
+  return { tone: 'success', title: `Endpoint ${slug} deleted`, body: `${lead}Its URL stops answering. The audit log keeps every call.${tail}${todo}` };
 }
 
-export function createdToast(slug: string, startFrom: StartFrom): ToastText {
+export function createdToast(slug: string, connections: number): ToastText {
   return {
     tone: 'success',
     title: `Endpoint ${slug} created`,
-    body: startFrom === 'empty' ? 'Add its connections and pick tool modes next.' : 'Check its connections and tool modes next.',
+    body: connections === 0 ? 'No connections added. Add connections and pick tool modes next.' : `${plural(connections, 'connection')} added. Review their tool modes next.`,
   };
 }
 
@@ -356,24 +366,22 @@ export function duplicatedToast(slug: string, source: string): ToastText {
 }
 
 /**
- * The meta line of each Start from card (kit: "6 dev connections · 12 tools"). The core's preview of each way to
- * start (`GET /api/endpoint-starts`, step API) gives the connections it would wire and the tools that would be on, as
- * the endpoint's card counts them after Create. Without it, the connections of the env are counted here and the tools
- * are left out: they depend on the core's rules for each connector.
+ * Each Start from card counts available candidates. Choosing a preset never selects its connections.
+ * The core's preview is authoritative; the connection list supplies an estimate while it loads.
  */
 export function startFromMeta(connections: readonly ConnectionRow[] | null, starts: readonly EndpointStart[] | null = null): Record<StartFrom, string> {
   const start = (id: StartFrom) => starts?.find((s) => s.startFrom === id) ?? null;
   const count = (id: StartFrom, env: Env) =>
     start(id)?.connections.length ?? connections?.filter((c) => c.env === env && c.verified && c.type !== 'mcp-server').length ?? null;
   const dev = count('read-only-dev', 'dev');
+  const stage = count('read-only-stage', 'stage');
   const prod = count('incident-response', 'prod');
   const of = (n: number | null, env: Env) =>
-    n === null ? `${env[0].toUpperCase()}${env.slice(1)} connections` : n === 0 ? `No ${env} connections yet` : plural(n, `${env} connection`);
-  const readOnly = start('read-only-dev');
-  const on = readOnly ? readOnly.tools.read + readOnly.tools.approval : null;
+    n === null ? `${env[0].toUpperCase()}${env.slice(1)} connections` : n === 0 ? `No ${env} connections available` : `${plural(n, `${env} connection`)} available`;
   return {
     empty: 'Start from scratch',
-    'read-only-dev': dev && on !== null ? `${of(dev, 'dev')} · ${plural(on, 'tool')}` : of(dev, 'dev'),
+    'read-only-dev': of(dev, 'dev'),
+    'read-only-stage': of(stage, 'stage'),
     'incident-response': `${of(prod, 'prod')} · stricter prod limits`,
   };
 }

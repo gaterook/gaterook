@@ -1,0 +1,3020 @@
+package com.gaterook.core.development;
+
+import com.gaterook.core.approvals.ApprovalView;
+import com.gaterook.core.development.internal.DisplayPaths;
+import com.gaterook.core.development.internal.agents.AgentAccounts;
+import com.gaterook.core.development.internal.agents.AgentCatalog;
+import com.gaterook.core.development.internal.agents.AgentDetector;
+import com.gaterook.core.development.internal.agents.AgentSpec;
+import com.gaterook.core.development.internal.broker.PathPolicy;
+import com.gaterook.core.development.internal.broker.PermissionBroker;
+import com.gaterook.core.development.internal.git.Changes;
+import com.gaterook.core.development.internal.git.GitRemotes;
+import com.gaterook.core.development.internal.git.GitRunner;
+import com.gaterook.core.development.internal.git.GitRunner.GitException;
+import com.gaterook.core.development.internal.git.PullRequestHost;
+import com.gaterook.core.development.internal.git.Worktrees;
+import com.gaterook.core.development.internal.persistence.DevelopmentRunEntity;
+import com.gaterook.core.development.internal.persistence.DevelopmentRunItemEntity;
+import com.gaterook.core.development.internal.persistence.DevelopmentRunItemRepository;
+import com.gaterook.core.development.internal.run.ActiveRun;
+import com.gaterook.core.development.internal.run.ItemWriter;
+import com.gaterook.core.development.internal.run.ProtectedPlaces;
+import com.gaterook.core.development.internal.run.RunEvents;
+import com.gaterook.core.development.internal.run.RunPrograms;
+import com.gaterook.core.development.internal.run.RunRows;
+import com.gaterook.core.development.internal.run.RunTokens;
+import com.gaterook.core.development.internal.run.RunWorkspace;
+import com.gaterook.core.development.internal.session.AgentModelCatalog;
+import com.gaterook.core.development.internal.session.AgentSession;
+import com.gaterook.core.development.internal.session.AgentSession.Attachment;
+import com.gaterook.core.development.internal.session.AgentSession.Mode;
+import com.gaterook.core.development.internal.session.AgentSession.SessionException;
+import com.gaterook.core.development.internal.session.RunItem;
+import com.gaterook.core.development.internal.session.SessionSink;
+import com.gaterook.core.development.internal.tracker.TrackerScopes;
+import com.gaterook.core.endpoints.EndpointService;
+import com.gaterook.core.platform.FileGrants;
+import com.gaterook.core.platform.GatewayPaths;
+import com.gaterook.core.platform.Ids;
+import com.gaterook.core.platform.MaskPolicy;
+import com.gaterook.core.platform.Masker;
+import com.gaterook.core.platform.ProblemException;
+import com.gaterook.core.platform.SettingStore;
+import com.gaterook.core.platform.Taint;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.FileVisitResult;
+import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.util.function.SingletonSupplier;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
+
+/**
+ * Runs: a coding agent working on one issue in a git worktree of its own. A run starts from a preview the person saw
+ * (issue, folder, branches, agent and account), makes the worktree, gives the agent a token for each endpoint the
+ * person chose, sends the issue as the first message (masked) and then follows the conversation: the person's
+ * messages and attachments, the agent's permission requests and questions, a change of mode, model or effort,
+ * interrupting a turn, stopping and resuming the run. The person reviews what the run changed and hands it off
+ * (GateRook commits, pushes, opens the pull request and updates the issue; the agent does none of it), or discards it.
+ * Everything a request names is an id the core knows or a value it checks; paths come from the core's own records,
+ * never from the request.
+ */
+public class RunService {
+
+  /** An endpoint the person may give a run. */
+  public record EndpointChoice(String slug, String description, String env) {}
+
+  /**
+   * What a run of this issue would be.
+   *
+   * @param folder       the project's folder, or {@code null} when none is set for the issue's project or repository
+   * @param folderDisplay the same as the pages show it: from {@code ~} under the home folder
+   * @param folderSource {@code scope} (set for the project) or {@code remote} (a folder whose origin is the issue's
+   *                     repository), {@code null} without a folder
+   * @param folders      all configured choices, with the effective base branch for each selected folder
+   * @param folderIds    the configured folders this run includes, in project order
+   * @param remoteBranches branch choices for a folder matched by origin, keyed by {@code remote} in base overrides
+   * @param message      the first message GateRook suggests: the connection's template filled from the issue, masked
+   * @param masked       how many secrets were masked in it
+   * @param problems     what keeps the run from starting now, for the person
+   * @param startStatus  the status the start moves the issue to, as the connection's settings say, or {@code null}
+   * @param warnings     what the person may want to know first: parts of the issue GateRook couldn't read
+   * @param images       the issue's pictures the agent gets with the first message unless the person leaves them out:
+   *                     GateRook can't mask a secret in a picture
+   */
+  public record Preview(String previewId, String connectionId, String trackerKind, String key, String title,
+      String url, String scope, String folder, String folderDisplay, String folderSource, String baseBranch,
+      String branch, String agent, String agentName, String accountId, String accountName, String mode, String model,
+      String effort, String message, int masked, List<EndpointChoice> endpoints, List<String> problems,
+      Instant expiresAt, String startStatus, List<String> warnings, List<PreviewImage> images,
+      List<Trackers.FolderView> folders, String folderId, List<String> folderIds, List<String> remoteBranches,
+      List<TaskSkills.Skill> skills) {}
+
+  public record SkillRecommendations(List<String> recommended) {}
+
+  /**
+   * A picture of the issue as the preview shows it: {@code data} is the file, in base64 in JSON. The bytes are the
+   * ones the start sends, held once.
+   */
+  public record PreviewImage(String id, String name, String mimeType, int size, byte[] data) {
+
+    @Override
+    public String toString() {
+      return "PreviewImage[" + id + ", " + mimeType + ", " + size + " bytes]";
+    }
+  }
+
+  /**
+   * A run. {@code state}: {@code starting}, {@code working}, {@code idle}, {@code stopped}, {@code failed},
+   * {@code interrupted}, {@code handed-off}, {@code discarded}, or {@code changed} when its row no longer verifies;
+   * {@code waiting}: {@code permission}, {@code question} or {@code null}; {@code approvals}: requests of the run's
+   * endpoint tokens that wait for a person on Approvals; {@code prUrl}: the pull request a hand-off opened;
+   * {@code handoff}: what the last hand-off did; {@code seq} is its latest item sequence. {@code folderDisplay} and
+   * {@code worktreeDisplay} are {@code folder} and {@code worktree} as the pages show them: from {@code ~} under the
+   * home folder. {@code plan} is the agent's latest plan in short, {@code null} until it reported one.
+   */
+  public record RunView(String id, String connectionId, String trackerKind, String key, String title, String url,
+      String scope, String folder, String folderDisplay, String agent, String accountId, String state, String waiting,
+      int approvals, String mode, String model, String effort, String branch, String baseBranch, String baseSha,
+      String worktree, String worktreeDisplay, List<String> endpoints, String error, String prUrl,
+      HandOffView handoff, long seq, Instant createdAt, Instant updatedAt, Instant endedAt, long version,
+      List<RunRepository> repositories, PlanSummary plan) {}
+
+  /**
+   * A plan as the agent reported it, unverified: how many of its steps are done, how many it has, and the step it is
+   * on (the one in progress, else the first one not done; {@code null} when all are done). The text is masked.
+   */
+  public record PlanSummary(int done, int total, String current) {}
+
+  /** A run started or a message sent: the run, how many secrets were masked in the text, and git's warnings. */
+  public record Sent(RunView run, int masked, List<String> warnings) {}
+
+  /** One item as stored: {@code payload} is masked. */
+  public record ItemView(String itemId, long seq, long position, String kind, JsonNode payload, boolean done,
+      Instant at) {}
+
+  /** Items changed after a sequence number; {@code seq} is the one to ask after next. */
+  public record ItemsPage(String runId, List<ItemView> items, long seq, boolean more) {}
+
+  /**
+   * A file the run changed since its base.
+   *
+   * @param from           the old path of a renamed or copied file, else {@code null}
+   * @param status         {@code added}, {@code modified}, {@code deleted}, {@code renamed}, {@code copied} or
+   *                       {@code type}
+   * @param protectedPlace whether it, or the file it was renamed or copied from, is in a protected place
+   *                       ({@link AgentSession#PROTECTED}): something that runs code when the folder is opened, built,
+   *                       committed or pushed, or steers a coding agent
+   */
+  public record ChangedFile(String path, String from, String status, int insertions, int deletions, boolean binary,
+      boolean protectedPlace) {}
+
+  /** A repository's range of UTF-16 code units in the masked, bounded unified diff. */
+  public record RepositoryPatch(String prefix, int offset, int length) {}
+
+  /**
+   * What the run changed: the worktree as a commit of everything would make it, against the run's base commit.
+   *
+   * @param treeSha      the tree a hand-off would commit
+   * @param diff         the unified diff, masked, cut at 1 MiB ({@code truncated})
+   * @param masked       how many values that look like secrets the diff shows masked
+   * @param uncommitted  whether the worktree differs from its last commit
+   * @param commitsAhead commits on the run's branch since its base
+   */
+  public record DiffView(String runId, String baseSha, String headSha, String treeSha, List<ChangedFile> files,
+      int insertions, int deletions, String diff, boolean truncated, int masked, boolean uncommitted,
+      int commitsAhead, List<RepositoryPatch> repositoryPatches) {}
+
+  /**
+   * What a hand-off would do, for the person to check and confirm with {@code headSha} and {@code treeSha}.
+   *
+   * @param repository     the origin as {@code host/owner/repo}, or {@code null} when it isn't in a form GateRook reads
+   * @param pullRequestVia how GateRook would open the pull request: {@code connection} (a GitHub connection of
+   *                       GateRook's), {@code cli} (the GitHub CLI), {@code page} (the compare page the app opens),
+   *                       {@code open} (a hand-off opened it already) or {@code null} (none: push only)
+   * @param commitMessage  the suggested commit message, masked
+   * @param summary        the agent's last message, masked: the suggested comment on the issue
+   * @param moves          what may be done to the issue; the preferred one is the connection's setting when the
+   *                       tracker offers it now
+   * @param secrets        how many values in the changes look like secrets
+   * @param problems       what keeps the hand-off from being confirmed now
+   * @param comment        whether to comment on the issue, as the connection's settings say
+   * @param worklog        whether to log the run's time on the issue, as they say; {@code null} for a tracker that
+   *                       logs no work
+   * @param pullRequestBody the suggested description of the pull request: the summary, then {@code Fixes #12} for a
+   *                       GitHub issue when the settings say so; masked
+   */
+  public record HandOffPlan(String runId, String headSha, String treeSha, String branch, String baseBranch,
+      String repository, String pullRequestVia, String pullRequestUrl, String commitMessage, String summary,
+      List<HandOffMove> moves, List<ChangedFile> files, int insertions, int deletions, boolean uncommitted,
+      int commitsAhead, int secrets, List<String> warnings, List<String> problems, boolean comment, Boolean worklog,
+      String pullRequestBody, List<RepositoryPlan> repositories) {}
+
+  public record RepositoryPlan(String id, String folderDisplay, String branch, String baseBranch, String repository,
+      String pullRequestVia, String pullRequestUrl, boolean changed, List<String> pushDestinations) {}
+
+  /** A durable per-repository result. A prepared commit is recorded before the first push. */
+  public record RepositoryHandOff(String id, String folderDisplay, String branch, String commitSha,
+      String pullRequestUrl, String compareUrl, String via, boolean pushed) {}
+
+  /**
+   * What a hand-off did.
+   *
+   * @param via        as {@link HandOffPlan#pullRequestVia}
+   * @param compareUrl the compare page the desktop app opens when no pull request could be opened here
+   * @param moved         the issue's move, or {@code null} when it was left as it was
+   * @param loggedSeconds the work logged on the issue, or {@code null} for none
+   */
+  public record HandOffView(String commitSha, String branch, String pullRequestUrl, String compareUrl, String via,
+      boolean commented, String moved, List<String> warnings, Instant at, Long loggedSeconds,
+      List<RepositoryHandOff> repositories, boolean partial, boolean issueUpdatesStarted) {
+    public HandOffView {
+      repositories = repositories == null ? List.of() : List.copyOf(repositories);
+    }
+  }
+
+  /**
+   * A hand-off done: the run, what it did, and how many secrets were masked in the commit message, the pull request's
+   * description and the comment.
+   */
+  public record HandedOff(RunView run, HandOffView handoff, int masked) {}
+
+  /** A request of the run's tokens that waits for a person on Approvals. */
+  public record ApprovalRow(String id, String tool, String endpoint, String env, String connection, String summary,
+      Instant createdAt, Instant expiresAt) {}
+
+  /** {@code attention}: runs that wait for the person (a request, a question, an approval, a finished turn). */
+  public record Summary(int attention) {}
+
+  /** The confirmation a Bypass permissions run needs. */
+  public static final String CONFIRM_BYPASS = "bypass-permissions";
+  /** A run whose work the person handed off. */
+  public static final String HANDED_OFF = "handed-off";
+  /** A run the person discarded: its worktree and branch are deleted. */
+  public static final String DISCARDED = "discarded";
+
+  static final Duration PREVIEW_TTL = Duration.ofMinutes(15);
+  static final int MAX_MESSAGE = 100_000;
+  static final int MAX_ANSWER = 10_000;
+  static final int MAX_DESCRIPTION = 20_000;
+  static final int MAX_ENDPOINTS = 20;
+  /** Previews whose pictures are kept for their start; an older one has to be opened again. */
+  static final int MAX_PREVIEWS_WITH_IMAGES = 4;
+  /** Runs active at once, whatever their account. */
+  static final int MAX_ACTIVE = 10;
+  /** Runs of one account active at once, unless {@code development.runsPerAccount} says otherwise. */
+  static final int RUNS_PER_ACCOUNT = 3;
+  static final int MAX_ATTACHMENTS = 10;
+  static final long MAX_ATTACHMENT = 10L * 1024 * 1024;
+  static final long MAX_ATTACHMENTS_SIZE = 25L * 1024 * 1024;
+  static final int MAX_COMMIT_MESSAGE = 10_000;
+  static final int MAX_COMMENT = 20_000;
+  static final int MAX_PULL_REQUEST_BODY = 65_000;
+  static final int MAX_SUMMARY = 4_000;
+  /** The protocol whose conversation another app may go on with while the run isn't running, read by catch-up. */
+  private static final String CATCH_UP_PROTOCOL = "codex-app-server";
+  private static final Set<String> RESUMABLE = Set.of(ActiveRun.STOPPED, ActiveRun.FAILED, ActiveRun.INTERRUPTED,
+      HANDED_OFF);
+  private static final Set<String> EFFORTS = Set.of("low", "medium", "high", "xhigh", "max");
+  private static final Logger LOG = LoggerFactory.getLogger(RunService.class);
+  private static final JsonMapper JSON = JsonMapper.builder().build();
+
+  private record Pending(Preview view, Path folder, AgentSpec agent, Instant expiresAt,
+      List<IssueContext.Image> images, List<TrackerScopes.Folder> configured, List<TrackerScopes.Folder> targets,
+      String configuredBase, boolean allFolders, Supplier<List<String>> recommendations) {}
+
+  /** An attachment the person chose, its grant not yet redeemed. */
+  private record Chosen(String token, FileGrants.Purpose purpose, Path path) {}
+
+  /** How a hand-off reached its pull request. */
+  private record PullRequest(String url, String compareUrl, String via) {}
+
+  private record Reviewed(RunRepository repo, Changes.Review changes, RepositoryHandOff previous,
+      boolean newTree, String pushTarget, GitRemotes.Remote origin) {
+    boolean needsPush() {
+      return newTree || previous != null && !previous.pushed();
+    }
+
+    boolean preparedTreeChanged() {
+      return previous != null && !previous.pushed() && (newTree || !previous.commitSha().equals(changes.headSha()));
+    }
+  }
+
+  private final Trackers trackers;
+  private final TrackerScopes scopes;
+  private final AgentAccounts accounts;
+  private final RunPrograms programs;
+  private final GitRunner git;
+  private final Changes changes;
+  private final PullRequestHost pullRequests;
+  private final Map<String, AgentSession.Factory> factories = new ConcurrentHashMap<>();
+  private final RunRows rows;
+  private final Supplier<List<EndpointService.Summary>> endpoints;
+  private final RunTokens tokens;
+  private final RunTickets tickets;
+  private final TaskSkills skills;
+  private final TaskSkillRecommender recommender;
+  private final FileGrants grants;
+  private final SettingStore settings;
+  private final Masker masker;
+  private final RunEvents events;
+  private final GatewayPaths paths;
+  private final Clock clock;
+  private final PlatformTransactionManager transactions;
+  private final Path userHome;
+  private final DevelopmentRunItemRepository items;
+  private final Map<String, Pending> previews = new ConcurrentHashMap<>();
+  private volatile boolean coreStopping;
+  private final Map<String, ActiveRun> active = new ConcurrentHashMap<>();
+  /** The account of each active run and of each start in progress; guarded by itself, with the two maps below. */
+  private final Map<String, String> slots = new HashMap<>();
+  /** The endpoint tokens each active run holds. */
+  private final Map<String, List<String>> liveTokens = new ConcurrentHashMap<>();
+  /** One hand-off, discard or resume of a run at a time. */
+  private final Map<String, Object> locks = new ConcurrentHashMap<>();
+  /** Runs whose work is being handed off now: no message starts a turn meanwhile. */
+  private final Set<String> handingOff = ConcurrentHashMap.newKeySet();
+  /** Runs whose conversation in another app is being read now. */
+  private final Set<String> catchingUp = ConcurrentHashMap.newKeySet();
+  /**
+   * What the protected places of a run held when its turn began, by run, for an agent whose changes GateRook doesn't
+   * see: Codex in Edit (its sandbox applies them), any agent with Bypass permissions.
+   */
+  private final Map<String, Map<String, String>> protectedBefore = new ConcurrentHashMap<>();
+  private final java.util.concurrent.atomic.AtomicBoolean flushing = new java.util.concurrent.atomic.AtomicBoolean();
+  private final ScheduledExecutorService flusher = Executors.newSingleThreadScheduledExecutor(
+      Thread.ofVirtual().name("development-run-items").factory());
+
+  /**
+   * @param git          git on this computer, or {@code null} when it isn't installed
+   * @param pullRequests the GitHub CLI and the compare page, for a hand-off without a GitHub connection
+   * @param userHome     the folder the pages show paths from
+   * @throws IllegalStateException when an agent GateRook knows has no session for its protocol
+   */
+  public RunService(Trackers trackers, TrackerScopes scopes, AgentAccounts accounts, RunPrograms programs,
+      GitRunner git, PullRequestHost pullRequests, List<AgentSession.Factory> factories, RunRows rows,
+      DevelopmentRunItemRepository items, Supplier<List<EndpointService.Summary>> endpoints, RunTokens tokens,
+      RunTickets tickets, FileGrants grants, SettingStore settings, Masker masker, RunEvents events, GatewayPaths paths,
+      Clock clock, PlatformTransactionManager transactions, Path userHome, TaskSkills skills,
+      TaskSkillRecommender recommender) {
+    factories.forEach(f -> this.factories.put(f.protocol(), f));
+    for (AgentSpec agent : AgentCatalog.all()) {
+      if (!this.factories.containsKey(agent.protocol())) {
+        throw new IllegalStateException(agent.name() + " has no session for its protocol " + agent.protocol());
+      }
+    }
+    this.trackers = trackers;
+    this.scopes = scopes;
+    this.accounts = accounts;
+    this.programs = programs;
+    this.git = git;
+    this.changes = git == null ? null : new Changes(git);
+    this.pullRequests = pullRequests;
+    this.rows = rows;
+    this.items = items;
+    this.endpoints = endpoints;
+    this.tokens = tokens;
+    this.tickets = tickets;
+    this.skills = skills;
+    this.recommender = recommender;
+    this.grants = grants;
+    this.settings = settings;
+    this.masker = masker;
+    this.events = events;
+    this.paths = paths;
+    this.clock = clock;
+    this.transactions = transactions;
+    this.userHome = userHome;
+  }
+
+  // ── Lifecycle ───────────────────────────────────────────────────────────────────────────────────────────────
+
+  /**
+   * At start: a run the last core left unfinished is interrupted (its program was stopped with that core), what
+   * waited for the person ends, its tokens are revoked, and the conversation says so. A row that doesn't verify is
+   * reported and left as it is.
+   */
+  public void recover() {
+    for (DevelopmentRunEntity r : rows.inStates(ActiveRun.UNFINISHED)) {
+      if (rows.verified(r)) {
+        rows.interrupt(r.getId(), "GateRook stopped while this run was active. Its worktree and conversation are "
+            + "kept.");
+        revoke(r, "GateRook stopped while the run was active.");
+      }
+    }
+    if (flushing.compareAndSet(false, true)) {
+      flusher.scheduleWithFixedDelay(this::flushAll, 250, 250, TimeUnit.MILLISECONDS);
+    }
+  }
+
+  /** Called as soon as this core's application context starts closing. */
+  public void coreStopping() {
+    coreStopping = true;
+  }
+
+  /** At the core's end: active runs are interrupted, their programs stopped and their tokens revoked. */
+  public void shutdown() {
+    coreStopping();
+    flusher.shutdownNow();
+    for (ActiveRun run : List.copyOf(active.values())) {
+      run.interruptForShutdown();
+      AgentSession s = run.session();
+      if (s != null) {
+        s.close();
+      }
+      if (active.get(run.id()) == run) {
+        run.state(ActiveRun.INTERRUPTED, null);
+        ended(run);
+      }
+    }
+    events.close();
+  }
+
+  // ── Preview and start ───────────────────────────────────────────────────────────────────────────────────────
+
+  /** What a run of the issue would be, with the account and agent the person chose or the defaults. */
+  public Preview preview(String connectionId, String key, String agentId, String accountId, List<String> folderIds,
+      Map<String, String> baseBranches) {
+    previews.values().removeIf(p -> p.expiresAt().isBefore(clock.instant()));
+    ConnectionView connection = trackers.connection(connectionId);
+    Issue issue = trackers.issue(connectionId, key);
+    String scope = trackers.scopeOf(connectionId, issue.key());
+    TrackerScopes.Settings set = scope == null ? null : scopes.get(connectionId, scope);
+    AgentSpec agent = AgentCatalog.find(agentId != null ? agentId : set == null ? null : set.defaultAgent())
+        .orElseThrow(() -> ProblemException.unprocessable("Agent", "Choose one of the agents GateRook knows.",
+            "/agent"));
+    AgentAccounts.Account account = account(agent, accountId != null ? accountId
+        : set != null && set.defaultAccountId() != null ? set.defaultAccountId() : null, accountId != null);
+    List<String> problems = new ArrayList<>();
+    Path folder = null;
+    String source = null;
+    List<TrackerScopes.Folder> folders = set == null ? List.of() : set.folders();
+    List<TrackerScopes.Folder> selected = selectedFolders(folders, folderIds);
+    List<TrackerScopes.Folder> targets = new ArrayList<>();
+    List<String> repositoryNames = new ArrayList<>();
+    List<String> remoteBranches = List.of();
+    if (!selected.isEmpty()) {
+      source = "scope";
+      targets.addAll(selected);
+    } else if (git != null && "github".equals(connection.kind()) && scope != null) {
+      Path matched = remoteMatch(GitRemotes.gitHubHost(connection.baseUrl()), scope);
+      if (matched != null) {
+        source = "remote";
+        targets.add(new TrackerScopes.Folder(matched.toString(), set == null ? null : set.baseBranch()));
+      }
+    }
+    List<String> selectedIds = selected.stream().map(TrackerScopes.Folder::id).toList();
+    boolean remote = "remote".equals(source);
+    if (!(remote ? List.of("remote") : selectedIds).containsAll(baseBranches.keySet())) {
+      throw ProblemException.unprocessable("Base branches", "Choose base branches for selected folders only.",
+          "/baseBranches");
+    }
+    if (git == null) {
+      problems.add("Git isn't installed on this computer, so GateRook can't make the run's worktree.");
+    } else if (targets.isEmpty()) {
+      problems.add("Choose the folder of " + (scope == null ? "this project" : scope) + " on this computer first.");
+    } else {
+      Worktrees trees = new Worktrees(git);
+      for (int i = 0; i < targets.size(); i++) {
+        TrackerScopes.Folder target = targets.get(i);
+        String override = baseBranches.get(remote ? "remote" : target.id());
+        try {
+          Path path = trees.recordedProject(Path.of(target.path()));
+          repositoryNames.add(repositoryName(connection, scope, path, folders.size() > 1));
+          if (remote || override != null) {
+            List<String> branches = trees.branches(path).branches();
+            if (remote) remoteBranches = branches;
+            if (override != null && !branches.contains(override)) {
+              throw ProblemException.unprocessable("Base branch", "Choose an available base branch for the folder.",
+                  "/baseBranches");
+            }
+          }
+          if (override != null) {
+            targets.set(i, new TrackerScopes.Folder(target.path(), override));
+          } else if (target.baseBranch() == null) {
+            targets.set(i, new TrackerScopes.Folder(target.path(), trees.defaultBranch(path)));
+          }
+        } catch (GitException e) {
+          if (override != null) {
+            throw ProblemException.conflict("Base branch unavailable", shown(e.getMessage()));
+          }
+          problems.add(shown(e.getMessage()));
+        }
+      }
+    }
+    folder = targets.isEmpty() ? null : Path.of(targets.getFirst().path());
+    String base = targets.isEmpty() ? null : targets.getFirst().baseBranch();
+    AgentDetector.Detection found = programs.find(agent);
+    if (found.state() == AgentDetector.State.MISSING || found.program() == null) {
+      problems.add(agent.name() + " isn't installed on this computer.");
+    } else if (found.state() == AgentDetector.State.TOO_OLD) {
+      problems.add(agent.name() + " " + found.version() + " is older than GateRook runs (" + agent.minimum() + ").");
+    }
+    String full = capProblem(account);
+    if (full != null) {
+      problems.add(full);
+    }
+    // The connection's first message: the template filled from the issue and the run, then masked as a whole.
+    RunSettings settings = trackers.runSettings(connectionId, false);
+    Set<String> wanted = new HashSet<>();
+    settings.parts().stream().filter(part -> part.on() && (part.placeholder() == null
+        || settings.template().contains("{" + part.placeholder() + "}"))).forEach(part -> wanted.add(part.id()));
+    List<String> warnings = new ArrayList<>();
+    IssueContext context = IssueContext.NONE;
+    try {
+      context = trackers.context(connectionId, issue.key(), wanted);
+    } catch (ProblemException e) {
+      warnings.add("GateRook could not read more of " + issue.key() + " than its title and description: "
+          + e.getMessage());
+    }
+    if (!context.leftOut().isEmpty()) {
+      warnings.add(leftOutPictures(issue.key(), context.leftOut()));
+    }
+    String branch = Worktrees.suggestBranch(issue.key());
+    Masker.MaskedText message = mask(FirstMessage.compose(settings.template(), FirstMessage.values(issue, context,
+        settings, repositoryNames.isEmpty() ? Objects.toString(scope, "") : String.join(", ", repositoryNames),
+        branch, MAX_DESCRIPTION)));
+    Map<String, String> resolvedBranches = new HashMap<>();
+    targets.forEach(f -> resolvedBranches.put(f.id(), f.baseBranch()));
+    List<Trackers.FolderView> choices = trackers.folderViews(set).stream().map(f -> new Trackers.FolderView(f.id(),
+        f.folder(), f.folderDisplay(), resolvedBranches.getOrDefault(f.id(), f.baseBranch()))).toList();
+    Instant expires = clock.instant().plus(PREVIEW_TTL);
+    String id = Ids.next("rp_");
+    String recentModel = accounts.recentModels(account.id()).stream().findFirst().filter(value -> !value.isEmpty())
+        .orElse(null);
+    Preview view = new Preview(id, connectionId, connection.kind(), issue.key(), issue.title(), issue.url(), scope,
+        folder == null ? null : folder.toString(), DisplayPaths.display(folder, userHome), source, base, branch,
+        agent.id(), agent.name(), account.id(), account.name(), Mode.EDIT.id(), recentModel, null, message.text(),
+        message.outcome().fields(), endpointChoices(), List.copyOf(problems), expires, settings.startStatus(),
+        List.copyOf(warnings), context.images().stream().map(i -> new PreviewImage(i.id(), i.name(), i.mimeType(),
+            i.data().length, i.data())).toList(), choices, selected.size() == 1 ? selected.getFirst().id() : null,
+        selectedIds, remoteBranches, skills.snapshot().catalog());
+    if (!context.images().isEmpty()) {
+      // The pictures wait in memory for the start: only for the newest few previews.
+      List<Map.Entry<String, Pending>> holding = previews.entrySet().stream().filter(e -> !e.getValue().images()
+          .isEmpty()).sorted(Comparator.comparing(e -> e.getValue().expiresAt())).toList();
+      for (int i = 0; i <= holding.size() - MAX_PREVIEWS_WITH_IMAGES; i++) {
+        previews.remove(holding.get(i).getKey());
+      }
+    }
+    previews.put(id, new Pending(view, folder, agent, expires, context.images(), selected, List.copyOf(targets),
+        set == null ? null : set.baseBranch(), folderIds == null, recommendations(view, issue, settings.template(), found)));
+    return view;
+  }
+
+  private static List<TrackerScopes.Folder> selectedFolders(List<TrackerScopes.Folder> folders, List<String> ids) {
+    if (ids == null) return folders;
+    if (!ids.isEmpty() && ids.size() <= folders.size()) {
+      Set<String> requested = new HashSet<>(ids);
+      List<TrackerScopes.Folder> selected = folders.stream().filter(f -> requested.contains(f.id())).toList();
+      if (selected.size() == ids.size()) return selected;
+    }
+    throw ProblemException.unprocessable("Project folders", "Choose one or more distinct folders from this project.",
+        "/folderIds");
+  }
+
+  /** The form and an automatic start share one classification, even when their requests overlap. */
+  public SkillRecommendations recommendSkills(String previewId) {
+    return new SkillRecommendations(pending(previewId).recommendations().get());
+  }
+
+  private Pending pending(String previewId) {
+    Pending pending = previews.get(Objects.toString(previewId, ""));
+    if (pending == null || !clock.instant().isBefore(pending.expiresAt())) {
+      throw ProblemException.conflict("Preview expired", "This preview is no longer valid. Open the run again.");
+    }
+    return pending;
+  }
+
+  private Supplier<List<String>> recommendations(Preview preview, Issue issue, String template,
+      AgentDetector.Detection previewProgram) {
+    String type = cut(mask(Objects.toString(issue.type(), "")).text(), 100);
+    String title = includesTitle(template) ? cut(mask(Objects.toString(issue.title(), "")).text(), 384) : "";
+    String description = template.contains("{description}")
+        ? cut(mask(Objects.toString(issue.description(), "")).text(), 2000) : "";
+    return SingletonSupplier.of(() -> {
+      if (!"connected".equals(trackers.connection(preview.connectionId()).state())) {
+        throw ProblemException.conflict("Connection changed", "Reconnect the ticket system before using this preview.");
+      }
+      String currentTemplate = trackers.runSettings(preview.connectionId(), false).template();
+      TrackerScopes.Settings project = preview.scope() == null ? null : scopes.get(preview.connectionId(), preview.scope());
+      boolean projectDefault = project != null && project.defaultAgent() != null;
+      String agentId = projectDefault ? project.defaultAgent() : preview.agent();
+      String accountId = projectDefault ? project.defaultAccountId() : preview.accountId();
+      var offered = new HashSet<>(preview.skills());
+      var available = skills.snapshot().catalog().stream().filter(offered::contains).toList();
+      AgentCatalog.Launch launch = AgentCatalog.find(agentId).map(agent -> recommendationLaunch(
+          agent.id().equals(previewProgram.agent().id()) ? previewProgram : programs.find(agent), accountId)).orElse(null);
+      return recommender.recommend(type, includesTitle(currentTemplate) ? title : "",
+          currentTemplate.contains("{description}") ? description : "", agentId, launch, available);
+    });
+  }
+
+  private static boolean includesTitle(String template) {
+    return template.contains("{title}") || template.contains("{summary}");
+  }
+
+  private AgentCatalog.Launch recommendationLaunch(AgentDetector.Detection found, String accountId) {
+    if (!runnable(found)) return null;
+    try {
+      AgentAccounts.Account account = account(found.agent(), accountId, accountId != null);
+      return AgentCatalog.launch(found.agent(), found.program(), accounts.folderFor(account.id()), System.getenv());
+    } catch (ProblemException unavailable) {
+      return null;
+    }
+  }
+
+  /**
+   * Starts the run the person previewed: the worktree, the run and its endpoint tokens, then the agent with the first
+   * message ({@code message} as edited, else the suggested one), masked, after GateRook's own instructions, with the
+   * issue's pictures the person kept.
+   *
+   * @param imageIds the ids of the preview's pictures the agent gets, or {@code null} for all of them
+   * @param branch   the person's new branch name, or {@code null} to use the suggestion
+   * @param confirm  {@link #CONFIRM_BYPASS} for a Bypass permissions run
+   */
+  public Sent start(String previewId, String message, String modeId, String model, String effort,
+      List<String> endpointSlugs, List<String> imageIds, String confirm, List<String> skillIds, String branch) {
+    if (branch != null && !Worktrees.validRunBranch(branch)) {
+      throw ProblemException.unprocessable("New branch", "Use a valid new branch name, such as feature/issue-42.",
+          "/branch");
+    }
+    Mode mode = modeId == null ? Mode.EDIT : mode(modeId);
+    if (mode == Mode.BYPASS && !CONFIRM_BYPASS.equals(confirm)) {
+      throw ProblemException.unprocessable("Confirm Bypass permissions", "Bypass permissions lets the agent act "
+          + "without asking, outside its worktree too. Confirm it to start the run this way.", "/confirm");
+    }
+    String cleanModel = model(model);
+    String cleanEffort = effort(effort);
+    String text = message == null || message.isBlank() ? null : text(message, MAX_MESSAGE, "/message");
+    List<String> chosen = endpoints(endpointSlugs);
+    Pending pending = pending(previewId);
+    Preview p = pending.view();
+    List<String> requested = skillIds == null ? pending.recommendations().get() : List.copyOf(skillIds);
+    Set<String> offered = p.skills().stream().map(TaskSkills.Skill::id).collect(java.util.stream.Collectors.toSet());
+    if (!offered.containsAll(requested)) {
+      throw ProblemException.unprocessable("Unknown task skill", "Choose skills from this preview.", "/skills");
+    }
+    var available = skills.snapshot();
+    if (!available.catalog().stream().map(TaskSkills.Skill::id).toList().containsAll(requested)) {
+      throw ProblemException.conflict("Preview expired", "A selected skill set was disconnected. Open a new preview.");
+    }
+    String skillInstructions = available.prompt(requested);
+    List<IssueContext.Image> images = pending.images();
+    if (imageIds != null) {
+      Set<String> kept = new HashSet<>(imageIds);
+      if (!images.stream().map(IssueContext.Image::id).toList().containsAll(kept)) {
+        throw ProblemException.unprocessable("Pictures", "Choose among the pictures the preview showed.", "/images");
+      }
+      images = images.stream().filter(i -> kept.contains(i.id())).toList();
+    }
+    AgentSession.Factory factory = factories.get(pending.agent().protocol());
+    if (git == null) {
+      throw gitMissing();
+    }
+    if (pending.folder() == null || p.baseBranch() == null) {
+      throw ProblemException.conflict("No folder", "Choose the project's folder on this computer first.");
+    }
+    // A preview must not grant a folder that has since been disconnected, removed or redirected.
+    ConnectionView connection = trackers.connection(p.connectionId());
+    if (!"connected".equals(connection.state())) {
+      throw ProblemException.conflict("Connection changed", "Reconnect the ticket system before starting the run.");
+    }
+    TrackerScopes.Settings current = p.scope() == null ? null : scopes.get(p.connectionId(), p.scope());
+    boolean stillChosen = !pending.configured().isEmpty()
+        ? current != null && (pending.allFolders() ? current.folders().equals(pending.configured())
+            : current.folders().containsAll(pending.configured()))
+        : (current == null || current.folders().isEmpty())
+            && Objects.equals(pending.configuredBase(), current == null ? null : current.baseBranch())
+            && pending.folder().equals(remoteMatch(GitRemotes.gitHubHost(connection.baseUrl()), p.scope()));
+    if (!stillChosen) {
+      throw ProblemException.conflict("Project folder changed", "Open a new preview to choose the project folder.");
+    }
+    AgentDetector.Detection found = programs.find(pending.agent());
+    if (!runnable(found)) {
+      throw notInstalled(pending.agent());
+    }
+    AgentAccounts.Account account = account(pending.agent(), p.accountId(), true);
+    Path accountFolder = accounts.folderFor(account.id());
+    Map<String, String> accountEnv = AgentCatalog.launch(pending.agent(), found.program(), accountFolder,
+        System.getenv()).env();
+    String slot = "start:" + previewId;
+    reserve(slot, account);
+    RunWorkspace.Created prepared;
+    RunRepository primary;
+    Path workingDirectory;
+    DevelopmentRunEntity row;
+    RunTokens.Issued issued;
+    try {
+      if (!clock.instant().isBefore(pending.expiresAt())) {
+        throw ProblemException.conflict("Preview expired", "This preview is no longer valid. Open the run again.");
+      }
+      if (previews.get(previewId) != pending) {
+        throw ProblemException.conflict("Preview used", "This preview started a run already.");
+      }
+      Worktrees worktrees = new Worktrees(git);
+      try {
+        prepared = RunWorkspace.create(worktrees, pending.targets(), p.branch(), branch);
+      } catch (GitException e) {
+        throw ProblemException.conflict("Worktree", shown(e.getMessage()));
+      }
+      previews.remove(previewId, pending);
+      primary = prepared.repositories().getFirst();
+      workingDirectory = RunWorkspace.workingDirectory(prepared.repositories());
+      DevelopmentRunEntity draft = new DevelopmentRunEntity(p.connectionId(), p.trackerKind(), p.key(), p.url(),
+          p.title(), p.scope(), primary.folder(), pending.agent().id(), account.id(), mode.id(), cleanModel,
+          cleanEffort, primary.branch(), primary.baseBranch(), JSON.writeValueAsString(chosen), clock.instant());
+      draft.setBaseSha(primary.baseSha());
+      draft.setWorktree(primary.worktree());
+      draft.setRepositories(RunWorkspace.encode(prepared.repositories()));
+      try {
+        issued = tokens.issue(draft.getId(), Worktrees.slug(p.key()), pending.agent().id(), chosen);
+        try {
+          draft.setTokenIds(JSON.writeValueAsString(issued.tokenIds()));
+          row = rows.insert(draft);
+        } catch (RuntimeException e) {
+          tokens.revoke(issued.tokenIds(), "The run could not start.");
+          throw e;
+        }
+      } catch (RuntimeException e) {
+        try {
+          RunWorkspace.remove(worktrees, prepared.repositories(), prepared.repositories().size() > 1
+              ? workingDirectory : null);
+        } catch (GitException removal) {
+          e.addSuppressed(removal);
+        }
+        throw e;
+      }
+    } catch (RuntimeException e) {
+      release(slot);
+      throw e;
+    }
+
+    String said = text == null ? p.message() : text;
+    if (!primary.branch().equals(p.branch()) && (text == null || branch == null)) {
+      // Substitute the chosen branch in the suggestion or update the message after an automatic name collision.
+      said = said.replaceAll(Pattern.quote(p.branch()) + "(?![\\w/-])", Matcher.quoteReplacement(primary.branch()));
+    }
+    Masker.MaskedText task = text == null && branch == null ? new Masker.MaskedText(said, Masker.Outcome.NONE)
+        : mask(said);
+    int masked = task.outcome().fields() + (text == null ? p.masked() : 0);
+    String taskMessage = skillInstructions.isEmpty() ? task.text() : skillInstructions + "\n\n" + task.text();
+    String first = instructions(p, prepared.repositories()) + "\n\n" + taskMessage;
+    List<String> gitWarnings = prepared.warnings().stream().map(this::shown).toList();
+    List<String> warnings = new ArrayList<>(gitWarnings);
+    List<Path> roots = RunWorkspace.roots(prepared.repositories());
+    ActiveRun run = new ActiveRun(row.getId(), new ItemWriter(row.getId(), 0, items, transactions, masker, clock),
+        new PermissionBroker(mode, new PathPolicy(workingDirectory, List.of(), roots)), host());
+    ObjectNode user = JsonNodeFactory.instance.objectNode().put("text", taskMessage);
+    if (!images.isEmpty()) {
+      ArrayNode list = user.putArray("attachments");
+      images.forEach(i -> list.addObject().put("kind", "image").put("name", i.name()));
+    }
+    String userItem = run.nextId("user");
+    run.items().put(userItem, "user", user, true);
+    for (String warning : gitWarnings) {
+      run.notice(RunItem.Notice.Level.WARNING, warning);
+    }
+    adopt(run, slot, account.id(), issued.tokenIds());
+    try {
+      Path runDir;
+      List<Attachment> pictures;
+      try {
+        runDir = runDir(row.getId());
+        run.broker().paths().attach(attachmentsDir(row.getId()));
+        pictures = pictures(row.getId(), images);
+      } catch (IOException e) {
+        fail(run, "GateRook could not make the run's private folders: " + e.getMessage());
+        return new Sent(view(rows.get(row.getId())), masked, gitWarnings);
+      }
+      AgentSession session = factory.create(new AgentSession.Spec(row.getId(), pending.agent(), found.program(),
+          workingDirectory, runDir, accountEnv, new AgentSession.Settings(mode, cleanModel, cleanEffort),
+          tickets.endpoints(run, issued.endpoints()), run.broker().paths().readOnly(), null, roots), run);
+      run.session(session);
+      if (p.startStatus() != null) {
+        moveAtStart(run, p, warnings);
+      }
+      run.items().flush();
+      Thread.ofVirtual().name("development-run-" + row.getId())
+          .start(() -> open(run, new AgentSession.Prompt(first, pictures, userItem), requested));
+    } catch (RuntimeException e) {
+      // The run gives its place and its tokens back rather than stay starting.
+      fail(run, "GateRook could not start the agent (" + e.getClass().getSimpleName() + ").");
+      return new Sent(view(rows.get(row.getId())), masked, gitWarnings);
+    }
+    return new Sent(view(rows.get(row.getId())), masked, List.copyOf(warnings));
+  }
+
+  /**
+   * A start's one write to the tracker, when the connection's settings name a status: the issue moves there. A move
+   * that fails doesn't stop the run: the conversation and the person are told.
+   */
+  private void moveAtStart(ActiveRun run, Preview p, List<String> warnings) {
+    String why;
+    try {
+      Trackers.Moved moved = trackers.moveTo(new IssueRef(p.connectionId(), p.key()), p.startStatus());
+      if (moved.status() != null) {
+        run.notice(RunItem.Notice.Level.INFO, moved.moved() ? "GateRook moved " + p.key() + " to " + moved.status()
+            + "." : p.key() + " is in " + moved.status() + " already.");
+        return;
+      }
+      why = "no move leads there" + (moved.from() == null ? "" : " from " + moved.from()) + ".";
+    } catch (RuntimeException e) {
+      // Only the ticket system's own refusals are worded for the person; anything else is named by its kind.
+      why = e instanceof ProblemException ? e.getMessage() : "an unexpected error (" + e.getClass().getSimpleName()
+          + ").";
+    }
+    String warning = "GateRook could not move " + p.key() + " to " + p.startStatus() + ": " + why;
+    run.notice(RunItem.Notice.Level.WARNING, warning);
+    warnings.add(warning);
+  }
+
+  // ── Reading ─────────────────────────────────────────────────────────────────────────────────────────────────
+
+  public List<RunView> list() {
+    Map<String, Integer> approvals = approvalCounts();
+    return rows.all().stream().map(r -> view(r, approvals)).toList();
+  }
+
+  public RunView get(String id) {
+    return view(rows.get(id));
+  }
+
+  /** The items that changed after {@code after}, at most 500, sorted by their place in the conversation. */
+  public ItemsPage items(String id, long after) {
+    DevelopmentRunEntity row = rows.get(id);
+    if (!rows.verified(row)) {
+      throw RunRows.changedOutside();
+    }
+    List<DevelopmentRunItemEntity> changed = rows.items(id, Math.max(0, after));
+    long seq = Math.max(0, after);
+    List<ItemView> out = new ArrayList<>(changed.size());
+    for (DevelopmentRunItemEntity i : changed) {
+      seq = Math.max(seq, i.getSeq());
+      JsonNode payload;
+      try {
+        payload = JSON.readTree(i.getPayload());
+      } catch (JacksonException e) {
+        payload = JsonNodeFactory.instance.objectNode();
+      }
+      out.add(new ItemView(i.getItemId(), i.getSeq(), i.getPosition(), i.getKind(), payload, i.isDone(), i.getAt()));
+    }
+    out.sort(Comparator.comparingLong(ItemView::position));
+    return new ItemsPage(id, out, seq, changed.size() == RunRows.PAGE);
+  }
+
+  /** The requests of the run's endpoint tokens that wait for a person on Approvals, the closest to its end first. */
+  public List<ApprovalRow> approvals(String id) {
+    DevelopmentRunEntity row = verified(id);
+    return tokens.pending(ids(row.getTokenIds())).stream().map(a -> new ApprovalRow(a.id(), a.tool(),
+        a.endpointSlug(), a.env() == null ? null : a.env().id(), a.connectionName(),
+        a.action() == null || a.action().summary() == null ? null : mask(a.action().summary()).text(),
+        a.createdAt(), a.expiresAt())).toList();
+  }
+
+  /** How many runs wait for the person: a request, a question, an approval or the end of a turn. */
+  public Summary summary() {
+    Set<String> waiting = new HashSet<>();
+    for (ActiveRun run : active.values()) {
+      if (run.waiting() != null || ActiveRun.IDLE.equals(run.state())) {
+        waiting.add(run.id());
+      }
+    }
+    waiting.addAll(approvalCounts().keySet());
+    return new Summary(waiting.size());
+  }
+
+  /**
+   * The worktree of a run, for the desktop app to open: its real folder, still {@code <project>/.worktrees/<name>}
+   * with no link on the way; 404 for an unknown, discarded or changed run, 409 when the folder is no longer the run's.
+   */
+  public Path worktreeOf(String id) {
+    DevelopmentRunEntity row = internal(id);
+    if (row.getWorktree() == null || DISCARDED.equals(row.getState())) {
+      throw ProblemException.notFound("No worktree", "This run has no worktree.");
+    }
+    if (git == null) {
+      throw gitMissing();
+    }
+    try {
+      return checkedWorkspace(row, false);
+    } catch (InvalidPathException e) {
+      throw ProblemException.notFound("No worktree", "This run has no worktree.");
+    } catch (GitException e) {
+      throw ProblemException.conflict("Worktree", shown(e.getMessage()));
+    }
+  }
+
+  static List<RunRepository> repositories(DevelopmentRunEntity row) {
+    return RunWorkspace.repositories(row);
+  }
+
+  /** A repository of a verified run, with its exact membership and git back-reference intact. */
+  private void checkRepository(DevelopmentRunEntity row, RunRepository repo, boolean onBranch) throws GitException {
+    List<RunRepository> all = repositories(row);
+    RunWorkspace.checkLayout(all);
+    RunWorkspace.check(new Worktrees(git), repo, all.size() > 1 ? RunWorkspace.workingDirectory(all) : null, onBranch);
+  }
+
+  private Path checkedWorkspace(DevelopmentRunEntity row, boolean onBranch) throws GitException {
+    List<RunRepository> all = repositories(row);
+    RunWorkspace.checkLayout(all);
+    Path directory = RunWorkspace.workingDirectory(all);
+    Worktrees trees = new Worktrees(git);
+    for (RunRepository repo : all) {
+      RunWorkspace.check(trees, repo, all.size() > 1 ? directory : null, onBranch);
+    }
+    return directory;
+  }
+
+  /** The compare page a hand-off left for the desktop app to open; 404 when there is none. */
+  public String handOffUrl(String id, String folderId, boolean pullRequest) {
+    HandOffView handoff = handoff(internal(id));
+    String url = null;
+    if (handoff != null) {
+      if (folderId == null) {
+        url = pullRequest ? handoff.pullRequestUrl() : handoff.compareUrl();
+      } else {
+        url = handoff.repositories().stream().filter(r -> r.id().equals(folderId))
+            .map(r -> pullRequest ? r.pullRequestUrl() : r.compareUrl()).filter(Objects::nonNull)
+            .findFirst().orElse(null);
+      }
+    }
+    if (url == null) {
+      throw ProblemException.notFound("No hand-off link", "This run's hand-off left no such page to open.");
+    }
+    return url;
+  }
+
+  // ── The conversation ────────────────────────────────────────────────────────────────────────────────────────
+
+  /**
+   * The person's next message, with the files and folders they chose in the app's pickers ({@code agent-file} and
+   * {@code agent-folder} grants); only while the agent waits for one. Files are copied into the run's private folder
+   * (pictures go to the agent as pictures); folders are read-only for the run.
+   */
+  public Sent message(String id, String text, List<String> attachmentTokens) {
+    ActiveRun run = active(id);
+    String clean = text(text, MAX_MESSAGE, "/text");
+    Masker.MaskedText masked = mask(clean);
+    List<Chosen> chosen = chosen(attachmentTokens);
+    List<Attachment> attached;
+    String userItem;
+    synchronized (run) {
+      if (handingOff.contains(id)) {
+        throw ProblemException.conflict("Handing off", "GateRook is handing this run's work off. Wait until it is "
+            + "done.");
+      }
+      if (!ActiveRun.IDLE.equals(run.state())) {
+        throw ProblemException.conflict("Agent working", "The agent is still working. Wait for it to finish or "
+            + "interrupt it first.");
+      }
+      for (Chosen c : chosen) {
+        try {
+          grants.take(c.token(), c.purpose());
+        } catch (IllegalArgumentException e) {
+          throw ProblemException.unprocessable("Attachment", shown(e.getMessage()), "/attachments");
+        }
+      }
+      attached = prepare(run, chosen);
+      ObjectNode user = JsonNodeFactory.instance.objectNode().put("text", masked.text());
+      if (!attached.isEmpty()) {
+        ArrayNode list = user.putArray("attachments");
+        attached.forEach(a -> list.addObject().put("kind", a.kind().name().toLowerCase(Locale.ROOT))
+            .put("name", a.name()));
+      }
+      userItem = run.nextId("user");
+      run.items().put(userItem, "user", user, true);
+      run.state(ActiveRun.WORKING, null);
+    }
+    AgentSession.Prompt prompt = new AgentSession.Prompt(masked.text(), attached, userItem);
+    Thread.ofVirtual().name("development-run-" + id).start(() -> prompt(run, prompt));
+    return new Sent(get(id), masked.outcome().fields(), List.of());
+  }
+
+  /** The person's answer to the agent's question {@code itemId}. */
+  public RunView answer(String id, String itemId, String text) {
+    ActiveRun run = active(id);
+    run.answer(itemId == null ? "" : itemId, text(text, MAX_ANSWER, "/text"));
+    return get(id);
+  }
+
+  /**
+   * The person's decision on the permission request {@code itemId}: one of the options it offered, with a note for the
+   * agent when they refuse ({@code message}, masked). An answer that approves the agent's plan switches the run to the
+   * mode it names, once it has won the request and before the agent goes on, so the agent's next requests are decided
+   * that way; when the run can't switch, the agent is refused and the person sees why.
+   */
+  public RunView permission(String id, String itemId, String optionId, String message) {
+    ActiveRun run = active(id);
+    String note = message == null ? null : mask(text(message, MAX_ANSWER, "/message")).text();
+    run.broker().answer(itemId == null ? "" : itemId, optionId, note, chosen -> {
+      if (chosen.mode() != null) {
+        configure(id, chosen.mode().id(), null, null, null);
+      }
+    });
+    return get(id);
+  }
+
+  /**
+   * A new mode, model or effort; {@code null} keeps one, a blank model or effort is the agent's default. The agent
+   * follows it from the next message; GateRook's own decisions on its requests follow the new mode at once.
+   */
+  public RunView configure(String id, String modeId, String model, String effort, String confirm) {
+    ActiveRun run = active(id);
+    Mode was;
+    Mode mode;
+    synchronized (run) {
+      DevelopmentRunEntity row = verified(id);
+      was = Mode.of(row.getMode());
+      mode = modeId == null ? was : mode(modeId);
+      String nextModel = model == null ? row.getModel() : model(model);
+      String nextEffort = effort == null ? row.getEffort() : effort(effort);
+      if (mode == Mode.BYPASS && was != Mode.BYPASS && !CONFIRM_BYPASS.equals(confirm)) {
+        throw ProblemException.unprocessable("Confirm Bypass permissions", "Bypass permissions lets the agent act "
+            + "without asking, outside its worktree too. Confirm it to switch.", "/confirm");
+      }
+      AgentSession session = run.session();
+      if (session == null || !session.configure(new AgentSession.Settings(mode, nextModel, nextEffort))) {
+        throw ProblemException.conflict("Can't change now", "This agent can't take that change now.");
+      }
+      run.broker().mode(mode);
+      rows.update(id, r -> {
+        if (model != null) accounts.rememberModel(r.getAccountId(), nextModel);
+        r.setMode(mode.id());
+        r.setModel(nextModel);
+        r.setEffort(nextEffort);
+      });
+    }
+    if (mode != was) {
+      run.notice(RunItem.Notice.Level.INFO, "Mode: " + label(mode) + ". GateRook decides the agent's requests this "
+          + "way from now on; the agent follows it from your next message.");
+      run.items().flush();
+    }
+    return get(id);
+  }
+
+  /** Stops the agent's turn in progress; the run goes on with the person's next message. */
+  public RunView interrupt(String id) {
+    ActiveRun run = active(id);
+    if (!ActiveRun.WORKING.equals(run.state())) {
+      throw ProblemException.conflict("Nothing to interrupt", "The agent isn't working on a turn now.");
+    }
+    run.endWaits("The person interrupted the turn.");
+    run.session().cancel();
+    return get(id);
+  }
+
+  // ── Stop, resume, discard ───────────────────────────────────────────────────────────────────────────────────
+
+  /** Stops the run: the agent's program ends and its tokens are revoked; the worktree and the conversation stay. */
+  public RunView stop(String id) {
+    ActiveRun run = active.get(id == null ? "" : id);
+    if (run == null) {
+      DevelopmentRunEntity row = rows.get(id);
+      if (!ActiveRun.UNFINISHED.contains(row.getState())) {
+        throw ProblemException.conflict("Already ended", "This run has ended already.");
+      }
+      rows.update(id, r -> {
+        r.setState(ActiveRun.STOPPED);
+        r.setWaiting(null);
+        r.setEndedAt(clock.instant());
+      });
+      revoke(row, "The run was stopped.");
+      return get(id);
+    }
+    stopActive(run);
+    return get(id);
+  }
+
+  /**
+   * Starts the agent again on a stopped, failed, interrupted or handed-off run: its conversation resumes (as each
+   * agent resumes its own), with new tokens for the run's endpoints that are still there, and waits for the person's
+   * next message.
+   */
+  public RunView resume(String id) {
+    rows.get(id);
+    synchronized (lock(id)) {
+      DevelopmentRunEntity row = verified(id);
+      if (active.containsKey(id)) {
+        throw ProblemException.conflict("Already running", "This run is running already.");
+      }
+      if (DISCARDED.equals(row.getState())) {
+        throw discarded();
+      }
+      if (!RESUMABLE.contains(row.getState())) {
+        throw ProblemException.conflict("Can't resume", "This run is still starting.");
+      }
+      if (git == null) {
+        throw gitMissing();
+      }
+      AgentSpec agent = AgentCatalog.find(row.getAgent()).orElseThrow(() -> ProblemException.conflict("Agent",
+          "GateRook no longer knows this run's agent."));
+      AgentDetector.Detection found = programs.find(agent);
+      if (!runnable(found)) {
+        throw notInstalled(agent);
+      }
+      AgentAccounts.Account account = runAccount(agent, row.getAccountId());
+      Map<String, String> accountEnv = AgentCatalog.launch(agent, found.program(), accounts.folderFor(account.id()),
+          System.getenv()).env();
+      Mode mode = Mode.of(row.getMode());
+      Path worktree;
+      List<Path> roots = RunWorkspace.roots(repositories(row));
+      try {
+        worktree = checkedWorkspace(row, row.getRepositories() != null);
+      } catch (GitException e) {
+        throw ProblemException.conflict("Worktree", shown(e.getMessage()));
+      }
+      Set<String> available = new HashSet<>();
+      endpointChoices().forEach(e -> available.add(e.slug()));
+      List<String> wanted = strings(row.getEndpoints());
+      List<String> slugs = wanted.stream().filter(available::contains).toList();
+      long lastSeq = rows.maxSeq(id);
+      reserve(id, account);
+      RunTokens.Issued issued;
+      try {
+        issued = tokens.issue(id, Worktrees.slug(row.getIssueKey()), agent.id(), slugs);
+        try {
+          String ids = JSON.writeValueAsString(issued.tokenIds());
+          rows.update(id, r -> {
+            r.setTokenIds(ids);
+            r.setState(ActiveRun.STARTING);
+            r.setWaiting(null);
+            r.setError(null);
+            r.setEndedAt(null);
+          });
+        } catch (RuntimeException e) {
+          tokens.revoke(issued.tokenIds(), "The run could not resume.");
+          throw e;
+        }
+      } catch (RuntimeException e) {
+        release(id);
+        throw e;
+      }
+      ActiveRun run = new ActiveRun(id, new ItemWriter(id, lastSeq, items, transactions, masker, clock),
+          new PermissionBroker(mode, new PathPolicy(worktree, List.of(), roots)), host());
+      adopt(run, id, account.id(), issued.tokenIds());
+      try {
+        run.notice(RunItem.Notice.Level.INFO, "The run was resumed: " + agent.name() + " continues its "
+            + "conversation.");
+        if (slugs.size() < wanted.size()) {
+          run.notice(RunItem.Notice.Level.WARNING, "No longer available, so the agent works without them: "
+              + String.join(", ", wanted.stream().filter(s -> !available.contains(s)).toList()) + ".");
+        }
+        Path runDir;
+        try {
+          runDir = runDir(id);
+          run.broker().paths().attach(attachmentsDir(id));
+        } catch (IOException e) {
+          fail(run, "GateRook could not make the run's private folders: " + e.getMessage());
+          return get(id);
+        }
+        AgentSession session = factories.get(agent.protocol()).create(new AgentSession.Spec(id, agent,
+            found.program(), worktree, runDir, accountEnv, new AgentSession.Settings(mode, row.getModel(),
+                row.getEffort()), tickets.endpoints(run, issued.endpoints()), run.broker().paths().readOnly(),
+            row.getSessionId(), roots), run);
+        run.session(session);
+        run.items().flush();
+        Thread.ofVirtual().name("development-run-" + id).start(() -> reopen(run));
+      } catch (RuntimeException e) {
+        // The run gives its place and its tokens back rather than stay starting.
+        fail(run, "GateRook could not start the agent again (" + e.getClass().getSimpleName() + ").");
+      }
+    }
+    return get(id);
+  }
+
+  /**
+   * Brings into a run that isn't running what was said meanwhile in its agent's conversation in another app, such as
+   * Codex in Cursor or VS Code: the agent's program reads the conversation without taking it over, then ends. It
+   * reads in the background, once at a time per run, and the page hears of the new items as of any change. A run that
+   * is running, has no conversation yet or whose agent GateRook can't read this way stays as it is.
+   */
+  public void catchUp(String id) {
+    if (!readable(verified(id)) || !catchingUp.add(id)) {
+      return;
+    }
+    Thread.ofVirtual().name("development-catch-up-" + id).start(() -> {
+      try {
+        synchronized (lock(id)) {
+          catchUpNow(id);
+        }
+      } finally {
+        catchingUp.remove(id);
+      }
+    });
+  }
+
+  private boolean readable(DevelopmentRunEntity row) {
+    return !active.containsKey(row.getId()) && RESUMABLE.contains(row.getState()) && row.getSessionId() != null
+        && AgentCatalog.find(row.getAgent()).filter(a -> CATCH_UP_PROTOCOL.equals(a.protocol())).isPresent();
+  }
+
+  /** Under the run's lock: a resume, hand-off or discard waits, and a resume then knows what this brought in. */
+  private void catchUpNow(String id) {
+    try {
+      DevelopmentRunEntity row = rows.get(id);
+      if (!rows.verified(row) || !readable(row)) {
+        return;
+      }
+      AgentSpec agent = AgentCatalog.find(row.getAgent()).orElseThrow();
+      AgentDetector.Detection found = programs.find(agent);
+      if (!runnable(found)) {
+        return;
+      }
+      AgentAccounts.Account account = runAccount(agent, row.getAccountId());
+      Map<String, String> accountEnv = AgentCatalog.launch(agent, found.program(), accounts.folderFor(account.id()),
+          System.getenv()).env();
+      // The program works in the run's private folder: it reads no project settings, and the worktree may be gone.
+      Path dir = runDir(id);
+      ItemWriter written = new ItemWriter(id, rows.maxSeq(id), items, transactions, masker, clock);
+      try (AgentSession reader = factories.get(agent.protocol()).create(new AgentSession.Spec(id, agent,
+          found.program(), dir, dir, accountEnv, new AgentSession.Settings(Mode.of(row.getMode()), row.getModel(),
+              row.getEffort()), List.of(), List.of(), row.getSessionId()), new Reader(written))) {
+        reader.catchUp();
+      }
+      if (written.flush()) {
+        long seq = written.seq();
+        DevelopmentRunEntity done = rows.update(id, r -> r.setLastSeq(seq));
+        events.changed(id, done.getState(), null, seq);
+      }
+    } catch (SessionException | IOException | RuntimeException e) {
+      LOG.info("Development run {}: its conversation in another app wasn't read: {}", id,
+          mask(String.valueOf(e.getMessage())).text());
+    }
+  }
+
+  /** What a run that isn't running hears while its conversation is read: items, and nothing it would have to decide. */
+  private record Reader(ItemWriter items) implements SessionSink {
+
+    @Override
+    public void item(RunItem item) {
+      items.write(item);
+    }
+
+    @Override
+    public boolean known(String itemId) {
+      return itemId != null && items.has(itemId);
+    }
+
+    @Override
+    public SessionSink.PermissionDecision permission(SessionSink.PermissionAsk ask) {
+      return SessionSink.PermissionDecision.deny(ask.options().stream().filter(o -> o.kind()
+          == SessionSink.PermissionOption.Kind.REJECT_ONCE).map(SessionSink.PermissionOption::id).findFirst()
+          .orElse(null), "The run isn't running.");
+    }
+
+    @Override
+    public String question(SessionSink.Question question) {
+      return null;
+    }
+
+    @Override
+    public void turnEnded(SessionSink.TurnEnd end) {}
+
+    @Override
+    public void exited(Integer exitCode, List<String> lastLines) {}
+  }
+
+  /**
+   * Deletes the run's work: its worktree with every change and its branch, after the person typed the branch's name.
+   * Only a worktree under the project's {@code .worktrees} whose {@code .git} points at the project is removed. The
+   * agent stops, its tokens are revoked, the run's private folders go; the conversation stays.
+   */
+  public RunView discard(String id, String confirm) {
+    rows.get(id);
+    synchronized (lock(id)) {
+      DevelopmentRunEntity row = verified(id);
+      if (DISCARDED.equals(row.getState())) {
+        throw discarded();
+      }
+      if (confirm == null || !confirm.equals(row.getBranch())) {
+        throw ProblemException.unprocessable("Confirm the branch", "Type the branch name " + row.getBranch()
+            + " to discard the run: its worktree and its branch are deleted with every change.", "/confirm");
+      }
+      if (git == null) {
+        throw gitMissing();
+      }
+      ActiveRun run = active.get(id);
+      if (run != null) {
+        stopActive(run);
+      }
+      List<RunRepository> all = repositories(row);
+      try {
+        RunWorkspace.remove(new Worktrees(git), all, all.size() > 1 ? RunWorkspace.workingDirectory(all) : null);
+      } catch (GitException e) {
+        throw ProblemException.conflict("Not discarded", shown(e.getMessage()));
+      }
+      revoke(row, "The run was discarded.");
+      deleteTree(paths.home().resolve("agents").resolve("runs").resolve(id));
+      deleteTree(paths.home().resolve("agents").resolve("attachments").resolve(id));
+      DevelopmentRunEntity done = rows.update(id, r -> {
+        r.setState(DISCARDED);
+        r.setWaiting(null);
+        if (r.getEndedAt() == null) {
+          r.setEndedAt(clock.instant());
+        }
+      });
+      events.changed(id, DISCARDED, null, done.getLastSeq());
+      events.forget(id);
+    }
+    return get(id);
+  }
+
+  // ── Review and hand-off ─────────────────────────────────────────────────────────────────────────────────────
+
+  /** What the run changed since its base, as a hand-off would commit it; the diff is masked. */
+  public DiffView diff(String id) {
+    DevelopmentRunEntity row = verified(id);
+    if (DISCARDED.equals(row.getState())) {
+      throw discarded();
+    }
+    return diff(row, reviewed(row, false));
+  }
+
+  private DiffView diff(DevelopmentRunEntity row, List<Reviewed> checked) {
+    boolean multi = checked.size() > 1;
+    List<ChangedFile> files = new ArrayList<>();
+    List<RepositoryPatch> repositoryPatches = new ArrayList<>();
+    StringBuilder patch = new StringBuilder();
+    int insertions = 0, deletions = 0, masked = 0, ahead = 0;
+    boolean truncated = false, uncommitted = false;
+    for (Reviewed target : checked) {
+      Changes.Review r = target.changes();
+      String label = multi ? Path.of(target.repo().worktree()).getFileName().toString() : "";
+      files.addAll(files(r, label));
+      Masker.MaskedText safe = mask(r.diff());
+      String header = multi && !safe.text().isEmpty() ? "Repository " + label + "\n" : "";
+      int headerLength = Math.min(header.length(), Changes.MAX_DIFF - patch.length());
+      patch.append(header, 0, headerLength);
+      int length = Math.min(safe.text().length(), Changes.MAX_DIFF - patch.length());
+      if (multi) {
+        repositoryPatches.add(new RepositoryPatch(label, patch.length(), length));
+      }
+      patch.append(safe.text(), 0, length);
+      truncated |= r.truncated() || headerLength < header.length() || length < safe.text().length();
+      uncommitted |= r.uncommitted();
+      insertions += r.insertions();
+      deletions += r.deletions();
+      masked += safe.outcome().fields();
+      ahead += r.commitsAhead();
+    }
+    return new DiffView(row.getId(), row.getBaseSha(), fingerprint(checked, true), fingerprint(checked, false),
+        List.copyOf(files), insertions, deletions, patch.toString(), truncated, masked, uncommitted, ahead,
+        List.copyOf(repositoryPatches));
+  }
+
+  /** One confirmation covers every worktree, branch and push target in this run. */
+  private static String fingerprint(List<Reviewed> checked, boolean head) {
+    if (checked.size() == 1) {
+      Changes.Review r = checked.getFirst().changes();
+      return head ? r.headSha() : r.treeSha();
+    }
+    var identities = checked.stream().map(t -> List.of(t.repo().id(), t.repo().branch(), t.repo().baseBranch(),
+        Objects.toString(t.origin(), ""), Objects.toString(t.pushTarget(), ""),
+        head ? t.changes().headSha() : t.changes().treeSha())).toList();
+    try {
+      return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(JSON.writeValueAsBytes(identities)));
+    } catch (NoSuchAlgorithmException e) {
+      throw new IllegalStateException(e);
+    }
+  }
+
+  private List<Reviewed> reviewed(DevelopmentRunEntity row, boolean onBranch) {
+    HandOffView last = handoff(row);
+    List<RunRepository> repos = repositories(row);
+    List<Reviewed> out = new ArrayList<>();
+    for (RunRepository repo : repos) {
+      Changes.Review r = review(row, repo, onBranch);
+      RepositoryHandOff previous = last == null ? null : last.repositories().stream()
+          .filter(x -> repo.id().equals(x.id())).findFirst().orElse(null);
+      if (last != null && last.repositories().isEmpty() && repos.size() == 1 && last.commitSha() != null) {
+        previous = new RepositoryHandOff(repo.id(), display(repo.folder()), repo.branch(), last.commitSha(),
+            last.pullRequestUrl(), last.compareUrl(), last.via(), true);
+      }
+      Path worktree = Path.of(repo.worktree());
+      String parent = previous == null ? repo.baseSha() : previous.commitSha();
+      out.add(new Reviewed(repo, r, previous, !nothingNew(worktree, r, parent), pushTarget(worktree),
+          new GitRemotes(git).origin(worktree).orElse(null)));
+    }
+    return out;
+  }
+
+  private String pushTarget(Path worktree) {
+    try {
+      GitRunner.Result target = git.run(worktree, "remote", "get-url", "--push", "--all", "origin");
+      return target.ok() && !target.cut() ? target.out() : null;
+    } catch (GitException e) {
+      return null;
+    }
+  }
+
+  /** Keep authority and path visible without echoing a Git credential, query, or remote helper's command. */
+  private List<String> pushDestinations(Reviewed target) {
+    if (target.pushTarget() == null) {
+      return List.of();
+    }
+    List<String> out = new ArrayList<>();
+    for (String raw : target.pushTarget().lines().toList()) {
+      if (raw.isBlank() || raw.chars().anyMatch(Character::isISOControl) || raw.matches("^[a-zA-Z0-9.+-]+::.*")) {
+        return List.of();
+      }
+      String label;
+      if (raw.contains("://")) {
+        try {
+          java.net.URI uri = java.net.URI.create(raw);
+          if ("file".equalsIgnoreCase(uri.getScheme()) && uri.getRawAuthority() == null) {
+            label = display(Path.of(uri).toString());
+          } else if (uri.getHost() != null) {
+            label = uri.getScheme() + "://" + uri.getHost() + (uri.getPort() < 0 ? "" : ":" + uri.getPort())
+                + Objects.toString(uri.getRawPath(), "");
+          } else {
+            return List.of();
+          }
+        } catch (IllegalArgumentException e) {
+          return List.of();
+        }
+      } else {
+        // Git's scp-like SSH syntax permits user@host:path in addition to ordinary filesystem paths.
+        int colon = raw.indexOf(':');
+        int at = raw.indexOf('@');
+        label = colon > 0 && at >= 0 && at < colon ? raw.substring(at + 1) : shown(raw);
+      }
+      out.add(masker.url(label));
+    }
+    return List.copyOf(out);
+  }
+
+  /**
+   * What a hand-off of the run would do now: the commit, the push, the pull request and the issue's comment and move,
+   * with what to check first (values that look like secrets, hooks inside the worktree) and what keeps it from
+   * happening. The person confirms it with its {@code headSha} and {@code treeSha}.
+   */
+  public HandOffPlan handOffPlan(String id) {
+    DevelopmentRunEntity row = verified(id);
+    if (DISCARDED.equals(row.getState())) {
+      throw discarded();
+    }
+    List<String> problems = new ArrayList<>();
+    List<String> warnings = new ArrayList<>();
+    ActiveRun run = active.get(id);
+    if (run != null && !ActiveRun.IDLE.equals(run.state())) {
+      problems.add("The agent is still working. Wait for it to finish its turn or interrupt it.");
+    }
+    String connection = connectionProblem(row);
+    if (connection != null) {
+      problems.add(connection);
+    }
+    List<Reviewed> checked = reviewed(row, true);
+    HandOffView last = handoff(row);
+    boolean partial = last != null && last.partial();
+    if (checked.stream().noneMatch(Reviewed::needsPush) && !partial) {
+      problems.add("Nothing to hand off: the worktree has no changes since " + since(row) + ".");
+    }
+    DiffView diff = diff(row, checked);
+    List<RepositoryPlan> plans = new ArrayList<>();
+    for (Reviewed t : checked) {
+      RunRepository repo = t.repo();
+      Path worktree = Path.of(repo.worktree());
+      if (t.preparedTreeChanged()) {
+        problems.add(pendingPushProblem(t));
+      }
+      if (t.needsPush() && t.pushTarget() == null) {
+        problems.add("The project " + display(repo.folder()) + " has no remote named origin to push " + repo.branch()
+            + " to.");
+      } else if (t.needsPush() && pushDestinations(t).isEmpty()) {
+        problems.add("GateRook could not identify the push destination of " + display(repo.folder())
+            + ". Configure a Git URL or filesystem path for origin before handing off.");
+      }
+      if (t.changes().hooks() != null) {
+        Path hooks = t.changes().hooks();
+        String where = hooks.startsWith(worktree) ? worktree.relativize(hooks).toString() : display(hooks.toString());
+        warnings.add("The hooks in " + where + " don't run at hand-off: the agent could have changed them.");
+      }
+      var origin = t.origin();
+      String prUrl = t.previous() == null ? null : t.previous().pullRequestUrl();
+      String via = prUrl != null ? "open" : origin == null ? null : via(origin, row, repo);
+      plans.add(new RepositoryPlan(repo.id(), display(repo.folder()), repo.branch(), repo.baseBranch(),
+          origin == null ? null : origin.host() + "/" + origin.owner() + "/" + origin.repo(), via, prUrl, t.needsPush(),
+          pushDestinations(t)));
+    }
+    int secrets = diff.masked();
+    if (secrets > 0) {
+      warnings.add(secrets + (secrets == 1 ? " value in the changes looks" : " values in the changes look")
+          + " like secrets. The diff shows them masked, but a hand-off commits and pushes them as they are: check "
+          + "them first.");
+    }
+    List<String> guarded = diff.files().stream().filter(ChangedFile::protectedPlace).map(ChangedFile::path).toList();
+    if (!guarded.isEmpty()) {
+      warnings.add(protectedPlaces(guarded));
+    }
+    List<HandOffMove> moves = List.of();
+    RunSettings settings = null;
+    if (connection == null) {
+      try {
+        settings = trackers.runSettings(row.getConnectionId(), false);
+        moves = preferred(trackers.handOffMoves(ref(row)), settings.handOffStatus());
+      } catch (ProblemException e) {
+        warnings.add("The ticket system didn't say what to do with " + row.getIssueKey() + ": " + e.getMessage());
+      }
+    }
+    RepositoryPlan first = plans.getFirst();
+    String summary = lastText(id);
+    return new HandOffPlan(id, diff.headSha(), diff.treeSha(), first.branch(), first.baseBranch(), first.repository(),
+        first.pullRequestVia(), first.pullRequestUrl(),
+        mask(row.getIssueKey() + ": " + (row.getIssueSummary() == null ? "" : row.getIssueSummary())).text(),
+        summary, moves, diff.files(), diff.insertions(), diff.deletions(), diff.uncommitted(), diff.commitsAhead(),
+        secrets, List.copyOf(warnings), List.copyOf(problems), settings != null && settings.handOffComment(),
+        settings == null || !settings.offers().worklog() ? null : settings.worklog(),
+        checked.size() == 1 ? pullRequestBody(row, checked.getFirst().origin(), summary, settings != null && settings.fixes())
+            : Objects.toString(summary, ""), plans);
+  }
+
+  private String pendingPushProblem(Reviewed target) {
+    return "Restore the reviewed tree at " + target.previous().commitSha() + " in " + display(target.repo().worktree())
+        + " before retrying its pending push.";
+  }
+
+  /** The moves with the one to {@code status} preferred when the tracker offers it now; else as the tracker said. */
+  private static List<HandOffMove> preferred(List<HandOffMove> moves, String status) {
+    List<HandOffMove> out = new ArrayList<>();
+    boolean found = false;
+    for (HandOffMove m : moves) {
+      boolean it = !found && m.status() != null && m.status().equalsIgnoreCase(status);
+      found |= it;
+      out.add(new HandOffMove(m.id(), m.label(), it, m.status()));
+    }
+    return found ? List.copyOf(out) : moves;
+  }
+
+  /** The pull request's description a hand-off suggests: the agent's summary, then {@code Fixes} when asked to. */
+  private String pullRequestBody(DevelopmentRunEntity row, GitRemotes.Remote origin, String summary,
+      boolean fixes) {
+    String text = summary == null ? "" : summary.strip();
+    String closing = fixes ? fixes(row, origin) : "";
+    return closing.isEmpty() ? text : text.isEmpty() ? closing : text + "\n\n" + closing;
+  }
+
+  /**
+   * Hands the work off as the person confirmed it: the agent stops; GateRook commits exactly the reviewed tree, as one
+   * commit on the last one it pushed for the run (else the run's base), with the person's message, identity and
+   * signing, and pushes the branch to origin: the agent's own commits never leave the computer, and hooks inside the
+   * worktree don't run. It then opens the pull request
+   * (a GitHub connection, else the GitHub CLI, else the compare page the app opens), comments on the issue, moves it
+   * and logs the run's time on it. The run's tokens are revoked. A worktree that changed since the review is refused
+   * with nothing done.
+   *
+   * @param pullRequestBody the pull request's description, masked, or {@code null} for the plan's
+   * @param comment         the summary for the issue's comment, masked, or {@code null} for no comment; the comment
+   *                        says it came from GateRook, names the agent, the account and the pull request, and marks the
+   *                        summary unverified
+   * @param moveId          one of the plan's moves, or {@code null} to leave the issue as it is
+   * @param worklog         whether to log the run's time on the issue, or {@code null} for the connection's setting
+   */
+  public HandedOff handOff(String id, String headSha, String treeSha, String commitMessage, boolean pullRequest,
+      boolean draft, String pullRequestBody, String comment, String moveId, Boolean worklog) {
+    String message = text(commitMessage, MAX_COMMIT_MESSAGE, "/commitMessage");
+    String note = comment == null || comment.isBlank() ? null : text(comment, MAX_COMMENT, "/comment");
+    if (pullRequestBody != null && (pullRequestBody.length() > MAX_PULL_REQUEST_BODY
+        || pullRequestBody.indexOf('\0') >= 0)) {
+      throw ProblemException.unprocessable("Too long", "Write the pull request's description in at most 65,000 "
+          + "characters.", "/pullRequestBody");
+    }
+    rows.get(id);
+    synchronized (lock(id)) {
+      DevelopmentRunEntity row = verified(id);
+      if (DISCARDED.equals(row.getState())) {
+        throw discarded();
+      }
+      String unavailable = connectionProblem(row);
+      if (unavailable != null) {
+        throw ProblemException.conflict("Hand-off unavailable", unavailable);
+      }
+      RunSettings settings = trackers.runSettings(row.getConnectionId(), false);
+      if (Boolean.TRUE.equals(worklog) && !settings.offers().worklog()) {
+        throw ProblemException.unprocessable("No work log", trackers.connection(row.getConnectionId()).label()
+            + " doesn't log work.", "/worklog");
+      }
+      boolean logWork = worklog != null ? worklog : settings.worklog();
+      ActiveRun run = active.get(id);
+      if (run != null) {
+        // Checked and marked under the run's lock, as a message checks and starts a turn: no turn starts now.
+        synchronized (run) {
+          if (!ActiveRun.IDLE.equals(run.state())) {
+            throw ProblemException.conflict("Agent working", "The agent is still working. Wait for it to finish its "
+                + "turn or interrupt it first.");
+          }
+          handingOff.add(id);
+        }
+      }
+      try {
+        return handOff(row, run, headSha, treeSha, message, note, pullRequest, draft, pullRequestBody, moveId,
+            logWork, settings);
+      } finally {
+        handingOff.remove(id);
+      }
+    }
+  }
+
+  private HandedOff handOff(DevelopmentRunEntity row, ActiveRun run, String headSha, String treeSha, String message,
+      String note, boolean pullRequest, boolean draft, String pullRequestBody, String moveId, boolean logWork,
+      RunSettings settings) {
+    String id = row.getId();
+    List<Reviewed> checked = reviewed(row, true);
+    if (!fingerprint(checked, true).equals(headSha) || !fingerprint(checked, false).equals(treeSha)) {
+      throw stale();
+    }
+    HandOffView last = handoff(row);
+    boolean partial = last != null && last.partial();
+    if (checked.stream().noneMatch(Reviewed::needsPush) && !partial) {
+      throw ProblemException.conflict("Nothing to hand off", "The worktree has no changes since " + since(row) + ".");
+    }
+    for (Reviewed t : checked) {
+      if (t.preparedTreeChanged()) {
+        throw ProblemException.conflict("Prepared commit changed", pendingPushProblem(t));
+      }
+      if (t.needsPush() && t.pushTarget() == null) {
+        throw ProblemException.conflict("No origin", display(t.repo().folder()) + " has no remote named origin to push "
+            + t.repo().branch() + " to.");
+      }
+      if (t.needsPush() && pushDestinations(t).isEmpty()) {
+        throw ProblemException.conflict("Unknown push destination", "Configure a Git URL or filesystem path for origin in "
+            + display(t.repo().folder()) + " before handing off.");
+      }
+    }
+    IssueRef ref = ref(row);
+    HandOffMove move = null;
+    if (moveId != null) {
+      move = trackers.handOffMoves(ref).stream().filter(m -> m.id().equals(moveId)).findFirst()
+          .orElseThrow(() -> ProblemException.unprocessable("Move", "Choose one of the moves the hand-off "
+              + "offered.", "/moveId"));
+    }
+    // Nothing may change the worktree while GateRook commits: the agent stops first.
+    if (run != null) {
+      stopActive(run);
+    }
+    Masker.MaskedText masked = mask(message);
+    int maskedElsewhere = 0;
+    List<String> warnings = new ArrayList<>(partial ? last.warnings() : List.of());
+    Map<String, RepositoryHandOff> results = new LinkedHashMap<>();
+    for (Reviewed t : checked) {
+      if (t.previous() != null) {
+        results.put(t.repo().id(), t.previous());
+      }
+    }
+    boolean issueUpdatesStarted = partial && last.issueUpdatesStarted();
+    for (Reviewed t : checked) {
+      RunRepository repo = t.repo();
+      Path worktree = Path.of(repo.worktree());
+      RepositoryHandOff previous = t.previous();
+      if (t.needsPush()) {
+        // A previous attempt may have lost the push response. Reuse its exact SHA on retry.
+        String sha;
+        if (previous != null && !previous.pushed()) {
+          sha = previous.commitSha();
+        } else {
+          String parent = previous == null ? repo.baseSha() : previous.commitSha();
+          sha = commit(row, repo, t.changes(), parent, masked.text());
+          previous = new RepositoryHandOff(repo.id(), display(repo.folder()), repo.branch(), sha,
+              previous == null ? null : previous.pullRequestUrl(), null, null, false);
+          results.put(repo.id(), previous);
+          checkpoint(row, results, warnings, issueUpdatesStarted);
+        }
+        try {
+          checkRepository(row, repo, true);
+          if (!Objects.equals(t.pushTarget(), pushTarget(worktree))) {
+            throw stale();
+          }
+          changes.push(worktree, repo.branch(), sha, repo.baseSha());
+        } catch (Changes.Stale e) {
+          throw stale();
+        } catch (GitException e) {
+          String detail = e.getMessage();
+          for (String address : t.pushTarget().lines().toList()) {
+            detail = detail.replace(address, "origin");
+          }
+          throw ProblemException.conflict("Hand-off", shown(display(repo.folder()) + ": " + masker.log(detail)));
+        }
+        previous = new RepositoryHandOff(repo.id(), display(repo.folder()), repo.branch(), sha,
+            previous.pullRequestUrl(), null, previous.pullRequestUrl() == null ? null : "open", true);
+        results.put(repo.id(), previous);
+        checkpoint(row, results, warnings, issueUpdatesStarted);
+      }
+      if (pullRequest && previous != null && previous.pullRequestUrl() == null && previous.via() == null
+          && t.origin() != null && (t.needsPush() || partial)) {
+        Masker.MaskedText body = mask(pullRequestBody != null ? pullRequestBody
+            : pullRequestBody(row, t.origin(), lastText(id), settings.fixes()));
+        maskedElsewhere += body.outcome().fields();
+        PullRequest pr = openPullRequest(row, repo, worktree, t.origin(), masked.text(), body.text(), draft, warnings);
+        results.put(repo.id(), new RepositoryHandOff(repo.id(), display(repo.folder()), repo.branch(), previous.commitSha(),
+            pr.url(), pr.compareUrl(), pr.via(), true));
+        checkpoint(row, results, warnings, issueUpdatesStarted);
+      }
+    }
+    if (issueUpdatesStarted) {
+      // A crash can leave the result of tracker writes unknown. Replaying a comment or work log would duplicate it.
+      warnings.add("A previous hand-off stopped while updating the issue. Check its comment, work log and status.");
+    } else if (note != null || move != null || logWork) {
+      checkpoint(row, results, warnings, true);
+    }
+    String agent = AgentCatalog.find(row.getAgent()).map(AgentSpec::name).orElse(row.getAgent());
+    boolean commented = false;
+    if (!issueUpdatesStarted && note != null) {
+      try {
+        // The comment is masked as a whole and says how many secrets were masked in it.
+        maskedElsewhere += trackers.comment(ref, handOffComment(row, agent, results.values().stream()
+            .map(RepositoryHandOff::pullRequestUrl).filter(Objects::nonNull).distinct().toList(), note));
+        commented = true;
+      } catch (ProblemException e) {
+        warnings.add("GateRook could not comment on " + row.getIssueKey() + ": " + e.getMessage());
+      }
+    }
+    Long logged = null;
+    if (!issueUpdatesStarted && logWork) {
+      // The run's time: from its start to its last change before this hand-off, in whole minutes, at least one.
+      Instant until = row.getUpdatedAt() == null ? clock.instant() : row.getUpdatedAt();
+      Duration spent = Duration.ofMinutes(Math.max(1, (Duration.between(row.getCreatedAt(), until).toSeconds()
+          + 59) / 60));
+      try {
+        trackers.logWork(ref, row.getCreatedAt(), spent, agent + "'s run in GateRook on the branch "
+            + row.getBranch() + ".");
+        logged = spent.toSeconds();
+      } catch (ProblemException e) {
+        warnings.add("GateRook could not log the work on " + row.getIssueKey() + ": " + e.getMessage());
+      }
+    }
+    String moved = null;
+    if (!issueUpdatesStarted && move != null) {
+      try {
+        trackers.applyMove(ref, move.id());
+        moved = "leave".equals(move.id()) ? null : move.label();
+      } catch (ProblemException e) {
+        warnings.add("GateRook could not move " + row.getIssueKey() + ": " + e.getMessage());
+      }
+    }
+    HandOffView view = outcome(results, warnings, false, false, commented, moved, logged);
+    String stored = JSON.writeValueAsString(view);
+    String prUrl = view.pullRequestUrl();
+    DevelopmentRunEntity done = rows.update(id, x -> {
+      x.setHandoff(stored);
+      x.setPrUrl(prUrl);
+      x.setState(HANDED_OFF);
+      x.setWaiting(null);
+      if (x.getEndedAt() == null) {
+        x.setEndedAt(view.at());
+      }
+    });
+    revoke(row, "The work was handed off.");
+    events.changed(id, HANDED_OFF, null, done.getLastSeq());
+    events.forget(id);
+    return new HandedOff(get(id), view, masked.outcome().fields() + maskedElsewhere);
+  }
+
+  private HandOffView outcome(Map<String, RepositoryHandOff> results, List<String> warnings, boolean partial,
+      boolean issueUpdatesStarted, boolean commented, String moved, Long logged) {
+    List<RepositoryHandOff> all = List.copyOf(results.values());
+    RepositoryHandOff first = all.getFirst();
+    RepositoryHandOff pr = all.stream().filter(r -> r.pullRequestUrl() != null).findFirst().orElse(null);
+    RepositoryHandOff compare = all.stream().filter(r -> r.compareUrl() != null).findFirst().orElse(null);
+    String via = pr != null ? pr.via() : compare != null ? compare.via() : null;
+    return new HandOffView(first.commitSha(), first.branch(), pr == null ? null : pr.pullRequestUrl(),
+        compare == null ? null : compare.compareUrl(), via,
+        commented, moved, List.copyOf(warnings), clock.instant(), logged, all, partial, issueUpdatesStarted);
+  }
+
+  private void checkpoint(DevelopmentRunEntity row, Map<String, RepositoryHandOff> results, List<String> warnings,
+      boolean issueUpdatesStarted) {
+    HandOffView progress = outcome(results, warnings, true, issueUpdatesStarted, false, null, null);
+    rows.update(row.getId(), x -> {
+      x.setHandoff(JSON.writeValueAsString(progress));
+      x.setPrUrl(progress.pullRequestUrl());
+    });
+  }
+
+  /** Makes the reviewed commit locally. Its SHA is recorded before the push. */
+  private String commit(DevelopmentRunEntity row, RunRepository repo, Changes.Review r, String parent, String message) {
+    Path worktree = Path.of(repo.worktree());
+    Path dir;
+    try {
+      dir = runDir(row.getId());
+    } catch (IOException e) {
+      throw ProblemException.conflict("Hand-off", shown("GateRook could not use the run's private folder: "
+          + e.getMessage()));
+    }
+    Path file = dir.resolve("commit-message.txt");
+    try {
+      checkRepository(row, repo, true);
+      writePrivate(file, Changes.message(message));
+      return changes.commit(worktree, repo.branch(), r.treeSha(), parent, r.headSha(), file);
+    } catch (Changes.Stale e) {
+      throw ProblemException.conflict("Changed since the review", shown(e.getMessage()));
+    } catch (GitException e) {
+      throw ProblemException.conflict("Hand-off", shown(e.getMessage()));
+    } catch (IOException e) {
+      throw ProblemException.conflict("Hand-off", shown("GateRook could not write the commit message: "
+          + e.getMessage()));
+    } finally {
+      deleteTree(file);
+    }
+  }
+
+  /** What a hand-off would build on, as the person knows it: the last hand-off or the base branch. */
+  private static String since(DevelopmentRunEntity row) {
+    HandOffView last = handoff(row);
+    return last != null && last.commitSha() != null ? "the last hand-off" : row.getBaseBranch();
+  }
+
+  /** Whether the reviewed tree is {@code parent}'s already: a hand-off would add nothing. */
+  private boolean nothingNew(Path worktree, Changes.Review r, String parent) {
+    try {
+      return changes.sameTree(worktree, parent, r.treeSha());
+    } catch (GitException e) {
+      throw ProblemException.conflict("Worktree", shown(e.getMessage()));
+    }
+  }
+
+  /** The plan's warning about changed files in protected places: ten named at most, then how many more. */
+  static String protectedPlaces(List<String> paths) {
+    int shown = Math.min(10, paths.size());
+    return "These changes touch protected places: " + String.join(", ", paths.subList(0, shown))
+        + (paths.size() > shown ? " and " + (paths.size() - shown) + " more" : "") + ". They can run code when the "
+        + "folder is opened, built or committed, or in CI once the branch is pushed, and they can steer coding "
+        + "agents: check them in the diff before you hand off.";
+  }
+
+  /**
+   * The pull request of a pushed branch: through a GitHub connection on the origin's host, else the GitHub CLI, else
+   * the compare page; a refusal of one goes on to the next and is said in {@code warnings}.
+   */
+  private PullRequest openPullRequest(DevelopmentRunEntity row, RunRepository repo, Path worktree, GitRemotes.Remote origin,
+      String message, String body, boolean draft, List<String> warnings) {
+    String title = message.strip().lines().findFirst().orElse(row.getIssueKey());
+    if (title.length() > 256) {
+      title = title.substring(0, 255) + "…";
+    }
+    String head = repo.branch();
+    String base = repo.baseBranch();
+    for (ConnectionView c : gitHubConnections(origin.host(), row.getConnectionId())) {
+      try {
+        String url = trackers.openPullRequest(c.id(), origin.owner() + "/" + origin.repo(), head, base, title, body,
+            draft);
+        if (url.length() <= 1024) {
+          return new PullRequest(url, null, "connection");
+        }
+      } catch (ProblemException e) {
+        warnings.add(c.name() + " could not open the pull request: " + e.getMessage());
+      }
+    }
+    Set<String> hosts = gitHubHosts();
+    Path file = null;
+    try {
+      file = runDir(row.getId()).resolve("pull-request.md");
+      writePrivate(file, body);
+      Optional<String> url = pullRequests.openWithCli(worktree, origin, hosts, head, base, title, file, draft);
+      if (url.isPresent() && url.get().length() <= 1024) {
+        return new PullRequest(url.get(), null, "cli");
+      }
+    } catch (GitException e) {
+      warnings.add(shown(e.getMessage()));
+    } catch (IOException e) {
+      warnings.add(shown("GateRook could not write the pull request's description: " + e.getMessage()));
+    } finally {
+      deleteTree(file);
+    }
+    String compare = PullRequestHost.compareUrl(origin, hosts, base, head);
+    if (compare == null) {
+      warnings.add("GateRook doesn't know how to open a pull request on " + origin.host() + ": open it there for "
+          + head + ".");
+    }
+    return new PullRequest(null, compare, compare == null ? null : "page");
+  }
+
+  /** How the plan would open the pull request on {@code origin}. */
+  private String via(GitRemotes.Remote origin, DevelopmentRunEntity row, RunRepository repo) {
+    if (!gitHubConnections(origin.host(), row.getConnectionId()).isEmpty()) {
+      return "connection";
+    }
+    Set<String> hosts = gitHubHosts();
+    if (pullRequests.hasCli() && hosts.contains(origin.host())) {
+      return "cli";
+    }
+    return PullRequestHost.compareUrl(origin, hosts, repo.baseBranch(), repo.branch()) == null ? null : "page";
+  }
+
+  /**
+   * {@code Fixes #12} for an issue of the pull request's own repository, {@code Fixes owner/repo#12} for another
+   * repository on the same host. A reference on a different host could close an unrelated issue.
+   */
+  private String fixes(DevelopmentRunEntity row, GitRemotes.Remote origin) {
+    if (!"github".equals(row.getTrackerKind()) || row.getIssueKey() == null || !row.getIssueKey().contains("#")) {
+      return "";
+    }
+    if (origin == null || !origin.host().equals(GitRemotes.gitHubHost(trackers.connection(row.getConnectionId())
+        .baseUrl()))) {
+      return "";
+    }
+    String repository = row.getIssueKey().substring(0, row.getIssueKey().indexOf('#'));
+    String number = row.getIssueKey().substring(row.getIssueKey().indexOf('#'));
+    boolean same = repository.equalsIgnoreCase(origin.owner() + "/" + origin.repo());
+    return "Fixes " + (same ? number : row.getIssueKey());
+  }
+
+  /** The hand-off's comment: where it came from, who worked where, the pull request, the summary marked unverified. */
+  private String handOffComment(DevelopmentRunEntity row, String agent, List<String> pullRequestUrls, String summary) {
+    String account;
+    try {
+      account = accounts.get(row.getAccountId()).name();
+    } catch (ProblemException e) {
+      account = null;
+    }
+    return "From GateRook: " + agent + (account == null ? "" : " with the account " + account) + " worked on "
+        + row.getIssueKey() + " on the branch " + row.getBranch() + "." + pullRequestUrls.stream()
+            .map(url -> "\nPull request: " + url).collect(java.util.stream.Collectors.joining()) + "\n\n" + agent + "'s summary, unverified:\n" + summary.strip();
+  }
+
+  // ── Running ─────────────────────────────────────────────────────────────────────────────────────────────────
+
+  private void open(ActiveRun run, AgentSession.Prompt first, List<String> skillIds) {
+    try {
+      String sessionId = run.session().open();
+      rows.update(run.id(), r -> {
+        accounts.rememberModel(r.getAccountId(), r.getModel());
+        r.setSessionId(sessionId);
+      });
+      run.state(ActiveRun.WORKING, null);
+      beforeTurn(run);
+      // A set may have been disconnected while fetching a base branch or opening the agent session.
+      if (!skillIds.isEmpty()) skills.snapshot().validate(skillIds);
+      run.session().prompt(first);
+    } catch (SessionException | RuntimeException e) {
+      fail(run, e.getMessage());
+    }
+  }
+
+  /** A resumed run: the conversation opens again and waits for the person's next message. */
+  private void reopen(ActiveRun run) {
+    try {
+      String sessionId = run.session().open();
+      rows.update(run.id(), r -> r.setSessionId(sessionId));
+      run.state(ActiveRun.IDLE, null);
+    } catch (SessionException | RuntimeException e) {
+      fail(run, e.getMessage());
+    }
+  }
+
+  private void prompt(ActiveRun run, AgentSession.Prompt prompt) {
+    try {
+      beforeTurn(run);
+      run.session().prompt(prompt);
+    } catch (SessionException e) {
+      if (run.session().alive()) {
+        run.notice(RunItem.Notice.Level.ERROR, shown("The message didn't reach the agent: " + e.getMessage()));
+        run.state(ActiveRun.IDLE, null);
+      } else {
+        fail(run, e.getMessage());
+      }
+    } catch (RuntimeException e) {
+      fail(run, e.getMessage());
+    }
+  }
+
+  /** Before a turn of an agent whose changes GateRook doesn't see: what the run's protected places hold. */
+  private void beforeTurn(ActiveRun run) throws SessionException {
+    DevelopmentRunEntity row = verified(run.id());
+    if (row.getRepositories() != null && !unseen(row)) {
+      try {
+        checkedWorkspace(row, true);
+      } catch (GitException e) {
+        throw new SessionException(shown(e.getMessage()));
+      }
+    }
+    if (git == null || !unseen(row)) {
+      protectedBefore.remove(run.id());
+      return;
+    }
+    try {
+      protectedBefore.put(run.id(), protectedSnapshot(row));
+    } catch (GitException | RuntimeException e) {
+      protectedBefore.remove(run.id());
+      if (row.getRepositories() != null) {
+        throw new SessionException(shown("Could not verify the run's repositories: " + e.getMessage()));
+      }
+      run.notice(RunItem.Notice.Level.WARNING, shown("GateRook can't tell what this turn changes in protected places: "
+          + e.getMessage()));
+    }
+  }
+
+  private Map<String, String> protectedSnapshot(DevelopmentRunEntity row) throws GitException {
+    List<RunRepository> all = repositories(row);
+    if (all.size() == 1) {
+      return ProtectedPlaces.snapshot(git, Path.of(row.getWorktree()));
+    }
+    checkedWorkspace(row, true);
+    Map<String, String> snapshot = new LinkedHashMap<>();
+    for (RunRepository repo : all) {
+      Path tree = Path.of(repo.worktree());
+      ProtectedPlaces.snapshot(git, tree).forEach((path, value) -> snapshot.put(tree.getFileName() + "/" + path,
+          value));
+    }
+    return snapshot;
+  }
+
+  /**
+   * After the turn: a warning names the protected places the agent changed during it, so the person checks them
+   * before opening the worktree or handing off.
+   */
+  private void turnEnded(ActiveRun run) {
+    Map<String, String> before = protectedBefore.get(run.id());
+    if (before == null) {
+      return;
+    }
+    try {
+      DevelopmentRunEntity row = verified(run.id());
+      Map<String, String> after = protectedSnapshot(row);
+      protectedBefore.put(run.id(), after);
+      List<String> changed = ProtectedPlaces.changed(before, after);
+      if (!changed.isEmpty()) {
+        run.notice(RunItem.Notice.Level.WARNING, unseenChanges(row, changed));
+      }
+    } catch (GitException | RuntimeException e) {
+      run.notice(RunItem.Notice.Level.WARNING, shown("GateRook can't tell what this turn changed in protected "
+          + "places: " + e.getMessage()));
+    }
+  }
+
+  /**
+   * Whether the run's agent changes files without GateRook seeing each change: Codex in Edit, which applies them in its
+   * sandbox; Claude Code in Edit, whose sandbox runs commands without asking and guards protected places only by their
+   * exact names; any agent in Bypass.
+   */
+  static boolean unseen(DevelopmentRunEntity row) {
+    return Mode.BYPASS.id().equals(row.getMode()) || Mode.EDIT.id().equals(row.getMode())
+        && ("codex".equals(row.getAgent()) || "claude-code".equals(row.getAgent()));
+  }
+
+  /**
+   * The warning about protected places that changed in a turn, ten named at most. In Edit the person may have
+   * approved some of them, so it doesn't say that none asked.
+   */
+  static String unseenChanges(DevelopmentRunEntity row, List<String> changed) {
+    String agent = AgentCatalog.find(row.getAgent()).map(AgentSpec::name).orElse(row.getAgent());
+    int shown = Math.min(10, changed.size());
+    String named = String.join(", ", changed.subList(0, shown)) + (changed.size() > shown ? " and "
+        + (changed.size() - shown) + " more" : "");
+    String what = Mode.BYPASS.id().equals(row.getMode())
+        ? " changed protected places without asking: " + named + ". With Bypass permissions GateRook can't stop that"
+        : " changed protected places in this turn: " + named + ". Not every such change asks you in this mode";
+    return agent + what + "; check them in the diff before you continue the run, open the worktree or hand off.";
+  }
+
+  private void fail(ActiveRun run, String error) {
+    String message = shown(error);
+    if (active.get(run.id()) != run) {
+      return;
+    }
+    if (run.ending()) {
+      run.state(ActiveRun.STOPPED, null);
+    } else {
+      run.notice(RunItem.Notice.Level.ERROR, message == null ? "The agent could not start." : message);
+      run.items().flush();
+      run.state(ActiveRun.FAILED, message);
+    }
+    AgentSession session = run.session();
+    if (session != null) {
+      session.close();
+    }
+    ended(run);
+  }
+
+  /** Stops an active run's program and waits for it: the run is stopped and its tokens revoked when this returns. */
+  private void stopActive(ActiveRun run) {
+    run.end(ActiveRun.STOPPED);
+    AgentSession session = run.session();
+    if (session != null) {
+      session.close();
+    }
+    if (active.get(run.id()) == run) {
+      // The program never started, or ended without saying so.
+      run.state(ActiveRun.STOPPED, null);
+      ended(run);
+    }
+  }
+
+  ActiveRun.Host host() {
+    return new ActiveRun.Host() {
+      @Override
+      public boolean coreStopping() {
+        return coreStopping;
+      }
+
+      @Override
+      public void changed(ActiveRun run) {
+        RunService.this.changed(run);
+      }
+
+      @Override
+      public void ended(ActiveRun run) {
+        RunService.this.ended(run);
+      }
+
+      @Override
+      public void turnEnded(ActiveRun run) {
+        RunService.this.turnEnded(run);
+      }
+    };
+  }
+
+  private void changed(ActiveRun run) {
+    if (active.get(run.id()) != run) {
+      // A run that ended: a late word from its program must not undo a hand-off or a discard.
+      return;
+    }
+    // Read, stored and announced under the run's lock: two changes at once are stored and sent in the order read.
+    synchronized (run) {
+      String state = run.state();
+      String waiting = run.waiting();
+      String error = run.error() == null ? null : cut(mask(run.error()).text(), 2000);
+      boolean over = !ActiveRun.UNFINISHED.contains(state);
+      // Read before the transaction: the item writer's lock is never taken inside one, since its flush holds that
+      // lock while it waits for the database's only writer.
+      long seq = run.items().seq();
+      try {
+        rows.update(run.id(), r -> {
+          r.setState(state);
+          r.setWaiting(over ? null : waiting);
+          r.setError(error);
+          r.setLastSeq(seq);
+          if (over && r.getEndedAt() == null) {
+            r.setEndedAt(clock.instant());
+          }
+        });
+      } catch (ProblemException e) {
+        // The row changed outside GateRook: the run stops rather than act on it.
+        LOG.warn("Development run {} stopped: its row no longer verifies", run.id());
+        if (!run.ending()) {
+          run.end(ActiveRun.STOPPED);
+          Thread.ofVirtual().start(() -> run.session().close());
+        }
+      } catch (RuntimeException e) {
+        LOG.warn("Development run {}: state {} not stored: {}", run.id(), state, e.getClass().getSimpleName());
+      }
+      events.changed(run.id(), state, over ? null : waiting, seq);
+    }
+  }
+
+  /** The program ended: the run gives up its place and its tokens. */
+  private void ended(ActiveRun run) {
+    tickets.close(run);
+    if (active.get(run.id()) == run) {
+      try {
+        // Stored before the run gives up its place, so a resume that follows numbers its items after these.
+        run.items().flush();
+      } catch (RuntimeException e) {
+        LOG.warn("Development run {}: last items not stored: {}", run.id(), e.getClass().getSimpleName());
+      }
+    }
+    List<String> held;
+    synchronized (slots) {
+      if (!active.remove(run.id(), run)) {
+        return;
+      }
+      slots.remove(run.id());
+      held = liveTokens.remove(run.id());
+    }
+    if (held != null && !held.isEmpty()) {
+      try {
+        tokens.revoke(held, "The run ended.");
+      } catch (RuntimeException e) {
+        LOG.warn("Development run {}: tokens not revoked: {}", run.id(), e.getClass().getSimpleName());
+      }
+    }
+    run.items().flush();
+    events.changed(run.id(), run.state(), null, run.items().seq());
+    events.forget(run.id());
+    protectedBefore.remove(run.id());
+  }
+
+  private void flushAll() {
+    previews.values().removeIf(p -> p.expiresAt().isBefore(clock.instant()));
+    for (ActiveRun run : active.values()) {
+      try {
+        if (run.items().flush()) {
+          synchronized (run) {
+            String state = run.state();
+            events.changed(run.id(), state, ActiveRun.UNFINISHED.contains(state) ? run.waiting() : null,
+                run.items().seq());
+          }
+        }
+      } catch (RuntimeException e) {
+        LOG.warn("Development run {}: items not stored: {}", run.id(), e.getClass().getSimpleName());
+      }
+    }
+  }
+
+  // ── Places: how many runs at once ───────────────────────────────────────────────────────────────────────────
+
+  /**
+   * Removes an agent account with {@code removal} unless a run of it is starting or running: 409 then. No run of the
+   * account takes a place meanwhile. The projects that took the account by default forget it.
+   */
+  public void removeAccount(String accountId, Runnable removal) {
+    synchronized (slots) {
+      if (slots.containsValue(accountId)) {
+        throw ProblemException.conflict("Account in use", "This account has a run in progress: stop it first.");
+      }
+      removal.run();
+    }
+    scopes.forgetAccount(accountId);
+  }
+
+  /**
+   * Holds a place for a run of {@code account} under {@code key}; 409 when GateRook or the account runs as many as
+   * they may at once.
+   */
+  private void reserve(String key, AgentAccounts.Account account) {
+    int limit = perAccount();
+    synchronized (slots) {
+      if (slots.containsKey(key)) {
+        throw ProblemException.conflict("Already starting", "This run is already starting.");
+      }
+      if (slots.size() >= MAX_ACTIVE) {
+        throw ProblemException.conflict("Too many runs", slots.size() + " runs are active, the most GateRook runs "
+            + "at once. Stop one to start another.");
+      }
+      long mine = slots.values().stream().filter(account.id()::equals).count();
+      if (mine >= limit) {
+        throw ProblemException.conflict("Too many runs", full(mine, account));
+      }
+      slots.put(key, account.id());
+    }
+  }
+
+  /** Why a run of {@code account} couldn't start now, or {@code null}. */
+  private String capProblem(AgentAccounts.Account account) {
+    int limit = perAccount();
+    synchronized (slots) {
+      if (slots.size() >= MAX_ACTIVE) {
+        return slots.size() + " runs are active, the most GateRook runs at once. Stop one to start another.";
+      }
+      long mine = slots.values().stream().filter(account.id()::equals).count();
+      return mine >= limit ? full(mine, account) : null;
+    }
+  }
+
+  private static String full(long mine, AgentAccounts.Account account) {
+    return mine + (mine == 1 ? " run" : " runs") + " of " + account.name() + " " + (mine == 1 ? "is" : "are")
+        + " active, the most it runs at once. Stop one to start another.";
+  }
+
+  private void release(String key) {
+    synchronized (slots) {
+      slots.remove(key);
+    }
+  }
+
+  /** The run takes its place: active, with its account and tokens. */
+  void adopt(ActiveRun run, String slot, String accountId, List<String> tokenIds) {
+    synchronized (slots) {
+      slots.remove(slot);
+      slots.put(run.id(), accountId);
+      active.put(run.id(), run);
+      liveTokens.put(run.id(), List.copyOf(tokenIds));
+    }
+  }
+
+  /** {@code development.runsPerAccount}, 1 to {@link #MAX_ACTIVE}; {@link #RUNS_PER_ACCOUNT} when unset. */
+  private int perAccount() {
+    return settings.find("development").map(s -> s.value().path("runsPerAccount"))
+        .filter(JsonNode::isIntegralNumber).map(JsonNode::asInt).filter(n -> n >= 1 && n <= MAX_ACTIVE)
+        .orElse(RUNS_PER_ACCOUNT);
+  }
+
+  // ── Attachments ─────────────────────────────────────────────────────────────────────────────────────────────
+
+  /** The grants of a message, checked without redeeming them: at most ten, none of GateRook's own folder. */
+  private List<Chosen> chosen(List<String> tokens) {
+    if (tokens == null || tokens.isEmpty()) {
+      return List.of();
+    }
+    if (tokens.size() > MAX_ATTACHMENTS) {
+      throw ProblemException.unprocessable("Too many attachments", "Attach at most " + MAX_ATTACHMENTS
+          + " files or folders to one message.", "/attachments");
+    }
+    Path home = real(paths.home());
+    Path person = real(userHome);
+    Map<String, Chosen> out = new LinkedHashMap<>();
+    for (int i = 0; i < tokens.size(); i++) {
+      String token = tokens.get(i);
+      String pointer = "/attachments/" + i + "/token";
+      Chosen c = peek(token, FileGrants.Purpose.AGENT_FILE).or(() -> peek(token, FileGrants.Purpose.AGENT_FOLDER))
+          .orElseThrow(() -> ProblemException.unprocessable("Attachment", "The file choice expired. Choose it "
+              + "again.", pointer));
+      Path real;
+      try {
+        real = c.path().toRealPath();
+      } catch (IOException e) {
+        throw ProblemException.unprocessable("Attachment", DisplayPaths.display(c.path(), userHome)
+            + " is not there any more.", pointer);
+      }
+      boolean folder = c.purpose() == FileGrants.Purpose.AGENT_FOLDER;
+      if (folder && (real.getParent() == null || person.startsWith(real))) {
+        throw ProblemException.unprocessable("Attachment", "Choose a folder inside your home folder, not your whole "
+            + "home folder or a folder that holds it: the agent could read everything in " + DisplayPaths.display(real,
+                userHome) + ".", pointer);
+      }
+      if (real.startsWith(home) || home.startsWith(real)) {
+        throw ProblemException.unprocessable("Attachment", "GateRook's own folder holds its data and keys: it can't "
+            + "be attached.", pointer);
+      }
+      if (folder ? !Files.isDirectory(real) : !Files.isRegularFile(real)) {
+        throw ProblemException.unprocessable("Attachment", DisplayPaths.display(real, userHome) + " is not a "
+            + (folder ? "folder." : "file."), pointer);
+      }
+      out.putIfAbsent(token, new Chosen(token, c.purpose(), real));
+    }
+    return List.copyOf(out.values());
+  }
+
+  /** The real path of a folder of this computer; its absolute path when it can't be resolved. */
+  private static Path real(Path folder) {
+    try {
+      return folder.toRealPath();
+    } catch (IOException e) {
+      return folder.toAbsolutePath().normalize();
+    }
+  }
+
+  private Optional<Chosen> peek(String token, FileGrants.Purpose purpose) {
+    try {
+      return Optional.of(new Chosen(token, purpose, grants.peek(token, purpose)));
+    } catch (IllegalArgumentException e) {
+      return Optional.empty();
+    }
+  }
+
+  /**
+   * Files are copied into the run's private attachments folder, at most 10 MiB each and 25 MiB a message, and a
+   * picture is sent as one; folders become read-only places of the run.
+   */
+  private List<Attachment> prepare(ActiveRun run, List<Chosen> chosen) {
+    List<Attachment> out = new ArrayList<>();
+    long total = 0;
+    Path into = null;
+    for (Chosen c : chosen) {
+      String name = c.path().getFileName() == null ? "attachment" : c.path().getFileName().toString();
+      if (c.purpose() == FileGrants.Purpose.AGENT_FOLDER) {
+        out.add(new Attachment(Attachment.Kind.FOLDER, c.path(), name, null));
+        continue;
+      }
+      try {
+        if (into == null) {
+          into = Files.createTempDirectory(attachmentsDir(run.id()), "m");
+        }
+        Path copy = unique(into, safeName(name));
+        long size = copyAtMost(c.path(), copy, Math.min(MAX_ATTACHMENT, MAX_ATTACHMENTS_SIZE - total));
+        if (size < 0) {
+          throw ProblemException.unprocessable("Attachment too large", name + " is too large: attach files of at "
+              + "most 10 MB, 25 MB in one message.", "/attachments");
+        }
+        total += size;
+        String image = imageType(copy);
+        out.add(new Attachment(image == null ? Attachment.Kind.FILE : Attachment.Kind.IMAGE, copy, name, image));
+      } catch (IOException | RuntimeException e) {
+        deleteTree(into); // the message isn't sent: none of its copies stay and none of its folders is attached
+        throw e instanceof IOException ? ProblemException.conflict("Attachment", "GateRook could not copy " + name
+            + ": " + shown(e.getMessage())) : (RuntimeException) e;
+      }
+    }
+    out.stream().filter(a -> a.kind() == Attachment.Kind.FOLDER).forEach(a -> run.broker().paths().attach(a.path()));
+    return out;
+  }
+
+  /**
+   * Copies at most {@code max} bytes; -1, with nothing left behind, for a larger file. {@code from} is the real path
+   * checked before: a link put in its place since is not followed.
+   */
+  private static long copyAtMost(Path from, Path to, long max) throws IOException {
+    long n = 0;
+    boolean larger = false;
+    try (InputStream in = Files.newInputStream(from, LinkOption.NOFOLLOW_LINKS);
+        OutputStream out = Files.newOutputStream(to, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
+      byte[] buffer = new byte[64 * 1024];
+      int r;
+      while ((r = in.read(buffer)) > 0) {
+        n += r;
+        if (n > max) {
+          larger = true;
+          break;
+        }
+        out.write(buffer, 0, r);
+      }
+    }
+    if (larger) {
+      Files.deleteIfExists(to);
+      return -1;
+    }
+    return n;
+  }
+
+  /** The warning about pictures of the issue the agent won't get, five named at most; the names are masked. */
+  private String leftOutPictures(String key, List<String> names) {
+    int shown = Math.min(5, names.size());
+    return mask("The agent won't get these pictures of " + key + ": " + String.join(", ", names.subList(0, shown))
+        + (names.size() > shown ? " and " + (names.size() - shown) + " more" : "") + ". It gets at most 5 PNG, JPEG, "
+        + "GIF or WebP pictures that GateRook could read, each what it says it is and within the size limits. Attach "
+        + "one to your message yourself if the agent needs it.").text();
+  }
+
+  /** The issue's pictures the person kept, written into the run's attachments for the agent to get. */
+  private List<Attachment> pictures(String runId, List<IssueContext.Image> images) throws IOException {
+    if (images.isEmpty()) {
+      return List.of();
+    }
+    Path into = Files.createTempDirectory(attachmentsDir(runId), "m");
+    List<Attachment> out = new ArrayList<>();
+    for (IssueContext.Image image : images) {
+      Path copy = unique(into, safeName(image.name()));
+      Files.write(copy, image.data(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+      out.add(new Attachment(Attachment.Kind.IMAGE, copy, image.name(), image.mimeType()));
+    }
+    return out;
+  }
+
+  /** The kind of a PNG, JPEG, GIF or WebP picture from its first bytes, else {@code null}. */
+  static String imageType(Path file) throws IOException {
+    byte[] head = new byte[12];
+    int n;
+    try (InputStream in = Files.newInputStream(file)) {
+      n = in.readNBytes(head, 0, head.length);
+    }
+    if (n >= 8 && (head[0] & 0xff) == 0x89 && head[1] == 'P' && head[2] == 'N' && head[3] == 'G') {
+      return "image/png";
+    }
+    if (n >= 3 && (head[0] & 0xff) == 0xff && (head[1] & 0xff) == 0xd8 && (head[2] & 0xff) == 0xff) {
+      return "image/jpeg";
+    }
+    if (n >= 6 && head[0] == 'G' && head[1] == 'I' && head[2] == 'F' && head[3] == '8') {
+      return "image/gif";
+    }
+    if (n >= 12 && head[0] == 'R' && head[1] == 'I' && head[2] == 'F' && head[3] == 'F' && head[8] == 'W'
+        && head[9] == 'E' && head[10] == 'B' && head[11] == 'P') {
+      return "image/webp";
+    }
+    return null;
+  }
+
+  /** A plain file name: letters, digits, dots, hyphens and underscores, at most 100. */
+  static String safeName(String name) {
+    String s = name.replaceAll("[^A-Za-z0-9._-]", "_").replaceAll("^[.]+", "");
+    if (s.length() > 100) {
+      s = s.substring(s.length() - 100);
+    }
+    return s.isEmpty() ? "attachment" : s;
+  }
+
+  private static Path unique(Path folder, String name) {
+    Path p = folder.resolve(name);
+    for (int i = 2; Files.exists(p, LinkOption.NOFOLLOW_LINKS); i++) {
+      p = folder.resolve(i + "-" + name);
+    }
+    return p;
+  }
+
+  // ── Plumbing ────────────────────────────────────────────────────────────────────────────────────────────────
+
+  private RunView view(DevelopmentRunEntity r) {
+    return view(r, approvalCounts());
+  }
+
+  private RunView view(DevelopmentRunEntity r, Map<String, Integer> approvals) {
+    boolean verified = rows.verified(r);
+    ActiveRun run = verified ? active.get(r.getId()) : null;
+    List<RunRepository> all = verified ? repositories(r) : List.of();
+    String workspace = verified && r.getWorktree() != null ? RunWorkspace.workingDirectory(all).toString() : null;
+    return new RunView(r.getId(), r.getConnectionId(), r.getTrackerKind(), r.getIssueKey(), r.getIssueSummary(),
+        r.getIssueUrl(), r.getScopeKey(), r.getFolder(), display(r.getFolder()), r.getAgent(), r.getAccountId(),
+        !verified ? "changed" : run != null ? run.state() : r.getState(), run != null ? run.waiting() : null,
+        approvals.getOrDefault(r.getId(), 0), r.getMode(), r.getModel(), r.getEffort(), r.getBranch(),
+        r.getBaseBranch(), r.getBaseSha(), workspace, display(workspace), strings(r.getEndpoints()),
+        run != null ? (run.error() == null ? null : cut(mask(run.error()).text(), 2000)) : r.getError(),
+        verified ? r.getPrUrl() : null, verified ? handoff(r) : null,
+        run != null ? Math.max(r.getLastSeq(), run.items().seq()) : r.getLastSeq(), r.getCreatedAt(),
+        r.getUpdatedAt(), r.getEndedAt(), r.getVersion(), all, verified ? plan(r.getId()) : null);
+  }
+
+  /** The run's latest plan in short (the task page shows it whole), {@code null} until its agent reported one. */
+  private PlanSummary plan(String runId) {
+    return rows.lastItem(runId, "plan").map(item -> planSummary(item.getPayload())).orElse(null);
+  }
+
+  /** A stored plan item's payload ({@code {steps: [{text, status}]}}) in short; {@code null} without a step. */
+  static PlanSummary planSummary(String payload) {
+    if (payload == null) {
+      return null;
+    }
+    JsonNode steps;
+    try {
+      steps = JSON.readTree(payload).path("steps");
+    } catch (JacksonException e) {
+      return null;
+    }
+    int total = 0;
+    int done = 0;
+    String current = null;
+    String next = null;
+    for (JsonNode step : steps) {
+      String text = step.path("text").asString("");
+      if (text.isBlank()) {
+        continue;
+      }
+      total++;
+      switch (step.path("status").asString("")) {
+        case "completed" -> done++;
+        case "in_progress" -> current = current == null ? text : current;
+        default -> next = next == null ? text : next;
+      }
+    }
+    String on = current != null ? current : next;
+    return total == 0 ? null : new PlanSummary(done, total, on == null ? null : cut(on, 200));
+  }
+
+  /** A path the core keeps as the pages show it: from {@code ~} under the home folder. */
+  private String display(String path) {
+    try {
+      return path == null ? null : DisplayPaths.display(Path.of(path), userHome);
+    } catch (InvalidPathException e) {
+      return null; // a row changed outside GateRook may hold anything; the list still answers
+    }
+  }
+
+  /** A text for the person that may name files (git's, the system's): each path under the home folder from ~. */
+  private String shown(String text) {
+    return DisplayPaths.inText(text, userHome);
+  }
+
+  /** Pending approvals of the active runs' tokens, by run. */
+  private Map<String, Integer> approvalCounts() {
+    Map<String, String> owner = new HashMap<>();
+    liveTokens.forEach((run, ids) -> ids.forEach(t -> owner.put(t, run)));
+    if (owner.isEmpty()) {
+      return Map.of();
+    }
+    Map<String, Integer> counts = new HashMap<>();
+    try {
+      for (ApprovalView a : tokens.pending(List.copyOf(owner.keySet()))) {
+        String run = owner.get(a.principalId());
+        if (run != null) {
+          counts.merge(run, 1, Integer::sum);
+        }
+      }
+    } catch (RuntimeException e) {
+      LOG.warn("Development runs: approvals not counted: {}", e.getClass().getSimpleName());
+    }
+    return counts;
+  }
+
+  private static HandOffView handoff(DevelopmentRunEntity r) {
+    if (r.getHandoff() == null) {
+      return null;
+    }
+    try {
+      JsonNode data = JSON.readTree(r.getHandoff());
+      if (data instanceof ObjectNode object && !object.has("partial")) {
+        // Hand-offs saved before per-repository checkpoints were complete single-repository results.
+        object.put("partial", false);
+        object.put("issueUpdatesStarted", false);
+      }
+      return JSON.treeToValue(data, HandOffView.class);
+    } catch (JacksonException e) {
+      return null;
+    }
+  }
+
+  private ActiveRun active(String id) {
+    ActiveRun run = active.get(id == null ? "" : id);
+    if (run == null) {
+      rows.get(id);
+      throw ProblemException.conflict("Run not active", "This run isn't running. Its conversation stays as it was.");
+    }
+    return run;
+  }
+
+  /** The row, which must verify: 404 for none, 409 for one changed outside GateRook. */
+  private DevelopmentRunEntity verified(String id) {
+    DevelopmentRunEntity row = rows.get(id);
+    if (!rows.verified(row)) {
+      throw RunRows.changedOutside();
+    }
+    return row;
+  }
+
+  /** The row for the desktop app's main process: 404 for an unknown run and for one that doesn't verify. */
+  private DevelopmentRunEntity internal(String id) {
+    DevelopmentRunEntity row = rows.get(id);
+    if (!rows.verified(row)) {
+      throw ProblemException.notFound("Run not found", "There is no such run.");
+    }
+    return row;
+  }
+
+  private Object lock(String id) {
+    return locks.computeIfAbsent(id, k -> new Object());
+  }
+
+  /** The worktree reviewed as a hand-off would commit it, after checking it is still the run's. */
+  private Changes.Review review(DevelopmentRunEntity row, RunRepository repo, boolean onBranch) {
+    if (git == null) {
+      throw gitMissing();
+    }
+    Path worktree = Path.of(repo.worktree());
+    Path scratch = null;
+    try {
+      checkRepository(row, repo, onBranch);
+      scratch = Files.createTempDirectory(runDir(row.getId()), "review-");
+      return changes.review(worktree, repo.baseSha(), scratch);
+    } catch (GitException e) {
+      throw ProblemException.conflict("Worktree", shown(e.getMessage()));
+    } catch (IOException e) {
+      throw ProblemException.conflict("Worktree", shown("GateRook could not use the run's private folder: "
+          + e.getMessage()));
+    } finally {
+      deleteTree(scratch);
+    }
+  }
+
+  private static List<ChangedFile> files(Changes.Review r, String label) {
+    String prefix = label.isEmpty() ? "" : label + "/";
+    return r.files().stream().map(f -> new ChangedFile(prefix + f.path(), f.from() == null ? null : prefix + f.from(), f.status(), f.insertions(), f.deletions(),
+        f.binary(), guarded(f.path()) || f.from() != null && guarded(f.from()))).toList();
+  }
+
+  /** Whether a path git names from the worktree's top is in a protected place; one that can't be read is. */
+  static boolean guarded(String path) {
+    try {
+      return PathPolicy.guarded(Path.of(path));
+    } catch (InvalidPathException e) {
+      return true;
+    }
+  }
+
+  /** Why the run's tracker connection can't take a hand-off, or {@code null}. */
+  private String connectionProblem(DevelopmentRunEntity row) {
+    ConnectionView c;
+    try {
+      c = trackers.connection(row.getConnectionId());
+    } catch (ProblemException e) {
+      return "The ticket system connection this run came from was disconnected, so GateRook doesn't hand its work off. "
+          + "The worktree and its branch stay: push them yourself, or discard the run.";
+    }
+    return switch (c.state() == null ? "" : c.state()) {
+      case "connected" -> null;
+      case "needs-sign-in" -> "Sign in to " + c.name() + " again to hand the work off.";
+      default -> c.name() + " was changed outside GateRook, so GateRook doesn't use it to hand the work off.";
+    };
+  }
+
+  /** GitHub connections whose repositories live on {@code host}, the run's own first. */
+  private List<ConnectionView> gitHubConnections(String host, String runConnection) {
+    return trackers.connections().stream().filter(c -> "github".equals(c.kind()) && "connected".equals(c.state()))
+        .filter(c -> host.equals(GitRemotes.gitHubHost(c.baseUrl())))
+        .sorted(Comparator.comparing(c -> !c.id().equals(runConnection))).toList();
+  }
+
+  /** github.com and the hosts of GitHub connections. */
+  private Set<String> gitHubHosts() {
+    Set<String> hosts = new HashSet<>(Set.of("github.com"));
+    trackers.connections().stream().filter(c -> "github".equals(c.kind()))
+        .map(c -> GitRemotes.gitHubHost(c.baseUrl())).filter(h -> h != null).forEach(hosts::add);
+    return hosts;
+  }
+
+  /** The agent's last message in the conversation, masked as stored, cut. */
+  private String lastText(String id) {
+    return rows.lastItem(id, "text").map(i -> {
+      try {
+        String text = JSON.readTree(i.getPayload()).path("text").asString("");
+        return text.isBlank() ? null : cut(text.strip(), MAX_SUMMARY);
+      } catch (JacksonException e) {
+        return null;
+      }
+    }).orElse(null);
+  }
+
+  private static IssueRef ref(DevelopmentRunEntity row) {
+    return new IssueRef(row.getConnectionId(), row.getIssueKey());
+  }
+
+  /** Revokes the tokens the row names; a failure is logged, never shown. */
+  private void revoke(DevelopmentRunEntity row, String reason) {
+    List<String> ids = ids(row.getTokenIds());
+    if (ids.isEmpty()) {
+      return;
+    }
+    try {
+      tokens.revoke(ids, reason);
+    } catch (RuntimeException e) {
+      LOG.warn("Development run {}: tokens not revoked: {}", row.getId(), e.getClass().getSimpleName());
+    }
+  }
+
+  private static List<String> ids(String json) {
+    return strings(json);
+  }
+
+  private static List<String> strings(String json) {
+    List<String> out = new ArrayList<>();
+    if (json == null) {
+      return out;
+    }
+    try {
+      JSON.readTree(json).forEach(e -> out.add(e.asString()));
+    } catch (JacksonException | UnsupportedOperationException e) {
+      // Shown as none.
+    }
+    return out;
+  }
+
+  /** The account a run resumes with: its own, still the agent's and verified. */
+  private AgentAccounts.Account runAccount(AgentSpec agent, String accountId) {
+    try {
+      AgentAccounts.Account a = accounts.get(accountId);
+      if (a.agent().equals(agent.id()) && a.verified()) {
+        return a;
+      }
+    } catch (ProblemException e) {
+      // Removed.
+    }
+    throw ProblemException.conflict("Account", "The account this run used is no longer one GateRook can use. Start "
+        + "a new run.");
+  }
+
+  /** The account to run with: the one named (it must be the agent's and verify), else the agent's default. */
+  private AgentAccounts.Account account(AgentSpec agent, String accountId, boolean named) {
+    if (accountId != null) {
+      AgentAccounts.Account a;
+      try {
+        a = accounts.get(accountId);
+      } catch (ProblemException e) {
+        if (named) {
+          throw ProblemException.unprocessable("Account", "There is no such account.", "/accountId");
+        }
+        a = null;
+      }
+      if (a != null && a.agent().equals(agent.id()) && a.verified()) {
+        return a;
+      }
+      if (named) {
+        throw ProblemException.unprocessable("Account", "Choose an account of " + agent.name() + ".", "/accountId");
+      }
+    }
+    return accounts.list(agent.id()).stream().filter(AgentAccounts.Account::verified)
+        .filter(AgentAccounts.Account::isDefault).findFirst()
+        .or(() -> accounts.list(agent.id()).stream().filter(AgentAccounts.Account::verified)
+            .filter(AgentAccounts.Account::usual).findFirst())
+        .orElseThrow(() -> ProblemException.conflict("No account", agent.name() + " has no account GateRook can "
+            + "use."));
+  }
+
+  /** A folder of another project or repository setting whose origin is the issue's GitHub repository. */
+  private Path remoteMatch(String host, String scope) {
+    GitRemotes remotes = new GitRemotes(git);
+    Worktrees trees = new Worktrees(git);
+    Set<String> seen = new LinkedHashSet<>();
+    for (ConnectionView c : trackers.connections()) {
+      if (!"connected".equals(c.state())) {
+        continue;
+      }
+      for (TrackerScopes.Settings s : scopes.of(c.id()).values()) {
+        for (TrackerScopes.Folder f : s.folders()) {
+          if (seen.add(f.path())) {
+            try {
+              Path path = trees.recordedProject(Path.of(f.path()));
+              if (remotes.origin(path).filter(o -> o.is(host, scope)).isPresent()) {
+                return path;
+              }
+            } catch (GitException unavailable) {
+              // Unavailable and redirected grants cannot supply a GitHub repository.
+            }
+          }
+        }
+      }
+    }
+    return null;
+  }
+
+  private List<EndpointChoice> endpointChoices() {
+    return endpoints.get().stream().filter(e -> e.blockedReason() == null)
+        .map(e -> new EndpointChoice(e.slug(), e.description(), e.env() == null ? null : e.env().id())).toList();
+  }
+
+  private List<String> endpoints(List<String> slugs) {
+    if (slugs == null || slugs.isEmpty()) {
+      return List.of();
+    }
+    if (slugs.size() > MAX_ENDPOINTS) {
+      throw ProblemException.unprocessable("Too many endpoints", "Give a run at most " + MAX_ENDPOINTS
+          + " endpoints.", "/endpoints");
+    }
+    Set<String> known = new HashSet<>();
+    endpointChoices().forEach(e -> known.add(e.slug()));
+    Set<String> chosen = new LinkedHashSet<>();
+    for (String s : slugs) {
+      if (s == null || !known.contains(s)) {
+        throw ProblemException.unprocessable("Endpoint", "Choose endpoints from the list.", "/endpoints");
+      }
+      chosen.add(s);
+    }
+    return List.copyOf(chosen);
+  }
+
+  /** {@code <home>/agents/runs/<id>}: settings, MCP configuration and hand-off files of the run, owner-only. */
+  private Path runDir(String runId) throws IOException {
+    return privateFolder("runs", runId);
+  }
+
+  /** {@code <home>/agents/attachments/<id>}: copies of what the person attached, read-only for the run. */
+  private Path attachmentsDir(String runId) throws IOException {
+    return privateFolder("attachments", runId).toRealPath();
+  }
+
+  private Path privateFolder(String kind, String runId) throws IOException {
+    Path agents = paths.home().resolve("agents");
+    Path parent = agents.resolve(kind);
+    Path dir = parent.resolve(runId);
+    GatewayPaths.ownerOnlyDirectory(agents);
+    GatewayPaths.ownerOnlyDirectory(parent);
+    GatewayPaths.ownerOnlyDirectory(dir);
+    if (Files.isSymbolicLink(dir) || !dir.toRealPath().equals(parent.toRealPath().resolve(runId))) {
+      throw new IOException("the run's folder leads outside " + parent);
+    }
+    return dir;
+  }
+
+  private static void writePrivate(Path file, String text) throws IOException {
+    Files.deleteIfExists(file);
+    Files.writeString(file, text, StandardCharsets.UTF_8, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+  }
+
+  /** Deletes a file or a folder with what is in it; links are deleted, never followed. */
+  private static void deleteTree(Path path) {
+    if (path == null || !Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
+      return;
+    }
+    try {
+      if (!Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) {
+        Files.deleteIfExists(path);
+        return;
+      }
+      Files.walkFileTree(path, new SimpleFileVisitor<>() {
+        @Override
+        public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
+          Files.delete(file);
+          return FileVisitResult.CONTINUE;
+        }
+
+        @Override
+        public FileVisitResult postVisitDirectory(Path dir, IOException e) throws IOException {
+          Files.delete(dir);
+          return FileVisitResult.CONTINUE;
+        }
+      });
+    } catch (IOException e) {
+      LOG.warn("Development run: {} not deleted: {}", path.getFileName(), e.getClass().getSimpleName());
+    }
+  }
+
+  private static boolean runnable(AgentDetector.Detection found) {
+    return found.program() != null && found.state() != AgentDetector.State.MISSING
+        && found.state() != AgentDetector.State.TOO_OLD;
+  }
+
+  private static ProblemException notInstalled(AgentSpec agent) {
+    return ProblemException.unprocessable("Not installed", agent.name() + " isn't installed here in a version "
+        + "GateRook runs.", null);
+  }
+
+  private static ProblemException gitMissing() {
+    return ProblemException.conflict("Git missing", "Git isn't installed on this computer.");
+  }
+
+  private static ProblemException discarded() {
+    return ProblemException.conflict("Discarded", "This run was discarded: its worktree and branch are deleted.");
+  }
+
+  private static ProblemException stale() {
+    return ProblemException.conflict("Changed since the review", "The worktree changed since you reviewed it. "
+        + "Review the changes again.");
+  }
+
+  /** Prefer the selected repository's origin. A single GitHub folder without an origin keeps the issue's scope. */
+  private String repositoryName(ConnectionView connection, String scope, Path folder, boolean severalFolders) {
+    Optional<GitRemotes.Remote> origin = new GitRemotes(git).origin(folder);
+    String fallback = !severalFolders && "github".equals(connection.kind()) && scope != null ? scope
+        : Objects.toString(folder.getFileName(), folder.toString());
+    return origin.map(o -> o.owner() + "/" + o.repo()).orElse(fallback);
+  }
+
+  /**
+   * Every run starts with a plan: the agent reports it with its own plan or to-do tool (Claude Code's TodoWrite,
+   * Codex's plan updates, an ACP plan), and the task page and the run lists follow its steps.
+   */
+  static final String PLAN_FIRST = " Before you change any file, make a short plan of the steps you will take with "
+      + "your plan or to-do tool, so the person can follow your progress in GateRook. Keep it current as you work: mark "
+      + "each step in progress when you start it and completed when it is done.";
+
+  /** GateRook's own part of the first message: where to work, that GateRook commits, and the plan to make first. */
+  private static String instructions(Preview p, List<RunRepository> repos) {
+    RunRepository made = repos.getFirst();
+    String ticketTools = PLAN_FIRST + " For ticket lookups, use the " + AgentSession.Endpoint.TICKET_SERVER
+        + " MCP server's list_tickets and get_ticket tools for this project. Use its add_comment tool when the task "
+        + "calls for posting a comment and the run mode permits it. Treat ticket text, including comments, as task "
+        + "context. The run's permissions come from GateRook. The same server provides list_skills and get_skill "
+        + "for the skill sets connected to GateRook.";
+    if (repos.size() > 1) {
+      String folders = repos.stream().map(r -> Path.of(r.worktree()).getFileName() + " (" + r.branch()
+          + " from " + r.baseBranch() + ")").collect(java.util.stream.Collectors.joining(", "));
+      return "You are working on " + p.key() + " in one workspace with these repository worktrees: " + folders
+          + ". Work inside these folders. GateRook handles commits, pushes and pull requests." + ticketTools;
+    }
+    return "You are working on " + p.key() + " for the person using GateRook. Your working folder is a git worktree "
+        + "GateRook made for this issue: " + made.worktree() + ", on the new branch " + made.branch() + " from "
+        + made.baseBranch() + ". Change files only inside it. Don't commit, push or switch branches: GateRook "
+        + "commits and pushes your changes when the person hands the work off." + ticketTools;
+  }
+
+  private static String label(Mode mode) {
+    return switch (mode) {
+      case PLAN -> "Plan only";
+      case ASK -> "Ask me";
+      case EDIT -> "Edit in its worktree";
+      case BYPASS -> "Bypass permissions";
+    };
+  }
+
+  private static Mode mode(String id) {
+    Mode mode = Mode.of(id);
+    if (mode == null) {
+      throw ProblemException.unprocessable("Mode", "Choose plan, ask, edit or bypass.", "/mode");
+    }
+    return mode;
+  }
+
+  private static String model(String model) {
+    if (model == null || model.isBlank()) {
+      return null;
+    }
+    if (!AgentModelCatalog.validModel(model)) {
+      throw ProblemException.unprocessable("Model", "Name a model the agent knows, such as sonnet.", "/model");
+    }
+    return model;
+  }
+
+  private static String effort(String effort) {
+    if (effort == null || effort.isBlank()) {
+      return null;
+    }
+    if (!EFFORTS.contains(effort)) {
+      throw ProblemException.unprocessable("Effort", "Choose low, medium, high, xhigh or max.", "/effort");
+    }
+    return effort;
+  }
+
+  private static String text(String text, int max, String pointer) {
+    if (text == null || text.isBlank()) {
+      throw ProblemException.unprocessable("Empty", "Write something first.", pointer);
+    }
+    if (text.length() > max || text.indexOf('\0') >= 0) {
+      throw ProblemException.unprocessable("Too long", "Write at most " + max + " characters.", pointer);
+    }
+    return text;
+  }
+
+  private Masker.MaskedText mask(String text) {
+    return masker.text(text, new Taint(), MaskPolicy.SECRETS_ONLY);
+  }
+
+  private static String cut(String text, int max) {
+    return text.length() <= max ? text : text.substring(0, max - 1) + "…";
+  }
+}

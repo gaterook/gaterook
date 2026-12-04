@@ -14,7 +14,7 @@ export interface TunnelState {
   readonly since: Iso | null;
   /** Anthropic IP ranges only (Settings › Tunnel › Callers, the single switch). */
   readonly callers: { readonly anthropicOnly: boolean } | null;
-  readonly cloudflared: { readonly version: string; readonly sha256Ok: boolean } | null;
+  readonly cloudflared: { readonly version: string; readonly present?: boolean; readonly sha256Ok: boolean } | null;
   readonly error: string | null;
   readonly history: { readonly from: Iso; readonly to: Iso | null; readonly endpoint: string; readonly calls: number }[];
   /** The reserved ngrok domain of Settings › Tunnel while the provider is ngrok, else null (step API). */
@@ -72,7 +72,11 @@ export class TunnelApi {
 export interface OAuthConsent {
   readonly id: string;
   readonly code: string;
+  /** The client host; for a local registration, the host of its first callback (VS Code: insiders.vscode.dev). */
   readonly clientHost: string;
+  /** The registered display name, distinct from the callback host. */
+  readonly clientName?: string | null;
+  readonly clientKind?: 'cimd' | 'dcr';
   readonly ingress?: 'LOCAL' | 'TUNNEL';
   readonly redirectHost: string;
   readonly endpoint: string;

@@ -1,67 +1,203 @@
 # GateRook
 
-GateRook is a desktop MCP gateway that gives AI clients scoped access to databases, logs, APIs, and cloud services. Credentials stay in the gateway; changes require review by default. An explicit per-tool Bypass mode runs calls without approval while retaining policy limits.
+**The MCP Firewall for AI access to production.**
 
-[![Download for macOS (Apple Silicon)](https://img.shields.io/badge/Download_for_macOS-Apple_Silicon-6C56EE?style=for-the-badge)](https://github.com/msrv-ai/gaterook/releases/latest)
+Let AI investigate incidents, query databases, search logs, and work with your services while you control what it can access and execute. GateRook is a desktop app that puts **scoped permissions, encrypted credentials, action approvals, and audit history** between your AI apps and connected infrastructure through MCP (Model Context Protocol).
+
+**Works with Claude Desktop · Codex · Cursor · Antigravity · VS Code**
+
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/17310/badge)](https://www.bestpractices.dev/en/projects/17310)
+
+[![Download for macOS (Apple Silicon)](https://img.shields.io/badge/Download_for_macOS-Apple_Silicon-6C56EE?style=for-the-badge)](https://github.com/gaterook/gaterook/releases/download/v2.1.0/GateRook-2.1.0-mac-arm64.dmg)
 [![Get GateRook for Windows from Microsoft Store](https://img.shields.io/badge/Windows-Microsoft_Store-6C56EE?style=for-the-badge)](https://apps.microsoft.com/detail/9ncv7wxz9wsv)
 
-For macOS, download the `.dmg` installer from the latest release. Windows installs and updates through Microsoft Store.
+macOS: direct download of the **2.1.0 Apple Silicon `.dmg`**. Windows: install and update through Microsoft Store. [Release notes](https://github.com/gaterook/gaterook/releases/latest).
 
-On DEV and STAGE, you can temporarily bypass approval for a method on one connection and endpoint for 15 or 30 minutes, or 1, 3, 12, or 24 hours. Open **Temporary bypass** in an approval review or the endpoint's tool list. The original mode returns automatically at expiry, and you can end the bypass early. Existing pending requests still need a separate decision.
+[Website](https://gaterook.com) · [Get started](#get-started) · [Connectors](#connect-your-stack) · [Security](#security-you-can-configure-and-inspect) · [Build from source](#build-and-run-locally) · [Support](mailto:support@gaterook.com)
 
-[Website](https://msrv.dev) · [Issues](https://github.com/msrv-ai/gaterook/issues) · [Architecture](docs/ARCHITECTURE.md) · [Research](docs/research/README.md) · [Design kit](design/README.md)
+## See GateRook in action
 
-## How it works
+Watch the workflow: connect a service, give an AI app access, and review an action before it runs.
 
-Connect your services to GateRook, then choose which connections and tools each AI app can use. GateRook sits between your services and AI apps, keeps credentials local, and applies your access rules to tool calls.
+https://github.com/user-attachments/assets/019835d6-2b7b-4c91-be5c-28eba543087a
 
-For HTTP APIs, [import an OpenAPI file or prepare one with your AI app](docs/http-api-import.md). Review the server, authentication, and selected operations before saving them as MCP tools.
+![GateRook connection map showing services, endpoint permissions, AI apps, and switches to pause access.](docs/images/gaterook-overview.png)
 
-To put an MCP server behind GateRook, [find it in the MCP registry, add it by its URL or paste its configuration](docs/mcp-servers.md) as in Claude Desktop, Cursor or Codex. When it asks for a sign-in, you sign in in your browser, but the sign-in goes to GateRook, not the AI app. GateRook keeps it encrypted, renews it, and never hands it to an agent.
+*Screenshots use the application's demo environment with fictional connections and activity.*
 
-Log queries have no maximum time range by default in any environment. To set one, open **Policies → Logs → Longest time range** and enter the number of hours; `0` means no time limit. Existing explicit limits remain in effect. Line counts, response sizes, and request deadlines still apply.
+## What you can do
 
-![Diagram showing MySQL, MongoDB, OpenSearch, and Redis connected through GateRook to Claude Desktop, Codex, Cursor, and Antigravity.](docs/images/gaterook-gateway.png)
+| Your workflow | How GateRook helps |
+| --- | --- |
+| **Investigate with AI** | Let your AI app correlate database records, logs, cloud metrics, and service state through one controlled access point. |
+| **Review changes before they run** | Inspect the exact SQL statement, API request, command, or resource change. Approve or deny it in GateRook; changes require approval by default. |
+| **Manage access across AI apps** | Configure connections once, group them into endpoints, and choose which connections and tools each app can use. Pause access without deleting setup. |
+| **Keep service credentials out of client configuration** | Store credentials in the encrypted local vault or resolve them from an external secret store. GateRook supplies them to the selected connector. |
+| **Bring existing MCP servers under the same controls** | Add local or remote MCP servers, manage upstream sign-ins, and apply tool permissions, approvals, and audit history. |
+| **Understand what happened** | Follow requests, approval decisions, and execution results in Activity, backed by append-only, tamper-evident audit logs. |
 
-## Application overview
+## Get started
 
-The Overview page brings pending approvals, connection health, and AI app access into one place. Use the On/Off switches there, in Endpoints, or in Connections to pause access without removing settings. A connection switch applies across all endpoints; an endpoint switch affects only that endpoint. Paused tools remain visible to AI apps and return a message asking the user to enable access. Use the sidebar to manage connections, secrets, policies, and endpoints, or inspect tool calls in Activity.
+1. **Install and open GateRook.** Use the macOS download or Microsoft Store button above.
+2. **Add a connection.** Choose a database, log source, cloud service, HTTP API, or MCP server. Configure its credentials, environment, and allowed resources.
+3. **Choose an endpoint and tool permissions.** An endpoint is the set of connections and tools an AI app may use. Keep investigation access read only and leave changes in **Approval** mode when you want human review.
+4. **Connect your AI app.** Open **AI apps**, select **Connect**, choose the endpoint, and follow the app's setup flow.
+5. **Start a task.** Ask your AI app to inspect a connected service. Review requested changes in **Approvals** and follow the result in **Activity**.
 
-![GateRook Overview page showing connection health, AI app connection status, and navigation for managing access and reviewing activity.](docs/images/gaterook-overview.png)
+For example: “Search the staging API logs for recent errors, compare them with database records, and propose a fix.” Allowed reads run within your configured limits; a change requiring approval waits for your decision.
 
-This repository contains the complete application, its tests, the canonical design kit, and everything needed for a local development build. The application is in development; a source build is not a signed release installer.
+Most connectors are part of the installer and need no download. A few of GateRook's own connectors arrive the first time you choose them (Apache Cassandra, Neo4j, ClickHouse, DuckDB, H2 and Microsoft Access are [connector modules](docs/connector-delivery.md#connector-modules)); they and Java plugins run on the optional Java runtime. That runtime, the modules and the Cloudflare Tunnel binary are verified and cached on first use; that first use requires internet access. See [optional components and offline use](docs/development.md#optional-components-and-offline-use).
+
+## Connect your AI apps in one place
+
+Use the AI apps page to connect detected applications and see their access status. Each app reaches only the connections and tools exposed by its selected endpoint.
+
+| AI app | Setup in GateRook |
+| --- | --- |
+| **Claude Desktop** | Install a GateRook desktop extension for an endpoint, or use the managed stdio bridge configuration. |
+| **Codex** | Use the managed configuration and local token helper. Service credentials stay in GateRook. |
+| **Cursor** | Choose token-based access, browser OAuth sign-in, or the stdio bridge. |
+| **Antigravity** | Choose token-based access, browser OAuth sign-in, or the stdio bridge. |
+| **VS Code / GitHub Copilot** | Install the endpoint through VS Code's MCP setup and complete browser OAuth sign-in. [Setup details](docs/development.md#vs-code-and-microsoft-copilot). |
+| **Other MCP clients** | Select **Add app manually**, choose an endpoint, and use its Streamable HTTP URL and Bearer token in the client's MCP settings. |
+
+![GateRook AI apps page showing supported clients, connection status, and controls for connecting an app to an endpoint.](docs/images/gaterook-ai-apps.png)
+
+Manage DEV, STAGE, and PROD access separately. Turn off a **connection** to pause new access across all its endpoints, or turn off an **endpoint** to pause only that access path. Settings remain saved; operations already running are not cancelled. Revoke client access when it is no longer needed.
+
+## Connect your stack
+
+Built-in connectors give AI structured tools for the services you already operate. Select the resources each connection exposes; the service account's own permissions still apply.
+
+| Category | Connectors | Typical tasks |
+| --- | --- | --- |
+| **SQL databases** | PostgreSQL and [CockroachDB](docs/cockroachdb.md), MySQL, MariaDB, [Oracle Database](docs/oracle.md), [SQL Server](docs/sql-server.md), [SQLite](docs/sqlite.md), [Google Cloud Spanner](docs/spanner.md), [DuckDB](https://github.com/gaterook/gaterook-plugins/blob/main/docs/duckdb.md), [H2](https://github.com/gaterook/gaterook-plugins/blob/main/docs/h2.md) and [Microsoft Access](https://github.com/gaterook/gaterook-plugins/blob/main/docs/access.md) | Explore schemas, views and routines, query data, read query plans, and review supported writes. |
+| **Documents, key-value, and wide-column data** | [MongoDB](docs/mongodb.md), [Redis](docs/redis.md), [Amazon DynamoDB](docs/dynamodb.md), [Cloud Firestore](docs/firestore.md), [Firebase Realtime Database](docs/firebase-rtdb.md), [Azure Cosmos DB](docs/cosmosdb.md), [Apache Cassandra](docs/cassandra.md) | Find, count and explain queries over documents and items, inspect keys and values, seed and clean up test data, and review every insert, update and delete. |
+| **Graph databases** | [Neo4j](docs/neo4j.md) | Explore labels, relationships, and properties, run Cypher reads that Neo4j confirms as read only, see their query plans, and review writes. |
+| **Data warehouses** | [Google BigQuery](docs/bigquery.md), [Snowflake](docs/snowflake.md), [Amazon Redshift](docs/redshift.md), [Databricks SQL](docs/databricks.md), [Trino and Presto](docs/trino.md), [Amazon Athena](docs/athena.md), ClickHouse | Explore datasets and tables, run reads checked by the engine's own plan or dry run, and review changes. |
+| **Metrics and time series** | [Prometheus](docs/prometheus.md), [Alertmanager](docs/alertmanager.md), [InfluxDB](docs/influxdb.md) | Query metrics and series, inspect targets, rules, alerts, and silences, and review silences and InfluxDB writes. |
+| **Vector databases** | [Pinecone, Qdrant, Milvus and Zilliz Cloud, Weaviate, Chroma](docs/vector-databases.md) | Fetch records by id or metadata filter, search nearest neighbours by vector, record, or text, and review upserts, deletes, and collections created or deleted for a test. |
+| **Search** | OpenSearch, Elasticsearch, [Algolia, Meilisearch, Typesense, Azure AI Search](docs/search-engines.md) | Discover indices, run filtered and faceted searches, fetch documents, and review document writes, indexes created or deleted, settings, and administrative requests. |
+| **Logs** | [GCP Cloud Logging](docs/gcp-logs.md), AWS CloudWatch Logs, [Azure Monitor Logs](docs/azure.md#logs), Loki, [SSH log files](docs/ssh-log-files.md) | Search logs, investigate errors, and read selected remote files. |
+| **Cloud and infrastructure** | AWS, GCP, [Azure](docs/azure.md), [Cloudflare](docs/cloudflare.md), [Kubernetes](docs/kubernetes.md), SSH | Inspect resources and metrics, call [any Google Cloud API method](docs/gcp-api.md) or [any AWS API operation](docs/aws-api.md) within the connection's limits, invoke Lambda functions after approval, manage Cloudflare DNS, Workers, KV, D1, and Pages, read pod logs, resource usage, and rollout history, run commands in containers after approval, run configured commands or runbooks, inspect Docker containers and files over SSH, and review scaling, rollbacks, deletions, container restarts, file writes, and other supported changes. |
+| **Object storage** | [Amazon S3 and S3-compatible storage](docs/s3.md) such as Cloudflare R2, DigitalOcean Spaces, Backblaze B2, and MinIO | List buckets, objects, and object versions, read bucket settings, tags, and text objects within limits, and review uploads, copies, tags, and deletes. |
+| **HTTP APIs** | [HTTP requests, GraphQL](docs/http-api.md) and [OpenAPI imports](docs/http-api-import.md) | Expose selected API operations as scoped MCP tools, read GraphQL queries on the paths you declare, and review mutations and other changes. |
+| **External MCP servers** | Remote Streamable HTTP / SSE and local stdio | Bring existing MCP tools behind GateRook's permissions and approvals. |
+
+**Compatible services** such as Supabase, Neon, Amazon Aurora and RDS, Cloud SQL, PlanetScale, TiDB, Valkey, Amazon ElastiCache, ScyllaDB and Thanos have cards of their own in **Add connection** that open the supported connector with the service's starting settings; plugins that the signed catalog offers can be installed there too. See [compatible services](docs/compatible-services.md).
+
+**Servers behind a bastion:** SQL databases, MongoDB, Redis, Trino, Prometheus, Alertmanager, InfluxDB, OpenSearch, Elasticsearch, Loki and the vector databases and search engines you run yourself can be reached [through an SSH tunnel](docs/ssh-tunnels.md), also when they run in Docker on the SSH server without a published port: GateRook finds the container by its Compose service name. GateRook trusts the SSH server's host key only after you compare its fingerprint, and opens no port on this computer for most drivers.
+
+![GateRook connector catalog showing built-in database and SSH integrations.](docs/images/gaterook-connectors.png)
+
+**Less manual setup:** [import connections with AI](docs/ai-connection-import.md) from a repository, then review each discovery and its endpoint before saving. For APIs, [import an OpenAPI specification](docs/http-api-import.md) and choose which operations to expose. Incomplete discoveries can stay disabled until you finish setup.
+
+### Bring your existing MCP servers
+
+Open **Connectors → MCP servers** to browse developer integrations or search the **Official MCP Registry**. Add a server by URL, local command, or pasted Claude Desktop/Cursor JSON, VS Code JSON, or Codex TOML. Review its settings before connecting or starting it.
+
+For AWS Knowledge, Cloudflare, DigitalOcean, Vercel, Firebase, Supabase, Netlify, and Azure DevOps, GateRook's [verified profiles](docs/mcp-servers.md#verified-profiles-for-cloud-platforms) set up the vendor's official server. A profile turns on the vendor's read-only switch where there is one and starts tools that run code, return credentials, or hand work to another agent in **Approval**; it can start a tool stricter, never looser.
+
+For servers that support OAuth, sign in through your browser; GateRook stores and renews the encrypted sign-in. GitHub's server signs in with a one-time code that you enter on GitHub, using GateRook's own GitHub app, so there is no OAuth app to create. Select the endpoints that may use the server, then control its tools individually. A registry listing or a server's read-only declaration is not a safety certification. See the [MCP server guide](docs/mcp-servers.md) for setup and trust boundaries.
+
+An endpoint with many servers can publish more tools than some AI apps accept. When an endpoint has more than 40 tools or 100 KB of tool definitions, its tool list shows GateRook's own tools and the 10 tools agents call most; `find_tools` finds the others by what they do, and `call_tool` or `call_read_tool` runs them under their own modes, approvals, and audit. Change this in the endpoint's **Settings → Tool list**.
+
+## Review the exact action before it runs
+
+An AI app can propose a change; GateRook holds actions that require approval for your review. The review shows the prepared action and target, with connector-specific impact information where available. You can **approve and run** or **deny** it.
+
+![GateRook approval review showing the exact proposed action, target connection, expiration, and decision controls.](docs/images/gaterook-approval.png)
+
+Approval is bound to the stored action. Before execution, GateRook rechecks its expiry, policy, relevant versions, and integrity, then executes that authorized payload itself. The AI client cannot swap in a different command after approval or grant approval through MCP.
+
+Choose the behavior of each connection/tool pair:
+
+| Mode | What happens |
+| --- | --- |
+| **Off** | The tool is not exposed or callable. |
+| **Read only** | Allowed reads run within policy limits; an action classified as a mutation requires approval. A read-only endpoint separately prohibits mutations and Bypass. |
+| **Approval** | Both reads and changes wait for a review decision. |
+| **Bypass** | Explicitly enabled calls run without human approval; policy denials, integrity checks, masking, and execution limits still apply. |
+
+Permanent Bypass is available on standard endpoints, including PROD. For DEV and STAGE, **Temporary bypass** can allow one tool on one connection and endpoint for a fixed duration, then restore its original mode automatically. It is unavailable on production and does not approve requests already pending. See the [security model](docs/security.md).
+
+## Security you can configure and inspect
+
+| Control | What it gives you |
+| --- | --- |
+| **Scoped access** | Endpoint-specific connections and tool modes, connector resource restrictions, request deadlines, rate limits, and output limits. |
+| **Encrypted credentials** | AES-256-GCM envelope encryption for stored secrets, with platform key protection when enabled and available. |
+| **Exact-action approvals** | Decisions bound to prepared payloads, with policy and integrity checked again before execution. |
+| **Production boundaries** | Production connections require production endpoints. No built-in tunnel publication or Slack/Telegram approvals for PROD. |
+| **Masking** | Recognized secrets and configured sensitive fields are masked in supported results and views. |
+| **Auditable execution** | Append-only records, hash chains, and authenticated heads help detect changes to audit history. |
+
+GateRook governs requests routed through its endpoints and connectors. Allowed results still reach your AI app and may reach its provider. The local OS account, upstream permissions, and verified TLS/SSH transport remain part of the security boundary; masking is not complete data-loss prevention. Read the [security model](docs/security.md) for encryption scope, retention, Bypass, and external-server trust.
+
+### Keep credentials encrypted and under your control
+
+Manage credentials in **Secrets**. The local vault keeps its master key outside the database. With OS credential protection enabled and available, the master-key file is protected using **macOS Keychain**, **Windows Hello / DPAPI**, or **Linux Secret Service / KWallet**. The app shows the active protection status; macOS unlock supports Touch ID or your Mac password.
+
+Use **Secrets → External stores** to resolve credentials from **HashiCorp Vault / OpenBao**, **GCP Secret Manager**, **AWS Secrets Manager**, or **Azure Key Vault**. External values are resolved at call time and cached briefly in memory. See [external stores and secret references](docs/research/12-secrets.md#5-external-stores-and-reference-syntax), [Key Vault as an external secret store](docs/azure.md#key-vault-as-an-external-secret-store), and [desktop key protection](docs/ARCHITECTURE.md#71-electron).
+
+### Follow every request through Activity
+
+Inspect calls, approval decisions, execution outcomes, and configuration changes in one place. Use filters and traces to follow an investigation, and configure history retention and export for your workflow.
+
+![GateRook Activity page showing a filterable history of AI tool calls and execution outcomes.](docs/images/gaterook-activity.png)
+
+## Hand issues to coding agents
+
+**Tasks** and the pages under it connect your ticket system to the coding agents on your computer.
+
+| Page | What it does |
+| --- | --- |
+| **Tasks** | Lists Jira and GitHub issues by assignee, with active and upcoming Jira sprints above the backlog. View released Jira tickets in **Released** or select a ticket’s status to change it from the list. Sort by creation or update time and draft an issue from its summary. Pick an issue, choose an agent and an account, and the agent works on it in isolated Git worktrees while you follow it, send it files and folders, answer its questions, and decide what it may do. Review its changes, then hand them off or discard the run. |
+| **Ticket systems** | Connects Jira Cloud and github.com with **Sign in with Atlassian** or **Sign in with GitHub**, and Jira Data Center and GitHub Enterprise Server with a token. Connect one or more Git folders per project and choose a base branch for each. All folders are selected by default. Before starting a run, choose which folders to include, change their base branches for this run, or edit the suggested new branch name. Jira connections also support a custom JQL filter. |
+| **AI agents** | Finds Claude Code, Codex, Cursor, GitHub Copilot and Antigravity on your computer, installs or updates them with their maker's installer after you review it, and keeps several accounts of an agent apart, each signed in with the agent's own sign-in. |
+
+**Tasks → Skill sets** includes all 328 skills from ECC 2.2.3. Choose **Add skill set** to connect a public GitHub repository or folder link, or to import a local folder containing `SKILL.md` files. When you open a task, GateRook recommends skills from all connected sets. You can search the full catalog, add skills or clear the selection before starting. The agent receives the selected instructions in its first message.
+
+Every run starts with a plan. GateRook asks the agent to list its steps before it changes any file and to mark each one as it works, and Tasks, Overview and the task's page show which step it is on.
+
+Each run has a mode: **Plan only**, **Ask me**, **Edit in its worktree** (the default) or **Bypass permissions**. GateRook answers the agent's permission requests by that mode and asks you about the rest. Agents can read tickets in the task's Jira project or GitHub repository without GateRook approval. They can also post comments there in Edit or Bypass mode. Ask me requests confirmation for a comment, and Plan only allows ticket reads. The GateRook endpoints you give a run get tokens of that run's own, which end with it, and their approvals still apply. Ticket system tokens never reach the agent or git, and GateRook never sees an agent's password or token. When the work is done, GateRook, not the agent, commits it, pushes the branch, opens the pull request and updates the issue. Run agents only on repositories you trust: an agent can do whatever your account can, Claude Code loads the project's own settings and hooks, and the project's git hooks run when GateRook pushes, except a hooks folder inside the agent's worktree. See [coding agents](docs/coding-agents.md).
+
+## More control as your setup grows
+
+- **Share reviewed setups:** export a passphrase-encrypted endpoint file, with secrets excluded by default. Recipients review what to import; client grants and tokens do not transfer. [Endpoint sharing](docs/development.md#endpoint-sharing).
+- **Back up and restore:** create a passphrase-encrypted full backup from **Settings → Backup**. [Recovery guide](docs/development.md#full-backup-and-restore).
+- **Test and reuse tools:** try calls in **Playground**; turn named SQL queries, SSH runbooks, and OpenAPI operations into reusable tools with typed parameters.
+- **Extend the connector catalog:** install Java plugins, or a [connector module of your own](docs/connector-delivery.md#a-module-from-a-file), in a separate JVM host, with reviewed capabilities and tool permissions. [Plugin architecture](docs/ARCHITECTURE.md#75-plugins-catalog-and-external-mcp-servers); [how a connector module is built](https://github.com/gaterook/gaterook-plugins/blob/main/docs/module-architecture.md).
+- **Use remote access when appropriate:** publish non-production endpoints through the built-in tunnel with OAuth. Production endpoints remain local. [Security boundaries](docs/security.md#apply-stricter-controls-to-production).
+- **Work in your preferred theme:** light, dark, and high-contrast variants, with keyboard navigation throughout the desktop UI.
 
 ## Build and run locally
 
-Install **JDK 25**, **Maven 3.9 or newer**, and **Node.js 24.22.1** (pinned in `.nvmrc`, with npm 11.19.1). Set `JAVA_HOME` to your JDK and ensure `java`, `mvn`, `node`, and `npm` are on `PATH`. A graphical desktop session is required for Electron. GraalVM and Docker are not needed for this development build.
+This repository contains the complete application source, tests, runtime assets, and build inputs. The stack is Electron 45, Angular 22, Java 25, and Spring Boot 4.1; the core also supports a GraalVM native build.
 
-The native unlock helper also needs **Xcode Command Line Tools with Swift** on macOS, or **Visual Studio C++ build tools and the Windows 11 SDK** on Windows. On Windows, run builds from a Developer Command Prompt matching your Node.js architecture. Linux needs no additional unlock compiler.
+Install **JDK 25**, **Maven 3.9+**, and **Node.js 24.22.1** with npm **11.19.1** (see `.nvmrc`). Set `JAVA_HOME` and put the tools on `PATH`. Electron requires a graphical desktop session. The native unlock helper also needs Xcode Command Line Tools with Swift on macOS, or Visual Studio C++ build tools and the Windows 11 SDK on Windows. GraalVM and Docker are not needed for this development build.
 
 ```bash
-git clone https://github.com/msrv-ai/gaterook.git
+git clone https://github.com/gaterook/gaterook.git
 cd gaterook
 # If you use nvm: nvm install && nvm use
 npm ci
-npm ci --prefix design
 npm run build
 npm start
 ```
 
-`npm run build` builds the design kit, all Java modules, the Angular UI, and the Electron main/preload bundle. It compiles tests but skips running them. `npm start` opens the desktop application, which manages its JVM core. Development data is stored in `desktop/.dev/home/`; stop the application with **Ctrl+C** in the terminal.
+The build compiles Java, Angular, and Electron; it compiles tests but skips running them. Development data lives in `desktop/.dev/home/`. Stop the app with **Ctrl+C**.
 
-With OS credential protection enabled, select **Unlock GateRook** to continue startup. macOS offers Touch ID when enrolled, with your Mac password as a fallback. Windows uses Windows Hello when available, including face, fingerprint, or PIN; otherwise it retains OS account protection. Authentication happens only in system dialogs. Denying access closes GateRook. Restarting the core within the same app session does not ask again.
+<details>
+<summary>Demo mode, UI development, and checks</summary>
 
-An existing macOS vault uses its previous Keychain access once to migrate the same encryption key. Later launches use native unlock. A locked Keychain or a changed helper signature may require its access/password dialog; GateRook uses that grant without adding a second Touch ID prompt.
-
-To open a separate demo instance without OS key-store prompts:
+Open a separate demo instance without OS key-store prompts:
 
 ```bash
 npm start -- --demo --home ./desktop/.dev/demo --protection off
 ```
 
-Demo data is seeded only into a new home. Add `--fresh` only when you intend to delete that selected development home. Rebuild after source changes with `npm run build`.
-
-**Settings → Backup** offers passphrase-encrypted full backup and restore, including the database and master key. See [full backup and restore](docs/development.md#full-backup-and-restore) for recovery steps, included data and limits.
+Demo data is seeded only into a new home. Rebuild after source changes with `npm run build`.
 
 For browser UI development with a signed local API proxy:
 
@@ -69,48 +205,38 @@ For browser UI development with a signed local API proxy:
 npm run dev:ui
 ```
 
-Use the URL printed by the dev server. See [the development guide](docs/development.md) for component builds, tests, native binaries, and troubleshooting.
-
-To build and launch from IntelliJ IDEA, follow [the IDEA setup](docs/development.md#intellij-idea) and use **GateRook: Build**, **GateRook: Run**, or **GateRook: Demo**.
-
-## Checks
+Run the relevant checks:
 
 ```bash
-npm test                          # Build and staging helper tests
+npm test                          # Build and staging helpers
 npm test -w bridge                # Token broker and stdio bridge
 npm test -w desktop               # Electron type checking and unit tests
 npm test -w ui                    # Angular component and behavior tests
-npm --prefix design run verify   # Design generation and validation
 mvn -B -ntp verify                # Java tests; some integration tests need local services
 ```
 
-For the full connector integration suite, follow [the Docker test-services guide](test-services/README.md). Native image and installer verification are separate from the JVM development build.
+See the [development guide](docs/development.md), [IntelliJ IDEA setup](docs/development.md#intellij-idea), and [Docker test-services guide](test-services/README.md) for toolchains, component builds, integration services, and troubleshooting. A local build does not verify a signed installer or published release.
 
-## Documentation
+</details>
 
-| Document | Contents |
+## Documentation and support
+
+| Resource | What you will find |
 | --- | --- |
-| [Architecture](docs/ARCHITECTURE.md) | Processes, modules, call flow, persistence, security, and extension contracts |
-| [Product decisions](docs/DECISIONS.md) | Accepted product and engineering decisions, with implementation caveats |
-| [Research](docs/research/README.md) | Protocol, client, connector, security, native-image, and plugin-host investigations |
-| [Development](docs/development.md) | Toolchains, build/run commands, tests, native builds, and troubleshooting |
-| [External MCP servers](docs/mcp-servers.md) | Finding servers in the MCP registry, adding them by URL or pasted configuration, OAuth sign-in, your own OAuth app, and troubleshooting |
-| [Oracle Database](docs/oracle.md) | Service connections, TLS, schema access, queries and Oracle-specific limits |
-| [SQL Server](docs/sql-server.md) | SQL authentication, database selection, permissions, and T-SQL limits |
-| [Redis](docs/redis.md) | Reading and writing values, expiration, key and database scopes, and write limits |
-| [GCP logs](docs/gcp-logs.md) | Logs Explorer filters, GKE logs, credentials, scopes, and endpoint access |
-| [SSH log files](docs/ssh-log-files.md) | Remote file selection, searching, latest records, time ranges, and continuation |
-| [Repository layout](docs/repository-layout.md) | Source directories and their responsibilities |
-| [Migration scope](docs/migration.md) | Source inclusion, compatibility, and publication boundaries |
-| [Design kit](design/README.md) | Tokens, styles, assets, reference pages, and verification |
-| [Design rules](design/DESIGN.md) | Visual language and interaction rules |
-| [Components](design/COMPONENTS.md) | Component and element APIs |
-| [UI blueprint](design/BLUEPRINT.md) | Screens, states, and the shared demo world |
-| [Contributor and AI rules](AGENTS.md) | English-only content and handling of internal AI files |
+| [Security model](docs/security.md) | Permissions, approvals, credential protection, audit integrity, and trust boundaries. |
+| [Architecture](docs/ARCHITECTURE.md) | Processes, modules, execution flow, persistence, UI, and extension contracts. |
+| [Development](docs/development.md) | Local builds, tests, backups, endpoint sharing, and troubleshooting. |
+| [External MCP servers](docs/mcp-servers.md) | Registry discovery, verified cloud profiles, local and remote servers, OAuth, and cloud credentials. |
+| [Coding agents](docs/coding-agents.md) | Development's ticket systems, agents and accounts, installers, runs, modes and hand-off. |
+| [Writing a connector module](https://github.com/gaterook/gaterook-plugins/blob/main/docs/module-architecture.md) | The parts, the package, the connector API in use and an example module, in the [modules repository](https://github.com/gaterook/gaterook-plugins). |
+| [Connector guides](#connect-your-stack) | Credentials, permissions, limits, and reviewed changes for the connectors linked in the connector table. |
+| [AI connection import](docs/ai-connection-import.md) / [OpenAPI import](docs/http-api-import.md) | Reviewable setup flows for repositories and HTTP APIs. |
+| [Product decisions](docs/DECISIONS.md) / [Research](docs/research/README.md) | Accepted engineering decisions and curated technical investigations. |
+| [Repository layout](docs/repository-layout.md) / [Contributor rules](AGENTS.md) | Where code belongs and how to contribute. |
+| [Governance](GOVERNANCE.md) / [Code of conduct](CODE_OF_CONDUCT.md) | Who makes project decisions, how to participate, and where to raise conduct concerns. |
+| [Roadmap](docs/roadmap.md) | Priorities for team connection sharing, security review, and integrations. |
 
-The stack is Electron 45, Angular 22, Java 25, and Spring Boot 4.1. The core can also be built as a GraalVM native executable. Java plugins run in a separate JVM host. See the manifests and lockfiles for exact dependency versions.
-
-All documentation is in English. Internal AI scratch files, temporary research, and progress logs belong in the ignored root `ai/` directory and must never be committed. The curated research linked above is intentional product documentation.
+Report bugs or request features in [GitHub Issues](https://github.com/gaterook/gaterook/issues), or contact [support@gaterook.com](mailto:support@gaterook.com). Contributions are welcome; read [AGENTS.md](AGENTS.md) before making changes. Repository content is English only, and internal AI scratch work belongs in the ignored root `ai/` directory.
 
 ## Author
 

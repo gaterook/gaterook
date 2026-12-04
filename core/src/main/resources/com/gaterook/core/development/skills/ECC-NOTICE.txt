@@ -1,0 +1,58 @@
+ECC 2.2.3 task skills
+
+GateRook bundles the 328 skill definitions in the upstream skills/ directory
+and 139 Markdown references at this revision. These include 134 documents
+from the skill directories and five linked guides from docs/, hooks/ and rules/:
+https://github.com/affaan-m/ECC/tree/4adeee6732a12d1540f49a4d50a38ce8c97f9a53/skills
+
+Attribution fields supplied by individual contributors accompany their skills in
+ecc-catalog.json. Additional credits and source links are preserved in the
+Markdown. The upstream project's MIT license follows. Additional terms apply
+to these contributions:
+
+- carrier-relationship-management, customs-trade-compliance, energy-procurement,
+  inventory-demand-planning, logistics-exception-management, production-scheduling,
+  quality-nonconformance and returns-reverse-logistics are licensed by their
+  contributor evos under Apache License 2.0 (ECC-Apache-2.0.txt).
+- osint-investigation is adapted from THE HUNTER by shoyann, including its
+  attribution to Awesome OSINT by jivoi and contributors. Its text and
+  adaptations remain CC BY-SA 4.0 (ECC-CC-BY-SA-4.0.txt).
+  https://github.com/shoyann/RZK-The-Hunter/tree/2ef02bcfd7f021b4b5287d0ff52f03aafa79e448
+- context-and-decisions contains material by Matt Pocock under the MIT License
+  (ECC-Context-LICENSE.txt). react-performance credits Vercel Engineering for
+  the Vercel Labs react-best-practices skill, also under the MIT License.
+- The taste-application scripts directory carries the MIT notice from Affaan
+  Mustafa reproduced below. GateRook includes its Markdown documents.
+
+GateRook separates metadata from instructions, adds display names, identifies
+local references, normalizes whitespace, and adapts the five orch operations
+to the shared pipeline and GateRook's hand-off. English adaptations of
+openclaw-persona-forge and generating-python-installer describe the workflows
+without executable helpers. Multilingual instructions and a few example paths
+are localized. security-bounty-hunter and web-perimeter-owasp-2025-audit use
+GateRook defensive workflows for report and configuration review respectively.
+security-scan uses local configuration review in place of optional offensive
+analysis. A sample attack string is omitted from perl-security. Bundled
+Markdown does not install scripts, hooks, agents or dependencies.
+
+MIT License
+
+Copyright (c) 2026 Affaan Mustafa
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

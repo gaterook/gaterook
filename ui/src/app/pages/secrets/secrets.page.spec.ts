@@ -11,13 +11,14 @@ import { CoreStore } from '../../core/stores/core.store';
 import { absoluteTime, isoLocal, relativeTime, shortDate } from '../../core/time/time-format';
 import { TimeService } from '../../core/time/time.service';
 import { AriaDisabledGuard } from '../../kit/aria-disabled';
+import { ClipboardWriter } from '../../kit/clipboard';
 import { provideKitIcons } from '../../kit/icons';
 import { ToastService } from '../../kit/toast.service';
-import { ENVS, NOW, kitMasterKey, kitSecrets, kitShortLived, kitStores } from './secrets.fixtures';
+import { ENVS, NOW, kitMasterKey, kitSecrets, kitShortLived, kitStores, reference } from './secrets.fixtures';
 import { SKELETON_DELAY_MS, SecretsPage } from './secrets.page';
 
 /**
- * The Secrets page against fake API services in the kit's world (design/pages/secrets.html): what it shows, what each
+ * The Secrets page against fake API services in the kit's world: what it shows, what each
  * control asks the core, where the keyboard goes, and that a typed value never outlives its request.
  */
 
@@ -56,7 +57,13 @@ let calls: string[];
 let requests: unknown[];
 let world: World;
 let events: FakeEvents;
-let desktop: { available: boolean; platform: string; saveFile: (purpose: string) => Promise<string | null> };
+let desktop: {
+  available: boolean;
+  platform: string;
+  saveFile: (purpose: string) => Promise<string | null>;
+  vaultTokenPickerAvailable?: boolean;
+  chooseVaultTokenFile?: () => Promise<{ readonly token: string; readonly path: string } | null>;
+};
 const now = signal(NOW);
 
 const fakeTime: Partial<TimeService> = {
@@ -199,9 +206,11 @@ describe('Secrets page: what it shows', () => {
     expect(text($('#secret-count', el))).toBe('11 secrets');
     expect(text(row('billing-api/webhook-secret'))).toContain('AWS SM · not connected');
 
-    expect(text($('#external-stores .gw-section__description', el))).toContain('2 of 3 connected.');
+    expect(text($('#external-stores .gw-section__description', el))).toContain('2 of 4 connected.');
     expect(text($('#store-vault', el))).toContain('https://vault.acme.internal');
-    expect(text($('#store-vault', el))).toContain('stage-db/password from vault://kv/stage/db#password');
+    expect(text($('#store-vault-references summary', el))).toBe('1 reference');
+    expect($<HTMLDetailsElement>('#store-vault-references', el)!.open).toBe(false);
+    expect($<HTMLInputElement>('#store-vault-reference-0', el)!.value).toBe('vault://kv/stage/db#password');
     expect(text($('#store-gcp', el))).toContain('Connected');
     const aws = $('#store-aws', el)!;
     expect(aws.classList).toContain('gw-card--dashed');
@@ -408,6 +417,21 @@ describe('Secrets page: Replace and Rotate', () => {
     expect(TestBed.inject(ToastService).toasts().find((t) => t.title === "Can't rotate dev-db/password")?.body).toBe('dev-db/password is rotating already.');
   });
 
+  it('Rotate without a clear answer: not a refusal; the core keeps the new value and the list shows it', async () => {
+    await render();
+    const before = calls.filter((c) => c === 'list').length;
+    world.rotate = () =>
+      Promise.reject(problem(409, { title: 'Rotation unconfirmed', detail: 'No answer from dev-db within 15 s. dev-db may already use the new value: GateRook keeps it as version 4 and still uses version 3.' }));
+    await click(control(row('dev-db/password'), 'Rotate'));
+    await click(control($('#dlg-rotate-secret')!, 'Rotate dev-db/password'));
+    const toast = TestBed.inject(ToastService).toasts().find((t) => t.title === 'Rotation of dev-db/password unconfirmed');
+    expect(toast?.tone).toBe('warning');
+    expect(toast?.body).toContain('keeps it as version 4');
+    expect(toastTitles()).not.toContain("Can't rotate dev-db/password");
+    expect($('#dlg-rotate-secret')!.hasAttribute('open')).toBe(false);
+    expect(calls.filter((c) => c === 'list').length).toBeGreaterThan(before);
+  });
+
   it('Replace reference: checks the scheme, tests it without keeping the value, saves it for its store', async () => {
     await render();
     await click(control(row('stage-db/password'), 'Replace'));
@@ -417,7 +441,7 @@ describe('Secrets page: Replace and Rotate', () => {
 
     await type(field, 'kv/stage/db2');
     await click(control($('#dlg-replace-ref')!, 'Test reference'));
-    expect(text($('#replace-ref-err'))).toBe('A reference starts with vault://, gcp-sm:// or aws-sm://.');
+    expect(text($('#replace-ref-err'))).toBe('A reference starts with vault://, gcp-sm://, aws-sm:// or azure-kv://.');
     expect(calls.some((c) => c.startsWith('test-ref'))).toBe(false);
 
     await type(field, 'vault://kv/stage/db2#password');
@@ -445,6 +469,41 @@ describe('Secrets page: Replace and Rotate', () => {
 });
 
 describe('Secrets page: external stores', () => {
+  it('collapses reference lists and preserves full, selectable and copyable URIs when expanded', async () => {
+    const references = [
+      { secretId: 'id-analytics-password', name: 'analytics-db/password', ref: 'vault://kv/team/development/analytics/database/readonly#password', kind: 'reference' as const, owner: 'analytics-db' },
+      { secretId: 'id-analytics-user', name: 'analytics-db/username', ref: 'vault://kv/team/development/analytics/database/readonly#username', kind: 'reference' as const, owner: 'analytics-db' },
+      { secretId: 'id-cache-token', name: 'cache/token', ref: 'vault://kv/team/development/cache/service#token', kind: 'reference' as const, owner: 'cache' },
+    ];
+    world.stores = async () => [{ ...kitStores()[0], references }];
+    const el = await render();
+    const details = $<HTMLDetailsElement>('#store-vault-references', el)!;
+    const summary = $('summary', details)!;
+    expect(details.open).toBe(false);
+    expect(text(summary)).toBe('3 references');
+    await click(summary);
+    expect(details.open).toBe(true);
+    const inputs = $$<HTMLInputElement>('input[readonly]', details);
+    expect(inputs.map((input) => input.value)).toEqual(references.map((r) => r.ref));
+    expect(inputs.map((input) => input.labels?.[0].textContent?.trim())).toEqual(references.map((r) => r.name));
+    inputs[0].focus();
+    inputs[0].select();
+    expect(document.activeElement).toBe(inputs[0]);
+    expect(inputs[0].selectionEnd).toBe(references[0].ref.length);
+    const write = vi.spyOn(TestBed.inject(ClipboardWriter), 'write').mockResolvedValue(true);
+    await click(control(details, 'Copy reference for analytics-db/password'));
+    expect(write).toHaveBeenCalledExactlyOnceWith(references[0].ref);
+    await click(summary);
+    expect(details.open).toBe(false);
+  });
+
+  it('shows a compact empty reference state without an empty disclosure', async () => {
+    world.stores = async () => [{ ...kitStores()[0], references: [] }];
+    const el = await render();
+    expect($('#store-vault-references', el)).toBeNull();
+    expect(text($('#store-vault', el))).toContain('No references yet');
+  });
+
   async function openVault(address: string): Promise<HTMLInputElement> {
     world.stores = () => Promise.resolve([]);
     await render();
@@ -550,6 +609,87 @@ describe('Secrets page: external stores', () => {
     close.mockRestore();
   });
 
+  it('a connected Vault is followed by a card for another one, which gets a name of its own', async () => {
+    const el = await render();
+    expect(text($('#store-vault', el))).toContain('https://vault.acme.internal');
+    const another = $('#store-vault-another', el)!;
+    expect(another.classList).toContain('gw-card--dashed');
+    // The cards keep the kit's order: the Vaults, then GCP and AWS.
+    const ids = $$('#external-stores article', el).map((a) => a.id);
+    expect(ids.indexOf('store-vault-another')).toBe(ids.indexOf('store-vault') + 1);
+    expect(ids.indexOf('store-gcp')).toBeGreaterThan(ids.indexOf('store-vault-another'));
+
+    await click(control(another, 'Connect another Vault'));
+    const name = $<HTMLInputElement>('#vault-name')!;
+    expect(name.value).toBe('vault-2');
+    await type(name, 'vault');
+    await type($<HTMLInputElement>('#vault-address')!, 'https://vault.stage.acme.internal');
+    await type($<HTMLSelectElement>('#vault-method')!, 'token');
+    $<HTMLInputElement>('#vault-token')!.value = 'stage-token';
+    await submit('#dlg-connect-store');
+    expect(text($('#vault-name-err'))).toBe('A store named vault already exists. Choose another name.');
+    expect(document.activeElement).toBe(name);
+    expect(calls.some((c) => c.startsWith('create'))).toBe(false);
+
+    await type(name, 'Vault Stage');
+    await submit('#dlg-connect-store');
+    expect(text($('#vault-name-err'))).toContain("isn't a store name");
+
+    await type(name, 'vault-stage');
+    await submit('#dlg-connect-store');
+    expect(calls).toContain('create vault vault-stage');
+    expect(requests.at(-1)).toEqual({
+      kind: 'vault', name: 'vault-stage',
+      config: { address: 'https://vault.stage.acme.internal', auth: { method: 'token' } },
+      secrets: { '/auth/token': 'stage-token' },
+    });
+  });
+
+  it('several Vaults are named in their titles', async () => {
+    const [vault] = kitStores();
+    world.stores = () => Promise.resolve([...kitStores(), {
+      ...vault, id: 'st-vault-stage', name: 'vault-stage', references: [], issues: 0,
+      config: { address: 'https://vault.stage.acme.internal', auth: { method: 'approle', roleId: 'gaterook' } },
+    }]);
+    const el = await render();
+    const titles = $$('#external-stores .gw-card__title', el).map((t) => text(t));
+    expect(titles).toEqual(expect.arrayContaining(['HashiCorp Vault · vault', 'HashiCorp Vault · vault-stage', 'Another Vault']));
+    expect(text($('#store-vault-vault-stage', el))).toContain('https://vault.stage.acme.internal');
+  });
+
+  it('a Vault token can be read from a file the desktop app chooses: the request carries its grant, never the path', async () => {
+    const path = '/Users/you/.vault-agent/token';
+    desktop = { ...desktop, available: true, vaultTokenPickerAvailable: true, chooseVaultTokenFile: () => Promise.resolve({ token: 'ft_granted', path }) };
+    await openVault('https://vault.acme.internal');
+    await click($<HTMLInputElement>('#vault-token-file')!);
+    expect($('#vault-token')).toBeNull();
+    await submit('#dlg-connect-store');
+    expect(text($('#vault-token-path-err'))).toBe('Choose the file that holds the Vault token.');
+    expect(calls.some((c) => c.startsWith('create'))).toBe(false);
+
+    await click($<HTMLButtonElement>('#vault-token-choose')!);
+    expect($<HTMLInputElement>('#vault-token-path')!.value).toBe(path);
+    expect($<HTMLInputElement>('#vault-token-path')!.readOnly).toBe(true);
+    expect($('#vault-token-path-err')).toBeNull();
+    await submit('#dlg-connect-store');
+    expect(requests.at(-1)).toEqual({
+      kind: 'vault', name: 'vault',
+      config: { address: 'https://vault.acme.internal', auth: { method: 'token-file' } },
+      files: { '/auth/file': 'ft_granted' },
+    });
+    expect(JSON.stringify(requests.at(-1))).not.toContain(path);
+  });
+
+  it('outside the desktop app, choosing a token file says why it is not available', async () => {
+    await openVault('https://vault.acme.internal');
+    await click($<HTMLInputElement>('#vault-token-file')!);
+    const choose = $<HTMLButtonElement>('#vault-token-choose')!;
+    expect(choose.getAttribute('aria-disabled')).toBe('true');
+    expect(text($('#vault-token-path-hint'))).toContain('available in the desktop app');
+    await click($<HTMLInputElement>('#vault-token-stored')!);
+    expect($('#vault-token')).not.toBeNull();
+  });
+
   it('HTTP confirmation cannot submit the same connection twice while the request is pending', async () => {
     await openVault('http://vault.acme.internal');
     await submit('#dlg-connect-store');
@@ -604,7 +744,7 @@ describe('Secrets page: external stores', () => {
     await render();
     await click(control($('#store-aws')!, 'Connect'));
     await type($<HTMLSelectElement>('#aws-source')!, 'accessKey');
-    await type($<HTMLInputElement>('#aws-key-id')!, 'AKIAABCDEFGHIJKLMNOP');
+    await type($<HTMLInputElement>('#aws-key-id')!, 'AKIAIOSFODNN7EXAMPLE');
     await type($<HTMLInputElement>('#aws-role')!, 'arn:aws:iam::412398765012:role/gw-secrets-reader');
     await submit('#dlg-connect-store');
     expect(text($('#aws-secret-err'))).toBe('Enter the secret access key.');
@@ -616,6 +756,107 @@ describe('Secrets page: external stores', () => {
     expect(req.secrets).toEqual({ '/credentials/secretAccessKey': 'wJalrXUtnFEMI/K7MDENG' });
     expect(JSON.stringify(req.config)).not.toContain('wJalrXUtnFEMI');
     expect(secret.value).toBe('');
+  });
+
+  it('Connect Azure Key Vault: the vault has the focus, the client secret is read from its field when sent and cleared after', async () => {
+    const el = await render();
+    const card = $('#store-azure', el)!;
+    expect(card.classList).toContain('gw-card--dashed');
+    expect(text(card)).toContain('Read with a service principal of Entra ID');
+    await click(control(card, 'Connect'));
+    const dialog = $<HTMLDialogElement>('#dlg-connect-store')!;
+    expect(text($('#dlg-connect-store-t'))).toBe('Connect Azure Key Vault');
+    expect(document.activeElement).toBe($('#azure-vault'));
+    expect($<HTMLSelectElement>('#azure-cloud')!.value).toBe('AzureCloud');
+
+    await submit('#dlg-connect-store');
+    expect(text($('#azure-vault-err'))).toBe('Enter the name of the key vault, for example acme-kv.');
+    expect(text($('#azure-tenant-err'))).toMatch(/^Enter the tenant/);
+    expect(text($('#azure-client-err'))).toMatch(/^Enter the application/);
+    expect(text($('#azure-secret-err'))).toBe('Enter the client secret.');
+    expect(document.activeElement).toBe($('#azure-vault'));
+    expect($('#azure-vault')!.getAttribute('aria-describedby')).toBe('azure-vault-err azure-vault-hint');
+    expect(calls.some((c) => c.startsWith('create'))).toBe(false);
+
+    await type($<HTMLInputElement>('#azure-vault')!, 'acme-kv.vault.azure.net');
+    await submit('#dlg-connect-store');
+    expect(text($('#azure-vault-err'))).toMatch(/not its address/);
+    await type($<HTMLInputElement>('#azure-vault')!, 'acme-kv');
+    expect(text($('#azure-vault-hint'))).toContain('azure-kv://acme-kv/<secret>');
+    await type($<HTMLInputElement>('#azure-tenant')!, 'contoso.onmicrosoft.com');
+    await type($<HTMLInputElement>('#azure-client')!, '0a1b2c3d-1111-4222-8333-444455556666');
+    const secret = $<HTMLInputElement>('#azure-secret')!;
+    secret.value = 'cnry-azure-client-secret';
+    await submit('#dlg-connect-store');
+    expect(calls).toEqual(expect.arrayContaining(['create azure-kv azure-acme-kv', 'test-store st-aws']));
+    const req = requests.at(-1) as SecretStoreCreate;
+    expect(req).toEqual({
+      kind: 'azure-kv',
+      name: 'azure-acme-kv',
+      config: { vault: 'acme-kv', cloud: 'AzureCloud', tenantId: 'contoso.onmicrosoft.com', credentials: { source: 'clientSecret', clientId: '0a1b2c3d-1111-4222-8333-444455556666' } },
+      secrets: { '/credentials/clientSecret': 'cnry-azure-client-secret' },
+    });
+    expect(JSON.stringify(req.config)).not.toContain('cnry-azure-client-secret');
+    expect(secret.value).toBe('');
+    expect(dialog.hasAttribute('open')).toBe(false);
+    expect(toastTitles()).toContain('Azure Key Vault · azure-acme-kv connected');
+  });
+
+  it('Connect Azure with a certificate: a waiting reference names the vault, the PEM goes apart by its pointer', async () => {
+    world.list = () => Promise.resolve([...kitSecrets(), reference('orders-db/password', 'orders-db', 'azure-kv', 'azure-kv://other-kv/orders-db#password', { state: 'not-connected' })]);
+    await render();
+    expect(text($('#store-azure')!)).toContain("orders-db/password points here and can't be resolved until you connect.");
+    expect(text(row('orders-db/password'))).toContain('Azure KV · not connected');
+    expect(control(row('orders-db/password'), 'Connect store').getAttribute('href')).toContain('#store-azure');
+
+    await click(control($('#store-azure')!, 'Connect'));
+    expect($<HTMLInputElement>('#azure-vault')!.value).toBe('other-kv');
+    await type($<HTMLSelectElement>('#azure-source')!, 'clientCertificate');
+    expect($('#azure-secret')).toBeNull();
+    await type($<HTMLSelectElement>('#azure-cloud')!, 'AzureUSGovernment');
+    await type($<HTMLInputElement>('#azure-tenant')!, '6f1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d');
+    await type($<HTMLInputElement>('#azure-client')!, '0a1b2c3d-1111-4222-8333-444455556666');
+    await submit('#dlg-connect-store');
+    expect(text($('#azure-certificate-err'))).toBe('Paste the certificate and its private key (PEM).');
+    expect(document.activeElement).toBe($('#azure-certificate'));
+
+    const pem = $<HTMLTextAreaElement>('#azure-certificate')!;
+    pem.value = '-----BEGIN PRIVATE KEY-----\ncnry-pem\n-----END PRIVATE KEY-----';
+    await submit('#dlg-connect-store');
+    const req = requests.at(-1) as SecretStoreCreate;
+    expect(req.name).toBe('azure-other-kv');
+    expect(req.config).toEqual({
+      vault: 'other-kv', cloud: 'AzureUSGovernment', tenantId: '6f1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d',
+      credentials: { source: 'clientCertificate', clientId: '0a1b2c3d-1111-4222-8333-444455556666' },
+    });
+    expect(req.secrets).toEqual({ '/credentials/certificate': '-----BEGIN PRIVATE KEY-----\ncnry-pem\n-----END PRIVATE KEY-----' });
+    expect(pem.value).toBe('');
+  });
+
+  it('a connected key vault shows its vault and tenant, and is followed by a card for another one', async () => {
+    const [vault] = kitStores();
+    world.stores = () => Promise.resolve([...kitStores(), {
+      ...vault, id: 'st-azure', kind: 'azure-kv', name: 'azure-acme-kv', references: [], issues: 0,
+      config: { vault: 'acme-kv', cloud: 'AzureCloud', tenantId: 'contoso.onmicrosoft.com', credentials: { source: 'clientSecret', clientId: '0a1b2c3d-1111-4222-8333-444455556666' } },
+      signIn: [{ field: '/credentials/clientSecret', secretId: 'id-azure', name: 'azure-acme-kv/client-secret', state: 'stored', version: 1 }],
+    }]);
+    const el = await render();
+    const card = $('#store-azure', el)!;
+    expect(card.classList).not.toContain('gw-card--dashed');
+    const value = (key: string) => text($$('.gw-kv__row', card).find((r) => text(r.querySelector('dt')) === key)?.querySelector('dd'));
+    expect(value('Key vault')).toBe('acme-kv');
+    expect(value('Tenant')).toBe('contoso.onmicrosoft.com');
+    expect(value('Sign-in')).toBe('Service principal 0a1b2c3d-1111-4222-8333-444455556666 with a client secret stored here: azure-acme-kv/client-secret');
+    expect(text($('#external-stores .gw-section__description', el))).toContain('3 of 4 connected.');
+
+    const another = $('#store-azure-another', el)!;
+    expect(another.classList).toContain('gw-card--dashed');
+    const ids = $$('#external-stores article', el).map((a) => a.id);
+    expect(ids.indexOf('store-azure-another')).toBe(ids.indexOf('store-azure') + 1);
+    expect(text(another)).toContain('A store reads one key vault.');
+    await click(control(another, 'Connect another key vault'));
+    expect(text($('#dlg-connect-store-t'))).toBe('Connect Azure Key Vault');
+    expect($<HTMLInputElement>('#azure-vault')!.value).toBe('');
   });
 
   it('Disconnect: Cancel has the focus; it names the store again; the card turns dashed and gets the keyboard', async () => {

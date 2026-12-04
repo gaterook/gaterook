@@ -5,11 +5,17 @@ import { execFile } from 'node:child_process';
 import { lstat, realpath } from 'node:fs/promises';
 import { isAbsolute, join, sep } from 'node:path';
 import { dialog, shell, type BrowserWindow } from 'electron';
+import type { GrantedPath } from '../shared/contract.ts';
+import { openInClaudeDesktop } from './claude-launcher.ts';
 import { callCore, callCoreOk } from './core-client.ts';
 import { clientId, defaultFileName, filePurpose, linkId, openableConfig, revealableFolder, revealKind } from './file-purposes.ts';
 import type { Logger } from './log.ts';
 import type { CoreEndpoint } from './proxy.ts';
+import { chooseDatabasePath, type DatabaseKind } from './database-file-picker.ts';
+import { chooseAgentFilePaths, chooseAgentFolderPath, chooseProjectFolderPath } from './development-pickers.ts';
 import { choosePrivateKeyPath } from './private-key-picker.ts';
+import { chooseRepositoryPath } from './repository-picker.ts';
+import { chooseVaultTokenPath, type VaultTokenFile } from './vault-token-picker.ts';
 
 export interface FilesOptions {
   readonly home: string;
@@ -22,6 +28,64 @@ export interface FilesOptions {
 export async function choosePrivateKeyFile(o: FilesOptions): Promise<string | null> {
   const win = o.window();
   return choosePrivateKeyPath((options) => win ? dialog.showOpenDialog(win, options) : dialog.showOpenDialog(options));
+}
+
+/** A SQLite or DuckDB connection's database path is displayed in the form; the core or plugin checks the file. */
+export async function chooseDatabaseFile(o: FilesOptions, kind: DatabaseKind = 'sqlite'): Promise<string | null> {
+  const win = o.window();
+  return chooseDatabasePath((options) => win ? dialog.showOpenDialog(win, options) : dialog.showOpenDialog(options),
+    kind);
+}
+
+/** Returns the chosen repository folder without scanning it or requiring Git metadata. */
+export async function chooseRepository(o: FilesOptions): Promise<string | null> {
+  const win = o.window();
+  return chooseRepositoryPath((options) => win ? dialog.showOpenDialog(win, options) : dialog.showOpenDialog(options));
+}
+
+/** A Vault token file: granted to the core for its sign-in; the renderer gets the grant token and the path to show. */
+export async function chooseVaultTokenFile(o: FilesOptions): Promise<VaultTokenFile | null> {
+  const core = requireCore(o);
+  const win = o.window();
+  return chooseVaultTokenPath(
+    (options) => win ? dialog.showOpenDialog(win, options) : dialog.showOpenDialog(options),
+    async (path) => {
+      const grant = await callCoreOk<{ token?: unknown }>(core, 'POST', '/internal/files/grant', { path, purpose: 'vault-token' });
+      if (typeof grant.token !== 'string') throw new Error('The core gave no file token');
+      return grant.token;
+    },
+  );
+}
+
+/** A Development project's folder: granted to the core; the renderer gets the grant token and the path to show. */
+export async function chooseProjectFolder(o: FilesOptions): Promise<GrantedPath | null> {
+  const grant = coreGrant(o);
+  const win = o.window();
+  return chooseProjectFolderPath((options) => win ? dialog.showOpenDialog(win, options) : dialog.showOpenDialog(options), grant);
+}
+
+/** Up to 10 files an agent may use (a message takes no more), each granted to the core as a project's folder is. */
+export async function chooseAgentFiles(o: FilesOptions): Promise<readonly GrantedPath[] | null> {
+  const grant = coreGrant(o);
+  const win = o.window();
+  return chooseAgentFilePaths((options) => win ? dialog.showOpenDialog(win, options) : dialog.showOpenDialog(options), grant);
+}
+
+/** A folder an agent may use, granted to the core as a project's folder is. */
+export async function chooseAgentFolder(o: FilesOptions): Promise<GrantedPath | null> {
+  const grant = coreGrant(o);
+  const win = o.window();
+  return chooseAgentFolderPath((options) => win ? dialog.showOpenDialog(win, options) : dialog.showOpenDialog(options), grant);
+}
+
+/** `/internal/files/grant` for a path main's dialog chose: only the one-time token goes on to the renderer. */
+function coreGrant(o: FilesOptions): (path: string, purpose: string) => Promise<string> {
+  const core = requireCore(o);
+  return async (path, purpose) => {
+    const grant = await callCoreOk<{ token?: unknown }>(core, 'POST', '/internal/files/grant', { path, purpose });
+    if (typeof grant.token !== 'string') throw new Error('The core gave no file token');
+    return grant.token;
+  };
 }
 
 function requireCore(o: FilesOptions): CoreEndpoint {
@@ -74,6 +138,15 @@ export async function openMcpb(o: FilesOptions, id: unknown): Promise<void> {
     // Claude Desktop installs the extension it opens; `open -a` names it even when another app claims .mcpb.
     const opened = await new Promise<boolean>((resolve) => execFile('/usr/bin/open', ['-a', 'Claude', real], (e) => resolve(!e)));
     if (opened) return;
+  }
+  if (process.platform === 'win32') {
+    // No Windows app is registered for .mcpb (Claude Desktop's package declares no file type): its launcher takes it.
+    const launcher = await openInClaudeDesktop(real);
+    if (launcher) {
+      o.log(`Opened the extension with ${launcher}`);
+      return;
+    }
+    o.log('Claude Desktop launcher not found; opening the extension with the default app');
   }
   const error = await shell.openPath(real);
   if (error) throw new Error(`Couldn’t open the extension: ${error}`);

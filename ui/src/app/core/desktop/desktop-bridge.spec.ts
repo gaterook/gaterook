@@ -1,0 +1,362 @@
+import { TestBed } from '@angular/core/testing';
+import { DesktopBridge } from './desktop-bridge';
+
+/** What the desktop tells the page about incoming connections: taken as data from another process, shape by shape. */
+describe('DesktopBridge: incoming connections', () => {
+  const host = window as unknown as { gwDesktop?: unknown };
+  const bridge = (desktop: Record<string, unknown> | undefined): DesktopBridge => {
+    host.gwDesktop = desktop;
+    TestBed.resetTestingModule();
+    return TestBed.inject(DesktopBridge);
+  };
+
+  afterEach(() => {
+    delete host.gwDesktop;
+  });
+
+  it('in a browser tab knows nothing and can ask nothing', async () => {
+    const b = bridge(undefined);
+    expect(await b.incomingConnections()).toBeNull();
+    await expect(b.allowIncomingConnections()).rejects.toThrow('in the GateRook desktop app');
+  });
+
+  it('reads what main says, and nothing it didn\'t say', async () => {
+    let answer: unknown = { state: 'not-asked', system: 'macos', more: 'ignored' };
+    const b = bridge({ platform: 'darwin', incomingConnections: () => Promise.resolve(answer) });
+    expect(await b.incomingConnections()).toEqual({ state: 'not-asked', system: 'macos' });
+    answer = { state: 'blocked', system: 'macos', program: 'GateRook Helper' };
+    expect(await b.incomingConnections()).toEqual({ state: 'blocked', system: 'macos', program: 'GateRook Helper' });
+    answer = { state: 'blocked', system: 'macos', program: '/Applications/<b>x</b>' };
+    expect(await b.incomingConnections()).toEqual({ state: 'blocked', system: 'macos' });
+    answer = { state: 'unknown', system: 'windows' };
+    expect(await b.incomingConnections()).toEqual({ state: 'unknown', system: 'windows' });
+    answer = { state: 'allowed', system: 'linux' };
+    expect(await b.incomingConnections()).toEqual({ state: 'allowed', system: 'other' });
+    for (const junk of [null, 'allowed', {}, { state: 'open', system: 'macos' }, { system: 'macos' }]) {
+      answer = junk;
+      expect(await b.incomingConnections()).toBeNull();
+    }
+  });
+
+  it('a desktop that fails to say counts as one that doesn\'t say', async () => {
+    const b = bridge({ platform: 'darwin', incomingConnections: () => Promise.reject(new Error('no')) });
+    expect(await b.incomingConnections()).toBeNull();
+  });
+
+  it('asks, and tells whether the system was asked or its settings opened', async () => {
+    let answer: unknown = { state: 'not-asked', system: 'macos', asked: true, settings: false };
+    const b = bridge({ platform: 'darwin', allowIncomingConnections: () => Promise.resolve(answer) });
+    expect(await b.allowIncomingConnections()).toEqual({ state: 'not-asked', system: 'macos', asked: true, settings: false });
+    answer = { state: 'blocked', system: 'macos', asked: 'yes', settings: true };
+    expect(await b.allowIncomingConnections()).toEqual({ state: 'blocked', system: 'macos', asked: false, settings: true });
+    answer = { asked: true };
+    await expect(b.allowIncomingConnections()).rejects.toThrow('could not ask your system');
+  });
+
+  it('says in plain words when main refuses', async () => {
+    const b = bridge({ platform: 'darwin', allowIncomingConnections: () => Promise.reject(new Error("Error invoking remote method 'gw:allow-incoming-connections': Error: Choose this from the GateRook window.")) });
+    await expect(b.allowIncomingConnections()).rejects.toThrow('Choose this from the GateRook window.');
+  });
+});
+
+/** What main resolves a confirmed team action with: an outcome, and where it is for the person, the core's answer. */
+describe('DesktopBridge: team actions', () => {
+  const host = window as unknown as { gwDesktop?: unknown };
+  const action = { kind: 'accept-host', org: 'ogaaaaaaaaaaaaaaaaaaaaaaa' } as const;
+  const bridge = (answer: () => Promise<unknown>): DesktopBridge => {
+    host.gwDesktop = { platform: 'darwin', teamAction: answer };
+    TestBed.resetTestingModule();
+    return TestBed.inject(DesktopBridge);
+  };
+
+  afterEach(() => {
+    delete host.gwDesktop;
+  });
+
+  it('in a browser tab confirms nothing, and says where to', async () => {
+    delete host.gwDesktop;
+    TestBed.resetTestingModule();
+    const b = TestBed.inject(DesktopBridge);
+    expect(b.confirmsTeamActions).toBe(false);
+    await expect(b.teamActionResult(action)).rejects.toThrow('Confirm this in the GateRook desktop app.');
+  });
+
+  it('tells an action that ran from one the person said no to', async () => {
+    expect(await bridge(() => Promise.resolve('done')).teamActionResult(action)).toEqual({ done: true, answer: null });
+    expect(await bridge(() => Promise.resolve('cancelled')).teamActionResult(action)).toEqual({ done: false, answer: null });
+    expect(await bridge(() => Promise.resolve({ outcome: 'cancelled' })).teamActionResult(action)).toEqual({ done: false, answer: null });
+    expect(await bridge(() => Promise.resolve('done')).teamAction(action)).toBe(true);
+    expect(await bridge(() => Promise.resolve('cancelled')).teamAction(action)).toBe(false);
+  });
+
+  it('passes the core’s answer on, with its outcome or as it is, and drops nothing unread', async () => {
+    const created = { org: { id: 'ogaaaaaaaaaaaaaaaaaaaaaaa' }, recoveryCode: 'AAAQE AYEAU DAOCA JBIFQ YDIOB 4' };
+    expect(await bridge(() => Promise.resolve({ outcome: 'done', answer: created })).teamActionResult(action)).toEqual({ done: true, answer: created });
+    expect(await bridge(() => Promise.resolve({ outcome: 'done' })).teamActionResult(action)).toEqual({ done: true, answer: null });
+    expect(await bridge(() => Promise.resolve(created)).teamActionResult(action)).toEqual({ done: true, answer: created });
+    expect(await bridge(() => Promise.resolve(undefined)).teamActionResult(action)).toEqual({ done: true, answer: null });
+  });
+
+  it('says in plain words when main refuses, or can’t tell what became of it', async () => {
+    const refused = bridge(() => Promise.reject(new Error("Error invoking remote method 'gw:team-action': Error: Wait a few seconds, then try again.")));
+    await expect(refused.teamActionResult(action)).rejects.toThrow(/^Wait a few seconds, then try again\.$/);
+    await expect(bridge(() => Promise.reject('?')).teamActionResult(action)).rejects.toThrow('GateRook could not do this. Try again.');
+  });
+});
+
+/** Folders and files for Development: main shows the dialog and grants the paths; the page gets tokens and paths to show. */
+describe('DesktopBridge: Development pickers', () => {
+  const host = window as unknown as { gwDesktop?: unknown };
+  const bridge = (desktop: Record<string, unknown> | undefined): DesktopBridge => {
+    host.gwDesktop = desktop;
+    TestBed.resetTestingModule();
+    return TestBed.inject(DesktopBridge);
+  };
+
+  afterEach(() => {
+    delete host.gwDesktop;
+  });
+
+  it('in a browser tab or an older desktop app offers no picker, and says where to choose', async () => {
+    for (const b of [bridge(undefined), bridge({ platform: 'darwin' })]) {
+      expect([b.projectFolderPickerAvailable, b.agentFilesPickerAvailable, b.agentFolderPickerAvailable]).toEqual([false, false, false]);
+      await expect(b.chooseProjectFolder()).rejects.toThrow('needs the GateRook desktop app');
+      await expect(b.chooseAgentFiles()).rejects.toThrow('needs the GateRook desktop app');
+      await expect(b.chooseAgentFolder()).rejects.toThrow('needs the GateRook desktop app');
+    }
+  });
+
+  it('passes on what main granted, null when the person cancelled, and main’s refusal', async () => {
+    const folder = { token: 'ft_project', display: '/workspace/example' };
+    const files = [{ token: 'ft_notes', display: '/workspace/example/notes.md' }, { token: 'ft_plan', display: '/workspace/example/plan.md' }];
+    const b = bridge({ platform: 'darwin', chooseProjectFolder: () => Promise.resolve(folder), chooseAgentFiles: () => Promise.resolve(files),
+      chooseAgentFolder: () => Promise.resolve(null) });
+    expect([b.projectFolderPickerAvailable, b.agentFilesPickerAvailable, b.agentFolderPickerAvailable]).toEqual([true, true, true]);
+    expect(await b.chooseProjectFolder()).toEqual(folder);
+    expect(await b.chooseAgentFiles()).toEqual(files);
+    expect(await b.chooseAgentFolder()).toBeNull();
+    const refused = bridge({ platform: 'darwin', chooseAgentFiles: () => Promise.reject(new Error('Choose at most 20 files at a time.')) });
+    await expect(refused.chooseAgentFiles()).rejects.toThrow('Choose at most 20 files at a time.');
+  });
+});
+
+/** A tracker sign-in: the page names it by id; main opens the provider's page, which the page never sees. */
+describe('DesktopBridge: ticket system sign-ins', () => {
+  const host = window as unknown as { gwDesktop?: unknown };
+  const bridge = (desktop: Record<string, unknown> | undefined): DesktopBridge => {
+    host.gwDesktop = desktop;
+    TestBed.resetTestingModule();
+    return TestBed.inject(DesktopBridge);
+  };
+
+  afterEach(() => {
+    delete host.gwDesktop;
+  });
+
+  it('in a browser tab or an older desktop app opens nothing, and says where to sign in', async () => {
+    for (const b of [bridge(undefined), bridge({ platform: 'darwin' })]) {
+      await expect(b.openDevelopmentSignIn('dsi_abc123def456')).rejects.toThrow('in the GateRook desktop app');
+    }
+  });
+
+  it('hands main the sign-in’s id only', async () => {
+    const asked: unknown[][] = [];
+    const b = bridge({ platform: 'darwin', openDevelopmentSignIn: (...args: unknown[]) => { asked.push(args); return Promise.resolve(); } });
+    await b.openDevelopmentSignIn('dsi_abc123def456');
+    expect(asked).toEqual([['dsi_abc123def456']]);
+  });
+
+  it('says in plain words when main refuses', async () => {
+    const refused = bridge({ platform: 'darwin', openDevelopmentSignIn: () => Promise.reject(new Error("Error invoking remote method 'gw:open-development-sign-in': Error: GateRook opens only Atlassian’s or GitHub’s sign-in page.")) });
+    await expect(refused.openDevelopmentSignIn('dsi_abc123def456')).rejects.toThrow(/^GateRook opens only Atlassian’s or GitHub’s sign-in page\.$/);
+    await expect(bridge({ platform: 'darwin', openDevelopmentSignIn: () => Promise.reject('?') }).openDevelopmentSignIn('dsi_abc123def456'))
+      .rejects.toThrow('GateRook could not open the sign-in page. Try again.');
+  });
+});
+
+/** A run's worktree and its comparison: the page names the run and the app by id; main finds the folder and the page. */
+describe('DesktopBridge: runs in other apps', () => {
+  const host = window as unknown as { gwDesktop?: unknown };
+  const bridge = (desktop: Record<string, unknown> | undefined): DesktopBridge => {
+    host.gwDesktop = desktop;
+    TestBed.resetTestingModule();
+    return TestBed.inject(DesktopBridge);
+  };
+
+  afterEach(() => {
+    delete host.gwDesktop;
+  });
+
+  it('in a browser tab or an older desktop app lists no app, and says where to open a run', async () => {
+    for (const b of [bridge(undefined), bridge({ platform: 'darwin' })]) {
+      expect(await b.listOpenInApps()).toEqual([]);
+      await expect(b.openWorktree('dr_abc123def456', 'cursor')).rejects.toThrow(
+        'from the GateRook desktop app',
+      );
+      await expect(b.openCompareUrl('dr_abc123def456')).rejects.toThrow(
+        'from the GateRook desktop app',
+      );
+    }
+  });
+
+  it('lists the apps main found, and hands main ids only', async () => {
+    const apps = [
+      { id: 'cursor', name: 'Cursor' },
+      { id: 'terminal', name: 'Terminal' },
+      { id: 'files', name: 'Finder' },
+    ];
+    const asked: unknown[][] = [];
+    const b = bridge({
+      platform: 'darwin',
+      listOpenInApps: () => Promise.resolve(apps),
+      openWorktree: (...args: unknown[]) => {
+        asked.push(['openWorktree', ...args]);
+        return Promise.resolve();
+      },
+      openCompareUrl: (...args: unknown[]) => {
+        asked.push(['openCompareUrl', ...args]);
+        return Promise.resolve();
+      },
+    });
+    expect(await b.listOpenInApps()).toEqual(apps);
+    await b.openWorktree('dr_abc123def456', 'terminal');
+    await b.openCompareUrl('dr_abc123def456');
+    expect(asked).toEqual([
+      ['openWorktree', 'dr_abc123def456', 'terminal'],
+      ['openCompareUrl', 'dr_abc123def456'],
+    ]);
+  });
+
+  it('says in plain words when main refuses', async () => {
+    const refused = bridge({
+      platform: 'darwin',
+      openWorktree: () =>
+        Promise.reject(
+          new Error(
+            "Error invoking remote method 'gw:open-worktree': Error: Windsurf isn’t installed on this computer.",
+          ),
+        ),
+      openCompareUrl: () =>
+        Promise.reject(
+          new Error(
+            "Error invoking remote method 'gw:open-compare-url': Error: GateRook opens only an https page to compare a run’s changes.",
+          ),
+        ),
+    });
+    await expect(refused.openWorktree('dr_abc123def456', 'windsurf')).rejects.toThrow(
+      /^Windsurf isn’t installed on this computer\.$/,
+    );
+    await expect(refused.openCompareUrl('dr_abc123def456')).rejects.toThrow(
+      /^GateRook opens only an https page to compare a run’s changes\.$/,
+    );
+    const silent = bridge({
+      platform: 'darwin',
+      openWorktree: () => Promise.reject('?'),
+      openCompareUrl: () => Promise.reject('?'),
+    });
+    await expect(silent.openWorktree('dr_abc123def456', 'cursor')).rejects.toThrow(
+      'GateRook could not open the worktree. Try again.',
+    );
+    await expect(silent.openCompareUrl('dr_abc123def456')).rejects.toThrow(
+      'GateRook could not open the comparison. Try again.',
+    );
+  });
+});
+
+describe('DesktopBridge: ticket system links', () => {
+  const host = window as unknown as { gwDesktop?: unknown };
+  const bridge = (desktop: Record<string, unknown> | undefined): DesktopBridge => {
+    host.gwDesktop = desktop;
+    TestBed.resetTestingModule();
+    return TestBed.inject(DesktopBridge);
+  };
+  const link = 'https://acme.atlassian.net/browse/PAY-311';
+
+  afterEach(() => {
+    delete host.gwDesktop;
+  });
+
+  it('in a browser tab or an older desktop app opens nothing, and says where to open the link', async () => {
+    for (const b of [bridge(undefined), bridge({ platform: 'darwin' })]) {
+      await expect(b.openTrackerLink('tk_abc123def456', link)).rejects.toThrow(
+        'from the GateRook desktop app',
+      );
+    }
+  });
+
+  it('hands main the connection and the link, and says in plain words when main refuses', async () => {
+    const asked: unknown[][] = [];
+    const b = bridge({
+      platform: 'darwin',
+      openTrackerLink: (...args: unknown[]) => {
+        asked.push(args);
+        return Promise.resolve();
+      },
+    });
+    await b.openTrackerLink('tk_abc123def456', link);
+    expect(asked).toEqual([['tk_abc123def456', link]]);
+    const refused = bridge({
+      platform: 'darwin',
+      openTrackerLink: () =>
+        Promise.reject(
+          new Error(
+            "Error invoking remote method 'gw:open-tracker-link': Error: GateRook opens only links of this connection’s site.",
+          ),
+        ),
+    });
+    await expect(
+      refused.openTrackerLink('tk_abc123def456', 'https://evil.example/'),
+    ).rejects.toThrow(/^GateRook opens only links of this connection’s site\.$/);
+    const silent = bridge({ platform: 'darwin', openTrackerLink: () => Promise.reject('?') });
+    await expect(silent.openTrackerLink('tk_abc123def456', link)).rejects.toThrow(
+      'GateRook could not open the link. Try again.',
+    );
+  });
+});
+
+describe('DesktopBridge: links in a conversation', () => {
+  const host = window as unknown as { gwDesktop?: unknown };
+  const bridge = (desktop: Record<string, unknown> | undefined): DesktopBridge => {
+    host.gwDesktop = desktop;
+    TestBed.resetTestingModule();
+    return TestBed.inject(DesktopBridge);
+  };
+  const link = 'http://localhost:4200/orders';
+
+  afterEach(() => {
+    delete host.gwDesktop;
+    vi.restoreAllMocks();
+  });
+
+  it('hands main the link, which asks the person, and tells whether they opened it', async () => {
+    const asked: unknown[][] = [];
+    const answer = (opened: boolean) => (...args: unknown[]) => {
+      asked.push(args);
+      return Promise.resolve(opened);
+    };
+    expect(await bridge({ platform: 'darwin', openChatLink: answer(true) }).openChatLink(link)).toBe(true);
+    expect(await bridge({ platform: 'darwin', openChatLink: answer(false) }).openChatLink(link)).toBe(false);
+    expect(asked).toEqual([[link], [link]]);
+    const refused = bridge({
+      platform: 'darwin',
+      openChatLink: () =>
+        Promise.reject(
+          new Error(
+            "Error invoking remote method 'gw:open-chat-link': Error: GateRook opens only http and https links from a conversation.",
+          ),
+        ),
+    });
+    await expect(refused.openChatLink('file:///etc/hosts')).rejects.toThrow(
+      /^GateRook opens only http and https links from a conversation\.$/,
+    );
+  });
+
+  it('opens the page in a browser tab, and asks an older desktop app for nothing', async () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null);
+    expect(await bridge(undefined).openChatLink(link)).toBe(true);
+    expect(open).toHaveBeenCalledWith(link, '_blank', 'noopener,noreferrer');
+    await expect(bridge({ platform: 'darwin' }).openChatLink(link)).rejects.toThrow(
+      'Open the link from the current GateRook desktop app.',
+    );
+  });
+});

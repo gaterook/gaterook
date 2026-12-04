@@ -4,19 +4,27 @@ import { literalParts, literalWords } from '../shared/literals';
 import {
   actionLabel,
   affected,
+  clientText,
+  detailMarks,
+  detailsWarning,
   diffSummary,
   hiddenWarning,
   historySteps,
+  markedParts,
+  repeatedKeysWarning,
   requestState,
   statusBadge,
   tokenText,
+  verifiedClient,
   viaText,
+  visibleText,
+  who,
   windowMinutes,
 } from './approval-view';
 
 const words = (parts: readonly { text: string }[]) => parts.map((p) => p.text).join('');
 
-describe('approval-request view (design/elements/approval-request.html)', () => {
+describe('approval-request view', () => {
   it('maps API statuses to the kit states and badges', () => {
     expect(requestState('running')).toBe('approved');
     expect(requestState('completed')).toBe('executed');
@@ -27,8 +35,38 @@ describe('approval-request view (design/elements/approval-request.html)', () => 
 
   it('names the window and the token without a token value', () => {
     expect(windowMinutes({ requestedAt: '2026-10-22T14:29:00+02:00', expiresAt: '2026-10-22T14:34:00+02:00' })).toBe(5);
-    expect(tokenText('claude-desktop', 'claude-desktop')).toEqual({ code: false, text: 'Bridge (.mcpb)' });
-    expect(tokenText('codex', 'codex-laptop')).toEqual({ code: true, text: 'codex-laptop' });
+    expect(tokenText({ client: 'claude-desktop', tokenLabel: 'claude-desktop', principalKind: 'bridge' })).toEqual({ code: false, text: 'Bridge (.mcpb)' });
+    expect(tokenText({ client: 'codex', tokenLabel: 'codex-laptop', principalKind: 'bridge' })).toEqual({ code: true, text: 'codex-laptop' });
+  });
+
+  it('takes who asked from the credential, never from the name a named token’s client gives itself', () => {
+    // A named token whose client calls itself Claude: the token is not Claude Desktop's bridge.
+    const named = { client: 'claude-desktop', tokenLabel: 'ci-runner', principalKind: 'local_token', clientReported: true };
+    expect(tokenText(named)).toEqual({ code: true, text: 'ci-runner' });
+    expect(who(named)).toBe('ci-runner');
+    expect(verifiedClient(named)).toBeNull();
+    expect(clientText(named)).toEqual({ mark: null, text: 'Reports itself as Claude Desktop' });
+    expect(clientText({ ...named, client: 'other' })).toEqual({ mark: null, text: 'the agent' });
+    // A bridge grant was made for its client.
+    const bridge = { client: 'claude-desktop', tokenLabel: 'claude-desktop', principalKind: 'bridge', clientReported: false };
+    expect(who(bridge)).toBe('Claude Desktop');
+    expect(clientText(bridge)).toEqual({ mark: 'claude-desktop', text: 'Claude Desktop' });
+    // No family: the credential's label, else the agent.
+    expect(who({ client: null, tokenLabel: 'Some client', principalKind: 'oauth' })).toBe('Some client');
+    expect(who({ client: null, tokenLabel: null })).toBe('the agent');
+  });
+
+  it('says in the history that a family is only what the client reports', () => {
+    const r = {
+      ...DEMO_APPROVALS.executed,
+      client: 'claude-desktop',
+      tokenLabel: 'ci-runner',
+      principalKind: 'local_token',
+      clientReported: true,
+    };
+    const requested = historySteps(r)[0];
+    expect(requested.title).toBe('Requested by ci-runner');
+    expect(words(requested.meta)).toBe(`Token ci-runner · endpoint ${r.endpoint} · reports itself as Claude Desktop`);
   });
 
   it('counts and names hidden and look-alike characters', () => {
@@ -46,6 +84,93 @@ describe('approval-request view (design/elements/approval-request.html)', () => 
     );
     expect(w.body.filter((p) => p.mono).map((p) => p.text)).toEqual(['‹U+202E›', 'о', 'оrders']);
     expect(hiddenWarning([{ t: 'text', v: 'SELECT 1' }])).toBeNull();
+  });
+
+  it('names the keys an object repeats, each as the text writes it', () => {
+    const one = repeatedKeysWarning([{ spellings: ['"amount"'], times: 2 }])!;
+    expect(one.title).toBe('Contains 1 repeated key');
+    expect(words(one.body)).toBe(
+      '"amount" appears 2 times in one object. The service that receives it may use another value than the one you read: some take the first, some the last. Deny unless you expected it.',
+    );
+    expect(one.body.filter((p) => p.mono).map((p) => p.text)).toEqual(['"amount"']);
+
+    const spelled = repeatedKeysWarning([
+      { spellings: ['"id"', String.raw`"\u0069d"`], times: 2 },
+      { spellings: ['"status"'], times: 3 },
+    ])!;
+    expect(spelled.title).toBe('Contains 2 repeated keys');
+    expect(words(spelled.body)).toBe(
+      String.raw`"id" and "\u0069d" are the same key in one object; "status" appears 3 times in one object. The service that receives them may use another value than the one you read: some take the first, some the last. Deny unless you expected them.`,
+    );
+    expect(spelled.body.filter((p) => p.mono).map((p) => p.text)).toEqual(['"id"', String.raw`"\u0069d"`, '"status"']);
+    expect(repeatedKeysWarning([])).toBeNull();
+  });
+
+  it('names three repeated keys, counts the rest, and cuts a long key', () => {
+    const key = (name: string) => ({ spellings: [`"${name}"`], times: 2 });
+    const w = repeatedKeysWarning([key('a'), key('b'), key('c'), key('d'), key('x'.repeat(100))])!;
+    expect(w.title).toBe('Contains 5 repeated keys');
+    expect(words(w.body)).toContain('"c" appears 2 times in one object; 2 more keys are repeated too. The service');
+    const long = repeatedKeysWarning([key('x'.repeat(100))])!;
+    expect(long.body[0]).toEqual({ text: `"${'x'.repeat(47)}…`, mono: true });
+    // One key written in five ways: three spellings are shown, the rest counted.
+    const spelled = repeatedKeysWarning([{ spellings: ['"a1"', '"a2"', '"a3"', '"a4"', '"a5"'], times: 5 }])!;
+    expect(words(spelled.body)).toContain('"a1", "a2", "a3" and 2 more spellings are the same key in one object.');
+    expect(spelled.body.filter((p) => p.mono)).toHaveLength(3);
+    expect(words(repeatedKeysWarning([key('a'), key('b'), key('c'), key('d')])!.body)).toContain('; 1 more key is repeated too.');
+  });
+
+  describe('the texts shown with the action', () => {
+    // A SQL template runs fixed SQL: the agent's values are only in the Parameters field, which the server segmented.
+    const detail = {
+      target: 'dev-db',
+      targetSegments: null,
+      fields: [
+        { label: 'Template', text: 'cancel_orders · version 3', labelSegments: null, segments: null },
+        {
+          label: 'Parameters',
+          text: ":status = 'аctive' (text)",
+          labelSegments: null,
+          segments: [{ t: 'text', v: ":status = '" }, { t: 'confusable', v: 'а' }, { t: 'text', v: "ctive' (text)" }] as ActionSegment[],
+        },
+      ],
+      impact: [{ label: 'Target table', text: 'orders', labelSegments: null, segments: null }],
+      warnings: ['Runs on dev-db', 'Check the status'],
+      warningSegments: [null, [{ t: 'text', v: 'Check the ' }, { t: 'invisible', v: '‹U+202E›' }, { t: 'text', v: 'status' }] as ActionSegment[]],
+      agentNote: 'Cancels the order',
+      agentNoteSegments: null,
+    };
+
+    it('warns about what the server marked there and says where it is', () => {
+      const w = detailsWarning(detail)!;
+      expect(w.title).toBe('The details contain 1 hidden character and 1 look-alike letter');
+      expect(words(w.body)).toBe(
+        '‹U+202E› right-to-left override changes how the text reads; the а in аctive is Cyrillic (U+0430), not a Latin a. Found in Parameters and a warning; all are shown boxed there. Deny unless you expected them.',
+      );
+      expect(detailMarks(detail)).toMatchObject({ places: ['Parameters', 'a warning'], hidden: 1, confusables: 1 });
+    });
+
+    it('names the agent note, and leaves it out where a channel never carries it', () => {
+      const noted = { ...detail, fields: [], warningSegments: [null, null], agentNoteSegments: [{ t: 'text', v: 'Cancels' }, { t: 'invisible', v: '‹U+2066›' }] as ActionSegment[] };
+      expect(detailsWarning(noted)!.title).toBe('The details contain 1 hidden character');
+      expect(words(detailsWarning(noted)!.body)).toContain("Found in the agent's note; it is shown boxed there.");
+      expect(detailMarks(noted, { note: false })).toBeNull();
+    });
+
+    it('stays quiet when the server marked nothing', () => {
+      expect(detailsWarning({ ...detail, fields: [detail.fields[0]], warningSegments: [null, null] })).toBeNull();
+      expect(detailsWarning({ target: 'dev-db', fields: [], impact: [], warnings: [], agentNote: null })).toBeNull();
+    });
+
+    it('draws a marked text from its segments and an unmarked one as it is', () => {
+      const parts = markedParts(detail.fields[1].text, detail.fields[1].segments, false);
+      expect(parts.map((p) => p.text).join('')).toBe(":status = 'аctive' (text)");
+      expect(parts.find((p) => p.cls)).toEqual({ text: 'а', code: false, cls: 'gw-tok-confusable', title: 'U+0430 Cyrillic small letter a' });
+      expect(markedParts('orders', null, true)).toEqual([{ text: 'orders', code: true, cls: null, title: null }]);
+      expect(markedParts('Check the status', null, false)).toEqual([{ text: 'Check the status', code: false, cls: null, title: null }]);
+      expect(visibleText('db‮', [{ t: 'text', v: 'db' }, { t: 'invisible', v: '‹U+202E›' }])).toBe('db‹U+202E›');
+      expect(visibleText('dev-db', null)).toBe('dev-db');
+    });
   });
 
   it('writes the history of a decided request', () => {

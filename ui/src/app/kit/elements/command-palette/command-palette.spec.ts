@@ -88,6 +88,65 @@ describe('command palette copy', () => {
   });
 });
 
+describe('command palette: Tasks', () => {
+  const result: SearchResult = {
+    goTo: [
+      { id: 'tasks', label: 'Tasks', route: '/tasks' },
+      { id: 'agents', label: 'Agents', route: '/agents' },
+      { id: 'trackers', label: 'Ticket systems', route: '/tasks/trackers' },
+    ],
+    // The core lists New ticket last; the kit puts it right after Add connection.
+    actions: [
+      { id: 'add-connection', label: 'Add connection', route: '/connections/new' },
+      { id: 'test-all', label: 'Test all connections', route: '/connections#test-all' },
+      { id: 'new-issue', label: 'New ticket', route: '/tasks?dialog=new-issue' },
+    ],
+    connections: [],
+    endpoints: [],
+  };
+
+  it('names Tasks, then AI agents and Ticket systems under Tasks, and puts New ticket after Add connection', () => {
+    const options = paletteOptions(result, { pending: 0, address: '127.0.0.1:7465' }).filter(
+      (o) => o.id !== 'theme',
+    );
+    expect(options.map((o) => [o.id, o.label, o.icon, o.hint])).toEqual([
+      ['tasks', 'Tasks', 'list-todo', null],
+      ['agents', 'AI agents', 'bot', 'Tasks'],
+      ['trackers', 'Ticket systems', 'plug-zap', 'Tasks'],
+      ['add-connection', 'Add connection', 'plus', 'Database, SSH, logs, cluster'],
+      ['new-issue', 'New ticket', 'file-plus-2', "From a user's report"],
+      ['test-all', 'Test all connections', 'activity', 'Check every connection'],
+    ]);
+    expect(options.filter((o) => matches(o, 'jira')).map((o) => o.id)).toEqual([
+      'tasks',
+      'trackers',
+      'new-issue',
+    ]);
+    expect(options.filter((o) => matches(o, 'copilot')).map((o) => o.id)).toEqual(['agents']);
+  });
+
+  it('links New ticket to Tasks with its dialog open, and keeps fragments of other rows', async () => {
+    @Component({
+      imports: [GwCommandPalette],
+      template: `<gw-command-palette [result]="result" />`,
+    })
+    class DevelopmentHost {
+      readonly result = result;
+    }
+    const fixture = TestBed.createComponent(DevelopmentHost);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelector('#cmdk-o-new-issue')!.getAttribute('href')).toBe(
+      '/tasks?dialog=new-issue',
+    );
+    expect(el.querySelector('#cmdk-o-test-all')!.getAttribute('href')).toBe(
+      '/connections#test-all',
+    );
+    expect(el.querySelector('#cmdk-o-trackers')!.getAttribute('href')).toBe('/tasks/trackers');
+  });
+});
+
 describe('command palette words', () => {
   it('names pages and actions in the kit’s words, whatever the core’s search calls them', () => {
     const options = paletteOptions(
@@ -104,7 +163,8 @@ describe('command palette words', () => {
     );
     const byId = Object.fromEntries(options.map((o) => [o.id, o]));
     expect(byId['clients'].label).toBe('AI apps');
-    expect(byId['clients'].hint).toBe('Access');
+    // A section of the sidebar has no hint; its own pages name it (Endpoints, Policies and Playground: AI apps).
+    expect(byId['clients'].hint).toBeNull();
     expect(byId['connect-client'].label).toBe('Connect your AI app');
     // The old word still finds the page and the action (kit data-keywords "clients mcp …").
     expect(options.filter((o) => matches(o, 'client')).map((o) => o.id)).toEqual(['clients', 'connect-client']);

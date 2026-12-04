@@ -1,7 +1,7 @@
 # GateRook UI
 
-The renderer of the desktop app: Angular 22 (standalone, signals, zoneless), styled only by the design kit in
-`../design` (`@use "@gaterook/design-kit/scss"`). See [the UI architecture](../docs/ARCHITECTURE.md#8-angular-ui-and-design-kit).
+The renderer of the desktop app uses Angular 22 with standalone components, signals, and zoneless change detection.
+Compiled interface styles and runtime assets are versioned in `../assets/`. See [the UI architecture](../docs/ARCHITECTURE.md#8-angular-ui).
 
 ## Prerequisites
 
@@ -10,12 +10,12 @@ The renderer of the desktop app: Angular 22 (standalone, signals, zoneless), sty
 - `npm ci` at the repository root (`ui` is a workspace).
 
 Every `npm run … -w ui` command below is run from the repository root; `start`, `build` and `test` first copy the
-kit's fonts, `theme-boot.js` and logo into `public/assets` (`scripts/sync-kit-assets.mjs`).
+bundled fonts, `theme-boot.js` and logo into `public/assets` (`scripts/sync-ui-assets.mjs`).
 
 ## Develop against the demo world
 
 ```bash
-npm run dev -w ui                    # or: npm run dev -w ui -- --port 4311 [--core-port N] [--keep] [--no-demo]
+npm run dev -w ui                    # or: npm run dev -w ui -- --port 4311 [--core-port N] [--keep] [--no-demo] [--no-plugins] [--home <folder>] [--core-flag <JVM flag>]...
 ```
 
 One command (`scripts/dev.mjs`):
@@ -23,10 +23,30 @@ One command (`scripts/dev.mjs`):
 1. builds `app/target/app.jar` once if it is missing (`mvn -pl app -am -DskipTests package`, under the shared
    heavy-build lock);
 2. starts the core on the JVM in dev mode (`-Dgateway.dev=true`, a fresh `GW_DEV_INTERNAL_SECRET`) with `GW_DEMO=1`
-   on an empty home in `ui/target/dev-home`: the demo world of BLUEPRINT §9 (`--keep` reuses the last home,
+   on an empty home in `ui/target/dev-home`: the shared demo world (`--keep` reuses the last home,
    `--no-demo` starts empty and discovers sample AI apps in `demo-user-home` inside that development home,
-   so connecting them does not change your real AI app configurations);
-3. waits for the core's ready line and starts `ng serve` with `proxy.conf.mjs`, which signs every `/api` request
+   so connecting them does not change your real AI app configurations). `--home <folder>` puts the home in
+   another folder: the loop clears it at the start only when an earlier run made it (it holds
+   `.gaterook-dev-home`) or it is empty, and refuses any other folder without touching it, so a real GateRook
+   home named by mistake is never deleted; `--keep` uses a folder as it is;
+3. serves this checkout's plugins as a signed catalog on `127.0.0.1` (`scripts/dev-catalog.mjs`): the JARs that
+   `catalog/index.json` names and `plugin-host.jar` are built when missing or older than their sources, the index is
+   signed with a key made for this run and served over HTTPS with a certificate made for this run, and the core gets
+   the plugin host, the catalog's address and key, and that certificate as its test CA (`gateway.test.catalog.ca`).
+   Add connection and Connectors › Catalog then offer and install the plugins as a release does. The connector
+   modules whose source lives in the [modules repository](https://github.com/gaterook/gaterook-plugins) (ClickHouse,
+   DuckDB, H2, Microsoft Access) are served the same way, as a signed list of connector modules on a port of its own,
+   made of the packages built in a checkout of that repository: the folder `GATEROOK_MODULES_REPO` names, or
+   `gaterook-plugins` beside this checkout. The development core doesn't compile them in and installs one when it is
+   chosen in Add connection, as a release does from GateRook's list. A module that isn't built there is left out.
+   Without a built package there, no local list is served and the core reads the list GateRook publishes, as every
+   build does, and downloads from it. `--no-plugins` starts without a catalog, a list of modules or a plugin host:
+   the core is told to read no list (`-Dgateway.lists=none`), since it couldn't run a module. `--core-flag` passes one
+   more flag to the core's JVM. To see [connector modules](../docs/connector-delivery.md#connector-modules) arrive as
+   in a release whatever is built beside this checkout, build `app.jar` without `-Pall-bundled` and start with
+   `--no-plugins --core-flag -Dgateway.lists=official --core-flag -Dgateway.pluginHostJar=<path to plugin-host.jar>`:
+   the core reads GateRook's published list of modules and downloads from it;
+4. waits for the core's ready line and starts `ng serve` with `proxy.conf.mjs`, which signs every `/api` request
    (`X-Gateway-Auth`, HMAC of `METHOD|target|ts|nonce`) and strips `Origin`, `Referer`, `Cookie` and `Sec-Fetch-*`,
    as Electron's main process does. `/internal` is not proxied.
 
@@ -37,26 +57,14 @@ loop for a fresh one.
 
 ## Element gallery (dev only)
 
-`http://127.0.0.1:<port>/dev/elements` lists the kit's 17 elements; `/dev/elements/<name>` renders one frameless,
-like `design/elements/<name>.html`. Elements of merged areas read the dev core (approvals, tokens, tools, risk,
+`http://127.0.0.1:<port>/dev/elements` lists 17 reusable elements; `/dev/elements/<name>` renders one without the application shell. Elements of merged areas read the dev core (approvals, tokens, tools, risk,
 overview, activity, connector types, search); states not represented by the current demo world use fixtures from `src/app/dev/`, moved to the core's clock. Production builds replace
 `dev-routes.ts` with `dev-routes.prod.ts`: no gallery or fixture ships.
-
-## Compare with the kit
-
-```bash
-npm run compare -w ui -- --app http://127.0.0.1:4311 [--only overview,token-issue] [--themes light,dark,hc]
-```
-
-Screenshots of each kit page or element and the matching app route at 1440×900, side by side, in
-`ui/target/compare/` (git-ignored) with an `index.html` ranked by the share of differing pixels — a triage aid,
-not a threshold: data and dates differ by design. Chromium comes from `$PLAYWRIGHT_BROWSERS_PATH` or
-`/opt/pw-browsers`; the script never downloads one.
 
 ## Test and build
 
 ```bash
-npm test -w ui                       # Vitest + jsdom: kit.js parity, elements, schema form, code, API, SSE, shell
+npm test -w ui                       # Vitest + jsdom: interactions, elements, schema form, code, API, SSE, shell
 npm run build -w ui                  # production build into ui/dist (CSP-friendly: no inline styles or innerHTML)
 node ui/scripts/schema-goldens.mjs --fetch   # refresh the connector form goldens from a running dev loop
 ```

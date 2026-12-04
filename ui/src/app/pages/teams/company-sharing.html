@@ -1,0 +1,46 @@
+<section class="gw-section" aria-label="Shared endpoints">
+  <div class="gw-tabs">
+    <div class="gw-tabs__list" role="tablist" aria-label="Sharing direction" gwTabs (selectedChange)="switchTab($event)">
+      @for (tab of tabs(); track tab.id) {
+        <button class="gw-tabs__tab" type="button" role="tab" [id]="'sharing-tab-' + tab.id"
+          [attr.aria-selected]="tab.id === activeTab().id" [tabIndex]="tab.id === activeTab().id ? 0 : -1"
+          [attr.aria-controls]="'sharing-panel-' + tab.id">
+          <svg [lucideIcon]="tab.icon" class="gw-icon gw-icon--sm"></svg>{{ tab.label }}
+          <span class="gw-tabs__count">{{ tab.choices.length }}</span>
+        </button>
+      }
+    </div>
+    @for (tab of tabs(); track tab.id) {
+      <div class="gw-tabs__panel" role="tabpanel" [id]="'sharing-panel-' + tab.id"
+        [attr.aria-labelledby]="'sharing-tab-' + tab.id" [hidden]="tab.id !== activeTab().id">
+        @if (tab.choices.length) {
+          <div class="gw-grid gw-grid--2" role="radiogroup" [attr.aria-label]="tab.label">
+            @for (endpoint of tab.choices; track endpoint.id) {
+              <label class="gw-choice-card">
+                <input type="radio" class="gw-choice-card__input" [name]="'sharing-choice-' + tab.id" [value]="endpoint.id"
+                  [checked]="current()?.id === endpoint.id" (change)="choose(tab.id, endpoint.id)">
+                <span class="gw-choice-card__icon"><svg [lucideIcon]="tab.id === 'incoming' ? 'arrow-down-left' : endpoint.env === 'prod' ? 'scroll-text' : 'database'" class="gw-icon"></svg></span>
+                <span class="gw-choice-card__title">{{ endpoint.title }}</span>
+                <span class="gw-choice-card__description">{{ endpoint.description }}@if (endpoint.state === 'paused') { · Paused}@if (endpoint.state === 'revoked') { · Revoked}@if (endpoint.state === 'expired') { · Expired}</span>
+              </label>
+            }
+          </div>
+        } @else if (!directoryPending()) {
+          <div class="gw-card gw-empty">
+            <span class="gw-empty__icon gw-icon-tile--brand"><svg lucideIcon="waypoints" class="gw-icon"></svg></span>
+            <h2 class="gw-empty__title">{{ tab.id === 'incoming' ? 'Nothing shared with you yet' : 'No shared endpoints yet' }}</h2>
+            <p class="gw-empty__text">{{ tab.id === 'incoming' ? 'Endpoints you receive from company members will appear here.' : 'Share a local endpoint with your company, a team or individual people.' }}</p>
+          </div>
+        }
+      </div>
+    }
+  </div>
+</section>
+@if (current(); as endpoint) {
+  <gw-company-share-map [company]="company()" [hosted]="endpoint.hosted" [sources]="endpoint.sources"
+    [received]="endpoint.received" [directory]="endpoint.directory" [localName]="localName()" [invitations]="currentInvitations()" [proxies]="proxies()" [policy]="policy()" [canAssignHost]="canAssignHost()">
+    <a class="gw-btn gw-btn--sm" [routerLink]="['/companies', company().id, 'shares', endpoint.id]">
+      <svg lucideIcon="sliders-horizontal" class="gw-icon gw-icon--sm"></svg>{{ accessLabel() }}
+    </a>
+  </gw-company-share-map>
+}

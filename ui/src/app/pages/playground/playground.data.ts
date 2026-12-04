@@ -42,6 +42,10 @@ export interface PendingApproval {
   readonly tool: string;
   readonly connection: string | null;
   readonly env: Env | null;
+  /** The endpoint the call was made on, its URL and the revision it was sent in: its outcome is asked for there. */
+  readonly endpoint: string;
+  readonly url: string | null;
+  readonly era: Era;
 }
 
 /** Calls of the page come back as `audit.call` too; one history reload this long after the last of a burst. */
@@ -167,6 +171,10 @@ export class PlaygroundData {
       this.historySignal.set(null);
       this.historyErrorSignal.set(null);
       this.commentSignal.set(null);
+      // The last run and its approval request were the other endpoint's: neither is shown, or followed, on this one.
+      this.lastRunSignal.set(null);
+      this.pendingSignal.set(null);
+      this.requestSentSignal.set(null);
     }
     this.toolsErrorSignal.set(null);
     await Promise.all([this.loadTools(slug), this.reloadHistory(), this.loadCommentRule()]);
@@ -253,22 +261,25 @@ export class PlaygroundData {
     this.runningSignal.set({ tool: request.tool, connection: request.connection });
     this.requestSentSignal.set(null);
     try {
+      const url = this.summary()?.url ?? null;
       const call = await this.api.call({ endpoint: slug, tool: request.tool, arguments: request.arguments, era });
       const run: PlaygroundRun = {
         call,
         endpoint: slug,
-        url: this.summary()?.url ?? null,
+        url,
         tool: request.tool,
         connection: request.connection,
         env: request.env,
         era,
         at: new Date(this.time.now()).toISOString(),
       };
+      // Another endpoint opened while the call ran: its answer is that endpoint's past, not this one's last run.
+      if (this.slugSignal() !== slug) return { ok: true, run };
       this.remember(run);
       const approval = call.approval;
       this.pendingSignal.set(
         approval && (approval.status === 'pending' || approval.status === 'running')
-          ? { handle: approval.handle, tool: request.tool, connection: request.connection, env: request.env }
+          ? { handle: approval.handle, tool: request.tool, connection: request.connection, env: request.env, endpoint: slug, url, era }
           : null,
       );
       return { ok: true, run };
@@ -282,17 +293,19 @@ export class PlaygroundData {
 
   /**
    * A person decided the request of this page's run: `approval_status` brings the outcome as the agent would get it
-   * (the result of the approved call, or "Rejected by you…"), and that answer is the last run now.
+   * (the result of the approved call, or "Rejected by you…"), and that answer is the last run now. It is asked on the
+   * endpoint the call was made on, in its revision, and shown only while that endpoint is still the open one.
    */
   private async follow(handle: string): Promise<void> {
     const pending = this.pendingSignal();
-    const slug = this.slugSignal();
-    if (!pending || pending.handle !== handle || !slug) return;
+    if (!pending || pending.handle !== handle) return;
     this.pendingSignal.set(null);
-    const era = this.era();
+    const { endpoint, url, era } = pending;
     try {
-      const call = await this.api.call({ endpoint: slug, tool: 'approval_status', arguments: { handle }, era });
-      this.remember({ call, endpoint: slug, url: this.summary()?.url ?? null, tool: 'approval_status', connection: null, env: pending.env, era, at: new Date(this.time.now()).toISOString() });
+      const call = await this.api.call({ endpoint, tool: 'approval_status', arguments: { handle }, era });
+      if (this.slugSignal() === endpoint) {
+        this.remember({ call, endpoint, url, tool: 'approval_status', connection: null, env: pending.env, era, at: new Date(this.time.now()).toISOString() });
+      }
     } catch {
       // The decision stays visible in Approvals and Activity; the last run keeps the pending answer.
     }

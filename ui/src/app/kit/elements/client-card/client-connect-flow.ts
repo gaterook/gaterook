@@ -16,6 +16,7 @@ import {
   authNote,
   browserInstallUrl,
   cursorInstallLink,
+  vsCodeInstallLink,
   changeSummary,
   choiceMeta,
   defaultTokenName,
@@ -68,7 +69,7 @@ export class GwClientConnectFlow {
   /** The diff wraps long lines (the dialog); inline it scrolls. */
   readonly wrap = input(false, { transform: booleanAttribute });
   /**
-   * The flow open inline in a detected client's card on the Clients screen (pages/clients.html, Cursor): it says
+   * The flow open inline in a detected client's card on the Clients screen (clients screen, Cursor): it says
    * what to do first, the endpoint's warnings sit under its select, each sign-in choice says where it works, the
    * token step ends with where the token goes and a way to revoke it, sign-in through the browser offers the
    * "Add to Cursor" link, and a refused change is the page's "Connect failed" alert (what failed, Open config,
@@ -78,7 +79,7 @@ export class GwClientConnectFlow {
   /** Open config in the page's failure alert needs the desktop app. */
   readonly canOpenConfig = input(true, { transform: booleanAttribute });
   /**
-   * The setup review (pages/clients.html `?state=setup`) names the one endpoint above the flow ("What Claude Desktop
+   * The setup review names the one endpoint above the flow ("What Claude Desktop
    * can use"): with a single endpoint there is no select.
    */
   readonly single = input(false, { transform: booleanAttribute });
@@ -121,7 +122,7 @@ export class GwClientConnectFlow {
     const shown = (m: ClientMethod) => m.id !== 'config-bridge' || card.client === 'claude-desktop' || offered.length === 1;
     const choices = offered.filter(shown).map((m) => ({ method: m, refused: false, ...methodChoice(card, m) }));
     if (!this.page()) return choices;
-    // The page keeps the choices a prod endpoint refuses in place, unavailable with the reason (DESIGN.md §8): the
+    // The page keeps the choices a prod endpoint refuses in place, unavailable with the reason: the
     // layout stays, and the person sees why a token in the file isn't offered here (ARCHITECTURE.md §8.6.2).
     const all = card.methods.filter((m) => refused.includes(m) || choices.some((c) => c.method === m));
     return all.map((m) => choices.find((c) => c.method === m) ?? { method: m, refused: true, ...methodChoice(card, m) });
@@ -137,7 +138,7 @@ export class GwClientConnectFlow {
   protected readonly tokenValid = computed(() => TOKEN_NAME.test(this.tokenName()) && this.tokenName().length <= 40);
   protected readonly expiry = computed(() => expiresOn(this.time.minute(), this.ttlDays()));
   protected readonly configName = computed(() => fileName(this.card().configDisplay));
-  readonly browserOnly = computed(() => this.card().client === 'cursor' && this.method() === 'oauth');
+  readonly browserOnly = computed(() => ['cursor', 'vscode'].includes(this.card().client) && this.method() === 'oauth');
 
   protected readonly files = computed(() =>
     (this.preview()?.files ?? []).map((f) => ({
@@ -169,7 +170,7 @@ export class GwClientConnectFlow {
   protected readonly intro = computed(() => {
     const name = this.card().name;
     if (!this.card().methods.length) return 'Automatic setup is unavailable for this app. Review the warning below.';
-    if (this.browserOnly()) return 'Choose an endpoint, then open Cursor in your browser to add it and sign in.';
+    if (this.browserOnly()) return `Choose an endpoint, then open ${name}'s installation dialog to add it and sign in.`;
     if (!this.showSelect()) {
       // The setup review (kit): the endpoint is named above, so the line says what Connect does.
       if (this.choices().length > 1) return `Found on this computer. Choose how ${name} signs in and check the change. Nothing is written until you click Connect ${name}.`;
@@ -204,7 +205,7 @@ export class GwClientConnectFlow {
   /** "Add to Cursor" carries only the endpoint URL; offered with sign-in through the browser. */
   protected readonly deeplink = computed(() => {
     const endpoint = this.selected();
-    if (this.browserOnly() && endpoint) return cursorInstallLink(endpoint);
+    if (this.browserOnly() && endpoint) return this.card().client === 'vscode' ? vsCodeInstallLink(endpoint) : cursorInstallLink(endpoint);
     return this.method() === 'oauth' ? (this.current()?.link ?? null) : null;
   });
   protected readonly browserLink = computed(() => browserInstallUrl(this.deeplink()));

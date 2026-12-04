@@ -15,32 +15,42 @@ import {
   untracked,
   viewChild,
 } from '@angular/core';
-import { FormField, form, readonly, required, validate } from '@angular/forms/signals';
+import { FormField, form, required, validate } from '@angular/forms/signals';
 import { RouterLink } from '@angular/router';
 import { ConnectionFormSpec, EnvChange } from '../../../core/api/connector-types.api';
-import { SecretInputs, StoredSecret, TestOutcome } from '../../../core/api/connections.api';
+import { SecretInputs, StoredSecret, SuggestScope, Suggested, SuggestedField, TestOutcome } from '../../../core/api/connections.api';
 import { Env, JsonObject, JsonValue } from '../../../core/api/types';
-import { SchemaNode, getAt, rootSection } from '../../../schema-form/compile';
+import { SchemaNode, getAt, isAdvanced, layoutRows, rootSection } from '../../../schema-form/compile';
 import { GwSchemaSection } from '../../../schema-form/section';
-import { ConfirmChange, REFERENCE_SOURCES, SchemaForm, SecretAction, createSchemaForm, storedReference } from '../../../schema-form/schema-form';
+import { ConfirmChange, SchemaForm, SecretAction, StoreOption, createSchemaForm, kindTitle, storedReference } from '../../../schema-form/schema-form';
 import { GwDialog, GwDialogClose } from '../../dialog';
-import { GwToggle } from '../../disclosure';
-import { secretSourceId, sourceCopy } from '../../../schema-form/secret-sources';
+import { referenceKind, secretSourceId, sourceCopy } from '../../../schema-form/secret-sources';
 import { GwIcon } from '../../icons';
 import { literalParts } from '../shared/literals';
-import { GwConnectionTest, TestState, TestTarget, usesGoogleAdc } from './connection-test';
+import { GwConnectionTest, TestState, TestTarget, testConfirmTitle, testFacts, usesGoogleAdc } from './connection-test';
 import { fileSelection, withoutFileFields } from './file-selection';
 import { FileBrowseRequest, FileBrowseTrust, GwRemoteFiles } from './remote-files';
 import { DatabaseName, databaseConfig, databaseNames, databaseSelection, initialDatabases, removeConfigPath, withoutDatabaseFields } from './database-selection';
+import { ProposedName, proposeName } from './proposed-name';
 import { GwCloudProjects, ProjectDiscoveryRequest } from './cloud-projects';
 import { mongodbFormConfig } from './mongodb-configuration';
 
 /** What Save (and Test) hand to the page: the request members of `POST /api/connections` / `/test`. */
+/** How a menu names one of several stores of a kind: "Vault · vault-stage". */
+const SHORT_TITLES: Readonly<Record<string, string>> = { vault: 'Vault', 'gcp-sm': 'GCP', 'aws-sm': 'AWS', 'azure-kv': 'Azure' };
+
 export interface ConnectionFormValue {
   readonly name: string;
   readonly env: Env;
   readonly config: JsonObject;
   readonly secrets: SecretInputs;
+}
+
+/** A reference discovered during setup that has not yet been saved as a credential. */
+export interface InitialCredentialReference {
+  readonly field: string;
+  readonly ref: string;
+  readonly store?: string;
 }
 
 export interface DatabaseDiscoveryRequest {
@@ -49,14 +59,44 @@ export interface DatabaseDiscoveryRequest {
   readonly value: ConnectionFormValue;
 }
 
+/**
+ * Loading databases stopped for the person's trust (the host key of an SSH tunnel's server): the page confirms it
+ * for the draft, applies the trusted settings and asks the form to load again ({@link GwConnectionForm#reloadDatabases}).
+ */
+export interface DatabaseDiscoveryTrust {
+  /** The discovery's in-memory fingerprint: never logged or rendered. */
+  readonly key: string;
+  readonly confirmationId: string;
+}
+
 interface DatabaseDiscovery {
   readonly key: string;
-  readonly state: 'loading' | 'ready' | 'error';
+  /** Started by the form itself once it could sign in: a failure is a quiet hint, not an alert. */
+  readonly auto?: boolean;
+  readonly state: 'loading' | 'ready' | 'error' | 'confirmation';
   readonly names: readonly DatabaseName[];
   readonly complete: boolean;
   readonly message: string | null;
   readonly hints: readonly string[];
+  /** What it stopped for, with its confirmation: only in state `confirmation`. */
+  readonly outcome?: TestOutcome | null;
 }
+
+/** The page fetches suggestions for the form (`POST /api/connections/suggest`) and hands them back by `key`. */
+export interface SuggestionRequest {
+  /** In-memory fingerprint only; includes credentials and must never be logged or rendered. */
+  readonly key: string;
+  readonly scope: SuggestScope;
+  readonly value: ConnectionFormValue;
+}
+
+/** How long the helpers wait after the last keystroke: local lookups read files, service lookups sign in. */
+const LOCAL_DELAY_MS = 350;
+const SERVICE_DELAY_MS = 900;
+/** A proposed Name waits for typing to pause, so it doesn't change with every letter of a host. */
+const NAME_DELAY_MS = 600;
+/** Databases and projects load by themselves after a longer pause: a half-typed password would only fail. */
+const DISCOVERY_DELAY_MS = 1500;
 
 /** The parts of the form a view shows (the kit's partial views show one section each). */
 export type ConnectionFormPart = 'connection' | 'credentials' | 'safety' | 'advanced' | 'test' | 'actions';
@@ -97,12 +137,28 @@ export function signInTarget(type: string): string {
     case 'mysql':
     case 'oracle':
     case 'sqlserver':
+    case 'sqlite':
+    case 'snowflake':
     case 'sql':
     case 'mongodb':
     case 'redis':
     case 'opensearch':
     case 'elasticsearch':
+    case 'influxdb':
+    case 'trino':
+    case 'neo4j':
+    case 'cassandra':
+    case 'pinecone':
+    case 'qdrant':
+    case 'milvus':
+    case 'weaviate':
+    case 'chroma':
       return 'the database';
+    case 'algolia':
+    case 'meilisearch':
+    case 'typesense':
+    case 'azure-ai-search':
+      return 'the search engine';
     case 'ssh':
     case 'ssh-logs':
       return 'the server';
@@ -111,13 +167,32 @@ export function signInTarget(type: string): string {
     case 'logs':
     case 'gcp-logging':
     case 'cloudwatch':
+    case 'azure-monitor':
     case 'loki':
       return 'the log store';
     case 'http':
       return 'the API';
     case 'gcp':
     case 'aws':
+    case 'azure':
+    case 'cloudflare':
+    case 'dynamodb':
+    case 'bigquery':
+    case 'spanner':
+    case 'firestore':
+    case 'firebase-rtdb':
+    case 'redshift':
+    case 'athena':
+    case 'cosmosdb':
       return 'the cloud account';
+    case 'prometheus':
+      return 'the metrics server';
+    case 'alertmanager':
+      return 'the Alertmanager';
+    case 'databricks':
+      return 'the workspace';
+    case 's3':
+      return 'the storage service';
     default:
       return 'the service';
   }
@@ -148,7 +223,7 @@ function formatValue(v: JsonValue, unit: string | null): string {
 let nextId = 0;
 
 /**
- * `<form gwConnectionForm [spec]="…">` (design/elements/connection-form.html): the Configure step of Add connection
+ * `<form gwConnectionForm [spec]="…">`: the Configure step of Add connection
  * and the edit view of a connection. The connector's JSON Schema (from `GET /api/connector-types/{type}/form`)
  * becomes the sections (§8.3 renderer); the gateway adds the connection's Name to the first one, the secret source
  * to the credentials, Environment and safety (prod shows its stricter defaults from `envDefaults`, read from the prod
@@ -158,7 +233,7 @@ let nextId = 0;
  */
 @Component({
   selector: 'form[gwConnectionForm]',
-  imports: [NgTemplateOutlet, GwIcon, RouterLink, FormField, GwSchemaSection, GwConnectionTest, GwDialog, GwDialogClose, GwToggle, GwRemoteFiles, GwCloudProjects],
+  imports: [NgTemplateOutlet, GwIcon, RouterLink, FormField, GwSchemaSection, GwConnectionTest, GwDialog, GwDialogClose, GwRemoteFiles, GwCloudProjects],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     class: 'gw-form gw-connection-form',
@@ -177,9 +252,13 @@ export class GwConnectionForm {
   readonly name = input('');
   readonly env = input<Env | null>(null);
   readonly config = input<JsonObject | null>(null);
+  /** Reviewed repository imports can preserve an unchanged, explicit database allowlist without a network call. */
+  readonly allowKnownDatabaseSelection = input(false, { transform: booleanAttribute });
   /** The connection's metadata the core found (kubeconfig contexts for `x-options-from`); null until it has any. */
   readonly metadata = input<JsonObject | null>(null);
   readonly stored = input<readonly StoredSecret[]>([]);
+  /** Unresolved setup references open as editable drafts, never as stored credentials. */
+  readonly initialReferences = input<readonly InitialCredentialReference[]>([]);
   /** Stored secrets (field pointers) that open in the editing state, as after Replace. */
   readonly replacing = input<readonly string[]>([]);
   /** Collapsed sections (pointers, `/advanced`) that open expanded. */
@@ -211,6 +290,8 @@ export class GwConnectionForm {
   readonly policyDefaults = input<readonly ProdDefault[] | null>(null);
   /** The core's word on the Name (409: the name is taken), shown under it until the name changes. */
   readonly nameProblem = input<{ readonly name: string; readonly message: string } | null>(null);
+  /** Names other connections have: a proposed Name (create, with helpers) never takes one of them. */
+  readonly takenNames = input<readonly string[]>([]);
   /**
    * The Name hint as Add connection words it ("Agents call tools with it and Activity filters by connection:dev-db";
    * the element's demo says "Agents and Activity see it as …"), and the Name shown read-only in the edit view.
@@ -234,6 +315,15 @@ export class GwConnectionForm {
   readonly fileSelection = computed(() => fileSelection(this.spec().schema));
   readonly files = viewChild(GwRemoteFiles);
   readonly discoverDatabases = output<DatabaseDiscoveryRequest>();
+  /** The person trusts what loading databases stopped for; the page applies it and calls {@link reloadDatabases}. */
+  readonly trustDatabases = output<DatabaseDiscoveryTrust>();
+  /**
+   * The setup helpers ask the page for suggestions: `local` while the person types, `service` once the form holds what
+   * it needs to sign in. The page answers with {@link completeSuggestions}. Off unless `helpers` is set.
+   */
+  readonly suggest = output<SuggestionRequest>();
+  /** Whether the form asks for suggestions (the Add connection and edit pages do; static demos don't). */
+  readonly helpers = input(false, { transform: booleanAttribute });
   readonly discoverProjects = output<ProjectDiscoveryRequest>();
   readonly projects = viewChild(GwCloudProjects);
   protected readonly projectTitle = computed(() => {
@@ -259,9 +349,12 @@ export class GwConnectionForm {
     const idPrefix = this.idPrefix();
     const replacing = this.replacing();
     const expanded = this.expandedSections();
+    const references = this.initialReferences();
+    const saved = this.mode() !== 'create';
     return untracked(() => {
       const state = createSchemaForm(spec.schema, {
         idPrefix,
+        saved,
         current: mongodbFormConfig(spec.type, current, this.common().env),
         stored,
         replacing,
@@ -273,10 +366,22 @@ export class GwConnectionForm {
         stricterBadges: false,
         injector: this.injector,
       });
+      state.stores.set(this.storeOptions());
+      this.restoreReferences(state, references);
       this.databaseBaselines.set(state, this.databaseFingerprint(state));
       return state;
     });
   });
+
+  private restoreReferences(state: SchemaForm, references: readonly InitialCredentialReference[]): void {
+    for (const reference of references) {
+      const node = state.compiled.all.find(field => field.pointer === reference.field);
+      if (!node || !state.referable(node) || state.stored.has(node.pointer) || state.fieldText(node).trim()
+        || !referenceKind(reference.ref)) continue;
+      state.setFieldText(node, reference.ref);
+      if (reference.store) state.fieldStores.update(stores => ({ ...stores, [node.pointer]: reference.store! }));
+    }
+  }
 
   /** Name and environment: the gateway's own fields, not the connector's (a Signal Forms form of their own). */
   protected readonly common = linkedSignal(() => ({ name: this.name(), env: (this.env() ?? this.spec().env ?? 'dev') as string }));
@@ -285,8 +390,6 @@ export class GwConnectionForm {
     this.common,
     (p) => {
       required(p.name, { message: 'Name the connection, for example dev-db.' });
-      // A connection keeps its name: agents, policies and the audit refer to it.
-      readonly(p.name, () => this.mode() === 'edit');
       validate(p.name, ({ value }) =>
         value() && !SLUG.test(value())
           ? { kind: 'slug', message: `${value()} is not a slug. Use lowercase letters, digits and dashes, for example ${slugify(value())}.` }
@@ -299,8 +402,6 @@ export class GwConnectionForm {
   protected readonly envCards = computed(() =>
     this.beginner() ? ENV_CARDS.map((c) => (c.env === 'dev' ? { ...c, description: BEGINNER_DEV } : c)) : ENV_CARDS,
   );
-  /** First run: the secret sources wait behind "Use a secret manager instead" until opened. */
-  protected readonly sourcesOpen = signal(false);
   /** "password", "private key": the connector's first secret, as the beginner's lines name it. */
   protected readonly secretWord = computed(() => (this.spec().secretFields[0]?.title ?? 'secret').toLowerCase());
   /** First run: the Connection section in a beginner's words (where the core connects from). */
@@ -316,8 +417,6 @@ export class GwConnectionForm {
   }
 
   protected readonly placeholderName = '<name>';
-  protected readonly sourceCopy = sourceCopy;
-  protected readonly sourceId = secretSourceId;
   protected readonly literalParts = literalParts;
 
   /** Options belong to the exact server, authentication and TLS settings that discovered them. */
@@ -331,7 +430,7 @@ export class GwConnectionForm {
       if (selection.legacyPath) config = removeConfigPath(config, selection.legacyPath);
     }
     // Environment labels do not change the server's database list; changed TLS defaults still change config.
-    return JSON.stringify([this.spec().type, config, state.secretInputs(), state.source(),
+    return JSON.stringify([this.spec().type, config, state.secretInputs(), state.source(), state.fieldStores(),
       this.stored().map((secret) => [secret.field, secret.version, secret.state, secret.source])]);
   }
   protected readonly databaseDiscovery = linkedSignal(() => {
@@ -364,8 +463,8 @@ export class GwConnectionForm {
     if (!selection) return null;
     const selected = this.selectedDatabases();
     const previous = initialDatabases(this.config(), selection);
-    // Existing connections can keep or narrow their saved scope without contacting an offline server.
-    if (this.mode() === 'edit' && this.databaseKey() === this.databaseBaselines.get(this.state())
+    // Existing connections and explicit imported allowlists can keep or narrow scope without a network call.
+    if ((this.mode() === 'edit' || (this.allowKnownDatabaseSelection() && previous.length > 0)) && this.databaseKey() === this.databaseBaselines.get(this.state())
       && (selected.length || !previous.length) && selected.every((name) => previous.includes(name))) return null;
     const discovery = this.databaseDiscovery();
     if (discovery?.state !== 'ready') return 'Load databases with the current connection settings before continuing.';
@@ -392,11 +491,21 @@ export class GwConnectionForm {
     this.discoverDatabases.emit({ key, value: this.value() });
   }
 
-  startDatabaseDiscovery(key: string): boolean {
+  startDatabaseDiscovery(key: string, auto = false): boolean {
     if (key !== this.databaseKey()) return false;
     this.databaseSearch.set('');
-    this.databaseDiscovery.set({ key, state: 'loading', names: [], complete: true, message: null, hints: [] });
+    this.databaseDiscovery.set({ key, auto, state: 'loading', names: [], complete: true, message: null, hints: [] });
     return true;
+  }
+
+  /** The settings the form last loaded databases for by itself: once per settings. */
+  private autoDatabaseKey: string | null = null;
+
+  /** A new connection loads its databases as soon as it can sign in, without the person asking. */
+  private autoLoadDatabases(key: string): void {
+    if (key !== this.databaseKey() || this.databaseDiscovery() || !this.startDatabaseDiscovery(key, true)) return;
+    this.autoDatabaseKey = key;
+    this.discoverDatabases.emit({ key, value: this.value() });
   }
 
   completeDatabaseDiscovery(key: string, outcome: TestOutcome | null, error: string | null = null): boolean {
@@ -404,13 +513,38 @@ export class GwConnectionForm {
     const details = outcome?.details;
     const found = details && typeof details === 'object' && !Array.isArray(details) ? details['databases'] : null;
     const ok = outcome?.ok === true && Array.isArray(found);
+    // A first SSH tunnel host key: the person compares it and trusts it here, as Test connection would let them.
+    const confirmation = !ok && !error && outcome?.needsConfirmation && outcome.confirmationId ? outcome : null;
     this.databaseDiscovery.set({
-      key, state: ok ? 'ready' : 'error', names: databaseNames(found ?? null),
+      key, auto: this.databaseDiscovery()?.auto, state: ok ? 'ready' : confirmation ? 'confirmation' : 'error',
+      names: databaseNames(found ?? null),
       complete: !!details && typeof details === 'object' && !Array.isArray(details) && details['discoveryComplete'] !== false,
       message: error ?? outcome?.error?.message ?? outcome?.needsConfirmation?.text ?? (ok ? null : "The server didn't return a database list."),
       hints: (outcome?.hints ?? []).map((hint) => hint.text),
+      outcome: confirmation,
     });
     return true;
+  }
+
+  protected readonly databaseConfirmTitle = computed(() => testConfirmTitle(this.databaseDiscovery()?.outcome ?? null, null));
+  protected readonly databaseConfirmFacts = computed(() => testFacts(this.databaseDiscovery()?.outcome?.needsConfirmation?.data));
+
+  /** Trust what loading databases stopped for: the page confirms it for this draft, then the form loads again. */
+  protected trustDatabaseConfirmation(): void {
+    const discovery = this.databaseDiscovery();
+    const confirmationId = discovery?.state === 'confirmation' ? discovery.outcome?.confirmationId : null;
+    if (!discovery || !confirmationId || discovery.key !== this.databaseKey()) return;
+    this.databaseDiscovery.set({ ...discovery, auto: false, state: 'loading', message: null, outcome: null });
+    this.trustDatabases.emit({ key: discovery.key, confirmationId });
+  }
+
+  /**
+   * Loads databases again with the form's current settings, after the page applied a trusted setting. The wait the
+   * trust started ends here even when the trusted setting was already in the draft, so the form never stays loading.
+   */
+  reloadDatabases(): void {
+    if (this.databaseDiscovery()?.state === 'loading') this.databaseDiscovery.set(null);
+    this.loadDatabases();
   }
 
   protected selectDatabase(name: DatabaseName, checked: boolean): void {
@@ -441,6 +575,54 @@ export class GwConnectionForm {
       const metadata = this.metadata();
       untracked(this.state).metadata.set(metadata);
     });
+    // Databases load by themselves once a new connection can sign in and nothing is chosen yet.
+    effect((onCleanup) => {
+      const selection = this.databaseSelection();
+      if (!this.helpers() || !selection || this.mode() !== 'create') return;
+      const key = this.databaseKey();
+      const ready = this.state().readyExcept([selection.pointer, ...(selection.legacyPointer ? [selection.legacyPointer] : [])]);
+      if (!ready || this.databaseDiscovery() || this.selectedDatabases().length || this.autoDatabaseKey === key) return;
+      const timer = setTimeout(() => this.autoLoadDatabases(key), DISCOVERY_DELAY_MS);
+      onCleanup(() => clearTimeout(timer));
+    });
+    // Save opens the gathered Advanced settings when one of their fields holds an error.
+    effect(() => {
+      const collapsed = this.arranged().filter((section) => section.collapsed);
+      untracked(this.state).displaySections.set(collapsed);
+    });
+    // Local helpers: what this computer knows, as the person types (a kubeconfig's contexts, AWS profiles).
+    effect((onCleanup) => {
+      if (!this.helpers()) return;
+      const value = this.value();
+      const key = this.suggestionKey('local', value);
+      if (key === this.requested.local) return;
+      const timer = setTimeout(() => this.requestSuggestions('local', key, value), LOCAL_DELAY_MS);
+      onCleanup(() => clearTimeout(timer));
+    });
+    // Service helpers: once the form can sign in, what the account may use (namespaces, databases, regions).
+    effect((onCleanup) => {
+      if (!this.helpers()) return;
+      const value = this.value();
+      const key = this.suggestionKey('service', value);
+      // The fields the connector lists (x-suggest) may still be empty; a saved connection signs in for suggestions
+      // only once the person changed something: opening it doesn't.
+      const ready = this.state().readyExcept(this.listedFields()) && (this.mode() === 'create' || this.state().changed());
+      // Findings of other settings stay until the next answer replaces them, unless the form can't sign in any more.
+      if (!ready) untracked(() => this.dropStaleService(key));
+      if (!ready || key === this.requested.service) return;
+      const timer = setTimeout(() => this.requestSuggestions('service', key, value), SERVICE_DELAY_MS);
+      onCleanup(() => clearTimeout(timer));
+    });
+    // A new connection's Name, while the person hasn't typed one: proposed from what the connection points to (a
+    // database, a file, a context, a project, a host) once typing pauses, and replaced as that changes.
+    effect((onCleanup) => {
+      if (!this.helpers() || this.mode() !== 'create') return;
+      const s = this.state();
+      const proposal = proposeName(s.compiled.all, s.model(), this.spec().type, this.selectedDatabases(),
+        this.takenNames());
+      const timer = setTimeout(() => untracked(() => this.applyProposedName(proposal)), NAME_DELAY_MS);
+      onCleanup(() => clearTimeout(timer));
+    });
     effect(() => {
       const stored = this.stored();
       untracked(this.state).setStored(stored);
@@ -454,6 +636,87 @@ export class GwConnectionForm {
       const off = this.state().onSecretAction((a) => this.secretAction.emit(a));
       onCleanup(off);
     });
+  }
+
+  // ─── Setup helpers ───
+
+  /** The Name the form proposed last, and what it came from; a Name the person typed is never replaced. */
+  private readonly proposed = signal<ProposedName | null>(null);
+  /** "the database file": where the Name came from, while it still holds the proposal. */
+  protected readonly nameFrom = computed(() => {
+    const p = this.proposed();
+    return p && p.name === this.common().name ? p.from : null;
+  });
+
+  private applyProposedName(proposal: ProposedName | null): void {
+    const current = this.common().name;
+    const previous = this.proposed();
+    if (current !== '' && current !== previous?.name) return;
+    const name = proposal?.name ?? '';
+    if (name !== current) this.common.update((c) => ({ ...c, name }));
+    this.proposed.set(proposal);
+  }
+
+  /** Required fields the connector lists when it signs in (`x-suggest`): a service lookup doesn't wait for them. */
+  private readonly listedFields = computed(() =>
+    this.state().compiled.all.filter((node) => node.schema['x-suggest'] === true).map((node) => node.pointer));
+
+  /** The fingerprints asked for last, per scope: an answer for another one is stale. */
+  private readonly requested: Record<SuggestScope, string | null> = { local: null, service: null };
+  /** The latest answers, per scope, with the fingerprint each answers. */
+  private readonly found = signal<Readonly<Record<SuggestScope, { readonly key: string; readonly result: Suggested } | null>>>(
+    { local: null, service: null });
+  /** The scope being looked up, for the status line. */
+  protected readonly suggesting = signal<SuggestScope | null>(null);
+
+  /** What was found or comes next ("Signed in to … 12 namespaces"), local notes first. */
+  protected readonly suggestionNotes = computed(() => {
+    const f = this.found();
+    return [...new Set([...(f.local?.result.notes ?? []), ...(f.service?.result.notes ?? [])])];
+  });
+
+  private suggestionKey(scope: SuggestScope, value: ConnectionFormValue): string {
+    const s = this.state();
+    return JSON.stringify([scope, this.spec().type, value.env, value.config, value.secrets, s.source(), s.fieldStores(),
+      this.stored().map((secret) => [secret.field, secret.version, secret.state, secret.source])]);
+  }
+
+  private requestSuggestions(scope: SuggestScope, key: string, value: ConnectionFormValue): void {
+    this.requested[scope] = key;
+    this.suggesting.set(scope);
+    this.suggest.emit({ key, scope, value });
+  }
+
+  /** Service answers belong to settings that can sign in: once the form can't, they go. */
+  private dropStaleService(key: string): void {
+    const service = this.found().service;
+    if (service && service.key !== key) {
+      this.found.update((f) => ({ ...f, service: null }));
+      this.applyFound();
+    }
+  }
+
+  /**
+   * The page's answer to a {@link SuggestionRequest} (`null` when it failed: nothing new is offered). An answer for
+   * settings that changed meanwhile is dropped. Service findings replace local ones for the same field.
+   */
+  completeSuggestions(key: string, scope: SuggestScope, result: Suggested | null): boolean {
+    if (this.requested[scope] !== key || this.suggestionKey(scope, untracked(() => this.value())) !== key) return false;
+    if (this.suggesting() === scope) this.suggesting.set(null);
+    this.found.update((f) => ({ ...f, [scope]: result ? { key, result } : null }));
+    this.applyFound();
+    return true;
+  }
+
+  private applyFound(): void {
+    const f = untracked(this.found);
+    const fields: Record<string, SuggestedField> = { ...(f.local?.result.fields ?? {}) };
+    for (const [pointer, field] of Object.entries(f.service?.result.fields ?? {})) {
+      const local = fields[pointer];
+      // A value the computer knows (the context's namespace) stays the one filled in when the service only lists.
+      fields[pointer] = local && !field.value && local.value ? { ...field, value: local.value } : field;
+    }
+    this.state().setSuggestions(fields);
   }
 
   protected show(part: ConnectionFormPart): boolean {
@@ -478,9 +741,67 @@ export class GwConnectionForm {
    * the loose fields before the sections (HTTP's base URLs, AWS regions). It comes first and takes the Name.
    */
   protected readonly rootSection = computed<SchemaNode | null>(() => {
-    const fields = withoutFileFields(withoutDatabaseFields(this.state().compiled.loose, this.databaseSelection()), this.fileSelection())
-      .filter((node) => node !== this.projectNode());
+    const advanced = this.advancedFields();
+    const fields = this.looseFields().filter((node) => !advanced.has(node));
     return fields.length ? rootSection(fields, 'Connection') : null;
+  });
+
+  /** The schema's root fields this form shows: not the database, file or project choices it renders itself. */
+  private readonly looseFields = computed(() =>
+    withoutFileFields(withoutDatabaseFields(this.state().compiled.loose, this.databaseSelection()), this.fileSelection())
+      .filter((node) => node !== this.projectNode()));
+
+  /**
+   * Optional settings the person rarely changes ({@link isAdvanced}): the form gathers them under the collapsed
+   * Advanced settings, so the open part holds only what a connection needs. Display only: each keeps its config path.
+   */
+  protected readonly advancedFields = computed(() => {
+    const state = this.state();
+    const compiled = state.compiled;
+    // A field required right now (a kubeconfig file's Context, AWS's role on prod) stays in sight.
+    return new Set(compiled.all.filter((node) => isAdvanced(node, compiled) && !state.needed(node)));
+  }, { equal: (a, b) => a.size === b.size && [...a].every((node) => b.has(node)) });
+
+  /**
+   * The sections as shown: optional fields moved out of the open sections and the root, and gathered with values set
+   * by Test connection into the schema's own collapsed `advanced` section, or into a new "Advanced" one at the end.
+   */
+  private readonly arranged = computed(() => {
+    const advanced = this.advancedFields();
+    const moved: SchemaNode[] = this.looseFields().filter((node) => advanced.has(node));
+    const sections: SchemaNode[] = [];
+    for (const section of this.databaseSections()) {
+      if (section.readOnly) {
+        moved.push(section);
+        continue;
+      }
+      if (section.collapsed) {
+        sections.push(section);
+        continue;
+      }
+      const keep = section.children.filter((child) => !advanced.has(child));
+      moved.push(...section.children.filter((child) => advanced.has(child)));
+      if (keep.length === section.children.length) sections.push(section);
+      else if (keep.length) sections.push({ ...section, children: keep, rows: layoutRows(keep) });
+    }
+    if (!moved.length) return sections;
+    // Only a section that always shows can take them (Logs' Advanced belongs to its OpenSearch branch).
+    const at = sections.findIndex((section) => section.collapsed && section.key === 'advanced' && !section.when.length);
+    if (at >= 0) {
+      const host = sections[at];
+      const children = [...host.children, ...moved];
+      sections[at] = { ...host, children, rows: layoutRows(children) };
+    } else {
+      sections.push({
+        ...rootSection(moved, 'Advanced'),
+        key: 'advanced-settings',
+        path: ['advanced-settings'],
+        pointer: '#advanced-settings',
+        collapsed: true,
+        description: 'Optional settings. The defaults suit most connections.',
+      });
+    }
+    return sections;
   });
 
   /** A flat schema keeps its secrets at the root: the secret source picker goes there, after the Name. */
@@ -492,10 +813,16 @@ export class GwConnectionForm {
   protected readonly sectionsBefore = computed(() => {
     const all = this.displaySections();
     const cut = all.findIndex((s) => s.collapsed);
-    const root = this.rootSection();
     const before = cut < 0 ? all : all.slice(0, cut);
+    // The Name leads the first section; when every other root field went under Advanced and the credentials come
+    // first, it gets a Connection section of its own.
+    const root = this.rootSection()
+      ?? (this.showName() && (!before.length || before[0] === this.secretSection()) ? this.nameOnly() : null);
     return root ? [root, ...before] : before;
   });
+
+  /** A Connection section holding only the Name. */
+  private readonly nameOnly = computed(() => rootSection([], 'Connection'));
 
   protected readonly sectionsAfter = computed(() => {
     const all = this.displaySections();
@@ -507,7 +834,7 @@ export class GwConnectionForm {
 
   private readonly displaySections = computed(() => {
     const state = this.state();
-    return this.databaseSections().filter((node) => state.visible(node));
+    return this.arranged().filter((node) => state.visible(node));
   });
 
   protected partOf(section: SchemaNode): ConnectionFormPart {
@@ -516,26 +843,46 @@ export class GwConnectionForm {
     return 'connection';
   }
 
-  protected readonly secretSources = computed(() => this.spec().secretSources.filter((source) => secretSourceId(source.id) !== 'dynamic'));
-
-  /** Existing dynamic credentials stay configured, but their controls are not exposed. */
-  protected readonly showSources = computed(() => {
-    if (this.secretSources().length < 2 || this.state().source() === 'dynamic') return false;
-    if (this.mode() !== 'edit') return true;
-    return [...this.state().stored.values()].some(storedReference);
+  /**
+   * The connected stores each field's menu offers ({@link StoreOption}): the form spec's sources but Encrypted here
+   * (the menu's Text) and short-lived credentials (kept as stored, never offered). Several Vaults: one each, named.
+   */
+  protected readonly storeOptions = computed<readonly StoreOption[]>(() => {
+    const sources = this.spec().secretSources.filter((src) => !['local', 'dynamic'].includes(secretSourceId(src.id)));
+    const many = (kind: string) => sources.filter((src) => secretSourceId(src.id) === kind).length > 1;
+    const options: StoreOption[] = sources.map((src) => {
+      const kind = secretSourceId(src.id);
+      return {
+        kind,
+        store: src.store ?? null,
+        title: src.store && many(kind) ? `${SHORT_TITLES[kind] ?? kindTitle(kind)} · ${src.store}` : sourceCopy(src.id, src.label).title,
+        detail: src.detail ?? null,
+        available: src.available,
+        reason: src.reason ?? null,
+      };
+    });
+    for (const reference of this.initialReferences()) {
+      const kind = referenceKind(reference.ref);
+      if (!kind || options.some(option => option.kind === kind && (!reference.store || option.store === reference.store))) continue;
+      options.push({ kind, store: reference.store ?? null,
+        title: reference.store ? `${SHORT_TITLES[kind] ?? kindTitle(kind)} · ${reference.store}` : kindTitle(kind),
+        detail: null, available: false,
+        reason: reference.store ? `The reference names ${reference.store}, but no connected store matches this name. Connect the intended store in Secrets or choose another source.`
+          : `No ${kindTitle(kind)} is connected. Connect one in Secrets or choose another source.` });
+    }
+    return options;
   });
-
   protected readonly credentialsText = computed(() => {
-    if (this.state().source() === 'dynamic') return 'Saved credentials are kept when you update the connection.';
     const custom = this.credentialsDescription();
     if (custom) return custom;
+    if (this.state().source() === 'dynamic') return 'Saved credentials are kept when you update the connection.';
     if (this.beginner()) return `Your AI never sees these. GateRook uses them only to sign in to ${signInTarget(this.spec().type)}.`;
     const node = this.secretSection();
     if (node?.description) return node.description;
-    if (this.mode() === 'edit' && !this.showSources()) {
+    if (this.mode() === 'edit' && !this.initialReferences().length && ![...this.state().stored.values()].some(storedReference)) {
       return 'Stored and encrypted here with the master key. Replace it with a new value; nobody can view the current one.';
     }
-    return 'The agent never sees these. The core decrypts or fetches the secret only for the duration of a call.';
+    return 'The agent never sees these. Type a value, or pick a store in a field\'s menu to read it from there at call time.';
   });
 
   /** The page's copy names the connection first ("stage-db reads its password from Vault…"). */
@@ -544,16 +891,6 @@ export class GwConnectionForm {
     const text = this.credentialsDescription();
     return !!name && !!text && text.startsWith(`${name} `);
   });
-
-  protected setSource(id: string, available: boolean, event: Event): void {
-    if (!available || secretSourceId(id) === 'dynamic') {
-      // aria-disabled cards stay focusable and say why; they never become the choice.
-      event.preventDefault();
-      (event.target as HTMLInputElement).checked = false;
-      return;
-    }
-    this.state().source.set(secretSourceId(id));
-  }
 
   // ─── Name ───
 
@@ -566,6 +903,12 @@ export class GwConnectionForm {
   });
 
   protected readonly nameValid = computed(() => SLUG.test(this.common().name));
+
+  /** The saved name while the edit view's Name holds another one: Save renames the connection. */
+  protected readonly renamedFrom = computed(() => {
+    const saved = this.name();
+    return this.mode() === 'edit' && saved && this.common().name !== saved ? saved : null;
+  });
 
   /** The Name field: always in a new connection; in the edit view only on the page (read-only there, kit page). */
   protected readonly showName = computed(() => this.mode() !== 'edit' || this.pageCopy());
@@ -612,7 +955,8 @@ export class GwConnectionForm {
     const t = timeout ? getAt(m, timeout.path) : null;
     return {
       address: typeof h === 'string' && h ? (p !== null ? `${h}:${p}` : h) : null,
-      user: REFERENCE_SOURCES.has(s.source()) && s.source() === 'dynamic' ? null : typeof u === 'string' && u ? u : null,
+      // Short-lived credentials and a user read from a store: the store names the user at call time.
+      user: s.source() === 'dynamic' || (user && s.fieldKind(user)) ? null : typeof u === 'string' && u ? u : null,
       timeoutMs: typeof t === 'number' ? t : null,
     };
   });
@@ -667,7 +1011,7 @@ export class GwConnectionForm {
       const first = this.invalidFields()[0];
       if (first) this.state().focus(first);
     }
-    const nameOk = this.mode() === 'edit' || !this.commonForm.name().invalid();
+    const nameOk = !this.commonForm.name().invalid();
     if (!nameOk) {
       // The name comes first on the page: it takes the focus over the schema's first error (registered after it, so
       // it runs after it).
@@ -729,7 +1073,11 @@ export class GwConnectionForm {
   reset(): void {
     this.state().reset(mongodbFormConfig(this.spec().type, databaseConfig(this.config(), this.databaseSelection()),
       this.env() ?? this.spec().env ?? 'dev'), this.spec().schema);
+    this.restoreReferences(this.state(), this.initialReferences());
     this.databaseDiscovery.set(null);
+    this.found.set({ local: null, service: null });
+    this.requested.local = null;
+    this.requested.service = null;
     this.files()?.reset();
     this.projects()?.reset();
     this.common.set({ name: this.name(), env: (this.env() ?? this.spec().env ?? 'dev') as string });

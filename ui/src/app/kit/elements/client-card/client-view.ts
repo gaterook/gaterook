@@ -10,20 +10,20 @@ import {
   ConnectResult,
   configEditProblem,
 } from '../../../core/api/clients.api';
-import { EndpointSummary } from '../../../core/api/endpoints.api';
+import { EndpointSummary, toolTotal } from '../../../core/api/endpoints.api';
 import { Env, Iso } from '../../../core/api/types';
 import { formatCount } from '../../../core/time/time-format';
 import { TextPart, literalParts } from '../shared/literals';
 
 /**
  * What the client-card element says, from the clients module's cards (ARCHITECTURE.md §6 clients, step K1). Pure
- * functions, tested against the kit's wording (design/elements/client-card.html).
+ * functions, tested against the kit's wording.
  */
 
 /** What a card needs to know about an endpoint: its name, class, access and tools (`GET /api/endpoints`). */
 export type ClientEndpoint = Pick<EndpointSummary, 'slug' | 'env' | 'access' | 'tools' | 'connections' | 'url'>;
 
-const sum = (t: ClientEndpoint['tools']): number => t.read + t.approval + t.off + (t.bypass ?? 0);
+const sum = (t: ClientEndpoint['tools']): number => toolTotal(t);
 
 /** "dev · 8 connections, 22 tools", "stage-readonly · 3 connections, read only", "incident-prod · 3 prod connections". */
 export function endpointOption(e: ClientEndpoint): string {
@@ -40,6 +40,7 @@ export function toolsCell(e: ClientEndpoint): { readonly total: string; readonly
     e.tools.read ? `${e.tools.read} read only` : null,
     e.tools.approval ? `${e.tools.approval} approval` : null,
     e.tools.bypass ? `${e.tools.bypass} bypass` : null,
+    e.tools.forward ? `${e.tools.forward} forwarded` : null,
     e.tools.off ? `${e.tools.off} off` : null,
   ].filter((p): p is string => p !== null);
   return { total: formatCount(sum(e.tools)), modes: parts.join(', ') };
@@ -63,7 +64,10 @@ export function observedSignIn(link: ClientLink): boolean {
 
 /** The card's subtitle (`__via`): "Bridge extension (.mcpb) · 2 endpoints, one of them prod", or the config path. */
 export function viaText(card: ClientCard): { readonly text: string; readonly mono: boolean } {
+  if (card.manual) return { text: 'Configured manually', mono: false };
+  if (card.client === 'microsoft-copilot') return { text: 'Microsoft Store app · custom MCP setup unavailable', mono: false };
   if (card.links.length && card.links.every(observedSignIn)) return { text: 'Signed in through the browser', mono: false };
+  if (card.client === 'vscode') return { text: 'MCP installation in VS Code · browser sign-in', mono: false };
   if (usesBridgeExtension(card)) {
     const n = card.links.length;
     const prod = card.links.filter((l) => l.env === 'prod').length;
@@ -84,7 +88,7 @@ export function tableLayout(card: ClientCard): boolean {
 
 /**
  * The Auth row: how the client authenticates, literals in code. `page`: in the words of the Clients screen
- * (pages/clients.html), which says it shorter than the element's demo for the bridge, the helper and a client that
+ *, which says it shorter than the element's demo for the bridge, the helper and a client that
  * isn't installed.
  */
 export function authParts(card: ClientCard, link: ClientLink | null, restart = false, page = false): TextPart[] {
@@ -107,6 +111,8 @@ export function authParts(card: ClientCard, link: ClientLink | null, restart = f
     }
   }
   switch (method) {
+    case 'manual':
+      return t(link?.tokenName ? `Token ${link.tokenName}, configured manually in the app` : 'Bearer token configured manually in the app', [link?.tokenName ?? null]);
     case 'mcpb':
       return t('A 15-minute token per endpoint, issued on the fly by the bridge and never written to a config');
     case 'helper':
@@ -129,6 +135,7 @@ export function authParts(card: ClientCard, link: ClientLink | null, restart = f
 /** Auth before Connect: what the client's methods mean. */
 function detectedAuth(card: ClientCard): string {
   const ids = card.methods.map((m) => m.id);
+  if (!ids.length) return 'Integration unavailable';
   if (ids[0] === 'mcpb') return 'A 15-minute token per endpoint, issued on the fly by the bridge and never written to a config';
   if (ids[0] === 'helper') return 'A 15-minute token handed to http_headers_helper on the fly, never written to the config';
   if (ids.includes('token') && ids.includes('oauth')) {
@@ -137,6 +144,7 @@ function detectedAuth(card: ClientCard): string {
       : 'You choose on Connect: a token in the file (plain text), or sign-in through the browser';
   }
   if (ids.includes('token')) return 'Token in headers, written to its config in plain text';
+  if (ids.includes('oauth')) return 'Sign in through the browser; no token in the config';
   return 'Set on Connect';
 }
 
@@ -175,7 +183,14 @@ export const INSTALL_URL: Record<ClientId, string> = {
   codex: 'https://developers.openai.com/codex',
   cursor: 'https://cursor.com/downloads',
   antigravity: 'https://antigravity.google/',
+  vscode: 'https://code.visualstudio.com/download',
+  'microsoft-copilot': 'https://apps.microsoft.com/detail/9nht9rb2f4hd',
 };
+
+/** VS Code reviews this URL-only MCP configuration before installing it in the selected profile. */
+export function vsCodeInstallLink(endpoint: Pick<ClientEndpoint, 'slug' | 'url'>): string {
+  return `vscode:mcp/install?${encodeURIComponent(JSON.stringify({ name: `gaterook-${endpoint.slug}`, type: 'http', url: endpoint.url }))}`;
+}
 
 /** Cursor's URL-only install link, also available before a managed config preview exists. */
 export function cursorInstallLink(endpoint: Pick<ClientEndpoint, 'slug' | 'url'>): string {
@@ -184,11 +199,20 @@ export function cursorInstallLink(endpoint: Pick<ClientEndpoint, 'slug' | 'url'>
   return `cursor://anysphere.cursor-deeplink/mcp/install?${new URLSearchParams({ name: `gaterook-${endpoint.slug}`, config })}`;
 }
 
-/** Open Cursor's MCP install link through its HTTPS handoff in the default browser. */
+/** Open a supported MCP installation link through its official HTTPS browser handoff. */
 export function browserInstallUrl(link: string | null | undefined): string | null {
   if (!link) return null;
   try {
     const source = new URL(link);
+    if (source.protocol === 'vscode:' && source.pathname === 'mcp/install' && !source.host && !source.hash) {
+      const config = JSON.parse(decodeURIComponent(source.search.slice(1)));
+      if (!config || Object.keys(config).sort().join(',') !== 'name,type,url' || config.type !== 'http'
+          || typeof config.name !== 'string' || !/^gaterook-[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(config.name)
+          || typeof config.url !== 'string' || !/^http:\/\/127\.0\.0\.1:[0-9]+\/mcp\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(config.url)) return null;
+      const endpoint = new URL(config.url);
+      if (endpoint.port === '0' || config.name !== `gaterook-${endpoint.pathname.slice(5)}`) return null;
+      return `https://vscode.dev/redirect?${new URLSearchParams({ url: link })}`;
+    }
     if (source.protocol !== 'cursor:' || source.hostname !== 'anysphere.cursor-deeplink' || source.pathname !== '/mcp/install' || source.username || source.password || source.port || source.hash) return null;
     const name = source.searchParams.get('name');
     const config = source.searchParams.get('config');
@@ -217,9 +241,14 @@ export function restartAlert(card: ClientCard): { readonly title: string; readon
         ? { title: 'Install the extension in Claude Desktop', body: 'Claude Desktop opened its install dialog: click Install. Nothing was written to its config.' }
         : { title: 'Restart Claude Desktop to load the server', body: 'The config is written. Quit Claude Desktop from the tray icon, then open it again.' };
     case 'cursor':
-      return { title: 'Turn the server on in Cursor', body: 'The config is written. Cursor lists it in Settings › MCP; turn it on there.' };
+      return {
+        title: 'Turn the server on in Cursor',
+        body: "The config is written. Cursor lists it in Settings › MCP, Grok Build in Customize › MCPs; turn it on there. A chat in the Cloud can't reach GateRook on this computer: in Grok Build, choose a folder on this computer for the chat, then pick this computer under Run on.",
+      };
     case 'antigravity':
       return { title: 'Refresh Antigravity to load the server', body: 'The config is written. Refresh it in Antigravity: Installed MCP Servers.' };
+    default:
+      return { title: `Finish connecting ${card.name}`, body: 'Add the endpoint URL and bearer token to the app, then connect to GateRook.' };
   }
 }
 
@@ -242,6 +271,11 @@ export function authNote(
 ): { readonly tone: 'info' | 'warning'; readonly icon: string; readonly title: string; readonly body: TextPart[] } {
   const file = card.configDisplay ?? 'the config';
   switch (method) {
+    case 'manual':
+      return {
+        tone: 'info', icon: 'key-round', title: 'Configure MCP in your app',
+        body: literalParts(`Add the endpoint URL and bearer token in ${card.name}. GateRook saves the app without editing its configuration.`, []),
+      };
     case 'token':
       return {
         tone: 'warning',
@@ -283,6 +317,8 @@ export function authNote(
 /** The kit's descriptions of the sign-in choices. */
 export function methodChoice(card: ClientCard, m: ClientMethod): { readonly icon: string; readonly description: string } {
   switch (m.id) {
+    case 'manual':
+      return { icon: 'key-round', description: 'Copy the endpoint URL and bearer token into your app.' };
     case 'token':
       return {
         icon: 'key-round',
@@ -314,7 +350,7 @@ export function choiceMeta(m: ClientMethod): string {
   }
 }
 
-/** The methods offered for an endpoint (prod refuses tokens in files and browser sign-in), and why others aren't. */
+/** The methods offered for an endpoint, according to the core's production policy. */
 export function methodsFor(card: ClientCard, env: Env | null): { readonly offered: ClientMethod[]; readonly refused: ClientMethod[] } {
   const offered = card.methods.filter((m) => env !== 'prod' || m.prodAllowed);
   return { offered, refused: card.methods.filter((m) => !offered.includes(m)) };
@@ -334,12 +370,29 @@ export function fileName(display: string | null): string {
   return display.split(/[\\/]/).at(-1) ?? display;
 }
 
-/** What Disconnect removes, revokes and keeps, from the link and its preview. */
+/**
+ * What GateRook can't change in a client's file, for the Disconnect confirm: the access still ends, and the person
+ * removes the entry by hand.
+ */
+export interface DisconnectByHand {
+  readonly title: TextPart[];
+  readonly body: TextPart[];
+}
+
+/**
+ * What Disconnect removes, revokes and keeps, from the link and its preview. When the preview says GateRook can't
+ * change the file (`byHand`), nothing is removed or backed up: `byHand` says which entry the person removes and why.
+ */
 export function disconnectFacts(
   card: ClientCard,
   link: ClientLink,
   preview: ConnectPreview | null,
-): { readonly removes: TextPart[] | null; readonly revokes: TextPart[] | null; readonly backup: string | null } {
+): {
+  readonly removes: TextPart[] | null;
+  readonly revokes: TextPart[] | null;
+  readonly backup: string | null;
+  readonly byHand: DisconnectByHand | null;
+} {
   if (link.method === 'mcpb') {
     // One `.mcpb` per endpoint (kit after KIT: "The bridge extension of dev, gaterook-dev.mcpb"): its file goes,
     // the grant behind it is revoked.
@@ -350,23 +403,40 @@ export function disconnectFacts(
         : literalParts(`The bridge extension of ${link.endpoint}`, [link.endpoint]),
       revokes: literalParts(`The bridge's short-lived token for ${link.endpoint}; no new ones are issued for it`, [link.endpoint]),
       backup: null,
+      byHand: null,
     };
   }
   const file = link.configDisplay ?? card.configDisplay;
-  const entry = link.entryName ? (fileName(file).endsWith('.toml') ? `[mcp_servers.${link.entryName}]` : `"${link.entryName}"`) : null;
-  const removes = entry && file ? literalParts(`${entry} from ${file}`, [entry, file]) : null;
+  const entry = entryLabel(file, link.entryName);
   let revokes: TextPart[] | null = null;
   if (link.grantLabel) {
     const whose = link.method === 'helper' ? "The helper's grant" : link.method === 'config-bridge' ? "The bridge's grant" : 'Access';
     revokes = literalParts(`${whose} ${link.grantLabel}; no new tokens are issued to it`, [link.grantLabel]);
   } else if (link.tokenName) revokes = literalParts(`Token ${link.tokenName}; it stops working on its next call`, [link.tokenName]);
+  const left = preview?.byHand;
+  if (left) {
+    const where = left.file ?? file;
+    const what = entryLabel(where, left.entry ?? link.entryName);
+    const title = where ? literalParts(`GateRook can't change ${where}`, [where]) : literalParts("GateRook can't change the client's file", []);
+    const tail = what && where ? ` Disconnect still revokes the access; remove ${what} from ${where} by hand.` : ' Disconnect still revokes the access; remove the entry by hand.';
+    return { removes: null, revokes, backup: null, byHand: { title, body: literalParts(`${left.reason}${tail}`, [what, where].filter((x): x is string => !!x)) } };
+  }
+  const removes = entry && file ? literalParts(`${entry} from ${file}`, [entry, file]) : null;
   const backup = preview?.files.find((f) => f.backupPath)?.backupPath ?? null;
-  return { removes, revokes, backup };
+  return { removes, revokes, backup, byHand: null };
+}
+
+/** An entry as its file writes it: `[mcp_servers.<name>]` in TOML, `"<name>"` in JSON. */
+export function entryLabel(file: string | null, name: string | null): string | null {
+  if (!name) return null;
+  return fileName(file).endsWith('.toml') ? `[mcp_servers.${name}]` : `"${name}"`;
 }
 
 /**
- * What a Disconnect confirm says (pages/clients.html, pages/endpoint-detail.html): the endpoint the client loses at
- * once and, for a client on several endpoints, the ones it keeps; the button names the object.
+ * What a Disconnect confirm says: the endpoint the client loses at
+ * once and, for a client on several endpoints, the ones it keeps; the button names the object. The title already
+ * names the client, so a row's button names only the endpoint: "Disconnect Claude Desktop from default-2" needs more
+ * than the footer of a 400 px confirm and pushes its button onto a second line.
  */
 export function disconnectWords(card: ClientCard, link: ClientLink, table: boolean): { readonly title: string; readonly body: TextPart[]; readonly button: string } {
   const prod = link.env === 'prod';
@@ -376,7 +446,7 @@ export function disconnectWords(card: ClientCard, link: ClientLink, table: boole
     : `${card.name} loses access to endpoint ${link.endpoint} at once.`;
   if (table) {
     const rest = kept.length ? (link.method === 'mcpb' ? ` The bridge stays installed for ${andList(kept)}.` : ` It keeps ${andList(kept)}.`) : '';
-    return { title: `Disconnect ${card.name} from ${link.endpoint}?`, body: literalParts(loses + rest, [link.endpoint, ...kept]), button: `Disconnect ${card.name} from ${link.endpoint}` };
+    return { title: `Disconnect ${card.name} from ${link.endpoint}?`, body: literalParts(loses + rest, [link.endpoint, ...kept]), button: `Disconnect from ${link.endpoint}` };
   }
   const again = link.method === 'token' ? ' Its token stops working; connect again any time.' : ' Connect again any time; that creates a new access.';
   return { title: `Disconnect ${card.name}?`, body: literalParts(loses + again, [link.endpoint]), button: `Disconnect ${card.name}` };

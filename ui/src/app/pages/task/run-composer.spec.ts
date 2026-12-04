@@ -1,0 +1,359 @@
+import { Component, signal } from '@angular/core';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { ApiError } from '../../core/api/api-error';
+import { DevelopmentApi } from '../../core/api/development.api';
+import { DesktopBridge } from '../../core/desktop/desktop-bridge';
+import { AriaDisabledGuard } from '../../kit/aria-disabled';
+import { provideKitIcons } from '../../kit/icons';
+import { ToastService } from '../../kit/toast.service';
+import { GwRunComposer, Refusal } from './run-composer';
+import { run } from './task.fixtures';
+
+@Component({
+  imports: [GwRunComposer],
+  template: `<form
+    gwRunComposer
+    [run]="run()"
+    agent="Claude Code"
+    [review]="review()"
+    [question]="question()"
+    [refusal]="refusal()"
+    [confirmBypass]="confirm"
+    (sent)="sent = sent + 1"
+  ></form>`,
+})
+class Host {
+  readonly run = signal(run());
+  readonly review = signal(false);
+  readonly question = signal<string | null>(null);
+  readonly refusal = signal<Refusal | null>(null);
+  readonly confirm = vi.fn().mockResolvedValue(true);
+  sent = 0;
+}
+
+let api: Record<string, ReturnType<typeof vi.fn>>;
+let desktop: Record<string, unknown>;
+
+beforeEach(() => {
+  api = {
+    accountModels: vi.fn().mockResolvedValue({ models: [{ id: 'account-model', label: 'My model' }], message: null }),
+    sendMessage: vi.fn().mockResolvedValue({ run: run(), masked: 0, warnings: [] }),
+    answer: vi.fn().mockResolvedValue(run()),
+    decide: vi.fn().mockResolvedValue(run()),
+    configureRun: vi.fn().mockResolvedValue(run()),
+  };
+  desktop = {
+    agentFilesPickerAvailable: true,
+    agentFolderPickerAvailable: true,
+    chooseAgentFiles: vi.fn().mockResolvedValue([{ token: 'gr_1', display: 'error.log' }]),
+    chooseAgentFolder: vi.fn().mockResolvedValue({ token: 'gr_2', display: '~/code/shared' }),
+  };
+  TestBed.configureTestingModule({
+    providers: [
+      provideKitIcons(),
+      { provide: DevelopmentApi, useValue: api },
+      { provide: DesktopBridge, useValue: desktop },
+    ],
+  });
+  TestBed.inject(AriaDisabledGuard).install();
+});
+afterEach(() => (document.body.innerHTML = ''));
+
+async function render(setup: (h: Host) => void = () => undefined) {
+  const fixture: ComponentFixture<Host> = TestBed.createComponent(Host);
+  setup(fixture.componentInstance);
+  document.body.appendChild(fixture.nativeElement);
+  const settle = async () => {
+    for (let i = 0; i < 3; i++) {
+      await fixture.whenStable();
+      await new Promise((r) => setTimeout(r));
+    }
+  };
+  await settle();
+  const el = fixture.nativeElement as HTMLElement;
+  const box = el.querySelector<HTMLTextAreaElement>('#tk-reply-text')!;
+  const type = async (value: string) => {
+    box.value = value;
+    box.dispatchEvent(new Event('input'));
+    await settle();
+  };
+  const click = async (target: Element | null) => {
+    (target as HTMLElement).click();
+    await settle();
+  };
+  const lastToast = () => TestBed.inject(ToastService).toasts().at(-1);
+  return { fixture, el, box, type, click, settle, host: fixture.componentInstance, lastToast };
+}
+
+describe('Message box', () => {
+  it('sends the next message with the files and folders added, once, on Enter', async () => {
+    const { el, box, type, click, settle, host, lastToast } = await render();
+    const form = el.querySelector('form')!;
+    expect(form.classList).toContain('gw-composer--sticky');
+    expect(form.getAttribute('aria-label')).toBe('Message Claude Code');
+    expect(box.placeholder).toBe('Message Claude Code');
+
+    await click(el.querySelector('[aria-label="Add files or a folder to your message"]'));
+    await click(el.querySelector('#tk-reply-add .gw-menu__item'));
+    await click(el.querySelector('[aria-label="Add files or a folder to your message"]'));
+    await click(el.querySelectorAll('#tk-reply-add .gw-menu__item')[1]);
+    expect(
+      Array.from(el.querySelectorAll('.gw-composer__added .gw-tag__label')).map(
+        (t) => t.textContent,
+      ),
+    ).toEqual(['error.log', '~/code/shared · read only']);
+
+    await type('Use 3 retries');
+    box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true }));
+    await settle();
+    expect(api['sendMessage']).not.toHaveBeenCalled();
+    box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    await settle();
+    expect(api['sendMessage']).toHaveBeenCalledWith('run_1', 'Use 3 retries', ['gr_1', 'gr_2']);
+    expect(lastToast()).toMatchObject({
+      title: 'Message sent',
+      body: 'Claude Code goes on with your message.',
+    });
+    expect(host.sent).toBe(1);
+    // The grants went once: nothing keeps them.
+    expect(box.value).toBe('');
+    expect(el.querySelector('.gw-composer__added')).toBeNull();
+  });
+
+  it('answers the question that waits, with text only', async () => {
+    const { el, box, type, click } = await render((h) => h.question.set('it_7'));
+    expect(el.querySelector('form')!.getAttribute('aria-label')).toBe('Answer Claude Code');
+    expect(el.querySelector('label[for="tk-reply-text"]')!.textContent).toBe(
+      'Your answer to Claude Code',
+    );
+    expect(el.querySelector('[aria-label^="Add files"]')).toBeNull();
+    expect(box.maxLength).toBe(10000);
+    await type('3 times, then give up');
+    await click(el.querySelector('button[type="submit"]'));
+    expect(api['answer']).toHaveBeenCalledWith('run_1', 'it_7', '3 times, then give up');
+    expect(api['sendMessage']).not.toHaveBeenCalled();
+  });
+
+  it('while a request waits, refuses it with your note on what to do instead', async () => {
+    const { el, box, type, click, host, settle, lastToast } = await render((h) =>
+      h.refusal.set({ itemId: 'it_8', optionId: 'deny', plan: false }),
+    );
+    expect(el.querySelector('form')!.getAttribute('aria-label')).toBe(
+      'Tell Claude Code what to do instead',
+    );
+    expect(el.querySelector('[aria-label^="Add files"]')).toBeNull();
+    expect(box.maxLength).toBe(10000);
+    await type('Run the unit tests only');
+    await click(el.querySelector('button[type="submit"]'));
+    expect(api['decide']).toHaveBeenCalledWith('run_1', 'it_8', 'deny', 'Run the unit tests only');
+    expect(api['sendMessage']).not.toHaveBeenCalled();
+    expect(lastToast()).toMatchObject({
+      title: 'Request denied',
+      body: 'Claude Code gets your note.',
+    });
+
+    host.refusal.set({ itemId: 'it_9', optionId: 'keep-planning', plan: true });
+    await settle();
+    expect(el.querySelector('form')!.getAttribute('aria-label')).toBe(
+      'Tell Claude Code what to change in its plan',
+    );
+    // A question that waits too is answered first.
+    host.question.set('it_7');
+    await settle();
+    expect(el.querySelector('form')!.getAttribute('aria-label')).toBe('Answer Claude Code');
+  });
+
+  it('in a review asks for changes, doesn’t stick, and keeps the text when sending fails', async () => {
+    api['sendMessage'].mockRejectedValueOnce(
+      new ApiError('conflict', 409, {
+        title: 'Changed outside GateRook',
+        detail: 'This run was changed outside GateRook.',
+      }),
+    );
+    const { el, box, type, click, lastToast } = await render((h) => h.review.set(true));
+    const form = el.querySelector('form')!;
+    expect(form.classList).not.toContain('gw-composer--sticky');
+    expect(form.getAttribute('aria-label')).toBe('Ask Claude Code for changes');
+    await type('Also log the retries');
+    await click(el.querySelector('button[type="submit"]'));
+    expect(lastToast()).toMatchObject({ tone: 'danger', title: 'Changed outside GateRook' });
+    expect(box.value).toBe('Also log the retries');
+    await click(el.querySelector('button[type="submit"]'));
+    expect(lastToast()).toMatchObject({
+      title: 'Message sent',
+      body: 'Claude Code continues PAY-311 with your message. The task is back in Work.',
+    });
+  });
+
+  it('applies the attachment limit to the message and keeps its draft while replying to the agent', async () => {
+    (desktop['chooseAgentFiles'] as ReturnType<typeof vi.fn>).mockResolvedValueOnce(
+      Array.from({ length: 10 }, (_, i) => ({ token: `gr_${i + 10}`, display: `log-${i}.txt` })),
+    );
+    const { el, box, type, click, host, settle } = await render();
+    const add = async (item: number) => {
+      await click(el.querySelector('[aria-label="Add files or a folder to your message"]'));
+      await click(el.querySelectorAll('#tk-reply-add .gw-menu__item')[item]);
+    };
+    await add(0);
+    await type('See the logs');
+    const send = el.querySelector('button[type="submit"]')!;
+    expect(send.getAttribute('aria-disabled')).toBeNull();
+    expect(el.querySelector('#tk-reply-limit')).toBeNull();
+
+    await add(1);
+    expect(el.querySelector('#tk-reply-limit')!.textContent).toBe(
+      'A message takes at most 10 files.',
+    );
+    expect(send.getAttribute('aria-disabled')).toBe('true');
+    expect(send.getAttribute('aria-describedby')).toBe('tk-reply-keys tk-reply-limit');
+    await click(send);
+    expect(api['sendMessage']).not.toHaveBeenCalled();
+
+    host.run.update((r) => ({ ...r, version: r.version + 1 }));
+    host.refusal.set({ itemId: 'p', optionId: 'deny', plan: false });
+    await settle();
+    expect(box.value).toBe('');
+    expect(el.querySelector('.gw-composer__added')).toBeNull();
+    expect(el.querySelector('#tk-reply-limit')).toBeNull();
+    await type('Leave the files alone');
+    host.question.set('q');
+    await settle();
+    expect(box.value).toBe('');
+    await type('Unit tests');
+    await click(send);
+    expect(api['answer']).toHaveBeenCalledWith('run_1', 'q', 'Unit tests');
+    host.question.set(null);
+    await settle();
+    expect(box.value).toBe('Leave the files alone');
+    await click(send);
+    expect(api['decide']).toHaveBeenCalledWith('run_1', 'p', 'deny', 'Leave the files alone');
+    host.refusal.set(null);
+    await settle();
+    expect(box.value).toBe('See the logs');
+    expect(el.querySelectorAll('.gw-composer__added .gw-tag')).toHaveLength(11);
+    expect(send.getAttribute('aria-disabled')).toBe('true');
+    await click(el.querySelector('[aria-label="Remove the folder ~/code/shared"]'));
+    expect(el.querySelector('#tk-reply-limit')).toBeNull();
+    await click(send);
+    expect(api['sendMessage'].mock.calls[0][2]).toHaveLength(10);
+  });
+
+  it('won’t send an empty message', async () => {
+    const { el, click } = await render();
+    const send = el.querySelector('button[type="submit"]')!;
+    expect(send.getAttribute('aria-disabled')).toBe('true');
+    await click(send);
+    expect(api['sendMessage']).not.toHaveBeenCalled();
+  });
+
+  it('changes the run’s model, effort and mode at once, and puts a refused one back', async () => {
+    const { el, click, host } = await render();
+    const pick = async (menu: string, value: string) => {
+      await click(
+        el.querySelector(`[aria-controls="${menu}"]`) ??
+          el.querySelector(`#${menu}`)!.previousElementSibling,
+      );
+      await click(el.querySelector(`#${menu} [data-value="${value}"]`));
+    };
+    await click(el.querySelector('#tk-reply-model'));
+    await click(el.querySelector('#tk-reply-model-menu [data-value="account-model"]'));
+    expect(api['configureRun']).toHaveBeenLastCalledWith('run_1', { model: 'account-model' });
+    expect(el.querySelector('#tk-reply-model')!.textContent).toContain('My model');
+    await pick('tk-reply-effort', 'max');
+    expect(api['configureRun']).toHaveBeenLastCalledWith('run_1', { effort: 'max' });
+    api['configureRun'].mockRejectedValueOnce(
+      new ApiError('unprocessable', 422, {
+        title: 'Mode not changed',
+        detail: 'The agent refused.',
+      }),
+    );
+    await pick('tk-reply-mode', 'bypass');
+    expect(host.confirm).toHaveBeenCalledTimes(1);
+    expect(api['configureRun']).toHaveBeenLastCalledWith('run_1', { mode: 'bypass' });
+    expect(el.querySelector('#tk-reply-mode [aria-selected="true"]')!.textContent).toContain(
+      'Edit in its worktree',
+    );
+    expect(
+      el.querySelector('[aria-controls="tk-reply-mode"] [data-gw-menu-value]')!.textContent,
+    ).toBe('Edit in its worktree');
+    expect(
+      el.querySelector('[aria-controls="tk-reply-effort"] [data-gw-menu-value]')!.textContent,
+    ).toBe('Max');
+  });
+
+  it('keeps the active run model and only promotes a shortcut after the agent accepts it', async () => {
+    api['accountModels'].mockResolvedValue({
+      models: [{ id: 'opus', label: 'Opus' }, { id: 'fast', label: 'Fast' }, { id: 'small', label: 'Small' }],
+      recentModelIds: ['fast', 'small', 'opus'], message: null,
+    });
+    const { el, click } = await render();
+    const trigger = el.querySelector<HTMLButtonElement>('#tk-reply-model')!;
+    const shortcuts = () => [...el.querySelectorAll<HTMLButtonElement>('[aria-label="Recently used models"] button')];
+    expect(trigger.textContent).toContain('Opus');
+    await click(trigger);
+    api['configureRun'].mockRejectedValueOnce(new Error('Model unavailable'));
+    await click(shortcuts()[1]);
+    expect(trigger.textContent).toContain('Opus');
+    await click(trigger);
+    expect(shortcuts().map(b => b.dataset['value'])).toEqual(['fast', 'small', 'opus']);
+    await click(shortcuts()[1]);
+    await click(trigger);
+    expect(shortcuts().map(b => b.dataset['value'])).toEqual(['small', 'fast', 'opus']);
+  });
+
+  it('selects a search match with Enter while keeping the next message as a draft', async () => {
+    const { el, box, type, click, settle } = await render();
+    await type('A message for later.');
+    await click(el.querySelector('#tk-reply-model'));
+    const search = el.querySelector<HTMLInputElement>('#tk-reply-model-menu [role="combobox"]')!;
+    search.value = 'my model';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    await settle();
+    const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    search.dispatchEvent(enter);
+    await settle();
+    expect(enter.defaultPrevented).toBe(true);
+    expect(api['configureRun']).toHaveBeenCalledWith('run_1', { model: 'account-model' });
+    expect(api['sendMessage']).not.toHaveBeenCalled();
+    expect(box.value).toBe('A message for later.');
+  });
+
+  it('switches to Bypass permissions only once the person confirms it', async () => {
+    const { el, click, host } = await render((h) => h.confirm.mockResolvedValue(false));
+    await click(el.querySelector('[aria-controls="tk-reply-mode"]'));
+    await click(el.querySelector('#tk-reply-mode [data-value="bypass"]'));
+    expect(host.confirm).toHaveBeenCalledTimes(1);
+    expect(api['configureRun']).not.toHaveBeenCalled();
+    expect(
+      el.querySelector('[aria-controls="tk-reply-mode"] [data-gw-menu-value]')!.textContent,
+    ).toBe('Edit in its worktree');
+  });
+
+  it('keeps what was typed while a message was sent', async () => {
+    let answer!: () => void;
+    api['sendMessage'].mockReturnValueOnce(
+      new Promise((r) => (answer = () => r({ run: run(), masked: 0, warnings: [] }))),
+    );
+    const { el, box, type, settle } = await render();
+    await type('Run the tests');
+    el.querySelector<HTMLButtonElement>('button[type="submit"]')!.click();
+    await type('And the linter');
+    answer();
+    await settle();
+    expect(box.value).toBe('And the linter');
+  });
+
+  it('shows the desktop’s error as it comes when a picker fails', async () => {
+    (desktop['chooseAgentFiles'] as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
+      new Error('Choosing files for an agent needs the GateRook desktop app.'),
+    );
+    const { el, click, lastToast } = await render();
+    await click(el.querySelector('[aria-label="Add files or a folder to your message"]'));
+    await click(el.querySelector('#tk-reply-add .gw-menu__item'));
+    expect(lastToast()).toMatchObject({
+      tone: 'danger',
+      title: 'The files weren’t added',
+      body: 'Choosing files for an agent needs the GateRook desktop app.',
+    });
+  });
+});

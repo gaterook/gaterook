@@ -1,0 +1,19 @@
+<div class="gw-field">
+  <span class="gw-field__label" id="tk-new-desc-l">Description</span>
+  <div #mount class="issue-description-box"></div>
+  <div id="tk-new-desc-hint">
+    @if (allowImages()) {
+      <p class="gw-field__hint">Paste or drop screenshots into the text.</p>
+      <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" (click)="file.click()"><svg lucideIcon="image-plus" class="gw-icon"></svg> Add image</button>
+      <input type="file" id="tk-new-file" #file hidden accept="image/png,image/jpeg,image/gif,image/webp" multiple (change)="onFiles(file)">
+    } @else if (unsupportedImages()) {
+      <p class="gw-field__error" role="status">Choose Jira to send these screenshots, or remove them to continue.</p>
+      <button type="button" class="gw-btn gw-btn--sm" (click)="removeImages()">Remove screenshots</button>
+    } @else {
+      <p class="gw-field__hint" id="tk-new-md-images">You can add screenshots on GitHub after creating the ticket.</p>
+    }
+  </div>
+  @if (imageError(); as error) {
+    <p class="gw-field__error" id="tk-new-images-note" role="alert"><svg lucideIcon="circle-alert" class="gw-icon"></svg>{{ error }}</p>
+  }
+</div>

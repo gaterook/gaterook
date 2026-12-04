@@ -1,6 +1,6 @@
 import { duration } from '../../../core/time/time-format';
 
-/** A status as the kit draws it everywhere (BLUEPRINT §7 "Shared status vocabulary"): tone, icon and words. */
+/** A status as the kit draws it everywhere: tone, icon and words. */
 export interface Look {
   readonly tone: 'success' | 'warning' | 'danger' | 'neutral' | 'info' | 'brand';
   readonly icon: string;
@@ -28,6 +28,8 @@ export const MODES: Record<string, Look & { readonly cls: string }> = {
   READ_ONLY: { tone: 'info', icon: 'eye', text: 'Read only', cls: 'gw-mode--read' },
   APPROVAL: { tone: 'warning', icon: 'user-check', text: 'Approval', cls: 'gw-mode--approval' },
   BYPASS: { tone: 'danger', icon: 'shield-off', text: 'Bypass', cls: 'gw-mode--bypass' },
+  /** A teammate's tool whose calls go to their computer: its rules decide what runs and what waits for approval. */
+  FORWARD: { tone: 'info', icon: 'route', text: 'Forward', cls: 'gw-mode--read' },
 };
 
 /** The health of a connection, a client link or a process: "Healthy · 42 ms", "Slow · 2.4 s", "Unreachable". */
@@ -58,6 +60,7 @@ export function healthLook(state: string | null | undefined, latencyMs?: number 
 /** An MCP client's state on this machine. */
 export const CLIENT_STATUS: Record<string, Look> = {
   connected: { tone: 'success', icon: 'circle-check', text: 'Connected' },
+  pending: { tone: 'info', icon: 'hourglass', text: 'Awaiting connection' },
   detected: { tone: 'info', icon: 'scan-search', text: 'Detected, not connected' },
   'needs-restart': { tone: 'warning', icon: 'rotate-cw', text: 'Needs restart' },
   'not-installed': { tone: 'neutral', icon: 'circle-dashed', text: 'Not installed' },

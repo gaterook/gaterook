@@ -28,7 +28,7 @@ afterEach(() => (document.body.innerHTML = ''));
 
 const text = (el: Element | null) => (el?.textContent ?? '').replace(/\s+/g, ' ').trim();
 
-describe('compact row preview (DESIGN §8 "Видно — значит видно")', () => {
+describe('compact row preview', () => {
   it('takes the first non-blank line of the server segments, keeping escapes and look-alikes', () => {
     const segments: ActionSegment[] = [
       { t: 'text', v: '\nDELETE FROM ' },
@@ -83,6 +83,107 @@ describe('compact row preview (DESIGN §8 "Видно — значит видн�
     expect(box.getAttribute('title')).toBe('U+202E right-to-left override');
     expect(p.textContent).not.toMatch(/‮/);
     expect(p.getAttribute('title')).toBe('UPDATE orders SET note = ‹U+202E›1=1 WHERE id = 7');
+  });
+});
+
+describe('channel previews show a request\'s texts inspected, like the request itself', () => {
+  @Component({
+    imports: [GwNotificationPreview],
+    template: `
+      <figure gwNotificationPreview="desktop" os="mac" [request]="request()"></figure>
+      <figure gwNotificationPreview="desktop" os="win" [request]="request()"></figure>
+      <figure gwNotificationPreview="slack" [request]="request()"></figure>
+      <figure gwNotificationPreview="telegram" [request]="request()"></figure>
+      <figure gwNotificationPreview="toast" [request]="request()"></figure>
+    `,
+  })
+  class Host {
+    readonly request = input.required<NotificationRequest>();
+  }
+
+  async function previews(request: NotificationRequest): Promise<HTMLElement[]> {
+    const fixture = TestBed.createComponent(Host);
+    fixture.componentRef.setInput('request', request);
+    document.body.appendChild(fixture.nativeElement);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    return Array.from((fixture.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('figure'));
+  }
+
+  const marks = (el: Element, cls: string) => Array.from(el.querySelectorAll(`.${cls}`)).map((m) => [m.textContent, m.getAttribute('title')]);
+
+  it('writes a hidden character of the summary as its escape in every channel, captions included', async () => {
+    const request: NotificationRequest = { ...DEMO_REQUESTS.sql, action: null, summary: 'UPDATE orders SET note = \u202E1=1 WHERE id = 7' };
+    const [mac, win, slack, telegram, toast] = await previews(request);
+
+    for (const desktop of [mac, win]) {
+      const line = desktop.querySelector('.gw-text-code-sm')!;
+      expect(line.textContent).toBe('UPDATE orders SET note = ‹U+202E›1=1 WHERE id = 7');
+      expect(marks(line, 'gw-tok-invisible')).toEqual([['‹U+202E›', 'U+202E right-to-left override']]);
+      expect(desktop.querySelector('figcaption')!.textContent).toContain('body "UPDATE orders SET note = ‹U+202E›1=1 WHERE id = 7"');
+    }
+    for (const chat of [slack, telegram]) {
+      expect(chat.querySelector('gw-code-block code')!.textContent).toBe('UPDATE orders SET note = ‹U+202E›1=1 WHERE id = 7');
+      expect(marks(chat.querySelector('gw-code-block')!, 'gw-tok-invisible')).toEqual([['‹U+202E›', 'U+202E right-to-left override']]);
+      expect(chat.querySelector('figcaption')!.textContent).toContain('Statement: UPDATE orders SET note = ‹U+202E›1=1 WHERE id = 7.');
+    }
+    for (const figure of [mac, win, slack, telegram, toast]) expect(figure.textContent).not.toContain('\u202E');
+  });
+
+  it('shows a summary in a chat as the core sends it there: a tab and a trailing space as escapes, a look-alike letter boxed', async () => {
+    const request: NotificationRequest = { ...DEMO_REQUESTS.sql, action: null, summary: 'DELETE FROM \u043Erders\tWHERE id = 1 ' };
+    const [mac, , slack, telegram] = await previews(request);
+    for (const chat of [slack, telegram]) {
+      expect(chat.querySelector('gw-code-block code')!.textContent).toBe('DELETE FROM оrders‹U+0009›WHERE id = 1‹U+0020›');
+      expect(marks(chat.querySelector('gw-code-block')!, 'gw-tok-confusable')).toEqual([['о', 'U+043E Cyrillic small letter o']]);
+      expect(chat.querySelector('figcaption')!.textContent).toContain('Statement: DELETE FROM оrders‹U+0009›WHERE id = 1‹U+0020›.');
+    }
+    // The desktop line says the same.
+    expect(mac.querySelector('.gw-text-code-sm')!.textContent).toBe('DELETE FROM оrders‹U+0009›WHERE id = 1‹U+0020›');
+  });
+
+  it('takes the line of a request without a summary from the server\'s segments, and its statement in a caption too', async () => {
+    const segments: ActionSegment[] = [{ t: 'text', v: '\nDELETE FROM ' }, { t: 'confusable', v: 'о' }, { t: 'text', v: 'rders' }, { t: 'invisible', v: '‹U+200B›' }, { t: 'text', v: '\nWHERE id = 1' }];
+    const request: NotificationRequest = {
+      ...DEMO_REQUESTS.sql,
+      action: { ...DEMO_REQUESTS.sql.action!, text: '\nDELETE FROM оrders\u200B\nWHERE id = 1', segments, hiddenChars: 1, confusables: 1 },
+    };
+    const [mac, , slack] = await previews(request);
+
+    const line = mac.querySelector('.gw-text-code-sm')!;
+    expect(line.textContent).toBe('DELETE FROM оrders‹U+200B›');
+    expect(marks(line, 'gw-tok-confusable')).toEqual([['о', 'U+043E Cyrillic small letter o']]);
+    expect(marks(line, 'gw-tok-invisible')).toEqual([['‹U+200B›', 'U+200B zero width space']]);
+    expect(slack.querySelector('figcaption')!.textContent).toContain('Statement: \nDELETE FROM оrders‹U+200B›\nWHERE id = 1.');
+    expect(slack.textContent).not.toContain('\u200B');
+  });
+
+  it('inspects the label of the credential that asked wherever a channel names it', async () => {
+    // A label someone else chose: a look-alike letter passes for "Codex", a blank character hides that it goes on.
+    const request: NotificationRequest = { ...DEMO_REQUESTS.sql, client: null, tokenLabel: 'Сodex\u2800ci' };
+    const [mac, win, slack, telegram, toast] = await previews(request);
+
+    for (const figure of [mac, win, slack, telegram, toast]) {
+      expect(marks(figure, 'gw-tok-confusable'), figure.getAttribute('gwnotificationpreview') ?? '').toEqual([['С', 'U+0421 Cyrillic capital letter ES']]);
+      expect(marks(figure, 'gw-tok-invisible')).toEqual([['‹U+2800›', 'U+2800 braille pattern blank']]);
+      expect(figure.textContent).not.toContain('\u2800');
+    }
+    expect(text(mac.querySelector('.gw-text-small'))).toBe('dev environment · from Сodex‹U+2800›ci');
+    expect(text(telegram.querySelector('figcaption'))).toContain('dev, from Сodex‹U+2800›ci."');
+    expect(text(toast.querySelector('figcaption'))).toContain('dev, from Сodex‹U+2800›ci. Auto-deny');
+  });
+
+  it('shows the label beside a verified client in Slack, inspected, and an ordinary one as it is', async () => {
+    const [, , slack] = await previews({ ...DEMO_REQUESTS.sql, tokenLabel: 'codex\u200Blaptop' });
+    const row = Array.from(slack.querySelectorAll('.gw-kv__row')).find((r) => r.querySelector('dt')?.textContent === 'AI app')!;
+    expect(text(row.querySelector('dd'))).toBe('Codex · codex‹U+200B›laptop');
+    expect(marks(row, 'gw-tok-invisible')).toEqual([['‹U+200B›', 'U+200B zero width space']]);
+
+    const [mac, , plain] = await previews(DEMO_REQUESTS.sql);
+    const ordinary = Array.from(plain.querySelectorAll('.gw-kv__row')).find((r) => r.querySelector('dt')?.textContent === 'AI app')!;
+    expect(text(ordinary.querySelector('dd'))).toBe('Codex · codex-laptop');
+    expect(plain.querySelector('.gw-tok-invisible, .gw-tok-confusable')).toBeNull();
+    expect(mac.querySelector('.gw-text-code-sm')!.textContent).toBe("UPDATE orders SET status = 'cancelled' WHERE id = 48213;");
   });
 });
 

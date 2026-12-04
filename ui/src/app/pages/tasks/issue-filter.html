@@ -1,0 +1,51 @@
+<fieldset class="gw-form__section" [disabled]="busy()">
+  <legend class="gw-form__legend">Tickets in Tasks</legend>
+  <p class="gw-form__description">
+    {{ jira() ? 'Which Jira tickets appear in Tasks for this connection.' : 'Which tickets Tasks lists in the repositories GateRook can read on ' + host() + '.' }}
+  </p>
+  <div class="gw-form__rows">
+    <fieldset class="gw-field">
+      <legend class="gw-field__label">Show</legend>
+      <div class="gw-stack gw-stack--sm">
+        <label class="gw-radio">
+          <input class="gw-radio__input" type="radio" [name]="uid()" value="mine" [checked]="!form().custom" (change)="edit({custom: false})">
+          <span class="gw-radio__control" aria-hidden="true"></span><span class="gw-radio__label">{{ jira() ? 'Assigned to me and not done' : 'Open and assigned to me' }}</span>
+        </label>
+        @if (jira()) {
+          <label class="gw-radio">
+            <input class="gw-radio__input" type="radio" [name]="uid()" value="custom" [checked]="form().custom" (change)="edit({custom: true})">
+            <span class="gw-radio__control" aria-hidden="true"></span><span class="gw-radio__label">Custom JQL filter</span>
+          </label>
+        }
+      </div>
+    </fieldset>
+    @if (jira()) {
+      <div class="gw-field">
+        <label class="gw-field__label" [for]="uid() + '-jql'">Filter (JQL)</label>
+        <textarea class="gw-textarea gw-textarea--code gw-textarea--wrap" [id]="uid() + '-jql'" rows="2" maxlength="2000" spellcheck="false"
+          autocapitalize="off" [readOnly]="!form().custom" [attr.aria-describedby]="uid() + '-hint'"
+          [value]="form().custom ? form().text : defaultJql" (input)="edit({text: $any($event.target).value})"></textarea>
+        <p class="gw-field__hint" [id]="uid() + '-hint'">{{ form().custom ? 'Enter the search you want Jira to run for this connection.' : 'The search for the choice above, as Jira runs it.' }}</p>
+      </div>
+    } @else {
+      <div class="gw-field">
+        <label class="gw-field__label" [for]="uid() + '-query'">Search</label>
+        <input class="gw-input gw-input--mono" [id]="uid() + '-query'" value="is:open assignee:@me" spellcheck="false" autocapitalize="off" autocomplete="off" readonly [attr.aria-describedby]="uid() + '-hint'">
+        <p class="gw-field__hint" [id]="uid() + '-hint'">GitHub uses this query to find tickets. Pull requests are never listed.</p>
+      </div>
+    }
+    @if (error(); as err) {
+      <div class="gw-alert gw-alert--danger gw-alert--compact" role="alert">
+        <div class="gw-alert__content"><p class="gw-alert__title">{{ err.title }}</p><p class="gw-alert__body">{{ err.detail }}</p>
+          @if (conflict()) {<p class="gw-alert__body gw-mono">{{ savedJql() ?? defaultJql }}</p>}
+        </div>
+      </div>
+    }
+    @if (dirty()) {
+      <div class="gw-form__actions">
+        <button type="button" class="gw-btn" (click)="discard()">Discard filter changes</button>
+        <button type="submit" class="gw-btn gw-btn--primary" [disabled]="disabled()">Save filter</button>
+      </div>
+    }
+  </div>
+</fieldset>

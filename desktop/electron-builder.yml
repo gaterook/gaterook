@@ -1,7 +1,8 @@
 # GateRook installers (ARCHITECTURE.md §7.1 "Packaging", A20; report 14 §7.7). Built from:
-#   dist/          main and preload bundles (scripts/build.mjs --release: no development code, no node_modules)
+#   dist/          main, preload and transport page bundles (scripts/build.mjs --release: no development code, no
+#                  node_modules)
 #   stage/         everything else, laid out by ../scripts/stage.mjs (UI, native core, JRE, plugin host, bridges,
-#                  cloudflared, icon)
+#                  cloudflared, icons, disk image window)
 # This file defines packaging inputs and target configuration. Production build execution,
 # signing, notarization, and publication are separate from local application development.
 appId: ai.msrv.gaterook.desktop          # = the Windows AUMID main sets (app.ts APP_ID): notifications belong to it
@@ -17,26 +18,37 @@ files:
   - package.json
   - dist/main.cjs
   - dist/preload.cjs
+  - dist/transport-preload.cjs        # the hidden transport page of team sessions: its preload and its script
+  - dist/transport.js
   - dist/icons/*.png
   - from: stage/ui
     to: ui
+    # Keep an explicit include: merging the same FileSet otherwise produces an empty filter.
+    filter: ['**/*']
   - "!node_modules/**/*"              # main is one bundle: nothing from node_modules ships
 extraResources:
   - from: dist/native                 # signed OS authentication helper; executable outside the asar
     to: native
   - from: stage/core                  # the native core and libsqlitejdbc (signed with the app)
     to: core
-  - from: stage/jre                   # the plugin host's jlink JRE
+  - from: stage/jre                   # optional offline JRE; normal builds contain only a placeholder
     to: jre
   - from: stage/plugin-host
     to: plugin-host
   - from: stage/bridge                # gw-bridge (native, jar) and gw-bridge.mjs
     to: bridge
-  - from: stage/cloudflared           # <resources>/cloudflared/<os>-<arch>/cloudflared, pinned (A6)
+  - from: stage/cloudflared           # optional offline agent; normal builds download on first use
     to: cloudflared
 protocols:
   - name: GateRook
     schemes: [gaterook]
+fileAssociations:
+  - ext: grshare
+    name: GateRook endpoint share
+    description: Encrypted GateRook endpoint and connection settings
+    mimeType: application/x-gaterook-share
+    role: Viewer
+    rank: Owner
 electronLanguages: [en, en-US, en_GB]
 electronFuses:                        # §7.1 "fuses"
   runAsNode: false
@@ -64,6 +76,20 @@ mac:
     - /cloudflared/[^/]+/cloudflared$
   extendInfo:
     NSUserNotificationAlertStyle: alert   # without it macOS hides the Review / Deny buttons
+    # macOS asks before an app reaches other devices of the local network: a teammate's GateRook in the same office.
+    # Without the permission a team session still connects, through the relay.
+    NSLocalNetworkUsageDescription: GateRook connects directly to a teammate's GateRook on your network when you use what they share with you, or they use what you share.
+dmg:
+  title: ${productName}                   # volume and window name, without a version or architecture suffix
+  # Finder sizes the window frame to this 640 × 512 pt picture; its background@2x.png sibling keeps it sharp on Retina
+  # displays. The icon centres below sit on the picture's stage; its bottom band absorbs Finder's title, path and
+  # status bars.
+  background: stage/dmg/background.png
+  iconSize: 128
+  iconTextSize: 14
+  contents:
+    - { x: 216, y: 220, type: file }      # the app
+    - { x: 424, y: 220, type: link, path: /Applications }
 
 win:
   icon: stage/icons/icon.png
@@ -87,6 +113,6 @@ deb:
   appArmorProfile: build/linux/apparmor-profile.tpl
 
 publish:
-  provider: github                        # electron-updater reads latest*.yml from the releases (R1 sets owner/repo)
-  owner: msrv-ai
+  provider: github                        # release metadata remains on GitHub; installed apps select the site feed at runtime
+  owner: gaterook
   repo: gaterook

@@ -44,7 +44,7 @@ import {
 import { SKELETON_DELAY_MS, SettingsPage } from './settings.page';
 
 /**
- * The Settings page against fake API services in the kit's world (design/pages/settings.html): what each section
+ * The Settings page against fake API services in the kit's world: what each section
  * shows, what each control asks the core, the save model (applies at once with a toast, or a Save bar), the dialogs
  * and their initial focus, and the "not in this build" state of the areas whose backend step isn't merged.
  */
@@ -231,7 +231,6 @@ function configure(): void {
       { provide: DesktopBridge, useFactory: () => desktop },
       { provide: CoreStore, useValue: { running: signal(true), instanceChanges: signal(0), version: signal<string | null>(kitHealth().version) } },
       { provide: ApprovalsStore, useValue: { pendingCount: signal(3) } },
-      { provide: SettingsStore, useValue: { put: () => undefined } },
       { provide: TunnelStore, useValue: { refresh: () => Promise.resolve(), stop: () => (calls.push('tunnel stop'), Promise.resolve()) } },
       { provide: TimeService, useValue: fakeTime },
     ],
@@ -386,6 +385,7 @@ describe('Settings page: General', () => {
     expect($('#st-login', el)).toBeNull();
     expect($('#st-minimized', el)).toBeNull();
     expect($('#st-updates', el)).toBeNull();
+    expect($('#st-beta', el)).toBeNull();
     expect($('#st-update-check', el)).toBeNull();
     expect(text($('#st-store-startup', el)!)).toContain('Windows Settings > Apps > Startup');
     expect(text($('#st-store-updates', el)!)).toContain('Open Microsoft Store');
@@ -461,6 +461,65 @@ describe('Settings page: General', () => {
     await toggle(hidden);
     expect(hidden.checked).toBe(true);
     expect(toasts()).toContain('Start minimized wasn’t saved · startHidden must be a boolean.');
+  });
+
+  it('Get beta versions: off until chosen, saved to the core, then a quiet check shows what the channels offer', async () => {
+    desktop.available = true;
+    let push!: (state: UpdateState) => void;
+    desktop.onUpdateState = (cb) => { push = cb; return () => undefined; };
+    const check = vi.fn(async () => {
+      push({ state: 'checking' });
+      await Promise.resolve();
+      push({ state: 'available', version: '0.5.0', beta: true });
+    });
+    desktop.checkForUpdates = check;
+    const el = await render();
+    const beta = $<HTMLInputElement>('#st-beta', el)!;
+    expect(beta.checked).toBe(false);
+    expect(beta.getAttribute('role')).toBe('switch');
+    expect(text($(`label[for="st-beta"]`, el))).toBe('Get beta versions');
+    expect(reason(beta)).toContain('keeps its version until a newer stable release');
+    await toggle(beta);
+    expect(bodies['general']).toEqual({ betaUpdates: true, version: 3 });
+    expect(calls.filter((call) => call.startsWith('apply '))).toEqual([]);
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(toasts()).toEqual(['Saved · Get beta versions: on.']);
+    expect(text($('#settings-general', el))).toContain('Beta update available · version 0.5.0');
+
+    // Check now names a pre-release as one.
+    await click(control($('#settings-general', el)!, 'Check now'));
+    expect(toasts()).toContain('Beta version 0.5.0 is available · Choose Update and restart in the sidebar to download and install it.');
+    push({ state: 'downloaded', version: '0.5.0', beta: true });
+    await settle();
+    expect(text($('#settings-general', el))).toContain('Beta update ready to install · version 0.5.0');
+  });
+
+  it('Get beta versions: a refusal puts the switch back and checks nothing; a browser window only saves', async () => {
+    desktop.available = true;
+    const check = vi.fn(async () => undefined);
+    desktop.checkForUpdates = check;
+    world.update = () => Promise.reject(problem(422, 'betaUpdates must be a boolean.'));
+    const el = await render();
+    const beta = $<HTMLInputElement>('#st-beta', el)!;
+    await toggle(beta);
+    expect(beta.checked).toBe(false);
+    expect(toasts()).toContain('Get beta versions wasn’t saved · betaUpdates must be a boolean.');
+    expect(check).not.toHaveBeenCalled();
+
+    world.update = (name, body) => Promise.resolve({ ...kitSections()[name], values: { ...kitSections()[name].values, ...(body as object) } } as SettingsSection);
+    desktop.available = false;
+    await toggle(beta);
+    expect(toasts()).toContain('Saved · Get beta versions: on.');
+    expect(check).not.toHaveBeenCalled();
+  });
+
+  it('Get beta versions: a failed check after the switch stays quiet, the choice is saved', async () => {
+    desktop.available = true;
+    desktop.checkForUpdates = vi.fn(() => Promise.reject(new Error('The updater is busy')));
+    const el = await render();
+    await toggle($<HTMLInputElement>('#st-beta', el)!);
+    await settle();
+    expect(toasts()).toEqual(['Saved · Get beta versions: on.']);
   });
 
   it('Change port: the field has focus, a bad port says why before anything is sent, a good one restarts the core', async () => {
@@ -685,7 +744,54 @@ describe('Settings page: Authorization', () => {
 });
 
 describe('Settings page: Notifications', () => {
-  it('without K2: says so, and every control that would act is unavailable with that reason', async () => {
+  it('in-app notifications default to 10 seconds and save independently of delivery channels', async () => {
+    // Existing homes may not have stored the newly introduced preference yet.
+    world.sections = () => Promise.resolve(kitSections({ general: { openAtLogin: true } }));
+    const el = await render();
+    const select = $<HTMLSelectElement>('#st-toast-duration', el)!;
+    expect(select.value).toBe('10');
+    expect(select.getAttribute('aria-disabled')).toBeNull();
+    expect(text($('#st-notif-why', el))).toContain('Not available in this build');
+
+    await type(select, '30');
+    expect(bodies['general']).toEqual({ toastDurationSeconds: 30, version: 3 });
+    expect(TestBed.inject(SettingsStore).section('general')?.values['toastDurationSeconds']).toBe(30);
+    expect(select.value).toBe('30');
+    expect(toasts()).toContain('Saved · In-app notification duration: 30 seconds.');
+    expect(TestBed.inject(ToastService).toasts().at(-1)?.timeout).toBe(30_000);
+  });
+
+  it('a rejected duration change keeps the saved duration and explains the failure beside the field', async () => {
+    world.sections = () => Promise.resolve(kitSections({ general: { toastDurationSeconds: 60 } }));
+    world.update = () => Promise.reject(problem(500, 'The settings table is locked.'));
+    const el = await render();
+    const select = $<HTMLSelectElement>('#st-toast-duration', el)!;
+    expect(select.value).toBe('60');
+
+    await type(select, '120');
+    expect(select.value).toBe('60');
+    expect(TestBed.inject(SettingsStore).section('general')?.values['toastDurationSeconds']).toBe(60);
+    expect(reason(select)).toContain("In-app notification duration wasn't saved. The settings table is locked.");
+    expect($('#st-toast-duration-error', el)?.getAttribute('role')).toBe('alert');
+    expect(toasts()).not.toContain('Saved · In-app notification duration: 2 minutes.');
+  });
+
+  it('cannot save duration until the general settings section is available', async () => {
+    world.sections = () => {
+      const { general: _general, ...sections } = kitSections();
+      return Promise.resolve(sections);
+    };
+    const el = await render();
+    const select = $<HTMLSelectElement>('#st-toast-duration', el)!;
+    expect(select.getAttribute('aria-disabled')).toBe('true');
+    expect(reason(select)).toContain('The app settings have not loaded.');
+
+    await type(select, '30');
+    expect(select.value).toBe('10');
+    expect(calls).not.toContain('put general');
+  });
+
+  it('without K2: says so, and every channel control that would act is unavailable with that reason', async () => {
     const el = await render();
     const n = $('#settings-notifications', el)!;
     expect(text($('#st-notif-why', n))).toContain('Not available in this build');
@@ -930,6 +1036,22 @@ describe('Settings page: Audit & retention', () => {
     expect(control(a, 'Export now').getAttribute('aria-disabled')).toBe('true');
   });
 
+  it('a retention changed outside GateRook says that nothing is removed, and Keep saves the stored period', async () => {
+    const sections = kitSections({ audit: { retentionYears: 2 } });
+    world.sections = () => Promise.resolve({ ...sections, audit: { ...sections['audit']!, verified: false } });
+    const el = await render();
+    const a = $('#settings-audit', el)!;
+    const changed = $('#st-retention-changed', a)!;
+    expect(text(changed)).toContain('Retention was changed outside GateRook');
+    expect(text(changed)).toContain('Nothing is removed from the log until you review it.');
+    // Nothing was edited here: the review is the Keep action, not the Save bar.
+    expect(calls).not.toContain('put audit');
+    await click(control(changed, 'Keep 2 years'));
+    expect(bodies['audit']).toEqual({ retentionYears: 2, version: 3 });
+    expect(toasts()).toContain('Retention saved');
+    expect($('#st-retention-changed', a)).toBeNull();
+  });
+
   it('with K5: one card per destination, a failing one with Retry and its error under a disclosure', async () => {
     world.exports = () => Promise.resolve(kitExports());
     const el = await render();
@@ -977,15 +1099,17 @@ describe('Settings page: Audit & retention', () => {
 });
 
 describe('Settings page: Backup', () => {
-  it('the daily copy applies at once; Back up now names the file; the folder opens only from the desktop app', async () => {
+  it('the weekly copy applies at once; Back up now names the file; the folder opens only from the desktop app', async () => {
     const el = await render();
     const b = $('#settings-backup', el)!;
+    expect(text(b)).toContain('Back up the database every week');
+    expect(text(b)).toContain('Every Sunday at 03:00 (local time).');
     expect(text(b)).toContain('gateway-2026-10-22.db');
     expect(text(b)).toContain('8 secrets stored here · 3 secret references don’t need it');
     expect(text(b)).toContain('Copies of /Users/you/.gaterook/ include master.keyset');
-    await toggle($<HTMLInputElement>('#st-daily-backup', b)!);
+    await toggle($<HTMLInputElement>('#st-weekly-backup', b)!);
     expect(bodies['backup']).toEqual({ daily: false, version: 3 });
-    expect(toasts()).toContain('Saved · Back up the database every day: off.');
+    expect(toasts()).toContain('Saved · Back up the database every week: off.');
     await click(control(b, 'Back up now'));
     expect(toasts()).toContain('Database backed up · Saved as gateway-2026-10-22-1430.db in /Users/you/.gaterook/backups/.');
     expect(control(b, 'Open backup folder').getAttribute('aria-disabled')).toBe('true');

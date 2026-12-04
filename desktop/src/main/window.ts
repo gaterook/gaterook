@@ -1,7 +1,7 @@
 // The app window (ARCHITECTURE.md §7.1 "Window and security", §9 "Electron hardening", "Self-approval through the GUI"):
 // sandboxed renderer with context isolation and no Node, the UI from app://gw/ only, no new windows, no navigation
-// away, no webviews; the kit's frameless titlebar; on the approval and consent screens content protection and the
-// 700 ms input guard.
+// away, no webviews; the application's frameless titlebar; on the approval, import review and consent screens content
+// protection and the 700 ms input guard.
 import { app, BrowserWindow, nativeTheme, shell, type WebContents } from 'electron';
 import { ActivationGate, isDecisionRoute } from './activation-gate.ts';
 import { APP_URL, isAppPage, safeUrl } from './app-protocol.ts';
@@ -11,7 +11,7 @@ import { markImage } from './tray.ts';
 
 export { APP_URL, safeUrl } from './app-protocol.ts';
 
-/** The kit's canvas and text colors (design/scss/_tokens-css.scss), for the background and the Windows titlebar. */
+/** The canvas and text colors from assets/gw-kit.css, for the background and the Windows titlebar. */
 const CANVAS = { light: '#F5F6F8', dark: '#0B0D12' };
 const TEXT = { light: '#11141A', dark: '#E7E9EE' };
 /** --gw-layout-titlebar-height. */
@@ -28,7 +28,7 @@ export interface AppWindowOptions {
 export interface AppWindow {
   readonly win: BrowserWindow;
   readonly gate: ActivationGate;
-  /** The window shows a decision now (approvals route, or a pending sign-in). */
+  /** The window shows a decision now (an approvals or import review route, or a pending sign-in). */
   decisionScreen(): boolean;
   /** Content protection and the guard follow a change of screen or of pending sign-ins. */
   refreshProtection(): void;
@@ -77,6 +77,7 @@ export function createAppWindow(o: AppWindowOptions): AppWindow {
   const gate = new ActivationGate();
   let route = APP_URL;
   let protectedNow = false;
+  let shownBefore = false;
   const decisionScreen = (): boolean => isDecisionRoute(route) || o.consentPending();
   const refreshProtection = (): void => {
     const want = decisionScreen();
@@ -152,6 +153,12 @@ export function createAppWindow(o: AppWindowOptions): AppWindow {
       if (win.isMinimized()) win.restore();
       // A Review click, a deep link, "Open in app" in a chat: the person asked for the window, bring it forward.
       if (process.platform === 'darwin') app.focus({ steal: true });
+      // The first show fills the screen's work area (maximized, not macOS full screen), before it appears so the window
+      // doesn't jump; later shows keep the size the person chose.
+      if (!shownBefore) {
+        shownBefore = true;
+        win.maximize();
+      }
       win.show();
       win.focus();
     },

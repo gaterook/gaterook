@@ -32,6 +32,14 @@ export const FILE_PURPOSES: Readonly<Record<string, FilePurpose>> = {
     id: 'audit-export', save: true, title: 'Export activity', defaultName: 'gaterook-activity-{date}.jsonl',
     filters: [{ name: 'JSON Lines', extensions: ['jsonl'] }, { name: 'CSV', extensions: ['csv'] }],
   },
+  'company-history-csv': {
+    id: 'audit-export', save: true, title: 'Export company history', defaultName: 'gaterook-company-history-{date}.csv',
+    filters: [{ name: 'CSV', extensions: ['csv'] }],
+  },
+  'company-history-jsonl': {
+    id: 'audit-export', save: true, title: 'Export company history', defaultName: 'gaterook-company-history-{date}.jsonl',
+    filters: [{ name: 'JSON Lines', extensions: ['jsonl'] }],
+  },
   plugin: {
     id: 'plugin', save: false, title: 'Choose a plugin',
     filters: [{ name: 'Plugin', extensions: ['jar', 'zip'] }],

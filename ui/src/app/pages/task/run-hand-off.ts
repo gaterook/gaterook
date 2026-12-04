@@ -1,0 +1,159 @@
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  inject,
+  input,
+  linkedSignal,
+  output,
+  signal,
+} from '@angular/core';
+import { DevelopmentApi, HandOffPlan, HandedOff, Run } from '../../core/api/development.api';
+import { DesktopBridge } from '../../core/desktop/desktop-bridge';
+import { GwIcon } from '../../kit/icons';
+import { ToastService } from '../../kit/toast.service';
+import { problem } from '../tasks/trackers.data';
+import { handOffText } from './task.data';
+
+/**
+ * Hand off (kit task.html): exactly what GateRook does with a reviewed run (commit and push its branch, the pull
+ * request, the comment, the issue's new status and its work log), as the core planned it. The plan's head and tree go
+ * back with it, so a worktree that changed since is refused (409) instead of pushed unseen.
+ */
+@Component({
+  selector: 'form[gwRunHandOff]',
+  imports: [GwIcon],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  host: {
+    class: 'gw-card',
+    method: 'dialog',
+    'aria-labelledby': 'tk-handoff-t',
+    '(submit)': 'submit($event)',
+  },
+  templateUrl: './run-hand-off.html',
+})
+export class GwRunHandOff {
+  private readonly api = inject(DevelopmentApi);
+  private readonly desktop = inject(DesktopBridge);
+  private readonly toasts = inject(ToastService);
+
+  readonly run = input.required<Run>();
+  readonly plan = input.required<HandOffPlan>();
+  /** The agent's name: the description is made from its summary. */
+  readonly agent = input('');
+  readonly handedOff = output<HandedOff>();
+  /** The worktree changed since the plan was read: the page reads it again. */
+  readonly stale = output<void>();
+
+  protected readonly github = computed(() => this.run().trackerKind === 'github');
+  protected readonly multi = computed(() => (this.plan().repositories?.length ?? 0) > 1);
+  private readonly prRoutes = computed(() => {
+    const plan = this.plan();
+    const previous = this.run().handoff;
+    const targets = this.multi()
+      ? plan.repositories!.filter((repo) => repo.changed ||
+          (previous?.partial && previous.repositories?.some((result) => result.id === repo.id)))
+      : [plan];
+    return targets.filter((repo) => repo.repository).map((repo) => repo.pullRequestVia);
+  });
+  protected readonly prStep = computed(() =>
+    this.prRoutes().some((route) => route === 'connection' || route === 'cli' || route === 'page'),
+  );
+  protected readonly canDraft = computed(() =>
+    this.prRoutes().some((route) => route === 'connection' || route === 'cli'),
+  );
+  /** The moves to a status: leaving the issue as it is is the unchecked box. GitHub's issue closes with the pull request. */
+  protected readonly moves = computed(() =>
+    this.github() ? [] : this.plan().moves.filter((m) => m.id !== 'leave'),
+  );
+  /** `Fixes #412` in the suggested description: merged, the pull request closes the issue. */
+  protected readonly fixes = computed(
+    () => /^Fixes (\S+)$/m.exec(this.plan().pullRequestBody)?.[1] ?? null,
+  );
+
+  protected readonly commitMessage = linkedSignal(() => this.plan().commitMessage);
+  protected readonly body = linkedSignal(() => this.plan().pullRequestBody);
+  protected readonly pullRequest = linkedSignal(() => this.prStep());
+  /** The comment links the pull request open already, or the one GateRook opens; the compare page opens none yet. */
+  protected readonly commentLinks = computed(
+    () =>
+      this.prRoutes().includes('open') || (this.pullRequest() && this.canDraft()),
+  );
+  protected readonly draft = signal(false);
+  protected readonly comment = linkedSignal(
+    () => this.plan().comment && !!this.plan().summary?.trim(),
+  );
+  protected readonly move = linkedSignal(() => this.moves().some((m) => m.preferred));
+  protected readonly moveId = linkedSignal(
+    () => (this.moves().find((m) => m.preferred) ?? this.moves()[0])?.id ?? '',
+  );
+  protected readonly worklog = linkedSignal(() => this.plan().worklog ?? false);
+  protected readonly sending = signal(false);
+  protected readonly blocked = computed(
+    () => this.sending() || this.plan().problems.length > 0 || !this.commitMessage().trim(),
+  );
+
+  protected async submit(e: Event): Promise<void> {
+    e.preventDefault();
+    if (this.blocked()) return;
+    this.sending.set(true);
+    const run = this.run();
+    const plan = this.plan();
+    const move = this.move() ? this.moves().find((m) => m.id === this.moveId()) : undefined;
+    const pullRequest = this.prStep() && this.pullRequest();
+    const editedBody = !this.multi() || this.body() !== plan.pullRequestBody;
+    const body = this.github() && pullRequest && editedBody ? this.body() : null;
+    try {
+      const done = await this.api.handOff(run.id, {
+        headSha: plan.headSha,
+        treeSha: plan.treeSha,
+        commitMessage: this.commitMessage().trim(),
+        pullRequest,
+        draft: pullRequest && this.canDraft() && this.draft(),
+        ...(body !== null ? { pullRequestBody: body } : {}),
+        ...(this.comment() && plan.summary?.trim() ? { comment: plan.summary } : {}),
+        ...(move ? { moveId: move.id } : {}),
+        ...(plan.worklog !== null ? { worklog: this.worklog() } : {}),
+      });
+      const h = done.handoff;
+      const fixes = body !== null ? (/^Fixes (\S+)$/m.exec(body)?.[1] ?? null) : null;
+      const masked = done.masked
+        ? ` GateRook masked ${done.masked} ${done.masked === 1 ? 'value' : 'values'} that looked like a card number, password or key.`
+        : '';
+      this.toasts.show({
+        tone: h.partial ? 'warning' : 'success',
+        title: h.partial ? `Hand-off of ${run.key} is incomplete` : `${run.key} handed off`,
+        body: `${handOffText(run.key, h, move ? (move.status ?? move.label) : null, fixes)}${masked}`,
+        // No pull request from GateRook: the person opens it on the compare page of the run's branch.
+        ...(!this.multi() && !h.pullRequestUrl && h.compareUrl
+          ? { actions: [{ label: 'Open the compare page', onClick: () => this.compare(run.id) }] }
+          : {}),
+      });
+      if (h.warnings.length)
+        this.toasts.show({
+          tone: 'warning',
+          title: `${run.key}: not everything was done`,
+          body: h.warnings.join(' '),
+        });
+      this.handedOff.emit(done);
+      if (h.partial) this.stale.emit();
+    } catch (err) {
+      const p = problem(err, `${run.key} wasn’t handed off`);
+      this.toasts.show({ tone: 'danger', title: p.title, body: p.detail });
+      if ((err as { kind?: string }).kind === 'conflict') this.stale.emit();
+    } finally {
+      this.sending.set(false);
+    }
+  }
+
+  /** Straight from the click: the desktop opens the page only for a window that has the focus. */
+  private compare(runId: string): void {
+    this.desktop.openCompareUrl(runId).catch((e: unknown) =>
+      this.toasts.show({
+        tone: 'danger',
+        title: 'The page didn’t open',
+        body: e instanceof Error ? e.message : String(e),
+      }),
+    );
+  }
+}

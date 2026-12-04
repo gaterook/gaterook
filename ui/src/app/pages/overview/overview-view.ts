@@ -10,7 +10,7 @@ import { healthLook } from '../../kit/elements/shared/dictionaries';
 import { TileState, TilePart } from '../../kit/elements/status-tile/status-tile';
 
 /**
- * What Overview shows (design/pages/overview.html, BLUEPRINT §5 overview, COMPONENTS.md › status-tile), computed from
+ * What Overview shows (status-tile components), computed from
  * the admin API: pure functions of the answers, so the tests check them against the kit's wording without a clock or
  * a core. The page binds them; nothing here invents a number the core didn't give.
  */
@@ -222,6 +222,8 @@ const ANCHORS: Record<string, string> = {
   codex: 'cx',
   cursor: 'cu',
   antigravity: 'ag',
+  vscode: 'vs',
+  'microsoft-copilot': 'mc',
   'claude-ai': 'ai',
 };
 
@@ -249,8 +251,14 @@ export interface AppTile {
 
 /** An app the guide or the home screen offers to connect, or one to install (a card's state in the tile's words). */
 export function guideAppTile(card: ClientCard): AppTile {
-  const endpoints = [...new Set(card.links.filter((link) => link.status === 'connected' || link.status === 'needs-restart').map((link) => link.endpoint))];
+  const endpoints = [...new Set(card.links.filter((link) => link.status === 'connected' || link.status === 'needs-restart' || link.status === 'pending').map((link) => link.endpoint))];
+  if (card.client === 'microsoft-copilot' && !card.links.length && card.detected) {
+    return { client: card.client, name: card.name, meta: card.warnings[0] ?? 'Integration unavailable', endpoints,
+      state: { tone: 'neutral', label: 'Detected · setup unavailable' }, linked: false, action: null };
+  }
   switch (card.status) {
+    case 'pending':
+      return { client: card.client, name: card.name, meta: 'Finish MCP setup in the app', endpoints, state: { tone: 'info', label: 'Awaiting connection' }, linked: true, action: null };
     case 'connected':
       return { client: card.client, name: card.name, meta: canUse(card, null), endpoints, state: { tone: 'success', label: 'Connected' }, linked: true, action: null };
     case 'needs-restart':
@@ -351,23 +359,69 @@ export function checkPrompt(type: string | null, name: string | null): string {
     case 'mysql':
     case 'oracle':
     case 'sqlserver':
+    case 'sqlite':
+    case 'dynamodb':
+    case 'bigquery':
+    case 'spanner':
+    case 'snowflake':
     case 'sql':
       return `Show me the tables in ${name}`;
     case 'mongodb':
+    case 'firestore':
       return `Show me the collections in ${name}`;
+    case 'firebase-rtdb':
+      return `Show me the top-level paths in ${name}`;
     case 'redis':
       return `Show me a few keys in ${name}`;
     case 'opensearch':
     case 'elasticsearch':
       return `Show me the indices in ${name}`;
+    case 'pinecone':
+      return `Show me the indexes in ${name}`;
+    case 'qdrant':
+    case 'milvus':
+    case 'weaviate':
+    case 'chroma':
+      return `Show me the vector collections in ${name}`;
+    case 'algolia':
+    case 'meilisearch':
+    case 'azure-ai-search':
+      return `Show me the search indexes in ${name}`;
+    case 'typesense':
+      return `Show me the collections in ${name}`;
     case 'kubernetes':
       return `Show me the pods in ${name}`;
+    case 'cloudflare':
+      return `Show me the DNS zones in ${name}`;
+    case 's3':
+      return `Show me the buckets in ${name}`;
     case 'logs':
     case 'gcp-logging':
     case 'cloudwatch':
+    case 'azure-monitor':
     case 'loki':
     case 'ssh-logs':
       return `Show me the latest errors in ${name}`;
+    case 'prometheus':
+      return `Show me the targets Prometheus scrapes in ${name}`;
+    case 'alertmanager':
+      return `Show me the alerts firing in ${name}`;
+    case 'influxdb':
+      return `Show me the measurements in ${name}`;
+    case 'redshift':
+      return `Show me the tables in ${name}`;
+    case 'databricks':
+      return `Show me the tables in ${name}`;
+    case 'trino':
+      return `Show me the tables in ${name}`;
+    case 'athena':
+      return `Show me the tables in ${name}`;
+    case 'cosmosdb':
+      return `Show me the containers in ${name}`;
+    case 'neo4j':
+      return `Show me the node labels in ${name}`;
+    case 'cassandra':
+      return `Show me the keyspaces in ${name}`;
     default:
       return `Show me what you can see in ${name}`;
   }

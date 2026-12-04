@@ -1,0 +1,1003 @@
+import { signal } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
+import { provideRouter, withComponentInputBinding } from '@angular/router';
+import { RouterTestingHarness } from '@angular/router/testing';
+import { ApiError } from '../../core/api/api-error';
+import {
+  ChangedFile,
+  DevelopmentApi,
+  HandedOff,
+  Run,
+  RunDiff,
+  RunItem,
+} from '../../core/api/development.api';
+import { DesktopBridge } from '../../core/desktop/desktop-bridge';
+import { EventStream } from '../../core/events/event-stream';
+import { CoreStore } from '../../core/stores/core.store';
+import { TimeService } from '../../core/time/time.service';
+import { AriaDisabledGuard } from '../../kit/aria-disabled';
+import { provideKitIcons } from '../../kit/icons';
+import { ToastService } from '../../kit/toast.service';
+import { GITHUB_SETTINGS, JIRA_SETTINGS } from '../tasks/run-settings.fixtures';
+import { TaskPage } from './task.page';
+import { AGENTS, ISSUE, ITEMS, JIRA, PLAN, item, preview, run } from './task.fixtures';
+
+const NOW = signal(Date.parse('2026-10-22T12:30:00Z'));
+const fakeTime: Partial<TimeService> = {
+  now: NOW,
+  minute: NOW,
+  relative: (t) => (t ? '2 min ago' : ''),
+  absolute: (t) => t ?? '',
+  iso: (t) => t ?? '',
+  clock: (t) => t?.slice(11, 16) ?? '',
+  secondsUntil: () => 180,
+};
+
+const RETRY_PATCH =
+  'diff --git a/src/refunds/retry.ts b/src/refunds/retry.ts\n--- a/src/refunds/retry.ts\n+++ b/src/refunds/retry.ts\n' +
+  '@@ -1,2 +1,2 @@\n const limit = 1;\n-retry(once);\n+retry(limit);\n';
+const TEST_PATCH =
+  'diff --git a/src/refunds/webhook.test.ts b/src/refunds/webhook.test.ts\n--- a/src/refunds/webhook.test.ts\n' +
+  '+++ b/src/refunds/webhook.test.ts\n@@ -4 +4 @@\n-a\n+b\n';
+const file = (path: string, insertions: number, deletions: number): ChangedFile => ({
+  path,
+  from: null,
+  status: 'modified',
+  insertions,
+  deletions,
+  binary: false,
+  protectedPlace: false,
+});
+const DIFF: RunDiff = {
+  runId: 'run_1',
+  baseSha: 'abc123',
+  headSha: 'def456',
+  treeSha: 'fed654',
+  files: [file('src/refunds/retry.ts', 12, 2), file('src/refunds/webhook.test.ts', 2, 1)],
+  insertions: 14,
+  deletions: 3,
+  diff: RETRY_PATCH + TEST_PATCH,
+  truncated: false,
+  masked: 0,
+  uncommitted: true,
+  commitsAhead: 0,
+};
+const ONE_FILE: RunDiff = {
+  ...DIFF,
+  files: [DIFF.files[0]],
+  insertions: 12,
+  deletions: 2,
+  diff: RETRY_PATCH,
+};
+
+const HANDED_OFF: HandedOff = {
+  run: run({ key: 'ORD-482', branch: 'gaterook/ord-482', state: 'handed-off' }),
+  handoff: {
+    commitSha: 'c0ffee',
+    branch: 'gaterook/ord-482',
+    pullRequestUrl: 'https://github.com/acme/orders-service/pull/215',
+    compareUrl: null,
+    via: 'cli',
+    commented: true,
+    moved: 'Move to In Review',
+    warnings: [],
+    at: '2026-10-22T12:31:00Z',
+    loggedSeconds: null,
+  },
+  masked: 0,
+};
+
+let api: Record<string, ReturnType<typeof vi.fn>>;
+let desktop: Record<string, unknown>;
+let handlers: [string, (e: unknown) => void][];
+
+beforeEach(() => {
+  handlers = [];
+  api = {
+    trackers: vi.fn().mockResolvedValue([]),
+    connections: vi.fn().mockResolvedValue([JIRA]),
+    agents: vi.fn().mockResolvedValue(AGENTS),
+    runs: vi.fn().mockResolvedValue([run({ waiting: 'question' })]),
+    summary: vi.fn().mockResolvedValue({ attention: 1 }),
+    issue: vi.fn().mockResolvedValue(ISSUE),
+    runSettings: vi.fn().mockResolvedValue(JIRA_SETTINGS),
+    runItems: vi.fn().mockResolvedValue({ runId: 'run_1', items: ITEMS, seq: 9, more: false }),
+    runDiff: vi.fn().mockResolvedValue(ONE_FILE),
+    runApprovals: vi.fn().mockResolvedValue([]),
+    handOffPlan: vi.fn().mockResolvedValue(PLAN),
+    handOff: vi.fn().mockResolvedValue(HANDED_OFF),
+    accountModels: vi.fn().mockResolvedValue({ models: [], message: null }),
+    scopeBranches: vi.fn().mockResolvedValue({ branches: ['main', 'master', 'release'], defaultBranch: 'main' }),
+    recommendSkills: vi.fn().mockResolvedValue({ recommended: [] }),
+    previewRun: vi.fn().mockResolvedValue(preview({ key: 'ORD-485' })),
+    startRun: vi.fn(),
+    interruptRun: vi.fn().mockResolvedValue(run()),
+    stopRun: vi.fn().mockResolvedValue(run({ state: 'stopped' })),
+    resumeRun: vi.fn().mockResolvedValue(run()),
+    catchUpRun: vi.fn().mockResolvedValue(undefined),
+    discardRun: vi.fn().mockResolvedValue(run({ state: 'discarded' })),
+    answer: vi.fn(),
+    decide: vi.fn(),
+    sendMessage: vi.fn(),
+    configureRun: vi.fn(),
+  };
+  desktop = {
+    agentFilesPickerAvailable: false,
+    agentFolderPickerAvailable: false,
+    listOpenInApps: vi.fn().mockResolvedValue([
+      { id: 'cursor', name: 'Cursor' },
+      { id: 'terminal', name: 'Terminal' },
+    ]),
+    openWorktree: vi.fn().mockResolvedValue(undefined),
+    openCompareUrl: vi.fn().mockResolvedValue(undefined),
+    openTrackerLink: vi.fn().mockResolvedValue(undefined),
+  };
+  TestBed.configureTestingModule({
+    providers: [
+      provideRouter([{ path: 'tasks/task', component: TaskPage }], withComponentInputBinding()),
+      provideKitIcons(),
+      { provide: CoreStore, useValue: { address: () => '127.0.0.1:7475' } },
+      { provide: DevelopmentApi, useValue: api },
+      { provide: DesktopBridge, useValue: desktop },
+      { provide: TimeService, useValue: fakeTime },
+      {
+        provide: EventStream,
+        useValue: {
+          on: (type: string, fn: (e: unknown) => void) => {
+            handlers.push([type, fn]);
+            return () => undefined;
+          },
+        },
+      },
+    ],
+  });
+  TestBed.inject(AriaDisabledGuard).install();
+});
+afterEach(() => (document.body.innerHTML = ''));
+
+async function open(url = '/tasks/task?connection=tc_1&key=PAY-311') {
+  const harness = await RouterTestingHarness.create();
+  document.body.appendChild(harness.fixture.nativeElement);
+  const settle = async () => {
+    for (let i = 0; i < 8; i++) {
+      await new Promise((r) => setTimeout(r));
+      await harness.fixture.whenStable();
+    }
+  };
+  await harness.navigateByUrl(url, TaskPage);
+  await settle();
+  const el = harness.routeNativeElement as HTMLElement;
+  const squash = (s: string | null | undefined) => s?.replace(/\s+/g, ' ').trim() ?? null;
+  const text = (sel: string, within: ParentNode = el) =>
+    squash(within.querySelector(sel)?.textContent);
+  const button = (label: string, within: ParentNode = el) =>
+    Array.from(within.querySelectorAll<HTMLElement>('button, a')).find(
+      (b) => squash(b.textContent) === label,
+    ) ?? null;
+  const click = async (target: Element | null) => {
+    (target as HTMLElement).click();
+    await settle();
+  };
+  const kv = (card: string) =>
+    Object.fromEntries(
+      Array.from(el.querySelectorAll(`[aria-labelledby="${card}"] .gw-kv__row`)).map((r) => [
+        squash(r.querySelector('dt')!.textContent),
+        squash(r.querySelector('dd')!.textContent),
+      ]),
+    );
+  const steps = () =>
+    Array.from(el.querySelectorAll('.gw-stepper__step')).map((s) => [
+      s.getAttribute('data-state'),
+      squash(s.querySelector('.gw-stepper__description')!.textContent),
+    ]);
+  const emit = (type: string, e: unknown) =>
+    handlers.filter(([t]) => t === type).forEach(([, fn]) => fn(e));
+  const lastToast = () => TestBed.inject(ToastService).toasts().at(-1);
+  return { harness, el, settle, squash, text, button, click, kv, steps, emit, lastToast };
+}
+
+describe('Task: the agent at work', () => {
+  it('addresses a custom answer or refusal to the chosen item and returns to the remaining question', async () => {
+    const permission = item(8, 'permission', {
+      kind: 'execute', command: 'npm test', state: 'waiting',
+      options: [{ id: 'deny', label: 'Deny', kind: 'reject_once' }],
+    });
+    const local = item(9, 'question', { text: 'Which checks run locally?', state: 'waiting' });
+    const ci = item(10, 'question', { text: 'Which checks run in CI?', state: 'waiting' });
+    const page = (items: RunItem[], seq: number) => ({ runId: 'run_1', items, seq, more: false });
+    api['runItems']
+      .mockResolvedValueOnce(page([permission, local, ci], 10))
+      .mockResolvedValueOnce(page([item(10, 'question', { ...ci.payload, state: 'answered', answer: 'All checks' })], 11))
+      .mockResolvedValueOnce(page([item(8, 'permission', { ...permission.payload, state: 'denied' })], 12))
+      .mockResolvedValue(page([], 12));
+    const { el, click, text, button, settle } = await open();
+    const box = el.querySelector<HTMLTextAreaElement>('#tk-reply-text')!;
+    const type = async (value: string) => {
+      box.value = value;
+      box.dispatchEvent(new Event('input'));
+      await settle();
+    };
+    const send = () => click(el.querySelector('#tk-reply button[type=submit]'));
+    const label = () => text('label[for="tk-reply-text"]');
+    expect(label()).toBe('Answering “Which checks run locally?”');
+    await type('Lint');
+
+    const questions = el.querySelectorAll('.gw-timeline .gw-alert');
+    await click(button('Write your own answer', questions[1]));
+    expect(document.activeElement).toBe(box);
+    expect(label()).toBe('Answering “Which checks run in CI?”');
+    expect(box.value).toBe('');
+    await type('All checks');
+    await send();
+    expect(api['answer']).toHaveBeenCalledWith('run_1', 'it_10', 'All checks');
+    expect(label()).toBe('Answering “Which checks run locally?”');
+    expect(box.value).toBe('Lint');
+
+    await click(button('Write a refusal note'));
+    expect(label()).toBe('Refusal note for “npm test”');
+    await type('Use the CI runner');
+    await send();
+    expect(api['decide']).toHaveBeenCalledWith('run_1', 'it_8', 'deny', 'Use the CI runner');
+    expect(label()).toBe('Your answer to Claude Code');
+    expect(button('Write your own answer')).toBeNull();
+    expect(box.value).toBe('Lint');
+    await send();
+    expect(api['answer']).toHaveBeenLastCalledWith('run_1', 'it_9', 'Lint');
+  });
+
+  it('shows a question that waits: the stepper, the plan, the run and the answer box', async () => {
+    const { el, text, button, click, kv, steps } = await open();
+    expect(text('.gw-breadcrumb')).toBe('Tasks PAY-311');
+    expect(text('.gw-page-header__title')).toBe('Retry failed refund webhooks');
+    expect(text('.gw-page-header__meta')).toBe(
+      'PAY-311 In Progress Medium priority Payments · Bug Open in Jira (opens in your browser)',
+    );
+    expect(el.querySelector('.gw-page-header__meta .gw-badge')!.className).toContain(
+      'gw-badge--info',
+    );
+    expect(steps()).toEqual([
+      ['complete', 'Worktree from main at 12:05'],
+      ['current', 'Claude Code waits for your answer'],
+      ['upcoming', 'You check the changes'],
+      ['upcoming', 'Pull request and Jira'],
+    ]);
+    expect(text('#tk-plan-n')).toBe('2 of 4 steps done');
+    expect(text('[aria-labelledby="tk-plan-t"] [aria-current="step"]')).toBe(
+      'Choose the retry limit, waiting for your answer',
+    );
+    expect(text('[aria-labelledby="tk-changes-t"] .gw-card__description')).toBe(
+      'In the worktree, not committed: 1 file, +12 −2',
+    );
+    const changed = el.querySelector('[aria-label="Changed files"] li')!;
+    expect(changed.textContent).toBe('refunds/retry.ts +12 −2');
+    expect(changed.getAttribute('title')).toBe('src/refunds/retry.ts');
+    expect(kv('tk-run-t')).toEqual({
+      Agent: 'CC Claude Code',
+      Account: 'Personal · alex.morgan@mail.example',
+      'Follow it': 'Here in GateRook',
+      Worktree: '~/code/payments-api/.worktrees/pay-311',
+      Branch: 'gaterook/pay-311 from main',
+      Started: '2 min ago',
+      Model: 'opus',
+      Mode: 'Edit in its worktree. The agent can also post ticket comments.',
+      Endpoints: 'default',
+    });
+    expect(kv('tk-tracker-t')).toEqual({
+      Status: 'In Progress',
+      'On start': 'Moves the ticket to In Progress',
+      'On hand off': 'What you check in Hand off',
+    });
+    // Only what a start does: the ticket system isn't asked for its statuses.
+    expect(api['runSettings']).toHaveBeenCalledWith('tc_1', false);
+    expect(api['runItems']).toHaveBeenCalledWith('run_1', 0);
+    expect(api['handOffPlan']).not.toHaveBeenCalled();
+
+    // The page scrolls whole; the answer box is the detail column's last child, sticky.
+    const composer = el.querySelector<HTMLFormElement>(
+      '.gw-split--sticky > .gw-split__detail > form.gw-composer',
+    )!;
+    expect(composer.parentElement).toBe(el.querySelector('.gw-split')?.firstElementChild);
+    expect(composer.parentElement?.nextElementSibling?.getAttribute('aria-label')).toBe('Ticket and run details');
+    expect(composer.classList).toContain('gw-composer--sticky');
+    expect(composer.getAttribute('aria-label')).toBe('Answer Claude Code');
+
+    const interrupt = button('Interrupt')!;
+    expect(interrupt.getAttribute('aria-disabled')).toBe('true');
+    expect(text(`#${interrupt.getAttribute('aria-describedby')}`)).toBe(
+      'Nothing to interrupt: the agent is waiting for you.',
+    );
+    await click(interrupt);
+    expect(api['interruptRun']).not.toHaveBeenCalled();
+
+    await click(el.querySelector('.gw-page-header__meta a'));
+    expect(desktop['openTrackerLink']).toHaveBeenCalledWith(
+      'tc_1',
+      'https://acme.atlassian.net/browse/PAY-311',
+    );
+  });
+
+  it('says a start leaves the status as it is when the connection names no move', async () => {
+    api['runSettings'].mockResolvedValue({ ...JIRA_SETTINGS, startStatus: null });
+    const { kv } = await open();
+    expect(kv('tk-tracker-t')['On start']).toBe('Leaves the status as it is');
+  });
+
+  it('names no start move on GitHub, whose issues have no status to move', async () => {
+    api['runs'].mockResolvedValue([run({ trackerKind: 'github' })]);
+    api['runSettings'].mockResolvedValue(GITHUB_SETTINGS);
+    const { kv } = await open();
+    expect(kv('tk-tracker-t')).not.toHaveProperty('On start');
+  });
+
+  it('shows the Plan card from the start, while the agent makes its plan before changing files', async () => {
+    api['runItems'].mockResolvedValue({ runId: 'run_1', items: ITEMS.filter((i) => i.kind !== 'plan'), seq: 9, more: false });
+    api['runs'].mockResolvedValue([run({ state: 'working', waiting: null })]);
+    const { el, text } = await open();
+    expect(text('#tk-plan-t')).toBe('Plan');
+    expect(text('#tk-plan-n')).toBe(
+      'Claude Code is making a plan. Its steps show here and are marked as it works through them.',
+    );
+    expect(el.querySelector('[aria-labelledby="tk-plan-t"] [role="progressbar"]')).toBeNull();
+    expect(el.querySelector('#tk-plan-n .gw-spinner')).not.toBeNull();
+  });
+
+  it('says so on a run that ended without a plan', async () => {
+    api['runItems'].mockResolvedValue({ runId: 'run_1', items: ITEMS.filter((i) => i.kind !== 'plan'), seq: 9, more: false });
+    api['runs'].mockResolvedValue([run({ state: 'stopped', endedAt: '2026-10-22T12:20:00Z' })]);
+    const { el, text } = await open();
+    expect(text('#tk-plan-n')).toBe('Claude Code didn’t report a plan.');
+    expect(el.querySelector('#tk-plan-n .gw-spinner')).toBeNull();
+  });
+
+  it('reads only the items after the last one when the run changes, and Messages only leaves the steps out', async () => {
+    const { el, emit, settle, squash, click } = await open();
+    const titles = () =>
+      Array.from(
+        el.querySelectorAll('ol[gwRunTimeline] > li > .gw-timeline__content > .gw-timeline__title'),
+      ).map((t) => squash(t.textContent));
+    expect(titles()).toEqual([
+      'You started the run',
+      'Read 2 files, changed a file and ran a command',
+      'Claude Code',
+      'Claude Code asks you',
+    ]);
+    api['runItems'].mockResolvedValueOnce({
+      runId: 'run_1',
+      items: [
+        {
+          ...ITEMS[6],
+          seq: 10,
+          payload: { ...ITEMS[6].payload, state: 'answered', answer: '3 times' },
+        },
+      ],
+      seq: 10,
+      more: false,
+    });
+    emit('development.run', { runId: 'run_1', state: 'working', waiting: null, seq: 10 });
+    emit('development.run', { runId: 'run_9', state: 'working', waiting: null, seq: 3 });
+    await settle();
+    expect(api['runItems']).toHaveBeenLastCalledWith('run_1', 9);
+    expect(api['runItems']).toHaveBeenCalledTimes(2);
+    expect(titles().at(-1)).toBe('Claude Code asked you');
+
+    await click(el.querySelector('input[name="tk-show"][value="messages"]'));
+    expect(titles()).toEqual(['You started the run', 'Claude Code', 'Claude Code asked you']);
+  });
+
+  it('opens a working run at its newest entry and follows it, unless you scrolled up to read', async () => {
+    api['runs'].mockResolvedValue([run()]);
+    api['answer'].mockResolvedValue(run());
+    const { harness, el, emit, settle } = await open();
+    // The page scrolls inside the shell's main; the conversation's column ends `below` its edge.
+    const main = document.createElement('main');
+    document.body.appendChild(main);
+    main.appendChild(harness.fixture.nativeElement);
+    let below = 300;
+    main.getBoundingClientRect = () => ({ bottom: 600 }) as DOMRect;
+    el.querySelector<HTMLElement>('.gw-split__detail')!.getBoundingClientRect = () =>
+      ({ bottom: 600 + below }) as DOMRect;
+    let seq = 9;
+    const arrives = async () => {
+      seq++;
+      api['runItems'].mockResolvedValueOnce({ runId: 'run_1', items: [item(seq, 'text', { text: 'More.' })], seq, more: false });
+      emit('development.run', { runId: 'run_1', state: 'working', waiting: null, seq });
+      await settle();
+    };
+
+    // By default: the first entries take the page to the conversation's end.
+    await arrives();
+    expect(main.scrollTop).toBe(300);
+    // Near the end the page follows; a person who scrolled up to read stays there.
+    below = 40;
+    await arrives();
+    expect(main.scrollTop).toBe(340);
+    below = 500;
+    await arrives();
+    expect(main.scrollTop).toBe(340);
+    // Their own answer shows at the end again.
+    const box = el.querySelector<HTMLTextAreaElement>('#tk-reply-text')!;
+    box.value = '5 times';
+    box.dispatchEvent(new Event('input'));
+    await settle();
+    box.closest('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    await settle();
+    expect(api['answer']).toHaveBeenCalledWith('run_1', 'it_7', '5 times');
+    expect(main.scrollTop).toBe(840);
+  });
+
+  it('reads the conversation of a run opened while it still read another one’s', async () => {
+    api['runs'].mockResolvedValue([
+      run({ waiting: 'question' }),
+      run({ id: 'run_2', key: 'PAY-312' }),
+    ]);
+    let first!: (page: unknown) => void;
+    api['runItems'].mockImplementation((id: string) =>
+      id === 'run_1'
+        ? new Promise((r) => (first = r))
+        : Promise.resolve({ runId: id, items: ITEMS, seq: 9, more: false }),
+    );
+    const { harness, settle } = await open();
+    await harness.navigateByUrl('/tasks/task?connection=tc_1&key=PAY-312', TaskPage);
+    await settle();
+    first({ runId: 'run_1', items: ITEMS, seq: 9, more: false });
+    await settle();
+    expect(api['runItems']).toHaveBeenLastCalledWith('run_2', 0);
+  });
+
+  it('leaves the conversation of a running agent to it, also when the window gets focus', async () => {
+    const { settle } = await open();
+    window.dispatchEvent(new Event('focus'));
+    await settle();
+    expect(api['catchUpRun']).not.toHaveBeenCalled();
+  });
+
+  it('interrupts a working agent, and stops it after a confirmation', async () => {
+    api['runs'].mockResolvedValue([run()]);
+    const { el, button, click, lastToast } = await open();
+    await click(button('Interrupt'));
+    expect(api['interruptRun']).toHaveBeenCalledWith('run_1');
+
+    await click(button('Stop run'));
+    const dialog = el.querySelector<HTMLDialogElement>('#tk-stop')!;
+    expect(dialog.open).toBe(true);
+    expect(dialog.querySelector('#tk-stop-t')!.textContent).toBe('Stop this run?');
+    expect(dialog.querySelector('#tk-stop-d')!.textContent).toBe(
+      'The agent stops now. Its worktree, changes and conversation stay on this computer, and the ticket stays In Progress in Jira.',
+    );
+    expect(document.activeElement?.textContent).toBe('Cancel');
+    await click(button('Stop run', dialog));
+    expect(api['stopRun']).toHaveBeenCalledWith('run_1');
+    expect(dialog.open).toBe(false);
+    expect(lastToast()).toMatchObject({ title: 'Run stopped' });
+  });
+
+  it('opens the worktree in the default app or another, straight from the click, and shows main’s refusal as it comes', async () => {
+    api['runs'].mockResolvedValue([run()]);
+    const { el, button, click, lastToast } = await open();
+    await click(button('Open in Cursor'));
+    expect(desktop['openWorktree']).toHaveBeenCalledWith('run_1', 'cursor');
+    expect(lastToast()).toMatchObject({
+      title: 'Opening Cursor',
+      body: "Cursor opens the worktree of this run. Edits you make there are part of the run's changes.",
+    });
+    (desktop['openWorktree'] as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
+      new Error('GateRook opens apps only for the window you are using.'),
+    );
+    await click(el.querySelector('[aria-label="Open the worktree in another app"]'));
+    await click(button('Terminal', el.querySelector('#tk-open-menu')!));
+    expect(desktop['openWorktree']).toHaveBeenLastCalledWith('run_1', 'terminal');
+    expect(lastToast()).toMatchObject({
+      tone: 'danger',
+      title: 'The worktree didn’t open',
+      body: 'GateRook opens apps only for the window you are using.',
+    });
+  });
+
+  it('takes the keyboard to the request that waits from #tk-waiting', async () => {
+    const request: RunItem = item(8, 'permission', {
+      kind: 'execute',
+      state: 'waiting',
+      command: 'curl https://billing.acme.example/health',
+      options: [{ id: 'allow_once', label: 'Allow once', kind: 'allow_once' }],
+    });
+    api['runs'].mockResolvedValue([run({ key: 'SUP-1182', waiting: 'permission' })]);
+    api['runItems'].mockResolvedValue({
+      runId: 'run_1',
+      items: [...ITEMS.slice(0, 6), request],
+      seq: 9,
+      more: false,
+    });
+    const { steps } = await open('/tasks/task?connection=tc_1&key=SUP-1182#tk-waiting');
+    expect(steps()[1]).toEqual(['current', 'Claude Code waits for your approval']);
+    expect(document.activeElement?.id).toBe('tk-waiting');
+  });
+});
+
+describe('Task: calls that wait in Approvals', () => {
+  it('shows them at the end of the conversation, and reads them again when one is decided', async () => {
+    api['runs'].mockResolvedValue([run({ key: 'SUP-1182', approvals: 1 })]);
+    api['runItems'].mockResolvedValue({
+      runId: 'run_1',
+      items: ITEMS.slice(0, 6),
+      seq: 9,
+      more: false,
+    });
+    api['runApprovals'].mockResolvedValue([
+      {
+        id: 'ap_1',
+        tool: 'sql_execute',
+        endpoint: 'default',
+        env: 'dev',
+        connection: 'orders-db',
+        summary: 'UPDATE orders SET state = 1',
+        createdAt: '2026-10-22T12:28:00Z',
+        expiresAt: '2026-10-22T12:33:00Z',
+      },
+    ]);
+    const { el, steps, emit, settle, text } = await open(
+      '/tasks/task?connection=tc_1&key=SUP-1182#tk-waiting',
+    );
+    expect(api['runApprovals']).toHaveBeenCalledWith('run_1');
+    expect(steps()[1]).toEqual(['current', 'Claude Code waits for your approval']);
+    expect(text('[aria-labelledby="tk-plan-t"] [aria-current="step"]')).toBe(
+      'Choose the retry limit, waiting for your approval',
+    );
+    const interrupt = Array.from(el.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Interrupt',
+    )!;
+    expect(interrupt.getAttribute('aria-disabled')).toBe('true');
+    expect(text(`#${interrupt.getAttribute('aria-describedby')}`)).toBe(
+      'Nothing to interrupt: the agent is waiting for you.',
+    );
+    expect(document.activeElement?.id).toBe('tk-waiting');
+    expect(text('#tk-waiting .gw-timeline__title')).toBe('Waiting for your approval');
+    const list = el.querySelector(
+      '#tk-waiting [aria-label="Requests of this run in Approvals, 1"]',
+    )!;
+    expect(list.querySelector('a')!.getAttribute('href')).toBe('/approvals/ap_1');
+
+    api['runApprovals'].mockResolvedValue([]);
+    emit('approval.resolved', { id: 'ap_1', status: 'approved', via: 'ui' });
+    await settle();
+    expect(el.querySelector('#tk-waiting')).toBeNull();
+  });
+});
+
+describe('Task: review and hand-off', () => {
+  const idle = (more: Partial<Run> = {}) =>
+    run({
+      key: 'ORD-482',
+      branch: 'gaterook/ord-482',
+      state: 'idle',
+      updatedAt: '2026-10-22T12:23:00Z',
+      ...more,
+    });
+  const finished = [
+    ...ITEMS.slice(0, 6),
+    item(7, 'text', { text: 'Retries now back off 3 times.\n\nTests pass.' }),
+  ];
+
+  beforeEach(() => {
+    api['runs'].mockResolvedValue([idle()]);
+    api['runItems'].mockResolvedValue({ runId: 'run_1', items: finished, seq: 9, more: false });
+    api['runDiff'].mockResolvedValue(DIFF);
+  });
+
+  it('marks a file in a protected place in the list and in its diff', async () => {
+    api['runDiff'].mockResolvedValue({
+      ...DIFF,
+      files: [DIFF.files[0], { ...DIFF.files[1], protectedPlace: true }],
+    });
+    const { el, text, button, click } = await open('/tasks/task?connection=tc_1&key=ORD-482');
+    expect(text('[aria-label="Other changed files"] li')).toBe(
+      'Protected src/refunds/webhook.test.ts +2 −1 · Show diff of webhook.test.ts',
+    );
+    expect(text('#tk-review-diff .gw-diff__header')).toBe('src/refunds/retry.ts +12 −2');
+    await click(button('Show diff of webhook.test.ts'));
+    expect(text('#tk-review-diff .gw-diff__header')).toBe(
+      'src/refunds/webhook.test.ts Protected +2 −1',
+    );
+    expect(el.querySelector('#tk-review-diff .gw-diff__body')!.getAttribute('aria-label')).toBe(
+      'Changes to webhook.test.ts, protected',
+    );
+  });
+
+  it('shows what to check: the summary, the checks and the changes, then Hand off', async () => {
+    const { el, text, button, click, steps } = await open(
+      '/tasks/task?connection=tc_1&key=ORD-482#tk-review',
+    );
+    expect(steps().slice(1, 3)).toEqual([
+      ['complete', 'Finished at 12:23 after 18 min'],
+      ['current', 'Your turn: 2 files changed'],
+    ]);
+    expect(document.activeElement?.id).toBe('tk-review-t');
+    expect(text('#tk-review .gw-card__description')).toBe(
+      'Claude Code finished at 12:23. Check what it changed before anything leaves this computer.',
+    );
+    expect(text('#tk-review blockquote')).toBe('Retries now back off 3 times. Tests pass.');
+    expect(text('[aria-labelledby="tk-review-checks-t"] li')).toBe(
+      'npm test -- refunds passed · 12:10',
+    );
+    expect(text('#tk-review-diff-t')).toBe('Changes · 2 files, +14 −3');
+    expect(text('#tk-review-diff .gw-diff__filename')).toBe('src/refunds/retry.ts');
+    await click(button('Show diff of webhook.test.ts'));
+    expect(text('#tk-review-diff .gw-diff__filename')).toBe('src/refunds/webhook.test.ts');
+
+    expect(el.querySelector('form[gwRunHandOff]')).not.toBeNull();
+    expect(api['handOffPlan']).toHaveBeenCalledWith('run_1');
+    // On review the message box doesn't stick, so it never covers Hand off.
+    const composer = el.querySelector('form.gw-composer')!;
+    expect(composer.classList).not.toContain('gw-composer--sticky');
+    expect(composer.getAttribute('aria-label')).toBe('Ask Claude Code for changes');
+    await click(button('Ask for changes'));
+    expect(document.activeElement?.id).toBe('tk-reply-text');
+
+    // The conversation is folded away.
+    expect(el.querySelector<HTMLElement>('#tk-log')!.hidden).toBe(true);
+    expect(text('[aria-labelledby="tk-chat-t"] .gw-card__description')).toBe(
+      '7 entries from 12:05 to 12:23',
+    );
+
+    await click(button('Hand off ORD-482'));
+    expect(api['handOff']).toHaveBeenCalledWith(
+      'run_1',
+      expect.objectContaining({ headSha: 'def456' }),
+    );
+    expect(api['runs']).toHaveBeenCalledTimes(2);
+  });
+
+  it('opens the worktree with the agent’s changes in the default app', async () => {
+    const { button, click, lastToast } = await open('/tasks/task?connection=tc_1&key=ORD-482');
+    expect(button('Interrupt')).toBeNull();
+    await click(button('Open in Cursor'));
+    expect(lastToast()).toMatchObject({
+      body: "Cursor opens the worktree of ORD-482 with Claude Code's changes.",
+    });
+  });
+
+  it('discards the run after a danger confirmation that names what goes', async () => {
+    const { el, button, click, text, lastToast } = await open(
+      '/tasks/task?connection=tc_1&key=ORD-482',
+    );
+    await click(button('Discard run'));
+    const dialog = el.querySelector<HTMLDialogElement>('#tk-discard')!;
+    expect(dialog.open).toBe(true);
+    expect(text('#tk-discard-t', dialog)).toBe('Discard the run on ORD-482?');
+    expect(text('#tk-discard-d', dialog)).toBe(
+      "Deletes the worktree ~/code/payments-api/.worktrees/pay-311 and the branch gaterook/ord-482 with its 2 changed files. This can't be undone.",
+    );
+    expect(text('.gw-dialog__body', dialog)).toBe(
+      'Nothing was pushed. ORD-482 stays In Progress in Jira, and the calls of the run stay in Activity.',
+    );
+    await click(button('Discard run on ORD-482', dialog));
+    expect(api['discardRun']).toHaveBeenCalledWith('run_1', 'gaterook/ord-482');
+    expect(dialog.open).toBe(false);
+    expect(lastToast()).toMatchObject({ title: 'Run on ORD-482 discarded' });
+  });
+
+  it('says when the hand-off can’t be prepared, and tries again', async () => {
+    api['handOffPlan'].mockRejectedValueOnce(
+      new ApiError('server', 500, {
+        title: 'The hand-off can’t be prepared',
+        detail: 'git didn’t answer.',
+      }),
+    );
+    const { el, button, click } = await open('/tasks/task?connection=tc_1&key=ORD-482');
+    expect(el.querySelector('form[gwRunHandOff]')).toBeNull();
+    await click(button('Try again'));
+    expect(el.querySelector('form[gwRunHandOff]')).not.toBeNull();
+  });
+});
+
+describe('Task: a run that ended', () => {
+  it('a stopped run continues, and keeps its conversation', async () => {
+    api['runs'].mockResolvedValue([run({ state: 'stopped', endedAt: '2026-10-22T12:20:00Z' })]);
+    const { el, text, button, click, kv, lastToast } = await open();
+    expect(text('[role="status"].gw-alert .gw-alert__title')).toBe('You stopped the run');
+    expect(kv('tk-run-t')['Ran']).toBe('12:05 to 12:20, 15 min');
+    expect(el.querySelector('ol.gw-timeline')).not.toBeNull();
+    expect(el.querySelector('form.gw-composer')).toBeNull();
+    await click(button('Continue run'));
+    expect(api['resumeRun']).toHaveBeenCalledWith('run_1');
+    expect(lastToast()).toMatchObject({
+      title: 'Run continued',
+      body: 'Claude Code picks up the same conversation.',
+    });
+  });
+
+  it('reads what another app said in a stopped run’s conversation when it opens and when the window gets focus', async () => {
+    api['runs'].mockResolvedValue([run({ state: 'stopped', endedAt: '2026-10-22T12:20:00Z' })]);
+    const { settle } = await open();
+    expect(api['catchUpRun']).toHaveBeenCalledTimes(1);
+    expect(api['catchUpRun']).toHaveBeenCalledWith('run_1');
+
+    window.dispatchEvent(new Event('focus'));
+    await settle();
+    expect(api['catchUpRun']).toHaveBeenCalledTimes(2);
+  });
+
+  it('a failed run says why, and can be continued or discarded', async () => {
+    api['runs'].mockResolvedValue([run({ state: 'failed', error: 'The agent could not start.' })]);
+    const { text, steps, button } = await open();
+    expect(text('.gw-alert--danger')).toBe('The run failed The agent could not start.');
+    expect(steps()[1]).toEqual(['error', 'Failed at 12:27']);
+    expect(button('Continue run')).not.toBeNull();
+    expect(button('Discard run')).not.toBeNull();
+  });
+
+  it('a handed-off run says what was done, and can be continued or discarded', async () => {
+    api['runs'].mockResolvedValue([
+      run({
+        state: 'handed-off',
+        endedAt: '2026-10-22T12:31:00Z',
+        prUrl: null,
+        handoff: {
+          ...HANDED_OFF.handoff,
+          branch: 'gaterook/pay-311',
+          pullRequestUrl: null,
+          compareUrl: 'https://github.com/acme/payments-api/compare/main...gaterook/pay-311',
+          via: 'page',
+        },
+      }),
+    ]);
+    const { el, text, button, click, steps } = await open();
+    expect(text('[role="status"].gw-alert')).toBe(
+      'Handed off Pushed gaterook/pay-311 and commented on PAY-311. Open the compare page',
+    );
+    expect(steps().slice(1)).toEqual([
+      ['complete', 'Claude Code finished'],
+      ['complete', 'You checked the changes'],
+      ['complete', 'Handed off at 12:31'],
+    ]);
+    await click(button('Open the compare page'));
+    expect(desktop['openCompareUrl']).toHaveBeenCalledWith('run_1');
+    expect(button('Continue run')).not.toBeNull();
+
+    await click(button('Discard run'));
+    expect(text('#tk-discard .gw-dialog__body')).toBe(
+      'gaterook/pay-311 stays on origin. The calls of the run stay in Activity.',
+    );
+    expect(el.querySelector('#tk-discard')).not.toBeNull();
+  });
+
+  it('a run changed outside GateRook offers nothing to do', async () => {
+    api['runs'].mockResolvedValue([run({ state: 'changed' })]);
+    const { el, text } = await open();
+    expect(text('.gw-alert--danger')).toBe(
+      "Changed outside GateRook This run was changed outside GateRook, so GateRook doesn't act on it. Its worktree stays where it is.",
+    );
+    expect(el.querySelector('.gw-page-header__actions')).toBeNull();
+    expect(el.querySelector('ol.gw-timeline')).toBeNull();
+  });
+});
+
+describe('Task: not started', () => {
+  beforeEach(() => api['runs'].mockResolvedValue([]));
+
+  it('reviews the start with the project’s defaults, and shows the ticket as its ticket system has it', async () => {
+    api['issue'].mockResolvedValue({
+      ...ISSUE,
+      key: 'ORD-485',
+      description: 'Stock stays reserved.\n\n<script>x</script>',
+    });
+    const { el, text, steps } = await open('/tasks/task?connection=tc_1&key=ORD-485');
+    expect(api['previewRun']).toHaveBeenCalledWith('tc_1', 'ORD-485', undefined, undefined, undefined, undefined);
+    expect(el.querySelector('.gw-stepper')!.getAttribute('aria-label')).toBe('Task, not started');
+    expect(steps()[0]).toEqual(['current', 'Choose the agent and what it gets']);
+    expect(el.querySelector('form#tk-start')).not.toBeNull();
+    expect(text('#tk-issue-t')).toBe('From Jira');
+    expect(
+      Array.from(el.querySelectorAll('[aria-labelledby="tk-issue-desc-t"] p')).map(
+        (p) => p.textContent,
+      ),
+    ).toEqual(['Stock stays reserved.', '<script>x</script>']);
+    expect(el.querySelector('script')).toBeNull();
+    expect(el.querySelector('.gw-page-header__actions')).toBeNull();
+  });
+
+  it('reads the ticket again once the run started, so the status the start moved it to shows without a reload', async () => {
+    api['previewRun'].mockResolvedValue(preview({ startStatus: 'In Progress' }));
+    api['issue'].mockResolvedValueOnce({ ...ISSUE, status: 'To Do', statusCategory: 'new' });
+    api['startRun'].mockImplementation(async () => {
+      api['runs'].mockResolvedValue([run()]);
+      return { run: run(), masked: 0, warnings: [] };
+    });
+    const { text, kv, click, button } = await open();
+    expect(text('.gw-page-header__meta .gw-badge')).toBe('To Do');
+    await click(button('Start agent'));
+    expect(api['issue']).toHaveBeenCalledTimes(2);
+    expect(text('.gw-page-header__meta .gw-badge')).toBe('In Progress');
+    expect(kv('tk-tracker-t')).toEqual({
+      Status: 'In Progress',
+      'On start': 'Moves the ticket to In Progress',
+      'On hand off': 'What you check in Hand off',
+    });
+  });
+
+  it('previews two of three folders, retains the edited branch and retries the same selection', async () => {
+    api['startRun'].mockResolvedValue({ run: run(), masked: 0, warnings: [] });
+    const apiFolder = preview().folders[0];
+    const web = { id: 'pf_web', folder: '/code/web', folderDisplay: '/code/web', baseBranch: 'master' };
+    const docs = { id: 'pf_docs', folder: '/code/docs', folderDisplay: '/code/docs', baseBranch: 'release' };
+    const folders = [apiFolder, web, docs];
+    const selected = [apiFolder.id, docs.id];
+    api['previewRun']
+      .mockResolvedValueOnce(preview({ folders, folderId: null, folderIds: folders.map(f => f.id) }))
+      .mockRejectedValueOnce(new Error('Folder unavailable.'))
+      .mockResolvedValueOnce(preview({ folders, folderId: null, folderIds: selected, previewId: 'pv_subset', branch: 'gaterook/new' }));
+    const { el, click, button, settle } = await open();
+    const boxes = [...el.querySelectorAll<HTMLInputElement>('input[name="tk-folders"]')];
+    expect(boxes.map(b => b.checked)).toEqual([true, true, true]);
+    expect(el.querySelector('select#tk-folder')).toBeNull();
+    expect(boxes.map(b => b.labels?.[0].textContent?.trim())).toEqual(folders.map(f => f.folderDisplay));
+    const branch = el.querySelector<HTMLInputElement>('#tk-branch')!;
+    branch.value = 'feature/payment-retries';
+    branch.dispatchEvent(new Event('input'));
+    await click(boxes[1]);
+    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', selected, undefined);
+    el.querySelector('form#tk-start')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    await settle();
+    expect(api['startRun']).not.toHaveBeenCalled();
+    await click(button('Try again'));
+    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', selected, undefined);
+    expect(boxes.map(b => b.checked)).toEqual([true, false, true]);
+    expect(branch.value).toBe('feature/payment-retries');
+    await click(button('Start agent'));
+    expect(api['startRun']).toHaveBeenCalledWith(expect.objectContaining({ previewId: 'pv_subset', branch: branch.value }));
+  });
+
+  it('keeps the last preview from starting with an empty selection and lets the user reselect a folder', async () => {
+    const folder = preview().folders[0];
+    const { el, click } = await open();
+    const box = el.querySelector<HTMLInputElement>('input[name="tk-folders"]')!;
+    const start = el.querySelector('button[type="submit"]')!;
+    await click(box);
+    expect(start.getAttribute('aria-disabled')).toBe('true');
+    expect(el.querySelector('#tk-folder-hint')?.textContent).toContain('Select at least one folder');
+    expect(api['previewRun']).toHaveBeenCalledTimes(1);
+    el.querySelector('form#tk-start')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    expect(api['startRun']).not.toHaveBeenCalled();
+    await click(box);
+    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', [folder.id], undefined);
+    expect(start.getAttribute('aria-disabled')).toBeNull();
+  });
+
+  it('uses the selected base branch for this run and remembers it when a folder is reselected', async () => {
+    const folder = preview().folders[0];
+    const docs = { id: 'pf_docs', folder: '/code/docs', folderDisplay: '/code/docs', baseBranch: 'main' };
+    const folders = [folder, docs];
+    const all = folders.map(f => f.id);
+    api['previewRun'].mockImplementation((_c, _k, _a, _account, ids: readonly string[] = all, bases: Record<string, string> = {}) =>
+      Promise.resolve(preview({ folders: folders.map(f => ({ ...f, baseBranch: bases[f.id] ?? f.baseBranch })),
+        folderIds: ids, folderId: ids.length === 1 ? ids[0] : null, previewId: 'pv_bases' })));
+    const { el, click, settle } = await open();
+    const row = el.querySelector('form#tk-start tbody tr')!;
+    const search = row.querySelector<HTMLInputElement>('[role="combobox"]')!;
+    const checkbox = row.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    search.value = 'rel';
+    search.dispatchEvent(new Event('input'));
+    await settle();
+    expect(el.querySelector('button[type="submit"]')?.getAttribute('aria-disabled')).toBe('true');
+    await click(row.querySelector('[role="option"][data-value="release"]'));
+    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', undefined, { [folder.id]: 'release' });
+    expect(search.value).toBe('release');
+    await click(checkbox);
+    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', [docs.id], undefined);
+    await click(checkbox);
+    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', all, { [folder.id]: 'release' });
+    expect(el.querySelector('button[type="submit"]')?.getAttribute('aria-disabled')).toBeNull();
+  });
+
+  it('uses the branches of a GitHub clone found by its remote when there are no configured folders', async () => {
+    const p = preview({ trackerKind: 'github', folderSource: 'remote', folders: [], folderIds: [], folderId: null,
+      baseBranch: 'main', remoteBranches: ['main', 'release'] });
+    api['previewRun'].mockResolvedValueOnce(p).mockResolvedValueOnce({ ...p, baseBranch: 'release' });
+    const { el, click } = await open();
+    expect(el.querySelector('input[name="tk-folders"]')).toBeNull();
+    const search = el.querySelector<HTMLInputElement>('#tk-start gw-run-base-branch [role="combobox"]')!;
+    expect(search.value).toBe('main');
+    await click(search);
+    await click(el.querySelector('[role="option"][data-value="release"]'));
+    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', undefined, { remote: 'release' });
+    expect(search.value).toBe('release');
+    expect(api['scopeBranches']).not.toHaveBeenCalled();
+  });
+
+  it('shows the pictures the agent gets after the description, and only images it can show', async () => {
+    api['previewRun'].mockResolvedValue(
+      preview({
+        key: 'PAY-319',
+        images: [
+          {
+            id: 'im_1',
+            name: 'checkout.png',
+            mimeType: 'image/png',
+            size: 68,
+            data: 'iVBORw0KGgo=',
+          },
+          {
+            id: 'im_2',
+            name: 'drawing.svg',
+            mimeType: 'image/svg+xml',
+            size: 40,
+            data: 'PHN2Zz4=',
+          },
+        ],
+      }),
+    );
+    const { el } = await open('/tasks/task?connection=tc_1&key=PAY-319');
+    const pictures = Array.from(
+      el.querySelectorAll<HTMLImageElement>('[aria-labelledby="tk-issue-desc-t"] img'),
+    );
+    expect(pictures.map((p) => [p.alt, p.getAttribute('src')])).toEqual([
+      ['checkout.png', 'data:image/png;base64,iVBORw0KGgo='],
+    ]);
+  });
+
+  it('starts the next issue’s review afresh when only the query changes', async () => {
+    api['previewRun']
+      .mockResolvedValueOnce(preview({ key: 'ORD-485' }))
+      .mockResolvedValueOnce(preview({ key: 'ORD-486', previewId: 'pv_2' }));
+    const { harness, settle, text } = await open('/tasks/task?connection=tc_1&key=ORD-485');
+    expect(text('#tk-start-t')).toBe('Start an agent on ORD-485');
+    await harness.navigateByUrl('/tasks/task?connection=tc_1&key=ORD-486', TaskPage);
+    await settle();
+    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'ORD-486', undefined, undefined, undefined, undefined);
+    expect(text('#tk-start-t')).toBe('Start an agent on ORD-486');
+  });
+
+  it('asks before Bypass permissions, naming the agent, and keeps the mode when you cancel', async () => {
+    const { el, settle, text, button, click } = await open(
+      '/tasks/task?connection=tc_1&key=ORD-485',
+    );
+    const bypass = el.querySelector<HTMLInputElement>('#tk-perm-bypass')!;
+    const dialog = el.querySelector<HTMLDialogElement>('#tk-bypass')!;
+    bypass.checked = true;
+    bypass.dispatchEvent(new Event('change'));
+    await settle();
+    expect(dialog.open).toBe(true);
+    expect(text('#tk-bypass-d')).toBe(
+      'Claude Code stops asking before it acts outside its worktree: in other folders, on the network, in containers. Your services keep their approvals, policies and limits.',
+    );
+    await click(button('Cancel', dialog));
+    expect(dialog.open).toBe(false);
+    expect(el.querySelector<HTMLInputElement>('#tk-perm-edit')!.checked).toBe(true);
+
+    bypass.checked = true;
+    bypass.dispatchEvent(new Event('change'));
+    await settle();
+    await click(button('Bypass permissions', dialog));
+    expect(dialog.open).toBe(false);
+    expect(bypass.checked).toBe(true);
+  });
+
+  it('starts with the agent and account Tasks asked for', async () => {
+    await open('/tasks/task?connection=tc_1&key=ORD-485&agent=codex&account=ac_cx_1');
+    expect(api['previewRun']).toHaveBeenCalledWith('tc_1', 'ORD-485', 'codex', 'ac_cx_1', undefined, undefined);
+  });
+
+  it('falls back to an available account when the project has no usable default', async () => {
+    api['previewRun'].mockRejectedValueOnce(
+      new ApiError('unprocessable', 422, {
+        title: 'Choose an agent',
+        detail: 'No default agent.',
+        field: '/agent',
+      } as never),
+    );
+    await open('/tasks/task?connection=tc_1&key=ORD-485');
+    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'ORD-485', 'claude-code', 'ac_cc_1', undefined, undefined);
+  });
+
+  it('says why the run can’t be prepared, and tries again', async () => {
+    api['previewRun'].mockRejectedValueOnce(
+      new ApiError('server', 500, { title: 'The core didn’t answer', detail: 'Try again.' }),
+    );
+    const { el, text, button, click } = await open(
+      '/tasks/task?connection=tc_1&key=ORD-485&agent=codex&account=ac_cx_1',
+    );
+    expect(text('[role="alert"] .gw-alert__title')).toBe('The core didn’t answer');
+    await click(button('Try again'));
+    expect(api['previewRun']).toHaveBeenCalledTimes(2);
+    expect(el.querySelector('form#tk-start')).not.toBeNull();
+  });
+});

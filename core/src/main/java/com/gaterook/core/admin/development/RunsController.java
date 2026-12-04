@@ -1,0 +1,314 @@
+package com.gaterook.core.admin.development;
+
+import com.gaterook.core.development.RunService;
+import com.gaterook.core.development.TaskSkills;
+import com.gaterook.core.platform.ProblemException;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import org.springframework.aot.hint.annotation.RegisterReflectionForBinding;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+import tools.jackson.databind.JsonNode;
+
+/**
+ * Runs of Development › Tasks: preview and start a run of an issue, read its items, and the person's part in it
+ * (messages with attachments, answers, permission decisions, mode, interrupt, stop, resume, discard), the review of its
+ * changes and the hand-off. Requests name a preview, a run, an item, an option and a move by id, and carry texts, a
+ * mode, a model, an effort, branch choices, endpoint slugs, file-choice tokens and the reviewed commit and tree.
+ * Folders, remotes and programs are the core's. Two routes serve the desktop app's main process only: a run's
+ * worktree to open and its compare page.
+ */
+@RestController
+@RegisterReflectionForBinding({RunService.Preview.class, RunService.PreviewImage.class,
+    RunService.EndpointChoice.class, RunService.RunView.class, TaskSkills.Skill.class, RunService.SkillRecommendations.class,
+    RunService.Sent.class, RunService.ItemView.class, RunService.ItemsPage.class, RunService.ChangedFile.class,
+    RunService.DiffView.class, RunService.HandOffPlan.class, RunService.HandOffView.class,
+    RunService.RepositoryPlan.class, RunService.RepositoryHandOff.class,
+    RunService.HandedOff.class, RunService.ApprovalRow.class, RunService.Summary.class,
+    RunsController.WorktreePath.class, RunsController.ComparePage.class})
+class RunsController {
+
+  /** A run's worktree, for the desktop app's Open in. */
+  record WorktreePath(String path) {}
+
+  /** The compare page a hand-off left, for the desktop app to open in the browser. */
+  record ComparePage(String url) {}
+
+  private final RunService runs;
+
+  RunsController(RunService runs) {
+    this.runs = runs;
+  }
+
+  /** An omitted folder selection uses the project defaults. Earlier clients may name one {@code folderId}. */
+  @PostMapping("/api/development/runs/preview")
+  RunService.Preview preview(@RequestBody JsonNode body) {
+    JsonNode b = StrictBody.object(body, Set.of("connection", "key", "agent", "accountId", "folderId", "folderIds",
+        "baseBranches"));
+    String legacyId = optional(b, "folderId");
+    List<String> ids = b.has("folderIds") ? texts(b, "folderIds") : null;
+    if (legacyId != null) {
+      if (ids != null) {
+        throw ProblemException.unprocessable("Project folders", "Send only one folder selection.", "/folderIds");
+      }
+      ids = List.of(legacyId);
+    }
+    return runs.preview(StrictBody.text(b, "connection"), StrictBody.text(b, "key"), optional(b, "agent"),
+        optional(b, "accountId"), ids, baseBranches(b));
+  }
+
+  private static Map<String, String> baseBranches(JsonNode body) {
+    JsonNode choices = body.get("baseBranches");
+    if (choices == null) return Map.of();
+    if (!choices.isObject()) {
+      throw ProblemException.unprocessable("Base branches", "Send the selected folders and their base branches.",
+          "/baseBranches");
+    }
+    Map<String, String> branches = new HashMap<>();
+    for (String id : choices.propertyNames()) {
+      JsonNode branch = choices.get(id);
+      if (!branch.isString()) {
+        throw ProblemException.unprocessable("Base branches", "Choose a branch name for each selected folder.",
+            "/baseBranches");
+      }
+      branches.put(id, branch.asString());
+    }
+    return branches;
+  }
+
+  /**
+   * {@code {previewId, branch?, message?, mode?, model?, effort?, endpoints?, images?, confirm?, skills?}}; {@code images} names the
+   * preview's pictures the agent gets (all of them when absent, none for {@code []}).
+   */
+  @PostMapping("/api/development/runs")
+  ResponseEntity<RunService.Sent> start(@RequestBody JsonNode body) {
+    JsonNode b = StrictBody.object(body, Set.of("previewId", "message", "mode", "model", "effort", "endpoints",
+        "images", "confirm", "skills", "branch"));
+    return ResponseEntity.status(HttpStatus.CREATED).body(runs.start(StrictBody.text(b, "previewId"),
+        optional(b, "message"), optional(b, "mode"), optional(b, "model"), optional(b, "effort"), texts(b,
+            "endpoints"), b.get("images") == null || b.get("images").isNull() ? null : texts(b, "images"),
+        optional(b, "confirm"), skillIds(b), optional(b, "branch")));
+  }
+
+  @PostMapping("/api/development/runs/preview/{previewId}/skills")
+  RunService.SkillRecommendations recommendedSkills(@PathVariable String previewId) {
+    return runs.recommendSkills(previewId);
+  }
+
+  private static List<String> skillIds(JsonNode body) {
+    JsonNode value = body.get("skills");
+    if (value == null) return null;
+    if (!value.isArray() || value.size() > TaskSkills.MAX_SKILLS) {
+      throw com.gaterook.core.platform.ProblemException.unprocessable("Task skills",
+          "Choose skill IDs from the preview, or send an empty list.", "/skills");
+    }
+    return texts(body, "skills");
+  }
+
+  @GetMapping("/api/development/runs")
+  List<RunService.RunView> list() {
+    return runs.list();
+  }
+
+  @GetMapping("/api/development/runs/{id}")
+  RunService.RunView get(@PathVariable String id) {
+    return runs.get(id);
+  }
+
+  @GetMapping("/api/development/runs/{id}/items")
+  RunService.ItemsPage items(@PathVariable String id, @RequestParam(defaultValue = "0") long after) {
+    return runs.items(id, after);
+  }
+
+  /** {@code {text, attachments?: [{token}]}}: tokens of the desktop app's agent-file and agent-folder choices. */
+  @PostMapping("/api/development/runs/{id}/messages")
+  RunService.Sent message(@PathVariable String id, @RequestBody JsonNode body) {
+    JsonNode b = StrictBody.object(body, Set.of("text", "attachments"));
+    return runs.message(id, StrictBody.text(b, "text"), attachments(b));
+  }
+
+  /** {@code {itemId, text}}: the answer to the agent's question {@code itemId}. */
+  @PostMapping("/api/development/runs/{id}/answers")
+  RunService.RunView answer(@PathVariable String id, @RequestBody JsonNode body) {
+    JsonNode b = StrictBody.object(body, Set.of("itemId", "text"));
+    return runs.answer(id, StrictBody.text(b, "itemId"), StrictBody.text(b, "text"));
+  }
+
+  /** {@code {optionId, message?}}: one of the options the request offered; a refusal may carry a note to the agent. */
+  @PostMapping("/api/development/runs/{id}/permissions/{itemId}")
+  RunService.RunView permission(@PathVariable String id, @PathVariable String itemId, @RequestBody JsonNode body) {
+    JsonNode b = StrictBody.object(body, Set.of("optionId", "message"));
+    return runs.permission(id, itemId, StrictBody.text(b, "optionId"),
+        b.has("message") ? StrictBody.text(b, "message") : null);
+  }
+
+  /** {@code {mode?, model?, effort?, confirm?}}: an absent field stays; a blank model or effort is the default. */
+  @PatchMapping("/api/development/runs/{id}")
+  RunService.RunView configure(@PathVariable String id, @RequestBody JsonNode body) {
+    JsonNode b = StrictBody.object(body, Set.of("mode", "model", "effort", "confirm"));
+    return runs.configure(id, optional(b, "mode"), optional(b, "model"), optional(b, "effort"),
+        optional(b, "confirm"));
+  }
+
+  @PostMapping("/api/development/runs/{id}/interrupt")
+  RunService.RunView interrupt(@PathVariable String id) {
+    return runs.interrupt(id);
+  }
+
+  @PostMapping("/api/development/runs/{id}/stop")
+  RunService.RunView stop(@PathVariable String id) {
+    return runs.stop(id);
+  }
+
+  @PostMapping("/api/development/runs/{id}/resume")
+  RunService.RunView resume(@PathVariable String id) {
+    return runs.resume(id);
+  }
+
+  /** Reads, in the background, what was said in the run's conversation in another app while the run isn't running. */
+  @PostMapping("/api/development/runs/{id}/catch-up")
+  ResponseEntity<Void> catchUp(@PathVariable String id) {
+    runs.catchUp(id);
+    return ResponseEntity.accepted().build();
+  }
+
+  /** {@code {confirm}}: the run's branch name, typed by the person. */
+  @PostMapping("/api/development/runs/{id}/discard")
+  RunService.RunView discard(@PathVariable String id, @RequestBody JsonNode body) {
+    JsonNode b = StrictBody.object(body, Set.of("confirm"));
+    return runs.discard(id, optional(b, "confirm"));
+  }
+
+  @GetMapping("/api/development/runs/{id}/diff")
+  RunService.DiffView diff(@PathVariable String id) {
+    return runs.diff(id);
+  }
+
+  @GetMapping("/api/development/runs/{id}/handoff/plan")
+  RunService.HandOffPlan handOffPlan(@PathVariable String id) {
+    return runs.handOffPlan(id);
+  }
+
+  /**
+   * {@code {headSha, treeSha, commitMessage, pullRequest?, draft?, pullRequestBody?, comment?, moveId?, worklog?}}:
+   * the plan's commit and tree, the commit message, whether to open a pull request (default yes), as a draft (default
+   * no) and with what description (the plan's when absent), the comment on the issue (none when absent), one of the
+   * plan's moves and whether to log the run's time on the issue (the connection's setting when absent).
+   */
+  @PostMapping("/api/development/runs/{id}/handoff")
+  RunService.HandedOff handOff(@PathVariable String id, @RequestBody JsonNode body) {
+    JsonNode b = StrictBody.object(body, Set.of("headSha", "treeSha", "commitMessage", "pullRequest", "draft",
+        "pullRequestBody", "comment", "moveId", "worklog"));
+    return runs.handOff(id, StrictBody.text(b, "headSha"), StrictBody.text(b, "treeSha"),
+        StrictBody.text(b, "commitMessage"), flag(b, "pullRequest", true), flag(b, "draft", false),
+        optional(b, "pullRequestBody"), optional(b, "comment"), optional(b, "moveId"),
+        b.get("worklog") == null || b.get("worklog").isNull() ? null : flag(b, "worklog", false));
+  }
+
+  @GetMapping("/api/development/runs/{id}/approvals")
+  List<RunService.ApprovalRow> approvals(@PathVariable String id) {
+    return runs.approvals(id);
+  }
+
+  @GetMapping("/api/development/summary")
+  RunService.Summary summary() {
+    return runs.summary();
+  }
+
+  /** The desktop app's main process opens a run's worktree in another app; 404 for an unknown or changed run. */
+  @GetMapping("/internal/development-runs/{runId}/worktree")
+  WorktreePath worktree(@PathVariable String runId) {
+    return new WorktreePath(runs.worktreeOf(runId).toString());
+  }
+
+  /** The desktop app's main process opens the compare page a hand-off left; 404 when there is none. */
+  @GetMapping("/internal/development-runs/{runId}/compare-url")
+  ComparePage compareUrl(@PathVariable String runId, @RequestParam(required = false) String folderId) {
+    return new ComparePage(runs.handOffUrl(runId, folderId, false));
+  }
+
+  @GetMapping("/internal/development-runs/{runId}/pull-request-url")
+  ComparePage pullRequestUrl(@PathVariable String runId, @RequestParam(required = false) String folderId) {
+    return new ComparePage(runs.handOffUrl(runId, folderId, true));
+  }
+
+  /** A yes or no that may be absent. */
+  private static boolean flag(JsonNode body, String name, boolean absent) {
+    JsonNode v = body.get(name);
+    if (v == null || v.isNull()) {
+      return absent;
+    }
+    if (!v.isBoolean()) {
+      throw com.gaterook.core.platform.ProblemException.unprocessable("Field " + name, name + " is true or false.",
+          "/" + name);
+    }
+    return v.asBoolean();
+  }
+
+  /** {@code [{token}]}, absent for none. */
+  private static List<String> attachments(JsonNode body) {
+    JsonNode v = body.get("attachments");
+    if (v == null || v.isNull()) {
+      return List.of();
+    }
+    if (!v.isArray()) {
+      throw com.gaterook.core.platform.ProblemException.unprocessable("Field attachments", "attachments is a list "
+          + "of {token}.", "/attachments");
+    }
+    List<String> out = new ArrayList<>();
+    int i = 0;
+    for (JsonNode e : v) {
+      JsonNode a = StrictBody.object(e, Set.of("token"));
+      if (a.get("token") == null || !a.get("token").isString()) {
+        throw com.gaterook.core.platform.ProblemException.unprocessable("Field attachments", "Each attachment is "
+            + "{token}.", "/attachments/" + i + "/token");
+      }
+      out.add(a.get("token").asString());
+      i++;
+    }
+    return out;
+  }
+
+  /** A text field that may be absent or null. */
+  private static String optional(JsonNode body, String name) {
+    JsonNode v = body.get(name);
+    if (v == null || v.isNull()) {
+      return null;
+    }
+    if (!v.isString()) {
+      throw com.gaterook.core.platform.ProblemException.unprocessable("Field " + name, name + " is text.", "/" + name);
+    }
+    return v.asString();
+  }
+
+  /** A list of texts that may be absent. */
+  private static List<String> texts(JsonNode body, String name) {
+    JsonNode v = body.get(name);
+    if (v == null || v.isNull()) {
+      return List.of();
+    }
+    if (!v.isArray()) {
+      throw com.gaterook.core.platform.ProblemException.unprocessable("Field " + name, name + " is a list of texts.",
+          "/" + name);
+    }
+    List<String> out = new ArrayList<>();
+    for (JsonNode e : v) {
+      if (!e.isString()) {
+        throw com.gaterook.core.platform.ProblemException.unprocessable("Field " + name, name
+            + " is a list of texts.", "/" + name);
+      }
+      out.add(e.asString());
+    }
+    return out;
+  }
+}

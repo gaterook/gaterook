@@ -14,7 +14,7 @@
       autocomplete="off"
       spellcheck="false"
       [attr.aria-invalid]="error ? 'true' : null"
-      [attr.aria-describedby]="(error ? p + '-name-err ' : '') + p + '-name-hint'"
+      [attr.aria-describedby]="(error ? p + '-name-err ' : '') + p + '-name-hint' + (nameFrom() ? ' ' + p + '-name-found' : '')"
     />
     @if (error) {
       <p class="gw-field__error" [id]="p + '-name-err'"><svg lucideIcon="circle-alert" class="gw-icon"></svg>@for (part of nameErrorParts(error); track $index) {@if (part.code) {<span class="gw-mono">{{ part.text }}</span>} @else {<ng-container>{{ part.text }}</ng-container>}}</p>
@@ -23,10 +23,14 @@
       <!-- A first connection (kit connection-new ?state=first-run): what the name is for, in a beginner's words. -->
       <p class="gw-field__hint" [id]="p + '-name-hint'">Lowercase letters, digits and dashes, like <span class="gw-mono">dev-db</span>. Your AI apps use this name to pick the connection.</p>
     } @else if (pageCopy()) {
-      <!-- Add connection's own words (pages/connection-new.html); the edit view says the name stays. -->
-      <p class="gw-field__hint" [id]="p + '-name-hint'">A slug: lowercase letters, digits and dashes. Agents call tools with it and Activity filters by <span class="gw-mono">connection:{{ name && nameValid() ? name : placeholderName }}</span>.@if (mode() === 'edit') { It can't be renamed: agents, policies and past calls refer to it.}</p>
+      <!-- Add connection's own words; the edit view says what a new name changes and what keeps the old one. -->
+      <p class="gw-field__hint" [id]="p + '-name-hint'">A slug: lowercase letters, digits and dashes. Agents call tools with it and Activity filters by <span class="gw-mono">connection:{{ name && nameValid() ? name : placeholderName }}</span>.@if (renamedFrom(); as was) { Saving renames <span class="gw-mono">{{ was }}</span> from the next call: endpoints, policies and secret names follow, and past calls keep <span class="gw-mono">{{ was }}</span>.} @else if (mode() === 'edit') { Renaming applies from the next call: endpoints, policies and secret names follow, and past calls keep the old name.}</p>
     } @else {
       <p class="gw-field__hint" [id]="p + '-name-hint'">A slug: lowercase letters, digits and dashes. Agents and Activity see it as <span class="gw-mono">connection:{{ name && nameValid() ? name : placeholderName }}</span>.</p>
+    }
+    <!-- A new connection's Name the helpers proposed, while it still holds it: typing one replaces it for good. -->
+    @if (nameFrom(); as from) {
+      <p class="gw-field__hint" [id]="p + '-name-found'">Filled in from {{ from }}.</p>
     }
   </div>
 </ng-template>
@@ -37,55 +41,11 @@
   <span class="gw-mono">{{ common().name }}</span> <span class="gw-sr-only">environment</span> <span class="gw-env gw-env--sm" [class]="'gw-env--' + env">{{ env }}</span>{{ credentialsText().slice(common().name.length) }}
 </ng-template>
 
-<!-- The secret source: where the core gets the secret at call time. -->
-<ng-template #sources>
-  @if (showSources() && beginner()) {
-    <!-- First run: the secret stays encrypted here; the other sources wait behind a disclosure placed before them. -->
-    <div class="gw-stack gw-stack--sm">
-      <p class="gw-text-small gw-fg-secondary"><svg lucideIcon="lock-keyhole" class="gw-icon gw-icon--sm"></svg> @if (s.source() === 'local') {The {{ secretWord() }} is stored encrypted on this computer. Nobody can view it afterwards, not even you.} @else {The secret stays in your secret manager. GateRook reads it only when a call needs it.}</p>
-      <button class="gw-btn gw-btn--ghost gw-btn--sm gw-connection-form__toggle" type="button" gwToggle [(expanded)]="sourcesOpen" [attr.aria-controls]="p + '-src-field'"><svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-connection-form__when-closed"></svg><svg lucideIcon="chevron-up" class="gw-icon gw-icon--sm gw-connection-form__when-open"></svg>Use a secret manager instead (Vault, GCP, AWS)</button>
-    </div>
-  }
-  @if (showSources()) {
-    <fieldset class="gw-field" [id]="p + '-src-field'" [hidden]="beginner() && !sourcesOpen()">
-      <legend class="gw-field__label">Secret source</legend>
-      <div class="gw-grid gw-grid--auto gw-connection-form__sources">
-        @for (src of secretSources(); track src.id) {
-          @let copy = sourceCopy(src.id, src.label);
-          @let base = p + '-src-' + copy.kit;
-          <label class="gw-choice-card gw-choice-card--compact">
-            <input
-              class="gw-choice-card__input"
-              type="radio"
-              [name]="p + '-src'"
-              [value]="copy.kit"
-              [checked]="s.source() === sourceId(src.id)"
-              [attr.aria-disabled]="src.available ? null : 'true'"
-              [attr.aria-labelledby]="base + '-t'"
-              [attr.aria-describedby]="base + '-d' + (src.available ? '' : ' ' + base + '-r')"
-              (change)="setSource(src.id, src.available, $event)"
-            />
-            <span class="gw-choice-card__icon"><svg [lucideIcon]="copy.icon" class="gw-icon"></svg></span>
-            <span class="gw-choice-card__title" [id]="base + '-t'">{{ copy.title }}</span>
-            <span class="gw-choice-card__description" [id]="base + '-d'">@for (part of literalParts(copy.description, [copy.scheme]); track $index) {@if (part.code) {<span class="gw-mono">{{ part.text }}</span>} @else {<ng-container>{{ part.text }}</ng-container>}}</span>
-            @if (!src.available && src.reason) {
-              <span class="gw-choice-card__meta" [id]="base + '-r'">{{ src.reason }}</span>
-            } @else if (copy.meta) {
-              <span class="gw-choice-card__meta">{{ copy.meta }}</span>
-            }
-          </label>
-        }
-      </div>
-    </fieldset>
-  }
-</ng-template>
-
-<!-- A flat schema's root section: the Name, then where its secrets come from. -->
+<!-- A flat schema's root section: the Name first (each secret field says where its value comes from). -->
 <ng-template #rootLead>
   @if (showName()) {
     <ng-container [ngTemplateOutlet]="nameField" />
   }
-  <ng-container [ngTemplateOutlet]="sources" />
 </ng-template>
 
 <!-- What the page puts first inside the form (a duplicate's "Copied from dev-db" alert). -->
@@ -110,7 +70,6 @@
       <gw-schema-section
         [form]="s"
         [node]="section"
-        [lead]="showSources() ? sources : null"
         [description]="credentialsText()"
         [descriptionTemplate]="namedCredentials() ? namedDescription : null"
         sectionClass="gw-connection-form__credentials"
@@ -124,7 +83,7 @@
 @if (projectNode(); as node) {
   @if (show('connection')) {
     <gw-cloud-projects [form]="s" [node]="node" [value]="value()" [type]="spec().type" [stored]="stored()" [idPrefix]="p"
-      [title]="projectTitle()" (discover)="discoverProjects.emit($event)" />
+      [title]="projectTitle()" [auto]="helpers() && mode() === 'create'" (discover)="discoverProjects.emit($event)" />
   }
 }
 
@@ -151,10 +110,25 @@
           @else {Enter the server and credentials, then load databases. Reload after changing connection settings.}
         </p>
       </div>
-      @if (discovery?.state === 'error') {
+      @if (discovery?.state === 'error' && discovery!.auto) {
+        <!-- The form tried by itself: the credentials may still be half typed, so no alarm. -->
+        <p class="gw-field__hint">Couldn't load databases yet: {{ discovery!.message }} Check the settings and credentials, then load them again.</p>
+      } @else if (discovery?.state === 'error') {
         <div class="gw-alert gw-alert--danger gw-alert--compact" role="alert">
           <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
           <div class="gw-alert__content"><p class="gw-alert__title">Couldn't load databases</p><p class="gw-alert__body">{{ discovery!.message }}</p></div>
+        </div>
+      } @else if (discovery?.state === 'confirmation') {
+        <div class="gw-alert gw-alert--warning" role="status">
+          <svg lucideIcon="key-round" class="gw-icon gw-alert__icon"></svg>
+          <div class="gw-alert__content">
+            <p class="gw-alert__title">{{ databaseConfirmTitle() }}</p>
+            <p class="gw-alert__body">{{ discovery!.message }}</p>
+            <dl class="gw-kv gw-kv--dense">
+              @for (fact of databaseConfirmFacts(); track fact.key) {<div class="gw-kv__row"><dt class="gw-kv__key">{{ fact.label }}</dt><dd class="gw-kv__value gw-mono">{{ fact.value }}</dd></div>}
+            </dl>
+            <div class="gw-alert__actions"><button class="gw-btn" type="button" (click)="trustDatabaseConfirmation()">{{ discovery!.outcome?.needsConfirmation?.kind === 'host-key' ? 'Trust host key and load databases' : 'Confirm and load databases' }}</button></div>
+          </div>
         </div>
       }
       @if (discovery?.state === 'ready' && !discovery!.complete) {
@@ -202,6 +176,24 @@
     <gw-remote-files [form]="s" [selection]="selection" [value]="value()" [type]="spec().type" [stored]="stored()" [idPrefix]="p" [submitted]="submitted()"
       (browse)="browseFiles.emit($event)" (trust)="trustFiles.emit($event)" />
   }
+}
+
+<!--
+  The setup helpers' findings: what this computer or the service showed (contexts, namespaces, databases) and what comes
+  next. The values themselves are offered under their fields.
+-->
+@if (show('connection') && helpers() && (suggesting() === 'service' || suggestionNotes().length)) {
+  <div class="gw-alert gw-alert--info gw-alert--compact" role="status" [id]="p + '-helpers'">
+    <svg lucideIcon="lightbulb" class="gw-icon gw-alert__icon"></svg>
+    <div class="gw-alert__content">
+      @for (note of suggestionNotes(); track $index) {
+        <p class="gw-alert__body">{{ note }}</p>
+      }
+      @if (suggesting() === 'service') {
+        <p class="gw-alert__body"><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span> Signing in to look up what this account can use…</p>
+      }
+    </div>
+  </div>
 }
 
 @if (show('safety')) {
@@ -271,7 +263,6 @@
       <gw-schema-section
         [form]="s"
         [node]="section"
-        [lead]="showSources() ? sources : null"
         [description]="credentialsText()"
         [descriptionTemplate]="namedCredentials() ? namedDescription : null"
         sectionClass="gw-connection-form__credentials"

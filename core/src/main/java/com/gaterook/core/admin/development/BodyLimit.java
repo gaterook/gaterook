@@ -1,0 +1,68 @@
+package com.gaterook.core.admin.development;
+
+import com.gaterook.core.admin.ApiRequestException;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import java.util.Locale;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.servlet.HandlerInterceptor;
+import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
+import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
+
+/**
+ * The server accepts a JSON body of any size, so the request that carries pictures ({@code POST
+ * /api/development/issues}: up to 15 MiB of pictures as base64, a little over 20 MiB) is refused by its declared length
+ * before the body is read; one sent in chunks, of no declared length, is refused as well (411). The pictures' own
+ * counts and sizes are checked when it is decoded. Markdown uploads allow up to 2 MiB of JSON and GitHub links 8 KiB.
+ */
+@Configuration
+class BodyLimit implements WebMvcConfigurer {
+
+  /** 15 MiB of pictures as base64 plus the text of an issue. */
+  static final long MAX_BODY = 21L * 1024 * 1024 + 512 * 1024;
+
+  static final long FILES_BODY = 2L * 1024 * 1024;
+  static final long GITHUB_BODY = 8L * 1024;
+
+  @Override
+  public void addInterceptors(InterceptorRegistry registry) {
+    registry.addInterceptor(limit(MAX_BODY)).addPathPatterns("/api/development/issues");
+    registry.addInterceptor(limit(FILES_BODY)).addPathPatterns(SkillSetsController.PATH);
+    registry.addInterceptor(limit(GITHUB_BODY)).addPathPatterns(SkillSetsController.GITHUB);
+  }
+
+  private static HandlerInterceptor limit(long maximum) {
+    return new HandlerInterceptor() {
+      @Override
+      public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
+        check(request, maximum);
+        return true;
+      }
+    };
+  }
+
+  /** Checks the wire size before JSON decoding. Both skill import routes require a declared length. */
+  static void check(HttpServletRequest request, long maximum) {
+    if (!"POST".equals(request.getMethod())) {
+      return;
+    }
+    String encoding = request.getHeader("Transfer-Encoding");
+    if ((encoding != null && encoding.toLowerCase(Locale.ROOT).contains("chunked"))
+        || (maximum != MAX_BODY && request.getContentLengthLong() < 0)) {
+      throw new ApiRequestException(HttpStatus.LENGTH_REQUIRED, "Length required",
+          "Send the request with its length (Content-Length).", null);
+    }
+    if (request.getContentLengthLong() <= maximum) return;
+    if (maximum == GITHUB_BODY) {
+      throw new ApiRequestException(HttpStatus.CONTENT_TOO_LARGE, "GitHub link too large",
+          "Send at most 8 KiB of JSON with the skill set name and GitHub link.", "/url");
+    } else if (maximum == FILES_BODY) {
+      throw new ApiRequestException(HttpStatus.CONTENT_TOO_LARGE, "Skill set too large",
+          "Send at most 2 MiB of JSON with the selected Markdown files.", "/files");
+    } else {
+      throw new ApiRequestException(HttpStatus.CONTENT_TOO_LARGE, "Too large", "An issue with its pictures can be at "
+          + "most 20 MiB.", null);
+    }
+  }
+}
