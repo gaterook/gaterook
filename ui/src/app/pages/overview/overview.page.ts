@@ -21,7 +21,7 @@ import { problem } from '../tasks/trackers.data';
 
 export type TabId = 'you' | 'todo' | 'work' | 'done';
 
-/** A task as a row of Overview: an issue, with its latest run if an agent ever started on it. */
+/** A task as a row of Overview: an issue, with the run its task page opens with if an agent ever started on it. */
 export interface TaskRow {
   readonly id: string;
   readonly key: string;
@@ -43,7 +43,7 @@ const taskId = (connectionId: string, key: string) => `${connectionId} ${key}`;
 const ended = (run: Run) => run.endedAt ?? run.updatedAt;
 
 /**
- * Every task in exactly one list, by whose turn it is. An issue's latest run decides: it waits for the person, its
+ * Every task in exactly one list, by whose turn it is. An issue's opening run decides: it waits for the person, its
  * agent works, or it was handed off; a run that ended any other way leaves the task to do, as does an open issue no
  * agent has started.
  */
@@ -66,7 +66,7 @@ export function taskLists(
       key: run.key,
       title: run.title,
       link: { connection: run.connectionId, key: run.key },
-      run: runCard(run, agents),
+      run: runCard(run, agents, runs),
       caption: '',
     });
   }
