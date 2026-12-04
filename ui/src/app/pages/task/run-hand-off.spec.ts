@@ -132,8 +132,18 @@ describe('Hand off', () => {
       }),
     );
     const { el, squash, submit, toggle, toasts, host } = await render();
-    expect(squash(el.querySelector('.gw-card__description')!.textContent)).toBe(
-      'Exactly what GateRook does when you hand off PAY-311. The agent does none of it.',
+    expect(squash(el.querySelector('#tk-handoff-d')!.textContent)).toBe(
+      'Nothing leaves this computer until you confirm. The worktree stays until the pull request is merged or you discard the run.',
+    );
+    // GateRook's own steps come first; the agent can be asked instead.
+    expect(Array.from(el.querySelectorAll('.gw-radio__label')).map((l) => squash(l.textContent))).toEqual([
+      'Open a pull request',
+      'Ask Claude Code to open the pull request',
+      'Ask Claude Code to merge into a local branch',
+    ]);
+    expect(el.querySelector<HTMLInputElement>('#tk-ho-how-gaterook')!.checked).toBe(true);
+    expect(squash(el.querySelector('#tk-ho-how-gaterook-h')!.textContent)).toBe(
+      'GateRook commits, pushes and opens it, then updates PAY-311 in Jira. Exactly the steps below; the agent does none of it.',
     );
     expect(
       Array.from(el.querySelectorAll('.gw-checkbox__label')).map((l) => squash(l.textContent)),

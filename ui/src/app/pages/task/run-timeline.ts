@@ -22,6 +22,7 @@ import { problem } from '../tasks/trackers.data';
 import { GwMessageAttachments } from './message-attachments';
 import { GwChatMarkdown } from './chat-markdown';
 import { GwRunDiff } from './run-diff';
+import { ReviewAction } from './run-review';
 import {
   Entry,
   PermissionOption,
@@ -154,6 +155,10 @@ export class GwRunTimeline {
   readonly calls = input<readonly ApprovalItem[]>([]);
   /** Waiting items to choose from when the message box can reply to several. */
   readonly replyChoices = input<readonly string[]>([]);
+  /** Messages to go on with, under the summary of the finished turn; a click puts one in the message box. */
+  readonly suggestions = input<readonly ReviewAction[]>([]);
+  readonly suggestionsGenerated = input(false);
+  readonly suggest = output<ReviewAction>();
   readonly reply = output<string>();
   /** View diff of a step that changed files. */
   readonly diff = output<HTMLElement>();

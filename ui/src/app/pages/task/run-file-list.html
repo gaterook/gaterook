@@ -1,9 +1,11 @@
-<div class="gw-search gw-search--sm changes-search">
-  <svg lucideIcon="search" class="gw-icon gw-search__icon"></svg>
-  <input #search class="gw-search__input" type="search" placeholder="Find a file" aria-label="Find a file by path"
-    [attr.aria-controls]="resultsId()" spellcheck="false" autocomplete="off" [value]="query()" (input)="query.set(search.value)">
-  <button class="gw-search__clear" type="button" aria-label="Clear file search"><svg lucideIcon="x" class="gw-icon gw-icon--sm"></svg></button>
-</div>
+@if (searchable()) {
+  <div class="gw-search gw-search--sm changes-search">
+    <svg lucideIcon="search" class="gw-icon gw-search__icon"></svg>
+    <input #search class="gw-search__input" type="search" placeholder="Find a file" aria-label="Find a file by path"
+      [attr.aria-controls]="resultsId()" spellcheck="false" autocomplete="off" [value]="query()" (input)="query.set(search.value)">
+    <button class="gw-search__clear" type="button" aria-label="Clear file search"><svg lucideIcon="x" class="gw-icon gw-icon--sm"></svg></button>
+  </div>
+}
 <div [id]="resultsId()">
   @if (!picker() || query()) {
     <ul class="changes-files" role="list" [attr.aria-label]="picker() ? 'Matching files' : 'Changed files'">

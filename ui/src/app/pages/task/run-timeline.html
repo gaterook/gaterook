@@ -325,17 +325,25 @@
       </li>
     }
     @case ('finished') {
-      <li class="gw-timeline__item agent-message" id="tk-review">
+      <li class="gw-timeline__item agent-message" id="tk-summary" [attr.aria-current]="suggestions().length ? 'step' : null">
         <span class="gw-timeline__marker gw-timeline__marker--success"><svg lucideIcon="circle-check" class="gw-icon gw-icon--sm"></svg></span>
-        <div class="gw-timeline__content">
-          <h3 class="gw-timeline__title message-author" id="tk-review-t" tabindex="-1">Summary</h3>
+        <div class="gw-timeline__content gw-stack gw-stack--sm">
+          <h3 class="gw-timeline__title message-author">{{ name }} finished</h3>
           @if (e.summary) {
-            <p class="gw-timeline__meta">{{ name }} · Unverified</p>
+            <p class="gw-timeline__meta">Its summary, unverified</p>
             <gw-chat-markdown class="gw-wrap-anywhere" [text]="e.summary" [run]="run()" />
+            @if (suggestions().length) {
+              <div class="gw-btn-group" role="group" [attr.aria-label]="suggestionsGenerated() ? 'Next messages suggested by ' + name : 'Next messages'">
+                @for (s of suggestions(); track s.kind) {
+                  <button class="gw-btn gw-btn--sm" type="button" aria-controls="tk-reply-text" [attr.title]="s.prompt" (click)="suggest.emit(s)">{{ s.label }}</button>
+                }
+              </div>
+              <p class="gw-text-caption gw-fg-muted">Or write what to change below: the task goes back to Work.</p>
+            }
           } @else if (summaryState() === 'loading') {
             <p class="gw-timeline__meta" role="status">Loading the final reply…</p>
           } @else if (summaryState() === 'ready') {
-            <p class="gw-timeline__meta">{{ name }} finished this turn without a final summary.</p>
+            <p class="gw-timeline__meta">This turn ended without a final summary.</p>
           } @else {
             <p class="gw-timeline__meta">The final reply couldn’t load.</p>
           }

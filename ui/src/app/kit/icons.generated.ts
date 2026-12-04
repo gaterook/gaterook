@@ -1,5 +1,5 @@
 // Generated Lucide icon data from @lucide/angular 1.49.0; do not edit by hand.
-// 220 kit icon names → 220 icons (aliases keep the kit's spelling).
+// 221 kit icon names → 221 icons (aliases keep the kit's spelling).
 import type { LucideIconData } from '@lucide/angular';
 
 /** Every icon the kit uses (the `icon` data of the @lucide/angular class named in each comment). */
@@ -230,6 +230,8 @@ export const KIT_ICONS: readonly LucideIconData[] = [
   {"name":"list","size":24,"node":[["path",{"d":"M3 5h.01","key":"18ugdj"}],["path",{"d":"M3 12h.01","key":"nlz23k"}],["path",{"d":"M3 19h.01","key":"noohij"}],["path",{"d":"M8 5h13","key":"1pao27"}],["path",{"d":"M8 12h13","key":"1za7za"}],["path",{"d":"M8 19h13","key":"m83p4d"}]]},
   // LucideListChecks
   {"name":"list-checks","size":24,"node":[["path",{"d":"M13 5h8","key":"a7qcls"}],["path",{"d":"M13 12h8","key":"h98zly"}],["path",{"d":"M13 19h8","key":"c3s6r1"}],["path",{"d":"m3 17 2 2 4-4","key":"1jhpwq"}],["path",{"d":"m3 7 2 2 4-4","key":"1obspn"}]]},
+  // LucideListCollapse
+  {"name":"list-collapse","size":24,"node":[["path",{"d":"M10 5h11","key":"1hkqpe"}],["path",{"d":"M10 12h11","key":"6m4ad9"}],["path",{"d":"M10 19h11","key":"14g2nv"}],["path",{"d":"m3 10 3-3-3-3","key":"i7pm08"}],["path",{"d":"m3 20 3-3-3-3","key":"20gx1n"}]]},
   // LucideListFilter
   {"name":"list-filter","size":24,"node":[["path",{"d":"M2 5h20","key":"1fs1ex"}],["path",{"d":"M6 12h12","key":"8npq4p"}],["path",{"d":"M9 19h6","key":"456am0"}]]},
   // LucideListPlus
@@ -562,6 +564,7 @@ export const KIT_ICON_NAMES: readonly string[] = [
   'link',
   'list',
   'list-checks',
+  'list-collapse',
   'list-filter',
   'list-plus',
   'list-todo',

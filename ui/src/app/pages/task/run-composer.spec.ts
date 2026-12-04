@@ -486,7 +486,7 @@ describe('Message box', () => {
     expect(el.querySelector('form')!.getAttribute('aria-label')).toBe('Answer Claude Code');
   });
 
-  it('in a review asks for changes, doesn’t stick, and keeps the text when sending fails', async () => {
+  it('in a review asks for changes on the window’s edge and keeps the text when sending fails', async () => {
     api['sendMessage'].mockRejectedValueOnce(
       new ApiError('conflict', 409, {
         title: 'Changed outside GateRook',
@@ -495,7 +495,7 @@ describe('Message box', () => {
     );
     const { el, box, type, click, lastToast } = await render((h) => h.review.set(true));
     const form = el.querySelector('form')!;
-    expect(form.classList).not.toContain('gw-composer--sticky');
+    expect(form.classList).toContain('gw-composer--sticky');
     expect(form.getAttribute('aria-label')).toBe('Ask Claude Code for changes');
     await type('Also log the retries');
     await click(el.querySelector('button[type="submit"]'));

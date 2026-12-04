@@ -1,250 +1,7 @@
 @let p = preview();
-<header class="gw-card__header">
-  <div class="gw-card__heading">
-    <h2 class="gw-card__title" id="tk-start-t"><span>Start an agent on <span class="gw-mono">{{ p.key }}</span></span></h2>
-    <p class="gw-card__description">GateRook creates a worktree for each repository the agent works in.</p>
-  </div>
-</header>
-<div class="gw-card__body gw-stack">
-  <fieldset class="gw-field" [attr.aria-busy]="reading() ? 'true' : null">
-    <legend class="gw-field__label">Agent and account</legend>
-    <div class="gw-grid gw-grid--2">
-      @for (c of choices(); track c.agent + ':' + c.accountId) {
-        <label class="gw-choice-card gw-choice-card--compact">
-          <input class="gw-choice-card__input" type="radio" name="tk-agent" [value]="c.agent + ':' + c.accountId" [checked]="c.agent + ':' + c.accountId === chosen()" [disabled]="c.unavailable || reading() || starting()" [attr.aria-labelledby]="'tk-a-' + $index + '-t'" [attr.aria-describedby]="'tk-a-' + $index + '-d'" (change)="pick(c)">
-          <span class="gw-choice-card__title" [id]="'tk-a-' + $index + '-t'"><span [gwClientMark]="c.agent" size="sm"></span>{{ c.agentName }} · {{ c.accountName }}</span>
-          <span class="gw-choice-card__description" [id]="'tk-a-' + $index + '-d'">{{ c.note }}</span>
-        </label>
-      }
-    </div>
-    <p class="gw-field__hint">Each account works on its own subscription. Two runs on one account share its limits. <a class="gw-link" routerLink="/agents">Agents and accounts</a></p>
-  </fieldset>
-
-  <div class="gw-grid gw-grid--2">
-    <div class="gw-field">
-      <label class="gw-field__label" for="tk-model">Model</label>
-      <gw-model-picker controlId="tk-model" describedBy="tk-model-hint" [agent]="p.agent" [accountId]="p.accountId"
-        [options]="catalog.options()" [recentIds]="catalog.recentIds()" [value]="model()"
-        [loading]="catalog.loading()" (picked)="modelChoice.set($event)" />
-      <p class="gw-field__hint" id="tk-model-hint" role="status">{{ catalog.loading() ? 'Loading models for this account…' : catalog.message() || 'Models offered by the agent for this account.' }}</p>
-      @if (catalog.canRetry()) {
-        <div><button type="button" class="gw-btn gw-btn--sm" (click)="catalog.retry()">Refresh models</button></div>
-      }
-    </div>
-    <div class="gw-field">
-      <label class="gw-field__label" for="tk-effort">Effort</label>
-      <select class="gw-select" id="tk-effort" aria-describedby="tk-effort-hint" (change)="effort.set($any($event.target).value)">
-        <option value="" [selected]="effort() === ''">Default</option>
-        @for (e of efforts; track e.id) {
-          <option [value]="e.id" [selected]="e.id === effort()">{{ e.label }}</option>
-        }
-      </select>
-      <p class="gw-field__hint" id="tk-effort-hint">More effort thinks longer and spends the account's limits faster.</p>
-    </div>
-  </div>
-
-  @if (p.folders.length) {
-    <fieldset class="gw-field" aria-describedby="tk-folder-hint">
-      <legend class="gw-field__label">Repositories for this run</legend>
-      <div class="gw-table-wrap">
-        <table class="gw-table">
-          <caption class="gw-sr-only">Project folders and their base branches</caption>
-          <thead><tr><th scope="col">Folder</th><th scope="col">Base branch</th></tr></thead>
-          <tbody>
-            @for (folder of p.folders; track folder.id) {
-              <tr>
-                <th scope="row">
-                  <label class="gw-checkbox">
-                    <input class="gw-checkbox__input" type="checkbox" name="tk-folders" [value]="folder.id"
-                      [checked]="folderIds().includes(folder.id)" [disabled]="starting()"
-                      (change)="toggleFolder(folder.id, $any($event.target).checked)">
-                    <span class="gw-checkbox__control" aria-hidden="true"></span>
-                    <span class="gw-checkbox__label gw-mono gw-wrap-anywhere">{{ folder.folderDisplay }}</span>
-                  </label>
-                </th>
-                <td>
-                  @if (folderIds().includes(folder.id)) {
-                    <gw-run-base-branch [folderId]="folder.id" [connection]="p.connectionId" [scope]="p.scope"
-                      [label]="'Base branch for ' + folder.folderDisplay" [base]="baseBranchFor(folder.id, folder.baseBranch)"
-                      [disabled]="starting()" (chosen)="pickBaseBranch(folder.id, $event)"
-                      (unresolved)="setBaseSearching(folder.id, $event)" />
-                  } @else {
-                    <span class="gw-mono gw-fg-muted">{{ baseBranchFor(folder.id, folder.baseBranch) ?? 'Unavailable' }}</span>
-                  }
-                </td>
-              </tr>
-            }
-          </tbody>
-        </table>
-      </div>
-      @if (missingFolder()) {
-        <p class="gw-field__error" id="tk-folder-hint" role="status">Select at least one folder to start the agent.</p>
-      } @else if (p.folders.length > 1) {
-        <p class="gw-field__hint" id="tk-folder-hint">The agent works in the selected repositories in one workspace.</p>
-      } @else {
-        <p class="gw-field__hint" id="tk-folder-hint">The folder of {{ p.trackerKind === 'github' ? 'repository' : 'project' }} {{ p.scope }} in <a class="gw-link" routerLink="/tasks/trackers" fragment="tr-settings">Ticket systems</a>.</p>
-      }
-    </fieldset>
-  } @else {
-    <div class="gw-field">
-      <label class="gw-field__label" for="tk-folder">Folder</label>
-      <input class="gw-input gw-input--mono" id="tk-folder" readonly [value]="p.folderDisplay ?? ''" aria-describedby="tk-folder-hint">
-      @if (p.folderSource === 'remote') {
-        <p class="gw-field__hint" id="tk-folder-hint">Its remote is <span class="gw-mono">{{ host() }}/{{ p.scope }}</span>, the ticket's repository.</p>
-      } @else {
-        <p class="gw-field__hint" id="tk-folder-hint">Choose a folder in <a class="gw-link" routerLink="/tasks/trackers" fragment="tr-settings">Ticket systems</a>.</p>
-      }
-    </div>
-  }
-  <div class="gw-grid" [class.gw-grid--2]="!p.folders.length">
-    @if (p.folderSource === 'remote') {
-      <div class="gw-field">
-        <gw-run-base-branch folderId="remote" [connection]="p.connectionId" [scope]="p.scope" label="Start from"
-          [compact]="false" [base]="baseBranchFor('remote', p.baseBranch)" [remoteBranches]="p.remoteBranches"
-          [disabled]="starting()" (chosen)="pickBaseBranch('remote', $event)" (unresolved)="setBaseSearching('remote', $event)" />
-        <p class="gw-field__hint">The pull request goes back into this branch.</p>
-      </div>
-    }
-    <div class="gw-field">
-      <label class="gw-field__label" for="tk-branch">New branch</label>
-      <input class="gw-input gw-input--mono" id="tk-branch" required maxlength="255" autocomplete="off" spellcheck="false" autocapitalize="off"
-        [value]="branch()" (input)="editedBranch.set($any($event.target).value)" [disabled]="starting()"
-        [attr.aria-invalid]="branchError() ? 'true' : null" [attr.aria-describedby]="branchError() || worktree() ? 'tk-branch-hint' : null">
-      @if (branchError(); as error) {
-        <p class="gw-field__error" id="tk-branch-hint" role="status">{{ error }}</p>
-      } @else if (worktree(); as w) {
-        <p class="gw-field__hint" id="tk-branch-hint">The worktree goes to <span class="gw-mono">{{ w }}</span>.</p>
-      }
-    </div>
-  </div>
-
-  <fieldset class="gw-field" [attr.aria-describedby]="p.scope ? 'tk-ticket-access' : null">
-    <legend class="gw-field__label">Mode</legend>
-    <div class="gw-stack gw-stack--sm">
-      @for (m of modes; track m.id) {
-        <div class="gw-radio"><input class="gw-radio__input" type="radio" name="tk-perm" [id]="'tk-perm-' + m.id" [value]="m.id" [checked]="m.id === mode()" [attr.aria-describedby]="'tk-perm-' + m.id + '-h'" (change)="pickMode(m.id)"><span class="gw-radio__control" aria-hidden="true"></span><label class="gw-radio__label" [for]="'tk-perm-' + m.id">{{ m.label }}</label><p class="gw-radio__hint" [id]="'tk-perm-' + m.id + '-h'">{{ m.hint }}</p></div>
-      }
-    </div>
-    @if (p.scope; as scope) {
-      <p class="gw-field__hint" id="tk-ticket-access" aria-live="polite">The agent can search and read tickets in <span class="gw-mono">{{ scope }}</span> without asking. @switch (mode()) {
-        @case ('plan') {Ticket access is read-only in this mode.}
-        @case ('ask') {You review each comment before it is posted.}
-        @default {The agent can post comments on those tickets without asking.}
-      }</p>
-    }
-    <p class="gw-field__hint">You can switch the mode from the message box at any time.</p>
-  </fieldset>
-
-  @if (p.endpoints.length) {
-    <fieldset class="gw-field" aria-describedby="tk-endpoints-hint">
-      <legend class="gw-field__label">Endpoints it can use</legend>
-      <div class="gw-stack gw-stack--sm">
-        @for (x of p.endpoints; track x.slug) {
-          <label class="gw-checkbox"><input class="gw-checkbox__input" type="checkbox" name="tk-endpoints" [value]="x.slug" [checked]="endpoints().has(x.slug)" (change)="toggle(x.slug, $any($event.target).checked)"><span class="gw-checkbox__control" aria-hidden="true"></span><span class="gw-checkbox__label"><span class="gw-mono">{{ x.slug }}</span>@if (x.env) { <span class="gw-sr-only">environment</span> <span class="gw-env gw-env--sm" [class.gw-env--prod]="x.env === 'prod'" [class.gw-env--stage]="x.env === 'stage'" [class.gw-env--dev]="x.env === 'dev'">{{ x.env }}</span>}@if (x.description) { · {{ x.description }}}</span></label>
-        }
-      </div>
-      <p class="gw-field__hint" id="tk-endpoints-hint">All of them unless you leave some out. The agent reaches databases and servers only through these endpoints, each with its own tool modes, policies and approvals; their keys stay in GateRook.</p>
-    </fieldset>
-  }
-
-  <div class="gw-stack gw-stack--sm">
-    @if (p.skills.length) {
-      <fieldset class="gw-field gw-wrap-anywhere" aria-describedby="tk-skill-source">
-        <legend class="gw-field__label">Task skills</legend>
-        <p class="gw-field__hint" id="tk-skill-source">GateRook asks the project’s default agent account, or the selected account if no default is set. It uses local rules when the model is unavailable.</p>
-        <p class="gw-field__hint" role="status">
-          @if (recommendations.isLoading()) {
-            Finding skills for this task…
-          } @else if (recommendations.error()) {
-            Skill recommendations are unavailable. You can still choose skills for this run.
-          } @else if (!recommended().size) {
-            No skills recommended for this task. You can choose your own.
-          } @else {
-            {{ recommended().size === 1 ? '1 skill recommended' : recommended().size + ' skills recommended' }} for this task.
-          }
-        </p>
-        <div class="gw-card__actions">
-          <button type="button" class="gw-btn gw-btn--sm" [attr.aria-expanded]="browsingSkills()" aria-controls="tk-skill-list"
-            (click)="browsingSkills.set(!browsingSkills())">{{ browsingSkills() ? 'Show selected and recommended' : 'Browse all skills (' + p.skills.length + ')' }}</button>
-          <a class="gw-link" routerLink="/agents/skills">Manage skill sets</a>
-        </div>
-        <div id="tk-skill-list" class="gw-stack gw-stack--sm">
-          @if (browsingSkills()) {
-            <div class="gw-field">
-              <label class="gw-field__label" for="tk-skill-search">Find skills</label>
-              <input id="tk-skill-search" class="gw-input" type="search" placeholder="Name, skill set or description"
-                [value]="skillSearch()" (input)="skillSearch.set($any($event.target).value)">
-            </div>
-          }
-          @for (skill of visibleSkills(); track skill.id) {
-            <div class="gw-checkbox">
-              <input class="gw-checkbox__input" type="checkbox" name="tk-skills" [id]="'tk-skill-' + $index"
-                [value]="skill.id" [checked]="skills().has(skill.id)" [disabled]="starting()"
-                [attr.aria-describedby]="'tk-skill-hint-' + $index" (change)="toggleSkill(skill.id, $any($event.target).checked)">
-              <span class="gw-checkbox__control" aria-hidden="true"></span>
-              <label class="gw-checkbox__label" [for]="'tk-skill-' + $index">
-                {{ skill.name }} <span class="gw-text-caption gw-fg-muted">· {{ skill.provider }}</span>
-                @if (recommended().has(skill.id)) { <span class="gw-badge gw-badge--success gw-badge--sm">Recommended</span> }
-              </label>
-              <p class="gw-checkbox__hint" [id]="'tk-skill-hint-' + $index"><code class="gw-code">{{ skill.id }}</code> · {{ skill.description }}</p>
-            </div>
-          } @empty {
-            @if (browsingSkills()) { <p class="gw-field__hint" role="status">No matching skills.</p> }
-          }
-          @if (browsingSkills() && matching().length > skillLimit()) {
-            <div class="gw-card__actions">
-              <button type="button" class="gw-btn gw-btn--sm" (click)="showMoreSkills()">Show more skills</button>
-              <span class="gw-text-caption gw-fg-muted" role="status">Showing {{ skillLimit() }} of {{ matching().length }}</span>
-            </div>
-          }
-        </div>
-      </fieldset>
-    }
-    @if (p.images.length) {
-      <fieldset class="gw-field">
-        <legend class="gw-field__label">What the agent gets from {{ tracker() }}</legend>
-        @for (img of p.images; track img.id) {
-          <div class="gw-checkbox">
-            <input class="gw-checkbox__input" type="checkbox" [id]="'tk-get-image-' + $index" [checked]="images().has(img.id)" aria-describedby="tk-get-images-hint" (change)="toggleImage(img.id, $any($event.target).checked)">
-            <span class="gw-checkbox__control" aria-hidden="true"></span>
-            <label class="gw-checkbox__label" [for]="'tk-get-image-' + $index">The screenshot <span class="gw-mono">{{ img.name }}</span></label>
-            @if ($last) {
-              <p class="gw-checkbox__hint" id="tk-get-images-hint">GateRook can't mask a secret inside an image. Look at it in From {{ tracker() }} before the agent does.</p>
-            }
-          </div>
-        }
-      </fieldset>
-    }
-    <div class="gw-field">
-      <label class="gw-field__label" for="tk-prompt">First message</label>
-      <textarea class="gw-textarea gw-textarea--code gw-textarea--wrap" id="tk-prompt" rows="16" spellcheck="false" maxlength="100000" [attr.aria-describedby]="p.masked ? 'tk-prompt-hint tk-prompt-masked' : 'tk-prompt-hint'" [value]="message()" (input)="edited.set($any($event.target).value)"></textarea>
-      <p class="gw-field__hint" id="tk-prompt-hint">GateRook includes the selected skills in the agent’s first message. Edits apply to this run. The template is in <a class="gw-link" routerLink="/tasks/trackers" fragment="tr-settings">Ticket systems</a>.</p>
-    </div>
-    @if (p.masked) {
-      <div class="gw-alert gw-alert--info gw-alert--compact" id="tk-prompt-masked">
-        <svg lucideIcon="eye-off" class="gw-icon gw-alert__icon"></svg>
-        <div class="gw-alert__content">
-          @if (p.masked === 1) {
-            <p class="gw-alert__body">1 value that looks like a password was replaced with <code class="gw-code gw-code--secret">‹masked›</code> before the agent sees it.</p>
-          } @else {
-            <p class="gw-alert__body">{{ p.masked }} values that look like passwords were replaced with <code class="gw-code gw-code--secret">‹masked›</code> before the agent sees them.</p>
-          }
-        </div>
-      </div>
-    }
-    @if (p.warnings.length) {
-      <div class="gw-alert gw-alert--warning gw-alert--compact" role="status">
-        <svg lucideIcon="triangle-alert" class="gw-icon gw-alert__icon"></svg>
-        <div class="gw-alert__content">
-          @for (w of p.warnings; track w) {
-            <p class="gw-alert__body">{{ w }}</p>
-          }
-        </div>
-      </div>
-    }
-  </div>
+<h2 class="gw-sr-only" id="tk-start-t">Start an agent on {{ p.key }}</h2>
   @if (p.problems.length) {
-    <div class="gw-alert gw-alert--warning" id="tk-start-problems" role="status">
+    <div class="gw-alert gw-alert--warning gw-alert--compact" id="tk-start-problems" role="status">
       <svg lucideIcon="triangle-alert" class="gw-icon gw-alert__icon"></svg>
       <div class="gw-alert__content">
         <p class="gw-alert__title">{{ p.agentName }} can't start yet</p>
@@ -254,13 +11,292 @@
       </div>
     </div>
   }
-  @if (p.trackerKind === 'github') {
-    <p class="gw-text-caption gw-fg-muted">Starting changes nothing on GitHub. The hand-off opens the pull request and comments on {{ p.key }}.</p>
-  } @else if (p.startStatus) {
-    <p class="gw-text-caption gw-fg-muted">Starting moves {{ p.key }} to {{ p.startStatus }} in {{ tracker() }}.</p>
-  }
+<div class="gw-card gw-composer__box">
+  <div class="gw-composer__row">
+    <label class="gw-sr-only" for="tk-start-text">Instructions for the agent, added to the first message</label>
+    <textarea class="gw-composer__input" id="tk-start-text" rows="1" maxlength="10000" [placeholder]="'Add instructions for ' + p.agentName + ' (optional)'"
+      aria-describedby="tk-start-keys" [value]="instructions() ?? ''" (input)="instructions.set($any($event.target).value)" (keydown)="key($event)"></textarea>
+    <button class="gw-btn gw-btn--primary" type="submit" [attr.aria-disabled]="blocked() ? 'true' : null" [attr.aria-busy]="starting() ? 'true' : null"
+      [attr.aria-describedby]="why() ? why() + ' tk-start-keys' : 'tk-start-keys'">@if (starting()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>} @else {<svg lucideIcon="play" class="gw-icon"></svg>} Start agent</button>
+  </div>
 </div>
-<footer class="gw-card__footer gw-card__footer--split">
-  <a class="gw-btn" routerLink="/tasks">Cancel</a>
-  <button class="gw-btn gw-btn--primary" type="submit" [attr.aria-disabled]="blocked() ? 'true' : null" [attr.aria-busy]="starting() ? 'true' : null" [attr.aria-describedby]="missingFolder() ? 'tk-folder-hint' : branchError() ? 'tk-branch-hint' : p.problems.length ? 'tk-start-problems' : waitingForModel() ? 'tk-model-hint' : null">@if (starting()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>} @else {<svg lucideIcon="play" class="gw-icon"></svg>} Start agent</button>
-</footer>
+<div class="gw-composer__options" role="group" aria-label="Who works on it and how" [attr.aria-busy]="reading() ? 'true' : null">
+  <div class="gw-menu-host">
+    <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" aria-haspopup="listbox" [gwMenuTrigger]="agentMenu" [attr.aria-disabled]="starting() ? 'true' : null"><svg lucideIcon="bot" class="gw-icon gw-icon--sm"></svg><span class="gw-sr-only">Agent and account: </span><span>{{ p.agentName }} · {{ p.accountName }}</span><svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg></button>
+    <div class="gw-menu gw-menu--wide" gwMenu #agentMenu="gwMenu" id="tk-agent" role="listbox" aria-label="Agent and account" hidden (picked)="pickChoice($event.value)">
+      <p class="gw-menu__note">Each account works on its own subscription. Two runs on one account share its limits.</p>
+      @for (c of choices(); track c.agent + ':' + c.accountId) {
+        <button class="gw-menu__item" type="button" role="option" tabindex="-1" [attr.data-value]="c.agent + ':' + c.accountId"
+          [attr.aria-selected]="c.agent + ':' + c.accountId === chosen()" [attr.aria-disabled]="c.unavailable || reading() ? 'true' : null"><svg lucideIcon="check" class="gw-icon gw-menu__check"></svg><span [gwClientMark]="c.agent" size="sm"></span><span class="gw-menu__label">{{ c.agentName }} · {{ c.accountName }}@if (c.note) {<span class="gw-menu__hint">{{ c.note }}</span>}</span></button>
+      }
+    </div>
+  </div>
+  <gw-model-picker controlId="tk-model" [compact]="true" describedBy="tk-model-hint" [agent]="p.agent" [accountId]="p.accountId"
+    [options]="catalog.options()" [recentIds]="catalog.recentIds()" [value]="model()" [loading]="catalog.loading()"
+    [note]="catalog.message() || 'The agent\'s models on this account'" (picked)="modelChoice.set($event)" />
+  @if (catalog.canRetry()) {
+    <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" (click)="catalog.retry()">Refresh models</button>
+  }
+  <div class="gw-menu-host">
+    <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" aria-haspopup="listbox" [gwMenuTrigger]="effortMenu"><svg lucideIcon="gauge" class="gw-icon gw-icon--sm"></svg><span class="gw-sr-only">Effort: </span><span data-gw-menu-value>{{ effort() ? effortLabel(effort()) : 'Default' }}</span><svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg></button>
+    <div class="gw-menu gw-menu--wide" gwMenu #effortMenu="gwMenu" id="tk-effort" role="listbox" aria-label="Effort" hidden (picked)="effort.set($event.value)">
+      <p class="gw-menu__note">More effort thinks longer and spends the account's limits faster</p>
+      <button class="gw-menu__item" type="button" role="option" tabindex="-1" [attr.aria-selected]="effort() === ''" data-value=""><svg lucideIcon="check" class="gw-icon gw-menu__check"></svg><span class="gw-menu__label">Default</span></button>
+      @for (e of efforts; track e.id) {
+        <button class="gw-menu__item" type="button" role="option" tabindex="-1" [attr.aria-selected]="e.id === effort()" [attr.data-value]="e.id"><svg lucideIcon="check" class="gw-icon gw-menu__check"></svg><span class="gw-menu__label">{{ e.label }}</span></button>
+      }
+    </div>
+  </div>
+  <div class="gw-menu-host">
+    <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" aria-haspopup="listbox" [gwMenuTrigger]="modeMenu"><svg lucideIcon="shield-check" class="gw-icon gw-icon--sm"></svg><span class="gw-sr-only">Mode: </span><span data-gw-menu-value>{{ modeLabel(mode()) }}</span><svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg></button>
+    <div class="gw-menu gw-menu--wide" gwMenu #modeMenu="gwMenu" id="tk-mode" role="listbox" aria-label="Mode" hidden (picked)="pickMode($any($event.value))">
+      <p class="gw-menu__note">Bypass permissions never asks, outside the worktree too; your services keep their approvals</p>
+      @for (m of modes; track m.id) {
+        <button class="gw-menu__item" type="button" role="option" tabindex="-1" [attr.aria-selected]="m.id === mode()" [attr.data-value]="m.id"><svg lucideIcon="check" class="gw-icon gw-menu__check"></svg><span class="gw-menu__label">{{ m.label }}<span class="gw-menu__hint">{{ m.hint }}</span></span></button>
+      }
+    </div>
+  </div>
+</div>
+<p class="gw-sr-only" id="tk-model-hint" role="status">{{ catalog.loading() ? 'Loading models for this account…' : catalog.message() }}</p>
+<p class="gw-sr-only" id="tk-start-keys">Enter starts the agent, Shift+Enter starts a new line. The instructions are optional: the agent gets the {{ p.trackerKind === 'github' ? 'issue' : 'ticket' }} either way.</p>
+
+<!-- The run as it will start, one line each, and the options for this run: the page shows them beside the box.
+     It reads the preview itself: the page can draw its second column before this form. -->
+<ng-template #aside>
+  @let pv = preview();
+  <section class="gw-card" aria-labelledby="tk-setup-t">
+    <header class="gw-card__header">
+      <div class="gw-card__heading">
+        <h2 class="gw-card__title" id="tk-setup-t">Run</h2>
+        <p class="gw-card__description">Not started. The project's defaults; a change applies to this run only.</p>
+      </div>
+      <div class="gw-card__actions">
+        <button class="gw-btn gw-btn--sm" type="button" aria-haspopup="dialog" aria-controls="tk-options" (click)="optionsDlg.open($any($event.currentTarget))"><svg lucideIcon="sliders-horizontal" class="gw-icon gw-icon--sm"></svg> Change</button>
+      </div>
+    </header>
+    <div class="gw-card__body gw-stack gw-stack--sm">
+      <dl class="gw-kv gw-kv--dense">
+        <div class="gw-kv__row"><dt class="gw-kv__key">Works in</dt><dd class="gw-kv__value">@if (folderIds().length > 1) {New worktrees of {{ folderIds().length }} repositories} @else {A new worktree of <span class="gw-mono">{{ workFolder() ?? 'no folder' }}</span>} on <span class="gw-mono">{{ branch() }}</span>@if (workBase(); as base) {, from <span class="gw-mono">{{ base }}</span>}</dd></div>
+        <div class="gw-kv__row"><dt class="gw-kv__key">You follow it</dt><dd class="gw-kv__value">Here in GateRook</dd></div>
+        <div class="gw-kv__row"><dt class="gw-kv__key">Can use</dt><dd class="gw-kv__value">{{ canUse() }}</dd></div>
+        <div class="gw-kv__row"><dt class="gw-kv__key">Gets</dt><dd class="gw-kv__value">{{ edited() !== null ? 'Your edited first message' : 'The first message from the template' }}@if (images().size) {, {{ images().size === 1 ? '1 screenshot' : images().size + ' screenshots' }}}@if (instructions()?.trim()) {, your instructions}@if (pv.masked) { · {{ pv.masked === 1 ? '1 value masked' : pv.masked + ' values masked' }}}</dd></div>
+        <div class="gw-kv__row"><dt class="gw-kv__key">On start</dt><dd class="gw-kv__value">@if (pv.trackerKind === 'github') {Starting changes nothing on GitHub. The hand-off opens the pull request and comments on {{ pv.key }}.} @else if (pv.startStatus) {Starting moves {{ pv.key }} to {{ pv.startStatus }} in {{ tracker() }}.} @else {Starting leaves {{ pv.key }} as it is in {{ tracker() }}.}</dd></div>
+      </dl>
+      @if (missingFolder()) {
+        <p class="gw-field__error" role="status">Select at least one folder to start the agent.</p>
+      } @else if (branchError(); as error) {
+        <p class="gw-field__error" role="status">{{ error }}</p>
+      }
+      @if (pv.warnings.length) {
+        <div class="gw-alert gw-alert--warning gw-alert--compact" role="status">
+          <svg lucideIcon="triangle-alert" class="gw-icon gw-alert__icon"></svg>
+          <div class="gw-alert__content">
+            @for (w of pv.warnings; track w) {
+              <p class="gw-alert__body">{{ w }}</p>
+            }
+          </div>
+        </div>
+      }
+    </div>
+  </section>
+
+  <dialog class="gw-drawer gw-drawer--lg" gwDialog #optionsDlg="gwDialog" id="tk-options" aria-labelledby="tk-options-t" aria-describedby="tk-options-d">
+    <header class="gw-drawer__header">
+      <h2 class="gw-drawer__title" id="tk-options-t">Options for this run</h2>
+      <p class="gw-drawer__description" id="tk-options-d">For this run of <span class="gw-mono">{{ pv.key }}</span> only. The defaults are in <a class="gw-link" routerLink="/tasks/trackers" fragment="tr-settings">Ticket systems</a>.</p>
+      <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-drawer__close" type="button" aria-label="Close" gwDialogClose autofocus><svg lucideIcon="x" class="gw-icon"></svg></button>
+    </header>
+    <div class="gw-drawer__body gw-stack gw-stack--lg">
+      <section class="gw-stack" aria-labelledby="tk-opt-where-t">
+        <h3 class="gw-text-h3" id="tk-opt-where-t">Where it works</h3>
+        @if (pv.folders.length) {
+          <fieldset class="gw-field" aria-describedby="tk-folder-hint">
+            <legend class="gw-field__label">Repositories for this run</legend>
+            <div class="gw-table-wrap">
+              <table class="gw-table">
+                <caption class="gw-sr-only">Project folders and their base branches</caption>
+                <thead><tr><th scope="col">Folder</th><th scope="col">Base branch</th></tr></thead>
+                <tbody>
+                  @for (folder of pv.folders; track folder.id) {
+                    <tr>
+                      <th scope="row">
+                        <label class="gw-checkbox">
+                          <input class="gw-checkbox__input" type="checkbox" name="tk-folders" [value]="folder.id"
+                            [checked]="folderIds().includes(folder.id)" [disabled]="starting()"
+                            (change)="toggleFolder(folder.id, $any($event.target).checked)">
+                          <span class="gw-checkbox__control" aria-hidden="true"></span>
+                          <span class="gw-checkbox__label gw-mono gw-wrap-anywhere">{{ folder.folderDisplay }}</span>
+                        </label>
+                      </th>
+                      <td>
+                        @if (folderIds().includes(folder.id)) {
+                          <gw-run-base-branch [folderId]="folder.id" [connection]="pv.connectionId" [scope]="pv.scope"
+                            [label]="'Base branch for ' + folder.folderDisplay" [base]="baseBranchFor(folder.id, folder.baseBranch)"
+                            [disabled]="starting()" (chosen)="pickBaseBranch(folder.id, $event)"
+                            (unresolved)="setBaseSearching(folder.id, $event)" />
+                        } @else {
+                          <span class="gw-mono gw-fg-muted">{{ baseBranchFor(folder.id, folder.baseBranch) ?? 'Unavailable' }}</span>
+                        }
+                      </td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+            @if (missingFolder()) {
+              <p class="gw-field__error" id="tk-folder-hint" role="status">Select at least one folder to start the agent.</p>
+            } @else if (pv.folders.length > 1) {
+              <p class="gw-field__hint" id="tk-folder-hint">The agent works in the selected repositories in one workspace.</p>
+            } @else {
+              <p class="gw-field__hint" id="tk-folder-hint">The folder of {{ pv.trackerKind === 'github' ? 'repository' : 'project' }} {{ pv.scope }} in <a class="gw-link" routerLink="/tasks/trackers" fragment="tr-settings">Ticket systems</a>.</p>
+            }
+          </fieldset>
+        } @else {
+          <div class="gw-field">
+            <label class="gw-field__label" for="tk-folder">Folder</label>
+            <input class="gw-input gw-input--mono" id="tk-folder" readonly [value]="pv.folderDisplay ?? ''" aria-describedby="tk-folder-hint">
+            @if (pv.folderSource === 'remote') {
+              <p class="gw-field__hint" id="tk-folder-hint">Its remote is <span class="gw-mono">{{ host() }}/{{ pv.scope }}</span>, the ticket's repository.</p>
+            } @else {
+              <p class="gw-field__hint" id="tk-folder-hint">Choose a folder in <a class="gw-link" routerLink="/tasks/trackers" fragment="tr-settings">Ticket systems</a>.</p>
+            }
+          </div>
+        }
+        <div class="gw-grid" [class.gw-grid--2]="!pv.folders.length">
+          @if (pv.folderSource === 'remote') {
+            <div class="gw-field">
+              <gw-run-base-branch folderId="remote" [connection]="pv.connectionId" [scope]="pv.scope" label="Start from"
+                [compact]="false" [base]="baseBranchFor('remote', pv.baseBranch)" [remoteBranches]="pv.remoteBranches"
+                [disabled]="starting()" (chosen)="pickBaseBranch('remote', $event)" (unresolved)="setBaseSearching('remote', $event)" />
+              <p class="gw-field__hint">The pull request goes back into this branch.</p>
+            </div>
+          }
+          <div class="gw-field">
+            <label class="gw-field__label" for="tk-branch">New branch</label>
+            <input class="gw-input gw-input--mono" id="tk-branch" required maxlength="255" autocomplete="off" spellcheck="false" autocapitalize="off"
+              [value]="branch()" (input)="editedBranch.set($any($event.target).value)" [disabled]="starting()"
+              [attr.aria-invalid]="branchError() ? 'true' : null" [attr.aria-describedby]="branchError() || worktree() ? 'tk-branch-hint' : null">
+            @if (branchError(); as error) {
+              <p class="gw-field__error" id="tk-branch-hint" role="status">{{ error }}</p>
+            } @else if (worktree(); as w) {
+              <p class="gw-field__hint" id="tk-branch-hint">The worktree goes to <span class="gw-mono">{{ w }}</span>.</p>
+            }
+          </div>
+        </div>
+      </section>
+      <section class="gw-stack" aria-labelledby="tk-opt-use-t">
+        <h3 class="gw-text-h3" id="tk-opt-use-t">What it can use</h3>
+        @if (pv.endpoints.length) {
+          <fieldset class="gw-field" aria-describedby="tk-endpoints-hint">
+            <legend class="gw-field__label">Endpoints it can use</legend>
+            <div class="gw-stack gw-stack--sm">
+              @for (x of pv.endpoints; track x.slug) {
+                <label class="gw-checkbox"><input class="gw-checkbox__input" type="checkbox" name="tk-endpoints" [value]="x.slug" [checked]="endpoints().has(x.slug)" (change)="toggle(x.slug, $any($event.target).checked)"><span class="gw-checkbox__control" aria-hidden="true"></span><span class="gw-checkbox__label"><span class="gw-mono">{{ x.slug }}</span>@if (x.env) { <span class="gw-sr-only">environment</span> <span class="gw-env gw-env--sm" [class.gw-env--prod]="x.env === 'prod'" [class.gw-env--stage]="x.env === 'stage'" [class.gw-env--dev]="x.env === 'dev'">{{ x.env }}</span>}@if (x.description) { · {{ x.description }}}</span></label>
+              }
+            </div>
+            <p class="gw-field__hint" id="tk-endpoints-hint">All of them unless you leave some out. The agent reaches databases and servers only through these endpoints, each with its own tool modes, policies and approvals; their keys stay in GateRook.</p>
+          </fieldset>
+        }
+        @if (pv.scope; as scope) {
+          <p class="gw-field__hint" id="tk-ticket-access" aria-live="polite">The agent can search and read tickets in <span class="gw-mono">{{ scope }}</span> without asking. @switch (mode()) {
+            @case ('plan') {Ticket access is read-only in this mode.}
+            @case ('ask') {You review each comment before it is posted.}
+            @default {The agent can post comments on those tickets without asking.}
+          }</p>
+        }
+        @if (pv.skills.length) {
+          <fieldset class="gw-field gw-wrap-anywhere" aria-describedby="tk-skill-source">
+            <legend class="gw-field__label">Task skills</legend>
+            <p class="gw-field__hint" id="tk-skill-source">GateRook asks the project’s default agent account, or the selected account if no default is set. It uses local rules when the model is unavailable.</p>
+            <p class="gw-field__hint" role="status">
+              @if (recommendations.isLoading()) {
+                Finding skills for this task…
+              } @else if (recommendations.error()) {
+                Skill recommendations are unavailable. You can still choose skills for this run.
+              } @else if (!recommended().size) {
+                No skills recommended for this task. You can choose your own.
+              } @else {
+                {{ recommended().size === 1 ? '1 skill recommended' : recommended().size + ' skills recommended' }} for this task.
+              }
+            </p>
+            <div class="gw-card__actions">
+              <button type="button" class="gw-btn gw-btn--sm" [attr.aria-expanded]="browsingSkills()" aria-controls="tk-skill-list"
+                (click)="browsingSkills.set(!browsingSkills())">{{ browsingSkills() ? 'Show selected and recommended' : 'Browse all skills (' + pv.skills.length + ')' }}</button>
+              <a class="gw-link" routerLink="/agents/skills">Manage skill sets</a>
+            </div>
+            <div id="tk-skill-list" class="gw-stack gw-stack--sm">
+              @if (browsingSkills()) {
+                <div class="gw-field">
+                  <label class="gw-field__label" for="tk-skill-search">Find skills</label>
+                  <input id="tk-skill-search" class="gw-input" type="search" placeholder="Name, skill set or description"
+                    [value]="skillSearch()" (input)="skillSearch.set($any($event.target).value)">
+                </div>
+              }
+              @for (skill of visibleSkills(); track skill.id) {
+                <div class="gw-checkbox">
+                  <input class="gw-checkbox__input" type="checkbox" name="tk-skills" [id]="'tk-skill-' + $index"
+                    [value]="skill.id" [checked]="skills().has(skill.id)" [disabled]="starting()"
+                    [attr.aria-describedby]="'tk-skill-hint-' + $index" (change)="toggleSkill(skill.id, $any($event.target).checked)">
+                  <span class="gw-checkbox__control" aria-hidden="true"></span>
+                  <label class="gw-checkbox__label" [for]="'tk-skill-' + $index">
+                    {{ skill.name }} <span class="gw-text-caption gw-fg-muted">· {{ skill.provider }}</span>
+                    @if (recommended().has(skill.id)) { <span class="gw-badge gw-badge--success gw-badge--sm">Recommended</span> }
+                  </label>
+                  <p class="gw-checkbox__hint" [id]="'tk-skill-hint-' + $index"><code class="gw-code">{{ skill.id }}</code> · {{ skill.description }}</p>
+                </div>
+              } @empty {
+                @if (browsingSkills()) { <p class="gw-field__hint" role="status">No matching skills.</p> }
+              }
+              @if (browsingSkills() && matching().length > skillLimit()) {
+                <div class="gw-card__actions">
+                  <button type="button" class="gw-btn gw-btn--sm" (click)="showMoreSkills()">Show more skills</button>
+                  <span class="gw-text-caption gw-fg-muted" role="status">Showing {{ skillLimit() }} of {{ matching().length }}</span>
+                </div>
+              }
+            </div>
+          </fieldset>
+        }
+      </section>
+      <section class="gw-stack" aria-labelledby="tk-opt-gets-t">
+        <h3 class="gw-text-h3" id="tk-opt-gets-t">What it gets</h3>
+        <div class="gw-stack gw-stack--sm">
+          @if (pv.images.length) {
+            <fieldset class="gw-field">
+              <legend class="gw-field__label">What the agent gets from {{ tracker() }}</legend>
+              @for (img of pv.images; track img.id) {
+                <div class="gw-checkbox">
+                  <input class="gw-checkbox__input" type="checkbox" [id]="'tk-get-image-' + $index" [checked]="images().has(img.id)" aria-describedby="tk-get-images-hint" (change)="toggleImage(img.id, $any($event.target).checked)">
+                  <span class="gw-checkbox__control" aria-hidden="true"></span>
+                  <label class="gw-checkbox__label" [for]="'tk-get-image-' + $index">The screenshot <span class="gw-mono">{{ img.name }}</span></label>
+                  @if ($last) {
+                    <p class="gw-checkbox__hint" id="tk-get-images-hint">GateRook can't mask a secret inside an image. Look at it in From {{ tracker() }} before the agent does.</p>
+                  }
+                </div>
+              }
+            </fieldset>
+          }
+          <div class="gw-field">
+            <label class="gw-field__label" for="tk-prompt">First message</label>
+            <textarea class="gw-textarea gw-textarea--code gw-textarea--wrap" id="tk-prompt" rows="16" spellcheck="false" maxlength="100000" [attr.aria-describedby]="pv.masked ? 'tk-prompt-hint tk-prompt-masked' : 'tk-prompt-hint'" [value]="message()" (input)="edited.set($any($event.target).value)"></textarea>
+            <p class="gw-field__hint" id="tk-prompt-hint">GateRook includes the selected skills in the agent’s first message and asks the agent to plan its steps before it changes any file. Edits apply to this run. The template is in <a class="gw-link" routerLink="/tasks/trackers" fragment="tr-settings">Ticket systems</a>.</p>
+          </div>
+          @if (pv.masked) {
+            <div class="gw-alert gw-alert--info gw-alert--compact" id="tk-prompt-masked">
+              <svg lucideIcon="eye-off" class="gw-icon gw-alert__icon"></svg>
+              <div class="gw-alert__content">
+                @if (pv.masked === 1) {
+                  <p class="gw-alert__body">1 value that looks like a password was replaced with <code class="gw-code gw-code--secret">‹masked›</code> before the agent sees it.</p>
+                } @else {
+                  <p class="gw-alert__body">{{ pv.masked }} values that look like passwords were replaced with <code class="gw-code gw-code--secret">‹masked›</code> before the agent sees them.</p>
+                }
+              </div>
+            </div>
+          }
+        </div>
+      </section>
+    </div>
+    <footer class="gw-drawer__footer">
+      <button class="gw-btn gw-btn--primary" type="button" gwDialogClose>Done</button>
+    </footer>
+  </dialog>
+</ng-template>

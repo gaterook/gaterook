@@ -32,6 +32,7 @@ import { problem } from './trackers.data';
       </button>
       <div class="gw-menu" gwMenu #menu="gwMenu" role="menu" [id]="menuId()" hidden
         [attr.aria-label]="'Change status for ' + issue().key" (picked)="change($event.value)">
+        @if (note(); as n) {<p class="gw-menu__note">{{ n }}</p>}
         @if (choices.hasValue() && choices.value().length) {
           @for (move of choices.value(); track move.id) {
             <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" [attr.data-value]="move.id">
@@ -71,6 +72,8 @@ export class GwIssueStatus {
   readonly menuId = input.required<string>();
   /** A confirmed destination from the Jira workflow, null to choose one, undefined for the regular status menu. */
   readonly reviewMove = input<HandOffMove | null>();
+  /** A line above the statuses that says what picking one does, such as "Moves the issue in Jira". */
+  readonly note = input('');
   /** The page can follow a submitted change across tab switches that remove this row. */
   readonly changed = output<Promise<Issue | null>>();
   private readonly api = inject(DevelopmentApi);

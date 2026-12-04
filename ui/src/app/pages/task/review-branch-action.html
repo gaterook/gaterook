@@ -1,68 +1,17 @@
-<ng-template #destinations let-repo>
-  <span>Task branch <code class="gw-code">{{ repo.branch }}</code></span>
-  @if (kind() === 'pr') {
-    <span>Push destination <code class="gw-code">{{ repo.pushDestinations?.[0] }}</code></span>
-    <span>PR base repository <code class="gw-code">{{ repo.repository }}</code></span>
-  }
-</ng-template>
-<button #trigger type="button" class="gw-btn gw-btn--sm" aria-haspopup="dialog" [gwMenuTrigger]="menu"
-  [attr.aria-busy]="sending() ? 'true' : null"
-  [attr.aria-disabled]="unavailable() ? 'true' : null"
-  (keydown.arrowdown)="$event.preventDefault(); !unavailable() && !menu.open && trigger.click()"
-  (keydown.arrowup)="$event.preventDefault(); !unavailable() && !menu.open && trigger.click()"
-  [attr.title]="unavailable()" [attr.aria-describedby]="unavailable() ? id() + '-reason' : null">
-  <svg [lucideIcon]="kind() === 'merge' ? 'git-branch' : 'git-pull-request'" class="gw-icon gw-icon--sm"></svg>
-  {{ label() }} <svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm"></svg>
-</button>
-@if (unavailable(); as reason) { <span class="gw-sr-only" [id]="id() + '-reason'">{{ reason }}</span> }
-<div gwMenu #menu="gwMenu" [id]="id()" hidden class="branch-panel" [class.gw-popover]="multiple()" [class.gw-menu]="!multiple()"
-  role="dialog" [attr.aria-label]="instruction()">
-  @if (multiple()) {
-    <div class="gw-popover__body gw-stack gw-stack--sm">
-      @for (choice of choices(); track choice.repo.id) {
-        <label class="gw-field">
-          <span class="gw-field__label gw-wrap-anywhere">{{ choice.repo.folderDisplay }}</span>
-          <span class="gw-field__hint gw-stack gw-stack--sm gw-wrap-anywhere">
-            <ng-container [ngTemplateOutlet]="destinations" [ngTemplateOutletContext]="{ $implicit: choice.repo }" />
-          </span>
-          <select class="gw-select gw-select--sm" (change)="choose(choice.repo.id, $any($event.target).value)">
-            <option value="" [selected]="!selected()[choice.repo.id]">Select target branch</option>
-            @for (branch of choice.branches; track branch) {
-              <option [value]="branch" [selected]="selected()[choice.repo.id] === branch">{{ branch }}</option>
-            }
-          </select>
-        </label>
-      }
-      <button type="button" class="gw-btn gw-btn--sm" [disabled]="!ready()" (click)="send(selected()); menu.close()">
-        {{ instruction() }}
-      </button>
-    </div>
-  } @else if (choices()[0]; as choice) {
-    <div class="gw-search gw-search--sm">
-      <svg lucideIcon="search" class="gw-icon gw-icon--sm gw-search__icon"></svg>
-      <input #search type="text" class="gw-search__input" role="combobox" aria-label="Search branches" placeholder="Search branches"
-        spellcheck="false" autocomplete="off" aria-autocomplete="list" [attr.aria-expanded]="menu.open"
-        [attr.aria-controls]="id() + '-options'" [attr.aria-activedescendant]="menu.open && active() >= 0 ? id() + '-option-' + active() : null"
-        [value]="query()" (input)="query.set(search.value)" (keydown)="searchKey($event)">
-    </div>
-    <div class="branch-results">
-      <div class="gw-menu__note gw-stack gw-stack--sm gw-wrap-anywhere">
-        <span>Select a branch to ask {{ agent() }} to {{ operation() }}.</span>
-        <ng-container [ngTemplateOutlet]="destinations" [ngTemplateOutletContext]="{ $implicit: choice.repo }" />
-      </div>
-      <div #branchList role="listbox" [id]="id() + '-options'" aria-label="Target branches">
-        @for (branch of visibleBranches(); track branch; let i = $index) {
-          <button type="button" class="gw-menu__item" role="option" tabindex="-1" [id]="id() + '-option-' + i"
-            [attr.data-value]="branch" [title]="branch" [attr.aria-selected]="active() === i" [class.gw-menu__item--active]="active() === i"
-            (mousedown)="$event.preventDefault()" (click)="sendOne(branch)">
-            <svg lucideIcon="git-branch" class="gw-icon gw-icon--sm gw-menu__icon"></svg>
-            <span class="gw-menu__label gw-mono gw-truncate">{{ branch }}</span>
-          </button>
-        }
-      </div>
-      @if (!visibleBranches().length) {
-        <p class="gw-menu__note" role="status">No matching branches.</p>
-      }
-    </div>
-  }
-</div>
+@for (choice of choices(); track choice.repo.id) {
+  @let field = id() + '-' + $index;
+  @let repo = choice.repo;
+  <div class="gw-field">
+    <gw-search-select [id]="field" [label]="multiple() ? 'Into · ' + repo.folderDisplay : 'Into'" placeholder="Find a branch"
+      icon="git-branch" [options]="choice.options" [selected]="selected()[repo.id] ? [selected()[repo.id]] : []"
+      (selectedChange)="choose(repo.id, $event[0])" (unresolvedChange)="searching.set($event)" [describedBy]="field + '-h'" />
+    <p class="gw-field__hint" [id]="field + '-h'">@if (kind() === 'pr') {
+      {{ agent() }} pushes <span class="gw-mono">{{ repo.branch }}</span> to <span class="gw-mono">{{ repo.pushDestinations?.[0] ?? 'origin' }}</span>@if (repo.repository) { and opens the pull request on <span class="gw-mono">{{ repo.repository }}</span>}. Outside its worktree it asks you first, unless permissions are bypassed.
+    } @else {
+      A local branch of <span class="gw-mono">{{ repo.folderDisplay }}</span>. {{ agent() }} merges <span class="gw-mono">{{ repo.branch }}</span> into it there; you push it when you want.
+    }</p>
+  </div>
+}
+@if (blocked(); as reason) {
+  <p class="gw-text-small gw-fg-secondary" [id]="id() + '-reason'" role="status">{{ reason }}</p>
+}

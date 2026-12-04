@@ -777,7 +777,7 @@ describe('Conversation', () => {
       'Asked to change files Always allowed by you 12:06',
       'Asked to change files Denied by the mode 12:07',
       'Asked to change files Not answered: the run stopped 12:08',
-      'Summary Claude Code finished this turn without a final summary. 12:30',
+      'Claude Code finished This turn ended without a final summary. 12:30',
     ]);
   });
 });

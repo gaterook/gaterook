@@ -22,6 +22,7 @@ import { ApprovalItem } from '../../core/api/approvals.api';
 import {
   DevelopmentApi,
   HandOffPlan,
+  HandedOff,
   Issue,
   Run,
   RunApproval,
@@ -36,18 +37,21 @@ import { EventStream } from '../../core/events/event-stream';
 import { DevelopmentStore } from '../../core/stores/development.store';
 import { TimeService } from '../../core/time/time.service';
 import { GwDialog, GwDialogClose } from '../../kit/dialog';
+import { GwCopy } from '../../kit/copy';
+import { GwToggle } from '../../kit/disclosure';
 import { clientName, GwClientMark } from '../../kit/elements/shared/client-mark';
 import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../../kit/menu';
+import { GwPressed } from '../../kit/pressed';
 import { GwSearchClearButton } from '../../kit/search';
 import { ToastService } from '../../kit/toast.service';
+import { GwIssueStatus } from '../tasks/issue-status';
 import { issueKind, priorityMark, statusTone } from '../tasks/issues.data';
 import { openTrackerPage, problem } from '../tasks/trackers.data';
 import { GwBranchBadge } from './branch-badge';
 import { GwRunComposer, Refusal } from './run-composer';
 import { fullQueue } from './full-queue';
-import { GwReviewBranchAction, ReviewBranches } from './review-branch-action';
-import { GwReviewTicketActions } from './review-ticket-actions';
+import { ReviewBranches } from './review-branch-action';
 import { ReviewAction, reviewOf } from './run-review';
 import { GwRunChanges } from './run-changes';
 import { GwRunDiff } from './run-diff';
@@ -62,7 +66,7 @@ import {
   accountOf,
   conversation,
   filesOf,
-  handOffText,
+  handOffSteps,
   matchingFiles,
   modelLine,
   paragraphs,
@@ -92,11 +96,14 @@ interface ReplyTarget {
 }
 
 /**
- * A task (kit task.html): one issue and the agent run on it, from the start review to the hand-off. The stepper says
- * where it is. The left column holds the conversation and its review summary. The sidebar starts with the review
- * actions, followed by the run, plan, changes and tracker details. On smaller screens the conversation comes first. The whole page scrolls, with the
- * sidebar in view and the message box on the window's edge; the header and the stepper leave while it scrolls down
- * and come back as soon as it scrolls up. The run's events say when to read its new items; no text comes with them.
+ * A task (kit task.html): one issue and the agent run on it, from the start to the hand-off. The stepper says where it
+ * is, and each stage shows one thing to do. The first column holds the conversation (the issue before a run) with the
+ * message box under it; the second holds what the person checks: the plan, the changes, the review with its Hand off,
+ * what the hand-off did, and the run with its details folded. The header keeps the issue, its status and at most one
+ * action of the stage; the rest wait under More actions. On smaller screens the conversation comes first. The whole
+ * page scrolls, with the second column in view and the message box on the window's edge; the header and the stepper
+ * leave while it scrolls down and come back as soon as it scrolls up. The run's events say when to read its new items;
+ * no text comes with them.
  *
  * Route: `/tasks/task?connection=&key=` (an issue key may hold a slash or a `#`), `&agent=&account=` from Tasks' Start
  * menu; `#tk-reply`, `#tk-waiting` and `#tk-review` take the keyboard to the answer, the request or the review.
@@ -109,6 +116,10 @@ interface ReplyTarget {
     GwIcon,
     GwMenu,
     GwMenuTrigger,
+    GwPressed,
+    GwToggle,
+    GwCopy,
+    GwIssueStatus,
     GwDialog,
     GwDialogClose,
     GwSearchClearButton,
@@ -116,8 +127,6 @@ interface ReplyTarget {
     GwBranchBadge,
     GwRunTimeline,
     GwRunComposer,
-    GwReviewBranchAction,
-    GwReviewTicketActions,
     GwRunStart,
     GwRunHandOff,
     GwRunChanges,
@@ -129,31 +138,7 @@ interface ReplyTarget {
   templateUrl: './task.page.html',
   styles: `
     .diff-search { width: auto; margin: 0 var(--gw-space-5) var(--gw-space-2); }
-    .review-handoff { overflow-wrap: anywhere; }
-    .review-actions { list-style: none; margin: 0; padding: 0; }
-    .review-actions li { max-inline-size: 100%; }
-    .review-handoff .gw-btn { max-inline-size: 100%; height: auto; min-height: var(--gw-size-control-sm); white-space: normal; text-align: start; }
-    .review-actions .gw-btn > span { min-inline-size: 0; }
-    .review-publish { border-block: var(--gw-border-width-default) solid var(--gw-color-border-subtle); }
-    .review-publish > summary {
-      display: flex; justify-content: space-between; min-height: var(--gw-size-control-md);
-      padding: var(--gw-space-2) 0; font-weight: var(--gw-font-weight-semibold);
-      color: var(--gw-color-text-primary); background: transparent; border: 0;
-    }
-    .review-publish > summary::-webkit-details-marker { display: none; }
-    .review-publish[open] > summary .gw-btn__chevron { transform: rotate(180deg); }
-    .review-publish[open] { padding-block-end: var(--gw-space-3); }
     .switch-summary { white-space: pre-wrap; }
-    @media (min-width: 1280px) {
-      /* Keep the sticky hand-off card inside the viewport when the conversation reaches its end. */
-      :host:has(.review-handoff) { padding-block-end: var(--gw-space-3); }
-      .gw-split {
-        grid-template-columns: minmax(0, var(--gw-split-detail)) minmax(0, var(--gw-split-list));
-      }
-      .gw-split--sticky:has(> .gw-split__detail > .gw-composer--sticky) > .gw-split__detail > .gw-composer--sticky::before {
-        display: none;
-      }
-    }
   `,
 })
 export class TaskPage {
@@ -171,11 +156,15 @@ export class TaskPage {
   private readonly discardDialog = viewChild.required<GwDialog>('discardDlg');
   private readonly diffDialog = viewChild.required<GwDialog>('diffDlg');
   private readonly bypassDialog = viewChild.required<GwDialog>('bypassDlg');
+  private readonly handoffDialog = viewChild.required<GwDialog>('handoffDlg');
   private readonly composer = viewChild(GwRunComposer);
   /** The conversation's column: it ends with the message box. */
   private readonly column = viewChild<ElementRef<HTMLElement>>('column');
   private readonly handoffForm = viewChild(GwRunHandOff);
-  private readonly publishDetails = viewChild<ElementRef<HTMLDetailsElement>>('publishDetails');
+  /** The agent's target for a hand-off opened before its plan was read: the form takes it once it shows. */
+  private pendingTarget: { readonly target?: string } | null = null;
+  /** The start box: its Run card and options show in the second column. */
+  protected readonly startForm = viewChild(GwRunStart);
   private readonly head = viewChild.required<ElementRef<HTMLElement>>('head');
   private readonly pageEl: HTMLElement = inject(ElementRef).nativeElement;
   private readonly destroyRef = inject(DestroyRef);
@@ -192,9 +181,8 @@ export class TaskPage {
 
   protected readonly issue = signal<Issue | null>(null);
   protected readonly issueReadAt = signal<string | null>(null);
-  /** The In Jira card's On start row, as the connection's settings for runs say; none for a tracker without statuses. */
+  /** The Run card's On start row, as the connection's settings for runs say; none for a tracker without statuses. */
   protected readonly onStart = signal<string | null>(null);
-  protected readonly handOffStatus = signal<string | null>(null);
   protected readonly items = signal<readonly RunItem[]>([]);
   protected readonly itemsLoaded = signal(false);
   protected readonly itemsError = signal<{
@@ -218,8 +206,10 @@ export class TaskPage {
   protected readonly apps = signal<readonly OpenInApp[]>([]);
   /** The run's endpoint calls that wait in Approvals. */
   protected readonly waitingCalls = signal<readonly ApprovalItem[]>([]);
-  /** The conversation opens on what was said; Everything adds the agent's steps. */
+  /** The conversation opens on what was said; off, it adds the agent's steps. */
   protected readonly messagesOnly = signal(true);
+  /** The plan's steps, folded in Review. */
+  protected readonly planOpen = signal(false);
   protected readonly busy = signal<'interrupt' | 'stop' | 'discard' | 'resume' | 'switch' | null>(null);
   private readonly publishing = signal<readonly string[]>([]);
   protected readonly publicationPending = computed(() => this.publishing().includes(this.run()?.id ?? ''));
@@ -374,6 +364,29 @@ export class TaskPage {
   protected readonly planned = computed(() => planOf(this.agentItems()));
   protected readonly subagents = computed(() => subagentsOf(this.agentItems()));
   protected readonly review = computed(() => reviewOf(this.items(), this.plan()));
+  /** The next messages the summary suggests in Review; Hand off is the Review card's own action. */
+  protected readonly suggestions = computed(() =>
+    this.phase() === 'review' && this.itemsLoaded() && !this.itemsError()
+      ? this.review().actions.filter(a => a.kind !== 'handoff') : [],
+  );
+  /** The pull request target the agent suggested for the hand-off, if any. */
+  protected readonly handOffTarget = computed(() => this.review().actions.find(a => a.kind === 'handoff')?.target);
+  /** What a hand-off did: the run was handed off, or a hand-off stopped partway on a run that keeps its worktree. */
+  protected readonly handOff = computed(() => {
+    const r = this.run();
+    return r?.handoff && (r.state === 'handed-off' || (r.handoff.partial && r.state !== 'changed')) ? r.handoff : null;
+  });
+  protected readonly handOffSteps = computed(() => {
+    const r = this.run();
+    const h = this.handOff();
+    return r && h ? handOffSteps(r.key, h, null, null).map(step => step[0].toUpperCase() + step.slice(1)) : [];
+  });
+  /** The pull request of a one-folder hand-off, and the folder the desktop opens it by. */
+  protected readonly pullRequest = computed(() => {
+    const repo = this.handOff()?.repositories?.length === 1 ? this.handOff()!.repositories![0] : null;
+    return repo?.pullRequestUrl
+      ? { folderId: repo.id, number: /\/pull\/(\d+)\/?$/.exec(repo.pullRequestUrl)?.[1] ?? null } : null;
+  });
   protected readonly files = computed(() => filesOf(this.diff()));
   protected readonly diffQuery = signal('');
   private readonly diffFileLimit = linkedSignal({ source: this.diffQuery, computation: () => DIFFS_PER_BATCH });
@@ -401,6 +414,7 @@ export class TaskPage {
       approvals: this.approvals(),
       changed: this.diff()?.files.length ?? null,
       awaitingMessage: this.awaitingMessage(),
+      planning: !this.planned(),
     }),
   );
   protected modeSentence(mode: string): string {
@@ -424,7 +438,6 @@ export class TaskPage {
     readonly icon: string;
     readonly title: string;
     readonly body: string | null;
-    readonly compare?: boolean;
   } | null>(() => {
     const r = this.run();
     switch (r?.state) {
@@ -450,15 +463,6 @@ export class TaskPage {
           icon: 'shield-alert',
           title: 'Changed outside GateRook',
           body: "This run was changed outside GateRook, so GateRook doesn't act on it. Its worktree stays where it is.",
-        };
-      case 'handed-off':
-        return {
-          tone: 'success',
-          icon: 'git-pull-request',
-          title: 'Handed off',
-          body: r.handoff ? handOffText(r.key, r.handoff, null, null) : null,
-          // No pull request from GateRook: the compare page it left opens from here too.
-          compare: !!r.handoff?.compareUrl && !r.handoff.pullRequestUrl,
         };
       default:
         return null;
@@ -651,6 +655,13 @@ export class TaskPage {
         untracked(() => this.arrive(f));
       }
     });
+    effect(() => {
+      const form = this.handoffForm();
+      const pending = this.pendingTarget;
+      if (!form || !pending) return;
+      this.pendingTarget = null;
+      untracked(() => form.suggestTarget(pending.target));
+    });
     afterNextRender(() => this.watchScroll());
   }
 
@@ -718,15 +729,13 @@ export class TaskPage {
   /** What starting a run does to the ticket, from the connection's settings for runs; the row stays out unread. */
   private async readStart(connection: string | undefined): Promise<void> {
     this.onStart.set(null);
-    this.handOffStatus.set(null);
     if (!connection) return;
     try {
       const s = await this.api.runSettings(connection, false);
       if (connection !== this.connection() || !s.offers.statuses) return;
-      this.handOffStatus.set(s.handOffStatus);
       this.onStart.set(s.startStatus ? `Moves the ticket to ${s.startStatus}` : 'Leaves the status as it is');
     } catch {
-      // The In Jira card leaves the row out.
+      // The Run card leaves the row out.
     }
   }
 
@@ -962,8 +971,20 @@ export class TaskPage {
     if (this.following === id) await this.readPlan(id);
   }
 
-  protected handedOff(): void {
-    void this.store.refreshRuns();
+  /** A complete hand-off closes the dialog and shows what it did; a partial one stays open on the remaining steps. */
+  protected async handedOff(done: HandedOff): Promise<void> {
+    const complete = !done.handoff.partial;
+    if (complete) this.handoffDialog().close('handed-off');
+    await this.store.refreshRuns();
+    if (complete) this.arrive('tk-done-t');
+  }
+
+  /** Hand off, with the pull request target the agent suggested when there is one. */
+  protected openHandOff(opener?: HTMLElement, target?: string): void {
+    this.handoffDialog().open(opener);
+    const form = this.handoffForm();
+    if (form) form.suggestTarget(target);
+    else this.pendingTarget = { target };
   }
 
   /** Straight from the click: the desktop opens the page only for a window that has the focus. */
@@ -1177,6 +1198,7 @@ export class TaskPage {
     try {
       const sent = await this.api.publishWithAgent(run.id, { ...request, agentGeneration: run.agentGeneration ?? 0 });
       if (!current()) return;
+      this.handoffDialog().close('sent');
       this.messageChanged(sent.run);
       this.arrive('tk-reply');
       if (sent.warnings.length) this.toasts.show({ tone: 'warning', title: 'Agent request sent', body: sent.warnings.join(' ') });
@@ -1190,12 +1212,11 @@ export class TaskPage {
     }
   }
 
+  /** A suggested next message goes to the message box; one with a pull request target opens Hand off with it. */
   protected chooseReviewAction(action: ReviewAction): void {
     if (action.kind === 'handoff' || action.target) {
-      const details = this.publishDetails()?.nativeElement;
-      if (details) details.open = true;
-      this.handoffForm()?.suggestTarget(action.target);
-      this.arrive('tk-handoff-review');
+      const opener = this.doc.activeElement instanceof HTMLElement ? this.doc.activeElement : undefined;
+      this.openHandOff(opener, action.target);
     } else {
       this.composer()?.addSuggestion(action.prompt);
     }
@@ -1220,11 +1241,6 @@ export class TaskPage {
     if (end && end.below !== previousGap) end.main.scrollTop += end.below;
   }
 
-  /** Ask for changes: the message box, with the keyboard in it. */
-  protected askForChanges(): void {
-    this.arrive('tk-reply');
-  }
-
   protected selectReply(itemId: string): void {
     this.selectedReply.set(itemId);
     afterNextRender(() => this.composer()?.focus(), { injector: this.injector });
@@ -1246,7 +1262,7 @@ export class TaskPage {
               ? this.doc.getElementById('tk-review-t')
               : this.doc.getElementById(id);
         if (!target) return;
-        if (id === 'tk-review') this.positionReview(target, focus);
+        if (id === 'tk-review') this.positionReview(this.doc.getElementById('tk-summary') ?? target, focus);
         else target.scrollIntoView?.({ block: id === 'tk-reply' ? 'nearest' : 'start' });
         if (focus) target.focus({ preventScroll: true });
       },
@@ -1262,10 +1278,10 @@ export class TaskPage {
     const summaryTop = summary.getBoundingClientRect().top - viewport.top;
     if (getComputedStyle(sidebar).position === 'sticky') {
       sidebar.scrollTop = 0;
-      // Keep the last messages above the summary, with Hand off at the top of the adjacent column.
+      // Keep the last messages above the agent's summary, with the Review card at the top of the adjacent column.
       main.scrollTop += summaryTop - main.clientHeight / 3;
     } else {
-      // In one column, leave room for the conversation above the first hand-off controls.
+      // In one column, leave room for the conversation above the Review card.
       const handoffTop = sidebar.getBoundingClientRect().top - viewport.top;
       const offset = handoffTop - main.clientHeight / 2;
       main.scrollTop += focusSummary ? Math.min(offset, summaryTop) : offset;

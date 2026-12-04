@@ -216,7 +216,7 @@ async function open(url = '/tasks/task?connection=tc_1&key=PAY-311') {
   const steps = () =>
     Array.from(el.querySelectorAll('.gw-stepper__step')).map((s) => [
       s.getAttribute('data-state'),
-      squash(s.querySelector('.gw-stepper__description')!.textContent),
+      squash(s.querySelector('.gw-stepper__description')?.textContent),
     ]);
   const emit = (type: string, e: unknown) =>
     handlers.filter(([t]) => t === type).forEach(([, fn]) => fn(e));
@@ -367,10 +367,12 @@ describe('Task: the agent at work', () => {
   it('shows a reported usage limit during an active turn without stopping or switching automatically', async () => {
     api['runs'].mockResolvedValue([run()]);
     api['runItems'].mockResolvedValue({ items: [item(1, 'usage', { limitReached: true, limitScope: 'turn' })], seq: 1, more: false });
-    const { text, button } = await open();
+    const { el, text } = await open();
     expect(text('#tk-usage-limit .gw-alert__title')).toContain('token limit for this turn');
     expect(text('#tk-usage-limit .gw-alert__body')).toContain('Interrupt the active turn');
-    expect(button('Switch agent')!.getAttribute('aria-disabled')).toBe('true');
+    const switchAgent = el.querySelector<HTMLElement>('#tk-more [aria-controls="tk-switch"]')!;
+    expect(switchAgent.getAttribute('aria-disabled')).toBe('true');
+    expect(text('.gw-menu__hint', switchAgent)).toBe('Interrupt the turn or wait for it to finish');
     expect(api['switchAgent']).not.toHaveBeenCalled();
     expect(api['interruptRun']).not.toHaveBeenCalled();
     expect(api['stopRun']).not.toHaveBeenCalled();
@@ -446,25 +448,33 @@ describe('Task: the agent at work', () => {
   });
 
   it('shows a question that waits: the stepper, the plan, the run and the answer box', async () => {
-    const { el, text, button, click, kv, steps } = await open();
+    const { el, text, button, click, kv, steps, squash } = await open();
     expect(text('.gw-breadcrumb')).toBe('Tasks PAY-311');
     expect(text('.gw-page-header__title')).toBe('Retry failed refund webhooks');
-    expect(text('.gw-page-header__meta')).toBe(
+    // The status is a picker: its menu of statuses stays closed.
+    const meta = el.querySelector('.gw-page-header__meta')!.cloneNode(true) as HTMLElement;
+    meta.querySelectorAll('.gw-menu').forEach((menu) => menu.remove());
+    expect(squash(meta.textContent)).toBe(
       'PAY-311 In Progress Medium priority Payments · Bug Open in Jira (opens in your browser)',
     );
-    expect(el.querySelector('.gw-page-header__meta .gw-badge')!.className).toContain(
-      'gw-badge--info',
-    );
+    const status = el.querySelector('.gw-page-header__meta .gw-badge')!;
+    expect(status.className).toContain('gw-badge--info');
+    expect(status.getAttribute('aria-label')).toBe('Change status for PAY-311, In Progress');
+    expect(text('#tk-status-menu .gw-menu__note')).toBe('Moves the issue in Jira');
+    // Only the step the task is on says more.
     expect(steps()).toEqual([
-      ['complete', 'Worktree from main at 12:05'],
+      ['complete', null],
       ['current', 'Claude Code waits for your answer'],
-      ['upcoming', 'You check the changes'],
-      ['upcoming', 'Pull request and Jira'],
+      ['upcoming', null],
+      ['upcoming', null],
     ]);
     expect(text('#tk-plan-n')).toBe('2 of 4 steps done');
     expect(text('[aria-labelledby="tk-plan-t"] [aria-current="step"]')).toBe(
       'Choose the retry limit, waiting for your answer',
     );
+    // What is read once about a run is folded into its Details.
+    expect(text('[aria-labelledby="tk-run-t"] .gw-card__description')).toBe('Claude Code · Personal, started 2 min ago');
+    expect(el.querySelector<HTMLElement>('#tk-run')!.hidden).toBe(true);
     expect(kv('tk-run-t')).toEqual({
       Agent: 'CC Claude Code',
       Account: 'Personal · alex.morgan@mail.example',
@@ -475,37 +485,33 @@ describe('Task: the agent at work', () => {
       Model: 'opus',
       Mode: 'Edit in its worktree. The agent can also post ticket comments.',
       Endpoints: 'default',
-    });
-    expect(kv('tk-tracker-t')).toEqual({
-      Status: 'In Progress',
+      'In Jira': 'In Progress',
       'On start': 'Moves the ticket to In Progress',
-      'On hand off': 'What you check in Hand off',
+      'On hand off': 'What you choose when you hand off',
     });
+    await click(button('Details of the run'));
+    expect(el.querySelector<HTMLElement>('#tk-run')!.hidden).toBe(false);
     // Only what a start does: the ticket system isn't asked for its statuses.
     expect(api['runSettings']).toHaveBeenCalledWith('tc_1', false);
     expect(api['runItems']).toHaveBeenCalledWith('run_1', 0);
     expect(api['handOffPlan']).not.toHaveBeenCalled();
 
-    // The page scrolls whole; the answer box is the detail column's last child, sticky.
+    // The page scrolls whole; the answer box is the first column's last child, sticky. What the person checks comes last.
     const composer = el.querySelector<HTMLFormElement>(
       '.gw-split--sticky > .gw-split__detail > form.gw-composer',
     )!;
     expect(composer.parentElement).toBe(el.querySelector('.gw-split')?.firstElementChild);
     const sidebar = composer.parentElement!.nextElementSibling!;
-    expect(sidebar.getAttribute('aria-label')).toBe('Ticket and run details');
+    expect(sidebar.getAttribute('aria-label')).toBe('Task and run');
     const cards = Array.from(sidebar.querySelectorAll(':scope > section'));
-    expect(cards.slice(0, 2).map((card) => card.getAttribute('aria-labelledby')))
-      .toEqual(['tk-run-t', 'tk-tracker-t']);
+    expect(cards.map((card) => card.getAttribute('aria-labelledby')))
+      .toEqual(['tk-plan-t', 'tk-changes-t', 'tk-run-t']);
     expect(composer.classList).toContain('gw-composer--sticky');
     expect(composer.getAttribute('aria-label')).toBe('Answer Claude Code');
 
-    const interrupt = button('Interrupt')!;
-    expect(interrupt.getAttribute('aria-disabled')).toBe('true');
-    expect(text(`#${interrupt.getAttribute('aria-describedby')}`)).toBe(
-      'Nothing to interrupt: the agent is waiting for you.',
-    );
-    await click(interrupt);
-    expect(api['interruptRun']).not.toHaveBeenCalled();
+    // The agent waits for the person: nothing to interrupt, so the header shows no Interrupt. Stop run waits under More actions.
+    expect(button('Interrupt')).toBeNull();
+    expect(button('Stop run', el.querySelector('#tk-more')!)).not.toBeNull();
 
     await click(el.querySelector('.gw-page-header__meta a'));
     expect(desktop['openTrackerLink']).toHaveBeenCalledWith(
@@ -514,30 +520,21 @@ describe('Task: the agent at work', () => {
     );
   });
 
-  it('expands the changes summary and opens only the selected file, even beyond the combined diff limit', async () => {
+  it('lists the changed files and opens only the selected file, even beyond the combined diff limit', async () => {
     const selected = { ...DIFF.files[1], protectedPlace: true };
     api['runDiff'].mockResolvedValue({
       ...DIFF, files: [DIFF.files[0], selected], diff: RETRY_PATCH, truncated: true,
     });
     api['runFileDiff'].mockResolvedValue({ file: selected, diff: TEST_PATCH, truncated: false, masked: 0 });
-    const { el, click, text, searchFiles } = await open();
+    const { el, click, text } = await open();
     const panel = el.querySelector('[aria-labelledby="tk-changes-t"]')!;
-    const toggle = panel.querySelector<HTMLButtonElement>('button[aria-expanded]')!;
-    const list = () => panel.querySelector('[aria-label="Changed files"]');
-    expect(toggle.getAttribute('aria-expanded')).toBe('false');
-    expect(toggle.textContent).toContain('2 files');
-    expect(toggle.textContent).toContain('payments-api');
-    expect(toggle.textContent).toContain('+14');
-    expect(toggle.textContent).toContain('−3');
-    expect(list()).toBeNull();
-
-    await click(toggle);
-    expect(toggle.getAttribute('aria-expanded')).toBe('true');
-    const rows = () => Array.from(list()!.querySelectorAll<HTMLButtonElement>('button[aria-haspopup="dialog"]'));
-    expect(rows()).toHaveLength(2);
-    await searchFiles(panel, 'webhook.test');
-    expect(rows().map((row) => row.title)).toEqual([selected.path]);
-    const opener = rows()[0];
+    expect(text('#tk-changes-t')).toBe('Changes so far');
+    expect(text('.gw-card__description', panel)).toBe('In the worktree, not committed: 2 files, +14 −3');
+    const rows = () => Array.from(panel.querySelectorAll<HTMLButtonElement>('[aria-label="Changed files"] button[aria-haspopup="dialog"]'));
+    expect(rows().map((row) => row.title)).toEqual([DIFF.files[0].path, selected.path]);
+    // A short list needs no search.
+    expect(panel.querySelector('input[type="search"]')).toBeNull();
+    const opener = rows()[1];
     expect(opener.title).toBe(selected.path);
     expect(opener.textContent).toContain('webhook.test.ts');
     expect(opener.textContent).toContain('Protected');
@@ -560,10 +557,6 @@ describe('Task: the agent at work', () => {
     await click(opener);
     expect(text('.gw-diff__line--add .gw-diff__text', dialog)).toBe('b');
     expect(api['runFileDiff']).toHaveBeenCalledTimes(1);
-    await click(dialog.querySelector('button[aria-label="Close"]'));
-    await click(toggle);
-    expect(toggle.getAttribute('aria-expanded')).toBe('false');
-    expect(list()).toBeNull();
   });
 
   it('finds another file by path inside its open diff and returns focus to the original sidebar row', async () => {
@@ -574,9 +567,8 @@ describe('Task: the agent at work', () => {
       .mockResolvedValueOnce({ file: selected, diff: TEST_PATCH, truncated: false, masked: 0 });
     const { el, click, text, searchFiles } = await open();
     const panel = el.querySelector('[aria-labelledby="tk-changes-t"]')!;
-    await click(panel.querySelector('button[aria-expanded]'));
-    await searchFiles(panel, 'retry.ts');
     const opener = panel.querySelector<HTMLButtonElement>('[aria-label="Changed files"] button')!;
+    expect(opener.title).toBe(original.path);
     await click(opener);
     const dialog = el.querySelector<HTMLDialogElement>('#tk-file-diff')!;
     expect(text('.gw-diff__line--add .gw-diff__text', dialog)).toBe('retry(limit);');
@@ -600,7 +592,6 @@ describe('Task: the agent at work', () => {
     api['runFileDiff'].mockResolvedValue({ file: selected, diff: TEST_PATCH, truncated: false, masked: 0 });
     const { el, click, button, searchFiles } = await open();
     const panel = el.querySelector('[aria-labelledby="tk-changes-t"]')!;
-    await click(panel.querySelector('button[aria-expanded]'));
     const rows = () => Array.from(panel.querySelectorAll<HTMLButtonElement>('[aria-label="Changed files"] button'));
     expect(rows()).toHaveLength(100);
     await click(button('Show more files', panel));
@@ -621,7 +612,6 @@ describe('Task: the agent at work', () => {
       .mockReturnValueOnce(new Promise<RunFileDiff>((resolve) => (completeFirst = resolve)))
       .mockResolvedValueOnce({ file: DIFF.files[1], diff: TEST_PATCH, truncated: false, masked: 0 });
     const { el, click, settle, text } = await open();
-    await click(el.querySelector('[aria-labelledby="tk-changes-t"] button[aria-expanded]'));
     const rows = el.querySelectorAll('[aria-label="Changed files"] button[aria-haspopup="dialog"]');
     await click(rows[0]);
     const dialog = el.querySelector<HTMLDialogElement>('#tk-file-diff')!;
@@ -644,8 +634,7 @@ describe('Task: the agent at work', () => {
     api['runFileDiff'].mockReturnValueOnce(new Promise<RunFileDiff>(resolve => finishOld = resolve))
       .mockResolvedValueOnce(latest);
     const { el, click, emit, settle, text } = await open();
-    await click(el.querySelector('aside [gwRunChanges] button[aria-expanded]'));
-    const row = el.querySelector('[aria-label="Changed files"] button')!;
+    const row = el.querySelector('aside gw-run-changes [aria-label="Changed files"] button')!;
     await click(row);
     api['runDiff'].mockResolvedValue({ ...ONE_FILE, treeSha: 'next-tree' });
     api['runItems'].mockResolvedValueOnce({
@@ -670,8 +659,7 @@ describe('Task: the agent at work', () => {
       .mockRejectedValueOnce(new ApiError('conflict', 409, { title: 'Changes moved', field: '/treeSha' }))
       .mockResolvedValueOnce({ file, diff: RETRY_PATCH, truncated: false, masked: 0 });
     const { el, click, button, text } = await open();
-    await click(el.querySelector('aside [gwRunChanges] button[aria-expanded]'));
-    await click(el.querySelector('[aria-label="Changed files"] button'));
+    await click(el.querySelector('aside gw-run-changes [aria-label="Changed files"] button'));
     const dialog = el.querySelector('dialog[open]')!;
     await click(button('Try again', dialog));
     expect(text('[role="alert"] .gw-alert__title', dialog)).toBe('Changes moved');
@@ -686,7 +674,7 @@ describe('Task: the agent at work', () => {
     api['runDiff'].mockResolvedValue(DIFF);
     const { el, click, button, searchFiles } = await open();
     expect(el.querySelector('#tk-diff [gwRunDiff]')).toBeNull();
-    await click(el.querySelector('input[name="tk-show"][value="all"]'));
+    await click(button('Messages only'));
     await click(button('Read 2 files, changed a file and ran a command'));
     const opener = button('View diff', el.querySelector('[gwRunTimeline]')!)!;
     await click(opener);
@@ -706,20 +694,22 @@ describe('Task: the agent at work', () => {
   it('says a start leaves the status as it is when the connection names no move', async () => {
     api['runSettings'].mockResolvedValue({ ...JIRA_SETTINGS, startStatus: null });
     const { kv } = await open();
-    expect(kv('tk-tracker-t')['On start']).toBe('Leaves the status as it is');
+    expect(kv('tk-run-t')['On start']).toBe('Leaves the status as it is');
   });
 
   it('names no start move on GitHub, whose issues have no status to move', async () => {
     api['runs'].mockResolvedValue([run({ trackerKind: 'github' })]);
     api['runSettings'].mockResolvedValue(GITHUB_SETTINGS);
     const { kv } = await open();
-    expect(kv('tk-tracker-t')).not.toHaveProperty('On start');
+    expect(kv('tk-run-t')).not.toHaveProperty('On start');
+    expect(kv('tk-run-t')['So far']).toBe('Nothing written: starting a run changes nothing on GitHub');
   });
 
   it('shows the Plan card from the start, while the agent makes its plan before changing files', async () => {
     api['runItems'].mockResolvedValue({ runId: 'run_1', items: ITEMS.filter((i) => i.kind !== 'plan'), seq: 9, more: false });
     api['runs'].mockResolvedValue([run({ state: 'working', waiting: null })]);
-    const { el, text } = await open();
+    const { el, text, steps } = await open();
+    expect(steps()[1]).toEqual(['current', 'Claude Code is making a plan']);
     expect(text('#tk-plan-t')).toBe('Plan');
     expect(text('#tk-plan-n')).toBe(
       'Claude Code is making a plan. Its steps show here and are marked as it works through them.',
@@ -737,12 +727,12 @@ describe('Task: the agent at work', () => {
   });
 
   it('reads only the items after the last one when the run changes; the conversation opens on the messages and says what the agent does now', async () => {
-    const { el, emit, settle, squash, click } = await open();
+    const { el, emit, settle, squash, click, button } = await open();
     const titles = () =>
       Array.from(
         el.querySelectorAll('ol[gwRunTimeline] > li > .gw-timeline__content > .gw-timeline__title'),
       ).map((t) => squash(t.textContent));
-    expect(el.querySelector<HTMLInputElement>('input[name="tk-show"][value="messages"]')!.checked).toBe(true);
+    expect(button('Messages only')!.getAttribute('aria-pressed')).toBe('true');
     // The question waits for the person: nothing says that the agent works.
     expect(titles()).toEqual(['You started the run', 'Claude Code', 'Claude Code asks you']);
     api['runItems'].mockResolvedValueOnce({
@@ -774,7 +764,7 @@ describe('Task: the agent at work', () => {
     expect(squash(el.querySelector('#tk-working .gw-timeline__meta')!.textContent)).toBe('Ran npm test -- refunds');
     expect(el.querySelector('#tk-working .gw-spinner')).not.toBeNull();
 
-    await click(el.querySelector('input[name="tk-show"][value="all"]'));
+    await click(button('Messages only'));
     expect(titles()).toEqual([
       'You started the run',
       'Read 2 files, changed a file and ran a command',
@@ -905,9 +895,12 @@ describe('Task: the agent at work', () => {
     expect(lastToast()).toMatchObject({ title: 'Run stopped' });
   });
 
-  it('opens the worktree in the default app or another, straight from the click, and shows main’s refusal as it comes', async () => {
+  it('opens the worktree in an app from More actions, straight from the click, and shows main’s refusal as it comes', async () => {
     api['runs'].mockResolvedValue([run()]);
     const { el, button, click, lastToast } = await open();
+    const more = el.querySelector('#tk-more')!;
+    expect([...more.querySelectorAll('.gw-menu__label')].map((l) => l.textContent?.trim()).slice(0, 2))
+      .toEqual(['Open in Cursor', 'Open in Terminal']);
     await click(button('Open in Cursor'));
     expect(desktop['openWorktree']).toHaveBeenCalledWith('run_1', 'cursor');
     expect(lastToast()).toMatchObject({
@@ -917,8 +910,7 @@ describe('Task: the agent at work', () => {
     (desktop['openWorktree'] as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
       new Error('GateRook opens apps only for the window you are using.'),
     );
-    await click(el.querySelector('[aria-label="Open the worktree in another app"]'));
-    await click(button('Terminal', el.querySelector('#tk-open-menu')!));
+    await click(button('Open in Terminal', more));
     expect(desktop['openWorktree']).toHaveBeenLastCalledWith('run_1', 'terminal');
     expect(lastToast()).toMatchObject({
       tone: 'danger',
@@ -1023,7 +1015,7 @@ describe('Task: scrolling', () => {
     sidebar.style.position = 'sticky';
     sidebar.scrollTop = 140;
     const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-      return { top: this.id === 'tk-review-t' ? 1900 - main.scrollTop : 0 } as DOMRect;
+      return { top: this.id === 'tk-summary' ? 1900 - main.scrollTop : 0 } as DOMRect;
     });
     try {
       expect(main.scrollTop).toBe(0);
@@ -1104,13 +1096,7 @@ describe('Task: calls that wait in Approvals', () => {
     expect(text('[aria-labelledby="tk-plan-t"] [aria-current="step"]')).toBe(
       'Choose the retry limit, waiting for your approval',
     );
-    const interrupt = Array.from(el.querySelectorAll('button')).find(
-      (b) => b.textContent?.trim() === 'Interrupt',
-    )!;
-    expect(interrupt.getAttribute('aria-disabled')).toBe('true');
-    expect(text(`#${interrupt.getAttribute('aria-describedby')}`)).toBe(
-      'Nothing to interrupt: the agent is waiting for you.',
-    );
+    expect(Array.from(el.querySelectorAll('button')).some((b) => b.textContent?.trim() === 'Interrupt')).toBe(false);
     expect(document.activeElement?.id).toBe('tk-waiting');
     expect(text('#tk-waiting .gw-timeline__title')).toBe('Waiting for your approval');
     const list = el.querySelector(
@@ -1169,8 +1155,7 @@ describe('Task: review and hand-off', () => {
     });
     api['runFileDiff'].mockResolvedValue({ file: protectedFile, diff: TEST_PATCH, truncated: false, masked: 0 });
     const { el, click } = await open('/tasks/task?connection=tc_1&key=ORD-482');
-    const panel = el.querySelector('aside [gwRunChanges]')!;
-    await click(panel.querySelector('button[aria-expanded]'));
+    const panel = el.querySelector('#tk-review gw-run-changes')!;
     const row = panel.querySelector('[aria-label="Changed files"] li:nth-child(2) button')!;
     expect(row.textContent).toContain('Protected');
     await click(row);
@@ -1178,59 +1163,70 @@ describe('Task: review and hand-off', () => {
     expect(api['runFileDiff']).toHaveBeenCalledWith('run_1', protectedFile.path, DIFF.treeSha);
   });
 
-  it('shows the summary once at the end of the chat and groups review actions at the top of the sidebar', async () => {
+  it('shows the summary once at the end of the chat, and one Review card with the changes and Hand off', async () => {
     const { el, text, button, click, steps } = await open(
       '/tasks/task?connection=tc_1&key=ORD-482#tk-review',
     );
     expect(steps().slice(1, 3)).toEqual([
-      ['complete', 'Finished at 12:23 after 18 min'],
+      ['complete', null],
       ['current', 'Your turn: 2 files changed'],
     ]);
     expect(document.activeElement?.id).toBe('tk-review-t');
     const history = el.querySelector('ol[gwRunTimeline]')!;
     const summary = 'Retries now back off 3 times. Tests pass.';
-    expect(history.lastElementChild?.id).toBe('tk-review');
-    expect(text('#tk-review gw-chat-markdown', history)).toBe(summary);
-    expect(text('#tk-review time', history)).toBe('12:23');
-    expect(text('#tk-review', history)).toMatch(/unverified/i);
+    expect(history.lastElementChild?.id).toBe('tk-summary');
+    expect(text('#tk-summary gw-chat-markdown', history)).toBe(summary);
+    expect(text('#tk-summary time', history)).toBe('12:23');
+    expect(text('#tk-summary', history)).toMatch(/unverified/i);
     expect([...el.querySelectorAll('gw-chat-markdown')].filter(node => node.textContent?.includes('Retries now back off'))).toHaveLength(1);
-    const handoff = el.querySelector('aside')!.firstElementChild!;
-    expect(handoff.querySelectorAll('[aria-labelledby="tk-next-steps-t"] li')).toHaveLength(3);
-    expect(handoff.querySelectorAll('gw-review-branch-action')).toHaveLength(2);
-    expect(handoff.querySelector('gw-review-ticket-actions')).not.toBeNull();
-    expect(handoff.querySelector('form[gwRunHandOff]')).not.toBeNull();
-    for (const label of ['Prepare a pull request into main', 'Ask for changes', 'Open in Cursor', 'Discard run', 'Switch agent']) {
-      expect(button(label, handoff), label).not.toBeNull();
+    // The next messages the summary suggests; Hand off is the Review card's own action.
+    const next = history.querySelector('#tk-summary [role="group"]')!;
+    expect([...next.querySelectorAll('button')].map((b) => b.textContent?.trim())).toEqual(['Test the changes', 'Prepare a walkthrough']);
+
+    const review = el.querySelector('aside')!.firstElementChild!;
+    expect(review.id).toBe('tk-review');
+    expect(text('.gw-card__description', review)).toBe('Claude Code finished at 12:23.');
+    expect(text('#tk-changes-t', review)).toBe('Changes · 2 files, +14 −3');
+    expect(review.querySelectorAll('[aria-label="Changed files"] li')).toHaveLength(2);
+    expect(button('View diff', review)).not.toBeNull();
+    expect([...review.querySelectorAll('.gw-btn--primary')].map((b) => b.textContent?.trim())).toEqual(['Hand off ORD-482']);
+    // The rest of what can be done waits under More actions.
+    for (const label of ['Open in Cursor', 'Discard run', 'Switch agent', 'Copy ticket key']) {
+      expect(button(label, el.querySelector('#tk-more')!), label).not.toBeNull();
     }
-    expect(el.querySelector('aside [aria-labelledby="tk-changes-t"]')).not.toBeNull();
+    // The plan is done with: it folds away.
+    const plan = el.querySelector<HTMLElement>('#tk-plan')!;
+    expect(plan.hidden).toBe(true);
+    await click(button('Steps of the plan'));
+    expect(plan.hidden).toBe(false);
+    expect(text('[aria-labelledby="tk-run-t"] .gw-card__description')).toBe('Claude Code · Personal, ran 18 min, until 12:23');
 
     expect(api['handOffPlan']).toHaveBeenCalledWith('run_1');
-    // On review the message box doesn't stick, so it never covers Hand off.
-    const composer = el.querySelector('form.gw-composer')!;
-    expect(composer.classList).not.toContain('gw-composer--sticky');
+    // The message box sticks in every stage; on review it asks for changes.
+    const composer = el.querySelector('form[gwRunComposer]')!;
+    expect(composer.classList).toContain('gw-composer--sticky');
     expect(composer.getAttribute('aria-label')).toBe('Ask Claude Code for changes');
-    await click(button('Ask for changes'));
-    expect(document.activeElement?.id).toBe('tk-reply-text');
 
-    expect(text('[aria-labelledby="tk-chat-t"] .gw-card__description')).toContain('from 12:05 to 12:23');
     expect(history.closest('[hidden]')).toBeNull();
     expect(history.textContent).toContain('Retries now back off 3 times.');
-    await click(el.querySelector('input[name="tk-show"][value="all"]'));
-    expect(history.lastElementChild?.id).toBe('tk-review');
-    expect(text('#tk-review gw-chat-markdown', history)).toBe(summary);
-    await click(el.querySelector('input[name="tk-show"][value="messages"]'));
-    expect(text('#tk-review gw-chat-markdown', history)).toBe(summary);
+    await click(button('Messages only'));
+    expect(history.lastElementChild?.id).toBe('tk-summary');
+    expect(text('#tk-summary gw-chat-markdown', history)).toBe(summary);
+    await click(button('Messages only'));
+    expect(text('#tk-summary gw-chat-markdown', history)).toBe(summary);
 
-    const publication = handoff.querySelector<HTMLDetailsElement>('details:has(form[gwRunHandOff])')!;
-    expect(publication.open).toBe(false);
-    await click(publication.querySelector('summary'));
-    expect(publication.open).toBe(true);
-    await click(button('Hand off ORD-482'));
+    const dialog = el.querySelector<HTMLDialogElement>('#tk-handoff')!;
+    expect(dialog.open).toBe(false);
+    await click(button('Hand off ORD-482', review));
+    expect(dialog.open).toBe(true);
+    expect(dialog.querySelector<HTMLInputElement>('#tk-ho-how-gaterook')!.checked).toBe(true);
+    await click(button('Hand off ORD-482', dialog));
     expect(api['handOff']).toHaveBeenCalledWith(
       'run_1',
       expect.objectContaining({ headSha: 'def456' }),
     );
     expect(api['runs']).toHaveBeenCalledTimes(2);
+    expect(dialog.open).toBe(false);
   });
 
   const originRepo = {
@@ -1239,6 +1235,14 @@ describe('Task: review and hand-off', () => {
     pushDestinations: ['https://github.com/alex/payments-fork.git'], targetBranches: { main: 'abc123', 'release/v2': 'def123' },
     localTargetBranches: { develop: 'abc456', 'release/v2': 'def456' },
   };
+
+  /** Opens Hand off from the Review card and, unless GateRook's own way is wanted, asks the agent instead. */
+  async function handOff(page: Awaited<ReturnType<typeof open>>, how?: 'agent-pr' | 'agent-merge') {
+    await page.click(page.button('Hand off ORD-482'));
+    const dialog = page.el.querySelector<HTMLDialogElement>('#tk-handoff')!;
+    if (how) await page.click(dialog.querySelector('#tk-ho-how-' + how));
+    return { dialog, send: () => page.button(how ? 'Ask Claude Code' : 'Hand off ORD-482', dialog)! };
+  }
 
   it.each(['merge', 'pr'] as const)('sends the chosen %s target to the current agent and returns to Work', async action => {
     api['handOffPlan'].mockResolvedValue({
@@ -1252,77 +1256,79 @@ describe('Task: review and hand-off', () => {
     });
     api['runs'].mockResolvedValue([idle({ agentGeneration: 2 })]);
     api['publishWithAgent'].mockResolvedValue({ run: idle({ state: 'working', agentGeneration: 2 }), warnings: [] });
-    const { el, click, button, text, settle } = await open('/tasks/task?connection=tc_1&key=ORD-482');
-    const trigger = button(action === 'merge' ? 'Merge into local branch' : 'Create PR into')!;
-    expect(text('#tk-agent-publish-t')).toBe('Branch actions with Claude Code');
-    await click(trigger);
-    const menu = el.querySelector<HTMLElement>('#' + trigger.getAttribute('aria-controls'))!;
-    expect(menu.hidden).toBe(false);
-    const details = text('.gw-menu__note', menu);
+    const page = await open('/tasks/task?connection=tc_1&key=ORD-482');
+    const { el, click, text, settle } = page;
+    const { dialog } = await handOff(page);
+    const send = () => page.button('Ask Claude Code', dialog)!;
+    // GateRook's own way says what the plan warns about.
+    expect(text('form[gwRunHandOff] .gw-alert--warning', dialog)).toContain('The diff masks a secret.');
+    await click(dialog.querySelector(action === 'merge' ? '#tk-ho-how-agent-merge' : '#tk-ho-how-agent-pr'));
+    expect(dialog.textContent).not.toContain('The diff masks a secret.');
+    const field = dialog.querySelector<HTMLInputElement>(`#tk-review-${action}-targets-0`)!;
+    expect(text(`label[for="${field.id}"]`, dialog)).toBe('Into');
+    const hint = text(`#${field.id}-h`, dialog);
     if (action === 'pr') {
-      expect(details).toContain('push the task branch and create a PR');
-      expect(details).toContain('Push destination ' + originRepo.pushDestinations[0]);
-      expect(details).toContain('PR base repository ' + originRepo.repository);
-      expect(button('develop', menu)).toBeNull();
+      expect(hint).toContain(`pushes ${PLAN.branch} to ${originRepo.pushDestinations[0]}`);
+      expect(hint).toContain('opens the pull request on ' + originRepo.repository);
     } else {
-      expect(details).toContain('merge locally');
-      expect(details).not.toContain('Push destination');
-      expect(details).not.toContain('PR base repository');
-      expect(button('main', menu)).toBeNull();
+      expect(hint).toContain(`merges ${PLAN.branch} into it there`);
+      expect(hint).not.toContain('pushes');
     }
-    expect(menu.textContent).not.toContain('The diff masks a secret.');
-    expect(text('details form[gwRunHandOff] .gw-alert--warning')).toContain('The diff masks a secret.');
-    const search = menu.querySelector<HTMLInputElement>('[role="combobox"]')!;
-    expect(document.activeElement).toBe(search);
-    const branches = () => [...menu.querySelectorAll<HTMLElement>('[role="option"]')].map(row => row.textContent?.trim());
+    const branches = () => [...dialog.querySelectorAll<HTMLElement>(`#${field.id}-options [role="option"]`)].map(row => row.textContent?.trim());
     const releases = action === 'merge' ? ['release/v2', 'release/v1'] : ['release/v1', 'release/v2'];
+    // The most recent target first, and chosen until the person picks another.
     expect(branches()).toEqual([action === 'merge' ? 'develop' : 'main', '2026', ...releases]);
-    search.value = 'RELEASE';
-    search.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(field.value).toBe(action === 'merge' ? 'develop' : 'main');
+    field.value = 'RELEASE';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
     await settle();
     expect(branches()).toEqual(releases);
+    expect(send().getAttribute('aria-disabled')).toBe('true');
+    await click(dialog.querySelector(`#${field.id}-options [data-value="release/v2"]`));
+    expect(field.value).toBe('release/v2');
     expect(api['publishWithAgent']).not.toHaveBeenCalled();
-    await click(button('release/v2', menu));
+    await click(send());
     expect(api['publishWithAgent']).toHaveBeenCalledExactlyOnceWith('run_1', {
       action, agentGeneration: 2, headSha: action === 'merge' ? PLAN.localMergeHeadSha : PLAN.headSha, treeSha: PLAN.treeSha,
       targets: { repo: { branch: 'release/v2', sha: action === 'merge' ? 'def456' : 'def123' } },
     });
     expect(api['handOff']).not.toHaveBeenCalled();
+    expect(dialog.open).toBe(false);
     expect(el.querySelector('#tk-review')).toBeNull();
     expect(document.activeElement?.id).toBe('tk-reply-text');
   });
 
-  it('clears the branch search on dismissal and submits the keyboard selection', async () => {
+  it('clears the branch search on Escape and submits the keyboard selection', async () => {
     api['handOffPlan'].mockResolvedValue({ ...PLAN, repositories: [originRepo] });
     api['publishWithAgent'].mockResolvedValue({ run: idle({ state: 'working' }), warnings: [] });
-    const { el, click, button, settle } = await open('/tasks/task?connection=tc_1&key=ORD-482');
-    const trigger = button('Merge into local branch')!;
-    await click(trigger);
-    const panel = el.querySelector<HTMLElement>('#tk-review-merge-targets')!;
-    const field = panel.querySelector<HTMLInputElement>('[role="combobox"]')!;
-    const press = async (key: string, target: HTMLElement = field) => {
-      target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+    const page = await open('/tasks/task?connection=tc_1&key=ORD-482');
+    const { click, settle, text } = page;
+    const { dialog, send } = await handOff(page, 'agent-merge');
+    const field = dialog.querySelector<HTMLInputElement>('#tk-review-merge-targets-0')!;
+    const panel = dialog.querySelector<HTMLElement>('#tk-review-merge-targets-0-options')!;
+    const press = async (key: string) => {
+      field.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
       await settle();
     };
     field.value = 'missing-branch';
     field.dispatchEvent(new Event('input', { bubbles: true }));
     await settle();
     expect(panel.querySelector('[role="option"]')).toBeNull();
-    expect(panel.querySelector('[role="status"]')?.textContent).toContain('No matching branches');
+    expect(panel.textContent).toContain('No matches.');
+    expect(send().getAttribute('aria-disabled')).toBe('true');
+    expect(text('#' + send().getAttribute('aria-describedby'), dialog)).toBe('Select a branch from the list.');
     await press('Enter');
     expect(api['publishWithAgent']).not.toHaveBeenCalled();
     await press('Escape');
     expect(panel.hidden).toBe(true);
-    expect(document.activeElement).toBe(trigger);
-
-    await press('ArrowDown', trigger);
-    expect(document.activeElement).toBe(field);
-    expect(field.value).toBe('');
+    expect(dialog.open).toBe(true);
+    expect(field.value).toBe('develop');
     await press('ArrowDown');
     await press('ArrowDown');
-    expect(document.activeElement).toBe(field);
     expect(document.getElementById(field.getAttribute('aria-activedescendant')!)?.textContent?.trim()).toBe('release/v2');
     await press('Enter');
+    expect(field.value).toBe('release/v2');
+    await click(send());
     expect(api['publishWithAgent']).toHaveBeenCalledExactlyOnceWith('run_1', {
       action: 'merge', agentGeneration: 0, headSha: PLAN.localMergeHeadSha, treeSha: PLAN.treeSha,
       targets: { repo: { branch: 'release/v2', sha: 'def456' } },
@@ -1334,37 +1340,34 @@ describe('Task: review and hand-off', () => {
       ...originRepo, localTargetBranches: { ...originRepo.localTargetBranches, '2026': 'abc789' },
       localTargetBranchOrder: ['develop', '2026', 'release/v2'],
     }, {
-      ...originRepo, id: 'web', repository: 'acme/web', localTargetBranches: { develop: 'def111' },
+      ...originRepo, id: 'web', repository: 'acme/web', folderDisplay: 'web', localTargetBranches: { develop: 'def111' },
     }, { ...originRepo, id: 'manual', changed: false, localMergeChanged: false, localTargetBranches: {} }] });
     let reject!: (error: unknown) => void;
     api['publishWithAgent'].mockImplementation(() => new Promise((_, no) => { reject = no; }));
-    const { el, click, button, settle, lastToast } = await open('/tasks/task?connection=tc_1&key=ORD-482');
-    const trigger = button('Merge into local branch')!;
-    await click(trigger);
-    const panel = el.querySelector<HTMLElement>('#' + trigger.getAttribute('aria-controls'))!;
-    expect(panel.textContent).not.toContain('The diff masks a secret.');
-    const send = button('Ask Claude Code to merge locally', panel) as HTMLButtonElement;
-    expect(send.disabled).toBe(true);
-    const selects = panel.querySelectorAll('select');
-    expect([...selects[0].options].map(option => option.value)).toEqual(['', 'develop', '2026', 'release/v2']);
-    for (const [index, branch] of ['release/v2', 'develop'].entries()) {
-      selects[index].value = branch;
-      selects[index].dispatchEvent(new Event('change'));
-    }
-    await settle();
-    send.click();
-    send.click();
+    const page = await open('/tasks/task?connection=tc_1&key=ORD-482');
+    const { el, click, settle, text, lastToast } = page;
+    const { dialog, send } = await handOff(page, 'agent-merge');
+    expect(dialog.textContent).not.toContain('The diff masks a secret.');
+    const fields = [...dialog.querySelectorAll<HTMLInputElement>('[role="combobox"]')];
+    expect(fields.map((f) => text(`label[for="${f.id}"]`, dialog))).toEqual(['Into · payments-api', 'Into · web']);
+    expect(fields.map((f) => f.value)).toEqual(['develop', 'develop']);
+    expect([...dialog.querySelectorAll(`#${fields[0].id}-options [role="option"]`)].map((o) => o.getAttribute('data-value')))
+      .toEqual(['develop', '2026', 'release/v2']);
+    await click(dialog.querySelector(`#${fields[0].id}-options [data-value="release/v2"]`));
+    send().click();
+    send().click();
     await settle();
     expect(api['publishWithAgent']).toHaveBeenCalledExactlyOnceWith('run_1', {
       action: 'merge', agentGeneration: 0, headSha: PLAN.localMergeHeadSha, treeSha: PLAN.treeSha,
       targets: { repo: { branch: 'release/v2', sha: 'def456' }, web: { branch: 'develop', sha: 'def111' } },
     });
-    expect(trigger.getAttribute('aria-disabled')).toBe('true');
+    expect(send().getAttribute('aria-disabled')).toBe('true');
     reject(new ApiError('conflict', 409, { title: 'Branch changed', detail: 'Review the target again.' }));
     await settle();
     expect(lastToast()?.title).toBe('Branch changed');
     expect(api['handOffPlan'].mock.calls.length).toBeGreaterThan(1);
-    expect(trigger.getAttribute('aria-disabled')).toBeNull();
+    expect(send().getAttribute('aria-disabled')).toBeNull();
+    expect(dialog.open).toBe(true);
     expect(el.querySelector('#tk-review')).not.toBeNull();
   });
 
@@ -1374,10 +1377,16 @@ describe('Task: review and hand-off', () => {
       repositories: [{ ...originRepo, repository: null, targetBranches: {}, pushDestinations: [] }],
     });
     api['publishWithAgent'].mockResolvedValue({ run: idle({ state: 'working' }), warnings: [] });
-    const { el, click, button } = await open('/tasks/task?connection=tc_1&key=ORD-482');
-    expect(button('Create PR into')!.getAttribute('aria-disabled')).toBe('true');
-    await click(button('Merge into local branch'));
-    await click(button('develop', el.querySelector('#tk-review-merge-targets')!));
+    const page = await open('/tasks/task?connection=tc_1&key=ORD-482');
+    const { click, text } = page;
+    const { dialog, send } = await handOff(page);
+    expect(send().getAttribute('aria-disabled')).toBe('true');
+    await click(dialog.querySelector('#tk-ho-how-agent-pr'));
+    expect(page.button('Ask Claude Code', dialog)!.getAttribute('aria-disabled')).toBe('true');
+    expect(text('#tk-review-pr-targets-reason', dialog)).toBe('No origin configured.');
+    await click(dialog.querySelector('#tk-ho-how-agent-merge'));
+    expect(dialog.querySelector<HTMLInputElement>('#tk-review-merge-targets-0')!.value).toBe('develop');
+    await click(page.button('Ask Claude Code', dialog));
     expect(api['publishWithAgent']).toHaveBeenCalledExactlyOnceWith('run_1', {
       action: 'merge', agentGeneration: 0, headSha: PLAN.localMergeHeadSha, treeSha: PLAN.treeSha,
       targets: { repo: { branch: 'develop', sha: 'abc456' } },
@@ -1386,12 +1395,14 @@ describe('Task: review and hand-off', () => {
 
   it('keeps merge unavailable when only remote target branches are available', async () => {
     api['handOffPlan'].mockResolvedValue({ ...PLAN, repositories: [{ ...originRepo, localTargetBranches: {} }] });
-    const { el, click, button } = await open('/tasks/task?connection=tc_1&key=ORD-482');
-    const merge = button('Merge into local branch')!;
-    await click(merge);
-    expect(merge.getAttribute('aria-disabled')).toBe('true');
-    expect(el.querySelector('#tk-review-merge-targets [role="option"]')).toBeNull();
-    expect(button('Create PR into')!.getAttribute('aria-disabled')).toBeNull();
+    const page = await open('/tasks/task?connection=tc_1&key=ORD-482');
+    const { click, text } = page;
+    const { dialog, send } = await handOff(page, 'agent-merge');
+    expect(send().getAttribute('aria-disabled')).toBe('true');
+    expect(text('#tk-review-merge-targets-reason', dialog)).toBe('No target branches are available for payments-api.');
+    expect(dialog.querySelector('#tk-review-merge-targets-0-options [role="option"]')).toBeNull();
+    await click(dialog.querySelector('#tk-ho-how-agent-pr'));
+    expect(send().getAttribute('aria-disabled')).toBeNull();
     expect(api['publishWithAgent']).not.toHaveBeenCalled();
   });
 
@@ -1399,24 +1410,26 @@ describe('Task: review and hand-off', () => {
     api['handOffPlan'].mockResolvedValue({
       ...PLAN, problems: ['Nothing to hand off.'], repositories: [{ ...originRepo, changed: false }],
     });
-    const { el, click, button } = await open('/tasks/task?connection=tc_1&key=ORD-482');
-    await click(button('Merge into local branch'));
-    expect(button('develop', el.querySelector('#tk-review-merge-targets')!)).not.toBeNull();
-    expect(button('Create PR into')!.getAttribute('aria-disabled')).toBe('true');
+    const page = await open('/tasks/task?connection=tc_1&key=ORD-482');
+    const { dialog, send } = await handOff(page, 'agent-merge');
+    expect(dialog.querySelector('#tk-review-merge-targets-0-options [data-value="develop"]')).not.toBeNull();
+    expect(send().getAttribute('aria-disabled')).toBeNull();
+    await page.click(dialog.querySelector('#tk-ho-how-agent-pr'));
+    expect(send().getAttribute('aria-disabled')).toBe('true');
   });
 
   it('keeps the agent branch actions unavailable in plan-only mode', async () => {
     api['runs'].mockResolvedValue([idle({ mode: 'plan' })]);
     api['handOffPlan'].mockResolvedValue({ ...PLAN, repositories: [originRepo] });
-    const { button, click } = await open('/tasks/task?connection=tc_1&key=ORD-482');
-    const trigger = button('Merge into local branch')!;
-    await click(trigger);
-    expect(trigger.getAttribute('aria-expanded')).toBe('false');
-    expect(trigger.getAttribute('title')).toContain('Plan only');
+    const page = await open('/tasks/task?connection=tc_1&key=ORD-482');
+    const { dialog, send } = await handOff(page, 'agent-merge');
+    expect(send().getAttribute('aria-disabled')).toBe('true');
+    expect(page.text('#tk-review-merge-targets-reason', dialog)).toBe('Plan only mode cannot change branches.');
+    await page.click(send());
     expect(api['publishWithAgent']).not.toHaveBeenCalled();
   });
 
-  it('prepares the selected suggestion in the draft and opens the hand-off for publishing', async () => {
+  it('puts a suggested message in the draft, and Hand off takes the agent’s pull request target once its plan is read', async () => {
     let providePlan!: (plan: HandOffPlan) => void;
     api['handOffPlan'].mockImplementation(() => new Promise<HandOffPlan>(resolve => { providePlan = resolve; }));
     const actions = [
@@ -1431,8 +1444,10 @@ describe('Task: review and hand-off', () => {
       item(11, 'plan', { steps: [{ text: 'Check retry cap', status: 'completed' }] }),
     ], seq: 11, more: false });
     const { el, text, button, click, settle } = await open('/tasks/task?connection=tc_1&key=ORD-482');
-    expect(text('#tk-review gw-chat-markdown')).toBe('The cap is three.');
-    expect(text('#tk-next-steps-t')).toBe('Next steps from Claude Code');
+    expect(text('#tk-summary gw-chat-markdown')).toBe('The cap is three.');
+    const next = el.querySelector('#tk-summary [role="group"]')!;
+    expect(next.getAttribute('aria-label')).toBe('Next messages suggested by Claude Code');
+    expect([...next.querySelectorAll('button')].map((b) => b.textContent?.trim())).toEqual(['Test refund retries', 'Try a failed refund']);
     const draft = el.querySelector<HTMLTextAreaElement>('#tk-reply-text')!;
     draft.value = 'Use the test account.';
     draft.dispatchEvent(new Event('input'));
@@ -1442,17 +1457,17 @@ describe('Task: review and hand-off', () => {
     expect(draft.value).toBe('Use the test account.\n\n' + actions[0].prompt);
     await click(button('Try a failed refund'));
     expect(draft.value).toContain(actions[1].prompt);
-    expect((button('Prepare the refund PR') as HTMLButtonElement).disabled).toBe(true);
+
+    await click(button('Hand off ORD-482'));
+    const dialog = el.querySelector<HTMLDialogElement>('#tk-handoff')!;
+    expect(dialog.open).toBe(true);
+    expect(text('[role="status"]', dialog)).toBe('Loading hand-off options…');
     providePlan({ ...PLAN, repositories: [{
       id: 'repo', folderDisplay: 'payments-api', branch: PLAN.branch, baseBranch: 'develop',
       repository: PLAN.repository, pullRequestVia: 'cli', pullRequestUrl: null, changed: true, defaultTarget: 'master',
     }] });
     await settle();
-    expect((button('Prepare the refund PR') as HTMLButtonElement).disabled).toBe(false);
-    await click(button('Prepare the refund PR'));
-    expect(document.activeElement?.id).toBe('tk-handoff-review');
-    expect(el.querySelector('details[open] form[gwRunHandOff]')).not.toBeNull();
-    expect(el.querySelector<HTMLSelectElement>('form[gwRunHandOff] label.gw-field select')!.value).toBe('master');
+    expect(dialog.querySelector<HTMLSelectElement>('form[gwRunHandOff] label.gw-field select')!.value).toBe('master');
     expect(api['sendMessage']).not.toHaveBeenCalled();
     expect(api['handOff']).not.toHaveBeenCalled();
   });
@@ -1472,13 +1487,15 @@ describe('Task: review and hand-off', () => {
       ...finished, item(8, 'text', { text: 'Refund retries are ready to test.', reviewActions }),
     ], seq: 8, more: false });
     const { el, button, click } = await open('/tasks/task?connection=tc_1&key=ORD-482');
-    const target = el.querySelector<HTMLSelectElement>('form[gwRunHandOff] label.gw-field select')!;
-    await click(button('Prepare the main PR'));
-    expect(target.value).toBe('main');
+    const dialog = el.querySelector<HTMLDialogElement>('#tk-handoff')!;
+    const target = () => dialog.querySelector<HTMLSelectElement>('form[gwRunHandOff] label.gw-field select')!;
+    await click(button('Hand off ORD-482'));
+    expect(target().value).toBe('main');
+    await click(dialog.querySelector('button[aria-label="Close"]'));
+    expect(dialog.open).toBe(false);
     await click(button('Try the refund preview'));
-    expect(document.activeElement?.id).toBe('tk-handoff-review');
-    expect(el.querySelector('details[open] form[gwRunHandOff]')).not.toBeNull();
-    expect(target.value).toBe('demo');
+    expect(dialog.open).toBe(true);
+    expect(target().value).toBe('demo');
     expect(el.querySelector<HTMLTextAreaElement>('#tk-reply-text')!.value).toBe('');
     expect(api['sendMessage']).not.toHaveBeenCalled();
     expect(api['handOff']).not.toHaveBeenCalled();
@@ -1489,8 +1506,8 @@ describe('Task: review and hand-off', () => {
       ...finished, item(8, 'user', { text: 'Check the retry cap.' }), item(9, 'plan', { steps: [] }),
     ], seq: 9, more: false });
     const { el, text } = await open('/tasks/task?connection=tc_1&key=ORD-482');
-    expect(el.querySelector('#tk-review gw-chat-markdown')).toBeNull();
-    expect(text('#tk-review')).toContain('without a final summary');
+    expect(el.querySelector('#tk-summary gw-chat-markdown')).toBeNull();
+    expect(text('#tk-summary')).toContain('without a final summary');
   });
 
   it('opens the worktree with the agent’s changes in the default app', async () => {
@@ -1744,7 +1761,8 @@ describe('Task: a run that ended', () => {
       }
       if (state === 'ready') {
         expect(steps()[2][0]).toBe('current');
-        expect(el.querySelector('ol[gwRunTimeline] #tk-review')).not.toBeNull();
+        expect(el.querySelector('ol[gwRunTimeline] #tk-summary')).not.toBeNull();
+        expect(el.querySelector('aside #tk-review')).not.toBeNull();
         expect(api['handOffPlan']).toHaveBeenCalledWith(source.id);
         expect(el.textContent).not.toContain('The run was interrupted');
       }
@@ -1821,24 +1839,42 @@ describe('Task: a run that ended', () => {
         },
       }),
     ]);
-    const { el, text, button, click, steps } = await open();
-    expect(text('[role="status"].gw-alert')).toBe(
-      'Handed off Pushed gaterook/pay-311 and commented on PAY-311. Open the compare page',
-    );
+    const { el, text, button, click, steps, squash } = await open();
+    const card = el.querySelector('aside [aria-labelledby="tk-done-t"]')!;
+    expect(text('#tk-done-t')).toBe('Handed off');
+    expect([...card.querySelectorAll('[aria-label="What GateRook did"] li')].map((li) => squash(li.textContent))).toEqual([
+      'Pushed gaterook/pay-311, done',
+      'Commented on PAY-311, done',
+    ]);
     expect(steps().slice(1)).toEqual([
-      ['complete', 'Claude Code finished'],
-      ['complete', 'You checked the changes'],
+      ['complete', null],
+      ['complete', null],
       ['complete', 'Handed off at 12:31'],
     ]);
-    await click(button('Open the compare page'));
+    // The plan is done with; the message box continues the run.
+    expect(el.querySelector('[aria-labelledby="tk-plan-t"]')).toBeNull();
+    expect(el.querySelector('form[gwRunComposer] textarea')).not.toBeNull();
+    await click(button('Open the compare page', card));
     expect(desktop['openCompareUrl']).toHaveBeenCalledWith('run_1');
-    expect(button('Continue run')).not.toBeNull();
+    expect(button('Continue run', el.querySelector('#tk-more')!)).not.toBeNull();
 
     await click(button('Discard run'));
     expect(text('#tk-discard .gw-dialog__body')).toBe(
       'gaterook/pay-311 stays on origin. The calls of the run stay in Activity.',
     );
     expect(el.querySelector('#tk-discard')).not.toBeNull();
+  });
+
+  it('a handed-off run links its pull request', async () => {
+    api['runs'].mockResolvedValue([run({
+      key: 'ORD-482', state: 'handed-off', endedAt: '2026-10-22T12:31:00Z',
+      handoff: { ...HANDED_OFF.handoff, repositories: [{ id: 'repo', folderDisplay: 'orders-service', branch: 'gaterook/ord-482',
+        commitSha: 'c0ffee', pullRequestUrl: 'https://github.com/acme/orders-service/pull/215', compareUrl: null, via: 'cli', pushed: true }] },
+    })]);
+    const { el, button, click } = await open('/tasks/task?connection=tc_1&key=ORD-482');
+    const card = el.querySelector('aside [aria-labelledby="tk-done-t"]')!;
+    await click(button('Open pull request #215 (opens in your browser)', card));
+    expect(desktop['openCompareUrl']).toHaveBeenCalledWith('run_1', 'repo', 'pull-request');
   });
 
   it('a run changed outside GateRook offers nothing to do', async () => {
@@ -1867,7 +1903,7 @@ describe('Task: not started', () => {
     expect(text('#tk-chat-t')).toBe('Conversation from the discarded run');
     expect(text('ol.gw-timeline')).toContain('You started the run');
     expect(el.querySelector('ol.gw-timeline [aria-current="step"]')).toBeNull();
-    expect(el.querySelector('form.gw-composer')).toBeNull();
+    expect(el.querySelector('form[gwRunComposer]')).toBeNull();
     expect(api['runItems']).toHaveBeenCalledExactlyOnceWith('run_1', 0);
     expect(api['runDiff']).not.toHaveBeenCalled();
     expect(api['catchUpRun']).not.toHaveBeenCalled();
@@ -1879,11 +1915,16 @@ describe('Task: not started', () => {
       key: 'ORD-485',
       description: 'Stock stays reserved.\n\n<script>x</script>',
     });
-    const { el, text, steps } = await open('/tasks/task?connection=tc_1&key=ORD-485');
+    const { el, text, steps, button } = await open('/tasks/task?connection=tc_1&key=ORD-485');
     expect(api['previewRun']).toHaveBeenCalledWith('tc_1', 'ORD-485', undefined, undefined, undefined, undefined);
     expect(el.querySelector('.gw-stepper')!.getAttribute('aria-label')).toBe('Task, not started');
-    expect(steps()[0]).toEqual(['current', 'Choose the agent and what it gets']);
+    expect(steps()).toEqual([['current', 'Check the task and start the agent'], ['upcoming', null], ['upcoming', null], ['upcoming', null]]);
     expect(el.querySelector('form#tk-start')).not.toBeNull();
+    // One layout: the issue and the box that starts the run first, the run as it will start last.
+    const detail = el.querySelector('.gw-split__detail')!;
+    expect([...detail.children].map((c) => c.getAttribute('aria-labelledby'))).toEqual(['tk-issue-t', 'tk-start-t']);
+    expect(text('aside #tk-setup-t')).toBe('Run');
+    expect(button('Change', el.querySelector('aside')!)!.getAttribute('aria-controls')).toBe('tk-options');
     expect(text('#tk-issue-t')).toBe('From Jira');
     expect(
       Array.from(el.querySelectorAll('[aria-labelledby="tk-issue-desc-t"] p')).map(
@@ -1906,10 +1947,10 @@ describe('Task: not started', () => {
     await click(button('Start agent'));
     expect(api['issue']).toHaveBeenCalledTimes(2);
     expect(text('.gw-page-header__meta .gw-badge')).toBe('In Progress');
-    expect(kv('tk-tracker-t')).toEqual({
-      Status: 'In Progress',
+    expect(kv('tk-run-t')).toMatchObject({
+      'In Jira': 'In Progress',
       'On start': 'Moves the ticket to In Progress',
-      'On hand off': 'What you check in Hand off',
+      'On hand off': 'What you choose when you hand off',
     });
   });
 
@@ -1970,7 +2011,7 @@ describe('Task: not started', () => {
       Promise.resolve(preview({ folders: folders.map(f => ({ ...f, baseBranch: bases[f.id] ?? f.baseBranch })),
         folderIds: ids, folderId: ids.length === 1 ? ids[0] : null, previewId: 'pv_bases' })));
     const { el, click, settle } = await open();
-    const row = el.querySelector('form#tk-start tbody tr')!;
+    const row = el.querySelector('#tk-options tbody tr')!;
     const search = row.querySelector<HTMLInputElement>('[role="combobox"]')!;
     const checkbox = row.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
     search.value = 'rel';
@@ -1993,7 +2034,7 @@ describe('Task: not started', () => {
     api['previewRun'].mockResolvedValueOnce(p).mockResolvedValueOnce({ ...p, baseBranch: 'release' });
     const { el, click } = await open();
     expect(el.querySelector('input[name="tk-folders"]')).toBeNull();
-    const search = el.querySelector<HTMLInputElement>('#tk-start gw-run-base-branch [role="combobox"]')!;
+    const search = el.querySelector<HTMLInputElement>('#tk-options gw-run-base-branch [role="combobox"]')!;
     expect(search.value).toBe('main');
     await click(search);
     await click(el.querySelector('[role="option"][data-value="release"]'));
@@ -2049,25 +2090,27 @@ describe('Task: not started', () => {
     const { el, settle, text, button, click } = await open(
       '/tasks/task?connection=tc_1&key=ORD-485',
     );
-    const bypass = el.querySelector<HTMLInputElement>('#tk-perm-bypass')!;
     const dialog = el.querySelector<HTMLDialogElement>('#tk-bypass')!;
-    bypass.checked = true;
-    bypass.dispatchEvent(new Event('change'));
-    await settle();
+    const pick = async (value: string) => {
+      const trigger = el.querySelector('#tk-mode')!.closest('.gw-menu-host')!.querySelector<HTMLButtonElement>('[aria-haspopup]')!;
+      if (trigger.getAttribute('aria-expanded') !== 'true') trigger.click();
+      el.querySelector<HTMLElement>(`#tk-mode [data-value="${value}"]`)!.click();
+      await settle();
+    };
+    const mode = () => el.querySelector('#tk-mode [aria-selected="true"]')?.getAttribute('data-value');
+    await pick('bypass');
     expect(dialog.open).toBe(true);
     expect(text('#tk-bypass-d')).toBe(
       'Claude Code stops asking before it acts outside its worktree: in other folders, on the network, in containers. Your services keep their approvals, policies and limits.',
     );
     await click(button('Cancel', dialog));
     expect(dialog.open).toBe(false);
-    expect(el.querySelector<HTMLInputElement>('#tk-perm-edit')!.checked).toBe(true);
+    expect(mode()).toBe('edit');
 
-    bypass.checked = true;
-    bypass.dispatchEvent(new Event('change'));
-    await settle();
+    await pick('bypass');
     await click(button('Bypass permissions', dialog));
     expect(dialog.open).toBe(false);
-    expect(bypass.checked).toBe(true);
+    expect(mode()).toBe('bypass');
   });
 
   it('starts with the agent and account Tasks asked for', async () => {
