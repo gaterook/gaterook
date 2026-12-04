@@ -2698,6 +2698,72 @@ class RunsApiIT {
   }
 
   @Test
+  void aHandOffThatLeftThePullRequestOutLetsTheAgentMergeAndGateRookOpenItLater() throws Exception {
+    int comments = jira.to("POST", "/rest/api/2/issue/PAY-311/comment").size();
+    JsonNode r = start("write fix.txt round half up\nsay Refunds now round half up.", "edit", "").get("run");
+    String id = r.get("id").asString();
+    String branch = r.get("branch").asString();
+    awaitRun(id, RunsApiIT::idle, "the turn to end");
+    Path bare = origin("https://github.com/acme/shop.git");
+    TestRepos.git(repo, "update-ref", "refs/remotes/origin/master", "HEAD");
+    TestRepos.git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/master");
+    try {
+      String handoff = "/api/development/runs/" + id + "/handoff";
+      JsonNode h = api.expect(200, HttpMethod.POST, handoff, handOff(plan(id), "PAY-311: Round refunds half up",
+          ",\"pullRequest\":false,\"worklog\":false,\"comment\":\"Fixed on the branch.\"")).get("handoff");
+      String commit = h.get("commitSha").asString();
+      assertThat(h.get("pullRequestUrl").isNull()).isTrue();
+      assertThat(h.get("compareUrl").isNull()).isTrue();
+      assertThat(h.get("via").isNull()).isTrue();
+      assertThat(h.get("commented").asBoolean()).isTrue();
+      assertThat(TestRepos.git(bare, "rev-parse", "refs/heads/" + branch)).isEqualTo(commit);
+      assertThat(jira.to("POST", "/rest/api/2/issue/PAY-311/comment")).hasSize(comments + 1);
+
+      // What is left: the pull request from the pushed branch, or the agent's merge into a local branch.
+      JsonNode plan = plan(id);
+      assertThat(plan.get("problems")).isEmpty();
+      assertThat(plan.get("pullRequestVia").asString()).isEqualTo("cli");
+      JsonNode repository = plan.at("/repositories/0");
+      String repoId = repository.get("id").asString();
+      assertThat(repository.get("changed").asBoolean()).isFalse();
+      assertThat(repository.get("pullRequestPending").asBoolean()).isTrue();
+      assertThat(repository.get("defaultTarget").asString()).isEqualTo("master");
+      assertThat(repository.get("targetBranches").has("master")).isTrue();
+      String local = repository.get("localTargetBranchOrder").get(0).asString();
+      var request = JSON.createObjectNode().put("action", "merge").put("agentGeneration",
+          run(id).get("agentGeneration").asLong()).put("headSha", plan.get("localMergeHeadSha").asString())
+          .put("treeSha", plan.get("treeSha").asString());
+      request.putObject("targets").putObject(repoId).put("branch", local)
+          .put("sha", repository.get("localTargetBranches").get(local).asString());
+      api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/agent-publication", request);
+      awaitRun(id, RunsApiIT::idle, "the agent to finish its publication turn");
+      assertThat(said(id).getLast()).contains("Local target ref \"refs/heads/" + local + "\"", "Do not push");
+
+      // GateRook opens the pull request; the issue was updated by the hand-off and gets nothing more.
+      JsonNode opened = api.expect(200, HttpMethod.POST, handoff, handOff(plan(id), "PAY-311: Round refunds half up",
+          ",\"comment\":\"Again.\",\"pullRequestTargets\":" + JSON.writeValueAsString(Map.of(repoId, "master"))));
+      JsonNode o = opened.get("handoff");
+      assertThat(opened.at("/run/state").asString()).isEqualTo("handed-off");
+      assertThat(o.get("commitSha").asString()).isEqualTo(commit);
+      assertThat(o.get("pullRequestUrl").asString()).isEqualTo("https://github.com/acme/shop/pull/42");
+      assertThat(o.get("via").asString()).isEqualTo("cli");
+      assertThat(o.get("commented").asBoolean()).as("the hand-off's comment").isTrue();
+      assertThat(o.get("warnings")).isEmpty();
+      assertThat(Files.readAllLines(base.resolve("bin/gh-args.txt"))).startsWith("pr", "create",
+          "--repo=github.com/acme/shop", "--head=" + branch, "--base=master", "--title=PAY-311: Round refunds half up");
+      assertThat(jira.to("POST", "/rest/api/2/issue/PAY-311/comment")).hasSize(comments + 1);
+      assertThat(TestRepos.git(bare, "rev-parse", "refs/heads/" + branch)).isEqualTo(commit);
+      JsonNode after = plan(id);
+      assertThat(after.get("pullRequestVia").asString()).isEqualTo("open");
+      assertThat(after.at("/repositories/0/pullRequestPending").asBoolean()).isFalse();
+      assertThat(after.get("problems").toString()).contains("Nothing to hand off");
+      api.expect(409, HttpMethod.POST, handoff, handOff(after, "PAY-311: Round refunds half up", ""));
+    } finally {
+      noOrigin();
+    }
+  }
+
+  @Test
   void aGitHubHandOffFallsBackToTheComparePageClosesTheIssueAndEndsWithTheConnection() throws Exception {
     String gitHub = api.expect(201, HttpMethod.POST, "/api/development/connections", "{\"kind\":\"github\",\"name\":"
         + "\"work-github\",\"baseUrl\":\"" + github.address() + "\",\"fields\":{\"token\":\"" + GITHUB_TOKEN + "\"}}")

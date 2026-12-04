@@ -1879,6 +1879,36 @@ describe('Task: a run that ended', () => {
     expect(desktop['openCompareUrl']).toHaveBeenCalledWith('run_1', 'repo', 'pull-request');
   });
 
+  it('a handed-off run without a pull request offers to open it, or the agent’s merge of the pushed branch', async () => {
+    api['runs'].mockResolvedValue([run({
+      state: 'handed-off', endedAt: '2026-10-22T12:31:00Z', prUrl: null, agentGeneration: 2,
+      handoff: { ...HANDED_OFF.handoff, branch: 'gaterook/pay-311', pullRequestUrl: null, compareUrl: null, via: null },
+    })]);
+    api['handOffPlan'].mockResolvedValue({ ...PLAN, files: [], repositories: [{
+      id: 'repo', folderDisplay: 'payments-api', branch: PLAN.branch, baseBranch: 'main', repository: PLAN.repository,
+      pullRequestVia: 'cli', pullRequestUrl: null, changed: false, pullRequestPending: true,
+      pushDestinations: ['github.com/acme/payments-api'], targetBranches: { main: 'abc123' },
+      localMergeChanged: true, localTargetBranches: { develop: 'abc456' },
+    }] });
+    api['publishWithAgent'].mockResolvedValue({ run: run({ state: 'working', agentGeneration: 2 }), warnings: [] });
+    const { el, text, button, click } = await open();
+    const card = el.querySelector('aside [aria-labelledby="tk-done-t"]')!;
+    expect(text('.gw-text-caption', card)).toBe('No pull request is open yet. The worktree stays until you discard the run.');
+    await click(button('Merge or open a pull request', card));
+    const dialog = el.querySelector<HTMLDialogElement>('#tk-handoff')!;
+    expect(dialog.open).toBe(true);
+    expect(text('#tk-handoff-t', dialog)).toBe('Merge or open a pull request');
+    expect(button('Open pull request', dialog)).not.toBeNull();
+    // The agent merges on the handed-off run: the request resumes it.
+    await click(dialog.querySelector('#tk-ho-how-agent-merge'));
+    await click(button('Ask Claude Code', dialog));
+    expect(api['publishWithAgent']).toHaveBeenCalledExactlyOnceWith('run_1', {
+      action: 'merge', agentGeneration: 2, headSha: PLAN.localMergeHeadSha, treeSha: PLAN.treeSha,
+      targets: { repo: { branch: 'develop', sha: 'abc456' } },
+    });
+    expect(dialog.open).toBe(false);
+  });
+
   it('a run changed outside GateRook offers nothing to do', async () => {
     api['runs'].mockResolvedValue([run({ state: 'changed' })]);
     const { el, text, steps } = await open();

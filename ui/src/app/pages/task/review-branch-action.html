@@ -5,7 +5,9 @@
     <gw-search-select [id]="field" [label]="multiple() ? 'Into · ' + repo.folderDisplay : 'Into'" placeholder="Find a branch"
       icon="git-branch" [options]="choice.options" [selected]="selected()[repo.id] ? [selected()[repo.id]] : []"
       (selectedChange)="choose(repo.id, $event[0])" (unresolvedChange)="searching.set($event)" [describedBy]="field + '-h'" />
-    <p class="gw-field__hint" [id]="field + '-h'">@if (kind() === 'pr') {
+    <p class="gw-field__hint" [id]="field + '-h'">@if (kind() === 'pr' && !repo.changed) {
+      {{ agent() }} opens the pull request from <span class="gw-mono">{{ repo.branch }}</span> on <span class="gw-mono">{{ repo.repository }}</span>. Outside its worktree it asks you first, unless permissions are bypassed.
+    } @else if (kind() === 'pr') {
       {{ agent() }} pushes <span class="gw-mono">{{ repo.branch }}</span> to <span class="gw-mono">{{ repo.pushDestinations?.[0] ?? 'origin' }}</span>@if (repo.repository) { and opens the pull request on <span class="gw-mono">{{ repo.repository }}</span>}. Outside its worktree it asks you first, unless permissions are bypassed.
     } @else {
       A local branch of <span class="gw-mono">{{ repo.folderDisplay }}</span>. {{ agent() }} merges <span class="gw-mono">{{ repo.branch }}</span> into it there; you push it when you want.

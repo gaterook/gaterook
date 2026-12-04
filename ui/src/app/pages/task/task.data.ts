@@ -416,6 +416,11 @@ export function handOffText(
   return done.partial ? `${message}. Review the remaining steps and retry the hand-off.` : `${message}.`;
 }
 
+/** A hand-off that pushed and left the pull request out: it can still be opened, or the branch merged by the agent. */
+export function pullRequestLeftOut(done: HandOffDone | null | undefined): boolean {
+  return !!done && !done.partial && !done.pullRequestUrl && !done.compareUrl;
+}
+
 export type Phase = 'start' | 'work' | 'review' | 'ended';
 
 /** Where a task is: not started, the agent at work, its turn ended (review), or the run ended. */

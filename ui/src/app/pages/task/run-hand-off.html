@@ -2,13 +2,17 @@
 @let p = plan();
 @let agentName = agent() || 'the agent';
 <header class="gw-dialog__header">
-  <span class="gw-icon-tile gw-icon-tile--brand"><svg lucideIcon="git-pull-request" class="gw-icon"></svg></span>
-  <h2 class="gw-dialog__title" id="tk-handoff-t">Hand off {{ r.key }}</h2>
-  <p class="gw-dialog__description" id="tk-handoff-d">{{ r.handoff?.partial ? 'Part of the hand-off is done already.' : 'Nothing leaves this computer until you confirm.' }}
-    @if (multi()) {GateRook updates {{ r.key }} once after pushing the changed repositories.}
-    @else if (github()) {{{ r.key }} stays open until the pull request is merged; the worktree stays until then, or until you discard the run.}
-    @else {The worktree stays until the pull request is merged or you discard the run.}
-    @if (others()) { {{ others() }}}</p>
+  <span class="gw-icon-tile gw-icon-tile--brand"><svg [lucideIcon]="followUp() ? 'git-merge' : 'git-pull-request'" class="gw-icon"></svg></span>
+  <h2 class="gw-dialog__title" id="tk-handoff-t">{{ followUp() ? 'Merge or open a pull request' : 'Hand off ' + r.key }}</h2>
+  @if (followUp()) {
+    <p class="gw-dialog__description" id="tk-handoff-d">The hand-off of {{ r.key }} pushed @if (multi()) {its branches and left the pull requests out} @else {<span class="gw-mono">{{ p.branch }}</span> and left the pull request out}. Nothing leaves this computer until you confirm, and {{ r.key }} stays as it is {{ github() ? 'on GitHub' : 'in Jira' }}.</p>
+  } @else {
+    <p class="gw-dialog__description" id="tk-handoff-d">{{ r.handoff?.partial ? 'Part of the hand-off is done already.' : 'Nothing leaves this computer until you confirm.' }}
+      @if (multi()) {GateRook updates {{ r.key }} once after pushing the changed repositories.}
+      @else if (github()) {{{ r.key }} stays open until the pull request is merged; the worktree stays until then, or until you discard the run.}
+      @else {The worktree stays until the pull request is merged or you discard the run.}
+      @if (others()) { {{ others() }}}</p>
+  }
   <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close" type="button" aria-label="Close" gwDialogClose [attr.autofocus]="askAgent() ? null : ''"><svg lucideIcon="x" class="gw-icon"></svg></button>
 </header>
 <div class="gw-dialog__body gw-stack">
@@ -16,26 +20,28 @@
     <fieldset class="gw-field">
       <legend class="gw-field__label">How</legend>
       <div class="gw-stack gw-stack--sm">
+        @if (firstWay() === 'gaterook') {
+          <div class="gw-radio">
+            <input class="gw-radio__input" type="radio" name="tk-ho-how" id="tk-ho-how-gaterook" value="gaterook" autofocus
+              aria-describedby="tk-ho-how-gaterook-h" [checked]="how() === 'gaterook'" (change)="how.set('gaterook')">
+            <span class="gw-radio__control" aria-hidden="true"></span>
+            <label class="gw-radio__label" for="tk-ho-how-gaterook">{{ prStep() ? 'Open a pull request' : 'Commit and push' }}</label>
+            <p class="gw-radio__hint" id="tk-ho-how-gaterook-h">@if (followUp()) {GateRook opens it from the branch it pushed. The agent does none of it.} @else {GateRook commits, pushes{{ prStep() ? ' and opens it' : ' the branch' }}, then {{ github() ? 'comments on ' + r.key + ' with its link' : 'updates ' + r.key + ' in Jira' }}. Exactly the steps below; the agent does none of it.}</p>
+          </div>
+        }
         <div class="gw-radio">
-          <input class="gw-radio__input" type="radio" name="tk-ho-how" id="tk-ho-how-gaterook" value="gaterook" autofocus
-            aria-describedby="tk-ho-how-gaterook-h" [checked]="how() === 'gaterook'" (change)="how.set('gaterook')">
-          <span class="gw-radio__control" aria-hidden="true"></span>
-          <label class="gw-radio__label" for="tk-ho-how-gaterook">{{ prStep() ? 'Open a pull request' : 'Commit and push' }}</label>
-          <p class="gw-radio__hint" id="tk-ho-how-gaterook-h">GateRook commits, pushes{{ prStep() ? ' and opens it' : ' the branch' }}, then {{ github() ? 'comments on ' + r.key + ' with its link' : 'updates ' + r.key + ' in Jira' }}. Exactly the steps below; the agent does none of it.</p>
-        </div>
-        <div class="gw-radio">
-          <input class="gw-radio__input" type="radio" name="tk-ho-how" id="tk-ho-how-agent-pr" value="agent-pr"
+          <input class="gw-radio__input" type="radio" name="tk-ho-how" id="tk-ho-how-agent-pr" value="agent-pr" [attr.autofocus]="firstWay() === 'agent-pr' ? '' : null"
             aria-describedby="tk-ho-how-agent-pr-h" [checked]="how() === 'agent-pr'" (change)="how.set('agent-pr')">
           <span class="gw-radio__control" aria-hidden="true"></span>
           <label class="gw-radio__label" for="tk-ho-how-agent-pr">Ask {{ agentName }} to open the pull request</label>
-          <p class="gw-radio__hint" id="tk-ho-how-agent-pr-h">{{ agentName }} pushes the branch and writes the pull request itself. {{ r.key }} stays as it is {{ github() ? 'on GitHub' : 'in Jira' }}.</p>
+          <p class="gw-radio__hint" id="tk-ho-how-agent-pr-h">@if (followUp()) {{{ agentName }} writes the pull request itself, from the branch GateRook pushed.} @else {{{ agentName }} pushes the branch and writes the pull request itself. {{ r.key }} stays as it is {{ github() ? 'on GitHub' : 'in Jira' }}.}</p>
         </div>
         <div class="gw-radio">
           <input class="gw-radio__input" type="radio" name="tk-ho-how" id="tk-ho-how-agent-merge" value="agent-merge"
             aria-describedby="tk-ho-how-agent-merge-h" [checked]="how() === 'agent-merge'" (change)="how.set('agent-merge')">
           <span class="gw-radio__control" aria-hidden="true"></span>
           <label class="gw-radio__label" for="tk-ho-how-agent-merge">Ask {{ agentName }} to merge into a local branch</label>
-          <p class="gw-radio__hint" id="tk-ho-how-agent-merge-h">Nothing is pushed, and {{ r.key }} stays as it is {{ github() ? 'on GitHub' : 'in Jira' }}.</p>
+          <p class="gw-radio__hint" id="tk-ho-how-agent-merge-h">Nothing is pushed{{ followUp() ? '' : ', and ' + r.key + ' stays as it is ' + (github() ? 'on GitHub' : 'in Jira') }}.</p>
         </div>
       </div>
     </fieldset>
@@ -67,7 +73,7 @@
             </div>
           </div>
         }
-        @if (multi()) {
+        @if (multi() && !followUp()) {
           <dl class="gw-kv gw-kv--dense" aria-label="Repository changes">
             @for (repo of p.repositories; track repo.id) {
               <div class="gw-kv__row">
@@ -85,7 +91,7 @@
           </dl>
         }
         <div class="gw-field">
-          <label class="gw-field__label" for="tk-commit">Commit message</label>
+          <label class="gw-field__label" for="tk-commit">{{ followUp() ? 'Title' : 'Commit message' }}</label>
           <input class="gw-input" id="tk-commit" required maxlength="10000" [value]="commitMessage()" (input)="commitMessage.set($any($event.target).value)">
         </div>
         @if (github() && prStep() && pullRequest()) {
@@ -95,6 +101,28 @@
             <p class="gw-field__hint" id="tk-gh-pr-hint">Markdown, from {{ agent() }}'s summary.@if (fixes(); as f) { <code class="gw-code">Fixes {{ f }}</code> closes the ticket when the pull request is merged into the default branch.}</p>
           </div>
         }
+        @if (followUp()) {
+          <!-- Only the pull request is left: from the pushed branch, into the branch chosen here. -->
+          @for (repo of pendingPrs(); track repo.id) {
+            @let into = 'tk-ho-into-' + $index;
+            <div class="gw-field">
+              <label class="gw-field__label" [for]="into">Into@if (multi()) { · {{ repo.folderDisplay }}}</label>
+              <select class="gw-select" [id]="into" [attr.aria-describedby]="into + '-h'" (change)="chooseTarget(repo.id, $any($event.target).value)">
+                <option [value]="repo.baseBranch" [selected]="!selectedTargets()[repo.id]">{{ repo.baseBranch }}</option>
+                @if (repo.defaultTarget; as target) {
+                  <option [value]="target" [selected]="selectedTargets()[repo.id] === target">{{ target }}</option>
+                }
+                @for (target of repo.suggestedTargets; track target) {
+                  <option [value]="target" [selected]="selectedTargets()[repo.id] === target">{{ target }}</option>
+                }
+              </select>
+              <p class="gw-field__hint" [id]="into + '-h'">From <span class="gw-mono">{{ repo.branch }}</span> on <span class="gw-mono">{{ repo.repository }}</span>.</p>
+            </div>
+          }
+          @if (canDraft()) {
+            <label class="gw-checkbox"><input class="gw-checkbox__input" type="checkbox" id="tk-ho-draft" [checked]="draft()" (change)="draft.set($any($event.target).checked)"><span class="gw-checkbox__control" aria-hidden="true"></span><span class="gw-checkbox__label">As a draft</span></label>
+          }
+        } @else {
         <fieldset class="gw-field">
           <legend class="gw-field__label">Steps</legend>
           <div class="gw-stack gw-stack--sm">
@@ -143,6 +171,7 @@
             }
           </div>
         </fieldset>
+        }
       </div>
     }
     @case ('agent-pr') {
@@ -158,5 +187,5 @@
   <button class="gw-btn gw-btn--primary" type="submit" [attr.aria-disabled]="unsendable() ? 'true' : null"
     [attr.aria-busy]="sending() || (how() !== 'gaterook' && agentSending()) ? 'true' : null" [attr.aria-describedby]="why()">
     @if (sending()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>} @else {<svg lucideIcon="git-pull-request" class="gw-icon"></svg>}
-    {{ how() === 'gaterook' ? 'Hand off ' + r.key : 'Ask ' + agentName }}</button>
+    {{ how() !== 'gaterook' ? 'Ask ' + agentName : followUp() ? 'Open pull request' : 'Hand off ' + r.key }}</button>
 </footer>

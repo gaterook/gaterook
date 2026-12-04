@@ -688,6 +688,8 @@ export interface HandOffPlan {
     readonly changed: boolean;
     /** Includes reviewed changes already pushed by a previous hand-off. */
     readonly localMergeChanged?: boolean;
+    /** A hand-off pushed the branch and left the pull request out: opening it is still to do. */
+    readonly pullRequestPending?: boolean;
     readonly pushDestinations?: readonly string[];
     /** The locally known origin default when it offers another target for a new PR. */
     readonly defaultTarget?: string | null;
