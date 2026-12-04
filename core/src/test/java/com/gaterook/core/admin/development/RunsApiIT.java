@@ -1885,6 +1885,46 @@ class RunsApiIT {
   // ── How many runs at once, resume ───────────────────────────────────────────────────────────────────────────
 
   @Test
+  void aConfirmedSwitchEndsTheReviewedTurnAndKeepsQueuedMessagesWithTheirOriginalAgent() throws Exception {
+    String id = start("ask Ship it?", "edit", ",\"skills\":[],\"endpoints\":[\"default\"]").at("/run/id").asString();
+    String path = "/api/development/runs/" + id;
+    String url = path + "/switch-agent";
+    awaitItem(id, "question", item -> "waiting".equals(item.at("/payload/state").asString()));
+    queue(id, "Only for the first account");
+    JsonNode working = awaitRun(id, r -> "question".equals(r.get("waiting").asString()), "the question to wait");
+    String account = api.expect(201, HttpMethod.POST, "/api/development/agents/claude-code/accounts",
+        "{\"name\":\"Next account\"}").get("id").asString();
+    String oldToken = token(id, "default");
+    String endpoint = mcpUrl(id, "default");
+    var change = JSON.readTree(switchTo(working, "claude-code", account)).deepCopy().asObject();
+    api.expect(409, HttpMethod.POST, url, change.toString());
+    api.expect(422, HttpMethod.POST, url, change.put("interruptActiveTurn", "true").toString());
+    change.put("interruptActiveTurn", true);
+    assertThat(api.sendUnsigned(HttpMethod.POST, url, change.toString()).status()).isEqualTo(401);
+    api.expect(409, HttpMethod.POST, url, change.deepCopy().put("version", working.get("version").asLong() - 1)
+        .toString());
+    api.expect(409, HttpMethod.POST, url, change.put("contextDigest", "0".repeat(64)).toString());
+    assertThat(run(id).get("state").asString()).isEqualTo("working");
+    assertThat(initialize(endpoint, oldToken)).isEqualTo(200);
+
+    change.put("contextDigest", api.ok(path + "/switch-context").get("digest").asString());
+    api.expect(200, HttpMethod.POST, url, change.toString());
+    JsonNode switched = awaitRun(id, RunsApiIT::idle, "the new account to open");
+    assertThat(switched.get("accountId").asString()).isEqualTo(account);
+    assertThat(switched.get("agentGeneration").asLong()).isEqualTo(1);
+    assertThat(switched.get("worktree")).isEqualTo(working.get("worktree"));
+    assertThat(switched.get("queue")).isEmpty();
+    assertThat(switched.get("waiting").isNull()).isTrue();
+    assertThat(items(id, "question")).singleElement().satisfies(item ->
+        assertThat(item.at("/payload/state").asString()).isEqualTo("ended"));
+    assertThat(items(id, "notice")).anySatisfy(item ->
+        assertThat(item.at("/payload/text").asString()).endsWith("Only for the first account"));
+    assertThat(said(id)).containsExactly("ask Ship it?");
+    assertThat(initialize(endpoint, oldToken)).isEqualTo(401);
+    api.expect(409, HttpMethod.POST, url, change.toString());
+  }
+
+  @Test
   void aSwitchStartsTheSelectedProviderInTheSameWorktreeAndRetiresThePreviousGrants() throws Exception {
     String id = start("write progress.txt half done\ntodo\nsay previous conversation", "edit",
         ",\"model\":\"sonnet\",\"effort\":\"high\",\"endpoints\":[\"default\"]").at("/run/id").asString();

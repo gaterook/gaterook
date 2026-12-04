@@ -1573,7 +1573,7 @@ public class RunService {
   }
 
   private record AgentChange(String agent, String accountId, String fromAgent, String fromAccountId, long version,
-      String contextDigest) {
+      String contextDigest, boolean interruptActiveTurn) {
     void check(DevelopmentRunEntity row) {
       if (version != row.getVersion() || !fromAgent.equals(row.getAgent())
           || !Objects.equals(fromAccountId, row.getAccountId())) {
@@ -1583,15 +1583,23 @@ public class RunService {
         throw ProblemException.unprocessable("Agent", "Choose a different agent or account.", "/agent");
       }
     }
+
+    void checkLive(ActiveRun run) {
+      String state = run.state();
+      if (run.ending() || !(ActiveRun.IDLE.equals(state) || interruptActiveTurn && ActiveRun.WORKING.equals(state))) {
+        throw ProblemException.conflict("Agent working", "Wait for the current turn to finish or interrupt it first.");
+      }
+    }
   }
 
   public RunView switchAgent(String id, String agent, String accountId, String fromAgent, String fromAccountId,
-      long version, String contextDigest) {
+      long version, String contextDigest, boolean interruptActiveTurn) {
     if (contextDigest != null && !contextDigest.matches("[0-9a-f]{64}")) {
       throw ProblemException.unprocessable("Conversation summary", "Use the digest of the reviewed summary.",
           "/contextDigest");
     }
-    restart(id, new AgentChange(agent, accountId, fromAgent, fromAccountId, version, contextDigest), null);
+    restart(id, new AgentChange(agent, accountId, fromAgent, fromAccountId, version, contextDigest, interruptActiveTurn),
+        null);
     return get(id);
   }
 
@@ -1612,8 +1620,8 @@ public class RunService {
       if (previous == null && !RESUMABLE.contains(row.getState())) {
         throw ProblemException.conflict("Can't resume", "This run is still starting.");
       }
-      if (previous != null && !ActiveRun.IDLE.equals(previous.state())) {
-        throw ProblemException.conflict("Agent working", "Wait for the current turn to finish or interrupt it first.");
+      if (previous != null) {
+        change.checkLive(previous);
       }
       if (git == null) {
         throw gitMissing();
@@ -1655,10 +1663,7 @@ public class RunService {
           synchronized (previous) {
             DevelopmentRunEntity reviewed = verified(id);
             change.check(reviewed);
-            if (!ActiveRun.IDLE.equals(previous.state()) || previous.ending()) {
-              throw ProblemException.conflict("Agent working", "Wait for the current turn to finish or interrupt it "
-                  + "first.");
-            }
+            change.checkLive(previous);
             context = reviewedContext(reviewed, change);
             previous.end(ActiveRun.STOPPED);
           }

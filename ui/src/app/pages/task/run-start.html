@@ -31,21 +31,8 @@
   </div>
 </div>
 <div class="gw-composer__options" role="group" aria-label="Who works on it and how" [attr.aria-busy]="reading() ? 'true' : null">
-  <div class="gw-menu-host">
-    <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" aria-haspopup="listbox" [gwMenuTrigger]="agentMenu" [attr.aria-disabled]="starting() ? 'true' : null">
-      <gw-agent-logo [agent]="p.agent" /><span class="gw-sr-only">Agent and account: </span><span>{{ p.agentName }} · {{ p.accountName }}</span><svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg>
-    </button>
-    <div class="gw-menu gw-menu--wide" gwMenu #agentMenu="gwMenu" id="tk-agent" role="listbox" aria-label="Agent and account" hidden (picked)="pickChoice($event.value)">
-      <p class="gw-menu__note">Each account works on its own subscription. Two runs on one account share its limits.</p>
-      @for (c of choices(); track c.agent + ':' + c.accountId) {
-        <button class="gw-menu__item" type="button" role="option" tabindex="-1" [attr.data-value]="c.agent + ':' + c.accountId"
-          [attr.aria-selected]="c.agent + ':' + c.accountId === chosen()" [attr.aria-disabled]="c.unavailable || reading() ? 'true' : null">
-          <svg lucideIcon="check" class="gw-icon gw-menu__check"></svg><gw-agent-logo [agent]="c.agent" class="gw-icon--xl" />
-          <span class="gw-menu__label">{{ c.agentName }} · {{ c.accountName }}@if (c.note) {<span class="gw-menu__hint">{{ c.note }}</span>}</span>
-        </button>
-      }
-    </div>
-  </div>
+  <gw-agent-account-picker controlId="tk-agent" [agent]="p.agent" [agentName]="p.agentName" [accountId]="p.accountId"
+    [accountName]="p.accountName" [choices]="choices()" [disabled]="starting()" [choicesDisabled]="reading()" (picked)="choose.emit($event.choice)" />
   <gw-model-picker controlId="tk-model" [compact]="true" describedBy="tk-model-hint" [agent]="p.agent" [accountId]="p.accountId"
     [options]="catalog.options()" [recentIds]="catalog.recentIds()" [value]="model()" [loading]="catalog.loading()"
     [note]="catalog.message() || 'The agent\'s models on this account'" (picked)="modelChoice.set($event)" />

@@ -57,7 +57,7 @@
                   <div class="gw-menu__divider" role="separator"></div>
                 }
                 @if (canSwitch() || (ph === 'work' && r.worktree)) {
-                  <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" aria-haspopup="dialog" aria-controls="tk-switch" [attr.aria-disabled]="!canSwitch() || busy() ? 'true' : null" (click)="askSwitch($any($event.currentTarget))"><svg lucideIcon="replace" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Switch agent<span class="gw-menu__hint">{{ canSwitch() ? 'Another agent goes on with this run, in its worktree' : interruptWhy() ? 'Stop the run to switch agents now' : 'Interrupt the turn or wait for it to finish' }}</span></span></button>
+                  <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" aria-haspopup="dialog" aria-controls="tk-switch" [attr.aria-disabled]="!canSwitch() || busy() ? 'true' : null" (click)="askSwitch($any($event.currentTarget))"><svg lucideIcon="replace" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Switch agent<span class="gw-menu__hint">{{ canSwitch() ? 'Another agent goes on with this run, in its worktree' : 'Wait for the agent to start' }}</span></span></button>
                 }
                 <!-- Says which it is beside Switch agent: this run goes on as it is. -->
                 <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" (click)="startAnotherRun()"><svg lucideIcon="plus" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Start another run<span class="gw-menu__hint">Beside this one, in a worktree of its own</span></span></button>
@@ -165,7 +165,12 @@
           @let target = replyTarget();
           <form gwRunComposer [run]="r" [agent]="agentName()" [question]="target?.refusal ? null : target?.itemId ?? null"
             [refusal]="target?.refusal ?? null" [replyContext]="replyChoices().length ? target?.label ?? '' : ''"
-            [review]="ph === 'review'" [confirmBypass]="confirmBypass" (sent)="messageChanged($event); toNewest()" (refreshRun)="store.refreshRuns()"></form>
+            [review]="ph === 'review'" [confirmBypass]="confirmBypass" (sent)="messageChanged($event); toNewest()" (refreshRun)="store.refreshRuns()">
+            <gw-agent-account-picker controlId="tk-reply-agent" [agent]="r.agent" [agentName]="agentName()"
+              [accountId]="r.accountId" [accountName]="runAccount()?.name ?? ''" [choices]="choices()"
+              [disabled]="!canSwitch() || !!busy()" [note]="agentPickerNote()"
+              (picked)="askSwitch($event.opener, $event.choice.accountId)" />
+          </form>
         }
       }
       @if (!r) {
@@ -418,7 +423,7 @@
         } @else if (!store.agents()) {
           <p class="gw-alert__body">Checking available accounts…</p>
         } @else if (hasAlternative() && !canSwitch()) {
-          <p class="gw-alert__body">{{ interruptWhy() ? 'Stop the run to continue with another agent or account.' : 'Interrupt the active turn to continue with another agent or account.' }}</p>
+          <p class="gw-alert__body">Wait for the agent to start before switching accounts.</p>
         } @else if (hasAlternative()) {
           <p class="gw-alert__body">Continue this task with another agent or account.</p>
           <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" aria-haspopup="dialog" aria-controls="tk-switch" (click)="askSwitch($any($event.currentTarget))">Choose another agent</button></div>
@@ -493,16 +498,16 @@
   @if (switchReview(); as review) {
     <header class="gw-dialog__header">
       <h2 class="gw-dialog__title" id="tk-switch-t">Switch agent on {{ review.key }}</h2>
-      <p class="gw-dialog__description" id="tk-switch-d">The new agent starts in the existing worktree. Your next message includes the ticket reference and any summary you choose to share.</p>
+      <p class="gw-dialog__description" id="tk-switch-d">@if (review.state === 'working') {Switching ends the current turn and closes its pending requests. Any messages still in the queue are marked unsent in the conversation. }The new agent starts in the existing worktree. Your next message includes the ticket reference and any summary you choose to share.</p>
       <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close" type="button" aria-label="Close" gwDialogClose><svg lucideIcon="x" class="gw-icon"></svg></button>
     </header>
     <div class="gw-dialog__body gw-stack">
       <div class="gw-field">
         <label class="gw-field__label" for="tk-switch-account">New agent and account</label>
         <select id="tk-switch-account" class="gw-select" autofocus [disabled]="switchStale() || busy() === 'switch'" (change)="switchAccount.set($any($event.target).value)">
-          <option value="">Choose an agent and account</option>
+          <option value="" [selected]="!switchAccount()">Choose an agent and account</option>
           @for (c of switchChoices(); track c.accountId) {
-            <option [value]="c.accountId" [disabled]="c.unavailable">{{ c.agentName }} · {{ c.accountName }}{{ c.unavailable ? ' · ' + c.note : '' }}</option>
+            <option [value]="c.accountId" [selected]="switchAccount() === c.accountId" [disabled]="c.unavailable">{{ c.agentName }} · {{ c.accountName }}{{ c.unavailable ? ' · ' + c.note : '' }}</option>
           }
         </select>
         @if (store.agentsError()) {

@@ -214,10 +214,10 @@ class RunsController {
   @PostMapping("/api/development/runs/{id}/switch-agent")
   RunService.RunView switchAgent(@PathVariable String id, @RequestBody JsonNode body) {
     JsonNode b = StrictBody.object(body, Set.of("agent", "accountId", "fromAgent", "fromAccountId", "version",
-        "contextDigest"));
+        "contextDigest", "interruptActiveTurn"));
     return runs.switchAgent(id, StrictBody.text(b, "agent"), StrictBody.text(b, "accountId"),
         StrictBody.text(b, "fromAgent"), StrictBody.text(b, "fromAccountId"), StrictBody.number(b, "version"),
-        optional(b, "contextDigest"));
+        optional(b, "contextDigest"), flag(b, "interruptActiveTurn", false));
   }
 
   /** Reads, in the background, what was said in the run's conversation in another app while the run isn't running. */

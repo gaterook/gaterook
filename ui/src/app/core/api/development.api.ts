@@ -1161,10 +1161,12 @@ export class DevelopmentApi {
 
   switchAgent(
     run: Pick<Run, 'id' | 'agent' | 'accountId' | 'version'>, agent: string, accountId: string, contextDigest?: string,
+    interruptActiveTurn = false,
   ): Promise<Run> {
     return this.api.post(ApiClient.path`/api/development/runs/${run.id}/switch-agent`, {
       fromAgent: run.agent, fromAccountId: run.accountId, version: run.version, agent, accountId,
       ...(contextDigest ? { contextDigest } : {}),
+      ...(interruptActiveTurn ? { interruptActiveTurn } : {}),
     });
   }
 
