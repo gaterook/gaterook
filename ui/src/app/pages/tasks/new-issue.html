@@ -90,8 +90,9 @@
           @if (agentDraft(); as draft) {
             @if (draft.files.length) {
               <div class="gw-field">
-                <span class="gw-field__label" id="tk-new-agent-files">Files for the agent’s first message</span>
+                <span class="gw-field__label" id="tk-new-agent-files">Task attachments</span>
                 <ul gwDraftAttachments [attachments]="draft.files" [locked]="busy()" aria-labelledby="tk-new-agent-files" (removed)="removeAgentFile($event)"></ul>
+                @if (where()) {<p class="gw-field__hint">{{ fileHint() }}</p>}
               </div>
             }
           }

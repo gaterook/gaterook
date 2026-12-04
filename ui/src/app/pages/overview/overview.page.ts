@@ -13,7 +13,7 @@ import { GwMenu, GwMenuTrigger } from '../../kit/menu';
 import { GwSearchClearButton } from '../../kit/search';
 import { GwTabs } from '../../kit/tabs';
 import { agentName } from '../agents/agents.data';
-import { AttachmentDraft, GwDraftAttachments } from '../task/draft-attachments';
+import { AttachmentDraft, GwDraftAttachments, taskFileHint } from '../task/draft-attachments';
 import { TaskDraftStore } from '../task/task-draft.store';
 import { StartChoice, byUrgency, inProgress, needsYou, runOfIssue, startChoices } from '../task/task.data';
 import { RunCard, planLine, runCard } from '../tasks/agents-at-work';
@@ -184,6 +184,8 @@ export class OverviewPage {
   // The box.
   protected readonly text = signal('');
   protected readonly files = new AttachmentDraft();
+  protected readonly fileHint = computed(() =>
+    taskFileHint(this.files.items(), !!this.destination()?.publishImages, !!this.agent()));
   private readonly dialogHost = viewChild.required('issueDialog', { read: ViewContainerRef });
   private readonly owner = inject(DestroyRef);
   protected readonly creating = signal(false);
@@ -197,6 +199,7 @@ export class OverviewPage {
       items: (this.scopes()[c.id] ?? []).map((scope) => ({
         value: JSON.stringify([c.id, scope.key]),
         connection: c.id,
+        publishImages: !!this.store.kinds()?.find(kind => kind.kind === c.kind)?.capabilities.attachments,
         scope,
         label: c.kind === 'github' || scope.key === scope.name ? scope.key : `${scope.key} · ${scope.name}`,
       })),
@@ -366,6 +369,7 @@ export class OverviewPage {
       accountId: agent.accountId,
       agentLabel: agent.agentName,
       files: this.files.items(),
+      publishImages: where.publishImages,
       moreFields,
     });
     try {

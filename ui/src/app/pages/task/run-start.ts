@@ -334,10 +334,6 @@ export class GwRunStart {
       if (this.preview().connectionId === p.connectionId && this.preview().key === p.key) {
         this.files.items.update(current => current.filter(file => !files.includes(file)));
       }
-      this.toasts.show({
-        title: 'Starting the agent',
-        body: 'Making the worktree, then the agent reads the ticket. You can follow it here.',
-      });
       if (sent.warnings.length)
         this.toasts.show({
           tone: 'warning',

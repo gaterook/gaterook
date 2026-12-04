@@ -23,9 +23,10 @@ import { GwDialog, GwDialogClose } from '../../kit/dialog';
 import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger, MenuPick } from '../../kit/menu';
 import { ToastService } from '../../kit/toast.service';
-import { DraftAttachment, GwDraftAttachments } from '../task/draft-attachments';
+import { DraftAttachment, GwDraftAttachments, draftImages, filesForRun, taskFileHint } from '../task/draft-attachments';
 import { TaskStartAttachments } from '../task/task-start-attachments';
 import { GwIssueDescription } from './issue-description';
+import { base64Bytes, issueImageLimit } from './issue-image-limits';
 import { preferredTaskType, priorityMark } from './issues.data';
 import { problem } from './trackers.data';
 
@@ -146,6 +147,7 @@ export class GwNewIssue {
     () => this.store.kinds()?.find((k) => k.kind === this.where()?.c.kind)?.capabilities ?? null,
   );
   protected readonly withImages = computed(() => !!this.caps()?.attachments);
+  protected readonly fileHint = computed(() => taskFileHint(this.agentDraft()?.files ?? [], this.withImages(), false));
   protected readonly type = computed(
     () => this.meta()?.types.find((t) => t.id === this.typeId()) ?? null,
   );
@@ -407,14 +409,21 @@ export class GwNewIssue {
     if (!this.ready() || !where || !type || !editor) return;
     const opening = this.scopeRead;
     const agentFiles = this.agentDraft()?.files;
+    const publishImages = this.withImages();
+    const taskImages = agentFiles && publishImages ? draftImages(agentFiles) : [];
     let body: ReturnType<GwIssueDescription['read']>;
     try {
-      body = editor.read();
+      body = editor.read(taskImages);
     } catch {
       this.error.set({
         title: 'Review the description',
         detail: 'Remove unsupported formatting or attachments and try again.',
       });
+      return;
+    }
+    const limit = issueImageLimit(body.images.map(image => base64Bytes(image.data)));
+    if (limit) {
+      this.error.set({ title: 'Review the task attachments', detail: limit + ' Remove an image and try again.' });
       return;
     }
     const fields: Record<string, string | string[]> = {};
@@ -437,7 +446,9 @@ export class GwNewIssue {
         fields,
       }).then(made => {
         if (agentFiles?.length && made.ref.connectionId === where.c.id) {
-          this.handoff.set(made.ref.connectionId, made.ref.key, agentFiles);
+          const firstTaskImage = body.images.length - taskImages.length;
+          const files = filesForRun(agentFiles, publishImages, made.unconfirmedImageIndexes, firstTaskImage);
+          this.handoff.set(made.ref.connectionId, made.ref.key, files);
         }
         return made;
       });

@@ -55,7 +55,7 @@ class DevelopmentApiIT {
   }
 
   @Test
-  void draftingRequiresAnAccountOfTheSelectedAgentAndOnlyAcceptsText() {
+  void draftingRequiresAnAccountOfTheSelectedAgentAndRejectsFileReferences() {
     String path = "/api/development/issues/draft";
     JsonNode agents = api.ok("/api/development/agents");
     String other = agent(agents, "claude-code").at("/accounts/0/id").asString();
@@ -63,7 +63,8 @@ class DevelopmentApiIT {
     api.expect(422, HttpMethod.POST, path, draft + "}");
     api.expect(422, HttpMethod.POST, path, draft + ",\"attachments\":[\"ft_test\"]}");
     api.expect(422, HttpMethod.POST, path, draft + ",\"clarifications\":[{\"question\":\"Where?\",\"path\":\"notes.txt\"}]}");
-    api.expect(413, HttpMethod.POST, path, draft + ",\"unused\":\"" + "x".repeat(160 * 1024) + "\"}");
+    api.expect(422, HttpMethod.POST, path, draft + ",\"images\":[{\"path\":\"notes.png\"}]}");
+    api.expect(422, HttpMethod.POST, path, draft + ",\"images\":[{\"mimeType\":\"image/png\",\"data\":\"bad\"}]}");
   }
 
   @Test

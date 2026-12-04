@@ -1,26 +1,58 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, computed, inject, input, linkedSignal, output, untracked } from '@angular/core';
-import { ClipboardPng } from '../../core/api/development.api';
+import { ClipboardPng, IssueImage } from '../../core/api/development.api';
 import { DesktopBridge, PastedAgentFile, desktopErrorText } from '../../core/desktop/desktop-bridge';
 import { GwIcon } from '../../kit/icons';
 import { ToastService } from '../../kit/toast.service';
+import { base64Bytes } from '../tasks/issue-image-limits';
 import { GwAttachmentImage, pictureSrc } from './attachment-image';
 
 export interface DraftAttachment {
   readonly attachment: string | ClipboardPng;
   readonly display: string;
   readonly folder: boolean;
-  readonly preview: string | null;
+  readonly preview: { readonly image: IssueImage; readonly src: string } | null;
   readonly diskPreviewBytes?: number;
+}
+
+function previewOf(image: IssueImage): DraftAttachment['preview'] {
+  const src = pictureSrc(image);
+  return src ? { image, src } : null;
+}
+
+export function draftImages(files: readonly DraftAttachment[]): IssueImage[] {
+  return files.flatMap(file => file.preview ? [file.preview.image] : []);
+}
+
+export function filesForRun(
+  files: readonly DraftAttachment[], publishImages: boolean, unconfirmedImageIndexes: readonly number[] = [],
+  firstImageIndex = 0,
+): readonly DraftAttachment[] {
+  if (!publishImages) return files;
+  let imageIndex = firstImageIndex;
+  return files.filter(file => {
+    if (!file.preview) return true;
+    const unconfirmed = unconfirmedImageIndexes.includes(imageIndex);
+    imageIndex++;
+    return unconfirmed;
+  });
+}
+
+export function taskFileHint(files: readonly DraftAttachment[], publishImages: boolean, drafting: boolean): string {
+  const pictures = files.some(file => file.preview);
+  const hints: string[] = [];
+  if (pictures && drafting) hints.push('The agent uses the images shown here to draft the issue.');
+  if (pictures) hints.push(publishImages ? 'These images will be attached to the issue.'
+    : 'This ticket system does not accept image uploads.');
+  if (!publishImages || files.some(file => !file.preview)) {
+    hints.push(pictures && publishImages ? 'Other files go to the agent when you start the task.'
+      : 'These files go to the agent when you start the task.');
+  }
+  return hints.join(' ');
 }
 
 export const MAX_ATTACHMENTS = 10;
 const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 const ATTACHMENT_LIMIT = 'A message takes at most 10 files. Remove an attachment or paste fewer files.';
-
-function base64Bytes(data: string): number {
-  const padding = data.endsWith('==') ? 2 : Number(data.endsWith('='));
-  return data.length * 3 / 4 - padding;
-}
 
 /** Keeps local previews and the grants to send together until the person submits the draft. */
 export class AttachmentDraft {
@@ -100,11 +132,11 @@ export class AttachmentDraft {
     for (const file of files) {
       if ('clipboardPng' in file) {
         next.push({ attachment: file, display: 'Screenshot.png', folder: false,
-          preview: pictureSrc({ mimeType: 'image/png', data: file.clipboardPng }) });
+          preview: previewOf({ mimeType: 'image/png', data: file.clipboardPng }) });
       } else if (!next.some(item => item.attachment === file.token)) {
         const bytes = file.preview ? base64Bytes(file.preview.data) : 0;
         const preview = !folder && file.preview && next.length < MAX_ATTACHMENTS && bytes <= remainingPreviewBytes
-          ? pictureSrc(file.preview) : null;
+          ? previewOf(file.preview) : null;
         next.push({ attachment: file.token, display: file.display, folder, preview, diskPreviewBytes: preview ? bytes : 0 });
         if (preview) remainingPreviewBytes -= bytes;
       }
@@ -130,8 +162,8 @@ export class AttachmentDraft {
   template: `
     @for (a of attachments(); track a) {
       <li [class.gw-tag]="!a.preview">
-        @if (a.preview; as src) {
-          <gw-attachment-image [src]="src" [name]="a.display">
+        @if (a.preview; as preview) {
+          <gw-attachment-image [src]="preview.src" [name]="a.display">
             <button class="gw-tag__remove image-remove" type="button" [disabled]="locked()" [attr.aria-label]="'Remove ' + a.display" (click)="removed.emit(a)"><svg lucideIcon="x" class="gw-icon"></svg></button>
           </gw-attachment-image>
         } @else {

@@ -9,10 +9,18 @@ import { TaskDraftPage } from './task-draft.page';
 import { TaskDraftInput, TaskDraftStore } from './task-draft.store';
 import { TaskStartAttachments } from './task-start-attachments';
 
+const before = { mimeType: 'image/jpeg', data: '/9j/4AA=' };
+const after = { mimeType: 'image/png', data: 'iVBORw0KGgo=' };
+const log = { attachment: 'grant_1', display: 'trace.log', folder: false, preview: null };
 const input: TaskDraftInput = {
   connection: 'tr_1', scope: 'PAY', projectLabel: 'PAY · Payments', agent: 'codex', accountId: 'ac_1',
   prompt: 'Look into slow refunds.\nIt happens only on the second attempt.', agentLabel: 'Codex · Work',
-  files: [{ attachment: 'grant_1', display: 'trace.log', folder: false, preview: null }], moreFields: false,
+  files: [
+    { attachment: 'grant_2', display: 'before.jpg', folder: false, preview: { image: before, src: 'data:image/jpeg;base64,' + before.data } },
+    { attachment: { clipboardPng: after.data }, display: 'Screenshot.png', folder: false, preview: { image: after, src: 'data:image/png;base64,' + after.data } },
+    log,
+  ],
+  moreFields: false, publishImages: true,
 };
 const generated = { summary: 'Speed up refund retries', description: 'Investigate the slower second refund attempt.' };
 const made: CreatedIssue = { ref: { connectionId: 'tr_1', key: 'PAY-2' }, url: '', masked: 0, warnings: [] };
@@ -52,7 +60,7 @@ describe('Preparing a task from Overview', () => {
       providers: [
         provideRouter([]), provideKitIcons(), { provide: DevelopmentApi, useValue: api },
         { provide: DevelopmentStore, useValue: {
-          connections: signal([{ ...JIRA, id: 'tr_1' }]), kinds: signal([{ kind: 'jira', capabilities: {} }]),
+          connections: signal([{ ...JIRA, id: 'tr_1' }]), kinds: signal([{ kind: 'jira', capabilities: { attachments: true } }]),
         } },
       ],
     });
@@ -70,8 +78,9 @@ describe('Preparing a task from Overview', () => {
     const firstEl = await show(first);
     expect(firstEl.textContent).toContain('The agent is drafting the issue');
     expect(firstEl.textContent).toContain('trace.log');
+    expect(firstEl.querySelector<HTMLButtonElement>('[aria-label="Remove before.jpg"]')?.disabled).toBe(true);
     expect(api.draftIssue).toHaveBeenCalledExactlyOnceWith({
-      prompt: input.prompt, agent: 'codex', accountId: 'ac_1', clarifications: [],
+      prompt: input.prompt, agent: 'codex', accountId: 'ac_1', clarifications: [], images: [before, after],
     });
     expect(api.createIssue).not.toHaveBeenCalled();
     first.destroy();
@@ -80,7 +89,7 @@ describe('Preparing a task from Overview', () => {
     await show(second);
     writing.resolve(generated);
     await vi.waitFor(() => expect(api.createIssue).toHaveBeenCalledExactlyOnceWith({
-      connection: 'tr_1', scope: 'PAY', type: 'task', ...generated, images: [], fields: {},
+      connection: 'tr_1', scope: 'PAY', type: 'task', ...generated, images: [before, after], fields: {},
     }));
     second.destroy();
     const third = fixture();
@@ -89,7 +98,7 @@ describe('Preparing a task from Overview', () => {
     await vi.waitFor(() => expect(TestBed.inject(Router).navigate).toHaveBeenCalledWith(['/tasks/task'], {
       queryParams: { connection: 'tr_1', key: 'PAY-2', agent: 'codex', account: 'ac_1' }, replaceUrl: true,
     }));
-    expect(TestBed.inject(TaskStartAttachments).take('tr_1', 'PAY-2')).toEqual(input.files);
+    expect(TestBed.inject(TaskStartAttachments).take('tr_1', 'PAY-2')).toEqual([log]);
     expect(api.draftIssue).toHaveBeenCalledTimes(1);
     expect(api.createIssue).toHaveBeenCalledTimes(1);
     third.destroy();
@@ -106,6 +115,7 @@ describe('Preparing a task from Overview', () => {
     expect(api.createIssue).not.toHaveBeenCalled();
     const reply = el.querySelector('textarea')!;
     expect(document.activeElement).toBe(reply);
+    el.querySelector<HTMLButtonElement>('[aria-label="Remove before.jpg"]')!.click();
     reply.value = 'The test provider';
     reply.dispatchEvent(new Event('input'));
     f.detectChanges();
@@ -115,10 +125,39 @@ describe('Preparing a task from Overview', () => {
     click(el, 'Try again');
     await vi.waitFor(() => expect(api.createIssue).toHaveBeenCalledTimes(1));
     expect(api.draftIssue.mock.calls[1]).toEqual([{
-      prompt: input.prompt, agent: 'codex', accountId: 'ac_1',
+      prompt: input.prompt, agent: 'codex', accountId: 'ac_1', images: [after],
       clarifications: [{ question: 'Which payment provider is affected?', answer: 'The test provider' }],
     }]);
     expect(api.draftIssue.mock.calls[2]).toEqual(api.draftIssue.mock.calls[1]);
+    expect(api.createIssue.mock.calls[0][0].images).toEqual([after]);
+  });
+
+  it('uses the images to draft even when the tracker cannot publish them', async () => {
+    TestBed.inject(TaskDraftStore).current.set({ ...input, publishImages: false });
+    await show(fixture());
+    await vi.waitFor(() => expect(TestBed.inject(Router).navigate).toHaveBeenCalled());
+    expect(api.draftIssue.mock.calls[0][0].images).toEqual([before, after]);
+    expect(api.createIssue.mock.calls[0][0].images).toEqual([]);
+    expect(TestBed.inject(TaskStartAttachments).take('tr_1', 'PAY-2')).toEqual(input.files);
+  });
+
+  it('keeps a screenshot whose upload was unconfirmed for the run alongside regular files', async () => {
+    api.createIssue.mockResolvedValueOnce({ ...made, unconfirmedImageIndexes: [1], warnings: ['Screenshot 2 upload failed.'] });
+    await show(fixture());
+    await vi.waitFor(() => expect(TestBed.inject(Router).navigate).toHaveBeenCalled());
+    expect(TestBed.inject(TaskStartAttachments).take('tr_1', 'PAY-2')).toEqual([input.files[1], log]);
+  });
+
+  it('allows removal and retry when more images than the agent can accept were selected', async () => {
+    const files = Array.from({ length: 6 }, (_, i) => ({ ...input.files[0], display: 'view-' + i + '.jpg' }));
+    TestBed.inject(TaskDraftStore).current.set({ ...input, files });
+    const el = await show(fixture());
+    expect(el.querySelector('[role=alert]')?.textContent).toContain('at most 5 screenshots');
+    expect(api.draftIssue).not.toHaveBeenCalled();
+    el.querySelector<HTMLButtonElement>('[aria-label="Remove view-5.jpg"]')!.click();
+    click(el, 'Try again');
+    await vi.waitFor(() => expect(api.createIssue).toHaveBeenCalledTimes(1));
+    expect(api.draftIssue.mock.calls[0][0].images).toEqual(Array(5).fill(before));
   });
 
   it('retains the generated draft after a publication error and offers manual review on return', async () => {
@@ -172,7 +211,7 @@ describe('Preparing a task from Overview', () => {
     expect(secondEl.querySelector('dialog')).toBeNull();
     result.resolve(made);
     await vi.waitFor(() => expect(secondEl.textContent).toContain('PAY-2 was created'));
-    expect(TestBed.inject(TaskStartAttachments).take('tr_1', 'PAY-2')).toEqual(input.files);
+    expect(TestBed.inject(TaskStartAttachments).take('tr_1', 'PAY-2')).toEqual([log]);
     expect(api.createIssue).toHaveBeenCalledTimes(1);
   }, 20000);
 

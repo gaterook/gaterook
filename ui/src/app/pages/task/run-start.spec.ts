@@ -137,7 +137,8 @@ describe('Start review', () => {
   it('carries local files to the matching issue once and keeps them through a failed start', async () => {
     const png = { clipboardPng: 'iVBORw0KGgo=' };
     TestBed.inject(TaskStartAttachments).set('tc_1', 'PAY-311', [
-      { attachment: png, display: 'Screenshot.png', preview: 'data:image/png;base64,' + png.clipboardPng, folder: false },
+      { attachment: png, display: 'Screenshot.png', folder: false,
+        preview: { image: { mimeType: 'image/png', data: png.clipboardPng }, src: 'data:image/png;base64,' + png.clipboardPng } },
       { attachment: 'gr_file', display: 'notes.txt', preview: null, folder: false },
       { attachment: 'gr_remove', display: 'other.txt', preview: null, folder: false },
     ]);
@@ -492,9 +493,7 @@ describe('Start review', () => {
       skills: [],
     });
     expect(host.started?.id).toBe('run_1');
-    expect(TestBed.inject(ToastService).toasts().at(-1)).toMatchObject({
-      title: 'Starting the agent',
-    });
+    expect(TestBed.inject(ToastService).toasts()).toHaveLength(0);
 
     const prompt = el.querySelector<HTMLTextAreaElement>('#tk-prompt')!;
     prompt.value = 'Only the webhook, please.';

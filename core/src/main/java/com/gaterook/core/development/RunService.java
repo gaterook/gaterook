@@ -1520,7 +1520,7 @@ public class RunService {
     RunRows.Memory memory;
     synchronized (lock(id)) {
       owner = verified(id);
-      if (!TextOnlyAgent.supports(owner.getAgent()) || !ActiveRun.UNFINISHED.contains(owner.getState())) return null;
+      if (!ToolFreeAgent.supports(owner.getAgent()) || !ActiveRun.UNFINISHED.contains(owner.getState())) return null;
       memory = rows.memory(owner);
     }
     long generation = owner.getAgentGeneration();

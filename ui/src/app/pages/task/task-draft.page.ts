@@ -7,9 +7,10 @@ import { ApiError } from '../../core/api/api-error';
 import { CreatedIssue, DevelopmentApi } from '../../core/api/development.api';
 import { GwIcon } from '../../kit/icons';
 import { ToastService } from '../../kit/toast.service';
+import { base64Bytes, issueImageLimit } from '../tasks/issue-image-limits';
 import { preferredTaskType } from '../tasks/issues.data';
 import { problem } from '../tasks/trackers.data';
-import { DraftAttachment, GwDraftAttachments } from './draft-attachments';
+import { DraftAttachment, GwDraftAttachments, draftImages, filesForRun, taskFileHint } from './draft-attachments';
 import { TaskPreparation, TaskDraftStore } from './task-draft.store';
 import { TaskStartAttachments } from './task-start-attachments';
 
@@ -30,6 +31,7 @@ export class TaskDraftPage {
   private readonly owner = inject(DestroyRef);
   private readonly dialogHost = viewChild.required('dialogHost', { read: ViewContainerRef });
   protected readonly current = this.store.progress;
+  protected readonly fileHint = taskFileHint;
   private readonly reply = viewChild<ElementRef<HTMLTextAreaElement>>('reply');
   protected readonly dialogOpen = signal(false);
 
@@ -53,8 +55,17 @@ export class TaskDraftPage {
     draft.phase.set('drafting');
     draft.error.set(null);
     const { prompt, agent, accountId } = draft.input;
+    const images = draftImages(draft.files());
+    const limit = issueImageLimit(images.map(image => base64Bytes(image.data)));
+    if (limit) {
+      draft.error.set({ title: 'Review the task attachments', detail: limit + ' Remove an image and try again.' });
+      draft.phase.set('draft-error');
+      return;
+    }
     try {
-      const result = await this.api.draftIssue({ prompt, agent, accountId, clarifications: draft.clarifications() });
+      const result = await this.api.draftIssue({
+        prompt, agent, accountId, clarifications: draft.clarifications(), images,
+      });
       if ('question' in result) {
         if (draft.clarifications().length >= 3 || !result.question.trim()) throw new Error('The agent did not return a ticket draft.');
         draft.question.set(result.question);
@@ -97,10 +108,15 @@ export class TaskDraftPage {
         return;
       }
       draft.phase.set('creating');
+      const { publishImages } = draft.input;
+      const files = draft.files();
       const made = await this.api.createIssue({
-        connection, scope, type: type.id, summary: draft.summary(), description: draft.description(), images: [], fields: {},
+        connection, scope, type: type.id, summary: draft.summary(), description: draft.description(),
+        images: publishImages ? draftImages(files) : [], fields: {},
       });
-      if (made.ref.connectionId === connection) this.handoff.set(connection, made.ref.key, draft.files());
+      if (made.ref.connectionId === connection) {
+        this.handoff.set(connection, made.ref.key, filesForRun(files, publishImages, made.unconfirmedImageIndexes));
+      }
       if (made.masked) this.toasts.show({ tone: 'success', title: `${made.ref.key} created`,
         body: `GateRook masked ${made.masked} ${made.masked === 1 ? 'sensitive value' : 'sensitive values'} in the issue.` });
       if (made.warnings.length) this.toasts.show({ tone: 'warning', title: `${made.ref.key}: not everything was set`,

@@ -16,6 +16,7 @@ import com.gaterook.core.development.IssueSort;
 import com.gaterook.core.development.IssueTransition;
 import com.gaterook.core.development.RunSettings;
 import com.gaterook.core.development.TrackerScope;
+import com.gaterook.core.development.Trackers;
 import com.gaterook.core.development.internal.tracker.IssueTracker;
 import com.gaterook.core.development.internal.tracker.Link;
 import com.gaterook.core.development.internal.tracker.RunOptions;
@@ -93,10 +94,8 @@ public class JiraTracker implements IssueTracker {
   private static final int MAX_PART = 4_000;
   private static final int MAX_COMMENTS = 5;
   private static final int MAX_LINKED = 20;
-  /** Pictures an agent may get: at most 5, 15 MiB in all, each within what GateRook reads of an answer. */
-  private static final int MAX_IMAGES = 5;
-  private static final long MAX_IMAGES_TOTAL = 15L * 1024 * 1024;
   private static final Set<String> IMAGE_TYPES = Set.of("image/png", "image/jpeg", "image/gif", "image/webp");
+  private static final Pattern NUMBERED_SCREENSHOT = Pattern.compile("screenshot-[1-5]\\.(?:png|jpg|gif|webp)");
   private static final RunOptions RUN_OPTIONS = new RunOptions(List.of(
       new RunSettings.Part(RunOptions.ACCEPTANCE_CRITERIA, "Acceptance criteria", "acceptance criteria", true),
       new RunSettings.Part(RunOptions.COMMENTS, "Comments, the 5 newest", "comments", true),
@@ -641,52 +640,74 @@ public class JiraTracker implements IssueTracker {
     JsonNode made = http.tree(http.require(send(link, "POST", "/rest/api/2/issue", body("fields", fields),
         "application/json", true), "create the issue"));
     String key = made.path("key").asString("");
-    if (!Jql.KEY.matcher(key).matches()) {
-      throw new TrackerException(Kind.UNCERTAIN, "Jira made an issue but did not say which. Look in " + project + ".");
+    if (!Jql.KEY.matcher(key).matches() || !key.startsWith(project + "-")) {
+      throw new TrackerException(Kind.UNCERTAIN, "Jira did not confirm a new issue in " + project
+          + ". Check the project before creating another issue.");
     }
     List<String> warnings = new ArrayList<>();
-    if (request.hasImages()) {
-      attach(link, key, description, request, warnings);
-    }
-    return new CreateResult(new IssueRef(link.connectionId(), key), link.baseUrl() + "/browse/" + key, warnings);
+    List<Integer> unconfirmed = request.hasImages() ? attach(link, key, description, request, warnings) : List.of();
+    return new CreateResult(new IssueRef(link.connectionId(), key), link.baseUrl() + "/browse/" + key, warnings, unconfirmed);
   }
 
-  private void attach(Link link, String key, String description, CreateRequest request,
+  private List<Integer> attach(Link link, String key, String description, CreateRequest request,
       List<String> warnings) {
+    Set<String> names = new LinkedHashSet<>();
     try {
       Multipart multipart = Multipart.of(request.images());
       Reply uploaded = http.require(send(link, "POST", "/rest/api/2/issue/" + key + "/attachments",
           multipart.body(), multipart.contentType(), true), "attach the pictures");
-      List<String> names = new ArrayList<>();
       for (JsonNode a : http.tree(uploaded)) {
         String name = a.path("filename").asString("");
         if (name.matches("[A-Za-z0-9._-]{1,80}")) {
           names.add(name);
         }
       }
-      if (names.isEmpty()) {
-        warnings.add("Jira took the pictures but named none of them, so the description does not show them.");
-        return;
+    } catch (TrackerException e) {
+      warnings.add("Jira created " + key + " but did not confirm the picture upload. Check its attachments. "
+          + e.getMessage());
+      return unconfirmedImages(request, Set.of());
+    }
+    List<Integer> unconfirmed = unconfirmedImages(request, names);
+    if (!unconfirmed.isEmpty()) {
+      warnings.add("Jira did not confirm every picture by name. Check the attachments on " + key + ".");
+    }
+    if (names.isEmpty()) return unconfirmed;
+    StringBuilder text = new StringBuilder();
+    int start = 0;
+    for (CreateRequest.ImageAt at : request.imagePositions()) {
+      String expected = request.images().get(at.index()).name();
+      if (names.remove(expected)) {
+        text.append(description, start, at.offset()).append('!').append(expected).append("|thumbnail!");
+        start = at.offset();
       }
-      StringBuilder text = new StringBuilder();
-      int start = 0;
-      for (CreateRequest.ImageAt at : request.imagePositions()) {
-        String expected = request.images().get(at.index()).name();
-        if (names.remove(expected)) {
-          text.append(description, start, at.offset()).append('!').append(expected).append("|thumbnail!");
-          start = at.offset();
-        }
-      }
-      text.append(description, start, description.length());
-      // A legacy description has no positions. Jira may also rename an upload, so use its confirmed name.
-      for (String name : names) {
-        text.append(text.isEmpty() ? "" : "\n\n").append('!').append(name).append("|thumbnail!");
-      }
+    }
+    text.append(description, start, description.length());
+    // Plain text has no image positions. Keep its pictures in selection order even if Jira reports them in reverse.
+    List<String> appended = new ArrayList<>();
+    for (CreateRequest.Image image : request.images()) {
+      if (names.remove(image.name())) appended.add(image.name());
+    }
+    appended.addAll(names); // Jira may have renamed an upload.
+    for (String name : appended) {
+      text.append(text.isEmpty() ? "" : "\n\n").append('!').append(name).append("|thumbnail!");
+    }
+    try {
       http.require(send(link, "PUT", "/rest/api/2/issue/" + key, body("fields", json.createObjectNode()
           .put("description", text.toString())), "application/json", true), "show the pictures in the description");
     } catch (TrackerException e) {
-      warnings.add("The issue " + key + " was made, but its pictures were not added: " + e.getMessage());
+      warnings.add("Jira attached pictures to " + key + " but did not confirm the updated description. "
+          + e.getMessage());
     }
+    return unconfirmed;
+  }
+
+  /** Names identify the original pictures even when Jira returns the upload results in another order. */
+  private static List<Integer> unconfirmedImages(CreateRequest request, Set<String> names) {
+    List<Integer> missing = new ArrayList<>();
+    for (int i = 0; i < request.images().size(); i++) {
+      if (!names.contains(request.images().get(i).name())) missing.add(i);
+    }
+    return missing;
   }
 
   /** Copies the chosen values into {@code fields}, each in the shape Jira wants; a field GateRook doesn't set is refused. */
@@ -913,8 +934,9 @@ public class JiraTracker implements IssueTracker {
       if (!type.startsWith("image/")) {
         continue;
       }
-      if (out.size() == MAX_IMAGES || !DIGITS.matcher(id).matches() || !IMAGE_TYPES.contains(type) || name.isEmpty()
-          || size < 1 || size > TrackerHttp.MAX_ANSWER || total + size > MAX_IMAGES_TOTAL) {
+      long limit = Math.min(Trackers.MAX_IMAGE_BYTES, Trackers.MAX_IMAGES_BYTES - total);
+      if (out.size() == Trackers.MAX_IMAGES || !DIGITS.matcher(id).matches() || !IMAGE_TYPES.contains(type)
+          || name.isEmpty() || size < 1 || size > limit) {
         leftOut.add(name.isEmpty() ? "a picture without a name" : name);
         continue;
       }
@@ -922,13 +944,17 @@ public class JiraTracker implements IssueTracker {
           ? "/rest/api/2/attachment/content/" + id + "?redirect=false" : "/secure/attachment/" + id + "/" + enc(name);
       try {
         byte[] data = http.require(http.signed(link, new TrackerHttp.Request("GET", URI.create(link.apiUrl() + path),
-            Map.of("Accept", "*/*"), null), token -> authorization(link, token), false), "read a picture").body();
+            Map.of("Accept", "*/*"), null, limit), token -> authorization(link, token), false), "read a picture").body();
         out.add(new IssueContext.Image(id, name, type, data));
         total += data.length;
       } catch (TrackerException e) {
         // Left out: the run starts with the rest.
         leftOut.add(name);
       }
+    }
+    // GateRook numbers its uploads in selection order. Jira can list those attachments in a different order.
+    if (out.stream().allMatch(image -> NUMBERED_SCREENSHOT.matcher(image.name()).matches())) {
+      out.sort(Comparator.comparing(IssueContext.Image::name));
     }
     return List.copyOf(out);
   }

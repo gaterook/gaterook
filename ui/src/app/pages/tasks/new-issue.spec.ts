@@ -285,13 +285,18 @@ const png = (bytes = 4) =>
   new File([new Uint8Array(bytes).fill(7)], 'shot.png', { type: 'image/png' });
 
 describe('New ticket: Jira', () => {
-  it('reviews an Overview draft in its selected project and keeps local files out of the issue', async () => {
-    const screenshot = { attachment: { clipboardPng: 'iVBORw0KGgo=' }, display: 'Screenshot.png', folder: false,
-      preview: 'data:image/png;base64,iVBORw0KGgo=' };
+  it.each([
+    { unconfirmedImageIndexes: [0], keepOverviewPicture: false },
+    { unconfirmedImageIndexes: [1], keepOverviewPicture: true },
+  ])('publishes editor and Overview pictures and retains the unconfirmed Overview upload ($unconfirmedImageIndexes)',
+    async ({ unconfirmedImageIndexes, keepOverviewPicture }) => {
+    const image = { mimeType: 'image/png', data: 'iVBORw0KGgo=' };
+    const screenshot = { attachment: { clipboardPng: image.data }, display: 'Screenshot.png', folder: false,
+      preview: { image, src: 'data:image/png;base64,' + image.data } };
     const draft = { scope: 'ORD', summary: 'Review an order', description: 'First line\n\n<example> second line',
       files: [screenshot, { attachment: 'gr_log', display: 'order.log', folder: false, preview: null }] };
-    api['createIssue'].mockResolvedValue(created('ORD-18'));
-    const { dialog, destination, selectedDestination, fixture, submit } = await open('tc_1', draft);
+    api['createIssue'].mockResolvedValue(created('ORD-18', { unconfirmedImageIndexes, warnings: ['One upload was unconfirmed.'] }));
+    const { dialog, destination, selectedDestination, fixture, submit, lastToast } = await open('tc_1', draft);
     expect(selectedDestination()).toMatch(/ORD.*Orders/);
     expect(destination.disabled).toBe(false);
     expect(dialog.querySelector<HTMLInputElement>('#tk-new-title')!.value).toBe(draft.summary);
@@ -299,12 +304,18 @@ describe('New ticket: Jira', () => {
     expect(dialog.querySelector('button[aria-label="Preview Screenshot.png"]')).toBeTruthy();
     dialog.querySelector<HTMLButtonElement>('button[aria-label="Remove order.log"]')!.click();
     await settle(fixture);
+    await paste(fixture, dialog.querySelector<HTMLElement>('#tk-new-desc')!, { files: [png()] });
     await submit();
     expect(api['createIssue'].mock.lastCall?.[0]).toMatchObject({
-      connection: 'tc_1', scope: 'ORD', type: '10002', summary: draft.summary, description: draft.description, images: [],
+      connection: 'tc_1', scope: 'ORD', type: '10002', summary: draft.summary, description: draft.description,
+      images: [{ mimeType: 'image/png', data: 'BwcHBw==' }, image],
+    });
+    expect(api['createIssue'].mock.lastCall?.[0].descriptionDoc.content.at(-1)).toEqual({
+      type: 'paragraph', content: [{ type: 'screenshot', attrs: { index: 1 } }],
     });
     expect(JSON.stringify(api['createIssue'].mock.lastCall)).not.toMatch(/clipboardPng|gr_log|Screenshot\.png/);
-    expect(TestBed.inject(TaskStartAttachments).take('tc_1', 'ORD-18')).toEqual([screenshot]);
+    expect(TestBed.inject(TaskStartAttachments).take('tc_1', 'ORD-18')).toEqual(keepOverviewPicture ? [screenshot] : []);
+    expect(lastToast()).toMatchObject({ tone: 'warning', body: 'One upload was unconfirmed.' });
   });
 
   it('waits for an explicit destination when the Overview project went away', async () => {

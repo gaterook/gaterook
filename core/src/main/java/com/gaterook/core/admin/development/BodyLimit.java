@@ -26,7 +26,8 @@ class BodyLimit implements WebMvcConfigurer {
   static final long MESSAGE_BODY = 35L * 1024 * 1024;
   static final long FILES_BODY = 2L * 1024 * 1024;
   static final long GITHUB_BODY = 8L * 1024;
-  static final long DRAFT_BODY = 160L * 1024;
+  /** 15 MiB of pictures in base64 plus the bounded prompt and clarification history. */
+  static final long DRAFT_BODY = 20L * 1024 * 1024 + 160L * 1024;
 
   @Override
   public void addInterceptors(InterceptorRegistry registry) {
@@ -62,7 +63,7 @@ class BodyLimit implements WebMvcConfigurer {
     if (request.getContentLengthLong() <= maximum) return;
     if (maximum == DRAFT_BODY) {
       throw new ApiRequestException(HttpStatus.CONTENT_TOO_LARGE, "Draft too large",
-          "Shorten the task prompt or its clarification answers.", "/prompt");
+          "Shorten the prompt or answers, or use smaller pictures (15 MiB total).", null);
     }
     if (maximum == MESSAGE_BODY) {
       throw new ApiRequestException(HttpStatus.CONTENT_TOO_LARGE, "Message too large",

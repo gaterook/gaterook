@@ -29,17 +29,17 @@ public final class RunContextCompressor {
       Return only a JSON object with one string field "summary", containing the factual summary in the conversation's
       language, under 4,000 characters.""";
 
-  private final TextOnlyAgent inference;
+  private final ToolFreeAgent inference;
   private final Masker masker;
 
   public RunContextCompressor(AgentProcessLauncher launcher, Path tmp, Masker masker, Duration timeout) {
-    this.inference = new TextOnlyAgent(launcher, tmp, timeout);
+    this.inference = new ToolFreeAgent(launcher, tmp, timeout);
     this.masker = masker;
   }
 
   /** Reads the scheduler's previousSummary/conversation envelope. Null preserves the previous checkpoint. */
   public String compress(String agentId, Launch account, String model, String context) {
-    if (!TextOnlyAgent.supports(agentId) || account == null || context == null || context.length() > MAX_ENVELOPE_CHARS
+    if (!ToolFreeAgent.supports(agentId) || account == null || context == null || context.length() > MAX_ENVELOPE_CHARS
         || (model != null && !AgentModelCatalog.validModel(model))) return null;
     String prompt;
     try {

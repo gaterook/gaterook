@@ -196,8 +196,8 @@ public final class AgentModelCatalog {
     return options(models);
   }
 
-  /** A model on a standard Codex account that can run text-only inference with user configuration disabled. */
-  public record ClassificationModel(String id, Path accountHome) {}
+  /** A model available for isolated inference on a standard Codex account. */
+  public record ClassificationModel(String id, Path accountHome, boolean acceptsImages) {}
 
   public static ClassificationModel classificationModel(InputStream in, OutputStream out) throws IOException {
     return textModel(in, out, null, true);
@@ -242,7 +242,11 @@ public final class AgentModelCatalog {
       boolean matches = lightweight ? model.matches("gpt-[A-Za-z0-9.-]+-(luna|mini|nano|spark)(-[0-9-]+)?")
           : requested == null ? entry.path("isDefault").asBoolean(false) : model.equals(requested);
       if (matches) {
-        return new ClassificationModel(model, Path.of(home));
+        // Codex model/list defaults omitted inputModalities to text and image.
+        JsonNode modalities = entry.path("inputModalities");
+        boolean images = modalities.isMissingNode() || modalities.isArray()
+            && modalities.valueStream().anyMatch(m -> "image".equals(m.asString("")));
+        return new ClassificationModel(model, Path.of(home), images);
       }
     }
     return null;

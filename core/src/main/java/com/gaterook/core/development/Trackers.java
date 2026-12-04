@@ -71,7 +71,11 @@ public class Trackers {
   }
 
   /** A new issue: what the tracker made, how many values the masker replaced and what the tracker didn't do. */
-  public record Created(IssueRef ref, String url, int masked, List<String> warnings) {}
+  public record Created(IssueRef ref, String url, int masked, List<String> warnings, List<Integer> unconfirmedImageIndexes) {
+    public Created(IssueRef ref, String url, int masked, List<String> warnings) {
+      this(ref, url, masked, warnings, List.of());
+    }
+  }
 
   /** A small raster image read for an assignee through the issue's tracker connection. */
   public record Avatar(String mimeType, byte[] data) {}
@@ -458,7 +462,8 @@ public class Trackers {
         body.imagePositions());
     try {
       CreateResult made = opened.tracker().create(opened.link(), request);
-      return new Created(made.ref(), made.url(), title.outcome().fields() + body.masked(), made.warnings());
+      return new Created(made.ref(), made.url(), title.outcome().fields() + body.masked(), made.warnings(),
+          made.unconfirmedImageIndexes());
     } catch (TrackerException e) {
       throw Problems.of(e);
     }
@@ -699,7 +704,7 @@ public class Trackers {
   }
 
   /** The pictures decoded and checked: count, sizes, a kind GateRook knows and bytes that are that kind. */
-  private static List<CreateRequest.Image> pictures(List<ImageInput> images, boolean accepted) {
+  static List<CreateRequest.Image> pictures(List<ImageInput> images, boolean accepted) {
     if (images == null || images.isEmpty()) {
       return List.of();
     }

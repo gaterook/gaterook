@@ -11,6 +11,7 @@ export interface TaskDraftInput {
   readonly accountId: string;
   readonly agentLabel: string;
   readonly files: readonly DraftAttachment[];
+  readonly publishImages: boolean;
   readonly moreFields: boolean;
 }
 

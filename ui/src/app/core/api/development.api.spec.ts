@@ -140,6 +140,7 @@ describe('DevelopmentApi', () => {
 
   it('sends the original request and clarification history to the selected drafting account', async () => {
     const request = { agent: 'codex', accountId: 'acct_1', prompt: 'Simplify the handoff page',
+      images: [{ mimeType: 'image/png', data: 'iVBORw0KGgo=' }],
       clarifications: [{ question: 'Which actions should stay visible?', answer: 'Review and publish.' }] };
     await api.draftIssue(request);
     expect(http.post).toHaveBeenCalledWith('/api/development/issues/draft', request);

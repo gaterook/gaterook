@@ -50,9 +50,16 @@ public class TrackerHttp {
       "(?i)\\b([a-z][a-z0-9+.-]*://)(?:[^\\s/@?#]*@)?([^\\s?#]*)(?:\\?[^\\s#]*)?(?:#\\S*)?");
 
   /** One request: the path and query are the provider's, the host is the connection's. */
-  public record Request(String method, URI uri, Map<String, String> headers, byte[] body) {
+  public record Request(String method, URI uri, Map<String, String> headers, byte[] body, long maxResponseBytes) {
+    public Request(String method, URI uri, Map<String, String> headers, byte[] body) {
+      this(method, uri, headers, body, MAX_ANSWER);
+    }
+
     public Request {
       headers = headers == null ? Map.of() : Map.copyOf(headers);
+      if (maxResponseBytes < 1 || maxResponseBytes > Trackers.MAX_IMAGE_BYTES) {
+        throw new IllegalArgumentException("Invalid tracker response size limit.");
+      }
     }
   }
 
@@ -133,7 +140,7 @@ public class TrackerHttp {
     Optional<URI> target = reply.header("Location").flatMap(l -> resolve(request.uri(), l));
     boolean same = target.filter(t -> sameOrigin(request.uri(), t)).isPresent();
     if (followMoved && (status == 301 || status == 307) && "GET".equals(request.method()) && same) {
-      return redirected(once(link, new Request("GET", target.get(), request.headers(), null)));
+      return redirected(once(link, new Request("GET", target.get(), request.headers(), null, request.maxResponseBytes())));
     }
     // The new address without what could be a secret: no user, no query, no fragment.
     throw new TrackerException(Kind.MOVED, "The ticket system's address has moved"
@@ -179,7 +186,7 @@ public class TrackerHttp {
   private static Request authorized(Request request, String authorization) {
     Map<String, String> headers = new LinkedHashMap<>(request.headers());
     headers.put("Authorization", authorization);
-    return new Request(request.method(), request.uri(), headers, request.body());
+    return new Request(request.method(), request.uri(), headers, request.body(), request.maxResponseBytes());
   }
 
   /**
@@ -220,9 +227,9 @@ public class TrackerHttp {
     ExecContext.EgressRequest wire = new ExecContext.EgressRequest(request.method(), request.uri(), headers,
         request.body(), CALL);
     try {
-      ExecContext.EgressResponse r = egress.send(spec(link, link.allowPrivate()), wire, MAX_ANSWER);
+      ExecContext.EgressResponse r = egress.send(spec(link, link.allowPrivate()), wire, request.maxResponseBytes());
       if (r.truncated()) {
-        throw new TrackerException(Kind.INVALID, "The ticket system's answer is larger than GateRook reads (4 MiB).");
+        throw new TrackerException(Kind.INVALID, "The ticket system's answer exceeds the size limit for this request.");
       }
       byte[] body = r.status() >= 300 ? withoutToken(link, request, r.body()) : r.body();
       return new Reply(r.status(), r.headers() == null ? Map.of() : r.headers(), body, request.uri());
