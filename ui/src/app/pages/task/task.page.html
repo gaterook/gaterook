@@ -210,6 +210,8 @@
               </ul>
               @if (h.partial) {
                 <p class="gw-text-small" role="status">Review the remaining steps and retry the hand-off.</p>
+              } @else if (leftOut()) {
+                <p class="gw-text-caption gw-fg-muted">No pull request is open yet. The worktree stays until you discard the run.</p>
               } @else {
                 <p class="gw-text-caption gw-fg-muted">The worktree stays until the pull request is merged or you discard the run.</p>
               }
@@ -226,6 +228,10 @@
             } @else if (!multiRepo && h.compareUrl) {
               <footer class="gw-card__footer">
                 <button class="gw-btn gw-btn--block" type="button" (click)="openCompare()">Open the compare page</button>
+              </footer>
+            } @else if (leftOut()) {
+              <footer class="gw-card__footer">
+                <button class="gw-btn gw-btn--block" type="button" aria-haspopup="dialog" aria-controls="tk-handoff" (click)="openHandOff($any($event.currentTarget))"><svg lucideIcon="git-merge" class="gw-icon"></svg> Merge or open a pull request</button>
               </footer>
             }
           </section>
@@ -449,7 +455,7 @@
 <dialog class="gw-dialog gw-dialog--md" gwDialog gwDialogStatic #handoffDlg="gwDialog" id="tk-handoff" aria-labelledby="tk-handoff-t" aria-describedby="tk-handoff-d">
   @if (r) {
     @if (plan(); as hp) {
-      <form gwRunHandOff [run]="r" [plan]="hp" [agent]="agentName()" [askAgent]="ph === 'review'" [agentSending]="publicationPending()" (handedOff)="handedOff($event)" (stale)="refreshHandOff(r.id)" (publish)="publishWithAgent($event)"></form>
+      <form gwRunHandOff [run]="r" [plan]="hp" [agent]="agentName()" [askAgent]="ph === 'review' || r.state === 'handed-off'" [agentSending]="publicationPending()" (handedOff)="handedOff($event)" (stale)="refreshHandOff(r.id)" (publish)="publishWithAgent($event)"></form>
     } @else {
       <header class="gw-dialog__header">
         <span class="gw-icon-tile gw-icon-tile--brand"><svg lucideIcon="git-pull-request" class="gw-icon"></svg></span>

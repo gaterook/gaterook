@@ -54,7 +54,17 @@ export class GwRunHandOff {
   /** The person asks the agent to open the pull request or to merge locally. */
   readonly publish = output<ReviewBranches>();
 
-  protected readonly how = signal<HandOffWay>('gaterook');
+  /**
+   * A hand-off pushed the branch and left the pull request out, and nothing changed since: only the pull request is
+   * left. GateRook opens it from the pushed branch and writes nothing more to the ticket, or the agent opens or merges.
+   */
+  protected readonly followUp = computed(() => {
+    const repos = this.plan().repositories ?? [];
+    return !this.run().handoff?.partial && repos.some(r => r.pullRequestPending) && !repos.some(r => r.changed);
+  });
+  /** GateRook's way, unless only the agent can still open the pull request. */
+  protected readonly firstWay = computed<HandOffWay>(() => this.followUp() && !this.prStep() ? 'agent-pr' : 'gaterook');
+  protected readonly how = linkedSignal<HandOffWay>(() => this.firstWay());
   private readonly branches = viewChild(GwReviewBranchAction);
   /** Why the chosen way can't be sent yet, and the id of the text that says so. */
   protected readonly why = computed(() => {
@@ -69,9 +79,9 @@ export class GwRunHandOff {
 
   protected readonly github = computed(() => this.run().trackerKind === 'github');
   protected readonly multi = computed(() => (this.plan().repositories?.length ?? 0) > 1);
-  private readonly pendingPrs = computed(() => {
+  protected readonly pendingPrs = computed(() => {
     const previous = this.run().handoff;
-    return (this.plan().repositories ?? []).filter(repo => repo.repository && (repo.changed ||
+    return (this.plan().repositories ?? []).filter(repo => repo.repository && (repo.changed || repo.pullRequestPending ||
       previous?.partial && previous.repositories?.some(result => result.id === repo.id)));
   });
   private readonly prRoutes = computed(() => this.multi() ? this.pendingPrs().map(repo => repo.pullRequestVia) :
@@ -106,7 +116,7 @@ export class GwRunHandOff {
 
   /** Prepare only targets offered for this run. The person still reviews and submits the form. */
   suggestTarget(target?: string): void {
-    this.how.set('gaterook');
+    this.how.set(this.firstWay());
     this.unavailableTarget.set(null);
     if (!target) return;
     const plan = this.plan();
@@ -160,8 +170,9 @@ export class GwRunHandOff {
     this.sending.set(true);
     const run = this.run();
     const plan = this.plan();
-    const move = this.move() ? this.moves().find((m) => m.id === this.moveId()) : undefined;
-    const pullRequest = this.prStep() && this.pullRequest();
+    const followUp = this.followUp();
+    const move = !followUp && this.move() ? this.moves().find((m) => m.id === this.moveId()) : undefined;
+    const pullRequest = this.prStep() && (followUp || this.pullRequest());
     const editedBody = !this.multi() || this.body() !== plan.pullRequestBody;
     const body = this.github() && pullRequest && editedBody ? this.body() : null;
     try {
@@ -173,19 +184,30 @@ export class GwRunHandOff {
         draft: pullRequest && this.canDraft() && this.draft(),
         ...(pullRequest && Object.keys(this.selectedTargets()).length ? { pullRequestTargets: this.selectedTargets() } : {}),
         ...(body !== null ? { pullRequestBody: body } : {}),
-        ...(this.comment() && plan.summary?.trim() ? { comment: plan.summary } : {}),
+        ...(!followUp && this.comment() && plan.summary?.trim() ? { comment: plan.summary } : {}),
         ...(move ? { moveId: move.id } : {}),
-        ...(plan.worklog !== null ? { worklog: this.worklog() } : {}),
+        ...(plan.worklog !== null ? { worklog: !followUp && this.worklog() } : {}),
       });
       const h = done.handoff;
       const fixes = body !== null ? (/^Fixes (\S+)$/m.exec(body)?.[1] ?? null) : null;
       const masked = done.masked
         ? ` GateRook masked ${done.masked} ${done.masked === 1 ? 'value' : 'values'} that looked like a card number, password or key.`
         : '';
+      let tone: 'success' | 'warning' = h.partial ? 'warning' : 'success';
+      let title = h.partial ? `Hand-off of ${run.key} is incomplete` : `${run.key} handed off`;
+      let text = handOffText(run.key, h, move ? (move.status ?? move.label) : null, fixes);
+      if (followUp && !h.partial) {
+        const number = /\/pull\/(\d+)\/?$/.exec(h.pullRequestUrl ?? '')?.[1];
+        const into = this.multi() ? '' : ` into ${this.selectedTargets()[plan.repositories?.[0]?.id ?? ''] ?? plan.baseBranch}`;
+        tone = h.pullRequestUrl ? 'success' : 'warning';
+        title = h.pullRequestUrl ? 'Pull request opened' : 'Pull request not opened';
+        text = h.pullRequestUrl ? `GateRook opened ${number ? `pull request #${number}` : 'the pull request'} from ${h.branch}${into}.`
+          : `GateRook didn’t open the pull request from ${h.branch}.`;
+      }
       this.toasts.show({
-        tone: h.partial ? 'warning' : 'success',
-        title: h.partial ? `Hand-off of ${run.key} is incomplete` : `${run.key} handed off`,
-        body: `${handOffText(run.key, h, move ? (move.status ?? move.label) : null, fixes)}${masked}`,
+        tone,
+        title,
+        body: `${text}${masked}`,
         // No pull request from GateRook: the person opens it on the compare page of the run's branch.
         ...(!this.multi() && !h.pullRequestUrl && h.compareUrl
           ? { actions: [{ label: 'Open the compare page', onClick: () => this.compare(run.id) }] }
