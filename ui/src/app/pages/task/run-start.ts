@@ -2,6 +2,8 @@ import {
   ChangeDetectionStrategy,
   ChangeDetectorRef,
   Component,
+  DestroyRef,
+  ElementRef,
   computed,
   inject,
   input,
@@ -18,7 +20,6 @@ import {
   Run,
   RunMode,
   RunPreview,
-  RunPreviewImage,
 } from '../../core/api/development.api';
 import { TimeService } from '../../core/time/time.service';
 import { GwDialog, GwDialogClose } from '../../kit/dialog';
@@ -29,23 +30,16 @@ import { matchingSkills, SKILLS_PER_PAGE } from '../agents/skill-search';
 import { problem } from '../tasks/trackers.data';
 import { accountModels } from './account-models';
 import { GwAgentAccountPicker } from './agent-account-picker';
+import { AttachmentDraft, DraftAttachment, GwDraftAttachments, MAX_ATTACHMENTS } from './draft-attachments';
 import { GwModelPicker } from './model-picker';
 import { GwRunBaseBranch } from './run-base-branch';
 import { EFFORTS, MODES, StartChoice, effortLabel, modeLabel, trackerName } from './task.data';
+import { TaskStartAttachments } from './task-start-attachments';
 
 /** Worktree directories use the server's generated name, even when the person edits the Git branch. */
 export function worktreeOf(folder: string, branch: string): string {
   const sep = folder.includes('\\') && !folder.includes('/') ? '\\' : '/';
   return `${folder.replace(/[\\/]+$/, '')}${sep}.worktrees${sep}${branch.slice(branch.lastIndexOf('/') + 1)}`;
-}
-
-const PICTURES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
-
-/** A picture of the ticket as a `data:` address, only for the formats trackers send and plain base64; else null. */
-export function pictureSrc(image: Pick<RunPreviewImage, 'mimeType' | 'data'>): string | null {
-  return PICTURES.has(image.mimeType) && /^[A-Za-z0-9+/]+={0,2}$/.test(image.data)
-    ? `data:${image.mimeType};base64,${image.data}`
-    : null;
 }
 
 /**
@@ -57,7 +51,8 @@ export function pictureSrc(image: Pick<RunPreviewImage, 'mimeType' | 'data'>): s
  */
 @Component({
   selector: 'form[gwRunStart]',
-  imports: [RouterLink, GwDialog, GwDialogClose, GwIcon, GwMenu, GwMenuTrigger, GwAgentAccountPicker, GwModelPicker, GwRunBaseBranch],
+  imports: [RouterLink, GwDialog, GwDialogClose, GwIcon, GwMenu, GwMenuTrigger, GwAgentAccountPicker, GwModelPicker,
+    GwRunBaseBranch, GwDraftAttachments],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     class: 'gw-composer gw-composer--sticky',
@@ -72,9 +67,18 @@ export class GwRunStart {
   private readonly api = inject(DevelopmentApi);
   private readonly toasts = inject(ToastService);
   private readonly cdr = inject(ChangeDetectorRef);
+  private readonly handoff = inject(TaskStartAttachments);
+  private readonly lifetime = inject(DestroyRef);
+  private readonly instructionsField = viewChild.required<ElementRef<HTMLTextAreaElement>>('instructionsField');
   protected readonly time = inject(TimeService);
 
   readonly preview = input.required<RunPreview>();
+  private readonly issueKey = computed(() => JSON.stringify([this.preview().connectionId, this.preview().key]));
+  protected readonly files = new AttachmentDraft(
+    this.issueKey,
+    undefined,
+    () => this.handoff.take(this.preview().connectionId, this.preview().key),
+  );
   readonly choices = input<readonly StartChoice[]>([]);
   /** The tracker's host, for a clone found by its remote: `github.com`. */
   readonly host = input('');
@@ -120,6 +124,7 @@ export class GwRunStart {
   protected readonly mode = this.reviewChoice(p => p.mode);
   protected readonly endpoints = this.reviewChoice<ReadonlySet<string>>(p => new Set(p.endpoints.map(e => e.slug)));
   protected readonly images = this.reviewChoice<ReadonlySet<string>>(p => new Set(p.images.map(i => i.id)));
+  protected readonly tooManyFiles = computed(() => this.files.items().length + this.images().size > MAX_ATTACHMENTS);
   protected readonly recommendations = resource({
     params: () => this.preview().skills.length ? this.preview().previewId : undefined,
     loader: ({ params }) => this.api.recommendSkills(params),
@@ -174,6 +179,8 @@ export class GwRunStart {
   protected readonly blocked = computed(
     () =>
       this.starting() ||
+      this.files.pending() ||
+      this.tooManyFiles() ||
       this.reading() ||
       this.previewFailed() ||
       this.waitingForModel() ||
@@ -187,7 +194,7 @@ export class GwRunStart {
       !this.message().trim(),
   );
   /** The text that says why Start agent waits. */
-  protected readonly why = computed(() => this.missingFolder() ? 'tk-folder-hint' : this.branchError() ? 'tk-branch-hint'
+  protected readonly why = computed(() => this.tooManyFiles() ? 'tk-start-files-limit' : this.missingFolder() ? 'tk-folder-hint' : this.branchError() ? 'tk-branch-hint'
     : this.preview().problems.length ? 'tk-start-problems' : this.waitingForModel() ? 'tk-model-hint' : null);
   private readonly oneFolder = computed(() => {
     const p = this.preview();
@@ -217,6 +224,14 @@ export class GwRunStart {
     return p.folderDisplay && !this.missingFolder() && !this.reading() && !this.previewFailed() && p.folderIds.length <= 1
       ? worktreeOf(p.folderDisplay, p.branch) : null;
   });
+
+  constructor() {
+    this.lifetime.onDestroy(() => {
+      if (this.starting()) return;
+      const p = this.preview();
+      this.handoff.restore(p.connectionId, p.key, this.files.items());
+    });
+  }
 
   private issueDraft<T>() {
     return linkedSignal<RunPreview, T | null>({
@@ -280,6 +295,12 @@ export class GwRunStart {
     this.images.update((s) => toggled(s, id, on));
   }
 
+  protected removeFile(item: DraftAttachment): void {
+    if (this.starting()) return;
+    this.files.remove(item);
+    this.instructionsField().nativeElement.focus();
+  }
+
   protected toggleSkill(id: string, on: boolean): void {
     this.manualSkills.set(toggled(this.skills(), id, on));
   }
@@ -290,9 +311,11 @@ export class GwRunStart {
     this.starting.set(true);
     const p = this.preview();
     const extra = this.instructions()?.trim();
+    const files = this.files.items();
     try {
       const sent = await this.api.startRun({
         previewId: p.previewId,
+        ...(files.length ? { attachments: files.map(file => file.attachment) } : {}),
         ...(this.branch() !== p.branch ? { branch: this.branch() } : {}),
         ...(this.edited() !== null || extra ? { message: extra ? `${this.message()}\n\n${extra}` : this.message() } : {}),
         mode: this.mode(),
@@ -308,6 +331,9 @@ export class GwRunStart {
           ? { images: p.images.map((i) => i.id).filter((id) => this.images().has(id)) }
           : {}),
       });
+      if (this.preview().connectionId === p.connectionId && this.preview().key === p.key) {
+        this.files.items.update(current => current.filter(file => !files.includes(file)));
+      }
       this.toasts.show({
         title: 'Starting the agent',
         body: 'Making the worktree, then the agent reads the ticket. You can follow it here.',
@@ -320,6 +346,10 @@ export class GwRunStart {
         });
       this.started.emit(sent.run);
     } catch (err) {
+      if (this.lifetime.destroyed) {
+        this.handoff.restore(p.connectionId, p.key, files);
+        return;
+      }
       const pr = problem(err, 'The agent didn’t start');
       this.toasts.show({ tone: 'danger', title: pr.title, body: pr.detail });
       if (pr.title === 'Preview expired') this.expired.emit();

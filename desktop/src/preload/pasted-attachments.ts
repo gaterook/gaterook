@@ -3,6 +3,14 @@ import type { GrantedPath } from '../shared/contract.ts';
 type Screenshot = { readonly clipboardPng: string };
 export type PastedAttachment = GrantedPath | Screenshot;
 
+/** Only the agent message and new task textareas can receive file grants from a user's paste. */
+export function isAgentFilePaste(event: ClipboardEvent): boolean {
+  const target = event.target;
+  return event.isTrusted && target instanceof HTMLTextAreaElement
+    && (target.id === 'tk-reply-text' || target.id === 'ov-new-text')
+    && !!event.clipboardData?.files.length;
+}
+
 /** Electron supplies a path for a file on disk, and a pathless File for a clipboard bitmap. */
 export async function readPastedAttachments(
   selection: readonly (string | File)[],

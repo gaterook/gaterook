@@ -92,17 +92,16 @@ class RunsController {
   }
 
   /**
-   * {@code {previewId, branch?, message?, mode?, model?, effort?, endpoints?, images?, confirm?, skills?}}; {@code images} names the
-   * preview's pictures the agent gets (all of them when absent, none for {@code []}).
+   * Starts a preview with its selected tracker pictures and optional local message attachments.
    */
   @PostMapping("/api/development/runs")
   ResponseEntity<RunService.Sent> start(@RequestBody JsonNode body) {
     JsonNode b = StrictBody.object(body, Set.of("previewId", "message", "mode", "model", "effort", "endpoints",
-        "images", "confirm", "skills", "branch"));
+        "images", "confirm", "skills", "branch", "attachments"));
     return ResponseEntity.status(HttpStatus.CREATED).body(runs.start(StrictBody.text(b, "previewId"),
         optional(b, "message"), optional(b, "mode"), optional(b, "model"), optional(b, "effort"), texts(b,
             "endpoints"), b.get("images") == null || b.get("images").isNull() ? null : texts(b, "images"),
-        optional(b, "confirm"), skillIds(b), optional(b, "branch")));
+        optional(b, "confirm"), skillIds(b), optional(b, "branch"), attachments(b)));
   }
 
   @PostMapping("/api/development/runs/preview/{previewId}/skills")

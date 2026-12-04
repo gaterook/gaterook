@@ -1,0 +1,89 @@
+<header class="gw-page-header">
+  <nav class="gw-breadcrumb gw-page-header__breadcrumb" aria-label="Breadcrumb">
+    <ol><li><a routerLink="/overview">Overview</a></li><li><svg lucideIcon="chevron-right" class="gw-icon"></svg><span aria-current="page">New task</span></li></ol>
+  </nav>
+  <div class="gw-page-header__heading">
+    <h1 class="gw-page-header__title" tabindex="-1" #title>New task</h1>
+    @if (current(); as draft) {
+      <p class="gw-page-header__description">{{ draft.input.projectLabel }} · {{ draft.input.agentLabel }}</p>
+    }
+  </div>
+</header>
+
+@if (current(); as draft) {
+  @let phase = draft.phase();
+  <section class="gw-card" aria-labelledby="request-heading">
+    <div class="gw-card__header"><h2 class="gw-card__title" id="request-heading">Your request</h2></div>
+    <div class="gw-card__body gw-stack">
+      <p class="draft-text">{{ draft.input.prompt }}</p>
+      @if (draft.files().length) {
+        <ul gwDraftAttachments aria-label="Files for the agent’s first message" [attachments]="draft.files()"
+          [locked]="phase === 'creating' || dialogOpen()" (removed)="remove(draft, $event); title.focus()"></ul>
+        <p class="gw-text-caption gw-fg-muted">These files go to the agent when you start the task.</p>
+      }
+      @for (turn of draft.clarifications(); track $index) {
+        <div class="gw-stack gw-stack--sm">
+          <h3 class="gw-text-ui">{{ turn.question }}</h3>
+          <p class="draft-text">{{ turn.answer }}</p>
+        </div>
+      }
+    </div>
+  </section>
+
+  @if (draft.error(); as failure) {
+    <div class="gw-alert gw-alert--danger" role="alert">
+      <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
+      <div class="gw-alert__content">
+        <p class="gw-alert__title">{{ failure.title }}</p><p class="gw-alert__body">{{ failure.detail }}</p>
+        @if (phase === 'draft-error') {
+          <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" (click)="generate(draft)">Try again</button></div>
+        }
+      </div>
+    </div>
+  }
+
+  @switch (phase) {
+    @case ('question') {
+      <form class="gw-card" (submit)="answer(draft, $event)">
+        <div class="gw-card__body gw-stack">
+          <label class="gw-field__label" for="task-draft-answer">{{ draft.question() }}</label>
+          <textarea #reply class="gw-textarea" id="task-draft-answer" rows="3" maxlength="4000" [value]="draft.answer()"
+            (input)="draft.answer.set(reply.value)" required></textarea>
+        </div>
+        <div class="gw-card__footer">
+          <button class="gw-btn gw-btn--primary" type="submit" [disabled]="!draft.answer().trim()">Send answer</button>
+        </div>
+      </form>
+    }
+    @case ('drafting') {
+      <p class="gw-status gw-status--checking" role="status"><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>The agent is drafting the issue…</p>
+    }
+    @case ('checking') {
+      <p class="gw-status gw-status--checking" role="status"><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>Checking ticket fields…</p>
+    }
+    @case ('creating') {
+      <p class="gw-status gw-status--checking" role="status"><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>Creating the issue in {{ draft.input.projectLabel }}…</p>
+    }
+    @case ('review') {
+      <section class="gw-card" aria-labelledby="draft-heading">
+        <div class="gw-card__header"><h2 class="gw-card__title" id="draft-heading">{{ draft.summary() }}</h2></div>
+        <div class="gw-card__body"><p class="draft-text">{{ draft.description() }}</p></div>
+        <div class="gw-card__footer">
+          <button #reviewButton type="button" class="gw-btn gw-btn--primary" aria-haspopup="dialog" [disabled]="dialogOpen()"
+            (click)="review(draft, reviewButton)">Review ticket fields</button>
+        </div>
+      </section>
+    }
+    @case ('created') {
+      <p class="gw-status gw-status--success" role="status">{{ draft.issue()?.key }} was created.</p>
+      <div><button class="gw-btn gw-btn--primary" type="button" (click)="openTask(draft)">Open task</button></div>
+    }
+  }
+} @else {
+  <div class="gw-empty">
+    <h2 class="gw-empty__title">No task draft in this window</h2>
+    <p class="gw-empty__text">Describe a task on Overview to prepare a new issue.</p>
+    <a class="gw-btn" routerLink="/overview">Back to Overview</a>
+  </div>
+}
+<ng-container #dialogHost />

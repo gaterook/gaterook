@@ -26,11 +26,14 @@ class BodyLimit implements WebMvcConfigurer {
   static final long MESSAGE_BODY = 35L * 1024 * 1024;
   static final long FILES_BODY = 2L * 1024 * 1024;
   static final long GITHUB_BODY = 8L * 1024;
+  static final long DRAFT_BODY = 160L * 1024;
 
   @Override
   public void addInterceptors(InterceptorRegistry registry) {
     registry.addInterceptor(limit(MAX_BODY)).addPathPatterns("/api/development/issues");
-    registry.addInterceptor(limit(MESSAGE_BODY)).addPathPatterns("/api/development/runs/{id}/messages");
+    registry.addInterceptor(limit(DRAFT_BODY)).addPathPatterns("/api/development/issues/draft");
+    registry.addInterceptor(limit(MESSAGE_BODY)).addPathPatterns("/api/development/runs",
+        "/api/development/runs/{id}/messages");
     registry.addInterceptor(limit(FILES_BODY)).addPathPatterns(SkillSetsController.PATH);
     registry.addInterceptor(limit(GITHUB_BODY)).addPathPatterns(SkillSetsController.GITHUB);
   }
@@ -57,6 +60,10 @@ class BodyLimit implements WebMvcConfigurer {
           "Send the request with its length (Content-Length).", null);
     }
     if (request.getContentLengthLong() <= maximum) return;
+    if (maximum == DRAFT_BODY) {
+      throw new ApiRequestException(HttpStatus.CONTENT_TOO_LARGE, "Draft too large",
+          "Shorten the task prompt or its clarification answers.", "/prompt");
+    }
     if (maximum == MESSAGE_BODY) {
       throw new ApiRequestException(HttpStatus.CONTENT_TOO_LARGE, "Message too large",
           "Send at most 25 MiB of attachments in one message.", "/attachments");

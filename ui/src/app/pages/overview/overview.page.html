@@ -21,8 +21,7 @@
       </div>
     </div>
   } @else if (inUse()) {
-    <!-- The box: a task in the person's own words. Enter files the issue where the first picker says and opens its
-         page with the agent of the second one, so Start agent there is the one step left. -->
+    <!-- Keep the prompt and attachments together as the selected agent prepares the task. -->
     <form class="gw-composer" id="ov-new" aria-labelledby="ov-new-t" (submit)="create($event)">
       @if (error(); as failure) {
         <div class="gw-alert gw-alert--danger gw-alert--compact" id="ov-new-error" role="alert">
@@ -34,11 +33,24 @@
         </div>
       }
       <div class="gw-card gw-composer__box">
+        @if (files.items().length) {
+          <ul gwDraftAttachments aria-label="Files for the agent" [attachments]="files.items()" [locked]="creating()"
+            (removed)="files.remove($event); description.focus()"></ul>
+          <p class="gw-text-caption gw-fg-muted">These files go to the agent when you start work on the task.</p>
+        }
+        @if (files.tooMany()) {
+          <p id="ov-new-limit" class="gw-text-caption gw-fg-danger" role="status">A message takes at most 10 files.</p>
+        }
         <div class="gw-composer__row">
+          @if (files.desktop.agentFilesPickerAvailable) {
+            <button class="gw-btn gw-btn--ghost gw-btn--icon" type="button" aria-label="Attach files for the agent" title="Attach files for the agent"
+              [disabled]="creating()" (click)="files.chooseFiles()"><svg lucideIcon="plus" class="gw-icon"></svg></button>
+          }
           <label class="gw-sr-only" for="ov-new-text">Describe the task</label>
-          <textarea class="gw-composer__input" id="ov-new-text" rows="2" maxlength="10000" placeholder="Describe a task for an AI agent&#10;Enter creates the issue and opens it, ready to start"
-            aria-describedby="ov-new-keys" [value]="text()" (input)="text.set($any($event.target).value)" (keydown)="key($event)"></textarea>
-          <button class="gw-btn gw-btn--primary gw-btn--icon" type="submit" aria-label="Create the issue and open it" aria-describedby="ov-new-keys"
+          <textarea #description class="gw-composer__input" id="ov-new-text" rows="2" maxlength="10000" placeholder="Describe what you want to do&#10;Press Enter to prepare a task with AI"
+            aria-describedby="ov-new-keys" [readOnly]="creating()" [value]="text()" (input)="text.set(description.value)" (keydown)="key($event)"
+            (paste)="!creating() && files.paste($event)"></textarea>
+          <button class="gw-btn gw-btn--primary gw-btn--icon" type="submit" aria-label="Prepare task with AI" [attr.aria-describedby]="files.tooMany() ? 'ov-new-keys ov-new-limit' : 'ov-new-keys'"
             [attr.aria-disabled]="ready() ? null : 'true'" [attr.aria-busy]="busy() ? 'true' : null">@if (busy()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>} @else {<svg lucideIcon="corner-down-left" class="gw-icon"></svg>}</button>
         </div>
       </div>
@@ -58,10 +70,10 @@
         @if (choices().length) {
           <div class="gw-menu-host">
             <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" aria-haspopup="listbox" [gwMenuTrigger]="agentMenu" [attr.aria-disabled]="busy() ? 'true' : null">
-              <gw-agent-logo [agent]="agent()?.agent" /><span class="gw-sr-only">Agent: </span><span>@if (agent(); as a) {{{ a.agentName }} · {{ a.accountName }}} @else {Choose on the task’s page}</span><svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg>
+              <gw-agent-logo [agent]="agent()?.agent" /><span class="gw-sr-only">Agent: </span><span>@if (agent(); as a) {{{ a.agentName }} · {{ a.accountName }}} @else {Choose a drafting account}</span><svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg>
             </button>
             <div class="gw-menu gw-menu--wide" gwMenu #agentMenu="gwMenu" id="ov-new-agent" role="listbox" aria-label="Agent and account" hidden (picked)="pickAgent($event.value)">
-              <p class="gw-menu__note">Chosen on the task’s page, works in its own worktree</p>
+              <p class="gw-menu__note">Account that prepares the task</p>
               @for (c of choices(); track c.agent + ':' + c.accountId) {
                 <button class="gw-menu__item" type="button" role="option" tabindex="-1" [attr.data-value]="c.agent + ':' + c.accountId"
                   [attr.aria-selected]="c === agent()" [attr.aria-disabled]="c.unavailable ? 'true' : null">
@@ -72,10 +84,19 @@
             </div>
           </div>
         }
-        <a class="gw-btn gw-btn--ghost gw-btn--sm" routerLink="/tasks" [queryParams]="{ dialog: 'new-issue', where: destination()?.connection }"><svg lucideIcon="sliders-horizontal" class="gw-icon gw-icon--sm"></svg> More fields</a>
+        @if (destination()) {
+          <button #more class="gw-btn gw-btn--ghost gw-btn--sm" type="button" [attr.aria-haspopup]="ready() ? null : 'dialog'"
+            [disabled]="busy() || files.tooMany() || !destination()" (click)="moreFields($event, more)"><svg lucideIcon="sliders-horizontal" class="gw-icon gw-icon--sm"></svg> More fields</button>
+        } @else {
+          <a class="gw-btn gw-btn--ghost gw-btn--sm" routerLink="/tasks" [queryParams]="{ dialog: 'new-issue', where: destination()?.connection }"><svg lucideIcon="sliders-horizontal" class="gw-icon gw-icon--sm"></svg> More fields</a>
+        }
       </div>
-      <p class="gw-sr-only" id="ov-new-keys">Enter creates the issue in the chosen project and opens its page with the chosen agent, ready to start. Shift+Enter starts a new line. The first line becomes the summary.</p>
+      @if (needsDraftingAccount()) {
+        <p class="gw-text-caption gw-fg-muted"><a class="gw-link" routerLink="/clients">Connect a Codex or Claude Code account</a> to prepare a task with AI, or use More fields to create a ticket manually.</p>
+      }
+      <p class="gw-sr-only" id="ov-new-keys">Enter asks the selected agent to write the issue in your language. You can answer any questions on the next page. Shift+Enter starts a new line. @if (files.desktop.agentFilePasteAvailable) {Paste files here to attach them for the agent.}</p>
     </form>
+    <ng-container #issueDialog />
   } @else if (noTracker()) {
     <!-- No ticket system yet: the box and the lists have nothing to work with, so the stage offers the two kinds. -->
     <div class="gw-stack">

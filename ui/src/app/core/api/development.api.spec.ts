@@ -138,6 +138,13 @@ describe('DevelopmentApi', () => {
     });
   });
 
+  it('sends the original request and clarification history to the selected drafting account', async () => {
+    const request = { agent: 'codex', accountId: 'acct_1', prompt: 'Simplify the handoff page',
+      clarifications: [{ question: 'Which actions should stay visible?', answer: 'Review and publish.' }] };
+    await api.draftIssue(request);
+    expect(http.post).toHaveBeenCalledWith('/api/development/issues/draft', request);
+  });
+
   it('reads and applies a status transition for the selected ticket and original status', async () => {
     await api.issueTransitions('tc_2', 'acme/api#7');
     expect(http.get).toHaveBeenCalledWith('/api/development/issue/transitions', {
@@ -196,7 +203,8 @@ describe('DevelopmentApi', () => {
     await api.previewRun('tc_1', 'PAY-311', 'codex', 'ac_2', ['pf_web', 'pf_docs'], { pf_web: 'release' });
     await api.recommendSkills('pv/a');
     await api.startRun({ previewId: 'pv_1', mode: 'edit', branch: 'feature/payments', endpoints: ['default'] });
-    await api.startRun({ previewId: 'pv_1', mode: 'bypass', model: 'opus', endpoints: [], images: [], skills: [] });
+    await api.startRun({ previewId: 'pv_1', mode: 'bypass', model: 'opus', endpoints: [], images: [], skills: [],
+      attachments: ['gr_1', { clipboardPng: 'iVBORw0KGgo=' }] });
     expect(http.post.mock.calls).toEqual([
       ['/api/development/runs/preview', { connection: 'tc_1', key: 'PAY-311' }],
       [
@@ -214,6 +222,7 @@ describe('DevelopmentApi', () => {
           endpoints: [],
           images: [],
           skills: [],
+          attachments: [{ token: 'gr_1' }, { clipboardPng: 'iVBORw0KGgo=' }],
           confirm: 'bypass-permissions',
         },
       ],

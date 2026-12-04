@@ -1,20 +1,6 @@
 <div class="gw-card gw-composer__box">
   @if (attachments().length) {
-    <ul class="gw-tag-list gw-composer__added" aria-label="Added to your message">
-      @for (a of attachments(); track a) {
-        <li [class.gw-tag]="!a.preview">
-          @if (a.preview; as src) {
-            <gw-attachment-image [src]="src" [name]="a.display">
-              <button class="gw-tag__remove image-remove" type="button" [attr.aria-label]="'Remove ' + a.display" (click)="remove(a)"><svg lucideIcon="x" class="gw-icon"></svg></button>
-            </gw-attachment-image>
-          } @else if (a.folder) {
-            <svg lucideIcon="folder" class="gw-icon"></svg><span class="gw-tag__label"><span class="gw-mono">{{ a.display }}</span> · read only</span><button class="gw-tag__remove" type="button" [attr.aria-label]="'Remove the folder ' + a.display" (click)="remove(a)"><svg lucideIcon="x" class="gw-icon"></svg></button>
-          } @else {
-            <svg lucideIcon="file-text" class="gw-icon"></svg><span class="gw-tag__label">{{ a.display }}</span><button class="gw-tag__remove" type="button" [attr.aria-label]="'Remove ' + a.display" (click)="remove(a)"><svg lucideIcon="x" class="gw-icon"></svg></button>
-          }
-        </li>
-      }
-    </ul>
+    <ul gwDraftAttachments aria-label="Added to your message" [attachments]="attachments()" (removed)="remove($event)"></ul>
   }
   @if (tooMany()) {
     <p class="gw-text-caption gw-fg-danger" id="tk-reply-limit" role="status">A message takes at most 10 files.</p>
@@ -26,10 +12,10 @@
         <button class="gw-btn gw-btn--ghost gw-btn--icon" type="button" aria-label="Add files or a folder to your message" aria-haspopup="menu" [gwMenuTrigger]="addMenu"><svg lucideIcon="plus" class="gw-icon"></svg></button>
         <div class="gw-menu gw-menu--wide" gwMenu #addMenu="gwMenu" id="tk-reply-add" role="menu" aria-label="Add to your message" hidden>
           @if (desktop.agentFilesPickerAvailable) {
-            <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" (click)="addFiles()"><svg lucideIcon="file-plus-2" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Files<span class="gw-menu__hint">Sent with your message</span></span></button>
+            <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" (click)="fileDraft.chooseFiles()"><svg lucideIcon="file-plus-2" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Files<span class="gw-menu__hint">Sent with your message</span></span></button>
           }
           @if (desktop.agentFolderPickerAvailable) {
-            <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" (click)="addFolder()"><svg lucideIcon="folder-plus" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Folder<span class="gw-menu__hint">{{ agent() }} may read it for this run, not change it</span></span></button>
+            <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" (click)="fileDraft.chooseFolder()"><svg lucideIcon="folder-plus" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Folder<span class="gw-menu__hint">{{ agent() }} may read it for this run, not change it</span></span></button>
           }
         </div>
       </div>

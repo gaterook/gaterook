@@ -504,7 +504,9 @@ public class JiraTracker implements IssueTracker {
         continue;
       }
       List<CreateMeta.FieldMeta> fields = out.size() < MAX_TYPES_WITH_FIELDS ? fieldsOf(link, project, id) : List.of();
-      out.add(new CreateMeta.IssueType(id, cut(type.path("name").asString(id), 64), fields));
+      JsonNode level = type.path("hierarchyLevel");
+      out.add(new CreateMeta.IssueType(id, cut(type.path("name").asString(id), 64), fields,
+          level.isInt() ? level.intValue() : null));
     }
     return new CreateMeta(project, out, assignable(link, project), sprints(link, project));
   }

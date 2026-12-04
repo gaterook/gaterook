@@ -5,7 +5,7 @@
 // coerced to the types main expects; main checks them again,
 // and checks that the call comes from this window's top frame on app://gw/.
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
-import { readPastedAttachments, type PastedAttachment } from './pasted-attachments.ts';
+import { isAgentFilePaste, readPastedAttachments, type PastedAttachment } from './pasted-attachments.ts';
 import { IPC, type DesktopCoreState, type EndpointShareExport, type EndpointShareFile, type EndpointShareImport, type GeneralSettings, type GrantedPath, type OpenInApp, type Promotion, type RelayedEvent, type UpdateState } from '../shared/contract.ts';
 
 type Off = () => void;
@@ -43,8 +43,7 @@ function readClipboardPng(file: File): Promise<{ clipboardPng: string }> {
 // Keep the browser's file selection in the isolated world for the duration of this paste.
 let agentPaste: ClipboardEvent | undefined;
 window.addEventListener('paste', event => {
-  if (!event.isTrusted || !(event.target instanceof HTMLTextAreaElement)
-      || event.target.id !== 'tk-reply-text' || !event.clipboardData?.files.length) return;
+  if (!isAgentFilePaste(event)) return;
   agentPaste = event;
   setTimeout(() => { if (agentPaste === event) agentPaste = undefined; }, 0);
 }, true);

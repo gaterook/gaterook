@@ -1,8 +1,29 @@
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
-import { readPastedAttachments } from '../src/preload/pasted-attachments.ts';
+import { isAgentFilePaste, readPastedAttachments } from '../src/preload/pasted-attachments.ts';
 
 const unexpected = (): never => assert.fail('Unexpected clipboard read or file grant');
+
+it('accepts native file pastes only into the task and message textareas', (t) => {
+  class Textarea {
+    id = '';
+  }
+  // The preload sees Chromium's isolated-world textarea constructor.
+  Object.defineProperty(globalThis, 'HTMLTextAreaElement', { value: Textarea, configurable: true });
+  t.after(() => { Reflect.deleteProperty(globalThis, 'HTMLTextAreaElement'); });
+  const box = new Textarea();
+  const accepts = (target: unknown, isTrusted = true, files: File[] = [new File(['log'], 'job.log')]) =>
+    isAgentFilePaste({ target, isTrusted, clipboardData: { files } } as unknown as ClipboardEvent);
+  for (const id of ['tk-reply-text', 'ov-new-text']) {
+    box.id = id;
+    assert.ok(accepts(box));
+    assert.equal(accepts(box, false), false);
+    assert.equal(accepts(box, true, []), false);
+    assert.equal(accepts({ id }), false);
+  }
+  box.id = 'ov-find';
+  assert.equal(accepts(box), false);
+});
 
 it('reads a pathless PNG from the paste and requests grants only for backed files, in clipboard order', async () => {
   const image = new File(['bitmap'], 'image.png', { type: 'image/png' });

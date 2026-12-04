@@ -11,34 +11,15 @@ import {
   signal,
 } from '@angular/core';
 import { ApiError } from '../../core/api/api-error';
-import { ClipboardPng, DevelopmentApi, Run, RunMode } from '../../core/api/development.api';
-import { DesktopBridge, PastedAgentFile, desktopErrorText } from '../../core/desktop/desktop-bridge';
+import { DevelopmentApi, Run, RunMode } from '../../core/api/development.api';
 import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../../kit/menu';
 import { ToastService } from '../../kit/toast.service';
 import { problem } from '../tasks/trackers.data';
 import { accountModels } from './account-models';
-import { GwAttachmentImage } from './attachment-image';
+import { AttachmentDraft, DraftAttachment, GwDraftAttachments } from './draft-attachments';
 import { GwModelPicker } from './model-picker';
-import { pictureSrc } from './run-start';
 import { EFFORTS, MODES, active, effortLabel, modeLabel, resumable } from './task.data';
-
-interface Added {
-  readonly attachment: string | ClipboardPng;
-  readonly display: string;
-  readonly folder: boolean;
-  readonly preview: string | null;
-  readonly diskPreviewBytes?: number;
-}
-
-const MAX_ATTACHMENTS = 10;
-const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
-const ATTACHMENT_LIMIT = 'A message takes at most 10 files. Remove an attachment or paste fewer files.';
-
-function base64Bytes(data: string): number {
-  const padding = data.endsWith('==') ? 2 : Number(data.endsWith('='));
-  return data.length * 3 / 4 - padding;
-}
 
 /** A request that waits, and its one-time refusal: the text refuses it and tells the agent what to do instead. */
 export interface Refusal {
@@ -54,7 +35,7 @@ export interface Refusal {
  */
 @Component({
   selector: 'form[gwRunComposer]',
-  imports: [GwIcon, GwMenu, GwMenuTrigger, GwModelPicker, GwAttachmentImage],
+  imports: [GwIcon, GwMenu, GwMenuTrigger, GwModelPicker, GwDraftAttachments],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     class: 'gw-composer gw-composer--sticky',
@@ -68,7 +49,6 @@ export interface Refusal {
     .continue-row { display: grid; grid-template-columns: auto minmax(0, 1fr); }
     .continue-row textarea { grid-column: 2; }
     .continue-row button[type=submit] { grid-column: 1 / -1; justify-self: end; }
-    .image-remove { margin: 0; }
   `,
 })
 export class GwRunComposer {
@@ -76,7 +56,6 @@ export class GwRunComposer {
   private readonly toasts = inject(ToastService);
   private readonly host: HTMLElement = inject(ElementRef<HTMLElement>).nativeElement;
   private readonly cdr = inject(ChangeDetectorRef);
-  protected readonly desktop = inject(DesktopBridge);
 
   readonly run = input.required<Run>();
   /** The agent's name: Claude Code, Codex. */
@@ -100,16 +79,10 @@ export class GwRunComposer {
     source: this.recipient,
     computation: (): ReadonlyMap<string | null, string> => new Map(),
   });
-  private readonly added = linkedSignal({
-    source: this.recipient,
-    computation: (): readonly Added[] => [],
-  });
-  private readonly pendingPastes = linkedSignal({
-    source: () => [this.recipient(), this.question() ?? this.refusal()?.itemId],
-    computation: (): readonly { count: number }[] => [],
-  });
+  protected readonly fileDraft = new AttachmentDraft(this.recipient, () => this.replyItem());
+  protected readonly desktop = this.fileDraft.desktop;
   private readonly sending = signal(false);
-  protected readonly busy = computed(() => this.sending() || this.pendingPastes().length > 0);
+  protected readonly busy = computed(() => this.sending() || this.fileDraft.pending());
   protected readonly model = linkedSignal(() => this.run().model ?? '');
   protected readonly effort = linkedSignal(() => this.run().effort ?? '');
   protected readonly mode = linkedSignal<string>(() => this.run().mode);
@@ -132,7 +105,7 @@ export class GwRunComposer {
   protected readonly refusing = computed(() => (this.question() ? null : this.refusal()));
   private readonly replyItem = computed(() => this.question() ?? this.refusing()?.itemId ?? null);
   protected readonly text = computed(() => this.drafts().get(this.replyItem()) ?? '');
-  protected readonly attachments = computed(() => (this.replyItem() ? [] : this.added()));
+  protected readonly attachments = computed(() => (this.replyItem() ? [] : this.fileDraft.items()));
   private readonly instead = computed(() =>
     this.refusing()?.plan
       ? `Tell ${this.agent()} what to change in its plan`
@@ -163,7 +136,7 @@ export class GwRunComposer {
       (this.desktop.agentFilesPickerAvailable || this.desktop.agentFolderPickerAvailable),
   );
   /** The core takes at most 10 files and folders with a message. */
-  protected readonly tooMany = computed(() => this.attachments().length > MAX_ATTACHMENTS);
+  protected readonly tooMany = computed(() => !this.replyItem() && this.fileDraft.tooMany());
   private readonly needsContinuation = linkedSignal(() => this.run().needsContext === true);
   protected readonly offerContinuation = computed(() =>
     this.needsContinuation() && this.run().state === 'idle' && !this.run().waiting && !this.replyItem()
@@ -212,29 +185,8 @@ export class GwRunComposer {
     void this.submit(e);
   }
 
-  protected async paste(event: ClipboardEvent): Promise<void> {
-    if (this.replyItem() || !event.clipboardData?.files.length) return;
-    event.preventDefault();
-    const batch = { count: event.clipboardData.files.length };
-    this.pendingPastes.update(pending => [...pending, batch]);
-    try {
-      const count = this.pendingPastes().reduce((total, pending) => total + pending.count, this.added().length);
-      if (count > MAX_ATTACHMENTS) throw new Error(ATTACHMENT_LIMIT);
-      const files = await this.desktop.pasteAgentFiles();
-      if (!this.pendingPastes().includes(batch)) return;
-      if (this.added().length + files.length > MAX_ATTACHMENTS) throw new Error(ATTACHMENT_LIMIT);
-      this.add(files);
-    } catch (err) {
-      if (this.pendingPastes().includes(batch)) {
-        this.toasts.show({
-          tone: 'danger',
-          title: 'The files weren’t added',
-          body: desktopErrorText(err, 'Paste the files again or choose them with the add button.'),
-        });
-      }
-    } finally {
-      this.pendingPastes.update(pending => pending.filter(other => other !== batch));
-    }
+  protected paste(event: ClipboardEvent): void {
+    if (!this.replyItem()) this.fileDraft.paste(event);
   }
 
   protected async submit(e: Event): Promise<void> {
@@ -293,7 +245,7 @@ export class GwRunComposer {
       }
       // What was typed or attached while sending stays for the next message.
       if (this.drafts().get(item)?.trim() === draft) this.writeDraft('', item);
-      this.added.update((now) => now.filter((a) => !added.includes(a)));
+      this.fileDraft.items.update((now) => now.filter((a) => !added.includes(a)));
       this.sent.emit(updated);
     } catch (err) {
       const p = problem(
@@ -311,59 +263,8 @@ export class GwRunComposer {
     }
   }
 
-  protected async addFiles(): Promise<void> {
-    const recipient = this.recipient();
-    try {
-      const files = await this.desktop.chooseAgentFiles();
-      if (files && this.recipient() === recipient) this.add(files);
-    } catch (e) {
-      this.toasts.show({
-        tone: 'danger',
-        title: 'The files weren’t added',
-        body: e instanceof Error ? e.message : String(e),
-      });
-    }
-  }
-
-  protected async addFolder(): Promise<void> {
-    const recipient = this.recipient();
-    try {
-      const folder = await this.desktop.chooseAgentFolder();
-      if (folder && this.recipient() === recipient) this.add([folder], true);
-    } catch (e) {
-      this.toasts.show({
-        tone: 'danger',
-        title: 'The folder wasn’t added',
-        body: e instanceof Error ? e.message : String(e),
-      });
-    }
-  }
-
-  private add(files: readonly PastedAgentFile[], folder = false): void {
-    const next = [...this.added()];
-    let remainingPreviewBytes = MAX_ATTACHMENT_BYTES - next.reduce((size, a) => size + (a.diskPreviewBytes ?? 0), 0);
-    for (const file of files) {
-      if ('clipboardPng' in file) {
-        next.push({ attachment: file, display: 'Screenshot.png', folder: false,
-          preview: pictureSrc({ mimeType: 'image/png', data: file.clipboardPng }) });
-      } else if (!next.some(item => item.attachment === file.token)) {
-        const bytes = file.preview ? base64Bytes(file.preview.data) : 0;
-        const preview = !folder && file.preview && next.length < MAX_ATTACHMENTS && bytes <= remainingPreviewBytes
-          ? pictureSrc(file.preview) : null;
-        next.push({ attachment: file.token, display: file.display, folder, preview, diskPreviewBytes: preview ? bytes : 0 });
-        if (preview) remainingPreviewBytes -= bytes;
-      }
-    }
-    const bytes = next.reduce((size, { attachment }) =>
-      size + (typeof attachment === 'string' ? 0 : base64Bytes(attachment.clipboardPng)), 0);
-    if (bytes > MAX_ATTACHMENT_BYTES) {
-      throw new Error('A message takes at most 25 MiB of attachments. Remove a screenshot or paste a smaller one.');
-    }
-    this.added.set(next);
-  }
-
-  protected remove(a: Added): void {
-    this.added.update(all => all.filter(item => item !== a));
+  protected remove(a: DraftAttachment): void {
+    this.fileDraft.remove(a);
     this.focus();
   }
 

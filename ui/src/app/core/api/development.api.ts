@@ -225,6 +225,7 @@ export interface CreateMeta {
     readonly id: string;
     readonly name: string;
     readonly fields: readonly MetaField[];
+    readonly hierarchyLevel?: number | null;
   }[];
   readonly assignees: readonly MetaOption[];
   readonly sprints: readonly MetaOption[];
@@ -256,6 +257,15 @@ export interface CreateIssue {
   readonly images: readonly IssueImage[];
   readonly fields: Readonly<Record<string, string | readonly string[]>>;
 }
+
+export interface IssueDraftRequest {
+  readonly agent: string;
+  readonly accountId: string;
+  readonly prompt: string;
+  readonly clarifications: readonly { readonly question: string; readonly answer: string }[];
+}
+
+export type IssueDraftReply = { readonly question: string } | { readonly summary: string; readonly description: string };
 
 /** What the tracker made, how many values the masker replaced, and what it didn't do. */
 export interface CreatedIssue {
@@ -528,6 +538,8 @@ export interface StartRun {
   readonly branch?: string;
   /** The first message as edited; absent sends the suggested one. */
   readonly message?: string;
+  /** Local file grants and clipboard screenshots for the agent's first message. */
+  readonly attachments?: readonly (string | ClipboardPng)[];
   readonly mode: RunMode;
   readonly model?: string;
   readonly effort?: string;
@@ -571,6 +583,12 @@ export interface QueuedMessage {
 /** PNG bytes from a pasted screenshot, encoded as base64 for a run message. */
 export interface ClipboardPng {
   readonly clipboardPng: string;
+}
+
+function messageAttachments(items: readonly (string | ClipboardPng)[]) {
+  return items.length ? {
+    attachments: items.map(item => typeof item === 'string' ? { token: item } : { clipboardPng: item.clipboardPng }),
+  } : {};
 }
 
 /** One item of a run's conversation as stored (masked); `position` is its place, `seq` its last change. */
@@ -938,6 +956,10 @@ export class DevelopmentApi {
     return this.api.post('/api/development/issues', request);
   }
 
+  draftIssue(request: IssueDraftRequest): Promise<IssueDraftReply> {
+    return this.api.post('/api/development/issues/draft', request);
+  }
+
   accountModels(accountId: string): Promise<AgentModelList> {
     return this.api.get(ApiClient.path`/api/development/agents/accounts/${accountId}/models`);
   }
@@ -1042,9 +1064,10 @@ export class DevelopmentApi {
   }
 
   /** Starts the previewed run; Bypass permissions goes with its confirmation. */
-  startRun(request: StartRun): Promise<RunSent> {
+  startRun({ attachments = [], ...request }: StartRun): Promise<RunSent> {
     return this.api.post('/api/development/runs', {
       ...request,
+      ...messageAttachments(attachments),
       ...(request.mode === 'bypass' ? { confirm: CONFIRM_BYPASS } : {}),
     });
   }
@@ -1073,9 +1096,7 @@ export class DevelopmentApi {
       text, agentGeneration,
       ...(options.onlyAfterSwitch ? { onlyAfterSwitch: true } : {}),
       ...(options.resumeIfNeeded ? { resumeIfNeeded: true } : {}),
-      ...(attachments.length ? {
-        attachments: attachments.map(item => typeof item === 'string' ? { token: item } : { clipboardPng: item.clipboardPng }),
-      } : {}),
+      ...messageAttachments(attachments),
     });
   }
 

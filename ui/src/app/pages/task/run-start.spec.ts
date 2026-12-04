@@ -9,6 +9,7 @@ import { AriaDisabledGuard } from '../../kit/aria-disabled';
 import { provideKitIcons } from '../../kit/icons';
 import { ToastService } from '../../kit/toast.service';
 import { GwRunStart } from './run-start';
+import { TaskStartAttachments } from './task-start-attachments';
 import { StartChoice } from './task.data';
 import { preview, run } from './task.fixtures';
 
@@ -132,6 +133,84 @@ describe('Start review', () => {
     const promise = new Promise<{ recommended: string[] }>(r => { resolve = r; });
     return { promise, resolve };
   }
+
+  it('carries local files to the matching issue once and keeps them through a failed start', async () => {
+    const png = { clipboardPng: 'iVBORw0KGgo=' };
+    TestBed.inject(TaskStartAttachments).set('tc_1', 'PAY-311', [
+      { attachment: png, display: 'Screenshot.png', preview: 'data:image/png;base64,' + png.clipboardPng, folder: false },
+      { attachment: 'gr_file', display: 'notes.txt', preview: null, folder: false },
+      { attachment: 'gr_remove', display: 'other.txt', preview: null, folder: false },
+    ]);
+    const { fixture, el, host, submit } = await render(preview({ connectionId: 'another' }));
+    expect(el.querySelector('[aria-label="Files for the agent"]')).toBeNull();
+    host.preview.set(preview());
+    await fixture.whenStable();
+    const files = () => el.querySelector('[aria-label="Files for the agent"]');
+    expect(files()?.querySelector('button[aria-label="Preview Screenshot.png"]')).toBeTruthy();
+    (files()!.querySelector('button[aria-label="Remove other.txt"]') as HTMLButtonElement).click();
+    await fixture.whenStable();
+    expect(document.activeElement?.id).toBe('tk-start-text');
+    host.preview.set(preview({ previewId: 'pv_2', accountId: 'ac_cc_2' }));
+    await fixture.whenStable();
+    api.startRun.mockRejectedValueOnce(new Error('Try again'));
+    await submit();
+    expect(api.startRun.mock.lastCall?.[0].attachments).toEqual([png, 'gr_file']);
+    expect(files()?.textContent).toContain('notes.txt');
+    await submit();
+    expect(api.startRun.mock.lastCall?.[0].attachments).toEqual([png, 'gr_file']);
+    expect(files()).toBeNull();
+    host.preview.set(preview({ key: 'PAY-312' }));
+    await fixture.whenStable();
+    await submit();
+    expect(api.startRun.mock.lastCall?.[0]).not.toHaveProperty('attachments');
+    expect(TestBed.inject(TaskStartAttachments).take('tc_1', 'PAY-311')).toEqual([]);
+  });
+
+  it('keeps an unsent attachment when the user leaves the start review to fix the project settings', async () => {
+    const file = { attachment: 'gr_log', display: 'order.log', folder: false, preview: null };
+    TestBed.inject(TaskStartAttachments).set('tc_1', 'PAY-311', [file]);
+    const review = await render(preview({ problems: ['Choose a folder in Ticket systems.'] }));
+    expect(review.text('[aria-label="Files for the agent"]')).toContain('order.log');
+    review.fixture.destroy();
+    const other = { attachment: 'gr_other', display: 'web.log', folder: false, preview: null };
+    TestBed.inject(TaskStartAttachments).set('tc_2', 'PAY-311', [other]);
+    const another = await render(preview({ connectionId: 'tc_2' }));
+    expect(another.text('[aria-label="Files for the agent"]')).toContain('web.log');
+    another.fixture.destroy();
+    const reopened = await render();
+    expect(reopened.text('[aria-label="Files for the agent"]')).toContain('order.log');
+    await reopened.submit();
+    expect(api.startRun.mock.lastCall?.[0].attachments).toEqual(['gr_log']);
+    expect(TestBed.inject(TaskStartAttachments).take('tc_2', 'PAY-311')).toEqual([other]);
+  });
+
+  it('caps retained issue drafts and names the issue whose attachments need to be reselected', () => {
+    const drafts = TestBed.inject(TaskStartAttachments);
+    const files = [{ attachment: 'gr_log', display: 'order.log', folder: false, preview: null }];
+    for (const key of ['PAY-311', 'PAY-312', 'PAY-313', 'PAY-314']) drafts.set('tc_1', key, files);
+    expect(drafts.take('tc_1', 'PAY-311')).toEqual([]);
+    expect(drafts.take('tc_1', 'PAY-312')).toEqual(files);
+    expect(TestBed.inject(ToastService).toasts().at(-1)).toMatchObject({ tone: 'warning', title: expect.stringContaining('PAY-311') });
+  });
+
+  it('counts selected ticket images and local files together before starting', async () => {
+    const files = Array.from({ length: 10 }, (_, i) =>
+      ({ attachment: 'gr_' + i, display: `file-${i}.txt`, folder: false, preview: null }));
+    TestBed.inject(TaskStartAttachments).set('tc_1', 'PAY-311', files);
+    const image = { id: 'im1', name: 'issue.png', mimeType: 'image/png', size: 68, data: 'iVBORw0KGgo=' };
+    const { el, text, fixture, submit } = await render(preview({ images: [image] }));
+    expect(runLine(el, 'Gets')).toContain('1 screenshot, 10 local files');
+    expect(text('#tk-start-files-limit')).toContain('deselect a ticket image');
+    await submit();
+    expect(api.startRun).not.toHaveBeenCalled();
+    const checkbox = el.querySelector<HTMLInputElement>('#tk-get-image-0')!;
+    checkbox.checked = false;
+    checkbox.dispatchEvent(new Event('change'));
+    await fixture.whenStable();
+    expect(text('#tk-start-files-limit')).toBeNull();
+    await submit();
+    expect(api.startRun.mock.lastCall?.[0]).toMatchObject({ images: [], attachments: files.map(f => f.attachment) });
+  });
 
   it('selects skills beyond the first page and keeps them when a new search hides them', async () => {
     const skills = Array.from({ length: 330 }, (_, i) => ({ id: '/ecc:test-' + i, name: 'Test ' + i, description: 'Run checks.', provider: 'ECC' }));

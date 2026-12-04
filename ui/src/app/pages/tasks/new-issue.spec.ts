@@ -16,7 +16,8 @@ import { DevelopmentStore } from '../../core/stores/development.store';
 import { AriaDisabledGuard } from '../../kit/aria-disabled';
 import { provideKitIcons } from '../../kit/icons';
 import { ToastService } from '../../kit/toast.service';
-import { GwNewIssue } from './new-issue';
+import { TaskStartAttachments } from '../task/task-start-attachments';
+import { AgentIssueDraft, GwNewIssue } from './new-issue';
 
 const CAPS = (jira: boolean): TrackerCapabilities => ({
   sprints: jira,
@@ -198,12 +199,12 @@ async function settle(fixture: ComponentFixture<Host>): Promise<void> {
   await fixture.whenStable();
 }
 
-async function open(where: string | null = null) {
+async function open(where: string | null = null, draft: AgentIssueDraft | null = null) {
   await TestBed.inject(DevelopmentStore).refreshTrackers();
   const fixture = TestBed.createComponent(Host);
   document.body.appendChild(fixture.nativeElement);
   fixture.detectChanges();
-  fixture.componentInstance.dialog().open(document.getElementById('opener'), where);
+  fixture.componentInstance.dialog().open(document.getElementById('opener'), where, draft);
   await settle(fixture);
   const el = fixture.nativeElement as HTMLElement;
   const dialog = el.querySelector<HTMLDialogElement>('#tk-new')!;
@@ -284,6 +285,59 @@ const png = (bytes = 4) =>
   new File([new Uint8Array(bytes).fill(7)], 'shot.png', { type: 'image/png' });
 
 describe('New ticket: Jira', () => {
+  it('reviews an Overview draft in its selected project and keeps local files out of the issue', async () => {
+    const screenshot = { attachment: { clipboardPng: 'iVBORw0KGgo=' }, display: 'Screenshot.png', folder: false,
+      preview: 'data:image/png;base64,iVBORw0KGgo=' };
+    const draft = { scope: 'ORD', summary: 'Review an order', description: 'First line\n\n<example> second line',
+      files: [screenshot, { attachment: 'gr_log', display: 'order.log', folder: false, preview: null }] };
+    api['createIssue'].mockResolvedValue(created('ORD-18'));
+    const { dialog, destination, selectedDestination, fixture, submit } = await open('tc_1', draft);
+    expect(selectedDestination()).toMatch(/ORD.*Orders/);
+    expect(destination.disabled).toBe(false);
+    expect(dialog.querySelector<HTMLInputElement>('#tk-new-title')!.value).toBe(draft.summary);
+    expect(dialog.querySelector('#tk-new-another')).toBeNull();
+    expect(dialog.querySelector('button[aria-label="Preview Screenshot.png"]')).toBeTruthy();
+    dialog.querySelector<HTMLButtonElement>('button[aria-label="Remove order.log"]')!.click();
+    await settle(fixture);
+    await submit();
+    expect(api['createIssue'].mock.lastCall?.[0]).toMatchObject({
+      connection: 'tc_1', scope: 'ORD', type: '10002', summary: draft.summary, description: draft.description, images: [],
+    });
+    expect(JSON.stringify(api['createIssue'].mock.lastCall)).not.toMatch(/clipboardPng|gr_log|Screenshot\.png/);
+    expect(TestBed.inject(TaskStartAttachments).take('tc_1', 'ORD-18')).toEqual([screenshot]);
+  });
+
+  it('waits for an explicit destination when the Overview project went away', async () => {
+    const file = { attachment: 'gr_log', display: 'order.log', folder: false, preview: null };
+    const { create, dialog, text, submit, chooseDestination } = await open('tc_1', {
+      scope: 'GONE', summary: 'Review an order', description: '', files: [file],
+    });
+    expect(api['createMeta']).not.toHaveBeenCalled();
+    expect(text('.gw-field__hint')).toContain('selected project is unavailable');
+    expect(dialog.querySelector('#tk-new-desc')).toBeNull();
+    expect(create().getAttribute('aria-disabled')).toBe('true');
+    await submit();
+    expect(api['createIssue']).not.toHaveBeenCalled();
+    await chooseDestination(/acme\/web$/);
+    expect(dialog.querySelector('ul[aria-labelledby="tk-new-agent-files"]')?.textContent).toContain('order.log');
+    api['createIssue'].mockResolvedValue(created('acme/web#4', { ref: { key: 'acme/web#4', connectionId: 'tc_2' } }));
+    await submit();
+    expect(api['createIssue'].mock.lastCall?.[0]).toMatchObject({ connection: 'tc_2', scope: 'acme/web', images: [] });
+    expect(TestBed.inject(TaskStartAttachments).take('tc_2', 'acme/web#4')).toEqual([file]);
+  });
+
+  it('requires an explicit type choice for an Overview draft when the project only offers epics', async () => {
+    api['createMeta'].mockResolvedValue({ ...JIRA_META, types: [{ id: 'ep', name: 'Epic', hierarchyLevel: 1, fields: [] }] });
+    const { shows, create, pick, submit } = await open('tc_1', {
+      scope: 'PAY', summary: 'Plan a project', description: '', files: [],
+    });
+    expect(shows('tk-new-type')).toBe('Choose type');
+    expect(create().getAttribute('aria-disabled')).toBe('true');
+    await pick('tk-new-type', 'Epic');
+    await submit();
+    expect(api['createIssue'].mock.lastCall?.[0]).toMatchObject({ type: 'ep' });
+  });
+
   it('opens on the requested tracker, with the ticket type next to the title and the available Jira fields', async () => {
     const { dialog, text, shows, selectedDestination, create } = await open('jira');
     expect(dialog.open).toBe(true);

@@ -1,5 +1,23 @@
 import { describe, expect, it } from 'vitest';
-import { issueKind, priorityMark, statusTone } from './issues.data';
+import type { CreateMeta } from '../../core/api/development.api';
+import { issueKind, preferredTaskType, priorityMark, statusTone } from './issues.data';
+
+describe('preferredTaskType', () => {
+  const type = (name: string, hierarchyLevel?: number) => ({ id: name, name, fields: [], hierarchyLevel });
+  const pick = (...types: CreateMeta['types']) => preferredTaskType({ scope: 'ORD', types, assignees: [], sprints: [] });
+
+  it('prefers ordinary tasks or issues regardless of the order supplied by the tracker', () => {
+    expect(pick(type('Epic', 1), type('Story', 0), type('Task', 0))?.name).toBe('Task');
+    expect(pick(type('Epic'), type('Bug'), type('Issue'))?.name).toBe('Issue');
+    expect(pick(type('Feature', 1), type('Work item', 0))?.name).toBe('Work item');
+  });
+
+  it('leaves exceptional and unrecognized legacy types for an explicit choice', () => {
+    expect(pick(type('Task', 1), type('Subtask', -1), type('Initiative'))).toBeUndefined();
+    expect(pick(type('Epic'), type('Story'))?.name).toBe('Story');
+    expect(pick()).toBeUndefined();
+  });
+});
 
 describe('statusTone', () => {
   it('follows the ticket system’s category of the status', () => {

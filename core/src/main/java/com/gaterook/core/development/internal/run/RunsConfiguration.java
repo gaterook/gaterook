@@ -1,6 +1,7 @@
 package com.gaterook.core.development.internal.run;
 
 import com.gaterook.core.approvals.ApprovalService;
+import com.gaterook.core.development.IssueDrafts;
 import com.gaterook.core.development.RunContextCompressor;
 import com.gaterook.core.development.RunContextMaintenance;
 import com.gaterook.core.development.RunService;
@@ -129,5 +130,10 @@ class RunsConfiguration {
       Masker masker, Clock clock) {
     return new RunContextMaintenance(runs,
         new RunContextCompressor(launcher, paths.tmp(), masker, RunContextCompressor.TIMEOUT), clock);
+  }
+
+  @Bean
+  IssueDrafts issueDrafts(RunService runs, AgentProcessLauncher launcher, GatewayPaths paths, Masker masker) {
+    return new IssueDrafts(runs, launcher, paths.tmp(), masker);
   }
 }

@@ -12,9 +12,19 @@
     </div>
   }
 <div class="gw-card gw-composer__box">
+  @if (files.items().length) {
+    <ul gwDraftAttachments [attachments]="files.items()" aria-label="Files for the agent" [locked]="starting()" (removed)="removeFile($event)"></ul>
+  }
+  @if (tooManyFiles()) {
+    <p class="gw-text-caption gw-fg-danger" id="tk-start-files-limit" role="status">The first message takes at most 10 attachments. Remove a file here@if (images().size) { or deselect a ticket image under Change → What it gets}.</p>
+  }
   <div class="gw-composer__row">
+    @if (files.desktop.agentFilesPickerAvailable) {
+      <button class="gw-btn gw-btn--ghost gw-btn--icon" type="button" aria-label="Add files to the first message" title="Add files to the first message"
+        [disabled]="starting()" (click)="files.chooseFiles()"><svg lucideIcon="file-plus-2" class="gw-icon"></svg></button>
+    }
     <label class="gw-sr-only" for="tk-start-text">Instructions for the agent, added to the first message</label>
-    <textarea class="gw-composer__input" id="tk-start-text" rows="1" maxlength="10000" [placeholder]="'Add instructions for ' + p.agentName + ' (optional)'"
+    <textarea #instructionsField class="gw-composer__input" id="tk-start-text" rows="1" maxlength="10000" [placeholder]="'Add instructions for ' + p.agentName + ' (optional)'"
       aria-describedby="tk-start-keys" [value]="instructions() ?? ''" (input)="instructions.set($any($event.target).value)" (keydown)="key($event)"></textarea>
     <button class="gw-btn gw-btn--primary" type="submit" [attr.aria-disabled]="blocked() ? 'true' : null" [attr.aria-busy]="starting() ? 'true' : null"
       [attr.aria-describedby]="why() ? why() + ' tk-start-keys' : 'tk-start-keys'">@if (starting()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>} @else {<svg lucideIcon="play" class="gw-icon"></svg>} Start agent</button>
@@ -71,7 +81,7 @@
         <div class="gw-kv__row"><dt class="gw-kv__key">Works in</dt><dd class="gw-kv__value">@if (folderIds().length > 1) {New worktrees of {{ folderIds().length }} repositories} @else {A new worktree of <span class="gw-mono">{{ workFolder() ?? 'no folder' }}</span>} on <span class="gw-mono">{{ branch() }}</span>@if (workBase(); as base) {, from <span class="gw-mono">{{ base }}</span>}</dd></div>
         <div class="gw-kv__row"><dt class="gw-kv__key">You follow it</dt><dd class="gw-kv__value">Here in GateRook</dd></div>
         <div class="gw-kv__row"><dt class="gw-kv__key">Can use</dt><dd class="gw-kv__value">{{ canUse() }}</dd></div>
-        <div class="gw-kv__row"><dt class="gw-kv__key">Gets</dt><dd class="gw-kv__value">{{ edited() !== null ? 'Your edited first message' : 'The first message from the template' }}@if (images().size) {, {{ images().size === 1 ? '1 screenshot' : images().size + ' screenshots' }}}@if (instructions()?.trim()) {, your instructions}@if (pv.masked) { · {{ pv.masked === 1 ? '1 value masked' : pv.masked + ' values masked' }}}</dd></div>
+        <div class="gw-kv__row"><dt class="gw-kv__key">Gets</dt><dd class="gw-kv__value">{{ edited() !== null ? 'Your edited first message' : 'The first message from the template' }}@if (images().size) {, {{ images().size === 1 ? '1 screenshot' : images().size + ' screenshots' }}}@if (files.items().length) {, {{ files.items().length === 1 ? '1 local file' : files.items().length + ' local files' }}}@if (instructions()?.trim()) {, your instructions}@if (pv.masked) { · {{ pv.masked === 1 ? '1 value masked' : pv.masked + ' values masked' }}}</dd></div>
         <div class="gw-kv__row"><dt class="gw-kv__key">On start</dt><dd class="gw-kv__value">@if (pv.trackerKind === 'github') {Starting changes nothing on GitHub. The hand-off opens the pull request and comments on {{ pv.key }}.} @else if (already()) {{{ pv.key }} is already {{ issueStatus() }}, so starting changes nothing in {{ tracker() }}.} @else if (pv.startStatus) {Starting moves {{ pv.key }} to {{ pv.startStatus }} in {{ tracker() }}.} @else {Starting leaves {{ pv.key }} as it is in {{ tracker() }}.}@if (others()) { {{ others() }}}</dd></div>
       </dl>
       @if (missingFolder()) {
