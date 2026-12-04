@@ -2349,60 +2349,141 @@ describe('Task: not started', () => {
     expect(api['startRun']).toHaveBeenCalledWith(expect.objectContaining({ previewId: 'pv_subset', branch: branch.value }));
   });
 
-  it('keeps the last preview from starting with an empty selection and lets the user reselect a folder', async () => {
+  it('blocks an empty selection and lets the user restore the last repository from the composer', async () => {
     const folder = preview().folders[0];
-    const { el, click } = await open();
-    const box = el.querySelector<HTMLInputElement>('input[name="tk-folders"]')!;
-    const start = el.querySelector('button[type="submit"]')!;
-    await click(box);
+    const { el, click, button } = await open();
+    const composer = el.querySelector<HTMLFormElement>('form#tk-start')!;
+    const start = composer.querySelector('button[type="submit"]')!;
+    await click(composer.querySelector(`[aria-label="Remove ${folder.folderDisplay} from this run"]`));
     expect(start.getAttribute('aria-disabled')).toBe('true');
-    expect(el.querySelector('#tk-folder-hint')?.textContent).toContain('Select at least one folder');
+    expect(start.getAttribute('aria-describedby')?.split(' ')).toContain('tk-repositories-hint');
+    expect(composer.querySelector('#tk-repositories-hint')?.textContent).toMatch(/repository/i);
+    expect(document.activeElement).toBe(button('Add repository', composer));
     expect(api['previewRun']).toHaveBeenCalledTimes(1);
-    el.querySelector('form#tk-start')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    composer.dispatchEvent(new Event('submit', { cancelable: true }));
     expect(api['startRun']).not.toHaveBeenCalled();
-    await click(box);
+    await click(button('Add repository', composer));
+    await click(composer.querySelector(`#tk-add-repository [role="menuitem"][data-value="${folder.id}"]`));
     expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', [folder.id], undefined);
     expect(start.getAttribute('aria-disabled')).toBeNull();
+    expect(document.activeElement).toBe(composer.querySelector('[role="combobox"]'));
   });
 
-  it('uses the selected base branch for this run and remembers it when a folder is reselected', async () => {
+  it('shares base branch choices between the composer and run options and discards unfinished searches', async () => {
     const folder = preview().folders[0];
-    const docs = { id: 'pf_docs', folder: '/code/docs', folderDisplay: '/code/docs', baseBranch: 'main' };
+    api['previewRun'].mockImplementation((_c, _k, _agent, _account, _ids, bases: Record<string, string> = {}) =>
+      Promise.resolve(preview({ folders: [{ ...folder, baseBranch: bases[folder.id] ?? folder.baseBranch }] })));
+    const { el, click, button, settle } = await open();
+    const composer = el.querySelector<HTMLFormElement>('form#tk-start')!;
+    const start = composer.querySelector('[type="submit"]')!;
+    const editor = (within: Element) => {
+      const field = within.querySelector<HTMLInputElement>('gw-run-base-branch [role="combobox"]')!;
+      expect([...el.querySelectorAll('gw-run-base-branch [role="combobox"]')]).toEqual([field]);
+      return field;
+    };
+    const choices = async (field: HTMLInputElement) => {
+      await click(field);
+      return [...el.querySelectorAll<HTMLElement>(`#${field.getAttribute('aria-controls')} [role="option"]`)];
+    };
+    const inlineChoices = await choices(editor(composer));
+    expect(inlineChoices.map(option => option.dataset['value'])).toEqual(['main', 'master', 'release']);
+    await click(inlineChoices[2]);
+    await click(button('Change', el.querySelector('aside')!));
+    const drawer = el.querySelector<HTMLDialogElement>('#tk-options')!;
+    const field = editor(drawer);
+    expect(field.value).toBe('release');
+    const drawerChoices = await choices(field);
+    expect(drawerChoices.map(option => option.dataset['value'])).toEqual(inlineChoices.map(option => option.dataset['value']));
+    await click(drawerChoices[1]);
+    field.value = 'unfinished';
+    field.dispatchEvent(new Event('input'));
+    await settle();
+    expect(start.getAttribute('aria-disabled')).toBe('true');
+    await click(button('Done', drawer));
+    expect(drawer.open).toBe(false);
+    expect(start.getAttribute('aria-disabled')).toBeNull();
+    expect(editor(composer).value).toBe('master');
+    expect(api['previewRun']).toHaveBeenCalledTimes(3);
+    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', undefined, { [folder.id]: 'master' });
+  });
+
+  it('starts with the repositories and base branches chosen above the instructions, even after a late preview', async () => {
+    const folder = preview().folders[0];
+    const docs = { id: 'pf_docs', folder: '/code/docs', folderDisplay: '/code/docs', baseBranch: 'master' };
     const folders = [folder, docs];
     const all = folders.map(f => f.id);
-    api['previewRun'].mockImplementation((_c, _k, _a, _account, ids: readonly string[] = all, bases: Record<string, string> = {}) =>
-      Promise.resolve(preview({ folders: folders.map(f => ({ ...f, baseBranch: bases[f.id] ?? f.baseBranch })),
-        folderIds: ids, folderId: ids.length === 1 ? ids[0] : null, previewId: 'pv_bases' })));
-    const { el, click, settle } = await open();
-    const row = el.querySelector('#tk-options tbody tr')!;
-    const search = row.querySelector<HTMLInputElement>('[role="combobox"]')!;
-    const checkbox = row.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    const initial = preview({ folders, folderIds: all, folderId: null });
+    const edited = { ...initial, folders: [{ ...folder, baseBranch: 'release' }, docs] };
+    let finishOld!: (result: typeof initial) => void;
+    api['previewRun'].mockResolvedValueOnce(initial)
+      .mockReturnValueOnce(new Promise<typeof initial>(resolve => finishOld = resolve))
+      .mockResolvedValueOnce({ ...initial, folderIds: [docs.id], folderId: docs.id, previewId: 'pv_docs' })
+      .mockResolvedValueOnce({ ...edited, previewId: 'pv_final' });
+    api['startRun'].mockResolvedValue({ run: run(), masked: 0, warnings: [] });
+    const { el, click, button, settle } = await open();
+    const composer = el.querySelector<HTMLFormElement>('form#tk-start')!;
+    const instructions = composer.querySelector<HTMLTextAreaElement>('#tk-start-text')!;
+    const repositories = composer.querySelector('[role="group"][aria-label="Repositories for this run"]')!;
+    const branches = () => [...repositories.querySelectorAll<HTMLInputElement>('[role="combobox"]')];
+    expect(branches().map(field => field.value)).toEqual(['main', 'master']);
+    expect(branches()[1].compareDocumentPosition(instructions) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(api['scopeBranches']).not.toHaveBeenCalled();
+    instructions.value = 'Keep the API compatible.';
+    instructions.dispatchEvent(new Event('input'));
+    const search = branches()[0];
+    search.focus();
+    const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    search.dispatchEvent(enter);
+    await settle();
+    expect(enter.defaultPrevented).toBe(true);
+    expect(search.getAttribute('aria-expanded')).toBe('true');
+    expect(api['scopeBranches']).toHaveBeenCalledExactlyOnceWith('tc_1', 'PAY', { id: folder.id });
     search.value = 'rel';
     search.dispatchEvent(new Event('input'));
     await settle();
-    expect(el.querySelector('button[type="submit"]')?.getAttribute('aria-disabled')).toBe('true');
-    await click(row.querySelector('[role="option"][data-value="release"]'));
+    expect(composer.querySelector('[type="submit"]')?.getAttribute('aria-disabled')).toBe('true');
+    await click(composer.querySelector(`#${search.getAttribute('aria-controls')} [data-value="release"]`));
     expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', undefined, { [folder.id]: 'release' });
-    expect(search.value).toBe('release');
-    await click(checkbox);
+    composer.dispatchEvent(new Event('submit', { cancelable: true }));
+    expect(api['startRun']).not.toHaveBeenCalled();
+    await click(repositories.querySelector(`[aria-label="Remove ${folder.folderDisplay} from this run"]`));
     expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', [docs.id], undefined);
-    await click(checkbox);
+    expect(branches().map(field => field.value)).toEqual(['master']);
+    await click(button('Add repository', composer));
+    await click(composer.querySelector(`#tk-add-repository [role="menuitem"][data-value="${folder.id}"]`));
     expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', all, { [folder.id]: 'release' });
-    expect(el.querySelector('button[type="submit"]')?.getAttribute('aria-disabled')).toBeNull();
+    finishOld({ ...edited, previewId: 'pv_late' });
+    await settle();
+    expect(branches().map(field => field.value)).toEqual(['release', 'master']);
+    expect(instructions.value).toBe('Keep the API compatible.');
+    await click(button('Start agent', composer));
+    expect(api['startRun']).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      previewId: 'pv_final', message: initial.message + '\n\nKeep the API compatible.',
+    }));
   });
 
-  it('uses the branches of a GitHub clone found by its remote when there are no configured folders', async () => {
+  it('changes the base of a GitHub clone and restores the remote selection from the composer', async () => {
     const p = preview({ trackerKind: 'github', folderSource: 'remote', folders: [], folderIds: [], folderId: null,
       baseBranch: 'main', remoteBranches: ['main', 'release'] });
-    api['previewRun'].mockResolvedValueOnce(p).mockResolvedValueOnce({ ...p, baseBranch: 'release' });
-    const { el, click } = await open();
+    api['previewRun'].mockResolvedValueOnce(p).mockResolvedValue({ ...p, baseBranch: 'release' });
+    const { el, click, button } = await open();
+    const composer = el.querySelector<HTMLFormElement>('form#tk-start')!;
     expect(el.querySelector('input[name="tk-folders"]')).toBeNull();
-    const search = el.querySelector<HTMLInputElement>('#tk-options gw-run-base-branch [role="combobox"]')!;
+    const search = composer.querySelector<HTMLInputElement>('[role="combobox"]')!;
     expect(search.value).toBe('main');
     await click(search);
-    await click(el.querySelector('[role="option"][data-value="release"]'));
+    await click(el.querySelector(`#${search.getAttribute('aria-controls')} [role="option"][data-value="release"]`));
     expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', undefined, { remote: 'release' });
     expect(search.value).toBe('release');
+    await click(composer.querySelector(`[aria-label="Remove ${p.folderDisplay} from this run"]`));
+    composer.dispatchEvent(new Event('submit', { cancelable: true }));
+    expect(api['startRun']).not.toHaveBeenCalled();
+    expect(api['previewRun']).toHaveBeenCalledTimes(2);
+    await click(button('Add repository', composer));
+    await click(composer.querySelector('#tk-add-repository [role="menuitem"][data-value="remote"]'));
+    expect(api['previewRun']).toHaveBeenCalledTimes(3);
+    expect(api['previewRun']).toHaveBeenLastCalledWith('tc_1', 'PAY-311', 'claude-code', 'ac_cc_1', undefined, { remote: 'release' });
+    expect(composer.querySelector('[type="submit"]')?.getAttribute('aria-disabled')).toBeNull();
     expect(api['scopeBranches']).not.toHaveBeenCalled();
   });
 

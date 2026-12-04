@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, ElementRef, computed, inject, input, linkedSignal, model, output, signal, viewChild } from '@angular/core';
+import { ChangeDetectionStrategy, Component, ElementRef, afterRenderEffect, computed, inject, input, linkedSignal, model, output, signal, viewChild } from '@angular/core';
 import { GwIcon } from './icons';
 
 export interface SearchOption {
@@ -27,6 +27,8 @@ export interface SearchOption {
     .gw-input-group__values .gw-input { flex: 1 1 8rem; min-width: 0; height: var(--gw-size-control-sm);
       padding: 0; border: 0; outline: none; box-shadow: none; background: transparent; }
     .gw-input-group__values .gw-tag-list { max-width: 100%; gap: var(--gw-space-1); }
+    .gw-input-group--inline { gap: var(--gw-space-1); padding-inline-start: var(--gw-space-1-5); }
+    .gw-input-group--inline .gw-input { text-overflow: ellipsis; }
     .gw-menu--picker { position: static; width: 100%; min-width: 0; max-height: min(45dvh, var(--gw-layout-dialog-sm)); }
     .gw-menu--picker:popover-open { position: fixed; inset: auto; margin: 0; }
     .gw-menu__item { min-height: var(--gw-size-control-lg); padding-block: var(--gw-space-2); gap: var(--gw-space-3); }
@@ -36,7 +38,7 @@ export interface SearchOption {
   template: `
     <div class="gw-field">
       <label class="gw-field__label" [class.gw-sr-only]="compact()" [for]="id()">{{ label() }}</label>
-      <div class="gw-input-group gw-input-group--picker" [class.gw-input-group--compact]="compact()">
+      <div #control class="gw-input-group gw-input-group--picker" [class.gw-input-group--compact]="compact()" [class.gw-input-group--inline]="inline()">
         <svg [lucideIcon]="icon()" class="gw-icon gw-icon--sm"></svg>
         <div class="gw-input-group__values">
       @if (multiple() && choices().length) {
@@ -64,6 +66,7 @@ export interface SearchOption {
       </div>
       <div #panel class="gw-menu gw-menu--picker" popover="manual" [hidden]="!expanded()" [id]="id() + '-options'" role="listbox"
         [attr.aria-label]="label()" [attr.aria-multiselectable]="multiple() || null">
+        @if (loadingMessage()) { <span class="gw-menu__note">{{ loadingMessage() }}</span> }
         @for (option of matches(); track option.value; let i = $index) {
           <button class="gw-menu__item" type="button" role="option" tabindex="-1" [id]="id() + '-option-' + i"
             [attr.data-value]="option.value" [attr.aria-selected]="selected().includes(option.value)"
@@ -71,7 +74,7 @@ export interface SearchOption {
             <span class="gw-menu__label">{{ option.label }}@if (option.detail) {<span class="gw-menu__hint">{{ option.detail }}</span>}</span>
             <svg lucideIcon="check" class="gw-icon gw-menu__check"></svg>
           </button>
-        } @empty { <span class="gw-menu__note">No matches.</span> }
+        } @empty { @if (!loadingMessage()) { <span class="gw-menu__note">No matches.</span> } }
       </div>
 
     </div>
@@ -85,12 +88,16 @@ export class GwSearchSelect {
   readonly multiple = input(false);
   /** A shorter control for rows with a shared visible column label. */
   readonly compact = input(false);
+  /** A low-profile control for a row of tags, with room to read longer choices in the list. */
+  readonly inline = input(false);
+  readonly loadingMessage = input('');
   readonly requireSearchSelection = input(false);
   readonly icon = input('search');
   readonly autofocus = input(false);
   readonly invalid = input(false);
   readonly describedBy = input('');
   readonly selected = model.required<readonly string[]>();
+  readonly opened = output<void>();
   readonly unresolvedChange = output<boolean>();
   private readonly editing = signal(false);
 
@@ -105,25 +112,49 @@ export class GwSearchSelect {
   });
   protected readonly active = linkedSignal<number>(() => this.matches().length === 1 ? 0 : -1);
 
+  private readonly control = viewChild.required<ElementRef<HTMLElement>>('control');
   private readonly panel = viewChild.required<ElementRef<HTMLElement>>('panel');
 
+  constructor() {
+    afterRenderEffect(() => {
+      if (!this.expanded() || !this.inline()) return;
+      // A sticky row can move as branch results or validation hints arrive.
+      this.matches();
+      this.describedBy();
+      this.loadingMessage();
+      const panel = this.panel().nativeElement;
+      if (typeof panel.showPopover === 'function') this.place(panel);
+    });
+  }
+
   protected show(): void {
+    if (this.expanded()) return;
+    this.opened.emit();
     const panel = this.panel().nativeElement;
-    if (!this.expanded() && typeof panel.showPopover === 'function') {
-      const control = this.host.nativeElement.querySelector('.gw-input-group')!;
-      const rect = control.getBoundingClientRect();
-      const height = document.documentElement.clientHeight;
-      const below = height - rect.bottom - 8;
-      const above = rect.top - 8;
-      const upward = below < Math.min(224, above);
-      panel.style.width = rect.width + 'px';
-      panel.style.left = rect.left + 'px';
-      panel.style.top = upward ? 'auto' : rect.bottom + 4 + 'px';
-      panel.style.bottom = upward ? height - rect.top + 4 + 'px' : 'auto';
-      panel.style.maxHeight = Math.max(0, Math.min(height * .45, upward ? above : below)) + 'px';
+    if (typeof panel.showPopover === 'function') {
+      this.place(panel);
       panel.showPopover();
     }
     this.expanded.set(true);
+  }
+
+  private place(panel: HTMLElement): void {
+    const rect = this.control().nativeElement.getBoundingClientRect();
+    const viewport = document.documentElement;
+    const below = viewport.clientHeight - rect.bottom - 8;
+    const above = rect.top - 8;
+    const upward = below < Math.min(224, above);
+    let width = rect.width;
+    let left = rect.left;
+    if (this.inline()) {
+      width = Math.min(Math.max(width, 224), Math.max(0, viewport.clientWidth - 16));
+      left = Math.max(8, Math.min(left, viewport.clientWidth - width - 8));
+    }
+    panel.style.width = width + 'px';
+    panel.style.left = left + 'px';
+    panel.style.top = upward ? 'auto' : rect.bottom + 4 + 'px';
+    panel.style.bottom = upward ? viewport.clientHeight - rect.top + 4 + 'px' : 'auto';
+    panel.style.maxHeight = Math.max(0, Math.min(viewport.clientHeight * .45, upward ? above : below)) + 'px';
   }
 
   protected search(query: string): void {
@@ -178,10 +209,12 @@ export class GwSearchSelect {
       event.preventDefault();
       event.stopPropagation();
       this.close();
-    } else if (event.key === 'Enter' && this.expanded()) {
+    } else if (event.key === 'Enter' && (this.expanded() || this.inline())) {
       event.preventDefault();
-      const option = this.matches()[this.active()];
-      if (option) this.choose(option);
+      if (this.expanded()) {
+        const option = this.matches()[this.active()];
+        if (option) this.choose(option);
+      } else this.show();
     } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       this.show();

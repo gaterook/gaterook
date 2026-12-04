@@ -799,7 +799,7 @@ export class TaskPage {
     // The last read wins: another account, or another issue, chosen while one was read.
     this.previewRequest.set({ agent, account, folderIds });
     const selected = new Set(folderIds ?? this.preview()?.folderIds);
-    if (this.preview()?.folderSource === 'remote') selected.add('remote');
+    if (this.preview()?.folderSource === 'remote' && folderIds === undefined) selected.add('remote');
     const overrides = Object.entries(this.baseBranches()).filter(([id]) => selected.has(id));
     const bases = overrides.length ? Object.fromEntries(overrides) : undefined;
     const folders = folderIds?.length ? folderIds : undefined;
@@ -828,9 +828,9 @@ export class TaskPage {
     void this.readPreview(c.agent, c.accountId, this.previewRequest().folderIds);
   }
 
-  protected chooseFolders(folderIds: readonly string[]): void {
+  protected chooseFolders(folderIds: readonly string[] | undefined): void {
     const { agent = this.preview()?.agent, account = this.preview()?.accountId } = this.previewRequest();
-    if (folderIds.length) {
+    if (folderIds === undefined || folderIds.length) {
       void this.readPreview(agent, account, folderIds);
     } else {
       // An empty local selection has no preview. Discard any response still in flight.

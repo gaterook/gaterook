@@ -459,7 +459,7 @@ const strs = (p: Readonly<Record<string, unknown>>, k: string): readonly string[
 const num = (p: Readonly<Record<string, unknown>>, k: string): number =>
   typeof p[k] === 'number' && Number.isInteger(p[k]) ? (p[k] as number) : 0;
 
-const fileName = (path: string): string => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
+export const fileName = (path: string): string => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 
 export interface PermissionOption {
   readonly id: string;
