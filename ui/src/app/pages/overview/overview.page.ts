@@ -6,6 +6,7 @@ import { ConnectionsStore } from '../../core/stores/connections.store';
 import { DevelopmentStore } from '../../core/stores/development.store';
 import { EndpointsStore } from '../../core/stores/endpoints.store';
 import { TimeService } from '../../core/time/time.service';
+import { GwAgentLogo } from '../../kit/elements/shared/agent-logo';
 import { GwClientMark } from '../../kit/elements/shared/client-mark';
 import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../../kit/menu';
@@ -142,7 +143,7 @@ const SERVICE_MARKS = ['PostgreSQL', 'MySQL', 'MongoDB', 'Redis', 'OpenSearch', 
  */
 @Component({
   selector: 'gw-overview-page',
-  imports: [RouterLink, GwIcon, GwClientMark, GwMenu, GwMenuTrigger, GwSearchClearButton, GwTabs],
+  imports: [RouterLink, GwIcon, GwClientMark, GwAgentLogo, GwMenu, GwMenuTrigger, GwSearchClearButton, GwTabs],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'gw-page gw-page--narrow' },
   templateUrl: './overview.page.html',

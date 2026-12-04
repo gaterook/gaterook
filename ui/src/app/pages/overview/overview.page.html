@@ -57,12 +57,17 @@
         </div>
         @if (choices().length) {
           <div class="gw-menu-host">
-            <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" aria-haspopup="listbox" [gwMenuTrigger]="agentMenu" [attr.aria-disabled]="busy() ? 'true' : null"><svg lucideIcon="bot" class="gw-icon gw-icon--sm"></svg><span class="gw-sr-only">Agent: </span><span>@if (agent(); as a) {{{ a.agentName }} · {{ a.accountName }}} @else {Choose on the task’s page}</span><svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg></button>
+            <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" aria-haspopup="listbox" [gwMenuTrigger]="agentMenu" [attr.aria-disabled]="busy() ? 'true' : null">
+              <gw-agent-logo [agent]="agent()?.agent" /><span class="gw-sr-only">Agent: </span><span>@if (agent(); as a) {{{ a.agentName }} · {{ a.accountName }}} @else {Choose on the task’s page}</span><svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg>
+            </button>
             <div class="gw-menu gw-menu--wide" gwMenu #agentMenu="gwMenu" id="ov-new-agent" role="listbox" aria-label="Agent and account" hidden (picked)="pickAgent($event.value)">
               <p class="gw-menu__note">Chosen on the task’s page, works in its own worktree</p>
               @for (c of choices(); track c.agent + ':' + c.accountId) {
                 <button class="gw-menu__item" type="button" role="option" tabindex="-1" [attr.data-value]="c.agent + ':' + c.accountId"
-                  [attr.aria-selected]="c === agent()" [attr.aria-disabled]="c.unavailable ? 'true' : null"><svg lucideIcon="check" class="gw-icon gw-menu__check"></svg><span [gwClientMark]="c.agent" size="sm"></span><span class="gw-menu__label">{{ c.agentName }} · {{ c.accountName }}@if (c.note) {<span class="gw-menu__hint">{{ c.note }}</span>}</span></button>
+                  [attr.aria-selected]="c === agent()" [attr.aria-disabled]="c.unavailable ? 'true' : null">
+                  <svg lucideIcon="check" class="gw-icon gw-menu__check"></svg><gw-agent-logo [agent]="c.agent" class="gw-icon--xl" />
+                  <span class="gw-menu__label">{{ c.agentName }} · {{ c.accountName }}@if (c.note) {<span class="gw-menu__hint">{{ c.note }}</span>}</span>
+                </button>
               }
             </div>
           </div>
