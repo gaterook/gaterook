@@ -124,15 +124,26 @@ class GwQuestionPicks {
     }
     .gw-timeline__item--outgoing .message-controls { grid-column: 2; grid-row: 1 / span 2; }
     .gw-timeline__item--outgoing gw-chat-markdown { grid-column: 1; }
-    .gw-timeline__item--outgoing .gw-tag-list,
+    .gw-timeline__item--outgoing .gw-tag-list { grid-column: 1 / -1; }
     .queued-actions {
-      grid-column: 1 / -1;
+      grid-column: 2 / -1;
+      justify-content: end;
+      margin-block-start: var(--gw-space-1);
     }
-    .queued-actions {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: var(--gw-space-2);
+    .queued-actions button {
+      cursor: pointer;
+      min-block-size: var(--gw-size-control-sm);
+      min-inline-size: var(--gw-size-control-sm);
+    }
+    .queued-actions button[aria-disabled="true"] {
+      color: var(--gw-color-text-disabled);
+      cursor: not-allowed;
+    }
+    @media (hover: hover) and (pointer: fine) {
+      li:not(:hover):not(:focus-within) > .queued-actions {
+        opacity: 0;
+        pointer-events: none;
+      }
     }
     .gw-timeline__diagnostic { white-space: pre-wrap; overflow-wrap: anywhere; }
   `,

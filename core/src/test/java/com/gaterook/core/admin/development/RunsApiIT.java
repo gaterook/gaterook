@@ -536,7 +536,12 @@ class RunsApiIT {
       assertThat(workspace.resolve("2-web/client.txt")).hasContent("changed");
       assertThat(repo.resolve("server.txt")).doesNotExist();
       assertThat(frontend.resolve("client.txt")).doesNotExist();
+      Path scratch = Files.createDirectories(workspace.resolve(".claude/.cc-writes"));
+      Path note = Files.writeString(scratch.resolve("note.txt"), "Workspace-only note");
       JsonNode diff = api.ok(teamPath + "/diff");
+      assertThat(diff.get("files").valueStream().map(f -> f.get("path").asString()))
+          .containsExactly("1-shop/server.txt", "2-web/client.txt");
+      api.expect(404, HttpMethod.GET, teamPath + "/diff/file?path=.claude/.cc-writes/note.txt", null);
       assertThat(diff.get("repositoryPatches")).hasSize(2);
       String unified = diff.get("diff").asString();
       for (JsonNode part : diff.get("repositoryPatches")) {
@@ -546,6 +551,7 @@ class RunsApiIT {
         assertThat(patch).startsWith("diff --git a/" + filename + " b/" + filename);
       }
       String pinned = teamPath + "/diff/file?path=2-web/client.txt&treeSha=" + diff.get("treeSha").asString();
+      assertThat(api.ok(teamPath + "/diff/file?path=2-web/client.txt").get("diff").asString()).contains("+changed");
       Files.delete(workspace.resolve("2-web/client.txt"));
       JsonNode client = api.ok(pinned);
       assertThat(client.at("/file/path").asString()).isEqualTo("2-web/client.txt");
@@ -553,6 +559,10 @@ class RunsApiIT {
       api.expect(404, HttpMethod.GET, teamPath + "/diff/file?path=2-web/client.txt", null);
       api.expect(404, HttpMethod.GET, pinned.replace("2-web/client.txt", "1-shop/client.txt"), null);
       Files.writeString(workspace.resolve("2-web/client.txt"), "changed");
+      assertThat(note).hasContent("Workspace-only note");
+      Files.delete(note);
+      Files.delete(scratch);
+      Files.delete(scratch.getParent());
       api.expect(200, HttpMethod.POST, teamPath + "/stop", null);
       String confirm = "{\"confirm\":" + teamRun.get("branch") + "}";
       String signed = core.jdbc().queryForObject("select repositories from development_run where id = ?",
@@ -570,9 +580,11 @@ class RunsApiIT {
         core.jdbc().update("update development_run set repositories = ? where id = ?", signed, teamId);
       }
       Path loose = Files.writeString(workspace.resolve("unsorted.txt"), "Keep this");
-      api.expect(409, HttpMethod.GET, pinned, null);
+      assertThat(api.ok(pinned).get("diff").asString()).contains("+changed");
+      api.expect(409, HttpMethod.GET, teamPath + "/handoff/plan", null);
+      api.expect(409, HttpMethod.POST, teamPath + "/resume", null);
       api.expect(409, HttpMethod.POST, teamPath + "/discard", confirm);
-      assertThat(loose).exists();
+      assertThat(loose).hasContent("Keep this");
       Files.delete(loose);
       api.expect(200, HttpMethod.POST, teamPath + "/resume", null);
       awaitRun(teamId, RunsApiIT::idle, "the shared workspace to reopen");

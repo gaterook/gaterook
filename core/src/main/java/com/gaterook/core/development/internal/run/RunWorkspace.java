@@ -17,7 +17,7 @@ import java.util.Map;
 import java.util.Set;
 import tools.jackson.databind.json.JsonMapper;
 
-/** A single worktree or a private directory containing only the signed worktrees of this run. */
+/** A single worktree or a private directory containing the signed worktrees of this run. */
 public final class RunWorkspace {
 
   private static final int MAX_NAME_ATTEMPTS = 99;
@@ -122,14 +122,16 @@ public final class RunWorkspace {
     return list.stream().map(r -> Path.of(r.worktree())).toList();
   }
 
-  /** Reject misplaced worktrees and loose workspace files before resuming, reviewing, opening or removing a run. */
-  public static void checkLayout(List<RunRepository> list) throws GitException {
+  public enum Scope { RECORDED_REPOSITORIES, ENTIRE_WORKSPACE }
+
+  /** Diff reads use only the recorded repositories. Workspace operations also check for loose files. */
+  public static void checkLayout(List<RunRepository> list, Scope scope) throws GitException {
     if (list.size() > 1) {
-      checkWorkspace(list, workingDirectory(list));
+      checkWorkspace(list, workingDirectory(list), scope);
     }
   }
 
-  private static void checkWorkspace(List<RunRepository> list, Path workspace) throws GitException {
+  private static void checkWorkspace(List<RunRepository> list, Path workspace, Scope scope) throws GitException {
     Worktrees.canonicalDirectory(workspace);
     if (!list.isEmpty() && !workspace.getParent().equals(Path.of(list.getFirst().folder()).resolve(Worktrees.FOLDER))) {
       throw new GitException("The run workspace is outside the project's worktrees folder.");
@@ -140,6 +142,9 @@ public final class RunWorkspace {
       if (!workspace.equals(tree.getParent()) || !known.add(tree)) {
         throw new GitException("A repository no longer belongs to this run workspace.");
       }
+    }
+    if (scope == Scope.RECORDED_REPOSITORIES) {
+      return;
     }
     try (var children = Files.list(workspace)) {
       if (children.anyMatch(child -> !known.contains(child))) {
@@ -165,7 +170,7 @@ public final class RunWorkspace {
     if (workspace != null) {
       boolean alreadyRemoved = Files.notExists(workspace, LinkOption.NOFOLLOW_LINKS);
       if (!alreadyRemoved) {
-        checkWorkspace(list, workspace);
+        checkWorkspace(list, workspace, Scope.ENTIRE_WORKSPACE);
       }
       for (RunRepository repo : list) {
         if (alreadyRemoved || Files.notExists(Path.of(repo.worktree()), LinkOption.NOFOLLOW_LINKS)) {

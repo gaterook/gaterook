@@ -247,8 +247,12 @@ describe('Task: the agent at work', () => {
     expect(messages.slice(-3)).toEqual([first.text, 'The logs look good.', second.text]);
     const row = outgoing()[1];
     expect(text('.gw-tag__label', outgoing()[0])).toBe('error.log');
-    const send = row.querySelector('button[aria-label="Send now: Also add a test"]')!;
-    expect(row.querySelector('gw-chat-markdown')!.compareDocumentPosition(send) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const footer = row.querySelector('.gw-timeline__content + .queued-actions')!;
+    const send = footer.querySelector('button[aria-label="Send now: Also add a test"]')!;
+    expect(send.textContent?.trim()).toBe('Send now');
+    const remove = footer.querySelector('button[aria-label="Remove the waiting message: Also add a test"]')!;
+    expect(remove.querySelector('svg[lucideIcon="x"]')).not.toBeNull();
+    expect(text(`#${send.getAttribute('aria-describedby')}`, footer)).toBe('Queued');
 
     api['sendQueuedNow'].mockResolvedValue(run({ queue: [first] }));
     api['runs'].mockResolvedValue([run({ queue: [first] })]);
@@ -860,11 +864,15 @@ describe('Task: the agent at work', () => {
       return el.querySelector('#tk-working .gw-timeline__title')?.textContent?.trim() ?? null;
     };
     expect(await shows(run({ waiting: null }))).toBe('Claude Code is working');
-    for (const waits of [run({ waiting: 'permission' }), run({ waiting: null, approvals: 1 }), run({ state: 'idle', waiting: null })]) {
+    expect(el.querySelectorAll('#tk-plan .gw-spinner')).toHaveLength(1);
+    expect(el.querySelector('#tk-plan [aria-current="step"] .gw-spinner')?.getAttribute('aria-hidden')).toBe('true');
+    for (const waits of [run({ waiting: 'question' }), run({ waiting: 'permission' }), run({ approvals: 1 }), run({ state: 'idle' })]) {
       expect(await shows(waits)).toBeNull();
+      expect(el.querySelector('#tk-plan .gw-spinner')).toBeNull();
     }
     expect(await shows(run({ state: 'starting', waiting: null }))).toBe('Claude Code is starting');
     expect(el.querySelector('#tk-working .gw-timeline__meta')).toBeNull();
+    expect(el.querySelector('#tk-plan .gw-spinner')).toBeNull();
   });
 
   it('opens a working run at its newest entry and follows it, unless you scrolled up to read', async () => {
