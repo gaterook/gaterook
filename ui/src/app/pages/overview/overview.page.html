@@ -94,7 +94,7 @@
       @if (needsDraftingAccount()) {
         <p class="gw-text-caption gw-fg-muted"><a class="gw-link" routerLink="/clients">Connect a Codex or Claude Code account</a> to prepare a task with AI, or use More fields to create a ticket manually.</p>
       }
-      <p class="gw-sr-only" id="ov-new-keys">Enter asks the selected agent to write the issue in your language. You can answer any questions on the next page. Shift+Enter starts a new line. @if (files.desktop.agentFilePasteAvailable) {Paste files here to attach them for the agent.}</p>
+      <p class="gw-sr-only" id="ov-new-keys">Enter asks the selected agent to draft the issue in your language. You can answer questions and review the ticket before creating it. Shift+Enter starts a new line. @if (files.desktop.agentFilePasteAvailable) {Paste files here to attach them for the agent.}</p>
     </form>
     <ng-container #issueDialog />
   } @else if (noTracker()) {

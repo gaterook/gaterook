@@ -267,7 +267,7 @@ describe('Overview', () => {
     expect(api.createMeta).not.toHaveBeenCalled();
     expect(TestBed.inject(TaskDraftStore).current()).toMatchObject({
       prompt: 'Round refunds to cents\nThe webhook sends fractions.', connection: 'tc_1', scope: 'PAY',
-      agent: 'claude-code', accountId: 'ac_cc_2', files: [], moreFields: false,
+      agent: 'claude-code', accountId: 'ac_cc_2', files: [],
     });
     expect(navigate).toHaveBeenCalledWith(['/tasks/draft']);
   });
@@ -342,7 +342,7 @@ describe('Overview', () => {
     const prompt = 'Investigate why orders stay reserved. '.repeat(20).trim();
     await type('#ov-new-text', prompt);
     await click([...el.querySelectorAll('#ov-new button')].find(b => b.textContent?.trim() === 'More fields')!);
-    expect(TestBed.inject(TaskDraftStore).current()).toMatchObject({ prompt, scope: 'ORD', moreFields: true });
+    expect(TestBed.inject(TaskDraftStore).current()).toMatchObject({ prompt, scope: 'ORD' });
     expect(api.createIssue).not.toHaveBeenCalled();
     expect(navigate).toHaveBeenCalledExactlyOnceWith(['/tasks/draft']);
   });

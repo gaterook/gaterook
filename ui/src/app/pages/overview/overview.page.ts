@@ -353,7 +353,7 @@ export class OverviewPage {
   }
 
   /** Keep the entire request and local file grants in memory as the AI prepares this task. */
-  protected async create(event: Event, moreFields = false): Promise<void> {
+  protected async create(event: Event): Promise<void> {
     event.preventDefault();
     const where = this.destination();
     const agent = this.agent();
@@ -370,7 +370,6 @@ export class OverviewPage {
       agentLabel: agent.agentName,
       files: this.files.items(),
       publishImages: where.publishImages,
-      moreFields,
     });
     try {
       if (!(await this.router.navigate(['/tasks/draft']))) {
@@ -385,7 +384,7 @@ export class OverviewPage {
 
   /** Keep the overview draft available while the person completes the tracker's other fields. */
   protected async moreFields(event: Event, opener: HTMLElement): Promise<void> {
-    if (this.ready()) return this.create(event, true);
+    if (this.ready()) return this.create(event);
     const where = this.destination();
     const agent = this.agent();
     if (!where || this.busy() || this.files.tooMany()) return;

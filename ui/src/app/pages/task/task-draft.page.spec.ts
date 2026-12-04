@@ -20,8 +20,9 @@ const input: TaskDraftInput = {
     { attachment: { clipboardPng: after.data }, display: 'Screenshot.png', folder: false, preview: { image: after, src: 'data:image/png;base64,' + after.data } },
     log,
   ],
-  moreFields: false, publishImages: true,
+  publishImages: true,
 };
+const scopes = [{ key: 'PAY', name: 'Payments', folders: [] }];
 const generated = { summary: 'Speed up refund retries', description: 'Investigate the slower second refund attempt.' };
 const made: CreatedIssue = { ref: { connectionId: 'tr_1', key: 'PAY-2' }, url: '', masked: 0, warnings: [] };
 
@@ -35,6 +36,7 @@ describe('Preparing a task from Overview', () => {
   // Warm the lazy editor before timing the actual dialog interactions.
   beforeAll(() => import('../tasks/issue-description'), 60000);
   let api: Record<'draftIssue' | 'createMeta' | 'createIssue' | 'scopes', ReturnType<typeof vi.fn>>;
+  const kinds = signal([{ kind: 'jira', capabilities: { attachments: true, priority: true } }]);
   const fixture = () => TestBed.createComponent(TaskDraftPage);
   async function show(f: ComponentFixture<TaskDraftPage>) {
     document.body.append(f.nativeElement);
@@ -47,20 +49,47 @@ describe('Preparing a task from Overview', () => {
     button.click();
   }
 
+  async function reviewDialog(el: HTMLElement) {
+    await vi.waitFor(() => {
+      expect(el.querySelector('dialog[open] #tk-new-desc'), el.textContent?.trim()).not.toBeNull();
+      expect(el.querySelector('#tk-new-create')?.getAttribute('aria-disabled')).toBeNull();
+    }, { timeout: 10000 });
+    return el.querySelector<HTMLDialogElement>('dialog[open]')!;
+  }
+  function type(input: HTMLInputElement | HTMLTextAreaElement, value: string) {
+    input.value = value;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+  function pasteInto(editor: HTMLElement, data: string | File) {
+    editor.focus();
+    const paste = new Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(paste, 'clipboardData', {
+      value: { files: typeof data === 'string' ? [] : [data],
+        getData: (format: string) => format === 'text/plain' && typeof data === 'string' ? data : '' },
+    });
+    editor.dispatchEvent(paste);
+  }
+  function pressEnter(el: HTMLElement, options: KeyboardEventInit = {}) {
+    const key = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, ...options });
+    el.dispatchEvent(key);
+    return key;
+  }
+
   beforeEach(() => {
+    kinds.set([{ kind: 'jira', capabilities: { attachments: true, priority: true } }]);
     api = {
       draftIssue: vi.fn().mockResolvedValue(generated),
       createMeta: vi.fn().mockResolvedValue({ scope: 'PAY', types: [
         { id: 'epic', name: 'Epic', fields: [] }, { id: 'task', name: 'Task', fields: [] },
       ], sprints: [], assignees: [] }),
       createIssue: vi.fn().mockResolvedValue(made),
-      scopes: vi.fn().mockResolvedValue([{ key: 'PAY', name: 'Payments', folders: [] }]),
+      scopes: vi.fn().mockResolvedValue(scopes),
     };
     TestBed.configureTestingModule({
       providers: [
-        provideRouter([]), provideKitIcons(), { provide: DevelopmentApi, useValue: api },
+        provideRouter([{ path: 'overview', children: [] }]), provideKitIcons(), { provide: DevelopmentApi, useValue: api },
         { provide: DevelopmentStore, useValue: {
-          connections: signal([{ ...JIRA, id: 'tr_1' }]), kinds: signal([{ kind: 'jira', capabilities: { attachments: true } }]),
+          connections: signal([{ ...JIRA, id: 'tr_1' }]), kinds,
         } },
       ],
     });
@@ -69,7 +98,7 @@ describe('Preparing a task from Overview', () => {
   });
   afterEach(() => { document.body.replaceChildren(); TestBed.resetTestingModule(); });
 
-  it('uses the complete request once, then creates a task using the generated title and description', async () => {
+  it('opens the generated ticket for review on return and publishes only the edits explicitly confirmed', async () => {
     const writing = pending<IssueDraftReply>();
     api.draftIssue.mockReturnValue(writing.promise);
     const creating = pending<CreatedIssue>();
@@ -77,34 +106,57 @@ describe('Preparing a task from Overview', () => {
     const first = fixture();
     const firstEl = await show(first);
     expect(firstEl.textContent).toContain('The agent is drafting the issue');
-    expect(firstEl.textContent).toContain('trace.log');
     expect(firstEl.querySelector<HTMLButtonElement>('[aria-label="Remove before.jpg"]')?.disabled).toBe(true);
     expect(api.draftIssue).toHaveBeenCalledExactlyOnceWith({
       prompt: input.prompt, agent: 'codex', accountId: 'ac_1', clarifications: [], images: [before, after],
     });
-    expect(api.createIssue).not.toHaveBeenCalled();
     first.destroy();
+    writing.resolve(generated);
+    await writing.promise;
+    expect(api.createIssue).not.toHaveBeenCalled();
+    expect(TestBed.inject(Router).navigate).not.toHaveBeenCalled();
 
     const second = fixture();
-    await show(second);
-    writing.resolve(generated);
-    await vi.waitFor(() => expect(api.createIssue).toHaveBeenCalledExactlyOnceWith({
-      connection: 'tr_1', scope: 'PAY', type: 'task', ...generated, images: [before, after], fields: {},
-    }));
+    const el = await show(second);
+    const dialog = await reviewDialog(el);
+    const title = dialog.querySelector<HTMLInputElement>('#tk-new-title')!;
+    const description = dialog.querySelector<HTMLElement>('#tk-new-desc')!;
+    expect(title.value).toBe(generated.summary);
+    expect(description.textContent).toBe(generated.description);
+    expect(dialog.querySelector<HTMLSelectElement>('#tk-new-destination')?.selectedOptions[0].textContent).toContain(input.scope);
+    expect(dialog.querySelector('[aria-controls="tk-new-type"]')?.textContent).toContain('Task');
+    expect(dialog.querySelector('[aria-label="Preview before.jpg"]')).not.toBeNull();
+    expect(dialog.textContent).toContain('trace.log');
+    type(title, 'Show the latest refund attempt');
+    pasteInto(description, 'Match the refund to its receipt. ');
+    dialog.querySelector<HTMLButtonElement>('[aria-label="Remove before.jpg"]')!.click();
+    await second.whenStable();
+    expect(api.createIssue).not.toHaveBeenCalled();
+    expect(TestBed.inject(Router).navigate).not.toHaveBeenCalled();
+
+    click(dialog, 'Create');
+    expect(api.createIssue).toHaveBeenCalledTimes(1);
+    expect(api.createIssue.mock.calls[0][0]).toMatchObject({
+      connection: 'tr_1', scope: 'PAY', type: 'task', summary: 'Show the latest refund attempt',
+      description: expect.stringContaining('Match the refund to its receipt.'), images: [after], fields: {},
+      descriptionDoc: { type: 'doc' },
+    });
     second.destroy();
     const third = fixture();
-    await show(third);
+    const thirdEl = await show(third);
+    expect(thirdEl.textContent).toContain('Creating the issue');
+    expect(thirdEl.querySelector('dialog')).toBeNull();
     creating.resolve(made);
     await vi.waitFor(() => expect(TestBed.inject(Router).navigate).toHaveBeenCalledWith(['/tasks/task'], {
       queryParams: { connection: 'tr_1', key: 'PAY-2', agent: 'codex', account: 'ac_1' }, replaceUrl: true,
     }));
     expect(TestBed.inject(TaskStartAttachments).take('tr_1', 'PAY-2')).toEqual([log]);
+    third.destroy();
+    const lastEl = await show(fixture());
+    expect(lastEl.textContent).toContain('PAY-2 was created');
     expect(api.draftIssue).toHaveBeenCalledTimes(1);
     expect(api.createIssue).toHaveBeenCalledTimes(1);
-    third.destroy();
-    await show(fixture());
-    expect(api.createIssue).toHaveBeenCalledTimes(1);
-  });
+  }, 20000);
 
   it('asks for missing information and retries a failed drafting request with the same answer', async () => {
     api.draftIssue.mockResolvedValueOnce({ question: 'Which payment provider is affected?' })
@@ -123,18 +175,53 @@ describe('Preparing a task from Overview', () => {
     await vi.waitFor(() => expect(el.querySelector('[role=alert]')).not.toBeNull());
     expect(el.textContent).toContain(reply.value);
     click(el, 'Try again');
-    await vi.waitFor(() => expect(api.createIssue).toHaveBeenCalledTimes(1));
+    const dialog = await reviewDialog(el);
+    expect(api.createIssue).not.toHaveBeenCalled();
     expect(api.draftIssue.mock.calls[1]).toEqual([{
       prompt: input.prompt, agent: 'codex', accountId: 'ac_1', images: [after],
       clarifications: [{ question: 'Which payment provider is affected?', answer: 'The test provider' }],
     }]);
     expect(api.draftIssue.mock.calls[2]).toEqual(api.draftIssue.mock.calls[1]);
+    click(dialog, 'Create');
     expect(api.createIssue.mock.calls[0][0].images).toEqual([after]);
-  });
+  }, 20000);
+
+  it('submits only Shift+Enter as a clarification shortcut and waits for Create after the answer', async () => {
+    api.draftIssue.mockResolvedValueOnce({ question: 'Which refund?' });
+    const nextTurn = pending<IssueDraftReply>();
+    api.draftIssue.mockReturnValueOnce(nextTurn.promise);
+    const f = fixture();
+    const el = await show(f);
+    await vi.waitFor(() => expect(el.querySelector('textarea')).not.toBeNull());
+    const reply = el.querySelector<HTMLTextAreaElement>('textarea')!;
+    type(reply, '  ');
+    pressEnter(reply, { shiftKey: true });
+    type(reply, 'The second refund');
+    expect(pressEnter(reply).defaultPrevented).toBe(false);
+    for (const options of [{ repeat: true }, { isComposing: true }, { altKey: true }, { ctrlKey: true }, { metaKey: true }]) {
+      pressEnter(reply, { shiftKey: true, ...options });
+    }
+    expect(api.draftIssue).toHaveBeenCalledTimes(1);
+    const answer = 'The second refund\nfor the same receipt.';
+    type(reply, answer);
+    expect(pressEnter(reply, { shiftKey: true }).defaultPrevented).toBe(true);
+    pressEnter(reply, { shiftKey: true, repeat: true });
+    expect(api.draftIssue).toHaveBeenCalledTimes(2);
+    expect(api.draftIssue.mock.calls[1][0]).toMatchObject({
+      clarifications: [{ question: 'Which refund?', answer }], images: [before, after],
+    });
+    expect(api.createIssue).not.toHaveBeenCalled();
+    nextTurn.resolve(generated);
+    await reviewDialog(el);
+    expect(api.createIssue).not.toHaveBeenCalled();
+  }, 20000);
 
   it('uses the images to draft even when the tracker cannot publish them', async () => {
     TestBed.inject(TaskDraftStore).current.set({ ...input, publishImages: false });
-    await show(fixture());
+    kinds.set([{ kind: 'jira', capabilities: { attachments: false, priority: false } }]);
+    const dialog = await reviewDialog(await show(fixture()));
+    expect(api.createIssue).not.toHaveBeenCalled();
+    click(dialog, 'Create');
     await vi.waitFor(() => expect(TestBed.inject(Router).navigate).toHaveBeenCalled());
     expect(api.draftIssue.mock.calls[0][0].images).toEqual([before, after]);
     expect(api.createIssue.mock.calls[0][0].images).toEqual([]);
@@ -143,7 +230,8 @@ describe('Preparing a task from Overview', () => {
 
   it('keeps a screenshot whose upload was unconfirmed for the run alongside regular files', async () => {
     api.createIssue.mockResolvedValueOnce({ ...made, unconfirmedImageIndexes: [1], warnings: ['Screenshot 2 upload failed.'] });
-    await show(fixture());
+    const dialog = await reviewDialog(await show(fixture()));
+    click(dialog, 'Create');
     await vi.waitFor(() => expect(TestBed.inject(Router).navigate).toHaveBeenCalled());
     expect(TestBed.inject(TaskStartAttachments).take('tr_1', 'PAY-2')).toEqual([input.files[1], log]);
   });
@@ -156,63 +244,101 @@ describe('Preparing a task from Overview', () => {
     expect(api.draftIssue).not.toHaveBeenCalled();
     el.querySelector<HTMLButtonElement>('[aria-label="Remove view-5.jpg"]')!.click();
     click(el, 'Try again');
-    await vi.waitFor(() => expect(api.createIssue).toHaveBeenCalledTimes(1));
+    await reviewDialog(el);
+    expect(api.createIssue).not.toHaveBeenCalled();
     expect(api.draftIssue.mock.calls[0][0].images).toEqual(Array(5).fill(before));
   });
 
-  it('retains the generated draft after a publication error and offers manual review on return', async () => {
+  it('preserves the reviewed fields on a publication error and retries only after another Create', async () => {
     api.createIssue.mockRejectedValueOnce(new Error('No response'));
-    const first = fixture();
-    await show(first);
-    await vi.waitFor(() => expect(first.nativeElement.textContent).toContain('Review ticket fields'));
-    expect(first.nativeElement.textContent).toContain(generated.summary);
-    first.destroy();
-    const el = await show(fixture());
-    expect(el.textContent).toContain(generated.description);
+    const f = fixture();
+    const el = await show(f);
+    const dialog = await reviewDialog(el);
+    type(dialog.querySelector<HTMLInputElement>('#tk-new-title')!, 'Retry the reviewed refund');
+    await f.whenStable();
+    click(dialog, 'Create');
+    await vi.waitFor(() => expect(dialog.querySelector('[role=alert]')?.textContent)
+      .toContain('Check the ticket system for this issue before trying again.'));
+    expect(dialog.querySelector('[role=alert]')?.textContent).toContain('Couldn’t confirm issue creation');
+    expect(dialog.querySelector<HTMLInputElement>('#tk-new-title')?.value).toBe('Retry the reviewed refund');
     expect(api.createIssue).toHaveBeenCalledTimes(1);
+    expect(TestBed.inject(Router).navigate).not.toHaveBeenCalled();
+    click(dialog, 'Create');
+    await vi.waitFor(() => expect(TestBed.inject(Router).navigate).toHaveBeenCalled());
+    expect(api.createIssue).toHaveBeenCalledTimes(2);
+    expect(api.createIssue.mock.calls[1]).toEqual(api.createIssue.mock.calls[0]);
     expect(api.draftIssue).toHaveBeenCalledTimes(1);
-  });
-
-  it('opens the generated draft with the full ticket editor when the project requires extra fields', async () => {
-    api.createMeta.mockResolvedValue({ scope: 'PAY', types: [
-      { id: 'task', name: 'Task', fields: [{ id: 'priority', name: 'Priority', required: true, options: [] }] },
-    ], assignees: [], sprints: [] });
-    const el = await show(fixture());
-    await vi.waitFor(() => expect(el.querySelector<HTMLInputElement>('#tk-new-title')?.value).toBe(generated.summary), { timeout: 10000 });
-    await vi.waitFor(() => expect(el.querySelector('dialog[open] #tk-new-desc')).not.toBeNull(), { timeout: 10000 });
-    const dialog = el.querySelector<HTMLDialogElement>('dialog')!;
-    expect(dialog.textContent).toContain('trace.log');
-    const escape = new Event('cancel', { cancelable: true });
-    expect(dialog.dispatchEvent(escape)).toBe(true);
-    dialog.close();
-    await vi.waitFor(() => {
-      expect(el.querySelector('dialog')).toBeNull();
-      expect([...el.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Review ticket fields')?.disabled).toBe(false);
-    }, { timeout: 10000 });
-    click(el, 'Review ticket fields');
-    await vi.waitFor(() => expect(el.querySelector<HTMLInputElement>('#tk-new-title')?.value).toBe(generated.summary));
-    expect(api.draftIssue).toHaveBeenCalledTimes(1);
-    expect(api.createIssue).not.toHaveBeenCalled();
   }, 20000);
 
-  it('rejoins creation from More fields when the person returns before the tracker answers', async () => {
-    TestBed.inject(TaskDraftStore).current.set({ ...input, moreFields: true });
-    const result = pending<CreatedIssue>();
-    api.createIssue.mockReturnValueOnce(result.promise);
+  it.each(['Cancel', 'navigation'])('keeps edits, formatting and attachment choices on %s and return', async (exit) => {
+    api.createMeta.mockResolvedValue({ scope: 'PAY', types: [
+      { id: 'task', name: 'Task', fields: [{ id: 'priority', name: 'Priority', required: true,
+        options: [{ id: 'high', name: 'High' }, { id: 'low', name: 'Low' }] }] },
+    ], assignees: [], sprints: [] });
     const first = fixture();
     const el = await show(first);
-    await vi.waitFor(() => expect(el.querySelector('#tk-new-create')?.getAttribute('aria-disabled')).toBeNull(),
-      { timeout: 10000 });
-    el.querySelector<HTMLButtonElement>('#tk-new-create')!.click();
-    expect(api.createIssue).toHaveBeenCalledTimes(1);
+    const dialog = await reviewDialog(el);
+    const original = dialog.querySelector<HTMLElement>('#tk-new-desc')!;
+    type(dialog.querySelector<HTMLInputElement>('#tk-new-title')!, 'Reviewed refund receipt');
+    dialog.querySelector<HTMLButtonElement>('[aria-label="Remove Screenshot.png"]')!.click();
+    dialog.querySelector<HTMLButtonElement>('[aria-controls="tk-new-priority"]')!.click();
+    await first.whenStable();
+    dialog.querySelector<HTMLButtonElement>('#tk-new-priority [data-value="high"]')!.click();
+    const code = dialog.querySelector<HTMLButtonElement>('button[aria-label="Code block"]')!;
+    code.click();
+    pasteInto(original, 'receipt_id');
+    await first.whenStable();
+    expect(original.textContent).toContain('receipt_id');
+    pressEnter(original, { keyCode: 13, ...(/Mac/.test(navigator.platform) ? { metaKey: true } : { ctrlKey: true }) });
+    const inline = { mimeType: 'image/png',
+      data: 'iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAJklEQVR4nO3NsQkAAAjAsP7/tF7hIASyp6ZbAoFAIBAIBAKB4EuwNof8LkGrxSIAAAAASUVORK5CYII=' };
+    const bytes = Uint8Array.from(atob(inline.data), char => char.charCodeAt(0));
+    pasteInto(original, new File([bytes], 'receipt.png', { type: inline.mimeType }));
+    const src = 'data:image/png;base64,' + inline.data;
+    await vi.waitFor(() => expect(original.querySelector('img')?.getAttribute('src')).toBe(src));
+    if (exit === 'Cancel') {
+      click(dialog, 'Cancel');
+      await vi.waitFor(() => expect(el.querySelector('dialog')).toBeNull());
+    } else {
+      await TestBed.inject(Router).navigateByUrl('/overview');
+    }
+    expect(api.createIssue).not.toHaveBeenCalled();
     first.destroy();
-    const secondEl = await show(fixture());
-    expect(secondEl.textContent).toContain('Creating the issue');
-    expect(secondEl.querySelector('dialog')).toBeNull();
-    result.resolve(made);
-    await vi.waitFor(() => expect(secondEl.textContent).toContain('PAY-2 was created'));
-    expect(TestBed.inject(TaskStartAttachments).take('tr_1', 'PAY-2')).toEqual([log]);
+
+    const nextEl = await show(fixture());
+    expect(api.draftIssue).toHaveBeenCalledTimes(1);
+    expect(api.createIssue).not.toHaveBeenCalled();
+    if (exit === 'Cancel') {
+      const loadingScopes = pending<typeof scopes>();
+      api.scopes.mockReturnValueOnce(loadingScopes.promise);
+      click(nextEl, 'Review ticket fields');
+      await vi.waitFor(() => expect(nextEl.querySelector('dialog[open]')?.textContent).toContain('Loading projects'));
+      click(nextEl.querySelector<HTMLDialogElement>('dialog[open]')!, 'Cancel');
+      await vi.waitFor(() => {
+        expect(nextEl.querySelector('dialog')).toBeNull();
+        expect(nextEl.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"].gw-btn--primary')?.disabled).toBe(false);
+      });
+      loadingScopes.resolve(scopes);
+      expect(api.createIssue).not.toHaveBeenCalled();
+    }
+    click(nextEl, 'Review ticket fields');
+    const reopened = await reviewDialog(nextEl);
+    expect(reopened.querySelector<HTMLInputElement>('#tk-new-title')?.value).toBe('Reviewed refund receipt');
+    expect(reopened.querySelector('#tk-new-desc')?.textContent).toContain('receipt_id');
+    expect(reopened.querySelector('#tk-new-desc img')?.getAttribute('src')).toBe(src);
+    expect(reopened.querySelector('[aria-controls="tk-new-priority"] [data-gw-menu-value]')?.textContent).toBe('High');
+    expect(reopened.querySelector('[aria-label="Remove Screenshot.png"]')).toBeNull();
+    expect(reopened.querySelector('[aria-label="Remove before.jpg"]')).not.toBeNull();
+    click(reopened, 'Create');
     expect(api.createIssue).toHaveBeenCalledTimes(1);
+    expect(api.createIssue.mock.calls[0][0]).toMatchObject({
+      summary: 'Reviewed refund receipt', fields: { priority: 'high' }, images: [inline, before], descriptionDoc: {
+        type: 'doc', content: expect.arrayContaining([
+          expect.objectContaining({ type: 'code_block' }),
+          { type: 'paragraph', content: [{ type: 'screenshot', attrs: { index: 0 } }] },
+        ]),
+      },
+    });
   }, 20000);
 
   it('opens Overview from a draft link that has no request in this window', async () => {

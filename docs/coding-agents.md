@@ -186,7 +186,9 @@ A sign-in or an installer runs as a job (`Jobs`), kept in memory with its state 
 
 ### 6.1 Preview and start
 
-In **Overview**, describe the task in your own language. **Enter** opens the preparation page. The selected Codex or Claude Code account drafts a short title and a description from the whole request. If a missing detail would change the outcome, it asks a question first. GateRook files the completed issue in the selected Jira project or GitHub repository and opens its task page. **More fields** lets you edit the generated text and choose ticket fields before filing. GateRook also opens this form when the project requires a choice.
+In **Overview**, describe the task in your own language and press **Enter** to prepare it with the selected Codex or Claude Code account. If the agent asks a clarification question, type your answer and press **Shift+Enter** or choose **Send answer**. In the answer box, **Enter** starts a new line.
+
+When the draft is ready, GateRook opens the issue editor with the proposed title and description. Review the attachments and ticket fields, make any edits, then choose **Create** to file the issue in the selected Jira project or GitHub repository. GateRook opens the task page after the tracker confirms creation.
 
 Use **+** to choose files, or paste files or a screenshot into the Overview box. The drafting agent receives the pictures in the order shown, along with the request and any clarification answers. You can open a thumbnail to inspect what the agent will see. Drafting accepts up to five PNG, JPEG, GIF or WebP pictures, up to 5 MiB each and 15 MiB in total.
 

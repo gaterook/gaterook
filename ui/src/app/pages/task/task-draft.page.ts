@@ -1,18 +1,15 @@
 import {
-  ChangeDetectionStrategy, Component, DestroyRef, ElementRef, ViewContainerRef, afterRenderEffect, effect, inject, signal,
+  ChangeDetectionStrategy, Component, DestroyRef, ElementRef, Injector, ViewContainerRef, afterNextRender, afterRenderEffect, effect, inject, signal,
   untracked, viewChild,
 } from '@angular/core';
-import { Router, RouterLink } from '@angular/router';
-import { ApiError } from '../../core/api/api-error';
+import { NavigationStart, Router, RouterLink } from '@angular/router';
 import { CreatedIssue, DevelopmentApi } from '../../core/api/development.api';
 import { GwIcon } from '../../kit/icons';
-import { ToastService } from '../../kit/toast.service';
 import { base64Bytes, issueImageLimit } from '../tasks/issue-image-limits';
-import { preferredTaskType } from '../tasks/issues.data';
+import type { IssueReviewFields } from '../tasks/new-issue';
 import { problem } from '../tasks/trackers.data';
-import { DraftAttachment, GwDraftAttachments, draftImages, filesForRun, taskFileHint } from './draft-attachments';
+import { DraftAttachment, GwDraftAttachments, draftImages, taskFileHint } from './draft-attachments';
 import { TaskPreparation, TaskDraftStore } from './task-draft.store';
-import { TaskStartAttachments } from './task-start-attachments';
 
 @Component({
   selector: 'gw-task-draft-page',
@@ -25,14 +22,14 @@ import { TaskStartAttachments } from './task-start-attachments';
 export class TaskDraftPage {
   private readonly api = inject(DevelopmentApi);
   private readonly store = inject(TaskDraftStore);
-  private readonly handoff = inject(TaskStartAttachments);
   private readonly router = inject(Router);
-  private readonly toasts = inject(ToastService);
+  private readonly injector = inject(Injector);
   private readonly owner = inject(DestroyRef);
   private readonly dialogHost = viewChild.required('dialogHost', { read: ViewContainerRef });
   protected readonly current = this.store.progress;
   protected readonly fileHint = taskFileHint;
   private readonly reply = viewChild<ElementRef<HTMLTextAreaElement>>('reply');
+  private readonly reviewButton = viewChild<ElementRef<HTMLButtonElement>>('reviewButton');
   protected readonly dialogOpen = signal(false);
 
   constructor() {
@@ -43,8 +40,7 @@ export class TaskDraftPage {
       const phase = draft.phase();
       untracked(() => {
         if (phase === 'new') void this.generate(draft);
-        if (phase === 'generated') void this.prepareCreation(draft);
-        if (phase === 'needs-fields') void this.review(draft);
+        if (phase === 'generated') void this.review(draft);
         if (phase === 'opening') void this.openTask(draft);
       });
     });
@@ -74,12 +70,22 @@ export class TaskDraftPage {
         draft.question.set('');
         draft.summary.set(result.summary);
         draft.description.set(result.description);
-        draft.phase.set(draft.input.moreFields ? 'needs-fields' : 'generated');
+        draft.phase.set('generated');
       }
     } catch (err) {
       draft.error.set(problem(err, 'The agent couldn’t prepare the task'));
       draft.phase.set('draft-error');
     }
+  }
+
+  protected answerKey(draft: TaskPreparation, event: KeyboardEvent): void {
+    if (event.key !== 'Enter' || !event.shiftKey || event.ctrlKey || event.metaKey || event.altKey
+        || event.isComposing || event.defaultPrevented) return;
+    if (event.repeat) {
+      event.preventDefault();
+      return;
+    }
+    this.answer(draft, event);
   }
 
   protected answer(draft: TaskPreparation, event: Event): void {
@@ -91,69 +97,52 @@ export class TaskDraftPage {
     void this.generate(draft);
   }
 
-  private async prepareCreation(draft: TaskPreparation): Promise<void> {
-    const { connection, scope } = draft.input;
-    draft.phase.set('checking');
-    try {
-      const meta = await this.api.createMeta(connection, scope);
-      if (draft !== this.current()) return;
-      const type = preferredTaskType(meta);
-      if (!type || type.fields.some(field => field.required)) {
-        draft.phase.set('needs-fields');
-        return;
-      }
-      if (this.owner.destroyed) {
-        // The next visit can continue from the generated text without publishing from a departed page.
-        draft.phase.set('generated');
-        return;
-      }
-      draft.phase.set('creating');
-      const { publishImages } = draft.input;
-      const files = draft.files();
-      const made = await this.api.createIssue({
-        connection, scope, type: type.id, summary: draft.summary(), description: draft.description(),
-        images: publishImages ? draftImages(files) : [], fields: {},
-      });
-      if (made.ref.connectionId === connection) {
-        this.handoff.set(connection, made.ref.key, filesForRun(files, publishImages, made.unconfirmedImageIndexes));
-      }
-      if (made.masked) this.toasts.show({ tone: 'success', title: `${made.ref.key} created`,
-        body: `GateRook masked ${made.masked} ${made.masked === 1 ? 'sensitive value' : 'sensitive values'} in the issue.` });
-      if (made.warnings.length) this.toasts.show({ tone: 'warning', title: `${made.ref.key}: not everything was set`,
-        body: made.warnings.join(' ') });
-      this.created(draft, made);
-    } catch (err) {
-      const publishing = draft.phase() === 'creating';
-      draft.error.set(publishing ? this.publicationError(err) : problem(err, 'The ticket fields didn’t load'));
-      draft.phase.set('review');
-    }
-  }
-
   protected async review(draft: TaskPreparation, opener: HTMLElement | null = null): Promise<void> {
-    if (this.dialogOpen() || (draft.phase() !== 'review' && draft.phase() !== 'needs-fields')) return;
+    if (this.dialogOpen() || (draft.phase() !== 'review' && draft.phase() !== 'generated')) return;
     draft.phase.set('review');
     this.dialogOpen.set(true);
     try {
-      const { GwNewIssue } = await import('../tasks/new-issue');
+      const { GwNewIssue, issueCreationError } = await import('../tasks/new-issue');
       if (this.owner.destroyed || draft !== this.current()) return;
       const dialog = this.dialogHost().createComponent(GwNewIssue);
-      dialog.instance.closed.subscribe(() => {
+      const save = (fields: IssueReviewFields | null) => {
+        if (!fields || draft.issue()) return;
+        draft.reviewFields.set(fields);
+        draft.summary.set(fields.summary);
+        draft.description.set(fields.description);
+        draft.files.set(fields.files);
+      };
+      const leaving = this.router.events.subscribe(event => {
+        if (event instanceof NavigationStart && draft.phase() === 'review') save(dialog.instance.snapshot());
+      });
+      dialog.onDestroy(() => leaving.unsubscribe());
+      dialog.instance.closed.subscribe(fields => {
+        save(fields);
         this.dialogOpen.set(false);
         dialog.destroy();
-        opener?.focus();
+        if (draft.phase() === 'review') {
+          afterNextRender(() => this.reviewButton()?.nativeElement.focus(), { injector: this.injector });
+        }
       });
       dialog.instance.publishing.subscribe(request => {
+        save(dialog.instance.snapshot());
         draft.phase.set('creating');
         draft.error.set(null);
         void request.then(made => this.created(draft, made), err => {
-          draft.error.set(this.publicationError(err));
+          draft.error.set(issueCreationError(err));
           draft.phase.set('review');
         });
       });
       dialog.changeDetectorRef.detectChanges();
-      dialog.instance.open(opener, draft.input.connection, {
-        scope: draft.input.scope, summary: draft.summary(), description: draft.description(), files: draft.files(),
-      });
+      const edits = draft.reviewFields();
+      const opened = dialog.instance.open(opener, edits?.connection ?? draft.input.connection, {
+        scope: edits?.scope ?? draft.input.scope, summary: draft.summary(), description: draft.description(), files: draft.files(),
+      }, edits);
+      if (!opened) {
+        dialog.destroy();
+        this.dialogOpen.set(false);
+        draft.error.set({ title: 'No ticket system is available', detail: 'Connect a ticket system, then review the ticket again.' });
+      }
     } catch (err) {
       this.dialogOpen.set(false);
       draft.error.set(problem(err, 'The ticket form didn’t open'));
@@ -164,16 +153,10 @@ export class TaskDraftPage {
     draft.files.update(files => files.filter(item => item !== file));
   }
 
-  private publicationError(err: unknown): { title: string; detail: string } {
-    const failure = problem(err, 'Couldn’t confirm issue creation');
-    return err instanceof ApiError && err.kind !== 'network' && err.kind !== 'server' ? failure : {
-      ...failure, detail: failure.detail + ' Check the ticket system for this issue before trying again.',
-    };
-  }
-
   private created(draft: TaskPreparation, made: CreatedIssue): void {
     draft.issue.set(made.ref);
     draft.files.set([]);
+    draft.reviewFields.set(null);
     draft.error.set(null);
     draft.phase.set('opening');
   }
