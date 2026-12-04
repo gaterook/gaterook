@@ -274,7 +274,20 @@
                     @if (st.status === 'done') {
                       <li class="gw-text-small"><svg lucideIcon="circle-check" class="gw-icon gw-icon--sm gw-fg-success"></svg> {{ st.text }}<span class="gw-sr-only">, done</span></li>
                     } @else if (st.status === 'current') {
-                      <li class="gw-text-small" aria-current="step">@if (r.waiting === 'question') {<svg lucideIcon="message-circle-question" class="gw-icon gw-icon--sm gw-fg-warning"></svg> <strong>{{ st.text }}</strong><span class="gw-sr-only">, waiting for your answer</span>} @else if (r.waiting === 'permission' || r.approvals) {<svg lucideIcon="hourglass" class="gw-icon gw-icon--sm gw-fg-warning"></svg> <strong>{{ st.text }}</strong><span class="gw-sr-only">, waiting for your approval</span>} @else {<svg lucideIcon="circle-dot" class="gw-icon gw-icon--sm gw-fg-info"></svg> <strong>{{ st.text }}</strong><span class="gw-sr-only">, in progress</span>}</li>
+                      <li class="gw-text-small" aria-current="step">
+                        @if (r.waiting === 'question') {
+                          <svg lucideIcon="message-circle-question" class="gw-icon gw-icon--sm gw-fg-warning"></svg> <strong>{{ st.text }}</strong><span class="gw-sr-only">, waiting for your answer</span>
+                        } @else if (r.waiting === 'permission' || r.approvals) {
+                          <svg lucideIcon="hourglass" class="gw-icon gw-icon--sm gw-fg-warning"></svg> <strong>{{ st.text }}</strong><span class="gw-sr-only">, waiting for your approval</span>
+                        } @else {
+                          @if (working()?.starting === false) {
+                            <span class="gw-spinner gw-spinner--sm gw-fg-info" aria-hidden="true"></span>
+                          } @else {
+                            <svg lucideIcon="circle-dot" class="gw-icon gw-icon--sm gw-fg-info"></svg>
+                          }
+                          &ngsp;<strong>{{ st.text }}</strong><span class="gw-sr-only">, in progress</span>
+                        }
+                      </li>
                     } @else {
                       <li class="gw-text-small gw-fg-muted"><svg lucideIcon="circle-dashed" class="gw-icon gw-icon--sm"></svg> {{ st.text }}<span class="gw-sr-only">, not done yet</span></li>
                     }
