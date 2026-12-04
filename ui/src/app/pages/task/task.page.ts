@@ -16,7 +16,7 @@ import {
   viewChild,
 } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
-import { ActivatedRoute, RouterLink } from '@angular/router';
+import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { isApiError } from '../../core/api/api-error';
 import { ApprovalItem } from '../../core/api/approvals.api';
 import {
@@ -44,7 +44,9 @@ import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../../kit/menu';
 import { GwPressed } from '../../kit/pressed';
 import { GwSearchClearButton } from '../../kit/search';
+import { GwTabs } from '../../kit/tabs';
 import { ToastService } from '../../kit/toast.service';
+import { runCard } from '../tasks/agents-at-work';
 import { GwIssueStatus } from '../tasks/issue-status';
 import { issueKind, priorityMark, statusTone } from '../tasks/issues.data';
 import { openTrackerPage, problem } from '../tasks/trackers.data';
@@ -70,11 +72,13 @@ import {
   handOffSteps,
   matchingFiles,
   modelLine,
+  openingRun,
+  othersStay,
   phaseOf,
   planOf,
   pullRequestLeftOut,
   resumable,
-  runOfIssue,
+  runsOfIssue,
   startChoices,
   stepsOf,
   took,
@@ -98,17 +102,20 @@ interface ReplyTarget {
 }
 
 /**
- * A task (kit task.html): one issue and the agent run on it, from the start to the hand-off. The stepper says where it
- * is, and each stage shows one thing to do. The first column holds the conversation (the issue before a run) with the
- * message box under it; the second holds what the person checks: the plan, the changes, the review with its Hand off,
- * what the hand-off did, and the run with its details folded. The header keeps the issue, its status and at most one
- * action of the stage; the rest wait under More actions. On smaller screens the conversation comes first. The whole
- * page scrolls, with the second column in view and the message box on the window's edge; the header and the stepper
- * leave while it scrolls down and come back as soon as it scrolls up. The run's events say when to read its new items;
- * no text comes with them.
+ * A task (kit task.html): one issue and the agent run on it, from the start to the hand-off. A one-line stepper in the
+ * header says where the run is, and each stage shows one thing to do. The first column holds the conversation (the
+ * issue before a run) with the message box under it; the second holds what the person checks: the plan, the changes,
+ * the review with its Hand off, what the hand-off did, and the run with its details folded. The header keeps the issue,
+ * its status, the stepper and at most one action of the stage; the rest wait under More actions. On smaller screens
+ * the conversation comes first. The whole page scrolls, with the second column in view and the message box on the
+ * window's edge; the header leaves while it scrolls down and comes back as soon as it scrolls up. The run's events say
+ * when to read its new items; no text comes with them. An issue with several runs shows them as tabs in the header,
+ * ended by New run with the start again; the header's stepper and actions and everything under the tabs are the
+ * selected run's.
  *
  * Route: `/tasks/task?connection=&key=` (an issue key may hold a slash or a `#`), `&agent=&account=` from Tasks' Start
- * menu; `#tk-reply`, `#tk-waiting` and `#tk-review` take the keyboard to the answer, the request or the review.
+ * menu, `&run=` for the run in view (`new` for one being prepared); `#tk-reply`, `#tk-waiting` and `#tk-review` take
+ * the keyboard to the answer, the request or the review.
  */
 @Component({
   selector: 'gw-task-page',
@@ -125,6 +132,7 @@ interface ReplyTarget {
     GwDialog,
     GwDialogClose,
     GwSearchClearButton,
+    GwTabs,
     GwClientMark,
     GwBranchBadge,
     GwRunTimeline,
@@ -155,7 +163,9 @@ export class TaskPage {
   private readonly events = inject(EventStream);
   private readonly doc = inject(DOCUMENT);
   private readonly injector = inject(Injector);
-  private readonly fragment = toSignal(inject(ActivatedRoute).fragment, { initialValue: null });
+  private readonly router = inject(Router);
+  private readonly route = inject(ActivatedRoute);
+  private readonly fragment = toSignal(this.route.fragment, { initialValue: null });
   private readonly stopDialog = viewChild.required<GwDialog>('stopDlg');
   private readonly switchDialog = viewChild.required<GwDialog>('switchDlg');
   private readonly discardDialog = viewChild.required<GwDialog>('discardDlg');
@@ -171,11 +181,12 @@ export class TaskPage {
   /** The start box: its Run card and options show in the second column. */
   protected readonly startForm = viewChild(GwRunStart);
   private readonly head = viewChild.required<ElementRef<HTMLElement>>('head');
+  private readonly moreButton = viewChild<ElementRef<HTMLElement>>('moreBtn');
   private readonly pageEl: HTMLElement = inject(ElementRef).nativeElement;
   private readonly destroyRef = inject(DestroyRef);
-  /** The header and the stepper are out of the way while the page scrolls down (kit `gw-page__head`). */
+  /** The header is out of the way while the page scrolls down (kit `gw-page__head`). */
   protected readonly away = signal(false);
-  /** Their height: the sticky sidebar stays under them while they show. */
+  /** Its height: the sticky sidebar stays under it while it shows. */
   protected readonly headSize = signal<string | null>(null);
 
   readonly connection = input<string | undefined>();
@@ -183,6 +194,8 @@ export class TaskPage {
   /** Start with this agent and account: Tasks' Start agent menu. */
   readonly agent = input<string | undefined>();
   readonly account = input<string | undefined>();
+  /** The run in view, by its id, or `new` for another run being prepared. */
+  readonly runParam = input<string | undefined>(undefined, { alias: 'run' });
 
   protected readonly issue = signal<Issue | null>(null);
   protected readonly issueReadAt = signal<string | null>(null);
@@ -247,15 +260,54 @@ export class TaskPage {
 
   protected readonly resumable = resumable;
   protected readonly keyText = computed(() => this.key() ?? '');
-  protected readonly run = computed(() =>
-    runOfIssue(this.store.runs(), this.connection() ?? '', this.keyText()),
-  );
+  /** The issue's runs that aren't discarded, oldest first. */
+  protected readonly runs = computed(() => runsOfIssue(this.store.runs(), this.connection() ?? '', this.keyText()));
+  /** The run tab chosen, as the address names it until another is chosen; another issue starts from its address. */
+  private readonly chosen = linkedSignal({
+    source: () => [this.runParam(), this.connection(), this.key()] as const,
+    computation: ([run]) => run ?? null,
+  });
+  /** Start another run's New run tab is in view: the start again, while the other runs go on. */
+  protected readonly newRun = computed(() => this.chosen() === 'new');
+  /** The run in view: the one chosen, else the one the task opens with. An id of no run of this issue falls back. */
+  protected readonly run = computed(() => {
+    if (this.newRun()) return null;
+    const runs = this.runs();
+    return runs.find((r) => r.id === this.chosen()) ?? openingRun(runs);
+  });
   /** Discard removes the worktree but keeps the conversation alongside the next run's setup. */
   protected readonly conversationRun = computed(() => {
     const current = this.run();
     if (current) return current.state === 'changed' ? null : current;
+    if (this.newRun()) return null;
     return this.store.runs()?.filter(r => r.connectionId === this.connection() && r.key === this.key()
       && r.state === 'discarded').sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0] ?? null;
+  });
+  /** The runs as tabs, which New run ends: only with two runs or more, or one and New run in view. */
+  protected readonly tabs = computed(() => {
+    const runs = this.runs();
+    if (runs.length + (this.newRun() ? 1 : 0) < 2) return null;
+    return runs.map((r) => {
+      const card = runCard(r, this.store.agents());
+      return { id: `tk-run-${r.id}`, card, ended: card.status.rank === 5 ? (r.endedAt ?? r.updatedAt) : null };
+    });
+  });
+  protected readonly selectedTab = computed(() => {
+    const r = this.run();
+    return this.newRun() ? 'tk-run-new' : r ? `tk-run-${r.id}` : null;
+  });
+  /** Dialogs name the run they act on when the issue has others. */
+  protected readonly several = computed(() => this.runs().length > 1);
+  /** "Codex's run on ORD-482 stays as it is.": what a discard or a hand-off leaves alone. */
+  protected readonly othersNote = computed(() => {
+    const r = this.run();
+    const others = (this.tabs() ?? []).filter((t) => t.card.run.id !== r?.id).map((t) => t.card.agent);
+    return r ? othersStay(r.key, others) : '';
+  });
+  /** What another run's start leaves alone: the runs there are. */
+  protected readonly startOthers = computed(() => {
+    const n = this.newRun() ? this.runs().length : 0;
+    return !n ? '' : n === 1 ? 'Its other run stays as it is.' : `Its other ${n} runs stay as they are.`;
   });
   private readonly queue = fullQueue(this.run);
   private readonly lastSwitch = computed(() => this.items().map(i => i.kind).lastIndexOf('agent-switch'));
@@ -412,17 +464,7 @@ export class TaskPage {
       return src ? [{ id: i.id, name: i.name, src }] : [];
     }),
   );
-  protected readonly steps = computed(() =>
-    stepsOf(this.run(), {
-      agent: this.agentName(),
-      tracker: this.tracker(),
-      clock: (iso) => this.time.clock(iso),
-      approvals: this.approvals(),
-      changed: this.diff()?.files.length ?? null,
-      awaitingMessage: this.awaitingMessage(),
-      planning: !this.planned(),
-    }),
-  );
+  protected readonly steps = computed(() => stepsOf(this.run(), this.awaitingMessage()));
   protected modeSentence(mode: string): string {
     return MODES.find(m => m.id === mode)?.sentence ?? mode;
   }
@@ -566,24 +608,20 @@ export class TaskPage {
       const id = this.conversationRun()?.id ?? null;
       untracked(() => this.follow(id));
     });
-    // Not started: the preview of the agent and account asked for, or the project's defaults. The page stays when only
-    // its query changes, so another issue starts with nothing of the last one's start review.
+    // Not started: the preview of the agent and account asked for, or the project's defaults, which another run of the
+    // issue starts from. The page stays when only its query changes, so another issue starts with nothing of the last
+    // one's start review.
     effect(() => {
       const of = `${this.connection()}\n${this.key()}`;
-      const [phase, agent, account] = [this.phase(), this.agent(), this.account()];
+      const [phase, fresh, agent, account] = [this.phase(), this.newRun(), this.agent(), this.account()];
       this.store.agents();
       untracked(() => {
         if (of !== this.previewOf) {
           this.previewOf = of;
-          ++this.previewReads;
-          this.previewRequest.set({});
-          this.baseBranches.set({});
-          this.preview.set(null);
-          this.previewError.set(null);
-          this.reading.set(false);
+          this.resetPreview();
         }
         if (phase === 'start' && !this.preview() && !this.reading())
-          void this.readPreview(agent, account);
+          void (fresh ? this.readPreview() : this.readPreview(agent, account));
       });
     });
     // Conversation text and updates to other runs also refresh the shared list. Only a new
@@ -673,8 +711,8 @@ export class TaskPage {
   }
 
   /**
-   * The page scrolls in the shell's main: the header and the stepper leave while it scrolls down past them and come
-   * back as soon as it scrolls up. 4px of travel counts as a direction, so a slow wheel doesn't flicker them.
+   * The page scrolls in the shell's main: the header leaves while it scrolls down past it and comes back as soon as it
+   * scrolls up. 4px of travel counts as a direction, so a slow wheel doesn't flicker it.
    */
   private watchScroll(): void {
     const main = this.pageEl.closest<HTMLElement>('.gw-shell__main');
@@ -689,7 +727,8 @@ export class TaskPage {
     const scrolled = (): void => {
       const y = main.scrollTop;
       if (y > size && Math.abs(y - last) < 4) return;
-      this.away.set(y > size && y > last);
+      // A run opened from its tab may scroll the page: the tabs stay while one has the keyboard.
+      this.away.set(y > size && y > last && !this.doc.activeElement?.closest('.gw-page-header__tabs'));
       last = y;
     };
     sized.observe(head);
@@ -809,8 +848,64 @@ export class TaskPage {
     this.preview.set(null);
     // The start may have moved the ticket: the header and the In Jira card show its status without a reload.
     void this.readIssue(this.connection(), this.key());
+    const add = () => this.store.runs.update((runs) => (runs?.some((r) => r.id === run.id) ? runs : [...(runs ?? []), run]));
+    if (this.newRun()) {
+      // Its tab takes New run's place at once, with the keyboard on it; the other runs go on as they are.
+      add();
+      this.showRun(run.id);
+      afterNextRender(() => this.doc.getElementById(`tk-run-${run.id}`)?.focus(), { injector: this.injector });
+    }
     await this.store.refreshRuns();
-    if (!this.run()) this.store.runs.update((runs) => [...(runs ?? []), run]);
+    add();
+  }
+
+  /** A run's tab: the page shows that run in place. Leaving New run before its agent starts makes nothing. */
+  protected chooseRun(id: string): void {
+    this.showRun(id);
+    // The issue's one run, chosen from New run: the tabs go, and the keyboard goes back to More actions.
+    afterNextRender(() => {
+      if (!this.tabs() && this.doc.activeElement === this.doc.body) this.moreButton()?.nativeElement.focus();
+    }, { injector: this.injector });
+  }
+
+  /** The arrows select a tab as they move to it (GwTabs). */
+  protected tabSelected(tabId: string): void {
+    const run = this.runs().find((r) => `tk-run-${r.id}` === tabId);
+    if (run) this.chooseRun(run.id);
+    else if (tabId === 'tk-run-new') this.openNewRun();
+  }
+
+  /** The New run tab: the start again, kept as it is while it stays in view. */
+  protected openNewRun(): void {
+    if (!this.newRun()) this.startAnotherRun();
+  }
+
+  /** Start another run, and New run: the start again, from the project's defaults and a preview of its own. */
+  protected startAnotherRun(): void {
+    this.resetPreview();
+    this.showRun('new');
+    afterNextRender(() => this.doc.getElementById('tk-run-new')?.focus(), { injector: this.injector });
+  }
+
+  /** Shows a run, `new` for the one being prepared or null for the one the task opens with, and the address names it. */
+  private showRun(id: string | null): void {
+    this.chosen.set(id);
+    void this.router.navigate([], {
+      relativeTo: this.route,
+      queryParams: { run: id },
+      queryParamsHandling: 'merge',
+      replaceUrl: true,
+    });
+  }
+
+  /** Forgets the start review, and any read of it under way. */
+  private resetPreview(): void {
+    ++this.previewReads;
+    this.previewRequest.set({});
+    this.baseBranches.set({});
+    this.preview.set(null);
+    this.previewError.set(null);
+    this.reading.set(false);
   }
 
   protected messageChanged(updated: Run): void {
@@ -1155,17 +1250,20 @@ export class TaskPage {
   protected async discard(): Promise<void> {
     const r = this.run();
     if (!r || this.busy()) return;
+    const [name, others] = [this.several() ? `${this.agentName()}'s run` : 'Run', this.othersNote()];
     const ok = await this.act(
       'discard',
       () => this.api.discardRun(r.id, r.branch),
       `The run on ${r.key} wasn’t discarded`,
     );
     this.discardDialog().close(ok ? 'discarded' : '');
-    if (ok)
-      this.toasts.show({
-        title: `Run on ${r.key} discarded`,
-        body: 'The worktree and the branch are deleted.',
-      });
+    if (!ok) return;
+    // The address stops naming a run that is gone: the task shows the one it opens with.
+    if (this.chosen() === r.id) this.showRun(null);
+    this.toasts.show({
+      title: `${name} on ${r.key} discarded`,
+      body: `The worktree and the branch are deleted.${others && ` ${others}`}`,
+    });
   }
 
   /** Runs `call`, then reads the runs again; false (with a toast) when the core refused. */
