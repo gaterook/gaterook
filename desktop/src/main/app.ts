@@ -42,6 +42,7 @@ import { promotionInstallTime } from './promotion-age.ts';
 import { Promotions } from './promotions.ts';
 import { PeerTransportPump, type OpenTransportPage } from './peer-transport.ts';
 import { mayUnlock, proxyToCore } from './proxy.ts';
+import { RunBrowserHost } from './run-browser.ts';
 import { ShutdownSequence } from './shutdown.ts';
 import { createFullBackup, restoreFullBackup, type FullBackupHost, type RestoreContext } from './full-backup.ts';
 import { EndpointShares, endpointShareInArgv } from './endpoint-shares.ts';
@@ -159,6 +160,8 @@ export class Desktop {
     if (!this.resetting && !this.quitting) this.peerTransport?.resumed();
   };
   private openTransportPage: OpenTransportPage | null = null;
+  /** The browsers of task runs (docs/coding-agents.md §6.8). */
+  private runBrowser: RunBrowserHost | null = null;
   /** What the operating system's firewall says about connections to GateRook, and asking it again. */
   private readonly incoming = new IncomingConnections({
     directIncoming: () => this.peerTransport?.hasDirectIncoming() ?? false,
@@ -381,6 +384,19 @@ export class Desktop {
       this.incoming.invalidate();
       this.send(IPC.incomingChanged, null);
     } });
+    this.runBrowser = new RunBrowserHost({
+      log: this.log,
+      window: () => this.window?.win ?? null,
+      decisionScreen: () => this.window?.decisionScreen() ?? false,
+      push: (state) => this.send(IPC.runBrowserStatePush, state),
+      askDialog: async (type, message) => {
+        const alert = type === 'alert';
+        const options = { type: 'question' as const, title: 'The page asks', message: message || 'The page asks to continue.',
+          buttons: alert ? ['OK'] : ['Cancel', 'OK'], defaultId: alert ? 0 : 1, cancelId: 0 };
+        const answer = this.window ? await dialog.showMessageBox(this.window.win, options) : await dialog.showMessageBox(options);
+        return alert || answer.response === 1;
+      },
+    });
     powerMonitor.on('resume', this.onResume);
 
     this.supervisor.onState((state) => this.onCoreState(state));
@@ -422,6 +438,8 @@ export class Desktop {
     if (core.locked) return; // a locked core answers only the master key's routes
     // Team sessions reach other computers through main's transport; without its stream the core says so.
     if (!this.resetting && !this.quitting) this.peerTransport?.start(core);
+    // Task runs' browser tools reach pages through main's browser host and its command stream.
+    if (!this.resetting && !this.quitting) this.runBrowser?.start(core);
     await this.refreshCounters();
     await this.syncConsents(core);
     const general = await this.generalSettings();
@@ -446,6 +464,7 @@ export class Desktop {
   private onCoreDown(): void {
     this.events.stop();
     this.peerTransport?.stop();
+    this.runBrowser?.disconnect();
     this.readyDeliveredFor = null;
     this.consents.clear();
     this.requestedConsents.clear();
@@ -933,6 +952,28 @@ export class Desktop {
         open: (page) => shell.openExternal(page),
       });
     });
+    handle(IPC.showRunBrowser, (...args) => {
+      if (args.length !== 2) throw new Error('Showing a run\'s browser takes the run and the pane\'s place only.');
+      return this.runBrowser?.show(args[0], args[1]) ?? null;
+    });
+    handle(IPC.runBrowserAction, async (...args) => {
+      if (args.length < 2 || args.length > 3) throw new Error('A browser action takes the run, the action and a tab only.');
+      if (args[1] !== 'open-outside') return (await this.runBrowser?.action(args[0], args[1], args[2])) ?? null;
+      // The run's page in the person's own browser, after the same confirmation as a link in a conversation.
+      const page = this.runBrowser?.currentUrl(args[0]);
+      if (page) {
+        await openChatLink(page, {
+          confirm: async (url) => {
+            const options = { type: 'question' as const, title: 'Open page', message: 'Open this page in your browser?',
+              detail: url, buttons: ['Cancel', 'Open'], defaultId: 0, cancelId: 0 };
+            const answer = this.window ? await dialog.showMessageBox(this.window.win, options) : await dialog.showMessageBox(options);
+            return answer.response === 1;
+          },
+          open: (url) => shell.openExternal(url),
+        });
+      }
+      return null; // the run's browser didn't change
+    });
     handle(IPC.teamAction, (action) =>
       runTeamAction(this.supervisor.endpoint(), (reason) => this.verification.verify(reason), action, undefined,
         async (detail, kind) => {
@@ -1122,6 +1163,7 @@ export class Desktop {
         stop: async () => {
           this.updates?.stop();
           this.events.stop();
+          this.runBrowser?.stop();
           this.fileKeyUnlock.close();
           this.googleSignIn.close();
           await this.supervisor.stop();
@@ -1188,6 +1230,7 @@ export class Desktop {
         powerMonitor.off('resume', this.onResume);
         this.peerTransport?.stop();
       } },
+      { name: 'run browser', run: () => this.runBrowser?.stop() },
       { name: 'unlock', run: () => this.fileKeyUnlock.close() },
       { name: 'native unlock', run: () => this.nativeUnlock.close() },
       { name: 'Google sign-in', run: () => this.googleSignIn.close() },

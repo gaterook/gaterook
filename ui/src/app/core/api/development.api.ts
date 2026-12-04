@@ -463,6 +463,16 @@ export interface RunPlan {
  * handed-off, discarded, or changed when its row was changed outside GateRook; `waiting` is permission or question;
  * `approvals` counts its endpoint calls that wait in Approvals; `seq` its latest item. Paths show only as `*Display`.
  */
+/** A run's browser (`GET /api/development/runs/{id}/browser`, docs/coding-agents.md §6.8). */
+export interface RunBrowserView {
+  /** Settings › General › Browser for task agents is on. */
+  readonly enabled: boolean;
+  /** The desktop app hosts the browsers now. */
+  readonly available: boolean;
+  /** The sites the person allowed in this run; `local` for this computer or a private network. */
+  readonly sites: readonly { readonly site: string; readonly local: boolean }[];
+}
+
 export interface Run {
   readonly id: string;
   readonly connectionId: string;
@@ -1111,6 +1121,21 @@ export class DevelopmentApi {
   /** Takes a waiting message back: it is never sent. */
   removeQueued(id: string, messageId: string): Promise<Run> {
     return this.api.delete(ApiClient.path`/api/development/runs/${id}/queue/${messageId}`);
+  }
+
+  /** The run's browser: whether runs get one, whether the desktop app hosts it now, and the sites allowed so far. */
+  runBrowser(id: string): Promise<RunBrowserView> {
+    return this.api.get(ApiClient.path`/api/development/runs/${id}/browser`);
+  }
+
+  /** Withdraws an allowed site: the run's tabs on it close, and the agent must ask for it again. */
+  revokeBrowserSite(id: string, site: string): Promise<void> {
+    return this.api.post(ApiClient.path`/api/development/runs/${id}/browser/revoke`, { site });
+  }
+
+  /** Closes the run's browser: its tabs, its sign-ins and its allowed sites. */
+  closeBrowser(id: string): Promise<void> {
+    return this.api.post(ApiClient.path`/api/development/runs/${id}/browser/close`);
   }
 
   /** Stops one of the agent's subagents, the item of its call; the agent goes on. */

@@ -3,6 +3,7 @@ package com.gaterook.core.admin.settings;
 import com.gaterook.connector.api.Env;
 import com.gaterook.core.admin.ApiRequestException;
 import com.gaterook.core.admin.Reasons;
+import com.gaterook.core.development.RunBrowser;
 import com.gaterook.core.platform.Bootstrap;
 import com.gaterook.core.platform.EventBus;
 import com.gaterook.core.platform.FileGrants;
@@ -59,9 +60,10 @@ class SettingsController {
   private final Bootstrap bootstrap;
   private final LocalListener listener;
   private final EventBus events;
+  private final RunBrowser browser;
 
   SettingsController(SettingsService settings, PolicyService policies, DatabaseBackupJob backups, FileGrants files,
-      Bootstrap bootstrap, LocalListener listener, EventBus events) {
+      Bootstrap bootstrap, LocalListener listener, EventBus events, RunBrowser browser) {
     this.settings = settings;
     this.policies = policies;
     this.backups = backups;
@@ -69,6 +71,7 @@ class SettingsController {
     this.bootstrap = bootstrap;
     this.listener = listener;
     this.events = events;
+    this.browser = browser;
   }
 
   @GetMapping("/api/settings")
@@ -120,6 +123,11 @@ class SettingsController {
     }
     SettingsService.Section after = patch.isEmpty() ? before : settings.update(section, patch, version.asLong(),
         reason);
+    if ("general".equals(section) && before.values().path("agentBrowser").asBoolean(true)
+        && !after.values().path("agentBrowser").asBoolean(true)) {
+      // Turned off: no run keeps a page open.
+      browser.closeAll();
+    }
     if ("local-api".equals(section)) {
       boolean originsChanged = !Objects.equals(before.values().path("allowedOrigins"),
           after.values().path("allowedOrigins"));

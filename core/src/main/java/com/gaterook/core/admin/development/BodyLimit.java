@@ -26,6 +26,8 @@ class BodyLimit implements WebMvcConfigurer {
   static final long MESSAGE_BODY = 35L * 1024 * 1024;
   static final long FILES_BODY = 2L * 1024 * 1024;
   static final long GITHUB_BODY = 8L * 1024;
+  /** A browser answer: a picture of at most 1 MiB as base64, or 256 KiB of a response body, and its text. */
+  static final long BROWSER_ANSWER_BODY = 4L * 1024 * 1024;
   /** 15 MiB of pictures in base64 plus the bounded prompt and clarification history. */
   static final long DRAFT_BODY = 20L * 1024 * 1024 + 160L * 1024;
 
@@ -37,6 +39,7 @@ class BodyLimit implements WebMvcConfigurer {
         "/api/development/runs/{id}/messages");
     registry.addInterceptor(limit(FILES_BODY)).addPathPatterns(SkillSetsController.PATH);
     registry.addInterceptor(limit(GITHUB_BODY)).addPathPatterns(SkillSetsController.GITHUB);
+    registry.addInterceptor(limit(BROWSER_ANSWER_BODY)).addPathPatterns(BrowserHostController.ANSWERS);
   }
 
   private static HandlerInterceptor limit(long maximum) {

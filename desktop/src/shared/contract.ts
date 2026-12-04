@@ -123,6 +123,36 @@ export interface OpenInApp {
   readonly name: string;
 }
 
+/** A tab of a task run's browser (docs/coding-agents.md §6.8). */
+export interface RunBrowserTab {
+  readonly id: string;
+  readonly url: string;
+  readonly title: string;
+  readonly loading: boolean;
+  readonly crashed: boolean;
+}
+
+/** A task run's browser as the task page shows it. */
+export interface RunBrowserState {
+  readonly runId: string;
+  readonly tabs: readonly RunBrowserTab[];
+  readonly current: string | null;
+  /** Who uses the page: the agent, or the person after Take over. */
+  readonly owner: 'agent' | 'person';
+  /** A page's dialog that waits for an answer: its kind and message. */
+  readonly dialog: string | null;
+  readonly canGoBack: boolean;
+  readonly canGoForward: boolean;
+}
+
+/** The pane's place in the window, in CSS pixels of the page. */
+export interface PaneRect {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
 export interface EndpointShareFile { readonly fileName: string }
 export interface EndpointShareExport {
   readonly endpointSlug: string;
@@ -180,6 +210,8 @@ export const IPC = {
   openCompareUrl: 'gw:open-compare-url',
   openTrackerLink: 'gw:open-tracker-link',
   openChatLink: 'gw:open-chat-link',
+  showRunBrowser: 'gw:show-run-browser',
+  runBrowserAction: 'gw:run-browser-action',
   teamAction: 'gw:team-action',
   incomingConnections: 'gw:incoming-connections',
   incomingChanged: 'gw:incoming-changed',
@@ -212,6 +244,7 @@ export const IPC = {
   endpointSharePush: 'gw:endpoint-share-push',
   eventPush: 'gw:event-push',
   updateStatePush: 'gw:update-state-push',
+  runBrowserStatePush: 'gw:run-browser-state-push',
 } as const;
 
 export type IpcChannel = (typeof IPC)[keyof typeof IPC];

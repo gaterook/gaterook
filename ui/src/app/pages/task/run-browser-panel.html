@@ -1,0 +1,61 @@
+@let s = state();
+@let tab = current();
+@let person = s?.owner === 'person';
+<dialog class="gw-drawer gw-drawer--lg run-browser" gwDialog #dlg="gwDialog" id="tk-browser" aria-labelledby="tk-browser-t" aria-describedby="tk-browser-d" (closed)="hide()" (animationend)="place()">
+  <header class="gw-dialog__header">
+    <h2 class="gw-dialog__title" id="tk-browser-t">{{ agent() }}'s browser</h2>
+    <p class="gw-dialog__description" id="tk-browser-d">@if (person) {You have control. {{ agent() }} waits until you give the page back.} @else {{{ agent() }} uses these pages. Take over to use one yourself.}</p>
+    <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close" type="button" aria-label="Close" gwDialogClose autofocus><svg lucideIcon="x" class="gw-icon"></svg></button>
+  </header>
+  <div class="browser-toolbar" role="toolbar" aria-label="Browser" aria-controls="tk-browser-pane">
+    <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm" type="button" aria-label="Back" [attr.aria-disabled]="!s?.canGoBack || busy() ? 'true' : null" (click)="s?.canGoBack && act('back')"><svg lucideIcon="arrow-left" class="gw-icon"></svg></button>
+    <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm" type="button" aria-label="Forward" [attr.aria-disabled]="!s?.canGoForward || busy() ? 'true' : null" (click)="s?.canGoForward && act('forward')"><svg lucideIcon="arrow-right" class="gw-icon"></svg></button>
+    <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm" type="button" aria-label="Reload" [attr.aria-disabled]="!tab || busy() ? 'true' : null" (click)="tab && act('reload')"><svg lucideIcon="rotate-cw" class="gw-icon"></svg></button>
+    <input class="gw-input gw-input--sm gw-input--mono browser-address" type="text" readonly aria-label="Address of the page" [value]="tab?.url ?? ''">
+    @if (tab?.loading) {
+      <span class="gw-spinner gw-spinner--sm" role="status" aria-label="Loading"></span>
+    }
+    @if (person) {
+      <button class="gw-btn gw-btn--primary gw-btn--sm" type="button" [attr.aria-disabled]="busy() ? 'true' : null" (click)="act('give-back')"><svg lucideIcon="hand" class="gw-icon gw-icon--sm"></svg> Give back</button>
+    } @else {
+      <button class="gw-btn gw-btn--sm" type="button" [attr.aria-disabled]="!tab || busy() ? 'true' : null" (click)="tab && act('take-over')"><svg lucideIcon="hand" class="gw-icon gw-icon--sm"></svg> Take over</button>
+    }
+    <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm" type="button" aria-label="Open in my browser" title="Open in my browser" [attr.aria-disabled]="!tab || busy() ? 'true' : null" (click)="tab && act('open-outside')"><svg lucideIcon="external-link" class="gw-icon"></svg></button>
+  </div>
+  @if (s && s.tabs.length > 1) {
+    <div class="browser-tabs" role="group" aria-label="Tabs">
+      @for (t of s.tabs; track t.id) {
+        <span class="browser-tab">
+          <button class="gw-btn gw-btn--sm" [class.gw-btn--ghost]="t.id !== s.current" type="button" [attr.aria-pressed]="t.id === s.current" [attr.title]="t.url" (click)="t.id !== s.current && act('select-tab', t.id)">{{ t.title || t.url }}</button>
+          <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm" type="button" [attr.aria-label]="'Close tab ' + (t.title || t.url)" (click)="act('close-tab', t.id)"><svg lucideIcon="x" class="gw-icon gw-icon--sm"></svg></button>
+        </span>
+      }
+    </div>
+  }
+  @if (tab?.crashed) {
+    <p class="gw-text-small browser-note" role="status">The page stopped working. Reload it.</p>
+  }
+  @if (s?.dialog; as d) {
+    <p class="gw-text-small browser-note" role="status">The page asks: {{ d }}@if (!person) { · {{ agent() }} answers it.}</p>
+  }
+  <div #pane class="browser-pane" id="tk-browser-pane" role="region" aria-label="The page">
+    @if (!tab) {
+      <p class="gw-text-small gw-fg-muted">@if (view()?.enabled === false) {Browser for task agents is off in Settings › General.} @else if (view()?.available === false) {The desktop app isn’t running the browser now.} @else {{{ agent() }} hasn’t opened a page yet.}</p>
+    }
+  </div>
+  <footer class="gw-dialog__footer browser-footer">
+    <div class="browser-sites">
+      <span class="gw-text-small gw-fg-secondary" id="tk-browser-sites">Allowed sites</span>
+      @if (view()?.sites?.length) {
+        <ul class="gw-tag-list" aria-labelledby="tk-browser-sites">
+          @for (site of view()?.sites; track site.site) {
+            <li class="gw-tag gw-tag--mono"><span class="gw-tag__label" [title]="site.site">{{ site.site }}</span><button class="gw-tag__remove" type="button" [attr.aria-label]="'Remove ' + site.site" [attr.aria-disabled]="busy() ? 'true' : null" (click)="revoke(site.site)"><svg lucideIcon="x" class="gw-icon"></svg></button></li>
+          }
+        </ul>
+      } @else {
+        <span class="gw-text-small gw-fg-muted">None yet: {{ agent() }} asks before it opens a site.</span>
+      }
+    </div>
+    <button class="gw-btn gw-btn--danger-ghost gw-btn--sm" type="button" [attr.aria-disabled]="busy() ? 'true' : null" [attr.aria-busy]="busy() === 'close' ? 'true' : null" (click)="closeBrowser()">Close browser</button>
+  </footer>
+</dialog>

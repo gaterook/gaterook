@@ -4,6 +4,7 @@ import com.gaterook.core.approvals.ApprovalService;
 import com.gaterook.core.development.IssueDrafts;
 import com.gaterook.core.development.RunContextCompressor;
 import com.gaterook.core.development.RunContextMaintenance;
+import com.gaterook.core.development.RunBrowser;
 import com.gaterook.core.development.RunService;
 import com.gaterook.core.development.RunTickets;
 import com.gaterook.core.development.TaskSkillRecommender;
@@ -118,11 +119,12 @@ class RunsConfiguration {
       DevelopmentRunItemRepository items, EndpointService endpoints, RunTokens tokens, RunTickets tickets,
       FileGrants grants, SettingStore settings, Masker masker, RunEvents events, GatewayPaths paths, Clock clock,
       PlatformTransactionManager transactions, TaskSkills skills, AgentProcessLauncher launcher,
+      RunBrowser browser,
       @Value("${gateway.development.user-home:${user.home}}") String userHome) {
     return new RunService(trackers, scopes, accounts, programs, GitRunner.forThisComputer().orElse(null),
         pullRequests, factories, rows, items, endpoints::list, tokens, tickets, grants, settings, masker, events, paths,
         clock, transactions, Path.of(userHome), skills,
-        new TaskSkillRecommender(launcher, paths.tmp(), masker, TaskSkillRecommender.TIMEOUT));
+        new TaskSkillRecommender(launcher, paths.tmp(), masker, TaskSkillRecommender.TIMEOUT), browser);
   }
 
   @Bean(initMethod = "start", destroyMethod = "close")

@@ -284,6 +284,11 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
       if (Endpoint.TICKET_SERVER.equals(e.name())) {
         ObjectNode tools = server.putObject("tools");
         Endpoint.TICKET_TOOLS.forEach(name -> tools.putObject(name).put("approval_mode", "approve"));
+      } else if (Endpoint.BROWSER_SERVER.equals(e.name())) {
+        // The server asks the person itself and waits up to five minutes; Codex's own limit is 60 seconds.
+        server.put("tool_timeout_sec", 360);
+        ObjectNode tools = server.putObject("tools");
+        Endpoint.BROWSER_TOOLS.forEach(name -> tools.putObject(name).put("approval_mode", "approve"));
       }
     }
     // Keys with dots are split into tables: the folders go in the value.

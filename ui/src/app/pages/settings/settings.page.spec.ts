@@ -463,6 +463,20 @@ describe('Settings page: General', () => {
     expect(toasts()).toContain('Start minimized wasn’t saved · startHidden must be a boolean.');
   });
 
+  it('Browser for task agents: on until turned off, saved to the core only, also in a Store app', async () => {
+    desktop.available = true;
+    desktop.platform = 'win32';
+    desktop.windowsStore = true;
+    const el = await render();
+    const browser = $<HTMLInputElement>('#st-agent-browser', el)!;
+    expect(browser.checked).toBe(true);
+    expect(text(browser.closest('.gw-field') ?? el)).toContain('View in browser');
+    await toggle(browser);
+    expect(bodies['general']).toEqual({ agentBrowser: false, version: 3 });
+    expect(calls.filter((call) => call.startsWith('apply '))).toEqual([]);
+    expect(toasts()).toContain('Saved · Browser for task agents: off.');
+  });
+
   it('Get beta versions: off until chosen, saved to the core, then a quiet check shows what the channels offer', async () => {
     desktop.available = true;
     let push!: (state: UpdateState) => void;

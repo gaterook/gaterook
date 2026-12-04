@@ -152,6 +152,38 @@ export interface OpenInApp {
   readonly name: string;
 }
 
+/** A tab of a task run's browser (docs/coding-agents.md §6.8). */
+export interface RunBrowserTab {
+  readonly id: string;
+  readonly url: string;
+  readonly title: string;
+  readonly loading: boolean;
+  readonly crashed: boolean;
+}
+
+/** A task run's browser as main shows it: its tabs, who uses the page, and a page's dialog that waits. */
+export interface RunBrowserState {
+  readonly runId: string;
+  readonly tabs: readonly RunBrowserTab[];
+  readonly current: string | null;
+  readonly owner: 'agent' | 'person';
+  readonly dialog: string | null;
+  readonly canGoBack: boolean;
+  readonly canGoForward: boolean;
+}
+
+/** Where the page shows a run's browser, in its CSS pixels. */
+export interface PaneRect {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/** What the person does in a run's browser. */
+export type RunBrowserAction =
+  | 'back' | 'forward' | 'reload' | 'select-tab' | 'close-tab' | 'take-over' | 'give-back' | 'open-outside';
+
 /** What Electron's preload exposes as `window.gwDesktop` (§7.1): no secrets; paths only from explicit selection. */
 export interface GwDesktop {
   readonly multiTeamInvitations?: boolean;
@@ -229,6 +261,14 @@ export interface GwDesktop {
    * main's dialog; false when they don't.
    */
   openChatLink?(url: string): Promise<boolean>;
+  /**
+   * Shows run `runId`'s browser over `rect` of this page, scaled to fit, or stops showing it (null). Main hides it while
+   * the window shows a decision. Null when the run has no browser.
+   */
+  showRunBrowser?(runId: string, rect: PaneRect | null): Promise<RunBrowserState | null>;
+  /** The person's toolbar in a run's browser; `tabId` for select-tab and close-tab. */
+  runBrowserAction?(runId: string, action: RunBrowserAction, tabId?: string): Promise<RunBrowserState | null>;
+  onRunBrowserState?(cb: (state: RunBrowserState) => void): () => void;
   /**
    * Runs a team action that gives someone access or widens it (approving a request, opening access, resuming or
    * loosening a share, sharing more tools, accepting a proxy role). Main asks the core what the action will do, shows
@@ -413,6 +453,9 @@ export class DesktopBridge {
   readonly agentFilesPickerAvailable = typeof this.desktop?.chooseAgentFiles === 'function';
   readonly agentFilePasteAvailable = typeof this.desktop?.pasteAgentFiles === 'function';
   readonly agentFolderPickerAvailable = typeof this.desktop?.chooseAgentFolder === 'function';
+  /** The desktop app shows a task run's browser in its window. */
+  readonly runBrowserAvailable = typeof this.desktop?.showRunBrowser === 'function'
+    && typeof this.desktop?.runBrowserAction === 'function';
   readonly promotionsAvailable = typeof this.desktop?.getPromotions === 'function' && typeof this.desktop?.openPromotion === 'function';
   readonly aiPromptAvailable = typeof this.desktop?.openAiPrompt === 'function';
   readonly googleSignInAvailable = typeof this.desktop?.signInToGoogle === 'function';
@@ -580,6 +623,31 @@ export class DesktopBridge {
     } catch (e) {
       throw new Error(desktopErrorText(e, 'GateRook could not open the link. Try again.'));
     }
+  }
+
+  /** Shows run `runId`'s browser over `rect` of the page, or stops (null); null when the run has none. */
+  async showRunBrowser(runId: string, rect: PaneRect | null): Promise<RunBrowserState | null> {
+    if (!this.desktop?.showRunBrowser) return null;
+    try {
+      return await this.desktop.showRunBrowser(runId, rect);
+    } catch (e) {
+      throw new Error(desktopErrorText(e, 'GateRook could not show the browser. Try again.'));
+    }
+  }
+
+  async runBrowserAction(runId: string, action: RunBrowserAction, tabId?: string): Promise<RunBrowserState | null> {
+    if (!this.desktop?.runBrowserAction) throw new Error('Use the run’s browser from the GateRook desktop app.');
+    try {
+      return tabId === undefined
+        ? await this.desktop.runBrowserAction(runId, action)
+        : await this.desktop.runBrowserAction(runId, action, tabId);
+    } catch (e) {
+      throw new Error(desktopErrorText(e, 'GateRook could not do that in the browser. Try again.'));
+    }
+  }
+
+  onRunBrowserState(cb: (state: RunBrowserState) => void): () => void {
+    return this.desktop?.onRunBrowserState?.(cb) ?? NOOP;
   }
 
   onIncomingChanged(cb: () => void): () => void {

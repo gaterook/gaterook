@@ -470,7 +470,7 @@
             </div>
           </div>
         }
-        <ol gwRunTimeline [suggestions]="suggestions()" [suggestionsGenerated]="review().generated" (suggest)="chooseReviewAction($event)" [summaryState]="itemsError() ? 'error' : itemsLoaded() ? 'ready' : 'loading'" [entries]="entries()" [calls]="chatRun.state === 'working' ? waitingCalls() : []" [working]="working()" [run]="chatRun" [agent]="agentName()" [account]="runAccount()?.name ?? ''" [messagesOnly]="messagesOnly()" [replyChoices]="replyChoices()" (reply)="selectReply($event)" [attr.aria-label]="'Conversation of the run on ' + k" (diff)="openDiff($event)"
+        <ol gwRunTimeline [suggestions]="suggestions()" [suggestionsGenerated]="review().generated" (suggest)="chooseReviewAction($event)" [summaryState]="itemsError() ? 'error' : itemsLoaded() ? 'ready' : 'loading'" [entries]="entries()" [calls]="chatRun.state === 'working' ? waitingCalls() : []" [working]="working()" [run]="chatRun" [agent]="agentName()" [account]="runAccount()?.name ?? ''" [messagesOnly]="messagesOnly()" [replyChoices]="replyChoices()" (reply)="selectReply($event)" [attr.aria-label]="'Conversation of the run on ' + k" (diff)="openDiff($event)" (viewBrowser)="viewBrowser(chatRun.id, $event)"
           (queueChanged)="messageChanged($event)" (refresh)="store.refreshRuns(); pull()"></ol>
       </div>
     }
@@ -669,3 +669,6 @@
     }
   </div>
 </dialog>
+
+<!-- The run's browser, opened from View in browser in the conversation. -->
+<gw-run-browser [agent]="agentName()" />

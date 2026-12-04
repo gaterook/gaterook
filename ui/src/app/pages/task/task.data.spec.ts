@@ -498,6 +498,23 @@ describe('the conversation', () => {
     expect(uneven).toMatchObject({ options: [{ label: 'Yes', description: '' }, { label: 'No', description: '' }] });
   });
 
+  it('marks the requests and questions of the run’s browser, and shows a page it opened as a message', () => {
+    const entries = conversation(
+      [
+        item(1, 'browser', { url: 'https://docs.example.com/a', title: 'Docs', tabId: 't1' }),
+        item(2, 'permission', { kind: 'mcp', state: 'waiting', title: 'Click button "Save"', toolItemId: 'browser-2' }),
+        item(3, 'permission', { kind: 'mcp', state: 'waiting', title: 'Run a tool', toolItemId: '2@browser_like-3' }),
+        { ...item(4, 'question', { text: 'Take over.', choices: ['I’m done'], state: 'waiting' }), itemId: '2@question:browser-takeover-4' },
+        item(5, 'question', { text: 'Which?', choices: ['A'], state: 'waiting' }),
+      ],
+      'edit',
+      null,
+    );
+    expect(entries[0]).toMatchObject({ kind: 'browser', url: 'https://docs.example.com/a', title: 'Docs', tabId: 't1' });
+    expect(entries.slice(1).map((e) => (e.kind === 'permission' || e.kind === 'question' ? e.browser : null)))
+      .toEqual([true, false, true, false]);
+  });
+
   it('shows the change a request would make, the note you gave with a refusal, and a plan to approve', () => {
     const [edit, plan] = conversation(
       [

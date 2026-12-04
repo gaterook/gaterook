@@ -63,6 +63,7 @@ import { GwRunHandOff } from './run-hand-off';
 import { pictureSrc } from './attachment-image';
 import { GwRunStart } from './run-start';
 import { GwRunTimeline } from './run-timeline';
+import { GwRunBrowser } from './run-browser-panel';
 import { GwTicketDescription } from './ticket-description';
 import {
   MODES,
@@ -139,6 +140,7 @@ interface ReplyTarget {
     GwBranchBadge,
     GwAgentAccountPicker,
     GwRunTimeline,
+    GwRunBrowser,
     GwRunComposer,
     GwRunStart,
     GwRunHandOff,
@@ -176,6 +178,7 @@ export class TaskPage {
   private readonly bypassDialog = viewChild.required<GwDialog>('bypassDlg');
   private readonly handoffDialog = viewChild.required<GwDialog>('handoffDlg');
   private readonly composer = viewChild(GwRunComposer);
+  private readonly runBrowser = viewChild(GwRunBrowser);
   /** The conversation's column: it ends with the message box. */
   private readonly column = viewChild<ElementRef<HTMLElement>>('column');
   private readonly handoffForm = viewChild(GwRunHandOff);
@@ -1294,6 +1297,11 @@ export class TaskPage {
     } finally {
       this.busy.set(null);
     }
+  }
+
+  /** View in browser from the conversation: the run's browser, at the tab of that page. */
+  protected viewBrowser(runId: string, tabId: string): void {
+    this.runBrowser()?.open(runId, tabId);
   }
 
   protected openDiff(opener: HTMLElement): void {

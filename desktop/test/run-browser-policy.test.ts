@@ -1,0 +1,95 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { judge, localAddress, localName, needsAddress, NO_SITES, policyOf, siteOf, type BrowserPolicy } from '../src/main/run-browser-policy.ts';
+
+const POLICY: BrowserPolicy = { sites: ['https://example.com', 'http://localhost:5173'], any: false, blocked: [4391, 4392] };
+
+test('a site is the origin without its default port, ws counted as http', () => {
+  assert.equal(siteOf('http://localhost:5173/app?x=1'), 'http://localhost:5173');
+  assert.equal(siteOf('https://example.com:443/'), 'https://example.com');
+  assert.equal(siteOf('HTTPS://EXAMPLE.COM./a'), 'https://example.com');
+  assert.equal(siteOf('ws://a.test:80/socket'), 'http://a.test');
+  assert.equal(siteOf('wss://a.test/socket'), 'https://a.test');
+  assert.equal(siteOf('http://[::1]:3000/'), 'http://[::1]:3000');
+  for (const url of ['file:///etc/hosts', 'chrome://settings', 'javascript:alert(1)', 'https://user:pw@example.com/', 'nonsense']) {
+    assert.equal(siteOf(url), null, url);
+  }
+});
+
+test('this computer and private networks are local, by address and by name', () => {
+  for (const ip of ['127.0.0.1', '10.1.2.3', '172.31.255.255', '192.168.1.1', '169.254.169.254', '100.64.0.1', '0.0.0.0',
+    '::1', '[::1]', '::', 'fe80::1', 'fd00::1', '::ffff:127.0.0.1']) {
+    assert.equal(localAddress(ip), true, ip);
+  }
+  for (const ip of ['8.8.8.8', '172.32.0.1', '2001:4860:4860::8888', 'example.com', '']) {
+    assert.equal(localAddress(ip), false, ip);
+  }
+  for (const host of ['localhost', 'LOCALHOST.', 'app.localhost', '127.0.0.1', '[::1]']) assert.equal(localName(host), true, host);
+  for (const host of ['example.com', 'localhost.example.com', 'mylocalhost']) assert.equal(localName(host), false, host);
+});
+
+test('a tab opens only an allowed site, and never one of GateRook\'s ports', () => {
+  assert.deepEqual(judge(POLICY, 'https://example.com/a', true), { allow: true });
+  assert.deepEqual(judge(POLICY, 'http://localhost:5173/', true), { allow: true });
+  assert.deepEqual(judge(POLICY, 'https://other.example/', true), { allow: false, host: 'other.example' });
+  assert.deepEqual(judge(POLICY, 'http://localhost:3000/', true), { allow: false, host: 'localhost' });
+  assert.deepEqual(judge(POLICY, 'https://example.com:4391/', true), { allow: false, host: 'example.com' });
+  assert.equal(judge(POLICY, 'data:text/html,hi', true).allow, false);
+  assert.equal(judge(POLICY, 'file:///etc/hosts', true).allow, false);
+  assert.deepEqual(judge(POLICY, 'not a url', true), { allow: false, host: '' });
+});
+
+test('a page loads from the public internet, but from this computer only an allowed site', () => {
+  assert.equal(judge(POLICY, 'https://cdn.other.example/app.js', false).allow, true);
+  assert.equal(judge(POLICY, 'data:image/png;base64,AAAA', false).allow, true);
+  assert.equal(judge(POLICY, 'blob:https://example.com/5f0c', false).allow, true);
+  assert.equal(judge(POLICY, 'http://localhost:5173/api', false).allow, true);
+  assert.deepEqual(judge(POLICY, 'http://localhost:9000/', false), { allow: false, host: 'localhost' });
+  assert.equal(judge(POLICY, 'http://192.168.0.5/', false).allow, false);
+  assert.equal(judge(POLICY, 'http://[fd00::5]/', false).allow, false);
+  assert.equal(judge(POLICY, 'https://rebind.other.example/', false, '127.0.0.1').allow, false);
+  assert.equal(judge(POLICY, 'https://cdn.other.example/', false, '93.184.215.14').allow, true);
+  assert.equal(judge(POLICY, 'https://cdn.other.example:4392/', false).allow, false);
+  assert.equal(judge(POLICY, 'ftp://files.example/', false).allow, false);
+});
+
+test('the person\'s own tab goes to any site, but its page loads nothing local it isn\'t allowed, and no GateRook port', () => {
+  assert.equal(judge(POLICY, 'https://accounts.example.org/signin', true, undefined, true).allow, true);
+  assert.equal(judge(POLICY, 'http://localhost:3000/', true, undefined, true).allow, true);
+  assert.deepEqual(judge(POLICY, 'https://example.com:4391/', true, undefined, true), { allow: false, host: 'example.com' });
+  assert.equal(judge(POLICY, 'file:///etc/hosts', true, undefined, true).allow, false);
+  assert.equal(judge(POLICY, 'http://localhost:9000/api', false, undefined, true).allow, false);
+  assert.equal(judge(POLICY, 'https://accounts.example.org/signin', true).allow, false);
+});
+
+test('bypass reaches any site but GateRook\'s own ports', () => {
+  const any = { ...POLICY, any: true };
+  assert.equal(judge(any, 'http://localhost:3000/', true).allow, true);
+  assert.equal(judge(any, 'http://10.0.0.8:8080/', false).allow, true);
+  assert.equal(judge(any, 'http://127.0.0.1:4391/', true).allow, false);
+  assert.equal(judge(any, 'http://localhost:4392/api', false).allow, false);
+});
+
+test('only a public name that isn\'t allowed is resolved before judging', () => {
+  assert.equal(needsAddress(POLICY, 'https://cdn.other.example/x', false), true);
+  assert.equal(needsAddress(POLICY, 'https://cdn.other.example/x', true), false);
+  assert.equal(needsAddress({ ...POLICY, any: true }, 'https://cdn.other.example/x', false), false);
+  assert.equal(needsAddress(POLICY, 'https://example.com/x', false), false);
+  assert.equal(needsAddress(POLICY, 'http://10.0.0.1/', false), false);
+  assert.equal(needsAddress(POLICY, 'http://[::1]/', false), false);
+  assert.equal(needsAddress(POLICY, 'http://app.localhost/', false), false);
+  assert.equal(needsAddress(POLICY, 'data:text/plain,x', false), false);
+});
+
+test('a policy from the core keeps only sites in their canonical form, and bypass unless it says', () => {
+  assert.equal(policyOf(null, NO_SITES), null);
+  assert.equal(policyOf('sites', NO_SITES), null);
+  assert.equal(policyOf({ blocked: [] }, NO_SITES), null);
+  assert.equal(policyOf({ sites: [] }, NO_SITES), null);
+  const p = policyOf({ sites: ['https://example.com', 'https://Example.org', 'https://example.net/', 'https://example.com:443',
+    'http://localhost:5173', 7], blocked: [4391, 0, 70000, 1.5, '4392'] }, { ...NO_SITES, any: true });
+  assert.deepEqual(p, { sites: ['https://example.com', 'http://localhost:5173'], any: true, blocked: [4391] });
+  assert.equal(policyOf({ sites: [], blocked: [], any: false }, { ...NO_SITES, any: true })?.any, false);
+  const many = Array.from({ length: 80 }, (_, i) => `https://s${i}.example`);
+  assert.equal(policyOf({ sites: many, blocked: [] }, NO_SITES)?.sites.length, 64);
+});
