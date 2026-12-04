@@ -1127,7 +1127,7 @@ export class TaskPage {
       this.switchDialog().close('switched');
       if (updated.state === 'failed') {
         this.toasts.show({ tone: 'danger', title: `${target.agentName} couldn’t start`,
-          body: updated.error ?? 'Check the account in AI agents and try again.' });
+          body: updated.error ?? 'Check the account in AI apps and try again.' });
       } else {
         this.focusAfterSwitch.set(updated);
         this.shownEnd = null;
