@@ -363,6 +363,7 @@ public class RunService {
 
   private sealed interface SelectedAttachment {
     String name();
+    long size() throws IOException;
   }
 
   /** An attachment the person chose, its grant not yet redeemed. */
@@ -370,11 +371,21 @@ public class RunService {
     public String name() {
       return path.getFileName() == null ? "attachment" : path.getFileName().toString();
     }
+
+    public long size() throws IOException {
+      return purpose == FileGrants.Purpose.AGENT_FOLDER ? 0
+          : Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS).size();
+    }
   }
 
-  private record Screenshot(byte[] bytes) implements SelectedAttachment {
+  /** Tracker pictures retain their display name. Clipboard screenshots get a unique name in the message. */
+  private record Picture(String displayName, String mimeType, byte[] bytes) implements SelectedAttachment {
     public String name() {
-      return "Screenshot.png";
+      return displayName == null ? "Screenshot.png" : displayName;
+    }
+
+    public long size() {
+      return bytes.length;
     }
   }
 
@@ -757,14 +768,15 @@ public class RunService {
   /**
    * Starts the run the person previewed: the worktree, the run and its endpoint tokens, then the agent with the first
    * message ({@code message} as edited, else the suggested one), masked, after GateRook's own instructions, with the
-   * issue's pictures the person kept.
+   * issue's pictures the person kept and any local attachments they selected.
    *
    * @param imageIds the ids of the preview's pictures the agent gets, or {@code null} for all of them
    * @param branch   the person's new branch name, or {@code null} to use the suggestion
    * @param confirm  {@link #CONFIRM_BYPASS} for a Bypass permissions run
    */
   public Sent start(String previewId, String message, String modeId, String model, String effort,
-      List<String> endpointSlugs, List<String> imageIds, String confirm, List<String> skillIds, String branch) {
+      List<String> endpointSlugs, List<String> imageIds, String confirm, List<String> skillIds, String branch,
+      List<MessageAttachment> attachments) {
     if (branch != null && !Worktrees.validRunBranch(branch)) {
       throw ProblemException.unprocessable("New branch", "Use a valid new branch name, such as feature/issue-42.",
           "/branch");
@@ -833,8 +845,11 @@ public class RunService {
     RunWorkspace.Created prepared;
     RunRepository primary;
     Path workingDirectory;
+    List<Path> roots;
     DevelopmentRunEntity row;
     RunTokens.Issued issued;
+    PermissionBroker broker;
+    List<Attachment> firstAttachments;
     try {
       if (!clock.instant().isBefore(pending.expiresAt())) {
         throw ProblemException.conflict("Preview expired", "This preview is no longer valid. Open the run again.");
@@ -842,15 +857,16 @@ public class RunService {
       if (previews.get(previewId) != pending) {
         throw ProblemException.conflict("Preview used", "This preview started a run already.");
       }
+      List<SelectedAttachment> selected = chosen(attachments, images);
       Worktrees worktrees = new Worktrees(git);
       try {
         prepared = RunWorkspace.create(worktrees, pending.targets(), p.branch(), branch);
       } catch (GitException e) {
         throw ProblemException.conflict("Worktree", shown(e.getMessage()));
       }
-      previews.remove(previewId, pending);
       primary = prepared.repositories().getFirst();
       workingDirectory = RunWorkspace.workingDirectory(prepared.repositories());
+      roots = RunWorkspace.roots(prepared.repositories());
       DevelopmentRunEntity draft = new DevelopmentRunEntity(p.connectionId(), p.trackerKind(), p.key(), p.url(),
           p.title(), p.scope(), primary.folder(), pending.agent().id(), account.id(), mode.id(), cleanModel,
           cleanEffort, primary.branch(), primary.baseBranch(), JSON.writeValueAsString(chosen), clock.instant());
@@ -858,6 +874,8 @@ public class RunService {
       draft.setWorktree(primary.worktree());
       draft.setRepositories(RunWorkspace.encode(prepared.repositories()));
       try {
+        broker = new PermissionBroker(mode, new PathPolicy(workingDirectory, List.of(), roots));
+        firstAttachments = prepare(draft.getId(), 0, broker, selected);
         issued = tokens.issue(draft.getId(), Worktrees.slug(p.key()), pending.agent().id(), chosen);
         try {
           draft.setTokenIds(JSON.writeValueAsString(issued.tokenIds()));
@@ -866,7 +884,15 @@ public class RunService {
           tokens.revoke(issued.tokenIds(), "The run could not start.");
           throw e;
         }
+        previews.remove(previewId, pending);
       } catch (RuntimeException e) {
+        if (!selected.isEmpty()) {
+          try {
+            deleteTree(privateParent(paths.home(), "attachments", false).resolve(draft.getId()));
+          } catch (IOException cleanup) {
+            e.addSuppressed(cleanup);
+          }
+        }
         try {
           RunWorkspace.remove(worktrees, prepared.repositories(), prepared.repositories().size() > 1
               ? workingDirectory : null);
@@ -892,14 +918,13 @@ public class RunService {
     String first = FirstMessage.instructions(p.key(), prepared.repositories()) + "\n\n" + taskMessage;
     List<String> gitWarnings = prepared.warnings().stream().map(this::shown).toList();
     List<String> warnings = new ArrayList<>(gitWarnings);
-    List<Path> roots = RunWorkspace.roots(prepared.repositories());
-    ActiveRun run = new ActiveRun(row.getId(), itemWriter(row.getId(), 0, 0),
-        new PermissionBroker(mode, new PathPolicy(workingDirectory, List.of(), roots)), host());
+    ActiveRun run = new ActiveRun(row.getId(), itemWriter(row.getId(), 0, 0), broker, host());
     ObjectNode user = JsonNodeFactory.instance.objectNode().put("text", taskMessage);
     if (!skillInstructions.isEmpty()) {
       user.put("requestText", task.text());
     }
     String userItem = run.nextId("user");
+    ActiveRun.recordAttachments(user, firstAttachments);
     run.items().put(userItem, "user", user, true);
     for (String warning : gitWarnings) {
       run.notice(RunItem.Notice.Level.WARNING, warning);
@@ -907,15 +932,9 @@ public class RunService {
     adopt(run, slot, account.id(), issued.tokenIds());
     try {
       Path runDir;
-      List<Attachment> pictures;
       try {
         runDir = runDir(row.getId());
         run.broker().paths().attach(attachmentsDir(row.getId()));
-        pictures = pictures(row.getId(), images);
-        if (!pictures.isEmpty()) {
-          ActiveRun.recordAttachments(user, pictures);
-          run.items().put(userItem, "user", user, true);
-        }
       } catch (IOException e) {
         fail(run, "GateRook could not make the run's private folders: " + e.getMessage());
         return new Sent(view(rows.get(row.getId())), masked, gitWarnings);
@@ -929,7 +948,7 @@ public class RunService {
       }
       run.items().flush();
       Thread.ofVirtual().name("development-run-" + row.getId())
-          .start(() -> open(run, new AgentSession.Prompt(first, pictures, userItem), requested));
+          .start(() -> open(run, new AgentSession.Prompt(first, firstAttachments, userItem), requested));
     } catch (RuntimeException e) {
       // The run gives its place and its tokens back rather than stay starting.
       fail(run, "GateRook could not start the agent (" + e.getClass().getSimpleName() + ").");
@@ -1171,7 +1190,7 @@ public class RunService {
     DevelopmentRunEntity seen = verified(id);
     rejectHandOff(id);
     Masker.MaskedText masked = mask(text(text, MAX_MESSAGE, "/text"));
-    MessageDraft draft = new MessageDraft(masked.text(), chosen(attachments));
+    MessageDraft draft = new MessageDraft(masked.text(), chosen(attachments, List.of()));
     boolean queued;
     synchronized (lock(id)) {
       queued = deliverMessage(seen, draft, agentGeneration, onlyAfterSwitch, resumeIfNeeded);
@@ -3110,17 +3129,20 @@ public class RunService {
   // ── Attachments ─────────────────────────────────────────────────────────────────────────────────────────────
 
   /** Validate all attachments before redeeming any grant. */
-  private List<SelectedAttachment> chosen(List<MessageAttachment> attachments) {
-    if (attachments.isEmpty()) {
+  private List<SelectedAttachment> chosen(List<MessageAttachment> attachments, List<IssueContext.Image> images) {
+    if (attachments.isEmpty() && images.isEmpty()) {
       return List.of();
     }
-    if (attachments.size() > MAX_ATTACHMENTS) {
+    if (attachments.size() + images.size() > MAX_ATTACHMENTS) {
       throw ProblemException.unprocessable("Too many attachments", "Attach at most " + MAX_ATTACHMENTS
-          + " files or folders to one message.", "/attachments");
+          + " items to one message, including ticket pictures.", "/attachments");
     }
     Path home = real(paths.home());
     Path person = real(userHome);
     List<SelectedAttachment> out = new ArrayList<>();
+    for (IssueContext.Image image : images) {
+      out.add(new Picture(image.name(), image.mimeType(), image.data()));
+    }
     Set<String> seen = new HashSet<>();
     for (int i = 0; i < attachments.size(); i++) {
       if (attachments.get(i) instanceof MessageAttachment.ClipboardPng png) {
@@ -3156,6 +3178,18 @@ public class RunService {
       }
       out.add(new Chosen(token, c.purpose(), real));
     }
+    // Reject an oversized draft while its valid grants can still be reused. Copying enforces the limit again.
+    long remaining = MAX_ATTACHMENTS_SIZE;
+    for (SelectedAttachment file : out) {
+      long size;
+      try {
+        size = file.size();
+      } catch (IOException e) {
+        throw ProblemException.unprocessable("Attachment", "Choose " + file.name() + " again.", "/attachments");
+      }
+      if (size > Math.min(remaining, MAX_ATTACHMENT)) throw attachmentTooLarge(file.name());
+      remaining -= size;
+    }
     return out;
   }
 
@@ -3163,7 +3197,7 @@ public class RunService {
   private static final byte[] PNG_END = HexFormat.of().parseHex("0000000049454e44ae426082");
 
   /** Check the encoded bound before allocation. Recognize PNG framing without inflating untrusted pixels. */
-  private static Screenshot screenshot(String base64, String pointer) {
+  private static Picture screenshot(String base64, String pointer) {
     if (base64.length() > ((MAX_ATTACHMENT + 2) / 3) * 4) throw attachmentTooLarge("Screenshot.png");
     byte[] bytes;
     try {
@@ -3176,7 +3210,7 @@ public class RunService {
         || !Arrays.equals(bytes, bytes.length - PNG_END.length, bytes.length, PNG_END, 0, PNG_END.length)) {
       throw ProblemException.unprocessable("Screenshot", "Paste a PNG image.", pointer);
     }
-    return new Screenshot(bytes);
+    return new Picture(null, "image/png", bytes);
   }
 
   private static ProblemException attachmentTooLarge(String name) {
@@ -3229,12 +3263,12 @@ public class RunService {
         }
         Path copy = unique(into, safeName(name));
         long limit = Math.min(MAX_ATTACHMENT, MAX_ATTACHMENTS_SIZE - total);
-        if (selection instanceof Screenshot png) {
-          if (png.bytes().length > limit) throw attachmentTooLarge(name);
-          Files.write(copy, png.bytes(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
-          total += png.bytes().length;
-          out.add(new Attachment(Attachment.Kind.IMAGE, copy, copy.getFileName().toString(), "image/png",
-              sha256(png.bytes())));
+        if (selection instanceof Picture picture) {
+          if (picture.bytes().length > limit) throw attachmentTooLarge(name);
+          Files.write(copy, picture.bytes(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+          total += picture.bytes().length;
+          String display = picture.displayName() == null ? copy.getFileName().toString() : name;
+          out.add(new Attachment(Attachment.Kind.IMAGE, copy, display, picture.mimeType(), sha256(picture.bytes())));
           continue;
         }
         MessageDigest digest = sha256Digest();
@@ -3289,21 +3323,6 @@ public class RunService {
         + (names.size() > shown ? " and " + (names.size() - shown) + " more" : "") + ". It gets at most 5 PNG, JPEG, "
         + "GIF or WebP pictures that GateRook could read, each what it says it is and within the size limits. Attach "
         + "one to your message yourself if the agent needs it.").text();
-  }
-
-  /** The issue's pictures the person kept, written into the run's attachments for the agent to get. */
-  private List<Attachment> pictures(String runId, List<IssueContext.Image> images) throws IOException {
-    if (images.isEmpty()) {
-      return List.of();
-    }
-    Path into = Files.createTempDirectory(attachmentsDir(runId), "m");
-    List<Attachment> out = new ArrayList<>();
-    for (IssueContext.Image image : images) {
-      Path copy = unique(into, safeName(image.name()));
-      Files.write(copy, image.data(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
-      out.add(new Attachment(Attachment.Kind.IMAGE, copy, image.name(), image.mimeType(), sha256(image.data())));
-    }
-    return out;
   }
 
   /** The kind of a PNG, JPEG, GIF or WebP picture from its first bytes, else {@code null}. */

@@ -71,6 +71,8 @@ class RunsApiIT {
   private static final String LEAKED_IN_COMMENT = "ghp_" + "Yx72KmP1qS5tU8vW3xZ6yB0cD4eF7gH2iJ5m";
   private static final String GITHUB_TOKEN = "github_pat_11RUNSAPI0abcdefghij1234567890zz";
   private static final byte[] PNG = {(byte) 0x89, 'P', 'N', 'G', 13, 10, 26, 10, 0, 0, 0, 13, 'I', 'H', 'D', 'R'};
+  private static final String SCREENSHOT =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
   private static final Set<String> UNFINISHED = Set.of("starting", "working", "idle");
   private static final HttpClient HTTP = HttpClient.newHttpClient();
 
@@ -803,6 +805,8 @@ class RunsApiIT {
     assertThat(api.expect(422, HttpMethod.POST, runs, "{\"previewId\":\"" + previewId + "\",\"images\":[\"10002\"]}")
         .get("field").asString()).isEqualTo("/images");
     api.expect(422, HttpMethod.POST, runs, "{\"previewId\":\"" + previewId + "\",\"images\":\"10001\"}");
+    api.expect(422, HttpMethod.POST, runs, Map.of("previewId", previewId, "attachments",
+        java.util.Collections.nCopies(10, Map.of("clipboardPng", SCREENSHOT))));
 
     String id = api.expect(201, HttpMethod.POST, runs, "{\"previewId\":\"" + previewId + "\",\"message\":\"say "
         + "Seen.\"}").at("/run/id").asString();
@@ -1712,11 +1716,50 @@ class RunsApiIT {
   }
 
   @Test
+  void localFilesAndClipboardPicturesReachTheFirstTurnOnce() throws Exception {
+    String runs = "/api/development/runs";
+    String preview = preview().get("previewId").asString();
+    FileGrants grants = core.bean(FileGrants.class);
+    Path notes = Files.writeString(Files.createTempDirectory(base, "first-turn-").resolve("notes.txt"), "Total 42");
+    var file = Map.of("token", grants.grant(notes, FileGrants.Purpose.AGENT_FILE));
+    var screenshot = Map.of("clipboardPng", SCREENSHOT);
+    var request = Map.of("previewId", preview, "message", "say Received.", "attachments", List.of(file, screenshot));
+    int before = api.ok(runs).size();
+    assertThat(api.sendUnsigned(HttpMethod.POST, runs, request).status()).isEqualTo(401);
+    api.expect(409, HttpMethod.POST, runs, Map.of("previewId", "rp_expired", "attachments", List.of(file)));
+    for (var refused : List.of(Map.of("path", notes.toString()), Map.of("token", "ft_expired"),
+        Map.of("token", grants.grant(notes, FileGrants.Purpose.OPENAPI)), Map.of("clipboardPng", "bm90IGEgcG5n"),
+        Map.of("token", grants.grant(Files.write(notes.resolveSibling("large.bin"), new byte[10 * 1024 * 1024 + 1]),
+            FileGrants.Purpose.AGENT_FILE)))) {
+      api.expect(422, HttpMethod.POST, runs, Map.of("previewId", preview, "attachments", List.of(file, refused)));
+    }
+    assertThat(api.ok(runs).size()).isEqualTo(before);
+    String id = api.expect(201, HttpMethod.POST, runs, request).at("/run/id").asString();
+    awaitRun(id, RunsApiIT::idle, "the first turn with local attachments");
+    JsonNode user = items(id, "user").getFirst();
+    assertThat(user.at("/payload/attachments").valueStream().map(a -> a.get("name").asString()))
+        .containsExactly("notes.txt", "Screenshot.png");
+    assertThat(core.bean(RunService.class).attachmentImage(id, user.get("itemId").asString(), 1).data())
+        .isEqualTo(Base64.getDecoder().decode(SCREENSHOT));
+    Path copy;
+    Path copies = core.bean(GatewayPaths.class).home().toRealPath().resolve("agents/attachments").resolve(id);
+    try (var files = Files.walk(copies)) {
+      copy = files.filter(p -> p.getFileName().toString().equals("notes.txt")).findFirst().orElseThrow();
+    }
+    assertThat(copy).hasContent("Total 42");
+    JsonNode prompt = lines(runDir(id).resolve("stdin.jsonl")).stream().filter(f -> "user".equals(f.path("type")
+        .asString())).findFirst().orElseThrow().at("/message/content");
+    assertThat(prompt.get(0).get("text").asString()).contains("Attached file: " + copy).doesNotContain(notes.toString());
+    assertThat(prompt.get(1).at("/source/data").asString()).isEqualTo(SCREENSHOT);
+    api.expect(422, HttpMethod.POST, runs + "/" + id + "/messages", Map.of("text", "again", "attachments", List.of(file)));
+  }
+
+  @Test
   void pastedScreenshotsAreValidatedAndDeliveredWithTheMessage() throws Exception {
     String id = start("say ready", "edit", "").at("/run/id").asString();
     awaitRun(id, RunsApiIT::idle, "the first turn to end");
     String url = "/api/development/runs/" + id + "/messages";
-    String png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
+    String png = SCREENSHOT;
     Map<String, String> image = Map.of("clipboardPng", png);
     Map<String, Object> message = Map.of("text", "say received", "attachments", List.of(image, image));
     assertThat(api.sendUnsigned(HttpMethod.POST, url, message).status()).isEqualTo(401);

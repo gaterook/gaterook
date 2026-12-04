@@ -30,7 +30,8 @@ class BodyLimit implements WebMvcConfigurer {
   @Override
   public void addInterceptors(InterceptorRegistry registry) {
     registry.addInterceptor(limit(MAX_BODY)).addPathPatterns("/api/development/issues");
-    registry.addInterceptor(limit(MESSAGE_BODY)).addPathPatterns("/api/development/runs/{id}/messages");
+    registry.addInterceptor(limit(MESSAGE_BODY)).addPathPatterns("/api/development/runs",
+        "/api/development/runs/{id}/messages");
     registry.addInterceptor(limit(FILES_BODY)).addPathPatterns(SkillSetsController.PATH);
     registry.addInterceptor(limit(GITHUB_BODY)).addPathPatterns(SkillSetsController.GITHUB);
   }
