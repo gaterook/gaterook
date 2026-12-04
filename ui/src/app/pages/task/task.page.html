@@ -48,7 +48,7 @@
               <button class="gw-btn" type="button" [attr.aria-disabled]="busy() ? 'true' : null" [attr.aria-busy]="busy() === 'resume' ? 'true' : null" (click)="resume()"><svg lucideIcon="play" class="gw-icon"></svg> Continue run</button>
             }
             <div class="gw-menu-host">
-              <button class="gw-btn gw-btn--icon" #moreBtn type="button" aria-label="More actions" aria-haspopup="menu" [gwMenuTrigger]="moreMenu"><svg lucideIcon="ellipsis" class="gw-icon"></svg></button>
+              <button class="gw-btn gw-btn--icon" type="button" aria-label="More actions" aria-haspopup="menu" [gwMenuTrigger]="moreMenu"><svg lucideIcon="ellipsis" class="gw-icon"></svg></button>
               <div class="gw-menu gw-menu--right gw-menu--wide" gwMenu #moreMenu="gwMenu" id="tk-more" role="menu" aria-label="More actions" hidden>
                 @if (r.worktree && openIn(); as o) {
                   @for (a of o.all; track a.id) {

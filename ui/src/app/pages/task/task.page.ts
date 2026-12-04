@@ -111,7 +111,7 @@ interface ReplyTarget {
  * its status, the stepper and at most one action of the stage; the rest wait under More actions. On smaller screens
  * the conversation comes first. The whole page scrolls, with the second column in view and the message box on the
  * window's edge; the header leaves while it scrolls down and comes back as soon as it scrolls up. The run's events say
- * when to read its new items; no text comes with them. An issue with several runs shows them as tabs in the header,
+ * when to read its new items; no text comes with them. An issue's runs show as tabs in the header, from its first run on,
  * ended by New run with the start again; the header's stepper and actions and everything under the tabs are the
  * selected run's.
  *
@@ -184,7 +184,6 @@ export class TaskPage {
   /** The start box: its Run card and options show in the second column. */
   protected readonly startForm = viewChild(GwRunStart);
   private readonly head = viewChild.required<ElementRef<HTMLElement>>('head');
-  private readonly moreButton = viewChild<ElementRef<HTMLElement>>('moreBtn');
   private readonly pageEl: HTMLElement = inject(ElementRef).nativeElement;
   private readonly destroyRef = inject(DestroyRef);
   /** The header is out of the way while the page scrolls down (kit `gw-page__head`). */
@@ -286,10 +285,10 @@ export class TaskPage {
     return this.store.runs()?.filter(r => r.connectionId === this.connection() && r.key === this.key()
       && r.state === 'discarded').sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0] ?? null;
   });
-  /** The runs as tabs, which New run ends: only with two runs or more, or one and New run in view. */
+  /** The runs as tabs, which New run ends: whenever the issue has a run. */
   protected readonly tabs = computed(() => {
     const runs = this.runs();
-    if (runs.length + (this.newRun() ? 1 : 0) < 2) return null;
+    if (!runs.length) return null;
     return runs.map((r) => {
       const card = runCard(r, this.store.agents());
       return { id: `tk-run-${r.id}`, card, ended: card.status.rank === 5 ? (r.endedAt ?? r.updatedAt) : null };
@@ -870,10 +869,6 @@ export class TaskPage {
   /** A run's tab: the page shows that run in place. Leaving New run before its agent starts makes nothing. */
   protected chooseRun(id: string): void {
     this.showRun(id);
-    // The issue's one run, chosen from New run: the tabs go, and the keyboard goes back to More actions.
-    afterNextRender(() => {
-      if (!this.tabs() && this.doc.activeElement === this.doc.body) this.moreButton()?.nativeElement.focus();
-    }, { injector: this.injector });
   }
 
   /** The arrows select a tab as they move to it (GwTabs). */

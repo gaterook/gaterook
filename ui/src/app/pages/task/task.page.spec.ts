@@ -2085,8 +2085,15 @@ describe('Task: several runs', () => {
     expect(tabs(el)).toEqual([['tk-run-run_1', 'true'], ['tk-run-run_2', 'false'], ['tk-run-new', 'false']]);
   });
 
-  it('shows no tabs while the task has one run besides those discarded', async () => {
+  it('shows the one run besides those discarded as a tab, with New run beside it', async () => {
     api['runs'].mockResolvedValue([first, run({ id: 'run_0', state: 'discarded', createdAt: '2026-10-22T11:00:00Z' })]);
+    const { el } = await open();
+    expect(tabs(el)).toEqual([['tk-run-run_1', 'true'], ['tk-run-new', 'false']]);
+    expect(el.querySelector('[role="tabpanel"]')!.getAttribute('aria-labelledby')).toBe('tk-run-run_1');
+  });
+
+  it('shows no tabs before the task’s first run', async () => {
+    api['runs'].mockResolvedValue([run({ id: 'run_0', state: 'discarded' })]);
     const { el } = await open();
     expect(el.querySelector('[role="tablist"]')).toBeNull();
     expect(el.querySelector('[role="tabpanel"]')).toBeNull();
@@ -2107,10 +2114,9 @@ describe('Task: several runs', () => {
     );
     expect(url()).toContain('run=new');
 
-    // Back to the run before starting: nothing was made, and focus goes on from the page's actions.
+    // Back to the run before starting: nothing was made, and the tabs stay with the run's selected.
     await click(el.querySelector('#tk-run-run_1'));
-    expect(el.querySelector('[role="tablist"]')).toBeNull();
-    expect(document.activeElement).toBe(el.querySelector('button[aria-label="More actions"]'));
+    expect(tabs(el)).toEqual([['tk-run-run_1', 'true'], ['tk-run-new', 'false']]);
     expect(url()).toContain('run=run_1');
     expect(api['startRun']).not.toHaveBeenCalled();
   });
