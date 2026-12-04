@@ -138,12 +138,19 @@ class RunsApiIT {
     github.close();
   }
 
-  /** Whatever a test left running stops, so the next one starts within the runs an account may have at once. */
+  /**
+   * Whatever a test left running stops, so the next one starts within the runs an account may have at once, and a
+   * chat it left ready (which a stop refuses) is discarded, so the next one's sidebar and attention start empty.
+   */
   @AfterEach
-  void stopWhatStillRuns() {
+  void endWhatATestLeft() {
     for (JsonNode r : api.ok("/api/development/runs")) {
-      if (UNFINISHED.contains(r.path("state").asString())) {
-        api.send(HttpMethod.POST, "/api/development/runs/" + r.path("id").asString() + "/stop", null);
+      String state = r.path("state").asString();
+      String route = "/api/development/runs/" + r.path("id").asString();
+      if (UNFINISHED.contains(state)) {
+        api.send(HttpMethod.POST, route + "/stop", null);
+      } else if ("ready".equals(state)) {
+        api.send(HttpMethod.POST, route + "/discard", Map.of("confirm", r.path("branch").asString()));
       }
     }
   }
