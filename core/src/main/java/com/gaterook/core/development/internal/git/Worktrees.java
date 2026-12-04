@@ -15,10 +15,12 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * The git worktree of a run: {@code <project>/.worktrees/<slug>-<suffix>} on a new branch from the
@@ -124,16 +126,18 @@ public final class Worktrees {
   }
 
   /**
-   * The branch work starts from when none is set: {@code origin}'s default branch, else the one checked out, else
-   * {@code main}.
+   * The branch work starts from when none is set, as {@link #branches} proposes it; {@code main} in a repository
+   * without branches.
    */
   public String defaultBranch(Path project) throws GitException {
-    GitRunner.Result remote = git.run(project, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD");
-    if (remote.ok() && remote.line().startsWith("origin/") && validBranch(remote.line().substring(7))) {
-      return remote.line().substring(7);
-    }
-    GitRunner.Result head = git.run(project, "symbolic-ref", "--quiet", "--short", "HEAD");
-    return head.ok() && validBranch(head.line()) ? head.line() : "main";
+    return Objects.requireNonNullElse(branches(project).defaultBranch(), "main");
+  }
+
+  /** The branch {@code ref} names, without {@code prefix}; empty when it names none git takes. */
+  private String symbolic(Path root, String ref, String prefix) throws GitException {
+    GitRunner.Result r = git.run(root, "symbolic-ref", "--quiet", "--short", ref);
+    String name = r.ok() && r.line().startsWith(prefix) ? r.line().substring(prefix.length()) : "";
+    return validBranch(name) ? name : "";
   }
 
   /** The local and origin-tracking branches a run can start from, without contacting the remote. */
@@ -221,11 +225,10 @@ public final class Worktrees {
         names.add(name);
       }
     }
-    String preferred = names.contains("main") ? "main" : names.contains("master") ? "master" : null;
-    if (preferred == null && !names.isEmpty()) {
-      String upstream = defaultBranch(root);
-      preferred = names.contains(upstream) ? upstream : names.first();
-    }
+    // git-flow's develop first: there work starts from it, and main only takes releases, so it lags develop.
+    String preferred = names.isEmpty() ? null : Stream.of("develop", symbolic(root, "refs/remotes/origin/HEAD",
+        "origin/"), "main", "master", symbolic(root, "HEAD", "")).filter(names::contains).findFirst()
+        .orElse(names.first());
     return new Branches(List.copyOf(names), preferred);
   }
 
