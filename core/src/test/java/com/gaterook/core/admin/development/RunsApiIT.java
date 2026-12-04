@@ -1408,6 +1408,39 @@ class RunsApiIT {
   }
 
   @Test
+  void twoRunsOfOneIssueWorkInWorktreesAndBranchesOfTheirOwnAndDiscardingOneLeavesTheOther() throws Exception {
+    long before = worktrees();
+    JsonNode one = start("say First run", "ask", "").get("run");
+    JsonNode two = start("say Second run", "ask", "").get("run");
+    String first = one.get("id").asString();
+    String second = two.get("id").asString();
+    awaitRun(first, RunsApiIT::idle, "the first run to finish its turn");
+    awaitRun(second, RunsApiIT::idle, "the second run to finish its turn");
+    String firstBranch = one.get("branch").asString();
+    String secondBranch = two.get("branch").asString();
+    Path firstTree = Path.of(one.get("worktree").asString());
+    Path secondTree = Path.of(two.get("worktree").asString());
+    assertThat(two.get("key").asString()).isEqualTo(one.get("key").asString());
+    assertThat(secondBranch).isNotEqualTo(firstBranch);
+    assertThat(secondTree).isNotEqualTo(firstTree).isDirectory();
+    assertThat(firstTree).isDirectory();
+    assertThat(worktrees()).isEqualTo(before + 2);
+
+    api.expect(200, HttpMethod.POST, "/api/development/runs/" + first + "/discard",
+        "{\"confirm\":\"" + firstBranch + "\"}");
+    assertThat(run(first).get("state").asString()).isEqualTo("discarded");
+    assertThat(firstTree).doesNotExist();
+    assertThat(TestRepos.git(repo, "branch", "--list", firstBranch)).isEmpty();
+    // The other run goes on as it was, in its worktree and on its branch.
+    assertThat(run(second).get("state").asString()).isEqualTo("idle");
+    assertThat(secondTree).isDirectory();
+    assertThat(TestRepos.git(repo, "branch", "--list", secondBranch)).contains(secondBranch);
+    assertThat(worktrees()).isEqualTo(before + 1);
+    api.expect(200, HttpMethod.POST, "/api/development/runs/" + second + "/messages", "{\"text\":\"say Still here\"}");
+    awaitItem(second, "text", item -> "Still here".equals(item.at("/payload/text").asString()));
+  }
+
+  @Test
   void sidebarListsTheNewestVerifiedActiveRunOfEachTask() throws Exception {
     String first = start("say first", "edit", "").at("/run/id").asString();
     awaitRun(first, RunsApiIT::idle, "the first turn to end");

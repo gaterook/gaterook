@@ -87,6 +87,10 @@ export class GwRunStart {
   readonly chooseBase = output<{ id: string; branch: string }>();
   /** Asks the person before Bypass permissions; true once they confirmed. Without it nothing is bypassed. */
   readonly confirmBypass = input<() => Promise<boolean>>(() => Promise.resolve(false));
+  /** The issue's status now: a start to the status it is in already changes nothing in the ticket system. */
+  readonly issueStatus = input<string | null>(null);
+  /** What the start says of the issue's other runs: "Its other run stays as it is." */
+  readonly others = input('');
   /** Another account was chosen: the page asks for its preview. */
   readonly choose = output<StartChoice>();
   readonly started = output<Run>();
@@ -206,6 +210,9 @@ export class GwRunStart {
     return skills ? `${endpoints} · ${skills} ${skills === 1 ? 'skill' : 'skills'}` : endpoints;
   });
   protected readonly tracker = computed(() => trackerName(this.preview().trackerKind));
+  /** The issue is in the start's status already, so the start leaves it there (as the core does, case aside). */
+  protected readonly already = computed(() =>
+    this.issueStatus()?.toLowerCase() === this.preview().startStatus?.toLowerCase() && !!this.issueStatus());
   protected readonly worktree = computed(() => {
     const p = this.preview();
     return p.folderDisplay && !this.missingFolder() && !this.reading() && !this.previewFailed() && p.folderIds.length <= 1

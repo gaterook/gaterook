@@ -110,6 +110,8 @@ const plural = (n: number) => `${n} ${n === 1 ? 'ticket' : 'tickets'}`;
     }
     .sprint-site { margin-inline-start: auto; }
     th.gw-table__cell--wrap { min-width: 14rem; overflow-wrap: anywhere; }
+    /* "1 of 2 runs" wraps as one, after its dot, in the narrow Agent column. */
+    .run-of { white-space: nowrap; }
     @media (min-width: 1280px) {
       .sprint-issues { table-layout: fixed; }
       .col-status { width: 12%; }
@@ -379,7 +381,7 @@ export class TasksPage {
   }
 
   private runCard(run: Run): RunCard {
-    return runCard(run, this.store.agents());
+    return runCard(run, this.store.agents(), this.store.runs());
   }
 
   /** Start agent: the project's default agent and account first; a Jira project without a folder can't start yet. */

@@ -44,6 +44,8 @@ export class GwRunHandOff {
   readonly plan = input.required<HandOffPlan>();
   /** The agent's name: the description is made from its summary. */
   readonly agent = input('');
+  /** What the hand-off leaves alone of the issue's other runs: "Codex's run on ORD-482 stays as it is." */
+  readonly others = input('');
   /** The agent can take a request: its turn ended and it waits for the next message (Review). */
   readonly askAgent = input(true);
   /** A request to the agent is on its way. */

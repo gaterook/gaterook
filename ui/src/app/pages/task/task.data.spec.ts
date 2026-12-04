@@ -19,13 +19,16 @@ import {
   isStep,
   modelLine,
   needsYou,
+  othersStay,
   permissionTitle,
   phaseOf,
   planOf,
   usageLimit,
   questionMeta,
   runOfIssue,
+  runPosition,
   runStatus,
+  runsOfIssue,
   scopeOf,
   spent,
   startChoices,
@@ -96,16 +99,38 @@ describe('a run’s status', () => {
     expect(needsYou(run({ state: 'stopped', waiting: 'question' }))).toBe(false);
   });
 
-  it('finds an issue’s run: one still running before any that ended, the newest of each', () => {
-    const old = run({ id: 'old', state: 'stopped', createdAt: '2026-10-22T13:00:00Z' });
-    const live = run({ id: 'live', state: 'idle', createdAt: '2026-10-22T10:00:00Z' });
-    const other = run({ id: 'other', key: 'PAY-312' });
-    const ready = run({ id: 'ready', state: 'ready', createdAt: '2026-10-22T11:00:00Z' });
-    expect(runOfIssue([old, ready, live, other], 'tc_1', 'PAY-311')?.id).toBe('live');
-    expect(runOfIssue([old, ready], 'tc_1', 'PAY-311')?.id).toBe('ready');
-    expect(runOfIssue([old], 'tc_1', 'PAY-311')?.id).toBe('old');
-    expect(runOfIssue([old], 'tc_2', 'PAY-311')).toBeNull();
+  it('opens an issue on the run that waits for you, else one that works, else the newest; tabs go oldest first', () => {
+    const stopped = run({ id: 'stopped', state: 'stopped', createdAt: '2026-10-22T13:00:00Z' });
+    const working = run({ id: 'working', createdAt: '2026-10-22T12:30:00Z' });
+    const review = run({ id: 'review', state: 'ready', createdAt: '2026-10-22T11:00:00Z' });
+    const asked = run({ id: 'asked', waiting: 'question', createdAt: '2026-10-22T10:00:00Z' });
+    const all = [stopped, working, review, asked, run({ id: 'other', key: 'PAY-312' })];
+    expect(runsOfIssue(all, 'tc_1', 'PAY-311').map((r) => r.id)).toEqual(['asked', 'review', 'working', 'stopped']);
+    // The most urgent of those that wait for you, older or not.
+    expect(runOfIssue(all, 'tc_1', 'PAY-311')?.id).toBe('asked');
+    expect(runOfIssue([stopped, working, review], 'tc_1', 'PAY-311')?.id).toBe('review');
+    expect(runOfIssue([stopped, working], 'tc_1', 'PAY-311')?.id).toBe('working');
+    // Of the runs that ended, failed or not, the newest.
+    const failed = run({ id: 'failed', state: 'failed', createdAt: '2026-10-22T14:00:00Z' });
+    const handedOff = run({ id: 'handed-off', state: 'handed-off', createdAt: '2026-10-22T09:00:00Z' });
+    expect(runOfIssue([stopped, failed], 'tc_1', 'PAY-311')?.id).toBe('failed');
+    expect(runOfIssue([handedOff, stopped], 'tc_1', 'PAY-311')?.id).toBe('stopped');
+    expect(runOfIssue([stopped], 'tc_2', 'PAY-311')).toBeNull();
     expect(runOfIssue(null, 'tc_1', 'PAY-311')).toBeNull();
+  });
+
+  it('counts an issue’s runs and names the others a dialog leaves as they are', () => {
+    const first = run({ id: 'a', createdAt: '2026-10-22T10:00:00Z' });
+    const second = run({ id: 'b', state: 'stopped', createdAt: '2026-10-22T11:00:00Z' });
+    const gone = run({ id: 'c', state: 'discarded', createdAt: '2026-10-22T12:00:00Z' });
+    const elsewhere = run({ id: 'd', key: 'PAY-312' });
+    expect(runPosition([second, first, gone, elsewhere], first)).toBe('1 of 2 runs');
+    expect(runPosition([second, first, gone, elsewhere], second)).toBe('2 of 2 runs');
+    expect(runPosition([first, gone, elsewhere], first)).toBeNull();
+    expect(runPosition(null, first)).toBeNull();
+    expect(othersStay('ORD-482', ['Codex'])).toBe("Codex's run on ORD-482 stays as it is.");
+    expect(othersStay('ORD-482', ['Codex', 'Cursor'])).toBe('The other 2 runs on ORD-482 stay as they are.');
+    expect(othersStay('ORD-482', [])).toBe('');
   });
 
   it('counts calls that wait in Approvals, names a handed-off or discarded run, and lets a discarded one go', () => {
@@ -184,55 +209,27 @@ describe('startChoices', () => {
 });
 
 describe('the stepper', () => {
-  const ctx = {
-    agent: 'Claude Code',
-    tracker: 'Jira',
-    clock: (t: string) => t.slice(11, 16),
-    approvals: 0,
-    changed: null,
-  };
+  const states = (...args: Parameters<typeof stepsOf>) => stepsOf(...args).map((s) => s.state);
 
   it('follows a run from Prepare to Review', () => {
-    expect(stepsOf(null, ctx).map((s) => [s.label, s.state])).toEqual([
+    expect(stepsOf(null).map((s) => [s.label, s.state])).toEqual([
       ['Prepare', 'current'],
       ['Work', 'upcoming'],
       ['Review', 'upcoming'],
       ['Hand off', 'upcoming'],
     ]);
-    const asking = stepsOf(run({ waiting: 'permission' }), { ...ctx, approvals: 2 });
-    expect(asking[0]).toEqual({
-      label: 'Prepare',
-      state: 'complete',
-      text: 'Worktree from {branch} at 12:05',
-      branch: 'main',
-    });
-    expect(asking[1]).toEqual({
-      label: 'Work',
-      state: 'current',
-      text: 'Claude Code waits for 2 approvals',
-    });
-    const review = stepsOf(run({ state: 'idle' }), { ...ctx, changed: 3 });
-    expect(review.slice(1, 3).map((s) => [s.state, s.text])).toEqual([
-      ['complete', 'Finished at 12:23 after 18 min'],
-      ['current', 'Your turn: 3 files changed'],
-    ]);
+    expect(states(run({ waiting: 'permission' }))).toEqual(['complete', 'current', 'upcoming', 'upcoming']);
+    expect(states(run({ state: 'idle' }))).toEqual(['complete', 'complete', 'current', 'upcoming']);
+    // A run that waits for a message, such as another agent's first one, is back on Work.
+    expect(states(run({ state: 'idle' }), true)).toEqual(['complete', 'current', 'upcoming', 'upcoming']);
     expect(phaseOf(run({ state: 'idle' }))).toBe('review');
   });
 
   it('marks a failed or changed run as an error, and a stopped one as where it stays', () => {
-    const at = { endedAt: '2026-10-22T12:40:00Z' };
-    expect(stepsOf(run({ state: 'failed', ...at }), ctx)[1]).toMatchObject({
-      state: 'error',
-      text: 'Failed at 12:40',
-    });
-    expect(stepsOf(run({ state: 'changed' }), ctx)[1]).toMatchObject({
-      state: 'error',
-      text: 'Changed outside GateRook',
-    });
-    expect(stepsOf(run({ state: 'stopped', ...at }), ctx)[1]).toMatchObject({
-      state: 'current',
-      text: 'Stopped at 12:40',
-    });
+    expect(states(run({ state: 'failed' }))).toEqual(['complete', 'error', 'upcoming', 'upcoming']);
+    expect(states(run({ state: 'changed' }))).toEqual(['complete', 'error', 'upcoming', 'upcoming']);
+    expect(states(run({ state: 'stopped' }))).toEqual(['complete', 'current', 'upcoming', 'upcoming']);
+    expect(states(run({ state: 'interrupted' }))).toEqual(['complete', 'current', 'upcoming', 'upcoming']);
     expect(phaseOf(run({ state: 'interrupted' }))).toBe('ended');
   });
 
@@ -242,15 +239,7 @@ describe('the stepper', () => {
       endedAt: '2026-10-22T12:40:00Z',
       handoff: { at: '2026-10-22T12:41:00Z' } as HandOffDone,
     });
-    expect(
-      stepsOf(done, ctx)
-        .slice(1)
-        .map((s) => [s.state, s.text]),
-    ).toEqual([
-      ['complete', 'Claude Code finished'],
-      ['complete', 'You checked the changes'],
-      ['complete', 'Handed off at 12:41'],
-    ]);
+    expect(states(done)).toEqual(['complete', 'complete', 'complete', 'complete']);
     expect(phaseOf(done)).toBe('ended');
   });
 });
