@@ -151,18 +151,21 @@ public final class Worktrees {
 
   private Map<String, String> reviewBranches(Path worktree, String runBranch, String prefix) throws GitException {
     GitRunner.Result refs = git.run(worktree, "--no-replace-objects", "for-each-ref", "--sort=refname",
-        "--format=%(refname) %(objecttype) %(objectname) %(symref)", prefix);
+        "--sort=-committerdate", "--format=%(refname) %(objecttype) %(objectname) %(symref)", prefix);
     if (!refs.ok() || refs.cut()) {
       throw new GitException("Could not list the target branches for review.");
     }
     Map<String, String> branches = new LinkedHashMap<>();
+    Map<String, String> prefixed = new LinkedHashMap<>();
     for (String line : refs.out().lines().toList()) {
       String[] fields = line.split(" ", -1);
       if (fields.length != 4 || !fields[0].startsWith(prefix) || !fields[1].equals("commit")
           || !fields[3].isEmpty()) continue;
       String name = fields[0].substring(prefix.length());
-      if (validRunBranch(name) && !name.equals(runBranch)) branches.put(name, fields[2]);
+      if (!validRunBranch(name) || name.equals(runBranch)) continue;
+      (name.contains("/") ? prefixed : branches).put(name, fields[2]);
     }
+    branches.putAll(prefixed);
     return branches;
   }
 

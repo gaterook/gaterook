@@ -1,8 +1,12 @@
 import { NgTemplateOutlet } from '@angular/common';
-import { ChangeDetectionStrategy, Component, computed, effect, input, linkedSignal, output, untracked, viewChild } from '@angular/core';
+import {
+  ChangeDetectionStrategy, Component, ElementRef, OnDestroy, afterRenderEffect, computed, effect, inject,
+  input, linkedSignal, output, untracked, viewChild,
+} from '@angular/core';
 import { AgentPublicationRequest, HandOffPlan, Run } from '../../core/api/development.api';
 import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../../kit/menu';
+import { MenuService } from '../../kit/menu.service';
 
 export type ReviewBranches = Omit<AgentPublicationRequest, 'agentGeneration'>;
 
@@ -12,68 +16,17 @@ export type ReviewBranches = Omit<AgentPublicationRequest, 'agentGeneration'>;
   imports: [GwIcon, GwMenu, GwMenuTrigger, NgTemplateOutlet],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'gw-menu-host' },
-  template: `
-    <ng-template #destinations let-repo>
-      <span>Task branch <code class="gw-code">{{ repo.branch }}</code></span>
-      @if (kind() === 'pr') {
-        <span>Push destination <code class="gw-code">{{ repo.pushDestinations?.[0] }}</code></span>
-        <span>PR base repository <code class="gw-code">{{ repo.repository }}</code></span>
-      }
-    </ng-template>
-    <button type="button" class="gw-btn gw-btn--sm" [gwMenuTrigger]="menu"
-      [attr.aria-busy]="sending() ? 'true' : null"
-      [attr.aria-haspopup]="multiple() ? 'dialog' : 'menu'" [attr.aria-disabled]="unavailable() ? 'true' : null"
-      [attr.title]="unavailable()" [attr.aria-describedby]="unavailable() ? id() + '-reason' : null">
-      <svg [lucideIcon]="kind() === 'merge' ? 'git-branch' : 'git-pull-request'" class="gw-icon gw-icon--sm"></svg>
-      {{ label() }} <svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm"></svg>
-    </button>
-    @if (unavailable(); as reason) { <span class="gw-sr-only" [id]="id() + '-reason'">{{ reason }}</span> }
-    <div gwMenu #menu="gwMenu" [id]="id()" hidden [class]="multiple() ? 'gw-popover' : 'gw-menu'"
-      [attr.role]="multiple() ? 'dialog' : 'menu'" [attr.aria-label]="instruction()"
-      [attr.aria-describedby]="plan()?.warnings?.length ? id() + '-warnings' : null">
-      @if (plan()?.warnings?.length) {
-        <div class="gw-alert gw-alert--warning gw-alert--compact" [id]="id() + '-warnings'">
-          <div class="gw-alert__content">
-            @for (warning of plan()?.warnings; track $index) { <p class="gw-alert__body gw-wrap-anywhere">{{ warning }}</p> }
-          </div>
-        </div>
-      }
-      @if (multiple()) {
-        <div class="gw-popover__body gw-stack gw-stack--sm">
-          @for (choice of choices(); track choice.repo.id) {
-            <label class="gw-field">
-              <span class="gw-field__label">{{ choice.repo.folderDisplay }}</span>
-              <span class="gw-field__hint gw-stack gw-stack--sm gw-wrap-anywhere">
-                <ng-container [ngTemplateOutlet]="destinations" [ngTemplateOutletContext]="{ $implicit: choice.repo }" />
-              </span>
-              <select class="gw-select gw-select--sm" (change)="choose(choice.repo.id, $any($event.target).value)">
-                <option value="" [selected]="!selected()[choice.repo.id]">Select target branch</option>
-                @for (branch of choice.branches; track branch) {
-                  <option [value]="branch" [selected]="selected()[choice.repo.id] === branch">{{ branch }}</option>
-                }
-              </select>
-            </label>
-          }
-          <button type="button" class="gw-btn gw-btn--sm" [disabled]="!ready()" (click)="send(selected()); menu.close()">
-            {{ instruction() }}
-          </button>
-        </div>
-      } @else if (choices()[0]; as choice) {
-        <div class="gw-menu__note gw-stack gw-stack--sm gw-wrap-anywhere">
-          <span>Select a branch to ask {{ agent() }} to {{ operation() }}.</span>
-          <ng-container [ngTemplateOutlet]="destinations" [ngTemplateOutletContext]="{ $implicit: choice.repo }" />
-        </div>
-        @for (branch of choice.branches; track branch) {
-          <button type="button" class="gw-menu__item" role="menuitem" [attr.aria-label]="instruction() + ' into ' + branch"
-            (click)="sendOne(choice.repo.id, branch)">
-            <span class="gw-menu__label gw-mono">{{ branch }}</span>
-          </button>
-        }
-      }
-    </div>
-  `,
+  templateUrl: './review-branch-action.html',
+  styles: [`
+    .branch-panel { min-width: 0; max-height: min(60dvh, 22rem); }
+    .gw-menu.branch-panel { width: 18rem; }
+    .gw-popover.branch-panel { overflow-y: auto; overscroll-behavior: contain; }
+    .gw-popover__body .gw-btn { height: auto; white-space: normal; overflow-wrap: anywhere; }
+    .gw-search { flex: none; }
+    .branch-results { overflow-y: auto; overscroll-behavior: contain; }
+  `],
 })
-export class GwReviewBranchAction {
+export class GwReviewBranchAction implements OnDestroy {
   readonly kind = input.required<AgentPublicationRequest['action']>();
   readonly plan = input<HandOffPlan | null>(null);
   readonly run = input.required<Run>();
@@ -81,15 +34,31 @@ export class GwReviewBranchAction {
   readonly sending = input(false);
   readonly publish = output<ReviewBranches>();
 
-  private readonly menu = viewChild.required(GwMenu);
+  private readonly menus = inject(MenuService);
+  private readonly menu = viewChild(GwMenu);
+  private readonly list = viewChild<ElementRef<HTMLElement>>('branchList');
   private readonly recipient = computed(() => this.run().id + '/' + (this.run().agentGeneration ?? 0));
 
   constructor() {
     effect(() => {
       this.plan();
       this.recipient();
-      untracked(() => this.menu().close());
+      untracked(() => this.menu()?.close());
     });
+    afterRenderEffect(() => {
+      if (!this.menu()?.open) return;
+      this.visibleBranches();
+      this.menus.place();
+      const list = this.list()?.nativeElement;
+      if (!list) return;
+      const option = list.children.item(this.active());
+      if (option) option.scrollIntoView?.({ block: 'nearest' });
+      else if (list.parentElement) list.parentElement.scrollTop = 0;
+    });
+  }
+
+  ngOnDestroy(): void {
+    this.menu()?.close(false);
   }
 
   protected readonly id = computed(() => 'tk-review-' + this.kind() + '-targets');
@@ -99,10 +68,21 @@ export class GwReviewBranchAction {
   protected readonly choices = computed(() => (this.plan()?.repositories ?? [])
     .filter(repo => this.kind() === 'merge' ? repo.localMergeChanged : repo.changed)
     .map(repo => {
-      const tips = (this.kind() === 'merge' ? repo.localTargetBranches : repo.targetBranches) ?? {};
-      return { repo, tips, branches: Object.keys(tips) };
+      const local = this.kind() === 'merge';
+      const tips = (local ? repo.localTargetBranches : repo.targetBranches) ?? {};
+      const order = (local ? repo.localTargetBranchOrder : repo.targetBranchOrder) ?? [];
+      const branches = new Set(order.filter(branch => Object.hasOwn(tips, branch)));
+      for (const branch of Object.keys(tips)) branches.add(branch);
+      return { repo, tips, branches: [...branches] };
     }));
   protected readonly multiple = computed(() => this.choices().length > 1);
+  protected readonly query = linkedSignal({ source: () => this.menu()?.open, computation: () => '' });
+  protected readonly visibleBranches = computed(() => {
+    const branches = this.choices()[0]?.branches ?? [];
+    const query = this.query().trim().toLowerCase();
+    return query ? branches.filter(branch => branch.toLowerCase().includes(query)) : branches;
+  });
+  protected readonly active = linkedSignal<number>(() => this.menu()?.open && this.query().trim() && this.visibleBranches().length ? 0 : -1);
   protected readonly selected = linkedSignal({
     source: this.choices, computation: (): Record<string, string> => ({}),
   });
@@ -135,18 +115,39 @@ export class GwReviewBranchAction {
     this.selected.update(current => ({ ...current, [id]: branch }));
   }
 
-  protected sendOne(id: string, branch: string): void {
-    this.send({ [id]: branch });
+  protected searchKey(event: KeyboardEvent): void {
+    // Keep the editing keys and focus in the search field while navigating the list.
+    if (event.key !== 'Tab' && event.key !== 'Escape') event.stopPropagation();
+    if (event.isComposing || event.ctrlKey || event.altKey || event.metaKey) return;
+    const branches = this.visibleBranches();
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      const branch = branches[this.active()];
+      if (branch) this.sendOne(branch);
+    } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (!branches.length) return;
+      const index = this.active();
+      this.active.set(event.key === 'ArrowDown' ? (index + 1) % branches.length : (index <= 0 ? branches.length : index) - 1);
+    }
+  }
+
+  protected sendOne(branch: string): void {
+    const choice = this.choices()[0];
+    if (!choice || this.multiple()) return;
+    this.send({ [choice.repo.id]: branch });
+    this.menu()?.close();
   }
 
   protected send(selection: Readonly<Record<string, string>>): void {
     const plan = this.plan();
     if (!plan || this.unavailable()) return;
-    const targets: Record<string, { branch: string; sha: string }> = {};
-    for (const { repo, tips, branches } of this.choices()) {
+    const targets: Record<string, { branch: string; sha: string }> = Object.create(null);
+    for (const { repo, tips } of this.choices()) {
       const branch = selection[repo.id];
+      if (!Object.hasOwn(selection, repo.id) || !Object.hasOwn(tips, branch)) return;
       const sha = tips[branch];
-      if (!sha || !branches.includes(branch)) return;
+      if (!sha) return;
       targets[repo.id] = { branch, sha };
     }
     const headSha = this.kind() === 'merge' ? plan.localMergeHeadSha : plan.headSha;

@@ -694,6 +694,9 @@ export interface HandOffPlan {
     readonly suggestedTargets?: readonly string[];
     readonly localTargetBranches?: Readonly<Record<string, string>>;
     readonly targetBranches?: Readonly<Record<string, string>>;
+    /** Display order is explicit because JavaScript enumerates integer-like branch names first in objects. */
+    readonly localTargetBranchOrder?: readonly string[];
+    readonly targetBranchOrder?: readonly string[];
   }[];
 }
 

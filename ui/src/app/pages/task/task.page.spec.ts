@@ -1242,11 +1242,17 @@ describe('Task: review and hand-off', () => {
 
   it.each(['merge', 'pr'] as const)('sends the chosen %s target to the current agent and returns to Work', async action => {
     api['handOffPlan'].mockResolvedValue({
-      ...PLAN, warnings: ['The diff masks a secret.'], repositories: [{ ...originRepo, pullRequestVia: null }],
+      ...PLAN, warnings: ['The diff masks a secret.'], repositories: [{
+        ...originRepo, pullRequestVia: null,
+        localTargetBranches: { ...originRepo.localTargetBranches, '2026': '789abc', 'release/v1': 'aaa111' },
+        localTargetBranchOrder: ['develop', '2026', 'release/v2', 'release/v1'],
+        targetBranches: { ...originRepo.targetBranches, '2026': '789def', 'release/v1': 'bbb111' },
+        targetBranchOrder: ['main', '2026', 'release/v1', 'release/v2'],
+      }],
     });
     api['runs'].mockResolvedValue([idle({ agentGeneration: 2 })]);
     api['publishWithAgent'].mockResolvedValue({ run: idle({ state: 'working', agentGeneration: 2 }), warnings: [] });
-    const { el, click, button, text } = await open('/tasks/task?connection=tc_1&key=ORD-482');
+    const { el, click, button, text, settle } = await open('/tasks/task?connection=tc_1&key=ORD-482');
     const trigger = button(action === 'merge' ? 'Merge into local branch' : 'Create PR into')!;
     expect(text('#tk-agent-publish-t')).toBe('Branch actions with Claude Code');
     await click(trigger);
@@ -1264,7 +1270,17 @@ describe('Task: review and hand-off', () => {
       expect(details).not.toContain('PR base repository');
       expect(button('main', menu)).toBeNull();
     }
-    expect(menu.textContent).toContain('The diff masks a secret.');
+    expect(menu.textContent).not.toContain('The diff masks a secret.');
+    expect(text('details form[gwRunHandOff] .gw-alert--warning')).toContain('The diff masks a secret.');
+    const search = menu.querySelector<HTMLInputElement>('[role="combobox"]')!;
+    expect(document.activeElement).toBe(search);
+    const branches = () => [...menu.querySelectorAll<HTMLElement>('[role="option"]')].map(row => row.textContent?.trim());
+    const releases = action === 'merge' ? ['release/v2', 'release/v1'] : ['release/v1', 'release/v2'];
+    expect(branches()).toEqual([action === 'merge' ? 'develop' : 'main', '2026', ...releases]);
+    search.value = 'RELEASE';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    await settle();
+    expect(branches()).toEqual(releases);
     expect(api['publishWithAgent']).not.toHaveBeenCalled();
     await click(button('release/v2', menu));
     expect(api['publishWithAgent']).toHaveBeenCalledExactlyOnceWith('run_1', {
@@ -1276,8 +1292,48 @@ describe('Task: review and hand-off', () => {
     expect(document.activeElement?.id).toBe('tk-reply-text');
   });
 
+  it('clears the branch search on dismissal and submits the keyboard selection', async () => {
+    api['handOffPlan'].mockResolvedValue({ ...PLAN, repositories: [originRepo] });
+    api['publishWithAgent'].mockResolvedValue({ run: idle({ state: 'working' }), warnings: [] });
+    const { el, click, button, settle } = await open('/tasks/task?connection=tc_1&key=ORD-482');
+    const trigger = button('Merge into local branch')!;
+    await click(trigger);
+    const panel = el.querySelector<HTMLElement>('#tk-review-merge-targets')!;
+    const field = panel.querySelector<HTMLInputElement>('[role="combobox"]')!;
+    const press = async (key: string, target: HTMLElement = field) => {
+      target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+      await settle();
+    };
+    field.value = 'missing-branch';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    await settle();
+    expect(panel.querySelector('[role="option"]')).toBeNull();
+    expect(panel.querySelector('[role="status"]')?.textContent).toContain('No matching branches');
+    await press('Enter');
+    expect(api['publishWithAgent']).not.toHaveBeenCalled();
+    await press('Escape');
+    expect(panel.hidden).toBe(true);
+    expect(document.activeElement).toBe(trigger);
+
+    await press('ArrowDown', trigger);
+    expect(document.activeElement).toBe(field);
+    expect(field.value).toBe('');
+    await press('ArrowDown');
+    await press('ArrowDown');
+    expect(document.activeElement).toBe(field);
+    expect(document.getElementById(field.getAttribute('aria-activedescendant')!)?.textContent?.trim()).toBe('release/v2');
+    await press('Enter');
+    expect(api['publishWithAgent']).toHaveBeenCalledExactlyOnceWith('run_1', {
+      action: 'merge', agentGeneration: 0, headSha: PLAN.localMergeHeadSha, treeSha: PLAN.treeSha,
+      targets: { repo: { branch: 'release/v2', sha: 'def456' } },
+    });
+  });
+
   it('sends distinct merge targets for changed repositories and reads a fresh plan after a conflict', async () => {
-    api['handOffPlan'].mockResolvedValue({ ...PLAN, repositories: [originRepo, {
+    api['handOffPlan'].mockResolvedValue({ ...PLAN, warnings: ['The diff masks a secret.'], repositories: [{
+      ...originRepo, localTargetBranches: { ...originRepo.localTargetBranches, '2026': 'abc789' },
+      localTargetBranchOrder: ['develop', '2026', 'release/v2'],
+    }, {
       ...originRepo, id: 'web', repository: 'acme/web', localTargetBranches: { develop: 'def111' },
     }, { ...originRepo, id: 'manual', changed: false, localMergeChanged: false, localTargetBranches: {} }] });
     let reject!: (error: unknown) => void;
@@ -1286,9 +1342,11 @@ describe('Task: review and hand-off', () => {
     const trigger = button('Merge into local branch')!;
     await click(trigger);
     const panel = el.querySelector<HTMLElement>('#' + trigger.getAttribute('aria-controls'))!;
+    expect(panel.textContent).not.toContain('The diff masks a secret.');
     const send = button('Ask Claude Code to merge locally', panel) as HTMLButtonElement;
     expect(send.disabled).toBe(true);
     const selects = panel.querySelectorAll('select');
+    expect([...selects[0].options].map(option => option.value)).toEqual(['', 'develop', '2026', 'release/v2']);
     for (const [index, branch] of ['release/v2', 'develop'].entries()) {
       selects[index].value = branch;
       selects[index].dispatchEvent(new Event('change'));
@@ -1332,7 +1390,7 @@ describe('Task: review and hand-off', () => {
     const merge = button('Merge into local branch')!;
     await click(merge);
     expect(merge.getAttribute('aria-disabled')).toBe('true');
-    expect(el.querySelector('#tk-review-merge-targets [role="menuitem"]')).toBeNull();
+    expect(el.querySelector('#tk-review-merge-targets [role="option"]')).toBeNull();
     expect(button('Create PR into')!.getAttribute('aria-disabled')).toBeNull();
     expect(api['publishWithAgent']).not.toHaveBeenCalled();
   });
