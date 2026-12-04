@@ -97,9 +97,11 @@ public class ConnectorInvoker {
    *
    * @param errorKind      the connector's error kind, {@code null} when it answered
    * @param outcomeUnknown an approved call failed in a way that may have applied it (dropped during commit, timeout)
+   * @param failedBeforePeerDispatch a received-share call failed before its connector could send the tool request
    */
   public record Outcome(ToolResult result, ConnectorException.Kind errorKind, String errorMessage, long resourceMs,
-      int maskedCount, long resultBytes, String resultSha256, String preview, boolean outcomeUnknown) {
+      int maskedCount, long resultBytes, String resultSha256, String preview, boolean outcomeUnknown,
+      boolean failedBeforePeerDispatch) {
 
     public boolean ok() {
       return errorKind == null;
@@ -243,10 +245,11 @@ public class ConnectorInvoker {
 
   private Outcome run(Request r, Authorization approval, Kind kind, String argument, Query query,
       CallListener listener) {
+    boolean peerCall = kind == Kind.EXECUTE && PeerEndpoints.is(r.cfg().type());
     Optional<Connector> found = registry.connectorFor(r.cfg());
     if (found.isEmpty()) {
       return failure(ConnectorException.Kind.RESOURCE_UNAVAILABLE, r.cfg().name() + " isn't available right now.",
-          0, false);
+          0, false, peerCall);
     }
     Connector connector = found.get();
     Taint taint = new Taint();
@@ -259,7 +262,7 @@ public class ConnectorInvoker {
         ? setup : null;
     CallContext call = context(r, taint, peer == null ? timeout : PeerEndpoints.SESSION_SETUP_TIMEOUT, listener);
     listener.started(call::cancel);
-    ResourceTimer resource = new ResourceTimer();
+    ResourceCall resource = new ResourceCall();
     try (var resolver = secrets.resolver(r.cfg(), taint)) {
       ToolGuard.ConnectorCall<ToolResult> execute = () -> {
         CallContext execution = call;
@@ -274,6 +277,7 @@ public class ConnectorInvoker {
         ConnectionConfig cfg = forCall(r, resolver);
         if (peer == null) resource.start();
         try {
+          if (peerCall) resource.peerDispatchStarted = true;
           return invoke(connector, kind, argument, query, r, cfg, resolver, ctx);
         } finally {
           resource.stop();
@@ -303,7 +307,7 @@ public class ConnectorInvoker {
       ToolResult accounted = shaped.accounted(shaped.content(), shaped.structuredContent(), shaped.table(),
           masked.outcome().fields(), bytes);
       return new Outcome(accounted, null, null, resourceMs, masked.outcome().fields(), bytes,
-          ResultLimiter.sha256(accounted), ResultLimiter.preview(accounted, 4_096), false);
+          ResultLimiter.sha256(accounted), ResultLimiter.preview(accounted, 4_096), false, false);
     } catch (ConnectorException e) {
       long resourceMs = resource.elapsedMs();
       boolean unknown = approval != null && (e.kind() == ConnectorException.Kind.OUTCOME_UNKNOWN
@@ -312,21 +316,23 @@ public class ConnectorInvoker {
         log.error("{} on {} failed inside the connector ({})", r.call() == null ? kind : r.call().tool(),
             r.cfg().name(), r.callId(), e.getCause() == null ? e : e.getCause());
       }
-      return failure(e.kind(), message(e, connector, r, taint), resourceMs, unknown);
+      return failure(e.kind(), message(e, connector, r, taint), resourceMs, unknown,
+          peerCall && !resource.peerDispatchStarted);
     } catch (RuntimeException | StackOverflowError e) {
       // Also when masking or cutting the result fails after the connector answered: the result is withheld, the
       // caller still writes the completed row, and an approved or bypassed call says it may have applied. A stack
       // overflow is this thread's own; other errors of the virtual machine are not caught here.
       log.error("{} on {} failed inside the core ({})", kind, r.cfg().name(), r.callId(), e);
       return failure(ConnectorException.Kind.INTERNAL, internal(connector, r), resource.elapsedMs(),
-          approval != null);
+          approval != null, false);
     } finally {
       taint.clear();
     }
   }
 
-  /** The caller can observe elapsed resource time before a cancelled connector has finished unwinding. */
-  private static final class ResourceTimer {
+  /** What the guard observed before the caller resumed, even if a cancelled connector is still unwinding. */
+  private static final class ResourceCall {
+    private volatile boolean peerDispatchStarted;
     private volatile Long startedAt;
     private volatile Long finishedAt;
 
@@ -416,12 +422,13 @@ public class ConnectorInvoker {
     return "Internal error in " + connector.manifest().name() + ". See Activity " + r.callId() + ".";
   }
 
-  private Outcome failure(ConnectorException.Kind kind, String message, long resourceMs, boolean outcomeUnknown) {
+  private Outcome failure(ConnectorException.Kind kind, String message, long resourceMs, boolean outcomeUnknown,
+      boolean failedBeforePeerDispatch) {
     ToolResult error = ToolResult.error(message);
     long bytes = ResultLimiter.size(error);
     error = error.accounted(error.content(), null, null, 0, bytes);
     return new Outcome(error, kind, message, resourceMs, 0, bytes, ResultLimiter.sha256(error), message,
-        outcomeUnknown);
+        outcomeUnknown, failedBeforePeerDispatch);
   }
 
   /**

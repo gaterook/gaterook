@@ -444,7 +444,7 @@ public class PeerConnections implements ConnectionRemovalParticipant {
       return;
     }
     configs.getObject().byId(grant.connectionId()).ifPresent(stored -> departed.getObject().leaving(stored.id(),
-        stored.name(), ReceivedGrants.ending(grant, reason)));
+        stored.name(), ReceivedGrants.ending(grant, reason), grant.id()));
   }
 
   /** An ended route goes, unless it is held for its share's next revision ({@link #heldForRevision}). */

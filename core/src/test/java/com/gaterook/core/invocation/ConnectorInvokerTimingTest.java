@@ -8,6 +8,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.withSettings;
 
 import com.gaterook.connector.api.ConnectionConfig;
 import com.gaterook.connector.api.Connector;
@@ -20,6 +21,7 @@ import com.gaterook.connector.api.ToolResult;
 import com.gaterook.core.connectors.CallContext;
 import com.gaterook.core.connectors.CallContexts;
 import com.gaterook.core.connectors.ConnectorRegistry;
+import com.gaterook.core.connectors.PeerEndpoints;
 import com.gaterook.core.platform.MaskPolicy;
 import com.gaterook.core.platform.Masker;
 import com.gaterook.core.secrets.SecretService;
@@ -113,15 +115,49 @@ class ConnectorInvokerTimingTest {
     }
   }
 
+  @Test
+  void aPeerFailureCanExplainNonExecutionOnlyBeforeTheToolReachesTheConnector() throws Exception {
+    var cfg = new ConnectionConfig("cn_peer", "shared-stage", PeerEndpoints.TYPE, Env.DEV, 1,
+        JsonNodeFactory.instance.objectNode().put("grant", "gr_test"), Set.of(), null);
+    Connector connector = mock(Connector.class, withSettings().defaultAnswer(CALLS_REAL_METHODS)
+        .extraInterfaces(PeerEndpoints.SessionSetup.class));
+    var call = new ToolCall(REQUEST.callId(), "stage_sql_execute", cfg.name(), JsonNodeFactory.instance.objectNode(), null);
+    var allowed = new java.util.concurrent.atomic.AtomicBoolean(false);
+    var request = new ConnectorInvoker.Request(REQUEST.callId(), cfg, call, LIMITS, REQUEST.mask(), null, null, () -> {
+      if (!allowed.get()) throw ConnectorException.denied("The grant changed.");
+      return true;
+    });
+    ToolGuard guard = new ToolGuard();
+    try {
+      ConnectorInvoker invoker = invoker(connector, guard, cfg);
+      var refused = invoker.execute(request);
+      assertThat(refused.errorKind()).isEqualTo(ConnectorException.Kind.DENIED);
+      assertThat(refused.failedBeforePeerDispatch()).isTrue();
+      verify(connector, never()).execute(any(), any(), any(), any());
+
+      allowed.set(true);
+      when(connector.execute(any(), any(), any(), any())).thenThrow(ConnectorException.unavailable("Host error", null));
+      var sent = invoker.execute(request);
+      assertThat(sent.errorKind()).isEqualTo(ConnectorException.Kind.RESOURCE_UNAVAILABLE);
+      assertThat(sent.failedBeforePeerDispatch()).isFalse();
+    } finally {
+      guard.destroy();
+    }
+  }
+
   private static ConnectorInvoker invoker(Connector connector, ToolGuard guard) {
+    return invoker(connector, guard, CFG);
+  }
+
+  private static ConnectorInvoker invoker(Connector connector, ToolGuard guard, ConnectionConfig cfg) {
     ConnectorRegistry registry = mock(ConnectorRegistry.class);
-    when(registry.connectorFor(CFG)).thenReturn(Optional.of(connector));
+    when(registry.connectorFor(cfg)).thenReturn(Optional.of(connector));
     CallContexts contexts = mock(CallContexts.class);
-    when(contexts.builder(eq(REQUEST.callId()), eq(CFG), eq(LIMITS))).thenAnswer(invocation ->
+    when(contexts.builder(eq(REQUEST.callId()), eq(cfg), eq(LIMITS))).thenAnswer(invocation ->
         CallContext.builder(REQUEST.callId(), Env.DEV, LIMITS, Clock.systemUTC())
             .handles(mock(ExecContext.HandleCodec.class)));
     SecretService secrets = mock(SecretService.class);
-    when(secrets.resolver(eq(CFG), any())).thenCallRealMethod();
+    when(secrets.resolver(eq(cfg), any())).thenCallRealMethod();
     return new ConnectorInvoker(registry, contexts, secrets, guard, Masker.standard());
   }
 }

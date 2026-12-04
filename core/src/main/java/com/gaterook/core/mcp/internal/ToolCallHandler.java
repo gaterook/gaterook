@@ -17,6 +17,7 @@ import com.gaterook.core.audit.AuditUnavailableException;
 import com.gaterook.core.audit.AuditWriter;
 import com.gaterook.core.connectors.CallListener;
 import com.gaterook.core.connectors.ConnectorRegistry;
+import com.gaterook.core.connectors.PeerEndpoints;
 import com.gaterook.core.endpoints.CoreTools;
 import com.gaterook.core.endpoints.DepartedTools;
 import com.gaterook.core.endpoints.EndpointSnapshot;
@@ -220,6 +221,10 @@ public class ToolCallHandler {
       return rateLimited(r, name, admission, "tool".equals(admission.scope()) ? rates.perTool() : rates.perToken());
     }
     Optional<Connector> connector = registry.connectorFor(cfg);
+    if (PeerEndpoints.is(cfg.type()) && !(connector.orElse(null) instanceof PeerEndpoints.SessionSetup)) {
+      var gone = departed(r, name, null, cfg);
+      if (gone.isPresent()) return ResultWriter.toolError(env, gone.get(), null);
+    }
     if (connector.isEmpty()) {
       return ResultWriter.toolError(env, cfg.name() + " isn't available right now.", null);
     }
@@ -273,14 +278,19 @@ public class ToolCallHandler {
    * offered, such as one of a copy this computer serves.
    */
   Optional<String> departed(McpRequest r, String tool, String connection) {
-    if (r.snapshot().id() == null) {
+    return departed(r, tool, connection, null);
+  }
+
+  private Optional<String> departed(McpRequest r, String tool, String connection, ConnectionConfig bound) {
+    if (r.snapshot().id() == null || bound != null
+        && PrincipalStatus.revoked(principals, r.caller().kind(), r.caller().principalId())) {
       return Optional.empty();
     }
     if (r.caller().kind() == Caller.Kind.TEAM_PEER) {
       return tool != null && PrincipalStatus.offered(principals, r.caller().kind(), r.caller().principalId(), tool)
-          ? departed.tool(r.snapshot().id(), tool) : Optional.empty();
+          ? departed.tool(r.snapshot().id(), tool, bound) : Optional.empty();
     }
-    return tool != null ? departed.tool(r.snapshot().id(), tool)
+    return tool != null ? departed.tool(r.snapshot().id(), tool, bound)
         : connection == null ? Optional.empty() : departed.connection(r.snapshot().id(), connection);
   }
 
@@ -295,7 +305,7 @@ public class ToolCallHandler {
       // Nothing stops a Bypass change halfway, so a task cancelled before it started never starts it.
       String why = "Cancelled by the client before it ran. Nothing changed.";
       completed(auditCall, new ConnectorInvoker.Outcome(ToolResult.error(why), ConnectorException.Kind.DENIED, why,
-          0, 0, why.length(), null, why, false), 0, AuditWriter.Verdict.ERROR, null);
+          0, 0, why.length(), null, why, false, false), 0, AuditWriter.Verdict.ERROR, null);
       return ResultWriter.callToolResult(r.env(), ToolResult.error(why), request.callId(), r.span().traceId(),
           extraMeta);
     }
@@ -317,9 +327,9 @@ public class ToolCallHandler {
     }
     ToolResult result = answers.withTemporaryBypassNotice(outcome.result(), r.snapshot().id(),
         auditCall.toolKey(), request.cfg().id(), r.caller().kind());
-    if (!outcome.ok() && outcome.errorKind() == ConnectorException.Kind.RESOURCE_UNAVAILABLE
-        && com.gaterook.core.connectors.PeerEndpoints.is(request.cfg().type())) {
-      var gone = departed(r, r.env().params().path("name").asString(), null);
+    if (outcome.failedBeforePeerDispatch() && (outcome.errorKind() == ConnectorException.Kind.RESOURCE_UNAVAILABLE
+        || outcome.errorKind() == ConnectorException.Kind.DENIED)) {
+      var gone = departed(r, request.call().tool(), null, request.cfg());
       if (gone.isPresent()) result = ToolResult.error(gone.get());
     }
     return ResultWriter.callToolResult(r.env(), result, request.callId(), r.span().traceId(), extraMeta);
@@ -418,8 +428,8 @@ public class ToolCallHandler {
       String why = action.message() == null ? "Unchanged: nothing to do." : action.message();
       received(auditCall, AuditWriter.Received.of(AuditWriter.Verdict.ALLOWED, kind, null));
       ToolResult unchanged = ToolResult.text(why);
-      completed(auditCall, new ConnectorInvoker.Outcome(unchanged, null, null, 0, 0, why.length(), null, why, false), 0,
-          AuditWriter.Verdict.ALLOWED, null);
+      completed(auditCall, new ConnectorInvoker.Outcome(unchanged, null, null, 0, 0, why.length(), null, why,
+          false, false), 0, AuditWriter.Verdict.ALLOWED, null);
       // "Unchanged" is no output of the tool: a tool with an outputSchema can only say it as an error.
       unchanged = answers.withTemporaryBypassNotice(unchanged, r.snapshot().id(), pair.toolKey(), cfg.id(),
           r.caller().kind());

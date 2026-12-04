@@ -1,5 +1,6 @@
 package com.gaterook.core.endpoints;
 
+import com.gaterook.connector.api.ConnectionConfig;
 import com.gaterook.core.endpoints.internal.persistence.EndpointConnectionRepository;
 import java.time.Clock;
 import java.time.Duration;
@@ -35,7 +36,11 @@ public class DepartedTools {
   private record Key(String endpointId, String name) {}
 
   /** Which connection left, why and when; {@code seq} orders the notes for the bound on how many are kept. */
-  private record Departure(String connectionId, String why, Instant at, long seq) {}
+  private record Departure(String connectionId, String grantId, String why, Instant at, long seq) {
+    boolean matchesPeer(ConnectionConfig cfg) {
+      return connectionId.equals(cfg.id()) && grantId != null && grantId.equals(cfg.string("/grant"));
+    }
+  }
 
   private final EndpointConnectionRepository wiring;
   private final EndpointSnapshotService snapshots;
@@ -59,11 +64,18 @@ public class DepartedTools {
    * the connection goes, while the endpoints still publish its tools.
    */
   public void leaving(String connectionId, String connectionName, String why) {
+    leaving(connectionId, connectionName, why, null);
+  }
+
+  /** A peer grant can end while a new revision is taking over its connection. */
+  public void leaving(String connectionId, String connectionName, String why, String grantId) {
     try {
       Instant now = clock.instant();
       for (String slug : wiring.findEndpointSlugsByConnectionId(connectionId)) {
         snapshots.bySlug(slug).ifPresent(snapshot -> {
-          Departure d = new Departure(connectionId, why, now, seq.incrementAndGet());
+          Departure d = new Departure(connectionId, grantId, why, now, seq.incrementAndGet());
+          if (grantId != null && snapshot.connection(connectionName).map(EndpointSnapshot.Wired::config)
+              .filter(d::matchesPeer).isEmpty()) return;
           for (ToolCatalog.PublishedTool t : catalogs.forEndpoint(snapshot).tools()) {
             // Only the tools no other connection of the endpoint publishes leave with it.
             if (!t.core() && !t.pairs().isEmpty()
@@ -92,8 +104,22 @@ public class DepartedTools {
 
   /** Why tool {@code tool} isn't on endpoint {@code endpointId} any more, when it was taken away, for its agent. */
   public Optional<String> tool(String endpointId, String tool) {
-    return find(tools, new Key(endpointId, tool)).map(d -> tool + " left this endpoint: " + d.why()
-        + ". Not executed.");
+    return tool(endpointId, tool, null);
+  }
+
+  /** A call already bound to a peer connection may hear only of that connection's original grant. */
+  public Optional<String> tool(String endpointId, String tool, ConnectionConfig bound) {
+    return find(tools, new Key(endpointId, tool))
+        .filter(d -> bound == null || d.matchesPeer(bound) && stillDeparted(endpointId, tool, bound, d))
+        .map(d -> tool + " left this endpoint: " + d.why() + ". Not executed.");
+  }
+
+  private boolean stillDeparted(String endpointId, String tool, ConnectionConfig bound, Departure departure) {
+    return snapshots.get(endpointId).filter(s -> s.enabled() && !s.blocked() && s.disabledReason(bound.name()) == null)
+        .filter(s -> s.connection(bound.name()).map(w -> departure.matchesPeer(w.config())).orElse(true))
+        .map(s -> catalogs.forEndpoint(s).tool(tool)
+            .map(t -> !t.core() && t.pairs().stream().allMatch(p -> departure.matchesPeer(p.config())))
+            .orElse(true)).orElse(false);
   }
 
   /** Why connection {@code connection} isn't on endpoint {@code endpointId} any more, when it was taken away. */

@@ -3,16 +3,23 @@ package com.gaterook.core.teams;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.gaterook.connector.api.ConnectionConfig;
 import com.gaterook.connector.api.ToolDefinition.Mode;
 import com.gaterook.core.approvals.ApprovalService;
 import com.gaterook.core.approvals.ApprovalView;
 import com.gaterook.core.connections.ConnectionService;
+import com.gaterook.core.endpoints.DepartedTools;
 import com.gaterook.core.endpoints.EndpointService;
 import com.gaterook.core.endpoints.EndpointShareService;
 import com.gaterook.core.endpoints.EndpointSnapshot;
 import com.gaterook.core.endpoints.ToolCatalog;
 import com.gaterook.core.endpoints.EndpointSnapshotService;
 import com.gaterook.core.endpoints.EndpointTools;
+import com.gaterook.core.mcp.internal.Envelope;
+import com.gaterook.core.mcp.internal.Era;
+import com.gaterook.core.mcp.internal.McpDispatcher;
+import com.gaterook.core.platform.Caller;
+import com.gaterook.core.platform.Ingress;
 import com.gaterook.core.platform.ProblemException;
 import com.gaterook.core.playground.PlaygroundService;
 import com.gaterook.core.teams.internal.PeerCarrier;
@@ -33,6 +40,7 @@ import com.gaterook.testfixtures.FakeConnectors;
 import com.gaterook.testfixtures.TestCore;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -426,6 +434,8 @@ class PeerEndpointIT {
       assertThat(call(bob, "my-dev", "stage_sql_query", "stage-db", "select 1").isError()).isFalse();
       TestCore.await(() -> bob.bean(TeamEvents.class).connected(), "Bob's realtime channel");
 
+      EndpointSnapshotService snapshots = bob.bean(EndpointSnapshotService.class);
+      EndpointSnapshot admitted = snapshots.bySlug("my-dev").orElseThrow();
       // The host's signed revocation ends the grant here: the share's connection, and its tools, leave the endpoint.
       host.bean(Shares.class).revokeGrant(grant);
       TestCore.await(() -> "revoked".equals(received.list().get(0).state()), "the revocation to arrive");
@@ -435,7 +445,27 @@ class PeerEndpointIT {
       assertThat(after.text()).as("taken away, not a name that never existed")
           .isEqualTo("stage_sql_query left this endpoint: “Stage analytics” was revoked by alice@acme.test. "
               + "Not executed.");
+      TestCore.await(() -> snapshots.bySlug("my-dev").orElseThrow().connections().isEmpty(),
+          "the ended connection to leave the endpoint");
+      // This call resolved the old endpoint just before revocation, then reached final admission after removal.
+      ObjectNode params = TeamsJson.object().put("name", "stage_sql_query");
+      params.putObject("arguments").put("host_connection", "stage-db").put("sql", "select 3");
+      var request = new Envelope(Era.LEGACY, Era.LEGACY_VERSION, TeamsJson.NODES.numberNode(1), "tools/call",
+          params, null, null, null);
+      McpDispatcher dispatcher = bob.bean(McpDispatcher.class);
+      var stale = dispatcher.dispatch(request, PlaygroundService.CALLER, admitted, null).body();
+      assertThat(stale.path("result").path("isError").asBoolean()).isTrue();
+      assertThat(stale.at("/result/content/0/text").asString()).isEqualTo(after.text());
+      var other = new Caller(Caller.Kind.TEAM_PEER, "another-grant", "another teammate", null, Ingress.TEAM_PEER, null);
+      var hidden = dispatcher.dispatch(request, other, admitted, null).body();
+      assertThat(hidden.has("error") || hidden.at("/result/isError").asBoolean()).isTrue();
+      assertThat(hidden.toString()).doesNotContain("alice@acme.test", "was revoked by");
       assertThat(FakeConnectors.EXECUTIONS).hasSize(before);
+      ConnectionConfig original = admitted.connections().getFirst().config();
+      var replacement = new ConnectionConfig(original.id(), original.name(), original.type(), original.env(),
+          original.version() + 1, TeamsJson.object().put("grant", "different-grant"), Set.of(), null);
+      assertThat(bob.bean(DepartedTools.class).tool(admitted.id(), "stage_sql_query", replacement))
+          .as("a different grant reusing the same connection cannot inherit the old attribution").isEmpty();
       // A name the endpoint never published is still unknown.
       assertThat(call(bob, "my-dev", "stage_sql_nothing", "stage-db", "select 3").text()).contains("Unknown tool");
     }
