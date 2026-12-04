@@ -61,7 +61,7 @@ const GROUPS: readonly { readonly id: PaletteOption['group']; readonly label: st
  * kit's — "AI apps", not the core's "Clients"), its icon, sidebar group (hint) and the words of `data-keywords`.
  */
 const PAGES: Record<string, { readonly label: string; readonly icon: string; readonly hint: string | null; readonly keywords: string }> = {
-  overview: { label: 'Overview', icon: 'layout-dashboard', hint: null, keywords: 'home dashboard setup map health' },
+  overview: { label: 'Overview', icon: 'layout-dashboard', hint: null, keywords: 'home start tasks agents workspace' },
   approvals: { label: 'Approvals', icon: 'user-check', hint: null, keywords: 'requests pending queue decide' },
   connections: { label: 'Connections', icon: 'database', hint: null, keywords: 'databases servers logs clusters' },
   connectors: { label: 'Connectors', icon: 'puzzle', hint: 'Connections', keywords: 'plugins templates mcp servers catalog' },

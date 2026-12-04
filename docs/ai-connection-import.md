@@ -4,7 +4,7 @@
 
 ## Start an import
 
-1. On **Overview**, open the three-dot **More overview actions** menu and choose **Create connections with AI** to analyze a repository. On the first-run welcome screen, **Connections**, or an endpoint, choose **Import with AI**. These actions use a lightbulb icon; the welcome screen recommends AI import as the easiest way to set up your environment.
+1. On **Connections › Connection map**, open the three-dot **More map actions** menu and choose **Create connections with AI** to analyze a repository. On the first-run welcome screen, **Connections**, or an endpoint, choose **Import with AI**. These actions use a lightbulb icon; the welcome screen recommends AI import as the easiest way to set up your environment.
 2. Choose the repository folder. The AI app needs authorized access to this repository and permission to write the private import file on the computer running GateRook; choosing a folder does not give a remote app filesystem access.
 3. Select a GateRook endpoint. Each detected AI app has a card showing its status for this endpoint. Use **Connect** to review the proposed setup and confirm it, or complete the offered browser sign-in. An endpoint does not need existing connections to accept an AI import.
 4. Complete any installation or restart steps. If you configured the app manually, check the exact MCP URL and explicitly confirm that you connected this endpoint. Manual confirmation is not a detected connection. Select **Start** on the chosen app's card when it is ready. This endpoint receives the AI's proposal; you choose the destination for imported connections during review.
