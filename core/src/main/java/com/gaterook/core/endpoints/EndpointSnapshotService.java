@@ -124,10 +124,12 @@ public class EndpointSnapshotService {
             && w.config().version() == pair.config().version()).isEmpty()) {
       throw com.gaterook.connector.api.ConnectorException.unavailable("The shared copy left this endpoint. Nothing ran.", null);
     }
-    if (kind == Caller.Kind.TEAM_PEER && forCaller(endpointId, kind, principalId).stream()
+    boolean receivedShare = PeerEndpoints.is(pair.config().type());
+    if ((kind == Caller.Kind.TEAM_PEER || receivedShare) && forCaller(endpointId, kind, principalId).stream()
         .flatMap(s -> s.onPairs().stream()).noneMatch(p -> p.toolKey().equals(pair.toolKey())
             && p.config().id().equals(pair.config().id()) && p.config().version() == pair.config().version()
             && p.rowVersion() == pair.rowVersion() && p.mode() == pair.mode() && p.view().equals(pair.view()))) {
+      if (receivedShare && kind != Caller.Kind.TEAM_PEER) requireAvailable(endpointId, pair.connectionName());
       throw com.gaterook.connector.api.ConnectorException.denied("Access to this shared tool changed. Nothing ran.");
     }
     return requireAvailable(endpointId, pair.connectionName());

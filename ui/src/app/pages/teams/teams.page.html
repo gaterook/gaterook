@@ -832,7 +832,7 @@
                       @case ('added') {
                         <dl class="gw-kv gw-kv--grid">
                           <div class="gw-kv__row"><dt class="gw-kv__key">In</dt><dd class="gw-kv__value">@for (e of r.endpoints; track e; let last = $last) {<a class="gw-link gw-mono" [routerLink]="['/endpoints', e]"><span class="gw-sr-only">Endpoint </span>{{ e }}</a>@if (!last) {, }}</dd></div>
-                          <div class="gw-kv__row"><dt class="gw-kv__key">Runs on</dt><dd class="gw-kv__value">{{ hostOf(r) }}'s computer, under their modes and policies. @if (r.connected) {Connected now.} @else {It connects at the next call, when their GateRook is online.}</dd></div>
+                          <div class="gw-kv__row"><dt class="gw-kv__key">Runs on</dt><dd class="gw-kv__value">{{ hostOf(r) }}'s computer, under their modes and policies. @if (r.connected) {Connected now. GateRook checks this connection regularly.} @else {GateRook retries the connection automatically while this share is active.}</dd></div>
                           <div class="gw-kv__row"><dt class="gw-kv__key">Approvals</dt><dd class="gw-kv__value">@if (r.approvals === 'recipient') {Calls that change data wait for your approval here, then run on their computer.} @else {Calls that need approval wait for {{ hostOf(r) }}.}@if (r.access === 'ask') { They are asked before each use.}</dd></div>
                         </dl>
                       }

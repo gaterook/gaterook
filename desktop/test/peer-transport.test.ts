@@ -139,6 +139,36 @@ const open = (session: string, role = 'initiator'): Record<string, unknown> => (
   iceServers: [{ urls: ['turn:turn.gaterook.example:3478'], username: 'u', credential: 'c' }] });
 
 describe('main\'s peer transport pump', () => {
+  it('reports OS resume on the authenticated stream without opening or discarding any channel', async () => {
+    pump.start(core.endpoint());
+    await waitFor('the stream', () => core.attached() && pump.attached());
+    pump.resumed();
+    await waitFor('the resume report', () => core.messages().length === 1);
+    assert.equal(pump.hasPage(), false);
+    core.command(open('ps_awake'));
+    await waitFor('the page', () => pages.pages.length === 1);
+    pages.last().events.ready();
+    pages.last().events.report({ t: 'resumed', session: 'ps_awake' });
+    pump.resumed();
+    await waitFor('another resume', () => core.messages().length >= 2);
+    assert.deepEqual(core.messages(), [{ t: 'resumed' }, { t: 'resumed' }]);
+    assert.ok(core.reports.every(r => r.instance === core.runs[0]));
+    assert.deepEqual(core.unsigned, []);
+    assert.equal(pump.sessionCount(), 1);
+    assert.equal(core.runs.length, 1);
+  });
+
+  it('reconnects on resume while waiting to retry a lost stream', async () => {
+    pump = new PeerTransportPump({ openPage: pages.open, retryMs: 60_000 });
+    pump.start(core.endpoint());
+    await waitFor('the stream', () => pump.attached());
+    core.dropStream();
+    await waitFor('the stream to end', () => !pump.attached());
+    pump.resumed();
+    await waitFor('the new stream', () => pump.attached() && core.runs.length === 2);
+    assert.deepEqual(core.unsigned, []);
+  });
+
   it('reads the core\'s signed stream, makes the page for the first session, and pumps both ways in order', async () => {
     pump.start(core.endpoint());
     await waitFor('the stream', () => core.attached() && pump.attached());
