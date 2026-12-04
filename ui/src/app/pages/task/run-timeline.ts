@@ -130,13 +130,17 @@ class GwQuestionPicks {
       justify-content: end;
       margin-block-start: var(--gw-space-1);
     }
-    .queued-actions button { cursor: pointer; min-block-size: var(--gw-size-control-sm); }
+    .queued-actions button {
+      cursor: pointer;
+      min-block-size: var(--gw-size-control-sm);
+      min-inline-size: var(--gw-size-control-sm);
+    }
     .queued-actions button[aria-disabled="true"] {
       color: var(--gw-color-text-disabled);
       cursor: not-allowed;
     }
     @media (hover: hover) and (pointer: fine) {
-      .gw-timeline__item--outgoing:not(:hover):not(:focus-within) .queued-actions button {
+      li:not(:hover):not(:focus-within) > .queued-actions {
         opacity: 0;
         pointer-events: none;
       }

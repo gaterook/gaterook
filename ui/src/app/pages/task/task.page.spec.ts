@@ -249,7 +249,9 @@ describe('Task: the agent at work', () => {
     expect(text('.gw-tag__label', outgoing()[0])).toBe('error.log');
     const footer = row.querySelector('.gw-timeline__content + .queued-actions')!;
     const send = footer.querySelector('button[aria-label="Send now: Also add a test"]')!;
-    expect(Array.from(footer.querySelectorAll('button.gw-link'), button => button.textContent?.trim())).toEqual(['Send now', 'Remove']);
+    expect(send.textContent?.trim()).toBe('Send now');
+    const remove = footer.querySelector('button[aria-label="Remove the waiting message: Also add a test"]')!;
+    expect(remove.querySelector('svg[lucideIcon="x"]')).not.toBeNull();
     expect(text(`#${send.getAttribute('aria-describedby')}`, footer)).toBe('Queued');
 
     api['sendQueuedNow'].mockResolvedValue(run({ queue: [first] }));

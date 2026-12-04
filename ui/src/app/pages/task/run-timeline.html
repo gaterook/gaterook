@@ -40,10 +40,10 @@
               [attr.aria-busy]="e.delivery === 'sending' || queueAction() === e.id ? 'true' : null"
               [attr.title]="run().state === 'working' ? 'Interrupt this turn and send the message' : null"
               (click)="changeQueued(e.id, 'send')">Send now</button>
-            <button class="gw-link" type="button"
+            <button class="gw-link" type="button" title="Remove from queue"
               [attr.aria-label]="'Remove the waiting message: ' + e.text.slice(0, 100)"
               [attr.aria-disabled]="e.delivery === 'sending' || queueAction() ? 'true' : null"
-              (click)="changeQueued(e.id, 'remove')">Remove</button>
+              (click)="changeQueued(e.id, 'remove')"><svg lucideIcon="x" class="gw-icon gw-icon--sm" aria-hidden="true"></svg></button>
           </div>
         }
       </li>
