@@ -272,17 +272,21 @@ class CodexAppServerSessionTest {
   }
 
   @Test
-  void aFollowUpWithChangedPermissionsOrModelWaitsForATurnWithThoseSettings() throws Exception {
-    fake.script(INIT, START, TURN);
-    session(new Settings(Mode.BYPASS, "model-a", "high"), null).open();
+  void aFollowUpWaitsForATurnOfItsOwnOnlyAfterANarrowerMode() throws Exception {
+    String steer = "{'expect':'turn/steer'},{'reply':'turn/steer','result':{'turnId':'tu-1'}}";
+    fake.script(INIT, START, TURN, steer, steer, steer);
+    session(new Settings(Mode.EDIT, "model-a", "high"), null).open();
     session.prompt(new Prompt("Go", List.of()));
     Prompt message = new Prompt("Review without editing", List.of(), "user-2");
-    for (Settings next : List.of(new Settings(Mode.PLAN, "model-a", "high"),
-        new Settings(Mode.BYPASS, "model-b", "high"), new Settings(Mode.BYPASS, "model-a", "low"))) {
-      assertThat(session.configure(next)).isTrue();
-      assertThat(session.steer(message)).isFalse();
-    }
+    assertThat(session.configure(new Settings(Mode.PLAN, "model-a", "high"))).isTrue();
+    assertThat(session.steer(message)).isFalse();
     assertThat(fake.sent().stream().map(m -> m.path("method").asString(""))).doesNotContain("turn/steer");
+    // A wider mode, another model and another effort start with the next turn: none of them holds a message back.
+    for (Settings next : List.of(new Settings(Mode.BYPASS, "model-a", "high"),
+        new Settings(Mode.EDIT, "model-b", "high"), new Settings(Mode.EDIT, "model-a", "low"))) {
+      assertThat(session.configure(next)).isTrue();
+      assertThat(session.steer(message)).isTrue();
+    }
   }
 
   @Test

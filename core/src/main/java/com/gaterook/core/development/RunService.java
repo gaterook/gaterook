@@ -1375,7 +1375,7 @@ public class RunService {
 
   /**
    * A new mode, model or effort; {@code null} keeps one, a blank model or effort is the agent's default. The agent
-   * follows it from the next message; GateRook's own decisions on its requests follow the new mode at once.
+   * follows it from its next turn; GateRook's own decisions on its requests follow the new mode at once.
    */
   public RunView configure(String id, String modeId, String model, String effort, String confirm, long agentGeneration) {
     ActiveRun run = active(id);
@@ -1406,7 +1406,7 @@ public class RunService {
     }
     if (mode != was) {
       run.notice(RunItem.Notice.Level.INFO, "Mode: " + label(mode) + ". GateRook decides the agent's requests this "
-          + "way from now on; the agent follows it from your next message.");
+          + "way from now on; the agent follows it from its next turn.");
       run.items().flush();
     }
     return get(id);

@@ -194,7 +194,7 @@ public final class ClaudeStreamSession implements AgentSession {
 
   @Override
   public boolean supportsSteering() {
-    return steering && turn && !interrupted && !closing && Objects.equals(next, current);
+    return steering && turn && !interrupted && !closing && Settings.takesFollowUp(current, next);
   }
 
   @Override
