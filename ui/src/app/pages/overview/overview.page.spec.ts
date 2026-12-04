@@ -190,6 +190,22 @@ describe('Overview', () => {
     expect(text('#ov-you .gw-empty__text')).toContain('1 agent is working.');
   });
 
+  it('says how many runs a task has and still opens its task page without naming a run', async () => {
+    const { el, text } = await render({
+      runs: [
+        run({ id: 'r1', key: 'ORD-482', state: 'idle', createdAt: '2026-10-22T09:00:00Z' }),
+        run({ id: 'r2', key: 'ORD-482', state: 'stopped', createdAt: '2026-10-22T10:00:00Z', endedAt: '2026-10-22T10:30:00Z' }),
+        run({ id: 'r3', key: 'PAY-318' }),
+      ],
+    });
+    // The row shows the run its page opens with, the one that waits for a review, and how many runs there are.
+    expect(text('#ov-you .gw-client-card__main p')).toMatch(/ · finished 6 min ago · 1 of 2 runs$/);
+    expect(el.querySelector('#ov-you h3 a')!.getAttribute('href')).toBe('/tasks/task?connection=tc_1&key=ORD-482');
+    expect(el.querySelector('#ov-you .gw-client-card__actions a')!.getAttribute('href')).toBe('/tasks/task?connection=tc_1&key=ORD-482#tk-review');
+    // A task with one run says nothing of runs.
+    expect(text('#ov-work .gw-client-card__main p')).toMatch(/ · started 6 min ago$/);
+  });
+
   it('finds a task in every list at once and shows a long list five rows a page', async () => {
     const many = Array.from({ length: 12 }, (_, i) => issue(`ORD-${500 + i}`, i === 7 ? 'Refund the deposit' : `Order sync ${i}`));
     const { el, text, counts, click, type, rows } = await render({ issues: many });
