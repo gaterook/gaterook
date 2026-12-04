@@ -1,9 +1,10 @@
 .run-repositories {
   display: flex;
+  container-type: inline-size;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--gw-space-1-5);
-  max-block-size: min(26dvh, 9rem);
+  max-block-size: min(28dvh, 12rem);
   overflow-y: auto;
   padding: var(--gw-space-1);
   border-block-end: var(--gw-border-width-default) solid var(--gw-color-border-default);
@@ -22,7 +23,7 @@
 }
 
 .run-repository .gw-tag__label {
-  max-inline-size: min(20ch, 38%);
+  max-inline-size: min(20ch, 38cqi);
   white-space: nowrap;
 }
 
