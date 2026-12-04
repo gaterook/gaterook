@@ -92,11 +92,11 @@ const done = (more: Partial<HandOffDone> = {}, masked = 0): HandedOff => ({
   masked,
 });
 
-let api: { handOff: ReturnType<typeof vi.fn> };
+let api: { handOff: ReturnType<typeof vi.fn>; cancelBringIn: ReturnType<typeof vi.fn> };
 let openCompareUrl: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
-  api = { handOff: vi.fn().mockResolvedValue(done()) };
+  api = { handOff: vi.fn().mockResolvedValue(done()), cancelBringIn: vi.fn().mockResolvedValue(run({ state: 'idle' })) };
   openCompareUrl = vi.fn().mockResolvedValue(undefined);
   TestBed.configureTestingModule({
     providers: [
@@ -154,7 +154,7 @@ describe('Hand off', () => {
     expect(Array.from(el.querySelectorAll('.gw-radio__label')).map((l) => squash(l.textContent))).toEqual([
       'Open a pull request',
       'Ask Claude Code to open the pull request',
-      'Ask Claude Code to merge into a local branch',
+      'Merge into a local branch',
     ]);
     expect(el.querySelector<HTMLInputElement>('#tk-ho-how-gaterook')!.checked).toBe(true);
     expect(squash(el.querySelector('#tk-ho-how-gaterook-h')!.textContent)).toBe(
@@ -296,7 +296,7 @@ describe('Hand off', () => {
     expect(Array.from(el.querySelectorAll('.gw-radio__label')).map((l) => squash(l.textContent))).toEqual([
       'Open a pull request',
       'Ask Claude Code to open the pull request',
-      'Ask Claude Code to merge into a local branch',
+      'Merge into a local branch',
     ]);
     expect(squash(el.querySelector('#tk-ho-how-gaterook-h')!.textContent)).toBe(
       'GateRook opens it from the branch it pushed. The agent does none of it.',
@@ -328,13 +328,13 @@ describe('Hand off', () => {
     });
   });
 
-  it('asks the agent for a pull request GateRook has no way to open, or to merge the pushed branch locally', async () => {
+  it('asks the agent for a pull request GateRook has no way to open, or merges the pushed branch locally', async () => {
     const repo = { ...LEFT_OUT.repositories![0], pullRequestVia: null };
     const { el, squash, submit, settle, host } = await render(
       { ...LEFT_OUT, pullRequestVia: null, repositories: [repo] }, run({ state: 'handed-off' }));
     expect(Array.from(el.querySelectorAll('.gw-radio__label')).map((l) => squash(l.textContent))).toEqual([
       'Ask Claude Code to open the pull request',
-      'Ask Claude Code to merge into a local branch',
+      'Merge into a local branch',
     ]);
     expect(el.querySelector<HTMLInputElement>('#tk-ho-how-agent-pr')!.checked).toBe(true);
     expect(squash(el.querySelector('#tk-ho-how-agent-pr-h')!.textContent)).toBe(
@@ -344,14 +344,27 @@ describe('Hand off', () => {
       + 'gaterook/pay-311 on acme/payments-api. Outside its worktree it asks you first, unless permissions are bypassed.');
     await submit();
     expect(host.published).toEqual({ action: 'pr', headSha: 'def456', treeSha: 'fed654', targets: { web: { branch: 'main', sha: 'aaa111' } } });
-    const merge = el.querySelector<HTMLInputElement>('#tk-ho-how-agent-merge')!;
+    const merge = el.querySelector<HTMLInputElement>('#tk-ho-how-merge')!;
     merge.checked = true;
     merge.dispatchEvent(new Event('change'));
     await settle();
-    expect(squash(el.querySelector('#tk-ho-how-agent-merge-h')!.textContent)).toBe('Nothing is pushed.');
+    expect(squash(el.querySelector('#tk-ho-how-merge-h')!.textContent)).toBe('GateRook commits the task\'s work and merges it. Nothing is pushed.');
+    expect(squash(el.querySelector('button[type="submit"]')!.textContent)).toBe('Merge');
     await submit();
     expect(host.published).toEqual({ action: 'merge', headSha: 'cab321', treeSha: 'fed654', targets: { web: { branch: 'develop', sha: 'ccc333' } } });
     expect(api.handOff).not.toHaveBeenCalled();
+  });
+
+  it('offers to cancel a merge that waits for its conflicts', async () => {
+    const waiting = { ...LEFT_OUT.repositories![0], merging: true };
+    const { el, squash, settle, toasts, host } = await render({ ...LEFT_OUT, repositories: [waiting] });
+    const alert = el.querySelector('.gw-alert--warning')!;
+    expect(squash(alert.querySelector('.gw-alert__title')!.textContent)).toBe('A merge into the task waits for its conflicts');
+    alert.querySelector<HTMLButtonElement>('button')!.click();
+    await settle();
+    expect(api.cancelBringIn).toHaveBeenCalledExactlyOnceWith('run_1', 'web');
+    expect(toasts().at(-1)).toMatchObject({ tone: 'success', title: 'Merge cancelled' });
+    expect(host.stale).toBe(1);
   });
 
   it('sends a GitHub pull request’s description as edited, says what was masked and what wasn’t done', async () => {

@@ -1,14 +1,15 @@
 import {
   ChangeDetectionStrategy, Component, computed, input, linkedSignal, output, signal,
 } from '@angular/core';
-import { AgentPublicationRequest, HandOffPlan, Run } from '../../core/api/development.api';
+import { HandOffPlan, LocalMergeRequest, Run } from '../../core/api/development.api';
 import { GwSearchSelect } from '../../kit/search-select';
 
-export type ReviewBranches = Omit<AgentPublicationRequest, 'agentGeneration'>;
+/** A local merge GateRook makes, or the pull request the agent opens. */
+export type ReviewBranches = LocalMergeRequest & { readonly action: 'merge' | 'pr' };
 
 /**
- * The branch the current agent merges into locally or opens its pull request into, one per changed repository, in
- * the hand-off dialog. Recent targets come first; the dialog's button sends the request through `submit()`.
+ * The branch GateRook merges into locally or the current agent opens its pull request into, one per changed
+ * repository, in the hand-off dialog. Recent targets come first; the dialog's button sends it through `submit()`.
  */
 @Component({
   selector: 'gw-review-branch-action',
@@ -18,7 +19,7 @@ export type ReviewBranches = Omit<AgentPublicationRequest, 'agentGeneration'>;
   templateUrl: './review-branch-action.html',
 })
 export class GwReviewBranchAction {
-  readonly kind = input.required<AgentPublicationRequest['action']>();
+  readonly kind = input.required<ReviewBranches['action']>();
   readonly plan = input<HandOffPlan | null>(null);
   readonly run = input.required<Run>();
   readonly agent = input.required<string>();
@@ -47,11 +48,12 @@ export class GwReviewBranchAction {
   protected readonly ready = computed(() => this.choices().every(c => c.branches.includes(this.selected()[c.repo.id])));
   readonly unavailable = computed(() => {
     const plan = this.plan();
-    if (this.sending()) return 'Sending the request to the agent.';
+    if (this.sending()) return this.kind() === 'merge' ? 'Merging.' : 'Sending the request to the agent.';
     // The dialog's button reads this as soon as the field is created, before its run and plan are bound.
     if (!plan) return 'Waiting for the hand-off plan.';
     const run = this.run();
-    if (run.mode === 'plan') return 'Plan only mode cannot change branches.';
+    // The person's own merge needs no agent; Plan only keeps the agent from changing branches.
+    if (run.mode === 'plan' && this.kind() === 'pr') return 'Plan only mode cannot change branches.';
     // A handed-off run's agent stopped; the request resumes it.
     if (run.state !== 'idle' && run.state !== 'ready' && run.state !== 'handed-off') return 'Wait for the agent to finish its turn.';
     if (run.handoff?.partial) return 'Finish the pending hand-off first.';

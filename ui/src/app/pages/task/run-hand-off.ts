@@ -18,14 +18,15 @@ import { problem } from '../tasks/trackers.data';
 import { GwReviewBranchAction, ReviewBranches } from './review-branch-action';
 import { handOffText } from './task.data';
 
-/** Who hands the run off: GateRook's own steps, or a request to the run's agent. */
-export type HandOffWay = 'gaterook' | 'agent-pr' | 'agent-merge';
+/** Who hands the run off: GateRook's own steps, the agent's pull request, or GateRook's local merge. */
+export type HandOffWay = 'gaterook' | 'agent-pr' | 'merge';
 
 /**
  * The hand-off dialog's form (kit task.html, `#tk-handoff`). GateRook's way is exactly what GateRook does with a
  * reviewed run (commit and push its branch, the pull request, the comment, the issue's new status and its work log),
  * as the core planned it: the plan's head and tree go back with it, so a worktree that changed since is refused (409)
- * instead of pushed unseen. The other two ways ask the run's agent to open the pull request or to merge locally.
+ * instead of pushed unseen. The agent's way asks it to open the pull request; the merge commits the run's work and
+ * merges it into a local branch, also one another folder has checked out.
  */
 @Component({
   selector: 'form[gwRunHandOff]',
@@ -53,8 +54,11 @@ export class GwRunHandOff {
   readonly handedOff = output<HandedOff>();
   /** The worktree changed since the plan was read: the page reads it again. */
   readonly stale = output<void>();
-  /** The person asks the agent to open the pull request or to merge locally. */
+  /** The person asks the agent to open the pull request, or GateRook to merge locally. */
   readonly publish = output<ReviewBranches>();
+  /** A branch brought into the run waits for its conflicts: the person may cancel that merge here. */
+  protected readonly merging = computed(() => (this.plan().repositories ?? []).filter(r => r.merging));
+  protected readonly cancelling = signal(false);
 
   /**
    * A hand-off pushed the branch and left the pull request out, and nothing changed since: only the pull request is
@@ -161,6 +165,21 @@ export class GwRunHandOff {
   protected readonly blocked = computed(
     () => this.sending() || this.plan().problems.length > 0 || !this.commitMessage().trim(),
   );
+
+  protected async cancelMerge(repository: string): Promise<void> {
+    if (this.cancelling()) return;
+    this.cancelling.set(true);
+    try {
+      await this.api.cancelBringIn(this.run().id, repository);
+      this.toasts.show({ tone: 'success', title: 'Merge cancelled', body: 'The task is back at its last commit.' });
+    } catch (error) {
+      const p = problem(error, 'The merge wasn’t cancelled');
+      this.toasts.show({ tone: 'danger', title: p.title, body: p.detail });
+    } finally {
+      this.cancelling.set(false);
+      this.stale.emit();
+    }
+  }
 
   protected async submit(e: Event): Promise<void> {
     e.preventDefault();

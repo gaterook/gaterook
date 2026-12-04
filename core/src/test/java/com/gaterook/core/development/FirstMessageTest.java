@@ -44,7 +44,7 @@ class FirstMessageTest {
     var first = FirstMessage.afterSwitch("PAY-311", repositories, null, message);
 
     assertThat(first.text()).contains("PAY-311", "1-shop (pay-311 from main)", "2-tax (pay-311 from stable)",
-        "any branch or a detached HEAD", "Keep merges local", "preserve the work already done", "```gaterook-review")
+        "Leave commits and merges to GateRook", "merge_branch", "update_from_branch", "preserve the work already done", "```gaterook-review")
         .endsWith("\n\nFinish the rounding tests.");
     assertThat(first.attachments()).containsExactly(file);
     assertThat(first.itemId()).isEqualTo("user-message");
@@ -54,7 +54,7 @@ class FirstMessageTest {
   void aContinuedConversationReceivesTheReviewFormatAndKeepsProviderCommandsIntact() {
     var message = new AgentSession.Prompt("Check the refunds in the demo.", List.of(), "user-2");
     var turn = FirstMessage.continuation(message);
-    assertThat(turn.text()).contains("any branch or a detached HEAD", "the checks you", "```gaterook-review",
+    assertThat(turn.text()).contains("Leave commits and merges to GateRook", "the checks you", "```gaterook-review",
         "\"test\"", "\"demo\"", "\"handoff\"", "execute the selected action within the run's permissions",
         "Push only when the person explicitly requests a push or a pull request",
         "unless the person explicitly requests it in the task chat").endsWith(message.text());

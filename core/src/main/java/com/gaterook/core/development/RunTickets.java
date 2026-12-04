@@ -128,12 +128,18 @@ public final class RunTickets {
       return run.id();
     }
 
+    /** The live run this access was issued to; the caller checks {@link #verifiedRun} first. */
+    ActiveRun activeRun() {
+      return run;
+    }
+
     private boolean live() {
       return sessions.get(run) == this && !run.ending() && ActiveRun.UNFINISHED.contains(run.state())
           && clock.instant().isBefore(expires);
     }
 
-    private DevelopmentRunEntity verifiedRun() {
+    /** The run's row while this access is live and the run's mode is the one its broker applies. */
+    DevelopmentRunEntity verifiedRun() {
       if (!live()) {
         throw inactive();
       }

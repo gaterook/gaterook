@@ -120,6 +120,9 @@ beforeEach(() => {
     handOffPlan: vi.fn().mockResolvedValue(PLAN),
     handOff: vi.fn().mockResolvedValue(HANDED_OFF),
     publishWithAgent: vi.fn(),
+    mergeLocally: vi.fn(),
+    bringIn: vi.fn(),
+    cancelBringIn: vi.fn(),
     accountModels: vi.fn().mockResolvedValue({ models: [], message: null }),
     scopeBranches: vi.fn().mockResolvedValue({ branches: ['main', 'master', 'release'], defaultBranch: 'main' }),
     recommendSkills: vi.fn().mockResolvedValue({ recommended: [] }),
@@ -1328,14 +1331,15 @@ describe('Task: review and hand-off', () => {
   };
 
   /** Opens Hand off from the Review card and, unless GateRook's own way is wanted, asks the agent instead. */
-  async function handOff(page: Awaited<ReturnType<typeof open>>, how?: 'agent-pr' | 'agent-merge') {
+  async function handOff(page: Awaited<ReturnType<typeof open>>, how?: 'agent-pr' | 'merge') {
     await page.click(page.button('Hand off ORD-482'));
     const dialog = page.el.querySelector<HTMLDialogElement>('#tk-handoff')!;
     if (how) await page.click(dialog.querySelector('#tk-ho-how-' + how));
-    return { dialog, send: () => page.button(how ? 'Ask Claude Code' : 'Hand off ORD-482', dialog)! };
+    const label = how === 'merge' ? 'Merge' : how ? 'Ask Claude Code' : 'Hand off ORD-482';
+    return { dialog, send: () => page.button(label, dialog)! };
   }
 
-  it.each(['merge', 'pr'] as const)('sends the chosen %s target to the current agent and returns to Work', async action => {
+  it.each(['merge', 'pr'] as const)('sends the chosen %s target and closes Hand off', async action => {
     api['handOffPlan'].mockResolvedValue({
       ...PLAN, warnings: ['The diff masks a secret.'], repositories: [{
         ...originRepo, pullRequestVia: null,
@@ -1347,13 +1351,15 @@ describe('Task: review and hand-off', () => {
     });
     api['runs'].mockResolvedValue([idle({ agentGeneration: 2 })]);
     api['publishWithAgent'].mockResolvedValue({ run: idle({ state: 'working', agentGeneration: 2 }), warnings: [] });
+    api['mergeLocally'].mockResolvedValue({ run: idle({ agentGeneration: 2 }), merges: [{ id: 'repo', folderDisplay:
+      'payments-api', branch: PLAN.branch, target: 'release/v2', sha: 'aaa999', checkout: '~/src/payments-api', conflicts: [] }] });
     const page = await open('/tasks/task?connection=tc_1&key=ORD-482');
     const { el, click, text, settle } = page;
     const { dialog } = await handOff(page);
-    const send = () => page.button('Ask Claude Code', dialog)!;
+    const send = () => page.button(action === 'merge' ? 'Merge' : 'Ask Claude Code', dialog)!;
     // GateRook's own way says what the plan warns about.
     expect(text('form[gwRunHandOff] .gw-alert--warning', dialog)).toContain('The diff masks a secret.');
-    await click(dialog.querySelector(action === 'merge' ? '#tk-ho-how-agent-merge' : '#tk-ho-how-agent-pr'));
+    await click(dialog.querySelector(action === 'merge' ? '#tk-ho-how-merge' : '#tk-ho-how-agent-pr'));
     expect(dialog.textContent).not.toContain('The diff masks a secret.');
     const field = dialog.querySelector<HTMLInputElement>(`#tk-review-${action}-targets-0`)!;
     expect(text(`label[for="${field.id}"]`, dialog)).toBe('Into');
@@ -1362,7 +1368,7 @@ describe('Task: review and hand-off', () => {
       expect(hint).toContain(`pushes ${PLAN.branch} to ${originRepo.pushDestinations[0]}`);
       expect(hint).toContain('opens the pull request on ' + originRepo.repository);
     } else {
-      expect(hint).toContain(`merges ${PLAN.branch} into it there`);
+      expect(hint).toContain(`commits the task's work on ${PLAN.branch} and merges it into this branch`);
       expect(hint).not.toContain('pushes');
     }
     const branches = () => [...dialog.querySelectorAll<HTMLElement>(`#${field.id}-options [role="option"]`)].map(row => row.textContent?.trim());
@@ -1379,22 +1385,54 @@ describe('Task: review and hand-off', () => {
     expect(field.value).toBe('release/v2');
     expect(api['publishWithAgent']).not.toHaveBeenCalled();
     await click(send());
-    expect(api['publishWithAgent']).toHaveBeenCalledExactlyOnceWith('run_1', {
-      action, agentGeneration: 2, headSha: action === 'merge' ? PLAN.localMergeHeadSha : PLAN.headSha, treeSha: PLAN.treeSha,
-      targets: { repo: { branch: 'release/v2', sha: action === 'merge' ? 'def456' : 'def123' } },
-    });
+    if (action === 'pr') {
+      expect(api['publishWithAgent']).toHaveBeenCalledExactlyOnceWith('run_1', {
+        action, agentGeneration: 2, headSha: PLAN.headSha, treeSha: PLAN.treeSha,
+        targets: { repo: { branch: 'release/v2', sha: 'def123' } },
+      });
+      // The agent's turn starts: the page returns to Work.
+      expect(el.querySelector('#tk-review')).toBeNull();
+      expect(document.activeElement?.id).toBe('tk-reply-text');
+    } else {
+      // GateRook merges itself; the agent gets no message.
+      expect(api['mergeLocally']).toHaveBeenCalledExactlyOnceWith('run_1', {
+        headSha: PLAN.localMergeHeadSha, treeSha: PLAN.treeSha, targets: { repo: { branch: 'release/v2', sha: 'def456' } },
+      });
+      expect(api['publishWithAgent']).not.toHaveBeenCalled();
+      expect(page.lastToast()).toMatchObject({ tone: 'success', title: 'Merged into release/v2' });
+      expect(page.lastToast()?.body).toContain('The checkout in ~/src/payments-api moved with it.');
+    }
     expect(api['handOff']).not.toHaveBeenCalled();
     expect(dialog.open).toBe(false);
-    expect(el.querySelector('#tk-review')).toBeNull();
-    expect(document.activeElement?.id).toBe('tk-reply-text');
+  });
+
+  it('offers to bring a conflicting target into the task and keeps Hand off open', async () => {
+    api['handOffPlan'].mockResolvedValue({ ...PLAN, repositories: [originRepo] });
+    api['mergeLocally'].mockResolvedValue({ run: idle(), merges: [{ id: 'repo', folderDisplay: 'payments-api',
+      branch: PLAN.branch, target: 'develop', sha: null, checkout: null, conflicts: ['src/refunds.ts'] }] });
+    api['bringIn'].mockResolvedValue({ run: idle(), id: 'repo', target: 'develop', sha: null, conflicts: ['src/refunds.ts'] });
+    const page = await open('/tasks/task?connection=tc_1&key=ORD-482');
+    const { dialog, send } = await handOff(page, 'merge');
+    await page.click(send());
+    const toast = page.lastToast()!;
+    expect(toast).toMatchObject({ tone: 'warning', title: 'Nothing merged into develop' });
+    expect(toast.body).toContain('conflict with develop in src/refunds.ts');
+    expect(toast.actions[0].label).toBe('Bring develop into the task');
+    expect(dialog.open).toBe(true);
+    const plans = api['handOffPlan'].mock.calls.length;
+    toast.actions[0].onClick!();
+    await page.settle();
+    expect(api['bringIn']).toHaveBeenCalledExactlyOnceWith('run_1', { repository: 'repo', branch: 'develop', sha: 'abc456' });
+    expect(page.lastToast()).toMatchObject({ tone: 'warning', title: 'develop is in the task, with conflicts' });
+    expect(api['handOffPlan'].mock.calls.length).toBeGreaterThan(plans);
   });
 
   it('clears the branch search on Escape and submits the keyboard selection', async () => {
     api['handOffPlan'].mockResolvedValue({ ...PLAN, repositories: [originRepo] });
-    api['publishWithAgent'].mockResolvedValue({ run: idle({ state: 'working' }), warnings: [] });
+    api['mergeLocally'].mockResolvedValue({ run: idle(), merges: [] });
     const page = await open('/tasks/task?connection=tc_1&key=ORD-482');
     const { click, settle, text } = page;
-    const { dialog, send } = await handOff(page, 'agent-merge');
+    const { dialog, send } = await handOff(page, 'merge');
     const field = dialog.querySelector<HTMLInputElement>('#tk-review-merge-targets-0')!;
     const panel = dialog.querySelector<HTMLElement>('#tk-review-merge-targets-0-options')!;
     const press = async (key: string) => {
@@ -1409,7 +1447,7 @@ describe('Task: review and hand-off', () => {
     expect(send().getAttribute('aria-disabled')).toBe('true');
     expect(text('#' + send().getAttribute('aria-describedby'), dialog)).toBe('Select a branch from the list.');
     await press('Enter');
-    expect(api['publishWithAgent']).not.toHaveBeenCalled();
+    expect(api['mergeLocally']).not.toHaveBeenCalled();
     await press('Escape');
     expect(panel.hidden).toBe(true);
     expect(dialog.open).toBe(true);
@@ -1420,9 +1458,8 @@ describe('Task: review and hand-off', () => {
     await press('Enter');
     expect(field.value).toBe('release/v2');
     await click(send());
-    expect(api['publishWithAgent']).toHaveBeenCalledExactlyOnceWith('run_1', {
-      action: 'merge', agentGeneration: 0, headSha: PLAN.localMergeHeadSha, treeSha: PLAN.treeSha,
-      targets: { repo: { branch: 'release/v2', sha: 'def456' } },
+    expect(api['mergeLocally']).toHaveBeenCalledExactlyOnceWith('run_1', {
+      headSha: PLAN.localMergeHeadSha, treeSha: PLAN.treeSha, targets: { repo: { branch: 'release/v2', sha: 'def456' } },
     });
   });
 
@@ -1434,10 +1471,10 @@ describe('Task: review and hand-off', () => {
       ...originRepo, id: 'web', repository: 'acme/web', folderDisplay: 'web', localTargetBranches: { develop: 'def111' },
     }, { ...originRepo, id: 'manual', changed: false, localMergeChanged: false, localTargetBranches: {} }] });
     let reject!: (error: unknown) => void;
-    api['publishWithAgent'].mockImplementation(() => new Promise((_, no) => { reject = no; }));
+    api['mergeLocally'].mockImplementation(() => new Promise((_, no) => { reject = no; }));
     const page = await open('/tasks/task?connection=tc_1&key=ORD-482');
     const { el, click, settle, text, lastToast } = page;
-    const { dialog, send } = await handOff(page, 'agent-merge');
+    const { dialog, send } = await handOff(page, 'merge');
     expect(dialog.textContent).not.toContain('The diff masks a secret.');
     const fields = [...dialog.querySelectorAll<HTMLInputElement>('[role="combobox"]')];
     expect(fields.map((f) => text(`label[for="${f.id}"]`, dialog))).toEqual(['Into · payments-api', 'Into · web']);
@@ -1448,8 +1485,8 @@ describe('Task: review and hand-off', () => {
     send().click();
     send().click();
     await settle();
-    expect(api['publishWithAgent']).toHaveBeenCalledExactlyOnceWith('run_1', {
-      action: 'merge', agentGeneration: 0, headSha: PLAN.localMergeHeadSha, treeSha: PLAN.treeSha,
+    expect(api['mergeLocally']).toHaveBeenCalledExactlyOnceWith('run_1', {
+      headSha: PLAN.localMergeHeadSha, treeSha: PLAN.treeSha,
       targets: { repo: { branch: 'release/v2', sha: 'def456' }, web: { branch: 'develop', sha: 'def111' } },
     });
     expect(send().getAttribute('aria-disabled')).toBe('true');
@@ -1467,7 +1504,7 @@ describe('Task: review and hand-off', () => {
       ...PLAN, problems: ['No origin configured.'],
       repositories: [{ ...originRepo, repository: null, targetBranches: {}, pushDestinations: [] }],
     });
-    api['publishWithAgent'].mockResolvedValue({ run: idle({ state: 'working' }), warnings: [] });
+    api['mergeLocally'].mockResolvedValue({ run: idle(), merges: [] });
     const page = await open('/tasks/task?connection=tc_1&key=ORD-482');
     const { click, text } = page;
     const { dialog, send } = await handOff(page);
@@ -1475,12 +1512,11 @@ describe('Task: review and hand-off', () => {
     await click(dialog.querySelector('#tk-ho-how-agent-pr'));
     expect(page.button('Ask Claude Code', dialog)!.getAttribute('aria-disabled')).toBe('true');
     expect(text('#tk-review-pr-targets-reason', dialog)).toBe('No origin configured.');
-    await click(dialog.querySelector('#tk-ho-how-agent-merge'));
+    await click(dialog.querySelector('#tk-ho-how-merge'));
     expect(dialog.querySelector<HTMLInputElement>('#tk-review-merge-targets-0')!.value).toBe('develop');
-    await click(page.button('Ask Claude Code', dialog));
-    expect(api['publishWithAgent']).toHaveBeenCalledExactlyOnceWith('run_1', {
-      action: 'merge', agentGeneration: 0, headSha: PLAN.localMergeHeadSha, treeSha: PLAN.treeSha,
-      targets: { repo: { branch: 'develop', sha: 'abc456' } },
+    await click(page.button('Merge', dialog));
+    expect(api['mergeLocally']).toHaveBeenCalledExactlyOnceWith('run_1', {
+      headSha: PLAN.localMergeHeadSha, treeSha: PLAN.treeSha, targets: { repo: { branch: 'develop', sha: 'abc456' } },
     });
   });
 
@@ -1488,12 +1524,12 @@ describe('Task: review and hand-off', () => {
     api['handOffPlan'].mockResolvedValue({ ...PLAN, repositories: [{ ...originRepo, localTargetBranches: {} }] });
     const page = await open('/tasks/task?connection=tc_1&key=ORD-482');
     const { click, text } = page;
-    const { dialog, send } = await handOff(page, 'agent-merge');
+    const { dialog, send } = await handOff(page, 'merge');
     expect(send().getAttribute('aria-disabled')).toBe('true');
     expect(text('#tk-review-merge-targets-reason', dialog)).toBe('No target branches are available for payments-api.');
     expect(dialog.querySelector('#tk-review-merge-targets-0-options [role="option"]')).toBeNull();
     await click(dialog.querySelector('#tk-ho-how-agent-pr'));
-    expect(send().getAttribute('aria-disabled')).toBeNull();
+    expect(page.button('Ask Claude Code', dialog)!.getAttribute('aria-disabled')).toBeNull();
     expect(api['publishWithAgent']).not.toHaveBeenCalled();
   });
 
@@ -1502,22 +1538,24 @@ describe('Task: review and hand-off', () => {
       ...PLAN, problems: ['Nothing to hand off.'], repositories: [{ ...originRepo, changed: false }],
     });
     const page = await open('/tasks/task?connection=tc_1&key=ORD-482');
-    const { dialog, send } = await handOff(page, 'agent-merge');
+    const { dialog, send } = await handOff(page, 'merge');
     expect(dialog.querySelector('#tk-review-merge-targets-0-options [data-value="develop"]')).not.toBeNull();
     expect(send().getAttribute('aria-disabled')).toBeNull();
     await page.click(dialog.querySelector('#tk-ho-how-agent-pr'));
-    expect(send().getAttribute('aria-disabled')).toBe('true');
+    expect(page.button('Ask Claude Code', dialog)!.getAttribute('aria-disabled')).toBe('true');
   });
 
-  it('keeps the agent branch actions unavailable in plan-only mode', async () => {
+  it('keeps the agent’s pull request unavailable in plan-only mode, but not GateRook’s merge', async () => {
     api['runs'].mockResolvedValue([idle({ mode: 'plan' })]);
     api['handOffPlan'].mockResolvedValue({ ...PLAN, repositories: [originRepo] });
     const page = await open('/tasks/task?connection=tc_1&key=ORD-482');
-    const { dialog, send } = await handOff(page, 'agent-merge');
+    const { dialog, send } = await handOff(page, 'agent-pr');
     expect(send().getAttribute('aria-disabled')).toBe('true');
-    expect(page.text('#tk-review-merge-targets-reason', dialog)).toBe('Plan only mode cannot change branches.');
+    expect(page.text('#tk-review-pr-targets-reason', dialog)).toBe('Plan only mode cannot change branches.');
     await page.click(send());
     expect(api['publishWithAgent']).not.toHaveBeenCalled();
+    await page.click(dialog.querySelector('#tk-ho-how-merge'));
+    expect(page.button('Merge', dialog)!.getAttribute('aria-disabled')).toBeNull();
   });
 
   it('puts a suggested message in the draft, and Hand off takes the agent’s pull request target once its plan is read', async () => {
@@ -1974,7 +2012,7 @@ describe('Task: a run that ended', () => {
     expect(desktop['openCompareUrl']).toHaveBeenCalledWith('run_1', 'repo', 'pull-request');
   });
 
-  it('a handed-off run without a pull request offers to open it, or the agent’s merge of the pushed branch', async () => {
+  it('a handed-off run without a pull request offers to open it, or GateRook’s merge of the pushed branch', async () => {
     api['runs'].mockResolvedValue([run({
       state: 'handed-off', endedAt: '2026-10-22T12:31:00Z', prUrl: null, agentGeneration: 2,
       handoff: { ...HANDED_OFF.handoff, branch: 'gaterook/pay-311', pullRequestUrl: null, compareUrl: null, via: null },
@@ -1985,7 +2023,8 @@ describe('Task: a run that ended', () => {
       pushDestinations: ['github.com/acme/payments-api'], targetBranches: { main: 'abc123' },
       localMergeChanged: true, localTargetBranches: { develop: 'abc456' },
     }] });
-    api['publishWithAgent'].mockResolvedValue({ run: run({ state: 'working', agentGeneration: 2 }), warnings: [] });
+    api['mergeLocally'].mockResolvedValue({ run: run({ state: 'handed-off' }), merges: [{ id: 'repo',
+      folderDisplay: 'payments-api', branch: PLAN.branch, target: 'develop', sha: 'aaa999', checkout: null, conflicts: [] }] });
     const { el, text, button, click } = await open();
     const card = el.querySelector('aside [aria-labelledby="tk-done-t"]')!;
     expect(text('.gw-text-caption', card)).toBe('No pull request is open yet. The worktree stays until you discard the run.');
@@ -1994,13 +2033,13 @@ describe('Task: a run that ended', () => {
     expect(dialog.open).toBe(true);
     expect(text('#tk-handoff-t', dialog)).toBe('Merge or open a pull request');
     expect(button('Open pull request', dialog)).not.toBeNull();
-    // The agent merges on the handed-off run: the request resumes it.
-    await click(dialog.querySelector('#tk-ho-how-agent-merge'));
-    await click(button('Ask Claude Code', dialog));
-    expect(api['publishWithAgent']).toHaveBeenCalledExactlyOnceWith('run_1', {
-      action: 'merge', agentGeneration: 2, headSha: PLAN.localMergeHeadSha, treeSha: PLAN.treeSha,
-      targets: { repo: { branch: 'develop', sha: 'abc456' } },
+    // GateRook merges the handed-off branch; the agent stays stopped.
+    await click(dialog.querySelector('#tk-ho-how-merge'));
+    await click(button('Merge', dialog));
+    expect(api['mergeLocally']).toHaveBeenCalledExactlyOnceWith('run_1', {
+      headSha: PLAN.localMergeHeadSha, treeSha: PLAN.treeSha, targets: { repo: { branch: 'develop', sha: 'abc456' } },
     });
+    expect(api['publishWithAgent']).not.toHaveBeenCalled();
     expect(dialog.open).toBe(false);
   });
 

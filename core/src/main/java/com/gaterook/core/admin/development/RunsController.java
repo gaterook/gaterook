@@ -256,9 +256,37 @@ class RunsController {
     return runs.document(id, path);
   }
 
+  /** {@code {action: "pr", agentGeneration, headSha, treeSha, targets}}: asks the agent to open the pull requests. */
   @PostMapping("/api/development/runs/{id}/agent-publication")
   RunService.Sent publishWithAgent(@PathVariable String id, @RequestBody JsonNode body) {
     JsonNode b = StrictBody.object(body, Set.of("action", "agentGeneration", "headSha", "treeSha", "targets"));
+    return runs.publishWithAgent(id, StrictBody.text(b, "action"), StrictBody.number(b, "agentGeneration"),
+        StrictBody.text(b, "headSha"), StrictBody.text(b, "treeSha"), targets(b));
+  }
+
+  /** {@code {headSha, treeSha, targets}}: the plan's local merge head and tree, and a local branch per repository. */
+  @PostMapping("/api/development/runs/{id}/merge")
+  RunService.Merged merge(@PathVariable String id, @RequestBody JsonNode body) {
+    JsonNode b = StrictBody.object(body, Set.of("headSha", "treeSha", "targets"));
+    return runs.mergeLocally(id, StrictBody.text(b, "headSha"), StrictBody.text(b, "treeSha"), targets(b));
+  }
+
+  /** {@code {repository, branch, sha}}: brings a local branch at that tip into one repository of the run. */
+  @PostMapping("/api/development/runs/{id}/bring-in")
+  RunService.BroughtIn bringIn(@PathVariable String id, @RequestBody JsonNode body) {
+    JsonNode b = StrictBody.object(body, Set.of("repository", "branch", "sha"));
+    return runs.bringIn(id, StrictBody.text(b, "repository"),
+        new RunService.BranchTip(StrictBody.text(b, "branch"), StrictBody.text(b, "sha")));
+  }
+
+  /** {@code {repository}}: cancels the merge a bring-in left waiting for its conflicts. */
+  @PostMapping("/api/development/runs/{id}/bring-in/cancel")
+  RunService.RunView cancelBringIn(@PathVariable String id, @RequestBody JsonNode body) {
+    JsonNode b = StrictBody.object(body, Set.of("repository"));
+    return runs.cancelBringIn(id, StrictBody.text(b, "repository"));
+  }
+
+  private static Map<String, RunService.BranchTip> targets(JsonNode b) {
     JsonNode targets = b.get("targets");
     if (targets == null || !targets.isObject()) {
       throw ProblemException.unprocessable("Branch selection", "Send target branches by repository ID.", "/targets");
@@ -268,8 +296,7 @@ class RunsController {
       JsonNode choice = StrictBody.object(targets.get(repo), Set.of("branch", "sha"));
       choices.put(repo, new RunService.BranchTip(StrictBody.text(choice, "branch"), StrictBody.text(choice, "sha")));
     }
-    return runs.publishWithAgent(id, StrictBody.text(b, "action"), StrictBody.number(b, "agentGeneration"),
-        StrictBody.text(b, "headSha"), StrictBody.text(b, "treeSha"), choices);
+    return choices;
   }
 
   @GetMapping("/api/development/runs/{id}/handoff/plan")

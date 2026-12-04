@@ -722,15 +722,53 @@ export interface HandOffPlan {
     /** Display order is explicit because JavaScript enumerates integer-like branch names first in objects. */
     readonly localTargetBranchOrder?: readonly string[];
     readonly targetBranchOrder?: readonly string[];
+    /** A branch brought into the task waits for its conflicts to be resolved, or the merge to be cancelled. */
+    readonly merging?: boolean;
   }[];
 }
 
-export interface AgentPublicationRequest {
-  readonly action: 'merge' | 'pr';
+/** `POST /runs/{id}/merge`: the plan's `localMergeHeadSha` and tree, and a local branch at its tip per changed repository. */
+export interface LocalMergeRequest {
   readonly headSha: string;
   readonly treeSha: string;
   readonly targets: Readonly<Record<string, { readonly branch: string; readonly sha: string }>>;
+}
+
+/** `POST /runs/{id}/agent-publication`: the plan's `headSha`; the agent opens the pull requests. */
+export interface AgentPublicationRequest extends LocalMergeRequest {
+  readonly action: 'pr';
   readonly agentGeneration: number;
+}
+
+/**
+ * One repository's local merge: GateRook's merge commit on `target`, or the files that conflict with it (nothing
+ * merged). `checkout` is the other folder whose checkout of `target` moved with it.
+ */
+export interface LocalMerge {
+  readonly id: string;
+  readonly folderDisplay: string;
+  readonly branch: string;
+  readonly target: string;
+  readonly sha: string | null;
+  readonly checkout: string | null;
+  readonly conflicts: readonly string[];
+}
+
+export interface RunMerged {
+  readonly run: Run;
+  readonly merges: readonly LocalMerge[];
+}
+
+/**
+ * `POST /runs/{id}/bring-in`: a local branch merged into one repository of the run, as Update branch does. `sha` is
+ * the merge commit; `conflicts` the files left with conflict markers; neither when the task had the branch already.
+ */
+export interface BroughtIn {
+  readonly run: Run;
+  readonly id: string;
+  readonly target: string;
+  readonly sha: string | null;
+  readonly conflicts: readonly string[];
 }
 
 export interface HandOff {
@@ -1208,6 +1246,20 @@ export class DevelopmentApi {
 
   publishWithAgent(id: string, request: AgentPublicationRequest): Promise<RunSent> {
     return this.api.post(ApiClient.path`/api/development/runs/${id}/agent-publication`, request);
+  }
+
+  /** GateRook commits the run's work and merges it into the chosen local branches; it pushes nothing. */
+  mergeLocally(id: string, request: LocalMergeRequest): Promise<RunMerged> {
+    return this.api.post(ApiClient.path`/api/development/runs/${id}/merge`, request);
+  }
+
+  bringIn(id: string, request: { readonly repository: string; readonly branch: string; readonly sha: string }): Promise<BroughtIn> {
+    return this.api.post(ApiClient.path`/api/development/runs/${id}/bring-in`, request);
+  }
+
+  /** Cancels the merge a bring-in left waiting for its conflicts. */
+  cancelBringIn(id: string, repository: string): Promise<Run> {
+    return this.api.post(ApiClient.path`/api/development/runs/${id}/bring-in/cancel`, { repository });
   }
 
   handOff(id: string, request: HandOff): Promise<HandedOff> {

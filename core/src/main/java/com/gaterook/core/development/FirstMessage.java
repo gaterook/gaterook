@@ -31,11 +31,14 @@ final class FirstMessage {
       + "your plan or to-do tool, so the person can follow your progress in GateRook. Keep it current as you work: mark "
       + "each step in progress when you start it and completed when it is done.";
 
-  private static final String WORKTREE_GUIDANCE = "You may work on any branch or a detached HEAD inside the task "
-      + "worktree. Keep merges local. If the person selects a local target already checked out elsewhere, you may "
-      + "merge in its worktree within the run's permissions, preserving unrelated changes. Push only when the person explicitly "
-      + "requests a push or a pull request. GateRook handles publication through its manual hand-off. When the person "
-      + "requests a branch action in this chat, execute the selected action within the run's permissions.";
+  private static final String WORKTREE_GUIDANCE = "Leave commits and merges to GateRook. To merge the task into a "
+      + "local branch, call the " + AgentSession.Endpoint.TICKET_SERVER + " MCP server's merge_branch tool: GateRook "
+      + "commits the work and makes the merge, also into a branch checked out in another folder, once the run's "
+      + "permissions allow it. When it reports conflicts, call update_from_branch with the same target to bring that "
+      + "branch into the task, resolve the conflict markers in the files it names, then call merge_branch again. Push "
+      + "only when the person explicitly requests a push or a pull request. GateRook handles publication through its "
+      + "manual hand-off. When the person requests a branch action in this chat, execute the selected action within "
+      + "the run's permissions.";
 
   private FirstMessage() {}
 

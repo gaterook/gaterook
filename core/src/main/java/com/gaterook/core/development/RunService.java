@@ -83,6 +83,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
@@ -270,7 +271,8 @@ public class RunService {
   public record RepositoryPlan(String id, String folderDisplay, String branch, String baseBranch, String repository,
       String pullRequestVia, String pullRequestUrl, boolean changed, List<String> pushDestinations,
       String defaultTarget, List<String> suggestedTargets, Map<String, String> targetBranches,
-      boolean localMergeChanged, Map<String, String> localTargetBranches, boolean pullRequestPending) {
+      boolean localMergeChanged, Map<String, String> localTargetBranches, boolean pullRequestPending,
+      boolean merging) {
 
     // Expose the display order as arrays because JSON object keys can be reordered by clients.
     public List<String> getTargetBranchOrder() {
@@ -283,6 +285,22 @@ public class RunService {
   }
 
   public record BranchTip(String branch, String sha) {}
+
+  /**
+   * A merge GateRook made of one repository's work into a local branch: the merge commit and the checkout it moved
+   * forward (else {@code null}), or the files that conflict with the target, where nothing was changed.
+   */
+  public record LocalMerge(String id, String folderDisplay, String branch, String target, String sha, String checkout,
+      List<String> conflicts) {}
+
+  /** The run after a merge into local branches, and each repository's merge. */
+  public record Merged(RunView run, List<LocalMerge> merges) {}
+
+  /**
+   * A branch GateRook brought into one repository of the run: the merge commit now checked out, else the files it left
+   * with conflict markers, and {@code null} with none when the task had the branch already.
+   */
+  public record BroughtIn(RunView run, String id, String target, String sha, List<String> conflicts) {}
 
   /** A durable per-repository result. A prepared commit is recorded before the first push. */
   public record RepositoryHandOff(String id, String folderDisplay, String branch, String commitSha,
@@ -2167,7 +2185,7 @@ public class RunService {
     List<Reviewed> checked = reviewed(row, true);
     HandOffView last = handoff(row);
     boolean partial = last != null && last.partial();
-    List<String> localMergeProblems = List.copyOf(problems);
+    List<String> localMergeProblems = new ArrayList<>(problems);
     // A pull request left out is still to do, by GateRook or by the agent when GateRook has no way to open it.
     if (checked.stream().noneMatch(t -> t.needsPush() || t.pullRequestPending()) && !partial) {
       problems.add("Nothing to hand off: the worktree has no changes since " + since(row) + ".");
@@ -2193,6 +2211,14 @@ public class RunService {
         String where = hooks.startsWith(worktree) ? worktree.relativize(hooks).toString() : display(hooks.toString());
         warnings.add("The hooks in " + where + " don't run at hand-off: the agent could have changed them.");
       }
+      String markers = conflictMarkers(t);
+      boolean merging = markers != null;
+      if (merging && !markers.isEmpty()) {
+        String problem = "Resolve the merge conflicts in " + (checked.size() > 1 ? display(repo.folder()) + ": " : "")
+            + markers + ", or cancel that merge.";
+        problems.add(problem);
+        localMergeProblems.add(problem);
+      }
       var origin = t.origin();
       String prUrl = t.previous() == null ? null : t.previous().pullRequestUrl();
       String via = prUrl != null ? "open" : origin == null ? null : via(origin, row, repo);
@@ -2200,7 +2226,7 @@ public class RunService {
       plans.add(new RepositoryPlan(repo.id(), display(repo.folder()), repo.branch(), repo.baseBranch(),
           t.baseRepository(), via, prUrl, t.needsPush(),
           pushDestinations(t), targets.defaultTarget(), targets.suggestedTargets(), publicationBranches(t, false),
-          t.hasReviewedDelta(), publicationBranches(t, true), t.pullRequestPending()));
+          t.hasReviewedDelta(), publicationBranches(t, true), t.pullRequestPending(), merging));
     }
     int secrets = diff.masked();
     if (secrets > 0) {
@@ -2230,7 +2256,7 @@ public class RunService {
         secrets, List.copyOf(warnings), List.copyOf(problems), settings != null && settings.handOffComment(),
         settings == null || !settings.offers().worklog() ? null : settings.worklog(),
         checked.size() == 1 ? pullRequestBody(row, checked.getFirst().origin(), summary, settings != null && settings.fixes())
-            : Objects.toString(summary, ""), plans, localFingerprint(checked, true), localMergeProblems);
+            : Objects.toString(summary, ""), plans, localFingerprint(checked, true), List.copyOf(localMergeProblems));
   }
 
   private Map<String, String> publicationBranches(Reviewed target, boolean localMerge) {
@@ -2248,11 +2274,12 @@ public class RunService {
     }
   }
 
-  /** Start an ordinary conversation turn with a user-selected publication request bound to this review. */
+  /** Start an ordinary conversation turn with the person's pull request request, bound to this review. */
   public Sent publishWithAgent(String id, String action, long generation, String headSha, String treeSha,
       Map<String, BranchTip> targets) {
-    if (!Set.of("merge", "pr").contains(action)) {
-      throw ProblemException.unprocessable("Publication action", "Choose merge or pr.", "/action");
+    if (!"pr".equals(action)) {
+      throw ProblemException.unprocessable("Publication action", "Choose pr. GateRook makes local merges itself.",
+          "/action");
     }
     verified(id);
     synchronized (lock(id)) {
@@ -2267,26 +2294,21 @@ public class RunService {
       String connection = connectionProblem(row);
       if (connection != null) throw ProblemException.conflict("Publication unavailable", connection);
       ActiveRun run = active.get(id);
-      String state = run == null ? row.getState() : run.state();
-      if (!ActiveRun.IDLE.equals(state) && !ActiveRun.READY.equals(state) && !HANDED_OFF.equals(state)) {
-        throw publicationBusy();
-      }
+      requireIdle(row, run);
       List<Reviewed> checked = reviewed(row, true);
-      boolean localMerge = "merge".equals(action);
-      String currentHead = localMerge ? localFingerprint(checked, true) : publicationHead(checked);
-      if (!currentHead.equals(headSha) || !localFingerprint(checked, false).equals(treeSha)) throw stale();
+      if (!publicationHead(checked).equals(headSha) || !localFingerprint(checked, false).equals(treeSha)) throw stale();
       List<AgentPublication.Repository> selected = new ArrayList<>();
       for (Reviewed t : checked) {
-        if (localMerge ? !t.hasReviewedDelta() : !t.needsPush() && !t.pullRequestPending()) continue;
+        if (!t.needsPush() && !t.pullRequestPending()) continue;
         RunRepository repo = t.repo();
         BranchTip target = targets.get(repo.id());
-        if (target == null || !target.sha().equals(publicationBranches(t, localMerge).get(target.branch()))
-            || (!localMerge && t.origin() == null)) {
+        if (target == null || !target.sha().equals(publicationBranches(t, false).get(target.branch()))
+            || t.origin() == null) {
           throw ProblemException.conflict("Target branch unavailable", "Refresh Review and choose a current target for each changed repository.");
         }
         // The agent starts inside this worktree, or at its parent in a multi-repository workspace.
         String relativeTree = checked.size() == 1 ? "." : Path.of(repo.worktree()).getFileName().toString();
-        AgentPublication.PullRequestRemote remote = localMerge ? null : new AgentPublication.PullRequestRemote(
+        AgentPublication.PullRequestRemote remote = new AgentPublication.PullRequestRemote(
             mask(pushDestinations(t).getFirst()).text(), t.baseRepository(), sha256(t.pushTarget().getBytes(StandardCharsets.UTF_8)));
         selected.add(new AgentPublication.Repository(relativeTree, repo.branch(), t.changes().baseSha(),
             t.changes().headSha(), t.changes().treeSha(), target.branch(), target.sha(), remote));
@@ -2294,7 +2316,7 @@ public class RunService {
       if (selected.isEmpty() || selected.size() != targets.size()) {
         throw ProblemException.conflict("Branch selection changed", "Choose one target for every changed repository in this review.");
       }
-      String instruction = AgentPublication.message(action, row.getIssueKey(), selected);
+      String instruction = AgentPublication.message(row.getIssueKey(), selected);
       Masker.MaskedText masked = mask(instruction);
       if (!instruction.equals(masked.text())) {
         throw ProblemException.conflict("Publication details masked", "A repository name, path or branch contains sensitive data. Review its configuration before publishing.");
@@ -2312,6 +2334,306 @@ public class RunService {
       }
       return new Sent(get(id), 0, List.of(), queued);
     }
+  }
+
+  /**
+   * Merges the reviewed work into the local branches the person chose in Review, one per changed repository. GateRook
+   * makes each merge itself, since the agent can't write git's own files: it commits the run's uncommitted work on
+   * the run branch, then merges with {@link Changes#mergeInto}, also into a branch checked out in another folder. A
+   * repository whose changes conflict with its target is left as it was, with the files named.
+   */
+  public Merged mergeLocally(String id, String headSha, String treeSha, Map<String, BranchTip> targets) {
+    verified(id);
+    synchronized (lock(id)) {
+      DevelopmentRunEntity row = mergeable(id);
+      ActiveRun run = active.get(id);
+      requireIdle(row, run);
+      List<Reviewed> checked = reviewed(row, true);
+      if (!localFingerprint(checked, true).equals(headSha) || !localFingerprint(checked, false).equals(treeSha)) {
+        throw stale();
+      }
+      List<Reviewed> changed = checked.stream().filter(Reviewed::hasReviewedDelta).toList();
+      if (changed.isEmpty() || changed.size() != targets.size()) {
+        throw ProblemException.conflict("Branch selection changed", "Choose one target for every changed repository in this review.");
+      }
+      List<LocalMerge> merges = new ArrayList<>();
+      for (Reviewed t : changed) {
+        BranchTip target = targets.get(t.repo().id());
+        if (target == null || !target.sha().equals(publicationBranches(t, true).get(target.branch()))) {
+          throw ProblemException.conflict("Target branch unavailable", "Refresh Review and choose a current target for each changed repository.");
+        }
+        merges.add(mergeInto(row, run, t, target, merges));
+      }
+      return new Merged(get(id), List.copyOf(merges));
+    }
+  }
+
+  /**
+   * The agent's merge of one repository's work into a local branch ({@code merge_branch}). The person allows it
+   * first, unless the run bypasses permissions; Plan only refuses it.
+   *
+   * @param repository the repository's worktree folder name in a workspace of several, else {@code null}
+   * @return what to tell the agent
+   */
+  public String mergeForAgent(RunTickets.Access access, String repository, String target) {
+    String id = access.runId();
+    ActiveRun run = access.activeRun();
+    DevelopmentRunEntity seen = access.verifiedRun();
+    Reviewed t = agentRepository(seen, repository);
+    if (!t.hasReviewedDelta()) {
+      throw ProblemException.conflict("Nothing to merge", "The task has no changes since its base to merge.");
+    }
+    allowAgent(access, seen, "Merge " + t.repo().branch() + " into " + target, t.changes().files().size()
+        + " changed files (+" + t.changes().insertions() + " -" + t.changes().deletions() + "). GateRook commits "
+        + "the task's uncommitted work first. Nothing is pushed.", "Merge", true);
+    synchronized (lock(id)) {
+      DevelopmentRunEntity row = mergeable(id);
+      access.verifiedRun();
+      Reviewed now = agentRepository(row, repository);
+      String sha = localBranches(now.repo()).get(target);
+      if (sha == null) {
+        throw ProblemException.conflict("No such branch", "There is no local branch " + target + " to merge into.");
+      }
+      LocalMerge m = mergeInto(row, run, now, new BranchTip(target, sha), List.of());
+      if (!m.conflicts().isEmpty()) {
+        throw ProblemException.conflict("Merge conflicts", "Nothing was merged: the changes conflict with " + target
+            + " in " + String.join(", ", m.conflicts()) + ". Call update_from_branch with target " + target + " to "
+            + "bring it into the task, resolve the conflict markers in those files, then call merge_branch again.");
+      }
+      return "Merged " + m.branch() + " into " + target + " as " + m.sha() + (m.checkout() == null ? "."
+          : ", and updated its checkout in " + m.checkout() + ".");
+    }
+  }
+
+  /**
+   * Brings the local branch the person chose into one repository of the run, as GitHub's Update branch does: the
+   * run's uncommitted work is committed first, then {@link Changes#bringIn} merges the branch. Conflicts stay in the
+   * worktree for the agent or the person to resolve; Review compares against the branch while they wait.
+   */
+  public BroughtIn bringIn(String id, String repositoryId, BranchTip target) {
+    verified(id);
+    synchronized (lock(id)) {
+      DevelopmentRunEntity row = mergeable(id);
+      ActiveRun run = active.get(id);
+      requireIdle(row, run);
+      RunRepository repo = repositories(row).stream().filter(r -> r.id().equals(repositoryId)).findFirst()
+          .orElseThrow(() -> ProblemException.notFound("No such repository", "This run has no such repository."));
+      return bringIn(row, run, repo, target);
+    }
+  }
+
+  /** The agent's {@code update_from_branch}: asked in Ask me, refused in Plan only, at once otherwise. */
+  public BroughtIn bringInForAgent(RunTickets.Access access, String repository, String target) {
+    String id = access.runId();
+    ActiveRun run = access.activeRun();
+    DevelopmentRunEntity seen = access.verifiedRun();
+    Reviewed t = agentRepository(seen, repository);
+    allowAgent(access, seen, "Bring " + target + " into " + t.repo().branch(), "GateRook commits the task's "
+        + "uncommitted work, then merges " + target + " into the task branch. Conflicts stay in the files to resolve.",
+        "Bring it in", false);
+    synchronized (lock(id)) {
+      DevelopmentRunEntity row = mergeable(id);
+      access.verifiedRun();
+      RunRepository repo = agentRepository(row, repository).repo();
+      String sha = localBranches(repo).get(target);
+      if (sha == null) {
+        throw ProblemException.conflict("No such branch", "There is no local branch " + target + " to bring in.");
+      }
+      return bringIn(row, run, repo, new BranchTip(target, sha));
+    }
+  }
+
+  /** Cancels the merge a {@link #bringIn} left waiting for its conflicts: the worktree returns to its last commit. */
+  public RunView cancelBringIn(String id, String repositoryId) {
+    verified(id);
+    synchronized (lock(id)) {
+      DevelopmentRunEntity row = mergeable(id);
+      requireIdle(row, active.get(id));
+      RunRepository repo = repositories(row).stream().filter(r -> r.id().equals(repositoryId)).findFirst()
+          .orElseThrow(() -> ProblemException.notFound("No such repository", "This run has no such repository."));
+      try {
+        checkRepository(row, repo, Scope.ENTIRE_WORKSPACE);
+        changes.abortBringIn(Path.of(repo.worktree()), repo.branch());
+      } catch (GitException e) {
+        throw ProblemException.conflict("Merge", shown(e.getMessage()));
+      }
+      return get(id);
+    }
+  }
+
+  /** A verified run whose branches GateRook may merge now: not discarded and not partway through a hand-off. */
+  private DevelopmentRunEntity mergeable(String id) {
+    rejectHandOff(id);
+    DevelopmentRunEntity row = verified(id);
+    if (DISCARDED.equals(row.getState())) {
+      throw discarded();
+    }
+    if (git == null) {
+      throw gitMissing();
+    }
+    HandOffView previous = handoff(row);
+    if (previous != null && previous.partial()) {
+      throw ProblemException.conflict("Hand-off incomplete", "Finish the pending hand-off first.");
+    }
+    return row;
+  }
+
+  /** Nothing may change the worktree while GateRook reads and merges it: the agent's turn has ended. */
+  private void requireIdle(DevelopmentRunEntity row, ActiveRun run) {
+    String state = run == null ? row.getState() : run.state();
+    if (!ActiveRun.IDLE.equals(state) && !ActiveRun.READY.equals(state) && !HANDED_OFF.equals(state)) {
+      throw publicationBusy();
+    }
+  }
+
+  /**
+   * Waits for the person's answer when the run's mode asks: Plan only refuses, Ask me asks, and Edit in its worktree
+   * asks only for {@code alwaysAsk} (a change outside the task); Bypass permissions goes ahead.
+   */
+  private void allowAgent(RunTickets.Access access, DevelopmentRunEntity row, String title, String detail,
+      String allow, boolean alwaysAsk) {
+    Mode mode = Mode.of(row.getMode());
+    if (mode == Mode.PLAN) {
+      throw ProblemException.conflict("Plan only", "Switch the run out of Plan only to change branches.");
+    }
+    if (mode == Mode.BYPASS || mode == Mode.EDIT && !alwaysAsk) {
+      return;
+    }
+    ActiveRun run = access.activeRun();
+    SessionSink.PermissionDecision decision = run.permission(new SessionSink.PermissionAsk(run.nextId("merge"),
+        RunItem.ToolKind.MCP, mask(title).text(), mask(detail).text(), List.of(), List.of(
+            new SessionSink.PermissionOption("allow", allow, SessionSink.PermissionOption.Kind.ALLOW_ONCE),
+            new SessionSink.PermissionOption("deny", "Decline", SessionSink.PermissionOption.Kind.REJECT_ONCE))));
+    if (!decision.allowed()) {
+      throw ProblemException.conflict("Declined", "The person declined: " + title + ".");
+    }
+  }
+
+  /** The repository the agent named: its worktree folder in a workspace of several, else the run's only one. */
+  private Reviewed agentRepository(DevelopmentRunEntity row, String repository) {
+    List<Reviewed> checked = reviewed(row, true);
+    if (repository == null || repository.isBlank()) {
+      if (checked.size() == 1) return checked.getFirst();
+      throw ProblemException.unprocessable("Repository", "Name the repository: one of " + checked.stream()
+          .map(t -> Path.of(t.repo().worktree()).getFileName().toString()).collect(Collectors.joining(", ")) + ".",
+          "/repository");
+    }
+    return checked.stream().filter(t -> Path.of(t.repo().worktree()).getFileName().toString().equals(repository))
+        .findFirst().orElseThrow(() -> ProblemException.unprocessable("Repository", "This task has no repository "
+            + repository + ".", "/repository"));
+  }
+
+  private Map<String, String> localBranches(RunRepository repo) {
+    try {
+      return new Worktrees(git).localReviewBranches(Path.of(repo.worktree()), repo.branch());
+    } catch (GitException e) {
+      throw ProblemException.conflict("Branches", shown(e.getMessage()));
+    }
+  }
+
+  /** One repository's merge into {@code target}: its work committed first, then merged. Under the run's lock. */
+  private LocalMerge mergeInto(DevelopmentRunEntity row, ActiveRun run, Reviewed t, BranchTip target,
+      List<LocalMerge> before) {
+    RunRepository repo = t.repo();
+    Path worktree = Path.of(repo.worktree());
+    String folder = display(repo.folder());
+    try {
+      String commit = commitWork(row, t.repo(), t.changes());
+      checkRepository(row, repo, Scope.ENTIRE_WORKSPACE);
+      Changes.Merged m = changes.mergeInto(worktree, repo.branch(), commit, target.branch(), target.sha());
+      if (run != null) {
+        run.notice(RunItem.Notice.Level.INFO, mask("Merged " + repo.branch() + " into " + target.branch() + ".").text());
+      }
+      return new LocalMerge(repo.id(), folder, repo.branch(), target.branch(), m.sha(),
+          m.checkout() == null ? null : display(m.checkout().toString()), List.of());
+    } catch (Changes.Conflict e) {
+      return new LocalMerge(repo.id(), folder, repo.branch(), target.branch(), null, null, e.files());
+    } catch (Changes.Stale e) {
+      throw stale();
+    } catch (GitException e) {
+      String merged = before.stream().filter(m -> m.sha() != null).map(m -> m.folderDisplay() + " into " + m.target())
+          .collect(Collectors.joining(", "));
+      throw ProblemException.conflict("Merge", shown((merged.isEmpty() ? "" : "Merged " + merged + ". ") + folder
+          + ": " + e.getMessage()));
+    }
+  }
+
+  /** One repository's bring-in. Under the run's lock. */
+  private BroughtIn bringIn(DevelopmentRunEntity row, ActiveRun run, RunRepository repo, BranchTip target) {
+    Path worktree = Path.of(repo.worktree());
+    try {
+      Changes.Review r = review(row, repo, null, Scope.ENTIRE_WORKSPACE);
+      if (changes.mergingFrom(worktree) != null) {
+        throw ProblemException.conflict("Merge waiting", "A merge into the task is waiting for its conflicts to be "
+            + "resolved. Resolve them, or cancel that merge first.");
+      }
+      if (!target.sha().equals(localBranches(repo).get(target.branch()))) {
+        throw stale();
+      }
+      String head = commitWork(row, repo, r);
+      checkRepository(row, repo, Scope.ENTIRE_WORKSPACE);
+      Changes.Brought b = changes.bringIn(worktree, repo.branch(), head, target.branch(), target.sha());
+      boolean had = head.equals(b.sha());
+      if (b.sha() != null && !had) {
+        settleBase(row.getId(), repo, worktree, target.sha());
+      }
+      if (run != null && !had) {
+        run.notice(RunItem.Notice.Level.INFO, mask(b.sha() != null ? "Brought " + target.branch() + " into "
+            + repo.branch() + "." : "Brought " + target.branch() + " into " + repo.branch() + " with conflicts in "
+            + String.join(", ", b.conflicts()) + ".").text());
+      }
+      return new BroughtIn(get(row.getId()), repo.id(), target.branch(), had ? null : b.sha(), b.conflicts());
+    } catch (Changes.Stale e) {
+      throw stale();
+    } catch (GitException e) {
+      throw ProblemException.conflict("Merge", shown(display(repo.folder()) + ": " + e.getMessage()));
+    }
+  }
+
+  /**
+   * Commits the reviewed worktree on the run branch when it differs from its last commit, with a waiting merge's
+   * branch as second parent; returns the run branch's tip.
+   */
+  private String commitWork(DevelopmentRunEntity row, RunRepository repo, Changes.Review r) throws GitException {
+    Path worktree = Path.of(repo.worktree());
+    String merging = changes.mergingFrom(worktree);
+    if (!r.uncommitted() && merging == null) {
+      return r.headSha();
+    }
+    String base = reviewBase(worktree, repo);
+    String commit = commit(row, repo, r, merging == null ? List.of(r.headSha()) : List.of(r.headSha(), merging),
+        mask(row.getIssueKey() + ": " + Objects.toString(row.getIssueSummary(), "")).text());
+    if (!base.equals(repo.baseSha())) {
+      settleBase(row.getId(), repo, worktree, base);
+    }
+    return commit;
+  }
+
+  /**
+   * The commit a review compares the run against: the run's base, or the branch a waiting merge brings in when that
+   * branch builds on the base, so the review shows the task's own changes and their resolution, not the branch's.
+   */
+  private String reviewBase(Path worktree, RunRepository repo) throws GitException {
+    String merging = changes.mergingFrom(worktree);
+    return merging != null && changes.contains(worktree, merging, repo.baseSha()) ? merging : repo.baseSha();
+  }
+
+  /**
+   * Records {@code sha} as the repository's base once the run branch holds it and it builds on the old base. A branch
+   * that went its own way leaves the base as it was: its changes then show as the task's own.
+   */
+  private void settleBase(String id, RunRepository repo, Path worktree, String sha) throws GitException {
+    if (sha.equals(repo.baseSha()) || !changes.contains(worktree, sha, repo.baseSha())) {
+      return;
+    }
+    rows.update(id, x -> {
+      List<RunRepository> moved = RunWorkspace.repositories(x).stream().map(r -> r.id().equals(repo.id())
+          ? new RunRepository(r.id(), r.folder(), r.worktree(), r.branch(), r.baseBranch(), sha) : r).toList();
+      if (moved.getFirst().id().equals(repo.id())) {
+        x.setBaseSha(sha);
+      }
+      x.setRepositories(RunWorkspace.encode(moved));
+    });
   }
 
   private static void requirePublicationMode(DevelopmentRunEntity row) {
@@ -2495,11 +2817,20 @@ public class RunService {
       if (t.needsPush()) {
         // A previous attempt may have lost the push response. Reuse its exact SHA on retry.
         String sha;
+        String base = repo.baseSha();
         if (previous != null && !previous.pushed()) {
           sha = previous.commitSha();
         } else {
-          String parent = previous == null ? repo.baseSha() : previous.commitSha();
-          sha = commit(row, repo, t.changes(), parent, masked.text());
+          // A base branch brought in since the last push joins it as the commit's second parent.
+          base = handOffBase(worktree, repo);
+          List<String> parents = previous == null ? List.of(base) : holds(worktree, previous.commitSha(), base)
+              ? List.of(previous.commitSha()) : List.of(previous.commitSha(), base);
+          sha = commit(row, repo, t.changes(), parents, masked.text());
+          try {
+            settleBase(id, repo, worktree, base);
+          } catch (GitException e) {
+            throw ProblemException.conflict("Hand-off", shown(e.getMessage()));
+          }
           previous = new RepositoryHandOff(repo.id(), display(repo.folder()), repo.branch(), sha,
               previous == null ? null : previous.pullRequestUrl(), null, null, false);
           results.put(repo.id(), previous);
@@ -2510,7 +2841,7 @@ public class RunService {
           if (!Objects.equals(t.pushTarget(), pushTarget(worktree))) {
             throw stale();
           }
-          changes.push(worktree, repo.branch(), sha, repo.baseSha());
+          changes.push(worktree, repo.branch(), sha, base);
         } catch (Changes.Stale e) {
           throw stale();
         } catch (GitException e) {
@@ -2622,7 +2953,8 @@ public class RunService {
   }
 
   /** Makes the reviewed commit locally. Its SHA is recorded before the push. */
-  private String commit(DevelopmentRunEntity row, RunRepository repo, Changes.Review r, String parent, String message) {
+  private String commit(DevelopmentRunEntity row, RunRepository repo, Changes.Review r, List<String> parents,
+      String message) {
     Path worktree = Path.of(repo.worktree());
     Path dir;
     try {
@@ -2635,7 +2967,7 @@ public class RunService {
     try {
       checkRepository(row, repo, Scope.ENTIRE_WORKSPACE);
       writePrivate(file, Changes.message(message));
-      return changes.commit(worktree, repo.branch(), r, parent, file);
+      return changes.commit(worktree, repo.branch(), r, parents, file);
     } catch (Changes.Stale e) {
       throw ProblemException.conflict("Changed since the review", shown(e.getMessage()));
     } catch (GitException e) {
@@ -2645,6 +2977,41 @@ public class RunService {
           + e.getMessage()));
     } finally {
       deleteTree(file);
+    }
+  }
+
+  private String handOffBase(Path worktree, RunRepository repo) {
+    try {
+      return reviewBase(worktree, repo);
+    } catch (GitException e) {
+      throw ProblemException.conflict("Hand-off", shown(e.getMessage()));
+    }
+  }
+
+  /** Whether {@code commit} holds {@code ancestor}. */
+  private boolean holds(Path worktree, String commit, String ancestor) {
+    try {
+      return changes.contains(worktree, commit, ancestor);
+    } catch (GitException e) {
+      throw ProblemException.conflict("Hand-off", shown(e.getMessage()));
+    }
+  }
+
+  /**
+   * The conflict markers left in a repository where a merge GateRook began waits ({@code file:line}, joined), an
+   * empty text when none is left, and {@code null} when no merge waits.
+   */
+  private String conflictMarkers(Reviewed t) {
+    Path worktree = Path.of(t.repo().worktree());
+    try {
+      if (changes.mergingFrom(worktree) == null) {
+        return null;
+      }
+      List<String> left = changes.conflictMarkers(worktree, t.changes().headSha(), t.changes().treeSha());
+      return String.join(", ", left.subList(0, Math.min(left.size(), 10)))
+          + (left.size() > 10 ? " and " + (left.size() - 10) + " more" : "");
+    } catch (GitException e) {
+      throw ProblemException.conflict("Worktree", shown(e.getMessage()));
     }
   }
 
@@ -3593,7 +3960,7 @@ public class RunService {
     try {
       checkRepository(row, repo, scope);
       scratch = Files.createTempDirectory(runDir(row.getId()), "review-");
-      return changes.review(worktree, repo.baseSha(), scratch, selectedPath);
+      return changes.review(worktree, reviewBase(worktree, repo), scratch, selectedPath);
     } catch (GitException e) {
       throw ProblemException.conflict("Worktree", shown(e.getMessage()));
     } catch (IOException e) {

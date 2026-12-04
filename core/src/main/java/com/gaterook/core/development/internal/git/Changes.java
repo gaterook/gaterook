@@ -21,7 +21,9 @@ import java.util.regex.Pattern;
  * A hand-off pushes that tree only, as one commit on the last one GateRook pushed (or the run's base): the agent's own
  * commits never leave the computer, and a branch that moved since the review is left alone. Diffs never run external
  * diff or text conversion programs, and a review runs no git hooks. Hooks inside the worktree, which the agent could
- * have changed, never run: the hand-off's git then uses the repository's own hooks folder.
+ * have changed, never run: the hand-off's git then uses the repository's own hooks folder. GateRook also merges for
+ * the run, since its agent can't write git's own files: the run's work into another local branch, and another branch
+ * into the run, leaving its conflicts in the worktree as {@code git merge} would.
  */
 public final class Changes {
 
@@ -33,7 +35,9 @@ public final class Changes {
   private static final Pattern SHA = Pattern.compile("[0-9a-f]{40,64}");
   /** Git keeps this ref local to the linked worktree, including when its HEAD is detached. */
   private static final String HANDOFF_REF = "refs/worktree/gaterook-handoff";
-  private static final Pattern SINGLE_PARENT = Pattern.compile("tree " + SHA + "\nparent (" + SHA + ")\n(?!parent )");
+  /** A hand-off commit's first parent, the remote branch's tip it advances; a second is the base branch it took in. */
+  private static final Pattern FIRST_PARENT = Pattern.compile("tree " + SHA + "\nparent (" + SHA + ")\n(?:parent "
+      + SHA + "\n)?(?!parent )");
 
   /**
    * A changed file.
@@ -186,18 +190,38 @@ public final class Changes {
   /** Makes the reviewed commit locally so the caller can record it before any network write. */
   public String commit(Path worktree, String branch, Review review, String parent,
       Path messageFile) throws GitException, Stale {
+    return commit(worktree, branch, review, List.of(parent), messageFile);
+  }
+
+  /**
+   * Makes the reviewed commit on {@code parents}, the first the one the branch builds on. While a merge
+   * {@link #bringIn} began waits for its conflicts, the commit is refused as long as a conflicted file still holds a
+   * conflict marker, and a commit that moves the run branch ends that merge.
+   */
+  public String commit(Path worktree, String branch, Review review, List<String> parents,
+      Path messageFile) throws GitException, Stale {
     if (!Worktrees.validBranch(branch)) {
       throw new GitException("The branch " + branch + " is not a branch name git takes.");
     }
-    for (String sha : new String[] {review.treeSha(), parent, review.headSha()}) {
+    List<String> shas = new ArrayList<>(List.of(review.treeSha(), review.headSha()));
+    shas.addAll(parents);
+    for (String sha : shas) {
       if (sha == null || !SHA.matcher(sha).matches()) {
         throw new GitException("The hand-off names " + sha + ", which is not a commit or tree git takes.");
       }
     }
+    boolean merging = mergingFrom(worktree) != null;
+    if (merging) {
+      List<String> left = conflictMarkers(worktree, review.headSha(), review.treeSha());
+      if (!left.isEmpty()) {
+        throw new GitException("Conflict markers are still in " + listed(left) + ". Resolve those conflicts first.");
+      }
+    }
     List<String> args = new ArrayList<>(ownHooks(worktree));
-    args.addAll(List.of("--no-replace-objects", "commit-tree", review.treeSha(), "-p", parent, "-F", messageFile.toString()));
-    GitRunner.Result sign = git.run(worktree, "config", "--type=bool", "--get", "commit.gpgSign");
-    if (sign.ok() && sign.line().equals("true")) {
+    args.addAll(List.of("--no-replace-objects", "commit-tree", review.treeSha()));
+    parents.forEach(p -> args.addAll(List.of("-p", p)));
+    args.addAll(List.of("-F", messageFile.toString()));
+    if (signs(worktree)) {
       args.add("-S");
     }
     GitRunner.Result made = git.run(worktree, HOOK_TIMEOUT, args.toArray(String[]::new));
@@ -209,10 +233,240 @@ public final class Changes {
     checkHead(worktree, review);
     if (ref.equals(review.headRef())) {
       advanceCheckout(worktree, ref, review, commit);
+      // The reviewed index is installed: the merge's conflicts are resolved in it, so git stops waiting for them.
+      if (merging && !git.run(worktree, "merge", "--quit").ok()) {
+        throw new GitException("The commit was made, but git could not end the merge it completes.");
+      }
     } else if (!withOwnHooks(worktree, "update-ref", "--no-deref", "-m", "GateRook hand-off", HANDOFF_REF, commit).ok()) {
       throw new GitException("Git could not retain the reviewed commit for this worktree.");
     }
     return commit;
+  }
+
+  /** The branch tip a merge in the worktree waits to record as a parent, or {@code null} when none waits. */
+  public String mergingFrom(Path worktree) throws GitException {
+    GitRunner.Result r = git.run(worktree, "rev-parse", "--verify", "--quiet", "MERGE_HEAD");
+    return r.ok() && SHA.matcher(r.line()).matches() ? r.line() : null;
+  }
+
+  /** Whether {@code commit} holds {@code ancestor} (or is it). */
+  public boolean contains(Path worktree, String commit, String ancestor) throws GitException {
+    if (commit == null || !SHA.matcher(commit).matches() || ancestor == null || !SHA.matcher(ancestor).matches()) {
+      throw new GitException("git could not compare the commits " + commit + " and " + ancestor + ".");
+    }
+    GitRunner.Result r = git.run(worktree, "merge-base", "--is-ancestor", ancestor, commit);
+    if (r.exit() > 1) {
+      throw new GitException("git could not compare the commits: " + r.problem());
+    }
+    return r.ok();
+  }
+
+  /** The {@code file:line} places in {@code tree} where a file git left conflicted still has a conflict marker. */
+  public List<String> conflictMarkers(Path worktree, String head, String tree) throws GitException {
+    GitRunner.Result unmerged = git.run(worktree, "ls-files", "--unmerged", "-z");
+    if (!unmerged.ok() || unmerged.cut()) {
+      throw new GitException("git could not list the files with conflicts: " + unmerged.problem());
+    }
+    // Each entry is "<mode> <object> <stage>\t<path>".
+    List<String> paths = java.util.Arrays.stream(unmerged.out().split("\0")).filter(e -> e.indexOf('\t') > 0)
+        .map(e -> e.substring(e.indexOf('\t') + 1)).distinct().toList();
+    if (paths.isEmpty()) {
+      return List.of();
+    }
+    List<String> args = new ArrayList<>(List.of("--no-replace-objects", "diff", "--no-color", "--no-ext-diff",
+        "--check", head, tree, "--"));
+    paths.forEach(p -> args.add(":(top,literal)" + p));
+    GitRunner.Result check = git.run(worktree, GitRunner.TIMEOUT, Map.of("LC_ALL", "C"), args.toArray(String[]::new));
+    String marker = ": leftover conflict marker";
+    return check.out().lines().filter(l -> l.endsWith(marker)).map(l -> l.substring(0, l.length() - marker.length()))
+        .toList();
+  }
+
+  /** Up to ten names, then how many more. */
+  private static String listed(List<String> names) {
+    return String.join(", ", names.subList(0, Math.min(names.size(), 10)))
+        + (names.size() > 10 ? " and " + (names.size() - 10) + " more" : "");
+  }
+
+  private boolean signs(Path worktree) throws GitException {
+    GitRunner.Result sign = git.run(worktree, "config", "--type=bool", "--get", "commit.gpgSign");
+    return sign.ok() && sign.line().equals("true");
+  }
+
+  /** A merge GateRook made into a local branch; {@code checkout} is the worktree it fast-forwarded, else null. */
+  public record Merged(String sha, Path checkout) {}
+
+  /**
+   * Merges {@code commit} of the run's {@code branch} into the local branch {@code target}, still at
+   * {@code targetSha}, with a merge commit. The merge is worked out among git's objects ({@code merge-tree}), so no
+   * checkout changes but the target's own: when a worktree has it checked out, that checkout is fast-forwarded, which
+   * keeps its uncommitted work and stops when the merge would overwrite it; otherwise the branch only moves forward,
+   * and git refuses one that is being rebased or bisected. Hooks inside a worktree never run.
+   *
+   * @param worktree a worktree of the repository, the run's
+   * @throws Stale       when {@code target} moved since it was chosen; nothing was changed
+   * @throws Conflict    naming the conflicting files; nothing was changed
+   * @throws GitException when {@code target} has the changes already, or when git refuses; nothing was changed
+   */
+  public Merged mergeInto(Path worktree, String branch, String commit, String target, String targetSha)
+      throws GitException, Stale {
+    if (!Worktrees.validRunBranch(branch) || !Worktrees.validRunBranch(target) || target.equals(branch)
+        || commit == null || !SHA.matcher(commit).matches() || targetSha == null || !SHA.matcher(targetSha).matches()) {
+      throw new GitException("The merge names a branch or commit git doesn't take.");
+    }
+    String ref = "refs/heads/" + target;
+    if (!pointsAt(worktree, ref, targetSha)) {
+      throw new Stale();
+    }
+    if (git.run(worktree, "merge-base", "--is-ancestor", commit, targetSha).ok()) {
+      throw new GitException(target + " has these changes already.");
+    }
+    String tree = plannedMerge(worktree, targetSha, commit, target);
+    if (tree.equals(sha(worktree, targetSha + "^{tree}"))) {
+      throw new GitException(target + " has these changes already.");
+    }
+    String merge = mergeCommit(worktree, tree, targetSha, commit, "Merge " + branch + " into " + target);
+    Path checkout = new Worktrees(git).checkedOut(worktree, target);
+    if (checkout != null) {
+      if (!pointsAt(checkout, "HEAD", targetSha)) {
+        throw new Stale();
+      }
+      List<String> ff = new ArrayList<>(ownHooks(checkout));
+      ff.addAll(List.of("merge", "--ff-only", "--quiet", merge));
+      GitRunner.Result moved = git.run(checkout, HOOK_TIMEOUT, Map.of("LC_ALL", "C"), ff.toArray(String[]::new));
+      if (!moved.ok()) {
+        throw new GitException("git could not update " + target + " in " + checkout + ": " + moved.problem());
+      }
+    } else {
+      // Fetching from the repository itself moves a branch only forward, and never one a worktree is using.
+      List<String> fetch = new ArrayList<>(ownHooks(worktree));
+      fetch.addAll(List.of("fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules",
+          "--no-auto-maintenance", ".", merge + ":" + ref));
+      GitRunner.Result moved = git.run(worktree, HOOK_TIMEOUT, Map.of("LC_ALL", "C"), fetch.toArray(String[]::new));
+      if (!moved.ok() && moved.out().contains("(non-fast-forward)")) {
+        throw new Stale();
+      }
+      if (!moved.ok()) {
+        throw new GitException("git could not update " + target + ": " + moved.problem());
+      }
+    }
+    if (!pointsAt(worktree, ref, merge)) {
+      throw new GitException(target + " moved while GateRook merged into it. Check it before merging again.");
+    }
+    return new Merged(merge, checkout);
+  }
+
+  /**
+   * What bringing a branch into the run did: the merge commit now checked out, else the files git left with conflict
+   * markers for the agent or the person to resolve. {@code sha} is the run's own tip when it had the branch already.
+   */
+  public record Brought(String sha, List<String> conflicts) {}
+
+  /**
+   * Merges the local branch {@code target}, still at {@code targetSha}, into the run's {@code branch}, which the
+   * worktree has checked out at {@code headSha} with nothing uncommitted. A clean merge is committed and checked out
+   * at once. On conflicts git's own merge is left waiting, as {@code git merge} leaves it: the conflicted files hold
+   * conflict markers, and the next {@link #commit} of the worktree takes {@link #mergingFrom} as its second parent
+   * once no marker is left. Hooks inside the worktree never run.
+   *
+   * @throws Stale when the worktree or {@code target} moved since they were read; nothing was changed
+   */
+  public Brought bringIn(Path worktree, String branch, String headSha, String target, String targetSha)
+      throws GitException, Stale {
+    if (!Worktrees.validRunBranch(branch) || !Worktrees.validRunBranch(target) || target.equals(branch)
+        || headSha == null || !SHA.matcher(headSha).matches() || targetSha == null || !SHA.matcher(targetSha).matches()) {
+      throw new GitException("The merge names a branch or commit git doesn't take.");
+    }
+    if (!headRef(worktree).equals("refs/heads/" + branch) || !pointsAt(worktree, "HEAD", headSha)
+        || !pointsAt(worktree, "refs/heads/" + target, targetSha)) {
+      throw new Stale();
+    }
+    if (mergingFrom(worktree) != null) {
+      throw new GitException("A merge into the task is already waiting for its conflicts to be resolved.");
+    }
+    if (git.run(worktree, "merge-base", "--is-ancestor", targetSha, headSha).ok()) {
+      return new Brought(headSha, List.of());
+    }
+    String message = "Merge " + target + " into " + branch;
+    try {
+      String merge = mergeCommit(worktree, plannedMerge(worktree, headSha, targetSha, target), headSha, targetSha,
+          message);
+      List<String> ff = new ArrayList<>(ownHooks(worktree));
+      ff.addAll(List.of("merge", "--ff-only", "--quiet", merge));
+      GitRunner.Result moved = git.run(worktree, HOOK_TIMEOUT, Map.of("LC_ALL", "C"), ff.toArray(String[]::new));
+      if (!moved.ok() || !pointsAt(worktree, "HEAD", merge)) {
+        throw new GitException("git could not check out the merge of " + target + ": " + moved.problem());
+      }
+      return new Brought(merge, List.of());
+    } catch (Conflict conflict) {
+      // Named by its ref so the conflict markers say which branch each side came from; checked against the tip after.
+      List<String> merge = new ArrayList<>(ownHooks(worktree));
+      merge.addAll(List.of("merge", "--no-ff", "--no-commit", "--quiet", "-m", message, "refs/heads/" + target));
+      GitRunner.Result started = git.run(worktree, HOOK_TIMEOUT, Map.of("LC_ALL", "C"), merge.toArray(String[]::new));
+      String merging = mergingFrom(worktree);
+      if (merging != null && !merging.equals(targetSha)) {
+        abortBringIn(worktree, branch);
+        throw new Stale();
+      }
+      if (merging == null) {
+        throw new GitException("git could not merge " + target + " into the task: " + started.problem());
+      }
+      return new Brought(null, conflict.files());
+    }
+  }
+
+  /** Ends a merge {@link #bringIn} left waiting: the worktree returns to the run's last commit. */
+  public void abortBringIn(Path worktree, String branch) throws GitException {
+    if (!headRef(worktree).equals("refs/heads/" + branch) || mergingFrom(worktree) == null) {
+      throw new GitException("No merge into the task is waiting.");
+    }
+    GitRunner.Result aborted = withOwnHooks(worktree, "merge", "--abort");
+    if (!aborted.ok() || mergingFrom(worktree) != null) {
+      throw new GitException("git could not cancel the merge: " + aborted.problem());
+    }
+  }
+
+  /** The changes conflict with a branch: nothing was changed. */
+  public static final class Conflict extends GitException {
+
+    private final List<String> files;
+
+    public Conflict(String target, List<String> files) {
+      super("The changes conflict with " + target + " in " + listed(files) + ".");
+      this.files = List.copyOf(files);
+    }
+
+    public List<String> files() {
+      return files;
+    }
+  }
+
+  /** The tree a merge of {@code theirs} into {@code ours} makes, worked out among git's objects. */
+  private String plannedMerge(Path worktree, String ours, String theirs, String target) throws GitException {
+    GitRunner.Result planned = git.run(worktree, GitRunner.TIMEOUT, Map.of("LC_ALL", "C"), "--no-replace-objects",
+        "merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", ours, theirs);
+    String[] out = planned.out().split("\0", -1);
+    if (planned.exit() == 1 && SHA.matcher(out[0]).matches()) {
+      throw new Conflict(target, java.util.Arrays.stream(out).skip(1).filter(f -> !f.isEmpty()).distinct().toList());
+    }
+    if (!planned.ok() || !SHA.matcher(out[0]).matches()) {
+      throw new GitException("git could not merge " + target + ": " + planned.problem());
+    }
+    return out[0];
+  }
+
+  private String mergeCommit(Path worktree, String tree, String first, String second, String message)
+      throws GitException {
+    List<String> args = new ArrayList<>(List.of("--no-replace-objects", "commit-tree", tree, "-p", first, "-p", second,
+        "-m", message));
+    if (signs(worktree)) {
+      args.add("-S");
+    }
+    GitRunner.Result made = git.run(worktree, HOOK_TIMEOUT, args.toArray(String[]::new));
+    if (!made.ok() || !SHA.matcher(made.line()).matches()) {
+      throw new GitException("git could not make the merge commit: " + made.problem());
+    }
+    return made.line();
   }
 
   private void checkHead(Path worktree, Review review) throws GitException, Stale {
@@ -275,10 +529,10 @@ public final class Changes {
     }
     boolean pinned = pointsAt(worktree, HANDOFF_REF, commit);
     if (!pinned && !pointsAt(worktree, ref, commit)) throw new Stale();
-    // The recorded commit binds its single parent even across a restart. Read the raw object so local replace
+    // The recorded commit binds its first parent even across a restart. Read the raw object so local replace
     // refs and grafts cannot change the expected remote tip. The first hand-off must create a new branch.
     GitRunner.Result object = git.run(worktree, "--no-replace-objects", "cat-file", "commit", commit);
-    var header = SINGLE_PARENT.matcher(object.out());
+    var header = FIRST_PARENT.matcher(object.out());
     if (!object.ok() || !header.lookingAt()) {
       throw new GitException("Could not verify the parent of the prepared hand-off commit.");
     }
