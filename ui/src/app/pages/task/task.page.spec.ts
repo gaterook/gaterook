@@ -2081,6 +2081,53 @@ describe('Task: not started', () => {
     expect(el.querySelector('.gw-page-header__actions')).toBeNull();
   });
 
+  it('renders a numbered Jira checklist between the original paragraphs', async () => {
+    const steps = ['Open settings', 'Choose a team', 'Add a member', 'Assign a role', 'Save changes', 'Check access'];
+    api['issue'].mockResolvedValue({ ...ISSUE, description: [
+      'Invite a teammate.', '', ...steps.map(step => '# ' + step), '', '', 'Expected result:', 'Access is granted.',
+    ].join('\r\n') });
+    const { el } = await open();
+    const body = el.querySelector('gw-ticket-description')!;
+    expect([...body.children].map(node => node.tagName)).toEqual(['P', 'OL', 'P']);
+    expect([...body.querySelectorAll('ol > li')].map(item => item.textContent)).toEqual(steps);
+    expect(body.firstElementChild?.textContent).toBe('Invite a teammate.');
+    expect(body.lastElementChild?.querySelector('br')).not.toBeNull();
+  });
+
+  it('nests Jira list types and keeps code samples, references and escaped markers literal', async () => {
+    api['issue'].mockResolvedValue({ ...ISSUE, description: [
+      '# Parent\\\\', 'continued', '#* <img src=x>', '## First child', '# Next', '* Bullet',
+      '{code:bash}', '# Sample', '{code}', '#123', '\\# Literal',
+    ].join('\n') });
+    const { el } = await open();
+    const body = el.querySelector('gw-ticket-description')!;
+    expect([...body.children].map(node => node.tagName)).toEqual(['OL', 'UL', 'PRE', 'P']);
+    expect(body.querySelector('ol > li > br')).not.toBeNull();
+    expect(body.querySelector('ol > li')?.textContent).toMatch(/^Parentcontinued/);
+    expect(body.firstElementChild?.children).toHaveLength(2);
+    expect(body.querySelector('ol > li > ul > li')?.textContent).toBe('<img src=x>');
+    expect(body.querySelector('ol > li > ol > li')?.textContent).toBe('First child');
+    expect(body.querySelector('img')).toBeNull();
+    expect(body.querySelector('code')?.textContent).toBe('# Sample');
+    expect(body.querySelector('p')?.textContent).toBe('#123\\# Literal');
+  });
+
+  it('keeps hash-prefixed lines in GitHub descriptions out of Jira lists', async () => {
+    api['connections'].mockResolvedValue([{ ...JIRA, kind: 'github' }]);
+    api['previewRun'].mockResolvedValue(preview({ trackerKind: 'github' }));
+    api['issue'].mockResolvedValue({ ...ISSUE, description: '# Heading\n\nBody' });
+    const { el } = await open();
+    const body = el.querySelector('gw-ticket-description')!;
+    expect([...body.querySelectorAll('p')].map(node => node.textContent)).toEqual(['# Heading', 'Body']);
+    expect(body.querySelector('ol')).toBeNull();
+  });
+
+  it('shows the empty description hint for whitespace-only tickets', async () => {
+    api['issue'].mockResolvedValue({ ...ISSUE, description: ' \r\n\r\n ' });
+    const { text } = await open();
+    expect(text('gw-ticket-description')).toBe('No description.');
+  });
+
   it('reads the ticket again once the run started, so the status the start moved it to shows without a reload', async () => {
     api['previewRun'].mockResolvedValue(preview({ startStatus: 'In Progress' }));
     api['issue'].mockResolvedValueOnce({ ...ISSUE, status: 'To Do', statusCategory: 'new' });

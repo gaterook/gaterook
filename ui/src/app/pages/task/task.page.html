@@ -140,11 +140,7 @@
               <section class="gw-stack gw-stack--sm" aria-labelledby="tk-issue-desc-t">
                 <h3 class="gw-text-h3" id="tk-issue-desc-t">Description</h3>
                 <div class="gw-stack gw-stack--sm">
-                  @for (para of description(); track $index) {
-                    <p class="gw-text-body-read">@for (l of para; track $index) {@if (!$first) {<br>}{{ l }}}</p>
-                  } @empty {
-                    <p class="gw-text-body-read gw-fg-muted">No description.</p>
-                  }
+                  <gw-ticket-description [text]="i.description" [jira]="trackerKind() === 'jira'" />
                   @for (pic of pictures(); track pic.id) {
                     <img [src]="pic.src" [alt]="pic.name">
                   }

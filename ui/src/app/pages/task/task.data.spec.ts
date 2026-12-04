@@ -20,7 +20,6 @@ import {
   modelLine,
   needsYou,
   othersStay,
-  paragraphs,
   permissionTitle,
   phaseOf,
   planOf,
@@ -864,9 +863,7 @@ describe('the hand-off toast', () => {
 });
 
 describe('text helpers', () => {
-  it('splits a description into paragraphs of lines, and names times and models', () => {
-    expect(paragraphs('One\ntwo\n\n\n<b>three</b>\n')).toEqual([['One', 'two'], ['<b>three</b>']]);
-    expect(paragraphs('  \n\n ')).toEqual([]);
+  it('names issue scopes, times and models', () => {
     expect(scopeOf('PAY-311')).toBe('PAY');
     expect(scopeOf('acme/web#412')).toBe('acme/web');
     expect(took('2026-10-22T12:00:00Z', '2026-10-22T13:05:00Z')).toBe('1 h 5 min');
