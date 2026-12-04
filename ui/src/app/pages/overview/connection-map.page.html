@@ -7,10 +7,15 @@
   </nav>
   <div class="gw-page-header__row">
     <div class="gw-page-header__heading">
-      <h1 class="gw-page-header__title">Connection map</h1>
+      <h1 class="gw-page-header__title" id="ov-map-title" tabindex="-1" #mapTitle>Connection map</h1>
       <p class="gw-page-header__description">
         From your services through GateRook to your AI apps. Select an endpoint to see what it shares.
       </p>
+      <div class="gw-page-header__meta">
+        <span class="gw-badge gw-badge--neutral"
+          ><svg lucideIcon="monitor" class="gw-icon"></svg>On your computer</span
+        >
+      </div>
     </div>
     <div class="gw-page-header__actions">
       <button class="gw-btn gw-btn--ghost" type="button" [gwDialogOpen]="explain">
@@ -100,15 +105,6 @@
   }
   <gw-overview-promotions (dismissed)="focusMap()" />
   <section class="gw-section" aria-labelledby="ov-map-title">
-    <header class="gw-section__header">
-      <h2 class="gw-section__title" id="ov-map-title" tabindex="-1" #mapTitle>Connection map</h2>
-      <p class="gw-section__description">From your services through GateRook to your AI apps. Select an endpoint to see what it shares.</p>
-      <div class="gw-section__actions">
-        <span class="gw-badge gw-badge--neutral"
-          ><svg lucideIcon="monitor" class="gw-icon"></svg>On your computer</span
-        >
-      </div>
-    </header>
     <!-- The bands mark the next step themselves (Start here, Next step): this notice is left for what they can't say,
          part of the map that didn't load and an endpoint that is paused or blocked. -->
     @if (notice(); as n) {
