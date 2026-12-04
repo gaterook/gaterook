@@ -1929,10 +1929,12 @@ describe('Task: several runs', () => {
     const list = el.querySelector('[role="tablist"]')!;
     expect(list.getAttribute('aria-label')).toBe('Runs of PAY-311');
     const all = Array.from(list.querySelectorAll<HTMLElement>('[role="tab"]'));
-    expect(all.map(name)).toEqual(['Codex · Work, Ready for review', 'Claude Code · Work, Stopped at 12:19']);
+    // New run, a plus, ends them: opening the task never selects it.
+    expect(all.map(name)).toEqual(['Codex · Work, Ready for review', 'Claude Code · Work, Stopped at 12:19', 'New run']);
     expect(all.map((t) => [t.id, t.getAttribute('aria-selected'), t.tabIndex])).toEqual([
       ['tk-run-run_1', 'true', 0],
       ['tk-run-run_2', 'false', -1],
+      ['tk-run-new', 'false', -1],
     ]);
     // Everything under the tabs is the selected run's.
     expect(el.querySelector('[role="tabpanel"]')!.getAttribute('aria-labelledby')).toBe('tk-run-run_1');
@@ -1942,7 +1944,7 @@ describe('Task: several runs', () => {
   it('switches runs from their tabs, by click or arrow key, and keeps the one in view in the address', async () => {
     const { el, click, settle, squash } = await open();
     await click(el.querySelector('#tk-run-run_2'));
-    expect(tabs(el)).toEqual([['tk-run-run_1', 'false'], ['tk-run-run_2', 'true']]);
+    expect(tabs(el)).toEqual([['tk-run-run_1', 'false'], ['tk-run-run_2', 'true'], ['tk-run-new', 'false']]);
     expect(el.querySelector('[role="tabpanel"]')!.getAttribute('aria-labelledby')).toBe('tk-run-run_2');
     expect(api['runItems']).toHaveBeenLastCalledWith('run_2', 0);
     expect([...el.querySelectorAll('.gw-alert__title')].map((t) => squash(t.textContent))).toContain('You stopped the run');
@@ -1950,17 +1952,17 @@ describe('Task: several runs', () => {
 
     el.querySelector('#tk-run-run_2')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
     await settle();
-    expect(tabs(el)).toEqual([['tk-run-run_1', 'true'], ['tk-run-run_2', 'false']]);
+    expect(tabs(el)).toEqual([['tk-run-run_1', 'true'], ['tk-run-run_2', 'false'], ['tk-run-new', 'false']]);
     expect(document.activeElement?.id).toBe('tk-run-run_1');
     expect(url()).toContain('run=run_1');
   });
 
   it('opens the run the address names, and the one that waits for you when it names none of them', async () => {
     const { el, harness, settle } = await open('/tasks/task?connection=tc_1&key=PAY-311&run=run_2');
-    expect(tabs(el)).toEqual([['tk-run-run_1', 'false'], ['tk-run-run_2', 'true']]);
+    expect(tabs(el)).toEqual([['tk-run-run_1', 'false'], ['tk-run-run_2', 'true'], ['tk-run-new', 'false']]);
     await harness.navigateByUrl('/tasks/task?connection=tc_1&key=PAY-311&run=run_9', TaskPage);
     await settle();
-    expect(tabs(el)).toEqual([['tk-run-run_1', 'true'], ['tk-run-run_2', 'false']]);
+    expect(tabs(el)).toEqual([['tk-run-run_1', 'true'], ['tk-run-run_2', 'false'], ['tk-run-new', 'false']]);
   });
 
   it('shows no tabs while the task has one run besides those discarded', async () => {
@@ -1993,6 +1995,29 @@ describe('Task: several runs', () => {
     expect(api['startRun']).not.toHaveBeenCalled();
   });
 
+  it('opens New run, the plus that ends several runs, by click or arrow key, and makes nothing when you leave it', async () => {
+    const { el, click, settle } = await open();
+    await click(el.querySelector('#tk-run-new'));
+    expect(tabs(el)).toEqual([['tk-run-run_1', 'false'], ['tk-run-run_2', 'false'], ['tk-run-new', 'true']]);
+    expect(el.querySelector('[role="tabpanel"]')!.getAttribute('aria-labelledby')).toBe('tk-run-new');
+    expect(el.querySelector('form#tk-start')).not.toBeNull();
+    expect(url()).toContain('run=new');
+    // Clicked again, it keeps the start being prepared.
+    await click(el.querySelector('#tk-run-new'));
+    expect(api['previewRun']).toHaveBeenCalledOnce();
+
+    el.querySelector('#tk-run-new')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+    await settle();
+    expect(tabs(el)).toEqual([['tk-run-run_1', 'false'], ['tk-run-run_2', 'true'], ['tk-run-new', 'false']]);
+    expect(url()).toContain('run=run_2');
+    el.querySelector('#tk-run-run_2')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    await settle();
+    expect(tabs(el)).toEqual([['tk-run-run_1', 'false'], ['tk-run-run_2', 'false'], ['tk-run-new', 'true']]);
+    expect(document.activeElement?.id).toBe('tk-run-new');
+    expect(api['previewRun']).toHaveBeenCalledTimes(2);
+    expect(api['startRun']).not.toHaveBeenCalled();
+  });
+
   it('selects the new run once it starts and leaves the others as they are', async () => {
     const started = run({ id: 'run_3', branch: 'gaterook/pay-311-m8q2', createdAt: '2026-10-22T12:30:00Z' });
     api['startRun'].mockImplementation(async () => {
@@ -2005,7 +2030,12 @@ describe('Task: several runs', () => {
     expect(kv('tk-setup-t')['On start']).toMatch(/ Its other 2 runs stay as they are\.$/);
     await click(button('Start agent'));
     expect(api['startRun']).toHaveBeenCalledOnce();
-    expect(tabs(el)).toEqual([['tk-run-run_1', 'false'], ['tk-run-run_2', 'false'], ['tk-run-run_3', 'true']]);
+    expect(tabs(el)).toEqual([
+      ['tk-run-run_1', 'false'],
+      ['tk-run-run_2', 'false'],
+      ['tk-run-run_3', 'true'],
+      ['tk-run-new', 'false'],
+    ]);
     expect(document.activeElement?.id).toBe('tk-run-run_3');
     expect(url()).toContain('run=run_3');
     expect(api['stopRun']).not.toHaveBeenCalled();

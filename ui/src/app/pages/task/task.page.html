@@ -67,7 +67,7 @@
       }
     </div>
     @if (tabs(); as ts) {
-      <!-- The issue's runs, oldest first, and New run while one is prepared: everything under them is the selected one's. -->
+      <!-- The issue's runs, oldest first, and New run, a plus, at the end: everything under them is the selected one's. -->
       <div class="gw-page-header__tabs gw-tabs">
         <div class="gw-tabs__list" role="tablist" gwTabs [attr.aria-label]="'Runs of ' + k" (selectedChange)="tabSelected($event)">
           @for (t of ts; track t.id) {
@@ -75,9 +75,7 @@
             @let st = t.card.status;
             <button class="gw-tabs__tab" type="button" role="tab" [id]="t.id" [attr.aria-selected]="on" [tabIndex]="on ? 0 : -1" (click)="chooseRun(t.card.run.id)"><span [gwClientMark]="t.card.run.agent" size="sm"></span> {{ t.card.agent }}@if (t.card.account) { · {{ t.card.account }}}<span class="gw-sr-only">, </span><span [class]="'gw-text-caption ' + (st.badge ? 'gw-fg-' + st.tone : 'gw-fg-muted')">@if (st.icon; as icon) {<svg [lucideIcon]="icon" class="gw-icon gw-icon--xs"></svg> }{{ st.label }}@if (t.ended; as at) { at <time [attr.datetime]="time.iso(at)" [attr.title]="time.absolute(at)">{{ time.clock(at) }}</time>}</span></button>
           }
-          @if (newRun()) {
-            <button class="gw-tabs__tab" type="button" role="tab" id="tk-run-new" aria-selected="true" tabindex="0"><svg lucideIcon="plus" class="gw-icon"></svg> New run</button>
-          }
+          <button class="gw-tabs__tab" type="button" role="tab" id="tk-run-new" [attr.aria-selected]="newRun()" [tabIndex]="newRun() ? 0 : -1" (click)="openNewRun()"><svg lucideIcon="plus" class="gw-icon"></svg> New run</button>
         </div>
       </div>
     }

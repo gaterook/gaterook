@@ -278,7 +278,7 @@ export class TaskPage {
     return this.store.runs()?.filter(r => r.connectionId === this.connection() && r.key === this.key()
       && r.state === 'discarded').sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0] ?? null;
   });
-  /** The runs as tabs, with New run last while one is prepared: only when there are two or more. */
+  /** The runs as tabs, which New run ends: only with two runs or more, or one and New run in view. */
   protected readonly tabs = computed(() => {
     const runs = this.runs();
     if (runs.length + (this.newRun() ? 1 : 0) < 2) return null;
@@ -861,7 +861,7 @@ export class TaskPage {
     add();
   }
 
-  /** A run's tab: the page shows that run in place. New run goes when another tab is chosen, having made nothing. */
+  /** A run's tab: the page shows that run in place. Leaving New run before its agent starts makes nothing. */
   protected chooseRun(id: string): void {
     this.showRun(id);
     // The issue's one run, chosen from New run: the tabs go, and the keyboard goes back to More actions.
@@ -874,9 +874,15 @@ export class TaskPage {
   protected tabSelected(tabId: string): void {
     const run = this.runs().find((r) => `tk-run-${r.id}` === tabId);
     if (run) this.chooseRun(run.id);
+    else if (tabId === 'tk-run-new') this.openNewRun();
   }
 
-  /** Start another run: a New run tab with the start again, from the project's defaults and a preview of its own. */
+  /** The New run tab: the start again, kept as it is while it stays in view. */
+  protected openNewRun(): void {
+    if (!this.newRun()) this.startAnotherRun();
+  }
+
+  /** Start another run, and New run: the start again, from the project's defaults and a preview of its own. */
   protected startAnotherRun(): void {
     this.resetPreview();
     this.showRun('new');
