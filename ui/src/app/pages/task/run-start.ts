@@ -22,7 +22,7 @@ import {
 } from '../../core/api/development.api';
 import { TimeService } from '../../core/time/time.service';
 import { GwDialog, GwDialogClose } from '../../kit/dialog';
-import { GwClientMark } from '../../kit/elements/shared/client-mark';
+import { GwAgentLogo } from '../../kit/elements/shared/agent-logo';
 import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../../kit/menu';
 import { ToastService } from '../../kit/toast.service';
@@ -57,7 +57,7 @@ export function pictureSrc(image: Pick<RunPreviewImage, 'mimeType' | 'data'>): s
  */
 @Component({
   selector: 'form[gwRunStart]',
-  imports: [RouterLink, GwDialog, GwDialogClose, GwIcon, GwClientMark, GwMenu, GwMenuTrigger, GwModelPicker, GwRunBaseBranch],
+  imports: [RouterLink, GwDialog, GwDialogClose, GwIcon, GwAgentLogo, GwMenu, GwMenuTrigger, GwModelPicker, GwRunBaseBranch],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     class: 'gw-composer gw-composer--sticky',

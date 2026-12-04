@@ -223,6 +223,8 @@ describe('Overview', () => {
     expect(send.getAttribute('aria-disabled')).toBe('true');
     expect(text('#ov-new .gw-composer__options')).toContain('PAY · Payments');
     expect(text('#ov-new .gw-composer__options')).toContain('Claude Code · Personal');
+    expect(el.querySelector('[aria-controls="ov-new-agent"] img[alt=""]')?.getAttribute('src')).toBe('agent-logos/claude-code.svg');
+    expect(el.querySelector('#ov-new-agent [data-value="codex:ac_cx_1"] img[alt=""]')?.getAttribute('src')).toBe('agent-logos/codex.svg');
     await type('#ov-new-text', 'Round refunds to cents\nThe webhook sends fractions.');
     expect(send.getAttribute('aria-disabled')).toBeNull();
     el.querySelector<HTMLFormElement>('#ov-new')!.dispatchEvent(new Event('submit', { cancelable: true }));
@@ -248,6 +250,7 @@ describe('Overview', () => {
     expect(text('#ov-new .gw-composer__options')).toContain('ORD · Orders');
     // Orders has no default agent: the task's page offers the choice.
     expect(text('#ov-new .gw-composer__options')).toContain('Choose on the task’s page');
+    expect(el.querySelector('[aria-controls="ov-new-agent"] svg[lucideIcon="bot"]')).not.toBeNull();
     api.createMeta.mockResolvedValueOnce({
       scope: 'ORD',
       types: [{ id: '1', name: 'Bug', fields: [{ id: 'team', name: 'Team', required: true, kind: 'option', options: [] }] }],

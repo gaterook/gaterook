@@ -247,6 +247,9 @@ describe('Start review', () => {
       ['codex:ac_cx_1', 'false', 'true'],
     ]);
     expect(options[2].querySelector('.gw-menu__hint')?.textContent).toBe('Sign-in needed');
+    expect(options.map(option => option.querySelector('img[alt=""]')?.getAttribute('src'))).toEqual([
+      'agent-logos/claude-code.svg', 'agent-logos/claude-code.svg', 'agent-logos/codex.svg',
+    ]);
     expect(runLine(el, 'Works in')).toBe('A new worktree of ~/code/payments-api on gaterook/pay-311, from main');
     expect(runLine(el, 'Can use')).toBe('All 2 endpoints');
     expect(runLine(el, 'Gets')).toBe('The first message from the template · 2 values masked');
@@ -481,6 +484,21 @@ describe('Start review', () => {
       title: 'PAY-311: not everything was done',
       body: 'GateRook could not move PAY-311 to In Progress: no move leads there.',
     });
+  });
+
+  it('updates the account button to show the previewed agent’s logo', async () => {
+    const { el, host, fixture } = await render();
+    const trigger = el.querySelector('[aria-controls="tk-agent"]')!;
+    for (const agent of ['claude-code', 'codex', 'cursor', 'copilot', 'antigravity']) {
+      host.preview.set(preview({ agent }));
+      await fixture.whenStable();
+      expect(trigger.querySelector('img[alt=""]')?.getAttribute('src')).toBe(`agent-logos/${agent}.svg`);
+    }
+    host.preview.set(preview({ agent: 'other-agent', agentName: 'Other agent' }));
+    await fixture.whenStable();
+    expect(trigger.querySelector('img')).toBeNull();
+    expect(trigger.querySelector('svg[lucideIcon="bot"]')).not.toBeNull();
+    expect(trigger.textContent).toContain('Other agent · Work');
   });
 
   it('asks the page for another account’s preview, and never for the one shown', async () => {
