@@ -195,7 +195,8 @@
                           <td>
                             @if (r.run; as w) {
                               <div class="gw-text-small"><span [gwClientMark]="w.run.agent" size="sm"></span> {{ w.agent }}@if (w.account) { · {{ w.account }}}</div>
-                              <div [class]="'gw-text-caption ' + (w.status.badge ? 'gw-fg-' + w.status.tone : 'gw-fg-muted')">@if (w.status.icon; as icon) {<svg [lucideIcon]="icon" class="gw-icon gw-icon--xs"></svg> }{{ w.status.label }}</div>
+                              <!-- The run its page opens with, and how many the task has. -->
+                              <div class="gw-text-caption"><span [class]="w.status.badge ? 'gw-fg-' + w.status.tone : 'gw-fg-muted'">@if (w.status.icon; as icon) {<svg [lucideIcon]="icon" class="gw-icon gw-icon--xs"></svg> }{{ w.status.label }}</span>@if (w.of) {<span class="gw-fg-muted"> · <span class="run-of">{{ w.of }}</span></span>}</div>
                             } @else if (r.start; as st) {
                               @if (st.why) {
                                 <div class="gw-text-small gw-fg-muted">Can't start yet</div>

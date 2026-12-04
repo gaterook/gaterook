@@ -38,8 +38,8 @@
             <button class="gw-btn" type="button" [attr.aria-disabled]="busy() ? 'true' : null" [attr.aria-busy]="busy() === 'resume' ? 'true' : null" (click)="resume()"><svg lucideIcon="play" class="gw-icon"></svg> Continue run</button>
           }
           <div class="gw-menu-host">
-            <button class="gw-btn gw-btn--icon" type="button" aria-label="More actions" aria-haspopup="menu" [gwMenuTrigger]="moreMenu"><svg lucideIcon="ellipsis" class="gw-icon"></svg></button>
-            <div class="gw-menu gw-menu--right" gwMenu #moreMenu="gwMenu" id="tk-more" role="menu" aria-label="More actions" hidden>
+            <button class="gw-btn gw-btn--icon" #moreBtn type="button" aria-label="More actions" aria-haspopup="menu" [gwMenuTrigger]="moreMenu"><svg lucideIcon="ellipsis" class="gw-icon"></svg></button>
+            <div class="gw-menu gw-menu--right gw-menu--wide" gwMenu #moreMenu="gwMenu" id="tk-more" role="menu" aria-label="More actions" hidden>
               @if (r.worktree && openIn(); as o) {
                 @for (a of o.all; track a.id) {
                   <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" (click)="openWorktree(a)"><svg [lucideIcon]="appIcon(a.id)" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">{{ a.id === 'files' ? 'Show in' : 'Open in' }} {{ a.name }}</span></button>
@@ -47,8 +47,10 @@
                 <div class="gw-menu__divider" role="separator"></div>
               }
               @if (canSwitch() || (ph === 'work' && r.worktree)) {
-                <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" aria-haspopup="dialog" aria-controls="tk-switch" [attr.aria-disabled]="!canSwitch() || busy() ? 'true' : null" (click)="askSwitch($any($event.currentTarget))"><svg lucideIcon="replace" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Switch agent@if (!canSwitch()) {<span class="gw-menu__hint">{{ interruptWhy() ? 'Stop the run to switch agents now' : 'Interrupt the turn or wait for it to finish' }}</span>}</span></button>
+                <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" aria-haspopup="dialog" aria-controls="tk-switch" [attr.aria-disabled]="!canSwitch() || busy() ? 'true' : null" (click)="askSwitch($any($event.currentTarget))"><svg lucideIcon="replace" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Switch agent<span class="gw-menu__hint">{{ canSwitch() ? 'Another agent goes on with this run, in its worktree' : interruptWhy() ? 'Stop the run to switch agents now' : 'Interrupt the turn or wait for it to finish' }}</span></span></button>
               }
+              <!-- Says which it is beside Switch agent: this run goes on as it is. -->
+              <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" (click)="startAnotherRun()"><svg lucideIcon="plus" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Start another run<span class="gw-menu__hint">Beside this one, in a worktree of its own</span></span></button>
               <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" [gwCopy]="k"><svg lucideIcon="copy" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Copy ticket key</span></button>
               <div class="gw-menu__divider" role="separator"></div>
               @if (ph === 'work' && r.state !== 'ready') {
@@ -64,6 +66,21 @@
         </div>
       }
     </div>
+    @if (tabs(); as ts) {
+      <!-- The issue's runs, oldest first, and New run while one is prepared: everything under them is the selected one's. -->
+      <div class="gw-page-header__tabs gw-tabs">
+        <div class="gw-tabs__list" role="tablist" gwTabs [attr.aria-label]="'Runs of ' + k" (selectedChange)="tabSelected($event)">
+          @for (t of ts; track t.id) {
+            @let on = t.id === selectedTab();
+            @let st = t.card.status;
+            <button class="gw-tabs__tab" type="button" role="tab" [id]="t.id" [attr.aria-selected]="on" [tabIndex]="on ? 0 : -1" (click)="chooseRun(t.card.run.id)"><span [gwClientMark]="t.card.run.agent" size="sm"></span> {{ t.card.agent }}@if (t.card.account) { · {{ t.card.account }}}<span class="gw-sr-only">, </span><span [class]="'gw-text-caption ' + (st.badge ? 'gw-fg-' + st.tone : 'gw-fg-muted')">@if (st.icon; as icon) {<svg [lucideIcon]="icon" class="gw-icon gw-icon--xs"></svg> }{{ st.label }}@if (t.ended; as at) { at <time [attr.datetime]="time.iso(at)" [attr.title]="time.absolute(at)">{{ time.clock(at) }}</time>}</span></button>
+          }
+          @if (newRun()) {
+            <button class="gw-tabs__tab" type="button" role="tab" id="tk-run-new" aria-selected="true" tabindex="0"><svg lucideIcon="plus" class="gw-icon"></svg> New run</button>
+          }
+        </div>
+      </div>
+    }
   </header>
   @if (ph !== null) {
     <ol class="gw-stepper" [attr.aria-label]="r ? 'Task ' + k : 'Task, not started'">
@@ -98,7 +115,7 @@
 } @else {
   <!-- One layout in every stage: first the conversation, or the issue before a run, with the message box under it;
        last what the person checks. -->
-  <div class="gw-split gw-split--sticky gw-split--list-end">
+  <div class="gw-split gw-split--sticky gw-split--list-end" [attr.role]="tabs() ? 'tabpanel' : null" [attr.aria-labelledby]="tabs() ? selectedTab() : null">
     <div class="gw-split__detail" #column>
       @if (!r) {
         @if (previewError(); as e) {
@@ -164,6 +181,7 @@
       @if (!r) {
         @if (preview(); as p) {
           <form gwRunStart [preview]="p" [choices]="choices()" [host]="host()" [reading]="reading()" [previewFailed]="!!previewError()"
+            [issueStatus]="issue()?.status ?? null" [others]="startOthers()"
             [requestedFolders]="previewRequest().folderIds" [confirmBypass]="confirmBypass" (choose)="chooseAccount($event)"
             [requestedBases]="baseBranches()" (chooseBase)="chooseBase($event)"
             (chooseFolders)="chooseFolders($event)" (started)="started($event)" (expired)="retryPreview()"></form>
@@ -449,12 +467,12 @@
 <dialog class="gw-dialog gw-dialog--md" gwDialog gwDialogStatic #handoffDlg="gwDialog" id="tk-handoff" aria-labelledby="tk-handoff-t" aria-describedby="tk-handoff-d">
   @if (r) {
     @if (plan(); as hp) {
-      <form gwRunHandOff [run]="r" [plan]="hp" [agent]="agentName()" [askAgent]="ph === 'review'" [agentSending]="publicationPending()" (handedOff)="handedOff($event)" (stale)="refreshHandOff(r.id)" (publish)="publishWithAgent($event)"></form>
+      <form gwRunHandOff [run]="r" [plan]="hp" [agent]="agentName()" [others]="othersNote()" [askAgent]="ph === 'review'" [agentSending]="publicationPending()" (handedOff)="handedOff($event)" (stale)="refreshHandOff(r.id)" (publish)="publishWithAgent($event)"></form>
     } @else {
       <header class="gw-dialog__header">
         <span class="gw-icon-tile gw-icon-tile--brand"><svg lucideIcon="git-pull-request" class="gw-icon"></svg></span>
         <h2 class="gw-dialog__title" id="tk-handoff-t">Hand off {{ r.key }}</h2>
-        <p class="gw-dialog__description" id="tk-handoff-d">Nothing leaves this computer until you confirm.</p>
+        <p class="gw-dialog__description" id="tk-handoff-d">Nothing leaves this computer until you confirm.@if (othersNote()) { {{ othersNote() }}}</p>
         <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close" type="button" aria-label="Close" gwDialogClose autofocus><svg lucideIcon="x" class="gw-icon"></svg></button>
       </header>
       <div class="gw-dialog__body">
@@ -577,7 +595,7 @@
   @if (r) {
     <header class="gw-dialog__header">
       <span class="gw-icon-tile gw-icon-tile--danger"><svg lucideIcon="trash-2" class="gw-icon"></svg></span>
-      <h2 class="gw-dialog__title" id="tk-discard-t">Discard the run on {{ r.key }}?</h2>
+      <h2 class="gw-dialog__title" id="tk-discard-t">Discard @if (several()) {{{ agentName() }}'s run} @else {the run} on {{ r.key }}?</h2>
       <p class="gw-dialog__description" id="tk-discard-d">@if (multiRepo) {Deletes all {{ r.repositories?.length }} local worktrees and their branches.} @else {Deletes @if (r.worktreeDisplay) {the worktree <span class="gw-mono">{{ r.worktreeDisplay }}</span> and }the branch <span class="gw-mono">{{ r.branch }}</span>@if (changedCount()) { with its {{ changedCount() }} changed {{ changedCount() === 1 ? 'file' : 'files' }}}.} This can't be undone.</p>
       <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close" type="button" aria-label="Close" gwDialogClose><svg lucideIcon="x" class="gw-icon"></svg></button>
     </header>
@@ -586,20 +604,13 @@
         <ul class="gw-stack gw-stack--sm">
           @for (repo of r.repositories; track repo.id) {<li class="gw-text-small"><span class="gw-mono">{{ repo.worktree }}</span> · {{ repo.branch }}</li>}
         </ul>
-        <p class="gw-text-small gw-fg-secondary">Discard removes local work. Pushed branches, pull requests and the ticket stay on their servers.</p>
-      } @else if (r.handoff?.partial) {
-        <p class="gw-text-small gw-fg-secondary">Any branch already pushed stays on its remote.</p>
-      } @else if (r.state === 'handed-off') {
-        <p class="gw-text-small gw-fg-secondary"><span class="gw-mono">{{ r.branch }}</span> stays on <span class="gw-mono">origin</span>@if (r.prUrl) {, and its pull request stays as it is}. The calls of the run stay in Activity.</p>
-      } @else if (r.trackerKind === 'github') {
-        <p class="gw-text-small gw-fg-secondary">Nothing was pushed, so nothing changes on GitHub: {{ r.key }} stays open. The calls of the run stay in Activity.</p>
-      } @else {
-        <p class="gw-text-small gw-fg-secondary">Nothing was pushed. {{ r.key }} stays {{ issue()?.status ?? 'as it is' }} in Jira, and the calls of the run stay in Activity.</p>
       }
+      <!-- The issue's other runs come first: the discard leaves them as they are. -->
+      <p class="gw-text-small gw-fg-secondary">@if (othersNote()) {{{ othersNote() }} }@if (multiRepo) {Discard removes local work. Pushed branches, pull requests and the ticket stay on their servers.} @else if (r.handoff?.partial) {Any branch already pushed stays on its remote.} @else if (r.state === 'handed-off') {<span class="gw-mono">{{ r.branch }}</span> stays on <span class="gw-mono">origin</span>@if (r.prUrl) {, and its pull request stays as it is}. The calls of the run stay in Activity.} @else if (r.trackerKind === 'github') {Nothing was pushed, so nothing changes on GitHub: {{ r.key }} stays open. The calls of the run stay in Activity.} @else {Nothing was pushed. {{ r.key }} stays {{ issue()?.status ?? 'as it is' }} in Jira, and the calls of the run stay in Activity.}</p>
     </div>
     <footer class="gw-dialog__footer">
       <button class="gw-btn" type="button" gwDialogClose autofocus>Cancel</button>
-      <button class="gw-btn gw-btn--danger" type="button" [attr.aria-disabled]="busy() ? 'true' : null" [attr.aria-busy]="busy() === 'discard' ? 'true' : null" (click)="discard()">@if (busy() === 'discard') {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span> }Discard run on {{ r.key }}</button>
+      <button class="gw-btn gw-btn--danger" type="button" [attr.aria-disabled]="busy() ? 'true' : null" [attr.aria-busy]="busy() === 'discard' ? 'true' : null" (click)="discard()">@if (busy() === 'discard') {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span> }@if (several()) {Discard {{ agentName() }}'s run} @else {Discard run on {{ r.key }}}</button>
     </footer>
   }
 </dialog>

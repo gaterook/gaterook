@@ -6,7 +6,7 @@ import { TimeService } from '../../core/time/time.service';
 import { GwClientMark } from '../../kit/elements/shared/client-mark';
 import { GwIcon } from '../../kit/icons';
 import { agentName } from '../agents/agents.data';
-import { RunStatus, accountOf, inProgress, byUrgency, needsYou, runStatus } from '../task/task.data';
+import { RunStatus, accountOf, inProgress, byUrgency, needsYou, runPosition, runStatus } from '../task/task.data';
 
 /** A run as Tasks and Overview show it: its agent and account by name, its status, and where its next step is. */
 export interface RunCard {
@@ -14,7 +14,10 @@ export interface RunCard {
   readonly agent: string;
   readonly account: string;
   readonly status: RunStatus;
-  readonly link: { readonly connection: string; readonly key: string };
+  /** "1 of 2 runs" when its issue has more than this one, as `runs` told. */
+  readonly of: string | null;
+  /** The task page, on this run when its issue has others. */
+  readonly link: { readonly connection: string; readonly key: string; readonly run?: string };
   /** The one action that moves it on: Review requests, Answer, Review changes. */
   readonly action: { readonly label: string; readonly sr: string } | null;
 }
@@ -25,16 +28,19 @@ const ACTIONS: Readonly<Record<string, (key: string, agent: string) => { label: 
   'tk-review': (key) => ({ label: 'Review changes', sr: ` of ${key}` }),
 };
 
-export function runCard(run: Run, agents: readonly DevelopmentAgent[] | null): RunCard {
+/** `runs`, every run there is, counts the issue's others; without it the card says nothing of them. */
+export function runCard(run: Run, agents: readonly DevelopmentAgent[] | null, runs: readonly Run[] | null = null): RunCard {
   const known = agents?.find((x) => x.id === run.agent);
   const agent = agentName(known ?? { id: run.agent, name: run.agent });
   const status = runStatus(run);
+  const of = runPosition(runs, run);
   return {
     run,
     agent,
     account: accountOf(agents, run.agent, run.accountId)?.name ?? '',
     status,
-    link: { connection: run.connectionId, key: run.key },
+    of,
+    link: of ? { connection: run.connectionId, key: run.key, run: run.id } : { connection: run.connectionId, key: run.key },
     action: status.fragment === 'tk-reply' && run.needsContext
       ? { label: 'Send a message', sr: ` to ${agent} on ${run.key}` }
       : status.fragment ? ACTIONS[status.fragment](run.key, agent) : null,
@@ -51,7 +57,8 @@ export function planLine(run: Pick<Run, 'plan' | 'state'>): string {
 
 /**
  * Agents at work (kit tasks.html): one compact row per run whose agent still runs, those that wait for the person
- * first, each with where it is in its plan and the one action that moves it on, and their calls in Activity.
+ * first, each with where it is in its plan and the one action that moves it on, and their calls in Activity. A task
+ * with several runs says how many on each of its rows, and each row opens its own run.
  */
 @Component({
   selector: 'gw-agents-at-work',
@@ -85,7 +92,7 @@ export function planLine(run: Pick<Run, 'plan' | 'state'>): string {
                     }
                   </div>
                   <p class="gw-text-small gw-fg-secondary">{{ plan(w.run) }}</p>
-                  <p class="gw-text-caption gw-fg-muted">{{ w.agent }}@if (w.account) { · {{ w.account }}} · here in GateRook · {{ finished ? 'finished' : 'started' }} <time [attr.datetime]="time.iso(at)" [attr.title]="time.absolute(at)">{{ time.relative(at) }}</time></p>
+                  <p class="gw-text-caption gw-fg-muted">{{ w.agent }}@if (w.account) { · {{ w.account }}} · here in GateRook · {{ finished ? 'finished' : 'started' }} <time [attr.datetime]="time.iso(at)" [attr.title]="time.absolute(at)">{{ time.relative(at) }}</time>@if (w.of) { · {{ w.of }}}</p>
                 </div>
                 <div class="gw-client-card__actions">
                   @if (w.action; as a) {
@@ -112,7 +119,7 @@ export class GwAgentsAtWork {
     (this.store.runs() ?? [])
       .filter(inProgress)
       .sort(byUrgency)
-      .map((r) => runCard(r, this.store.agents())),
+      .map((r) => runCard(r, this.store.agents(), this.store.runs())),
   );
   protected readonly needYou = computed(() => this.working().filter((w) => needsYou(w.run)).length);
   /** Their calls in Activity: of every agent at work. */

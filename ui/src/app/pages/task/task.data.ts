@@ -290,21 +290,36 @@ export function byUrgency(a: Run, b: Run): number {
   return runStatus(a).rank - runStatus(b).rank || b.createdAt.localeCompare(a.createdAt);
 }
 
-/** Prefer a live run, then one awaiting review, then the most recent run that ended. */
-export function runOfIssue(
-  runs: readonly Run[] | null,
-  connectionId: string,
-  key: string,
-): Run | null {
-  const mine = (runs ?? []).filter(
-    (r) => r.connectionId === connectionId && r.key === key && r.state !== 'discarded',
-  );
-  return (
-    mine.sort(
-      (a, b) => Number(active(b)) - Number(active(a)) || Number(inProgress(b)) - Number(inProgress(a))
-        || b.createdAt.localeCompare(a.createdAt),
-    )[0] ?? null
-  );
+/** An issue's runs that aren't discarded, oldest first: its task page's tabs. */
+export function runsOfIssue(runs: readonly Run[] | null, connectionId: string, key: string): readonly Run[] {
+  return (runs ?? [])
+    .filter((r) => r.connectionId === connectionId && r.key === key && r.state !== 'discarded')
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+}
+
+/** The run a task opens with: one that waits for the person (the most urgent first), else one that works, else the newest. */
+export function openingRun(runs: readonly Run[]): Run | null {
+  // Ranks 0 to 2 wait for the person and 3 works; past that only how recent a run is counts.
+  const group = (r: Run): number => Math.min(runStatus(r).rank, 4);
+  return [...runs].sort((a, b) => group(a) - group(b) || b.createdAt.localeCompare(a.createdAt))[0] ?? null;
+}
+
+/** The run an issue's task page opens with. */
+export function runOfIssue(runs: readonly Run[] | null, connectionId: string, key: string): Run | null {
+  return openingRun(runsOfIssue(runs, connectionId, key));
+}
+
+/** "1 of 2 runs": where a run is among its issue's runs, oldest first; null while the issue has only this one. */
+export function runPosition(runs: readonly Run[] | null, run: Run): string | null {
+  const all = runsOfIssue(runs, run.connectionId, run.key);
+  const n = all.findIndex((r) => r.id === run.id);
+  return all.length > 1 && n >= 0 ? `${n + 1} of ${all.length} runs` : null;
+}
+
+/** What a dialog about one run says of the issue's others, named by their agents. */
+export function othersStay(key: string, agents: readonly string[]): string {
+  if (agents.length === 1) return `${agents[0]}'s run on ${key} stays as it is.`;
+  return agents.length ? `The other ${agents.length} runs on ${key} stay as they are.` : '';
 }
 
 /** An account a run can start on: its agent, and why it can't now (a usage limit, signed out), if so. */

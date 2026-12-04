@@ -19,6 +19,7 @@ import {
   isStep,
   modelLine,
   needsYou,
+  othersStay,
   paragraphs,
   permissionTitle,
   phaseOf,
@@ -26,7 +27,9 @@ import {
   usageLimit,
   questionMeta,
   runOfIssue,
+  runPosition,
   runStatus,
+  runsOfIssue,
   scopeOf,
   spent,
   startChoices,
@@ -97,16 +100,38 @@ describe('a run’s status', () => {
     expect(needsYou(run({ state: 'stopped', waiting: 'question' }))).toBe(false);
   });
 
-  it('finds an issue’s run: one still running before any that ended, the newest of each', () => {
-    const old = run({ id: 'old', state: 'stopped', createdAt: '2026-10-22T13:00:00Z' });
-    const live = run({ id: 'live', state: 'idle', createdAt: '2026-10-22T10:00:00Z' });
-    const other = run({ id: 'other', key: 'PAY-312' });
-    const ready = run({ id: 'ready', state: 'ready', createdAt: '2026-10-22T11:00:00Z' });
-    expect(runOfIssue([old, ready, live, other], 'tc_1', 'PAY-311')?.id).toBe('live');
-    expect(runOfIssue([old, ready], 'tc_1', 'PAY-311')?.id).toBe('ready');
-    expect(runOfIssue([old], 'tc_1', 'PAY-311')?.id).toBe('old');
-    expect(runOfIssue([old], 'tc_2', 'PAY-311')).toBeNull();
+  it('opens an issue on the run that waits for you, else one that works, else the newest; tabs go oldest first', () => {
+    const stopped = run({ id: 'stopped', state: 'stopped', createdAt: '2026-10-22T13:00:00Z' });
+    const working = run({ id: 'working', createdAt: '2026-10-22T12:30:00Z' });
+    const review = run({ id: 'review', state: 'ready', createdAt: '2026-10-22T11:00:00Z' });
+    const asked = run({ id: 'asked', waiting: 'question', createdAt: '2026-10-22T10:00:00Z' });
+    const all = [stopped, working, review, asked, run({ id: 'other', key: 'PAY-312' })];
+    expect(runsOfIssue(all, 'tc_1', 'PAY-311').map((r) => r.id)).toEqual(['asked', 'review', 'working', 'stopped']);
+    // The most urgent of those that wait for you, older or not.
+    expect(runOfIssue(all, 'tc_1', 'PAY-311')?.id).toBe('asked');
+    expect(runOfIssue([stopped, working, review], 'tc_1', 'PAY-311')?.id).toBe('review');
+    expect(runOfIssue([stopped, working], 'tc_1', 'PAY-311')?.id).toBe('working');
+    // Of the runs that ended, failed or not, the newest.
+    const failed = run({ id: 'failed', state: 'failed', createdAt: '2026-10-22T14:00:00Z' });
+    const handedOff = run({ id: 'handed-off', state: 'handed-off', createdAt: '2026-10-22T09:00:00Z' });
+    expect(runOfIssue([stopped, failed], 'tc_1', 'PAY-311')?.id).toBe('failed');
+    expect(runOfIssue([handedOff, stopped], 'tc_1', 'PAY-311')?.id).toBe('stopped');
+    expect(runOfIssue([stopped], 'tc_2', 'PAY-311')).toBeNull();
     expect(runOfIssue(null, 'tc_1', 'PAY-311')).toBeNull();
+  });
+
+  it('counts an issue’s runs and names the others a dialog leaves as they are', () => {
+    const first = run({ id: 'a', createdAt: '2026-10-22T10:00:00Z' });
+    const second = run({ id: 'b', state: 'stopped', createdAt: '2026-10-22T11:00:00Z' });
+    const gone = run({ id: 'c', state: 'discarded', createdAt: '2026-10-22T12:00:00Z' });
+    const elsewhere = run({ id: 'd', key: 'PAY-312' });
+    expect(runPosition([second, first, gone, elsewhere], first)).toBe('1 of 2 runs');
+    expect(runPosition([second, first, gone, elsewhere], second)).toBe('2 of 2 runs');
+    expect(runPosition([first, gone, elsewhere], first)).toBeNull();
+    expect(runPosition(null, first)).toBeNull();
+    expect(othersStay('ORD-482', ['Codex'])).toBe("Codex's run on ORD-482 stays as it is.");
+    expect(othersStay('ORD-482', ['Codex', 'Cursor'])).toBe('The other 2 runs on ORD-482 stay as they are.');
+    expect(othersStay('ORD-482', [])).toBe('');
   });
 
   it('counts calls that wait in Approvals, names a handed-off or discarded run, and lets a discarded one go', () => {

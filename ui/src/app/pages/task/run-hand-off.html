@@ -7,7 +7,8 @@
   <p class="gw-dialog__description" id="tk-handoff-d">{{ r.handoff?.partial ? 'Part of the hand-off is done already.' : 'Nothing leaves this computer until you confirm.' }}
     @if (multi()) {GateRook updates {{ r.key }} once after pushing the changed repositories.}
     @else if (github()) {{{ r.key }} stays open until the pull request is merged; the worktree stays until then, or until you discard the run.}
-    @else {The worktree stays until the pull request is merged or you discard the run.}</p>
+    @else {The worktree stays until the pull request is merged or you discard the run.}
+    @if (others()) { {{ others() }}}</p>
   <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close" type="button" aria-label="Close" gwDialogClose [attr.autofocus]="askAgent() ? null : ''"><svg lucideIcon="x" class="gw-icon"></svg></button>
 </header>
 <div class="gw-dialog__body gw-stack">

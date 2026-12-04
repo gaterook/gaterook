@@ -1,6 +1,6 @@
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { provideRouter, withComponentInputBinding } from '@angular/router';
+import { Router, provideRouter, withComponentInputBinding } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
 import { ApiError } from '../../core/api/api-error';
 import {
@@ -1191,9 +1191,11 @@ describe('Task: review and hand-off', () => {
     expect(button('View diff', review)).not.toBeNull();
     expect([...review.querySelectorAll('.gw-btn--primary')].map((b) => b.textContent?.trim())).toEqual(['Hand off ORD-482']);
     // The rest of what can be done waits under More actions.
-    for (const label of ['Open in Cursor', 'Discard run', 'Switch agent', 'Copy ticket key']) {
+    for (const label of ['Open in Cursor', 'Discard run', 'Copy ticket key']) {
       expect(button(label, el.querySelector('#tk-more')!), label).not.toBeNull();
     }
+    // Switch agent says how it differs from Start another run.
+    expect(text('[aria-controls="tk-switch"] .gw-menu__hint', el.querySelector('#tk-more')!)).toBe('Another agent goes on with this run, in its worktree');
     // The plan is done with: it folds away.
     const plan = el.querySelector<HTMLElement>('#tk-plan')!;
     expect(plan.hidden).toBe(true);
@@ -1626,7 +1628,7 @@ describe('Task: a run that ended', () => {
       return target;
     });
     const { el, click, button, settle } = await open();
-    await click(button('Switch agent'));
+    await click(el.querySelector('#tk-more [aria-controls="tk-switch"]'));
     const dialog = el.querySelector<HTMLDialogElement>('#tk-switch')!;
     const select = dialog.querySelector('select')!;
     select.value = target.accountId;
@@ -1653,10 +1655,10 @@ describe('Task: a run that ended', () => {
     api['switchAgent'].mockRejectedValueOnce(new ApiError('conflict', 409, { title: 'Conversation changed' }))
       .mockResolvedValueOnce(run());
     const { el, click, button, settle } = await open();
-    await click(button('Switch agent'));
+    await click(el.querySelector('#tk-more [aria-controls="tk-switch"]'));
     const dialog = el.querySelector<HTMLDialogElement>('#tk-switch')!;
     await click(button('Cancel', dialog));
-    await click(button('Switch agent'));
+    await click(el.querySelector('#tk-more [aria-controls="tk-switch"]'));
     finish({ text: 'Old dialog', digest: 'stale' });
     await settle();
     const choose = dialog.querySelector('select')!;
@@ -1678,7 +1680,7 @@ describe('Task: a run that ended', () => {
     api['switchContext'].mockRejectedValue(new Error('Unavailable'));
     api['switchAgent'].mockResolvedValue(run());
     const { el, click, button, settle } = await open();
-    await click(button('Switch agent'));
+    await click(el.querySelector('#tk-more [aria-controls="tk-switch"]'));
     const dialog = el.querySelector<HTMLDialogElement>('#tk-switch')!;
     const choose = dialog.querySelector('select')!;
     choose.value = 'ac_cc_1';
@@ -1707,7 +1709,7 @@ describe('Task: a run that ended', () => {
   it('refuses a stale choice and exposes sign-in requirements in the account picker', async () => {
     api['runs'].mockResolvedValue([run({ state: 'stopped' })]);
     const { el, click, button, settle } = await open();
-    await click(button('Switch agent'));
+    await click(el.querySelector('#tk-more [aria-controls="tk-switch"]'));
     const dialog = el.querySelector<HTMLDialogElement>('#tk-switch')!;
     const choose = dialog.querySelector('select')!;
     expect(choose.querySelector<HTMLOptionElement>('[value="ac_cx_1"]')!.disabled).toBe(true);
@@ -1887,6 +1889,150 @@ describe('Task: a run that ended', () => {
     expect(el.querySelector('ol.gw-timeline')).toBeNull();
     expect(api['runDiff']).not.toHaveBeenCalled();
     expect(api['handOffPlan']).not.toHaveBeenCalled();
+  });
+});
+
+describe('Task: several runs', () => {
+  // Codex's run waits for review; Claude Code's, started a little later in a worktree of its own, was stopped.
+  const first = run({ agent: 'codex', accountId: 'ac_cx_1', state: 'ready', createdAt: '2026-10-22T12:00:00Z', endedAt: '2026-10-22T12:20:00Z' });
+  const second = run({
+    id: 'run_2',
+    accountId: 'ac_cc_1',
+    state: 'stopped',
+    branch: 'gaterook/pay-311-x2k4',
+    worktree: '/Users/alex/code/payments-api/.worktrees/pay-311-2',
+    worktreeDisplay: '~/code/payments-api/.worktrees/pay-311-2',
+    createdAt: '2026-10-22T12:06:00Z',
+    endedAt: '2026-10-22T12:19:00Z',
+  });
+  beforeEach(() => {
+    api['runs'].mockResolvedValue([second, first]);
+    api['runItems'].mockImplementation(async (id: string) => ({ runId: id, items: ITEMS, seq: 9, more: false }));
+  });
+
+  /** A tab's accessible name: its text without what assistive technology skips. */
+  const name = (tab: Element) => {
+    const copy = tab.cloneNode(true) as Element;
+    copy.querySelectorAll('[aria-hidden="true"]').forEach((x) => x.remove());
+    return copy.textContent!.replace(/\s+/g, ' ').trim();
+  };
+  const tabs = (el: HTMLElement) =>
+    Array.from(el.querySelectorAll('[role="tab"]')).map((t) => [t.id, t.getAttribute('aria-selected')]);
+  const url = () => TestBed.inject(Router).url;
+  const startAnother = (el: HTMLElement) =>
+    Array.from(el.querySelectorAll<HTMLElement>('#tk-more [role="menuitem"]')).find((b) =>
+      b.textContent!.trim().startsWith('Start another run'),
+    )!;
+
+  it('shows the runs as tabs, oldest first, each with its state, and opens on the one that waits for you', async () => {
+    const { el } = await open();
+    const list = el.querySelector('[role="tablist"]')!;
+    expect(list.getAttribute('aria-label')).toBe('Runs of PAY-311');
+    const all = Array.from(list.querySelectorAll<HTMLElement>('[role="tab"]'));
+    expect(all.map(name)).toEqual(['Codex · Work, Ready for review', 'Claude Code · Work, Stopped at 12:19']);
+    expect(all.map((t) => [t.id, t.getAttribute('aria-selected'), t.tabIndex])).toEqual([
+      ['tk-run-run_1', 'true', 0],
+      ['tk-run-run_2', 'false', -1],
+    ]);
+    // Everything under the tabs is the selected run's.
+    expect(el.querySelector('[role="tabpanel"]')!.getAttribute('aria-labelledby')).toBe('tk-run-run_1');
+    expect(api['runItems']).toHaveBeenCalledExactlyOnceWith('run_1', 0);
+  });
+
+  it('switches runs from their tabs, by click or arrow key, and keeps the one in view in the address', async () => {
+    const { el, click, settle, squash } = await open();
+    await click(el.querySelector('#tk-run-run_2'));
+    expect(tabs(el)).toEqual([['tk-run-run_1', 'false'], ['tk-run-run_2', 'true']]);
+    expect(el.querySelector('[role="tabpanel"]')!.getAttribute('aria-labelledby')).toBe('tk-run-run_2');
+    expect(api['runItems']).toHaveBeenLastCalledWith('run_2', 0);
+    expect([...el.querySelectorAll('.gw-alert__title')].map((t) => squash(t.textContent))).toContain('You stopped the run');
+    expect(url()).toContain('run=run_2');
+
+    el.querySelector('#tk-run-run_2')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+    await settle();
+    expect(tabs(el)).toEqual([['tk-run-run_1', 'true'], ['tk-run-run_2', 'false']]);
+    expect(document.activeElement?.id).toBe('tk-run-run_1');
+    expect(url()).toContain('run=run_1');
+  });
+
+  it('opens the run the address names, and the one that waits for you when it names none of them', async () => {
+    const { el, harness, settle } = await open('/tasks/task?connection=tc_1&key=PAY-311&run=run_2');
+    expect(tabs(el)).toEqual([['tk-run-run_1', 'false'], ['tk-run-run_2', 'true']]);
+    await harness.navigateByUrl('/tasks/task?connection=tc_1&key=PAY-311&run=run_9', TaskPage);
+    await settle();
+    expect(tabs(el)).toEqual([['tk-run-run_1', 'true'], ['tk-run-run_2', 'false']]);
+  });
+
+  it('shows no tabs while the task has one run besides those discarded', async () => {
+    api['runs'].mockResolvedValue([first, run({ id: 'run_0', state: 'discarded', createdAt: '2026-10-22T11:00:00Z' })]);
+    const { el } = await open();
+    expect(el.querySelector('[role="tablist"]')).toBeNull();
+    expect(el.querySelector('[role="tabpanel"]')).toBeNull();
+  });
+
+  it('prepares another run in a New run tab, from the project’s defaults, and makes nothing until you start it', async () => {
+    api['runs'].mockResolvedValue([first]);
+    api['previewRun'].mockResolvedValue(preview({ startStatus: 'In Progress' }));
+    const { el, click, kv } = await open('/tasks/task?connection=tc_1&key=PAY-311&agent=codex&account=ac_cx_1');
+    await click(startAnother(el));
+    expect(tabs(el)).toEqual([['tk-run-run_1', 'false'], ['tk-run-new', 'true']]);
+    expect(document.activeElement?.id).toBe('tk-run-new');
+    expect(el.querySelector('[role="tabpanel"]')!.getAttribute('aria-labelledby')).toBe('tk-run-new');
+    expect(el.querySelector('form#tk-start')).not.toBeNull();
+    expect(api['previewRun']).toHaveBeenCalledExactlyOnceWith('tc_1', 'PAY-311', undefined, undefined, undefined, undefined);
+    expect(kv('tk-setup-t')['On start']).toBe(
+      'PAY-311 is already In Progress, so starting changes nothing in Jira. Its other run stays as it is.',
+    );
+    expect(url()).toContain('run=new');
+
+    // Back to the run before starting: nothing was made, and focus goes on from the page's actions.
+    await click(el.querySelector('#tk-run-run_1'));
+    expect(el.querySelector('[role="tablist"]')).toBeNull();
+    expect(document.activeElement).toBe(el.querySelector('button[aria-label="More actions"]'));
+    expect(url()).toContain('run=run_1');
+    expect(api['startRun']).not.toHaveBeenCalled();
+  });
+
+  it('selects the new run once it starts and leaves the others as they are', async () => {
+    const started = run({ id: 'run_3', branch: 'gaterook/pay-311-m8q2', createdAt: '2026-10-22T12:30:00Z' });
+    api['startRun'].mockImplementation(async () => {
+      api['runs'].mockResolvedValue([second, first, started]);
+      return { run: started, masked: 0, warnings: [] };
+    });
+    const { el, click, button, kv } = await open();
+    await click(startAnother(el));
+    expect(tabs(el)).toEqual([['tk-run-run_1', 'false'], ['tk-run-run_2', 'false'], ['tk-run-new', 'true']]);
+    expect(kv('tk-setup-t')['On start']).toMatch(/ Its other 2 runs stay as they are\.$/);
+    await click(button('Start agent'));
+    expect(api['startRun']).toHaveBeenCalledOnce();
+    expect(tabs(el)).toEqual([['tk-run-run_1', 'false'], ['tk-run-run_2', 'false'], ['tk-run-run_3', 'true']]);
+    expect(document.activeElement?.id).toBe('tk-run-run_3');
+    expect(url()).toContain('run=run_3');
+    expect(api['stopRun']).not.toHaveBeenCalled();
+    expect(api['discardRun']).not.toHaveBeenCalled();
+  });
+
+  it('names the run a discard deletes and says the other stays as it is', async () => {
+    const { el, click, button, text, lastToast } = await open('/tasks/task?connection=tc_1&key=PAY-311&run=run_2');
+    await click(el.querySelector('#tk-more [aria-controls="tk-discard"]'));
+    const dialog = el.querySelector<HTMLDialogElement>('#tk-discard')!;
+    expect(text('#tk-discard-t', dialog)).toBe("Discard Claude Code's run on PAY-311?");
+    expect(text('#tk-discard-d', dialog)).toContain('~/code/payments-api/.worktrees/pay-311-2 and the branch gaterook/pay-311-x2k4');
+    expect(text('.gw-dialog__body', dialog)).toMatch(/^Codex's run on PAY-311 stays as it is\. /);
+    await click(button("Discard Claude Code's run", dialog));
+    expect(api['discardRun']).toHaveBeenCalledExactlyOnceWith('run_2', 'gaterook/pay-311-x2k4');
+    expect(lastToast()).toMatchObject({
+      title: "Claude Code's run on PAY-311 discarded",
+      body: "The worktree and the branch are deleted. Codex's run on PAY-311 stays as it is.",
+    });
+    expect(url()).not.toContain('run=');
+  });
+
+  it('says in the hand-off that the other run stays as it is', async () => {
+    const { el, click, text } = await open();
+    await click(el.querySelector('[aria-controls="tk-handoff"]'));
+    expect(el.querySelector<HTMLDialogElement>('#tk-handoff')!.open).toBe(true);
+    expect(text('#tk-handoff-d')).toMatch(/ Claude Code's run on PAY-311 stays as it is\.$/);
   });
 });
 
