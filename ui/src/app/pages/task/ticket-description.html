@@ -1,0 +1,27 @@
+@for (block of blocks(); track $index) {
+  @switch (block.kind) {
+    @case ('paragraph') {<p><ng-container *ngTemplateOutlet="lines; context: { $implicit: block.lines }" /></p>}
+    @case ('code') {<pre><code>{{ block.lines.join('\n') }}</code></pre>}
+    @case ('list') {<ng-container *ngTemplateOutlet="list; context: { $implicit: block }" />}
+  }
+} @empty {
+  <p class="gw-fg-muted">No description.</p>
+}
+
+<ng-template #lines let-content>
+  @for (line of content; track $index) {@if (!$first) {<br>}{{ line }}}
+</ng-template>
+<ng-template #list let-group>
+  @if (group.marker === '#') {
+    <ol><ng-container *ngTemplateOutlet="items; context: { $implicit: group.items }" /></ol>
+  } @else {
+    <ul><ng-container *ngTemplateOutlet="items; context: { $implicit: group.items }" /></ul>
+  }
+</ng-template>
+<ng-template #items let-entries>
+  @for (item of entries; track $index) {
+    <li><ng-container *ngTemplateOutlet="lines; context: { $implicit: item.lines }" />@for (child of item.children; track $index) {
+      <ng-container *ngTemplateOutlet="list; context: { $implicit: child }" />
+    }</li>
+  }
+</ng-template>

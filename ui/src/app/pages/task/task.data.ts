@@ -93,14 +93,6 @@ export function lines(text: string | null | undefined): readonly string[] {
     .split('\n');
 }
 
-/** A text as paragraphs of lines: rendered with interpolation, never as markup. */
-export function paragraphs(text: string | null | undefined): readonly (readonly string[])[] {
-  return (text ?? '')
-    .split(/\n\s*\n/)
-    .map((p) => p.replace(/^\n+|\n+$/g, '').split('\n'))
-    .filter((p) => p.some((l) => l.trim()));
-}
-
 export function accountOf(
   agents: readonly DevelopmentAgent[] | null,
   agent: string,
