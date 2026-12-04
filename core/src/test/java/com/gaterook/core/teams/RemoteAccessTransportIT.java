@@ -1,9 +1,15 @@
 package com.gaterook.core.teams;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.gaterook.core.endpoints.EndpointTools;
 import com.gaterook.core.playground.PlaygroundService;
+import com.gaterook.core.teams.internal.OrgLogs;
+import com.gaterook.core.teams.internal.PeerCarrier.PathPreference;
+import com.gaterook.core.teams.internal.PeerRendezvous;
+import com.gaterook.core.teams.internal.PeerUnavailable;
+import com.gaterook.core.teams.internal.ShareStore;
 import com.gaterook.core.teams.internal.TeamEvents;
 import com.gaterook.teams.protocol.TeamsJson;
 import com.gaterook.testfixtures.FakeConnectors;
@@ -11,6 +17,7 @@ import com.gaterook.core.platform.LocalListener;
 import com.gaterook.core.admin.AdminMvc;
 import com.gaterook.testfixtures.TestCore;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
@@ -22,6 +29,79 @@ import tools.jackson.databind.JsonNode;
  * GSP/1 session set up by a rendezvous, and a revocation.
  */
 class RemoteAccessTransportIT {
+
+  @Test
+  void aRetryPrefersLocalCandidatesWithinTheSignedPolicyAndTracksTheActualPair() throws Exception {
+    FakeDesktop.Air air = new FakeDesktop.Air();
+    try (TeamWorld world = new TeamWorld(); TestCore host = world.start("ice-host");
+        TestCore bob = world.start("ice-recipient"); FakeDesktop atHost = new FakeDesktop(host, air, 'A');
+        FakeDesktop atBob = new FakeDesktop(bob, air, 'B')) {
+      atHost.attached(host);
+      atBob.attached(bob);
+      world.signIn(host, "alice");
+      TeamFixtures.endpoint(host, "stage-share", "stage-db");
+      var share = TeamFixtures.share(host, "stage-share", "stage-db", "Analytics", "bob@acme.test", "host");
+      world.signIn(bob, "bob");
+      TestCore.await(() -> host.bean(TeamEvents.class).connected() && bob.bean(TeamEvents.class).connected(),
+          "both realtime channels");
+      var grantId = TeamFixtures.approve(host, share.id(), TeamFixtures.accept(world, bob, "bob")).id();
+      var store = bob.bean(ShareStore.class);
+      TestCore.await(() -> store.grant(grantId).isPresent(), "the grant to arrive");
+      var grant = store.grant(grantId).orElseThrow();
+      var rendezvous = bob.bean(PeerRendezvous.class);
+      var timeout = Duration.ofSeconds(10);
+      atHost.relayed = atBob.relayed = true;
+
+      var direct = rendezvous.open(grant, timeout, PathPreference.DIRECT);
+      assertThat(atBob.iceServers.get(direct.session()).toString()).contains("stun:").doesNotContain("turn:", "turns:");
+      assertThat(atHost.iceServers.get(direct.session()).toString()).contains("turn:");
+      assertThat(direct.path()).as("the host can supply the selected relay").isEqualTo(PathPreference.RELAY);
+      atBob.switchPath(direct.session(), false);
+      TestCore.await(() -> direct.path() == PathPreference.DIRECT, "the new selected pair");
+      direct.link().close("Test finished");
+      assertThat(direct.path()).isEqualTo(PathPreference.DIRECT);
+
+      var relay = rendezvous.open(grant, timeout, PathPreference.RELAY);
+      assertThat(atBob.relayOnly.get(relay.session())).isTrue();
+      assertThat(atHost.relayOnly.get(relay.session())).isFalse();
+      relay.link().close("Test finished");
+
+      var ice = TeamsJson.MAPPER.createArrayNode();
+      ice.addObject().putArray("urls").add("stun:stun.cloudflare.com:3478").add("turn:turn.cloudflare.com:3478");
+      ice.addObject().put("username", "fixture").put("credential", "fixture").putArray("urls")
+          .add("turn:elsewhere.example:3478");
+      world.initiatorIceServers = ice;
+      var asymmetric = rendezvous.open(grant, timeout, PathPreference.RELAY);
+      assertThat(atBob.relayOnly.get(asymmetric.session())).as("only the host has a usable TURN server").isFalse();
+      assertThat(atBob.iceServers.get(asymmetric.session()).toString()).contains("stun:").doesNotContain("turn:");
+      assertThat(asymmetric.path()).isEqualTo(PathPreference.RELAY);
+      asymmetric.link().close("Test finished");
+      world.initiatorIceServers = null;
+
+      world.peerTransport = "direct-only";
+      atHost.relayed = atBob.relayed = false;
+      var restricted = rendezvous.open(grant, timeout, PathPreference.RELAY);
+      assertThat(atBob.relayOnly.get(restricted.session())).isFalse();
+      assertThat(atBob.iceServers.get(restricted.session()).toString()).doesNotContain("turn:", "turns:");
+      restricted.link().close("Test finished");
+
+      host.bean(Organizations.class).setPolicy(share.org(), TestCore.json("{\"transport\":{\"relay\":\"relay-only\"}}"));
+      var logs = bob.bean(OrgLogs.class);
+      logs.sync(share.org());
+      assertThat(logs.policy(grant).get("transport.relay").asString()).isEqualTo("relay-only");
+      assertThatThrownBy(() -> rendezvous.open(grant, timeout, PathPreference.DIRECT))
+          .isInstanceOf(PeerUnavailable.class).hasMessageContaining("signed transport policy");
+      world.peerTransport = "relay-only";
+      atHost.relayed = atBob.relayed = true;
+      var required = rendezvous.open(grant, timeout, PathPreference.DIRECT);
+      assertThat(atBob.relayOnly.get(required.session())).isTrue();
+      assertThat(atHost.relayOnly.get(required.session())).isTrue();
+      required.link().close("Test finished");
+      world.peerSessionLife = Duration.ofSeconds(-1);
+      assertThatThrownBy(() -> rendezvous.open(grant, timeout, PathPreference.RELAY))
+          .isInstanceOf(PeerUnavailable.class);
+    }
+  }
 
   @Test
   void aShareApprovedOnOneComputerIsUsedFromAnother() throws Exception {

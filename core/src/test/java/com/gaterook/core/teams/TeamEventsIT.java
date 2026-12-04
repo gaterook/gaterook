@@ -2,6 +2,7 @@ package com.gaterook.core.teams;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.gaterook.core.endpoints.EndpointSnapshotService;
 import com.gaterook.core.platform.EventBus;
 import com.gaterook.core.playground.PlaygroundService;
 import com.gaterook.core.teams.internal.RemoteSessions;
@@ -270,10 +271,10 @@ class TeamEventsIT {
       TestCore.await(() -> "revoked".equals(p.hostState()), "the host to end the removed device's grant");
       assertThat(p.host.jdbc().queryForObject("select state from team_pin where device_id = ?", String.class,
           bobDevice)).isEqualTo("revoked");
-      assertThat(p.world.revocations).as("and tells the service with its own signature").contains(p.grant);
       int before = FakeConnectors.EXECUTIONS.size();
-      p.call("select 2");
+      assertThat(p.call("select 2")).as("the removed device cannot run a tool").isFalse();
       assertThat(FakeConnectors.EXECUTIONS).hasSize(before);
+      TestCore.await(() -> p.world.revocations.contains(p.grant), "the service to verify the host's signed revocation");
     }
   }
 
@@ -336,6 +337,9 @@ class TeamEventsIT {
   void aNewVersionIsFetchedAlsoWithoutAnOpenSession() throws Exception {
     try (Pair p = Pair.start("events-version")) {
       p.bob.bean(RemoteSessions.class).close(p.grant, "test");
+      var snapshots = p.bob.bean(EndpointSnapshotService.class);
+      long previousConfig = snapshots.bySlug("my-dev").orElseThrow().connection(p.connection).orElseThrow()
+          .config().version();
       long before = p.bob.bean(com.gaterook.core.teams.internal.PeerCatalogs.class).of(p.bob.bean(
           com.gaterook.core.teams.internal.ShareStore.class).grant(p.grant).orElseThrow()).orElseThrow().version();
       // The host turns a shared tool off: its next version reaches Bob before his next call.
@@ -344,7 +348,15 @@ class TeamEventsIT {
       TestCore.await(() -> p.bob.bean(com.gaterook.core.teams.internal.PeerCatalogs.class).of(p.bob.bean(
           com.gaterook.core.teams.internal.ShareStore.class).grant(p.grant).orElseThrow()).orElseThrow().version()
           > before, "the new version to be fetched");
-      assertThat(p.call("select 1")).as("the next call runs at once").isTrue();
+      TestCore.await(() -> snapshots.bySlug("my-dev").filter(endpoint -> {
+        var tools = endpoint.onPairs().stream().filter(pair -> p.connection.equals(pair.connectionName()))
+            .map(pair -> pair.tool().name()).toList();
+        return endpoint.connection(p.connection).filter(wired -> wired.config().version() > previousConfig).isPresent()
+            && tools.contains("stage_sql_query") && !tools.contains("stage_sql_execute");
+      }).isPresent(), "the endpoint to publish the revised shared connection and tools");
+      var result = p.bob.bean(PlaygroundService.class).call("my-dev", "stage_sql_query", TeamsJson.object()
+          .put("host_connection", "stage-db").put("sql", "select 1"), PlaygroundService.LEGACY);
+      assertThat(result.isError()).as(result.text()).isFalse();
     }
   }
 

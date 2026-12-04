@@ -232,6 +232,25 @@ public class PeerSessions implements DisposableBean {
           log.warn("Peer sessions weren't swept: {}", e.toString());
         }
       }, SWEEP.toMillis(), SWEEP.toMillis(), TimeUnit.MILLISECONDS);
+      sweeper.scheduleWithFixedDelay(this::checkChannels, PeerSession.HEARTBEAT_INTERVAL.toSeconds(),
+          PeerSession.HEARTBEAT_INTERVAL.toSeconds(), TimeUnit.SECONDS);
+    }
+  }
+
+  /** Each authorized incoming channel gets its own probe so a lost client cannot delay the others. */
+  void checkChannels() {
+    try {
+      if (!accounts.mayServe()) return;
+      byGrant.forEach((id, sessions) -> {
+        if (store.grant(id).filter(store::usable).isEmpty()) return;
+        for (PeerSession s : sessions) {
+          if (s.open()) Thread.ofVirtual().name("peer-host-heartbeat").start(() -> {
+            if (!s.ping(PeerSession.PONG_TIMEOUT)) s.close("The peer did not acknowledge the heartbeat");
+          });
+        }
+      });
+    } catch (RuntimeException e) {
+      log.debug("Incoming peer channels could not be checked ({})", e.getClass().getSimpleName());
     }
   }
 
@@ -248,9 +267,9 @@ public class PeerSessions implements DisposableBean {
         } else if (!s.open() && s.age().compareTo(HANDSHAKE) > 0) {
           s.close("The peer session wasn't set up in time");
         } else if (s.idle().compareTo(IDLE) > 0) {
-          s.close("Closed after " + IDLE.toMinutes() + " minutes without a call");
+          s.close("Closed after " + IDLE.toMinutes() + " minutes without a message");
         } else if (s.age().compareTo(LIFETIME) > 0) {
-          s.close("Closed after " + LIFETIME.toHours() + " hours; the next call opens a new session");
+          s.close("Closed after " + LIFETIME.toHours() + " hours");
         }
       }
     });

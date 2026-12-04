@@ -155,6 +155,12 @@ export class PeerTransportPump {
     return this.instance !== null;
   }
 
+  /** Electron main heard the OS resume. An attached core probes its peers; a lost stream gets an immediate retry. */
+  resumed(): void {
+    if (this.instance !== null) this.enqueue({ t: 'resumed' }, 0, '');
+    else if (this.core) this.start(this.core);
+  }
+
   // ── The stream ──────────────────────────────────────────────────────────────────────────────────────────────
 
   private connect(run: number): void {

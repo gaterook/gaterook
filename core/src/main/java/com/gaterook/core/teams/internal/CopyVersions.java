@@ -16,6 +16,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.DisposableBean;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
+import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.event.TransactionalEventListener;
 
@@ -145,7 +146,7 @@ public class CopyVersions implements DisposableBean {
     }
     for (TeamShareEntity s : shares) {
       try {
-        look(s);
+        look(s.id());
       } catch (RuntimeException e) {
         // One share that can't be looked at now (a concurrent change of its row) doesn't hold up the others: the
         // next look takes it.
@@ -160,13 +161,14 @@ public class CopyVersions implements DisposableBean {
     if (current == null) return Optional.empty();
     var catalog = catalogs.current(current, current.shareVersion());
     if (catalog.isPresent() && catalog.get().hash().equals(current.catalogHash())) return catalog;
-    look(current);
+    look(current.id());
     return store.share(share.id()).flatMap(s -> catalogs.current(s, s.shareVersion())
         .filter(c -> c.hash().equals(s.catalogHash())));
   }
 
-  private synchronized void look(TeamShareEntity s) {
-    if ("revoked".equals(s.state()) || !clock.instant().isBefore(s.expiresAt())) {
+  private synchronized void look(String id) {
+    TeamShareEntity s = store.share(id).orElse(null);
+    if (s == null || "revoked".equals(s.state()) || !clock.instant().isBefore(s.expiresAt())) {
       return;
     }
     // The endpoint is gone or offers nothing: the next session or delivery says so; no version for it.
@@ -174,17 +176,21 @@ public class CopyVersions implements DisposableBean {
     if (hash == null || hash.equals(s.catalogHash())) {
       return;
     }
-    TeamShareEntity fresh = store.share(s.id()).orElse(null);
-    if (fresh == null) {
-      return;
-    }
-    boolean first = fresh.catalogHash() == null;
+    boolean first = s.catalogHash() == null;
     // The first look after the share was made only records what it holds: its packages and catalogs are made from
     // it anyway. A remote catalog names its version, so the next one is recorded as it reads at that one.
-    long next = first ? fresh.shareVersion() : fresh.shareVersion() + 1;
-    String recorded = first ? hash : hash(fresh, next);
-    fresh.catalog(recorded == null ? hash : recorded, next);
-    TeamShareEntity saved = store.save(fresh);
+    long next = first ? s.shareVersion() : s.shareVersion() + 1;
+    String recorded = first ? hash : hash(s, next);
+    if (recorded == null) return;
+    s.catalog(recorded, next);
+    TeamShareEntity saved;
+    try {
+      // Commit against the exact authenticated row used to compute the hash, including its policy.
+      saved = store.save(s);
+    } catch (OptimisticLockingFailureException changed) {
+      soon();
+      return;
+    }
     if (!first) {
       log.info("Share {} changed: version {}", saved.id(), saved.shareVersion());
       announcer.accept(saved, false);

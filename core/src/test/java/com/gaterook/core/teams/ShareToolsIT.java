@@ -6,10 +6,15 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.gaterook.connector.api.ToolDefinition.Mode;
 import com.gaterook.core.platform.ProblemException;
 import com.gaterook.core.playground.PlaygroundService;
+import com.gaterook.core.teams.internal.Catalogs;
+import com.gaterook.core.teams.internal.CopyVersions;
+import com.gaterook.core.teams.internal.RestrictedEndpoints;
+import com.gaterook.core.teams.internal.ShareStore;
 import com.gaterook.core.teams.internal.TeamEvents;
 import com.gaterook.teams.protocol.TeamsJson;
 import com.gaterook.testfixtures.FakeConnectors;
 import com.gaterook.testfixtures.TestCore;
+import java.util.AbstractList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.node.ObjectNode;
@@ -29,6 +34,104 @@ class ShareToolsIT {
   private static TeamActions.Action invite(String share, Shares.Invitee... people) {
     return new TeamActions.Action("share-invite", share, null, null, null, null, null, null, null, null, null, null,
         null, null, null, null, List.of(people));
+  }
+
+  @Test
+  void aProposedWideningCannotReadOrPopulateTheCommittedPermissionCache() throws Exception {
+    try (TeamWorld world = new TeamWorld(); TestCore alice = world.start("catalog-edit-alice")) {
+      world.signIn(alice, "alice");
+      alice.bean(com.gaterook.core.teams.internal.OrgLogs.class).sync(world.org);
+      TeamFixtures.endpoint(alice, "dev-share", "dev-db");
+      String id = TeamFixtures.share(alice, "dev-share", "dev-db", "Dev data", "carol@acme.test", "host").id();
+      Shares shares = alice.bean(Shares.class);
+      shares.narrowTools(id, List.of(new Shares.Offered("dev-db", "sql_query", "OFF")));
+      ShareStore store = alice.bean(ShareStore.class);
+      Catalogs catalogs = alice.bean(Catalogs.class);
+      RestrictedEndpoints restricted = alice.bean(RestrictedEndpoints.class);
+      var current = store.share(id).orElseThrow();
+      var wider = List.of(new Shares.Offered("dev-db", "sql_query", "READ_ONLY"));
+      var edit = shares.toolChange(id, wider);
+      long next = current.shareVersion() + 1;
+      String unchanged = catalogs.current(current, next).orElseThrow().hash();
+      var draft = store.share(id).orElseThrow();
+      draft.pairs(ShareStore.pairs(edit.pairs()));
+      for (boolean warm : List.of(false, true)) {
+        restricted.forget(id);
+        if (warm) restricted.forShare(current).orElseThrow();
+        assertThat(catalogs.current(draft, next).orElseThrow().hash()).isNotEqualTo(unchanged);
+        assertThat(restricted.forShare(current).orElseThrow().pairs())
+            .noneMatch(p -> "sql_query".equals(p.tool().name()));
+      }
+      assertThatThrownBy(() -> shares.setTools(id, wider, List.of())).isInstanceOf(ProblemException.class);
+      assertThat(store.share(id).orElseThrow().catalogHash()).isEqualTo(current.catalogHash());
+      assertThat(restricted.forShare(store.share(id).orElseThrow()).orElseThrow().pairs())
+          .noneMatch(p -> "sql_query".equals(p.tool().name()));
+
+      shares.setTools(id, wider, edit.widened());
+      var saved = store.share(id).orElseThrow();
+      assertThat(saved.shareVersion()).isEqualTo(next);
+      assertThat(alice.bean(CopyVersions.class).published(saved).orElseThrow().hash()).isEqualTo(saved.catalogHash());
+      assertThat(store.share(id).orElseThrow().version()).isEqualTo(saved.version());
+    }
+  }
+
+  @Test
+  void aCompetingCatalogPublicationRechecksANarrowingAndInvalidatesAConfirmedWidening() throws Exception {
+    try (TeamWorld world = new TeamWorld(); TestCore alice = world.start("catalog-conflict-alice")) {
+      world.signIn(alice, "alice");
+      alice.bean(com.gaterook.core.teams.internal.OrgLogs.class).sync(world.org);
+      TeamFixtures.endpoint(alice, "dev-share", "dev-db");
+      String id = TeamFixtures.share(alice, "dev-share", "dev-db", "Dev data", "carol@acme.test", "host").id();
+      Shares shares = alice.bean(Shares.class);
+      ShareStore store = alice.bean(ShareStore.class);
+      CopyVersions versions = alice.bean(CopyVersions.class);
+      Runnable publish = () -> {
+        var row = store.share(id).orElseThrow();
+        long next = row.shareVersion() + 1;
+        row.catalog(versions.hash(row, next), next);
+        store.save(row);
+      };
+      long original = store.share(id).orElseThrow().shareVersion();
+      var off = new Shares.Offered("dev-db", "sql_query", "OFF");
+      shares.narrowTools(id, afterReadingShare(off, publish));
+      assertThat(store.share(id).orElseThrow().shareVersion()).isEqualTo(original + 2);
+
+      var on = new Shares.Offered("dev-db", "sql_query", "READ_ONLY");
+      var consent = shares.toolChange(id, List.of(on)).widened();
+      int announcements = world.versions.size();
+      assertThatThrownBy(() -> shares.setTools(id, afterReadingShare(on, publish), consent))
+          .isInstanceOf(ProblemException.class).hasMessageContaining("changed");
+      var row = store.share(id).orElseThrow();
+      assertThat(row.shareVersion()).isEqualTo(original + 3);
+      assertThat(world.versions).hasSize(announcements);
+      assertThat(alice.bean(RestrictedEndpoints.class).forShare(row).orElseThrow().pairs())
+          .noneMatch(p -> "sql_query".equals(p.tool().name()));
+
+      shares.setTools(id, List.of(on), consent);
+      var stopWrites = new Shares.Offered("dev-db", "sql_execute", "OFF");
+      assertThatThrownBy(() -> shares.narrowTools(id, afterReadingShare(off, () -> shares.narrowTools(id,
+          List.of(stopWrites))))).isInstanceOf(ProblemException.class).hasMessageContaining("Keep at least one tool");
+      assertThat(alice.bean(RestrictedEndpoints.class).forShare(store.share(id).orElseThrow()).orElseThrow().pairs())
+          .extracting(p -> p.tool().name()).contains("sql_query").doesNotContain("sql_execute");
+    }
+  }
+
+  /** Commit the competing row after the owner has loaded its version and starts evaluating the requested ceilings. */
+  private static List<Shares.Offered> afterReadingShare(Shares.Offered tool, Runnable competingWrite) {
+    return new AbstractList<>() {
+      private boolean written;
+
+      @Override public int size() { return 1; }
+
+      @Override public Shares.Offered get(int index) {
+        java.util.Objects.checkIndex(index, size());
+        if (!written) {
+          written = true;
+          competingWrite.run();
+        }
+        return tool;
+      }
+    };
   }
 
   @Test

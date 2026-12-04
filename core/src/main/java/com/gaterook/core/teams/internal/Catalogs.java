@@ -46,7 +46,7 @@ public class Catalogs {
 
   /** The catalog of {@code share} as its endpoint is now, or empty when the endpoint is unavailable. */
   public Optional<Catalog> current(TeamShareEntity share, long version) {
-    return endpoints.forShare(share).flatMap(endpoint -> current(share, version, endpoint));
+    return endpoints.forCatalog(share).flatMap(endpoint -> current(share, version, endpoint));
   }
 
   Optional<Catalog> current(TeamShareEntity share, long version, EndpointSnapshot restricted) {

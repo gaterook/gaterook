@@ -49,6 +49,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
+import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
@@ -1607,13 +1608,7 @@ public class Shares {
    * freely, applies at once. A change that widens anything is the desktop's confirmed action ({@link #setTools}).
    */
   public Share narrowTools(String share, List<Offered> changes) {
-    TeamShareEntity s = changeable(share);
-    ToolChange change = toolChange(s, changes);
-    if (!change.widened().isEmpty()) {
-      throw ProblemException.unprocessable("Confirm in the desktop app", "Sharing a tool, or letting one run more "
-          + "freely, needs your confirmation in the GateRook desktop app.", "/tools");
-    }
-    return applyTools(s, change);
+    return announceTools(saveTools(share, changes, null), false);
   }
 
   /**
@@ -1622,25 +1617,41 @@ public class Shares {
    * there.
    */
   public Share setTools(String share, List<Offered> changes, List<String> widened) {
-    TeamShareEntity s = changeable(share);
-    Distribution plan = ShareAssignments.offer(s);
-    if (plan == null || plan.parentGrant() == null) {
-      mayOffer(s.orgId(), s.teamId(), "copy".equals(s.mode()));
-    }
-    ToolChange change = toolChange(s, changes);
-    if (!change.widened().equals(widened == null ? List.of() : widened)) {
-      throw ProblemException.conflict("Changed meanwhile", "The tools of “" + s.title() + "” changed while you were "
-          + "confirming. Look at them again, then save.");
-    }
-    return applyTools(s, change);
+    List<String> confirmed = widened == null ? List.of() : widened;
+    return announceTools(saveTools(share, changes, confirmed), !confirmed.isEmpty());
   }
 
-  private Share applyTools(TeamShareEntity s, ToolChange change) {
-    s.pairs(ShareStore.pairs(change.pairs()));
-    // What teammates get is a new version at once: a stricter one takes access away before it is told.
-    s.catalog(versions.hash(s, s.shareVersion() + 1), s.shareVersion() + 1);
-    TeamShareEntity saved = change.narrowed().isEmpty() ? store.save(s) : changes.narrowing(() -> store.save(s));
-    announce(saved, !change.widened().isEmpty());
+  private TeamShareEntity saveTools(String share, List<Offered> tools, List<String> confirmed) {
+    for (int attempt = 0; ; attempt++) {
+      TeamShareEntity s = changeable(share);
+      if (confirmed != null) {
+        Distribution plan = ShareAssignments.offer(s);
+        if (plan == null || plan.parentGrant() == null) mayOffer(s.orgId(), s.teamId(), "copy".equals(s.mode()));
+      }
+      ToolChange change = toolChange(s, tools);
+      if (confirmed == null && !change.widened().isEmpty()) {
+        throw ProblemException.unprocessable("Confirm in the desktop app", "Sharing a tool, or letting one run more "
+            + "freely, needs your confirmation in the GateRook desktop app.", "/tools");
+      }
+      if (confirmed != null && !change.widened().equals(confirmed)) throw toolsChanged(s);
+      s.pairs(ShareStore.pairs(change.pairs()));
+      s.catalog(versions.hash(s, s.shareVersion() + 1), s.shareVersion() + 1);
+      try {
+        return change.narrowed().isEmpty() ? store.save(s) : changes.narrowing(() -> store.save(s));
+      } catch (OptimisticLockingFailureException conflict) {
+        // A page may narrow the latest policy. The desktop confirmation belongs to the state it presented.
+        if (attempt > 0 || confirmed != null) throw toolsChanged(s);
+      }
+    }
+  }
+
+  private static ProblemException toolsChanged(TeamShareEntity s) {
+    return ProblemException.conflict("Changed meanwhile", "The tools of “" + s.title() + "” changed. "
+        + "Look at them again, then save.");
+  }
+
+  private Share announceTools(TeamShareEntity saved, boolean widens) {
+    announce(saved, widens);
     // A route this computer serves of this share, as its original computer, follows it at once.
     for (TeamShareEntity route : store.shares()) {
       Distribution plan = ShareAssignments.offer(route);

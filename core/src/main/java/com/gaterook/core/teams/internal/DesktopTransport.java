@@ -86,12 +86,19 @@ public class DesktopTransport implements DisposableBean, org.springframework.con
   /** Taking the stream and letting it go happen one at a time. */
   private final Object streamLock = new Object();
   private final AtomicLong readers = new AtomicLong();
-  /** The run of the desktop's transport that reads the stream now, or {@code null}. */
   private volatile Runnable onAttached = () -> {};
+  private volatile Runnable onResumed = () -> {};
+  /** Native wake notifications in the same burst need only one set of probes. Guarded by streamLock. */
+  private long lastResume;
+  /** The run of the desktop's transport that reads the stream now, or {@code null}. */
   private volatile String instance;
 
   void onAttached(Runnable listener) {
     onAttached = listener;
+  }
+
+  void onResumed(Runnable listener) {
+    onResumed = listener;
   }
 
   private volatile long reader;
@@ -218,7 +225,7 @@ public class DesktopTransport implements DisposableBean, org.springframework.con
 
   /**
    * What run {@code transportInstance} of the transport reports: one of {@code signal}, {@code open}, {@code frame},
-   * {@code closed}. Messages of one batch arrive in the order the renderer made them.
+   * {@code closed}. Electron main also reports {@code resumed} when the OS wakes from sleep.
    *
    * @throws IllegalStateException for a run that isn't the one reading the stream
    * @throws IllegalArgumentException for a message that isn't one of those
@@ -226,6 +233,17 @@ public class DesktopTransport implements DisposableBean, org.springframework.con
   public void accept(String transportInstance, JsonNode message) {
     if (transportInstance == null || !transportInstance.equals(instance)) {
       throw new IllegalStateException("Another run of the transport is attached");
+    }
+    if ("resumed".equals(message.path("t").asString(""))) {
+      if (message.size() != 1) throw new IllegalArgumentException("A resume report has no session or payload");
+      synchronized (streamLock) {
+        if (!transportInstance.equals(instance)) throw new IllegalStateException("Another run of the transport is attached");
+        long now = System.nanoTime();
+        if (lastResume != 0 && now - lastResume < TimeUnit.SECONDS.toNanos(1)) return;
+        lastResume = now;
+      }
+      onResumed.run();
+      return;
     }
     String session = message.path("session").asString("");
     Channel c = channels.get(session);

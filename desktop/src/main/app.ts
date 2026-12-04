@@ -1,7 +1,7 @@
 // GateRook's main process after the switch check (main.ts): the window and its app:// scheme, the core it starts
 // and supervises, the signing proxy, the event stream that drives notifications, badge and tray, the token broker,
 // the IPC of `window.gwDesktop`, updates, deep links (ARCHITECTURE.md §7.1–§7.4, A20).
-import { app, dialog, ipcMain, Menu, nativeTheme, protocol, safeStorage, session, shell, systemPreferences, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron';
+import { app, dialog, ipcMain, Menu, nativeTheme, powerMonitor, protocol, safeStorage, session, shell, systemPreferences, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron';
 import { existsSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -155,6 +155,9 @@ export class Desktop {
   private readonly promotions: Promotions;
   /** The pump between the core and the hidden transport renderer of team sessions (docs/teams.md §10). */
   private peerTransport: PeerTransportPump | null = null;
+  private readonly onResume = (): void => {
+    if (!this.resetting && !this.quitting) this.peerTransport?.resumed();
+  };
   private openTransportPage: OpenTransportPage | null = null;
   /** What the operating system's firewall says about connections to GateRook, and asking it again. */
   private readonly incoming = new IncomingConnections({
@@ -378,6 +381,7 @@ export class Desktop {
       this.incoming.invalidate();
       this.send(IPC.incomingChanged, null);
     } });
+    powerMonitor.on('resume', this.onResume);
 
     this.supervisor.onState((state) => this.onCoreState(state));
     this.supervisor.onReady((core) => this.onCoreReady(core));
@@ -1180,7 +1184,10 @@ export class Desktop {
     this.shutdown ??= new ShutdownSequence([
       { name: 'updates', run: () => this.updates?.stop() },
       { name: 'events', run: () => this.events.stop() },
-      { name: 'peer transport', run: () => this.peerTransport?.stop() },
+      { name: 'peer transport', run: () => {
+        powerMonitor.off('resume', this.onResume);
+        this.peerTransport?.stop();
+      } },
       { name: 'unlock', run: () => this.fileKeyUnlock.close() },
       { name: 'native unlock', run: () => this.nativeUnlock.close() },
       { name: 'Google sign-in', run: () => this.googleSignIn.close() },

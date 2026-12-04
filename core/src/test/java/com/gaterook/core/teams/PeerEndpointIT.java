@@ -3,16 +3,23 @@ package com.gaterook.core.teams;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.gaterook.connector.api.ConnectionConfig;
 import com.gaterook.connector.api.ToolDefinition.Mode;
 import com.gaterook.core.approvals.ApprovalService;
 import com.gaterook.core.approvals.ApprovalView;
 import com.gaterook.core.connections.ConnectionService;
+import com.gaterook.core.endpoints.DepartedTools;
 import com.gaterook.core.endpoints.EndpointService;
 import com.gaterook.core.endpoints.EndpointShareService;
 import com.gaterook.core.endpoints.EndpointSnapshot;
 import com.gaterook.core.endpoints.ToolCatalog;
 import com.gaterook.core.endpoints.EndpointSnapshotService;
 import com.gaterook.core.endpoints.EndpointTools;
+import com.gaterook.core.mcp.internal.Envelope;
+import com.gaterook.core.mcp.internal.Era;
+import com.gaterook.core.mcp.internal.McpDispatcher;
+import com.gaterook.core.platform.Caller;
+import com.gaterook.core.platform.Ingress;
 import com.gaterook.core.platform.ProblemException;
 import com.gaterook.core.playground.PlaygroundService;
 import com.gaterook.core.teams.internal.PeerCarrier;
@@ -33,6 +40,10 @@ import com.gaterook.testfixtures.FakeConnectors;
 import com.gaterook.testfixtures.TestCore;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.node.ObjectNode;
@@ -423,6 +434,8 @@ class PeerEndpointIT {
       assertThat(call(bob, "my-dev", "stage_sql_query", "stage-db", "select 1").isError()).isFalse();
       TestCore.await(() -> bob.bean(TeamEvents.class).connected(), "Bob's realtime channel");
 
+      EndpointSnapshotService snapshots = bob.bean(EndpointSnapshotService.class);
+      EndpointSnapshot admitted = snapshots.bySlug("my-dev").orElseThrow();
       // The host's signed revocation ends the grant here: the share's connection, and its tools, leave the endpoint.
       host.bean(Shares.class).revokeGrant(grant);
       TestCore.await(() -> "revoked".equals(received.list().get(0).state()), "the revocation to arrive");
@@ -432,7 +445,27 @@ class PeerEndpointIT {
       assertThat(after.text()).as("taken away, not a name that never existed")
           .isEqualTo("stage_sql_query left this endpoint: “Stage analytics” was revoked by alice@acme.test. "
               + "Not executed.");
+      TestCore.await(() -> snapshots.bySlug("my-dev").orElseThrow().connections().isEmpty(),
+          "the ended connection to leave the endpoint");
+      // This call resolved the old endpoint just before revocation, then reached final admission after removal.
+      ObjectNode params = TeamsJson.object().put("name", "stage_sql_query");
+      params.putObject("arguments").put("host_connection", "stage-db").put("sql", "select 3");
+      var request = new Envelope(Era.LEGACY, Era.LEGACY_VERSION, TeamsJson.NODES.numberNode(1), "tools/call",
+          params, null, null, null);
+      McpDispatcher dispatcher = bob.bean(McpDispatcher.class);
+      var stale = dispatcher.dispatch(request, PlaygroundService.CALLER, admitted, null).body();
+      assertThat(stale.path("result").path("isError").asBoolean()).isTrue();
+      assertThat(stale.at("/result/content/0/text").asString()).isEqualTo(after.text());
+      var other = new Caller(Caller.Kind.TEAM_PEER, "another-grant", "another teammate", null, Ingress.TEAM_PEER, null);
+      var hidden = dispatcher.dispatch(request, other, admitted, null).body();
+      assertThat(hidden.has("error") || hidden.at("/result/isError").asBoolean()).isTrue();
+      assertThat(hidden.toString()).doesNotContain("alice@acme.test", "was revoked by");
       assertThat(FakeConnectors.EXECUTIONS).hasSize(before);
+      ConnectionConfig original = admitted.connections().getFirst().config();
+      var replacement = new ConnectionConfig(original.id(), original.name(), original.type(), original.env(),
+          original.version() + 1, TeamsJson.object().put("grant", "different-grant"), Set.of(), null);
+      assertThat(bob.bean(DepartedTools.class).tool(admitted.id(), "stage_sql_query", replacement))
+          .as("a different grant reusing the same connection cannot inherit the old attribution").isEmpty();
       // A name the endpoint never published is still unknown.
       assertThat(call(bob, "my-dev", "stage_sql_nothing", "stage-db", "select 3").text()).contains("Unknown tool");
     }
@@ -448,8 +481,7 @@ class PeerEndpointIT {
       RemoteSessions sessions = bob.bean(RemoteSessions.class);
       sessions.close(grant, "test");
 
-      // The host's GateRook is closed: nobody answers the rendezvous. Opening takes at most twelve seconds of the
-      // call's own time, and its words answer, not the call's deadline.
+      // The host's GateRook is closed. The bounded session setup reports why the tool could not run.
       AtomicInteger asked = new AtomicInteger();
       List<Duration> given = new java.util.concurrent.CopyOnWriteArrayList<>();
       sessions.carrier((g, timeout) -> {
@@ -475,12 +507,107 @@ class PeerEndpointIT {
             .doesNotContain("No answer from");
       });
       assertThat(asked).hasValue(1);
-      assertThat(given).singleElement().satisfies(d -> assertThat(d).isLessThanOrEqualTo(Duration.ofSeconds(12)));
+      assertThat(given).singleElement().satisfies(d -> assertThat(d).isLessThanOrEqualTo(Duration.ofSeconds(30)));
       // A call sent later (more than a second after those) tries again, and gets through now that the host answers.
       sessions.carrier(pipeTo(host));
       Thread.sleep(1500);
       PlaygroundService.CallResult later = call(bob, "my-dev", "stage_sql_query", "stage-db", "select 3");
       assertThat(later.isError()).as(later.text()).isFalse();
+    }
+  }
+
+  @Test
+  void aColdSessionCanOpenBeforeTheFiveSecondToolDeadlineStarts() throws Exception {
+    try (TeamWorld world = new TeamWorld(); TestCore host = world.start("peer-cold-host");
+        TestCore bob = world.start("peer-cold-bob")) {
+      String grant = shared(world, host, bob, "host");
+      TeamFixtures.emptyEndpoint(bob, "my-dev");
+      bob.bean(ReceivedShares.class).use(grant, "my-dev", null);
+      EndpointService endpoints = bob.bean(EndpointService.class);
+      endpoints.updateSettings("my-dev", new EndpointService.SettingsUpdate(null, null, null,
+          TeamsJson.object().put("toolTimeoutSeconds", 5), null, null, null), endpoints.get("my-dev").version(), "test");
+      RemoteSessions sessions = bob.bean(RemoteSessions.class);
+      sessions.close(grant, "test a cold connection");
+      var catalogs = bob.bean(com.gaterook.core.teams.internal.PeerCatalogs.class);
+      var lastFetch = catalogs.fetchedAt(grant).orElseThrow();
+      PeerCarrier piped = pipeTo(host);
+      List<Duration> openings = new java.util.concurrent.CopyOnWriteArrayList<>();
+      sessions.carrier((g, timeout) -> {
+        openings.add(timeout);
+        Duration delay = Duration.ofMillis(5500);
+        if (timeout.compareTo(delay) < 0) {
+          throw new PeerUnavailable("host-offline", "The channel did not open within its budget");
+        }
+        try {
+          Thread.sleep(delay);
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          throw new PeerUnavailable("failed", "Interrupted while opening the channel");
+        }
+        return piped.open(g, timeout);
+      });
+
+      int before = FakeConnectors.EXECUTIONS.size();
+      var read = call(bob, "my-dev", "stage_sql_query", "stage-db", "select 1");
+      assertThat(read.isError()).as(read.text()).isFalse();
+      assertThat(openings).singleElement().satisfies(d ->
+          assertThat(d).isBetween(Duration.ofSeconds(25), Duration.ofSeconds(30)));
+      assertThat(catalogs.fetchedAt(grant).orElseThrow()).isAfter(lastFetch);
+      assertThat(FakeConnectors.EXECUTIONS).hasSize(before + 1);
+      assertThat(FakeConnectors.EXECUTIONS.get(before).sql()).isEqualTo("select 1");
+      var hostPolicy = TestCore.json(host.jdbc().queryForObject(
+          "select facets from tool_call where tool_name = 'sql_query' and phase = 'received'", String.class));
+      assertThat(hostPolicy.at("/policy/limits/statementTimeoutMs").asLong()).isEqualTo(5_000);
+
+      // An already connected recipient still enforces its own reply deadline.
+      endpoints.updateSettings("my-dev", new EndpointService.SettingsUpdate(null, null, null,
+          TeamsJson.object().put("toolTimeoutSeconds", 1), null, null, null), endpoints.get("my-dev").version(), "test");
+      var slow = call(bob, "my-dev", "stage_sql_query", "stage-db", "select sleep(2500)");
+      assertThat(slow.isError()).as(slow.text()).isTrue();
+      assertThat(bob.jdbc().queryForList("select error_kind from tool_call where call_id = ?", String.class,
+          slow.callId())).contains("TIMEOUT");
+      assertThat(openings).hasSize(1);
+      assertThat(FakeConnectors.EXECUTIONS).hasSize(before + 2);
+    }
+  }
+
+  @Test
+  void switchingTheReceivedToolOffDuringSetupStopsTheCallBeforeDispatch() throws Exception {
+    try (TeamWorld world = new TeamWorld(); TestCore host = world.start("peer-pause-host");
+        TestCore bob = world.start("peer-pause-bob"); var caller = Executors.newVirtualThreadPerTaskExecutor()) {
+      String grant = shared(world, host, bob, "host");
+      TeamFixtures.emptyEndpoint(bob, "my-dev");
+      String connection = bob.bean(ReceivedShares.class).use(grant, "my-dev", null).connection();
+      RemoteSessions sessions = bob.bean(RemoteSessions.class);
+      sessions.close(grant, "test a cold connection");
+      CountDownLatch opening = new CountDownLatch(1);
+      CountDownLatch resume = new CountDownLatch(1);
+      PeerCarrier piped = pipeTo(host);
+      sessions.carrier((g, timeout) -> {
+        opening.countDown();
+        try {
+          if (!resume.await(timeout.toMillis(), TimeUnit.MILLISECONDS)) {
+            throw new PeerUnavailable("host-offline", "Channel opening timed out");
+          }
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          throw new PeerUnavailable("failed", "Interrupted while opening the channel");
+        }
+        return piped.open(g, timeout);
+      });
+
+      int before = FakeConnectors.EXECUTIONS.size();
+      var request = caller.submit(() -> call(bob, "my-dev", "stage_sql_query", "stage-db", "select 1"));
+      try {
+        assertThat(opening.await(10, TimeUnit.SECONDS)).as("the read is waiting for its channel").isTrue();
+        setMode(bob, "my-dev", connection, "stage_sql_query", Mode.OFF);
+      } finally {
+        resume.countDown();
+      }
+      var result = request.get(10, TimeUnit.SECONDS);
+      assertThat(result.isError()).as(result.text()).isTrue();
+      assertThat(result.text()).contains("Access to this shared tool changed. Nothing ran.");
+      assertThat(FakeConnectors.EXECUTIONS).hasSize(before);
     }
   }
 
@@ -538,13 +665,17 @@ class PeerEndpointIT {
 
       // The test plays the host's end of the session, with the host's own key, and answers with what it likes.
       java.util.concurrent.atomic.AtomicReference<ObjectNode> answer = new java.util.concurrent.atomic.AtomicReference<>();
+      List<String> received = new java.util.concurrent.CopyOnWriteArrayList<>();
       AtomicInteger n = new AtomicInteger();
       sessions.carrier((g, timeout) -> {
         String session = String.format("ps_fake%017d", n.incrementAndGet());
         TeamWorld.Pipe[] pipe = TeamWorld.Pipe.pair();
         PeerSession.respond(new Gsp.Params(alice, null, session, g.id(), Gsp.Purpose.REMOTE, bobDevice,
             (device, certificate) -> world.deviceKeys.get(bobDevice), DTLS_HOST, DTLS_PEER, world.random), pipe[0],
-            (grantId, message) -> answer.get().deepCopy().put("id", message.path("id").asLong()));
+            (grantId, message) -> {
+              received.add(message.path("t").asString());
+              return answer.get().deepCopy().put("id", message.path("id").asLong());
+            });
         return new PeerCarrier.Channel(session, pipe[1], DTLS_PEER, DTLS_HOST);
       });
       String body = new String(bob.jdbc().queryForObject("select body from team_catalog", byte[].class),
@@ -555,6 +686,18 @@ class PeerEndpointIT {
       long held = bob.jdbc().queryForObject("select count(*) from team_catalog", Long.class);
       assertThat(held).isEqualTo(1);
       String hash = bob.jdbc().queryForObject("select hash from team_catalog", String.class);
+
+      // Even a connected host must refresh an aged catalog before it receives a tool request.
+      var stored = bob.bean(com.gaterook.core.teams.internal.ReceivedStore.class);
+      var aged = stored.catalog(grant).orElseThrow();
+      aged.seen(aged.fetchedAt().minus(Duration.ofMinutes(11)));
+      stored.save(aged);
+      answer.set(catalog(world.org, mallory, share, 1, body, body));
+      received.clear();
+      var refused = call(bob, "grshare-stage-analytics", "stage_sql_query", "stage-db", "select 1");
+      assertThat(refused.isError()).as(refused.text()).isTrue();
+      assertThat(refused.text()).contains("catalog that doesn't verify");
+      assertThat(received).containsExactly("catalog.get");
 
       // Another body than the statement names; another device's signature; another share; an older version.
       for (ObjectNode bad : List.of(catalog(world.org, alice, share, 1, body, body + " "),
