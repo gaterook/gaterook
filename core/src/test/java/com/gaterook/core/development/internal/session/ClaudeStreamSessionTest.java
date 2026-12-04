@@ -333,13 +333,14 @@ class ClaudeStreamSessionTest {
   }
 
   @Test
-  void sendsAFollowupBetweenToolsAndKeepsTheCurrentSettings() throws Exception {
+  void sendsAFollowupBetweenToolsUnlessTheModeGotNarrower() throws Exception {
     open(Mode.ASK);
     session.prompt(new Prompt("steer-join", List.of()));
     assertThat(sink.steerable.await(10, TimeUnit.SECONDS)).isTrue();
     session.configure(new Settings(Mode.PLAN, null, null));
     assertThat(session.steer(new Prompt("For the next mode", List.of()))).isFalse();
-    session.configure(new Settings(Mode.ASK, null, null));
+    // A wider mode, model and effort wait for the next turn themselves: the message joins this one.
+    session.configure(new Settings(Mode.BYPASS, "opus", "high"));
     assertThat(session.steer(new Prompt("Check the logs", List.of()))).isTrue();
     assertThat(sink.turn().stopReason()).isEqualTo("end_turn");
     assertThat(sink.texts().values()).contains("Received Check the logs");

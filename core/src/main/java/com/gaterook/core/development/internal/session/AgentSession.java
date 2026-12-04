@@ -108,7 +108,7 @@ public interface AgentSession extends AutoCloseable {
     }
   }
 
-  /** The run's mode, as the person chose it on the task page. */
+  /** The run's mode, as the person chose it on the task page; from the narrowest to the widest. */
   enum Mode {
     /** Plan only: the agent reads and proposes; it changes nothing. */
     PLAN("plan"),
@@ -144,7 +144,21 @@ public interface AgentSession extends AutoCloseable {
   }
 
   /** Mode, model and effort; a {@code null} model or effort is the agent's own default. */
-  record Settings(Mode mode, String model, String effort) {}
+  record Settings(Mode mode, String model, String effort) {
+
+    /**
+     * Whether a turn running with {@code turn} can take a message the person sent after choosing {@code chosen}. A
+     * message never runs with more than the person allows now, so only a narrower mode makes it wait for a turn of
+     * its own. A wider mode, a new model or a new effort start with the next turn and hold nothing back.
+     */
+    static boolean takesFollowUp(Settings turn, Settings chosen) {
+      return rank(turn) <= rank(chosen);
+    }
+
+    private static int rank(Settings s) {
+      return (s == null || s.mode() == null ? Mode.ASK : s.mode()).ordinal();
+    }
+  }
 
   /** A GateRook endpoint over MCP with the run's bearer token for it; the token never shows in {@link #toString}. */
   record Endpoint(String name, String url, String token) {

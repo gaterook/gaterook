@@ -1068,7 +1068,7 @@ class RunsApiIT {
     assertThat(Path.of(r.get("worktree").asString()).resolve("plan.txt")).doesNotExist();
     assertThat(text(id)).contains("answer: Yes");
 
-    // Bypass permissions only when confirmed; the agent follows it from the next message.
+    // Bypass permissions only when confirmed; the agent follows it from its next turn.
     api.expect(422, HttpMethod.PATCH, "/api/development/runs/" + id, "{\"mode\":\"bypass\"}");
     assertThat(api.expect(200, HttpMethod.PATCH, "/api/development/runs/" + id, "{\"mode\":\"bypass\","
         + "\"confirm\":\"bypass-permissions\"}").get("mode").asString()).isEqualTo("bypass");
@@ -1186,6 +1186,21 @@ class RunsApiIT {
     assertThat(awaitRun(id, RunsApiIT::idle, "the steered turn to end").get("queue")).isEmpty();
     assertThat(said(id)).containsExactly("steer-join", "Check the attachments first");
     assertThat(items(id, "notice")).noneMatch(item -> item.at("/payload/text").asString().contains("interrupted"));
+  }
+
+  @Test
+  void aWiderModeChosenDuringATurnDoesNotHoldAQueuedMessageUntilItsEnd() {
+    String id = start("steer-join", "edit", ",\"skills\":[]").at("/run/id").asString();
+    awaitItem(id, "text", item -> "Ready for input".equals(item.at("/payload/text").asString()));
+    api.expect(200, HttpMethod.PATCH, "/api/development/runs/" + id, "{\"mode\":\"bypass\","
+        + "\"confirm\":\"bypass-permissions\"}");
+
+    queue(id, "Merge when the block is done");
+
+    // The fake's turn ends only after it took the follow-up, so the message reached the turn in progress.
+    awaitItem(id, "text", item -> "Received Merge when the block is done".equals(item.at("/payload/text").asString()));
+    assertThat(awaitRun(id, RunsApiIT::idle, "the steered turn to end").get("queue")).isEmpty();
+    assertThat(said(id)).containsExactly("steer-join", "Merge when the block is done");
   }
 
   @Test

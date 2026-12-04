@@ -449,7 +449,7 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
   public boolean steer(Prompt prompt) throws SessionException {
     CodexTurn active = codexTurn;
     if (!steeringSupported || active == null || active.id() == null || currentTurn() != active.turn()
-        || active.turn().cancelled || !active.settings().equals(settings)) {
+        || active.turn().cancelled || !Settings.takesFollowUp(active.settings(), settings)) {
       return false;
     }
     ObjectNode params = promptParams(prompt).put("expectedTurnId", active.id());
