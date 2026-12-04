@@ -86,6 +86,13 @@ export const routes: Routes = [
         loadComponent: () => import('./pages/connection-import/connection-import.page').then(m => m.ConnectionImportPage),
       },
       {
+        // The connection map (kit: overview-map-vertical.html). `?endpoint=<slug>` opens it on that endpoint.
+        path: 'connections/map',
+        title: 'Connection map',
+        data: data('Connections'),
+        loadComponent: () => import('./pages/overview/connection-map.page').then((m) => m.ConnectionMapPage),
+      },
+      {
         // The same page in edit mode (kit: connection-new.html?edit=<name>, titled "dev-db · Connections").
         path: 'connections/:name',
         title: (route: ActivatedRouteSnapshot) => `${route.paramMap.get('name') ?? ''} · Connections`,

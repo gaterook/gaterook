@@ -23,7 +23,7 @@ describe('planLine', () => {
   });
 });
 
-describe('Agents at work on Overview', () => {
+describe('Agents at work', () => {
   afterEach(() => TestBed.resetTestingModule());
 
   function mount(runs: readonly Run[]) {
@@ -36,18 +36,16 @@ describe('Agents at work on Overview', () => {
       ],
     });
     const fixture = TestBed.createComponent(GwAgentsAtWork);
-    fixture.componentRef.setInput('where', 'overview');
     fixture.detectChanges();
     return fixture.nativeElement as HTMLElement;
   }
 
-  it('lists the runs under their own heading with a link to all tasks', () => {
+  it('lists the runs under their own heading with a link to their calls in Activity', () => {
     const host = mount([
       run({ key: 'ORD-482', state: 'working', waiting: null, plan: { done: 2, total: 5, current: 'Run the web tests' } }),
     ]);
-    expect(host.querySelector('#ov-runs-t')!.textContent!.trim()).toBe('Agents at work');
-    expect(host.querySelector('.gw-section__actions a')!.getAttribute('href')).toBe('/tasks');
-    expect(host.querySelector('.gw-section__actions a')!.textContent!.trim()).toBe('All tasks');
+    expect(host.querySelector('#tk-runs-t')!.textContent!.trim()).toBe('Agents at work');
+    expect(host.querySelector('.gw-section__actions a')!.getAttribute('href')).toBe('/activity?q=client:claude-code');
     expect(host.querySelector('li .gw-text-small')!.textContent).toBe('Step 3 of 5: Run the web tests');
   });
 

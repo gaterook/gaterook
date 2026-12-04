@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, computed, inject, input } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { DevelopmentAgent, Run } from '../../core/api/development.api';
 import { DevelopmentStore } from '../../core/stores/development.store';
@@ -50,9 +50,8 @@ export function planLine(run: Pick<Run, 'plan' | 'state'>): string {
 }
 
 /**
- * Agents at work (kit tasks.html and overview-map-vertical.html): one compact row per run whose agent still runs,
- * those that wait for the person first, each with where it is in its plan and the one action that moves it on.
- * Tasks links their calls in Activity; Overview links all tasks.
+ * Agents at work (kit tasks.html): one compact row per run whose agent still runs, those that wait for the person
+ * first, each with where it is in its plan and the one action that moves it on, and their calls in Activity.
  */
 @Component({
   selector: 'gw-agents-at-work',
@@ -60,16 +59,12 @@ export function planLine(run: Pick<Run, 'plan' | 'state'>): string {
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     @if (working().length) {
-      <section class="gw-section" [attr.aria-labelledby]="id() + '-t'">
+      <section class="gw-section" [attr.aria-labelledby]="id + '-t'">
         <header class="gw-section__header">
-          <h2 class="gw-section__title" [id]="id() + '-t'">Agents at work @if (needYou()) {<span class="gw-counter gw-counter--attention"><span class="gw-sr-only">, </span>{{ needYou() }}<span class="gw-sr-only"> need you</span></span>}</h2>
+          <h2 class="gw-section__title" [id]="id + '-t'">Agents at work @if (needYou()) {<span class="gw-counter gw-counter--attention"><span class="gw-sr-only">, </span>{{ needYou() }}<span class="gw-sr-only"> need you</span></span>}</h2>
           <p class="gw-section__description">An agent that asks something stops until you answer. Those come first; the others keep working while you're away.</p>
           <div class="gw-section__actions">
-            @if (where() === 'overview') {
-              <a class="gw-btn gw-btn--ghost gw-btn--sm" routerLink="/tasks"><svg lucideIcon="list-todo" class="gw-icon gw-icon--sm"></svg> All tasks</a>
-            } @else {
-              <a class="gw-btn gw-btn--ghost gw-btn--sm" routerLink="/activity" [queryParams]="{ q: activityQuery() }"><svg lucideIcon="activity" class="gw-icon gw-icon--sm"></svg> Their calls in Activity</a>
-            }
+            <a class="gw-btn gw-btn--ghost gw-btn--sm" routerLink="/activity" [queryParams]="{ q: activityQuery() }"><svg lucideIcon="activity" class="gw-icon gw-icon--sm"></svg> Their calls in Activity</a>
           </div>
         </header>
         <ul class="gw-card" role="list" [attr.aria-label]="'Runs, ' + working().length + (needYou() ? ', the ' + needYou() + ' that need you first' : '')">
@@ -82,7 +77,7 @@ export function planLine(run: Pick<Run, 'plan' | 'state'>): string {
                 <span [gwClientMark]="w.run.agent"></span>
                 <div class="gw-client-card__main">
                   <div class="gw-toolbar">
-                    <h3 class="gw-text-h3" [id]="id() + '-r-' + $index + '-t'"><a class="gw-link gw-mono" routerLink="/tasks/task" [queryParams]="w.link">{{ w.run.key }}</a> {{ w.run.title }}</h3>
+                    <h3 class="gw-text-h3" [id]="id + '-r-' + $index + '-t'"><a class="gw-link gw-mono" routerLink="/tasks/task" [queryParams]="w.link">{{ w.run.key }}</a> {{ w.run.title }}</h3>
                     @if (w.status.badge) {
                       <span [class]="'gw-badge gw-badge--sm gw-badge--' + w.status.tone">@if (w.status.icon; as icon) {<svg [lucideIcon]="icon" class="gw-icon gw-badge__icon"></svg>}{{ w.status.label }}</span>
                     } @else {
@@ -110,9 +105,7 @@ export function planLine(run: Pick<Run, 'plan' | 'state'>): string {
 export class GwAgentsAtWork {
   private readonly store = inject(DevelopmentStore);
   protected readonly time = inject(TimeService);
-  /** The page it stands on: its link and its ids. */
-  readonly where = input<'tasks' | 'overview'>('tasks');
-  protected readonly id = computed(() => (this.where() === 'overview' ? 'ov-runs' : 'tk-runs'));
+  protected readonly id = 'tk-runs';
   protected readonly plan = planLine;
 
   protected readonly working = computed(() =>
