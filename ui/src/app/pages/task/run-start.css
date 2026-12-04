@@ -1,0 +1,31 @@
+.run-repositories {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gw-space-1-5);
+  max-block-size: min(26dvh, 9rem);
+  overflow-y: auto;
+  padding: var(--gw-space-1);
+  border-block-end: var(--gw-border-width-default) solid var(--gw-color-border-default);
+}
+
+.run-repository, .run-repository:focus-within {
+  height: auto;
+  min-height: var(--gw-size-control-sm);
+  padding-block: var(--gw-space-0-5);
+  background: var(--gw-color-bg-canvas);
+}
+
+.run-repository > .gw-icon {
+  flex: none;
+  color: var(--gw-color-text-muted);
+}
+
+.run-repository .gw-tag__label {
+  max-inline-size: min(20ch, 38%);
+  white-space: nowrap;
+}
+
+.run-repository:focus-within .gw-tag__remove {
+  margin-block: calc(-1 * var(--gw-border-width-default));
+}

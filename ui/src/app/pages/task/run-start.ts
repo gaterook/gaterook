@@ -4,6 +4,8 @@ import {
   Component,
   DestroyRef,
   ElementRef,
+  Injector,
+  afterNextRender,
   computed,
   inject,
   input,
@@ -33,7 +35,7 @@ import { GwAgentAccountPicker } from './agent-account-picker';
 import { AttachmentDraft, DraftAttachment, GwDraftAttachments, MAX_ATTACHMENTS } from './draft-attachments';
 import { GwModelPicker } from './model-picker';
 import { GwRunBaseBranch } from './run-base-branch';
-import { EFFORTS, MODES, StartChoice, effortLabel, modeLabel, trackerName } from './task.data';
+import { EFFORTS, MODES, StartChoice, effortLabel, fileName, modeLabel, trackerName } from './task.data';
 import { TaskStartAttachments } from './task-start-attachments';
 
 /** Worktree directories use the server's generated name, even when the person edits the Git branch. */
@@ -62,6 +64,7 @@ export function worktreeOf(folder: string, branch: string): string {
     '(submit)': 'submit($event)',
   },
   templateUrl: './run-start.html',
+  styleUrl: './run-start.css',
 })
 export class GwRunStart {
   private readonly api = inject(DevelopmentApi);
@@ -69,6 +72,7 @@ export class GwRunStart {
   private readonly cdr = inject(ChangeDetectorRef);
   private readonly handoff = inject(TaskStartAttachments);
   private readonly lifetime = inject(DestroyRef);
+  private readonly injector = inject(Injector);
   private readonly instructionsField = viewChild.required<ElementRef<HTMLTextAreaElement>>('instructionsField');
   protected readonly time = inject(TimeService);
 
@@ -86,7 +90,7 @@ export class GwRunStart {
   readonly reading = input(false);
   readonly previewFailed = input(false);
   readonly requestedFolders = input<readonly string[]>();
-  readonly chooseFolders = output<readonly string[]>();
+  readonly chooseFolders = output<readonly string[] | undefined>();
   readonly requestedBases = input<Readonly<Record<string, string>>>({});
   readonly chooseBase = output<{ id: string; branch: string }>();
   /** Asks the person before Bypass permissions; true once they confirmed. Without it nothing is bypassed. */
@@ -109,8 +113,25 @@ export class GwRunStart {
   readonly aside = viewChild.required<TemplateRef<unknown>>('aside');
 
   protected readonly folderIds = computed(() => this.requestedFolders() ?? this.preview().folderIds);
-  protected readonly missingFolder = computed(() => this.preview().folders.length > 0 && !this.folderIds().length);
+  protected readonly repositories = computed(() => {
+    const p = this.preview();
+    const remote = p.folderSource === 'remote';
+    const folders = remote && p.folderDisplay
+      ? [{ id: 'remote', folderDisplay: p.folderDisplay, baseBranch: p.baseBranch }]
+      : p.folders;
+    const names = folders.map(f => fileName(f.folderDisplay));
+    return folders.map((f, i) => ({
+      id: f.id, path: f.folderDisplay, base: this.baseBranchFor(f.id, f.baseBranch),
+      name: names.indexOf(names[i]) === names.lastIndexOf(names[i]) ? names[i] : f.folderDisplay,
+      selected: remote ? this.requestedFolders() === undefined : this.folderIds().includes(f.id),
+    }));
+  });
+  protected readonly excluded = computed(() => this.repositories().filter(r => !r.selected));
+  protected readonly selectedRepositories = computed(() => this.repositories().filter(r => r.selected));
+  protected readonly missingFolder = computed(() => this.repositories().length > 0 && !this.selectedRepositories().length);
+  protected readonly optionsOpen = signal(false);
   private readonly searchingBases = signal<ReadonlySet<string>>(new Set());
+  protected readonly unresolvedBase = computed(() => this.selectedRepositories().some(r => this.searchingBases().has(r.id)));
   protected readonly catalog = accountModels(() => this.preview().accountId);
   protected readonly modelChoice = this.reviewChoice<string | null>(() => null);
   protected readonly waitingForModel = computed(() =>
@@ -159,9 +180,7 @@ export class GwRunStart {
     if (/^HEAD$|^refs\//i.test(branch) || /^[-./]|[./]$|\.\.|\/\/|\/\.|\.lock(?:\/|$)/.test(branch)) {
       return 'Choose a valid Git branch name.';
     }
-    const p = this.preview();
-    const taken = p.folders.some(f => this.folderIds().includes(f.id) && this.baseBranchFor(f.id, f.baseBranch) === branch)
-      || (p.folderSource === 'remote' && this.baseBranchFor('remote', p.baseBranch) === branch);
+    const taken = this.selectedRepositories().some(repo => repo.base === branch);
     if (taken) return 'Choose a new branch name that differs from the base branch.';
     return null;
   });
@@ -185,8 +204,7 @@ export class GwRunStart {
       this.previewFailed() ||
       this.waitingForModel() ||
       this.missingFolder() ||
-      this.folderIds().some(id => this.searchingBases().has(id)) ||
-      (this.preview().folderSource === 'remote' && this.searchingBases().has('remote')) ||
+      this.unresolvedBase() ||
       this.folderIds().length !== this.preview().folderIds.length ||
       this.folderIds().some(id => !this.preview().folderIds.includes(id)) ||
       !!this.branchError() ||
@@ -194,19 +212,12 @@ export class GwRunStart {
       !this.message().trim(),
   );
   /** The text that says why Start agent waits. */
-  protected readonly why = computed(() => this.tooManyFiles() ? 'tk-start-files-limit' : this.missingFolder() ? 'tk-folder-hint' : this.branchError() ? 'tk-branch-hint'
-    : this.preview().problems.length ? 'tk-start-problems' : this.waitingForModel() ? 'tk-model-hint' : null);
-  private readonly oneFolder = computed(() => {
-    const p = this.preview();
-    const ids = this.folderIds();
-    return p.folders.length && ids.length === 1 ? p.folders.find(f => f.id === ids[0]) ?? null : null;
-  });
-  protected readonly workFolder = computed(() => this.oneFolder()?.folderDisplay ?? this.preview().folderDisplay);
-  protected readonly workBase = computed(() => {
-    const p = this.preview();
-    const folder = this.oneFolder();
-    if (folder) return this.baseBranchFor(folder.id, folder.baseBranch);
-    return p.folders.length ? null : this.baseBranchFor(p.folderSource === 'remote' ? 'remote' : '', p.baseBranch);
+  protected readonly why = computed(() => {
+    if (this.tooManyFiles()) return 'tk-start-files-limit';
+    if (this.missingFolder() || this.unresolvedBase()) return 'tk-repositories-hint';
+    if (this.branchError()) return 'tk-branch-hint';
+    if (this.preview().problems.length) return 'tk-start-problems';
+    return this.waitingForModel() ? 'tk-model-hint' : null;
   });
   protected readonly canUse = computed(() => {
     const all = this.preview().endpoints.length;
@@ -255,9 +266,27 @@ export class GwRunStart {
   }
 
   protected toggleFolder(id: string, checked: boolean): void {
-    const selected = toggled(new Set(this.folderIds()), id, checked);
     if (!checked) this.setBaseSearching(id, false);
+    if (this.preview().folderSource === 'remote') {
+      // The core discovers this clone by its origin. Only configured folders have selectable IDs.
+      this.chooseFolders.emit(checked ? undefined : []);
+      return;
+    }
+    const selected = toggled(new Set(this.folderIds()), id, checked);
     this.chooseFolders.emit(this.preview().folders.map(f => f.id).filter(folder => selected.has(folder)));
+  }
+
+  protected changeRepository(id: string, include: boolean): void {
+    this.toggleFolder(id, include);
+    afterNextRender(() => {
+      const doc = this.instructionsField().nativeElement.ownerDocument;
+      doc.getElementById(include ? 'tk-inline-base-' + id : 'tk-add-repository-button')?.focus();
+    }, { injector: this.injector });
+  }
+
+  protected showOptions(open: boolean): void {
+    this.optionsOpen.set(open);
+    this.searchingBases.set(new Set());
   }
 
   protected baseBranchFor(id: string, fallback: string | null): string | null {
