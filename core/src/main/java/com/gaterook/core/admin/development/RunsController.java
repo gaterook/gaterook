@@ -145,12 +145,15 @@ class RunsController {
   @PostMapping("/api/development/runs/{id}/messages")
   RunService.Sent message(@PathVariable String id, @RequestBody JsonNode body) {
     JsonNode b = StrictBody.object(body, Set.of("text", "attachments", "agentGeneration", "onlyAfterSwitch",
-        "resumeIfNeeded"));
+        "resumeIfNeeded", "later"));
     return runs.message(id, StrictBody.text(b, "text"), attachments(b), agentGeneration(b),
-        flag(b, "onlyAfterSwitch", false), flag(b, "resumeIfNeeded", false));
+        flag(b, "onlyAfterSwitch", false), flag(b, "resumeIfNeeded", false), flag(b, "later", false));
   }
 
-  /** Sends a message that waits for the agent now: the turn in progress is interrupted for it. */
+  /**
+   * Sends a message that waits for the agent now: a turn in progress that takes messages reads it at its next step,
+   * any other is interrupted for it.
+   */
   @PostMapping("/api/development/runs/{id}/queue/{messageId}/send")
   RunService.RunView sendNow(@PathVariable String id, @PathVariable String messageId) {
     return runs.sendNow(id, messageId);

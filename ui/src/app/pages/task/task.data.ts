@@ -643,7 +643,10 @@ export type Entry =
       readonly kind: 'you';
       readonly text: string;
       readonly attachments: readonly Attachment[];
-      readonly delivery?: 'queued' | 'sending';
+      /** While it waits: `later` waits for the end of the turn in progress. */
+      readonly delivery?: 'queued' | 'later' | 'sending';
+      /** A waiting message's text is only its start, from the run list, until the run's own read gives the rest. */
+      readonly truncated?: boolean;
     })
   | (Base & { readonly kind: 'agent'; readonly text: string })
   | (Base & { readonly kind: 'read' | 'changed'; readonly files: readonly string[] })
@@ -907,7 +910,8 @@ export function conversation(
         } else {
           out.push({
             ...base, kind: 'you', text: str(p, 'text'), attachments: attachmentsOf(p['attachments']),
-            delivery: item.kind === 'followup' ? (p['sending'] ? 'sending' : 'queued') : undefined,
+            delivery: item.kind === 'followup' ? (p['sending'] ? 'sending' : p['later'] ? 'later' : 'queued') : undefined,
+            truncated: item.kind === 'followup' && p['truncated'] === true || undefined,
           });
         }
         break;

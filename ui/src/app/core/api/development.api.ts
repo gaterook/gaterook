@@ -516,6 +516,8 @@ export interface Run {
   readonly stopsSubagents?: boolean;
   /** The turn in progress still runs in the mode the run had before; `applyRunMode` moves it at once. */
   readonly modePending?: boolean;
+  /** The turn in progress takes the person's messages now: the agent reads them at its next step. */
+  readonly takesInput?: boolean;
   readonly repositories?: readonly {
     readonly id: string;
     readonly folder: string;
@@ -578,6 +580,8 @@ export interface QueuedMessage {
   readonly afterSeq?: number;
   /** A delivery is in progress and its outcome is not yet known. */
   readonly sending?: boolean;
+  /** The message waits for the end of the turn in progress, which is never offered it. */
+  readonly later?: boolean;
   readonly id: string;
   readonly text: string;
   readonly truncated?: boolean;
@@ -1095,17 +1099,21 @@ export class DevelopmentApi {
     text: string,
     attachments: readonly (string | ClipboardPng)[] = [],
     agentGeneration = 0,
-    options: { onlyAfterSwitch?: boolean; resumeIfNeeded?: boolean } = {},
+    options: { onlyAfterSwitch?: boolean; resumeIfNeeded?: boolean; later?: boolean } = {},
   ): Promise<RunSent> {
     return this.api.post(ApiClient.path`/api/development/runs/${id}/messages`, {
       text, agentGeneration,
       ...(options.onlyAfterSwitch ? { onlyAfterSwitch: true } : {}),
       ...(options.resumeIfNeeded ? { resumeIfNeeded: true } : {}),
+      ...(options.later ? { later: true } : {}),
       ...messageAttachments(attachments),
     });
   }
 
-  /** Sends a waiting message now: the agent's turn in progress is interrupted for it. */
+  /**
+   * Sends a waiting message now: a turn in progress that takes messages (`takesInput`) reads it at the agent's next
+   * step; any other turn in progress is interrupted for it.
+   */
   sendQueuedNow(id: string, messageId: string): Promise<Run> {
     return this.api.post(ApiClient.path`/api/development/runs/${id}/queue/${messageId}/send`);
   }

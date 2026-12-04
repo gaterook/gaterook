@@ -31,7 +31,8 @@ export interface Refusal {
 
 /**
  * Composes the next message with file grants and pasted screenshots, or answers the agent’s pending question.
- * Enter submits and Shift+Enter starts a new line.
+ * Enter submits and Shift+Enter starts a new line. While the agent works, Enter offers the message to the turn in
+ * progress and ⌘ Enter (Ctrl+Enter) keeps it for after that turn, as in Claude Desktop.
  */
 @Component({
   selector: 'form[gwRunComposer]',
@@ -48,7 +49,7 @@ export interface Refusal {
   styles: `
     .continue-row { display: grid; grid-template-columns: auto minmax(0, 1fr); }
     .continue-row textarea { grid-column: 2; }
-    .continue-row button[type=submit] { grid-column: 1 / -1; justify-self: end; }
+    .continue-row .send { grid-column: 1 / -1; justify-self: end; }
   `,
 })
 export class GwRunComposer {
@@ -145,6 +146,8 @@ export class GwRunComposer {
   protected readonly blocked = computed(
     () => (!this.text().trim() && !this.offerContinuation()) || this.busy() || this.tooMany(),
   );
+  /** The message can wait for the end of the agent's turn in progress instead of joining it. */
+  protected readonly canWait = computed(() => this.run().state === 'working' && !this.replyItem());
 
   /** Puts the keyboard in the text: Ask for changes, a link to `#tk-reply`. */
   focus(): void {
@@ -159,6 +162,13 @@ export class GwRunComposer {
     else if (draft !== prompt && !draft.endsWith('\n\n' + prompt)) {
       this.writeDraft(draft + '\n\n' + prompt);
     }
+    this.focus();
+  }
+
+  /** A waiting message taken back to edit: its text goes before what the message box holds. */
+  restore(text: string): void {
+    const draft = this.drafts().get(null) ?? '';
+    this.writeDraft(draft.trim() ? `${text}\n\n${draft}` : text, null);
     this.focus();
   }
 
@@ -182,14 +192,15 @@ export class GwRunComposer {
   protected key(e: KeyboardEvent): void {
     if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
     e.preventDefault();
-    void this.submit(e);
+    void this.submit(e, (e.metaKey || e.ctrlKey) && this.canWait());
   }
 
   protected paste(event: ClipboardEvent): void {
     if (!this.replyItem()) this.fileDraft.paste(event);
   }
 
-  protected async submit(e: Event): Promise<void> {
+  /** `later`: the message waits for the end of the agent's turn in progress. */
+  protected async submit(e: Event, later = false): Promise<void> {
     e.preventDefault();
     if (this.blocked()) return;
     const draft = this.text().trim();
@@ -222,7 +233,7 @@ export class GwRunComposer {
         const generation = run.agentGeneration ?? 0;
         const sent = await this.api.sendMessage(
           run.id, continuing ? `Continue working on ${run.key} from the current worktree.` : draft, attachments, generation,
-          { onlyAfterSwitch: continuing, resumeIfNeeded: resumable(run) },
+          { onlyAfterSwitch: continuing, resumeIfNeeded: resumable(run), ...(later ? { later } : {}) },
         );
         if (this.recipient() !== recipient) return;
         if (this.run() === run) {

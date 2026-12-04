@@ -253,9 +253,12 @@ describe('Task: the agent at work', () => {
     expect(send.textContent?.trim()).toBe('Send now');
     const remove = footer.querySelector('button[aria-label="Remove the waiting message: Also add a test"]')!;
     expect(remove.querySelector('svg[lucideIcon="x"]')).not.toBeNull();
+    const edit = footer.querySelector('button[aria-label="Edit the waiting message in the message box: Also add a test"]')!;
     expect([...row.querySelectorAll('button[aria-label^="Copy"]')]).toEqual([copy]);
-    expect([...footer.querySelectorAll('button')]).toEqual([copy, remove, send]);
+    expect([...footer.querySelectorAll('button')]).toEqual([copy, edit, remove, send]);
+    expect(outgoing()[0].querySelector('button[aria-label^="Edit"]'), 'its files would stay behind').toBeNull();
     expect(text(`#${send.getAttribute('aria-describedby')}`, footer)).toBe('Queued');
+    expect(send.getAttribute('title')).toBe('Interrupt this turn and send the message');
 
     api['sendQueuedNow'].mockResolvedValue(run({ queue: [first] }));
     api['runs'].mockResolvedValue([run({ queue: [first] })]);
@@ -292,6 +295,43 @@ describe('Task: the agent at work', () => {
     expect(api['sendQueuedNow']).toHaveBeenCalledWith('run_1', second.id);
   });
 
+  it('takes a message that waits for the end of the turn back to the message box, before the draft there', async () => {
+    const message = { ...waiting('queued-1', 'Then update the changelog'), later: true };
+    api['runs'].mockResolvedValue([run({ queue: [message], takesInput: true })]);
+    api['runItems'].mockResolvedValue({ runId: 'run_1', items: ITEMS.filter(i => i.kind !== 'question'), seq: 9, more: false });
+    const { el, text, click, settle } = await open();
+    const box = el.querySelector<HTMLTextAreaElement>('#tk-reply-text')!;
+    box.value = 'Also the docs';
+    box.dispatchEvent(new Event('input'));
+    await settle();
+    const row = el.querySelector('ol[gwRunTimeline] > .gw-timeline__item--outgoing')!;
+    const send = row.querySelector('button[aria-label="Send now: Then update the changelog"]')!;
+    expect(text(`#${send.getAttribute('aria-describedby')}`)).toBe('Queued · After this turn');
+    expect(send.getAttribute('title')).toBe('Claude Code reads it at its next step');
+
+    api['removeQueued'].mockResolvedValue(run({ queue: [] }));
+    api['runs'].mockResolvedValue([run({ queue: [] })]);
+    await click(row.querySelector('button[aria-label="Edit the waiting message in the message box: Then update the changelog"]'));
+
+    expect(api['removeQueued']).toHaveBeenCalledWith('run_1', message.id);
+    expect(box.value).toBe('Then update the changelog\n\nAlso the docs');
+    expect(document.activeElement).toBe(box);
+    expect(el.querySelector('ol[gwRunTimeline] .queued-actions')).toBeNull();
+  });
+
+  it('keeps the message box as it was when the waiting message was already sent', async () => {
+    const message = waiting('queued-1', 'Then update the changelog');
+    api['runs'].mockResolvedValue([run({ queue: [message] })]);
+    const { el, click, lastToast } = await open();
+    const box = el.querySelector<HTMLTextAreaElement>('#tk-reply-text')!;
+    api['removeQueued'].mockRejectedValueOnce(new ApiError('not-found', 404, {
+      title: 'No such message', detail: 'This message no longer waits: it was sent or removed.',
+    }));
+    await click(el.querySelector('ol[gwRunTimeline] button[aria-label^="Edit the waiting message"]'));
+    expect(lastToast()).toMatchObject({ tone: 'danger', title: 'No such message' });
+    expect(box.value).toBe('');
+  });
+
   it('shows the complete waiting message when opening a run whose list preview was truncated', async () => {
     const write = vi.spyOn(TestBed.inject(ClipboardWriter), 'write').mockResolvedValue(true);
     const message = waiting('queued-1', 'Review this change. '.repeat(110) + 'Start with the tests.');
@@ -306,13 +346,36 @@ describe('Task: the agent at work', () => {
     const footer = row.querySelector('.queued-actions')!;
     await click(footer.querySelector('button[aria-label="Copy your message"]'));
     expect(write).toHaveBeenCalledWith(message.text);
-    for (const action of ['Remove the waiting message', 'Send now']) {
+    for (const action of ['Edit the waiting message in the message box', 'Remove the waiting message', 'Send now']) {
       const button = footer.querySelector(`button[aria-label^="${action}:"]`)!;
       expect(button.getAttribute('aria-disabled')).toBe('true');
       await click(button);
     }
     expect(api['sendQueuedNow']).not.toHaveBeenCalled();
     expect(api['removeQueued']).not.toHaveBeenCalled();
+  });
+
+  it('takes a waiting message back to edit only once its whole text is read', async () => {
+    const message = waiting('queued-1', 'Review this change. '.repeat(110) + 'Start with the tests.');
+    const preview = { ...message, text: message.text.slice(0, 2000), truncated: true };
+    api['runs'].mockResolvedValue([run({ queue: [preview] })]);
+    api['runItems'].mockResolvedValue({ runId: 'run_1', items: ITEMS.filter(i => i.kind !== 'question'), seq: 9, more: false });
+    let read!: (r: Run) => void;
+    api['run'] = vi.fn().mockReturnValue(new Promise<Run>(r => (read = r)));
+    const { el, click, settle } = await open();
+    const box = el.querySelector<HTMLTextAreaElement>('#tk-reply-text')!;
+    const edit = () => el.querySelector('ol[gwRunTimeline] button[aria-label^="Edit the waiting message"]')!;
+    expect(edit().getAttribute('aria-disabled'), 'only the start of it is known').toBe('true');
+    await click(edit());
+    expect(api['removeQueued']).not.toHaveBeenCalled();
+
+    read(run({ queue: [message] }));
+    await settle();
+    expect(edit().getAttribute('aria-disabled')).toBeNull();
+    api['removeQueued'].mockResolvedValue(run({ queue: [] }));
+    api['runs'].mockResolvedValue([run({ queue: [] })]);
+    await click(edit());
+    expect(box.value).toBe(message.text);
   });
 
   it('can remove individual waiting messages while the agent starts and keeps the message if removal fails', async () => {

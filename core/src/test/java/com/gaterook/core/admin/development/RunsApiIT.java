@@ -1239,9 +1239,13 @@ class RunsApiIT {
         + "\",\"text\":\"Yes\"}");
 
     awaitItem(id, "text", t -> t.at("/payload/text").asString().equals("second"));
-    JsonNode idle = awaitRun(id, RunsApiIT::idle, "the last waiting message's turn to end");
+    JsonNode idle = awaitRun(id, RunsApiIT::idle, "the waiting messages' turn to end");
     assertThat(idle.get("queue")).isEmpty();
     assertThat(said(id)).hasSize(3).last().isEqualTo("say second");
+    assertThat(lines(runDir(id).resolve("stdin.jsonl")).stream().filter(f -> "user".equals(f.path("type").asString()))
+        .map(f -> f.at("/message/content/0/text").asString()))
+        .as("the messages that waited for the turn's end start the next turn as one")
+        .anySatisfy(t -> assertThat(t).startsWith("say first ").endsWith("\n\nsay second").doesNotContain("dropped"));
     assertThat(said(id).get(1)).startsWith("say first ").doesNotContain(LEAKED);
     assertThat(items(id, "user")).extracting(item -> item.get("itemId").asString())
         .endsWith(first.at("/run/queue/0/id").asString(), third.at("/run/queue/2/id").asString())
@@ -1348,13 +1352,38 @@ class RunsApiIT {
   }
 
   @Test
+  void aMessageForAfterTheTurnWaitsForItsEndUnlessThePersonAsksForItNow() throws Exception {
+    String id = start("steer-join", "edit", ",\"skills\":[]").at("/run/id").asString();
+    String path = "/api/development/runs/" + id;
+    awaitItem(id, "text", item -> "Ready for input".equals(item.at("/payload/text").asString()));
+
+    JsonNode sent = api.expect(200, HttpMethod.POST, path + "/messages",
+        "{\"text\":\"Then update the changelog\",\"later\":true}");
+    assertThat(sent.get("queued").asBoolean()).isTrue();
+    assertThat(sent.at("/run/takesInput").asBoolean()).as("the turn in progress takes messages").isTrue();
+    assertThat(sent.at("/run/queue/0/later").asBoolean()).isTrue();
+    sleep(300);
+    assertThat(waiting(run(id))).as("the turn in progress isn't offered it")
+        .containsExactly("Then update the changelog");
+
+    api.expect(200, HttpMethod.POST, path + "/queue/" + sent.at("/run/queue/0/id").asString() + "/send", null);
+
+    awaitItem(id, "text", item -> "Received Then update the changelog".equals(item.at("/payload/text").asString()));
+    assertThat(awaitRun(id, RunsApiIT::idle, "the steered turn to end").get("queue")).isEmpty();
+    assertThat(items(id, "user")).last().satisfies(u -> assertThat(u.at("/payload/steered").asBoolean()).isTrue());
+    assertThat(items(id, "notice")).noneMatch(item -> item.at("/payload/text").asString().contains("interrupted"));
+    api.expect(200, HttpMethod.POST, path + "/stop", null);
+  }
+
+  @Test
   void anInterruptedTurnLeavesTheWaitingMessagesAndARunThatEndsKeepsTheirWords() throws Exception {
     String id = start("wait", "edit", "").at("/run/id").asString();
     String path = "/api/development/runs/" + id;
     awaitItem(id, "text", t -> t.at("/payload/text").asString().equals("waiting"));
-    for (int i = 0; i < 10; i++) {
+    for (int i = 0; i < 9; i++) {
       queue(id, "say held " + i);
     }
+    queue(id, "wait");
     api.expect(409, HttpMethod.POST, path + "/messages", "{\"text\":\"say one too many\"}");
 
     api.expect(200, HttpMethod.POST, path + "/interrupt", null);
@@ -1362,10 +1391,10 @@ class RunsApiIT {
     JsonNode idle = awaitRun(id, RunsApiIT::idle, "the interrupted turn to end");
     assertThat(waiting(idle)).as("nothing is sent after a turn the person interrupted").hasSize(10);
     assertThat(said(id)).containsExactly("wait");
-    // One of them goes when the person asks for it; the turn that ends on its own then takes the next.
+    // The one the person asks for goes alone; the others wait for the end of its turn.
     api.expect(200, HttpMethod.POST, path + "/queue/" + idle.at("/queue/9/id").asString() + "/send", null);
-    awaitItem(id, "text", t -> t.at("/payload/text").asString().equals("held 0"));
-    assertThat(said(id)).startsWith("wait", "say held 9", "say held 0");
+    assertThat(said(id)).containsExactly("wait", "wait");
+    assertThat(waiting(run(id))).hasSize(9);
 
     assertThat(api.expect(200, HttpMethod.POST, path + "/stop", null).get("queue")).isEmpty();
 

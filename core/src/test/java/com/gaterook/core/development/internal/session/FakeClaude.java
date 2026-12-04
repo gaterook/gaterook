@@ -170,6 +170,8 @@ public final class FakeClaude {
     emit(object().put("type", "system").put("subtype", "init").put("session_id", session).put("model", model)
         .put("permissionMode", mode));
     for (String line : text.split("\n")) {
+      // GateRook sends messages that waited for one turn as one, a blank line apart.
+      if (line.isBlank()) continue;
       String cmd = line.contains(" ") ? line.substring(0, line.indexOf(' ')) : line;
       String rest = line.contains(" ") ? line.substring(line.indexOf(' ') + 1) : "";
       switch (cmd) {

@@ -12,6 +12,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.StringJoiner;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
@@ -62,8 +63,8 @@ public final class ActiveRun implements SessionSink {
     /** A turn ended, before the run waits for the person again: what the host adds goes into the conversation. */
     default void turnEnded(ActiveRun run) {}
 
-    /** The turn ended and {@code message} waited for that: it starts the next turn. Called under the run's lock. */
-    void send(ActiveRun run, Queued message);
+    /** The turn ended and {@code messages} waited for that: together they start the next turn. Under the run's lock. */
+    void send(ActiveRun run, List<Queued> messages);
 
     /** Offers the message to the active agent without starting another turn. Called outside the run's lock. */
     boolean steer(ActiveRun run, Queued message) throws AgentSession.SessionException;
@@ -77,16 +78,42 @@ public final class ActiveRun implements SessionSink {
 
   /**
    * A message the person sent while the agent worked. Its text is masked and its files
-   * are copied already. Its id stays with its conversation item when it is sent or the run ends.
+   * are copied already. Its id stays with its conversation item when it is sent or the run ends. A {@code later}
+   * message waits for the end of the turn in progress and is never offered to that turn.
    */
-  public record Queued(String id, String text, List<AgentSession.Attachment> attachments, Instant at, long afterSeq) {
+  public record Queued(String id, String text, List<AgentSession.Attachment> attachments, Instant at, long afterSeq,
+      boolean later) {
 
     public Queued {
       attachments = List.copyOf(attachments);
     }
 
+    public Queued(String id, String text, List<AgentSession.Attachment> attachments, Instant at, long afterSeq) {
+      this(id, text, attachments, at, afterSeq, false);
+    }
+
     public AgentSession.Prompt prompt() {
       return new AgentSession.Prompt(text, attachments, id);
+    }
+
+    /** Agents read a slash command only at the start of a message. */
+    boolean command() {
+      return text.stripLeading().startsWith("/");
+    }
+
+    /**
+     * Messages that start one turn together, as one: their texts in order a blank line apart, all their files, and
+     * the first one's id.
+     */
+    public static AgentSession.Prompt prompt(List<Queued> messages) {
+      if (messages.size() == 1) return messages.getFirst().prompt();
+      StringJoiner text = new StringJoiner("\n\n");
+      List<AgentSession.Attachment> files = new ArrayList<>();
+      for (Queued m : messages) {
+        if (!m.text().isBlank()) text.add(m.text());
+        files.addAll(m.attachments());
+      }
+      return new AgentSession.Prompt(text.toString(), files, messages.getFirst().id());
     }
   }
 
@@ -219,7 +246,7 @@ public final class ActiveRun implements SessionSink {
     return List.copyOf(queue);
   }
 
-  /** Try the current turn first. A provider without an input window leaves the message queued. */
+  /** Try the current turn first, unless the message waits for its end. Without an input window it stays queued. */
   public synchronized void enqueue(Queued message) {
     queue.add(message);
     steerable();
@@ -229,15 +256,21 @@ public final class ActiveRun implements SessionSink {
     return steering != null && steering.id().equals(id);
   }
 
+  /** The agent's turn in progress takes the person's messages now: it reads them at its next step. */
+  public synchronized boolean takesInput() {
+    return !ending() && WORKING.equals(state) && sendNow == null && deferredEnd == null && session != null
+        && session.supportsSteering();
+  }
+
   @Override
   public synchronized void steerable() {
-    if (ending() || !WORKING.equals(state) || sendNow != null || deferredEnd != null || queue.isEmpty()
-        || session == null || !session.supportsSteering()) return;
+    if (!takesInput()) return;
+    Queued message = queue.stream().filter(q -> !q.later()).findFirst().orElse(null);
+    if (message == null) return;
     if (steering != null) {
       anotherOpportunity = true;
       return;
     }
-    Queued message = queue.getFirst();
     steering = message;
     anotherOpportunity = false;
     Thread.ofVirtual().name("development-steer-" + id).start(() -> steer(message));
@@ -321,6 +354,30 @@ public final class ActiveRun implements SessionSink {
   public synchronized void sendNow(Queued message) {
     queue.addFirst(message);
     sendNow = message.id();
+  }
+
+  /**
+   * {@code message} goes first and joins the turn in progress at the agent's next step, even if it waited for the
+   * turn's end. False, and nothing changes, when that turn can't take it.
+   */
+  public synchronized boolean promote(Queued message) {
+    if (!takesInput()) return false;
+    queue.addFirst(message.later() ? new Queued(message.id(), message.text(), message.attachments(), message.at(),
+        message.afterSeq()) : message);
+    steerable();
+    return true;
+  }
+
+  /**
+   * Takes the waiting messages that start the next turn together, the oldest first. A slash command goes alone, since
+   * an agent reads one only at the start of a message.
+   */
+  public synchronized List<Queued> takeTurn() {
+    if (queue.isEmpty()) return List.of();
+    Queued first = queue.removeFirst();
+    List<Queued> turn = new ArrayList<>(List.of(first));
+    while (!first.command() && !queue.isEmpty() && !queue.getFirst().command()) turn.add(queue.removeFirst());
+    return turn;
   }
 
   /** The run ends: the messages that still waited, which no turn takes any more. */
@@ -522,12 +579,13 @@ public final class ActiveRun implements SessionSink {
     }
   }
 
+  /** A message asked for now starts the next turn on its own; a turn that ended on its own sends what waited. */
   private void nextTurn(TurnEnd end) {
     if (ending()) return;
-    Queued next = !queue.isEmpty() && (sendNow != null || "end_turn".equals(end.stopReason()))
-        ? queue.removeFirst() : null;
+    List<Queued> next = sendNow != null && !queue.isEmpty() ? List.of(queue.removeFirst())
+        : "end_turn".equals(end.stopReason()) ? takeTurn() : List.of();
     sendNow = null;
-    if (next == null) state(IDLE, null);
+    if (next.isEmpty()) state(IDLE, null);
     else host.send(this, next);
   }
 
