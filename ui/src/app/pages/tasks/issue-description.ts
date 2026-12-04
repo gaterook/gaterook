@@ -50,6 +50,7 @@ function readFile(file: File): Promise<string> {
 })
 export class GwIssueDescription {
   readonly allowImages = input(false);
+  readonly initialText = input('');
   private readonly mount = viewChild.required<ElementRef<HTMLElement>>('mount');
   private readonly nonce = inject(CSP_NONCE, { optional: true });
   private readonly images = new Map<string, Screenshot>();
@@ -135,6 +136,7 @@ export class GwIssueDescription {
       this.root?.render(
         createElement(IssueEditor, {
           key: this.draft,
+          initialText: this.draft === 0 ? this.initialText() : '',
           nonce: this.nonce,
           image: this.image,
           viewChanged: this.viewChanged,

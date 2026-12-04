@@ -765,6 +765,16 @@ public class RunService {
     }
   }
 
+  /** Use only the person's selected, currently verified account for authoring a new issue. */
+  AgentCatalog.Launch draftLaunch(String agentId, String accountId) {
+    var agent = AgentCatalog.find(agentId).orElseThrow(() ->
+        ProblemException.unprocessable("Drafting agent", "Choose an installed drafting agent.", "/agent"));
+    var account = account(agent, accountId, true);
+    var found = programs.find(agent);
+    if (!runnable(found)) throw notInstalled(agent);
+    return AgentCatalog.launch(agent, found.program(), accounts.folderFor(account.id()), System.getenv());
+  }
+
   /**
    * Starts the run the person previewed: the worktree, the run and its endpoint tokens, then the agent with the first
    * message ({@code message} as edited, else the suggested one), masked, after GateRook's own instructions, with the
@@ -875,9 +885,9 @@ public class RunService {
       draft.setRepositories(RunWorkspace.encode(prepared.repositories()));
       try {
         broker = new PermissionBroker(mode, new PathPolicy(workingDirectory, List.of(), roots));
-        firstAttachments = prepare(draft.getId(), 0, broker, selected);
         issued = tokens.issue(draft.getId(), Worktrees.slug(p.key()), pending.agent().id(), chosen);
         try {
+          firstAttachments = prepare(draft.getId(), 0, broker, selected);
           draft.setTokenIds(JSON.writeValueAsString(issued.tokenIds()));
           row = rows.insert(draft);
         } catch (RuntimeException e) {

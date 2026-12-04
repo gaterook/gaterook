@@ -59,7 +59,8 @@ import { GwRunChanges } from './run-changes';
 import { GwRunDiff } from './run-diff';
 import { GwRunSubagents } from './run-subagents';
 import { GwRunHandOff } from './run-hand-off';
-import { GwRunStart, pictureSrc } from './run-start';
+import { pictureSrc } from './attachment-image';
+import { GwRunStart } from './run-start';
 import { GwRunTimeline } from './run-timeline';
 import { GwTicketDescription } from './ticket-description';
 import {

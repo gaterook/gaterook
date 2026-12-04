@@ -23,6 +23,7 @@ import { CacheProvider } from '@emotion/react';
 
 interface EditorProps {
   readonly nonce: string | null;
+  readonly initialText: string;
   readonly image: (id: string) => { readonly url: string; readonly alt: string } | undefined;
   readonly codeBlock: () => void;
   readonly viewChanged: (view: EditorView) => void;
@@ -110,6 +111,12 @@ export function IssueEditor(props: EditorProps) {
       { locale: 'en' },
       createElement(ComposableEditor, {
         preset,
+        defaultValue: props.initialText ? {
+          version: 1,
+          type: 'doc',
+          content: props.initialText.split(/\r?\n/).map(line =>
+            ({ type: 'paragraph', content: line ? [{ type: 'text', text: line }] : [] })),
+        } : undefined,
         appearance: 'comment',
         minHeight: 160,
         maxHeight: 340,

@@ -218,6 +218,12 @@ export const routes: Routes = [
         loadComponent: () => import('./pages/tasks/trackers.page').then((m) => m.TrackersPage),
       },
       {
+        path: 'tasks/draft',
+        title: 'Prepare task',
+        data: data('Tasks'),
+        loadComponent: () => import('./pages/task/task-draft.page').then(m => m.TaskDraftPage),
+      },
+      {
         // `?connection=&key=`: an issue's key may hold a slash (acme/web#412), which a path segment can't.
         path: 'tasks/task',
         title: 'Task',

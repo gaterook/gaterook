@@ -1,8 +1,9 @@
-<dialog class="gw-dialog gw-dialog--lg" gwDialog gwDialogStatic #dlg="gwDialog" id="tk-new" aria-labelledby="tk-new-t" (closed)="onClosed()">
+<dialog class="gw-dialog gw-dialog--lg" gwDialog gwDialogStatic #dlg="gwDialog" id="tk-new" aria-labelledby="tk-new-t" (closed)="onClosed()"
+  (cancel)="onCancel($event)">
   <form method="dialog" novalidate (submit)="submit($event)">
     <header class="gw-dialog__header">
       <h2 class="gw-dialog__title" id="tk-new-t">New ticket</h2>
-      <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close" type="button" aria-label="Close" gwDialogClose><svg lucideIcon="x" class="gw-icon"></svg></button>
+      <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm gw-dialog__close" type="button" aria-label="Close" [disabled]="!!agentDraft() && busy()" gwDialogClose><svg lucideIcon="x" class="gw-icon"></svg></button>
     </header>
     @if (shown()) {
       <div class="gw-dialog__body gw-stack">
@@ -25,6 +26,8 @@
           </select>
           @if (readingScopes()) {
             <p class="gw-status gw-status--checking" role="status"><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>Loading projects and repositories…</p>
+          } @else if (agentDraft() && !destinationValue()) {
+            <p class="gw-field__hint" role="status">The selected project is unavailable. Choose a project or repository above.</p>
           } @else if (!destinations().length) {
             <p class="gw-field__hint" role="status">No projects or repositories available.</p>
           }
@@ -60,13 +63,13 @@
           <div class="gw-field">
             <label class="gw-field__label" for="tk-new-title">Title</label>
             <div class="gw-input-group">
-              @if (!github() && type(); as currentType) {
+              @if (!github() && meta()?.types?.length) {
                 <button class="gw-input-group__addon" type="button" aria-haspopup="listbox" [gwMenuTrigger]="typeMenu">
-                  <span class="gw-sr-only">Ticket type: </span><span data-gw-menu-value>{{ currentType.name }}</span><svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm"></svg>
+                  <span class="gw-sr-only">Ticket type: </span><span data-gw-menu-value>{{ type()?.name ?? 'Choose type' }}</span><svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm"></svg>
                 </button>
                 <div class="gw-menu" gwMenu #typeMenu="gwMenu" id="tk-new-type" role="listbox" aria-label="Ticket type" hidden (picked)="pickType($event)">
                   @for (t of meta()!.types; track t.id) {
-                    <button class="gw-menu__item" type="button" role="option" tabindex="-1" [attr.aria-selected]="t.id === currentType.id" [attr.data-value]="t.id"><svg lucideIcon="check" class="gw-icon gw-menu__check"></svg><span class="gw-menu__label">{{ t.name }}</span></button>
+                    <button class="gw-menu__item" type="button" role="option" tabindex="-1" [attr.aria-selected]="t.id === typeId()" [attr.data-value]="t.id"><svg lucideIcon="check" class="gw-icon gw-menu__check"></svg><span class="gw-menu__label">{{ t.name }}</span></button>
                   }
                 </div>
               }
@@ -76,11 +79,20 @@
 
           @if (where()) {
             @defer (on immediate) {
-              <gw-issue-description #descriptionEditor [allowImages]="withImages()" />
+              <gw-issue-description #descriptionEditor [allowImages]="withImages()" [initialText]="agentDraft()?.description ?? ''" />
             } @loading (after 200ms) {
               <p class="gw-status gw-status--checking" role="status"><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>Loading the description editor…</p>
             } @error {
               <p class="gw-field__error" role="alert">The description editor could not load. Reopen the form to try again.</p>
+            }
+          }
+
+          @if (agentDraft(); as draft) {
+            @if (draft.files.length) {
+              <div class="gw-field">
+                <span class="gw-field__label" id="tk-new-agent-files">Files for the agent’s first message</span>
+                <ul gwDraftAttachments [attachments]="draft.files" [locked]="busy()" aria-labelledby="tk-new-agent-files" (removed)="removeAgentFile($event)"></ul>
+              </div>
             }
           }
 
@@ -119,8 +131,10 @@
       </div>
     }
     <footer class="gw-dialog__footer">
-      <label class="gw-checkbox"><input class="gw-checkbox__input" type="checkbox" id="tk-new-another" [checked]="another()" (change)="another.set($any($event.target).checked)"><span class="gw-checkbox__control" aria-hidden="true"></span><span class="gw-checkbox__label">Create another</span></label>
-      <button class="gw-btn" type="button" gwDialogClose>Cancel</button>
+      @if (!agentDraft()) {
+        <label class="gw-checkbox"><input class="gw-checkbox__input" type="checkbox" id="tk-new-another" [checked]="another()" (change)="another.set($any($event.target).checked)"><span class="gw-checkbox__control" aria-hidden="true"></span><span class="gw-checkbox__label">Create another</span></label>
+      }
+      <button class="gw-btn" type="button" [disabled]="!!agentDraft() && busy()" gwDialogClose>Cancel</button>
       <button class="gw-btn gw-btn--primary" type="submit" id="tk-new-create" [attr.aria-disabled]="ready() ? null : 'true'" [attr.aria-busy]="busy() ? 'true' : null">@if (busy()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>}Create</button>
     </footer>
   </form>

@@ -1,6 +1,7 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  DestroyRef,
   ElementRef,
   Injector,
   afterNextRender,
@@ -22,13 +23,22 @@ import { GwDialog, GwDialogClose } from '../../kit/dialog';
 import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger, MenuPick } from '../../kit/menu';
 import { ToastService } from '../../kit/toast.service';
+import { DraftAttachment, GwDraftAttachments } from '../task/draft-attachments';
+import { TaskStartAttachments } from '../task/task-start-attachments';
 import { GwIssueDescription } from './issue-description';
-import { priorityMark } from './issues.data';
+import { preferredTaskType, priorityMark } from './issues.data';
 import { problem } from './trackers.data';
 
 interface ScopeList {
   readonly scopes: readonly TrackerScope[];
   readonly error?: { readonly title: string; readonly detail: string };
+}
+
+export interface AgentIssueDraft {
+  readonly scope: string;
+  readonly summary: string;
+  readonly description: string;
+  readonly files: readonly DraftAttachment[];
 }
 
 /** One of a tracker's pickers under the text: one value (a listbox) or several (checkboxes in a menu). */
@@ -54,7 +64,7 @@ interface Picker {
 /** Creates an issue in one tracker project or repository, using the fields available at that destination. */
 @Component({
   selector: 'gw-new-issue',
-  imports: [GwIcon, GwDialog, GwDialogClose, GwMenu, GwMenuTrigger, GwIssueDescription],
+  imports: [GwIcon, GwDialog, GwDialogClose, GwMenu, GwMenuTrigger, GwIssueDescription, GwDraftAttachments],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './new-issue.html',
 })
@@ -64,8 +74,13 @@ export class GwNewIssue {
   private readonly toasts = inject(ToastService);
   private readonly host: HTMLElement = inject(ElementRef<HTMLElement>).nativeElement;
   private readonly injector = inject(Injector);
+  private readonly handoff = inject(TaskStartAttachments);
 
+  private readonly owner = inject(DestroyRef);
+  /** The preparation page can follow publication to completion even when navigation destroys this dialog. */
+  readonly publishing = output<Promise<CreatedIssue>>();
   readonly created = output<CreatedIssue>();
+  readonly closed = output<void>();
 
   private readonly dialog = viewChild.required<GwDialog>('dlg');
   private readonly editor = viewChild<GwIssueDescription>('descriptionEditor');
@@ -74,6 +89,7 @@ export class GwNewIssue {
   protected readonly scopeLists = signal<Readonly<Record<string, ScopeList | null>>>({});
   protected readonly destinationValue = signal('');
   protected readonly initialTracker = signal('');
+  protected readonly agentDraft = signal<AgentIssueDraft | null>(null);
   protected readonly meta = signal<CreateMeta | null>(null);
   protected readonly loadError = signal<{ readonly title: string; readonly detail: string } | null>(
     null,
@@ -131,7 +147,7 @@ export class GwNewIssue {
   );
   protected readonly withImages = computed(() => !!this.caps()?.attachments);
   protected readonly type = computed(
-    () => this.meta()?.types.find((t) => t.id === this.typeId()) ?? this.meta()?.types[0] ?? null,
+    () => this.meta()?.types.find((t) => t.id === this.typeId()) ?? null,
   );
 
   protected readonly pickers = computed<readonly Picker[]>(() => {
@@ -260,12 +276,14 @@ export class GwNewIssue {
   });
 
   /** A task filter or deep link can supply the initial tracker connection. */
-  open(opener: HTMLElement | null = null, where: string | null = null): void {
+  open(opener: HTMLElement | null = null, where: string | null = null, draft: AgentIssueDraft | null = null): void {
+    if (this.busy() && this.agentDraft()) return;
     const trackers = this.trackers();
     if (!trackers.length) return;
     const preferred = trackers.find((t) => t.c.id === where) ?? trackers.find((t) => t.c.kind === where);
-    this.initialTracker.set(preferred?.c.id ?? '');
-    this.title.set('');
+    this.initialTracker.set(draft ? where ?? '' : preferred?.c.id ?? '');
+    this.agentDraft.set(draft);
+    this.title.set(draft?.summary ?? '');
     this.another.set(false);
     this.error.set(null);
     this.destinationValue.set('');
@@ -279,13 +297,26 @@ export class GwNewIssue {
     for (const t of trackers) void this.loadScopes(t.c.id, read);
   }
 
+  protected onCancel(event: Event): void {
+    if (this.agentDraft() && this.busy()) event.preventDefault();
+  }
+
   protected onClosed(): void {
     this.scopeRead++;
     this.metaRead++;
     this.shown.set(false);
+    this.agentDraft.set(null);
+    this.closed.emit();
+  }
+
+  protected removeAgentFile(file: DraftAttachment): void {
+    if (this.busy()) return;
+    this.agentDraft.update(draft => draft && { ...draft, files: draft.files.filter(other => other !== file) });
+    this.host.querySelector<HTMLInputElement>('#tk-new-title')?.focus();
   }
 
   protected chooseDestination(value: string): void {
+    if (this.busy()) return;
     if (!this.destinations().some((d) => d.value === value)) return;
     this.destinationValue.set(value);
     this.error.set(null);
@@ -339,10 +370,12 @@ export class GwNewIssue {
     this.scopeLists.update((lists) => ({ ...lists, [id]: result }));
     if (this.destinationValue()) return;
     const choices = this.destinations();
-    const preferred = choices.find((d) => d.tracker.c.id === this.initialTracker());
+    const draft = this.agentDraft();
+    const preferred = choices.find((d) => d.tracker.c.id === this.initialTracker()
+      && (!draft || d.scope.key === draft.scope));
     if (preferred) this.chooseDestination(preferred.value);
     else if (
-      !this.initialTracker() &&
+      !draft && !this.initialTracker() &&
       choices.length === 1 &&
       Object.values(this.scopeLists()).every((list) => list && !list.error)
     ) {
@@ -360,7 +393,7 @@ export class GwNewIssue {
       const meta = await this.api.createMeta(target.tracker.c.id, target.scope.key);
       if (read !== this.metaRead) return;
       this.meta.set(meta);
-      this.typeId.set(meta.types[0]?.id ?? '');
+      this.typeId.set((this.agentDraft() ? preferredTaskType(meta) : meta.types[0])?.id ?? '');
     } catch (e) {
       if (read === this.metaRead) this.loadError.set(problem(e, 'The fields didn’t load'));
     }
@@ -373,6 +406,7 @@ export class GwNewIssue {
     const editor = this.editor();
     if (!this.ready() || !where || !type || !editor) return;
     const opening = this.scopeRead;
+    const agentFiles = this.agentDraft()?.files;
     let body: ReturnType<GwIssueDescription['read']>;
     try {
       body = editor.read();
@@ -394,22 +428,29 @@ export class GwNewIssue {
     this.busy.set(true);
     this.error.set(null);
     try {
-      const made = await this.api.createIssue({
+      const request = this.api.createIssue({
         connection: where.c.id,
         scope: this.scopeKey(),
         type: type.id,
         summary: this.title().trim(),
         ...body,
         fields,
+      }).then(made => {
+        if (agentFiles?.length && made.ref.connectionId === where.c.id) {
+          this.handoff.set(made.ref.connectionId, made.ref.key, agentFiles);
+        }
+        return made;
       });
-      const another = opening === this.scopeRead && this.another();
+      this.publishing.emit(request);
+      const made = await request;
+      const another = !agentFiles && opening === this.scopeRead && this.another();
       const masked = made.masked
         ? ` GateRook masked ${made.masked} ${made.masked === 1 ? 'value' : 'values'} that looked like a card number, password or key.`
         : '';
       this.toasts.show({
         tone: 'success',
         title: `${made.ref.key} created ${where.github ? 'on GitHub' : 'in Jira'}`,
-        body: `${another ? 'The form is ready for the next one.' : 'Your ticket list will refresh.'}${masked}`,
+        body: `${agentFiles ? 'Opening the task for the agent.' : another ? 'The form is ready for the next one.' : 'Your ticket list will refresh.'}${masked}`,
       });
       if (made.warnings.length)
         this.toasts.show({
@@ -417,6 +458,7 @@ export class GwNewIssue {
           title: `${made.ref.key}: not everything was set`,
           body: made.warnings.join(' '),
         });
+      if (this.owner.destroyed) return;
       this.created.emit(made);
       if (opening !== this.scopeRead) return;
       if (!another) {

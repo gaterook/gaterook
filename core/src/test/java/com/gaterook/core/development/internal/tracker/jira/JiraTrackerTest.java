@@ -598,7 +598,7 @@ class JiraTrackerTest {
   void whatANewIssueCanSayIncludesTheFieldsTheAssigneesAndTheOpenSprints() {
     createRoutes();
     server.json("GET", "/rest/api/2/issue/createmeta/PAY/issuetypes", 200,
-        "{\"values\":[{\"id\":\"10001\",\"name\":\"Task\"},{\"id\":\"10002\",\"name\":\"Sub\",\"subtask\":true},"
+        "{\"values\":[{\"id\":\"10001\",\"name\":\"Task\",\"hierarchyLevel\":0},{\"id\":\"10002\",\"name\":\"Sub\",\"subtask\":true},"
             + "{\"id\":\"x\",\"name\":\"Odd\"}]}");
     server.on("GET", "/rest/api/2/issue/createmeta/PAY/issuetypes/10001", r -> TrackerServer.json(200,
         "{\"values\":[{\"fieldId\":\"summary\",\"name\":\"Summary\",\"required\":true,\"schema\":{\"type\":\"string\"}},"
@@ -617,6 +617,7 @@ class JiraTrackerTest {
 
     assertThat(meta.types()).singleElement().satisfies(t -> {
       assertThat(t.id()).isEqualTo("10001");
+      assertThat(t.hierarchyLevel()).isZero();
       assertThat(t.fields()).extracting(CreateMeta.FieldMeta::id).containsExactly("priority", "labels",
           "customfield_10500");
       assertThat(t.fields().get(0).options()).extracting(CreateMeta.Option::name).containsExactly("Medium");

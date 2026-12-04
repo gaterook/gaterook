@@ -1,6 +1,6 @@
-import { ChangeDetectionStrategy, Component, computed, effect, inject, signal, untracked } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, ViewContainerRef, computed, effect, inject, signal, untracked, viewChild } from '@angular/core';
 import { Router, RouterLink } from '@angular/router';
-import { DevelopmentAgent, DevelopmentApi, Issue, Run, TrackerScope, trackerHost } from '../../core/api/development.api';
+import { CreatedIssue, DevelopmentAgent, DevelopmentApi, Issue, Run, TrackerScope, trackerHost } from '../../core/api/development.api';
 import { ApprovalsStore } from '../../core/stores/approvals.store';
 import { ConnectionsStore } from '../../core/stores/connections.store';
 import { DevelopmentStore } from '../../core/stores/development.store';
@@ -12,9 +12,10 @@ import { GwIcon } from '../../kit/icons';
 import { GwMenu, GwMenuTrigger } from '../../kit/menu';
 import { GwSearchClearButton } from '../../kit/search';
 import { GwTabs } from '../../kit/tabs';
-import { ToastService } from '../../kit/toast.service';
 import { agentName } from '../agents/agents.data';
-import { byUrgency, inProgress, needsYou, runOfIssue, startChoices } from '../task/task.data';
+import { AttachmentDraft, GwDraftAttachments } from '../task/draft-attachments';
+import { TaskDraftStore } from '../task/task-draft.store';
+import { StartChoice, byUrgency, inProgress, needsYou, runOfIssue, startChoices } from '../task/task.data';
 import { RunCard, planLine, runCard } from '../tasks/agents-at-work';
 import { inTaskList, issueKind } from '../tasks/issues.data';
 import { problem } from '../tasks/trackers.data';
@@ -36,8 +37,6 @@ export interface TaskRow {
 export const PAGE = 5;
 /** The project or repository the box last filed an issue in. */
 export const DESTINATION_STORAGE_KEY = 'gw-overview-destination';
-/** The longest summary both Jira and GitHub take. */
-const SUMMARY_MAX = 255;
 
 const taskId = (connectionId: string, key: string) => `${connectionId} ${key}`;
 const ended = (run: Run) => run.endedAt ?? run.updatedAt;
@@ -135,18 +134,25 @@ const SERVICE_MARKS = ['PostgreSQL', 'MySQL', 'MongoDB', 'Redis', 'OpenSearch', 
 }));
 
 /**
- * Overview, the start page (kit overview-workspace.html): one box that files a task and opens its page, the tasks by
+ * Overview, the start page (kit overview-workspace.html): one box that opens an AI task draft, the tasks by
  * whose turn it is, a line while approvals wait, and one row for the connections agents can use. Without a ticket
  * system the stage offers Jira and GitHub in the box's place; with nothing connected at all two cards follow, for
- * the agents found on this computer and the kinds of service to connect. Nothing here starts a run: the box and
- * Start agent open the task's page, where the run starts.
+ * the agents found on this computer and the kinds of service to connect. The person starts the coding run from the created task.
  */
 @Component({
   selector: 'gw-overview-page',
-  imports: [RouterLink, GwIcon, GwClientMark, GwAgentLogo, GwMenu, GwMenuTrigger, GwSearchClearButton, GwTabs],
+  imports: [RouterLink, GwIcon, GwClientMark, GwAgentLogo, GwMenu, GwMenuTrigger, GwSearchClearButton, GwTabs, GwDraftAttachments],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'gw-page gw-page--narrow' },
   templateUrl: './overview.page.html',
+  styles: `
+    #ov-new-text {
+      --prompt-min-height: calc(2lh + 2 * var(--gw-space-1-5));
+      min-height: var(--prompt-min-height);
+      max-height: calc(10lh + 2 * var(--gw-space-1-5));
+    }
+    #ov-new-text:placeholder-shown { height: var(--prompt-min-height); }
+  `,
 })
 export class OverviewPage {
   private readonly api = inject(DevelopmentApi);
@@ -155,7 +161,7 @@ export class OverviewPage {
   private readonly connections = inject(ConnectionsStore);
   private readonly endpoints = inject(EndpointsStore);
   private readonly router = inject(Router);
-  private readonly toasts = inject(ToastService);
+  private readonly draft = inject(TaskDraftStore);
   protected readonly time = inject(TimeService);
 
   protected readonly plan = planLine;
@@ -177,7 +183,11 @@ export class OverviewPage {
 
   // The box.
   protected readonly text = signal('');
-  protected readonly busy = signal(false);
+  protected readonly files = new AttachmentDraft();
+  private readonly dialogHost = viewChild.required('issueDialog', { read: ViewContainerRef });
+  private readonly owner = inject(DestroyRef);
+  protected readonly creating = signal(false);
+  protected readonly busy = computed(() => this.creating() || this.files.pending());
   protected readonly error = signal<{ readonly title: string; readonly detail: string } | null>(null);
   private readonly scopes = signal<Readonly<Record<string, readonly TrackerScope[]>>>({});
   /** Where an issue can go: every project or repository, under its ticket system. */
@@ -198,7 +208,8 @@ export class OverviewPage {
     return all.find((d) => d.value === this.chosenDestination()) ?? all.at(0) ?? null;
   });
   protected readonly choices = computed(() =>
-    startChoices(this.store.agents(), this.store.runs(), (iso) => this.time.clock(iso), this.time.minute()),
+    startChoices(this.store.agents(), this.store.runs(), (iso) => this.time.clock(iso), this.time.minute())
+      .filter(c => c.agent === 'claude-code' || c.agent === 'codex'),
   );
   private readonly chosenAgent = signal('');
   /** The account the task's page opens with: the one picked here, else the project's default. */
@@ -208,10 +219,11 @@ export class OverviewPage {
     return (
       usable.find((c) => `${c.agent}:${c.accountId}` === this.chosenAgent()) ??
       usable.find((c) => c.agent === scope?.defaultAgent && c.accountId === scope?.defaultAccountId) ??
-      null
+      usable.at(0) ?? null
     );
   });
-  protected readonly ready = computed(() => !!this.text().trim() && !!this.destination() && !this.busy());
+  protected readonly needsDraftingAccount = computed(() => this.store.agents() !== null && !this.agent());
+  protected readonly ready = computed(() => !!this.text().trim() && !!this.agent() && !!this.destination() && !this.busy() && !this.files.tooMany());
 
   // Tasks.
   private readonly issues = signal<readonly Issue[]>([]);
@@ -337,69 +349,76 @@ export class OverviewPage {
     void this.create(e);
   }
 
-  /** Files the issue (the first line is its summary, the rest its description) and opens its page with the agent. */
-  protected async create(e: Event): Promise<void> {
-    e.preventDefault();
+  /** Keep the entire request and local file grants in memory as the AI prepares this task. */
+  protected async create(event: Event, moreFields = false): Promise<void> {
+    event.preventDefault();
     const where = this.destination();
-    if (!this.ready() || !where) return;
-    const [first, ...rest] = this.text().trim().split('\n');
-    const summary = first.trim();
-    if (summary.length > SUMMARY_MAX) {
-      this.error.set({
-        title: 'The first line is too long for a summary',
-        detail: `Keep it under ${SUMMARY_MAX} characters and put the rest on the next lines.`,
-      });
-      return;
-    }
     const agent = this.agent();
-    this.busy.set(true);
+    if (!this.ready() || !where || !agent) return;
+    this.error.set(null);
+    this.creating.set(true);
+    this.draft.current.set({
+      prompt: this.text().trim(),
+      connection: where.connection,
+      scope: where.scope.key,
+      projectLabel: where.label,
+      agent: agent.agent,
+      accountId: agent.accountId,
+      agentLabel: agent.agentName,
+      files: this.files.items(),
+      moreFields,
+    });
+    try {
+      if (!(await this.router.navigate(['/tasks/draft']))) {
+        this.error.set({ title: 'The task draft didn’t open', detail: 'Try again. Your request and files are still here.' });
+      }
+    } catch (err) {
+      this.error.set(problem(err, 'The task draft didn’t open'));
+    } finally {
+      this.creating.set(false);
+    }
+  }
+
+  /** Keep the overview draft available while the person completes the tracker's other fields. */
+  protected async moreFields(event: Event, opener: HTMLElement): Promise<void> {
+    if (this.ready()) return this.create(event, true);
+    const where = this.destination();
+    const agent = this.agent();
+    if (!where || this.busy() || this.files.tooMany()) return;
+    this.creating.set(true);
     this.error.set(null);
     try {
-      const type = (await this.api.createMeta(where.connection, where.scope.key)).types[0];
-      const required = type?.fields.filter((f) => f.required).map((f) => f.name) ?? [];
-      if (!type || required.length) {
-        this.error.set({
-          title: `${where.label} needs more than a description`,
-          detail: required.length
-            ? `Use More fields to set ${required.join(', ')}.`
-            : 'Use More fields to choose what kind of issue it is.',
-        });
-        return;
-      }
-      const made = await this.api.createIssue({
-        connection: where.connection,
+      const { GwNewIssue } = await import('../tasks/new-issue');
+      if (this.owner.destroyed) return;
+      const dialog = this.dialogHost().createComponent(GwNewIssue);
+      dialog.instance.closed.subscribe(() => dialog.destroy());
+      dialog.instance.created.subscribe(made => void this.openCreated(made.ref, agent));
+      dialog.changeDetectorRef.detectChanges();
+      const [summary, ...description] = this.text().trim().split('\n');
+      dialog.instance.open(opener, where.connection, {
         scope: where.scope.key,
-        type: type.id,
         summary,
-        description: rest.join('\n').trim(),
-        images: [],
-        fields: {},
-      });
-      if (made.masked)
-        this.toasts.show({
-          tone: 'success',
-          title: `${made.ref.key} created`,
-          body: `GateRook masked ${made.masked} ${made.masked === 1 ? 'value' : 'values'} that looked like a card number, password or key.`,
-        });
-      if (made.warnings.length)
-        this.toasts.show({
-          tone: 'warning',
-          title: `${made.ref.key}: not everything was set`,
-          body: made.warnings.join(' '),
-        });
-      this.text.set('');
-      await this.router.navigate(['/tasks/task'], {
-        queryParams: {
-          connection: made.ref.connectionId,
-          key: made.ref.key,
-          ...(agent ? { agent: agent.agent, account: agent.accountId } : {}),
-        },
+        description: description.join('\n').trim(),
+        files: this.files.items(),
       });
     } catch (err) {
-      this.error.set(problem(err, 'The issue wasn’t created'));
+      this.error.set(problem(err, 'The ticket form didn’t open'));
     } finally {
-      this.busy.set(false);
+      this.creating.set(false);
     }
+  }
+
+  private async openCreated(ref: CreatedIssue['ref'], agent: StartChoice | null): Promise<void> {
+    this.files.items.set([]);
+    this.text.set('');
+    const opened = await this.router.navigate(['/tasks/task'], {
+      queryParams: {
+        connection: ref.connectionId,
+        key: ref.key,
+        ...(agent ? { agent: agent.agent, account: agent.accountId } : {}),
+      },
+    }).catch(() => false);
+    if (!opened) this.error.set({ title: `${ref.key} was created`, detail: 'Open the issue from Tasks to start the agent.' });
   }
 }
 

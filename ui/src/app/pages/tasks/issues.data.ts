@@ -1,4 +1,12 @@
-import { Issue, IssueQuery, IssueSprint } from '../../core/api/development.api';
+import { CreateMeta, Issue, IssueQuery, IssueSprint } from '../../core/api/development.api';
+
+/** Pick a standard issue for a task draft. Without hierarchy metadata, custom types need an explicit choice. */
+export function preferredTaskType(meta: CreateMeta): CreateMeta['types'][number] | undefined {
+  const candidates = meta.types.filter(type => type.hierarchyLevel == null || type.hierarchyLevel === 0);
+  const named = (name: string) => candidates.find(type => type.name.trim().toLowerCase() === name);
+  return named('task') ?? named('issue') ?? candidates.find(type => type.hierarchyLevel === 0)
+    ?? candidates.find(type => /^(story|bug|improvement|feature)$/i.test(type.name.trim()));
+}
 
 /** A status's badge tone, as the kit colours them. */
 export type IssueTone = 'neutral' | 'info' | 'success';

@@ -15,9 +15,14 @@ public record CreateMeta(String scope, List<IssueType> types, List<Option> assig
     }
   }
 
-  public record IssueType(String id, String name, List<FieldMeta> fields) {
+  /** Jira's hierarchy level is zero for a standard issue, positive for a parent type, and absent on older servers. */
+  public record IssueType(String id, String name, List<FieldMeta> fields, Integer hierarchyLevel) {
     public IssueType {
       fields = List.copyOf(fields);
+    }
+
+    public IssueType(String id, String name, List<FieldMeta> fields) {
+      this(id, name, fields, null);
     }
   }
 

@@ -3,12 +3,15 @@ package com.gaterook.core.admin.development;
 import com.gaterook.core.admin.ApiRequestException;
 import com.gaterook.core.development.CreateMeta;
 import com.gaterook.core.development.Issue;
+import com.gaterook.core.development.IssueDrafts;
 import com.gaterook.core.development.IssuePage;
 import com.gaterook.core.development.IssueRef;
 import com.gaterook.core.development.IssueSort;
 import com.gaterook.core.development.IssueTransition;
 import com.gaterook.core.development.Trackers;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import org.springframework.aot.hint.annotation.RegisterReflectionForBinding;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
@@ -29,7 +32,8 @@ import tools.jackson.databind.JsonNode;
 @RestController
 @RegisterReflectionForBinding({IssuePage.class, Trackers.CachedIssues.class, Issue[].class, Issue.class, Issue.Sprint.class, IssueRef.class, CreateMeta.class,
     CreateMeta.FieldMeta.class, CreateMeta.IssueType.class, CreateMeta.Option.class, Trackers.Created.class,
-    Trackers.ImageInput.class, IssuesController.Create.class, IssueTransition.class, IssuesController.Transition.class})
+    Trackers.ImageInput.class, IssuesController.Create.class, IssueTransition.class, IssuesController.Transition.class,
+    IssueDrafts.Question.class, IssueDrafts.Proposal.class})
 class IssuesController {
 
   /** The pictures are base64 in the JSON: at most 5, 5 MiB each, 15 MiB in all (checked by {@link Trackers}). */
@@ -39,9 +43,11 @@ class IssuesController {
   record Transition(String connection, String key, String id, String fromStatus, String toStatus) {}
 
   private final Trackers trackers;
+  private final IssueDrafts drafts;
 
-  IssuesController(Trackers trackers) {
+  IssuesController(Trackers trackers, IssueDrafts drafts) {
     this.trackers = trackers;
+    this.drafts = drafts;
   }
 
   /**
@@ -119,5 +125,23 @@ class IssuesController {
     Trackers.Created made = trackers.create(request.connection(), request.scope(), request.type(), request.summary(),
         request.description(), request.descriptionDoc(), request.images(), request.fields());
     return ResponseEntity.status(HttpStatus.CREATED).body(made);
+  }
+
+  @PostMapping("/api/development/issues/draft")
+  IssueDrafts.Reply draft(@RequestBody JsonNode body) {
+    JsonNode request = StrictBody.object(body, Set.of("agent", "accountId", "prompt", "clarifications"));
+    List<IssueDrafts.Clarification> turns = new ArrayList<>();
+    JsonNode history = request.path("clarifications");
+    if (!history.isMissingNode()) {
+      if (!history.isArray() || history.size() > IssueDrafts.MAX_CLARIFICATIONS) {
+        throw ApiRequestException.unprocessable("Clarifications", "Send up to three question and answer pairs.", "/clarifications");
+      }
+      for (JsonNode item : history) {
+        JsonNode turn = StrictBody.object(item, Set.of("question", "answer"));
+        turns.add(new IssueDrafts.Clarification(StrictBody.text(turn, "question"), StrictBody.text(turn, "answer")));
+      }
+    }
+    return drafts.draft(StrictBody.text(request, "agent"), StrictBody.text(request, "accountId"),
+        StrictBody.text(request, "prompt"), turns);
   }
 }

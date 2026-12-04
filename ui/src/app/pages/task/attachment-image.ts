@@ -1,6 +1,16 @@
 import { ChangeDetectionStrategy, ChangeDetectorRef, Component, effect, inject, input, linkedSignal, signal, viewChild } from '@angular/core';
+import type { RunPreviewImage } from '../../core/api/development.api';
 import { GwDialog, GwDialogClose } from '../../kit/dialog';
 import { GwIcon } from '../../kit/icons';
+
+const PICTURES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+
+/** A preview address for supported raster images with plain base64 data. */
+export function pictureSrc(image: Pick<RunPreviewImage, 'mimeType' | 'data'>): string | null {
+  return PICTURES.has(image.mimeType) && /^[A-Za-z0-9+/]+={0,2}$/.test(image.data)
+    ? `data:${image.mimeType};base64,${image.data}`
+    : null;
+}
 
 /** An attachment thumbnail and its modal preview. Callers can project a separate remove button. */
 @Component({
