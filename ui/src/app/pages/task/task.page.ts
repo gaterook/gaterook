@@ -72,6 +72,7 @@ import {
   modelLine,
   phaseOf,
   planOf,
+  pullRequestLeftOut,
   resumable,
   runOfIssue,
   startChoices,
@@ -381,6 +382,8 @@ export class TaskPage {
     const h = this.handOff();
     return r && h ? handOffSteps(r.key, h, null, null).map(step => step[0].toUpperCase() + step.slice(1)) : [];
   });
+  /** The hand-off left the pull request out: the card offers to open it, or the agent's merge. */
+  protected readonly leftOut = computed(() => pullRequestLeftOut(this.handOff()));
   /** The pull request of a one-folder hand-off, and the folder the desktop opens it by. */
   protected readonly pullRequest = computed(() => {
     const repo = this.handOff()?.repositories?.length === 1 ? this.handOff()!.repositories![0] : null;
@@ -593,7 +596,8 @@ export class TaskPage {
       untracked(() => {
         if (!r || r.state === 'changed') return;
         if (phaseChanged) void this.readDiff(r.id);
-        if (planChanged && (phaseOf(r) === 'review' || r.handoff?.partial)) void this.readPlan(r.id);
+        if (planChanged && (phaseOf(r) === 'review' || r.handoff?.partial ||
+          r.state === 'handed-off' && pullRequestLeftOut(r.handoff))) void this.readPlan(r.id);
       });
     });
     const offs = [
@@ -1191,7 +1195,7 @@ export class TaskPage {
 
   protected async publishWithAgent(request: ReviewBranches): Promise<void> {
     const run = this.run();
-    if (!run || this.busy() || this.publicationPending() || this.phase() !== 'review') return;
+    if (!run || this.busy() || this.publicationPending() || this.phase() !== 'review' && run.state !== 'handed-off') return;
     const current = () => !this.destroyRef.destroyed && this.run()?.id === run.id &&
       (this.run()?.agentGeneration ?? 0) === (run.agentGeneration ?? 0);
     this.publishing.update(ids => [...ids, run.id]);

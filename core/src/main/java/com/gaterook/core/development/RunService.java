@@ -268,7 +268,7 @@ public class RunService {
   public record RepositoryPlan(String id, String folderDisplay, String branch, String baseBranch, String repository,
       String pullRequestVia, String pullRequestUrl, boolean changed, List<String> pushDestinations,
       String defaultTarget, List<String> suggestedTargets, Map<String, String> targetBranches,
-      boolean localMergeChanged, Map<String, String> localTargetBranches) {
+      boolean localMergeChanged, Map<String, String> localTargetBranches, boolean pullRequestPending) {
 
     // Expose the display order as arrays because JSON object keys can be reordered by clients.
     public List<String> getTargetBranchOrder() {
@@ -396,6 +396,12 @@ public class RunService {
 
     boolean hasReviewedDelta() {
       return !changes.files().isEmpty();
+    }
+
+    /** A hand-off pushed the branch and left the pull request out: opening it is still to do. */
+    boolean pullRequestPending() {
+      return origin != null && previous != null && previous.pushed() && previous.pullRequestUrl() == null
+          && previous.via() == null;
     }
 
     boolean preparedTreeChanged() {
@@ -2086,7 +2092,8 @@ public class RunService {
     HandOffView last = handoff(row);
     boolean partial = last != null && last.partial();
     List<String> localMergeProblems = List.copyOf(problems);
-    if (checked.stream().noneMatch(Reviewed::needsPush) && !partial) {
+    // A pull request left out is still to do, by GateRook or by the agent when GateRook has no way to open it.
+    if (checked.stream().noneMatch(t -> t.needsPush() || t.pullRequestPending()) && !partial) {
       problems.add("Nothing to hand off: the worktree has no changes since " + since(row) + ".");
     }
     DiffView diff = diff(row, checked);
@@ -2117,7 +2124,7 @@ public class RunService {
       plans.add(new RepositoryPlan(repo.id(), display(repo.folder()), repo.branch(), repo.baseBranch(),
           t.baseRepository(), via, prUrl, t.needsPush(),
           pushDestinations(t), targets.defaultTarget(), targets.suggestedTargets(), publicationBranches(t, false),
-          t.hasReviewedDelta(), publicationBranches(t, true)));
+          t.hasReviewedDelta(), publicationBranches(t, true), t.pullRequestPending()));
     }
     int secrets = diff.masked();
     if (secrets > 0) {
@@ -2151,7 +2158,8 @@ public class RunService {
   }
 
   private Map<String, String> publicationBranches(Reviewed target, boolean localMerge) {
-    if (localMerge ? !target.hasReviewedDelta() : !target.needsPush() || pushDestinations(target).size() != 1) {
+    if (localMerge ? !target.hasReviewedDelta()
+        : !(target.needsPush() || target.pullRequestPending()) || pushDestinations(target).size() != 1) {
       return Map.of();
     }
     try {
@@ -2184,14 +2192,16 @@ public class RunService {
       if (connection != null) throw ProblemException.conflict("Publication unavailable", connection);
       ActiveRun run = active.get(id);
       String state = run == null ? row.getState() : run.state();
-      if (!ActiveRun.IDLE.equals(state) && !ActiveRun.READY.equals(state)) throw publicationBusy();
+      if (!ActiveRun.IDLE.equals(state) && !ActiveRun.READY.equals(state) && !HANDED_OFF.equals(state)) {
+        throw publicationBusy();
+      }
       List<Reviewed> checked = reviewed(row, true);
       boolean localMerge = "merge".equals(action);
       String currentHead = localMerge ? localFingerprint(checked, true) : publicationHead(checked);
       if (!currentHead.equals(headSha) || !localFingerprint(checked, false).equals(treeSha)) throw stale();
       List<AgentPublication.Repository> selected = new ArrayList<>();
       for (Reviewed t : checked) {
-        if (localMerge ? !t.hasReviewedDelta() : !t.needsPush()) continue;
+        if (localMerge ? !t.hasReviewedDelta() : !t.needsPush() && !t.pullRequestPending()) continue;
         RunRepository repo = t.repo();
         BranchTip target = targets.get(repo.id());
         if (target == null || !target.sha().equals(publicationBranches(t, localMerge).get(target.branch()))
@@ -2216,7 +2226,7 @@ public class RunService {
       MessageDraft draft = new MessageDraft(text(instruction, MAX_MESSAGE, "/targets"), List.of());
       boolean queued;
       if (run == null) {
-        queued = deliverMessage(row, draft, generation, false, false);
+        queued = deliverMessage(row, draft, generation, false, HANDED_OFF.equals(row.getState()));
       } else {
         synchronized (run) {
           if (active.get(id) != run || !ActiveRun.IDLE.equals(run.state()) || !run.queue().isEmpty()) throw publicationBusy();
@@ -2246,7 +2256,8 @@ public class RunService {
 
   private Worktrees.PullRequestTargets alternativePrTargets(Reviewed target, boolean partial, Set<String> suggestions) {
     RunRepository repo = target.repo();
-    if (target.origin() == null || (!target.needsPush() && !(partial && target.previous() != null))
+    if (target.origin() == null || (!target.needsPush() && !target.pullRequestPending()
+        && !(partial && target.previous() != null))
         || (target.previous() != null && target.previous().via() != null)) {
       return Worktrees.PullRequestTargets.NONE;
     }
@@ -2351,7 +2362,8 @@ public class RunService {
     }
     HandOffView last = handoff(row);
     boolean partial = last != null && last.partial();
-    if (checked.stream().noneMatch(Reviewed::needsPush) && !partial) {
+    if (checked.stream().noneMatch(t -> t.needsPush() || pullRequest && t.pullRequestPending()
+        && via(t.origin(), row, t.repo()) != null) && !partial) {
       throw ProblemException.conflict("Nothing to hand off", "The worktree has no changes since " + since(row) + ".");
     }
     Set<String> suggestions = pullRequestTargets.isEmpty() ? Set.of() : rows.reviewTargets(id);
@@ -2389,14 +2401,17 @@ public class RunService {
     }
     Masker.MaskedText masked = mask(message);
     int maskedElsewhere = 0;
-    List<String> warnings = new ArrayList<>(partial ? last.warnings() : List.of());
+    // With nothing new to push, this hand-off only opens the pull request the last one left out: the issue was
+    // updated then, so nothing more is written to it now, and the record keeps what that hand-off did.
+    boolean followUp = last != null && !partial && checked.stream().noneMatch(Reviewed::needsPush);
+    List<String> warnings = new ArrayList<>(partial || followUp ? last.warnings() : List.of());
     Map<String, RepositoryHandOff> results = new LinkedHashMap<>();
     for (Reviewed t : checked) {
       if (t.previous() != null) {
         results.put(t.repo().id(), t.previous());
       }
     }
-    boolean issueUpdatesStarted = partial && last.issueUpdatesStarted();
+    boolean issueUpdatesStarted = partial && last.issueUpdatesStarted() || followUp;
     for (Reviewed t : checked) {
       RunRepository repo = t.repo();
       Path worktree = Path.of(repo.worktree());
@@ -2435,7 +2450,7 @@ public class RunService {
         checkpoint(row, results, warnings, issueUpdatesStarted);
       }
       if (pullRequest && previous != null && previous.pullRequestUrl() == null && previous.via() == null
-          && t.origin() != null && (t.needsPush() || partial)) {
+          && t.origin() != null && (t.needsPush() || partial || t.pullRequestPending())) {
         Masker.MaskedText body = mask(pullRequestBody != null ? pullRequestBody
             : pullRequestBody(row, t.origin(), lastText(id), settings.fixes()));
         maskedElsewhere += body.outcome().fields();
@@ -2447,8 +2462,10 @@ public class RunService {
       }
     }
     if (issueUpdatesStarted) {
-      // A crash can leave the result of tracker writes unknown. Replaying a comment or work log would duplicate it.
-      warnings.add("A previous hand-off stopped while updating the issue. Check its comment, work log and status.");
+      if (!followUp) {
+        // A crash can leave the result of tracker writes unknown. Replaying a comment or work log would duplicate it.
+        warnings.add("A previous hand-off stopped while updating the issue. Check its comment, work log and status.");
+      }
     } else if (note != null || move != null || logWork) {
       checkpoint(row, results, warnings, true);
     }
@@ -2487,7 +2504,9 @@ public class RunService {
         warnings.add("GateRook could not move " + row.getIssueKey() + ": " + e.getMessage());
       }
     }
-    HandOffView view = outcome(results, warnings, false, false, commented, moved, logged);
+    HandOffView view = followUp
+        ? outcome(results, warnings, false, false, last.commented(), last.moved(), last.loggedSeconds())
+        : outcome(results, warnings, false, false, commented, moved, logged);
     String stored = JSON.writeValueAsString(view);
     String prUrl = view.pullRequestUrl();
     DevelopmentRunEntity done = rows.update(id, x -> {

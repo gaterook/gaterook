@@ -1,5 +1,5 @@
 // Generated Lucide icon data from @lucide/angular 1.49.0; do not edit by hand.
-// 221 kit icon names → 221 icons (aliases keep the kit's spelling).
+// 222 kit icon names → 222 icons (aliases keep the kit's spelling).
 import type { LucideIconData } from '@lucide/angular';
 
 /** Every icon the kit uses (the `icon` data of the @lucide/angular class named in each comment). */
@@ -184,6 +184,8 @@ export const KIT_ICONS: readonly LucideIconData[] = [
   {"name":"gauge","size":24,"node":[["path",{"d":"m12 14 4-4","key":"9kzdfg"}],["path",{"d":"M3.34 19a10 10 0 1 1 17.32 0","key":"19p75a"}]]},
   // LucideGitBranch
   {"name":"git-branch","size":24,"node":[["path",{"d":"M15 6a9 9 0 0 0-9 9V3","key":"1cii5b"}],["circle",{"cx":"18","cy":"6","r":"3","key":"1h7g24"}],["circle",{"cx":"6","cy":"18","r":"3","key":"fqmcym"}]]},
+  // LucideGitMerge
+  {"name":"git-merge","size":24,"node":[["circle",{"cx":"18","cy":"18","r":"3","key":"1xkwt0"}],["circle",{"cx":"6","cy":"6","r":"3","key":"1lh9wr"}],["path",{"d":"M6 21V9a9 9 0 0 0 9 9","key":"7kw0sc"}]]},
   // LucideGitPullRequest
   {"name":"git-pull-request","size":24,"node":[["circle",{"cx":"18","cy":"18","r":"3","key":"1xkwt0"}],["circle",{"cx":"6","cy":"6","r":"3","key":"1lh9wr"}],["path",{"d":"M13 6h3a2 2 0 0 1 2 2v7","key":"1yeb86"}],["line",{"x1":"6","x2":"6","y1":"9","y2":"21","key":"rroup"}]]},
   // LucideGlobe
@@ -540,6 +542,7 @@ export const KIT_ICON_NAMES: readonly string[] = [
   'folder-x',
   'gauge',
   'git-branch',
+  'git-merge',
   'git-pull-request',
   'globe',
   'globe-lock',

@@ -27,7 +27,7 @@ export class GwReviewBranchAction {
 
   readonly id = computed(() => 'tk-review-' + this.kind() + '-targets');
   protected readonly choices = computed(() => (this.plan()?.repositories ?? [])
-    .filter(repo => this.kind() === 'merge' ? repo.localMergeChanged : repo.changed)
+    .filter(repo => this.kind() === 'merge' ? repo.localMergeChanged : repo.changed || repo.pullRequestPending)
     .map(repo => {
       const local = this.kind() === 'merge';
       const tips = (local ? repo.localTargetBranches : repo.targetBranches) ?? {};
@@ -52,7 +52,8 @@ export class GwReviewBranchAction {
     if (!plan) return 'Waiting for the hand-off plan.';
     const run = this.run();
     if (run.mode === 'plan') return 'Plan only mode cannot change branches.';
-    if (run.state !== 'idle' && run.state !== 'ready') return 'Wait for the agent to finish its turn.';
+    // A handed-off run's agent stopped; the request resumes it.
+    if (run.state !== 'idle' && run.state !== 'ready' && run.state !== 'handed-off') return 'Wait for the agent to finish its turn.';
     if (run.handoff?.partial) return 'Finish the pending hand-off first.';
     if (plan.runId !== run.id) return 'Waiting for the hand-off plan.';
     if (this.kind() === 'merge' && (!plan.localMergeHeadSha || !plan.localMergeProblems)) {
