@@ -97,11 +97,11 @@ class GwQuestionPicks {
       transform: translateY(-50%);
     }
     .message-copy[data-copied] + .gw-tooltip__bubble { opacity: 1; visibility: visible; }
-    @media (hover: hover) {
-      .message-copy { opacity: 0; pointer-events: none; }
-      .gw-timeline__item:hover .message-copy,
-      .message-copy:focus-visible,
-      .message-copy[data-copied] { opacity: 1; pointer-events: auto; }
+    @media (hover: hover) and (pointer: fine) {
+      .gw-timeline__item:not(:hover):not(:focus-within) :is(.queue-detail, .message-copy:not([data-copied])) {
+        opacity: 0;
+        pointer-events: none;
+      }
     }
 
     /* Carry the timeline past a message whose icon is inside the bubble. */
@@ -128,22 +128,10 @@ class GwQuestionPicks {
     .queued-actions {
       grid-column: 2 / -1;
       justify-content: end;
+      gap: var(--gw-space-0-5);
       margin-block-start: var(--gw-space-1);
-    }
-    .queued-actions button {
-      cursor: pointer;
-      min-block-size: var(--gw-size-control-sm);
-      min-inline-size: var(--gw-size-control-sm);
-    }
-    .queued-actions button[aria-disabled="true"] {
-      color: var(--gw-color-text-disabled);
-      cursor: not-allowed;
-    }
-    @media (hover: hover) and (pointer: fine) {
-      li:not(:hover):not(:focus-within) > .queued-actions {
-        opacity: 0;
-        pointer-events: none;
-      }
+      --gw-color-bg-hover: transparent;
+      --gw-color-bg-active: transparent;
     }
     .gw-timeline__diagnostic { white-space: pre-wrap; overflow-wrap: anywhere; }
   `,

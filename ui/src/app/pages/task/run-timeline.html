@@ -23,7 +23,7 @@
         <div class="gw-timeline__content">
           <p class="gw-timeline__title message-author"><svg lucideIcon="message-square" class="gw-icon gw-icon--sm gw-fg-brand"></svg> You</p>
           <div class="message-controls">
-            <ng-container [ngTemplateOutlet]="messageControls" [ngTemplateOutletContext]="{ at: e.at, text: e.text, label: 'Copy your message' }" />
+            <ng-container [ngTemplateOutlet]="messageControls" [ngTemplateOutletContext]="{ at: e.at, text: e.text, label: 'Copy your message', queued: e.delivery }" />
           </div>
           <gw-chat-markdown [text]="e.text" [run]="run()" />
           @if (e.attachments.length) {
@@ -32,18 +32,19 @@
         </div>
         @if (e.delivery) {
           <div class="queued-actions gw-toolbar gw-text-caption">
-            <span class="gw-fg-muted" [id]="'tk-queued-' + e.id">{{ e.delivery === 'sending' ? 'Sending…' : queueStatus() }}</span>
-            <button class="gw-link" type="button"
+            <span class="gw-fg-muted" [class.queue-detail]="e.delivery === 'queued'" [id]="'tk-queued-' + e.id">{{ e.delivery === 'sending' ? 'Sending…' : queueStatus() }}</span>
+            <ng-container [ngTemplateOutlet]="copyMessage" [ngTemplateOutletContext]="{ text: e.text, label: 'Copy your message' }" />
+            <button class="gw-btn gw-btn--ghost gw-btn--sm gw-btn--icon queue-detail" type="button" title="Remove from queue"
+              [attr.aria-label]="'Remove the waiting message: ' + e.text.slice(0, 100)"
+              [attr.aria-disabled]="e.delivery === 'sending' || queueAction() ? 'true' : null"
+              (click)="changeQueued(e.id, 'remove')"><svg lucideIcon="x" class="gw-icon gw-icon--sm" aria-hidden="true"></svg></button>
+            <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button"
               [attr.aria-label]="'Send now: ' + e.text.slice(0, 100)"
               [attr.aria-describedby]="'tk-queued-' + e.id"
               [attr.aria-disabled]="e.delivery === 'sending' || run().state === 'starting' || queueAction() ? 'true' : null"
               [attr.aria-busy]="e.delivery === 'sending' || queueAction() === e.id ? 'true' : null"
               [attr.title]="run().state === 'working' ? 'Interrupt this turn and send the message' : null"
               (click)="changeQueued(e.id, 'send')">Send now</button>
-            <button class="gw-link" type="button" title="Remove from queue"
-              [attr.aria-label]="'Remove the waiting message: ' + e.text.slice(0, 100)"
-              [attr.aria-disabled]="e.delivery === 'sending' || queueAction() ? 'true' : null"
-              (click)="changeQueued(e.id, 'remove')"><svg lucideIcon="x" class="gw-icon gw-icon--sm" aria-hidden="true"></svg></button>
           </div>
         }
       </li>
@@ -393,8 +394,14 @@
   </li>
 }
 
-<ng-template #messageControls let-at="at" let-text="text" let-label="label">
+<ng-template #messageControls let-at="at" let-text="text" let-label="label" let-queued="queued">
   <time class="gw-timeline__time" [attr.datetime]="time.iso(at)" [attr.title]="time.absolute(at)">{{ time.clock(at) }}</time>
+  @if (!queued) {
+    <ng-container [ngTemplateOutlet]="copyMessage" [ngTemplateOutletContext]="{ text, label }" />
+  }
+</ng-template>
+
+<ng-template #copyMessage let-text="text" let-label="label">
   <span class="copy-action">
     <button class="gw-btn gw-btn--ghost gw-btn--sm gw-btn--icon message-copy" type="button" [gwCopy]="text" [attr.aria-label]="label" [title]="label">
       <span class="gw-btn__copy"><svg lucideIcon="copy" class="gw-icon gw-icon--sm"></svg></span>

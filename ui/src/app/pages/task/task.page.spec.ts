@@ -248,10 +248,13 @@ describe('Task: the agent at work', () => {
     const row = outgoing()[1];
     expect(text('.gw-tag__label', outgoing()[0])).toBe('error.log');
     const footer = row.querySelector('.gw-timeline__content + .queued-actions')!;
+    const copy = footer.querySelector('button[aria-label="Copy your message"]')!;
     const send = footer.querySelector('button[aria-label="Send now: Also add a test"]')!;
     expect(send.textContent?.trim()).toBe('Send now');
     const remove = footer.querySelector('button[aria-label="Remove the waiting message: Also add a test"]')!;
     expect(remove.querySelector('svg[lucideIcon="x"]')).not.toBeNull();
+    expect([...row.querySelectorAll('button[aria-label^="Copy"]')]).toEqual([copy]);
+    expect([...footer.querySelectorAll('button')]).toEqual([copy, remove, send]);
     expect(text(`#${send.getAttribute('aria-describedby')}`, footer)).toBe('Queued');
 
     api['sendQueuedNow'].mockResolvedValue(run({ queue: [first] }));
@@ -263,7 +266,8 @@ describe('Task: the agent at work', () => {
     expect(api['sendQueuedNow']).toHaveBeenCalledWith('run_1', second.id);
     const delivered = outgoing().filter(message => text('gw-chat-markdown', message) === second.text);
     expect(delivered).toHaveLength(1);
-    expect(delivered[0].querySelector('[aria-label^="Send now"]')).toBeNull();
+    expect(delivered[0].querySelector('.queued-actions')).toBeNull();
+    expect(delivered[0].querySelectorAll('button[aria-label="Copy your message"]')).toHaveLength(1);
     expect(el.querySelector('ol[gwRunTimeline] [aria-label="Send now: Check the logs"]')).not.toBeNull();
   });
 
@@ -289,6 +293,7 @@ describe('Task: the agent at work', () => {
   });
 
   it('shows the complete waiting message when opening a run whose list preview was truncated', async () => {
+    const write = vi.spyOn(TestBed.inject(ClipboardWriter), 'write').mockResolvedValue(true);
     const message = waiting('queued-1', 'Review this change. '.repeat(110) + 'Start with the tests.');
     const preview = { ...message, text: message.text.slice(0, 2000), truncated: true, sending: true };
     api['runs'].mockResolvedValue([run({ queue: [preview] })]);
@@ -298,7 +303,11 @@ describe('Task: the agent at work', () => {
     const row = el.querySelector('ol[gwRunTimeline] > .gw-timeline__item--outgoing')!;
     expect(text('gw-chat-markdown', row)).toBe(message.text);
     expect(row.textContent).toContain('Sending…');
-    for (const button of row.querySelectorAll('.queued-actions button')) {
+    const footer = row.querySelector('.queued-actions')!;
+    await click(footer.querySelector('button[aria-label="Copy your message"]'));
+    expect(write).toHaveBeenCalledWith(message.text);
+    for (const action of ['Remove the waiting message', 'Send now']) {
+      const button = footer.querySelector(`button[aria-label^="${action}:"]`)!;
       expect(button.getAttribute('aria-disabled')).toBe('true');
       await click(button);
     }
