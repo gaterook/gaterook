@@ -129,7 +129,7 @@ class IssuesController {
 
   @PostMapping("/api/development/issues/draft")
   IssueDrafts.Reply draft(@RequestBody JsonNode body) {
-    JsonNode request = StrictBody.object(body, Set.of("agent", "accountId", "prompt", "clarifications"));
+    JsonNode request = StrictBody.object(body, Set.of("agent", "accountId", "prompt", "clarifications", "images"));
     List<IssueDrafts.Clarification> turns = new ArrayList<>();
     JsonNode history = request.path("clarifications");
     if (!history.isMissingNode()) {
@@ -141,7 +141,18 @@ class IssuesController {
         turns.add(new IssueDrafts.Clarification(StrictBody.text(turn, "question"), StrictBody.text(turn, "answer")));
       }
     }
+    List<Trackers.ImageInput> images = new ArrayList<>();
+    JsonNode pictures = request.path("images");
+    if (!pictures.isMissingNode()) {
+      if (!pictures.isArray() || pictures.size() > Trackers.MAX_IMAGES) {
+        throw ApiRequestException.unprocessable("Draft pictures", "Send up to " + Trackers.MAX_IMAGES + " pictures.", "/images");
+      }
+      for (JsonNode item : pictures) {
+        JsonNode picture = StrictBody.object(item, Set.of("mimeType", "data"));
+        images.add(new Trackers.ImageInput(StrictBody.text(picture, "mimeType"), StrictBody.text(picture, "data")));
+      }
+    }
     return drafts.draft(StrictBody.text(request, "agent"), StrictBody.text(request, "accountId"),
-        StrictBody.text(request, "prompt"), turns);
+        StrictBody.text(request, "prompt"), turns, images);
   }
 }

@@ -21,6 +21,7 @@ const containers = new Map<string, IssueDescriptionNode['type']>([
 export function readIssueAdf(
   doc: IssueAdfNode,
   imageFor: (node: IssueAdfNode) => IssueImage | undefined,
+  attachedImages: readonly IssueImage[] = [],
 ) {
   const images: IssueImage[] = [];
   const plain: string[] = [];
@@ -82,6 +83,14 @@ export function readIssueAdf(
     return { type, ...(attrs ? { attrs } : {}), ...(content.length ? { content } : {}) };
   }
 
-  const descriptionDoc = block(doc);
+  let descriptionDoc = block(doc);
+  if (attachedImages.length) {
+    const content = [...(descriptionDoc.content ?? [])];
+    for (const image of attachedImages) {
+      const index = images.push(image) - 1;
+      content.push({ type: 'paragraph', content: [{ type: 'screenshot', attrs: { index } }] });
+    }
+    descriptionDoc = { ...descriptionDoc, content };
+  }
   return { description: plain.join('\n'), descriptionDoc, images };
 }

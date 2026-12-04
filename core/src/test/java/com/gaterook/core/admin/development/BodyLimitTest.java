@@ -55,6 +55,23 @@ class BodyLimitTest {
   }
 
   @Test
+  void aDraftAllowsPicturesAndRequiresABoundedDeclaredLength() {
+    String path = "/api/development/issues/draft";
+    MockHttpServletRequest large = new MockHttpServletRequest("POST", path) {
+      @Override public long getContentLengthLong() { return BodyLimit.DRAFT_BODY + 1; }
+    };
+    assertThat(catchThrowableOfType(ApiRequestException.class, () -> BodyLimit.check(large, BodyLimit.DRAFT_BODY)).status())
+        .isEqualTo(HttpStatus.CONTENT_TOO_LARGE);
+    MockHttpServletRequest unknown = new MockHttpServletRequest("POST", path);
+    assertThat(catchThrowableOfType(ApiRequestException.class, () -> BodyLimit.check(unknown, BodyLimit.DRAFT_BODY)).status())
+        .isEqualTo(HttpStatus.LENGTH_REQUIRED);
+    MockHttpServletRequest withPicture = new MockHttpServletRequest("POST", path) {
+      @Override public long getContentLengthLong() { return 5 * 1024 * 1024; }
+    };
+    assertThatCode(() -> BodyLimit.check(withPicture, BodyLimit.DRAFT_BODY)).doesNotThrowAnyException();
+  }
+
+  @Test
   void aSkillImportHasItsOwnSmallerLimitBeforeJsonIsDecoded() {
     MockHttpServletRequest large = new MockHttpServletRequest("POST", SkillSetsController.PATH) {
       @Override public long getContentLengthLong() { return 2L * 1024 * 1024 + 1; }

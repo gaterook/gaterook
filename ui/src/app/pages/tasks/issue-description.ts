@@ -19,11 +19,12 @@ import { Selection } from '@atlaskit/editor-prosemirror/state';
 import { createElement } from 'react';
 import { flushSync } from 'react-dom';
 import { createRoot, Root } from 'react-dom/client';
+import type { IssueImage } from '../../core/api/development.api';
 import { GwIcon } from '../../kit/icons';
 import { readIssueAdf } from './issue-adf';
 import { IssueEditor } from './issue-description-model';
+import { issueImageLimit } from './issue-image-limits';
 
-const MIB = 1024 * 1024;
 const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
 interface Screenshot {
   readonly url: string;
@@ -156,14 +157,14 @@ export class GwIssueDescription {
     );
   }
 
-  read() {
+  read(attachedImages: readonly IssueImage[] = []) {
     const doc = this.view?.state.doc.toJSON() ?? { type: 'doc', content: [{ type: 'paragraph' }] };
     return readIssueAdf(doc, (node) => {
       const image = this.allowImages() && this.images.get(String(node.attrs?.['id']));
       return image
         ? { mimeType: image.mimeType, data: image.url.slice(image.url.indexOf(',') + 1) }
         : undefined;
-    });
+    }, attachedImages);
   }
 
   clear(): void {
@@ -275,11 +276,6 @@ export class GwIssueDescription {
 
   private imageProblem(file: File): string | null {
     if (!IMAGE_TYPES.includes(file.type)) return 'Only PNG, JPEG, GIF and WebP pictures can go in.';
-    if (file.size > 5 * MIB) return 'A screenshot can be at most 5 MiB.';
-    const files = this.attached();
-    if (files.length >= 5) return 'A ticket can have at most 5 screenshots.';
-    if (files.reduce((n, f) => n + f.size, file.size) > 15 * MIB)
-      return 'The screenshots can be at most 15 MiB together.';
-    return null;
+    return issueImageLimit([...this.attached().map(image => image.size), file.size]);
   }
 }

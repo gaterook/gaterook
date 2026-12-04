@@ -34,9 +34,9 @@
       }
       <div class="gw-card gw-composer__box">
         @if (files.items().length) {
-          <ul gwDraftAttachments aria-label="Files for the agent" [attachments]="files.items()" [locked]="creating()"
+          <ul gwDraftAttachments aria-label="Task attachments" [attachments]="files.items()" [locked]="creating()"
             (removed)="files.remove($event); description.focus()"></ul>
-          <p class="gw-text-caption gw-fg-muted">These files go to the agent when you start work on the task.</p>
+          <p class="gw-text-caption gw-fg-muted">{{ fileHint() }}</p>
         }
         @if (files.tooMany()) {
           <p id="ov-new-limit" class="gw-text-caption gw-fg-danger" role="status">A message takes at most 10 files.</p>

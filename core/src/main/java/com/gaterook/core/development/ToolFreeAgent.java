@@ -4,7 +4,11 @@ import com.gaterook.core.development.internal.agents.AgentCatalog.Launch;
 import com.gaterook.core.development.internal.process.AgentProcessLauncher;
 import com.gaterook.core.development.internal.process.PipedProcess;
 import com.gaterook.core.development.internal.session.AgentModelCatalog;
+import com.gaterook.core.platform.ProblemException;
+import com.gaterook.plugin.protocol.FrameReader;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -17,9 +21,12 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import org.springframework.util.FileSystemUtils;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
-/** One bounded text-only request to the given account, isolated from run directories and tools. */
-final class TextOnlyAgent {
+/** One bounded inference request to the selected account, isolated from run directories and tools. */
+final class ToolFreeAgent {
+  private static final JsonMapper JSON = JsonMapper.builder().build();
   private static final List<String> CODEX_PROBE = List.of("app-server", "--disable", "plugins", "--disable", "hooks",
       "-c", "mcp_servers={}", "-c", "project_root_markers=[]");
 
@@ -28,7 +35,7 @@ final class TextOnlyAgent {
   private final Duration timeout;
   private final Semaphore slots = new Semaphore(2);
 
-  TextOnlyAgent(AgentProcessLauncher launcher, Path tmp, Duration timeout) {
+  ToolFreeAgent(AgentProcessLauncher launcher, Path tmp, Duration timeout) {
     this.launcher = launcher;
     this.tmp = tmp;
     this.timeout = timeout;
@@ -40,7 +47,13 @@ final class TextOnlyAgent {
 
   String complete(String agent, Launch account, String model, boolean lightweight, String instructions,
       String prompt, int replyLimit) {
+    return complete(agent, account, model, lightweight, instructions, prompt, replyLimit, List.of());
+  }
+
+  String complete(String agent, Launch account, String model, boolean lightweight, String instructions,
+      String prompt, int replyLimit, List<CreateRequest.Image> pictures) {
     if (account == null || !supports(agent) || !slots.tryAcquire()) return null;
+    boolean claudeImages = "claude-code".equals(agent) && !pictures.isEmpty();
     long deadline = System.nanoTime() + timeout.toNanos();
     Path cwd = null;
     try {
@@ -55,7 +68,11 @@ final class TextOnlyAgent {
         if (!lightweight && accountHome != null && !Files.isSameFile(Path.of(accountHome), selected.accountHome())) {
           return null;
         }
-        inference = CodexTextModel.launch(account, cwd, selected, instructions);
+        if (!pictures.isEmpty() && !selected.acceptsImages()) {
+          throw ProblemException.unprocessable("Images unavailable", "Choose a Codex account with an image-capable "
+              + "default model, select Claude Code, or remove the pictures.", "/images");
+        }
+        inference = CodexInferenceModel.launch(account, cwd, selected, instructions, pictures);
         if (inference == null) return null;
       } else {
         var args = new ArrayList<>(List.of("-p"));
@@ -63,12 +80,19 @@ final class TextOnlyAgent {
         if (!lightweight) args.addAll(List.of("--setting-sources", "user"));
         args.addAll(List.of("--safe-mode", "--tools", "", "--strict-mcp-config", "--disable-slash-commands",
             "--no-session-persistence", "--permission-mode", "dontAsk", "--settings", "{\"disableAllHooks\":true}",
-            "--system-prompt", instructions, "--output-format", "text"));
+            "--system-prompt", instructions));
+        if (claudeImages) args.addAll(List.of("--input-format", "stream-json", "--output-format", "stream-json", "--verbose"));
+        else args.addAll(List.of("--output-format", "text"));
         inference = new Launch(account.program(), args, account.env());
       }
       return run(inference, cwd, inference.args(), deadline, process -> {
         try (var input = process.stdin()) {
-          input.write(prompt.getBytes(StandardCharsets.UTF_8));
+          if (claudeImages) writeClaudePrompt(input, prompt, pictures);
+          else input.write(prompt.getBytes(StandardCharsets.UTF_8));
+        }
+        if (claudeImages) {
+          String reply = readClaudeResult(process.stdout(), replyLimit);
+          return reply != null && process.exited().get() == 0 ? reply : null;
         }
         byte[] reply = process.stdout().readNBytes(replyLimit + 1);
         if (reply.length > replyLimit || process.exited().get() != 0) return null;
@@ -83,10 +107,43 @@ final class TextOnlyAgent {
       try {
         if (cwd != null) FileSystemUtils.deleteRecursively(cwd);
       } catch (IOException ignored) {
-        // GateRook writes only the Codex text-only model profile in this private folder.
+        // The inaccessible directory remains inside the private core home.
       }
       slots.release();
     }
+  }
+
+  private static void writeClaudePrompt(OutputStream out, String prompt, List<CreateRequest.Image> pictures)
+      throws IOException {
+    var frame = JSON.createObjectNode().put("type", "user");
+    var content = frame.putObject("message").put("role", "user").putArray("content");
+    content.addObject().put("type", "text").put("text", prompt);
+    for (var picture : pictures) {
+      content.addObject().put("type", "image").putObject("source").put("type", "base64")
+          .put("media_type", picture.mimeType()).put("data", picture.data());
+    }
+    out.write(JSON.writeValueAsBytes(frame));
+    out.write('\n');
+  }
+
+  /** Ignore stream metadata and partial assistant messages. Only a successful final result can become a draft. */
+  private static String readClaudeResult(InputStream out, int limit) throws IOException {
+    var frames = new FrameReader(out, 256 * 1024);
+    String reply = null;
+    int total = 0;
+    for (int n; (n = frames.next()) >= 0;) {
+      if ((total += n) > 1024 * 1024) return null;
+      JsonNode frame = JSON.readTree(frames.buffer(), 0, n);
+      frames.wipe(n);
+      if ("control_request".equals(frame.path("type").asString(""))) return null;
+      if ("result".equals(frame.path("type").asString(""))) {
+        if (reply != null || !"success".equals(frame.path("subtype").asString(""))
+            || frame.path("is_error").asBoolean(true) || !frame.path("result").isString()) return null;
+        reply = frame.path("result").asString();
+        if (reply.getBytes(StandardCharsets.UTF_8).length > limit) return null;
+      }
+    }
+    return reply;
   }
 
   @FunctionalInterface
@@ -100,7 +157,7 @@ final class TextOnlyAgent {
     PipedProcess process = launcher.startPiped(launch.program(), args, cwd, launch.env());
     FutureTask<T> work = new FutureTask<>(() -> query.execute(process));
     try {
-      Thread.ofVirtual().name("agent-text-query").start(work);
+      Thread.ofVirtual().name("agent-inference-query").start(work);
       return work.get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
     } finally {
       process.stop();

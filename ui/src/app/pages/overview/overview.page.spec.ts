@@ -88,6 +88,7 @@ describe('taskLists', () => {
 describe('Overview', () => {
   let api: Record<'scopes' | 'cachedIssues' | 'issues' | 'createMeta' | 'createIssue', ReturnType<typeof vi.fn>>;
 
+  beforeAll(() => import('../tasks/issue-description'), 60_000);
   beforeEach(() => localStorage.clear());
   afterEach(() => {
     document.body.replaceChildren();
@@ -136,7 +137,7 @@ describe('Overview', () => {
           provide: DevelopmentStore,
           useValue: {
             connections: signal(world.trackers ?? [JIRA]),
-            kinds: signal([{ kind: 'jira', capabilities: { priority: true } }]),
+            kinds: signal([{ kind: 'jira', capabilities: { priority: true, attachments: true } }]),
             trackersError: signal(null),
             runs: signal(world.runs ?? RUNS),
             agents: signal(AGENTS),
@@ -312,6 +313,7 @@ describe('Overview', () => {
     await settle(fixture);
     expect(el.querySelector<HTMLImageElement>('[aria-label="Preview Screenshot.png"] img')?.src)
       .toBe('data:image/png;base64,' + png.clipboardPng);
+    expect(el.querySelector('#ov-new')?.textContent).toContain('These images will be attached to the issue.');
 
     const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
     navigate.mockResolvedValueOnce(false);
@@ -324,6 +326,7 @@ describe('Overview', () => {
     enter();
     await settle(fixture);
     expect(api.createIssue).not.toHaveBeenCalled();
+    expect(TestBed.inject(TaskDraftStore).current()?.publishImages).toBe(true);
     expect(TestBed.inject(TaskDraftStore).current()?.files).toEqual([
       expect.objectContaining({ attachment: 'gr_log', display: 'build.log' }),
       expect.objectContaining({ attachment: png, display: 'Screenshot.png' }),

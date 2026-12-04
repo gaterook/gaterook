@@ -39,11 +39,11 @@ public final class TaskSkillRecommender {
   private static final Pattern CHANGE = Pattern.compile("\\b(change|adjust|update|modify|improve(?:ment)?|enhancement)\\b");
   private static final Pattern FEATURE = Pattern.compile("\\b(feature|add|implement|introduce|story)\\b");
 
-  private final TextOnlyAgent agent;
+  private final ToolFreeAgent agent;
   private final Masker masker;
 
   public TaskSkillRecommender(AgentProcessLauncher launcher, Path tmp, Masker masker, Duration timeout) {
-    this.agent = new TextOnlyAgent(launcher, tmp, timeout);
+    this.agent = new ToolFreeAgent(launcher, tmp, timeout);
     this.masker = masker;
   }
 
@@ -51,7 +51,7 @@ public final class TaskSkillRecommender {
   public List<String> recommend(String issueType, String title, String description, String agentId, Launch launch,
       List<TaskSkills.Skill> catalog) {
     List<String> local = fallback(issueType, title, description, catalog);
-    if (catalog.isEmpty() || launch == null || !TextOnlyAgent.supports(agentId)) return local;
+    if (catalog.isEmpty() || launch == null || !ToolFreeAgent.supports(agentId)) return local;
     String reply = agent.complete(agentId, launch, "haiku", true, INSTRUCTIONS,
         prompt(issueType, title, description, catalog), MAX_REPLY_BYTES);
     return reply == null ? local : decode(reply, catalog, local);

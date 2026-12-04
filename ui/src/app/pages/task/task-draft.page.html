@@ -17,9 +17,10 @@
     <div class="gw-card__body gw-stack">
       <p class="draft-text">{{ draft.input.prompt }}</p>
       @if (draft.files().length) {
-        <ul gwDraftAttachments aria-label="Files for the agent’s first message" [attachments]="draft.files()"
-          [locked]="phase === 'creating' || dialogOpen()" (removed)="remove(draft, $event); title.focus()"></ul>
-        <p class="gw-text-caption gw-fg-muted">These files go to the agent when you start the task.</p>
+        <ul gwDraftAttachments aria-label="Task attachments" [attachments]="draft.files()"
+          [locked]="(phase !== 'question' && phase !== 'draft-error' && phase !== 'review') || dialogOpen()"
+          (removed)="remove(draft, $event); title.focus()"></ul>
+        <p class="gw-text-caption gw-fg-muted">{{ fileHint(draft.files(), draft.input.publishImages, true) }}</p>
       }
       @for (turn of draft.clarifications(); track $index) {
         <div class="gw-stack gw-stack--sm">

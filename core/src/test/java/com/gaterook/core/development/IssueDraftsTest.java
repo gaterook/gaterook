@@ -14,6 +14,7 @@ import com.gaterook.core.platform.ProblemException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -24,6 +25,10 @@ import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.databind.json.JsonMapper;
 
 class IssueDraftsTest {
+  private static final JsonMapper JSON = JsonMapper.builder().build();
+  private static final List<Trackers.ImageInput> PICTURES = List.of(
+      new Trackers.ImageInput("image/png", "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/ljUAAAAASUVORK5CYII="),
+      new Trackers.ImageInput("image/gif", "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"));
   @TempDir Path dir;
   private final RunService runs = mock(RunService.class);
 
@@ -46,11 +51,15 @@ class IssueDraftsTest {
   void rejectsUnsupportedAgentsMissingAccountsAndUnboundedInputsBeforeSelectingALaunch() {
     var drafts = new IssueDrafts(runs, null, dir, Masker.standard());
     var turn = new IssueDrafts.Clarification("Which view?", "The overview");
-    assertThatThrownBy(() -> drafts.draft("cursor", "one", "A task", List.of())).isInstanceOf(ProblemException.class);
-    assertThatThrownBy(() -> drafts.draft("codex", "", "A task", List.of())).isInstanceOf(ProblemException.class);
-    assertThatThrownBy(() -> drafts.draft("codex", "one", "x".repeat(10_001), List.of())).isInstanceOf(ProblemException.class);
-    assertThatThrownBy(() -> drafts.draft("codex", "one", "A task", Collections.nCopies(4, turn)))
+    assertThatThrownBy(() -> drafts.draft("cursor", "one", "A task", List.of(), List.of())).isInstanceOf(ProblemException.class);
+    assertThatThrownBy(() -> drafts.draft("codex", "", "A task", List.of(), List.of())).isInstanceOf(ProblemException.class);
+    assertThatThrownBy(() -> drafts.draft("codex", "one", "x".repeat(10_001), List.of(), List.of())).isInstanceOf(ProblemException.class);
+    assertThatThrownBy(() -> drafts.draft("codex", "one", "A task", Collections.nCopies(4, turn), List.of()))
         .isInstanceOf(ProblemException.class);
+    assertThatThrownBy(() -> drafts.draft("codex", "one", "A task", List.of(), Collections.nCopies(6, PICTURES.getFirst())))
+        .isInstanceOf(ProblemException.class);
+    assertThatThrownBy(() -> drafts.draft("codex", "one", "A task", List.of(),
+        List.of(new Trackers.ImageInput("image/png", PICTURES.getLast().data())))).isInstanceOf(ProblemException.class);
     verifyNoInteractions(runs);
   }
 
@@ -74,10 +83,10 @@ class IssueDraftsTest {
     var drafts = service();
     String secret = "ghp_1234567890abcdefghijklmnopqrstuvwxyz";
     String prompt = "Corriger les remboursements @file " + secret;
-    var first = drafts.draft("claude-code", "ac_test", prompt, List.of());
+    var first = drafts.draft("claude-code", "ac_test", prompt, List.of(), List.of());
     assertThat(first).isEqualTo(new IssueDrafts.Question("Quel écran ?"));
     var answer = new IssueDrafts.Clarification(((IssueDrafts.Question) first).question(), "La page du paiement.");
-    assertThat(drafts.draft("claude-code", "ac_test", prompt, List.of(answer)))
+    assertThat(drafts.draft("claude-code", "ac_test", prompt, List.of(answer), List.of()))
         .isEqualTo(new IssueDrafts.Proposal("Corriger les remboursements", "Afficher le montant sur la page."));
     String packet = Files.readString(dir.resolve("prompt"));
     assertThat(packet).contains(Masker.MASK).doesNotContain(secret, "@file", "/selected");
@@ -91,6 +100,47 @@ class IssueDraftsTest {
 
   @Test
   @DisabledOnOs(OS.WINDOWS)
+  void claudeReceivesBothImagesAsOrderedContentOnInitialAndClarificationTurns() throws Exception {
+    var program = Files.writeString(dir.resolve("cli"), """
+        #!/bin/sh
+        printf '%s\\n' "$@" > ../args
+        cat > ../prompt
+        echo '{"type":"system","subtype":"init"}'
+        cat ../response
+        """);
+    assertThat(program.toFile().setExecutable(true)).isTrue();
+    when(runs.draftLaunch("claude-code", "ac_test")).thenReturn(new Launch(program, List.of(), Map.of()));
+    var drafts = service();
+    String request = "Fix the button in the second screenshot.";
+    var answer = new IssueDrafts.Clarification("Which action?", "Submit");
+    for (var turns : List.of(List.<IssueDrafts.Clarification>of(), List.of(answer))) {
+      Files.writeString(dir.resolve("response"), JSON.createObjectNode().put("type", "result").put("subtype", "success")
+          .put("is_error", false).put("result", turns.isEmpty() ? "{\"question\":\"Which action?\"}"
+              : "{\"summary\":\"Fix submit button\",\"description\":\"Preserve its width.\"}").toString() + "\n");
+      var reply = drafts.draft("claude-code", "ac_test", request, turns, PICTURES);
+      if (turns.isEmpty()) assertThat(reply).isEqualTo(new IssueDrafts.Question("Which action?"));
+      else assertThat(reply).isEqualTo(new IssueDrafts.Proposal("Fix submit button", "Preserve its width."));
+      var content = JSON.readTree(Files.readString(dir.resolve("prompt"))).at("/message/content");
+      assertThat(content).hasSize(3);
+      var packet = JSON.readTree(content.at("/0/text").asString());
+      assertThat(packet.path("request").asString()).isEqualTo(request);
+      assertThat(packet.path("clarifications")).hasSize(turns.size());
+      for (int i = 0; i < PICTURES.size(); i++) {
+        var block = content.get(i + 1);
+        assertThat(block.path("type").asString()).isEqualTo("image");
+        assertThat(block.at("/source/data").asString()).isEqualTo(PICTURES.get(i).data());
+        assertThat(block.at("/source/media_type").asString()).isEqualTo(PICTURES.get(i).mimeType());
+      }
+    }
+    assertThat(Files.readString(dir.resolve("args"))).contains("--input-format\nstream-json", "--tools\n\n",
+        "--strict-mcp-config", "--no-session-persistence").doesNotContain(request, PICTURES.getFirst().data());
+    Files.writeString(dir.resolve("response"), "{\"type\":\"control_request\"}\n");
+    assertThatThrownBy(() -> drafts.draft("claude-code", "ac_test", request, List.of(), PICTURES))
+        .isInstanceOf(ProblemException.class);
+  }
+
+  @Test
+  @DisabledOnOs(OS.WINDOWS)
   void codexDraftsWithTheSelectedAccountsConfiguredOrAdvertisedDefault() throws Exception {
     Path home = Files.createDirectory(dir.resolve("account"));
     Path program = Files.writeString(dir.resolve("codex"), """
@@ -99,11 +149,20 @@ class IssueDraftsTest {
           printf '{"id":1,"result":{"codexHome":"%s"}}\\n' "$CODEX_HOME"
           echo '{"id":2,"result":{"defaultProviderId":"openai","data":[{"id":"openai","baseUrl":null,"settings":{"type":"openai"}}]}}'
           cat ../model-config
-          echo '{"id":4,"result":{"data":[{"model":"gpt-personal"},{"model":"gpt-standard","isDefault":true}]}}'
+          echo '{"id":4,"result":{"data":[{"model":"gpt-personal","inputModalities":["text","image"]},{"model":"gpt-standard","isDefault":true},{"model":"gpt-text","inputModalities":["text"]}]}}'
           cat > /dev/null
         elif [ "$1" = exec ]; then
           printf '%s\\n' "$@" > ../args
           cat > ../prompt
+          cp classifier-model.json ../catalog
+          while [ "$#" -gt 0 ]; do
+            if [ "$1" = --image ]; then
+              shift
+              cat "$1" >> ../image-bytes
+              echo "$1" >> ../image-paths
+            fi
+            shift
+          done
           echo '{"summary":"Show invoice totals","description":"Display the total for each invoice."}'
         else
           exit 1
@@ -116,12 +175,29 @@ class IssueDraftsTest {
     String prompt = "Show totals on invoices";
     for (var config : Map.of("{\"model\":null}", "gpt-standard", "{\"model\":\"gpt-personal\"}", "gpt-personal").entrySet()) {
       Files.writeString(dir.resolve("model-config"), "{\"id\":3,\"result\":{\"origins\":{},\"config\":" + config.getKey() + "}}\n");
-      assertThat(drafts.draft("codex", "ac_selected", prompt, List.of()))
+      Files.deleteIfExists(dir.resolve("image-bytes"));
+      Files.deleteIfExists(dir.resolve("image-paths"));
+      assertThat(drafts.draft("codex", "ac_selected", prompt, List.of(), PICTURES))
           .isEqualTo(new IssueDrafts.Proposal("Show invoice totals", "Display the total for each invoice."));
       assertThat(Files.readString(dir.resolve("args"))).contains("--model\n" + config.getValue() + "\n",
           "--ephemeral", "read-only", "mcp_servers={}", "--disable\nshell_tool").doesNotContain(prompt);
-      assertThat(JsonMapper.builder().build().readTree(Files.readString(dir.resolve("prompt"))).path("request").asString()).isEqualTo(prompt);
+      assertThat(JSON.readTree(Files.readString(dir.resolve("prompt"))).path("request").asString()).isEqualTo(prompt);
+      assertThat(JSON.readTree(Files.readString(dir.resolve("catalog"))).at("/models/0/input_modalities"))
+          .isEqualTo(JSON.readTree("[\"text\",\"image\"]"));
+      var expected = new java.io.ByteArrayOutputStream();
+      for (var picture : PICTURES) expected.write(Base64.getDecoder().decode(picture.data()));
+      assertThat(Files.readAllBytes(dir.resolve("image-bytes"))).isEqualTo(expected.toByteArray());
+      var paths = Files.readAllLines(dir.resolve("image-paths")).stream().map(Path::of).toList();
+      assertThat(paths.stream().map(p -> p.getFileName().toString())).containsExactly("screenshot-1.png", "screenshot-2.gif");
+      assertThat(paths).allSatisfy(p -> assertThat(p.getParent()).doesNotExist());
     }
+    Files.delete(dir.resolve("args"));
+    Files.writeString(dir.resolve("model-config"), """
+        {"id":3,"result":{"origins":{},"config":{"model":"gpt-text"}}}
+        """);
+    assertThatThrownBy(() -> drafts.draft("codex", "ac_selected", prompt, List.of(), PICTURES))
+        .isInstanceOf(ProblemException.class).hasMessageContaining("image-capable");
+    assertThat(dir.resolve("args")).doesNotExist();
   }
 
   private IssueDrafts service() {

@@ -262,6 +262,7 @@ export interface IssueDraftRequest {
   readonly agent: string;
   readonly accountId: string;
   readonly prompt: string;
+  readonly images: readonly IssueImage[];
   readonly clarifications: readonly { readonly question: string; readonly answer: string }[];
 }
 
@@ -273,6 +274,8 @@ export interface CreatedIssue {
   readonly url: string;
   readonly masked: number;
   readonly warnings: readonly string[];
+  /** Positions in the submitted images whose tracker uploads could not be confirmed. */
+  readonly unconfirmedImageIndexes?: readonly number[];
 }
 
 /**

@@ -13,6 +13,7 @@ import com.gaterook.core.development.IssueSort;
 import com.gaterook.core.development.RunSettings;
 import com.gaterook.core.development.TrackerHarness;
 import com.gaterook.core.development.TrackerServer;
+import com.gaterook.core.development.Trackers;
 import com.gaterook.core.development.internal.tracker.IssueTracker;
 import com.gaterook.core.development.internal.tracker.JiraTrackerContractTest;
 import com.gaterook.core.development.internal.tracker.Link;
@@ -22,6 +23,7 @@ import com.gaterook.core.development.internal.tracker.TrackerException.Kind;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.Set;
@@ -506,11 +508,11 @@ class JiraTrackerTest {
     server.on("POST", "/rest/api/2/issue", r -> {
       String path = r.getUrl().encodedPath();
       if (path.endsWith("/attachments")) {
-        return TrackerServer.json(200, "[{\"filename\":\"screenshot-1.png\"},{\"filename\":\"screenshot-2.png\"}]");
+        return TrackerServer.json(200, "[{\"filename\":\"screenshot-2.png\"},{\"filename\":\"screenshot-1.png\"}]");
       }
       return TrackerServer.json(201, "{\"id\":\"1\",\"key\":\"PAY-9\"}");
     });
-    server.on("PUT", "/rest/api/2/issue/PAY-9", r -> TrackerServer.empty(204));
+    server.on("PUT", "/rest/api/2/issue/", r -> TrackerServer.empty(204));
     server.on("GET", "/rest/api/2/field", r -> TrackerServer.json(200,
         "[{\"id\":\"summary\",\"schema\":{\"type\":\"string\"}},{\"id\":\"customfield_10020\",\"schema\":"
             + "{\"custom\":\"com.pyxis.greenhopper.jira:gh-sprint\"}}]"));
@@ -530,6 +532,7 @@ class JiraTrackerTest {
 
     assertThat(made.ref().key()).isEqualTo("PAY-9");
     assertThat(made.warnings()).isEmpty();
+    assertThat(made.unconfirmedImageIndexes()).isEmpty();
     List<RecordedRequest> writes = server.requests().stream().filter(r -> !r.getMethod().equals("GET")).toList();
     assertThat(writes).extracting(r -> r.getMethod() + " " + r.getUrl().encodedPath()).containsExactly(
         "POST /rest/api/2/issue", "POST /rest/api/2/issue/PAY-9/attachments", "PUT /rest/api/2/issue/PAY-9");
@@ -559,8 +562,62 @@ class JiraTrackerTest {
         List.of(png(1)), null));
 
     assertThat(made.ref().key()).isEqualTo("PAY-9");
-    assertThat(made.warnings()).singleElement().asString().contains("PAY-9", "pictures were not added");
+    assertThat(made.warnings()).singleElement().asString().contains("PAY-9", "did not confirm the picture upload");
+    assertThat(made.unconfirmedImageIndexes()).containsExactly(0);
     assertThat(server.to("PUT", "/rest/api/2/issue/PAY-9")).as("no description pointing at nothing").isEmpty();
+  }
+
+  @Test
+  void aPartialUploadLinksOnlyConfirmedPicturesAndWarnsAboutTheOthers() throws Exception {
+    createRoutes();
+    server.json("POST", "/rest/api/2/issue/PAY-9/attachments", 200, "[{\"filename\":\"screenshot-2.png\"}]");
+
+    CreateResult made = jira.create(cloud(EMAIL), new CreateRequest("PAY", "10001", "Checkout fails", "Screens",
+        List.of(png(1), png(2)), null));
+
+    assertThat(made.warnings()).singleElement().asString().contains("did not confirm every picture", "PAY-9");
+    assertThat(made.unconfirmedImageIndexes()).containsExactly(0);
+    JsonNode update = JSON.readTree(server.to("PUT", "/rest/api/2/issue/PAY-9").getFirst().getBody().utf8());
+    assertThat(update.at("/fields/description").asString()).isEqualTo("Screens\n\n!screenshot-2.png|thumbnail!");
+  }
+
+  @Test
+  void aRenamedUploadDoesNotConfirmAnOriginalImageByPosition() {
+    createRoutes();
+    server.json("POST", "/rest/api/2/issue/PAY-9/attachments", 200,
+        "[{\"filename\":\"renamed.png\"},{\"filename\":\"screenshot-1.png\"}]");
+
+    CreateResult made = jira.create(cloud(EMAIL), new CreateRequest("PAY", "10001", "Checkout fails", "Screens",
+        List.of(png(1), png(2)), null));
+
+    assertThat(made.warnings()).singleElement().asString().contains("did not confirm every picture");
+    assertThat(made.unconfirmedImageIndexes()).containsExactly(1);
+  }
+
+  @Test
+  void aDescriptionUpdateFailurePreservesTheConfirmedUpload() {
+    createRoutes();
+    server.json("PUT", "/rest/api/2/issue/PAY-9", 503, "{}");
+
+    CreateResult made = jira.create(cloud(EMAIL), new CreateRequest("PAY", "10001", "Checkout fails", "Screens",
+        List.of(png(1), png(2)), null));
+
+    assertThat(made.ref().key()).isEqualTo("PAY-9");
+    assertThat(made.warnings()).singleElement().asString().contains("attached pictures to PAY-9", "description");
+    assertThat(made.unconfirmedImageIndexes()).isEmpty();
+    assertThat(server.to("POST", "/rest/api/2/issue/PAY-9/attachments")).hasSize(1);
+  }
+
+  @Test
+  void refusesToAttachPicturesToAnIssueOutsideTheChosenProject() {
+    cloudSite();
+    server.json("POST", "/rest/api/2/issue", 201, "{\"key\":\"PAYROLL-9\"}");
+
+    assertThatThrownBy(() -> jira.create(cloud(EMAIL), new CreateRequest("PAY", "10001", "Checkout fails", "Screens",
+        List.of(png(1), png(2)), null))).isInstanceOfSatisfying(TrackerException.class,
+        e -> assertThat(e.kind()).isEqualTo(Kind.UNCERTAIN));
+    assertThat(server.to("POST", "/rest/api/2/issue/PAYROLL-9/attachments")).isEmpty();
+    assertThat(server.to("PUT", "/rest/api/2/issue/PAYROLL-9")).isEmpty();
   }
 
   @Test
@@ -700,8 +757,32 @@ class JiraTrackerTest {
   private static final byte[] PNG = {(byte) 0x89, 'P', 'N', 'G', 13, 10, 26, 10, 0, 0, 0, 13, 'I', 'H', 'D', 'R'};
 
   private static MockResponse png() {
+    return png(PNG);
+  }
+
+  private static MockResponse png(byte[] bytes) {
     return new MockResponse.Builder().code(200).addHeader("Content-Type", "image/png")
-        .body(new okio.Buffer().write(PNG)).build();
+        .body(new okio.Buffer().write(bytes)).build();
+  }
+
+  @Test
+  void reopensCreatedTaskPicturesInSelectionOrderUpToTheUploadLimit() {
+    int max = Trackers.MAX_IMAGE_BYTES;
+    server.json("GET", "/rest/api/2/issue/PAY-1", 200, """
+        {"fields":{"attachment":[
+          {"id":"2","filename":"screenshot-2.png","mimeType":"image/png","size":16},
+          {"id":"1","filename":"screenshot-1.png","mimeType":"image/png","size":%d},
+          {"id":"3","filename":"screenshot-3.png","mimeType":"image/png","size":16}]}}
+        """.formatted(max));
+    server.on("GET", "/rest/api/2/attachment/content/2", r -> png());
+    server.on("GET", "/rest/api/2/attachment/content/1", r -> png(Arrays.copyOf(PNG, max)));
+    server.on("GET", "/rest/api/2/attachment/content/3", r -> png(Arrays.copyOf(PNG, max + 1)));
+
+    IssueContext got = jira.context(cloud(EMAIL), "PAY-1", Set.of(RunOptions.IMAGES));
+
+    assertThat(got.images()).extracting(IssueContext.Image::name).containsExactly("screenshot-1.png", "screenshot-2.png");
+    assertThat(got.images().getFirst().data()).hasSize(max);
+    assertThat(got.leftOut()).containsExactly("screenshot-3.png");
   }
 
   @Test
