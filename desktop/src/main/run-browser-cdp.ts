@@ -6,8 +6,12 @@
 //   the page's own process are included; a frame of another site is named, and the agent acts on it by x and y.
 // - A reference holds while its element stays in the document; a new document ends all of them (`stale_ref`).
 // - A field's value shows, but never a password's, a card's details or a one-time code.
-// - x and y are pixels of the tab's latest picture of its viewport (CSS pixels before the first), as the agent saw
-//   them. Mouse input goes in the view's own pixels, which differ while the pane shows the page scaled.
+// - x and y are pixels of the tab's latest picture of its viewport at full size (CSS pixels before the first), as the
+//   agent saw them. Mouse input goes in the view's own pixels, which differ while the pane shows the page scaled.
+// - Acting inside a frame of another site (a click, a key, a field) needs that site allowed, as opening it does; the
+//   frame at the point is checked again just before the press.
+// - Console lines and requests keep the origin of the page they came from: the agent reads those of the current page,
+//   and none from while the person had control.
 // - Below 768 CSS pixels wide the page sees a phone: a mobile user agent, touch and two device pixels per CSS pixel.
 // - A page's alert, confirm or prompt waits for `handle_dialog`; until then the tools that read the page answer
 //   `dialog_open`.
@@ -301,22 +305,44 @@ export function parseKeys(spec: string): { modifiers: number; held: KeyStroke[];
 
 // ── A tab ───────────────────────────────────────────────────────────────────────────────────────────────────────
 
-export interface Picture { readonly data: string; readonly width: number; readonly height: number }
+export interface Picture {
+  readonly data: string;
+  readonly width: number;
+  readonly height: number;
+  /** Its size at scale 1: the frame of x and y when it is a picture of the viewport. */
+  readonly full: { readonly width: number; readonly height: number };
+}
+
+/** An element the person picked with Select element: its reference for the agent, its line, and the page. */
+export interface Pick { readonly ref: string; readonly label: string; readonly url: string }
 
 export interface CdpTabOptions {
-  /** Device pixels to the agent's picture: a JPEG, its longer edge 1280 at most, 1 MiB at most. */
-  readonly picture: (bytes: Buffer) => Picture;
-  /** A dialog opened or closed: the task page shows it. */
+  /** Device pixels to the agent's picture: a JPEG, its longer edge 1280 at most times `scale`, 1 MiB at most. */
+  readonly picture: (bytes: Buffer, scale: number) => Picture;
+  /** A dialog opened or closed, or Select element went on or off: the task page shows it. */
   readonly changed: () => void;
   /** A response came from this IP address: main checks it against the request's host name. */
   readonly responded?: (url: string, ip: string) => void;
+  /** Whether the run may act on content at this address, as on a page it opens. */
+  readonly mayUse?: (url: string) => boolean;
+  /** Whether the person uses the tab now: what the page logs and loads meanwhile isn't the agent's to read. */
+  readonly person?: () => boolean;
+  /** The agent presses at this point of the viewport, in CSS pixels. */
+  readonly pointed?: (x: number, y: number) => void;
+  /** The person picked an element with Select element. */
+  readonly picked?: (pick: Pick) => void;
 }
 
 export interface Viewport { readonly width: number; readonly height: number; readonly mobile: boolean }
 
 interface Ref { readonly node: number; readonly label: string }
-interface LogLine { readonly level: string; readonly text: string }
-interface Request { method: string; url: string; type: string; status?: number; size?: number; failed?: string }
+/** A console line or a request, with the origin of the page it came from and whether the person had control then. */
+interface LogLine { readonly level: string; readonly text: string; readonly origin: string; readonly person: boolean }
+interface Request {
+  method: string; url: string; type: string; status?: number; size?: number; failed?: string;
+  readonly origin: string; readonly person: boolean;
+}
+interface FrameTree { readonly frame: { readonly id: string; readonly url: string }; readonly childFrames?: readonly FrameTree[] }
 
 const COMMAND_MS = 10_000;
 const LOG_LINES = 500;
@@ -324,17 +350,47 @@ const REQUESTS = 500;
 const TEXT_PAGE = 40_000;
 const BODY_BYTES = 256 * 1024;
 const RESULT_BYTES = 64 * 1024;
+/** Select element turns itself off after this long without a pick. */
+const SELECT_MS = 60_000;
+const HIGHLIGHT = { showInfo: true, contentColor: { r: 37, g: 99, b: 235, a: 0.2 }, borderColor: { r: 37, g: 99, b: 235, a: 0.9 } };
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+const originOf = (url: string): string => {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return '';
+  }
+};
 
 /** What a function run on an element answers: whether it is a password field, and its document's address. */
-const FIELD = 'function() { return { password: this.type === "password", url: this.ownerDocument ? this.ownerDocument.URL : "" }; }';
+/** A document's address; one at about:blank or about:srcdoc is its creator's, so its origin stands for it. */
+const DOC_URL = `(d) => (/^about:/i.test(d.URL) && d.defaultView && d.defaultView.origin !== 'null' ? d.defaultView.origin : d.URL)`;
+const FIELD = `function() { return { password: this.type === "password", url: this.ownerDocument ? (${DOC_URL})(this.ownerDocument) : "" }; }`;
 /** The same for the focused element, through the page's own frames; null when it sits in a frame of another site. */
 const FOCUSED = `(() => { let d = document; let e = d.activeElement;
   while (e && (e.tagName === 'IFRAME' || e.tagName === 'FRAME')) {
     let inner = null; try { inner = e.contentDocument; } catch (x) { inner = null; }
     if (!inner) return null; d = inner; e = inner.activeElement;
   }
-  return { password: !!e && e.type === 'password', url: d.URL }; })()`;
+  return { password: !!e && e.type === 'password', url: (${DOC_URL})(d) }; })()`;
+/** The focused element through the page's own frames: the frame element when the focus is in another origin's. */
+const FOCUSED_ELEMENT = `(() => { let e = document.activeElement;
+  while (e && (e.tagName === 'IFRAME' || e.tagName === 'FRAME')) {
+    let inner = null; try { inner = e.contentDocument; } catch (x) { inner = null; }
+    if (!inner || !inner.activeElement) return e; e = inner.activeElement;
+  }
+  return e || document.body; })()`;
+/** An element's text, or the page's main content (its one article, else its one main) unless `whole`. */
+const TEXT = `function(offset, size, whole) {
+  let root = this && this.nodeType === 1 ? this : null; let from = '';
+  if (!root && !whole) {
+    const articles = document.querySelectorAll('article');
+    const mains = document.querySelectorAll('main, [role="main"]');
+    if (articles.length === 1) { root = articles[0]; from = 'article'; } else if (mains.length === 1) { root = mains[0]; from = 'main'; }
+    if (root && !(root.innerText || '').trim()) { root = null; from = ''; }
+  }
+  const t = ((root || document.body || {}).innerText) || '';
+  return { total: t.length, part: t.slice(offset, offset + size), from }; }`;
 /** Whether the point lands on this element (or what it sits in, or what sits in it); else what covers it. */
 const HIT = `function(x, y) {
   if (window.top !== window) return '';
@@ -388,6 +444,13 @@ export class CdpTab {
   scale = 1;
   /** CDP mouse input in flight: the view's filter of the person's input lets it through. */
   injecting = 0;
+  /** Select element is on: the person's pointer picks an element instead of using the page. */
+  selecting = false;
+  private selectTimer: NodeJS.Timeout | null = null;
+  /** The origin of the page now: console lines and requests keep the one they came from. */
+  private origin = '';
+  /** Frames of other processes (other sites) by frame id: the debugger session that reads each one's address. */
+  private readonly frames = new Map<string, string>();
 
   constructor(contents: WebContents, options: CdpTabOptions) {
     this.contents = contents;
@@ -397,17 +460,23 @@ export class CdpTab {
   async attach(): Promise<void> {
     const d = this.contents.debugger;
     d.attach('1.3');
-    d.on('message', (_event, method: string, params: Record<string, unknown>) => this.event(method, params));
+    d.on('message', (_event, method: string, params: Record<string, unknown>, sessionId?: string) => this.event(method, params, sessionId));
     await Promise.all(['Page.enable', 'Runtime.enable', 'Log.enable', 'Network.enable', 'DOM.enable'].map((m) => this.send(m)));
+    const { frameTree } = await this.send<{ frameTree: FrameTree }>('Page.getFrameTree');
+    this.mainFrame = frameTree.frame.id;
+    this.origin = originOf(frameTree.frame.url);
+    // A frame of another site runs in a process of its own: its address comes through a session of its own.
+    await this.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }).catch(() => undefined);
     await this.send('Emulation.setFocusEmulationEnabled', { enabled: true });
     await this.emulate();
   }
 
   /**
-   * One command. A dialog that opens meanwhile holds the page until it is answered: input counts as done then (the
-   * dialog is what it did), anything else answers `dialog_open`.
+   * One command, to the page or to the session of one of its frames. A dialog that opens meanwhile holds the page until
+   * it is answered: input counts as done then (the dialog is what it did), anything else answers `dialog_open`.
    */
-  private send<T = Record<string, unknown>>(method: string, params: Record<string, unknown> = {}, ms = COMMAND_MS): Promise<T> {
+  private send<T = Record<string, unknown>>(method: string, params: Record<string, unknown> = {}, ms = COMMAND_MS,
+      sessionId?: string): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       let done = false;
       const finish = (end: () => void): void => {
@@ -421,7 +490,9 @@ export class CdpTab {
       const onDialog = (): void => finish(() => (method.startsWith('Input.') ? resolve(undefined as T)
         : reject(new ToolError('dialog_open', 'The page opened a dialog. Answer it with browser_handle_dialog first.'))));
       if (method !== 'Page.handleJavaScriptDialog') this.waiters.add(onDialog);
-      (this.contents.debugger.sendCommand(method, params) as Promise<T>).then((v) => finish(() => resolve(v)), (e: Error) => {
+      const sent = sessionId === undefined ? this.contents.debugger.sendCommand(method, params)
+        : this.contents.debugger.sendCommand(method, params, sessionId);
+      (sent as Promise<T>).then((v) => finish(() => resolve(v)), (e: Error) => {
         const stale = /No node|Could not find node|does not belong|Node is detached|Cannot find context/i.test(e.message);
         finish(() => reject(stale ? new ToolError('stale_ref', 'That element is gone from the page. Take a new snapshot.')
           : new ToolError('not_found', e.message.slice(0, 300))));
@@ -429,8 +500,29 @@ export class CdpTab {
     });
   }
 
-  private event(method: string, p: Record<string, unknown>): void {
+  private event(method: string, p: Record<string, unknown>, sessionId?: string): void {
+    if (sessionId) {
+      // A frame of another site: only where its responses come from, for the same check as the page's own.
+      const response = method === 'Network.responseReceived' ? p['response'] as { url?: string; remoteIPAddress?: string } | undefined : undefined;
+      if (response?.url && response.remoteIPAddress) this.options.responded?.(response.url, response.remoteIPAddress);
+      return;
+    }
     switch (method) {
+      case 'Target.attachedToTarget': {
+        const info = p['targetInfo'] as { targetId?: string; type?: string } | undefined;
+        const child = text(p['sessionId']);
+        if (info?.type === 'iframe' && info.targetId && child) {
+          this.frames.set(info.targetId, child);
+          void this.send('Network.enable', {}, COMMAND_MS, child).catch(() => undefined);
+        }
+        break;
+      }
+      case 'Target.detachedFromTarget':
+        for (const [frame, child] of this.frames) if (child === text(p['sessionId'])) this.frames.delete(frame);
+        break;
+      case 'Overlay.inspectNodeRequested':
+        if (typeof p['backendNodeId'] === 'number') void this.pick(p['backendNodeId']).catch(() => undefined);
+        break;
       case 'Page.javascriptDialogOpening':
         this.dialog = { type: text(p['type']), message: clean(text(p['message']), 500) };
         for (const waiter of [...this.waiters]) waiter();
@@ -441,9 +533,10 @@ export class CdpTab {
         this.options.changed();
         break;
       case 'Page.frameNavigated': {
-        const frame = p['frame'] as { id?: string; parentId?: string } | undefined;
+        const frame = p['frame'] as { id?: string; parentId?: string; url?: string } | undefined;
         if (frame && !frame.parentId) {
           this.mainFrame = frame.id ?? '';
+          this.origin = originOf(frame.url ?? '');
           this.refs.clear();
           this.refOf.clear();
         }
@@ -469,7 +562,11 @@ export class CdpTab {
       }
       case 'Network.requestWillBeSent': {
         const r = p['request'] as { method?: string; url?: string } | undefined;
-        this.requests.set(text(p['requestId']), { method: r?.method ?? '', url: (r?.url ?? '').slice(0, 2000), type: text(p['type']) });
+        const url = (r?.url ?? '').slice(0, 2000);
+        // The tab's navigation belongs to the page it opens.
+        const own = p['type'] === 'Document' && p['frameId'] === this.mainFrame;
+        this.requests.set(text(p['requestId']), { method: r?.method ?? '', url, type: text(p['type']),
+          origin: own ? originOf(url) : this.origin, person: this.options.person?.() === true });
         if (this.requests.size > REQUESTS) this.requests.delete(this.requests.keys().next().value as string);
         break;
       }
@@ -499,7 +596,7 @@ export class CdpTab {
 
   private log(level: string, line: string): void {
     if (level === 'error') this.errors++;
-    this.logs.push({ level, text: line.slice(0, 2000) });
+    this.logs.push({ level, text: line.slice(0, 2000), origin: this.origin, person: this.options.person?.() === true });
     if (this.logs.length > LOG_LINES) this.logs.shift();
   }
 
@@ -609,13 +706,13 @@ export class CdpTab {
   async getText(a: Record<string, unknown>): Promise<string> {
     this.noDialog();
     const offset = typeof a['offset'] === 'number' ? Math.max(0, Math.floor(a['offset'])) : 0;
-    const fn = `function(offset, size) { const t = (this && this.innerText !== undefined ? this.innerText : document.body ? document.body.innerText : '') || '';
-      return { total: t.length, part: t.slice(offset, offset + size) }; }`;
+    type Text = { total: number; part: string; from: string };
     const answer = a['ref'] === undefined
-      ? await this.evaluate<{ total: number; part: string }>(`(${fn}).call(document.body, ${offset}, ${TEXT_PAGE})`)
-      : await this.callOn<{ total: number; part: string }>(this.refNode(a['ref']).node, fn, [offset, TEXT_PAGE]);
+      ? await this.evaluate<Text>(`(${TEXT}).call(null, ${offset}, ${TEXT_PAGE}, ${a['whole'] === true})`)
+      : await this.callOn<Text>(this.refNode(a['ref']).node, TEXT, [offset, TEXT_PAGE, false]);
     const end = offset + answer.part.length;
-    return answer.part + (end < answer.total ? `\n… ${answer.total - end} more characters: call again with offset ${end}.` : '');
+    return (answer.from ? `The page's main content, its <${answer.from}>; whole: true reads the whole page.\n\n` : '')
+      + answer.part + (end < answer.total ? `\n… ${answer.total - end} more characters: call again with offset ${end}.` : '');
   }
 
   async screenshot(a: Record<string, unknown>): Promise<{ text: string; picture: Picture }> {
@@ -642,18 +739,28 @@ export class CdpTab {
       clip = { x: 0, y: 0, width: metrics.cssContentSize.width, height: Math.min(metrics.cssContentSize.height, 10_000) };
       what = 'the whole page';
     }
+    // An element or a region comes enlarged, its longer side up to 1280 pixels (4 times at most), so details show.
+    const zoom = clip && a['fullPage'] !== true ? Math.min(4, Math.max(1, 1280 / Math.max(clip.width, clip.height, 1))) : 1;
     const shot = await this.send<{ data: string }>('Page.captureScreenshot', { format: 'jpeg', quality: 90,
-      ...(clip ? { clip: { ...clip, scale: 1 }, captureBeyondViewport: a['fullPage'] === true } : {}) }, 10_000)
+      ...(clip ? { clip: { ...clip, scale: zoom }, captureBeyondViewport: a['fullPage'] === true } : {}) }, 10_000)
       .catch((e: unknown) => {
         if (e instanceof ToolError && e.code === 'timeout') {
           throw new ToolError('timeout', 'The picture wasn\'t ready in 10 seconds. Use browser_snapshot instead.');
         }
         throw e;
       });
-    const picture = this.options.picture(Buffer.from(shot.data, 'base64'));
-    if (clip === null) this.frame = { width: picture.width, height: picture.height };
-    return { picture, text: `A picture of ${what}, ${picture.width}x${picture.height} pixels. ${clip === null
-      ? 'Give x and y in its pixels.' : 'x and y stay in the pixels of the latest picture of the whole viewport.'}` };
+    const scale = typeof a['scale'] === 'number' ? Math.min(1, Math.max(0.1, a['scale'])) : 1;
+    const picture = this.options.picture(Buffer.from(shot.data, 'base64'), scale);
+    const size = `${picture.width}x${picture.height} pixels`;
+    if (clip !== null) {
+      return { picture, text: `A picture of ${what}${zoom > 1 ? ', enlarged' : ''}, ${size}. x and y stay in the pixels `
+        + 'of the latest picture of the whole viewport.' };
+    }
+    this.frame = picture.full;
+    return { picture, text: scale < 1
+      ? `A picture of ${what} at ${Math.round(scale * 100)}%, ${size}. Give x and y in the pixels of its full size, `
+        + `${picture.full.width}x${picture.full.height}.`
+      : `A picture of ${what}, ${size}. Give x and y in its pixels.` };
   }
 
   /** CSS pixels per pixel of the latest picture of the viewport, across and down; 1 before the first. */
@@ -710,6 +817,67 @@ export class CdpTab {
     }
   }
 
+  /** The address of what is at a point of the viewport (CSS pixels): a frame of another site there included. */
+  private async contentAt(x: number, y: number): Promise<string> {
+    const m = await this.send<{ cssVisualViewport: { pageX: number; pageY: number } }>('Page.getLayoutMetrics');
+    // The point in the document's coordinates, as the hit test takes it.
+    const hit = await this.send<{ backendNodeId: number }>('DOM.getNodeForLocation', { x: Math.round(x + m.cssVisualViewport.pageX),
+      y: Math.round(y + m.cssVisualViewport.pageY), includeUserAgentShadowDOM: true, ignorePointerEventsNone: true });
+    return this.contentOf(hit.backendNodeId);
+  }
+
+  /** The address of what an element shows: an embedded frame's or object's own, else its document's. */
+  private async contentOf(node: number): Promise<string> {
+    const { node: d } = await this.send<{ node: { nodeName?: string; frameId?: string } }>('DOM.describeNode', { backendNodeId: node });
+    const name = (d.nodeName ?? '').toUpperCase();
+    if ((name === 'IFRAME' || name === 'FRAME') && d.frameId) {
+      const url = await this.frameUrl(d.frameId).catch(() => null);
+      if (url) return url;
+    }
+    if (name === 'IFRAME' || name === 'FRAME' || name === 'EMBED' || name === 'OBJECT') {
+      // A plugin's content, or a frame not known yet: its address as the page wrote it.
+      return this.callOn<string>(node, `function() { const u = this.getAttribute(this.tagName === 'OBJECT' ? 'data' : 'src') || '';
+        try { return u ? new URL(u, document.baseURI).href : 'about:blank'; } catch (e) { return 'about:blank'; } }`);
+    }
+    return this.callOn<string>(node, `function() { return (${DOC_URL})(this.ownerDocument || document); }`);
+  }
+
+  /** A frame's address: one of the page's own process from the page's frame tree, another from its own session. */
+  private async frameUrl(frameId: string): Promise<string | null> {
+    const child = this.frames.get(frameId);
+    const { frameTree } = await this.send<{ frameTree: FrameTree }>('Page.getFrameTree', {}, COMMAND_MS, child);
+    if (child) return frameTree.frame.url;
+    const find = (t: FrameTree): string | null => (t.frame.id === frameId ? t.frame.url
+      : (t.childFrames ?? []).map(find).find((u) => u !== null) ?? null);
+    return find(frameTree);
+  }
+
+  /** What has the focus: its document's address, or the address of the frame of another site it is in. */
+  private async focusedContent(): Promise<string> {
+    const { result } = await this.send<{ result: { objectId?: string } }>('Runtime.evaluate', { expression: FOCUSED_ELEMENT });
+    if (!result.objectId) return this.url();
+    try {
+      const { node } = await this.send<{ node: { backendNodeId: number } }>('DOM.describeNode', { objectId: result.objectId });
+      return await this.contentOf(node.backendNodeId);
+    } finally {
+      void this.send('Runtime.releaseObject', { objectId: result.objectId }).catch(() => undefined);
+    }
+  }
+
+  /** Refuses to act on content of a site the run may not use: a frame of another site, as a page there would be. */
+  private async usable(url: string, what: string): Promise<void> {
+    const mayUse = this.options.mayUse;
+    if (!mayUse || mayUse(url)) return;
+    let host = url.slice(0, 200);
+    try {
+      host = new URL(url).host || host;
+    } catch {
+      // The address as it is.
+    }
+    throw new ToolError('not_granted', `${what.charAt(0).toUpperCase()}${what.slice(1)} is in a frame of ${host}, which this `
+      + 'run may not use. Ask for it with browser_request_access, then try again.');
+  }
+
   private static modifiers(a: Record<string, unknown>): number {
     const bits: Record<string, number> = { Alt: 1, Control: 2, Meta: 4, Shift: 8 };
     return (Array.isArray(a['modifiers']) ? a['modifiers'] : []).reduce((m: number, k) => m | (bits[text(k)] ?? 0), 0);
@@ -720,12 +888,16 @@ export class CdpTab {
     const p = await this.point(a);
     const button = a['button'] === 'right' || a['button'] === 'middle' ? a['button'] : 'left';
     const modifiers = CdpTab.modifiers(a);
+    const clicks = a['tripleClick'] === true ? 3 : a['doubleClick'] === true ? 2 : 1;
     await this.mouse('mouseMoved', p.x, p.y, { modifiers });
-    for (let count = 1; count <= (a['doubleClick'] === true ? 2 : 1); count++) {
+    // What is under the pointer now, after the move: a frame that came there meanwhile is checked too.
+    await this.usable(await this.contentAt(p.x, p.y), p.label);
+    this.options.pointed?.(p.x, p.y);
+    for (let count = 1; count <= clicks; count++) {
       await this.mouse('mousePressed', p.x, p.y, { button, clickCount: count, modifiers });
       await this.mouse('mouseReleased', p.x, p.y, { button, clickCount: count, modifiers });
     }
-    return `${a['doubleClick'] === true ? 'Double-clicked' : 'Clicked'} ${p.label}.`;
+    return `${['Clicked', 'Double-clicked', 'Triple-clicked'][clicks - 1]} ${p.label}.`;
   }
 
   async hover(a: Record<string, unknown>): Promise<string> {
@@ -739,7 +911,10 @@ export class CdpTab {
     this.noDialog();
     const from = await this.point(a, 'sourceRef');
     const to = await this.point(a, 'targetRef', 'targetX', 'targetY');
+    await this.usable(await this.contentAt(to.x, to.y), to.label);
     await this.mouse('mouseMoved', from.x, from.y);
+    await this.usable(await this.contentAt(from.x, from.y), from.label);
+    this.options.pointed?.(from.x, from.y);
     await this.mouse('mousePressed', from.x, from.y, { button: 'left', clickCount: 1 });
     for (let i = 1; i <= 5; i++) {
       await this.mouse('mouseMoved', from.x + ((to.x - from.x) * i) / 5, from.y + ((to.y - from.y) * i) / 5, { button: 'left', buttons: 1 });
@@ -802,19 +977,26 @@ export class CdpTab {
 
   async pressKey(a: Record<string, unknown>): Promise<string> {
     this.noDialog();
-    await this.keys(text(a['key']));
-    return `Pressed ${text(a['key'])}.`;
+    const key = text(a['key']);
+    const repeat = typeof a['repeat'] === 'number' ? Math.min(100, Math.max(1, Math.floor(a['repeat']))) : 1;
+    await this.usable(await this.focusedContent(), 'the focused element');
+    for (let i = 0; i < repeat; i++) await this.keys(key);
+    return `Pressed ${key}${repeat > 1 ? ` ${repeat} times` : ''}.`;
   }
 
   /** Focuses a field, after the password check; `clear` selects its text so that what comes next replaces it. */
   private async focusField(ref: unknown, clear: boolean): Promise<string> {
     if (ref === undefined) {
-      CdpTab.secure(await this.evaluate<{ password: boolean; url: string } | null>(FOCUSED));
+      const focused = await this.evaluate<{ password: boolean; url: string } | null>(FOCUSED);
+      CdpTab.secure(focused);
+      await this.usable(focused?.url ?? '', 'the focused element');
       if (clear) await this.evaluate('document.activeElement && document.activeElement.select ? document.activeElement.select() : document.execCommand("selectAll")');
       return 'the focused element';
     }
     const r = this.refNode(ref);
-    CdpTab.secure(await this.callOn<{ password: boolean; url: string }>(r.node, FIELD));
+    const field = await this.callOn<{ password: boolean; url: string }>(r.node, FIELD);
+    CdpTab.secure(field);
+    await this.usable(field.url, r.label);
     await this.send('DOM.scrollIntoViewIfNeeded', { backendNodeId: r.node });
     await this.send('DOM.focus', { backendNodeId: r.node });
     if (clear) await this.callOn(r.node, SELECT_ALL);
@@ -847,6 +1029,7 @@ export class CdpTab {
         const r = this.refNode(f.ref);
         const kind = await this.callOn<string>(r.node, KIND);
         if (kind === 'select') {
+          await this.usable(await this.contentOf(r.node), r.label);
           if (!(await this.callOn<boolean>(r.node, SELECT, [value]))) throw new ToolError('not_found', `no option ${quoted(value)}`);
           out.push(`- ${r.label}: chose ${quoted(value)}`);
         } else if (kind === 'check') {
@@ -909,6 +1092,7 @@ export class CdpTab {
       if ((await this.callOn<string>(r.node, KIND)) !== 'file') {
         throw new ToolError('not_found', `${r.label} isn't a file input. Give the reference of the input itself.`);
       }
+      await this.usable(await this.contentOf(r.node), r.label);
       target = { backendNodeId: r.node };
     } else {
       const { root } = await this.send<{ root: { nodeId: number } }>('DOM.getDocument', { depth: 0 });
@@ -923,6 +1107,10 @@ export class CdpTab {
   async run(a: Record<string, unknown>): Promise<string> {
     this.noDialog();
     const fn = text(a['function']);
+    if (a['ref'] !== undefined) {
+      const r = this.refNode(a['ref']);
+      await this.usable(await this.contentOf(r.node), r.label);
+    }
     const answer = a['ref'] === undefined
       ? await this.send<{ result: { value?: unknown; description?: string }; exceptionDetails?: { exception?: { description?: string }; text?: string } }>(
         'Runtime.evaluate', { expression: `(${fn})()`, returnByValue: true, awaitPromise: true, userGesture: true }, 20_000)
@@ -936,19 +1124,24 @@ export class CdpTab {
     return json.length > RESULT_BYTES ? `${json.slice(0, RESULT_BYTES)}\n… cut at ${RESULT_BYTES} characters.` : json;
   }
 
+  /** Whether a console line or a request is the agent's to read: of the current page's origin, not the person's. */
+  private readable(entry: { readonly origin: string; readonly person: boolean }): boolean {
+    return !entry.person && entry.origin === originOf(this.url());
+  }
+
   consoleMessages(a: Record<string, unknown>): string {
     const level = text(a['level']) || 'all';
     const pattern = text(a['pattern']).toLowerCase();
     const limit = typeof a['limit'] === 'number' ? a['limit'] : 50;
-    const lines = this.logs.filter((l) => (level === 'all' || l.level === level) && (!pattern || l.text.toLowerCase().includes(pattern)))
-      .slice(-limit).map((l) => `[${l.level}] ${l.text}`);
-    return lines.length ? lines.join('\n') : 'No console messages.';
+    const lines = this.logs.filter((l) => this.readable(l) && (level === 'all' || l.level === level)
+      && (!pattern || l.text.toLowerCase().includes(pattern))).slice(-limit).map((l) => `[${l.level}] ${l.text}`);
+    return lines.length ? lines.join('\n') : `No console messages from ${originOf(this.url())}.`;
   }
 
   async networkRequests(a: Record<string, unknown>): Promise<string> {
     if (typeof a['requestId'] === 'string') {
       const r = this.requests.get(a['requestId']);
-      if (!r) throw new ToolError('not_found', 'No such request in this tab\'s newest 500.');
+      if (!r || !this.readable(r)) throw new ToolError('not_found', 'No such request of this page in the tab\'s newest 500.');
       const { body, base64Encoded } = await this.send<{ body: string; base64Encoded: boolean }>('Network.getResponseBody', { requestId: a['requestId'] });
       const bytes = base64Encoded ? Buffer.from(body, 'base64') : Buffer.from(body, 'utf8');
       const textual = !base64Encoded || !bytes.subarray(0, 1024).includes(0);
@@ -958,9 +1151,48 @@ export class CdpTab {
     }
     const pattern = text(a['urlPattern']).toLowerCase();
     const limit = typeof a['limit'] === 'number' ? a['limit'] : 100;
-    const lines = [...this.requests].filter(([, r]) => !pattern || r.url.toLowerCase().includes(pattern)).slice(-limit)
+    const lines = [...this.requests].filter(([, r]) => this.readable(r) && (!pattern || r.url.toLowerCase().includes(pattern)))
+      .slice(-limit)
       .map(([id, r]) => `[${id}] ${r.method} ${r.failed ? `failed (${r.failed})` : r.status ?? '…'} ${r.type}${r.size !== undefined ? ` ${r.size} B` : ''} ${r.url}`);
-    return lines.length ? lines.join('\n') : 'No requests.';
+    return lines.length ? lines.join('\n') : `No requests of ${originOf(this.url())}.`;
+  }
+
+  /** Select element on or off. While on, the person's pointer picks an element instead of using the page. */
+  async inspect(on: boolean): Promise<void> {
+    if (this.selectTimer) clearTimeout(this.selectTimer);
+    this.selectTimer = null;
+    if (on) {
+      await this.send('Overlay.enable');
+      await this.send('Overlay.setInspectMode', { mode: 'searchForNode', highlightConfig: HIGHLIGHT });
+      this.selectTimer = setTimeout(() => void this.inspect(false).catch(() => undefined), SELECT_MS);
+    } else if (this.selecting && !this.contents.isDestroyed()) {
+      await this.send('Overlay.setInspectMode', { mode: 'none', highlightConfig: HIGHLIGHT }).catch(() => undefined);
+    }
+    if (this.selecting !== on) {
+      this.selecting = on;
+      this.options.changed();
+    }
+  }
+
+  /** The person picked an element: the agent can act on it by its reference, which the person's message names. */
+  private async pick(node: number): Promise<void> {
+    await this.inspect(false);
+    const { nodes } = await this.send<{ nodes: AXNode[] }>('Accessibility.getPartialAXTree', { backendNodeId: node,
+      fetchRelatives: false }).catch(() => ({ nodes: [] as AXNode[] }));
+    const ax = nodes.find((n) => n.backendDOMNodeId === node && !n.ignored);
+    let label = ax ? axLabel(ax) : '';
+    if (!label || FLATTEN.has(label)) {
+      // An element without a role or a name of its own: its tag, id and first class, as a style sheet names it.
+      const { node: d } = await this.send<{ node: { localName?: string; attributes?: string[] } }>('DOM.describeNode', { backendNodeId: node });
+      const attr = (name: string): string => {
+        const at = (d.attributes ?? []).indexOf(name);
+        return at >= 0 && at % 2 === 0 ? d.attributes?.[at + 1] ?? '' : '';
+      };
+      const id = attr('id');
+      const cls = attr('class').trim().split(/\s+/)[0] ?? '';
+      label = clean(`${d.localName || 'element'}${id ? `#${id}` : ''}${cls ? `.${cls}` : ''}`, 120);
+    }
+    this.options.picked?.({ ref: this.remember(node, label), label, url: this.url() });
   }
 
   /** The viewport (Chrome's device mode: a phone below 768 pixels wide) and the light or dark preference. */

@@ -389,6 +389,7 @@ export class Desktop {
       window: () => this.window?.win ?? null,
       decisionScreen: () => this.window?.decisionScreen() ?? false,
       push: (state) => this.send(IPC.runBrowserStatePush, state),
+      picked: (pick) => this.send(IPC.runBrowserPickPush, pick),
       askDialog: async (type, message) => {
         const alert = type === 'alert';
         const options = { type: 'question' as const, title: 'The page asks', message: message || 'The page asks to continue.',
@@ -953,11 +954,11 @@ export class Desktop {
       });
     });
     handle(IPC.showRunBrowser, (...args) => {
-      if (args.length !== 2) throw new Error('Showing a run\'s browser takes the run and the pane\'s place only.');
-      return this.runBrowser?.show(args[0], args[1]) ?? null;
+      if (args.length < 2 || args.length > 3) throw new Error('Showing a run\'s browser takes the run, the pane\'s place and whether it waits aside only.');
+      return this.runBrowser?.show(args[0], args[1], args[2]) ?? null;
     });
     handle(IPC.runBrowserAction, async (...args) => {
-      if (args.length < 2 || args.length > 3) throw new Error('A browser action takes the run, the action and a tab only.');
+      if (args.length < 2 || args.length > 3) throw new Error('A browser action takes the run, the action and a tab or an address only.');
       if (args[1] !== 'open-outside') return (await this.runBrowser?.action(args[0], args[1], args[2])) ?? null;
       // The run's page in the person's own browser, after the same confirmation as a link in a conversation.
       const page = this.runBrowser?.currentUrl(args[0]);

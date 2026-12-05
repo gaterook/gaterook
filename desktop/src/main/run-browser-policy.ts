@@ -87,6 +87,34 @@ export function judge(policy: BrowserPolicy, url: string, tab: boolean, address?
   return local ? { allow: false, host } : ALLOW;
 }
 
+/**
+ * Whether the agent may act on content shown at `url`, a frame's or a document's: one of a site the run may open, or
+ * one the page made itself (about:, data:, a blob: of such a site).
+ */
+export function usable(policy: BrowserPolicy, url: string): boolean {
+  if (/^(?:about|data):/i.test(url)) return true;
+  if (/^blob:/i.test(url)) return usable(policy, url.slice(5));
+  return judge(policy, url, true).allow;
+}
+
+/**
+ * The address the person typed in the pane's address bar, or null for none: as written with a scheme, else http for a
+ * name of this computer (a dev server) and https for any other. Only http and https, without a user name.
+ */
+export function typedAddress(input: string): string | null {
+  const s = input.trim();
+  if (s === '' || s.length > 4096 || /\s/.test(s)) return null;
+  const scheme = /^[a-z][a-z\d+.-]*:\/\//i.test(s);
+  let url: URL;
+  try {
+    url = new URL(scheme ? s : `http://${s}`);
+    if (!scheme && !localName(url.hostname)) url = new URL(`https://${s}`);
+  } catch {
+    return null;
+  }
+  return (url.protocol === 'http:' || url.protocol === 'https:') && siteOf(url.href) !== null ? url.href : null;
+}
+
 /** Whether a request needs its host resolved before `judge` can decide: a name that isn't allowed and isn't local. */
 export function needsAddress(policy: BrowserPolicy, url: string, tab: boolean): boolean {
   if (tab || policy.any) return false;

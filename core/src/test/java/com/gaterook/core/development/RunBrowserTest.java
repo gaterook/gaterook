@@ -242,6 +242,24 @@ class RunBrowserTest {
   }
 
   @Test
+  void askMeNamesATripleClickAndARepeatedKey() throws Exception {
+    Run r = run(Mode.ASK);
+    answers = c -> c.get("op").asString().equals("describe") ? (ObjectNode) ok("").put("url", "http://localhost:5173/")
+        .set("labels", JsonNodeFactory.instance.arrayNode().add("paragraph")) : ok("Done.");
+    for (String[] call : new String[][] {
+        {"browser_click", "{\"ref\":\"e2\",\"tripleClick\":true}", "Triple-click paragraph on localhost:5173"},
+        {"browser_press_key", "{\"key\":\"ArrowDown\",\"repeat\":5}", "Press ArrowDown 5 times on localhost:5173"}}) {
+      Mockito.clearInvocations(r.items);
+      var done = CompletableFuture.supplyAsync(() -> r.access.call(call[0], args(call[1]), call[0]));
+      String permission = r.waiting("permission");
+      ObjectNode fields = r.waitingPut("permission").getArgument(2);
+      assertThat(fields.get("title").asString()).isEqualTo(call[2]);
+      r.broker.answer(permission, "allow");
+      assertThat(done.get(5, TimeUnit.SECONDS).text()).isEqualTo("Done.");
+    }
+  }
+
+  @Test
   void editSendsExportsAsLocalOnlyAndAsksWhenThePageIsElsewhere() throws Exception {
     Run r = run(Mode.EDIT);
     answers = c -> switch (c.get("op").asString()) {

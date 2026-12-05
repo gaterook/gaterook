@@ -87,16 +87,22 @@ class RunBrowserController {
         .formatted(TAB, REF));
     tool("browser_find", true, "Find up to 50 elements whose role, name or value contains the text.", """
         "query":{"type":"string","minLength":1,"maxLength":200},%s""".formatted(TAB), "query");
-    tool("browser_get_text", true, "The page's readable text, 40,000 characters at a time.", """
-        %s,%s,"offset":{"type":"integer","minimum":0}""".formatted(TAB, REF));
+    tool("browser_get_text", true, "The page's readable text, 40,000 characters at a time: its main content (its "
+        + "one article, else its one main) unless whole is true, or an element's text by its reference.", """
+        %s,%s,"offset":{"type":"integer","minimum":0},"whole":{"type":"boolean",
+        "description":"The whole page's text rather than its main content."}""".formatted(TAB, REF));
     tool("browser_take_screenshot", true, "A picture of the tab's viewport, an element or a region. Prefer "
-        + "browser_snapshot to read or act; use a picture to check how a page looks.", """
+        + "browser_snapshot to read or act; use a picture to check how a page looks. A small element or region comes "
+        + "enlarged, up to 4 times, to read fine detail.", """
         %s,%s,"fullPage":{"type":"boolean"},"region":{"type":"object","additionalProperties":false,
         "required":["x","y","width","height"],"properties":{"x":{"type":"number","minimum":0},"y":{"type":"number",
-        "minimum":0},"width":{"type":"number","minimum":1},"height":{"type":"number","minimum":1}}}"""
+        "minimum":0},"width":{"type":"number","minimum":1},"height":{"type":"number","minimum":1}}},
+        "scale":{"type":"number","minimum":0.1,"maximum":1,
+        "description":"A smaller picture, such as 0.5 for half its size. Points stay in the full size's pixels."}"""
         .formatted(TAB, REF));
     tool("browser_click", false, "Click an element by its reference, or a point of the viewport.", """
         %s,%s,%s,"button":{"enum":["left","right","middle"]},"doubleClick":{"type":"boolean"},
+        "tripleClick":{"type":"boolean","description":"Three clicks: selects a paragraph or a field's text."},
         "modifiers":{"type":"array","maxItems":4,"items":{"enum":["Alt","Control","Meta","Shift"]}},%s"""
         .formatted(TAB, REF, POINT, SNAPSHOT));
     tool("browser_hover", true, "Move the mouse over an element or a point.", """
@@ -114,7 +120,9 @@ class RunBrowserController {
         "value":{"type":"string","maxLength":10000}}}},%s,%s""".formatted(TAB, SNAPSHOT), "fields");
     tool("browser_press_key", false, "Press a key or a combination, such as Enter, Escape, ArrowDown or Control+A.",
         """
-        "key":{"type":"string","minLength":1,"maxLength":64},%s,%s""".formatted(TAB, SNAPSHOT), "key");
+        "key":{"type":"string","minLength":1,"maxLength":64},"repeat":{"type":"integer","minimum":1,"maximum":100,
+        "description":"Press it this many times, such as ArrowDown 5 times."},%s,%s""".formatted(TAB, SNAPSHOT),
+        "key");
     tool("browser_scroll", true, "Scroll the page or an element, or scroll an element into view.", """
         %s,%s,%s,"direction":{"enum":["up","down","left","right"]},"amount":{"type":"integer","minimum":1,
         "maximum":20000,"description":"Pixels; a viewport's height by default."},"intoView":{"type":"boolean"}"""

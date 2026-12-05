@@ -165,6 +165,13 @@ export class GwRunComposer {
     this.focus();
   }
 
+  /** An element the person picked in the run's browser: its mention goes at the end of what they write. */
+  mention(text: string): void {
+    const draft = this.text();
+    this.writeDraft(draft.trim() ? `${draft.trimEnd()} ${text}` : text);
+    this.focus();
+  }
+
   /** A waiting message taken back to edit: its text goes before what the message box holds. */
   restore(text: string): void {
     const draft = this.drafts().get(null) ?? '';

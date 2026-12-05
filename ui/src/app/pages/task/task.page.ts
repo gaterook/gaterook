@@ -33,7 +33,7 @@ import {
   SwitchContext,
 } from '../../core/api/development.api';
 import { Env } from '../../core/api/types';
-import { DesktopBridge, OpenInApp } from '../../core/desktop/desktop-bridge';
+import { DesktopBridge, OpenInApp, RunBrowserPick } from '../../core/desktop/desktop-bridge';
 import { EventStream } from '../../core/events/event-stream';
 import { DevelopmentStore } from '../../core/stores/development.store';
 import { TimeService } from '../../core/time/time.service';
@@ -156,6 +156,15 @@ interface ReplyTarget {
   styles: `
     .diff-search { width: auto; margin: 0 var(--gw-space-5) var(--gw-space-2); }
     .switch-summary { white-space: pre-wrap; }
+    /* The run's browser open: beside the conversation at any width, as tall as the window, the cards out of sight. */
+    .tk-split--browser { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; }
+    .tk-split--browser > .gw-split__list {
+      position: sticky;
+      inset-block-start: calc(var(--gw-page-head-cover, 0px) + var(--gw-space-3));
+      block-size: calc(100dvh - var(--gw-layout-titlebar-height) - 2 * var(--gw-space-3) - var(--gw-page-head-cover, 0px));
+      overflow: hidden;
+    }
+    .tk-split--browser > .gw-split__list > :not(gw-run-browser) { display: none; }
   `,
 })
 export class TaskPage {
@@ -180,6 +189,8 @@ export class TaskPage {
   private readonly handoffDialog = viewChild.required<GwDialog>('handoffDlg');
   private readonly composer = viewChild(GwRunComposer);
   private readonly runBrowser = viewChild(GwRunBrowser);
+  /** The run's browser shows as a column beside the conversation. */
+  protected readonly browserOpen = computed(() => this.runBrowser()?.open() ?? false);
   /** The conversation's column: it ends with the message box. */
   private readonly column = viewChild<ElementRef<HTMLElement>>('column');
   private readonly handoffForm = viewChild(GwRunHandOff);
@@ -1295,9 +1306,27 @@ export class TaskPage {
     }
   }
 
-  /** View in browser from the conversation: the run's browser, at the tab of that page. */
-  protected viewBrowser(runId: string, tabId: string): void {
-    this.runBrowser()?.open(runId, tabId);
+  /** View in browser from the conversation: the run's browser beside it, at the tab of that page. */
+  protected viewBrowser(tabId: string): void {
+    this.runBrowser()?.openAt(tabId);
+  }
+
+  /** An element the person picked in the run's browser goes into their message, by the agent's reference to it. */
+  protected mentionElement(pick: RunBrowserPick): void {
+    const composer = this.composer();
+    if (!composer) {
+      this.toasts.show({ title: 'The element wasn’t added', body: `${this.agentName()} takes no messages in this run now.` });
+      return;
+    }
+    // The page without its query and fragment, which can hold a token.
+    let page = pick.url;
+    try {
+      const u = new URL(pick.url);
+      page = u.host + u.pathname;
+    } catch {
+      // The address as it is.
+    }
+    composer.mention(`[${pick.label} · ref ${pick.ref} in browser tab ${pick.tabId} · ${page}]`);
   }
 
   protected openDiff(opener: HTMLElement): void {

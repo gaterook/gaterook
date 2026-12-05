@@ -109,7 +109,7 @@
 } @else {
   <!-- One layout in every stage: first the conversation, or the issue before a run, with the message box under it;
        last what the person checks. -->
-  <div class="gw-split gw-split--sticky gw-split--list-end" [attr.role]="tabs() ? 'tabpanel' : null" [attr.aria-labelledby]="tabs() ? selectedTab() : null">
+  <div class="gw-split gw-split--sticky gw-split--list-end" [class.gw-split--50]="browserOpen()" [class.tk-split--browser]="browserOpen()" [attr.role]="tabs() ? 'tabpanel' : null" [attr.aria-labelledby]="tabs() ? selectedTab() : null">
     <div class="gw-split__detail" #column>
       @if (!r) {
         @if (previewError(); as e) {
@@ -248,6 +248,11 @@
               </footer>
             }
           </section>
+        }
+
+        <!-- The run's browser: while open, a column of its own with the other cards out of sight; folded, a card among them. -->
+        @if (conversationRun(); as chatRun) {
+          <gw-run-browser [runId]="chatRun.id" [agent]="agentName()" (picked)="mentionElement($event)" />
         }
 
         @if (r.state !== 'handed-off') {
@@ -470,7 +475,7 @@
             </div>
           </div>
         }
-        <ol gwRunTimeline [suggestions]="suggestions()" [suggestionsGenerated]="review().generated" (suggest)="chooseReviewAction($event)" [summaryState]="itemsError() ? 'error' : itemsLoaded() ? 'ready' : 'loading'" [entries]="entries()" [calls]="chatRun.state === 'working' ? waitingCalls() : []" [working]="working()" [run]="chatRun" [agent]="agentName()" [account]="runAccount()?.name ?? ''" [messagesOnly]="messagesOnly()" [replyChoices]="replyChoices()" (reply)="selectReply($event)" [attr.aria-label]="'Conversation of the run on ' + k" (diff)="openDiff($event)" (viewBrowser)="viewBrowser(chatRun.id, $event)"
+        <ol gwRunTimeline [suggestions]="suggestions()" [suggestionsGenerated]="review().generated" (suggest)="chooseReviewAction($event)" [summaryState]="itemsError() ? 'error' : itemsLoaded() ? 'ready' : 'loading'" [entries]="entries()" [calls]="chatRun.state === 'working' ? waitingCalls() : []" [working]="working()" [run]="chatRun" [agent]="agentName()" [account]="runAccount()?.name ?? ''" [messagesOnly]="messagesOnly()" [replyChoices]="replyChoices()" (reply)="selectReply($event)" [attr.aria-label]="'Conversation of the run on ' + k" (diff)="openDiff($event)" (viewBrowser)="viewBrowser($event)"
           (queueChanged)="messageChanged($event)" (edit)="editQueued($event)" (refresh)="store.refreshRuns(); pull()"></ol>
       </div>
     }
@@ -670,5 +675,3 @@
   </div>
 </dialog>
 
-<!-- The run's browser, opened from View in browser in the conversation. -->
-<gw-run-browser [agent]="agentName()" />

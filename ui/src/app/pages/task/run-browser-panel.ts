@@ -3,69 +3,119 @@ import {
   Component,
   DestroyRef,
   ElementRef,
+  Injector,
+  afterNextRender,
   computed,
+  effect,
   inject,
   input,
+  output,
   signal,
+  untracked,
   viewChild,
 } from '@angular/core';
 import { DevelopmentApi, RunBrowserView } from '../../core/api/development.api';
-import { DesktopBridge, RunBrowserAction, RunBrowserState } from '../../core/desktop/desktop-bridge';
-import { GwDialog, GwDialogClose } from '../../kit/dialog';
+import {
+  DesktopBridge,
+  PaneRect,
+  RunBrowserAction,
+  RunBrowserPick,
+  RunBrowserState,
+} from '../../core/desktop/desktop-bridge';
 import { GwIcon } from '../../kit/icons';
 import { ToastService } from '../../kit/toast.service';
+import { openModal } from '../../kit/top-layer';
 import { problem } from '../tasks/trackers.data';
 
+/** The page's elements that `selector` matches; none where this browser doesn't know the selector. */
+function all(selector: string): Element[] {
+  try {
+    return [...document.querySelectorAll(selector)];
+  } catch {
+    return [];
+  }
+}
+
 /**
- * A run's browser on demand (docs/coding-agents.md §6.8): the drawer that View in browser opens from the conversation.
- * Main shows the run's page over the pane, scaled to fit, and hides it while the window shows a decision; the drawer
- * holds the toolbar, who uses the page, and the sites the person allowed. Closing the drawer only hides the page: the
- * agent's browser goes on. Close browser ends it, with its sign-ins and sites.
+ * Whether main's page can't show over `pane` now, which would cover what this page shows: part of the pane is out of
+ * sight, a modal dialog is open, or a menu, a tooltip, a dialog or a toast lies over it.
+ */
+export function paneCovered(pane: HTMLElement, r: DOMRect): boolean {
+  const view = pane.closest('main')?.getBoundingClientRect();
+  const bottom = Math.min(view?.bottom ?? innerHeight, innerHeight);
+  const right = Math.min(view?.right ?? innerWidth, innerWidth);
+  if (r.top < (view?.top ?? 0) - 1 || r.left < (view?.left ?? 0) - 1 || r.bottom > bottom + 1 || r.right > right + 1) return true;
+  return openModal() !== null || [...all(':popover-open'), ...all('dialog[open]'), ...all('.gw-toast-region > *')].some((e) => {
+    const o = e.getBoundingClientRect();
+    return o.width > 0 && o.height > 0 && o.left < r.right && o.right > r.left && o.top < r.bottom && o.bottom > r.top;
+  });
+}
+
+/**
+ * A run's browser (docs/coding-agents.md §6.8): a column beside the conversation, which View in browser opens. Main
+ * shows the run's page over the pane, scaled to fit; while something of this page lies over the pane, the page waits
+ * aside. Collapse folds the column into a card and the agent's browser goes on in the background; Close browser ends
+ * it, with its sign-ins and sites.
  */
 @Component({
   selector: 'gw-run-browser',
-  imports: [GwIcon, GwDialog, GwDialogClose],
+  imports: [GwIcon],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './run-browser-panel.html',
+  host: { '[class.is-open]': 'open()', '[hidden]': '!open() && !current()' },
   styles: `
-    .run-browser { width: min(76rem, 94vw); }
+    :host { display: block; }
+    :host([hidden]) { display: none; }
+    :host(.is-open) { flex: 1 1 auto; min-block-size: 0; display: flex; flex-direction: column; }
+    .run-browser { flex: 1 1 auto; min-block-size: 0; }
     .browser-toolbar {
       display: flex;
       align-items: center;
       gap: var(--gw-space-1);
-      padding: var(--gw-space-2) var(--gw-space-5);
-      border-bottom: var(--gw-border-width-default) solid var(--gw-color-border-subtle);
+      padding: var(--gw-space-3) var(--gw-space-4) var(--gw-space-2);
     }
-    .browser-address { flex: 1 1 auto; min-inline-size: 0; }
-    .browser-tabs { display: flex; flex-wrap: wrap; gap: var(--gw-space-1); padding: var(--gw-space-2) var(--gw-space-5) 0; }
-    .browser-tab { display: inline-flex; align-items: center; max-inline-size: 18rem; }
+    .browser-address { flex: 1 1 auto; min-inline-size: 0; display: flex; }
+    .browser-address > input { flex: 1 1 auto; min-inline-size: 0; }
+    .browser-tabs { display: flex; flex-wrap: wrap; gap: var(--gw-space-1); padding: 0 var(--gw-space-4) var(--gw-space-2); }
+    .browser-tab { display: inline-flex; align-items: center; max-inline-size: 14rem; }
     .browser-tab > button:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .browser-note { padding: var(--gw-space-2) var(--gw-space-5) 0; }
+    .browser-note { padding: 0 var(--gw-space-4) var(--gw-space-2); }
     /* The page goes over this box: it must not scroll with anything. */
     .browser-pane {
       flex: 1 1 auto;
-      min-block-size: 0;
-      margin: var(--gw-space-3) var(--gw-space-5);
+      min-block-size: 10rem;
+      margin: 0 var(--gw-space-4) var(--gw-space-3);
       display: grid;
       place-items: center;
+      padding: var(--gw-space-4);
+      text-align: center;
       border: var(--gw-border-width-default) dashed var(--gw-color-border-subtle);
       border-radius: var(--gw-radius-md);
     }
     .browser-footer { justify-content: space-between; }
     .browser-sites { display: flex; flex-wrap: wrap; align-items: center; gap: var(--gw-space-2); min-inline-size: 0; }
+    .browser-page { display: flex; align-items: center; gap: var(--gw-space-1-5); min-inline-size: 0; }
+    .browser-page > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   `,
 })
 export class GwRunBrowser {
   private readonly desktop = inject(DesktopBridge);
   private readonly api = inject(DevelopmentApi);
   private readonly toasts = inject(ToastService);
+  private readonly injector = inject(Injector);
 
+  /** The run of the conversation, whose browser this is. */
+  readonly runId = input.required<string>();
   readonly agent = input.required<string>();
+  /** The person picked an element of the page with Select element: it goes into their message. */
+  readonly picked = output<RunBrowserPick>();
 
-  private readonly dialog = viewChild.required<GwDialog>('dlg');
   private readonly pane = viewChild<ElementRef<HTMLElement>>('pane');
+  private readonly heading = viewChild<ElementRef<HTMLElement>>('heading');
+  private readonly reopen = viewChild<ElementRef<HTMLButtonElement>>('reopen');
 
-  protected readonly runId = signal<string | null>(null);
+  /** The column shows beside the conversation; folded, a card stands for it while the run has a page. */
+  readonly open = signal(false);
   protected readonly state = signal<RunBrowserState | null>(null);
   protected readonly view = signal<RunBrowserView | null>(null);
   protected readonly busy = signal<string | null>(null);
@@ -74,77 +124,130 @@ export class GwRunBrowser {
     return s?.tabs.find((t) => t.id === s.current) ?? null;
   });
 
-  private observer: ResizeObserver | null = null;
-  /** The rectangle main has, so that an unchanged one isn't sent again. */
-  private placed: string | null = null;
-  private readonly onResize = (): void => void this.place();
+  private frame = 0;
+  /** The run main shows in the pane, and where: what was sent last, so that an unchanged place isn't sent again. */
+  private shown: string | null = null;
+  private placed = '';
+  private sentAt = 0;
+  private sending = false;
+  private failed = false;
+  /** The tab View in browser asked for, selected once main shows the run. */
+  private wantedTab = '';
 
   constructor() {
-    const off = this.desktop.onRunBrowserState((s) => {
+    const offState = this.desktop.onRunBrowserState((s) => {
       if (s.runId !== this.runId()) return;
-      const had = this.state()?.current;
+      // The agent opened its first page while the column is open: show it at once.
+      if (!this.state()?.current && s.current) this.placed = '';
       this.state.set(s);
-      // The agent opened its first page, or opened the browser again, while the drawer is open.
-      if (!had && s.current) void this.place(true);
     });
-    inject(DestroyRef).onDestroy(() => {
-      off();
-      this.hide();
+    const offPick = this.desktop.onRunBrowserPick((p) => {
+      if (p.runId === this.runId()) this.picked.emit(p);
     });
-  }
-
-  /** Opens the drawer on run `runId`'s browser; `tabId` selects that tab. */
-  open(runId: string, tabId = ''): void {
-    if (this.runId() !== runId) {
-      this.state.set(null);
-      this.view.set(null);
-    }
-    this.runId.set(runId);
-    this.dialog().open();
-    void this.loadView(runId);
-    this.watch();
-    requestAnimationFrame(() => {
-      void this.place(true).then(() => {
-        const s = this.state();
-        if (tabId && s && s.current !== tabId && s.tabs.some((t) => t.id === tabId)) void this.act('select-tab', tabId);
+    // Another run's conversation: its browser, folded.
+    effect(() => {
+      const runId = this.runId();
+      untracked(() => {
+        this.collapse(false);
+        this.state.set(null);
+        this.view.set(null);
+        void this.refresh(runId);
       });
     });
+    inject(DestroyRef).onDestroy(() => {
+      offState();
+      offPick();
+      this.stop();
+    });
   }
 
-  /** Main shows the page over the pane where it is now. */
-  protected async place(force = false): Promise<void> {
-    const runId = this.runId();
+  /** View in browser: the column opens at tab `tabId` of the run's browser, or at its current tab. */
+  openAt(tabId = ''): void {
+    this.wantedTab = tabId;
+    void this.loadView(this.runId());
+    if (this.open()) {
+      if (tabId && this.state()?.current !== tabId) this.placed = '';
+      return;
+    }
+    this.open.set(true);
+    this.frame = requestAnimationFrame(this.tick);
+    afterNextRender(() => this.heading()?.nativeElement.focus(), { injector: this.injector });
+  }
+
+  /** The column folds into a card: the page leaves the window, the agent's browser goes on. */
+  collapse(focus = true): void {
+    if (!this.open()) return;
+    this.open.set(false);
+    this.stop();
+    if (focus) afterNextRender(() => this.reopen()?.nativeElement.focus(), { injector: this.injector });
+  }
+
+  /** Each frame: where the pane is and whether anything lies over it; main hears of a change, and again every second. */
+  private readonly tick = (): void => {
+    this.frame = requestAnimationFrame(this.tick);
     const el = this.pane()?.nativeElement;
-    if (!runId || !el || !this.dialog().isOpen()) return;
+    if (!el || this.sending) return;
     const r = el.getBoundingClientRect();
-    const rect = { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) };
-    const key = JSON.stringify(rect);
-    if (!force && key === this.placed) return;
+    const rect: PaneRect = { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) };
+    const parked = paneCovered(el, r);
+    const key = `${rect.x},${rect.y},${rect.width},${rect.height},${parked}`;
+    const now = performance.now();
+    // Again after a second: main takes the page away while the window shows a decision.
+    if (key === this.placed && now - this.sentAt < 1000) return;
     this.placed = key;
+    this.sentAt = now;
+    void this.send(this.runId(), rect, parked);
+  };
+
+  private async send(runId: string, rect: PaneRect, parked: boolean): Promise<void> {
+    this.sending = true;
     try {
-      const s = await this.desktop.showRunBrowser(runId, rect);
-      if (this.runId() === runId) this.state.set(s);
+      const s = await this.desktop.showRunBrowser(runId, rect, parked);
+      this.failed = false;
+      if (runId !== this.runId() || !this.open()) {
+        // The column folded, or another run came, while main placed the page: it leaves again.
+        void this.desktop.showRunBrowser(runId, null).catch(() => undefined);
+        return;
+      }
+      this.shown = runId;
+      this.state.set(s);
+      const tab = this.wantedTab;
+      this.wantedTab = '';
+      if (tab && s && s.current !== tab && s.tabs.some((t) => t.id === tab)) void this.act('select-tab', tab);
     } catch (e) {
-      this.toasts.show({ tone: 'danger', title: 'The browser isn’t shown', body: e instanceof Error ? e.message : String(e) });
+      // Once: the loop tries again every second.
+      if (!this.failed) this.toasts.show({ tone: 'danger', title: 'The browser isn’t shown', body: e instanceof Error ? e.message : String(e) });
+      this.failed = true;
+    } finally {
+      this.sending = false;
     }
   }
 
-  /** The drawer closed: the page leaves the window; the agent's browser goes on. */
-  protected hide(): void {
-    this.observer?.disconnect();
-    this.observer = null;
-    window.removeEventListener('resize', this.onResize);
-    this.placed = null;
-    const runId = this.runId();
-    if (runId) void this.desktop.showRunBrowser(runId, null).catch(() => undefined);
+  private stop(): void {
+    cancelAnimationFrame(this.frame);
+    this.frame = 0;
+    this.placed = '';
+    const shown = this.shown;
+    this.shown = null;
+    if (shown) void this.desktop.showRunBrowser(shown, null).catch(() => undefined);
   }
 
-  protected async act(action: RunBrowserAction, tabId?: string): Promise<void> {
+  /** What main has of the run's browser, without showing it: for the card while the column is folded. */
+  private async refresh(runId: string): Promise<void> {
+    try {
+      const s = await this.desktop.showRunBrowser(runId, null);
+      if (this.runId() === runId && !this.open()) this.state.set(s);
+    } catch {
+      // The card comes with the next change of the run's browser.
+    }
+  }
+
+  protected async act(action: RunBrowserAction, value?: string): Promise<void> {
     const runId = this.runId();
-    if (!runId || this.busy()) return;
+    if (this.busy()) return;
     this.busy.set(action);
     try {
-      const s = await this.desktop.runBrowserAction(runId, action, tabId);
+      const s = await this.desktop.runBrowserAction(runId, action, value);
       if (s && this.runId() === runId) this.state.set(s);
     } catch (e) {
       this.toasts.show({ tone: 'danger', title: 'The browser didn’t do that', body: e instanceof Error ? e.message : String(e) });
@@ -153,9 +256,15 @@ export class GwRunBrowser {
     }
   }
 
+  /** The address bar: the person opens a page themselves, and so takes over. */
+  protected go(event: Event, address: string): void {
+    event.preventDefault();
+    if (address.trim()) void this.act('navigate', address.trim());
+  }
+
   protected async revoke(site: string): Promise<void> {
     const runId = this.runId();
-    if (!runId || this.busy()) return;
+    if (this.busy()) return;
     this.busy.set(`revoke ${site}`);
     try {
       await this.api.revokeBrowserSite(runId, site);
@@ -171,11 +280,11 @@ export class GwRunBrowser {
 
   protected async closeBrowser(): Promise<void> {
     const runId = this.runId();
-    if (!runId || this.busy()) return;
+    if (this.busy()) return;
     this.busy.set('close');
     try {
       await this.api.closeBrowser(runId);
-      this.dialog().close();
+      this.collapse(false);
       this.state.set(null);
       this.view.set(null);
       this.toasts.show({ title: 'Browser closed', body: `Its pages, sign-ins and allowed sites are gone. ${this.agent()} can open it again.` });
@@ -192,15 +301,7 @@ export class GwRunBrowser {
       const v = await this.api.runBrowser(runId);
       if (this.runId() === runId) this.view.set(v);
     } catch {
-      // The drawer still shows the page; the sites come with the next open.
+      // The column still shows the page; the sites come with the next open.
     }
-  }
-
-  private watch(): void {
-    const el = this.pane()?.nativeElement;
-    if (this.observer || !el || typeof ResizeObserver === 'undefined') return;
-    this.observer = new ResizeObserver(() => void this.place());
-    this.observer.observe(el);
-    window.addEventListener('resize', this.onResize);
   }
 }

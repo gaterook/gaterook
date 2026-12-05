@@ -466,11 +466,13 @@ public final class RunBrowser {
       String target = args.has("ref") ? label(labels, 0) : "the point (" + args.path("x").asInt(0) + ", "
           + args.path("y").asInt(0) + ")";
       String title = switch (tool) {
-        case "browser_click" -> (args.path("doubleClick").asBoolean(false) ? "Double-click " : "Click ") + target;
+        case "browser_click" -> (args.path("tripleClick").asBoolean(false) ? "Triple-click "
+            : args.path("doubleClick").asBoolean(false) ? "Double-click " : "Click ") + target;
         case "browser_type" -> "Type " + count(args.path("text").asString("").length(), "character")
             + (args.has("ref") ? " into " + target : "");
         case "browser_fill_form" -> "Fill in " + count(args.path("fields").size(), "field");
-        case "browser_press_key" -> "Press " + args.path("key").asString("");
+        case "browser_press_key" -> "Press " + args.path("key").asString("")
+            + (args.path("repeat").asInt(1) > 1 ? " " + args.path("repeat").asInt(1) + " times" : "");
         case "browser_drag" -> "Drag " + label(labels, 0) + " to " + (args.has("targetRef") ? label(labels, 1)
             : "the point (" + args.path("targetX").asInt(0) + ", " + args.path("targetY").asInt(0) + ")");
         case "browser_handle_dialog" -> args.path("accept").asBoolean(false) ? "Accept the page's dialog"
