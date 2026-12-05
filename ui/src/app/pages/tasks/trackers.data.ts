@@ -12,6 +12,16 @@ import { ToastService } from '../../kit/toast.service';
 /** The kit's four kinds of tracker. The core knows two (`jira`, `github`) and tells Cloud from Data Center itself. */
 export type KitKind = 'jira-cloud' | 'jira-dc' | 'github' | 'ghes';
 
+/** Include the connection name when several accounts use the same ticket system and host. */
+export function trackerChoices(connections: readonly TrackerConnection[]) {
+  const trackers = connections.map(c => ({ c, github: c.kind === 'github', label: `${c.label} · ${trackerHost(c.baseUrl)}` }));
+  return trackers.map(tracker => ({
+    ...tracker,
+    label: trackers.some(other => other !== tracker && other.label === tracker.label)
+      ? `${tracker.label} · ${tracker.c.name}` : tracker.label,
+  }));
+}
+
 export interface KitKindInfo {
   readonly id: KitKind;
   readonly kind: 'jira' | 'github';

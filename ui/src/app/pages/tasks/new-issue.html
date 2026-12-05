@@ -26,7 +26,7 @@
           </select>
           @if (readingScopes()) {
             <p class="gw-status gw-status--checking" role="status"><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>Loading projects and repositories…</p>
-          } @else if (agentDraft() && !destinationValue()) {
+          } @else if (agentDraft()?.scope && !destinationValue()) {
             <p class="gw-field__hint" role="status">The selected project is unavailable. Choose a project or repository above.</p>
           } @else if (!destinations().length) {
             <p class="gw-field__hint" role="status">No projects or repositories available.</p>
@@ -73,7 +73,7 @@
                   }
                 </div>
               }
-              <input class="gw-input" id="tk-new-title" required autocomplete="off" [attr.autofocus]="initialTracker() ? '' : null" [attr.maxlength]="github() ? 256 : 255" [value]="title()" (input)="title.set($any($event.target).value)">
+              <input class="gw-input" id="tk-new-title" required autocomplete="off" [attr.autofocus]="initialTracker() ? '' : null" [attr.maxlength]="titleLimit()" [value]="title()" (input)="title.set($any($event.target).value)">
             </div>
           </div>
 

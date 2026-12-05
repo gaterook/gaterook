@@ -1,5 +1,22 @@
 import { CreateMeta, Issue, IssueQuery, IssueSprint } from '../../core/api/development.api';
 
+export function issueTitleLimit(github: boolean): number {
+  return github ? 256 : 255;
+}
+
+/** Use the first line as the title. Keep the complete text in the body when a title needs shortening. */
+export function issueFieldsFromPrompt(prompt: string, github: boolean): { summary: string; description: string } {
+  const text = prompt.trim();
+  const [firstLine, ...body] = text.split('\n');
+  const limit = issueTitleLimit(github);
+  if (firstLine.length <= limit) return { summary: firstLine, description: body.join('\n') };
+
+  const prefix = firstLine.slice(0, limit - 1);
+  // Prefer a whole word and retain complete surrogate pairs even in an unbroken identifier.
+  const summary = prefix.replace(/\s+\S*$/u, '').replace(/[\uD800-\uDBFF]$/u, '') + '…';
+  return { summary, description: text };
+}
+
 /** Pick a standard issue for a task draft. Without hierarchy metadata, custom types need an explicit choice. */
 export function preferredTaskType(meta: CreateMeta): CreateMeta['types'][number] | undefined {
   const candidates = meta.types.filter(type => type.hierarchyLevel == null || type.hierarchyLevel === 0);

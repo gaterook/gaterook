@@ -1,6 +1,7 @@
 import { signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
+import { ApiError } from '../../core/api/api-error';
 import { DevelopmentApi, Issue, Run, TrackerConnection, TrackerScope } from '../../core/api/development.api';
 import { DesktopBridge, PastedAgentFile } from '../../core/desktop/desktop-bridge';
 import { ApprovalsStore } from '../../core/stores/approvals.store';
@@ -107,14 +108,16 @@ describe('Overview', () => {
   async function render(
     world: {
       trackers?: readonly TrackerConnection[];
-      runs?: readonly Run[];
+      scopes?: (id: string) => Promise<readonly TrackerScope[]>;
+      runs?: readonly Run[] | null;
+      runsError?: Error;
       issues?: readonly Issue[];
       pending?: number;
-      connections?: number;
+      connections?: number | null;
     } = {},
   ) {
     api = {
-      scopes: vi.fn(async () => [PAY, ORD]),
+      scopes: vi.fn(world.scopes ?? (async () => [PAY, ORD])),
       cachedIssues: vi.fn(async () => ({ items: [], syncedAt: null })),
       issues: vi.fn(async () => ({ items: world.issues ?? [issue('ORD-485', 'Cancelled orders still reserve stock')], next: null, failed: [] })),
       createMeta: vi.fn(async () => ({ scope: 'PAY', types: [{ id: '10001', name: 'Task', fields: [] }], assignees: [], sprints: [] })),
@@ -139,17 +142,19 @@ describe('Overview', () => {
             connections: signal(world.trackers ?? [JIRA]),
             kinds: signal([{ kind: 'jira', capabilities: { priority: true, attachments: true } }]),
             trackersError: signal(null),
-            runs: signal(world.runs ?? RUNS),
+            runs: signal(world.runs === undefined ? RUNS : world.runs),
+            runsError: signal(world.runsError ?? null),
             agents: signal(AGENTS),
             load: async () => undefined,
             loadRuns: async () => undefined,
+            refreshRuns: vi.fn(async () => undefined),
           },
         },
         { provide: ApprovalsStore, useValue: { pendingCount: signal(world.pending ?? 3) } },
         {
           provide: ConnectionsStore,
           useValue: {
-            list: signal({ items: [], facets: { health: total ? { unreachable: 1 } : {}, env: {}, type: {} }, total }),
+            list: signal(world.connections === null ? null : { items: [], facets: { health: total ? { unreachable: 1 } : {}, env: {}, type: {} }, total }),
             load: async () => undefined,
           },
         },
@@ -206,6 +211,41 @@ describe('Overview', () => {
     expect(el.querySelector('#ov-approvals')).toBeNull();
     expect(text('#ov-you .gw-empty__title')).toBe('No task needs you');
     expect(text('#ov-you .gw-empty__text')).toContain('1 agent is working.');
+  });
+
+  it('waits for run status before classifying issues or declaring that nothing needs attention', async () => {
+    const { el, text, counts, click, fixture } = await render({ runs: null });
+    expect(text('.gw-status--checking')).toBe('Checking task status…');
+    expect(counts()).toEqual([]);
+    expect(el.querySelector('#ov-you')).toBeNull();
+    expect(el.querySelector('#ov-todo')).toBeNull();
+    const store = TestBed.inject(DevelopmentStore);
+    store.runsError.set(new Error('Disconnected'));
+    await settle(fixture);
+    expect(text('#ov-runs-error')).toContain('Task status couldn’t be checked');
+    expect(el.querySelector('.gw-status--checking')).toBeNull();
+    expect(counts()).toEqual([]);
+    expect(el.querySelector('#ov-approvals')).not.toBeNull();
+    expect(el.querySelector('#ov-connections')).not.toBeNull();
+    vi.mocked(store.refreshRuns).mockImplementationOnce(async () => {
+      store.runs.set(RUNS);
+      store.runsError.set(null);
+    });
+    await click(el.querySelector('#ov-runs-error button'));
+    expect(store.refreshRuns).toHaveBeenCalledOnce();
+    expect(el.querySelector('#ov-runs-error')).toBeNull();
+    expect(text('#ov-you')).toContain('SUP-1182');
+  });
+
+  it('keeps known rows on a failed refresh and distinguishes stale empty tabs from a verified all-clear', async () => {
+    const { el, text, counts, type } = await render({ runs: [RUNS[1]], runsError: new Error('Disconnected') });
+    expect(text('#ov-runs-error')).toContain('Showing the last known task statuses.');
+    expect(text('#ov-work')).toContain('PAY-318');
+    expect(text('#ov-you')).toBe('No tasks in this list at the last update.');
+    expect(el.querySelector('#ov-you .gw-empty--compact')).toBeNull();
+    expect(counts()).toEqual([]);
+    await type('#ov-find', 'refund');
+    expect(text('#ov-find-live')).toBe('');
   });
 
   it('says how many runs a task has and still opens its task page without naming a run', async () => {
@@ -272,6 +312,89 @@ describe('Overview', () => {
     expect(navigate).toHaveBeenCalledWith(['/tasks/draft']);
   });
 
+  it('distinguishes pending projects from an empty project list and offers a setup path', async () => {
+    let finish!: (projects: readonly TrackerScope[]) => void;
+    const { el, text, fixture } = await render({ scopes: () => new Promise(resolve => { finish = resolve; }) });
+    expect(text('#ov-project-label')).toBe('Reading projects…');
+    expect(el.querySelector('#ov-project-status')).toBeNull();
+    finish([]);
+    await settle(fixture);
+    expect(text('#ov-project-label')).toBe('No projects available');
+    expect(text('#ov-project-status')).toContain('Create a project in Jira');
+    expect(el.querySelector('#ov-project-status a')?.getAttribute('href')).toBe('/tasks/trackers#tr-settings');
+  });
+
+  it.each([
+    new ApiError('bad-request', 403, { title: 'Forbidden' }),
+    new ApiError('unprocessable', 422, { title: 'Sign-in refused' }),
+  ])('offers connection settings when the tracker refuses project access', async error => {
+    const { el, text } = await render({ scopes: async () => { throw error; } });
+    expect(text('#ov-project-label')).toBe('Projects unavailable');
+    expect(text('#ov-project-status')).toContain('Project access denied');
+    expect(el.querySelector('#ov-project-status a')?.getAttribute('href')).toBe('/tasks/trackers');
+    expect(el.querySelector('#ov-new button[type="submit"]')?.getAttribute('aria-disabled')).toBe('true');
+  });
+
+  it('keeps a selected project usable while retrying another tracker', async () => {
+    const second = { ...JIRA, id: 'tc_2', name: 'second-account' };
+    let reachable = false;
+    const { el, text, click, type } = await render({ trackers: [second, JIRA], scopes: async id => {
+      if (id === second.id && !reachable) throw new ApiError('server', 503, { detail: 'The ticket system is offline.' });
+      return id === second.id ? [PAY] : [ORD];
+    } });
+    expect(text('#ov-project-status')).toContain('The ticket system is offline.');
+    expect(text('#ov-project-status')).toContain('second-account');
+    expect(text('#ov-project-label')).toBe('ORD · Orders');
+    await type('#ov-new-text', 'Keep the current draft');
+    expect(el.querySelector('#ov-new button[type="submit"]')?.getAttribute('aria-disabled')).toBeNull();
+    reachable = true;
+    await click(el.querySelector('#ov-project-status button'));
+    expect(el.querySelector('#ov-project-status')).toBeNull();
+    expect(text('#ov-project-label')).toBe('ORD · Orders');
+    expect(el.querySelectorAll('#ov-new-project [role="option"]')).toHaveLength(2);
+    expect(api.scopes.mock.calls).toEqual([[second.id], [JIRA.id], [second.id]]);
+  });
+
+  it.each([true, false])('restores a late saved project unless another one was selected (pick another: %s)', async pickAnother => {
+    localStorage.setItem(DESTINATION_STORAGE_KEY, JSON.stringify([JIRA.id, ORD.key]));
+    const second = { ...JIRA, id: 'tc_2', name: 'second-account' };
+    let finish!: (projects: readonly TrackerScope[]) => void;
+    const { el, text, type, click, fixture } = await render({ trackers: [JIRA, second], scopes: id =>
+      id === JIRA.id ? new Promise(resolve => { finish = resolve; }) : Promise.resolve([PAY]) });
+    const trigger = el.querySelector('[aria-controls="ov-new-project"]')!;
+    expect(text('#ov-project-label')).toBe('Choose a project');
+    expect(trigger.getAttribute('aria-disabled')).toBeNull();
+    await type('#ov-new-text', 'Prepare a change');
+    const submit = el.querySelector('#ov-new button[type="submit"]')!;
+    expect(submit.getAttribute('aria-disabled')).toBe('true');
+    if (pickAnother) {
+      await click(trigger);
+      await click(el.querySelector('#ov-new-project [role="option"]'));
+      expect(text('#ov-project-label')).toBe('PAY · Payments');
+    }
+    finish([ORD]);
+    await settle(fixture);
+    expect(text('#ov-project-label')).toBe(pickAnother ? 'PAY · Payments' : 'ORD · Orders');
+    expect(submit.getAttribute('aria-disabled')).toBeNull();
+  });
+
+  it('keeps a draft on its project when a connection refresh temporarily removes that option', async () => {
+    const second = { ...JIRA, id: 'tc_2', name: 'second-account' };
+    const { el, text, type, fixture } = await render({ trackers: [JIRA, second], scopes: async id => id === JIRA.id ? [ORD] : [PAY] });
+    expect(text('#ov-project-label')).toBe('ORD · Orders');
+    await type('#ov-new-text', 'Prepare a change for Orders');
+    let finish!: (projects: readonly TrackerScope[]) => void;
+    api.scopes.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    TestBed.inject(DevelopmentStore).connections.set([{ ...JIRA, version: JIRA.version + 1 }, second]);
+    await settle(fixture);
+    expect(text('#ov-project-label')).toBe('Choose a project');
+    expect(el.querySelector('#ov-new button[type="submit"]')?.getAttribute('aria-disabled')).toBe('true');
+    finish([ORD]);
+    await settle(fixture);
+    expect(text('#ov-project-label')).toBe('ORD · Orders');
+    expect(el.querySelector('#ov-new button[type="submit"]')?.getAttribute('aria-disabled')).toBeNull();
+  });
+
   it('previews a picked image and removes an individual file from the task draft', async () => {
     const { el, desktop, click } = await render();
     desktop.chooseAgentFiles.mockResolvedValueOnce([
@@ -334,18 +457,71 @@ describe('Overview', () => {
     expect(navigate).toHaveBeenCalledTimes(2);
   });
 
-  it('keeps long single-line prompts and the selected destination when requesting More fields', async () => {
+  it('opens More fields with the selected project, complete long prompt and files, without starting an AI draft', async () => {
     localStorage.setItem(DESTINATION_STORAGE_KEY, JSON.stringify(['tc_1', 'ORD']));
-    const { el, text, type, click } = await render();
+    const { el, text, type, click, desktop, fixture } = await render();
     const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
     expect(text('#ov-new .gw-composer__options')).toContain('ORD · Orders');
     const prompt = 'Investigate why orders stay reserved. '.repeat(20).trim();
     await type('#ov-new-text', prompt);
-    await click([...el.querySelectorAll('#ov-new button')].find(b => b.textContent?.trim() === 'More fields')!);
-    expect(TestBed.inject(TaskDraftStore).current()).toMatchObject({ prompt, scope: 'ORD' });
+    desktop.chooseAgentFiles.mockResolvedValueOnce([{ token: 'gr_notes', display: 'notes.txt' }]);
+    await click(el.querySelector('[aria-label="Attach files for the agent"]'));
+    const more = el.querySelector('#ov-new button[aria-haspopup="dialog"]');
+    await click(more);
+    await vi.waitFor(async () => {
+      await settle(fixture);
+      expect(text('#tk-new-desc')).toBe(prompt);
+    }, { timeout: 30_000 });
+    expect(el.querySelector<HTMLSelectElement>('#tk-new-destination')!.value).toBe(JSON.stringify(['tc_1', 'ORD']));
+    const title = el.querySelector<HTMLInputElement>('#tk-new-title')!;
+    expect(title.value.endsWith('…')).toBe(true);
+    expect(title.value.length).toBeLessThanOrEqual(title.maxLength);
+    expect(prompt.startsWith(title.value.slice(0, -1))).toBe(true);
+    expect(el.querySelector('#tk-new [aria-label="Remove notes.txt"]')).not.toBeNull();
+    await click(el.querySelector('#tk-new [aria-label="Close"]'));
+    expect(el.querySelector<HTMLTextAreaElement>('#ov-new-text')!.value).toBe(prompt);
+    expect(el.querySelector('#ov-new [aria-label="Remove notes.txt"]')).not.toBeNull();
+    expect(TestBed.inject(TaskDraftStore).current()).toBeNull();
     expect(api.createIssue).not.toHaveBeenCalled();
-    expect(navigate).toHaveBeenCalledExactlyOnceWith(['/tasks/draft']);
-  });
+    expect(navigate).not.toHaveBeenCalled();
+  }, 60_000);
+
+  it('prefills the manual title and description when no drafting account is available', async () => {
+    const { el, type, click, fixture } = await render();
+    TestBed.inject(DevelopmentStore).agents.set([]);
+    await type('#ov-new-text', 'Investigate the slow query\nFirst observation.\nSecond observation.');
+    expect(el.querySelector('#ov-new button[type="submit"]')!.getAttribute('aria-disabled')).toBe('true');
+    await click(el.querySelector('#ov-new button[aria-haspopup="dialog"]'));
+    await vi.waitFor(async () => {
+      await settle(fixture);
+      expect(el.querySelector('#tk-new-desc')).not.toBeNull();
+    }, { timeout: 30_000 });
+    expect(el.querySelector<HTMLInputElement>('#tk-new-title')!.value).toBe('Investigate the slow query');
+    expect([...el.querySelectorAll('#tk-new-desc p')].map(p => p.textContent)).toEqual(['First observation.', 'Second observation.']);
+    expect(TestBed.inject(TaskDraftStore).current()).toBeNull();
+    expect(api.createIssue).not.toHaveBeenCalled();
+  }, 60_000);
+
+  it('keeps More fields usable without a selected destination and waits for an explicit choice', async () => {
+    const { el, type, click, fixture } = await render({ scopes: async () => [] });
+    api.scopes.mockResolvedValueOnce([ORD]);
+    await type('#ov-new-text', 'Check the order queue\nPreserve the worker logs.');
+    await click(el.querySelector('#ov-new button[aria-haspopup="dialog"]'));
+    const destination = el.querySelector<HTMLSelectElement>('#tk-new-destination')!;
+    expect(destination.value).toBe('');
+    expect(destination.textContent).toContain('Orders');
+    expect(el.querySelector('#tk-new')?.textContent).not.toContain('The selected project is unavailable.');
+    expect(api.createMeta).not.toHaveBeenCalled();
+    destination.value = JSON.stringify(['tc_1', 'ORD']);
+    destination.dispatchEvent(new Event('change', { bubbles: true }));
+    await vi.waitFor(async () => {
+      await settle(fixture);
+      expect(el.querySelector('#tk-new-desc')?.textContent).toBe('Preserve the worker logs.');
+    }, { timeout: 30_000 });
+    expect(el.querySelector<HTMLInputElement>('#tk-new-title')!.value).toBe('Check the order queue');
+    expect(TestBed.inject(TaskDraftStore).current()).toBeNull();
+    expect(api.createIssue).not.toHaveBeenCalled();
+  }, 60_000);
 
   it('opens the empty manual form for the selected project and carries its chosen account into the created task', async () => {
     const { el, type, click, fixture } = await render();
@@ -383,14 +559,21 @@ describe('Overview', () => {
     expect(api.issues).not.toHaveBeenCalled();
   });
 
-  it('shows the agents found and the kinds of service on a first run, each with one action', async () => {
+  it('keeps the service setup link available while the connection count is unknown', async () => {
+    const { el } = await render({ trackers: [], connections: null });
+    expect(el.querySelector('.gw-stage a[href="/connections/new"]')).not.toBeNull();
+    expect(el.querySelector('#ov-first-agents')).toBeNull();
+  });
+
+  it('offers service and ticket connections together on first run, then shows local agents', async () => {
     const { el, text } = await render({ trackers: [], connections: 0, pending: 0 });
-    expect(el.querySelector('#ov-connections')).toBeNull();
-    const cards = [...el.querySelectorAll('ul[aria-label="What else a first task needs"] > li')];
-    expect(cards.map((c) => c.querySelector('h2')!.textContent!.trim())).toEqual(['AI agents', 'Connections for your agents']);
-    expect(text('ul[aria-label="What else a first task needs"] .gw-badge')).toBe('2 found');
-    expect(cards[0].textContent).toContain('Claude Code and Codex are on this computer.');
-    expect(cards.map((c) => c.querySelector('.gw-card__footer a')!.getAttribute('href'))).toEqual(['/clients', '/connections/new']);
-    expect([...cards[1].querySelectorAll('img')].map((i) => i.getAttribute('src'))).toContain('assets/integrations/postgresql.svg');
+    expect(text('h1')).toBe('Connect a service or ticket system');
+    expect([...el.querySelectorAll('.gw-stage a')].map(link => link.getAttribute('href'))).toEqual([
+      '/connections/new', '/tasks/trackers?connect=jira-cloud', '/tasks/trackers?connect=github',
+    ]);
+    expect(el.querySelectorAll('a[href="/connections/new"]')).toHaveLength(1);
+    expect(el.querySelector('#ov-first-connection img[alt="PostgreSQL"]')).not.toBeNull();
+    expect(text('#ov-first-agents')).toContain('Claude Code and Codex are on this computer.');
+    expect(el.querySelector('#ov-first-agents a')?.getAttribute('href')).toBe('/clients');
   });
 });

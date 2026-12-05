@@ -3,8 +3,12 @@
   <header class="gw-page-header">
     <div class="gw-page-header__row">
       <div class="gw-page-header__heading">
-        <h1 class="gw-page-header__title" id="ov-new-t">{{ noTracker() ? 'Start with your tasks' : 'What needs doing?' }}</h1>
-        @if (noTracker()) {
+        <h1 class="gw-page-header__title" id="ov-new-t">
+          @if (showConnectionSetup()) {Connect a service or ticket system}
+          @else if (noTracker()) {Start with your tasks}
+          @else {What needs doing?}
+        </h1>
+        @if (noTracker() && !showConnectionSetup()) {
           <p class="gw-page-header__description">Connect Jira or GitHub and your issues show up here. Pick one or describe a new task, an AI agent starts on it, and you review its changes and hand them off.</p>
         }
       </div>
@@ -56,9 +60,9 @@
       </div>
       <div class="gw-composer__options" role="group" aria-label="Where the task goes and who starts on it">
         <div class="gw-menu-host">
-          <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" aria-haspopup="listbox" [gwMenuTrigger]="projectMenu" [attr.aria-disabled]="busy() || !destination() ? 'true' : null"><svg lucideIcon="folder-git-2" class="gw-icon gw-icon--sm"></svg><span class="gw-sr-only">Project: </span><span>{{ destination()?.label ?? 'Reading projects…' }}</span><svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg></button>
+          <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" #projectTrigger aria-haspopup="listbox" [gwMenuTrigger]="projectMenu" [attr.aria-disabled]="busy() || !availableGroups().length ? 'true' : null" [attr.aria-describedby]="projectNotices().length ? 'ov-project-status' : null"><svg lucideIcon="folder-git-2" class="gw-icon gw-icon--sm"></svg><span class="gw-sr-only">Project: </span><span id="ov-project-label" class="gw-truncate">{{ destination()?.label ?? projectPlaceholder() }}</span><svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg></button>
           <div class="gw-menu gw-menu--wide" gwMenu #projectMenu="gwMenu" id="ov-new-project" role="listbox" aria-label="Project or repository" hidden (picked)="pickDestination($event.value)">
-            @for (group of destinations(); track group.note) {
+            @for (group of availableGroups(); track group.tracker.id) {
               @if (!$first) {<div class="gw-menu__divider" role="separator"></div>}
               <p class="gw-menu__note">{{ group.note }}</p>
               @for (d of group.items; track d.value) {
@@ -70,7 +74,7 @@
         @if (choices().length) {
           <div class="gw-menu-host">
             <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" aria-haspopup="listbox" [gwMenuTrigger]="agentMenu" [attr.aria-disabled]="busy() ? 'true' : null">
-              <gw-agent-logo [agent]="agent()?.agent" /><span class="gw-sr-only">Agent: </span><span>@if (agent(); as a) {{{ a.agentName }} · {{ a.accountName }}} @else {Choose a drafting account}</span><svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg>
+              <gw-agent-logo [agent]="agent()?.agent" /><span class="gw-sr-only">Agent: </span><span class="gw-truncate">@if (agent(); as a) {{{ a.agentName }} · {{ a.accountName }}} @else {Choose a drafting account}</span><svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg>
             </button>
             <div class="gw-menu gw-menu--wide" gwMenu #agentMenu="gwMenu" id="ov-new-agent" role="listbox" aria-label="Agent and account" hidden (picked)="pickAgent($event.value)">
               <p class="gw-menu__note">Account that prepares the task</p>
@@ -84,13 +88,30 @@
             </div>
           </div>
         }
-        @if (destination()) {
-          <button #more class="gw-btn gw-btn--ghost gw-btn--sm" type="button" [attr.aria-haspopup]="ready() ? null : 'dialog'"
-            [disabled]="busy() || files.tooMany() || !destination()" (click)="moreFields($event, more)"><svg lucideIcon="sliders-horizontal" class="gw-icon gw-icon--sm"></svg> More fields</button>
-        } @else {
-          <a class="gw-btn gw-btn--ghost gw-btn--sm" routerLink="/tasks" [queryParams]="{ dialog: 'new-issue', where: destination()?.connection }"><svg lucideIcon="sliders-horizontal" class="gw-icon gw-icon--sm"></svg> More fields</a>
-        }
+        <button #more class="gw-btn gw-btn--ghost gw-btn--sm" type="button" aria-haspopup="dialog"
+          [disabled]="busy() || files.tooMany()" (click)="moreFields(more)"><svg lucideIcon="sliders-horizontal" class="gw-icon gw-icon--sm"></svg> More fields</button>
       </div>
+      @if (projectNotices().length) {
+        <div class="gw-stack gw-stack--sm" id="ov-project-status" role="status">
+          @for (group of projectNotices(); track group.tracker.id) {
+            <p class="gw-text-small">
+              {{ group.note }} ·
+              @if (group.failure; as failure) {
+                @if (failure.denied) {
+                  Project access denied. Check this account in <a class="gw-link" routerLink="/tasks/trackers">Ticket system settings</a>.
+                } @else {
+                  {{ failure.detail }}
+                  <button class="gw-btn gw-btn--sm" type="button" (click)="loadScopes(group.tracker); projectTrigger.focus()">Retry<span class="gw-sr-only"> loading projects for {{ group.note }}</span></button>
+                }
+              } @else {
+                @if (group.tracker.kind === 'github') {Create a repository in GitHub or give this account access to one.}
+                @else {Create a project in Jira or give this account access to one.}
+                <a class="gw-link" routerLink="/tasks/trackers" fragment="tr-settings">Ticket system settings</a>
+              }
+            </p>
+          }
+        </div>
+      }
       @if (needsDraftingAccount()) {
         <p class="gw-text-caption gw-fg-muted"><a class="gw-link" routerLink="/clients">Connect a Codex or Claude Code account</a> to prepare a task with AI, or use More fields to create a ticket manually.</p>
       }
@@ -98,8 +119,21 @@
     </form>
     <ng-container #issueDialog />
   } @else if (noTracker()) {
-    <!-- No ticket system yet: the box and the lists have nothing to work with, so the stage offers the two kinds. -->
     <div class="gw-stack">
+      @if (showConnectionSetup()) {
+        <div class="gw-card gw-card--interactive gw-status-tile" id="ov-first-connection">
+          <span class="gw-icon-tile gw-icon-tile--brand" aria-hidden="true"><svg lucideIcon="waypoints" class="gw-icon"></svg></span>
+          <div class="gw-status-tile__main">
+            <h2 class="gw-status-tile__title gw-text-ui"><a class="gw-card__link" routerLink="/connections/new">Add connection</a></h2>
+            <p class="gw-text-caption gw-fg-muted">Connect a database, log source, cloud service or MCP server. Credentials stay in GateRook.</p>
+          </div>
+          <ul class="gw-toolbar" role="list" aria-label="Some of the services you can connect">
+            @for (m of serviceMarks; track m.name) {
+              <li><span class="gw-icon-tile gw-icon-tile--mark" [attr.title]="m.name"><img [src]="m.src" [alt]="m.name"></span></li>
+            }
+          </ul>
+        </div>
+      }
       <ul class="gw-grid gw-grid--2" role="list" aria-label="Ticket systems you can connect">
         <li class="gw-card gw-card--interactive gw-status-tile">
           <span class="gw-icon-tile gw-icon-tile--neutral" aria-hidden="true"><svg lucideIcon="cloud" class="gw-icon"></svg></span>
@@ -107,7 +141,7 @@
             <h2 class="gw-status-tile__title gw-text-ui"><a class="gw-card__link" routerLink="/tasks/trackers" [queryParams]="{ connect: 'jira-cloud' }">Connect Jira</a></h2>
             <p class="gw-text-caption gw-fg-muted">Cloud, Data Center or Server</p>
           </div>
-          <div class="gw-status-tile__end"><svg lucideIcon="chevron-right" class="gw-icon gw-fg-muted"></svg></div>
+          <svg lucideIcon="chevron-right" class="gw-icon gw-fg-muted" aria-hidden="true"></svg>
         </li>
         <li class="gw-card gw-card--interactive gw-status-tile">
           <span class="gw-icon-tile gw-icon-tile--neutral" aria-hidden="true"><svg lucideIcon="circle-dot" class="gw-icon"></svg></span>
@@ -115,7 +149,7 @@
             <h2 class="gw-status-tile__title gw-text-ui"><a class="gw-card__link" routerLink="/tasks/trackers" [queryParams]="{ connect: 'github' }">Connect GitHub</a></h2>
             <p class="gw-text-caption gw-fg-muted">github.com or Enterprise Server</p>
           </div>
-          <div class="gw-status-tile__end"><svg lucideIcon="chevron-right" class="gw-icon gw-fg-muted"></svg></div>
+          <svg lucideIcon="chevron-right" class="gw-icon gw-fg-muted" aria-hidden="true"></svg>
         </li>
       </ul>
       <p class="gw-text-caption gw-fg-muted">Your sign-in or token stays encrypted on this computer and never reaches an agent. GateRook writes to a ticket system only when you create an issue or start or hand off a run.</p>
@@ -148,7 +182,7 @@
       <h2 class="gw-section__title" id="ov-tasks-t">Tasks</h2>
       <div class="gw-section__actions">
         <div class="gw-toolbar">
-          <div class="gw-toolbar__start" role="search" aria-label="Find a task">
+          <div class="gw-toolbar__start" role="search" aria-label="Find a task" [hidden]="!tabs().length">
             <div class="gw-search gw-search--sm">
               <svg lucideIcon="search" class="gw-icon gw-search__icon"></svg>
               <input class="gw-search__input" type="search" id="ov-find" #q placeholder="Find a task" aria-label="Find a task by key or title" aria-keyshortcuts="/" autocomplete="off" spellcheck="false" maxlength="200" [value]="query()" (input)="find(q.value)">
@@ -161,6 +195,18 @@
       </div>
     </header>
     <p class="gw-sr-only" role="status" id="ov-find-live">{{ found() }}</p>
+    @if (runsError(); as failure) {
+      <div class="gw-alert gw-alert--warning gw-alert--compact" id="ov-runs-error" role="status">
+        <svg lucideIcon="triangle-alert" class="gw-icon gw-alert__icon"></svg>
+        <div class="gw-alert__content">
+          <p class="gw-alert__title">{{ failure.title }}</p>
+          <p class="gw-alert__body">{{ failure.detail }}@if (tabs().length) { Showing the last known task statuses.}</p>
+        </div>
+        <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" [attr.aria-disabled]="retryingRuns() ? 'true' : null" (click)="retryRuns()">{{ retryingRuns() ? 'Checking…' : 'Try again' }}</button></div>
+      </div>
+    } @else if (!tabs().length) {
+      <p class="gw-status gw-status--checking" role="status"><span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span><span class="gw-status__label">Checking task status…</span></p>
+    }
     @if (issuesError(); as failure) {
       <div class="gw-alert gw-alert--warning gw-alert--compact" id="ov-issues-error" role="status">
         <svg lucideIcon="triangle-alert" class="gw-icon gw-alert__icon"></svg>
@@ -171,12 +217,14 @@
         <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" (click)="loadIssues()">Try again</button></div>
       </div>
     }
-    <div class="gw-tabs">
-      <div class="gw-tabs__list" role="tablist" aria-labelledby="ov-tasks-t" gwTabs [gwTabsSelected]="'ov-tab-' + tab()" (selectedChange)="onTab($event)">
-        @for (t of tabs(); track t.id) {
-          <button class="gw-tabs__tab" type="button" role="tab" [id]="'ov-tab-' + t.id" [attr.aria-selected]="t.id === tab()" [attr.aria-controls]="'ov-' + t.id" [attr.tabindex]="t.id === tab() ? null : -1">{{ t.label }} <span class="gw-tabs__count">{{ t.hits }}<span class="gw-sr-only"> {{ t.hits === 1 ? 'task' : 'tasks' }}</span></span></button>
-        }
-      </div>
+    <div class="gw-tabs" [hidden]="!tabs().length">
+      @if (tabs().length) {
+        <div class="gw-tabs__list" role="tablist" aria-labelledby="ov-tasks-t" gwTabs [gwTabsSelected]="'ov-tab-' + tab()" (selectedChange)="onTab($event)">
+          @for (t of tabs(); track t.id) {
+            <button class="gw-tabs__tab" type="button" role="tab" [id]="'ov-tab-' + t.id" [attr.aria-selected]="t.id === tab()" [attr.aria-controls]="'ov-' + t.id" [attr.tabindex]="t.id === tab() ? null : -1">{{ t.label }} @if (!runsError()) {<span class="gw-tabs__count">{{ t.hits }}<span class="gw-sr-only"> {{ t.hits === 1 ? 'task' : 'tasks' }}</span></span>}</button>
+          }
+        </div>
+      }
       @for (t of tabs(); track t.id) {
         <div class="gw-tabs__panel" role="tabpanel" [id]="'ov-' + t.id" [attr.aria-labelledby]="'ov-tab-' + t.id" [hidden]="t.id !== tab()">
           @if (t.rows.length) {
@@ -236,6 +284,8 @@
             }
           } @else if (t.total) {
             <p class="gw-text-caption gw-fg-muted">No task in this list matches. <a class="gw-link" routerLink="/tasks">Search all issues</a></p>
+          } @else if (runsError()) {
+            <p class="gw-text-caption gw-fg-muted">No tasks in this list at the last update.</p>
           } @else {
             <div class="gw-card">
               <div class="gw-empty gw-empty--compact">
@@ -252,54 +302,16 @@
 }
 
 @if (firstRun()) {
-  <!-- First run: the two other things a first task needs, side by side where the connections row stands later. -->
-  <ul class="gw-grid gw-grid--2" role="list" aria-label="What else a first task needs">
-    <li class="gw-card">
-      <div class="gw-card__header">
-        <div class="gw-card__heading">
-          <h2 class="gw-card__title"><span class="gw-icon-tile gw-icon-tile--brand gw-icon-tile--sm" aria-hidden="true"><svg lucideIcon="bot" class="gw-icon gw-icon--sm"></svg></span>AI agents</h2>
-          <p class="gw-card__description">An agent works under an account you sign in to, in its own git worktree.</p>
-        </div>
-        <div class="gw-card__actions"><span [class]="'gw-badge gw-badge--' + (foundAgents().length ? 'brand' : 'neutral')">{{ foundAgents().length ? foundAgents().length + ' found' : 'None found' }}</span></div>
-      </div>
-      <div class="gw-card__body gw-stack gw-stack--sm">
-        @if (foundAgents().length) {
-          <ul class="gw-toolbar" role="list" aria-label="Agents found on this computer">
-            @for (a of foundAgents(); track a.id) {
-              <li><span [gwClientMark]="a.id" [attr.title]="a.name"></span><span class="gw-sr-only">{{ a.name }}</span></li>
-            }
-          </ul>
-          <p class="gw-text-caption gw-fg-muted">{{ foundNames() }} on this computer.</p>
-        } @else {
-          <p class="gw-text-caption gw-fg-muted">Install Claude Code, Codex or Cursor, and GateRook finds it.</p>
-        }
-      </div>
-      <div class="gw-card__footer">
-        <a class="gw-btn gw-btn--sm" routerLink="/clients"><svg lucideIcon="plus" class="gw-icon gw-icon--sm"></svg> Add an account</a>
-      </div>
-    </li>
-    <li class="gw-card">
-      <div class="gw-card__header">
-        <div class="gw-card__heading">
-          <h2 class="gw-card__title"><span class="gw-icon-tile gw-icon-tile--brand gw-icon-tile--sm" aria-hidden="true"><svg lucideIcon="waypoints" class="gw-icon gw-icon--sm"></svg></span>Connections for your agents</h2>
-          <p class="gw-card__description">Their credentials stay in GateRook, and changes wait for your approval.</p>
-        </div>
-        <div class="gw-card__actions"><span class="gw-badge gw-badge--neutral">None yet</span></div>
-      </div>
-      <div class="gw-card__body gw-stack gw-stack--sm">
-        <ul class="gw-toolbar" role="list" aria-label="Some of the services you can connect">
-          @for (m of serviceMarks; track m.name) {
-            <li><span class="gw-icon-tile gw-icon-tile--mark" [attr.title]="m.name"><img [src]="m.src" [alt]="m.name"></span></li>
-          }
-          <li><span class="gw-badge gw-badge--outline">and more</span></li>
-        </ul>
-        <p class="gw-text-caption gw-fg-muted">Databases, logs, clouds and any MCP server.</p>
-      </div>
-      <div class="gw-card__footer">
-        <a class="gw-btn gw-btn--sm" routerLink="/connections/new"><svg lucideIcon="plus" class="gw-icon gw-icon--sm"></svg> Add connection</a>
-      </div>
-    </li>
-  </ul>
+  <div class="gw-card gw-status-tile" id="ov-first-agents">
+    <span class="gw-icon-tile gw-icon-tile--brand" aria-hidden="true"><svg lucideIcon="bot" class="gw-icon"></svg></span>
+    <div class="gw-status-tile__main">
+      <h2 class="gw-status-tile__title gw-text-ui">AI agents</h2>
+      <p class="gw-text-caption gw-fg-muted">@if (foundAgents().length) {{{ foundNames() }} on this computer.} @else {Install Claude Code, Codex or Cursor, and GateRook finds it.}</p>
+    </div>
+    <div class="gw-status-tile__end">
+      <a class="gw-btn gw-btn--sm" routerLink="/clients"><svg lucideIcon="plus" class="gw-icon gw-icon--sm"></svg> Add an account</a>
+    </div>
+  </div>
 } @else if (connectionCount() !== null) {
   <!-- What agents can use, in one row. It opens the connection map; Add connection is the one thing to do here. -->
   <div class="gw-card gw-card--interactive gw-status-tile" id="ov-connections">

@@ -1,6 +1,7 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, ViewContainerRef, computed, effect, inject, signal, untracked, viewChild } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, ViewContainerRef, computed, effect, inject, linkedSignal, signal, untracked, viewChild } from '@angular/core';
 import { Router, RouterLink } from '@angular/router';
-import { CreatedIssue, DevelopmentAgent, DevelopmentApi, Issue, Run, TrackerScope, trackerHost } from '../../core/api/development.api';
+import { isApiError } from '../../core/api/api-error';
+import { CreatedIssue, DevelopmentAgent, DevelopmentApi, Issue, Run, TrackerConnection, TrackerScope } from '../../core/api/development.api';
 import { ApprovalsStore } from '../../core/stores/approvals.store';
 import { ConnectionsStore } from '../../core/stores/connections.store';
 import { DevelopmentStore } from '../../core/stores/development.store';
@@ -17,8 +18,8 @@ import { AttachmentDraft, GwDraftAttachments, taskFileHint } from '../task/draft
 import { TaskDraftStore } from '../task/task-draft.store';
 import { StartChoice, byUrgency, inProgress, needsYou, runOfIssue, startChoices } from '../task/task.data';
 import { RunCard, planLine, runCard } from '../tasks/agents-at-work';
-import { inTaskList, issueKind } from '../tasks/issues.data';
-import { problem } from '../tasks/trackers.data';
+import { inTaskList, issueFieldsFromPrompt, issueKind } from '../tasks/issues.data';
+import { problem, trackerChoices } from '../tasks/trackers.data';
 
 export type TabId = 'you' | 'todo' | 'work' | 'done';
 
@@ -37,6 +38,12 @@ export interface TaskRow {
 export const PAGE = 5;
 /** The project or repository the box last filed an issue in. */
 export const DESTINATION_STORAGE_KEY = 'gw-overview-destination';
+
+interface ProjectList {
+  readonly version: number;
+  readonly items?: readonly TrackerScope[];
+  readonly failure?: { readonly denied: boolean; readonly detail: string };
+}
 
 const taskId = (connectionId: string, key: string) => `${connectionId} ${key}`;
 const ended = (run: Run) => run.endedAt ?? run.updatedAt;
@@ -136,8 +143,7 @@ const SERVICE_MARKS = ['PostgreSQL', 'MySQL', 'MongoDB', 'Redis', 'OpenSearch', 
 /**
  * Overview, the start page (kit overview-workspace.html): one box that opens an AI task draft, the tasks by
  * whose turn it is, a line while approvals wait, and one row for the connections agents can use. Without a ticket
- * system the stage offers Jira and GitHub in the box's place; with nothing connected at all two cards follow, for
- * the agents found on this computer and the kinds of service to connect. The person starts the coding run from the created task.
+ * system the stage offers Jira and GitHub. On first run it also offers a service connection and shows local agents.
  */
 @Component({
   selector: 'gw-overview-page',
@@ -152,6 +158,11 @@ const SERVICE_MARKS = ['PostgreSQL', 'MySQL', 'MongoDB', 'Redis', 'OpenSearch', 
       max-height: calc(10lh + 2 * var(--gw-space-1-5));
     }
     #ov-new-text:placeholder-shown { height: var(--prompt-min-height); }
+    .gw-composer__options .gw-menu-host,
+    .gw-composer__options [aria-haspopup="listbox"] {
+      min-width: 0;
+      max-width: 100%;
+    }
   `,
 })
 export class OverviewPage {
@@ -176,8 +187,8 @@ export class OverviewPage {
   );
   protected readonly inUse = computed(() => !!this.trackers()?.length);
   protected readonly noTracker = computed(() => this.trackers()?.length === 0);
-  /** Nothing connected at all: no ticket system and no connection. */
-  protected readonly firstRun = computed(() => this.noTracker() && this.connections.list()?.total === 0);
+  protected readonly showConnectionSetup = computed(() => this.noTracker() && !this.connectionCount());
+  protected readonly firstRun = computed(() => this.noTracker() && this.connectionCount() === 0);
 
   protected readonly pending = this.approvals.pendingCount;
 
@@ -191,25 +202,48 @@ export class OverviewPage {
   protected readonly creating = signal(false);
   protected readonly busy = computed(() => this.creating() || this.files.pending());
   protected readonly error = signal<{ readonly title: string; readonly detail: string } | null>(null);
-  private readonly scopes = signal<Readonly<Record<string, readonly TrackerScope[]>>>({});
+  private readonly scopes = signal<ReadonlyMap<string, ProjectList>>(new Map());
   /** Where an issue can go: every project or repository, under its ticket system. */
   protected readonly destinations = computed(() =>
-    (this.trackers() ?? []).map((c) => ({
-      note: `${c.kind === 'github' ? 'GitHub' : 'Jira'} · ${trackerHost(c.baseUrl)}`,
-      items: (this.scopes()[c.id] ?? []).map((scope) => ({
-        value: JSON.stringify([c.id, scope.key]),
-        connection: c.id,
-        publishImages: !!this.store.kinds()?.find(kind => kind.kind === c.kind)?.capabilities.attachments,
-        scope,
-        label: c.kind === 'github' || scope.key === scope.name ? scope.key : `${scope.key} · ${scope.name}`,
-      })),
-    })),
+    trackerChoices(this.trackers() ?? []).map(({ c, label, github }) => {
+      const list = this.scopes().get(c.id);
+      const current = list?.version === c.version ? list : undefined;
+      return {
+        tracker: c,
+        note: label,
+        loading: !current?.items && !current?.failure,
+        failure: current?.failure,
+        items: (current?.items ?? []).map((scope) => ({
+          value: JSON.stringify([c.id, scope.key]),
+          connection: c.id,
+          publishImages: !!this.store.kinds()?.find(kind => kind.kind === c.kind)?.capabilities.attachments,
+          scope,
+          label: github || scope.key === scope.name ? scope.key : `${scope.key} · ${scope.name}`,
+        })),
+      };
+    }),
   );
-  private readonly chosenDestination = signal(remembered());
-  protected readonly destination = computed(() => {
-    const all = this.destinations().flatMap((d) => d.items);
-    return all.find((d) => d.value === this.chosenDestination()) ?? all.at(0) ?? null;
+  protected readonly availableGroups = computed(() => this.destinations().filter(group => group.items.length));
+  protected readonly projectNotices = computed(() => this.destinations().filter(group => !group.loading && !group.items.length));
+  protected readonly projectPlaceholder = computed(() => {
+    if (this.availableGroups().length) return 'Choose a project';
+    if (this.destinations().some(group => group.loading)) return 'Reading projects…';
+    return this.destinations().some(group => group.failure) ? 'Projects unavailable' : 'No projects available';
   });
+  private readonly savedDestination = remembered();
+  private readonly chosenDestination = linkedSignal({
+    source: this.destinations,
+    computation: (groups, previous): string | null => {
+      // A refresh can temporarily remove the chosen item. Only the person may redirect an existing draft.
+      if (previous?.value) return previous.value;
+      const items = groups.flatMap(group => group.items);
+      // Wait for the remembered tracker before choosing a default. Other trackers may already be picked manually.
+      if (groups.some(group => group.loading && group.tracker.id === this.savedDestination?.connection)) return null;
+      return items.find(item => item.value === this.savedDestination?.value)?.value ?? items.at(0)?.value ?? null;
+    },
+  });
+  protected readonly destination = computed(() => this.availableGroups().flatMap(group => group.items)
+    .find(item => item.value === this.chosenDestination()) ?? null);
   protected readonly choices = computed(() =>
     startChoices(this.store.agents(), this.store.runs(), (iso) => this.time.clock(iso), this.time.minute())
       .filter(c => c.agent === 'claude-code' || c.agent === 'codex'),
@@ -229,15 +263,25 @@ export class OverviewPage {
   protected readonly ready = computed(() => !!this.text().trim() && !!this.agent() && !!this.destination() && !this.busy() && !this.files.tooMany());
 
   // Tasks.
+  protected readonly runsError = computed(() => {
+    const error = this.store.runsError();
+    return error ? problem(error, 'Task status couldn’t be checked') : null;
+  });
+  protected readonly retryingRuns = signal(false);
   private readonly issues = signal<readonly Issue[]>([]);
   protected readonly issuesError = signal<{ readonly title: string; readonly detail: string } | null>(null);
   protected readonly query = signal('');
   protected readonly tab = signal<TabId>('you');
   private readonly pages = signal<Readonly<Partial<Record<TabId, number>>>>({});
-  private readonly lists = computed(() => taskLists(this.store.runs() ?? [], this.issues(), this.store.agents()));
+  private readonly lists = computed(() => {
+    const runs = this.store.runs();
+    // An issue can appear in To do only once the runs say that no agent is working on it.
+    return runs === null ? null : taskLists(runs, this.issues(), this.store.agents());
+  });
   protected readonly tabs = computed(() => {
     const q = this.query().trim().toLowerCase();
     const lists = this.lists();
+    if (!lists) return [];
     return TABS.map((tab) => {
       const all = lists[tab.id];
       const hits = q ? all.filter((t) => `${t.key} ${t.title}`.toLowerCase().includes(q)) : all;
@@ -256,11 +300,11 @@ export class OverviewPage {
   });
   /** "2 tasks match", for the search's live region. */
   protected readonly found = computed(() => {
-    if (!this.query().trim()) return '';
+    if (!this.query().trim() || !this.lists() || this.runsError()) return '';
     const n = this.tabs().reduce((sum, t) => sum + t.hits, 0);
     return n === 1 ? '1 task matches' : `${n} tasks match`;
   });
-  protected readonly working = computed(() => this.lists().work.length);
+  protected readonly working = computed(() => this.lists()?.work.length ?? 0);
 
   // Connections for your agents.
   protected readonly connectionCount = computed(() => this.connections.list()?.total ?? null);
@@ -285,21 +329,44 @@ export class OverviewPage {
     void this.connections.load();
     void this.endpoints.load();
     effect(() => {
-      const ids = (this.trackers() ?? []).map((c) => c.id);
+      const trackers = this.trackers() ?? [];
       untracked(() => {
-        if (!ids.length) return;
+        if (!trackers.length) return;
         void this.loadIssues();
-        for (const id of ids.filter((x) => !(x in this.scopes())))
-          this.api.scopes(id).then(
-            (items) => this.scopes.update((s) => ({ ...s, [id]: items })),
-            () => undefined,
-          );
+        for (const tracker of trackers) {
+          if (this.scopes().get(tracker.id)?.version !== tracker.version) void this.loadScopes(tracker);
+        }
       });
     });
   }
 
   protected retry(): void {
     void this.store.load();
+  }
+
+  protected async loadScopes(tracker: TrackerConnection): Promise<void> {
+    const pending: ProjectList = { version: tracker.version };
+    this.scopes.update(lists => new Map(lists).set(tracker.id, pending));
+    let result: ProjectList;
+    try {
+      result = { ...pending, items: await this.api.scopes(tracker.id) };
+    } catch (e) {
+      const denied = isApiError(e) && (e.status === 403 || (e.status === 422 && e.title === 'Sign-in refused'));
+      result = { ...pending, failure: { denied, detail: problem(e, 'Projects unavailable').detail } };
+    }
+    if (this.scopes().get(tracker.id) === pending) {
+      this.scopes.update(lists => new Map(lists).set(tracker.id, result));
+    }
+  }
+
+  protected async retryRuns(): Promise<void> {
+    if (this.retryingRuns()) return;
+    this.retryingRuns.set(true);
+    try {
+      await this.store.refreshRuns();
+    } finally {
+      this.retryingRuns.set(false);
+    }
   }
 
   /** The person's open issues: the saved list at once, then the ticket systems' own answer. */
@@ -383,11 +450,10 @@ export class OverviewPage {
   }
 
   /** Keep the overview draft available while the person completes the tracker's other fields. */
-  protected async moreFields(event: Event, opener: HTMLElement): Promise<void> {
-    if (this.ready()) return this.create(event);
+  protected async moreFields(opener: HTMLElement): Promise<void> {
     const where = this.destination();
     const agent = this.agent();
-    if (!where || this.busy() || this.files.tooMany()) return;
+    if (this.busy() || this.files.tooMany()) return;
     this.creating.set(true);
     this.error.set(null);
     try {
@@ -397,11 +463,10 @@ export class OverviewPage {
       dialog.instance.closed.subscribe(() => dialog.destroy());
       dialog.instance.created.subscribe(made => void this.openCreated(made.ref, agent));
       dialog.changeDetectorRef.detectChanges();
-      const [summary, ...description] = this.text().trim().split('\n');
-      dialog.instance.open(opener, where.connection, {
-        scope: where.scope.key,
-        summary,
-        description: description.join('\n').trim(),
+      const github = this.trackers()?.find(tracker => tracker.id === where?.connection)?.kind === 'github';
+      dialog.instance.open(opener, where?.connection ?? null, {
+        scope: where?.scope.key ?? '',
+        ...issueFieldsFromPrompt(this.text(), github),
         files: this.files.items(),
       });
     } catch (err) {
@@ -425,10 +490,14 @@ export class OverviewPage {
   }
 }
 
-function remembered(): string {
+function remembered(): { connection: string; value: string } | null {
   try {
-    return localStorage.getItem(DESTINATION_STORAGE_KEY) ?? '';
+    const value = localStorage.getItem(DESTINATION_STORAGE_KEY);
+    if (!value) return null;
+    const parts: unknown = JSON.parse(value);
+    return Array.isArray(parts) && parts.length === 2 && parts.every(part => typeof part === 'string')
+      ? { connection: parts[0], value } : null;
   } catch {
-    return '';
+    return null;
   }
 }

@@ -16,7 +16,6 @@ import {
   CreatedIssue,
   DevelopmentApi,
   TrackerScope,
-  trackerHost,
 } from '../../core/api/development.api';
 import { DevelopmentStore } from '../../core/stores/development.store';
 import { isApiError } from '../../core/api/api-error';
@@ -28,8 +27,8 @@ import { DraftAttachment, GwDraftAttachments, draftImages, filesForRun, taskFile
 import { TaskStartAttachments } from '../task/task-start-attachments';
 import { GwIssueDescription, IssueEditorDraft } from './issue-description';
 import { base64Bytes, issueImageLimit } from './issue-image-limits';
-import { preferredTaskType, priorityMark } from './issues.data';
-import { problem } from './trackers.data';
+import { issueTitleLimit, preferredTaskType, priorityMark } from './issues.data';
+import { problem, trackerChoices } from './trackers.data';
 
 interface ScopeList {
   readonly scopes: readonly TrackerScope[];
@@ -129,19 +128,7 @@ export class GwNewIssue {
   private scopeRead = 0;
   private metaRead = 0;
 
-  protected readonly trackers = computed(() => {
-    const connections = (this.store.connections() ?? []).map((c) => ({
-      c,
-      github: c.kind === 'github',
-      label: `${c.label} · ${trackerHost(c.baseUrl)}`,
-    }));
-    return connections.map((t) => ({
-      ...t,
-      label: connections.some((other) => other !== t && other.label === t.label)
-        ? `${t.label} · ${t.c.name}`
-        : t.label,
-    }));
-  });
+  protected readonly trackers = computed(() => trackerChoices(this.store.connections() ?? []));
   protected readonly destinations = computed(() =>
     this.trackers().flatMap((tracker) =>
       (this.scopeLists()[tracker.c.id]?.scopes ?? []).map((scope) => ({
@@ -164,6 +151,7 @@ export class GwNewIssue {
     Object.values(this.scopeLists()).includes(null),
   );
   protected readonly github = computed(() => !!this.where()?.github);
+  protected readonly titleLimit = computed(() => issueTitleLimit(this.github()));
   private readonly caps = computed(
     () => this.store.kinds()?.find((k) => k.kind === this.where()?.c.kind)?.capabilities ?? null,
   );
@@ -291,7 +279,7 @@ export class GwNewIssue {
       !editor.pendingImages() &&
       !editor.unsupportedImages() &&
       !!title &&
-      title.length <= (this.github() ? 256 : 255) &&
+      title.length <= this.titleLimit() &&
       !!this.destination() &&
       !!this.type() &&
       !this.busy()
