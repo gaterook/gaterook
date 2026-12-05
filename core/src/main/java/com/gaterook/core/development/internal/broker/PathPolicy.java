@@ -132,7 +132,7 @@ public final class PathPolicy {
    * The real path {@code text} names: the deepest part that exists (a link must lead somewhere), real, and the rest
    * appended; {@code null} when it can't be known.
    */
-  Path resolve(String text) {
+  public Path resolve(String text) {
     if (text == null || text.isBlank() || text.indexOf('\0') >= 0) {
       return null;
     }
