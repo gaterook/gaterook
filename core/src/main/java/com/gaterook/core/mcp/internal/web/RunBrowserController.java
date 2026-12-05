@@ -33,7 +33,8 @@ import tools.jackson.databind.node.ObjectNode;
 class RunBrowserController {
 
   static final String INSTRUCTIONS = "A browser of your own for this task, with an empty profile. Open the task's "
-      + "own pages to check your work, and other sites when no command or API does the job. Ask for a site with "
+      + "own pages to check your work, and other sites when no command or API does the job. When the worktree's "
+      + ".claude/launch.json names the dev server, start it with browser_server_start. Ask for a site with "
       + "browser_request_access and a reason; browser_navigate asks for one site by itself. Read the page with "
       + "browser_snapshot before you act and again after. Act by a snapshot's ref rather than by coordinates, and "
       + "prefer the snapshot to a picture. When you know several steps ahead, such as filling and sending a form, "
@@ -157,6 +158,20 @@ class RunBrowserController {
         "preset":{"enum":["mobile","tablet","desktop"]},"width":{"type":"integer","minimum":240,"maximum":3840},
         "height":{"type":"integer","minimum":240,"maximum":2400},"colorScheme":{"enum":["light","dark"]},%s"""
         .formatted(TAB));
+    tool("browser_server_start", false, "Start a dev server that the worktree's .claude/launch.json names, wait "
+        + "until it listens (90 seconds at most), and open its page in a new tab. An entry has a name, "
+        + "runtimeExecutable and runtimeArgs (or program and args), and optionally cwd, env, port and url; an entry "
+        + "with a url and no command only opens that address. A server of that name that still runs is reused. Short "
+        + "of Bypass permissions the person approves each start, which also allows the server's site.", """
+        "name":{"type":"string","minLength":1,"maxLength":200}""", "name");
+    tool("browser_server_stop", false, "Stop a dev server of this run and everything it started.", """
+        "serverId":{"type":"string","minLength":1,"maxLength":32}""", "serverId");
+    tool("browser_server_list", true, "This run's dev servers, running and ended, with their ids and ports.", "");
+    tool("browser_server_logs", true, "A dev server's newest output lines, its standard output and error together.",
+        """
+        "serverId":{"type":"string","minLength":1,"maxLength":32},"lines":{"type":"integer","minimum":1,
+        "maximum":200},"level":{"enum":["all","error"],"description":"error: only lines that name an error, an \
+        exception or a failure."},"search":{"type":"string","maxLength":200}""", "serverId");
     tool("browser_batch", false, "Run several of these tools one after another in one call, when you know the steps "
         + "ahead, such as filling a form, sending it and taking a snapshot. Each action is a tool's name and the input "
         + "you would give it alone, and is decided as that call would be. The batch stops at the first action that "

@@ -149,6 +149,25 @@ it('the address bar opens what the person typed, and Select element toggles pick
   expect(desktop['runBrowserAction']).toHaveBeenCalledWith('run_1', 'select-element', undefined);
 });
 
+it('lists the run\'s dev servers, and Stop stops one that runs', async () => {
+  const server = { id: 's1', name: 'web', port: 5173, url: 'http://localhost:5173/', exitCode: null };
+  const api = TestBed.inject(DevelopmentApi) as unknown as Record<string, ReturnType<typeof vi.fn>>;
+  api['runBrowser'].mockResolvedValue({ enabled: true, available: true, sites: [], servers: [
+    { ...server, state: 'running' }, { ...server, id: 's0', name: 'api', port: 8080, state: 'ended', exitCode: 1 }] });
+  api['stopBrowserServer'] = vi.fn().mockResolvedValue(undefined);
+  const fixture = await make();
+  const el: HTMLElement = fixture.nativeElement;
+  fixture.componentInstance.browser().openAt();
+  await fixture.whenStable();
+  fixture.detectChanges();
+  const list = el.querySelector('[aria-labelledby="tk-browser-servers"]')!;
+  expect([...list.querySelectorAll('li')].map((li) => li.textContent?.replace(/\s+/g, ' ').trim()))
+    .toEqual(['web :5173 Running Stop', 'api :8080 Ended (1)']);
+  button(el, 'Stop web').click();
+  await fixture.whenStable();
+  expect(api['stopBrowserServer']).toHaveBeenCalledWith('run_1', 's1');
+});
+
 it('a picked element goes out only for this run', async () => {
   const fixture = await make();
   pushPick({ runId: 'run_2', tabId: 't1', ref: 'e1', label: 'button "Other"', url: 'https://example.com/' });

@@ -11,8 +11,11 @@ import static org.mockito.Mockito.when;
 
 import com.gaterook.core.development.internal.broker.PathPolicy;
 import com.gaterook.core.development.internal.broker.PermissionBroker;
+import com.gaterook.core.development.internal.browser.DevServers;
 import com.gaterook.core.development.internal.browser.Sites;
 import com.gaterook.core.development.internal.persistence.DevelopmentRunEntity;
+import com.gaterook.core.development.internal.process.AgentProcessLauncher;
+import com.gaterook.core.development.internal.process.ProcessReaper;
 import com.gaterook.core.development.internal.run.ActiveRun;
 import com.gaterook.core.development.internal.run.ItemWriter;
 import com.gaterook.core.development.internal.run.RunRows;
@@ -28,6 +31,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
@@ -47,8 +51,14 @@ class RunBrowserTest {
   private final Clock clock = mock(Clock.class);
   private final RunRows rows = mock(RunRows.class);
   private final BrowserHost host = new BrowserHost();
+  /** Where the launcher records the dev servers it starts; ready before the fields below are made. */
+  @TempDir
+  static Path records;
+  private final DevServers servers = new DevServers(new AgentProcessLauncher(new ProcessReaper(
+      records.resolve("run/pids")), System::getenv, program -> System.getenv("PATH"), Duration.ofSeconds(2)),
+      name -> Optional.empty(), Duration.ofSeconds(30));
   private final RunBrowser browser = new RunBrowser(host, rows, new LocalListener(() -> 7465), null,
-      Masker.standard(), clock, 7466);
+      Masker.standard(), clock, 7466, servers);
   private final List<ObjectNode> commands = new CopyOnWriteArrayList<>();
   private volatile Function<ObjectNode, ObjectNode> answers = c -> ok("Done.");
   private Thread desktop;
@@ -76,6 +86,7 @@ class RunBrowserTest {
   @AfterEach
   void stop() {
     desktop.interrupt();
+    servers.stopAll();
   }
 
   private static ObjectNode ok(String text) {
@@ -141,7 +152,7 @@ class RunBrowserTest {
     ActiveRun run = new ActiveRun("r", null, new PermissionBroker(Mode.EDIT, null), null);
     assertThat(browser.endpoints(run, List.of())).hasSize(1);
     RunBrowser without = new RunBrowser(new BrowserHost(), rows, new LocalListener(() -> 7465), null,
-        Masker.standard(), clock, 0);
+        Masker.standard(), clock, 0, servers);
     assertThat(without.endpoints(run, List.of())).isEmpty();
     assertThat(without.authenticate("gwt_run_" + "x".repeat(43))).isEmpty();
     assertThat(browser.authenticate("gwt_run_" + "x".repeat(43))).isEmpty();
@@ -362,6 +373,143 @@ class RunBrowserTest {
     assertThatThrownBy(() -> other.access.call("browser_snapshot", args("{}"), "1"))
         .isInstanceOf(ProblemException.class);
     assertThat(commands).isEmpty();
+  }
+
+  /** The worktree's launch file with one entry, web: the JDK's web server, serving the worktree on a free port. */
+  private int launchFile() throws IOException {
+    int port;
+    try (var socket = new java.net.ServerSocket(0)) {
+      port = socket.getLocalPort();
+    }
+    Path server = Path.of(System.getProperty("java.home"), "bin", System.getProperty("os.name").startsWith("Windows")
+        ? "jwebserver.exe" : "jwebserver");
+    Files.createDirectories(worktree.resolve(".claude"));
+    Files.writeString(worktree.resolve(DevServers.FILE), """
+        {"version":"0.0.1","configurations":[{"name":"web","runtimeExecutable":%s,
+        "runtimeArgs":["-p","%d","-d","${workspaceFolder}"],"port":%d,"env":{"GREETING":"hello"}}]}"""
+        .formatted(JsonNodeFactory.instance.stringNode(server.toString()), port, port));
+    return port;
+  }
+
+  private static boolean listening(int port) {
+    try (var socket = new java.net.Socket()) {
+      socket.connect(new java.net.InetSocketAddress("127.0.0.1", port), 500);
+      return true;
+    } catch (IOException e) {
+      return false;
+    }
+  }
+
+  @Test
+  void aDevServerOfTheLaunchFileStartsOnceThePersonAllowsItAndStopsWithTheBrowser() throws Exception {
+    Run r = run(Mode.EDIT);
+    int port = launchFile();
+    var start = CompletableFuture.supplyAsync(() -> r.access.call("browser_server_start",
+        args("{\"name\":\"web\"}"), "1"));
+    String permission = r.waiting("permission");
+    ObjectNode fields = r.waitingPut("permission").getArgument(2);
+    assertThat(fields.get("title").asString()).isEqualTo("Start the dev server web on port " + port);
+    assertThat(fields.get("command").asString()).contains("jwebserver -p " + port + " -d ",
+        "in the worktree's top folder", "GREETING=hello", "lets the agent's browser open http://localhost:" + port);
+    assertThat(listening(port)).isFalse();
+    r.broker.answer(permission, "allow");
+    assertThat(start.get(30, TimeUnit.SECONDS).text()).startsWith("running: s").contains("web on port " + port
+        + ", running").endsWith("Done.");
+    // Its page opens in a new tab, on the site the start allowed.
+    assertThat(commands.getLast().get("op").asString()).isEqualTo("tabs");
+    assertThat(commands.getLast().at("/args/url").asString()).isEqualTo("http://localhost:" + port + "/");
+    assertThat(commands.getLast().at("/policy/sites/0").asString()).isEqualTo("http://localhost:" + port);
+    String id = browser.view(r.run.id()).servers().getFirst().id();
+
+    // Started again, the server that runs is taken, and nobody is asked.
+    assertThat(r.access.call("browser_server_start", args("{\"name\":\"web\"}"), "2").text())
+        .startsWith("running: " + id + ": web");
+    assertThat(r.broker.anyWaiting()).isFalse();
+    assertThat(r.access.call("browser_server_list", args("{}"), "3").text())
+        .isEqualTo(id + ": web on port " + port + ", running");
+    for (int i = 0; i < 100 && !r.access.call("browser_server_logs", args("{\"serverId\":\"" + id + "\"}"), "4")
+        .text().contains("port " + port); i++) {
+      Thread.sleep(50);
+    }
+    assertThat(r.access.call("browser_server_logs", args("{\"serverId\":\"" + id + "\",\"search\":\"PORT " + port
+        + "\",\"lines\":1}"), "5").text()).endsWith("port " + port);
+    assertThat(r.access.call("browser_server_logs", args("{\"serverId\":\"" + id + "\",\"level\":\"error\"}"), "6")
+        .text()).endsWith("No lines.");
+
+    browser.closeBrowser(r.run.id());
+    assertThat(browser.view(r.run.id()).servers()).isEmpty();
+    assertThat(listening(port)).isFalse();
+    assertThat(code(() -> r.access.call("browser_server_stop", args("{\"serverId\":\"" + id + "\"}"), "7")))
+        .isEqualTo("not_found");
+  }
+
+  @Test
+  void planOnlyStartsNoServerAndBypassAsksNobody() throws Exception {
+    int port = launchFile();
+    Run plan = run(Mode.PLAN);
+    assertThat(code(() -> plan.access.call("browser_server_start", args("{\"name\":\"web\"}"), "1")))
+        .isEqualTo("plan_only");
+    assertThat(code(() -> plan.access.call("browser_server_start", args("{\"name\":\"api\"}"), "2")))
+        .isEqualTo("plan_only");
+    Run bypass = run(Mode.BYPASS);
+    assertThat(code(() -> bypass.access.call("browser_server_start", args("{\"name\":\"api\"}"), "3")))
+        .isEqualTo("name_not_found");
+    assertThat(bypass.access.call("browser_server_start", args("{\"name\":\"web\"}"), "4").text())
+        .contains("web on port " + port + ", running");
+    assertThat(bypass.broker.anyWaiting()).isFalse();
+    String id = servers.list(bypass.run.id()).getFirst().id();
+    // The person stops it from the browser's column.
+    browser.stopServer(bypass.run.id(), id);
+    assertThat(servers.list(bypass.run.id())).extracting(DevServers.View::state).containsExactly("ended");
+    assertThat(listening(port)).isFalse();
+  }
+
+  @Test
+  void aDeclinedServerDoesNotStart() throws Exception {
+    Run r = run(Mode.ASK);
+    int port = launchFile();
+    var start = CompletableFuture.supplyAsync(() -> r.access.call("browser_server_start",
+        args("{\"name\":\"web\"}"), "1"));
+    r.broker.answer(r.waiting("permission"), "deny");
+    assertThatThrownBy(() -> start.get(5, TimeUnit.SECONDS)).hasRootCauseMessage(
+        "The person declined to start web.");
+    assertThat(browser.view(r.run.id()).servers()).isEmpty();
+    assertThat(browser.view(r.run.id()).sites()).isEmpty();
+    assertThat(listening(port)).isFalse();
+    assertThat(commands).isEmpty();
+  }
+
+  @Test
+  void theLaunchFileIsReadAsClaudeDesktopReadsIt() throws IOException {
+    Files.createDirectories(worktree.resolve(".claude"));
+    Files.createDirectories(worktree.resolve("web"));
+    Files.writeString(worktree.resolve(DevServers.FILE), """
+        {"version":"0.0.1","configurations":[
+        {"name":"vite","runtimeExecutable":"npm","runtimeArgs":["run","dev","--","--port=5174"],"cwd":"web"},
+        {"name":"next","program":"server.js","args":["-p","4000"]},
+        {"name":"env","runtimeExecutable":"npm","env":{"PORT":"8081"}},
+        {"name":"plain","runtimeExecutable":"npm"},
+        {"name":"remote","url":"https://staging.example.com/app"},
+        {"name":"out","runtimeExecutable":"npm","cwd":".."},
+        {"name":"bad","runtimeExecutable":"npm","runtimeArgs":"run dev"}]}""");
+    DevServers.Entry vite = DevServers.entry(worktree, "vite");
+    assertThat(vite.command()).containsExactly("npm", "run", "dev", "--", "--port=5174");
+    assertThat(vite.cwd()).isEqualTo(worktree.toRealPath().resolve("web"));
+    assertThat(vite.port()).isEqualTo(5174);
+    assertThat(vite.url()).isEqualTo("http://localhost:5174/");
+    DevServers.Entry next = DevServers.entry(worktree, "next");
+    assertThat(next.command()).containsExactly("node", "server.js", "-p", "4000");
+    assertThat(next.port()).isEqualTo(4000);
+    assertThat(DevServers.entry(worktree, "env").port()).isEqualTo(8081);
+    assertThat(DevServers.entry(worktree, "plain").port()).isEqualTo(3000);
+    DevServers.Entry remote = DevServers.entry(worktree, "remote");
+    assertThat(remote.command()).isEmpty();
+    assertThat(remote.port()).isEqualTo(443);
+    assertThat(code(() -> DevServers.entry(worktree, "out"))).isEqualTo("outside_worktree");
+    assertThat(code(() -> DevServers.entry(worktree, "bad"))).isEqualTo("launch_config_invalid");
+    assertThat(code(() -> DevServers.entry(worktree, "missing"))).isEqualTo("name_not_found");
+    Files.delete(worktree.resolve(DevServers.FILE));
+    assertThat(code(() -> DevServers.entry(worktree, "vite"))).isEqualTo("launch_config_missing");
   }
 
   @Test

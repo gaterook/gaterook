@@ -471,6 +471,18 @@ export interface RunBrowserView {
   readonly available: boolean;
   /** The sites the person allowed in this run; `local` for this computer or a private network. */
   readonly sites: readonly { readonly site: string; readonly local: boolean }[];
+  /** The dev servers the run started from its worktree's `.claude/launch.json`, oldest first. */
+  readonly servers?: readonly RunDevServer[];
+}
+
+/** A run's dev server; `exitCode` once it ended. */
+export interface RunDevServer {
+  readonly id: string;
+  readonly name: string;
+  readonly port: number;
+  readonly url: string;
+  readonly state: 'starting' | 'running' | 'ended';
+  readonly exitCode: number | null;
 }
 
 export interface Run {
@@ -1186,7 +1198,12 @@ export class DevelopmentApi {
     return this.api.post(ApiClient.path`/api/development/runs/${id}/browser/revoke`, { site });
   }
 
-  /** Closes the run's browser: its tabs, its sign-ins and its allowed sites. */
+  /** Stops a dev server of the run and everything it started. */
+  stopBrowserServer(id: string, serverId: string): Promise<void> {
+    return this.api.post(ApiClient.path`/api/development/runs/${id}/browser/servers/stop`, { serverId });
+  }
+
+  /** Closes the run's browser: its tabs, its sign-ins, its allowed sites and its dev servers. */
   closeBrowser(id: string): Promise<void> {
     return this.api.post(ApiClient.path`/api/development/runs/${id}/browser/close`);
   }

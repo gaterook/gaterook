@@ -2,6 +2,7 @@ package com.gaterook.core.development;
 
 import com.gaterook.core.development.BrowserHost.Failure;
 import com.gaterook.core.development.internal.broker.PathPolicy.Place;
+import com.gaterook.core.development.internal.browser.DevServers;
 import com.gaterook.core.development.internal.browser.Sites;
 import com.gaterook.core.development.internal.persistence.DevelopmentRunEntity;
 import com.gaterook.core.development.internal.run.ActiveRun;
@@ -58,9 +59,9 @@ public final class RunBrowser {
 
   public static final String PATH = "/mcp/run/browser";
   public static final List<String> TOOLS = Endpoint.BROWSER_TOOLS;
-  /** The tools a batch may hold: all but the requests that wait for the person by design, and the batch itself. */
+  /** The tools a batch may hold: all but those that wait for the person by design, and the batch itself. */
   public static final List<String> BATCHED = TOOLS.stream().filter(t -> !Set.of("browser_request_access",
-      "browser_request_takeover", "browser_batch").contains(t)).toList();
+      "browser_request_takeover", "browser_server_start", "browser_batch").contains(t)).toList();
   /** A batch starts no step after this. */
   static final Duration BATCH = Duration.ofMinutes(3);
   /** The first message's paragraph for a run that gets the server. */
@@ -92,9 +93,10 @@ public final class RunBrowser {
   private final Masker masker;
   private final Clock clock;
   private final int publicPort;
+  private final DevServers servers;
 
   public RunBrowser(BrowserHost host, RunRows rows, LocalListener listener, SettingsService settings, Masker masker,
-      Clock clock, @Value("${gateway.public-port:0}") int publicPort) {
+      Clock clock, @Value("${gateway.public-port:0}") int publicPort, DevServers servers) {
     this.host = host;
     this.rows = rows;
     this.listener = listener;
@@ -102,10 +104,14 @@ public final class RunBrowser {
     this.masker = masker;
     this.clock = clock;
     this.publicPort = publicPort;
+    this.servers = servers;
   }
 
-  /** What the task page shows of a run's browser: whether it works now, and the sites the person allowed. */
-  public record View(boolean enabled, boolean available, List<Site> sites) {}
+  /**
+   * What the task page shows of a run's browser: whether it works now, the sites the person allowed and the dev
+   * servers the run started.
+   */
+  public record View(boolean enabled, boolean available, List<Site> sites, List<DevServers.View> servers) {}
 
   /** An allowed site; {@code local} when its address names this computer or a private network by itself. */
   public record Site(String site, boolean local) {}
@@ -163,7 +169,12 @@ public final class RunBrowser {
   public View view(String runId) {
     Grants g = grants.get(runId);
     List<Site> sites = g == null ? List.of() : g.list().stream().map(s -> new Site(s, Sites.local(s))).toList();
-    return new View(enabled(), host.attached(), sites);
+    return new View(enabled(), host.attached(), sites, servers.list(runId));
+  }
+
+  /** The person stops a dev server of the run. */
+  public void stopServer(String runId, String serverId) {
+    servers.stop(runId, serverId);
   }
 
   /** The person withdraws a site: the run's tabs on it close, and the agent must ask for it again. */
@@ -176,16 +187,18 @@ public final class RunBrowser {
     }
   }
 
-  /** Closes the run's browser: its tabs, its sign-ins and its sites. */
+  /** Closes the run's browser: its tabs, its sign-ins, its sites and its dev servers. */
   public void closeBrowser(String runId) {
     grants.remove(runId);
     host.send(command(runId, "close"));
+    servers.stopRun(runId);
   }
 
   /** The setting went off: every run's browser closes. */
   public void closeAll() {
     grants.clear();
     host.send(JsonNodeFactory.instance.objectNode().put("op", "close-all"));
+    servers.stopAll();
   }
 
   private static ObjectNode command(String runId, String op) {
@@ -370,6 +383,9 @@ public final class RunBrowser {
       if (tool.equals("browser_request_takeover")) {
         return takeover(args);
       }
+      if (tool.startsWith("browser_server_")) {
+        return server(g, mode, tool, args);
+      }
       String url = tool.equals("browser_navigate") || tool.equals("browser_tabs") ? args.path("url").asString(null)
           : null;
       if (url != null) {
@@ -411,6 +427,71 @@ public final class RunBrowser {
     private Failure planOnly() {
       return new Failure("plan_only", "This run is in Plan only mode: look at pages, but don't act on them. Describe "
           + "the action in your plan instead.");
+    }
+
+    /** The run's dev servers. Listing, reading and stopping them goes ahead in every mode. */
+    private Result server(Grants g, Mode mode, String tool, ObjectNode args) {
+      String id = args.path("serverId").asString("");
+      String text = switch (tool) {
+        case "browser_server_list" -> {
+          List<DevServers.View> all = servers.list(run.id());
+          yield all.isEmpty() ? "No dev servers." : String.join("\n", all.stream().map(DevServers.View::toString)
+              .toList());
+        }
+        case "browser_server_logs" -> servers.logs(run.id(), id, args.path("lines").asInt(50),
+            "error".equals(args.path("level").asString("all")), args.path("search").asString(""));
+        case "browser_server_stop" -> "stopped: " + servers.stop(run.id(), id);
+        default -> null;
+      };
+      return text != null ? new Result(masked(text), null, null) : startServer(g, mode, args.path("name")
+          .asString(""));
+    }
+
+    /**
+     * Starts the worktree's dev server {@code name}, which the person allows short of Bypass permissions, and opens
+     * its page in a new tab. A command that runs outside the agent's sandbox waits for the person in Ask me and Edit,
+     * as the broker's own commands do (section 6.3); allowing it allows its site too.
+     */
+    private Result startServer(Grants g, Mode mode, String name) {
+      if (mode == Mode.PLAN) {
+        throw new Failure("plan_only", "This run is in Plan only mode: it starts no programs. Name the dev server "
+            + "in your plan instead.");
+      }
+      Path worktree = run.broker().paths().worktree();
+      DevServers.Entry e = DevServers.entry(worktree, name);
+      String site = site(e.url());
+      String started = "";
+      if (!e.command().isEmpty()) {
+        if (e.port() == listener.port() || e.port() == publicPort) {
+          throw new Failure("blocked_address", "A dev server can't use GateRook's own port " + e.port() + ".");
+        }
+        if (mode != Mode.BYPASS && !servers.running(run.id(), name)) {
+          if (!g.has(site) && g.size() >= Sites.MAX_PER_RUN) {
+            throw new Failure("not_granted", "This run's browser holds " + Sites.MAX_PER_RUN + " sites at most. Ask "
+                + "the person to revoke sites it no longer needs.");
+          }
+          String folder = worktree.relativize(e.cwd()).toString();
+          StringBuilder detail = new StringBuilder(String.join(" ", e.command().stream()
+              .map(a -> a.isEmpty() || a.matches(".*[\\s\"'].*") ? '"' + a.replace("\"", "\\\"") + '"' : a)
+              .toList())).append("\nin ").append(folder.isEmpty() ? "the worktree's top folder" : folder);
+          e.env().forEach((k, v) -> detail.append('\n').append(k).append('=').append(v));
+          detail.append("\n\nFrom ").append(DevServers.FILE).append(" of the worktree. It runs on this computer as "
+              + "you, outside the agent's sandbox, until it is stopped or the run's browser closes. Allowing it also "
+              + "lets the agent's browser open ").append(site).append('.');
+          PermissionDecision d = ask("Start the dev server " + name + " on port " + e.port(), masked(
+              detail.toString()), "Start");
+          if (!d.allowed()) {
+            throw declined("The person declined to start " + name, d);
+          }
+          g.add(List.of(site));
+        }
+        DevServers.View s = servers.start(run.id(), e);
+        started = "running: " + s + ". Read its output with browser_server_logs and stop it with "
+            + "browser_server_stop.\n";
+      }
+      Result opened = dispatch("browser_tabs", JsonNodeFactory.instance.objectNode().put("action", "new")
+          .put("url", e.url()));
+      return new Result(masked(started) + opened.text(), null, null);
     }
 
     private Result requestAccess(Grants g, Mode mode, ObjectNode args) {

@@ -53,6 +53,21 @@
       }
     </div>
     <footer class="gw-card__footer browser-footer">
+      <div class="gw-stack gw-stack--sm browser-lists">
+      @if (view()?.servers?.length) {
+        <div class="browser-sites">
+          <span class="gw-text-small gw-fg-secondary" id="tk-browser-servers">Dev servers</span>
+          <ul class="browser-servers" aria-labelledby="tk-browser-servers">
+            @for (s of view()?.servers; track s.id) {
+              <li><span class="gw-mono gw-text-small" [title]="s.url">{{ s.name }} :{{ s.port }}</span> <span class="gw-text-small gw-fg-muted">{{ s.state === 'ended' ? 'Ended' + (s.exitCode === null ? '' : ' (' + s.exitCode + ')') : s.state === 'starting' ? 'Starting' : 'Running' }}</span>
+                @if (s.state !== 'ended') {
+                  <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" [attr.aria-label]="'Stop ' + s.name" [attr.aria-disabled]="busy() ? 'true' : null" [attr.aria-busy]="busy() === 'stop ' + s.id ? 'true' : null" (click)="stopServer(s.id, s.name)">Stop</button>
+                }
+              </li>
+            }
+          </ul>
+        </div>
+      }
       <div class="browser-sites">
         <span class="gw-text-small gw-fg-secondary" id="tk-browser-sites">Allowed sites</span>
         @if (view()?.sites?.length) {
@@ -64,6 +79,7 @@
         } @else {
           <span class="gw-text-small gw-fg-muted">None yet: {{ agent() }} asks before it opens a site.</span>
         }
+      </div>
       </div>
       <button class="gw-btn gw-btn--danger-ghost gw-btn--sm" type="button" [attr.aria-disabled]="busy() ? 'true' : null" [attr.aria-busy]="busy() === 'close' ? 'true' : null" (click)="closeBrowser()">Close browser</button>
     </footer>

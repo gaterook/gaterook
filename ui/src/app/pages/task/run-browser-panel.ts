@@ -93,6 +93,9 @@ export function paneCovered(pane: HTMLElement, r: DOMRect): boolean {
       border-radius: var(--gw-radius-md);
     }
     .browser-footer { justify-content: space-between; }
+    .browser-lists { min-inline-size: 0; }
+    .browser-servers { display: flex; flex-wrap: wrap; gap: var(--gw-space-1) var(--gw-space-3); margin: 0; padding: 0; list-style: none; }
+    .browser-servers li { display: flex; align-items: center; gap: var(--gw-space-2); }
     .browser-sites { display: flex; flex-wrap: wrap; align-items: center; gap: var(--gw-space-2); min-inline-size: 0; }
     .browser-page { display: flex; align-items: center; gap: var(--gw-space-1-5); min-inline-size: 0; }
     .browser-page > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -133,6 +136,7 @@ export class GwRunBrowser {
   private failed = false;
   /** The tab View in browser asked for, selected once main shows the run. */
   private wantedTab = '';
+  private viewAt = 0;
 
   constructor() {
     const offState = this.desktop.onRunBrowserState((s) => {
@@ -140,6 +144,8 @@ export class GwRunBrowser {
       // The agent opened its first page while the column is open: show it at once.
       if (!this.state()?.current && s.current) this.placed = '';
       this.state.set(s);
+      // The agent at work: its sites and dev servers change too, and come at most every 2 seconds.
+      if (this.open() && Date.now() - this.viewAt > 2000) void this.loadView(s.runId);
     });
     const offPick = this.desktop.onRunBrowserPick((p) => {
       if (p.runId === this.runId()) this.picked.emit(p);
@@ -278,6 +284,22 @@ export class GwRunBrowser {
     }
   }
 
+  protected async stopServer(serverId: string, name: string): Promise<void> {
+    const runId = this.runId();
+    if (this.busy()) return;
+    this.busy.set(`stop ${serverId}`);
+    try {
+      await this.api.stopBrowserServer(runId, serverId);
+      this.toasts.show({ title: 'Dev server stopped', body: `${name} and everything it started have stopped.` });
+    } catch (e) {
+      const p = problem(e, 'The dev server wasn’t stopped');
+      this.toasts.show({ tone: 'danger', title: p.title, body: p.detail });
+    } finally {
+      this.busy.set(null);
+      await this.loadView(runId);
+    }
+  }
+
   protected async closeBrowser(): Promise<void> {
     const runId = this.runId();
     if (this.busy()) return;
@@ -297,6 +319,7 @@ export class GwRunBrowser {
   }
 
   private async loadView(runId: string): Promise<void> {
+    this.viewAt = Date.now();
     try {
       const v = await this.api.runBrowser(runId);
       if (this.runId() === runId) this.view.set(v);
