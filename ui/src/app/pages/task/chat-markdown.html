@@ -1,10 +1,10 @@
 <ng-container *ngTemplateOutlet="nodes; context: { $implicit: tokens(), depth: 0, inDocument: false }"></ng-container>
 <ng-template #nodes let-items let-depth="depth" let-inDocument="inDocument">
-  @for (t of items; track $index) {
+  @for (t of items | chatPictureGroups: (inDocument || depth >= 31 ? null : picture()); track $index) {
     @if (depth >= 32) {
       {{ t.raw }}
     } @else {
-      @let children = { $implicit: t.tokens, depth: depth + 1, inDocument };
+      @let children = { $implicit: 'tokens' in t ? t.tokens : [], depth: depth + 1, inDocument };
       @switch (t.type) {
         @case ('paragraph') {<p><ng-container *ngTemplateOutlet="nodes; context: children"></ng-container></p>}
         @case ('heading') {<div role="heading" [attr.aria-level]="t.depth + 2" class="gw-text-h3"><ng-container *ngTemplateOutlet="nodes; context: children"></ng-container></div>}
@@ -23,9 +23,10 @@
         @case ('list_item') {<li><ng-container *ngTemplateOutlet="nodes; context: children"></ng-container></li>}
         @case ('checkbox') {<input type="checkbox" disabled [checked]="t.checked" aria-label="Task completed">}
         @case ('code') {<gw-code-block wrap [lang]="t.lang || ''" [text]="t.text" regionLabel="Code in message" />}
+        @case ('gallery') {<gw-image-gallery [images]="t['images']" />}
         @case ('image') {
-          @if (!inDocument && image(t.href); as path) {
-            <gw-attachment-image picture [src]="imageUrl(path)" [name]="t.text || path" />
+          @if (!inDocument && picture()?.(t); as image) {
+            <gw-attachment-image picture [src]="image.src" [name]="image.name" />
           } @else {{{ t.text || t.raw }}}
         }
         @case ('codespan') {<code class="gw-code">{{ t.text }}</code>}

@@ -11,6 +11,8 @@ import { GwDialog, GwDialogClose } from '../../kit/dialog';
 import { ToastService } from '../../kit/toast.service';
 import { openTrackerPage, problem } from '../tasks/trackers.data';
 import { GwAttachmentImage } from './attachment-image';
+import { ChatPictureGroups } from './chat-picture-groups';
+import { GwImageGallery, type GalleryImage } from './image-gallery';
 
 type ChatLink =
   | { readonly approval: string } | { readonly page: URL } | { readonly document: string } | { readonly image: string };
@@ -74,7 +76,7 @@ function markdown(text: string): readonly Token[] {
 
 @Component({
   selector: 'gw-chat-markdown',
-  imports: [NgTemplateOutlet, RouterLink, GwAttachmentImage, GwCodeBlock, GwDialog, GwDialogClose],
+  imports: [NgTemplateOutlet, RouterLink, ChatPictureGroups, GwAttachmentImage, GwImageGallery, GwCodeBlock, GwDialog, GwDialogClose],
   changeDetection: ChangeDetectionStrategy.OnPush,
   preserveWhitespaces: false,
   host: { class: 'gw-text-body gw-stack gw-stack--sm' },
@@ -90,8 +92,21 @@ export class GwChatMarkdown {
   private readonly injector = inject(Injector);
   private readonly dialog = viewChild(GwDialog);
   private readonly runId = computed(() => this.run().id);
+  private readonly pictureRun = computed(() => this.run().state === 'discarded' ? null : this.runId());
 
   protected readonly tokens = computed(() => markdown(this.text()));
+  protected readonly picture = computed(() => {
+    const run = this.pictureRun();
+    if (!run) return null;
+    const address = this.core.address();
+    return (token: Token): GalleryImage | null => {
+      if (token.type !== 'link' && token.type !== 'image') return null;
+      const target = chatLink(token.href, address);
+      return target && 'image' in target
+        ? { name: token.text || target.image, src: this.imageUrl(target.image) }
+        : null;
+    };
+  });
   protected readonly preview = linkedSignal({
     source: this.runId, computation: (): DocumentPreview | null => null,
   });
@@ -99,12 +114,6 @@ export class GwChatMarkdown {
   protected link(href: string): ChatLink | null {
     const target = chatLink(href, this.core.address());
     return target && ('document' in target || 'image' in target) && this.run().state === 'discarded' ? null : target;
-  }
-
-  /** The run's picture that a Markdown image shows. Any other image stays text: loading it would tell its site. */
-  protected image(href: string): string | null {
-    const target = this.link(href);
-    return target && 'image' in target ? target.image : null;
   }
 
   protected imageUrl(path: string): string {
