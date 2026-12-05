@@ -595,33 +595,25 @@ public final class Worktrees {
     }
   }
 
-  /** Use the fetched base or a local tip that already includes it. */
+  /** The local base as it stands, unpushed commits included; origin's only when no local branch has that name. */
   private String startPoint(Path root, String base, List<String> warnings) throws GitException {
     String local = "refs/heads/" + base;
+    if (commit(root, local)) {
+      return local;
+    }
+    String remote = "refs/remotes/origin/" + base;
     if (git.run(root, "remote", "get-url", "origin").ok()) {
-      String remote = "refs/remotes/origin/" + base;
       GitRunner.Result fetched = git.run(root, GitRunner.FETCH_TIMEOUT, "fetch", "--no-tags", "origin",
           "+" + local + ":" + remote);
-      if (fetched.ok()) {
-        GitRunner.Result upstream = git.run(root, "rev-parse", "--verify", "--quiet", remote + "^{commit}");
-        if (upstream.ok()) {
-          GitRunner.Result here = git.run(root, "rev-parse", "--verify", "--quiet", local + "^{commit}");
-          if (here.ok() && !upstream.line().equals(here.line())
-              && git.run(root, "merge-base", "--is-ancestor", upstream.line(), here.line()).ok()) {
-            return here.line();
-          }
-          return upstream.line();
-        }
+      if (!fetched.ok() && commit(root, remote)) {
+        warnings.add("GateRook could not fetch " + base + " from origin (" + fetched.problem() + "), so the "
+            + "worktree starts from origin/" + base + " as last fetched.");
       }
-      warnings.add("GateRook could not fetch " + base + " from origin (" + (fetched.ok() ? "no such branch there"
-          : fetched.problem()) + "), so the worktree starts from the local " + base + ".");
-    } else {
-      warnings.add("The project has no origin remote, so the worktree starts from the local " + base + ".");
     }
-    if (!commit(root, local)) {
-      throw new GitException("There is no branch " + base + " in " + root + ".");
+    if (!commit(root, remote)) {
+      throw new GitException("There is no branch " + base + " in " + root + " or on its origin.");
     }
-    return local;
+    return remote;
   }
 
   private boolean commit(Path root, String ref) throws GitException {

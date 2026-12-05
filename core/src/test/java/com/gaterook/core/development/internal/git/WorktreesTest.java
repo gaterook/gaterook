@@ -45,7 +45,7 @@ class WorktreesTest {
     assertThat(c.branch()).isEqualTo(BRANCH);
     assertThat(c.baseSha()).isEqualTo(head(project));
     assertThat(git(c.worktree(), "symbolic-ref", "--short", "HEAD")).isEqualTo(BRANCH);
-    assertThat(c.warnings()).singleElement().asString().contains("no origin");
+    assertThat(c.warnings()).isEmpty();
     assertThat(TestRepos.GIT.run(c.worktree(), "config", "branch." + BRANCH + ".merge").ok())
         .as("the run's branch tracks nothing").isFalse();
     assertThat(Files.readString(project.resolve(".git/info/exclude"))).contains(".worktrees/");
@@ -77,25 +77,55 @@ class WorktreesTest {
   }
 
   @Test
-  void originIsFetchedFirstAndAFailedFetchFallsBackToTheLocalBaseWithAWarning() throws Exception {
+  void theLocalBaseIsTakenAsItStandsAndOriginOnlyForABranchMissingHere() throws Exception {
     Path origin = dir.resolve("origin.git");
     git(dir, "clone", "-q", "--bare", project.toString(), origin.toString());
     Path other = dir.resolve("other");
     git(dir, "clone", "-q", origin.toString(), other.toString());
     commit(other, "new.txt", "x\n", "on origin only");
-    git(other, "push", "-q", "origin", "main");
+    git(other, "push", "-q", "origin", "main", "main:release");
     git(project, "remote", "add", "origin", origin.toString());
 
-    Worktrees.Created fetched = worktrees.create(project, "main", "gaterook/web-7-a4k7");
+    Worktrees.Created local = worktrees.create(project, "main", "gaterook/web-7-a4k7");
+    assertThat(local.baseSha()).as("origin's newer main is not taken").isEqualTo(head(project));
+    assertThat(local.warnings()).isEmpty();
+    assertThat(Files.exists(local.worktree().resolve("new.txt"))).isFalse();
 
-    assertThat(fetched.baseSha()).isEqualTo(head(other)).isNotEqualTo(head(project));
+    Worktrees.Created fetched = worktrees.create(project, "release", "gaterook/web-8-a4k7");
+    assertThat(fetched.baseSha()).isEqualTo(head(other));
     assertThat(fetched.warnings()).isEmpty();
-    assertThat(Files.exists(fetched.worktree().resolve("new.txt"))).isTrue();
 
     git(project, "remote", "set-url", "origin", dir.resolve("gone.git").toString());
-    Worktrees.Created local = worktrees.create(project, "main", "gaterook/web-8-a4k7");
-    assertThat(local.baseSha()).isEqualTo(head(project));
-    assertThat(local.warnings()).singleElement().asString().contains("could not fetch main");
+    Worktrees.Created stale = worktrees.create(project, "release", "gaterook/web-9-a4k7");
+    assertThat(stale.baseSha()).isEqualTo(head(other));
+    assertThat(stale.warnings()).singleElement().asString().contains("could not fetch release");
+    assertThatThrownBy(() -> worktrees.create(project, "nowhere", "gaterook/web-10-a4k7"))
+        .hasMessageContaining("no branch nowhere");
+  }
+
+  @Test
+  void claudeCodesEmptyStagingFolderAtTheWorkspaceRootIsNoLooseFile() throws Exception {
+    Path frontend = init(project.resolveSibling("web"));
+    var members = RunWorkspace.create(worktrees, List.of(new Folder(project.toString(), "main"),
+        new Folder(frontend.toString(), "main")), Worktrees.suggestBranch("PAY-314")).repositories();
+    Path workspace = RunWorkspace.workingDirectory(members);
+    Path staging = Files.createDirectories(workspace.resolve(".claude/.cc-writes"));
+    RunWorkspace.checkLayout(members, RunWorkspace.Scope.ENTIRE_WORKSPACE);
+
+    Path file = Files.writeString(staging.resolve("settings.local.json.tmp.0a1b2c3d"), "{}");
+    assertThatThrownBy(() -> RunWorkspace.checkLayout(members, RunWorkspace.Scope.ENTIRE_WORKSPACE))
+        .hasMessageContaining("outside its repository folders");
+    assertThatThrownBy(() -> RunWorkspace.remove(worktrees, members, workspace)).isInstanceOf(GitException.class);
+    assertThat(file).exists();
+    Files.delete(file);
+    Path link = Files.createSymbolicLink(staging.resolve("link"), project);
+    assertThatThrownBy(() -> RunWorkspace.checkLayout(members, RunWorkspace.Scope.ENTIRE_WORKSPACE))
+        .hasMessageContaining("outside its repository folders");
+    Files.delete(link);
+
+    RunWorkspace.remove(worktrees, members, workspace);
+    assertThat(workspace).doesNotExist();
+    assertThat(project.resolve(".git")).exists();
   }
 
   @Test
@@ -110,7 +140,8 @@ class WorktreesTest {
     assertThat(created.warnings()).isEmpty();
     assertThat(created.baseSha()).isEqualTo(head(project)).isEqualTo(head(created.worktree()));
     assertThat(Files.readString(created.worktree().resolve("local.txt"))).isEqualTo("local change\n");
-    assertThat(git(project, "rev-parse", "refs/remotes/origin/main")).isNotEqualTo(created.baseSha());
+    assertThat(TestRepos.GIT.run(project, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/main").ok())
+        .as("a local base is not fetched").isFalse();
   }
 
   @Test
