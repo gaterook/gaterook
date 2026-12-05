@@ -137,7 +137,7 @@ export interface RunBrowserState {
   readonly runId: string;
   readonly tabs: readonly RunBrowserTab[];
   readonly current: string | null;
-  /** Who uses the page: the agent, or the person after Take over. */
+  /** Who uses the page the pane shows: the agent, or the person, who took it over or opened it. */
   readonly owner: 'agent' | 'person';
   /** A page's dialog that waits for an answer: its kind and message. */
   readonly dialog: string | null;

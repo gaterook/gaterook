@@ -6,7 +6,7 @@
     <header class="gw-card__header">
       <div class="gw-card__heading">
         <h2 class="gw-card__title" id="tk-browser-t" tabindex="-1" #heading>{{ agent() }}'s browser</h2>
-        <p class="gw-card__description" id="tk-browser-d" aria-live="polite">@if (s?.selecting) {Click an element of the page to mention it in your message. Escape stops.} @else if (person) {You have control. {{ agent() }} waits until you give the page back.} @else {{{ agent() }} uses these pages. Take over to use one yourself.}</p>
+        <p class="gw-card__description" id="tk-browser-d" aria-live="polite">@if (s?.selecting) {Click an element of the page to mention it in your message. Escape stops.} @else if (person) {This page is yours, and {{ agent() }} goes on in its own tabs. Give back lets it use this one.} @else {{{ agent() }} uses these pages. Take over to use one yourself.}</p>
       </div>
       <div class="gw-card__actions">
         <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm" type="button" aria-label="Collapse the browser" [title]="'Collapse: ' + agent() + ' goes on in the background'" (click)="collapse()"><svg lucideIcon="chevron-right" class="gw-icon"></svg></button>
@@ -18,7 +18,7 @@
       <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm" type="button" aria-label="Reload" [attr.aria-disabled]="!tab || busy() ? 'true' : null" (click)="tab && act('reload')"><svg lucideIcon="rotate-cw" class="gw-icon"></svg></button>
       <form class="browser-address" (submit)="go($event, address.value)">
         <input #address class="gw-input gw-input--sm gw-input--mono" type="text" inputmode="url" autocomplete="off" spellcheck="false" aria-label="Address" aria-describedby="tk-browser-address-h" placeholder="Enter an address" [value]="tab?.url ?? ''" (focus)="address.select()">
-        <span class="gw-sr-only" id="tk-browser-address-h">Enter opens the page and gives you control of the browser.</span>
+        <span class="gw-sr-only" id="tk-browser-address-h">Enter opens the page in a tab of your own.</span>
       </form>
       @if (tab?.loading) {
         <span class="gw-spinner gw-spinner--sm" role="status" aria-label="Loading"></span>

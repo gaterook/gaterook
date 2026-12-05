@@ -12,9 +12,10 @@
 // - Every request of a run's pages passes the rules of run-browser-policy.ts. Permissions, downloads, client
 //   certificates and external programs are refused. A page's new window becomes a tab of the run in the window's own
 //   contents, so that it keeps its opener (a sign-in popup reports back to its page).
-// - The agent uses a tab through its debugger only. While the agent has control, the person's mouse and keys don't
-//   reach the page; after Take over, every command of that run answers `person_in_control`, and the person's tabs may
-//   go to any site. The agent uses no page on a site it may not open: it asks for the site first.
+// - The agent uses a tab through its debugger only, and the person's mouse and keys don't reach the agent's tabs. A tab
+//   the person takes over or opens is theirs until they give it back: a command on it answers `person_in_control`,
+//   the agent goes on in tabs of its own and never waits for the person, and the person's tab may go to any site. The
+//   agent uses no page on a site it may not open: it asks for the site first.
 import {
   app, BrowserWindow, nativeImage, session, View, WebContentsView,
   type BrowserWindowConstructorOptions, type Session, type WebContents, type WebPreferences, type WindowOpenHandlerResponse,
@@ -48,8 +49,8 @@ export interface RunBrowserOptions {
 
 const COMMANDS = '/internal/development/browser/commands';
 const ANSWERS = '/internal/development/browser/answers';
+/** Per run only: runs never take tabs from each other. */
 const MAX_RUN_TABS = 8;
-const MAX_TABS = 16;
 /** A tab's preferences; a page's new window gets them too (its session is its opener's). */
 const TAB_PREFERENCES: WebPreferences = { sandbox: true, contextIsolation: true, nodeIntegration: false,
   nodeIntegrationInSubFrames: false, nodeIntegrationInWorker: false, webSecurity: true, allowRunningInsecureContent: false,
@@ -72,6 +73,8 @@ interface Tab {
   /** Its contents are `cdp.contents`: the view lets go of them once a page closes itself. */
   readonly cdp: CdpTab;
   crashed: boolean;
+  /** The person took the tab over or opened it: the agent neither reads nor uses it until they give it back. */
+  person: boolean;
   /** The tab whose page opened this one: it comes back when this one closes. */
   opener: string | null;
   /** What the page tried and the rules refused, for the agent's next act: a window on a site it may not open. */
@@ -83,8 +86,10 @@ interface Run {
   readonly session: Session;
   policy: BrowserPolicy;
   readonly tabs: Map<string, Tab>;
+  /** The tab the pane shows. */
   current: string | null;
-  owner: 'agent' | 'person';
+  /** The tab of the agent's calls that name none: it opened or selected it last. */
+  agentTab: string | null;
   lastUse: number;
   nextTab: number;
   /** What host names resolved to: whether any address is this computer or a private network. */
@@ -315,10 +320,6 @@ export class RunBrowserHost {
     const run = known ?? this.newRun(runId);
     this.apply(run, c['policy']);
     run.lastUse = Date.now();
-    if (run.owner === 'person') {
-      throw new ToolError('person_in_control', 'The person is using this browser now. Wait until they give it back, or '
-        + 'ask with browser_request_takeover.');
-    }
     const a = (typeof c['args'] === 'object' && c['args'] !== null ? c['args'] : {}) as Record<string, unknown>;
     if (op === 'tabs') return this.tabs(run, a);
     if (op === 'navigate') return this.navigate(run, a);
@@ -395,7 +396,7 @@ export class RunBrowserHost {
 
   private newRun(id: string): Run {
     const s = session.fromPartition(`gw-run-${id}`);
-    const run: Run = { id, session: s, policy: NO_SITES, tabs: new Map(), current: null, owner: 'agent', lastUse: Date.now(),
+    const run: Run = { id, session: s, policy: NO_SITES, tabs: new Map(), current: null, agentTab: null, lastUse: Date.now(),
       nextTab: 1, addresses: new Map() };
     if (!this.prepared.has(s)) {
       this.prepared.add(s);
@@ -413,11 +414,9 @@ export class RunBrowserHost {
       const current = this.runs.get(id);
       const tab = details.resourceType === 'mainFrame';
       const finish = (address?: string): void => {
-        const verdict = judge(current?.policy ?? NO_SITES, details.url, tab, address, current?.owner === 'person');
-        if (!verdict.allow && tab && current) {
-          const t = this.tabOf(current, details.webContentsId);
-          if (t) t.cdp.refusedHost = verdict.host;
-        }
+        const t = current ? this.tabOf(current, details.webContentsId) : undefined;
+        const verdict = judge(current?.policy ?? NO_SITES, details.url, tab, address, t?.person === true);
+        if (!verdict.allow && tab && t) t.cdp.refusedHost = verdict.host;
         callback({ cancel: !verdict.allow });
       };
       if (!current || !needsAddress(current.policy, details.url, tab)) {
@@ -481,23 +480,19 @@ export class RunBrowserHost {
     return this.host;
   }
 
-  private tabCount(): number {
-    let n = 0;
-    for (const run of this.runs.values()) n += run.tabs.size;
-    return n;
-  }
-
   /** Why the run can't have another tab, or null. */
   private full(run: Run): string | null {
-    if (run.tabs.size >= MAX_RUN_TABS) return `This run has ${MAX_RUN_TABS} tabs, the most it may have. Close one with browser_tabs.`;
-    if (this.tabCount() >= MAX_TABS) return `GateRook has ${MAX_TABS} tabs open across its runs. Close one with browser_tabs.`;
-    return null;
+    return run.tabs.size >= MAX_RUN_TABS ? `This run has ${MAX_RUN_TABS} tabs, the most it may have. Close one with browser_tabs.` : null;
   }
 
-  private async newTab(run: Run, select = true): Promise<Tab> {
+  /**
+   * A new tab: the person's, which the pane shows, or the agent's own, its tab from now on, which the pane shows unless
+   * the person uses the page there.
+   */
+  private async newTab(run: Run, person = false): Promise<Tab> {
     const full = this.full(run);
     if (full) throw new ToolError('too_many_tabs', full);
-    const tab = this.makeTab(run);
+    const tab = this.makeTab(run, person);
     try {
       await tab.cdp.contents.loadURL('about:blank');
       await tab.cdp.attach();
@@ -505,7 +500,8 @@ export class RunBrowserHost {
       this.closeTab(run, tab.id);
       throw new ToolError('unavailable', `The tab couldn't be made: ${(e as Error).message}`);
     }
-    if (select || run.current === null) this.select(run, tab.id);
+    if (!person) run.agentTab = tab.id;
+    if (person || !this.personShown(run)) this.select(run, tab.id);
     this.changed(run.id);
     return tab;
   }
@@ -515,13 +511,18 @@ export class RunBrowserHost {
     if (this.pane?.run === run.id) this.placePane();
   }
 
+  /** Whether the pane shows a page the person uses: the agent's tabs then stay out of their way. */
+  private personShown(run: Run): boolean {
+    return run.current !== null && run.tabs.get(run.current)?.person === true;
+  }
+
   /**
    * A page opens a window. On an address its tab may go to, the window becomes a tab of the run in the contents
-   * Chromium made for it, so it keeps its opener; the person's own window comes to the front. Otherwise the agent hears
-   * of it after its act.
+   * Chromium made for it, so it keeps its opener; a window of the person's tab is theirs and comes to the front.
+   * Otherwise the agent hears of it after its act.
    */
   private openWindow(run: Run, opener: Tab, url: string, disposition: string): WindowOpenHandlerResponse {
-    const person = run.owner === 'person';
+    const person = opener.person;
     const verdict = judge(run.policy, url, true, undefined, person);
     const full = this.full(run);
     if (!verdict.allow || full !== null || this.runs.get(run.id) !== run) {
@@ -536,7 +537,7 @@ export class RunBrowserHost {
   private adopt(run: Run, opener: Tab, options: BrowserWindowConstructorOptions, url: string, select: boolean): WebContents {
     // shortcut: without the contents Chromium made (a window without its opener), the page loads in contents of our own.
     const guest = (options as { webContents?: WebContents }).webContents;
-    const tab = this.makeTab(run, guest);
+    const tab = this.makeTab(run, opener.person, guest);
     tab.opener = opener.id;
     const contents = tab.cdp.contents;
     void (async () => {
@@ -551,7 +552,7 @@ export class RunBrowserHost {
   }
 
   /** A tab in new contents of the run's session, or in `guest`: the contents Chromium made for a page's new window. */
-  private makeTab(run: Run, guest?: WebContents): Tab {
+  private makeTab(run: Run, person: boolean, guest?: WebContents): Tab {
     const view = guest ? new WebContentsView({ webContents: guest })
       : new WebContentsView({ webPreferences: { ...TAB_PREFERENCES, session: run.session } });
     const contents = view.webContents;
@@ -559,10 +560,10 @@ export class RunBrowserHost {
     const cdp = new CdpTab(contents, { picture, changed: () => this.dialogChanged(run.id, id),
       responded: (url, ip) => void this.rebound(run.id, url, ip, contents.id),
       mayUse: (url) => usable(run.policy, url),
-      person: () => run.owner === 'person',
+      person: () => tab.person,
       pointed: (x, y) => this.pointAt(tab, x, y),
       picked: (pick) => this.options.picked({ runId: run.id, tabId: id, ...pick }) });
-    const tab: Tab = { id, contentsId: contents.id, view, cdp, crashed: false, opener: null, notes: [] };
+    const tab: Tab = { id, contentsId: contents.id, view, cdp, crashed: false, person, opener: null, notes: [] };
     run.tabs.set(id, tab);
     this.byContents.set(contents.id, { run: run.id, tab: id });
     contents.setAudioMuted(true);
@@ -575,9 +576,9 @@ export class RunBrowserHost {
     emitter.removeAllListeners('-run-dialog');
     emitter.on('-run-dialog', () => undefined);
     contents.on('will-prevent-unload', (event) => event.preventDefault());
-    // While the agent has the page, the person's mouse and keys don't reach it; their pointer does while they pick an
+    // While the agent has the tab, the person's mouse and keys don't reach it; their pointer does while they pick an
     // element (the page's inspect overlay takes the click), and Escape stops picking.
-    const agentHas = (): boolean => run.owner === 'agent' && cdp.injecting === 0;
+    const agentHas = (): boolean => !tab.person && cdp.injecting === 0;
     contents.on('before-mouse-event', (event) => {
       if (agentHas() && !cdp.selecting) event.preventDefault();
     });
@@ -601,12 +602,17 @@ export class RunBrowserHost {
     return tab;
   }
 
+  /** The tab an agent's call names, else the agent's own; never one the person uses. */
   private tab(run: Run, tabId: unknown): Tab {
-    const id = typeof tabId === 'string' ? tabId : run.current;
+    const id = typeof tabId === 'string' ? tabId : run.agentTab;
     const tab = id ? run.tabs.get(id) : undefined;
     if (!tab) {
       throw new ToolError('no_tab', typeof tabId === 'string' ? `There is no tab ${tabId}. List them with browser_tabs.`
         : 'No page is open. Open one with browser_navigate.');
+    }
+    if (tab.person) {
+      throw new ToolError('person_in_control', `The person is using tab ${tab.id}; it is yours again once they give it `
+        + 'back. Go on in a tab of your own: browser_navigate without a tabId opens one.');
     }
     if (tab.crashed) throw new ToolError('tab_crashed', 'The page crashed. Load it again with browser_navigate.');
     return tab;
@@ -625,6 +631,10 @@ export class RunBrowserHost {
     if (run.current === id) {
       run.current = tab.opener !== null && run.tabs.has(tab.opener) ? tab.opener : [...run.tabs.keys()].at(-1) ?? null;
       if (this.pane?.run === run.id) this.placePane();
+    }
+    if (run.agentTab === id) {
+      const opener = tab.opener !== null ? run.tabs.get(tab.opener) : undefined;
+      run.agentTab = opener && !opener.person ? opener.id : [...run.tabs.values()].filter((t) => !t.person).at(-1)?.id ?? null;
     }
     this.changed(run.id);
   }
@@ -658,8 +668,8 @@ export class RunBrowserHost {
 
   private list(run: Run): string {
     if (run.tabs.size === 0) return 'No tabs are open.';
-    return [...run.tabs.values()].map((t) => `- ${t.id}${t.id === run.current ? ' (current)' : ''}: ${t.cdp.title() || 'Untitled'} `
-      + `${t.cdp.url()}${t.crashed ? ' (crashed)' : ''}`).join('\n');
+    return [...run.tabs.values()].map((t) => `- ${t.id}${t.id === run.agentTab ? ' (current)' : ''}${t.person
+      ? ' (the person\'s)' : ''}: ${t.cdp.title() || 'Untitled'} ${t.cdp.url()}${t.crashed ? ' (crashed)' : ''}`).join('\n');
   }
 
   private page(tab: Tab): { tabId: string; url: string; title: string } {
@@ -675,8 +685,8 @@ export class RunBrowserHost {
       }
       case 'select': {
         const tab = this.tab(run, a['tabId']);
-        run.current = tab.id;
-        if (this.pane?.run === run.id) this.placePane();
+        run.agentTab = tab.id;
+        if (!this.personShown(run)) this.select(run, tab.id);
         this.changed(run.id);
         return { text: this.list(run) };
       }
@@ -689,8 +699,11 @@ export class RunBrowserHost {
   }
 
   private async navigate(run: Run, a: Record<string, unknown>): Promise<Answer> {
-    let tab = typeof a['tabId'] === 'string' || run.current ? run.tabs.get(typeof a['tabId'] === 'string' ? a['tabId'] : run.current ?? '') : undefined;
-    if (!tab && typeof a['tabId'] === 'string') this.tab(run, a['tabId']);
+    // A crashed tab loads again. Without a tabId, a tab the person took from the agent leaves it a new one of its own.
+    const named = typeof a['tabId'] === 'string';
+    let tab = run.tabs.get(named ? String(a['tabId']) : run.agentTab ?? '');
+    if (named && (!tab || tab.person)) this.tab(run, a['tabId']);
+    if (tab?.person) tab = undefined;
     tab ??= await this.newTab(run);
     tab.crashed = false;
     let slow = false;
@@ -768,20 +781,27 @@ export class RunBrowserHost {
 
   // ── Control ─────────────────────────────────────────────────────────────────────────────────────────────────
 
-  private giveBack(run: Run): void {
-    if (run.owner === 'agent') return;
-    run.owner = 'agent';
+  /**
+   * The person gives back that tab, or every tab of the run they use. An agent left without a tab of its own gets the
+   * page the pane shows; otherwise the pane shows the agent's tab, unless the person still uses the page there.
+   */
+  private giveBack(run: Run, only?: Tab): void {
+    const given = [...(only ? [only] : run.tabs.values())].filter((t) => t.person);
+    if (given.length === 0) return;
+    for (const tab of given) tab.person = false;
+    const own = run.agentTab ? run.tabs.get(run.agentTab) : undefined;
+    if (!own || own.person) run.agentTab = run.current !== null && !run.tabs.get(run.current)?.person ? run.current : given[0]!.id;
+    else if (run.current !== own.id && !this.personShown(run)) this.select(run, own.id);
     const win = this.options.window();
     if (win && !win.isDestroyed()) win.webContents.focus();
     this.changed(run.id);
   }
 
-  /** A page's dialog while the person uses the page goes to them; the agent answers its own with handle_dialog. */
+  /** A page's dialog in the person's tab goes to them; the agent answers its own with handle_dialog. */
   private dialogChanged(runId: string, tabId: string): void {
     this.changed(runId);
-    const run = this.runs.get(runId);
-    const tab = run?.tabs.get(tabId);
-    if (run?.owner === 'person' && tab?.cdp.dialog) void this.askPerson(tab);
+    const tab = this.runs.get(runId)?.tabs.get(tabId);
+    if (tab?.person && tab.cdp.dialog) void this.askPerson(tab);
   }
 
   private async askPerson(tab: Tab): Promise<void> {
@@ -900,9 +920,10 @@ export class RunBrowserHost {
 
   /**
    * What the person does in the pane; `value` is the tab of select-tab and close-tab, the address of navigate and
-   * open. An address the person opens is theirs: they take over, and the agent's sites stay the core's to grant.
-   * Navigate loads it in the current tab, open in a new one beside the agent's pages. Either starts the run's browser
-   * when main has none for it, as after a restart of the app.
+   * open. An address the person opens goes to a tab of theirs, never to one of the agent's, and the agent's sites stay
+   * the core's to grant: navigate loads it in the tab the pane shows when that one is theirs, open and any other case in
+   * a new one. Either starts the run's browser when main has none for it, as after a restart of the app. Take over and
+   * Give back are about the tab the pane shows.
    */
   async action(runId: unknown, action: unknown, value?: unknown): Promise<RunBrowserState | null> {
     const id = developmentRunId(runId);
@@ -917,10 +938,9 @@ export class RunBrowserHost {
     switch (action) {
       case 'navigate':
       case 'open': {
-        const reuse = action === 'navigate' && tab && !tab.crashed ? tab : null;
+        const reuse = action === 'navigate' && tab?.person && !tab.crashed ? tab : null;
         if (!reuse && this.full(run)) throw new Error('The browser has as many tabs as it may have. Close one, then try again.');
-        run.owner = 'person';
-        const target = reuse ?? await this.newTab(run);
+        const target = reuse ?? await this.newTab(run, true);
         target.cdp.refusedHost = null;
         void target.cdp.contents.loadURL(url).catch(() => undefined);
         break;
@@ -947,12 +967,13 @@ export class RunBrowserHost {
         if (typeof tabId === 'string') this.closeTab(run, tabId);
         break;
       case 'take-over':
-        run.owner = 'person';
+        if (!tab) break;
+        tab.person = true;
         contents?.focus();
-        if (tab?.cdp.dialog) void this.askPerson(tab);
+        if (tab.cdp.dialog) void this.askPerson(tab);
         break;
       case 'give-back':
-        this.giveBack(run);
+        if (tab) this.giveBack(run, tab);
         break;
       default:
         throw new Error('Unknown browser action');
@@ -978,7 +999,7 @@ export class RunBrowserHost {
       tabs: [...run.tabs.values()].map((t) => ({ id: t.id, url: t.cdp.url(), title: t.cdp.title(),
         loading: !t.cdp.contents.isDestroyed() && t.cdp.contents.isLoading(), crashed: t.crashed })),
       current: run.current,
-      owner: run.owner,
+      owner: current?.person ? 'person' : 'agent',
       dialog: dialog ? `${dialog.type}: ${dialog.message}` : null,
       canGoBack: !!contents && contents.navigationHistory.canGoBack(),
       canGoForward: !!contents && contents.navigationHistory.canGoForward(),

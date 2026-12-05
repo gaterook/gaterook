@@ -161,7 +161,7 @@ export interface RunBrowserTab {
   readonly crashed: boolean;
 }
 
-/** A task run's browser as main shows it: its tabs, who uses the page, and a page's dialog that waits. */
+/** A task run's browser as main shows it: its tabs, who uses the page shown, and a page's dialog that waits. */
 export interface RunBrowserState {
   readonly runId: string;
   readonly tabs: readonly RunBrowserTab[];
