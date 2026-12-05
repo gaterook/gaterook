@@ -70,14 +70,24 @@ public interface AgentSession extends AutoCloseable {
    * @param endpoints  the run's ticket tools and the GateRook endpoints the person chose, each with its own token
    * @param readOnly   folders the person attached: the agent may read them, never write
    * @param resumeId   the agent's own conversation id to resume, or {@code null} for a new conversation
+   * @param worktrees  the run's repository worktrees: the worktree itself, or the repositories of a workspace
+   * @param scratch    the run's scratchpad in the system's temporary folder, a real path the agent may write in as in
+   *                   its worktrees; {@code null} when the run has none
    */
   record Spec(String runId, AgentSpec agent, Path program, Path worktree, Path runDir, Map<String, String> accountEnv,
-      Settings settings, List<Endpoint> endpoints, List<Path> readOnly, String resumeId, List<Path> worktrees) {
+      Settings settings, List<Endpoint> endpoints, List<Path> readOnly, String resumeId, List<Path> worktrees,
+      Path scratch) {
 
     public Spec(String runId, AgentSpec agent, Path program, Path worktree, Path runDir, Map<String, String> accountEnv,
         Settings settings, List<Endpoint> endpoints, List<Path> readOnly, String resumeId) {
       this(runId, agent, program, worktree, runDir, accountEnv, settings, endpoints, readOnly, resumeId,
           List.of(worktree));
+    }
+
+    public Spec(String runId, AgentSpec agent, Path program, Path worktree, Path runDir, Map<String, String> accountEnv,
+        Settings settings, List<Endpoint> endpoints, List<Path> readOnly, String resumeId, List<Path> worktrees) {
+      this(runId, agent, program, worktree, runDir, accountEnv, settings, endpoints, readOnly, resumeId, worktrees,
+          null);
     }
 
     /** Keep git invoked in the shared workspace from discovering the primary source checkout above it. */

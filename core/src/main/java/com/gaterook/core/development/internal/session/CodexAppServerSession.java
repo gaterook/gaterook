@@ -349,7 +349,10 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
     };
   }
 
-  /** The turn's sandbox: writes in the worktree alone (no temporary folders), no network without asking. */
+  /**
+   * The turn's sandbox: writes in the worktrees and the run's scratchpad alone (no other temporary folder), no network
+   * without asking.
+   */
   private ObjectNode sandboxPolicy(Mode mode) {
     ObjectNode policy = GppJson.object();
     switch (mode) {
@@ -358,6 +361,9 @@ final class CodexAppServerSession extends JsonRpcAgentSession {
         policy.put("type", "workspaceWrite");
         var writable = policy.putArray("writableRoots");
         spec.worktrees().forEach(root -> writable.add(root.toString()));
+        if (spec.scratch() != null) {
+          writable.add(spec.scratch().toString());
+        }
         policy.put("networkAccess", false).put("excludeTmpdirEnvVar", true).put("excludeSlashTmp", true);
       }
       case BYPASS -> policy.put("type", "dangerFullAccess");

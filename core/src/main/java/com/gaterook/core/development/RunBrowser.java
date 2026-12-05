@@ -25,6 +25,7 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
@@ -50,6 +51,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 import javax.imageio.ImageIO;
 import org.springframework.beans.factory.annotation.Value;
@@ -278,6 +280,8 @@ public final class RunBrowser {
     private final Instant expires;
     /** The threads of calls in progress, by request id: a cancelled request interrupts its thread. */
     private final Map<String, Thread> calls = new ConcurrentHashMap<>();
+    /** The number of the last picture kept in the scratchpad ({@link #keep}). */
+    private final AtomicInteger shots = new AtomicInteger();
 
     private Access(ActiveRun run, String digest, Instant expires) {
       this.run = run;
@@ -418,8 +422,9 @@ public final class RunBrowser {
           localOnly = true;
         }
       }
-      Path saveTo = tool.equals("browser_take_screenshot") && args.has("filename")
-          ? destination(mode, args.path("filename").asString("")) : null;
+      boolean named = args.has("filename");
+      Path saveTo = tool.equals("browser_take_screenshot")
+          ? destination(mode, named ? args.path("filename").asString("") : null) : null;
       JsonNode answer;
       try {
         answer = send(g, tool, args, localOnly);
@@ -433,32 +438,54 @@ public final class RunBrowser {
       opened(tool, args, answer);
       String image = answer.path("image").asString(null);
       String text = masked(answer.path("text").asString(""));
-      if (saveTo != null) {
+      String mime = image == null ? null : answer.path("mime").asString("image/jpeg");
+      if (saveTo != null && named) {
         text += save(saveTo, image);
+      } else if (saveTo != null && image != null) {
+        text += keep(saveTo, image, mime);
       }
-      return new Result(text, image, image == null ? null : answer.path("mime").asString("image/jpeg"));
+      return new Result(text, image, mime);
     }
 
     /**
-     * Where a picture goes when the agent names a file: a .png, .jpg or .jpeg file in one of the run's repositories,
-     * outside their protected places, as the agent's own edits there are decided. Plan only saves nothing, and Ask me
-     * asks the person first.
+     * Where a picture goes. Without a name, the run's scratchpad, where {@link #keep} gives it a new one, in every
+     * mode: nothing there is part of the task; {@code null} for a run without a scratchpad. A name the agent gives, a
+     * .png, .jpg or .jpeg file, that leads into the scratchpad is saved there in every mode too, and a relative one
+     * must. An absolute name elsewhere must be in one of the run's repositories, outside their protected places, as
+     * the agent's own edits there are decided: Plan only saves nothing, and Ask me asks the person first. A run
+     * without a scratchpad reads a relative name from its working folder.
      */
     private Path destination(Mode mode, String name) {
-      if (mode == Mode.PLAN) {
-        throw new Failure("plan_only", "This run is in Plan only mode: it saves no files. Take the picture without a "
-            + "filename.");
+      PathPolicy paths = run.broker().paths();
+      Path scratch = paths.scratch();
+      if (name == null) {
+        return scratch;
       }
       String lower = name.toLowerCase(Locale.ROOT);
       if (!lower.endsWith(".png") && !lower.endsWith(".jpg") && !lower.endsWith(".jpeg")) {
         throw new Failure("invalid", "Give the picture a file name that ends in .png, .jpg or .jpeg.");
       }
-      PathPolicy paths = run.broker().paths();
+      if (scratch != null) {
+        Path target = paths.resolve(name, scratch);
+        if (target != null && target.startsWith(scratch) && !target.equals(scratch)) {
+          return target;
+        }
+        if (!absolute(name)) {
+          throw new Failure("outside_scratchpad", "Give a file name in your scratchpad, " + RunScratch.shown(scratch)
+              + ", or an absolute path in one of this task's repository worktrees.");
+        }
+      }
+      if (mode == Mode.PLAN) {
+        throw new Failure("plan_only", "This run is in Plan only mode: it saves no files in the worktree. Take the "
+            + "picture without a filename, and GateRook keeps it in your scratchpad.");
+      }
       Place place = paths.place(name);
       if (place != Place.WORKTREE) {
         throw new Failure("outside_worktree", place == Place.PROTECTED ? "That folder configures git, an editor, CI "
-            + "or a coding agent: save the picture elsewhere in your worktree." : "Save the picture inside one of this "
-            + "task's repository worktrees, by a path relative to your working folder or an absolute one.");
+            + "or a coding agent: save the picture elsewhere in your worktree." : scratch != null ? "Save the picture "
+            + "in your scratchpad, by a file name, or in one of this task's repository worktrees, by its absolute path."
+            : "Save the picture inside one of this task's repository worktrees, by a path relative to your working "
+            + "folder or an absolute one.");
       }
       Path target = paths.resolve(name);
       if (mode == Mode.ASK) {
@@ -489,11 +516,15 @@ public final class RunBrowser {
           ImageIO.write(ImageIO.read(new ByteArrayInputStream(bytes)), "png", png);
           bytes = png.toByteArray();
         }
+        Path scratch = run.broker().paths().scratch();
+        if (scratch != null && target.startsWith(scratch)) {
+          ready(scratch);
+        }
         Path folder = Files.createDirectories(target.getParent());
         // shortcut: a folder swapped for a link after this look still leads the write out of the worktree, under a
         // picture's name; only the agent's own commands could race it. Upgrade with directory handles (openat).
         if (!folder.toRealPath().equals(folder) || run.broker().paths().place(target.toString()) != Place.WORKTREE) {
-          throw new Failure("outside_worktree", "The picture's folder leads out of the worktree.");
+          throw new Failure("outside_worktree", "The picture's folder leads out of the worktree or the scratchpad.");
         }
         // A new name opened once with CREATE_NEW: nothing the agent put there, a link included, is written through.
         Path part = folder.resolve(".gaterook-" + Long.toUnsignedString(RANDOM.nextLong(), 36) + ".part");
@@ -506,14 +537,65 @@ public final class RunBrowser {
       } catch (IOException | IllegalArgumentException e) {
         throw new Failure("unavailable", "The picture couldn't be saved: " + e.getMessage());
       }
-      String shown = shown(target);
+      return saved(target);
+    }
+
+    /**
+     * Keeps every picture of the page in the run's scratchpad under a new name, screenshot-1.jpg, screenshot-2.jpg…,
+     * that nothing there had: a link is never written through. A picture that can't be kept still comes back.
+     */
+    private String keep(Path scratch, String image, String mime) {
+      String ending = "image/png".equals(mime) ? ".png" : ".jpg";
+      try {
+        byte[] bytes = Base64.getDecoder().decode(image);
+        ready(scratch);
+        for (int tries = 0; tries < 10_000; tries++) {
+          Path file = scratch.resolve("screenshot-" + shots.incrementAndGet() + ending);
+          try {
+            Files.write(file, bytes, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+            return saved(file);
+          } catch (FileAlreadyExistsException e) {
+            // Kept before GateRook restarted, or made by the agent: the next number.
+          }
+        }
+      } catch (IOException | IllegalArgumentException e) {
+        return "\nGateRook couldn't keep this picture in your scratchpad (" + e.getClass().getSimpleName() + ").";
+      }
+      return "\nGateRook couldn't keep this picture in your scratchpad: every name is taken.";
+    }
+
+    /**
+     * The scratchpad as the run's start made it ({@link RunScratch}): the system may clear an old folder of its
+     * temporary folder, and anyone may then make one of that name, so it is made again, real and the account's alone,
+     * before anything is written in it.
+     */
+    private static void ready(Path scratch) throws IOException {
+      RunService.checkedPrivateDirectory(RunService.checkedPrivateDirectory(scratch.getParent(), true)
+          .resolve(scratch.getFileName()), true);
+    }
+
+    private String saved(Path file) {
+      String shown = shown(file);
       return "\nSaved as " + shown + ". To show it to the person, put ![What it shows](" + shown + ") in your "
           + "message.";
     }
 
-    /** {@code path} from the agent's working folder, the worktree's top folder, with forward slashes. */
+    /**
+     * {@code path} as the agent writes it: a picture in the scratchpad by its absolute path, one in a worktree from the
+     * agent's working folder, the worktree's top folder; with forward slashes.
+     */
     private String shown(Path path) {
-      return run.broker().paths().worktree().relativize(path).toString().replace(File.separatorChar, '/');
+      Path scratch = run.broker().paths().scratch();
+      return scratch != null && path.startsWith(scratch) ? RunScratch.shown(path)
+          : run.broker().paths().worktree().relativize(path).toString().replace(File.separatorChar, '/');
+    }
+
+    private static boolean absolute(String name) {
+      try {
+        return name.startsWith("~/") || Path.of(name).isAbsolute();
+      } catch (InvalidPathException e) {
+        return false;
+      }
     }
 
     private Failure planOnly() {
@@ -767,8 +849,8 @@ public final class RunBrowser {
         }
         Place place = absolute ? run.broker().paths().place(path) : Place.OUTSIDE;
         if (place != Place.WORKTREE && place != Place.READ_ONLY) {
-          throw new Failure("outside_worktree", "Upload only files of the run's worktree or of folders the person "
-              + "attached, by their absolute paths.");
+          throw new Failure("outside_worktree", "Upload only files of the run's worktree, its scratchpad or folders "
+              + "the person attached, by their absolute paths.");
         }
       }
     }

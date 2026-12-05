@@ -349,7 +349,8 @@ public final class ClaudeStreamSession implements AgentSession {
           + "rename it .claude, then continue the run.");
     }
     Spec launch = new Spec(spec.runId(), spec.agent(), spec.program(), spec.worktree(), spec.runDir(),
-        spec.accountEnv(), settings, spec.endpoints(), spec.readOnly(), spoken ? sessionId : null, spec.worktrees());
+        spec.accountEnv(), settings, spec.endpoints(), spec.readOnly(), spoken ? sessionId : null, spec.worktrees(),
+        spec.scratch());
     List<String> args;
     try {
       args = ClaudeLaunch.prepare(launch, sessionId, sandbox);

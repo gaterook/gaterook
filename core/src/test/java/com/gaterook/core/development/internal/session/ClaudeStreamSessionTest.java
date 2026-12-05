@@ -185,12 +185,13 @@ class ClaudeStreamSessionTest {
   }
 
   @Test
-  void aSharedWorkspaceGuardsGitAndAgentSettingsOfEveryRepository() throws Exception {
+  void aSharedWorkspaceGuardsGitAndAgentSettingsOfEveryRepositoryAndWritesInTheScratchpad() throws Exception {
     Spec base = spec(Mode.EDIT, null, null);
     Path one = Files.createDirectory(worktree.resolve("1-api"));
     Path two = Files.createDirectory(worktree.resolve("2-web"));
+    Path scratch = worktree.getParent().resolve("scratch");
     Spec shared = new Spec(base.runId(), base.agent(), base.program(), worktree, runDir, base.accountEnv(),
-        base.settings(), List.of(), List.of(), null, List.of(one, two));
+        base.settings(), List.of(), List.of(), null, List.of(one, two), scratch);
     session = new ClaudeStreamSession.Factory(launcher, true).create(shared, sink);
     session.open();
 
@@ -203,6 +204,9 @@ class ClaudeStreamSessionTest {
       assertThat(settings.at("/permissions/ask")).extracting(JsonNode::asString)
           .contains("Edit(" + ClaudeLaunch.rulePath(repository) + "/.git)");
     }
+    assertThat(settings.at("/sandbox/filesystem/allowWrite")).extracting(JsonNode::asString)
+        .containsExactly(scratch.toString());
+    assertThat(ClaudeLaunch.settings(base, true).at("/sandbox/filesystem/allowWrite").isMissingNode()).isTrue();
   }
 
   @Test

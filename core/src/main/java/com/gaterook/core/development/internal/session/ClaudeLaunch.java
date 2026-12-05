@@ -89,8 +89,9 @@ final class ClaudeLaunch {
    *       apply the run's permissions at their own server;</li>
    *   <li>no tool reads or changes the runs' private folders, where each run's endpoint tokens are;</li>
    *   <li>Edit in its worktree with a sandbox here: commands run in Claude's sandbox without asking, never outside
-   *       it, and the sandbox writes nothing protected and reads no run's folder. Every other mode turns the sandbox
-   *       off, so no command skips the ask because it is sandboxed.</li>
+   *       it, and the sandbox writes nothing protected and reads no run's folder; it writes in the run's scratchpad
+   *       as in its worktree. Every other mode turns the sandbox off, so no command skips the ask because it is
+   *       sandboxed.</li>
    * </ul>
    * Bypass permissions, chosen explicitly, adds nothing. Rule paths start with {@code //} (absolute; a single
    * {@code /} would be relative to this file's folder); sandbox paths are plain absolute paths.
@@ -126,6 +127,9 @@ final class ClaudeLaunch {
     if (mode == Mode.EDIT && sandbox) {
       box.put("enabled", true).put("autoAllowBashIfSandboxed", true).put("allowUnsandboxedCommands", false);
       ObjectNode files = box.putObject("filesystem");
+      if (spec.scratch() != null) {
+        files.putArray("allowWrite").add(spec.scratch().toString());
+      }
       ArrayNode denyWrite = files.putArray("denyWrite");
       for (Path folder : spec.projectRoots()) {
         AgentSession.PROTECTED.forEach(p -> denyWrite.add(folder.resolve(p).toString()));

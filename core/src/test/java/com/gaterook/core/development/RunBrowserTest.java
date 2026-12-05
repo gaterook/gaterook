@@ -29,6 +29,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -44,6 +45,8 @@ import javax.imageio.ImageIO;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.Mockito;
 import org.mockito.invocation.Invocation;
@@ -124,8 +127,13 @@ class RunBrowserTest {
 
   /** A run of {@code repositories}: the worktree itself, or folders in it when it is a workspace. */
   private Run run(Mode mode, List<Path> repositories) throws IOException {
+    return run(mode, repositories, null);
+  }
+
+  /** A run with its scratchpad, a real path; without one when it is {@code null}. */
+  private Run run(Mode mode, List<Path> repositories, Path scratch) throws IOException {
     PermissionBroker broker = new PermissionBroker(mode, new PathPolicy(worktree.toRealPath(), List.of(),
-        repositories));
+        repositories, scratch));
     ItemWriter items = mock(ItemWriter.class);
     when(items.agentId(anyString())).thenCallRealMethod();
     ActiveRun run = new ActiveRun("r-" + mode.name().toLowerCase(), items, broker, mock(ActiveRun.Host.class));
@@ -321,6 +329,84 @@ class RunBrowserTest {
     }
     return ok("A picture of the viewport, 4x3 pixels.").put("image", Base64.getEncoder()
         .encodeToString(jpeg.toByteArray())).put("mime", "image/jpeg");
+  }
+
+  @Test
+  @DisabledOnOs(OS.WINDOWS)
+  void everyPictureIsKeptInTheScratchpadUnderANewNameInEveryMode(@TempDir Path temp) throws Exception {
+    Path scratch = Files.createDirectory(temp.toRealPath().resolve("scratch"));
+    Path elsewhere = Files.createDirectory(temp.toRealPath().resolve("elsewhere"));
+    ObjectNode shot = picture();
+    answers = c -> shot;
+    byte[] jpeg = Base64.getDecoder().decode(shot.get("image").asString());
+    for (Mode mode : List.of(Mode.PLAN, Mode.ASK)) {
+      Run r = run(mode, List.of(worktree.toRealPath()), scratch);
+      String first = r.access.call("browser_take_screenshot", args("{}"), "1").text();
+      Path kept = scratch.resolve(mode == Mode.PLAN ? "screenshot-1.jpg" : "screenshot-2.jpg");
+      String shown = kept.toString().replace('\\', '/');
+      assertThat(first).isEqualTo("A picture of the viewport, 4x3 pixels.\nSaved as " + shown + ". To show it to the "
+          + "person, put ![What it shows](" + shown + ") in your message.");
+      assertThat(Files.readAllBytes(kept)).isEqualTo(jpeg);
+      assertThat(r.broker.anyWaiting()).isFalse();
+    }
+    // Names the agent took, and a link there, are skipped and never written through.
+    Run r = run(Mode.EDIT, List.of(worktree.toRealPath()), scratch);
+    Files.writeString(scratch.resolve("screenshot-1.jpg"), "mine");
+    Path victim = Files.writeString(elsewhere.resolve("victim.jpg"), "theirs");
+    Files.delete(scratch.resolve("screenshot-2.jpg"));
+    Files.createSymbolicLink(scratch.resolve("screenshot-2.jpg"), victim);
+    assertThat(r.access.call("browser_take_screenshot", args("{}"), "2").text()).contains("screenshot-3.jpg");
+    assertThat(Files.readString(scratch.resolve("screenshot-1.jpg"))).isEqualTo("mine");
+    assertThat(Files.readString(victim)).isEqualTo("theirs");
+    assertThat(worktree).isEmptyDirectory();
+    // Cleared by the system, made again for the account alone; made by someone else's link, not written through.
+    try (var files = Files.list(scratch)) {
+      for (Path f : files.toList()) {
+        Files.delete(f);
+      }
+    }
+    Files.delete(scratch);
+    assertThat(r.access.call("browser_take_screenshot", args("{}"), "3").text()).contains("screenshot-4.jpg");
+    assertThat(PosixFilePermissions.toString(Files.getPosixFilePermissions(scratch))).isEqualTo("rwx------");
+    Files.delete(scratch.resolve("screenshot-4.jpg"));
+    Files.delete(scratch);
+    Files.createSymbolicLink(scratch, elsewhere);
+    assertThat(r.access.call("browser_take_screenshot", args("{}"), "4").text())
+        .endsWith("GateRook couldn't keep this picture in your scratchpad (IOException).");
+    try (var files = Files.list(elsewhere)) {
+      assertThat(files).containsExactly(victim);
+    }
+  }
+
+  @Test
+  @DisabledOnOs(OS.WINDOWS)
+  void aNamedPictureGoesInTheScratchpadAndARelativeNameStaysThere(@TempDir Path temp) throws Exception {
+    Path scratch = Files.createDirectory(temp.toRealPath().resolve("scratch"));
+    Path elsewhere = Files.createDirectory(temp.toRealPath().resolve("elsewhere"));
+    Files.createSymbolicLink(scratch.resolve("linked"), elsewhere);
+    answers = c -> picture();
+    Run plan = run(Mode.PLAN, List.of(worktree.toRealPath()), scratch);
+    assertThat(plan.access.call("browser_take_screenshot", args("{\"filename\":\"shots/home.png\"}"), "1").text())
+        .contains("Saved as " + scratch.resolve("shots/home.png").toString().replace('\\', '/') + ".");
+    assertThat(Files.readAllBytes(scratch.resolve("shots/home.png"))).startsWith(0x89, 'P', 'N', 'G');
+    String absolute = scratch.resolve("page.jpg").toString().replace('\\', '/');
+    assertThat(plan.access.call("browser_take_screenshot", args("{\"filename\":\"" + absolute + "\"}"), "2").text())
+        .contains("Saved as " + absolute + ".");
+    for (String name : List.of("../x.png", "linked/x.png", "~/x.png")) {
+      assertThat(code(() -> plan.access.call("browser_take_screenshot", args("{\"filename\":\"" + name + "\"}"),
+          name))).as(name).isEqualTo(name.startsWith("~") ? "plan_only" : "outside_scratchpad");
+    }
+    // An absolute path in the worktree keeps the worktree's rules: Plan only saves nothing there.
+    String inWorktree = worktree.toRealPath().resolve("page.png").toString();
+    assertThat(code(() -> plan.access.call("browser_take_screenshot", args("{\"filename\":\"" + inWorktree
+        + "\"}"), "3"))).isEqualTo("plan_only");
+    Run edit = run(Mode.EDIT, List.of(worktree.toRealPath()), scratch);
+    assertThat(edit.access.call("browser_take_screenshot", args("{\"filename\":\"" + inWorktree + "\"}"), "4")
+        .text()).contains("Saved as page.png.");
+    try (var files = Files.list(elsewhere)) {
+      assertThat(files).isEmpty();
+    }
+    assertThat(plan.broker.anyWaiting()).isFalse();
   }
 
   @Test

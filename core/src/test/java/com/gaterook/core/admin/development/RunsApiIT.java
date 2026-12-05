@@ -29,12 +29,14 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -134,10 +136,17 @@ class RunsApiIT {
   }
 
   @AfterAll
-  static void stop() {
-    core.close();
-    jira.close();
-    github.close();
+  static void stop() throws IOException {
+    try {
+      // The runs' scratchpads are in the system's temporary folder, outside the test's home.
+      for (JsonNode r : api.ok("/api/development/runs")) {
+        deleteTree(scratchpad(r.path("id").asString()));
+      }
+    } finally {
+      core.close();
+      jira.close();
+      github.close();
+    }
   }
 
   /**
@@ -283,6 +292,26 @@ class RunsApiIT {
 
   private static Path runDir(String id) {
     return core.bean(GatewayPaths.class).home().resolve("agents").resolve("runs").resolve(id);
+  }
+
+  /** A run's scratchpad where the documentation puts it: {@code /tmp/gaterook-<uid>/<id>}, or in the account's Temp. */
+  private static Path scratchpad(String id) throws IOException {
+    Path parent = OS.current() == OS.WINDOWS
+        ? Path.of(System.getenv("LOCALAPPDATA"), "Temp").toRealPath().resolve("gaterook")
+        : Path.of("/tmp").toRealPath().resolve("gaterook-" + Files.getAttribute(base, "unix:uid"));
+    return parent.resolve(id);
+  }
+
+  /** Deletes a folder and what is in it; links are deleted, never followed. */
+  private static void deleteTree(Path path) throws IOException {
+    if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
+      return;
+    }
+    try (Stream<Path> files = Files.walk(path)) {
+      for (Path file : files.sorted(Comparator.reverseOrder()).toList()) {
+        Files.delete(file);
+      }
+    }
   }
 
   private static List<JsonNode> lines(Path jsonl) throws IOException {
@@ -2352,6 +2381,8 @@ class RunsApiIT {
     api.expect(422, HttpMethod.POST, discard, "{}");
     api.expect(422, HttpMethod.POST, discard, "{\"confirm\":\"" + branch + "\",\"force\":true}");
     assertThat(worktree.resolve("gone.txt")).hasContent("bye");
+    Path scratch = scratchpad(id);
+    assertThat(scratch).isDirectory();
 
     JsonNode done = api.expect(200, HttpMethod.POST, discard, "{\"confirm\":\"" + branch + "\"}");
 
@@ -2361,6 +2392,7 @@ class RunsApiIT {
     assertThat(TestRepos.GIT.run(repo, "show-ref", "--verify", "--quiet", "refs/heads/" + branch).ok()).isFalse();
     assertThat(TestRepos.GIT.run(repo, "worktree", "list").out()).doesNotContain(worktree.toString());
     assertThat(runDir(id)).doesNotExist();
+    assertThat(scratch).doesNotExist();
     assertThat(initialize(url, token)).isEqualTo(401);
     assertThat(TestRepos.head(repo)).isEqualTo(r.get("baseSha").asString());
     // The conversation stays; nothing more happens to the run.

@@ -21,8 +21,8 @@ interface DocumentPreview {
 }
 
 /**
- * Match the relative Markdown and picture paths the core can read (`RunDocument`). It verifies the run and its worktree
- * on every read.
+ * Match the Markdown and picture paths the core can read (`RunDocument`): relative to the run's worktree, or absolute
+ * (`/…`, `C:/…`) in the worktree or the run's scratchpad. It verifies the run and where the file is on every read.
  */
 function documentLink(href: string): ChatLink | null {
   if (/%2f/i.test(href)) return null;
@@ -33,9 +33,10 @@ function documentLink(href: string): ChatLink | null {
     return null;
   }
   const document = /\.md$/i.test(path);
+  const relative = path.replace(/^(?:[a-z]:)?\//i, '');
   if (path.length > 4096 || (!document && !/\.(?:png|jpe?g|gif|webp)$/i.test(path))
-      || /[\\:?#%*"<>|\p{Cc}\p{Cf}\p{Cs}]/u.test(path)) return null;
-  const parts = path.split('/');
+      || /[\\:?#%*"<>|\p{Cc}\p{Cf}\p{Cs}]/u.test(relative)) return null;
+  const parts = relative.split('/');
   if (parts.some(part => !part || /^[. ]|[. ]$/.test(part)
       || /^(con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[0-9¹²³])(?: *\.|$)/i.test(part))) return null;
   return document ? { document: path } : { image: path };
