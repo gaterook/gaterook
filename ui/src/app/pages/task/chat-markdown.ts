@@ -3,21 +3,27 @@ import { ChangeDetectionStrategy, Component, Injector, afterNextRender, computed
 import { RouterLink } from '@angular/router';
 import { Lexer, type Token } from 'marked';
 import { GwCodeBlock } from '../../code/code-block';
+import { ApiClient } from '../../core/api/api-client';
 import { DevelopmentApi, Run } from '../../core/api/development.api';
 import { DesktopBridge } from '../../core/desktop/desktop-bridge';
 import { CoreStore } from '../../core/stores/core.store';
 import { GwDialog, GwDialogClose } from '../../kit/dialog';
 import { ToastService } from '../../kit/toast.service';
 import { openTrackerPage, problem } from '../tasks/trackers.data';
+import { GwAttachmentImage } from './attachment-image';
 
-type ChatLink = { readonly approval: string } | { readonly page: URL } | { readonly document: string };
+type ChatLink =
+  | { readonly approval: string } | { readonly page: URL } | { readonly document: string } | { readonly image: string };
 interface DocumentPreview {
   readonly path: string;
   readonly tokens?: readonly Token[];
   readonly error?: ReturnType<typeof problem>;
 }
 
-/** Match the relative Markdown paths the core can preview. It verifies the run and its worktree on every read. */
+/**
+ * Match the relative Markdown and picture paths the core can read (`RunDocument`). It verifies the run and its worktree
+ * on every read.
+ */
 function documentLink(href: string): ChatLink | null {
   if (/%2f/i.test(href)) return null;
   let path: string;
@@ -26,11 +32,13 @@ function documentLink(href: string): ChatLink | null {
   } catch {
     return null;
   }
-  if (path.length > 4096 || !/\.md$/i.test(path) || /[\\:?#%*"<>|\p{Cc}\p{Cf}\p{Cs}]/u.test(path)) return null;
+  const document = /\.md$/i.test(path);
+  if (path.length > 4096 || (!document && !/\.(?:png|jpe?g|gif|webp)$/i.test(path))
+      || /[\\:?#%*"<>|\p{Cc}\p{Cf}\p{Cs}]/u.test(path)) return null;
   const parts = path.split('/');
   if (parts.some(part => !part || /^[. ]|[. ]$/.test(part)
       || /^(con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[0-9¹²³])(?: *\.|$)/i.test(part))) return null;
-  return { document: path };
+  return document ? { document: path } : { image: path };
 }
 
 /**
@@ -65,7 +73,7 @@ function markdown(text: string): readonly Token[] {
 
 @Component({
   selector: 'gw-chat-markdown',
-  imports: [NgTemplateOutlet, RouterLink, GwCodeBlock, GwDialog, GwDialogClose],
+  imports: [NgTemplateOutlet, RouterLink, GwAttachmentImage, GwCodeBlock, GwDialog, GwDialogClose],
   changeDetection: ChangeDetectionStrategy.OnPush,
   preserveWhitespaces: false,
   host: { class: 'gw-text-body gw-stack gw-stack--sm' },
@@ -89,7 +97,17 @@ export class GwChatMarkdown {
 
   protected link(href: string): ChatLink | null {
     const target = chatLink(href, this.core.address());
-    return target && 'document' in target && this.run().state === 'discarded' ? null : target;
+    return target && ('document' in target || 'image' in target) && this.run().state === 'discarded' ? null : target;
+  }
+
+  /** The run's picture that a Markdown image shows. Any other image stays text: loading it would tell its site. */
+  protected image(href: string): string | null {
+    const target = this.link(href);
+    return target && 'image' in target ? target.image : null;
+  }
+
+  protected imageUrl(path: string): string {
+    return ApiClient.path`/api/development/runs/${this.runId()}/image` + '?path=' + encodeURIComponent(path);
   }
 
   protected async openDocument(path: string, opener: HTMLElement): Promise<void> {

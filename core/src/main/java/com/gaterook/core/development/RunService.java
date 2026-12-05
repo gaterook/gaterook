@@ -1181,6 +1181,17 @@ public class RunService {
     return new DocumentView(mask(RunDocument.read(workspace, RunWorkspace.roots(repositories(row)), path)).text());
   }
 
+  /** A picture in the run's working directory for its chat, as its first bytes show it. GateRook can't mask one. */
+  public AttachmentImage image(String id, String path) {
+    DevelopmentRunEntity row = internal(id);
+    byte[] bytes = RunDocument.picture(worktreeOf(row), RunWorkspace.roots(repositories(row)), path);
+    String type = imageType(bytes);
+    if (type == null) {
+      throw ProblemException.unprocessable("Unreadable picture", "Choose a PNG, JPEG, GIF or WebP picture.", "/path");
+    }
+    return new AttachmentImage(type, bytes);
+  }
+
   static List<RunRepository> repositories(DevelopmentRunEntity row) {
     return RunWorkspace.repositories(row);
   }

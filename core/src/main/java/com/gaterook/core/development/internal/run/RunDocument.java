@@ -13,10 +13,21 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
-/** Reads a bounded UTF-8 document from the run's verified workspace, including untracked and ignored files. */
+/**
+ * Reads a bounded UTF-8 document or picture from the run's verified workspace, including untracked and ignored files.
+ */
 public final class RunDocument {
 
   static final int MAX_BYTES = 256 * 1024;
+  static final int MAX_PICTURE_BYTES = 10 * 1024 * 1024;
+
+  /** What a reader takes: its file name endings, its size limit and the words of its problems. */
+  private record Kind(String noun, String file, String choice, List<String> endings, int limit, String size) {}
+
+  private static final Kind DOCUMENT = new Kind("Document", "Markdown file", "a Markdown file", List.of(".md"),
+      MAX_BYTES, "256 KiB");
+  private static final Kind PICTURE = new Kind("Picture", "picture", "a PNG, JPEG, GIF or WebP picture",
+      List.of(".png", ".jpg", ".jpeg", ".gif", ".webp"), MAX_PICTURE_BYTES, "10 MiB");
   private static final Pattern DEVICE = Pattern.compile(
       "(?i)(?:CON|PRN|AUX|NUL|CONIN\\$|CONOUT\\$|(?:COM|LPT)[0-9¹²³])(?: *\\..*)?");
 
@@ -50,64 +61,79 @@ public final class RunDocument {
   private RunDocument() {}
 
   public static String read(Path root, List<Path> repositories, String relative) {
-    if (relative == null || relative.length() > 4096 || !relative.toLowerCase(Locale.ROOT).endsWith(".md")
-        || relative.codePoints().anyMatch(c -> Character.isISOControl(c) || Character.getType(c) == Character.FORMAT
-            || Character.getType(c) == Character.SURROGATE || "\\:?#%*\"<>|".indexOf(c) >= 0)) {
-      throw invalidPath();
-    }
-    for (String part : relative.split("/", -1)) {
-      if (part.isEmpty() || part.startsWith(".") || part.startsWith(" ") || part.endsWith(".") || part.endsWith(" ")
-          || DEVICE.matcher(part).matches()) {
-        throw invalidPath();
-      }
-    }
-    Path file = root.resolve(relative);
-    if (repositories.stream().noneMatch(file::startsWith)) throw invalidPath();
+    byte[] bytes = bytes(root, repositories, relative, DOCUMENT);
     try {
-      byte[] bytes = readFile(file);
-      if (bytes.length > MAX_BYTES) {
-        throw ProblemException.unprocessable("Document too large", "Open a Markdown file of 256 KiB or less.", "/path");
-      }
       String text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
       if (text.indexOf('\0') >= 0) throw invalidText();
       return text;
     } catch (CharacterCodingException e) {
       throw invalidText();
-    } catch (IOException e) {
-      throw ProblemException.notFound("Document unavailable",
-          "Check that the Markdown file still exists in this run's worktree and uses no hard or symbolic links.");
     }
   }
 
-  private static ProblemException invalidPath() {
-    return ProblemException.unprocessable("Invalid document path",
-        "Choose a relative path to a Markdown file in this run's worktree.", "/path");
+  /** The bytes of a file named as a PNG, JPEG, GIF or WebP picture; the caller checks what they are. */
+  public static byte[] picture(Path root, List<Path> repositories, String relative) {
+    return bytes(root, repositories, relative, PICTURE);
+  }
+
+  private static byte[] bytes(Path root, List<Path> repositories, String relative, Kind kind) {
+    if (relative == null || relative.length() > 4096
+        || kind.endings().stream().noneMatch(relative.toLowerCase(Locale.ROOT)::endsWith)
+        || relative.codePoints().anyMatch(c -> Character.isISOControl(c) || Character.getType(c) == Character.FORMAT
+            || Character.getType(c) == Character.SURROGATE || "\\:?#%*\"<>|".indexOf(c) >= 0)) {
+      throw invalidPath(kind);
+    }
+    for (String part : relative.split("/", -1)) {
+      if (part.isEmpty() || part.startsWith(".") || part.startsWith(" ") || part.endsWith(".") || part.endsWith(" ")
+          || DEVICE.matcher(part).matches()) {
+        throw invalidPath(kind);
+      }
+    }
+    Path file = root.resolve(relative);
+    if (repositories.stream().noneMatch(file::startsWith)) throw invalidPath(kind);
+    try {
+      byte[] bytes = readFile(file, kind);
+      if (bytes.length > kind.limit()) {
+        throw ProblemException.unprocessable(kind.noun() + " too large",
+            "Open a " + kind.file() + " of " + kind.size() + " or less.", "/path");
+      }
+      return bytes;
+    } catch (IOException e) {
+      throw ProblemException.notFound(kind.noun() + " unavailable", "Check that the " + kind.file()
+          + " still exists in this run's worktree and uses no hard or symbolic links.");
+    }
+  }
+
+  private static ProblemException invalidPath(Kind kind) {
+    return ProblemException.unprocessable("Invalid " + kind.noun().toLowerCase(Locale.ROOT) + " path",
+        "Choose a relative path to " + kind.choice() + " in this run's worktree.", "/path");
   }
 
   private static ProblemException invalidText() {
     return ProblemException.unprocessable("Unreadable document", "Choose a UTF-8 Markdown text file.", "/path");
   }
 
-  private static byte[] readFile(Path file) throws IOException {
-    if (NativeOs.isWindows()) return NativeOs.readWindowsDocument(file, MAX_BYTES);
+  private static byte[] readFile(Path file, Kind kind) throws IOException {
+    if (NativeOs.isWindows()) return NativeOs.readWindowsDocument(file, kind.limit());
     ProcessBuilder reader = new ProcessBuilder("/usr/bin/perl", "-T", "-e", POSIX_READ, "--", file.toString(),
-        Integer.toString(MAX_BYTES + 1)).directory(file.getRoot().toFile()).redirectError(ProcessBuilder.Redirect.DISCARD);
+        Integer.toString(kind.limit() + 1)).directory(file.getRoot().toFile()).redirectError(ProcessBuilder.Redirect.DISCARD);
     reader.environment().clear();
     Process child;
     try {
       child = reader.start();
     } catch (IOException e) {
-      throw ProblemException.conflict("Document reader unavailable", "Check that system Perl is installed at /usr/bin/perl.");
+      throw ProblemException.conflict(kind.noun() + " reader unavailable",
+          "Check that system Perl is installed at /usr/bin/perl.");
     }
     var finished = child.onExit().orTimeout(5, TimeUnit.SECONDS);
     finished.exceptionally(failure -> { child.destroyForcibly(); return null; });
     try (var output = child.getInputStream()) {
       child.getOutputStream().close();
-      byte[] bytes = output.readNBytes(MAX_BYTES + 1);
-      if (finished.join().exitValue() != 0) throw new IOException("Document unavailable");
+      byte[] bytes = output.readNBytes(kind.limit() + 1);
+      if (finished.join().exitValue() != 0) throw new IOException(kind.noun() + " unavailable");
       return bytes;
     } catch (CompletionException e) {
-      throw ProblemException.conflict("Document read timed out", "Try opening the Markdown file again.");
+      throw ProblemException.conflict(kind.noun() + " read timed out", "Try opening the " + kind.file() + " again.");
     } finally {
       if (child.isAlive()) child.destroyForcibly();
     }
