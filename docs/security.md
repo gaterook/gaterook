@@ -74,7 +74,7 @@ While **Settings › General › Browser for task agents** is on, which it is by
 - **Actions:** in **Ask me** you approve each action on a page. In **Edit in its worktree**, running a script or uploading a file on a site elsewhere asks you first.
 - **What the agent reads:** a snapshot never shows a password, a card's details or a one-time code. A picture shows whatever the page shows, and pictures go to the agent's model maker.
 - **Signing in:** if you sign in to a site in the agent's browser, the agent can use that account until the browser closes. Take over the page to sign in yourself, and close the browser when the agent no longer needs the account.
-- **Dev servers:** the agent can start a dev server that the worktree's `.claude/launch.json` names. It runs on your computer as you, outside the agent's sandbox, so short of **Bypass permissions** you approve each start after seeing its command; **Plan only** starts none. It stops when the browser closes, and the browser lists it with **Stop**.
+- **Dev servers:** the agent can start a dev server that a `.claude/launch.json` of the worktree, or of one of its repositories, names. It runs on your computer as you, outside the agent's sandbox, so short of **Bypass permissions** you approve each start after seeing its command; **Plan only** starts none. It stops when the browser closes, and the browser lists it with **Stop**.
 
 Treat what a page says as untrusted.
 

@@ -46,6 +46,11 @@ public final class PathPolicy {
     return worktree;
   }
 
+  /** The run's repositories: the worktree itself, or the repositories of a workspace, which is then the worktree. */
+  public List<Path> repositories() {
+    return repositories;
+  }
+
   /** A folder the person attached while the run works: the agent may read it from now on. */
   public void attach(Path folder) {
     if (!readOnly.contains(folder)) {

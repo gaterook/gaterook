@@ -31,9 +31,10 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * The dev servers of the runs' browsers (docs/coding-agents.md §6.8): an entry of the worktree's {@link #FILE}, in
- * Claude Desktop's format, started as the agents' own programs are ({@link AgentProcessLauncher}: an argv, an allowlisted
- * environment), its newest output kept to read back, and stopped with the run's browser or the core.
+ * The dev servers of the runs' browsers (docs/coding-agents.md §6.8): an entry of the {@link #FILE} of the worktree, or
+ * of each repository of a run that has several, in Claude Desktop's format, started as the agents' own programs are
+ * ({@link AgentProcessLauncher}: an argv, an allowlisted environment), its newest output kept to read back, and
+ * stopped with the run's browser or the core.
  */
 @Service
 public final class DevServers implements DisposableBean {
@@ -74,10 +75,12 @@ public final class DevServers implements DisposableBean {
   }
 
   /**
-   * An entry of the file: the argv, the folder it runs in, what it adds to the environment, the port it listens on,
-   * and the address its page opens at. An entry with an address and no command names a server that runs elsewhere.
+   * An entry of a file: the argv, the folder it runs in, what it adds to the environment, the port it listens on, the
+   * address its page opens at, and the file, relative to the run's worktree. An entry with an address and no command
+   * names a server that runs elsewhere.
    */
-  public record Entry(String name, List<String> command, Path cwd, Map<String, String> env, int port, String url) {}
+  public record Entry(String name, List<String> command, Path cwd, Map<String, String> env, int port, String url,
+      Path source) {}
 
   /** A server as the person and the agent see it: starting, running or ended, with its exit code once ended. */
   public record View(String id, String name, int port, String url, String state, Integer exitCode) {
@@ -124,52 +127,104 @@ public final class DevServers implements DisposableBean {
   }
 
   /**
-   * The entry {@code name} of {@code worktree}'s {@link #FILE}.
+   * The entry {@code name} of the run's {@link #FILE}: the worktree's, or each repository's when the run has several.
+   * Then an entry's name ends with its repository's folder in parentheses, such as {@code web (api)}, its plain name
+   * serves while only one repository has it, and {@code ${workspaceFolder}}, a relative {@code cwd} and the folder a
+   * server runs in by default are its repository's.
    *
-   * @throws Failure when the file is missing or isn't valid, or names no such entry
+   * @param repositories the run's repositories: the worktree itself, or the repositories of a workspace
+   * @throws Failure when no file is there or one can't be read, or no entry or several have that name
    */
-  public static Entry entry(Path worktree, String name) {
-    Path file = worktree.resolve(FILE);
-    JsonNode root;
+  public static Entry entry(Path worktree, List<Path> repositories, String name) {
+    Path top;
     try {
-      if (!Files.isRegularFile(file)) {
-        throw new Failure("launch_config_missing", "The worktree has no " + FILE + ". It lists dev servers by name, "
-            + "such as {\"version\":\"0.0.1\",\"configurations\":[{\"name\":\"web\",\"runtimeExecutable\":\"npm\","
-            + "\"runtimeArgs\":[\"run\",\"dev\"],\"port\":5173}]}.");
-      }
-      if (Files.size(file) > FILE_BYTES) {
-        throw invalid("it is over 64 KiB");
-      }
-      root = JSON.readTree(Files.readString(file));
-    } catch (IOException | JacksonException e) {
-      throw invalid("GateRook can't read it as JSON");
-    }
-    JsonNode list = root.path("configurations");
-    if (!list.isArray()) {
-      throw invalid("it has no configurations array");
-    }
-    List<String> names = new ArrayList<>();
-    for (JsonNode c : list) {
-      String n = c.path("name").asString("");
-      if (n.equals(name)) {
-        return parse(worktree, c);
-      }
-      if (names.size() < 20) {
-        names.add(n);
-      }
-    }
-    throw new Failure("name_not_found", "No configuration of " + FILE + " is named " + name + "."
-        + (names.isEmpty() ? "" : " Its names: " + String.join(", ", names) + "."));
-  }
-
-  private static Entry parse(Path worktree, JsonNode c) {
-    String name = c.path("name").asString();
-    Path root;
-    try {
-      root = worktree.toRealPath();
+      top = worktree.toRealPath();
     } catch (IOException e) {
       throw new Failure("unavailable", "The run's worktree isn't there.");
     }
+    boolean several = repositories.size() > 1;
+    record Found(Path repository, JsonNode config, String shown) {}
+    List<Found> plain = new ArrayList<>();
+    List<String> names = new ArrayList<>();
+    Failure unreadable = null;
+    boolean any = false;
+    for (Path r : repositories) {
+      Path repository;
+      try {
+        repository = r.toRealPath();
+      } catch (IOException e) {
+        continue;
+      }
+      Path file = repository.resolve(FILE);
+      if (!Files.isRegularFile(file)) {
+        continue;
+      }
+      any = true;
+      JsonNode list;
+      try {
+        list = configurations(file, top.relativize(file).toString());
+      } catch (Failure f) {
+        // The other repositories' entries still serve; this file is reported when none of them is the one.
+        unreadable = unreadable == null ? f : unreadable;
+        continue;
+      }
+      String folder = several ? top.relativize(repository).toString() : null;
+      for (JsonNode c : list) {
+        String n = c.path("name").asString("");
+        String shown = folder == null ? n : n + " (" + folder + ")";
+        if (shown.equals(name)) {
+          return parse(top, repository, c, shown);
+        }
+        if (n.equals(name) && plain.stream().noneMatch(p -> p.shown().equals(shown))) {
+          plain.add(new Found(repository, c, shown));
+        }
+        if (names.size() < 20) {
+          names.add(shown);
+        }
+      }
+    }
+    if (plain.size() == 1) {
+      return parse(top, plain.getFirst().repository(), plain.getFirst().config(), plain.getFirst().shown());
+    }
+    if (plain.size() > 1) {
+      throw new Failure("name_ambiguous", "Several repositories name a dev server " + name + ". Give its full name: "
+          + String.join(", ", plain.stream().map(Found::shown).toList()) + ".");
+    }
+    if (unreadable != null) {
+      throw unreadable;
+    }
+    if (!any) {
+      throw new Failure("launch_config_missing", (several ? "No repository of the run has a " : "The worktree has no ")
+          + FILE + ". It lists dev servers by name, such as {\"version\":\"0.0.1\",\"configurations\":[{\"name\":"
+          + "\"web\",\"runtimeExecutable\":\"npm\",\"runtimeArgs\":[\"run\",\"dev\"],\"port\":5173}]}.");
+    }
+    throw new Failure("name_not_found", "No configuration of " + FILE + " is named " + name + "."
+        + (names.isEmpty() ? "" : " Names: " + String.join(", ", names) + "."));
+  }
+
+  /** The configurations of {@code file}, which a message calls {@code shown}. */
+  private static JsonNode configurations(Path file, String shown) {
+    JsonNode root;
+    try {
+      if (Files.size(file) > FILE_BYTES) {
+        throw invalid(shown, "it is over 64 KiB");
+      }
+      root = JSON.readTree(Files.readString(file));
+    } catch (IOException | JacksonException e) {
+      throw invalid(shown, "GateRook can't read it as JSON");
+    }
+    JsonNode list = root.path("configurations");
+    if (!list.isArray()) {
+      throw invalid(shown, "it has no configurations array");
+    }
+    return list;
+  }
+
+  /**
+   * Entry {@code c}, called {@code name}, of the file of the repository {@code root}: its server runs in a folder of
+   * the run's worktree {@code top}.
+   */
+  private static Entry parse(Path top, Path root, JsonNode c, String name) {
     List<String> command = new ArrayList<>();
     String runtime = text(c, "runtimeExecutable", root);
     String program = text(c, "program", root);
@@ -204,12 +259,12 @@ public final class DevServers implements DisposableBean {
     } catch (IOException e) {
       throw new Failure("launch_cwd_missing", "The folder " + cwd + " of " + name + " isn't there.");
     }
-    if (!folder.startsWith(root)) {
+    if (!folder.startsWith(top)) {
       throw new Failure("outside_worktree", "A dev server runs in the run's worktree: the cwd of " + name + " must be "
           + "a folder in it.");
     }
     return new Entry(name, List.copyOf(command), folder, env, port, url != null ? url.strip()
-        : "http://localhost:" + port + "/");
+        : "http://localhost:" + port + "/", top.relativize(root.resolve(FILE)));
   }
 
   /** The port: {@code port}, else the address's, else {@code PORT}, else {@code --port} or {@code -p}, else 3000. */
@@ -298,7 +353,11 @@ public final class DevServers implements DisposableBean {
   }
 
   private static Failure invalid(String why) {
-    return new Failure("launch_config_invalid", FILE + " can't be used: " + why + ".");
+    return invalid(FILE, why);
+  }
+
+  private static Failure invalid(String file, String why) {
+    return new Failure("launch_config_invalid", file + " can't be used: " + why + ".");
   }
 
   /** Whether run {@code runId} has a server of entry {@code name} that hasn't ended. */
@@ -330,7 +389,7 @@ public final class DevServers implements DisposableBean {
         }
         if (listening(e.port())) {
           throw new Failure("port_in_use", "Something on this computer already listens on port " + e.port()
-              + ". Stop it, or give " + e.name() + " another port in " + FILE + ".");
+              + ". Stop it, or give " + e.name() + " another port in " + e.source() + ".");
         }
         Map<String, String> env = new LinkedHashMap<>(e.env());
         env.putIfAbsent("PORT", String.valueOf(e.port()));

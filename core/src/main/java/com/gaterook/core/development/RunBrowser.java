@@ -448,9 +448,9 @@ public final class RunBrowser {
     }
 
     /**
-     * Starts the worktree's dev server {@code name}, which the person allows short of Bypass permissions, and opens
-     * its page in a new tab. A command that runs outside the agent's sandbox waits for the person in Ask me and Edit,
-     * as the broker's own commands do (section 6.3); allowing it allows its site too.
+     * Starts the dev server {@code name} of the run's launch files, which the person allows short of Bypass
+     * permissions, and opens its page in a new tab. A command that runs outside the agent's sandbox waits for the
+     * person in Ask me and Edit, as the broker's own commands do (section 6.3); allowing it allows its site too.
      */
     private Result startServer(Grants g, Mode mode, String name) {
       if (mode == Mode.PLAN) {
@@ -458,14 +458,14 @@ public final class RunBrowser {
             + "in your plan instead.");
       }
       Path worktree = run.broker().paths().worktree();
-      DevServers.Entry e = DevServers.entry(worktree, name);
+      DevServers.Entry e = DevServers.entry(worktree, run.broker().paths().repositories(), name);
       String site = site(e.url());
       String started = "";
       if (!e.command().isEmpty()) {
         if (e.port() == listener.port() || e.port() == publicPort) {
           throw new Failure("blocked_address", "A dev server can't use GateRook's own port " + e.port() + ".");
         }
-        if (mode != Mode.BYPASS && !servers.running(run.id(), name)) {
+        if (mode != Mode.BYPASS && !servers.running(run.id(), e.name())) {
           if (!g.has(site) && g.size() >= Sites.MAX_PER_RUN) {
             throw new Failure("not_granted", "This run's browser holds " + Sites.MAX_PER_RUN + " sites at most. Ask "
                 + "the person to revoke sites it no longer needs.");
@@ -475,13 +475,13 @@ public final class RunBrowser {
               .map(a -> a.isEmpty() || a.matches(".*[\\s\"'].*") ? '"' + a.replace("\"", "\\\"") + '"' : a)
               .toList())).append("\nin ").append(folder.isEmpty() ? "the worktree's top folder" : folder);
           e.env().forEach((k, v) -> detail.append('\n').append(k).append('=').append(v));
-          detail.append("\n\nFrom ").append(DevServers.FILE).append(" of the worktree. It runs on this computer as "
+          detail.append("\n\nFrom ").append(e.source()).append(" of the worktree. It runs on this computer as "
               + "you, outside the agent's sandbox, until it is stopped or the run's browser closes. Allowing it also "
               + "lets the agent's browser open ").append(site).append('.');
-          PermissionDecision d = ask("Start the dev server " + name + " on port " + e.port(), masked(
+          PermissionDecision d = ask("Start the dev server " + e.name() + " on port " + e.port(), masked(
               detail.toString()), "Start");
           if (!d.allowed()) {
-            throw declined("The person declined to start " + name, d);
+            throw declined("The person declined to start " + e.name(), d);
           }
           g.add(List.of(site));
         }

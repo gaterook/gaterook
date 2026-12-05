@@ -115,7 +115,13 @@ class RunBrowserTest {
   }
 
   private Run run(Mode mode) throws IOException {
-    PermissionBroker broker = new PermissionBroker(mode, new PathPolicy(worktree.toRealPath(), List.of()));
+    return run(mode, List.of(worktree.toRealPath()));
+  }
+
+  /** A run of {@code repositories}: the worktree itself, or folders in it when it is a workspace. */
+  private Run run(Mode mode, List<Path> repositories) throws IOException {
+    PermissionBroker broker = new PermissionBroker(mode, new PathPolicy(worktree.toRealPath(), List.of(),
+        repositories));
     ItemWriter items = mock(ItemWriter.class);
     when(items.agentId(anyString())).thenCallRealMethod();
     ActiveRun run = new ActiveRun("r-" + mode.name().toLowerCase(), items, broker, mock(ActiveRun.Host.class));
@@ -377,14 +383,19 @@ class RunBrowserTest {
 
   /** The worktree's launch file with one entry, web: the JDK's web server, serving the worktree on a free port. */
   private int launchFile() throws IOException {
+    return launchFile(worktree);
+  }
+
+  /** Writes {@code folder}'s launch file, whose "web" serves that folder on a free port, and returns the port. */
+  private int launchFile(Path folder) throws IOException {
     int port;
     try (var socket = new java.net.ServerSocket(0)) {
       port = socket.getLocalPort();
     }
     Path server = Path.of(System.getProperty("java.home"), "bin", System.getProperty("os.name").startsWith("Windows")
         ? "jwebserver.exe" : "jwebserver");
-    Files.createDirectories(worktree.resolve(".claude"));
-    Files.writeString(worktree.resolve(DevServers.FILE), """
+    Files.createDirectories(folder.resolve(".claude"));
+    Files.writeString(folder.resolve(DevServers.FILE), """
         {"version":"0.0.1","configurations":[{"name":"web","runtimeExecutable":%s,
         "runtimeArgs":["-p","%d","-d","${workspaceFolder}"],"port":%d,"env":{"GREETING":"hello"}}]}"""
         .formatted(JsonNodeFactory.instance.stringNode(server.toString()), port, port));
@@ -492,24 +503,95 @@ class RunBrowserTest {
         {"name":"remote","url":"https://staging.example.com/app"},
         {"name":"out","runtimeExecutable":"npm","cwd":".."},
         {"name":"bad","runtimeExecutable":"npm","runtimeArgs":"run dev"}]}""");
-    DevServers.Entry vite = DevServers.entry(worktree, "vite");
+    DevServers.Entry vite = DevServers.entry(worktree, List.of(worktree), "vite");
+    assertThat(vite.name()).isEqualTo("vite");
+    assertThat(vite.source()).isEqualTo(Path.of(".claude", "launch.json"));
     assertThat(vite.command()).containsExactly("npm", "run", "dev", "--", "--port=5174");
     assertThat(vite.cwd()).isEqualTo(worktree.toRealPath().resolve("web"));
     assertThat(vite.port()).isEqualTo(5174);
     assertThat(vite.url()).isEqualTo("http://localhost:5174/");
-    DevServers.Entry next = DevServers.entry(worktree, "next");
+    DevServers.Entry next = DevServers.entry(worktree, List.of(worktree), "next");
     assertThat(next.command()).containsExactly("node", "server.js", "-p", "4000");
     assertThat(next.port()).isEqualTo(4000);
-    assertThat(DevServers.entry(worktree, "env").port()).isEqualTo(8081);
-    assertThat(DevServers.entry(worktree, "plain").port()).isEqualTo(3000);
-    DevServers.Entry remote = DevServers.entry(worktree, "remote");
+    assertThat(DevServers.entry(worktree, List.of(worktree), "env").port()).isEqualTo(8081);
+    assertThat(DevServers.entry(worktree, List.of(worktree), "plain").port()).isEqualTo(3000);
+    DevServers.Entry remote = DevServers.entry(worktree, List.of(worktree), "remote");
     assertThat(remote.command()).isEmpty();
     assertThat(remote.port()).isEqualTo(443);
-    assertThat(code(() -> DevServers.entry(worktree, "out"))).isEqualTo("outside_worktree");
-    assertThat(code(() -> DevServers.entry(worktree, "bad"))).isEqualTo("launch_config_invalid");
-    assertThat(code(() -> DevServers.entry(worktree, "missing"))).isEqualTo("name_not_found");
+    assertThat(code(() -> DevServers.entry(worktree, List.of(worktree), "out"))).isEqualTo("outside_worktree");
+    assertThat(code(() -> DevServers.entry(worktree, List.of(worktree), "bad"))).isEqualTo("launch_config_invalid");
+    assertThat(code(() -> DevServers.entry(worktree, List.of(worktree), "missing"))).isEqualTo("name_not_found");
     Files.delete(worktree.resolve(DevServers.FILE));
-    assertThat(code(() -> DevServers.entry(worktree, "vite"))).isEqualTo("launch_config_missing");
+    assertThat(code(() -> DevServers.entry(worktree, List.of(worktree), "vite"))).isEqualTo("launch_config_missing");
+  }
+
+  @Test
+  void eachRepositoryOfAWorkspaceHasItsOwnLaunchFile() throws IOException {
+    Path top = worktree.toRealPath();
+    Path api = Files.createDirectories(top.resolve("api/app")).getParent();
+    Path site = Files.createDirectories(top.resolve("site"));
+    Path docs = Files.createDirectories(top.resolve("docs"));
+    for (Path repository : List.of(api, site, docs)) {
+      Files.createDirectories(repository.resolve(".claude"));
+    }
+    Files.writeString(api.resolve(DevServers.FILE), """
+        {"configurations":[
+        {"name":"web","runtimeExecutable":"npm","runtimeArgs":["run","dev"],
+         "cwd":"${workspaceFolder}/app","port":4000},
+        {"name":"worker","program":"worker.js","port":4100}]}""");
+    Files.writeString(site.resolve(DevServers.FILE), """
+        {"configurations":[
+        {"name":"web","runtimeExecutable":"npx","runtimeArgs":["vite","--port","5173"]},
+        {"name":"both","runtimeExecutable":"npm","cwd":"../api"},
+        {"name":"out","runtimeExecutable":"npm","cwd":"../.."}]}""");
+    Files.writeString(docs.resolve(DevServers.FILE), "{not json");
+    List<Path> repositories = List.of(api, site, docs);
+
+    // A name only one repository has serves alone; the entry's name says whose it is.
+    DevServers.Entry worker = DevServers.entry(worktree, repositories, "worker");
+    assertThat(worker.name()).isEqualTo("worker (api)");
+    assertThat(worker.command()).containsExactly("node", "worker.js");
+    assertThat(worker.cwd()).isEqualTo(api);
+    assertThat(worker.source()).isEqualTo(Path.of("api", ".claude", "launch.json"));
+    // A name two repositories share needs the full one; ${workspaceFolder} and the folder are each repository's.
+    assertThat(code(() -> DevServers.entry(worktree, repositories, "web"))).isEqualTo("name_ambiguous");
+    DevServers.Entry apiWeb = DevServers.entry(worktree, repositories, "web (api)");
+    assertThat(apiWeb.cwd()).isEqualTo(api.resolve("app"));
+    assertThat(apiWeb.port()).isEqualTo(4000);
+    DevServers.Entry siteWeb = DevServers.entry(worktree, repositories, "web (site)");
+    assertThat(siteWeb.cwd()).isEqualTo(site);
+    assertThat(siteWeb.port()).isEqualTo(5173);
+    // Another repository's folder is in the run's worktree; the folder above the worktree isn't.
+    assertThat(DevServers.entry(worktree, repositories, "both").cwd()).isEqualTo(api);
+    assertThat(code(() -> DevServers.entry(worktree, repositories, "out"))).isEqualTo("outside_worktree");
+    // A file that can't be read hides no other repository's entries, but may hold a name nobody else has.
+    assertThat(code(() -> DevServers.entry(worktree, repositories, "missing"))).isEqualTo("launch_config_invalid");
+    assertThat(code(() -> DevServers.entry(worktree, List.of(api, site), "missing"))).isEqualTo("name_not_found");
+    assertThat(code(() -> DevServers.entry(worktree, List.of(top.resolve("a"), top.resolve("b")), "web")))
+        .isEqualTo("launch_config_missing");
+  }
+
+  @Test
+  void aWorkspaceServerIsAskedForWithItsRepositoryAndFoundAgainByItsPlainName() throws Exception {
+    Path api = Files.createDirectories(worktree.toRealPath().resolve("api"));
+    Path site = Files.createDirectories(worktree.toRealPath().resolve("site"));
+    int port = launchFile(api);
+    Run r = run(Mode.EDIT, List.of(api, site));
+    var start = CompletableFuture.supplyAsync(() -> r.access.call("browser_server_start",
+        args("{\"name\":\"web\"}"), "1"));
+    String permission = r.waiting("permission");
+    ObjectNode fields = r.waitingPut("permission").getArgument(2);
+    assertThat(fields.get("title").asString()).isEqualTo("Start the dev server web (api) on port " + port);
+    assertThat(fields.get("command").asString()).contains("\nin api\n",
+        "From " + Path.of("api", ".claude", "launch.json") + " of the worktree");
+    r.broker.answer(permission, "allow");
+    assertThat(start.get(30, TimeUnit.SECONDS).text()).contains("web (api) on port " + port + ", running");
+
+    assertThat(r.access.call("browser_server_start", args("{\"name\":\"web\"}"), "2").text())
+        .startsWith("running: s").contains("web (api) on port " + port);
+    assertThat(r.broker.anyWaiting()).isFalse();
+    browser.closeBrowser(r.run.id());
+    assertThat(listening(port)).isFalse();
   }
 
   @Test
