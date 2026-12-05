@@ -5,8 +5,10 @@
 // - A run's browser is a session of its own in memory (`gw-run-<run id>`): it starts empty, holds nothing of the
 //   person's browser or of another run, and is cleared when the run's browser closes.
 // - A tab is a WebContentsView in a hidden window, so it keeps painting. The task page asks for a run's current tab
-//   in its pane (`showRunBrowser`); main then places the view over the pane, scaled to fit, and takes it back when
-//   the pane closes, when another screen comes, or when the window shows a decision.
+//   in its pane, a column beside the conversation (`showRunBrowser`); main then places the view over the pane, scaled
+//   to fit, and takes it back when the column folds, when another screen comes, or when the window shows a decision.
+//   While a menu, a dialog or a toast of the page lies over the column, the view waits beside the window (parked).
+// - Where the agent presses, a dot shows for a moment over the pane; it is a view of its own, never in a picture.
 // - Every request of a run's pages passes the rules of run-browser-policy.ts. Permissions, downloads, client
 //   certificates and external programs are refused. A page's new window becomes a tab of the run in the window's own
 //   contents, so that it keeps its opener (a sign-in popup reports back to its page).
@@ -14,18 +16,20 @@
 //   reach the page; after Take over, every command of that run answers `person_in_control`, and the person's tabs may
 //   go to any site. The agent uses no page on a site it may not open: it asks for the site first.
 import {
-  app, BrowserWindow, nativeImage, session, WebContentsView,
+  app, BrowserWindow, nativeImage, session, View, WebContentsView,
   type BrowserWindowConstructorOptions, type Session, type WebContents, type WebPreferences, type WindowOpenHandlerResponse,
 } from 'electron';
 import { request as httpRequest, type ClientRequest } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { signRequest } from '@gaterook/broker';
-import type { PaneRect, RunBrowserState } from '../shared/contract.ts';
+import type { PaneRect, RunBrowserPick, RunBrowserState } from '../shared/contract.ts';
 import { callCore } from './core-client.ts';
 import { developmentRunId } from './development-runs.ts';
 import type { CoreEndpoint } from './proxy.ts';
 import { CdpTab, ToolError, type Picture } from './run-browser-cdp.ts';
-import { judge, localAddress, localName, NO_SITES, needsAddress, policyOf, siteOf, type BrowserPolicy } from './run-browser-policy.ts';
+import {
+  judge, localAddress, localName, NO_SITES, needsAddress, policyOf, siteOf, typedAddress, usable, type BrowserPolicy,
+} from './run-browser-policy.ts';
 import { SseParser } from './sse.ts';
 
 export interface RunBrowserOptions {
@@ -36,6 +40,8 @@ export interface RunBrowserOptions {
   readonly decisionScreen: () => boolean;
   /** A run's browser changed: the task page shows it. */
   readonly push: (state: RunBrowserState) => void;
+  /** The person picked an element with Select element: the task page puts it in their message. */
+  readonly picked: (pick: RunBrowserPick) => void;
   /** Asks the person about a page's alert, confirm or prompt while they use the page; true for OK. */
   readonly askDialog: (type: string, message: string) => Promise<boolean>;
 }
@@ -53,6 +59,11 @@ const TAB_PREFERENCES: WebPreferences = { sandbox: true, contextIsolation: true,
 const IDLE_MS = 30 * 60_000;
 const NAVIGATION_MS = 20_000;
 const ADDRESS_MS = 60_000;
+/** The pointer dot: its size in the window's pixels, and how long it shows. */
+const DOT = 20;
+const DOT_MS = 700;
+/** The commands that use the page's mouse or keys: refused while the person picks an element of the page. */
+const INPUT_OPS = new Set(['click', 'hover', 'type', 'fill_form', 'press_key', 'drag', 'scroll', 'handle_dialog', 'file_upload']);
 
 interface Tab {
   readonly id: string;
@@ -84,13 +95,15 @@ type Answer = { text?: string; image?: string; mime?: string; page?: { tabId: st
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
-/** The agent's picture: a JPEG, its longer edge 1280 pixels at most, 1 MiB at most. */
-function picture(bytes: Buffer): Picture {
+/** The agent's picture: a JPEG, its longer edge 1280 pixels at most times `scale`, 1 MiB at most. */
+function picture(bytes: Buffer, scale: number): Picture {
   let image = nativeImage.createFromBuffer(bytes);
   const { width, height } = image.getSize();
   const fit = Math.min(1, 1280 / Math.max(width, height, 1));
-  if (fit < 1) {
-    image = image.resize({ width: Math.max(1, Math.round(width * fit)), height: Math.max(1, Math.round(height * fit)), quality: 'good' });
+  const full = { width: Math.max(1, Math.round(width * fit)), height: Math.max(1, Math.round(height * fit)) };
+  const k = fit * scale;
+  if (k < 1) {
+    image = image.resize({ width: Math.max(1, Math.round(width * k)), height: Math.max(1, Math.round(height * k)), quality: 'good' });
   }
   let quality = 80;
   let jpeg = image.toJPEG(quality);
@@ -99,7 +112,15 @@ function picture(bytes: Buffer): Picture {
     jpeg = image.toJPEG(quality);
   }
   const size = image.getSize();
-  return { data: jpeg.toString('base64'), width: size.width, height: size.height };
+  return { data: jpeg.toString('base64'), width: size.width, height: size.height, full };
+}
+
+/** The dot that shows where the agent pressed. */
+function dotView(): View {
+  const dot = new View();
+  dot.setBackgroundColor('#992563EB');
+  dot.setBorderRadius(DOT / 2);
+  return dot;
 }
 
 function rectOf(raw: unknown): PaneRect | null {
@@ -121,9 +142,11 @@ export class RunBrowserHost {
   private readonly queues = new Map<string, Promise<void>>();
   private readonly prepared = new WeakSet<Session>();
   private host: BrowserWindow | null = null;
-  /** The pane: the run it shows, its rectangle in the app window, and the tab placed there. */
-  private pane: { run: string; rect: PaneRect; tab: Tab | null } | null = null;
+  /** The pane: the run it shows, its rectangle in the app window, the tab placed there, and whether it waits aside. */
+  private pane: { run: string; rect: PaneRect; tab: Tab | null; win: BrowserWindow | null; parked: boolean } | null = null;
   private paneWatch: NodeJS.Timeout | null = null;
+  private dot: View | null = null;
+  private dotTimer: NodeJS.Timeout | null = null;
   private readonly dirty = new Set<string>();
   private pushTimer: NodeJS.Timeout | null = null;
   private core: CoreEndpoint | null = null;
@@ -303,6 +326,9 @@ export class RunBrowserHost {
       throw new ToolError('not_local', 'The page is on another computer.');
     }
     const cdp = tab.cdp;
+    if (cdp.selecting && INPUT_OPS.has(String(op))) {
+      throw new ToolError('person_in_control', 'The person is picking an element of this page. Try again in a moment.');
+    }
     switch (op) {
       case 'describe': return cdp.describe(a['refs']);
       case 'snapshot': return { text: await cdp.snapshot(a) };
@@ -524,7 +550,11 @@ export class RunBrowserHost {
     const contents = view.webContents;
     const id = `t${run.nextTab++}`;
     const cdp = new CdpTab(contents, { picture, changed: () => this.dialogChanged(run.id, id),
-      responded: (url, ip) => void this.rebound(run.id, url, ip, contents.id) });
+      responded: (url, ip) => void this.rebound(run.id, url, ip, contents.id),
+      mayUse: (url) => usable(run.policy, url),
+      person: () => run.owner === 'person',
+      pointed: (x, y) => this.pointAt(tab, x, y),
+      picked: (pick) => this.options.picked({ runId: run.id, tabId: id, ...pick }) });
     const tab: Tab = { id, contentsId: contents.id, view, cdp, crashed: false, opener: null, notes: [] };
     run.tabs.set(id, tab);
     this.byContents.set(contents.id, { run: run.id, tab: id });
@@ -538,12 +568,19 @@ export class RunBrowserHost {
     emitter.removeAllListeners('-run-dialog');
     emitter.on('-run-dialog', () => undefined);
     contents.on('will-prevent-unload', (event) => event.preventDefault());
+    // While the agent has the page, the person's mouse and keys don't reach it; their pointer does while they pick an
+    // element (the page's inspect overlay takes the click), and Escape stops picking.
     const agentHas = (): boolean => run.owner === 'agent' && cdp.injecting === 0;
     contents.on('before-mouse-event', (event) => {
-      if (agentHas()) event.preventDefault();
+      if (agentHas() && !cdp.selecting) event.preventDefault();
     });
-    contents.on('before-input-event', (event) => {
-      if (agentHas()) event.preventDefault();
+    contents.on('before-input-event', (event, input) => {
+      if (cdp.selecting && input.type === 'keyDown' && input.key === 'Escape') {
+        event.preventDefault();
+        void cdp.inspect(false).catch(() => undefined);
+      } else if (agentHas()) {
+        event.preventDefault();
+      }
     });
     contents.on('render-process-gone', () => {
       tab.crashed = true;
@@ -749,8 +786,12 @@ export class RunBrowserHost {
 
   // ── The pane ────────────────────────────────────────────────────────────────────────────────────────────────
 
-  /** The task page shows a run's browser in `rect`, or stops (null). Answers the run's browser, or null for none. */
-  show(runId: unknown, rect: unknown): RunBrowserState | null {
+  /**
+   * The task page shows a run's browser in `rect`, or stops (null). `parked` while something of the page lies over the
+   * pane: the page waits beside the window, and the person keeps control if they have it. Answers the run's browser,
+   * or null for none.
+   */
+  show(runId: unknown, rect: unknown, parked: unknown = false): RunBrowserState | null {
     const id = developmentRunId(runId);
     const run = id ? this.runs.get(id) : undefined;
     const r = rectOf(rect);
@@ -759,7 +800,8 @@ export class RunBrowserHost {
       return run ? this.state(run) : null;
     }
     if (this.pane && this.pane.run !== run.id) this.hidePane();
-    this.pane = { run: run.id, rect: r, tab: this.pane?.run === run.id ? this.pane.tab : null };
+    if (this.pane) Object.assign(this.pane, { rect: r, parked: parked === true });
+    else this.pane = { run: run.id, rect: r, tab: null, win: null, parked: parked === true };
     run.lastUse = Date.now();
     this.placePane();
     this.paneWatch ??= setInterval(() => {
@@ -775,8 +817,10 @@ export class RunBrowserHost {
     if (!pane || !win || win.isDestroyed()) return;
     const run = this.runs.get(pane.run);
     const tab = run?.current ? run.tabs.get(run.current) ?? null : null;
-    if (pane.tab && pane.tab !== tab) this.unplace(pane.tab);
+    const moved = pane.tab !== tab || pane.win !== win;
+    if (pane.tab && moved) this.unplace(pane.tab);
     pane.tab = tab;
+    pane.win = tab ? win : null;
     if (!tab) return;
     const vp = tab.cdp.viewport;
     // The rectangle is in the task page's CSS pixels; the window's zoom makes them larger or smaller than its own.
@@ -785,18 +829,29 @@ export class RunBrowserHost {
     const scale = Math.min(1, rect.width / vp.width, rect.height / vp.height);
     const width = Math.floor(vp.width * scale);
     const height = Math.floor(vp.height * scale);
-    this.hostWindow().contentView.removeChildView(tab.view);
-    win.contentView.addChildView(tab.view);
-    tab.view.setBounds({ x: Math.round(rect.x + (rect.width - width) / 2), y: Math.round(rect.y), width, height });
-    tab.cdp.scale = scale;
-    void tab.cdp.emulate().catch(() => undefined);
+    // Only a tab new to the pane changes windows: moving it on every call would take the keyboard from the person.
+    if (moved) {
+      this.hostWindow().contentView.removeChildView(tab.view);
+      win.contentView.addChildView(tab.view);
+    }
+    // Parked, the page waits beside the window, still painting, so it comes back at once.
+    const bounds = { x: pane.parked ? -20_000 : Math.round(rect.x + (rect.width - width) / 2), y: Math.round(rect.y), width, height };
+    const b = tab.view.getBounds();
+    if (b.x !== bounds.x || b.y !== bounds.y || b.width !== bounds.width || b.height !== bounds.height) tab.view.setBounds(bounds);
+    if (pane.parked) this.hideDot();
+    if (tab.cdp.scale !== scale) {
+      tab.cdp.scale = scale;
+      void tab.cdp.emulate().catch(() => undefined);
+    }
   }
 
-  /** A tab goes back to the hidden window at its own size. */
+  /** A tab goes back to the hidden window at its own size; picking an element there stops. */
   private unplace(tab: Tab): void {
     const win = this.options.window();
+    this.hideDot();
     if (win && !win.isDestroyed()) win.contentView.removeChildView(tab.view);
     if (tab.cdp.contents.isDestroyed()) return;
+    void tab.cdp.inspect(false).catch(() => undefined);
     this.hostWindow().contentView.addChildView(tab.view);
     tab.view.setBounds({ x: 0, y: 0, width: tab.cdp.viewport.width, height: tab.cdp.viewport.height });
     tab.cdp.scale = 1;
@@ -815,15 +870,52 @@ export class RunBrowserHost {
     if (run) this.giveBack(run);
   }
 
-  /** What the person does in the pane. Never an address: the agent's sites are the core's to grant. */
-  async action(runId: unknown, action: unknown, tabId?: unknown): Promise<RunBrowserState | null> {
+  /** The agent presses at (x, y) of a tab's viewport: while the pane shows that tab, a dot marks the place a moment. */
+  private pointAt(tab: Tab, x: number, y: number): void {
+    const win = this.options.window();
+    if (this.pane?.tab !== tab || this.pane.parked || !win || win.isDestroyed()) return;
+    const b = tab.view.getBounds();
+    this.dot ??= dotView();
+    // Added again, it comes on top of the page.
+    win.contentView.addChildView(this.dot);
+    this.dot.setBounds({ x: Math.round(b.x + x * tab.cdp.scale - DOT / 2), y: Math.round(b.y + y * tab.cdp.scale - DOT / 2),
+      width: DOT, height: DOT });
+    if (this.dotTimer) clearTimeout(this.dotTimer);
+    this.dotTimer = setTimeout(() => this.hideDot(), DOT_MS);
+  }
+
+  private hideDot(): void {
+    if (this.dotTimer) clearTimeout(this.dotTimer);
+    this.dotTimer = null;
+    const win = this.options.window();
+    if (this.dot && win && !win.isDestroyed()) win.contentView.removeChildView(this.dot);
+  }
+
+  /**
+   * What the person does in the pane; `value` is the tab of select-tab and close-tab, the address of navigate. An
+   * address the person opens is theirs: they take over, and the agent's sites stay the core's to grant.
+   */
+  async action(runId: unknown, action: unknown, value?: unknown): Promise<RunBrowserState | null> {
     const id = developmentRunId(runId);
     const run = id ? this.runs.get(id) : undefined;
     if (!run) return null;
     const tab = run.current ? run.tabs.get(run.current) : undefined;
     const contents = tab && !tab.cdp.contents.isDestroyed() ? tab.cdp.contents : null;
+    const tabId = value;
     run.lastUse = Date.now();
     switch (action) {
+      case 'navigate': {
+        const url = typeof value === 'string' ? typedAddress(value) : null;
+        if (!url) throw new Error('Enter a web address, such as example.com or localhost:5173.');
+        run.owner = 'person';
+        const target = tab && !tab.crashed ? tab : await this.newTab(run);
+        target.cdp.refusedHost = null;
+        void target.cdp.contents.loadURL(url).catch(() => undefined);
+        break;
+      }
+      case 'select-element':
+        if (tab && !tab.crashed) await tab.cdp.inspect(!tab.cdp.selecting);
+        break;
       case 'back':
         if (contents?.navigationHistory.canGoBack()) contents.navigationHistory.goBack();
         break;
@@ -878,6 +970,7 @@ export class RunBrowserHost {
       dialog: dialog ? `${dialog.type}: ${dialog.message}` : null,
       canGoBack: !!contents && contents.navigationHistory.canGoBack(),
       canGoForward: !!contents && contents.navigationHistory.canGoForward(),
+      selecting: current?.cdp.selecting === true,
     };
   }
 
@@ -889,7 +982,7 @@ export class RunBrowserHost {
       for (const id of this.dirty) {
         const run = this.runs.get(id);
         this.options.push(run ? this.state(run) : { runId: id, tabs: [], current: null, owner: 'agent', dialog: null,
-          canGoBack: false, canGoForward: false });
+          canGoBack: false, canGoForward: false, selecting: false });
       }
       this.dirty.clear();
     }, 100);

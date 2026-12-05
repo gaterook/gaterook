@@ -153,6 +153,8 @@ beforeEach(() => {
     openCompareUrl: vi.fn().mockResolvedValue(undefined),
     openTrackerLink: vi.fn().mockResolvedValue(undefined),
     onRunBrowserState: vi.fn(() => () => undefined),
+    onRunBrowserPick: vi.fn(() => () => undefined),
+    showRunBrowser: vi.fn().mockResolvedValue(null),
   };
   TestBed.configureTestingModule({
     providers: [

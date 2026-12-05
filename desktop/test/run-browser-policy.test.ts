@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { judge, localAddress, localName, needsAddress, NO_SITES, policyOf, siteOf, type BrowserPolicy } from '../src/main/run-browser-policy.ts';
+import {
+  judge, localAddress, localName, needsAddress, NO_SITES, policyOf, siteOf, typedAddress, usable, type BrowserPolicy,
+} from '../src/main/run-browser-policy.ts';
 
 const POLICY: BrowserPolicy = { sites: ['https://example.com', 'http://localhost:5173'], any: false, blocked: [4391, 4392] };
 
@@ -92,4 +94,31 @@ test('a policy from the core keeps only sites in their canonical form, and bypas
   assert.equal(policyOf({ sites: [], blocked: [], any: false }, { ...NO_SITES, any: true })?.any, false);
   const many = Array.from({ length: 80 }, (_, i) => `https://s${i}.example`);
   assert.equal(policyOf({ sites: many, blocked: [] }, NO_SITES)?.sites.length, 64);
+});
+
+test('the agent acts only on content of a site it may open, or content the page made itself', () => {
+  for (const url of ['https://example.com/frame', 'http://localhost:5173/x', 'about:blank', 'about:srcdoc', 'data:text/html,hi',
+    'blob:https://example.com/5f0c']) {
+    assert.equal(usable(POLICY, url), true, url);
+  }
+  for (const url of ['https://ads.other.example/frame', 'blob:https://other.example/5f0c', 'blob:null/5f0c', '', 'nonsense',
+    'https://example.com:4391/', 'chrome-extension://abc/x']) {
+    assert.equal(usable(POLICY, url), false, url);
+  }
+  assert.equal(usable({ ...POLICY, any: true }, 'https://ads.other.example/frame'), true);
+  assert.equal(usable({ ...POLICY, any: true }, 'http://127.0.0.1:4391/'), false);
+});
+
+test('an address the person types: http for this computer, https for others, nothing but http and https', () => {
+  assert.equal(typedAddress('localhost:5173'), 'http://localhost:5173/');
+  assert.equal(typedAddress('  127.0.0.1:8080/app?x=1 '), 'http://127.0.0.1:8080/app?x=1');
+  assert.equal(typedAddress('[::1]:3000'), 'http://[::1]:3000/');
+  assert.equal(typedAddress('app.localhost'), 'http://app.localhost/');
+  assert.equal(typedAddress('example.com/docs'), 'https://example.com/docs');
+  assert.equal(typedAddress('http://example.com'), 'http://example.com/');
+  assert.equal(typedAddress('HTTPS://Example.com/A'), 'https://example.com/A');
+  for (const input of ['', '   ', 'two words', 'javascript:alert(1)', 'file:///etc/hosts', 'ftp://files.example/',
+    'user:pw@example.com', 'https://user@example.com/', 'chrome://settings', 'data:text/html,hi', 'x'.repeat(5000)]) {
+    assert.equal(typedAddress(input), null, input.slice(0, 40));
+  }
 });

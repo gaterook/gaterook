@@ -33,7 +33,8 @@ import tools.jackson.databind.node.ObjectNode;
 class RunBrowserController {
 
   static final String INSTRUCTIONS = "A browser of your own for this task, with an empty profile. Open the task's "
-      + "own pages to check your work, and other sites when no command or API does the job. Ask for a site with "
+      + "own pages to check your work, and other sites when no command or API does the job. When the worktree's "
+      + ".claude/launch.json names the dev server, start it with browser_server_start. Ask for a site with "
       + "browser_request_access and a reason; browser_navigate asks for one site by itself. Read the page with "
       + "browser_snapshot before you act and again after. Act by a snapshot's ref rather than by coordinates, and "
       + "prefer the snapshot to a picture. When you know several steps ahead, such as filling and sending a form, "
@@ -87,16 +88,22 @@ class RunBrowserController {
         .formatted(TAB, REF));
     tool("browser_find", true, "Find up to 50 elements whose role, name or value contains the text.", """
         "query":{"type":"string","minLength":1,"maxLength":200},%s""".formatted(TAB), "query");
-    tool("browser_get_text", true, "The page's readable text, 40,000 characters at a time.", """
-        %s,%s,"offset":{"type":"integer","minimum":0}""".formatted(TAB, REF));
+    tool("browser_get_text", true, "The page's readable text, 40,000 characters at a time: its main content (its "
+        + "one article, else its one main) unless whole is true, or an element's text by its reference.", """
+        %s,%s,"offset":{"type":"integer","minimum":0},"whole":{"type":"boolean",
+        "description":"The whole page's text rather than its main content."}""".formatted(TAB, REF));
     tool("browser_take_screenshot", true, "A picture of the tab's viewport, an element or a region. Prefer "
-        + "browser_snapshot to read or act; use a picture to check how a page looks.", """
+        + "browser_snapshot to read or act; use a picture to check how a page looks. A small element or region comes "
+        + "enlarged, up to 4 times, to read fine detail.", """
         %s,%s,"fullPage":{"type":"boolean"},"region":{"type":"object","additionalProperties":false,
         "required":["x","y","width","height"],"properties":{"x":{"type":"number","minimum":0},"y":{"type":"number",
-        "minimum":0},"width":{"type":"number","minimum":1},"height":{"type":"number","minimum":1}}}"""
+        "minimum":0},"width":{"type":"number","minimum":1},"height":{"type":"number","minimum":1}}},
+        "scale":{"type":"number","minimum":0.1,"maximum":1,
+        "description":"A smaller picture, such as 0.5 for half its size. Points stay in the full size's pixels."}"""
         .formatted(TAB, REF));
     tool("browser_click", false, "Click an element by its reference, or a point of the viewport.", """
         %s,%s,%s,"button":{"enum":["left","right","middle"]},"doubleClick":{"type":"boolean"},
+        "tripleClick":{"type":"boolean","description":"Three clicks: selects a paragraph or a field's text."},
         "modifiers":{"type":"array","maxItems":4,"items":{"enum":["Alt","Control","Meta","Shift"]}},%s"""
         .formatted(TAB, REF, POINT, SNAPSHOT));
     tool("browser_hover", true, "Move the mouse over an element or a point.", """
@@ -114,7 +121,9 @@ class RunBrowserController {
         "value":{"type":"string","maxLength":10000}}}},%s,%s""".formatted(TAB, SNAPSHOT), "fields");
     tool("browser_press_key", false, "Press a key or a combination, such as Enter, Escape, ArrowDown or Control+A.",
         """
-        "key":{"type":"string","minLength":1,"maxLength":64},%s,%s""".formatted(TAB, SNAPSHOT), "key");
+        "key":{"type":"string","minLength":1,"maxLength":64},"repeat":{"type":"integer","minimum":1,"maximum":100,
+        "description":"Press it this many times, such as ArrowDown 5 times."},%s,%s""".formatted(TAB, SNAPSHOT),
+        "key");
     tool("browser_scroll", true, "Scroll the page or an element, or scroll an element into view.", """
         %s,%s,%s,"direction":{"enum":["up","down","left","right"]},"amount":{"type":"integer","minimum":1,
         "maximum":20000,"description":"Pixels; a viewport's height by default."},"intoView":{"type":"boolean"}"""
@@ -149,6 +158,20 @@ class RunBrowserController {
         "preset":{"enum":["mobile","tablet","desktop"]},"width":{"type":"integer","minimum":240,"maximum":3840},
         "height":{"type":"integer","minimum":240,"maximum":2400},"colorScheme":{"enum":["light","dark"]},%s"""
         .formatted(TAB));
+    tool("browser_server_start", false, "Start a dev server that the worktree's .claude/launch.json names, wait "
+        + "until it listens (90 seconds at most), and open its page in a new tab. An entry has a name, "
+        + "runtimeExecutable and runtimeArgs (or program and args), and optionally cwd, env, port and url; an entry "
+        + "with a url and no command only opens that address. A server of that name that still runs is reused. Short "
+        + "of Bypass permissions the person approves each start, which also allows the server's site.", """
+        "name":{"type":"string","minLength":1,"maxLength":200}""", "name");
+    tool("browser_server_stop", false, "Stop a dev server of this run and everything it started.", """
+        "serverId":{"type":"string","minLength":1,"maxLength":32}""", "serverId");
+    tool("browser_server_list", true, "This run's dev servers, running and ended, with their ids and ports.", "");
+    tool("browser_server_logs", true, "A dev server's newest output lines, its standard output and error together.",
+        """
+        "serverId":{"type":"string","minLength":1,"maxLength":32},"lines":{"type":"integer","minimum":1,
+        "maximum":200},"level":{"enum":["all","error"],"description":"error: only lines that name an error, an \
+        exception or a failure."},"search":{"type":"string","maxLength":200}""", "serverId");
     tool("browser_batch", false, "Run several of these tools one after another in one call, when you know the steps "
         + "ahead, such as filling a form, sending it and taking a snapshot. Each action is a tool's name and the input "
         + "you would give it alone, and is decided as that call would be. The batch stops at the first action that "

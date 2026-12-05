@@ -2,6 +2,8 @@ package com.gaterook.core.admin.development;
 
 import com.gaterook.core.development.BrowserHost;
 import com.gaterook.core.development.RunBrowser;
+import com.gaterook.core.development.internal.browser.DevServers;
+import com.gaterook.core.platform.ProblemException;
 import jakarta.servlet.ServletOutputStream;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
@@ -27,7 +29,7 @@ import tools.jackson.databind.node.ObjectNode;
  * desktop app's browser host, which reads the commands as a stream of server-sent events and posts each answer back.
  */
 @RestController
-@RegisterReflectionForBinding({RunBrowser.View.class, RunBrowser.Site.class})
+@RegisterReflectionForBinding({RunBrowser.View.class, RunBrowser.Site.class, DevServers.View.class})
 class BrowserHostController {
 
   static final String ANSWERS = "/internal/development/browser/answers";
@@ -57,7 +59,18 @@ class BrowserHostController {
     return ResponseEntity.noContent().build();
   }
 
-  /** Closes the run's browser: its tabs, its sign-ins and its sites. */
+  /** {@code {serverId}}: the person stops a dev server of the run. */
+  @PostMapping("/api/development/runs/{id}/browser/servers/stop")
+  ResponseEntity<Void> stopServer(@PathVariable String id, @RequestBody JsonNode body) {
+    try {
+      browser.stopServer(id, StrictBody.text(StrictBody.object(body, Set.of("serverId")), "serverId"));
+    } catch (BrowserHost.Failure e) {
+      throw ProblemException.notFound("No such dev server", e.getMessage());
+    }
+    return ResponseEntity.noContent().build();
+  }
+
+  /** Closes the run's browser: its tabs, its sign-ins, its sites and its dev servers. */
   @PostMapping("/api/development/runs/{id}/browser/close")
   ResponseEntity<Void> close(@PathVariable String id) {
     browser.closeBrowser(id);

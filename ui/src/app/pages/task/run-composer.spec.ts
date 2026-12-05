@@ -1,5 +1,6 @@
 import { Component, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
 import { ApiError } from '../../core/api/api-error';
 import { DevelopmentApi } from '../../core/api/development.api';
 import { DesktopBridge, GrantedPath, PastedAgentFile } from '../../core/desktop/desktop-bridge';
@@ -99,6 +100,19 @@ function paste(box: HTMLTextAreaElement, ...files: File[]): Event {
 }
 
 describe('Message box', () => {
+  it('puts an element picked in the run\'s browser at the end of the message, with the keyboard in it', async () => {
+    const { fixture, box, type, settle } = await render();
+    const composer = fixture.debugElement.query(By.directive(GwRunComposer)).injector.get(GwRunComposer);
+    composer.mention('[button "Save" · ref e12 in browser tab t1 · localhost:5173/settings]');
+    await settle();
+    expect(box.value).toBe('[button "Save" · ref e12 in browser tab t1 · localhost:5173/settings]');
+    await type('Make this red: ');
+    composer.mention('[link "Docs" · ref e3 in browser tab t1 · localhost:5173/]');
+    await settle();
+    expect(box.value).toBe('Make this red: [link "Docs" · ref e3 in browser tab t1 · localhost:5173/]');
+    expect(document.activeElement).toBe(box);
+  });
+
   it('continues the switched agent once and offers a retry if the core still needs the first message', async () => {
     const target = run({ agent: 'codex', state: 'idle', needsContext: true, agentGeneration: 2 });
     const { el, host, settle, click } = await render(h => {

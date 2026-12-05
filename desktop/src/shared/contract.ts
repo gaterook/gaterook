@@ -143,6 +143,19 @@ export interface RunBrowserState {
   readonly dialog: string | null;
   readonly canGoBack: boolean;
   readonly canGoForward: boolean;
+  /** The person is picking an element of the page (Select element). */
+  readonly selecting: boolean;
+}
+
+/** An element the person picked in a run's page, for their next message: the agent's reference to it in that tab. */
+export interface RunBrowserPick {
+  readonly runId: string;
+  readonly tabId: string;
+  readonly ref: string;
+  /** Its role and name, as the agent's snapshot shows it. */
+  readonly label: string;
+  /** The page's address. */
+  readonly url: string;
 }
 
 /** The pane's place in the window, in CSS pixels of the page. */
@@ -245,6 +258,7 @@ export const IPC = {
   eventPush: 'gw:event-push',
   updateStatePush: 'gw:update-state-push',
   runBrowserStatePush: 'gw:run-browser-state-push',
+  runBrowserPickPush: 'gw:run-browser-pick-push',
 } as const;
 
 export type IpcChannel = (typeof IPC)[keyof typeof IPC];
