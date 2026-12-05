@@ -1306,9 +1306,9 @@ export class TaskPage {
     }
   }
 
-  /** View in browser from the conversation: the run's browser beside it, at the tab of that page. */
-  protected viewBrowser(tabId: string): void {
-    this.runBrowser()?.openAt(tabId);
+  /** View in browser from the conversation: the run's browser beside it, at the tab of that page or at the page again. */
+  protected viewBrowser(page: { tabId: string; url?: string }): void {
+    this.runBrowser()?.openAt(page.tabId, page.url);
   }
 
   /** An element the person picked in the run's browser goes into their message, by the agent's reference to it. */

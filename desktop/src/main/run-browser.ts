@@ -134,6 +134,13 @@ function rectOf(raw: unknown): PaneRect | null {
   return x === null || y === null || width === null || height === null || width < 40 || height < 40 ? null : { x, y, width, height };
 }
 
+/** An address the person opens: from the address bar, or the page of View in browser whose tab has closed. */
+function personAddress(value: unknown): string {
+  const url = typeof value === 'string' ? typedAddress(value) : null;
+  if (!url) throw new Error('Enter a web address, such as example.com or localhost:5173.');
+  return url;
+}
+
 export class RunBrowserHost {
   private readonly options: RunBrowserOptions;
   private readonly runs = new Map<string, Run>();
@@ -892,23 +899,28 @@ export class RunBrowserHost {
   }
 
   /**
-   * What the person does in the pane; `value` is the tab of select-tab and close-tab, the address of navigate. An
-   * address the person opens is theirs: they take over, and the agent's sites stay the core's to grant.
+   * What the person does in the pane; `value` is the tab of select-tab and close-tab, the address of navigate and
+   * open. An address the person opens is theirs: they take over, and the agent's sites stay the core's to grant.
+   * Navigate loads it in the current tab, open in a new one beside the agent's pages. Either starts the run's browser
+   * when main has none for it, as after a restart of the app.
    */
   async action(runId: unknown, action: unknown, value?: unknown): Promise<RunBrowserState | null> {
     const id = developmentRunId(runId);
-    const run = id ? this.runs.get(id) : undefined;
+    const opens = action === 'navigate' || action === 'open';
+    const url = opens ? personAddress(value) : '';
+    const run = id ? this.runs.get(id) ?? (opens ? this.newRun(id) : undefined) : undefined;
     if (!run) return null;
     const tab = run.current ? run.tabs.get(run.current) : undefined;
     const contents = tab && !tab.cdp.contents.isDestroyed() ? tab.cdp.contents : null;
     const tabId = value;
     run.lastUse = Date.now();
     switch (action) {
-      case 'navigate': {
-        const url = typeof value === 'string' ? typedAddress(value) : null;
-        if (!url) throw new Error('Enter a web address, such as example.com or localhost:5173.');
+      case 'navigate':
+      case 'open': {
+        const reuse = action === 'navigate' && tab && !tab.crashed ? tab : null;
+        if (!reuse && this.full(run)) throw new Error('The browser has as many tabs as it may have. Close one, then try again.');
         run.owner = 'person';
-        const target = tab && !tab.crashed ? tab : await this.newTab(run);
+        const target = reuse ?? await this.newTab(run);
         target.cdp.refusedHost = null;
         void target.cdp.contents.loadURL(url).catch(() => undefined);
         break;

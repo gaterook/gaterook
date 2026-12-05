@@ -193,7 +193,7 @@ export interface PaneRect {
 
 /** What the person does in a run's browser. */
 export type RunBrowserAction =
-  | 'back' | 'forward' | 'reload' | 'navigate' | 'select-tab' | 'close-tab' | 'select-element' | 'take-over'
+  | 'back' | 'forward' | 'reload' | 'navigate' | 'open' | 'select-tab' | 'close-tab' | 'select-element' | 'take-over'
   | 'give-back' | 'open-outside';
 
 /** What Electron's preload exposes as `window.gwDesktop` (§7.1): no secrets; paths only from explicit selection. */

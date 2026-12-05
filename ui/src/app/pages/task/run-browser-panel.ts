@@ -167,12 +167,20 @@ export class GwRunBrowser {
     });
   }
 
-  /** View in browser: the column opens at tab `tabId` of the run's browser, or at its current tab. */
-  openAt(tabId = ''): void {
-    this.wantedTab = tabId;
-    void this.loadView(this.runId());
+  /**
+   * View in browser: the column opens at tab `tabId` of the run's browser, or at its current tab. The page at `url`
+   * whose tab has closed, after 30 minutes unused or a restart of the app, opens again in a new tab: as an address the
+   * person enters, it is theirs to use.
+   */
+  openAt(tabId = '', url = ''): void {
+    const runId = this.runId();
+    const tabs = this.state()?.tabs ?? [];
+    const tab = tabs.find((t) => t.id === tabId) ?? (url ? tabs.find((t) => t.url === url) : undefined);
+    this.wantedTab = tab?.id ?? tabId;
+    // Only a web page opens again: about:blank or an error page has no address to go back to.
+    void (!tab && /^https?:\/\//i.test(url) ? this.openAgain(runId, url) : this.loadView(runId));
     if (this.open()) {
-      if (tabId && this.state()?.current !== tabId) this.placed = '';
+      if (this.wantedTab && this.state()?.current !== this.wantedTab) this.placed = '';
       return;
     }
     this.open.set(true);
@@ -316,6 +324,16 @@ export class GwRunBrowser {
     } finally {
       this.busy.set(null);
     }
+  }
+
+  /** A page whose tab has closed opens again, while Settings has the browser on and the desktop app runs it. */
+  private async openAgain(runId: string, url: string): Promise<void> {
+    await this.loadView(runId);
+    const v = this.view();
+    if (this.runId() !== runId || !v?.enabled || !v.available) return;
+    await this.act('open', url);
+    // A browser that had no page in main had no pane there either: main hears of the pane again at the next frame.
+    this.placed = '';
   }
 
   private async loadView(runId: string): Promise<void> {
