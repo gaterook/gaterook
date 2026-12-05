@@ -10,6 +10,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -40,6 +41,54 @@ class AgentModelCatalogTest {
     assertThat(result).containsExactly(new ModelOption("new-model", "New model", false),
         new ModelOption("sonnet", "Sonnet", true));
     assertThat(sent.toString(StandardCharsets.UTF_8)).doesNotContain("prompt", "user", "mcp", scratch.toString());
+  }
+
+  @Test
+  void claudeLabelsFamiliesWithTheirResolvedReleasesAndKeepsTheOfferedIds() throws Exception {
+    var result = claudeModels("""
+        {"value":"fable","displayName":"Fable","resolvedModel":"claude-fable-5-2"},
+        {"value":"opus","displayName":"Opus","resolvedModel":"claude-opus-5","description":"Opus 4.6 with older metadata"},
+        {"value":"sonnet","displayName":"Sonnet","resolvedModel":"claude-sonnet-4-6"},
+        {"value":"haiku","displayName":"Haiku","resolvedModel":"claude-haiku-4-5-20251001"},
+        {"value":"opus[1m]","displayName":"Opus (1M context)","resolvedModel":"claude-opus-5[1m]"},
+        {"value":"claude-sonnet-5-5","displayName":"Sonnet","resolvedModel":"claude-sonnet-5-5"},
+        {"value":"claude-haiku-4-5-20251001","displayName":"Haiku"}
+        """);
+    assertThat(result).containsExactly(new ModelOption("fable", "Fable 5.2", false),
+        new ModelOption("opus", "Opus 5", true), new ModelOption("sonnet", "Sonnet 4.6", true),
+        new ModelOption("haiku", "Haiku 4.5", true), new ModelOption("opus[1m]", "Opus 5 (1M context)", false),
+        new ModelOption("claude-sonnet-5-5", "Sonnet 5.5", false),
+        new ModelOption("claude-haiku-4-5-20251001", "Haiku 4.5", false));
+  }
+
+  @Test
+  void claudeReadsOnlyTheMatchingReleaseAtTheStartOfALegacyDescription() throws Exception {
+    var result = claudeModels("""
+        {"value":"sonnet[1m]","displayName":"Sonnet (1M context)","description":"Sonnet 4.6 for long sessions · private detail"},
+        {"value":"opus[1m]","displayName":"Opus (1M context)","description":"Opus 4.6 with 1M context · private detail"},
+        {"value":"haiku","displayName":"Haiku","description":"Faster than Haiku 4.5"},
+        {"value":"opus","displayName":"Opus","description":"Sonnet 4.6 for long sessions"},
+        {"value":"fable","displayName":"Fable","description":"Fable 7.1beta release"}
+        """);
+    assertThat(result).containsExactly(new ModelOption("sonnet[1m]", "Sonnet 4.6 (1M context)", false),
+        new ModelOption("opus[1m]", "Opus 4.6 (1M context)", false), new ModelOption("haiku", "Haiku", true),
+        new ModelOption("opus", "Opus", true), new ModelOption("fable", "Fable", false));
+  }
+
+  @Test
+  void claudeKeepsProviderLabelsWhenTheReleaseIsUnknownOrAlreadyShown() throws Exception {
+    var result = claudeModels("""
+        {"value":"fable","displayName":"Fable"},
+        {"value":"opus","displayName":"Opus","resolvedModel":"claude-sonnet-4-6","description":"Opus 4.6 for long sessions"},
+        {"value":"sonnet","displayName":"Sonnet","resolvedModel":"private-deployment-v7","description":"Sonnet 6.1 on a private deployment"},
+        {"value":"haiku","displayName":"Haiku 4.5","resolvedModel":"claude-haiku-4-5-20251001"},
+        {"value":"opus[1m]","displayName":"Custom model","resolvedModel":"claude-opus-5[1m]"},
+        {"value":"future-family","displayName":"Future Family","description":"Future Family 12.3 on a private deployment"}
+        """);
+    assertThat(result).containsExactly(new ModelOption("fable", "Fable", false),
+        new ModelOption("opus", "Opus", true), new ModelOption("sonnet", "Sonnet", true),
+        new ModelOption("haiku", "Haiku 4.5", true), new ModelOption("opus[1m]", "Custom model", false),
+        new ModelOption("future-family", "Future Family", false));
   }
 
   @Test
@@ -102,6 +151,13 @@ class AgentModelCatalogTest {
     assertThat(AgentModelCatalog.classificationModel(input(init + openai + custom), sent)).isNull();
     assertThat(AgentModelCatalog.classificationModel(input(init + openai.replace(":null", ":\"https://other.example\"")), sent)).isNull();
     assertThat(sent.toString(StandardCharsets.UTF_8)).doesNotContain("model/list", "Private user instructions", "thread/start");
+  }
+
+  private List<ModelOption> claudeModels(String entries) throws IOException {
+    String frame = """
+        {"type":"control_response","response":{"subtype":"success","request_id":"models","response":{"models":[%s]}}}
+        """.formatted(entries.replace("\n", ""));
+    return AgentModelCatalog.read("claude-stream", scratch, input(frame), sent, masker);
   }
 
   private static ByteArrayInputStream input(String text) {

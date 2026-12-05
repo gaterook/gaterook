@@ -24,6 +24,7 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.UnaryOperator;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.springframework.util.FileSystemUtils;
 import tools.jackson.databind.JsonNode;
@@ -39,6 +40,11 @@ public final class AgentModelCatalog {
       "--output-format", "stream-json", "--verbose");
   private static final Pattern MODEL = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._:/\\[\\]-]{0,127}");
 
+  private static final Pattern CLAUDE_FAMILY_LABEL = Pattern.compile("(Fable|Opus|Sonnet|Haiku)(?: \\(1M context\\))?");
+  private static final Pattern CLAUDE_RELEASE_ID = Pattern.compile(
+      "claude-([a-z]+)-([0-9]{1,2}(?:[-.][0-9]{1,2}){0,2})(?:-[0-9]{8})?(?:\\[1m\\])?\\z");
+  private static final Pattern CLAUDE_DESCRIPTION_RELEASE = Pattern.compile(
+      "([A-Za-z]+) ([0-9]{1,2}(?:\\.[0-9]{1,2}){0,2})(?= |\\z)");
   private static final Pattern CURSOR_PRIMARY = Pattern.compile(" \\((?:current, default|current|default)\\)$");
 
   private final AgentProcessLauncher launcher;
@@ -145,7 +151,7 @@ public final class AgentModelCatalog {
           if (!"default".equals(value)) {
             // The CLI exposes the current model families as aliases alongside individual model versions.
             boolean alias = List.of("opus", "sonnet", "haiku").contains(value);
-            add(models, value, model.path("displayName").asString(""), alias, masker);
+            add(models, value, claudeLabel(model, value), alias, masker);
           }
         }
       }
@@ -194,6 +200,24 @@ public final class AgentModelCatalog {
       default -> throw new IOException("Unsupported protocol");
     }
     return options(models);
+  }
+
+  private static String claudeLabel(JsonNode model, String value) {
+    String label = model.path("displayName").asString("");
+    Matcher familyLabel = CLAUDE_FAMILY_LABEL.matcher(label);
+    if (!familyLabel.matches()) return label;
+
+    String family = familyLabel.group(1);
+    String resolved = model.path("resolvedModel").asString("");
+    Matcher release;
+    if (resolved.isEmpty() && (value.equalsIgnoreCase(family) || value.equalsIgnoreCase(family + "[1m]"))) {
+      // Older CLIs put the release at the start of the description. Keep the remaining provider text private.
+      release = CLAUDE_DESCRIPTION_RELEASE.matcher(model.path("description").asString(""));
+    } else {
+      release = CLAUDE_RELEASE_ID.matcher(resolved.isEmpty() ? value : resolved);
+    }
+    if (!release.lookingAt() || !family.equalsIgnoreCase(release.group(1))) return label;
+    return family + " " + release.group(2).replace('-', '.') + label.substring(family.length());
   }
 
   /** A model available for isolated inference on a standard Codex account. */
