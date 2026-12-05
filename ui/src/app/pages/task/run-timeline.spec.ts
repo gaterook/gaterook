@@ -418,12 +418,33 @@ describe('Conversation', () => {
       '[Fake](//other.example/approvals/ap_0123456789ab)', '![pixel](https://other.example/pixel)',
       ...['../plan.md', '/plan.md', 'file:///tmp/plan.md', 'https:plan.md', 'docs/%2e%2e/plan.md',
         'docs%2fplan.md', 'docs/%5cplan.md', '.git/plan.md', 'NUL.md', 'a.md?x.md', 'a.md#b.md', 'notes.txt',
+        '../shot.png', '/shot.png', '.cache/shot.png', 'logo.svg', 'a.png?x.png', 'C:/shot.png',
       ].map(path => '[File](' + path + ')'),
       '<script>bad()</script>',
     ].join('\n\n');
     const { el } = await render((h) => h.entries.set([{ id: 'one', at: '', kind: 'you', text, attachments: [] }]));
     expect(el.querySelector('a,img,script,button[aria-haspopup="dialog"]')).toBeNull();
     expect(el.textContent).toContain('<script>bad()</script>');
+  });
+
+  it('shows the run’s pictures that Markdown images and links name, and no other picture', async () => {
+    const text = [
+      '![Settings page](2-web/ai/shots/settings%20page.png) and [Before](./ai/before.JPG)',
+      '![remote](https://other.example/pixel.png) ![outside](../shot.png) ![hidden](.cache/shot.png) ![vector](a.svg)',
+    ].join('\n\n');
+    const { el, host, settle } = await render(h => h.entries.set([{ id: 'one', at: '', kind: 'agent', text }]));
+    const pictures = Array.from(el.querySelectorAll<HTMLButtonElement>('gw-attachment-image button[aria-haspopup="dialog"]'));
+    expect(pictures.map(b => b.getAttribute('aria-label'))).toEqual(['Preview Settings page', 'Preview Before']);
+    expect(pictures.map(b => b.querySelector('img')?.getAttribute('src'))).toEqual([
+      '/api/development/runs/run_1/image?path=2-web%2Fai%2Fshots%2Fsettings%20page.png',
+      '/api/development/runs/run_1/image?path=ai%2Fbefore.JPG',
+    ]);
+    expect(el.querySelectorAll('img')).toHaveLength(2);
+    expect(el.textContent).toContain('remote outside hidden vector');
+    host.run.set(run({ state: 'discarded' }));
+    await settle();
+    expect(el.querySelector('img')).toBeNull();
+    expect(el.textContent).toContain('Settings page and Before');
   });
 
   it('opens the plan from a chat message in its run, preserving its label and surrounding text', async () => {

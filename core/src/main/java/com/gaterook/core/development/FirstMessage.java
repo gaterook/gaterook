@@ -40,6 +40,12 @@ final class FirstMessage {
       + "manual hand-off. When the person requests a branch action in this chat, execute the selected action within "
       + "the run's permissions.";
 
+  /** The task chat shows a Markdown image of a picture in a repository worktree (RunDocument, chat-markdown). */
+  static final String PICTURES = "To show the person a picture, such as a screenshot you took, save it inside one of "
+      + "this task's repository worktrees and put it in your message as a Markdown image with its path relative to "
+      + "your working folder: ![What it shows](path/to/picture.png). The task chat shows PNG, JPEG, GIF and WebP "
+      + "pictures of up to 10 MiB.";
+
   private FirstMessage() {}
 
   /** GateRook's own part of the first message: where to work, that GateRook commits, and the plan to make first. */
@@ -54,12 +60,12 @@ final class FirstMessage {
       String folders = repos.stream().map(r -> Path.of(r.worktree()).getFileName() + " (" + r.branch()
           + " from " + r.baseBranch() + ")").collect(Collectors.joining(", "));
       return "You are working on " + issueKey + " in one workspace with these repository worktrees: " + folders
-          + ". Work inside these folders. " + WORKTREE_GUIDANCE + ticketTools;
+          + ". Work inside these folders. " + WORKTREE_GUIDANCE + " " + PICTURES + ticketTools;
     }
     return "You are working on " + issueKey + " for the person using GateRook. Your working folder is a git worktree "
         + "GateRook made for this issue: " + made.worktree() + ". GateRook created the hand-off branch "
         + made.branch() + " from " + made.baseBranch() + ". Make task changes inside this worktree. "
-        + WORKTREE_GUIDANCE + ticketTools;
+        + WORKTREE_GUIDANCE + " " + PICTURES + ticketTools;
   }
 
   /** The new provider receives the ticket and worktree instructions, any reviewed history and the new message. */
@@ -79,7 +85,8 @@ final class FirstMessage {
   static AgentSession.Prompt continuation(AgentSession.Prompt next) {
     // Agents interpret slash commands themselves, and ACP checks the first word before sending one.
     if (next.text().stripLeading().startsWith("/")) return next;
-    return new AgentSession.Prompt(WORKTREE_GUIDANCE + "\n\n" + ReviewReply.INSTRUCTIONS + "\n\n" + next.text(),
+    return new AgentSession.Prompt(WORKTREE_GUIDANCE + " " + PICTURES + "\n\n" + ReviewReply.INSTRUCTIONS + "\n\n"
+        + next.text(),
         next.attachments(), next.itemId());
   }
 

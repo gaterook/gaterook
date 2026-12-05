@@ -2391,6 +2391,21 @@ class RunsApiIT {
     String document = "/api/development/runs/" + id + "/document?path=ai%2Fgr4-plan.md";
     assertThat(api.sendUnsigned(HttpMethod.GET, document, null).status()).isEqualTo(401);
     assertThat(api.ok(document).get("text").asString()).isEqualTo("# Work plan\n‹masked›");
+    Files.write(notes.resolve("shot.png"), PNG);
+    Files.writeString(notes.resolve("fake.jpg"), "text, despite the name");
+    String image = "/api/development/runs/" + id + "/image?path=ai%2Fshot.png";
+    assertThat(api.sendUnsigned(HttpMethod.GET, image, null).status()).isEqualTo(401);
+    TestHttp client = new TestHttp(api.port(), TestGateway.launchSecret());
+    var picture = HTTP.send(client.request(image).header(LaunchSecret.HEADER, client.sign("GET", image)).GET().build(),
+        HttpResponse.BodyHandlers.ofByteArray());
+    assertThat(picture.statusCode()).isEqualTo(200);
+    assertThat(picture.headers().firstValue("Content-Type")).contains("image/png");
+    assertThat(picture.headers().firstValue("X-Content-Type-Options")).contains("nosniff");
+    assertThat(picture.headers().firstValue("Cache-Control").orElseThrow()).contains("no-store");
+    assertThat(picture.body()).isEqualTo(PNG);
+    api.expect(422, HttpMethod.GET, image.replace("shot.png", "fake.jpg"), null);
+    api.expect(422, HttpMethod.GET, image.replace("shot.png", "gr4-plan.md"), null);
+    api.expect(404, HttpMethod.GET, image.replace("shot.png", "missing.png"), null);
     api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/stop", null);
 
     // .worktrees became a link to a folder elsewhere, as a branch that tracks one would make it.
@@ -2401,6 +2416,7 @@ class RunsApiIT {
       assertThat(api.expect(409, HttpMethod.GET, route, null).get("detail").asString())
           .contains("no longer a folder in");
       api.expect(409, HttpMethod.GET, document, null);
+      api.expect(409, HttpMethod.GET, image, null);
       api.expect(409, HttpMethod.POST, "/api/development/runs/" + id + "/messages",
           "{\"text\":\"say hi\",\"resumeIfNeeded\":true}");
       assertThat(run(id).get("state").asString()).isEqualTo("stopped");

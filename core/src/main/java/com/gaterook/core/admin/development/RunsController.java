@@ -259,6 +259,14 @@ class RunsController {
     return runs.document(id, path);
   }
 
+  /** A PNG, JPEG, GIF or WebP picture in the run's working directory, which its chat shows. */
+  @GetMapping("/api/development/runs/{id}/image")
+  ResponseEntity<byte[]> image(@PathVariable String id, @RequestParam String path) {
+    var image = runs.image(id, path);
+    return ResponseEntity.ok().cacheControl(CacheControl.noStore()).header("X-Content-Type-Options", "nosniff")
+        .contentType(MediaType.parseMediaType(image.mimeType())).body(image.data());
+  }
+
   /** {@code {action: "pr", agentGeneration, headSha, treeSha, targets}}: asks the agent to open the pull requests. */
   @PostMapping("/api/development/runs/{id}/agent-publication")
   RunService.Sent publishWithAgent(@PathVariable String id, @RequestBody JsonNode body) {

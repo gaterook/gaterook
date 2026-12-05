@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, ChangeDetectorRef, Component, effect, inject, input, linkedSignal, signal, viewChild } from '@angular/core';
+import { ChangeDetectionStrategy, ChangeDetectorRef, Component, booleanAttribute, effect, inject, input, linkedSignal, signal, viewChild } from '@angular/core';
 import type { RunPreviewImage } from '../../core/api/development.api';
 import { GwDialog, GwDialogClose } from '../../kit/dialog';
 import { GwIcon } from '../../kit/icons';
@@ -18,7 +18,7 @@ export function pictureSrc(image: Pick<RunPreviewImage, 'mimeType' | 'data'>): s
   imports: [GwDialog, GwDialogClose, GwIcon],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <span [class]="state() === 'failed' ? 'gw-tag' : 'tile'">
+    <span [class]="state() === 'failed' ? 'gw-tag' : 'tile'" [class.picture]="picture()">
       @if (state() === 'failed') {
         <svg lucideIcon="file-text" class="gw-icon"></svg><span class="gw-tag__label">{{ name() }}</span>
       } @else {
@@ -54,12 +54,15 @@ export function pictureSrc(image: Pick<RunPreviewImage, 'mimeType' | 'data'>): s
   `,
   styles: `
     :host { display: inline-flex; max-width: 100%; }
+    :host([picture]) { display: flex; margin-block: var(--gw-space-2); }
     .tile { display: inline-flex; position: relative; max-width: 100%; }
     .thumbnail { display: block; width: 6.5rem; max-width: 100%; aspect-ratio: 1; padding: 0; overflow: hidden;
       border: var(--gw-border-width-default) solid var(--gw-color-border-default); border-radius: var(--gw-radius-md);
       background: var(--gw-color-bg-raised); cursor: zoom-in; }
     .thumbnail:focus-visible { outline: var(--gw-focus-width) solid var(--gw-color-border-focus); outline-offset: var(--gw-focus-offset); }
     .thumbnail img { display: block; width: 100%; height: 100%; object-fit: cover; }
+    .picture .thumbnail { width: auto; aspect-ratio: auto; }
+    .picture .thumbnail img { width: auto; height: auto; max-width: 100%; max-height: 16rem; object-fit: contain; }
     .actions:empty { display: none; }
     .tile > .actions:not(:empty) { position: absolute; inset-block-start: var(--gw-space-1); inset-inline-end: var(--gw-space-1);
       display: grid; place-items: center; width: var(--gw-size-target-min); height: var(--gw-size-target-min);
@@ -88,6 +91,8 @@ export function pictureSrc(image: Pick<RunPreviewImage, 'mimeType' | 'data'>): s
 export class GwAttachmentImage {
   readonly src = input.required<string>();
   readonly name = input.required<string>();
+  /** A picture in a message: shown whole, up to 16rem high, instead of as a square thumbnail. */
+  readonly picture = input(false, { transform: booleanAttribute });
   protected readonly actualSize = signal(false);
   protected readonly pixelScale = signal(1);
   protected readonly state = linkedSignal({

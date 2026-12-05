@@ -35,6 +35,27 @@ class RunDocumentTest {
   }
 
   @Test
+  void readsPicturesUpTo10MiBByTheirNamesOnly() throws Exception {
+    Path root = temp.toRealPath();
+    Path shots = Files.createDirectories(root.resolve("2-web/ai/screenshots"));
+    byte[] png = {(byte) 0x89, 'P', 'N', 'G', 13, 10, 26, 10, 0, 0x7f, (byte) 0xff};
+    Files.write(shots.resolve("01 Settings.PNG"), png);
+    List<Path> repositories = List.of(root.resolve("2-web"));
+    assertThat(RunDocument.picture(root, repositories, "2-web/ai/screenshots/01 Settings.PNG")).isEqualTo(png);
+    Files.write(shots.resolve("big.webp"), new byte[RunDocument.MAX_PICTURE_BYTES + 1]);
+    assertThatThrownBy(() -> RunDocument.picture(root, repositories, "2-web/ai/screenshots/big.webp"))
+        .isInstanceOf(ProblemException.class).hasMessageContaining("10 MiB");
+    Files.writeString(shots.resolve("plan.md"), "# Plan");
+    for (String path : List.of("2-web/ai/screenshots/plan.md", "2-web/ai/screenshots/logo.svg", "loose.png",
+        "2-web/.cache/shot.png", "2-web/../2-web/ai/screenshots/01 Settings.PNG")) {
+      assertThatThrownBy(() -> RunDocument.picture(root, repositories, path)).isInstanceOf(ProblemException.class)
+          .hasMessageContaining("PNG, JPEG, GIF or WebP picture");
+    }
+    assertThatThrownBy(() -> RunDocument.read(root, repositories, "2-web/ai/screenshots/01 Settings.PNG"))
+        .isInstanceOf(ProblemException.class).hasMessageContaining("Markdown file");
+  }
+
+  @Test
   void acceptsOnlyPortableRelativeDocumentNames() throws Exception {
     Path root = temp.toRealPath();
     for (String path : List.of("/outside.md", "C:/file.md", "a\\plan.md", "file.txt", "ai/../outside.md",
@@ -84,10 +105,15 @@ class RunDocumentTest {
     Path elsewhere = Files.createDirectory(base.resolve("elsewhere"));
     Path file = Files.writeString(elsewhere.resolve("plan.md"), "outside");
     Files.createSymbolicLink(root.resolve("plan.md"), file);
+    Files.createSymbolicLink(root.resolve("shot.png"), Files.write(elsewhere.resolve("shot.png"), new byte[] {1}));
     Files.createSymbolicLink(root.resolve("notes"), elsewhere);
     Files.createSymbolicLink(base.resolve("linked-run"), elsewhere);
     for (String path : List.of("plan.md", "notes/plan.md")) {
       assertThatThrownBy(() -> RunDocument.read(root, List.of(root), path)).isInstanceOf(ProblemException.class)
+          .hasMessageContaining("symbolic links");
+    }
+    for (String path : List.of("shot.png", "notes/shot.png")) {
+      assertThatThrownBy(() -> RunDocument.picture(root, List.of(root), path)).isInstanceOf(ProblemException.class)
           .hasMessageContaining("symbolic links");
     }
     assertThatThrownBy(() -> RunDocument.read(base, List.of(base.resolve("linked-run")), "linked-run/plan.md"))
