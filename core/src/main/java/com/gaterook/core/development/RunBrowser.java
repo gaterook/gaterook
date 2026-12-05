@@ -803,7 +803,7 @@ public final class RunBrowser {
     private Result takeover(ObjectNode args) {
       Question q = new Question(run.nextId("browser-takeover"), "The agent asks you to take over its browser: "
           + masked(args.path("reason").asString("")) + "\n\nOpen the browser from this conversation and choose Take "
-          + "over. While you have control, the agent can't read or use its pages. Choose " + DONE + " when you've "
+          + "over. While the page is yours, the agent can't read or use it. Choose " + DONE + " when you've "
           + "finished.", List.of(DONE, "Decline"), false, "Browser", List.of(), 1, 1);
       String answer = person(() -> run.question(q));
       if (answer == null) {

@@ -352,7 +352,7 @@ While **Settings › General › Browser for task agents** is on (the default) a
 **Tools.** The tools are:
 
 - `browser_request_access` and `browser_request_takeover`: ask the person for sites or for a page.
-- `browser_tabs`: list, open, select or close tabs; 8 per run and 16 in all at most.
+- `browser_tabs`: list, open, select or close tabs; 8 per run at most, so that runs never take tabs from each other.
 - `browser_navigate`: an address, or back, forward or reload.
 - `browser_snapshot`, `browser_find` and `browser_get_text`: read the page.
 - `browser_take_screenshot`: a picture, which GateRook also keeps in the run's scratchpad, or saves in a repository by an absolute path the agent names.
@@ -370,7 +370,7 @@ How they read and act:
 - **Kept pictures:** in every mode, GateRook keeps each picture in the run's scratchpad (section 6.2) under a new name, `screenshot-1.jpg`, `screenshot-2.jpg` and so on, and the answer gives the Markdown image that shows it in the conversation by its absolute path. A name already there, from the agent or from before GateRook restarted, and a link are skipped and never written through; a picture that can't be kept still comes back, and the answer says so. A run without a scratchpad keeps none.
 - **Saved pictures:** with `filename`, a `.png`, `.jpg` or `.jpeg` name, the picture is saved as that file instead: the JPEG as it came, or as a PNG. A relative name is a file in the scratchpad and must stay there: one that leads out, by `..` or a link, answers `outside_scratchpad`. An absolute path in a repository worktree saves the picture as a file of the task, which GateRook commits with the rest unless git ignores it. It goes only where Edit in its worktree lets the agent's own changes go by themselves: a name in an attached folder, in the top folder of several repositories, in a protected place (section 6.3) or through a link out of the worktree answers `outside_worktree` before any picture is taken. GateRook writes a new file beside the target and gives it the target's name, so a link at that name is replaced, never followed. A run without a scratchpad reads a relative name from the agent's working folder, as a file of the task.
 - **Clicks and keys:** `browser_click` takes a double or a triple click, and `browser_press_key` a key pressed up to 100 times.
-- **Logs:** console messages and requests are the newest 500 of each tab. The agent reads only those of the current page's origin, and none from while the person had control. A response's body comes by its request id, cut at 256 KiB.
+- **Logs:** console messages and requests are the newest 500 of each tab. The agent reads only those of the current page's origin, and none from while the tab was the person's. A response's body comes by its request id, cut at 256 KiB.
 - **Points:** x and y are pixels of the tab's latest picture of its viewport, as the agent saw them, and CSS pixels before the first.
 - **Phones:** below 768 CSS pixels wide the page sees a phone: an Android Chrome user agent, touch, and two device pixels per CSS pixel. `colorScheme` sets the page's light or dark preference.
 - **Dialogs:** a page's alert, confirm or prompt waits for `browser_handle_dialog`. Until then the tools that read the page answer `dialog_open`.
@@ -420,12 +420,12 @@ New sites are asked for in every mode but Bypass permissions. Uploads come only 
 - to ask the person in the conversation before anything that can't be undone, such as sending, buying, deleting or accepting terms;
 - to hand the page over for a sign-in, a CAPTCHA or a browser warning.
 
-**What the person sees.** The conversation shows each page the agent opens ("Claude Code opened Sign in"), with **View in browser**. Once that page's tab has closed, after 30 minutes unused or a restart of GateRook, **View in browser** opens its address again in a new tab, as an address the person enters: it gives them control. A site request offers the same link, and a takeover request offers **Open the browser**. The browser opens in a column beside the conversation, which then takes half the page; the agent works the same whether it is open or not. **Collapse** folds the column into a card among the task's cards, with the page's title and **Open**: the page leaves the window, and the agent goes on using it in the hidden window. The column has:
+**What the person sees.** The conversation shows each page the agent opens ("Claude Code opened Sign in"), with **View in browser**. Once that page's tab has closed, after 30 minutes unused or a restart of GateRook, **View in browser** opens its address again in a new tab of the person's own, as an address they enter. A site request offers the same link, and a takeover request offers **Open the browser**. The browser opens in a column beside the conversation, which then takes half the page; the agent works the same whether it is open or not. **Collapse** folds the column into a card among the task's cards, with the page's title and **Open**: the page leaves the window, and the agent goes on using it in the hidden window. The column has:
 
 - back, forward and reload;
-- the address bar: an address the person enters opens in the current tab and gives them control (below), `localhost:5173` and other local names over `http`, the rest over `https`;
+- the address bar: an address the person enters opens in a tab of their own (below), the page shown when it is theirs already and a new tab otherwise, `localhost:5173` and other local names over `http`, the rest over `https`;
 - **Select element**, which turns the person's pointer into a picker: the element they click goes into the message box with its reference, such as `[button "Save" · ref e12 in browser tab t1 · localhost:5173/settings]`, and the page doesn't get the click. Escape or a minute ends it;
-- **Take over** or **Give back**;
+- **Take over** or **Give back** for the page shown;
 - **Open in my browser**, which opens the page after the same confirmation as a link in the conversation;
 - the run's tabs;
 - **Dev servers**, each with **Stop**, once the run started one;
@@ -434,13 +434,13 @@ New sites are asked for in every mode but Bypass permissions. Uploads come only 
 
 A dot marks for a moment where the agent clicks or starts a drag. The page moves aside while something of the window lies over the column, such as a menu, a toast or a dialog, while the column is out of sight, and while the window shows a decision: an approval, an import review or a sign-in consent.
 
-While the agent has control, the person's mouse and keys don't reach the page. **Take over** gives the page to the person:
+The person's mouse and keys don't reach the agent's tabs. A tab becomes the person's when they choose **Take over** on it or open an address themselves, and stays theirs until they choose **Give back** on it, fold the column or answer **I'm done**. The agent never waits for the person:
 
-- every call of the run answers `person_in_control` until they choose **Give back** or fold the column;
-- they may follow the page anywhere, as in their own browser, for instance through a sign-in on another site;
-- the agent can't use a page on a site the run may not open until the person allows it there, or the agent navigates away.
+- a call on the person's tab answers `person_in_control`. The agent goes on in its own tabs, and `browser_navigate` without a tab opens a new one when the person took its current tab. A tab the agent opens or selects comes into the column unless the person is using the page there;
+- the person may follow their page anywhere, as in their own browser, for instance through a sign-in on another site, and a window it opens is theirs too;
+- once the page is given back, the agent can't use it on a site the run may not open until the person allows it there, or the agent navigates away. An agent left without a tab of its own gets the page the column shows.
 
-`browser_request_takeover` asks as a question: **I'm done** gives the page back, and the person may also decline with a note.
+`browser_request_takeover` asks as a question: **I'm done** gives the person's pages back, and the person may also decline with a note.
 
 ## 7. Review and hand-off
 

@@ -270,7 +270,7 @@ export class GwRunBrowser {
     }
   }
 
-  /** The address bar: the person opens a page themselves, and so takes over. */
+  /** The address bar: the person opens a page themselves, in a tab of their own. */
   protected go(event: Event, address: string): void {
     event.preventDefault();
     if (address.trim()) void this.act('navigate', address.trim());
