@@ -18,7 +18,10 @@
 // One client needs the bridge to end: Claude Desktop's agent mode, which serves its Code and Cowork sessions, lists
 // the tools once per connection and ignores notifications/tools/list_changed. It connects again, and lists again,
 // when a session next needs the server after the process has ended. So once that client's list no longer matches the
-// endpoint's, the bridge ends as soon as no request is in flight.
+// endpoint's, the bridge ends as soon as no request is in flight. After a 2025 initialize the bridge hears of a change
+// on the endpoint's GET stream. A 2026-07-28 client has no initialize and no GET stream: it names itself in each
+// request's _meta, and hears of changes only through a subscriptions/listen of its own. For agent mode, which opens
+// none, the bridge opens one itself, and passes nothing of it on.
 //
 // Environment: GW_BROKER (the broker's run/broker.json, or its socket or pipe), GW_HOME (the gateway home, default
 // ~/.gaterook), GW_CLIENT (claude-desktop when absent).
@@ -53,6 +56,14 @@ const NOT_RUNNING = 'GateRook is not running. Open GateRook, then try again.';
 const LIST_CHECK_MS = 2_000;
 /** The clientInfo name of Claude Desktop's agent mode: local-agent-mode-<extension display name>. */
 const KEEPS_FIRST_LIST = /^local-agent-mode-/;
+/** How a 2026-07-28 request declares its revision, its client's capabilities and its client, in params._meta. */
+const META_VERSION = 'io.modelcontextprotocol/protocolVersion';
+const META_CAPABILITIES = 'io.modelcontextprotocol/clientCapabilities';
+const META_CLIENT = 'io.modelcontextprotocol/clientInfo';
+/** The id of the bridge's own subscriptions/listen, which tells it when the endpoint's tool list changed. */
+const LISTEN_ID = 'gw-bridge-listen';
+/** How long the bridge waits before it opens a notification stream again; it doubles up to 30 s while none opens. */
+const RECONNECT_MS = 1_000;
 
 const log = (...a) => process.stderr.write(`[gw-bridge] ${a.join(' ')}\n`);
 
@@ -341,7 +352,7 @@ export function sseData(body) {
  * ends the process, and the client connects again with the current list.
  */
 export function createBridge({ endpoint, grant, client, env = process.env, write, brokerWaitMs = BROKER_WAIT_MS,
-  onStaleList = null, listCheckMs = LIST_CHECK_MS }) {
+  onStaleList = null, listCheckMs = LIST_CHECK_MS, reconnectMs = RECONNECT_MS }) {
   let token = null;
   let negotiated = null;
   let declared = null;
@@ -351,10 +362,17 @@ export function createBridge({ endpoint, grant, client, env = process.env, write
   let listening = false;
   let stream = null;
   let reconnect = null;
-  let reconnectDelay = 1000;
+  let reconnectDelay = reconnectMs;
   let keepsFirstList = false;
+  // What a 2026-07-28 client declared in the _meta of its last request: revision, capabilities and clientInfo.
+  let modern = null;
+  // Whether the core turned the bridge's own subscriptions/listen away: it isn't asked again.
+  let listenRefused = false;
   // The first page of the last tools/list the client got, as JSON; its nextCursor names the whole list's hash.
   let listed = null;
+  // The params of the tools/list that got it: the bridge lists as the client did, in its revision and for its
+  // capabilities, so that an unchanged list compares equal.
+  let listParams;
   let lists = 0;
   let listCheck = null;
 
@@ -379,8 +397,8 @@ export function createBridge({ endpoint, grant, client, env = process.env, write
   async function compareList() {
     const seen = lists;
     if (closed || listed === null) return;
-    const body = JSON.stringify({ jsonrpc: '2.0', id: 'gw-bridge-list', method: 'tools/list' });
-    const msg = { method: 'tools/list' };
+    const msg = listParams === undefined ? { method: 'tools/list' } : { method: 'tools/list', params: listParams };
+    const body = JSON.stringify({ jsonrpc: '2.0', id: 'gw-bridge-list', ...msg });
     let t = await tokenFor(false);
     let r = await post(t, body, msg);
     if (r.status === 401) {
@@ -406,36 +424,67 @@ export function createBridge({ endpoint, grant, client, env = process.env, write
     }
   }
 
-  /** One authenticated GET stream per stdio client, kept separate from its concurrent POST requests. */
+  /**
+   * Whether the bridge listens for the endpoint's tool list itself: a 2026-07-28 client that keeps its first list, once
+   * that list is known. Such a client opens no stream to hear of a change, and has no GET stream to be told on.
+   */
+  function watchesModern() {
+    return modern !== null && keepsFirstList && Boolean(onStaleList) && listed !== null && !listenRefused;
+  }
+
+  /**
+   * One authenticated notification stream per stdio client, kept separate from its concurrent POST requests: after a
+   * 2025 initialize that advertises tools.listChanged the endpoint's GET stream, whose notifications go to the client;
+   * for a 2026-07-28 client that keeps its first list the bridge's own subscriptions/listen of the tool list.
+   */
   function listen() {
-    if (closed || listening || !listChanged || !negotiated) return;
+    if (closed || listening) return;
+    const own = watchesModern();
+    if (!own && (!listChanged || !negotiated)) return;
     listening = true;
-    void receiveNotifications().catch(() => {
+    void receiveNotifications(own).catch(() => {
       // A disconnected stream must not invent a JSON-RPC response or interrupt calls in flight.
     }).finally(() => {
       listening = false;
       stream = null;
-      if (!closed && listChanged) {
+      if (!closed && (own ? watchesModern() : listChanged)) {
         reconnect = setTimeout(listen, reconnectDelay);
         reconnectDelay = Math.min(reconnectDelay * 2, 30_000);
       }
     });
   }
 
-  async function receiveNotifications() {
+  /**
+   * The stream's events until it ends. `own` is the bridge's own subscriptions/listen, declared as the client declares
+   * its requests so that the core tells of the list that client gets: nothing of it reaches the client, which didn't
+   * ask for it, and its acknowledgement starts a comparison too, since the list may have changed before it opened.
+   */
+  async function receiveNotifications(own) {
     let t = await tokenFor(false);
     for (let attempt = 0; attempt < 2 && !closed; attempt++) {
-      const status = await new Promise((resolve, reject) => {
+      const answer = await new Promise((resolve, reject) => {
+        const headers = { Accept: 'text/event-stream', Authorization: `Bearer ${t.value}` };
+        let body;
+        if (own) {
+          const meta = { [META_VERSION]: modern.version, [META_CAPABILITIES]: modern.capabilities };
+          if (modern.clientInfo !== undefined) meta[META_CLIENT] = modern.clientInfo;
+          body = JSON.stringify({ jsonrpc: '2.0', id: LISTEN_ID, method: 'subscriptions/listen',
+            params: { notifications: { toolsListChanged: true }, _meta: meta } });
+          headers['Content-Type'] = 'application/json';
+          headers['MCP-Protocol-Version'] = modern.version;
+          headers['Mcp-Method'] = 'subscriptions/listen';
+        } else {
+          headers['MCP-Protocol-Version'] = negotiated;
+        }
         const req = http.request({
-          host: '127.0.0.1', port: Number(t.url.port), path: t.url.pathname, method: 'GET', agent: false,
-          headers: { Accept: 'text/event-stream', Authorization: `Bearer ${t.value}`,
-            'MCP-Protocol-Version': negotiated },
-          timeout: REQUEST_WAIT_MS,
+          host: '127.0.0.1', port: Number(t.url.port), path: t.url.pathname, method: own ? 'POST' : 'GET',
+          agent: false, headers, timeout: REQUEST_WAIT_MS,
         }, async (res) => {
-          if (closed || res.statusCode !== 200
-            || !String(res.headers['content-type'] || '').startsWith('text/event-stream')) {
+          const events = res.statusCode === 200
+            && String(res.headers['content-type'] || '').startsWith('text/event-stream');
+          if (closed || !events) {
             res.destroy();
-            resolve(res.statusCode);
+            resolve({ status: res.statusCode, events });
             return;
           }
           const answeredBy = res.headers[INSTANCE_HEADER];
@@ -453,10 +502,10 @@ export function createBridge({ endpoint, grant, client, env = process.env, write
           }
           if (closed) {
             res.destroy();
-            resolve(res.statusCode);
+            resolve({ status: res.statusCode, events });
             return;
           }
-          reconnectDelay = 1000;
+          reconnectDelay = reconnectMs;
           let buffer = '';
           let data = [];
           let eventSize = 0;
@@ -476,9 +525,14 @@ export function createBridge({ endpoint, grant, client, env = process.env, write
                   try {
                     const message = JSON.parse(data.join('\n'));
                     if (message?.jsonrpc === '2.0' && typeof message.method === 'string' && message.id === undefined) {
-                      // Watch first: a tools/list that the notification prompts then always cancels the comparison.
-                      if (message.method === 'notifications/tools/list_changed') watchList();
-                      write(JSON.stringify(message));
+                      if (own) {
+                        if (message.method === 'notifications/tools/list_changed'
+                          || message.method === 'notifications/subscriptions/acknowledged') watchList();
+                      } else {
+                        // Watch first: a tools/list that the notification prompts then always cancels the comparison.
+                        if (message.method === 'notifications/tools/list_changed') watchList();
+                        write(JSON.stringify(message));
+                      }
                     }
                   } catch { /* Invalid events are never written to the client's JSON-RPC stream. */ }
                 }
@@ -491,7 +545,7 @@ export function createBridge({ endpoint, grant, client, env = process.env, write
               }
             }
           });
-          res.on('end', () => resolve(200));
+          res.on('end', () => resolve({ status: 200, events }));
           res.on('error', reject);
           res.resume();
         });
@@ -501,10 +555,15 @@ export function createBridge({ endpoint, grant, client, env = process.env, write
           if (error.code === 'ECONNREFUSED' && token === t) token = null;
           reject(error);
         });
-        req.end();
+        req.end(body);
       });
-      if (status === 405) listChanged = false;
-      if (status !== 401 || attempt > 0 || closed) return;
+      if (!answer.events && answer.status === 405) listChanged = false;
+      // A core that answers the subscription with anything but its stream would turn it away again: a JSON error of a
+      // core without subscriptions/listen, a request it refuses. A busy or failing one is asked again later.
+      if (own && !answer.events && answer.status !== 401 && answer.status !== 429 && answer.status < 500) {
+        listenRefused = true;
+      }
+      if (answer.status !== 401 || attempt > 0 || closed) return;
       t = await tokenFor(true, t);
     }
   }
@@ -558,9 +617,9 @@ export function createBridge({ endpoint, grant, client, env = process.env, write
       Authorization: `Bearer ${t.value}`,
     };
     const meta = msg && msg.params && msg.params._meta;
-    const modern = meta && meta['io.modelcontextprotocol/protocolVersion'];
-    if (modern) {
-      headers['MCP-Protocol-Version'] = modern;
+    const revision = meta && meta[META_VERSION];
+    if (revision) {
+      headers['MCP-Protocol-Version'] = revision;
       headers['Mcp-Method'] = msg.method;
       const name = msg.method === 'resources/read' ? msg.params.uri
         : (msg.method === 'tools/call' || msg.method === 'prompts/get') ? msg.params.name
@@ -664,13 +723,20 @@ export function createBridge({ endpoint, grant, client, env = process.env, write
       return;
     }
     const id = msg && typeof msg === 'object' && !Array.isArray(msg) ? msg.id : undefined;
+    const meta = msg?.params?._meta;
     if (msg?.method === 'initialize') {
       keepsFirstList = KEEPS_FIRST_LIST.test(String(msg.params?.clientInfo?.name ?? ''));
-      if (!msg.params?._meta?.['io.modelcontextprotocol/protocolVersion']) declared = clientHeader(msg.params);
+      if (!meta?.[META_VERSION]) declared = clientHeader(msg.params);
     } else if (msg?.method === 'tools/list' && msg.params?.cursor == null) {
       // The client lists again: it keeps up with notifications, and nothing is compared for the last one.
       lists++;
       clearTimeout(listCheck);
+      listParams = msg.params;
+    }
+    if (typeof meta?.[META_VERSION] === 'string') {
+      // 2026-07-28 has no initialize: every request says which revision and which client it comes from.
+      modern = { version: meta[META_VERSION], capabilities: meta[META_CAPABILITIES], clientInfo: meta[META_CLIENT] };
+      if (typeof meta[META_CLIENT]?.name === 'string') keepsFirstList = KEEPS_FIRST_LIST.test(meta[META_CLIENT].name);
     }
     try {
       const held = token;
@@ -721,6 +787,7 @@ export function createBridge({ endpoint, grant, client, env = process.env, write
         if (!r.streamed) {
           for (const data of sseData(r.body)) onEvent(data);
         }
+        if (msg?.method === 'tools/list' && watchesModern()) listen();
         return;
       }
       if (r.type.startsWith('application/json') && r.body.trim()) {
@@ -735,6 +802,9 @@ export function createBridge({ endpoint, grant, client, env = process.env, write
         }
         noteList(msg, r.body);
         write(r.body.trim());
+        // Now there is a list to keep up with: a 2026-07-28 client that keeps it has no stream that would tell. A 2025
+        // client's GET stream still opens after its notifications/initialized.
+        if (msg?.method === 'tools/list' && watchesModern()) listen();
         return;
       }
       reply(id, -32603, `GateRook answered HTTP ${r.status}.`);

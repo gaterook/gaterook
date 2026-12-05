@@ -188,7 +188,11 @@ sessions, lists tools once per connection and ignores the notification. After fo
 therefore compares that client's last list with the current one; when they differ and the client has not listed
 again, the bridge ends as soon as no request is in flight. The desktop connects again, and lists the current tools,
 when a session next needs the server. Modern requests keep TTL-based discovery and can open a
-`subscriptions/listen` stream (§5.5).
+`subscriptions/listen` stream (§5.5). Agent mode also speaks `2026-07-28`, naming itself in each request's `_meta`
+instead of an `initialize`, and then opens no stream at all. For such a client the Node bridge opens a
+`subscriptions/listen` of its own for the tool list, declared as the client declares its requests, and passes none of
+it on. After each tool-list notification, and once whenever the stream opens, it compares the client's last list with
+the current one, listed with the parameters of the client's own request, and ends as above when they differ.
 
 ### 5.1 Policy truth table
 
