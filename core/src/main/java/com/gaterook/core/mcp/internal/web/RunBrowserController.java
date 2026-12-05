@@ -33,8 +33,9 @@ import tools.jackson.databind.node.ObjectNode;
 class RunBrowserController {
 
   static final String INSTRUCTIONS = "A browser of your own for this task, with an empty profile. Open the task's "
-      + "own pages to check your work, and other sites when no command or API does the job. When the worktree's "
-      + ".claude/launch.json names the dev server, start it with browser_server_start. Ask for a site with "
+      + "own pages to check your work, and other sites when no command or API does the job. When the "
+      + ".claude/launch.json of the worktree, or of a repository in it, names the dev server, start it with "
+      + "browser_server_start. Ask for a site with "
       + "browser_request_access and a reason; browser_navigate asks for one site by itself. Read the page with "
       + "browser_snapshot before you act and again after. Act by a snapshot's ref rather than by coordinates, and "
       + "prefer the snapshot to a picture. When you know several steps ahead, such as filling and sending a form, "
@@ -159,7 +160,9 @@ class RunBrowserController {
         "height":{"type":"integer","minimum":240,"maximum":2400},"colorScheme":{"enum":["light","dark"]},%s"""
         .formatted(TAB));
     tool("browser_server_start", false, "Start a dev server that the worktree's .claude/launch.json names, wait "
-        + "until it listens (90 seconds at most), and open its page in a new tab. An entry has a name, "
+        + "until it listens (90 seconds at most), and open its page in a new tab. When the worktree holds several "
+        + "repositories, each one's file counts and its names end with its folder in parentheses, such as "
+        + "\"web (api)\"; the plain name serves while only one repository has it. An entry has a name, "
         + "runtimeExecutable and runtimeArgs (or program and args), and optionally cwd, env, port and url; an entry "
         + "with a url and no command only opens that address. A server of that name that still runs is reused. Short "
         + "of Bypass permissions the person approves each start, which also allows the server's site.", """
