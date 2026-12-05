@@ -5,6 +5,7 @@ import com.gaterook.core.development.internal.session.AgentSession;
 import com.gaterook.core.development.internal.session.RunItem;
 import com.gaterook.core.development.internal.session.SessionSink;
 import com.gaterook.core.platform.ProblemException;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -145,6 +146,9 @@ public final class ActiveRun implements SessionSink {
   private volatile boolean exited;
   /** A session reports an unfinished turn as an error just before reporting the program's exit. */
   private boolean lastTurnFailed;
+  /** When the turn in progress began, and whether the agent has said, done or asked anything in it since. */
+  private Instant turnStart;
+  private volatile boolean answering;
 
   public ActiveRun(String id, ItemWriter items, PermissionBroker broker, Host host) {
     this.id = id;
@@ -222,6 +226,13 @@ public final class ActiveRun implements SessionSink {
     return endState != null || exited;
   }
 
+  /** A turn begins at {@code at}: the agent hasn't answered in it yet. */
+  public synchronized void working(Instant at) {
+    turnStart = at;
+    answering = false;
+    state(WORKING, null);
+  }
+
   /** Moves the run to {@code state} and reports it. */
   public void state(String state, String error) {
     this.state = state;
@@ -260,6 +271,16 @@ public final class ActiveRun implements SessionSink {
   public synchronized boolean takesInput() {
     return !ending() && WORKING.equals(state) && sendNow == null && deferredEnd == null && session != null
         && session.supportsSteering();
+  }
+
+  /**
+   * A message for the turn in progress starts the turn again instead, as in Claude Desktop: the agent hasn't said,
+   * done or asked anything in it yet, or it began less than {@code window} ago. Little work is lost, and the agent
+   * reads the message at once rather than after its next step. Never while the agent waits for the person.
+   */
+  public synchronized boolean restartsFor(Instant now, Duration window) {
+    return takesInput() && steering == null && waiting() == null
+        && (!answering || turnStart != null && now.isBefore(turnStart.plus(window)));
   }
 
   @Override
@@ -433,6 +454,8 @@ public final class ActiveRun implements SessionSink {
 
   @Override
   public void item(RunItem item) {
+    if (item instanceof RunItem.AgentText || item instanceof RunItem.Thinking || item instanceof RunItem.ToolCall
+        || item instanceof RunItem.Plan) answering = true;
     if (!ending()) items.write(item);
   }
 
@@ -448,6 +471,7 @@ public final class ActiveRun implements SessionSink {
 
   @Override
   public PermissionDecision permission(PermissionAsk offered) {
+    answering = true;
     long generation = broker.waitGeneration();
     // An "always" answer would change the agent's own rules: the page never sees one, and nothing picks one.
     PermissionAsk ask = new PermissionAsk(offered.itemId(), offered.kind(), offered.title(), offered.command(),
@@ -503,6 +527,7 @@ public final class ActiveRun implements SessionSink {
 
   @Override
   public String question(Question question) {
+    answering = true;
     String itemId = items.agentId("question:" + question.itemId());
     ObjectNode fields = JsonNodeFactory.instance.objectNode().put("text", question.text())
         .put("multiple", question.multiple()).put("state", "waiting");

@@ -37,6 +37,7 @@ import com.gaterook.core.platform.RowMac;
 import com.gaterook.core.platform.SettingStore;
 import java.nio.file.Path;
 import java.time.Clock;
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -120,11 +121,13 @@ class RunsConfiguration {
       FileGrants grants, SettingStore settings, Masker masker, RunEvents events, GatewayPaths paths, Clock clock,
       PlatformTransactionManager transactions, TaskSkills skills, AgentProcessLauncher launcher,
       RunBrowser browser,
-      @Value("${gateway.development.user-home:${user.home}}") String userHome) {
+      @Value("${gateway.development.user-home:${user.home}}") String userHome,
+      @Value("${gateway.development.restart-window:5s}") Duration restartWindow) {
     return new RunService(trackers, scopes, accounts, programs, GitRunner.forThisComputer().orElse(null),
         pullRequests, factories, rows, items, endpoints::list, tokens, tickets, grants, settings, masker, events, paths,
         clock, transactions, Path.of(userHome), skills,
-        new TaskSkillRecommender(launcher, paths.tmp(), masker, TaskSkillRecommender.TIMEOUT), browser);
+        new TaskSkillRecommender(launcher, paths.tmp(), masker, TaskSkillRecommender.TIMEOUT), browser,
+        restartWindow);
   }
 
   @Bean(initMethod = "start", destroyMethod = "close")

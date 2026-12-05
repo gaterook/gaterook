@@ -324,7 +324,9 @@ public final class FakeClaude {
           delta.set("delta", object().put("type", "text_delta").put("text", rest));
           stream(msg, delta);
         }
-        case "hold" -> {
+        case "hold", "listen" -> {
+          // listen: takes the prompt, then stays silent until it is interrupted.
+          if ("listen".equals(cmd)) lifecycle(turn, "started");
           long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
           while (!interrupt && System.nanoTime() < until) {
             Thread.sleep(20);

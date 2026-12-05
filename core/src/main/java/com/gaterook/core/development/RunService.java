@@ -473,6 +473,8 @@ public class RunService {
   private final RunEvents events;
   private final GatewayPaths paths;
   private final Clock clock;
+  /** How young a turn starts again with a message sent into it ({@link ActiveRun#restartsFor}). */
+  private final Duration restartWindow;
   private final PlatformTransactionManager transactions;
   private final Path userHome;
   private final DevelopmentRunItemRepository items;
@@ -509,7 +511,7 @@ public class RunService {
       DevelopmentRunItemRepository items, Supplier<List<EndpointService.Summary>> endpoints, RunTokens tokens,
       RunTickets tickets, FileGrants grants, SettingStore settings, Masker masker, RunEvents events, GatewayPaths paths,
       Clock clock, PlatformTransactionManager transactions, Path userHome, TaskSkills skills,
-      TaskSkillRecommender recommender, RunBrowser browser) {
+      TaskSkillRecommender recommender, RunBrowser browser, Duration restartWindow) {
     factories.forEach(f -> this.factories.put(f.protocol(), f));
     for (AgentSpec agent : AgentCatalog.all()) {
       if (!this.factories.containsKey(agent.protocol())) {
@@ -539,6 +541,7 @@ public class RunService {
     this.clock = clock;
     this.transactions = transactions;
     this.userHome = userHome;
+    this.restartWindow = restartWindow;
   }
 
   // ── Lifecycle ───────────────────────────────────────────────────────────────────────────────────────────────
@@ -1284,11 +1287,13 @@ public class RunService {
     // Only a turn in progress has an end to wait for.
     ActiveRun.Queued message = new ActiveRun.Queued(run.nextId("user"), draft.text(), files, clock.instant(),
         run.items().seq(), draft.later() && ActiveRun.WORKING.equals(run.state()));
-    if (queued) {
+    if (!queued) {
+      send(run, List.of(message));
+    } else if (!message.later() && run.restartsFor(clock.instant(), restartWindow)) {
+      interruptFor(run, message);
+    } else {
       run.enqueue(message);
       announce(run);
-    } else {
-      send(run, List.of(message));
     }
     return queued;
   }
@@ -1395,7 +1400,7 @@ public class RunService {
     messages.forEach(m -> run.recordSent(m, false));
     // Persist the turn boundary before the provider can update an existing quota item.
     run.items().flush();
-    run.state(ActiveRun.WORKING, null);
+    run.working(clock.instant());
     AgentSession.Prompt prompt = ActiveRun.Queued.prompt(messages);
     Thread.ofVirtual().name("development-run-" + run.id()).start(() -> prompt(run, prompt));
   }
@@ -3173,7 +3178,7 @@ public class RunService {
           accounts.rememberModel(r.getAccountId(), r.getModel());
           r.setSessionId(sessionId);
         });
-        run.state(ActiveRun.WORKING, null);
+        run.working(clock.instant());
       }
       beforeTurn(run, verified(run.id()));
       // A set may have been disconnected while fetching a base branch or opening the agent session.
