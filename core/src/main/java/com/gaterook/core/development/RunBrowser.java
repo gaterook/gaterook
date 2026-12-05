@@ -1,6 +1,7 @@
 package com.gaterook.core.development;
 
 import com.gaterook.core.development.BrowserHost.Failure;
+import com.gaterook.core.development.internal.broker.PathPolicy;
 import com.gaterook.core.development.internal.broker.PathPolicy.Place;
 import com.gaterook.core.development.internal.browser.DevServers;
 import com.gaterook.core.development.internal.browser.Sites;
@@ -20,8 +21,15 @@ import com.gaterook.core.platform.MaskPolicy;
 import com.gaterook.core.platform.Masker;
 import com.gaterook.core.platform.Taint;
 import com.gaterook.core.settings.SettingsService;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
@@ -30,6 +38,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -42,6 +51,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Supplier;
+import javax.imageio.ImageIO;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.JsonNode;
@@ -408,6 +418,8 @@ public final class RunBrowser {
           localOnly = true;
         }
       }
+      Path saveTo = tool.equals("browser_take_screenshot") && args.has("filename")
+          ? destination(mode, args.path("filename").asString("")) : null;
       JsonNode answer;
       try {
         answer = send(g, tool, args, localOnly);
@@ -420,8 +432,88 @@ public final class RunBrowser {
       }
       opened(tool, args, answer);
       String image = answer.path("image").asString(null);
-      return new Result(masked(answer.path("text").asString("")), image,
-          image == null ? null : answer.path("mime").asString("image/jpeg"));
+      String text = masked(answer.path("text").asString(""));
+      if (saveTo != null) {
+        text += save(saveTo, image);
+      }
+      return new Result(text, image, image == null ? null : answer.path("mime").asString("image/jpeg"));
+    }
+
+    /**
+     * Where a picture goes when the agent names a file: a .png, .jpg or .jpeg file in one of the run's repositories,
+     * outside their protected places, as the agent's own edits there are decided. Plan only saves nothing, and Ask me
+     * asks the person first.
+     */
+    private Path destination(Mode mode, String name) {
+      if (mode == Mode.PLAN) {
+        throw new Failure("plan_only", "This run is in Plan only mode: it saves no files. Take the picture without a "
+            + "filename.");
+      }
+      String lower = name.toLowerCase(Locale.ROOT);
+      if (!lower.endsWith(".png") && !lower.endsWith(".jpg") && !lower.endsWith(".jpeg")) {
+        throw new Failure("invalid", "Give the picture a file name that ends in .png, .jpg or .jpeg.");
+      }
+      PathPolicy paths = run.broker().paths();
+      Place place = paths.place(name);
+      if (place != Place.WORKTREE) {
+        throw new Failure("outside_worktree", place == Place.PROTECTED ? "That folder configures git, an editor, CI "
+            + "or a coding agent: save the picture elsewhere in your worktree." : "Save the picture inside one of this "
+            + "task's repository worktrees, by a path relative to your working folder or an absolute one.");
+      }
+      Path target = paths.resolve(name);
+      if (mode == Mode.ASK) {
+        String shown = shown(target);
+        PermissionDecision d = ask("Save a picture of the page as " + shown, "The agent's browser takes a picture of "
+            + "the page, and GateRook saves it as " + shown + " in the worktree" + (Files.exists(target)
+            ? ", in place of the file there." : "."), "Save");
+        if (!d.allowed()) {
+          throw declined("The person declined to save the picture", d);
+        }
+      }
+      return target;
+    }
+
+    /**
+     * Saves {@code image}, the browser's JPEG in base64, at {@code target}: as it is, or as a PNG for a .png name. It
+     * is written to a new file beside the target, which then takes the target's name, so a link or a second name of
+     * the target is replaced and never written through.
+     */
+    private String save(Path target, String image) {
+      if (image == null) {
+        throw new Failure("unavailable", "The browser gave no picture to save.");
+      }
+      try {
+        byte[] bytes = Base64.getDecoder().decode(image);
+        if (target.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".png")) {
+          ByteArrayOutputStream png = new ByteArrayOutputStream();
+          ImageIO.write(ImageIO.read(new ByteArrayInputStream(bytes)), "png", png);
+          bytes = png.toByteArray();
+        }
+        Path folder = Files.createDirectories(target.getParent());
+        // shortcut: a folder swapped for a link after this look still leads the write out of the worktree, under a
+        // picture's name; only the agent's own commands could race it. Upgrade with directory handles (openat).
+        if (!folder.toRealPath().equals(folder) || run.broker().paths().place(target.toString()) != Place.WORKTREE) {
+          throw new Failure("outside_worktree", "The picture's folder leads out of the worktree.");
+        }
+        // A new name opened once with CREATE_NEW: nothing the agent put there, a link included, is written through.
+        Path part = folder.resolve(".gaterook-" + Long.toUnsignedString(RANDOM.nextLong(), 36) + ".part");
+        try {
+          Files.write(part, bytes, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+          Files.move(part, target, StandardCopyOption.ATOMIC_MOVE);
+        } finally {
+          Files.deleteIfExists(part);
+        }
+      } catch (IOException | IllegalArgumentException e) {
+        throw new Failure("unavailable", "The picture couldn't be saved: " + e.getMessage());
+      }
+      String shown = shown(target);
+      return "\nSaved as " + shown + ". To show it to the person, put ![What it shows](" + shown + ") in your "
+          + "message.";
+    }
+
+    /** {@code path} from the agent's working folder, the worktree's top folder, with forward slashes. */
+    private String shown(Path path) {
+      return run.broker().paths().worktree().relativize(path).toString().replace(File.separatorChar, '/');
     }
 
     private Failure planOnly() {

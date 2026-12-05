@@ -24,12 +24,15 @@ import com.gaterook.core.development.internal.session.AgentSession.Mode;
 import com.gaterook.core.platform.LocalListener;
 import com.gaterook.core.platform.Masker;
 import com.gaterook.core.platform.ProblemException;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Base64;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
@@ -37,6 +40,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
+import javax.imageio.ImageIO;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -305,6 +309,91 @@ class RunBrowserTest {
         .isEqualTo("outside_worktree");
     assertThat(r.access.call("browser_file_upload", args("{\"paths\":[\"" + inside + "\"]}"), "3").text())
         .isEqualTo("Done.");
+  }
+
+  /** The desktop app's answer to a picture: a JPEG of 4 by 3 pixels in base64. */
+  private static ObjectNode picture() {
+    ByteArrayOutputStream jpeg = new ByteArrayOutputStream();
+    try {
+      ImageIO.write(new BufferedImage(4, 3, BufferedImage.TYPE_INT_RGB), "jpg", jpeg);
+    } catch (IOException e) {
+      throw new AssertionError(e);
+    }
+    return ok("A picture of the viewport, 4x3 pixels.").put("image", Base64.getEncoder()
+        .encodeToString(jpeg.toByteArray())).put("mime", "image/jpeg");
+  }
+
+  @Test
+  void aPictureIsSavedInTheWorktreeAsAPngOrAsTheJpegItCameAs() throws Exception {
+    Run r = run(Mode.EDIT);
+    ObjectNode shot = picture();
+    answers = c -> shot;
+    RunBrowser.Result png = r.access.call("browser_take_screenshot", args("{\"filename\":\"shots/home.png\"}"), "1");
+    assertThat(png.image()).isEqualTo(shot.get("image").asString());
+    assertThat(png.text()).isEqualTo("A picture of the viewport, 4x3 pixels.\nSaved as shots/home.png. To show it to "
+        + "the person, put ![What it shows](shots/home.png) in your message.");
+    Path saved = worktree.resolve("shots/home.png");
+    assertThat(Files.readAllBytes(saved)).startsWith(0x89, 'P', 'N', 'G');
+    assertThat(ImageIO.read(saved.toFile()).getWidth()).isEqualTo(4);
+    // An absolute name, in place of a file there: the JPEG as it came.
+    Path page = Files.writeString(worktree.resolve("page.JPEG"), "old");
+    assertThat(r.access.call("browser_take_screenshot", args("{\"filename\":\"" + page + "\"}"), "2").text())
+        .endsWith("Saved as page.JPEG. To show it to the person, put ![What it shows](page.JPEG) in your message.");
+    assertThat(Files.readAllBytes(page)).isEqualTo(Base64.getDecoder().decode(shot.get("image").asString()));
+    try (var files = Files.list(worktree.resolve("shots"))) {
+      assertThat(files).extracting(p -> p.getFileName().toString()).containsExactly("home.png");
+    }
+    assertThat(r.broker.anyWaiting()).isFalse();
+  }
+
+  @Test
+  void aPictureIsSavedOnlyInTheRepositoriesAndNeverThroughALink(@TempDir Path elsewhere) throws Exception {
+    Path api = Files.createDirectories(worktree.resolve("api")).toRealPath();
+    Run r = run(Mode.BYPASS, List.of(api));
+    answers = c -> picture();
+    Path victim = Files.writeString(elsewhere.resolve("victim.png"), "theirs");
+    Files.createSymbolicLink(api.resolve("linked"), elsewhere);
+    Files.createSymbolicLink(api.resolve("shot.png"), victim);
+    for (String name : List.of("api/home.gif", "api/home", "top.png", "api/../top.png", "api/linked/x.png",
+        "api/shot.png", elsewhere.resolve("x.png").toString(), "api/.git/x.png", "api/.github/workflows/x.png")) {
+      assertThat(code(() -> r.access.call("browser_take_screenshot", args("{\"filename\":\"" + name + "\"}"), name)))
+          .as(name).isEqualTo(name.startsWith("api/home") ? "invalid" : "outside_worktree");
+    }
+    assertThat(commands).isEmpty();
+    assertThat(Files.readString(victim)).isEqualTo("theirs");
+    try (var files = Files.list(elsewhere)) {
+      assertThat(files).containsExactly(victim);
+    }
+    assertThat(r.access.call("browser_take_screenshot", args("{\"filename\":\"api/shots/top.png\"}"), "ok").text())
+        .contains("Saved as api/shots/top.png.");
+    assertThat(api.resolve("shots/top.png")).isRegularFile();
+  }
+
+  @Test
+  void planOnlySavesNoPictureAndAskMeAsksFirst() throws Exception {
+    answers = c -> picture();
+    Run plan = run(Mode.PLAN);
+    assertThat(code(() -> plan.access.call("browser_take_screenshot", args("{\"filename\":\"home.png\"}"), "1")))
+        .isEqualTo("plan_only");
+    assertThat(commands).isEmpty();
+    assertThat(plan.access.call("browser_take_screenshot", args("{}"), "2").image()).isNotNull();
+    commands.clear();
+    Run ask = run(Mode.ASK);
+    var declined = CompletableFuture.supplyAsync(() -> ask.access.call("browser_take_screenshot",
+        args("{\"filename\":\"home.png\"}"), "3"));
+    ObjectNode fields = ask.waitingPut("permission").getArgument(2);
+    assertThat(fields.get("title").asString()).isEqualTo("Save a picture of the page as home.png");
+    ask.broker.answer(ask.waiting("permission"), "deny");
+    assertThatThrownBy(() -> declined.get(5, TimeUnit.SECONDS))
+        .hasRootCauseMessage("The person declined to save the picture.");
+    assertThat(commands).isEmpty();
+    assertThat(worktree.resolve("home.png")).doesNotExist();
+    Mockito.clearInvocations(ask.items);
+    var allowed = CompletableFuture.supplyAsync(() -> ask.access.call("browser_take_screenshot",
+        args("{\"filename\":\"home.png\"}"), "4"));
+    ask.broker.answer(ask.waiting("permission"), "allow");
+    assertThat(allowed.get(5, TimeUnit.SECONDS).text()).contains("Saved as home.png.");
+    assertThat(worktree.resolve("home.png")).isRegularFile();
   }
 
   @Test
