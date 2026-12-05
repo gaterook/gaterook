@@ -41,11 +41,14 @@ class FirstMessageTest {
         "expected.txt", "text/plain");
     var message = new AgentSession.Prompt("Finish the rounding tests.", List.of(file), "user-message");
 
-    var first = FirstMessage.afterSwitch("PAY-311", repositories, null, message);
+    var first = FirstMessage.afterSwitch("PAY-311", repositories, Path.of("/private/tmp/gaterook-501/dr_1"), null,
+        message);
 
     assertThat(first.text()).contains("PAY-311", "1-shop (pay-311 from main)", "2-tax (pay-311 from stable)",
         "Leave commits and merges to GateRook", "merge_branch", "update_from_branch", "preserve the work already done", "```gaterook-review",
-        FirstMessage.PICTURES)
+        "Your scratchpad for this task is /private/tmp/gaterook-501/dr_1,", "nothing in it is committed",
+        "![What it shows](/private/tmp/gaterook-501/dr_1/picture.png)")
+        .doesNotContain(FirstMessage.PICTURES)
         .endsWith("\n\nFinish the rounding tests.");
     assertThat(first.attachments()).containsExactly(file);
     assertThat(first.itemId()).isEqualTo("user-message");
@@ -54,7 +57,7 @@ class FirstMessageTest {
   @Test
   void aContinuedConversationReceivesTheReviewFormatAndKeepsProviderCommandsIntact() {
     var message = new AgentSession.Prompt("Check the refunds in the demo.", List.of(), "user-2");
-    var turn = FirstMessage.continuation(message);
+    var turn = FirstMessage.continuation(message, null);
     assertThat(turn.text()).contains("Leave commits and merges to GateRook", FirstMessage.PICTURES, "the checks you",
         "```gaterook-review",
         "\"test\"", "\"demo\"", "\"handoff\"", "execute the selected action within the run's permissions",
@@ -62,7 +65,9 @@ class FirstMessageTest {
         "unless the person explicitly requests it in the task chat").endsWith(message.text());
     assertThat(turn.itemId()).isEqualTo(message.itemId());
     var command = new AgentSession.Prompt("  /logout", List.of(), "user-3");
-    assertThat(FirstMessage.continuation(command)).isSameAs(command);
+    assertThat(FirstMessage.continuation(command, null)).isSameAs(command);
+    assertThat(FirstMessage.continuation(message, Path.of("/private/tmp/gaterook-501/dr_2")).text())
+        .contains("Your scratchpad for this task is /private/tmp/gaterook-501/dr_2,").doesNotContain(FirstMessage.PICTURES);
   }
 
   @Test

@@ -416,9 +416,10 @@ describe('Conversation', () => {
       '[Action](javascript:alert(1))', '[File](file:///tmp/x)', '[Auth](https://user:password@github.com)',
       '[Wrong port](http://127.0.0.1:7465/approvals/ap_0123456789ab)', '[Private](/api/settings)',
       '[Fake](//other.example/approvals/ap_0123456789ab)', '![pixel](https://other.example/pixel)',
-      ...['../plan.md', '/plan.md', 'file:///tmp/plan.md', 'https:plan.md', 'docs/%2e%2e/plan.md',
+      ...['../plan.md', '//plan.md', 'file:///tmp/plan.md', 'https:plan.md', 'docs/%2e%2e/plan.md',
         'docs%2fplan.md', 'docs/%5cplan.md', '.git/plan.md', 'NUL.md', 'a.md?x.md', 'a.md#b.md', 'notes.txt',
-        '../shot.png', '/shot.png', '.cache/shot.png', 'logo.svg', 'a.png?x.png', 'C:/shot.png',
+        '../shot.png', '/tmp/../shot.png', '.cache/shot.png', '/tmp/.cache/shot.png', 'logo.svg', 'a.png?x.png',
+        'C:shot.png', 'C:\\\\shot.png', '//server/share/shot.png',
       ].map(path => '[File](' + path + ')'),
       '<script>bad()</script>',
     ].join('\n\n');
@@ -430,16 +431,20 @@ describe('Conversation', () => {
   it('shows the run’s pictures that Markdown images and links name, and no other picture', async () => {
     const text = [
       '![Settings page](2-web/ai/shots/settings%20page.png) and [Before](./ai/before.JPG)',
+      '![Home](/private/tmp/gaterook-501/run_1/screenshot-1.jpg) ![Login](C:/Users/a/AppData/Local/Temp/gaterook/run_1/login.png)',
       '![remote](https://other.example/pixel.png) ![outside](../shot.png) ![hidden](.cache/shot.png) ![vector](a.svg)',
     ].join('\n\n');
     const { el, host, settle } = await render(h => h.entries.set([{ id: 'one', at: '', kind: 'agent', text }]));
     const pictures = Array.from(el.querySelectorAll<HTMLButtonElement>('gw-attachment-image button[aria-haspopup="dialog"]'));
-    expect(pictures.map(b => b.getAttribute('aria-label'))).toEqual(['Preview Settings page', 'Preview Before']);
+    expect(pictures.map(b => b.getAttribute('aria-label'))).toEqual(['Preview Settings page', 'Preview Before',
+      'Preview Home', 'Preview Login']);
     expect(pictures.map(b => b.querySelector('img')?.getAttribute('src'))).toEqual([
       '/api/development/runs/run_1/image?path=2-web%2Fai%2Fshots%2Fsettings%20page.png',
       '/api/development/runs/run_1/image?path=ai%2Fbefore.JPG',
+      '/api/development/runs/run_1/image?path=%2Fprivate%2Ftmp%2Fgaterook-501%2Frun_1%2Fscreenshot-1.jpg',
+      '/api/development/runs/run_1/image?path=C%3A%2FUsers%2Fa%2FAppData%2FLocal%2FTemp%2Fgaterook%2Frun_1%2Flogin.png',
     ]);
-    expect(el.querySelectorAll('img')).toHaveLength(2);
+    expect(el.querySelectorAll('img')).toHaveLength(4);
     expect(el.textContent).toContain('remote outside hidden vector');
     host.run.set(run({ state: 'discarded' }));
     await settle();

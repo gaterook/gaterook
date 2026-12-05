@@ -6,6 +6,7 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
@@ -14,7 +15,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
 /**
- * Reads a bounded UTF-8 document or picture from the run's verified workspace, including untracked and ignored files.
+ * Reads a bounded UTF-8 document or picture from the run's verified workspace, including untracked and ignored files,
+ * or from its scratchpad. A path is relative to the workspace, or absolute in the workspace or the scratchpad, as the
+ * agent writes it; either way each of its folders and the file are opened without following a link.
  */
 public final class RunDocument {
 
@@ -60,8 +63,9 @@ public final class RunDocument {
 
   private RunDocument() {}
 
-  public static String read(Path root, List<Path> repositories, String relative) {
-    byte[] bytes = bytes(root, repositories, relative, DOCUMENT);
+  /** @param scratch the run's scratchpad, a real path; {@code null} when it has none */
+  public static String read(Path root, List<Path> repositories, Path scratch, String path) {
+    byte[] bytes = bytes(root, repositories, scratch, path, DOCUMENT);
     try {
       String text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
       if (text.indexOf('\0') >= 0) throw invalidText();
@@ -72,12 +76,33 @@ public final class RunDocument {
   }
 
   /** The bytes of a file named as a PNG, JPEG, GIF or WebP picture; the caller checks what they are. */
-  public static byte[] picture(Path root, List<Path> repositories, String relative) {
-    return bytes(root, repositories, relative, PICTURE);
+  public static byte[] picture(Path root, List<Path> repositories, Path scratch, String path) {
+    return bytes(root, repositories, scratch, path, PICTURE);
   }
 
-  private static byte[] bytes(Path root, List<Path> repositories, String relative, Kind kind) {
-    if (relative == null || relative.length() > 4096
+  private static byte[] bytes(Path root, List<Path> repositories, Path scratch, String path, Kind kind) {
+    if (path == null || path.length() > 4096) {
+      throw invalidPath(kind);
+    }
+    Path base = root;
+    List<Path> within = repositories;
+    String relative = path;
+    if (path.startsWith("/") || path.matches("[A-Za-z]:/.*")) {
+      Path named;
+      try {
+        named = Path.of(path);
+      } catch (InvalidPathException e) {
+        throw invalidPath(kind);
+      }
+      if (scratch != null && named.startsWith(scratch)) {
+        base = scratch;
+        within = List.of(scratch);
+      } else if (!named.isAbsolute() || !named.startsWith(root)) {
+        throw invalidPath(kind);
+      }
+      relative = base.relativize(named).toString().replace('\\', '/');
+    }
+    if (relative.isEmpty()
         || kind.endings().stream().noneMatch(relative.toLowerCase(Locale.ROOT)::endsWith)
         || relative.codePoints().anyMatch(c -> Character.isISOControl(c) || Character.getType(c) == Character.FORMAT
             || Character.getType(c) == Character.SURROGATE || "\\:?#%*\"<>|".indexOf(c) >= 0)) {
@@ -89,8 +114,8 @@ public final class RunDocument {
         throw invalidPath(kind);
       }
     }
-    Path file = root.resolve(relative);
-    if (repositories.stream().noneMatch(file::startsWith)) throw invalidPath(kind);
+    Path file = base.resolve(relative);
+    if (within.stream().noneMatch(file::startsWith)) throw invalidPath(kind);
     try {
       byte[] bytes = readFile(file, kind);
       if (bytes.length > kind.limit()) {
@@ -100,13 +125,13 @@ public final class RunDocument {
       return bytes;
     } catch (IOException e) {
       throw ProblemException.notFound(kind.noun() + " unavailable", "Check that the " + kind.file()
-          + " still exists in this run's worktree and uses no hard or symbolic links.");
+          + " still exists in this run's worktree or scratchpad and uses no hard or symbolic links.");
     }
   }
 
   private static ProblemException invalidPath(Kind kind) {
     return ProblemException.unprocessable("Invalid " + kind.noun().toLowerCase(Locale.ROOT) + " path",
-        "Choose a relative path to " + kind.choice() + " in this run's worktree.", "/path");
+        "Choose a path to " + kind.choice() + " in this run's worktree or scratchpad.", "/path");
   }
 
   private static ProblemException invalidText() {

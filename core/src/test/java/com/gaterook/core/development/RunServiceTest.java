@@ -194,7 +194,7 @@ class RunServiceTest {
     run.requestReviewReminder();
     var slash = new ActiveRun.Queued("user-1", "/status", List.of(), Instant.EPOCH, 0);
     var ordinary = new ActiveRun.Queued("user-2", "Continue", List.of(), Instant.EPOCH, 0);
-    var reminder = FirstMessage.continuation(ordinary.prompt());
+    var reminder = FirstMessage.continuation(ordinary.prompt(), null);
     when(session.steer(slash.prompt())).thenReturn(true);
     when(session.steer(reminder)).thenReturn(false, true);
     when(session.steer(ordinary.prompt())).thenReturn(true);

@@ -256,6 +256,23 @@ class PermissionBrokerTest {
   }
 
   @Test
+  void theScratchpadIsDecidedAsTheWorktree() throws Exception {
+    Path scratch = Files.createDirectories(dir.toRealPath().resolve("tmp/gaterook-501/dr_1"));
+    Files.createSymbolicLink(scratch.resolve("escape"), outside);
+    paths = new PathPolicy(worktree, List.of(attached), List.of(worktree), scratch);
+    String notes = scratch.resolve("notes/plan.md").toString();
+    assertThat(paths.scratch()).isEqualTo(scratch);
+    assertThat(paths.place(notes)).isEqualTo(Place.WORKTREE);
+    assertThat(paths.place(scratch.resolve(".git/config").toString())).as("not a repository").isEqualTo(Place.WORKTREE);
+    assertThat(paths.place(scratch.resolve("escape/secrets.env").toString())).as("a link out").isEqualTo(Place.OUTSIDE);
+    assertThat(paths.place(scratch + "-other/x")).as("a sibling sharing the prefix").isEqualTo(Place.OUTSIDE);
+    assertThat(auto(Mode.EDIT, ask(ToolKind.EDIT, notes))).contains(PermissionDecision.allow("allow"));
+    assertThat(auto(Mode.PLAN, ask(ToolKind.READ, notes))).contains(PermissionDecision.allow("allow"));
+    assertThat(auto(Mode.PLAN, ask(ToolKind.EDIT, notes)).orElseThrow().allowed()).isFalse();
+    assertThat(auto(Mode.ASK, ask(ToolKind.EDIT, notes))).isEmpty();
+  }
+
+  @Test
   void attachedFoldersAreReadOnly() {
     assertThat(auto(Mode.EDIT, ask(ToolKind.EDIT, attached.resolve("spec.md").toString()))).hasValueSatisfying(d -> {
       assertThat(d.allowed()).isFalse();

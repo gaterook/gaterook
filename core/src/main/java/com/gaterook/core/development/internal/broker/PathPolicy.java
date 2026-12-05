@@ -11,13 +11,14 @@ import java.util.Locale;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
- * Where a path an agent names really is: inside the run's worktree, in a protected place of it, inside a folder the
- * person attached (read only), or outside all of them. A path is resolved the way the system will: relative to the
- * worktree, links followed as far as something exists, so a link out of the worktree, a dangling link and {@code ..}
- * after a missing folder are all outside, and a link into a protected place is protected. The protected places are
- * {@link AgentSession#PROTECTED}: the worktree's {@code .git} file (changing it would point git at another repository),
- * what configures the agents, the editors, git hooks and CI; their names match in any case, as on a file system that
- * ignores case.
+ * Where a path an agent names really is: inside the run's worktree or its scratchpad, in a protected place of the
+ * worktree, inside a folder the person attached (read only), or outside all of them. The scratchpad, a folder of the
+ * run's own in the system's temporary folder, counts as the worktree: the run's mode decides its reads and changes.
+ * A path is resolved the way the system will: relative to the worktree, links followed as far as something exists,
+ * so a link out of the worktree, a dangling link and {@code ..} after a missing folder are all outside, and a link
+ * into a protected place is protected. The protected places are {@link AgentSession#PROTECTED}: the worktree's
+ * {@code .git} file (changing it would point git at another repository), what configures the agents, the editors,
+ * git hooks and CI; their names match in any case, as on a file system that ignores case.
  */
 public final class PathPolicy {
 
@@ -27,6 +28,7 @@ public final class PathPolicy {
   private final Path worktree;
   private final List<Path> readOnly;
   private final List<Path> repositories;
+  private final Path scratch;
 
   /**
    * @param worktree the run's worktree, a real path
@@ -37,9 +39,15 @@ public final class PathPolicy {
   }
 
   public PathPolicy(Path worktree, List<Path> readOnly, List<Path> repositories) {
+    this(worktree, readOnly, repositories, null);
+  }
+
+  /** @param scratch the run's scratchpad, a real path; {@code null} when it has none */
+  public PathPolicy(Path worktree, List<Path> readOnly, List<Path> repositories, Path scratch) {
     this.worktree = worktree;
     this.repositories = List.copyOf(repositories);
     this.readOnly = new CopyOnWriteArrayList<>(readOnly);
+    this.scratch = scratch;
   }
 
   public Path worktree() {
@@ -49,6 +57,11 @@ public final class PathPolicy {
   /** The run's repositories: the worktree itself, or the repositories of a workspace, which is then the worktree. */
   public List<Path> repositories() {
     return repositories;
+  }
+
+  /** The run's scratchpad in the system's temporary folder, a real path; {@code null} when it has none. */
+  public Path scratch() {
+    return scratch;
   }
 
   /** A folder the person attached while the run works: the agent may read it from now on. */
@@ -72,6 +85,9 @@ public final class PathPolicy {
       if (resolved.startsWith(repository)) {
         return guarded(repository.relativize(resolved)) ? Place.PROTECTED : Place.WORKTREE;
       }
+    }
+    if (scratch != null && resolved.startsWith(scratch)) {
+      return Place.WORKTREE;
     }
     if (resolved.startsWith(worktree)) {
       // The shared directory is only a container. Only the checked-out repositories are editable.
@@ -133,6 +149,11 @@ public final class PathPolicy {
    * appended; {@code null} when it can't be known.
    */
   public Path resolve(String text) {
+    return resolve(text, worktree);
+  }
+
+  /** {@link #resolve(String)}, a relative path read from {@code base}. */
+  public Path resolve(String text, Path base) {
     if (text == null || text.isBlank() || text.indexOf('\0') >= 0) {
       return null;
     }
@@ -143,7 +164,7 @@ public final class PathPolicy {
       return null;
     }
     if (!p.isAbsolute()) {
-      p = worktree.resolve(p);
+      p = base.resolve(p);
     }
     Path existing = p;
     while (existing != null && !Files.exists(existing, LinkOption.NOFOLLOW_LINKS)) {

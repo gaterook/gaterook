@@ -119,12 +119,14 @@ class CodexAppServerSessionTest {
   }
 
   @Test
-  void editAllowsBothMemberWorktreesAndTreatsTheirSettingsAsUntrusted() throws Exception {
+  void editAllowsBothMemberWorktreesAndTheScratchpadAndTreatsTheirSettingsAsUntrusted() throws Exception {
     Path one = Files.createDirectory(fake.worktree().resolve("1-api"));
     Path two = Files.createDirectory(fake.worktree().resolve("2-web"));
+    Path scratch = fake.worktree().getParent().resolve("scratch");
     AgentSession.Spec base = fake.spec("codex", Mode.EDIT, null);
     AgentSession.Spec shared = new AgentSession.Spec(base.runId(), base.agent(), base.program(), base.worktree(),
-        base.runDir(), base.accountEnv(), base.settings(), base.endpoints(), base.readOnly(), null, List.of(one, two));
+        base.runDir(), base.accountEnv(), base.settings(), base.endpoints(), base.readOnly(), null, List.of(one, two),
+        scratch);
     fake.script(INIT, START, TURN, note("turn/completed", "'turn':{'id':'tu-1','status':'completed','items':[]}"));
     session = new CodexAppServerSession(shared, sink, fake.launcher());
     session.open();
@@ -136,7 +138,7 @@ class CodexAppServerSessionTest {
       assertThat(trust.get(folder.toString()).get("trust_level").asString()).isEqualTo("untrusted");
     }
     assertThat(fake.sent("turn/start").at("/params/sandboxPolicy/writableRoots")).extracting(JsonNode::asString)
-        .containsExactly(one.toString(), two.toString());
+        .containsExactly(one.toString(), two.toString(), scratch.toString());
   }
 
   @Test

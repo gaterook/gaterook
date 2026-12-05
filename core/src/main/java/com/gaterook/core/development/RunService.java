@@ -371,6 +371,8 @@ public class RunService {
       ActiveRun.INTERRUPTED, HANDED_OFF);
   private static final Set<String> EFFORTS = Set.of("low", "medium", "high", "xhigh", "max");
   private static final Logger LOG = LoggerFactory.getLogger(RunService.class);
+  private static final String NO_SCRATCH = "GateRook couldn't make this task's scratchpad in the system's temporary "
+      + "folder, so the browser's pictures aren't kept and pictures for the chat go in the worktree.";
   private static final JsonMapper JSON = JsonMapper.builder().build();
 
   private record Pending(Preview view, Path folder, AgentSpec agent, Instant expiresAt,
@@ -896,6 +898,7 @@ public class RunService {
     RunTokens.Issued issued;
     PermissionBroker broker;
     List<Attachment> firstAttachments;
+    Path scratch = null;
     try {
       if (!clock.instant().isBefore(pending.expiresAt())) {
         throw ProblemException.conflict("Preview expired", "This preview is no longer valid. Open the run again.");
@@ -920,7 +923,8 @@ public class RunService {
       draft.setWorktree(primary.worktree());
       draft.setRepositories(RunWorkspace.encode(prepared.repositories()));
       try {
-        broker = new PermissionBroker(mode, new PathPolicy(workingDirectory, List.of(), roots));
+        scratch = scratch(draft.getId());
+        broker = new PermissionBroker(mode, new PathPolicy(workingDirectory, List.of(), roots, scratch));
         issued = tokens.issue(draft.getId(), Worktrees.slug(p.key()), pending.agent().id(), chosen);
         try {
           firstAttachments = prepare(draft.getId(), 0, broker, selected);
@@ -939,6 +943,7 @@ public class RunService {
             e.addSuppressed(cleanup);
           }
         }
+        deleteTree(scratch);
         try {
           RunWorkspace.remove(worktrees, prepared.repositories(), prepared.repositories().size() > 1
               ? workingDirectory : null);
@@ -961,7 +966,7 @@ public class RunService {
         : mask(said);
     int masked = task.outcome().fields() + (text == null ? p.masked() : 0);
     String taskMessage = skillInstructions.isEmpty() ? task.text() : skillInstructions + "\n\n" + task.text();
-    String first = FirstMessage.instructions(p.key(), prepared.repositories())
+    String first = FirstMessage.instructions(p.key(), prepared.repositories(), scratch)
         + (browser != null && browser.offered() ? "\n\n" + RunBrowser.GUIDANCE : "") + "\n\n" + taskMessage;
     List<String> gitWarnings = prepared.warnings().stream().map(this::shown).toList();
     List<String> warnings = new ArrayList<>(gitWarnings);
@@ -976,6 +981,9 @@ public class RunService {
     for (String warning : gitWarnings) {
       run.notice(RunItem.Notice.Level.WARNING, warning);
     }
+    if (scratch == null) {
+      run.notice(RunItem.Notice.Level.WARNING, NO_SCRATCH);
+    }
     adopt(run, slot, account.id(), issued.tokenIds());
     try {
       Path runDir;
@@ -988,7 +996,7 @@ public class RunService {
       }
       AgentSession session = factory.create(new AgentSession.Spec(row.getId(), pending.agent(), found.program(),
           workingDirectory, runDir, accountEnv, new AgentSession.Settings(mode, cleanModel, cleanEffort),
-          servers(run, issued.endpoints()), run.broker().paths().readOnly(), null, roots), run);
+          servers(run, issued.endpoints()), run.broker().paths().readOnly(), null, roots, scratch), run);
       run.session(session);
       if (p.startStatus() != null) {
         moveAtStart(run, p, warnings);
@@ -1178,13 +1186,18 @@ public class RunService {
   public DocumentView document(String id, String path) {
     DevelopmentRunEntity row = internal(id);
     Path workspace = worktreeOf(row);
-    return new DocumentView(mask(RunDocument.read(workspace, RunWorkspace.roots(repositories(row)), path)).text());
+    return new DocumentView(mask(RunDocument.read(workspace, RunWorkspace.roots(repositories(row)),
+        scratchOf(row.getId()), path)).text());
   }
 
-  /** A picture in the run's working directory for its chat, as its first bytes show it. GateRook can't mask one. */
+  /**
+   * A picture in the run's working directory or its scratchpad for its chat, as its first bytes show it. GateRook
+   * can't mask one.
+   */
   public AttachmentImage image(String id, String path) {
     DevelopmentRunEntity row = internal(id);
-    byte[] bytes = RunDocument.picture(worktreeOf(row), RunWorkspace.roots(repositories(row)), path);
+    byte[] bytes = RunDocument.picture(worktreeOf(row), RunWorkspace.roots(repositories(row)), scratchOf(row.getId()),
+        path);
     String type = imageType(bytes);
     if (type == null) {
       throw ProblemException.unprocessable("Unreadable picture", "Choose a PNG, JPEG, GIF or WebP picture.", "/path");
@@ -1745,7 +1758,8 @@ public class RunService {
       endpointChoices().forEach(e -> available.add(e.slug()));
       List<String> wanted = strings(row.getEndpoints());
       List<String> slugs = wanted.stream().filter(available::contains).toList();
-      PermissionBroker broker = new PermissionBroker(mode, new PathPolicy(worktree, List.of(), roots));
+      Path scratch = scratch(id);
+      PermissionBroker broker = new PermissionBroker(mode, new PathPolicy(worktree, List.of(), roots, scratch));
       String slot = change == null ? id : "switch:" + id;
       reserve(slot, account, previous == null ? null : id);
       List<Attachment> attachments = List.of();
@@ -1804,6 +1818,9 @@ public class RunService {
           run.notice(RunItem.Notice.Level.WARNING, "No longer available, so the agent works without them: "
               + String.join(", ", wanted.stream().filter(s -> !available.contains(s)).toList()) + ".");
         }
+        if (scratch == null) {
+          run.notice(RunItem.Notice.Level.WARNING, NO_SCRATCH);
+        }
         Path runDir;
         try {
           String folderId = privateFolderId(id, starting.getAgentGeneration());
@@ -1816,7 +1833,7 @@ public class RunService {
         AgentSession session = factories.get(agent.protocol()).create(new AgentSession.Spec(id, agent,
             found.program(), worktree, runDir, accountEnv, new AgentSession.Settings(mode, starting.getModel(),
                 starting.getEffort()), servers(run, issued.endpoints()), run.broker().paths().readOnly(),
-            starting.getSessionId(), roots), run);
+            starting.getSessionId(), roots, scratch), run);
         run.session(session);
         run.items().flush();
         Thread.ofVirtual().name("development-run-" + id).start(() -> reopen(run));
@@ -1963,6 +1980,10 @@ public class RunService {
         for (long generation = 0; generation <= row.getAgentGeneration(); generation++) {
           deleteTree(parent.resolve(privateFolderId(id, generation)));
         }
+      }
+      RunScratch scratches = scratches();
+      if (scratches != null) {
+        scratches.delete(id);
       }
       DevelopmentRunEntity done = rows.update(id, r -> {
         r.setState(DISCARDED);
@@ -3236,7 +3257,7 @@ public class RunService {
                 + "and review the updated summary before sharing it.");
           }
           run.session().prompt(FirstMessage.afterSwitch(row.getIssueKey(), repositories(row),
-              summary, prompt));
+              run.broker().paths().scratch(), summary, prompt));
         } catch (SessionException e) {
           run.releaseSwitchContext();
           throw e;
@@ -3245,7 +3266,7 @@ public class RunService {
           if (r.getAgentGeneration() == row.getAgentGeneration()) r.contextSent();
         });
       } else if (run.takeReviewReminder()) {
-        AgentSession.Prompt reminder = FirstMessage.continuation(prompt);
+        AgentSession.Prompt reminder = FirstMessage.continuation(prompt, run.broker().paths().scratch());
         // The agent needs its original slash command. Keep the reminder for the next ordinary request.
         if (reminder == prompt) run.requestReviewReminder();
         try {
@@ -3411,7 +3432,8 @@ public class RunService {
         }
         AgentSession.Prompt prompt = message.prompt();
         // A resumed session can still owe its review reminder after a slash command.
-        AgentSession.Prompt input = run.reviewReminderPending() ? FirstMessage.continuation(prompt) : prompt;
+        AgentSession.Prompt input = run.reviewReminderPending()
+            ? FirstMessage.continuation(prompt, run.broker().paths().scratch()) : prompt;
         boolean accepted = run.session().steer(input);
         if (accepted && input != prompt) run.takeReviewReminder();
         return accepted;
@@ -4216,6 +4238,36 @@ public class RunService {
     return privateFolder("runs", runId);
   }
 
+  /** Where runs keep their scratchpads ({@link RunScratch}); {@code null} when this computer gives them none. */
+  private RunScratch scratches() {
+    if (paths == null) {
+      return null;
+    }
+    try {
+      return RunScratch.system(paths.home());
+    } catch (IOException | RuntimeException e) {
+      LOG.warn("Development run: no folder for scratchpads: {}", e.getClass().getSimpleName());
+      return null;
+    }
+  }
+
+  /** Makes the run's scratchpad; {@code null}, and the run works without one, when it can't be made. */
+  private Path scratch(String runId) {
+    RunScratch scratches = scratches();
+    try {
+      return scratches == null ? null : scratches.create(runId);
+    } catch (IOException e) {
+      LOG.warn("Development run: no scratchpad for {}: {}", runId, e.getClass().getSimpleName());
+      return null;
+    }
+  }
+
+  /** The run's scratchpad as it was made, also for a run that isn't working; {@code null} when it has none. */
+  private Path scratchOf(String runId) {
+    RunScratch scratches = scratches();
+    return scratches == null ? null : scratches.find(runId);
+  }
+
   /** {@code <home>/agents/attachments/<id>}: copies of what the person attached, read-only for the run. */
   private Path attachmentsDir(String runId) throws IOException {
     return privateFolder("attachments", runId).toRealPath();
@@ -4264,7 +4316,7 @@ public class RunService {
   }
 
   /** Deletes a file or a folder with what is in it; links are deleted, never followed. */
-  private static void deleteTree(Path path) {
+  static void deleteTree(Path path) {
     if (path == null || !Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
       return;
     }
