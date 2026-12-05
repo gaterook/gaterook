@@ -130,6 +130,41 @@ it('View in browser opens the column at the tab of that page', async () => {
   expect(desktop['runBrowserAction']).toHaveBeenCalledWith('run_1', 'select-tab', 't2');
 });
 
+it('View in browser opens a page again once its tab has closed, and selects it while another tab shows it', async () => {
+  const fixture = await make();
+  const browser = fixture.componentInstance.browser();
+  browser.openAt('t7', 'https://provenbase.com/');
+  fixture.detectChanges();
+  await frame(fixture);
+  expect(desktop['runBrowserAction']).toHaveBeenCalledWith('run_1', 'open', 'https://provenbase.com/');
+
+  desktop['runBrowserAction'].mockClear();
+  browser.openAt('t7', 'https://example.com/');
+  await frame(fixture);
+  expect(desktop['runBrowserAction'].mock.calls).toEqual([['run_1', 'select-tab', 't2']]);
+
+  desktop['runBrowserAction'].mockClear();
+  browser.openAt('t8', 'about:blank');
+  await frame(fixture);
+  expect(desktop['runBrowserAction']).not.toHaveBeenCalled();
+});
+
+it('a page opens again when main has no browser for the run, as after a restart, but not while the browser is off', async () => {
+  desktop['showRunBrowser'].mockResolvedValue(null);
+  const fixture = await make();
+  fixture.componentInstance.browser().openAt('t1', 'https://provenbase.com/');
+  fixture.detectChanges();
+  await frame(fixture);
+  expect(desktop['runBrowserAction']).toHaveBeenCalledWith('run_1', 'open', 'https://provenbase.com/');
+
+  desktop['runBrowserAction'].mockClear();
+  const api = TestBed.inject(DevelopmentApi) as unknown as Record<string, ReturnType<typeof vi.fn>>;
+  api['runBrowser'].mockResolvedValue({ enabled: false, available: true, sites: [] });
+  fixture.componentInstance.browser().openAt('t1', 'https://provenbase.com/');
+  await frame(fixture);
+  expect(desktop['runBrowserAction']).not.toHaveBeenCalled();
+});
+
 it('the address bar opens what the person typed, and Select element toggles picking', async () => {
   const fixture = await make();
   const el: HTMLElement = fixture.nativeElement;

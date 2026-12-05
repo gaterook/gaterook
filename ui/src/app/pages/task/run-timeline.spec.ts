@@ -49,7 +49,7 @@ class Host {
   readonly calls = signal<readonly ApprovalItem[]>([]);
   diffs = 0;
   changed: Run | null = null;
-  readonly browsed: string[] = [];
+  readonly browsed: { tabId: string; url?: string }[] = [];
 }
 
 let api: Record<string, ReturnType<typeof vi.fn>>;
@@ -374,7 +374,7 @@ describe('Conversation', () => {
       .filter((b) => /^(View in browser|Open the browser)$/.test(b.textContent?.trim() ?? ''));
     expect(opens.map((b) => b.textContent?.trim())).toEqual(['View in browser', 'View in browser', 'Open the browser']);
     opens.forEach((b) => b.click());
-    expect(host.browsed).toEqual(['t2', '', '']);
+    expect(host.browsed).toEqual([{ tabId: 't2', url: 'http://localhost:5173/login' }, { tabId: '' }, { tabId: '' }]);
 
     // Without the desktop app's browser there is nothing to open.
     desktop.runBrowserAvailable = false;

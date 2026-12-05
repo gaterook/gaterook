@@ -183,7 +183,7 @@
                 <button class="gw-btn gw-btn--sm" type="button" aria-controls="tk-reply-text" (click)="reply.emit(e.itemId)">Write a refusal note</button>
               }
               @if (e.browser && browserView) {
-                <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" (click)="viewBrowser.emit('')"><svg lucideIcon="app-window" class="gw-icon gw-icon--sm"></svg> View in browser</button>
+                <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" (click)="viewBrowser.emit({ tabId: '' })"><svg lucideIcon="app-window" class="gw-icon gw-icon--sm"></svg> View in browser</button>
               }
             </div>
           </div>
@@ -273,7 +273,7 @@
                     </ul>
                   }
                   @if (e.browser && browserView) {
-                    <div><button class="gw-btn gw-btn--sm" type="button" (click)="viewBrowser.emit('')"><svg lucideIcon="app-window" class="gw-icon gw-icon--sm"></svg> Open the browser</button></div>
+                    <div><button class="gw-btn gw-btn--sm" type="button" (click)="viewBrowser.emit({ tabId: '' })"><svg lucideIcon="app-window" class="gw-icon gw-icon--sm"></svg> Open the browser</button></div>
                   }
                   @if (replyChoices().includes(e.itemId)) {
                     <div><button class="gw-btn gw-btn--link gw-btn--sm" type="button" aria-controls="tk-reply-text" (click)="reply.emit(e.itemId)">Write your own answer</button></div>
@@ -313,7 +313,7 @@
           <p class="gw-timeline__title">{{ name }} opened {{ e.title || 'a page' }}</p>
           <p class="gw-timeline__meta gw-truncate" [attr.title]="e.url"><span class="gw-mono">{{ e.url }}</span></p>
           @if (browserView) {
-            <div><button class="gw-btn gw-btn--link gw-btn--sm" type="button" (click)="viewBrowser.emit(e.tabId)"><svg lucideIcon="app-window" class="gw-icon gw-icon--sm"></svg> View in browser</button></div>
+            <div><button class="gw-btn gw-btn--link gw-btn--sm" type="button" (click)="viewBrowser.emit({ tabId: e.tabId, url: e.url })"><svg lucideIcon="app-window" class="gw-icon gw-icon--sm"></svg> View in browser</button></div>
           }
         </div>
         <time class="gw-timeline__time" [attr.datetime]="time.iso(e.at)" [attr.title]="time.absolute(e.at)">{{ time.clock(e.at) }}</time>

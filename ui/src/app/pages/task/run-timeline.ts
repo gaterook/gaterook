@@ -167,8 +167,11 @@ export class GwRunTimeline {
   /** The text of a waiting message taken back to edit in the message box. */
   readonly edit = output<string>();
   readonly refresh = output<void>();
-  /** View in browser: the run's browser, at the tab of a page the agent opened ('' for the current one). */
-  readonly viewBrowser = output<string>();
+  /**
+   * View in browser: the run's browser at the tab of a page the agent opened ('' for the current one), or that page
+   * again at its address once its tab has closed.
+   */
+  readonly viewBrowser = output<{ tabId: string; url?: string }>();
   /** The desktop app can show the run's browser; a browser tab can't. */
   protected readonly browserView = inject(DesktopBridge).runBrowserAvailable;
   protected readonly queueAction = signal<string | null>(null);
