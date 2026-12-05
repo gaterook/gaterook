@@ -34,6 +34,7 @@ import com.gaterook.core.platform.RowMac;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -62,6 +63,8 @@ import tools.jackson.databind.node.JsonNodeFactory;
  */
 class RunServiceTest {
 
+  private static final Duration WINDOW = Duration.ofSeconds(5);
+
   @TempDir
   Path dir;
 
@@ -81,7 +84,7 @@ class RunServiceTest {
 
   private static RunService service(List<AgentSession.Factory> factories) {
     return new RunService(null, null, null, null, null, null, factories, null, null, null, null, null, null, null,
-        null, null, null, null, null, null, null, null, null);
+        null, null, null, null, null, null, null, null, null, WINDOW);
   }
 
   @Test
@@ -173,7 +176,7 @@ class RunServiceTest {
   private RunService service(RunRows rows) {
     return new RunService(null, null, null, null, null, null, List.of(factory("claude-stream"),
         factory("acp"), factory("codex-app-server")), rows, null, null, null, null, null, null, null, null, null,
-        Clock.systemUTC(), null, dir, null, null, null);
+        Clock.systemUTC(), null, dir, null, null, null, WINDOW);
   }
 
   @Test
@@ -252,7 +255,7 @@ class RunServiceTest {
         factory("acp"), factory("codex-app-server")), new RunRows(runs, mock(DevelopmentRunItemRepository.class),
         mock(DevelopmentRunMemoryRepository.class), mac,
         mock(IntegrityAlerts.class), db, Clock.systemUTC()), null, null, null, mock(RunTickets.class), null, null, Masker.standard(),
-        mock(RunEvents.class), null, Clock.systemUTC(), db, dir, null, null, null);
+        mock(RunEvents.class), null, Clock.systemUTC(), db, dir, null, null, null, WINDOW);
     ItemWriter items = new ItemWriter(row.getId(), 0, mock(DevelopmentRunItemRepository.class), db,
         Masker.standard(), Clock.systemUTC());
     ActiveRun run = new ActiveRun(row.getId(), items, new PermissionBroker(AgentSession.Mode.EDIT,
@@ -365,7 +368,7 @@ class RunServiceTest {
         List.of(factory("claude-stream"), factory("acp"), codexReads), new RunRows(runs, items,
             mock(DevelopmentRunMemoryRepository.class), mac,
             mock(IntegrityAlerts.class), db, Clock.systemUTC()), items, null, null, mock(RunTickets.class), null, null,
-        Masker.standard(), events, paths, Clock.systemUTC(), db, dir, null, null, null);
+        Masker.standard(), events, paths, Clock.systemUTC(), db, dir, null, null, null, WINDOW);
 
     // Running, its program holds the conversation: nothing to read.
     service.catchUp(row.getId());

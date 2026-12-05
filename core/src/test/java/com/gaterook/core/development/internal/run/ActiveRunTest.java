@@ -28,6 +28,7 @@ import com.gaterook.core.platform.Masker;
 import com.gaterook.core.platform.ProblemException;
 import java.nio.file.Path;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -52,6 +53,8 @@ import tools.jackson.databind.json.JsonMapper;
 class ActiveRunTest {
 
   private static final JsonMapper JSON = JsonMapper.builder().build();
+  private static final Duration WINDOW = Duration.ofSeconds(5);
+  private static final Instant START = Instant.parse("2026-12-05T10:00:00Z");
 
   @TempDir
   Path dir;
@@ -409,6 +412,47 @@ class ActiveRunTest {
     assertThat(run.unqueue("queued-none")).isNull();
     assertThat(run.dropQueue()).containsExactly(message);
     assertThat(run.queue()).isEmpty();
+  }
+
+  @Test
+  void aMessageRestartsATurnUntilTheAgentAnswersOrForItsFirstSeconds() {
+    steeringSession();
+    run.working(START);
+    assertThat(run.restartsFor(START.plusSeconds(60), WINDOW)).as("the agent hasn't answered").isTrue();
+
+    run.item(new RunItem.Thinking("msg_1:0", "Reading the task", false));
+    assertThat(run.restartsFor(START.plusMillis(4_999), WINDOW)).as("a young turn").isTrue();
+    assertThat(run.restartsFor(START.plus(WINDOW), WINDOW)).as("an answered turn as old as the window").isFalse();
+
+    run.working(START.plusSeconds(60));
+    assertThat(run.restartsFor(START.plusSeconds(120), WINDOW)).as("the next turn hasn't answered").isTrue();
+  }
+
+  @Test
+  void aMessageNeverRestartsATurnThatWaitsForThePersonDeliversAnotherOrCantTakeMessages() throws Exception {
+    run.working(START);
+    assertThat(run.restartsFor(START, WINDOW)).as("no session that takes messages").isFalse();
+
+    AgentSession session = steeringSession();
+    run.working(START);
+    Question asked = new Question("toolu_9:q1", "Which checks?", List.of("Lint", "Tests"), true, "Checks",
+        List.of("", "Unit and integration"), 1, 1);
+    CompletableFuture<String> answered = CompletableFuture.supplyAsync(() -> run.question(asked));
+    for (int i = 0; i < 500 && run.waiting() == null; i++) {
+      Thread.sleep(10);
+    }
+    assertThat(run.restartsFor(START, WINDOW)).as("a question waits for the person").isFalse();
+    run.answer(ItemWriter.storedId("question:toolu_9:q1"), "Lint");
+    answered.get(5, TimeUnit.SECONDS);
+    assertThat(run.restartsFor(START, WINDOW)).as("the young turn after the answer").isTrue();
+
+    CompletableFuture<Boolean> receipt = new CompletableFuture<>();
+    when(session.steer(any())).thenAnswer(a -> receipt.get(10, TimeUnit.SECONDS));
+    waiting("Add tests");
+    awaitQueueChange();
+    assertThat(run.restartsFor(START, WINDOW)).as("another message is on its way to the agent").isFalse();
+    receipt.complete(true);
+    awaitQueueChange();
   }
 
   private AgentSession steeringSession() {

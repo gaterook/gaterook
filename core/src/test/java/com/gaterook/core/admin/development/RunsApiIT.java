@@ -158,10 +158,12 @@ class RunsApiIT {
   }
 
   /**
-   * Starts a core on {@code home} using only test programs for Claude Code, Codex and the GitHub CLI.
+   * Starts a core on {@code home} using only test programs for Claude Code, Codex and the GitHub CLI. A message sent
+   * into a turn restarts it only while the agent hasn't answered, so the tests that steer don't depend on timing.
    */
   private static void open(Path home) {
     core = TestCore.reopen(home, "--gateway.development.user-home=" + userHome,
+        "--gateway.development.restart-window=0s",
         "--gateway.development.test-program.claude-code=" + claude,
         "--gateway.development.test-program.codex=" + base.resolve("bin/codex"),
         "--gateway.development.test-program.gh=" + gh);
@@ -1349,6 +1351,23 @@ class RunsApiIT {
         .map(i -> i.at("/payload/text").asString()).toList();
     assertThat(order).containsSubsequence("wait", "The turn was interrupted.", "say now", "say later");
     api.expect(200, HttpMethod.POST, path + "/stop", null);
+  }
+
+  @Test
+  void aMessageForATurnThatHasNotAnsweredYetStartsItAgain() {
+    String id = start("say ready", "edit", ",\"skills\":[]").at("/run/id").asString();
+    awaitRun(id, RunsApiIT::idle, "the first turn to end");
+    // Unlike the first one, this turn's prompt is only the person's words: the fake agent says nothing in it.
+    api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/messages", "{\"text\":\"listen\"}");
+    awaitRun(id, run -> run.path("takesInput").asBoolean(), "the turn to take messages");
+
+    queue(id, "say Use the helper instead");
+
+    awaitItem(id, "text", item -> "Use the helper instead".equals(item.at("/payload/text").asString()));
+    assertThat(awaitRun(id, RunsApiIT::idle, "the new turn to end").get("queue")).isEmpty();
+    assertThat(said(id)).containsExactly("say ready", "listen", "say Use the helper instead");
+    assertThat(items(id, "user")).last().satisfies(u -> assertThat(u.at("/payload/steered").asBoolean()).isFalse());
+    assertThat(items(id, "notice")).anyMatch(n -> "The turn was interrupted.".equals(n.at("/payload/text").asString()));
   }
 
   @Test
