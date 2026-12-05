@@ -357,14 +357,16 @@ While **Settings › General › Browser for task agents** is on (the default) a
 - `browser_click`, `browser_hover`, `browser_type`, `browser_fill_form`, `browser_press_key`, `browser_scroll`, `browser_drag`, `browser_wait_for`, `browser_handle_dialog`, `browser_file_upload` and `browser_evaluate`: act on the page.
 - `browser_console_messages` and `browser_network_requests`: what the page logged and loaded.
 - `browser_resize`: the viewport and the colour scheme.
+- `browser_server_start`, `browser_server_stop`, `browser_server_list` and `browser_server_logs`: the worktree's dev servers.
 - `browser_batch`: several of the others in one call.
 
 How they read and act:
 
-- **Snapshot:** the page's accessibility tree, one element per line with a reference such as `e12`, in Playwright's format. A reference holds while its element stays in the document, and a new document ends them all (`stale_ref`). A frame of the page's own process is included. A frame of another site is only named, and the agent acts on it by x and y from a picture.
-- **Text:** `browser_get_text` reads 40,000 characters at a time.
-- **Pictures:** JPEG, the longer edge 1,280 pixels and the size 1 MiB at most.
-- **Logs:** console messages and requests are the newest 500 of each tab. A response's body comes by its request id, cut at 256 KiB.
+- **Snapshot:** the page's accessibility tree, one element per line with a reference such as `e12`, in Playwright's format. A reference holds while its element stays in the document, and a new document ends them all (`stale_ref`). A frame of the page's own process is included. A frame of another site is only named, and the agent acts on it by x and y from a picture, only when the run may open that site: an action by point or by reference that lands in a frame of another site answers `not_granted`, which names the host to ask for.
+- **Text:** `browser_get_text` reads 40,000 characters at a time: the page's main content, its one `article` or else its one `main`, unless `whole` asks for the whole page.
+- **Pictures:** JPEG, the longer edge 1,280 pixels and the size 1 MiB at most. A small element or region comes enlarged, up to 4 times, to read fine detail; `scale` asks for a smaller picture, whose points stay those of the full size.
+- **Clicks and keys:** `browser_click` takes a double or a triple click, and `browser_press_key` a key pressed up to 100 times.
+- **Logs:** console messages and requests are the newest 500 of each tab. The agent reads only those of the current page's origin, and none from while the person had control. A response's body comes by its request id, cut at 256 KiB.
 - **Points:** x and y are pixels of the tab's latest picture of its viewport, as the agent saw them, and CSS pixels before the first.
 - **Phones:** below 768 CSS pixels wide the page sees a phone: an Android Chrome user agent, touch, and two device pixels per CSS pixel. `colorScheme` sets the page's light or dark preference.
 - **Dialogs:** a page's alert, confirm or prompt waits for `browser_handle_dialog`. Until then the tools that read the page answer `dialog_open`.
@@ -386,12 +388,19 @@ What a page loads itself is judged by these rules:
 
 | Mode | The browser |
 | --- | --- |
-| **Plan only** | Reads pages. Every action that changes a page answers `plan_only` |
-| **Ask me** | Each action waits for the person, who sees what it would do and where: "Click button "Delete" on localhost:5173", the text to type, each field with its value, the script or the files |
-| **Edit in its worktree** | Actions go ahead. `browser_evaluate` and `browser_file_upload` go ahead only on a page of this computer or a private network and ask elsewhere, since they can send the worktree's data to a site |
+| **Plan only** | Reads pages. Every action that changes a page answers `plan_only`, and so does a dev server's start |
+| **Ask me** | Each action waits for the person, who sees what it would do and where: "Click button "Delete" on localhost:5173", the text to type, each field with its value, the script or the files. So does each dev server's start |
+| **Edit in its worktree** | Actions go ahead. `browser_evaluate` and `browser_file_upload` go ahead only on a page of this computer or a private network and ask elsewhere, since they can send the worktree's data to a site. A dev server's start waits for the person |
 | **Bypass permissions** | Any site but GateRook's own, and nothing waits |
 
 New sites are asked for in every mode but Bypass permissions. Uploads come only from the worktree and the attached folders, by absolute path. Claude Code's run settings let the browser tools through and Codex approves them without asking, because the server decides each call by the run's mode.
+
+**Dev servers.** `browser_server_start` starts an entry of the worktree's `.claude/launch.json`, in Claude Desktop's format: `version` and `configurations`, each with a `name`, `runtimeExecutable` and `runtimeArgs` (or `program` and `args`, which run with `node`), and optionally `cwd`, `env`, `port` and `url`. `${workspaceFolder}` stands for the worktree. The port is `port`, else the `url`'s, else `env.PORT`, else `--port` or `-p` in the arguments, else 3000. An entry with a `url` and no command only opens that address.
+
+- **How it runs:** as the agents' programs do (section 5): an argv, never a shell line, in a folder of the worktree, with the allowlisted environment plus the entry's `env`, `PORT` and `BROWSER=none`. It runs on this computer as the person, outside the agent's sandbox.
+- **Starting:** short of Bypass permissions, each start waits for the person, who sees the command, its folder and its environment. Allowing it allows the server's site too. A port already in use is refused, and so are GateRook's own. GateRook waits until something listens on the port, 90 seconds at most, then opens the page in a new tab. A server of that name that still runs is reused.
+- **Afterwards:** listing, reading the output and stopping go ahead in every mode. The core keeps the newest 1,000 lines of each server's output, masked when the agent reads them; `level` `error` keeps the lines that name an error, an exception or a failure.
+- **Limits:** a run runs 4 servers at most, and GateRook 8. They stop, with everything they started, when the run's browser closes, when the setting goes off and when GateRook quits. The browser's column lists them, each with **Stop**.
 
 **Where pages load.** Pages load in the desktop app's main process, never in the core:
 
@@ -407,20 +416,23 @@ New sites are asked for in every mode but Bypass permissions. Uploads come only 
 - to ask the person in the conversation before anything that can't be undone, such as sending, buying, deleting or accepting terms;
 - to hand the page over for a sign-in, a CAPTCHA or a browser warning.
 
-**What the person sees.** The conversation shows each page the agent opens ("Claude Code opened Sign in"), with **View in browser**. A site request offers the same link, and a takeover request offers **Open the browser**. The browser opens in a drawer over the task page and isn't shown otherwise; the agent works the same either way. The drawer has:
+**What the person sees.** The conversation shows each page the agent opens ("Claude Code opened Sign in"), with **View in browser**. A site request offers the same link, and a takeover request offers **Open the browser**. The browser opens in a column beside the conversation, which then takes half the page; the agent works the same whether it is open or not. **Collapse** folds the column into a card among the task's cards, with the page's title and **Open**: the page leaves the window, and the agent goes on using it in the hidden window. The column has:
 
 - back, forward and reload;
-- the page's address, which the person can't edit;
-- the run's tabs;
+- the address bar: an address the person enters opens in the current tab and gives them control (below), `localhost:5173` and other local names over `http`, the rest over `https`;
+- **Select element**, which turns the person's pointer into a picker: the element they click goes into the message box with its reference, such as `[button "Save" · ref e12 in browser tab t1 · localhost:5173/settings]`, and the page doesn't get the click. Escape or a minute ends it;
+- **Take over** or **Give back**;
 - **Open in my browser**, which opens the page after the same confirmation as a link in the conversation;
+- the run's tabs;
+- **Dev servers**, each with **Stop**, once the run started one;
 - **Allowed sites**, each with **Remove**;
 - **Close browser**.
 
-The drawer moves aside while the window shows a decision: an approval, an import review or a sign-in consent.
+A dot marks for a moment where the agent clicks or starts a drag. The page moves aside while something of the window lies over the column, such as a menu, a toast or a dialog, while the column is out of sight, and while the window shows a decision: an approval, an import review or a sign-in consent.
 
 While the agent has control, the person's mouse and keys don't reach the page. **Take over** gives the page to the person:
 
-- every call of the run answers `person_in_control` until they choose **Give back** or close the drawer;
+- every call of the run answers `person_in_control` until they choose **Give back** or fold the column;
 - they may follow the page anywhere, as in their own browser, for instance through a sign-in on another site;
 - the agent can't use a page on a site the run may not open until the person allows it there, or the agent navigates away.
 
@@ -488,7 +500,7 @@ The page offers Jira's moves as **Move <key> to**, checked when the connection's
 | An agent's program gets nothing of GateRook's | Argument lists, no standard input, the environment allowlist without the launch secret or the core's keys, the process reaper (`AgentProcessLauncherTest`, `AgentDetectorTest`, `JobsTest`) |
 | An installer runs only as the person reviewed it | The fixed catalog, the guarded download with its host list, the digest confirmed within 15 minutes and checked again on the bytes that run, winget with its own source for the person only, an owner-only folder, Setup changes before and after (`GuardedScriptFetcherTest`, `AgentInstallerTest`, `InstallCatalogTest`) |
 | A page can't choose a path, a program, an address or an argument | Agents and install methods by id from fixed lists, folders and files only as grant tokens, GateRook's own folder and what is in it, the top of the disk, the home folder and the folders that hold them never attached, issue keys checked by their ticket system, sealed cursors, and main opening only the pages and folders the core names and it checks (`FileGrantsTest`, `DevelopmentApiIT`, `RunsApiIT`, the desktop's `development-*` tests) |
-| A run's browser reaches only what the person allowed, and holds nothing of theirs | A token per start of the agent's program, and the run's state, record and mode checked on every call; new sites only with the person's answer, except in Bypass permissions; GateRook's own ports never, and this computer and private networks only as allowed sites, by the address a name resolves to as well; a profile of its own in memory per run; permissions, downloads, client certificates and external programs refused; no password, card detail or one-time code in a snapshot, and every answer masked (section 6.8; `RunBrowserTest`, `RunBrowserControllerTest`, the desktop's `run-browser-*` tests) |
+| A run's browser reaches only what the person allowed, and holds nothing of theirs | A token per start of the agent's program, and the run's state, record and mode checked on every call; new sites only with the person's answer, except in Bypass permissions; GateRook's own ports never, and this computer and private networks only as allowed sites, by the address a name resolves to as well; a profile of its own in memory per run; permissions, downloads, client certificates and external programs refused; no password, card detail or one-time code in a snapshot, and every answer masked; actions refused in frames of sites the run may not open; dev servers only from the worktree's launch file, in a folder of the worktree with the allowlisted environment, refused in Plan only, started short of Bypass permissions only once the person saw the command, and stopped with the run's browser (section 6.8; `RunBrowserTest`, `RunBrowserControllerTest`, the desktop's `run-browser-*` tests) |
 | Rows that decide where a token goes or where an agent works are GateRook's own | MACs over `tracker_connection` (its run settings included), `development_scope`, `agent_account` and `development_run`; a row changed outside GateRook is not used (`TrackersApiIT`, `TrackerSignInsIT`, `AgentAccountsIT`, `AccountLoginIT`, `RunsApiIT`) |
 
 The OS account is the trust boundary. An agent runs as the person and can do whatever the person's account can, outside GateRook's broker: the run's mode decides what GateRook answers, and the agent's own sandbox, where it has one, what a command can touch. Neither is a sandbox of GateRook's, and Bypass permissions removes both. Every agent runs as the same OS user, so it can read whatever the person can, other runs' private folders included; a run's tokens reach only that run's endpoints and are revoked when it ends. A run of Claude Code loads the project's own Claude Code settings and hooks, and `-p` skips Claude's trust dialog; a hand-off's push runs the project's git hooks, though never a hooks folder inside the worktree. Instruction files and build files aren't protected places (section 6.3), so an agent may change what the next agent reads or the next build runs; the review shows those changes. An agent should therefore run only on a repository the person trusts. An account's sign-in sits in its folder or in the OS keyring, where any program of the account can read it. An installer can change anything the account can, and its SHA-256 covers only the script, not the program the script downloads.
@@ -582,8 +594,9 @@ The OS account is the trust boundary. An agent runs as the person and can do wha
 | `POST /api/development/runs/{id}/agent-publication` | Asks the current agent to open the pull requests (`action` `pr`; `merge` returns 422, because GateRook merges itself). Send the plan’s `headSha` and `treeSha`, the run’s `agentGeneration`, and a `{branch, sha}` from `targetBranches` for each repository with `changed` in `targets`. A stale snapshot or unavailable target returns 409. |
 | `POST /api/development/runs/{id}/handoff` `{headSha, treeSha, commitMessage, pullRequest, draft, pullRequestBody, pullRequestTargets, comment, moveId, worklog}` | Hands off the reviewed changes. Optional `pullRequestTargets` maps repository IDs to alternative targets offered by the plan. Returns 409 if the worktree, branch or selected target changed, or there is nothing new. |
 | `GET /api/development/runs/{id}/approvals` | The run's endpoint calls that wait for a person: `{id, tool, endpoint, env, connection, summary, createdAt, expiresAt}` |
-| `GET /api/development/runs/{id}/browser` | The run's browser: `enabled` (the setting), `available` (the desktop app hosts browsers now) and the `sites` allowed so far, each `{site, local}` (section 6.8) |
-| `POST /api/development/runs/{id}/browser/revoke` `{site}`, `POST /api/development/runs/{id}/browser/close` | Removes an allowed site, which closes the run's tabs on it; closes the run's browser with its tabs, sign-ins and sites |
+| `GET /api/development/runs/{id}/browser` | The run's browser: `enabled` (the setting), `available` (the desktop app hosts browsers now), the `sites` allowed so far, each `{site, local}`, and the dev `servers`, each `{id, name, port, url, state, exitCode}` with `state` `starting`, `running` or `ended` (section 6.8) |
+| `POST /api/development/runs/{id}/browser/revoke` `{site}`, `POST /api/development/runs/{id}/browser/close` | Removes an allowed site, which closes the run's tabs on it; closes the run's browser with its tabs, sign-ins, sites and dev servers |
+| `POST /api/development/runs/{id}/browser/servers/stop` `{serverId}` | Stops a dev server of the run and everything it started; 404 for one the run doesn't have |
 | `GET /internal/development/browser/commands`, `POST /internal/development/browser/answers` | Electron main only: the commands for the runs' browsers as server-sent events, one reader at a time, a new one ending the one before; the answer to one command, by its `id` |
 | `GET /api/development/summary` | `attention` counts runs waiting for the person. `activeTasks` lists each active issue once with its `connectionId`, `key` and `title`, newest active run first. |
 | `GET /internal/development-runs/{id}/worktree`, `GET /internal/development-runs/{id}/compare-url`, `GET /internal/development-runs/{id}/pull-request-url` | Electron main only: `{path}`, the run's worktree once it checks out (section 6.2), 404 for an unknown, discarded or changed run and 409 for a folder that is no longer the run's; `{url}`, the hand-off page for the selected `folderId`, 404 when there is none |
@@ -605,6 +618,7 @@ The renderer names a run, a sign-in or a connection by its id only; main asks it
 | `openCompareUrl` (`gw:open-compare-url`) | Opens a comparison or pull request from the signed hand-off. The renderer supplies a run ID, an optional repository ID and a page kind. Main requests the URL from the core and requires HTTPS with no credentials or fragment |
 | `openTrackerLink` (`gw:open-tracker-link`) | Opens an issue's link only at the exact origin the core keeps for that connection (`/internal/development-connections/{id}/web-origin`) |
 | `openChatLink` (`gw:open-chat-link`) | Takes a link from a run's conversation, only right after a click in the window, accepts only an `http` or `https` page without credentials, at most 8 KB, shows its whole address in a native dialog whose default is **Cancel**, and opens it in the browser only when the person chooses **Open**; answers whether they did |
-| `showRunBrowser` (`gw:show-run-browser`) | Takes a run's id and the drawer's place in the page, or `null` to take the page back. Main places the run's current tab over the drawer, scaled to fit, and answers the browser's state. The page goes back when the drawer closes, another screen comes or the window shows a decision |
-| `runBrowserAction` (`gw:run-browser-action`) | Takes a run's id, an action and a tab: back, forward, reload, select or close a tab, take over, give back, or open the current page in the person's browser after the same dialog as `openChatLink`. It never takes an address: the run's sites are the core's to grant |
-| `onRunBrowserState` (`gw:run-browser-state-push`) | The state of a run's browser as it changes: its tabs, the current one, whether the agent or the person has control, a dialog that waits, and whether the tab can go back or forward |
+| `showRunBrowser` (`gw:show-run-browser`) | Takes a run's id, the column's place in the page, or `null` to take the page back, and whether something of the page lies over the column (`parked`). Main places the run's current tab over the column, scaled to fit, or beside the window while parked, and answers the browser's state; the page sends the place again each second. It moves a tab between windows only when the column gets another tab, so the person's keyboard focus stays. The page goes back when the column folds, another screen comes or the window shows a decision |
+| `runBrowserAction` (`gw:run-browser-action`) | Takes a run's id, an action and a tab or an address: back, forward, reload, select or close a tab, take over, give back, open the current page in the person's browser after the same dialog as `openChatLink`, `navigate` to an `http` or `https` address the person entered, which gives them control, and `select-element` on or off. An address the person opens doesn't widen what the agent may read: the run's sites stay the core's to grant |
+| `onRunBrowserState` (`gw:run-browser-state-push`) | The state of a run's browser as it changes: its tabs, the current one, whether the agent or the person has control, a dialog that waits, whether the tab can go back or forward, and whether Select element is on |
+| `onRunBrowserPick` (`gw:run-browser-pick-push`) | An element the person picked with Select element: the run, the tab, the element's reference, its line of the snapshot and the page's address. The task page puts it into the message box |
