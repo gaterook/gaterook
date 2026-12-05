@@ -6,10 +6,12 @@ import com.gaterook.core.development.internal.git.Worktrees;
 import com.gaterook.core.development.internal.persistence.DevelopmentRunEntity;
 import com.gaterook.core.development.internal.tracker.TrackerScopes.Folder;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -146,13 +148,27 @@ public final class RunWorkspace {
     if (scope == Scope.RECORDED_REPOSITORIES) {
       return;
     }
+    boolean loose;
     try (var children = Files.list(workspace)) {
-      if (children.anyMatch(child -> !known.contains(child))) {
-        throw new GitException("The workspace contains files outside its repository folders. Move those files "
-            + "into a repository or out of the workspace before continuing.");
-      }
-    } catch (IOException e) {
+      loose = children.anyMatch(child -> !known.contains(child) && !noFiles(child));
+    } catch (IOException | UncheckedIOException e) {
       throw new GitException("Could not check the folders of the run workspace.");
+    }
+    if (loose) {
+      throw new GitException("The workspace contains files outside its repository folders. Move those files "
+          + "into a repository or out of the workspace before continuing.");
+    }
+  }
+
+  /**
+   * Folders without a single file or link, however deep, such as the empty {@code .claude/.cc-writes} that Claude
+   * Code (2.1.250 and later) makes in its working directory for its own writes: nothing there is lost or unreviewed.
+   */
+  private static boolean noFiles(Path folder) {
+    try (var all = Files.walk(folder)) {
+      return all.allMatch(p -> Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS));
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
     }
   }
 
@@ -196,9 +212,15 @@ public final class RunWorkspace {
       git.discard(project, tree, workspace == null ? project.resolve(Worktrees.FOLDER) : workspace, repo.branch());
     }
     if (workspace != null) {
-      try {
-        Files.delete(workspace);
-      } catch (IOException e) {
+      // Only the file-less folders checked above are left; a file found now stops the removal instead.
+      try (var left = Files.walk(workspace)) {
+        for (Path p : left.sorted(Comparator.reverseOrder()).toList()) {
+          if (!Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException(p + " is not a folder");
+          }
+          Files.delete(p);
+        }
+      } catch (IOException | UncheckedIOException e) {
         throw new GitException("Could not remove the workspace " + workspace + ". Check it and retry.");
       }
     }
