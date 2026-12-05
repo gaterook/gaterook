@@ -1,0 +1,49 @@
+@let strip = layout() === 'gallery';
+<span [class]="strip ? 'strip' : (failed().size ? 'gw-tag' : 'tile')" [class.picture]="layout() === 'picture'"
+  [attr.role]="strip ? 'group' : null" [attr.aria-label]="strip ? 'Image gallery' : null">
+  @for (image of images(); track $index) {
+    @if (failed().has(image.src)) {
+      <span [class]="strip ? 'gw-tag' : 'failed-label'">
+        <svg lucideIcon="file-text" class="gw-icon"></svg><span class="gw-tag__label">{{ image.name }}</span>
+      </span>
+    } @else {
+      <button #opener type="button" class="thumbnail" [attr.aria-label]="'Preview ' + image.name"
+        [title]="image.name" aria-haspopup="dialog" (click)="open($index, opener)">
+        <img [src]="image.src" alt="" loading="lazy" decoding="async" (error)="markFailed(image)" />
+      </button>
+    }
+  }
+  <span class="actions"><ng-content /></span>
+</span>
+@if (current(); as image) {
+  <dialog class="gw-dialog image-viewer" gwDialog #viewer="gwDialog" [attr.aria-label]="image.name" (closed)="selected.set(null)"
+    (click)="backdrop($event, canvas, viewer)" (keydown)="onKey($event)">
+    <header class="viewer-toolbar">
+      <h2 class="image-name gw-text-small gw-truncate" [title]="image.name">{{ image.name }}</h2>
+      @if (canNavigate()) {
+        <div class="navigation" role="group" aria-label="Gallery navigation">
+          <button type="button" class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm" aria-label="Previous image"
+            (click)="move(-1)"><svg lucideIcon="chevron-left" class="gw-icon"></svg></button>
+          <span class="gw-text-small" role="status" aria-atomic="true">{{ selected()! + 1 }} of {{ images().length }}</span>
+          <button type="button" class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm" aria-label="Next image"
+            (click)="move(1)"><svg lucideIcon="chevron-right" class="gw-icon"></svg></button>
+        </div>
+      }
+      <div class="size-controls" role="group" aria-label="Image size">
+        <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" aria-label="Fit image to window"
+          [attr.aria-pressed]="!actualSize()" (click)="actualSize.set(false)">Fit</button>
+        <button type="button" class="gw-btn gw-btn--ghost gw-btn--sm" aria-label="View image at 100%"
+          [attr.aria-pressed]="actualSize()" (click)="actualSize.set(true)">100%</button>
+      </div>
+      <button class="gw-btn gw-btn--ghost gw-btn--icon gw-btn--sm" type="button"
+        aria-label="Close preview" gwDialogClose autofocus><svg lucideIcon="x" class="gw-icon"></svg></button>
+    </header>
+    <div class="image-stage" [class.actual-size]="actualSize()" [attr.tabindex]="actualSize() ? 0 : null"
+      role="region" aria-label="Image preview">
+      <div #canvas data-image-stage class="image-canvas">
+        <img class="full-image" [src]="image.src" [alt]="image.name" [style.zoom]="actualSize() ? pixelScale() : null"
+          (error)="markFailed(image)" />
+      </div>
+    </div>
+  </dialog>
+}

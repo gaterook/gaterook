@@ -1,19 +1,17 @@
-import { ChangeDetectionStrategy, Component, input } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
 import { ApiClient } from '../../core/api/api-client';
 import { GwIcon } from '../../kit/icons';
-import { GwAttachmentImage } from './attachment-image';
+import { GwImageGallery, type GalleryImage } from './image-gallery';
 import type { Attachment } from './task.data';
 
 @Component({
   selector: 'ul[gwMessageAttachments]',
-  imports: [GwIcon, GwAttachmentImage],
+  imports: [GwIcon, GwImageGallery],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'gw-tag-list', 'aria-label': 'Added to your message' },
   template: `
-    @for (a of attachments(); track $index) {
-      @if (a.previewIndex !== undefined && imageUrl(a.previewIndex); as src) {
-        <li><gw-attachment-image [src]="src" [name]="a.name" /></li>
-      } @else {
+    @for (a of groups(); track $index) {
+      @if ('kind' in a) {
         <li class="gw-tag">
           @if (a.kind === 'folder') {
             <svg lucideIcon="folder" class="gw-icon"></svg>
@@ -23,16 +21,35 @@ import type { Attachment } from './task.data';
             <span class="gw-tag__label">{{ a.name }}</span>
           }
         </li>
+      } @else {
+        <li class="pictures"><gw-image-gallery [images]="a" [layout]="a.length === 1 ? 'attachment' : 'gallery'" /></li>
       }
     }
   `,
+  styles: `.pictures { min-width: 0; max-width: 100%; }`,
 })
 export class GwMessageAttachments {
   readonly attachments = input.required<readonly Attachment[]>();
   readonly runId = input.required<string>();
   readonly itemId = input.required<string>();
 
-  protected imageUrl(index: number): string | null {
+  protected readonly groups = computed(() => {
+    const groups: (Attachment | GalleryImage[])[] = [];
+    for (const attachment of this.attachments()) {
+      const src = attachment.previewIndex === undefined ? null : this.imageUrl(attachment.previewIndex);
+      if (src) {
+        const image = { name: attachment.name, src };
+        const previous = groups.at(-1);
+        if (Array.isArray(previous)) previous.push(image);
+        else groups.push([image]);
+      } else {
+        groups.push(attachment);
+      }
+    }
+    return groups;
+  });
+
+  private imageUrl(index: number): string | null {
     const run = this.runId();
     const item = this.itemId();
     if (!/^[A-Za-z0-9_-]+$/.test(run) || !/^[A-Za-z0-9_-]+$/.test(item)) return null;

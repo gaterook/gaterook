@@ -435,7 +435,7 @@ describe('Conversation', () => {
       '![remote](https://other.example/pixel.png) ![outside](../shot.png) ![hidden](.cache/shot.png) ![vector](a.svg)',
     ].join('\n\n');
     const { el, host, settle } = await render(h => h.entries.set([{ id: 'one', at: '', kind: 'agent', text }]));
-    const pictures = Array.from(el.querySelectorAll<HTMLButtonElement>('gw-attachment-image button[aria-haspopup="dialog"]'));
+    const pictures = Array.from(el.querySelectorAll<HTMLButtonElement>('gw-chat-markdown button[aria-haspopup="dialog"]'));
     expect(pictures.map(b => b.getAttribute('aria-label'))).toEqual(['Preview Settings page', 'Preview Before',
       'Preview Home', 'Preview Login']);
     expect(pictures.map(b => b.querySelector('img')?.getAttribute('src'))).toEqual([
@@ -452,6 +452,30 @@ describe('Conversation', () => {
     expect(el.textContent).toContain('Settings page and Before');
   });
 
+  it('groups consecutive pictures as a message streams and keeps the text between galleries', async () => {
+    const entry = { id: 'one', at: '', kind: 'agent' as const, text: 'Changes:\n![First](first.png)' };
+    const { el, host, settle } = await render(h => h.entries.set([entry]));
+    expect(el.querySelector('gw-attachment-image[picture]')).toBeTruthy();
+    const gallery = '[role="group"][aria-label="Image gallery"]';
+    expect(el.querySelector(gallery)).toBeNull();
+    host.entries.set([{ ...entry, text: [
+      entry.text, '', '[Second](second.jpg)', '![Third](third.webp)', 'Explanation.',
+      '![Fourth](fourth.gif) ![Fifth](fifth.png)', '![Remote](https://outside.example/image.png)',
+      '![Last](last.png)',
+    ].join('\n') }]);
+    await settle();
+    const body = el.querySelector('gw-chat-markdown')!;
+    const galleries = Array.from(body.querySelectorAll(gallery));
+    expect(galleries.map(gallery => Array.from(gallery.querySelectorAll('img'), image =>
+      new URL(image.src).searchParams.get('path')))).toEqual([
+      ['first.png', 'second.jpg', 'third.webp'], ['fourth.gif', 'fifth.png'],
+    ]);
+    expect(body.querySelector('gw-attachment-image[picture] img')?.getAttribute('src')).toContain('last.png');
+    expect(body.textContent).toContain('Explanation.');
+    expect(body.textContent).toContain('Remote');
+    expect(body.querySelectorAll('img')).toHaveLength(6);
+  });
+
   it('opens the plan from a chat message in its run, preserving its label and surrounding text', async () => {
     const text = '[Open plan GR-4](ai/gr4-plan.md). All tests passed.';
     const { el, button, settle } = await render(h => h.entries.set([{ id: 'one', at: '', kind: 'agent', text }]));
@@ -465,7 +489,7 @@ describe('Conversation', () => {
     const dialog = el.querySelector<HTMLDialogElement>('dialog[open]')!;
     expect(dialog.getAttribute('aria-label')).toBe('ai/gr4-plan.md');
     expect(dialog.querySelector('[role=status]')?.textContent).toContain('Loading');
-    read.resolve({ text: '# GR-4\n\n- [x] Check the plan\n\n<script>no()</script>\n\n![external](https://other.example/image)\n\n[Another file](other.md)' });
+    read.resolve({ text: '# GR-4\n\n- [x] Check the plan\n\n<script>no()</script>\n\n![external](https://other.example/image)\n\n![Local](one.png) [Second](two.png)\n\n[Another file](other.md)' });
     await settle();
     expect(dialog.querySelector('[role=heading]')?.textContent).toBe('GR-4');
     expect(dialog.querySelector<HTMLInputElement>('li input')?.checked).toBe(true);
@@ -525,6 +549,26 @@ describe('Conversation', () => {
     opener.click();
     await settle();
     expect(el.querySelector('dialog[open] img')?.getAttribute('src')).toBe(src);
+  });
+
+  it('groups consecutive stored previews and keeps file attachments in their original positions', async () => {
+    const screenshot = (name: string) => ({ kind: 'image', name, preview: true });
+    const { el } = await render(h => h.entries.set(conversation([
+      item(1, 'user', { text: 'Start' }),
+      item(2, 'user', { text: 'See the captures', attachments: [
+        null, screenshot('Before.png'), screenshot('After.png'), { kind: 'file', name: 'Notes.md' }, screenshot('Detail.png'),
+      ] }),
+    ], 'edit', null)));
+    const rows = el.querySelectorAll('[aria-label="Added to your message"] > li');
+    expect(rows).toHaveLength(3);
+    const gallery = rows[0].querySelector('[role="group"][aria-label="Image gallery"]')!;
+    expect(Array.from(gallery.querySelectorAll('img'), img => img.getAttribute('src'))).toEqual([
+      '/api/development/runs/run_1/items/it_2/attachments/1/image',
+      '/api/development/runs/run_1/items/it_2/attachments/2/image',
+    ]);
+    expect(rows[1].textContent).toContain('Notes.md');
+    expect(rows[2].querySelector('img')?.getAttribute('src'))
+      .toBe('/api/development/runs/run_1/items/it_2/attachments/4/image');
   });
 
   it('lists what went with your message, and ends with the calls that wait in Approvals', async () => {
