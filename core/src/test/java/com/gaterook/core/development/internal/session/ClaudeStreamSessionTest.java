@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import com.gaterook.core.development.internal.agents.AgentCatalog;
 import com.gaterook.core.development.internal.process.AgentProcessLauncher;
 import com.gaterook.core.development.internal.process.ProcessReaper;
+import com.gaterook.core.development.internal.run.StageReports;
 import com.gaterook.core.development.internal.session.AgentSession.Mode;
 import com.gaterook.core.development.internal.session.AgentSession.Prompt;
 import com.gaterook.core.development.internal.session.AgentSession.SessionException;
@@ -263,7 +264,8 @@ class ClaudeStreamSessionTest {
             "mcp__gaterook_tickets__update_from_branch", "mcp__gaterook_tickets__report_brief",
             "mcp__gaterook_tickets__report_plan", "mcp__gaterook_tickets__report_plan_review",
             "mcp__gaterook_tickets__report_test_plan", "mcp__gaterook_tickets__report_work",
-            "mcp__gaterook_tickets__report_check", "mcp__gaterook_tickets__list_changes",
+            "mcp__gaterook_tickets__report_check", "mcp__gaterook_tickets__report_environment",
+            "mcp__gaterook_tickets__report_retro", "mcp__gaterook_tickets__list_changes",
             "mcp__gaterook_tickets__get_diff"));
         if (e.mode() == Mode.EDIT) {
           allowed.add("mcp__payments");
@@ -299,6 +301,16 @@ class ClaudeStreamSessionTest {
     assertThat(ClaudeLaunch.sandboxAvailable("Linux", n -> java.util.Optional.of(Path.of("/usr/bin/" + n))))
         .isTrue();
     assertThat(ClaudeLaunch.sandboxAvailable("Windows 11", n -> java.util.Optional.of(Path.of("x")))).isFalse();
+  }
+
+  @Test
+  void everyStageReportGoesToTheTicketServerWithoutAPromptOfTheAgentsOwn() {
+    // The ticket server decides a report by the run's stage: a prompt for it would only stop the stage.
+    List<String> reports = new ArrayList<>(StageReports.MAIN_TOOLS);
+    reports.addAll(StageReports.REVIEW_TOOLS);
+    reports.addAll(StageReports.TEST_PLAN_TOOLS);
+    reports.addAll(StageReports.CHECK_TOOLS);
+    assertThat(AgentSession.Endpoint.TICKET_TOOLS).containsAll(reports);
   }
 
   @Test

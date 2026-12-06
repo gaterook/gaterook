@@ -114,7 +114,8 @@ class CodexAppServerSessionTest {
     JsonNode tools = server.get("tools");
     assertThat(tools.propertyNames()).containsExactlyInAnyOrder("list_tickets", "get_ticket", "add_comment",
         "list_skills", "get_skill", "merge_branch", "update_from_branch", "report_brief", "report_plan",
-        "report_plan_review", "report_test_plan", "report_work", "report_check", "list_changes", "get_diff");
+        "report_plan_review", "report_test_plan", "report_work", "report_check", "report_environment", "report_retro",
+        "list_changes", "get_diff");
     tools.forEach(tool -> assertThat(tool.path("approval_mode").asString()).isEqualTo("approve"));
     assertThat(config.get("mcp_servers.dev-db").has("tools")).isFalse();
   }
