@@ -16,7 +16,7 @@ import {
 } from './run-stages';
 import {
   BRIEF_REPORT, COMPARE_ONLY, HANDED_OFF, LEFT_OUT, MERGED, PLAN_REPORT, REVIEW_REPORT, afterWork, checks, closePartOf,
-  closing, handedOff, limitedReview, pipeline, run, waitingApproval, withStage,
+  closing, handedOff, limitedReview, mergedLocally, pipeline, run, waitingApproval, withStage,
 } from './task.fixtures';
 
 const ORDER = STAGES.map((s) => s.id);
@@ -133,6 +133,14 @@ describe('stageRows', () => {
       at: '2026-10-22T12:40:00Z',
     });
     expect(row(leftOut, 'close')).toMatchObject({ state: 'pending', icon: null });
+
+    // Merged on this computer from Hand off, nothing was pushed: who merged it, by the agent's name.
+    const here = (by?: 'agent') => row(stageRows(mergedLocally(by), [], run({ state: 'idle' }), 'Codex'), 'hand-off');
+    expect(here()).toMatchObject({ state: 'done', tone: 'success', meta: 'Merged by you on this computer', at: '2026-10-22T12:40:00Z' });
+    expect(here('agent').meta).toBe('Merged by Codex on this computer');
+    // Pushed with the pull request left out, then merged here: the merge is how it ended.
+    expect(row(stageRows(mergedLocally('agent'), [], run({ state: 'idle', handoff: LEFT_OUT }), 'Codex'), 'hand-off').meta)
+      .toBe('Merged by Codex on this computer');
   });
 
   it('on Close, says what it follows, what the agent does and which decision waits, in the tone of its alert', () => {

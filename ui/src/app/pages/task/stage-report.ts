@@ -7,7 +7,7 @@ import { TimeService } from '../../core/time/time.service';
 import { GwDialog, GwDialogClose } from '../../kit/dialog';
 import { GwIcon } from '../../kit/icons';
 import { endedText, endedWithout, inFile, stageLabel, today } from './run-stages';
-import { handOffSteps, movedStatus } from './task.data';
+import { handOffSteps, mergedHere, mergedHereLine, mergedHereSteps, movedStatus } from './task.data';
 
 const capital = (text: string): string => (text ? `${text[0].toUpperCase()}${text.slice(1)}` : text);
 
@@ -433,8 +433,10 @@ export class GwRunTaskFile {
         const cleared = s.state === 'done' && checks?.outcome === 'done' ? checks.endedAt : null;
         return [text('Sorted'), ...at(sorted[sorted.length - 1]), ...(cleared ? [text(' · nothing left'), ...at(cleared)] : [])];
       }
-      case 'hand-off':
-        return [text('Handed off by you'), ...at(s.endedAt)];
+      case 'hand-off': {
+        const local = mergedHere(s);
+        return [text(local ? mergedHereLine(local, agent) : 'Handed off by you'), ...at(s.endedAt)];
+      }
     }
     if (s.outcome === 'ended') return [text(endedWithout(s.id)), ...at(s.endedAt)];
     const by = s.id === 'plan-review' ? `Checked by a separate session of ${agent}`
@@ -451,15 +453,18 @@ export class GwRunTaskFile {
 
   /**
    * What GateRook's hand-off did, one step each ("Pushed gaterook/ord-470", "Opened pull request #214"): from the run's
-   * record of it, else from what the Hand off stage kept of an earlier hand-off.
+   * record of it, else from what the Hand off stage kept of an earlier hand-off; then the merges on this computer that
+   * finished it ("Merged pay-318-retry-webhooks into main").
    */
   protected handOffDid(s: RunStage): readonly string[] {
     const run = this.run();
-    const report = s.report as HandOffReport | null | undefined;
+    const local = mergedHere(s);
+    const report = local ? null : (s.report as HandOffReport | null | undefined);
     const done: HandOffDone | null = run.handoff && !run.handoff.partial
       ? run.handoff
       : report ? { ...report, warnings: [], at: s.endedAt ?? '', loggedSeconds: null } : null;
-    return done ? handOffSteps(run.key, done, movedStatus(done.moved), null).map(capital) : [];
+    const pushed = done ? handOffSteps(run.key, done, movedStatus(done.moved), null) : [];
+    return [...pushed, ...(local ? mergedHereSteps(local) : [])].map(capital);
   }
 
   /** A review that ended without a verdict, which the person let through: "Medium risk, so it waited for you: …". */

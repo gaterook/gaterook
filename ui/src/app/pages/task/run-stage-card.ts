@@ -12,7 +12,8 @@ import {
 import { backAt, endedText, stageLabel, today } from './run-stages';
 import { CHECKS, FOUND_BY, GwStageReport, checkCell, count, findingsOf, planOf, reviewOf, workOf } from './stage-report';
 import {
-  CloseWait, closeWait, handOffSteps, movedStatus, pullNumber, pullRequestLeftOut, pullRequests, stageWait,
+  CloseWait, closeWait, handOffSteps, mergedHere, mergedHereLine, mergedHereSteps, movedStatus, pullNumber,
+  pullRequestLeftOut, pullRequests, stageWait,
 } from './task.data';
 
 const capital = (text: string): string => `${text[0].toUpperCase()}${text.slice(1)}`;
@@ -608,7 +609,7 @@ export function skippedOpen(p: RunPipeline): readonly string[] {
           <p class="gw-text-caption gw-fg-muted">A finding goes back to the stage that caused it, and after a fix all three checks run again.</p>
         }
         @case ('hand-off') {
-          @if (handedOff()) {
+          @if (handedOff() || local()) {
             <ul class="gw-stack gw-stack--sm" aria-label="What GateRook did">
               @for (step of didSteps(); track $index) {
                 <li class="gw-text-small"><svg lucideIcon="circle-check" class="gw-icon gw-icon--sm gw-fg-success"></svg> {{ step }}<span class="gw-sr-only">, done</span></li>
@@ -699,10 +700,17 @@ export class GwRunStageCard {
 
   /** What GateRook's hand-off did, once the run was handed off. */
   protected readonly handedOff = computed(() => (this.run().state === 'handed-off' ? (this.run().handoff ?? null) : null));
-  /** "Pushed gaterook/pay-311-ab12", "Commented on PAY-311", "Moved it to In Review". */
+  /** The merge on this computer that finished Hand off, by the person or the agent; null for any other hand-off. */
+  protected readonly local = computed(() => mergedHere(this.find('hand-off')));
+  /**
+   * "Pushed gaterook/pay-311-ab12", "Commented on PAY-311", "Moved it to In Review"; then the merges on this computer
+   * that finished the hand-off, "Merged pay-311-ab12 into main".
+   */
   protected readonly didSteps = computed(() => {
     const h = this.handedOff();
-    return h ? handOffSteps(this.run().key, h, movedStatus(h.moved), null).map(capital) : [];
+    const local = this.local();
+    const pushed = h ? handOffSteps(this.run().key, h, movedStatus(h.moved), null) : [];
+    return [...pushed, ...(local ? mergedHereSteps(local) : [])].map(capital);
   });
   /**
    * The hand-off's pull requests, or compare pages to open them, one a repository. One opened since from the compare
@@ -831,6 +839,8 @@ export class GwRunStageCard {
       case 'hand-off': {
         const at = this.at();
         const when = at ? ` ${today(this.time, at) ? 'at' : 'on'}` : '';
+        const local = this.local();
+        if (local) return `${mergedHereLine(local, agent)}${when}`;
         return this.handedOff() ? `Handed off by you${when}` : `Prepared by ${agent}${when}`;
       }
       case 'close': {
@@ -859,6 +869,7 @@ export class GwRunStageCard {
       case 'findings':
         return this.stoppedAt();
       case 'hand-off':
+        if (this.local()) return this.find('hand-off')?.endedAt ?? null;
         return this.handedOff()?.at ?? this.work()?.at ?? null;
       case 'plan-review':
         return this.waiting() && this.verdict() ? (this.reviewStage()?.endedAt ?? null) : null;
@@ -874,7 +885,7 @@ export class GwRunStageCard {
   protected readonly after = computed(() => {
     if (this.stage() === 'plan-review' && this.waiting() === 'approval') return ' · waits for your approval';
     if (this.stage() === 'close') return this.closeHead().after;
-    if (this.stage() !== 'hand-off') return '';
+    if (this.stage() !== 'hand-off' || this.local()) return '';
     const h = this.handedOff();
     if (!h) return ' · your decision';
     if (pullRequestLeftOut(h)) return ' · the pull request was left out';

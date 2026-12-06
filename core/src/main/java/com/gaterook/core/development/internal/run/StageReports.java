@@ -339,9 +339,12 @@ public final class StageReports {
             + count(n, "finding left", "findings left")
             : count(n, "finding", "findings") + " went back to " + back.label();
       }
-      // The hand-off is always the person's: GateRook acts on it, and the agent's own ways leave it on Hand off.
+      // The hand-off is the person's: GateRook acts on it, the agent's pull request leaves it on Hand off, and the
+      // agent's merge on this computer finishes it.
       // What it did, not what is left: Close says it waits for the pull request, and offers its compare page.
-      case HAND_OFF -> "local".equals(report.path("via").asString("")) ? "Merged by you on this computer"
+      case HAND_OFF -> "local".equals(report.path("via").asString(""))
+          ? "agent".equals(report.path("by").asString("")) ? "Merged by the agent on this computer"
+              : "Merged by you on this computer"
           : report.path("pullRequestUrl").isString()
               ? ("agent".equals(report.path("via").asString("")) ? "By the agent · " : "By you · ")
                   + pullRequest(report.path("pullRequestUrl").asString())

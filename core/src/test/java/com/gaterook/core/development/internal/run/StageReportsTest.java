@@ -295,6 +295,8 @@ class StageReportsTest {
     assertThat(StageReports.summary(Stage.HAND_OFF, json("""
         {"via":"local","merges":[]}"""))).isEqualTo("Merged by you on this computer");
     assertThat(StageReports.summary(Stage.HAND_OFF, json("""
+        {"via":"local","by":"agent","merges":[]}"""))).isEqualTo("Merged by the agent on this computer");
+    assertThat(StageReports.summary(Stage.HAND_OFF, json("""
         {"via":"push","marked":true}"""))).isEqualTo("Marked merged by you");
   }
 }

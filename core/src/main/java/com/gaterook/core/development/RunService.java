@@ -3996,7 +3996,7 @@ public class RunService {
         merges.add(mergeInto(row, run, t, target, merges));
       }
       if (merges.stream().allMatch(m -> m.conflicts().isEmpty())) {
-        mergedHere(row, merges);
+        mergedHere(row, merges, false);
       }
       return new Merged(get(id), List.copyOf(merges));
     }
@@ -4004,7 +4004,9 @@ public class RunService {
 
   /**
    * The agent's merge of one repository's work into a local branch ({@code merge_branch}). The person allows it
-   * first, unless the run bypasses permissions; Plan only refuses it.
+   * first, unless the run bypasses permissions; Plan only refuses it. A run with stages merges only on Hand off, where
+   * the merge that leaves every changed repository's work in a local branch hands the work off, as the person's merge
+   * from Hand off does.
    *
    * @param repository the repository's worktree folder name in a workspace of several, else {@code null}
    * @return what to tell the agent
@@ -4013,6 +4015,8 @@ public class RunService {
     String id = access.runId();
     ActiveRun run = access.activeRun();
     DevelopmentRunEntity seen = access.verifiedRun();
+    // Refused before the person is asked: a merge the run's stages don't allow isn't theirs to answer.
+    requireAgentMergeStage(seen);
     Reviewed t = agentRepository(seen, repository);
     if (!t.hasReviewedDelta()) {
       throw ProblemException.conflict("Nothing to merge", "The task has no changes since its base to merge.");
@@ -4023,6 +4027,8 @@ public class RunService {
     synchronized (lock(id)) {
       DevelopmentRunEntity row = mergeable(id);
       access.verifiedRun();
+      // The stage can have changed while the person decided.
+      requireAgentMergeStage(row);
       Reviewed now = agentRepository(row, repository);
       String sha = localBranches(now.repo()).get(target);
       if (sha == null) {
@@ -4030,12 +4036,23 @@ public class RunService {
       }
       LocalMerge m = mergeInto(row, run, now, new BranchTip(target, sha), List.of());
       if (!m.conflicts().isEmpty()) {
-        throw ProblemException.conflict("Merge conflicts", "Nothing was merged: the changes conflict with " + target
-            + " in " + String.join(", ", m.conflicts()) + ". Call update_from_branch with target " + target + " to "
-            + "bring it into the task, resolve the conflict markers in those files, then call merge_branch again.");
+        String conflict = "Nothing was merged: the changes conflict with " + target + " in "
+            + String.join(", ", m.conflicts()) + ". ";
+        // On Hand off the work stays as it was checked: bringing the branch in changes it, so that is Implementation's.
+        throw ProblemException.conflict("Merge conflicts", conflict + (stagesNow(row) == null
+            ? "Call update_from_branch with target " + target + " to bring it into the task, resolve the conflict "
+                + "markers in those files, then call merge_branch again."
+            : "On Hand off the work stays as it was checked: tell the person, and end your turn. Their next message "
+                + "takes the run back to Implementation, where you bring " + target + " in with update_from_branch "
+                + "and resolve the conflicts."));
       }
+      boolean handedOff = agentMerged(row, m);
+      PipelineRows.Pipeline after = handedOff ? stagesNow(rows.get(row.getId())) : null;
       return "Merged " + m.branch() + " into " + target + " as " + m.sha() + (m.checkout() == null ? "."
-          : ", and updated its checkout in " + m.checkout() + ".");
+          : ", and updated its checkout in " + m.checkout() + ".") + (after == null ? ""
+          : after.off().contains(Stage.CLOSE) ? " The work is handed off, and nothing follows it: the run ends with "
+              + "your turn."
+          : " The work is handed off: GateRook tells you if Close needs you.");
     }
   }
 
@@ -4048,6 +4065,7 @@ public class RunService {
     verified(id);
     synchronized (lock(id)) {
       DevelopmentRunEntity row = mergeable(id);
+      requireBringInStage(row, false);
       ActiveRun run = active.get(id);
       requireIdle(row, run);
       RunRepository repo = repositories(row).stream().filter(r -> r.id().equals(repositoryId)).findFirst()
@@ -4056,11 +4074,15 @@ public class RunService {
     }
   }
 
-  /** The agent's {@code update_from_branch}: asked in Ask me, refused in Plan only, at once otherwise. */
+  /**
+   * The agent's {@code update_from_branch}: asked in Ask me, refused in Plan only, at once otherwise. A run with stages
+   * takes a branch in only until its work is reported.
+   */
   public BroughtIn bringInForAgent(RunTickets.Access access, String repository, String target) {
     String id = access.runId();
     ActiveRun run = access.activeRun();
     DevelopmentRunEntity seen = access.verifiedRun();
+    requireBringInStage(seen, true);
     Reviewed t = agentRepository(seen, repository);
     allowAgent(access, seen, "Bring " + target + " into " + t.repo().branch(), "GateRook commits the task's "
         + "uncommitted work, then merges " + target + " into the task branch. Conflicts stay in the files to resolve.",
@@ -4068,6 +4090,7 @@ public class RunService {
     synchronized (lock(id)) {
       DevelopmentRunEntity row = mergeable(id);
       access.verifiedRun();
+      requireBringInStage(row, true);
       RunRepository repo = agentRepository(row, repository).repo();
       String sha = localBranches(repo).get(target);
       if (sha == null) {
@@ -4114,6 +4137,50 @@ public class RunService {
         : "The work was handed off. Write to the agent to change it: the run goes back to Implementation, and "
             + (checks ? "the checks run again before the next hand-off." : "the work comes back to Hand off once it "
                 + "is reported again."));
+  }
+
+  /**
+   * The agent merges the run's work only on Hand off, once it is reported and checked, as the person's own ways of
+   * handing it off do: before, nothing would have checked what goes into the branch, and after it a change goes back
+   * through Implementation and the checks first. A run without stages has no such order.
+   */
+  private void requireAgentMergeStage(DevelopmentRunEntity row) {
+    PipelineRows.Pipeline p = stagesNow(row);
+    if (p == null || p.stage() == Stage.HAND_OFF) {
+      return;
+    }
+    boolean checks = !p.off().contains(Stage.CHECKS);
+    throw ProblemException.conflict("Not on Hand off", p.stage().ordinal() < Stage.HAND_OFF.ordinal()
+        ? "Nothing was merged: the run is on " + p.stage().label() + ". The work is merged on Hand off, once it is "
+            + "reported" + (checks ? " and checked" : "") + ", and the person chooses there how it is handed off: "
+            + "report it with report_work when it is done."
+        : "Nothing was merged: the work was handed off. A change goes back to Implementation with the person's next "
+            + "message" + (checks ? ", and the checks run again before the next hand-off." : "."));
+  }
+
+  /**
+   * A branch comes into the run's work while it is made, until it is reported, and, for the person, on Hand off,
+   * where a merge that conflicts brings its target in. While the checks read the reported work, and after the
+   * hand-off, a change goes back through Implementation first: the agent's on the person's next message, so the
+   * checks see it. A run without stages has no such order.
+   */
+  private void requireBringInStage(DevelopmentRunEntity row, boolean agent) {
+    PipelineRows.Pipeline p = stagesNow(row);
+    if (p == null || p.stage().ordinal() <= Stage.IMPLEMENTATION.ordinal() || !agent && p.stage() == Stage.HAND_OFF) {
+      return;
+    }
+    boolean checks = !p.off().contains(Stage.CHECKS);
+    String why = switch (p.stage()) {
+      case CHECKS, FINDINGS -> "the work is checked as " + (agent ? "you reported it" : "it was reported");
+      case HAND_OFF -> "the work is handed off as it was " + (checks ? "checked" : "reported");
+      default -> "the work was handed off";
+    };
+    String again = checks ? ", and the checks run again" : "";
+    throw ProblemException.conflict("Not on " + p.stage().label(), agent
+        ? "Nothing was brought in: " + why + ". Bring a branch in on Implementation, where the person's next message "
+            + "takes the run back" + again + " after it."
+        : "Nothing was brought in: " + why + ". Write to the agent to bring it in: the run goes back to "
+            + "Implementation" + again + ".");
   }
 
   /** A verified run whose branches GateRook may merge now: not discarded and not partway through a hand-off. */
@@ -5203,7 +5270,7 @@ public class RunService {
       return;
     }
     PipelineRows.Pipeline p = stagesNow(row);
-    if (p == null || p.stage() != Stage.CLOSE || p.off().contains(Stage.CLOSE)) {
+    if (p == null || p.stage() != Stage.CLOSE) {
       return;
     }
     ActiveRun run = active.get(id);
@@ -5215,7 +5282,19 @@ public class RunService {
       }
     }
     StageRows.Found file = stageRows.find(row);
-    if (!file.verified() || closed(file, p)) {
+    if (!file.verified()) {
+      return;
+    }
+    if (p.off().contains(Stage.CLOSE)) {
+      // Close is off: the agent's merge on this computer handed the work off, and its turn is over.
+      StageRows.Result handOff = result(file, Stage.HAND_OFF, p.round(), MAIN);
+      if (!HANDED_OFF.equals(row.getState()) && handOff != null && "done".equals(handOff.state())
+          && handOff.report() != null && CloseRules.VIA_LOCAL.equals(handOff.report().path("via").asString(""))) {
+        endHandedOff(id, clock.instant(), "The work was merged.");
+      }
+      return;
+    }
+    if (closed(file, p)) {
       return;
     }
     StageRows.Result environment = result(file, Stage.CLOSE, p.round(), ENVIRONMENT);
@@ -5260,6 +5339,14 @@ public class RunService {
       case "anyway" -> "You closed the task after the failure";
       default -> "Task closed";
     }, null, "success");
+    endHandedOff(id, now, "The task was closed.");
+  }
+
+  /**
+   * Nothing follows the run's work any more: its program ends, its tokens go, and the run stays handed off, with its
+   * worktree and its conversation, as after GateRook's hand-off. Under lock(id), never on the run's own thread.
+   */
+  private void endHandedOff(String id, Instant now, String why) {
     ActiveRun run = active.get(id);
     if (run != null) {
       stopActive(run);
@@ -5271,7 +5358,7 @@ public class RunService {
         x.setEndedAt(now);
       }
     });
-    revoke(done, "The task was closed.");
+    revoke(done, why);
     if (browser != null) {
       browser.closeBrowser(id);
     }
@@ -5325,10 +5412,60 @@ public class RunService {
   }
 
   /**
-   * The person merged the work on this computer from Hand off: Hand off is done, and Close counts the work merged.
-   * Under lock(id).
+   * The agent merged one repository's work on Hand off. Once every changed repository's work is in a local branch,
+   * Hand off is done and Close counts the work merged, as after the person's merge from Hand off; until then Hand off
+   * waits for the rest. Returns whether the work is handed off now. Under lock(id).
    */
-  private void mergedHere(DevelopmentRunEntity row, List<LocalMerge> merges) {
+  private boolean agentMerged(DevelopmentRunEntity row, LocalMerge merge) {
+    PipelineRows.Pipeline p = stagesNow(rows.get(row.getId()));
+    if (p == null || p.stage() != Stage.HAND_OFF) {
+      return false;
+    }
+    List<LocalMerge> merges = new ArrayList<>();
+    for (Reviewed t : reviewed(row, true)) {
+      if (t.repo().id().equals(merge.id())) {
+        merges.add(merge);
+      } else if (t.hasReviewedDelta()) {
+        LocalMerge earlier = mergedAlready(t);
+        if (earlier == null) {
+          return false;
+        }
+        merges.add(earlier);
+      }
+    }
+    mergedHere(row, merges, true);
+    return true;
+  }
+
+  /**
+   * Where a repository's work is merged already: the first local branch that holds its last commit, once nothing is
+   * left uncommitted; else {@code null}.
+   */
+  private LocalMerge mergedAlready(Reviewed t) {
+    Changes.Review c = t.changes();
+    if (c.commitsAhead() == 0 || !Objects.equals(c.treeSha(), c.headTreeSha())) {
+      return null;
+    }
+    RunRepository repo = t.repo();
+    Path worktree = Path.of(repo.worktree());
+    try {
+      for (Map.Entry<String, String> b : localBranches(repo).entrySet()) {
+        if (changes.contains(worktree, b.getValue(), c.headSha())) {
+          return new LocalMerge(repo.id(), display(repo.folder()), repo.branch(), b.getKey(), b.getValue(), null,
+              List.of());
+        }
+      }
+    } catch (GitException | ProblemException e) {
+      return null;
+    }
+    return null;
+  }
+
+  /**
+   * The work was merged on this computer from Hand off, by the person or by the agent ({@code agent}): Hand off is
+   * done, and Close counts the work merged. With Close off the run ends handed off. Under lock(id).
+   */
+  private void mergedHere(DevelopmentRunEntity row, List<LocalMerge> merges, boolean agent) {
     PipelineRows.Pipeline p = stagesNow(rows.get(row.getId()));
     if (p == null || p.stage() != Stage.HAND_OFF) {
       return;
@@ -5341,23 +5478,32 @@ public class RunService {
     }
     ObjectNode report = JsonNodeFactory.instance.objectNode().put("via", CloseRules.VIA_LOCAL)
         .put("branch", row.getBranch());
+    if (agent) {
+      report.put("by", "agent");
+    }
     report.set("merges", list);
+    String note = (agent ? agentName(row.getAgent()) : "You") + " merged the work on this computer";
     Instant now = clock.instant();
     stageRows.put(row.getId(), Stage.HAND_OFF, p.round(), MAIN, "done", report, null, now, now);
     PipelineRows.Pipeline next = pipelines.update(row, q -> q.at(Stage.CLOSE, null));
     if (next.off().contains(Stage.CLOSE)) {
-      stageNote(row.getId(), Stage.HAND_OFF, "You merged the work on this computer", null, "success");
+      // Nothing follows the hand-off: the run ends handed off, now after the person's merge, after the agent's turn
+      // that merged (settleCloseTurns).
+      stageNote(row.getId(), Stage.HAND_OFF, note, null, "success");
       stagesChanged(row.getId());
+      if (!agent) {
+        endHandedOff(row.getId(), now, "The work was merged.");
+      }
       return;
     }
-    mergedBy(row, next, CloseRules.VIA_LOCAL, list);
+    mergedBy(row, next, CloseRules.VIA_LOCAL, list, note);
   }
 
   /**
-   * The work counts as merged without a pull request read: the person marked it, or merged it on this computer.
-   * Under lock(id).
+   * The work counts as merged without a pull request read: the person marked it, or the person or the agent merged it
+   * on this computer, as {@code note} says in the conversation. Under lock(id).
    */
-  private void mergedBy(DevelopmentRunEntity row, PipelineRows.Pipeline p, String via, ArrayNode merges) {
+  private void mergedBy(DevelopmentRunEntity row, PipelineRows.Pipeline p, String via, ArrayNode merges, String note) {
     StageRows.Found file = stageRows.find(row);
     StageRows.Result kept = file.verified() ? result(file, Stage.CLOSE, p.round(), MERGE) : null;
     ObjectNode report = kept != null && kept.report() instanceof ObjectNode o ? o.deepCopy()
@@ -5374,8 +5520,7 @@ public class RunService {
     }
     Instant now = clock.instant();
     stageRows.put(row.getId(), Stage.CLOSE, p.round(), MERGE, CloseRules.MERGED, report, null, now, now);
-    stageNote(row.getId(), Stage.CLOSE, CloseRules.VIA_MARKED.equals(via) ? "You marked the work merged"
-        : "You merged the work on this computer", null, "success");
+    stageNote(row.getId(), Stage.CLOSE, note, null, "success");
     afterMerge(row, pipelines.update(row, q -> q.at(Stage.CLOSE, null)));
   }
 
@@ -5459,7 +5604,7 @@ public class RunService {
           return get(id);
         }
       }
-      mergedBy(row, p, CloseRules.VIA_MARKED, null);
+      mergedBy(row, p, CloseRules.VIA_MARKED, null, "You marked the work merged");
     }
     return get(id);
   }

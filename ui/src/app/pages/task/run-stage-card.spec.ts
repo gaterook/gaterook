@@ -6,7 +6,7 @@ import { provideKitIcons } from '../../kit/icons';
 import { GwRunStageCard, HandOffLink, skippedOpen, stageAsk, testPlanAsk } from './run-stage-card';
 import {
   COMPARE_ONLY, HANDED_OFF, LEFT_OUT, MERGED, MERGED_214, PLAN_REPORT, PULL_214, TEST_PLAN_REPORT, afterWork, check, checks,
-  closePartOf, closing, handedOff, limitedReview, pipeline, run, waitingApproval, withStage,
+  closePartOf, closing, handedOff, limitedReview, mergedLocally, pipeline, run, waitingApproval, withStage,
 } from './task.fixtures';
 
 /** Close's parts after the merge, as the core leaves them in round 1. */
@@ -944,5 +944,17 @@ describe('GwRunStageCard', () => {
     expect(leftOut.description()).toBe('Handed off by you at 12:40 · the pull request was left out');
     expect(leftOut.did()).toEqual(['Pushed gaterook/pay-311, done']);
     expect(leftOut.action()).toBeNull();
+
+    // Merged on this computer with Close off: who merged what, and no decision left.
+    const here = await render(run({ state: 'handed-off', pipeline: mergedLocally('agent', ['close']) }));
+    expect(here.title()).toBe('Hand off');
+    expect(here.description()).toBe('Merged by Claude Code on this computer at 12:40');
+    expect(here.did()).toEqual(['Merged gaterook/pay-311 into main, done']);
+    expect(here.action()).toBeNull();
+    expect(here.body()).toContain('The worktree stays until you discard the run.');
+    // Pushed with the pull request left out before: both steps, the push first.
+    const both = await render(run({ state: 'handed-off', handoff: LEFT_OUT, pipeline: mergedLocally(undefined, ['close']) }));
+    expect(both.description()).toBe('Merged by you on this computer at 12:40');
+    expect(both.did()).toEqual(['Pushed gaterook/pay-311, done', 'Merged gaterook/pay-311 into main, done']);
   });
 });

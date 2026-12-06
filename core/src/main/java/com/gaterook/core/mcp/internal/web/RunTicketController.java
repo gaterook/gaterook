@@ -64,14 +64,15 @@ class RunTicketController {
         + "task's uncommitted work on the task branch first, then merges it into the target, also when that branch is "
         + "checked out in another folder. Nothing is pushed. The person may be asked first. When the changes conflict "
         + "with the target nothing is merged: call update_from_branch. In a task with several repositories, name the "
-        + "repository by its worktree folder.", false);
+        + "repository by its worktree folder. A run with stages merges only on Hand off.", false);
     string(merge, "target", 255, true);
     string(merge, "repository", 255, false);
     ObjectNode update = tool("update_from_branch", "Bring a local branch into this task's branch, as a pull "
         + "request's Update branch does. GateRook commits the task's uncommitted work first. When the branch conflicts "
         + "with the task, the conflict markers stay in the files it names: resolve them by editing those files, and "
         + "GateRook records the merge with its next commit. Don't run git yourself. In a task with several "
-        + "repositories, name the repository by its worktree folder.", false);
+        + "repositories, name the repository by its worktree folder. A run with stages takes a branch in only until "
+        + "its work is reported.", false);
     string(update, "target", 255, true);
     string(update, "repository", 255, false);
     List<ObjectNode> main = new ArrayList<>(List.of(search, get, comment, skills, skill, merge, update));

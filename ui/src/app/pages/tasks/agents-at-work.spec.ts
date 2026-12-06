@@ -6,8 +6,8 @@ import { DevelopmentStore } from '../../core/stores/development.store';
 import { TimeService } from '../../core/time/time.service';
 import { provideKitIcons } from '../../kit/icons';
 import {
-  COMPARE_ONLY, HANDED_OFF, LEFT_OUT, MERGED, afterWork, checks, closing, handedOff, limitedReview, pipeline, run,
-  waitingApproval, withStage,
+  COMPARE_ONLY, HANDED_OFF, LEFT_OUT, MERGED, afterWork, checks, closing, handedOff, limitedReview, mergedLocally,
+  pipeline, run, waitingApproval, withStage,
 } from '../task/task.fixtures';
 import { GwAgentsAtWork, handedOffNote, planLine, runMoment } from './agents-at-work';
 
@@ -22,6 +22,10 @@ describe('handedOffNote', () => {
     // Close off: nothing waits in GateRook, the pull request says where the work is.
     expect(after(HANDED_OFF, ['close'])).toBe('Pull request #214');
     expect(after(LEFT_OUT, ['close'])).toBe('No pull request yet');
+    // Merged on this computer from Hand off, after a push that left the pull request out or without one.
+    expect(handedOffNote(run({ state: 'handed-off', pipeline: mergedLocally('agent', ['close']) }))).toBe('Merged on this computer');
+    expect(handedOffNote(run({ state: 'handed-off', handoff: LEFT_OUT, pipeline: mergedLocally(undefined, ['close']) })))
+      .toBe('Merged on this computer');
     // A run from before stages, or one not handed off, has nothing to add.
     expect(handedOffNote(run({ state: 'handed-off', handoff: HANDED_OFF }))).toBeNull();
     expect(handedOffNote(run({ state: 'idle', pipeline: handedOff() }))).toBeNull();

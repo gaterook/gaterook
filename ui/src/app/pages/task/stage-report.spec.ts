@@ -5,7 +5,8 @@ import { TimeService } from '../../core/time/time.service';
 import { provideKitIcons } from '../../kit/icons';
 import { GwRunTaskFile, GwStageReport } from './stage-report';
 import {
-  PLAN_REPORT, TEST_PLAN_REPORT, WORK_REPORT, afterWork, checks, pipeline, run, waitingApproval, withStage,
+  LEFT_OUT, PLAN_REPORT, TEST_PLAN_REPORT, WORK_REPORT, afterWork, checks, mergedLocally, pipeline, run, waitingApproval,
+  withStage,
 } from './task.fixtures';
 
 const time: Partial<TimeService> = {
@@ -301,6 +302,22 @@ describe('GwRunTaskFile', () => {
     host.run.set(run({ state: 'idle', pipeline: withStage(afterWork('hand-off', ['findings']), 'checks', { parts: checks(1) }) }));
     await fixture.whenStable();
     expect(caption('checks')).toBe('By three separate sessions of Claude Code, at the same time. 1 round.');
+  });
+
+  it('says who merged the work on this computer at Hand off, and what was merged', async () => {
+    const caption = () => squash(dialog().querySelector('#tk-file-hand-off .gw-text-caption')?.textContent);
+    const did = () => [...dialog().querySelectorAll('#tk-file-hand-off li')].map((li) => squash(li.textContent));
+    const { el, host, dialog, fixture } = await render((h) => h.run.set(run({ state: 'idle', pipeline: mergedLocally('agent') })));
+    host.file().open('hand-off', el.querySelector<HTMLButtonElement>('#opener')!);
+    await fixture.whenStable();
+    expect(caption()).toBe('Merged by Claude Code on this computer at 12:40');
+    expect(did()).toEqual(['Merged gaterook/pay-311 into main, done']);
+
+    // The person's merge; after a push that left the pull request out, the push comes first.
+    host.run.set(run({ state: 'idle', handoff: LEFT_OUT, pipeline: mergedLocally() }));
+    await fixture.whenStable();
+    expect(caption()).toBe('Merged by you on this computer at 12:40');
+    expect(did()).toEqual(['Pushed gaterook/pay-311, done', 'Merged gaterook/pay-311 into main, done']);
   });
 
   it('has the earlier rounds of a stage the run is on again: the checks and findings of round 1 in round 2', async () => {

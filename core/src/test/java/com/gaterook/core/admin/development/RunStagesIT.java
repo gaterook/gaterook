@@ -29,6 +29,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterAll;
@@ -2181,6 +2184,121 @@ class RunStagesIT {
           .isEqualTo("Merged by you on this computer");
       assertThat(parts(over, "close")).contains("1 merge done Merged on this computer");
       assertThat(stageItems(id)).contains("You merged the work on this computer", "Task closed");
+    } finally {
+      TestRepos.git(repo, "branch", "-D", target);
+    }
+  }
+
+  @Test
+  void withCloseOffAMergeOnThisComputerEndsTheRunHandedOff() throws Exception {
+    // The person's merge from Hand off: nothing follows it, so the run ends handed off at once.
+    String id = readyToHandOff("close");
+    String route = "/api/development/runs/" + id;
+    String head = TestRepos.git(repo, "rev-parse", "HEAD");
+    String target = "off-target-" + id.substring(id.length() - 6);
+    TestRepos.git(repo, "branch", target, head);
+    String agents = "off-agent-" + id.substring(id.length() - 6);
+    TestRepos.git(repo, "branch", agents, head);
+    try {
+      JsonNode plan = api.ok(route + "/handoff/plan");
+      var merge = JSON.createObjectNode().put("headSha", plan.get("localMergeHeadSha").asString())
+          .put("treeSha", plan.get("treeSha").asString());
+      merge.putObject("targets").putObject(plan.at("/repositories/0/id").asString()).put("branch", target)
+          .put("sha", head);
+      api.expect(200, HttpMethod.POST, route + "/merge", merge);
+      JsonNode over = run(id);
+      assertThat(over.get("state").asString()).isEqualTo("handed-off");
+      assertThat(over.get("endedAt").isNull()).isFalse();
+      assertThat(stage(over.get("pipeline"), "hand-off").get("summary").asString())
+          .isEqualTo("Merged by you on this computer");
+      assertThat(close(over).get("state").asString()).isEqualTo("skipped");
+      assertThat(stageItems(id)).contains("You merged the work on this computer");
+
+      // The agent's merge in the turn that reports the work, with the checks off too: the run ends with that turn.
+      checksPass();
+      String agentId = startWorking(CHANGE + "\nreport merge_branch {\"target\":\"" + agents + "\"}", "test-plan",
+          "checks", "close");
+      JsonNode ask = awaitItem(agentId, "permission", i -> "waiting".equals(i.at("/payload/state").asString()));
+      api.expect(200, HttpMethod.POST, "/api/development/runs/" + agentId + "/permissions/"
+          + ask.get("itemId").asString(), "{\"optionId\":\"allow\"}");
+      JsonNode ended = awaitRun(agentId, r -> "handed-off".equals(r.get("state").asString()),
+          "the run handed off after the agent's turn");
+      assertThat(stage(ended.get("pipeline"), "hand-off").get("summary").asString())
+          .isEqualTo("Merged by the agent on this computer");
+      assertThat(TestRepos.git(repo, "rev-parse", agents)).isNotEqualTo(head);
+      assertThat(said(agentId)).contains("The work is handed off, and nothing follows it: the run ends with your turn.");
+      assertThat(stageItems(agentId)).contains("Claude Code merged the work on this computer");
+    } finally {
+      TestRepos.git(repo, "branch", "-D", target);
+      TestRepos.git(repo, "branch", "-D", agents);
+    }
+  }
+
+  @Test
+  void theAgentBringsABranchInOnlyWhileItWorksAndMergesOnlyOnHandOffWhereItsMergeHandsTheWorkOff() throws Exception {
+    checksPass();
+    // The agent's turn ends without its report: the work is still being made.
+    String id = startWorking("write fix.txt round half up", "test-plan");
+    awaitRun(id, r -> "implementation".equals(r.at("/pipeline/stage").asString()) && idle(r), "the work made");
+    String route = "/api/development/runs/" + id;
+    String head = TestRepos.git(repo, "rev-parse", "HEAD");
+    String target = "agent-target-" + id.substring(id.length() - 6);
+    TestRepos.git(repo, "branch", target, head);
+    String branch = "{\"target\":\"" + target + "\"}";
+    Tickets tickets = Tickets.of(runDir(id));
+    try {
+      // While the work is made a branch comes in, but nothing goes out: what is merged waits for Hand off.
+      assertThat(tickets.tool("update_from_branch", branch).path("next").asString())
+          .isEqualTo("The task branch already held " + target + ".");
+      assertThat(tickets.refusal("merge_branch", branch)).isEqualTo("Nothing was merged: the run is on "
+          + "Implementation. The work is merged on Hand off, once it is reported and checked, and the person chooses "
+          + "there how it is handed off: report it with report_work when it is done.");
+      assertThat(TestRepos.git(repo, "rev-parse", target)).isEqualTo(head);
+      assertThat(items(id, "permission")).as("a merge the stages refuse asks the person nothing").isEmpty();
+
+      // Reported and checked, the work stays on Hand off as it was checked: no branch comes into it.
+      say(id, WORK);
+      awaitRun(id, r -> "hand-off".equals(r.at("/pipeline/stage").asString()) && idle(r), "the work on Hand off");
+      assertThat(tickets.refusal("update_from_branch", branch)).isEqualTo("Nothing was brought in: the work is "
+          + "handed off as it was checked. Bring a branch in on Implementation, where the person's next message takes "
+          + "the run back, and the checks run again after it.");
+
+      // The agent's merge, which the person allows in Edit mode, hands the work off: Close counts it merged.
+      stageFile("retro.json", "{\"rule\":\"Merge only on Hand off\",\"why\":\"The agent tried it early\"}");
+      CompletableFuture<JsonNode> merging = CompletableFuture.supplyAsync(() -> {
+        try {
+          return tickets.tool("merge_branch", branch);
+        } catch (IOException | InterruptedException e) {
+          throw new CompletionException(e);
+        }
+      });
+      JsonNode ask = awaitItem(id, "permission", i -> "waiting".equals(i.at("/payload/state").asString()));
+      api.expect(200, HttpMethod.POST, route + "/permissions/" + ask.get("itemId").asString(),
+          "{\"optionId\":\"allow\"}");
+      assertThat(merging.get(30, TimeUnit.SECONDS).path("message").asString()).startsWith("Merged ")
+          .endsWith(" The work is handed off: GateRook tells you if Close needs you.");
+      assertThat(TestRepos.git(repo, "rev-parse", target)).isNotEqualTo(head);
+      JsonNode onClose = awaitRun(id, r -> waits(r, "rule") && idle(r), "the rule");
+      assertThat(stage(onClose.get("pipeline"), "hand-off").get("summary").asString())
+          .isEqualTo("Merged by the agent on this computer");
+      assertThat(parts(onClose, "close")).contains("1 merge done Merged on this computer");
+      assertThat(stageItems(id)).contains("Claude Code merged the work on this computer");
+
+      // Handed off, the run's work takes nothing more in and gives nothing more out, from the agent or the person.
+      assertThat(tickets.refusal("merge_branch", branch)).isEqualTo("Nothing was merged: the work was handed off. "
+          + "A change goes back to Implementation with the person's next message, and the checks run again before "
+          + "the next hand-off.");
+      assertThat(tickets.refusal("update_from_branch", branch)).isEqualTo("Nothing was brought in: the work was "
+          + "handed off. Bring a branch in on Implementation, where the person's next message takes the run back, "
+          + "and the checks run again after it.");
+      String repoId = api.ok(route + "/handoff/plan").at("/repositories/0/id").asString();
+      JsonNode refused = api.expect(409, HttpMethod.POST, route + "/bring-in", Map.of("repository", repoId,
+          "branch", target, "sha", TestRepos.git(repo, "rev-parse", target)));
+      assertThat(refused.get("title").asString()).isEqualTo("Not on Close");
+      assertThat(refused.get("detail").asString()).isEqualTo("Nothing was brought in: the work was handed off. "
+          + "Write to the agent to bring it in: the run goes back to Implementation, and the checks run again.");
+      api.expect(200, HttpMethod.POST, route + "/close/rule/skip", null);
+      assertThat(close(closed(id)).get("summary").asString()).isEqualTo("Closed · the rule was skipped");
     } finally {
       TestRepos.git(repo, "branch", "-D", target);
     }

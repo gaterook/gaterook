@@ -2610,8 +2610,19 @@ class RunsApiIT {
       assertThat(committed).isNotEqualTo(baseSha);
       assertThat(TestRepos.git(tree, "status", "--porcelain")).isEmpty();
 
-      // The agent brings the target in; the conflict markers wait in the worktree.
+      // On Hand off the work stays as it was reported: the agent brings nothing in there.
       String url = mcpUrl(id, "gaterook_tickets"), bearer = token(id, "gaterook_tickets");
+      JsonNode onHandOff = ticketCall(url, bearer, "update_from_branch", Map.of("target", target));
+      assertThat(onHandOff.path("isError").asBoolean()).isTrue();
+      assertThat(onHandOff.at("/content/0/text").asString()).startsWith("Nothing was brought in: the work is handed "
+          + "off as it was reported.");
+      assertThat(TestRepos.head(tree)).isEqualTo(committed);
+
+      // The person's message takes the run back to Implementation, where the agent brings the target in; the conflict
+      // markers wait in the worktree.
+      api.expect(200, HttpMethod.POST, route + "/messages", "{\"text\":\"say Bringing it in.\"}");
+      awaitRun(id, r -> "implementation".equals(r.at("/pipeline/stage").asString()) && idle(r),
+          "the run back on Implementation");
       JsonNode brought = ticketCall(url, bearer, "update_from_branch", Map.of("target", target))
           .path("structuredContent");
       assertThat(brought.path("conflicts").valueStream().map(JsonNode::asString)).containsExactly("review.txt");
@@ -2642,7 +2653,15 @@ class RunsApiIT {
       assertThat(resolved.path("localMergeProblems")).isEmpty();
       assertThat(resolved.get("files").valueStream().map(f -> f.get("path").asString())).containsExactly("review.txt");
 
-      // The agent's merge waits for the person in Edit mode, then lands in the other folder's checkout too.
+      // Until the work is reported again the agent merges nothing; reported, it is on Hand off again.
+      JsonNode early = ticketCall(url, bearer, "merge_branch", Map.of("target", target));
+      assertThat(early.path("isError").asBoolean()).isTrue();
+      assertThat(early.at("/content/0/text").asString()).startsWith("Nothing was merged: the run is on Implementation.");
+      api.expect(200, HttpMethod.POST, route + "/messages", "{\"text\":" + JSON.writeValueAsString(REPORT) + "}");
+      awaitRun(id, r -> "hand-off".equals(r.at("/pipeline/stage").asString()) && idle(r), "the work on Hand off");
+
+      // The agent's merge waits for the person in Edit mode, then lands in the other folder's checkout too, and hands
+      // the work off: Close counts it merged on this computer.
       CompletableFuture<JsonNode> merging = CompletableFuture.supplyAsync(() -> ticketCall(url, bearer,
           "merge_branch", Map.of("target", target)));
       JsonNode ask = awaitItem(id, "permission", i -> "waiting".equals(i.at("/payload/state").asString()));
@@ -2659,6 +2678,10 @@ class RunsApiIT {
       assertThat(TestRepos.git(repo, "rev-list", "--parents", "-n", "1", tip)).isEqualTo(tip + " " + theirs + " " + head);
       assertThat(Files.readString(checkout.resolve("review.txt"))).isEqualTo("reviewed and theirs\n");
       assertThat(TestRepos.git(checkout, "status", "--porcelain")).isEmpty();
+      JsonNode onClose = awaitRun(id, r -> "close".equals(r.at("/pipeline/stage").asString()) && idle(r),
+          "the work on Close");
+      assertThat(onClose.at("/pipeline/stages").valueStream().filter(x -> "hand-off".equals(x.get("id").asString()))
+          .findFirst().orElseThrow().get("summary").asString()).isEqualTo("Merged by the agent on this computer");
     } finally {
       TestRepos.GIT.run(repo, "worktree", "remove", "--force", checkout.toString());
       TestRepos.GIT.run(repo, "branch", "-D", target);

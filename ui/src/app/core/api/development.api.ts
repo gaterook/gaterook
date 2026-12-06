@@ -596,6 +596,18 @@ export interface HandOffReport {
   readonly failures?: number;
 }
 
+/**
+ * Hand off's record when the work was merged on this computer instead of handed off (`via: 'local'`): the run's branch
+ * and one merge for each changed repository, `by: 'agent'` when the agent merged it with its merge tool, not the
+ * person from Hand off.
+ */
+export interface HandOffLocalReport {
+  readonly via: 'local';
+  readonly branch: string;
+  readonly by?: 'agent';
+  readonly merges: readonly { readonly id: string; readonly branch?: string; readonly target: string; readonly folder?: string; readonly sha?: string }[];
+}
+
 /** CI as Close reads it: on a pull request's head, or on its merge. `unknown`: GateRook couldn't tell. */
 export type CloseCi = 'passed' | 'failed' | 'pending' | 'none' | 'unknown';
 
@@ -705,7 +717,7 @@ export interface RunStage {
   readonly outcome?: RunStageOutcome | null;
   readonly endedAt?: Iso | null;
   readonly report?: BriefReport | PlanReport | PlanReviewReport | TestPlanReport | WorkReport | FindingsReport
-    | HandOffReport | CloseReports | null;
+    | HandOffReport | HandOffLocalReport | CloseReports | null;
   readonly approvedAt?: Iso | null;
   readonly parts?: readonly RunStagePart[];
 }

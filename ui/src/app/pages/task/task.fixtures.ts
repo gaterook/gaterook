@@ -5,6 +5,7 @@ import {
   DevelopmentAgent,
   HandOffDone,
   HandOffPlan,
+  HandOffLocalReport,
   HandOffReport,
   Issue,
   PlanReport,
@@ -183,6 +184,21 @@ export function handedOff(done: HandOffDone = HANDED_OFF, off: readonly RunStage
   // The core's summary knows the first pull request only.
   const summary = pullRequestUrl ? `By you · pull request #${/\/pull\/(\d+)$/.exec(pullRequestUrl)?.[1]}` : 'Pushed by you · no pull request yet';
   return withStage(p, 'hand-off', { rounds: 1, outcome: leftOut ? 'waiting' : 'done', endedAt: done.at, report, summary });
+}
+
+/**
+ * PAY-311 merged into main on this computer from Hand off at 12:40, nothing pushed: by the person, or by the agent
+ * with its merge tool (`by`). Close follows the merge, or with Close off (`off`) the run ends there.
+ */
+export function mergedLocally(by?: 'agent', off: readonly RunStageId[] = []): RunPipeline {
+  const p = withStage(afterWork('close', off), 'checks', { parts: checks(1), summary: 'All 3 passed', outcome: 'done', endedAt: '2026-10-22T12:34:00Z' });
+  const report: HandOffLocalReport = {
+    via: 'local', branch: 'gaterook/pay-311', ...(by ? { by } : {}),
+    merges: [{ id: 'repo_1', branch: 'gaterook/pay-311', target: 'main', folder: '~/code/payments-api', sha: 'abc1234' }],
+  };
+  // The core's summary has no agent's name.
+  const summary = by ? 'Merged by the agent on this computer' : 'Merged by you on this computer';
+  return withStage(p, 'hand-off', { rounds: 1, outcome: 'done', endedAt: '2026-10-22T12:40:00Z', report, summary });
 }
 
 /** Pull request #214 as Close reads it: open, CI passed on its head. */

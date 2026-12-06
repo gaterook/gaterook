@@ -4,7 +4,7 @@ import { TimeService } from '../../core/time/time.service';
 import { GwDialog, GwDialogClose } from '../../kit/dialog';
 import { GwIcon } from '../../kit/icons';
 import { closeLook } from './close-stage';
-import { handedOffLine, pullRequestLeftOut, pullRequests } from './task.data';
+import { handedOffLine, mergedHere, mergedHereLine, pullRequestLeftOut, pullRequests } from './task.data';
 
 /** The nine stages of a run, in their order, with what each does as Stages of this run says (DESIGN.md "Agent runs"). */
 export const STAGES: readonly { readonly id: RunStageId; readonly label: string; readonly hint: string }[] = [
@@ -278,8 +278,13 @@ function testPlanNow(stage: RunStage | undefined, run: Run | null, agent: string
   }
 }
 
-/** What a finished Hand off did, from the run's record, else from the stage's report of it; null without either. */
-function handedOff(stage: RunStage | undefined, run: Run | null): string | null {
+/**
+ * What a finished Hand off did: the merge on this computer that finished it, else the run's record of the hand-off,
+ * else the stage's report of it; null without any.
+ */
+function handedOff(stage: RunStage | undefined, run: Run | null, agent: string): string | null {
+  const local = mergedHere(stage);
+  if (local) return mergedHereLine(local, agent);
   const done = run?.handoff && !run.handoff.partial ? run.handoff : (stage?.report as HandOffReport | null | undefined);
   return done ? handedOffLine(done) : null;
 }
@@ -304,7 +309,7 @@ export function stageRows(
       case 'done': {
         // Hand off from the run's record first: it counts the pull requests of every repository.
         const meta = id === 'hand-off'
-          ? handedOff(stage, run) ?? stage?.summary ?? null
+          ? handedOff(stage, run, agent) ?? stage?.summary ?? null
           : stage?.summary ?? (stage?.outcome === 'ended' ? endedWithout(id) : null);
         const link = !!stage && filed(stage);
         // Checks that still found something in their last round (Findings off) didn't pass: they say so.

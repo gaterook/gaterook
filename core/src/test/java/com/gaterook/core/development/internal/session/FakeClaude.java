@@ -462,9 +462,11 @@ public final class FakeClaude {
     try (HttpClient http = HttpClient.newHttpClient()) {
       JsonNode answer = JSON.readTree(http.send(request, HttpResponse.BodyHandlers.ofString()).body());
       JsonNode result = answer.path("result");
+      // A report's answer says what comes next; a merge's says what was merged.
       return answer.has("error") ? "error: " + answer.at("/error/message").asString()
           : result.path("isError").asBoolean() ? "error: " + result.at("/content/0/text").asString()
-          : result.at("/structuredContent/next").asString();
+          : result.path("structuredContent").has("next") ? result.at("/structuredContent/next").asString()
+          : result.at("/structuredContent/message").asString();
     }
   }
 

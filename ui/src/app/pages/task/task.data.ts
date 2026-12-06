@@ -3,12 +3,14 @@ import {
   ChangedFile,
   DevelopmentAgent,
   HandOffDone,
+  HandOffLocalReport,
   QueuedMessage,
   Run,
   RunDiff,
   RunItem,
   RunMode,
   RunPipeline,
+  RunStage,
   RunStageId,
   RunStageWait,
 } from '../../core/api/development.api';
@@ -609,6 +611,24 @@ export function handedOffLine(done: HandedOff): string {
   if (!done.pullRequestUrl) return 'Pushed by you · no pull request yet';
   const n = pullNumber(done.pullRequestUrl);
   return `By you · ${n ? `pull request #${n}` : 'its pull request'}`;
+}
+
+/** Hand off's record of the work merged on this computer instead of handed off; null for any other hand-off. */
+export function mergedHere(stage: RunStage | null | undefined): HandOffLocalReport | null {
+  const report = stage?.report as Partial<HandOffLocalReport> | null | undefined;
+  return report?.via === 'local' ? (report as HandOffLocalReport) : null;
+}
+
+/** "Merged by you on this computer", or by the agent that merged it with its merge tool. */
+export function mergedHereLine(local: HandOffLocalReport, agent: string): string {
+  return `Merged by ${local.by === 'agent' ? agent || 'the agent' : 'you'} on this computer`;
+}
+
+/** One step for each repository: "Merged pay-318-retry-webhooks into main", and where with several. */
+export function mergedHereSteps(local: HandOffLocalReport): string[] {
+  const several = local.merges.length > 1;
+  return local.merges.map((m) =>
+    `Merged ${m.branch || local.branch} into ${m.target}${several && m.folder ? ` in ${m.folder}` : ''}`);
 }
 
 /** The status a hand-off moved a Jira issue to, from its move's label ("Move to In Review"); null for any other. */

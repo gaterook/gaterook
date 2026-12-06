@@ -162,6 +162,9 @@ final class FirstMessage {
                   + "fix it, report the work again, and the checks run again. After " + PipelineRules.ROUNDS
                   + " rounds with findings the run stops for the person.");
     }
+    out.append("\n\nHand off: once the work is reported").append(off.contains(Stage.CHECKS) ? "" : " and checked")
+        .append(", the person hands it off and chooses how. Don't merge it before: merge_branch works only on Hand off, "
+            + "and update_from_branch only until you report the work.");
     if (!off.contains(Stage.CLOSE)) {
       out.append("\n\nClose: once the person hands the work off and it is merged, GateRook may ask you to check it on "
           + "the test environment, reported with report_environment, and for a retrospective, reported with "
