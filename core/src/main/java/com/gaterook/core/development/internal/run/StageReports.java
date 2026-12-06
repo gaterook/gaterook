@@ -400,6 +400,9 @@ public final class StageReports {
     if (report.has("cases")) {
       int total = report.path("cases").size();
       int failed = failedCases(report);
+      if (total == 1) {
+        return "1 case " + (failed == 0 ? "passed" : "failed") + " on the test environment";
+      }
       return failed == 0 ? total + " of " + total + " cases passed on the test environment"
           : failed + " of " + total + " cases failed on the test environment";
     }

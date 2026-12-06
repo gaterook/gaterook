@@ -14,11 +14,11 @@ import {
 
 /** Close's parts after the merge, as the core leaves them in round 1. */
 const ENV_PASSED = closePartOf('environment', {
-  summary: '1 of 1 cases passed on the test environment', startedAt: '2026-10-22T13:15:00Z', endedAt: '2026-10-22T13:21:00Z',
+  summary: '1 case passed on the test environment', startedAt: '2026-10-22T13:15:00Z', endedAt: '2026-10-22T13:21:00Z',
   report: { cases: [{ case: 'A refund on stage reaches the customer after a failure', result: 'passed', evidence: 'The email arrived' }] },
 });
 const ENV_FAILED = closePartOf('environment', {
-  summary: '1 of 1 cases failed on the test environment', startedAt: '2026-10-22T13:15:00Z', endedAt: '2026-10-22T13:21:00Z',
+  summary: '1 case failed on the test environment', startedAt: '2026-10-22T13:15:00Z', endedAt: '2026-10-22T13:21:00Z',
   report: { cases: [{ case: 'A refund on stage reaches the customer after a failure', result: 'failed', evidence: 'The webhook went out once' }] },
 });
 const RETRO_RULE = closePartOf('retro', {
@@ -434,7 +434,7 @@ describe('stageAsk', () => {
     // Cases that failed on the test environment are what goes back; with Checks off nothing runs again after the fix.
     const envFailed = withStage(closing([MERGED, ENV_FAILED], { waiting: 'failed' }), 'checks', { state: 'skipped' });
     expect(stageAsk(onClose(envFailed), 'Codex')).toMatchObject({
-      title: '1 of 1 cases failed on the test environment',
+      title: '1 case failed on the test environment',
       body: 'Back on Implementation, Codex gets what failed and fixes it.',
     });
 
@@ -1091,7 +1091,7 @@ describe('GwRunStageCard', () => {
     const rule = await render(onClose(closing([MERGED, ENV_PASSED, RETRO_RULE], { waiting: 'rule' })));
     expect(rule.description()).toBe('Merged at 13:10 · the last step is yours');
     expect(rule.rows().slice(2)).toEqual([
-      ['Test environment', '1 of 1 cases passed on the test environment · 13:21'],
+      ['Test environment', '1 case passed on the test environment · 13:21'],
       ['Retrospective', '1 rule suggested at 13:28, waits for you'],
       ['Closes', 'When you add or skip the rule. Its status in Jira stays yours to move.'],
     ]);
@@ -1101,7 +1101,7 @@ describe('GwRunStageCard', () => {
     const failed = await render(onClose(closing([MERGED, ENV_FAILED], { waiting: 'failed' })));
     expect(failed.description()).toBe('Close failed · waits for your decision');
     expect(failed.rows()[2][0]).toBe('Test environment');
-    expect(failed.rows()[2][1]).toMatch(/^1 of 1 cases failed on the test environment · 13:21/);
+    expect(failed.rows()[2][1]).toMatch(/^1 case failed on the test environment · 13:21/);
     // Each failed case on a line of its own, under the row's text, with what showed it.
     const lines = [...failed.el.querySelectorAll('.gw-kv__value .gw-fg-secondary')];
     expect(lines.map((l) => squash(l.textContent))).toEqual([

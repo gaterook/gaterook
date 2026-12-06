@@ -3453,7 +3453,7 @@ describe('Task: the stages of a run', () => {
 
   describe('on Close', () => {
     const FAILED_CASE = closePartOf('environment', {
-      summary: '1 of 1 cases failed on the test environment', endedAt: '2026-10-22T13:21:00Z',
+      summary: '1 case failed on the test environment', endedAt: '2026-10-22T13:21:00Z',
       report: { cases: [{ case: 'A refund on stage reaches the customer after a failure', result: 'failed', evidence: 'The webhook went out once' }] },
     });
     const RULE = closePartOf('retro', {
@@ -3474,7 +3474,7 @@ describe('Task: the stages of a run', () => {
       const { el, text, button, click, lastToast } = await open();
       const alert = el.querySelector<HTMLElement>('#tk-asked')!;
       expect(alert.classList).toContain('gw-alert--warning');
-      expect(text('.gw-alert__title', alert)).toBe('1 of 1 cases failed on the test environment');
+      expect(text('.gw-alert__title', alert)).toBe('1 case failed on the test environment');
       expect(text('.gw-alert__body', alert)).toBe('Back on Implementation, Claude Code gets what failed and fixes it, and all three checks run again.');
       // Close anyway sets the failure aside: no icon, and not the primary action.
       const anyway = button('Close anyway', alert)!;
@@ -3484,7 +3484,7 @@ describe('Task: the stages of a run', () => {
       expect(text('.gw-card__description', el.querySelector<HTMLElement>('[aria-labelledby="tk-stage-t"]')!))
         .toBe('Close failed · waits for your decision');
       expect(text('[data-stage="close"]', card(el))).toBe(
-        'Close, failed: waits for your decision 1 of 1 cases failed on the test environment · waits for you',
+        'Close, failed: waits for your decision 1 case failed on the test environment · waits for you',
       );
 
       api['runs'].mockResolvedValue([back]);

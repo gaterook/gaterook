@@ -18,6 +18,9 @@ export const withStop = (text: string): string => {
   return !t || /[.!?…”]$/.test(t) ? t : `${t}.`;
 };
 
+/** A sentence that leads into what follows a colon loses its full stop: "Refunds round down: …". */
+const leading = (text: string): string => text.trim().replace(/\.+$/, '');
+
 /** A part of Close in the run's round: the merge, the check on the test environment, the retrospective, the close. */
 export function closePart(p: RunPipeline, part: 'merge' | 'environment' | 'retro' | 'main'): RunStagePart | null {
   const close = p.stages.find((s) => s.id === 'close');
@@ -146,7 +149,7 @@ function environmentRow(p: RunPipeline, agent: string): CloseRow {
     case 'done': {
       const failed = ((part.report as CloseEnvironmentReport | null | undefined)?.cases ?? []).filter((c) => c.result === 'failed');
       return failed.length
-        ? { key, icon: 'circle-x', tone: 'danger', text: part.summary ?? `${count(failed.length, 'case')} failed`, at: part.endedAt ?? null, lines: failed.map((c) => `${c.case}: ${withStop(c.evidence)}`) }
+        ? { key, icon: 'circle-x', tone: 'danger', text: part.summary ?? `${count(failed.length, 'case')} failed`, at: part.endedAt ?? null, lines: failed.map((c) => `${leading(c.case)}: ${withStop(c.evidence)}`) }
         : { key, icon: 'circle-check', tone: 'success', text: part.summary ?? 'All cases passed', at: part.endedAt ?? null };
     }
     case 'ended':

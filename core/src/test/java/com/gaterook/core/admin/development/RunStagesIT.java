@@ -1827,7 +1827,7 @@ class RunStagesIT {
       assertThat(over.at("/pipeline/done").asInt()).isEqualTo(over.at("/pipeline/total").asInt());
       assertThat(close(over).get("summary").asString()).isEqualTo("Closed");
       assertThat(parts(over, "close")).contains("1 merge done Pull request #42 merged",
-          "1 environment done 1 of 1 cases passed on the test environment", "1 retro done No rule suggested",
+          "1 environment done 1 case passed on the test environment", "1 retro done No rule suggested",
           "1 main done Closed");
       JsonNode inList = close(listed(id));
       assertThat(inList.get("state").asString()).isEqualTo("done");
@@ -1835,7 +1835,7 @@ class RunStagesIT {
       assertThat(inList.get("report").isNull()).isTrue();
       assertThat(inList.get("parts")).isEmpty();
       assertThat(stageItems(id)).containsSubsequence("Pull request #42 merged",
-          "You started the check on the test environment", "1 of 1 cases passed on the test environment",
+          "You started the check on the test environment", "1 case passed on the test environment",
           "Retrospective: no rule suggested", "Task closed");
       // GateRook's own turns of the run's session asked for both, with the skills they use.
       assertThat(toldAgent(id, "The work is merged, and the person asked you to check it")).singleElement()

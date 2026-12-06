@@ -22,11 +22,11 @@ const CI_AFTER_MERGE = closePartOf('merge', {
 });
 const STAGE_CASE = 'A refund on stage reaches the customer after a failure';
 const ENV_PASSED = closePartOf('environment', {
-  summary: '1 of 1 cases passed on the test environment', startedAt: '2026-10-22T13:15:00Z', endedAt: '2026-10-22T13:21:00Z',
+  summary: '1 case passed on the test environment', startedAt: '2026-10-22T13:15:00Z', endedAt: '2026-10-22T13:21:00Z',
   report: { cases: [{ case: STAGE_CASE, result: 'passed', evidence: 'The customer got the refund email' }] },
 });
 const ENV_FAILED = closePartOf('environment', {
-  summary: '1 of 1 cases failed on the test environment', startedAt: '2026-10-22T13:15:00Z', endedAt: '2026-10-22T13:21:00Z',
+  summary: '1 case failed on the test environment', startedAt: '2026-10-22T13:15:00Z', endedAt: '2026-10-22T13:21:00Z',
   report: { cases: [{ case: STAGE_CASE, result: 'failed', evidence: 'The webhook went out once' }] },
 });
 const ENV_ENDED = closePartOf('environment', {
@@ -138,13 +138,20 @@ describe('closeRows', () => {
       at: '2026-10-22T13:15:00Z',
     });
     expect(keyed(closing([MERGED, ENV_PASSED]), 'Test environment')).toEqual({
-      key: 'Test environment', icon: 'circle-check', tone: 'success', text: '1 of 1 cases passed on the test environment',
+      key: 'Test environment', icon: 'circle-check', tone: 'success', text: '1 case passed on the test environment',
       at: '2026-10-22T13:21:00Z',
     });
     expect(keyed(closing([MERGED, ENV_FAILED], { waiting: 'failed' }), 'Test environment')).toEqual({
-      key: 'Test environment', icon: 'circle-x', tone: 'danger', text: '1 of 1 cases failed on the test environment',
+      key: 'Test environment', icon: 'circle-x', tone: 'danger', text: '1 case failed on the test environment',
       at: '2026-10-22T13:21:00Z', lines: [`${STAGE_CASE}: The webhook went out once.`],
     });
+    // A case written as a sentence keeps one stop before what shows it, not ".:".
+    const sentence = closePartOf('environment', {
+      summary: '1 case failed on the test environment', startedAt: '2026-10-22T13:15:00Z', endedAt: '2026-10-22T13:21:00Z',
+      report: { cases: [{ case: 'Re-run npm test on the merged branch.', result: 'failed', evidence: 'No merge found' }] },
+    });
+    expect(keyed(closing([MERGED, sentence], { waiting: 'failed' }), 'Test environment')?.lines)
+      .toEqual(['Re-run npm test on the merged branch: No merge found.']);
     expect(keyed(closing([MERGED, ENV_ENDED], { waiting: 'environment' }), 'Test environment')).toEqual({
       key: 'Test environment', icon: 'triangle-alert', tone: 'warning', text: 'The billing endpoint refused the call.',
       at: '2026-10-22T13:21:00Z',
@@ -254,9 +261,9 @@ describe('closeLook', () => {
   });
 
   it('marks each decision Close waits for in the tone of its alert', () => {
-    const failed = withStage(closing([MERGED, ENV_FAILED], { waiting: 'failed' }), 'close', { summary: '1 of 1 cases failed on the test environment' });
+    const failed = withStage(closing([MERGED, ENV_FAILED], { waiting: 'failed' }), 'close', { summary: '1 case failed on the test environment' });
     expect(look(failed)).toEqual({
-      tone: 'warning', icon: 'triangle-alert', sr: ', failed: waits for your decision', meta: '1 of 1 cases failed on the test environment · waits for you',
+      tone: 'warning', icon: 'triangle-alert', sr: ', failed: waits for your decision', meta: '1 case failed on the test environment · waits for you',
     });
     expect(look(closing([following()], { waiting: 'merge' })))
       .toEqual({ tone: 'info', icon: 'git-merge', sr: ', waits for you to mark the merge', meta: 'Can’t read the pull request · waits for you' });

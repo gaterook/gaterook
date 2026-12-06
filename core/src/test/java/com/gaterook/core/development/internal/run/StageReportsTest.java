@@ -266,6 +266,11 @@ class StageReportsTest {
     assertThat(StageReports.summary(Stage.CLOSE, json("""
         {"cases":[{"result":"failed"},{"result":"passed"},{"result":"passed"}]}""")))
         .isEqualTo("1 of 3 cases failed on the test environment");
+    // One case alone needs no "1 of 1".
+    assertThat(StageReports.summary(Stage.CLOSE, json("""
+        {"cases":[{"result":"passed"}]}"""))).isEqualTo("1 case passed on the test environment");
+    assertThat(StageReports.summary(Stage.CLOSE, json("""
+        {"cases":[{"result":"failed"}]}"""))).isEqualTo("1 case failed on the test environment");
     assertThat(StageReports.summary(Stage.CLOSE, json("""
         {"rule":"r","why":"w"}"""))).isEqualTo("1 rule suggested");
     assertThat(StageReports.summary(Stage.CLOSE, json("""
