@@ -7,13 +7,14 @@ import { provideKitIcons } from '../../kit/icons';
 import {
   GwRunStages,
   STAGES,
+  phaseRows,
   skippedLine,
   stageBoxes,
   stageRows,
   stagesCount,
   stagesSaved,
 } from './run-stages';
-import { PLAN_REPORT, pipeline, run, waitingApproval, withStage } from './task.fixtures';
+import { BRIEF_REPORT, PLAN_REPORT, REVIEW_REPORT, pipeline, run, waitingApproval, withStage } from './task.fixtures';
 
 const ORDER = STAGES.map((s) => s.id);
 
@@ -127,6 +128,54 @@ describe('stageRows', () => {
     expect(row(stageRows(again, [], run({ state: 'working' }), 'Codex'), 'plan').meta).toBe('Codex is revising it');
     expect(row(stageRows(again, [], run({ state: 'working', waiting: 'question' }), 'Codex'), 'plan').meta)
       .toBe('Asked you a question');
+  });
+});
+
+describe('phaseRows', () => {
+  const phase = (phases: ReturnType<typeof phaseRows>, id: string) => phases.find((p) => p.id === id)!;
+
+  it('holds the nine stages in four phases, in their order, none started before the start', () => {
+    const phases = phaseRows(stageRows(null, []));
+    expect(phases.map((p) => [p.label, p.stages.map((s) => s.label)])).toEqual([
+      ['Prepare', ['Brief', 'Plan', 'Plan review']],
+      ['Work', ['Test plan', 'Implementation']],
+      ['Verify', ['Checks', 'Findings']],
+      ['Ship', ['Hand off', 'Close']],
+    ]);
+    expect(phases.every((p) => p.state === 'pending' && p.icon === null && p.sr === ', not started')).toBe(true);
+    // Every stage is in exactly one phase.
+    expect(phases.flatMap((p) => p.stages.map((s) => s.id))).toEqual(ORDER);
+  });
+
+  it('skips a phase whose stages are all off, and keeps one with a stage still on', () => {
+    const phases = phaseRows(stageRows(null, ['checks', 'findings', 'plan-review']));
+    expect(phase(phases, 'verify')).toMatchObject({ state: 'skipped', icon: 'skip-forward', sr: ', skipped' });
+    expect(phase(phases, 'prepare').state).toBe('pending');
+  });
+
+  it('opens the phase the run is on, marked as the stage that waits for the person or else the work', () => {
+    const working = phaseRows(stageRows(pipeline('implementation'), [], run({ state: 'working' }), 'Codex'));
+    expect(working.map((p) => p.state)).toEqual(['done', 'current', 'pending', 'pending']);
+    expect(phase(working, 'work')).toMatchObject({ tone: 'brand', icon: null, sr: ', in progress' });
+
+    // The test plan's own session goes on while the work waits for an answer: the phase says what waits.
+    const asked = phaseRows(stageRows(pipeline('implementation'), [], run({ state: 'working', waiting: 'question' }), 'Codex'));
+    expect(phase(asked, 'work')).toMatchObject({ tone: 'warning', sr: ', waits for your answer' });
+
+    const approval = phaseRows(stageRows(waitingApproval(), [], run({ state: 'idle' }), 'Claude Code'));
+    expect(phase(approval, 'prepare')).toMatchObject({ state: 'current', tone: 'warning', sr: ', waits for your approval' });
+  });
+
+  it('ends a finished phase when its last stage ended, or says nothing when none says', () => {
+    const p = withStage(
+      withStage(pipeline('implementation'), 'brief', { endedAt: '2026-10-22T12:07:00Z', report: BRIEF_REPORT }),
+      'plan-review',
+      { endedAt: '2026-10-22T12:11:00Z', outcome: 'done' },
+    );
+    expect(phase(phaseRows(stageRows(p, [], run({ state: 'working' }), 'Codex')), 'prepare')).toMatchObject({
+      state: 'done', tone: 'success', icon: 'check', sr: ', done', at: '2026-10-22T12:11:00Z',
+    });
+    expect(phase(phaseRows(stageRows(pipeline('checks'), [], run({ state: 'working' }), 'Codex')), 'work').at).toBeNull();
   });
 });
 
@@ -248,7 +297,13 @@ describe('GwRunStages', () => {
     const { el, change, dialog, box, toggle, click, host } = await render();
     expect(squash(el.querySelector('.gw-card__description')?.textContent)).toBe('All 9 are on');
     expect(el.querySelector('ol')?.getAttribute('aria-label')).toBe('Stages the run goes through, in order');
-    expect(el.querySelectorAll('.gw-timeline__item')).toHaveLength(9);
+    // Four rows, not nine: each phase names its stages.
+    expect([...el.querySelectorAll('.gw-timeline__item')].map((li) => squash(li.textContent))).toEqual([
+      'Prepare, not started Brief · Plan · Plan review',
+      'Work, not started Test plan · Implementation',
+      'Verify, not started Checks · Findings',
+      'Ship, not started Hand off · Close',
+    ]);
 
     await click(change());
     expect(dialog().open).toBe(true);
@@ -286,7 +341,8 @@ describe('GwRunStages', () => {
   it('opens with the stages the run has off, and shows them as skipped', async () => {
     const { el, change, box, click } = await render((h) => h.off.set(['plan-review']));
     expect(squash(el.querySelector('.gw-card__description')?.textContent)).toBe('8 of 9 are on');
-    expect(squash(el.querySelector('[data-stage="plan-review"]')?.textContent)).toBe('Plan review, skipped Skipped by you');
+    // In a phase's row a stage that is off says so after its name.
+    expect(squash(el.querySelector('[data-stage="plan-review"]')?.textContent)).toBe('Plan review skipped');
     await click(change());
     expect(box('plan-review').checked).toBe(false);
     expect(box('plan').checked).toBe(true);
@@ -304,6 +360,14 @@ describe('GwRunStages', () => {
     expect(squash(el.querySelector('[data-stage="implementation"]')?.textContent)).toBe(
       'Implementation, in progress Step 2 of 3',
     );
+    // Work is open, under its name; the phase before it is one row, and so is each one ahead.
+    const work = el.querySelector('[data-phase="work"]')!;
+    expect(work.querySelector('ol')?.getAttribute('aria-label')).toBe('Stages of Work');
+    expect(work.querySelector(':scope > .gw-timeline__marker')?.className).toBe('gw-timeline__marker gw-timeline__marker--brand');
+    expect(work.hasAttribute('aria-current')).toBe(false);
+    expect(squash(el.querySelector('[data-phase="prepare"]')?.textContent)).toBe('Prepare, done Brief · Plan · Plan review');
+    expect(el.querySelector('[data-phase="prepare"] ol')).toBeNull();
+    expect(squash(el.querySelector('[data-phase="verify"]')?.textContent)).toBe('Verify, not started Checks · Findings');
     await click(change());
     expect(box('plan').disabled).toBe(true);
     expect(box('test-plan').disabled).toBe(true);
@@ -343,6 +407,30 @@ describe('GwRunStages', () => {
       .toBe('Plan review, waits for your approval No blockers, 1 note · waits for your approval');
     await click(brief);
     expect(host.files).toEqual([{ stage: 'brief', opener: brief }]);
+  });
+
+  it('opens the task file from a stage’s name in a finished phase’s row, which ends with its last stage', async () => {
+    const p = withStage(
+      withStage(pipeline('implementation', [], { risk: 'medium', done: 3 }), 'brief', {
+        summary: '2 criteria · medium risk', rounds: 1, outcome: 'done', endedAt: '2026-10-22T12:07:00Z', report: BRIEF_REPORT,
+      }),
+      'plan-review',
+      { summary: 'No blockers', rounds: 1, outcome: 'done', endedAt: '2026-10-22T12:11:00Z', report: REVIEW_REPORT },
+    );
+    const { el, click, host } = await render((h) => {
+      h.pipeline.set(p);
+      h.run.set(run({ state: 'working', pipeline: p }));
+    });
+    const prepare = el.querySelector('[data-phase="prepare"]')!;
+    // Brief left a report and Plan review a verdict: their names open them. Plan left nothing to open.
+    expect([...prepare.querySelectorAll('button')].map((b) => b.getAttribute('data-stage'))).toEqual(['brief', 'plan-review']);
+    expect(squash(prepare.textContent)).toBe(
+      'Prepare, done Brief, done: open its result · Plan · Plan review, done: open its result 12:11',
+    );
+    expect(prepare.querySelector('time')?.getAttribute('datetime')).toBe('2026-10-22T12:11:00Z');
+    const review = prepare.querySelector<HTMLButtonElement>('button[data-stage="plan-review"]')!;
+    await click(review);
+    expect(host.files).toEqual([{ stage: 'plan-review', opener: review }]);
   });
 
   it('waits while a change is being saved', async () => {

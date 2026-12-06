@@ -189,6 +189,53 @@ export function stageRows(
   });
 }
 
+export type PhaseId = 'prepare' | 'work' | 'verify' | 'ship';
+
+/** The four phases the Stages card shows the nine stages in, so nine similar rows never stand in a column. */
+export const PHASES: readonly { readonly id: PhaseId; readonly label: string; readonly stages: readonly RunStageId[] }[] = [
+  { id: 'prepare', label: 'Prepare', stages: ['brief', 'plan', 'plan-review'] },
+  { id: 'work', label: 'Work', stages: ['test-plan', 'implementation'] },
+  { id: 'verify', label: 'Verify', stages: ['checks', 'findings'] },
+  { id: 'ship', label: 'Ship', stages: ['hand-off', 'close'] },
+];
+
+/**
+ * A phase as the Stages card shows it. The one the run is on is open: its stages are rows of their own. Every other
+ * phase is one row with its stages' names: done once each of them finished or is off, skipped when all are off.
+ */
+export interface PhaseRow {
+  readonly id: PhaseId;
+  readonly label: string;
+  readonly state: 'done' | 'current' | 'pending' | 'skipped';
+  readonly tone: StageRow['tone'];
+  readonly icon: string | null;
+  readonly sr: string;
+  readonly stages: readonly StageRow[];
+  /** When a finished phase ended: the end of its last stage. */
+  readonly at: string | null;
+}
+
+export function phaseRows(rows: readonly StageRow[]): readonly PhaseRow[] {
+  return PHASES.map(({ id, label, stages }): PhaseRow => {
+    const own = stages.map((stage) => rows.find((r) => r.id === stage)!);
+    const base = { id, label, stages: own, at: null };
+    const now = own.filter((r) => r.state === 'current');
+    if (now.length) {
+      // A dot in the tone of the stage that waits for the person, else of the last one under way (the work, not its
+      // test plan, which is written beside it).
+      const lead = now.find((r) => r.tone === 'warning' || r.tone === 'danger') ?? now[now.length - 1];
+      return { ...base, state: 'current', tone: lead.tone, icon: null, sr: lead.sr };
+    }
+    if (own.every((r) => r.state === 'skipped'))
+      return { ...base, state: 'skipped', tone: '', icon: 'skip-forward', sr: ', skipped' };
+    if (own.every((r) => r.state === 'done' || r.state === 'skipped')) {
+      const ends = own.map((r) => r.at).filter((at): at is string => !!at).sort();
+      return { ...base, state: 'done', tone: 'success', icon: 'check', sr: ', done', at: ends.at(-1) ?? null };
+    }
+    return { ...base, state: 'pending', tone: '', icon: null, sr: ', not started' };
+  });
+}
+
 /** The card's count: "All 9 are on" before the start, then "Medium risk · 4 of 8 done · 1 skipped". */
 export function stagesCount(pipeline: RunPipeline | null, off: readonly RunStageId[]): string {
   if (!pipeline) {
@@ -248,9 +295,10 @@ export function stageBoxes(rows: readonly StageRow[], checked: ReadonlySet<RunSt
 }
 
 /**
- * The Stages card (kit task.html): a timeline of the nine stages with a marker for each one's state, the risk class
- * and the count, and Change, which opens Stages of this run, a checkbox for each stage. Before the start it shows the
- * stages the run will go through; the page saves a change (with the start, or on the run).
+ * The Stages card (kit task.html): a timeline of the four phases that hold the nine stages, the one the run is on
+ * open with a marker for each of its stages' state, the risk class and the count, and Change, which opens Stages of
+ * this run, a checkbox for each stage. Before the start it shows the stages the run will go through; the page saves a
+ * change (with the start, or on the run).
  */
 @Component({
   selector: 'section[gwRunStages]',
@@ -280,6 +328,7 @@ export class GwRunStages {
   private readonly dialog = viewChild.required<GwDialog>('dlg');
 
   protected readonly rows = computed(() => stageRows(this.pipeline(), this.off(), this.run(), this.agent()));
+  protected readonly phases = computed(() => phaseRows(this.rows()));
   protected readonly count = computed(() => stagesCount(this.pipeline(), this.off()));
   /** Change only while a stage can still change, and never on a run that is over or not to be acted on. */
   protected readonly changeable = computed(() => {

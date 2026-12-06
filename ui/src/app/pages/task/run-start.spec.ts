@@ -371,7 +371,9 @@ describe('Start review', () => {
     const card = el.querySelector('#tk-start-stages')!;
     const count = () => card.querySelector('.gw-card__description')?.textContent?.trim();
     expect(count()).toBe('All 9 are on');
-    expect(card.querySelectorAll('.gw-timeline__item')).toHaveLength(9);
+    // The nine stages, named in their four phases.
+    expect(card.querySelectorAll('.gw-timeline__item')).toHaveLength(4);
+    expect(card.querySelectorAll('[data-stage]')).toHaveLength(9);
     // Every stage on: the start says nothing of them.
     await submit();
     expect(api.startRun.mock.lastCall?.[0]).not.toHaveProperty('stagesOff');

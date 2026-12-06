@@ -13,18 +13,39 @@
 </header>
 <div class="gw-card__body">
   <ol class="gw-timeline" [attr.aria-label]="label()">
-    @for (row of rows(); track row.id) {
-      <li class="gw-timeline__item" [attr.data-stage]="row.id" [attr.data-state]="row.state" [attr.aria-current]="row.state === 'current' ? 'step' : null">
-        <span [class]="row.tone ? 'gw-timeline__marker gw-timeline__marker--' + row.tone : 'gw-timeline__marker'">@if (row.icon; as icon) {<svg [lucideIcon]="icon" class="gw-icon gw-icon--sm"></svg>}</span>
+    @for (phase of phases(); track phase.id) {
+      <li class="gw-timeline__item" [attr.data-phase]="phase.id" [attr.data-state]="phase.state">
+        <span [class]="phase.tone ? 'gw-timeline__marker gw-timeline__marker--' + phase.tone : 'gw-timeline__marker'">@if (phase.icon; as icon) {<svg [lucideIcon]="icon" class="gw-icon gw-icon--sm"></svg>}</span>
         <div class="gw-timeline__content">
-          @if (row.link) {
-            <p class="gw-timeline__title"><button class="gw-btn gw-btn--link" type="button" aria-haspopup="dialog" (click)="openFile.emit({ stage: row.id, opener: $any($event.currentTarget) })">{{ row.label }}<span class="gw-sr-only">{{ row.sr }}</span></button></p>
+          <p class="gw-timeline__title">{{ phase.label }}<span class="gw-sr-only">{{ phase.sr }}</span></p>
+          @if (phase.state === 'current') {
+            <!-- The phase the run is on: its stages, each with its marker, what it left and when. -->
+            <ol class="gw-timeline" [attr.aria-label]="'Stages of ' + phase.label">
+              @for (row of phase.stages; track row.id) {
+                <li class="gw-timeline__item" [attr.data-stage]="row.id" [attr.data-state]="row.state" [attr.aria-current]="row.state === 'current' ? 'step' : null">
+                  <span [class]="row.tone ? 'gw-timeline__marker gw-timeline__marker--' + row.tone : 'gw-timeline__marker'">@if (row.icon; as icon) {<svg [lucideIcon]="icon" class="gw-icon gw-icon--sm"></svg>}</span>
+                  <div class="gw-timeline__content">
+                    @if (row.link) {
+                      <p class="gw-timeline__title"><button class="gw-btn gw-btn--link" type="button" aria-haspopup="dialog" (click)="openFile.emit({ stage: row.id, opener: $any($event.currentTarget) })">{{ row.label }}<span class="gw-sr-only">{{ row.sr }}</span></button></p>
+                    } @else {
+                      <p class="gw-timeline__title">{{ row.label }}<span class="gw-sr-only">{{ row.sr }}</span></p>
+                    }
+                    @if (row.meta) {<p class="gw-timeline__meta">{{ row.meta }}</p>}
+                  </div>
+                  @if (row.at; as at) {<time class="gw-timeline__time" [attr.datetime]="time.iso(at)" [attr.title]="time.absolute(at)">{{ ended(at) }}</time>}
+                </li>
+              }
+            </ol>
           } @else {
-            <p class="gw-timeline__title">{{ row.label }}<span class="gw-sr-only">{{ row.sr }}</span></p>
+            <!-- Any other phase is one row: its stages' names, a finished one's opening the task file at it. -->
+            <p class="gw-timeline__meta">
+              @for (row of phase.stages; track row.id; let last = $last) {
+                @if (row.link) {<button class="gw-btn gw-btn--link" type="button" aria-haspopup="dialog" [attr.data-stage]="row.id" (click)="openFile.emit({ stage: row.id, opener: $any($event.currentTarget) })">{{ row.label }}<span class="gw-sr-only">{{ row.sr }}</span></button>} @else {<span [attr.data-stage]="row.id">{{ row.label }}{{ row.state === 'skipped' ? ' skipped' : '' }}</span>}@if (!last) {<span aria-hidden="true"> · </span>}
+              }
+            </p>
           }
-          @if (row.meta) {<p class="gw-timeline__meta">{{ row.meta }}</p>}
         </div>
-        @if (row.at; as at) {<time class="gw-timeline__time" [attr.datetime]="time.iso(at)" [attr.title]="time.absolute(at)">{{ ended(at) }}</time>}
+        @if (phase.at; as at) {<time class="gw-timeline__time" [attr.datetime]="time.iso(at)" [attr.title]="time.absolute(at)">{{ ended(at) }}</time>}
       </li>
     }
   </ol>
