@@ -21,6 +21,7 @@ import com.gaterook.core.development.internal.persistence.DevelopmentRunMemoryRe
 import com.gaterook.core.development.internal.persistence.DevelopmentRunRepository;
 import com.gaterook.core.development.internal.run.ActiveRun;
 import com.gaterook.core.development.internal.run.ItemWriter;
+import com.gaterook.core.development.internal.run.PipelineRows;
 import com.gaterook.core.development.internal.run.RunEvents;
 import com.gaterook.core.development.internal.run.RunPrograms;
 import com.gaterook.core.development.internal.run.RunRows;
@@ -84,7 +85,7 @@ class RunServiceTest {
 
   private static RunService service(List<AgentSession.Factory> factories) {
     return new RunService(null, null, null, null, null, null, factories, null, null, null, null, null, null, null,
-        null, null, null, null, null, null, null, null, null, WINDOW);
+        null, null, null, null, null, null, null, null, null, null, WINDOW);
   }
 
   @Test
@@ -173,10 +174,17 @@ class RunServiceTest {
         "main", "[]", Instant.now());
   }
 
+  /** Runs as started before stages: none to verify. */
+  private static PipelineRows noStages() {
+    PipelineRows pipelines = mock(PipelineRows.class);
+    when(pipelines.find(any())).thenReturn(new PipelineRows.Found(true, null));
+    return pipelines;
+  }
+
   private RunService service(RunRows rows) {
     return new RunService(null, null, null, null, null, null, List.of(factory("claude-stream"),
-        factory("acp"), factory("codex-app-server")), rows, null, null, null, null, null, null, null, null, null,
-        Clock.systemUTC(), null, dir, null, null, null, WINDOW);
+        factory("acp"), factory("codex-app-server")), rows, noStages(), null, null, null, null, null, null, null, null,
+        null, Clock.systemUTC(), null, dir, null, null, null, WINDOW);
   }
 
   @Test
@@ -254,8 +262,8 @@ class RunServiceTest {
     RunService service = new RunService(null, null, null, null, null, null, List.of(factory("claude-stream"),
         factory("acp"), factory("codex-app-server")), new RunRows(runs, mock(DevelopmentRunItemRepository.class),
         mock(DevelopmentRunMemoryRepository.class), mac,
-        mock(IntegrityAlerts.class), db, Clock.systemUTC()), null, null, null, mock(RunTickets.class), null, null, Masker.standard(),
-        mock(RunEvents.class), null, Clock.systemUTC(), db, dir, null, null, null, WINDOW);
+        mock(IntegrityAlerts.class), db, Clock.systemUTC()), noStages(), null, null, null, mock(RunTickets.class), null,
+        null, Masker.standard(), mock(RunEvents.class), null, Clock.systemUTC(), db, dir, null, null, null, WINDOW);
     ItemWriter items = new ItemWriter(row.getId(), 0, mock(DevelopmentRunItemRepository.class), db,
         Masker.standard(), Clock.systemUTC());
     ActiveRun run = new ActiveRun(row.getId(), items, new PermissionBroker(AgentSession.Mode.EDIT,
@@ -367,7 +375,8 @@ class RunServiceTest {
     RunService service = new RunService(null, null, accounts, new RunPrograms(null, Map.of("codex", codex)), null, null,
         List.of(factory("claude-stream"), factory("acp"), codexReads), new RunRows(runs, items,
             mock(DevelopmentRunMemoryRepository.class), mac,
-            mock(IntegrityAlerts.class), db, Clock.systemUTC()), items, null, null, mock(RunTickets.class), null, null,
+            mock(IntegrityAlerts.class), db, Clock.systemUTC()), noStages(), items, null, null, mock(RunTickets.class),
+        null, null,
         Masker.standard(), events, paths, Clock.systemUTC(), db, dir, null, null, null, WINDOW);
 
     // Running, its program holds the conversation: nothing to read.

@@ -25,7 +25,7 @@ import { provideKitIcons } from '../../kit/icons';
 import { ToastService } from '../../kit/toast.service';
 import { GITHUB_SETTINGS, JIRA_SETTINGS } from '../tasks/run-settings.fixtures';
 import { TaskPage } from './task.page';
-import { AGENTS, ISSUE, ITEMS, JIRA, PLAN, item, preview, run } from './task.fixtures';
+import { AGENTS, ISSUE, ITEMS, JIRA, PLAN, item, pipeline, preview, run } from './task.fixtures';
 
 const NOW = signal(Date.parse('2026-10-22T12:30:00Z'));
 const fakeTime: Partial<TimeService> = {
@@ -2236,16 +2236,16 @@ describe('Task: several runs', () => {
   });
 
   it('opens New run, the plus that ends several runs, by click or arrow key, and makes nothing when you leave it', async () => {
-    const { el, click, settle, steps } = await open();
+    const { el, click, settle, steps, squash } = await open();
     await click(el.querySelector('#tk-run-new'));
     expect(tabs(el)).toEqual([['tk-run-run_1', 'false'], ['tk-run-run_2', 'false'], ['tk-run-new', 'true']]);
     expect(el.querySelector('[role="tabpanel"]')!.getAttribute('aria-labelledby')).toBe('tk-run-new');
     expect(el.querySelector('form#tk-start')).not.toBeNull();
     expect(url()).toContain('run=new');
-    // The start again: the header's stepper is back on Prepare, alone.
-    expect(steps()).toEqual(['current', 'upcoming', 'upcoming', 'upcoming']);
-    expect(el.querySelector('.gw-stepper')!.getAttribute('aria-label')).toBe('Task, not started');
-    expect([...el.querySelector('.gw-page-header__actions')!.children].map((c) => c.tagName)).toEqual(['OL']);
+    // The start again: the stages it will go through stand beside it, and the header has nothing to do yet.
+    expect(steps()).toEqual([]);
+    expect(el.querySelector('.gw-page-header__actions')).toBeNull();
+    expect(squash(el.querySelector('aside #tk-start-stages .gw-card__description')?.textContent)).toBe('All 9 are on');
     // Clicked again, it keeps the start being prepared.
     await click(el.querySelector('#tk-run-new'));
     expect(api['previewRun']).toHaveBeenCalledOnce();
@@ -2341,8 +2341,8 @@ describe('Task: not started', () => {
     });
     const { el, text, steps, button } = await open('/tasks/task?connection=tc_1&key=ORD-485');
     expect(api['previewRun']).toHaveBeenCalledWith('tc_1', 'ORD-485', undefined, undefined, undefined, undefined);
-    expect(el.querySelector('.gw-stepper')!.getAttribute('aria-label')).toBe('Task, not started');
-    expect(steps()).toEqual(['current', 'upcoming', 'upcoming', 'upcoming']);
+    // No stepper: the Stages card beside the box says what the run goes through.
+    expect(steps()).toEqual([]);
     expect(el.querySelector('form#tk-start')).not.toBeNull();
     // One layout: the issue and the box that starts the run first, the run as it will start last.
     const detail = el.querySelector('.gw-split__detail')!;
@@ -2356,8 +2356,13 @@ describe('Task: not started', () => {
       ),
     ).toEqual(['Stock stays reserved.', '<script>x</script>']);
     expect(el.querySelector('script')).toBeNull();
-    // Before the run the stepper stands alone in the header: the box below starts it.
-    expect([...el.querySelector('.gw-page-header__actions')!.children].map((c) => c.tagName)).toEqual(['OL']);
+    // Before the run the header has nothing to do: the box below starts it, and beside it the Run card comes first,
+    // then the stages the run will go through.
+    expect(el.querySelector('.gw-page-header__actions')).toBeNull();
+    const aside = el.querySelector('aside')!;
+    expect([...aside.querySelectorAll(':scope > section')].map((s) => s.getAttribute('aria-labelledby')))
+      .toEqual(['tk-setup-t', 'tk-start-stages-t']);
+    expect(text('#tk-start-stages .gw-card__description')).toBe('All 9 are on');
   });
 
   it('renders a numbered Jira checklist between the original paragraphs', async () => {
@@ -2735,5 +2740,60 @@ describe('Task: not started', () => {
     await click(button('Try again'));
     expect(api['previewRun']).toHaveBeenCalledTimes(2);
     expect(el.querySelector('form#tk-start')).not.toBeNull();
+  });
+});
+
+describe('Task: the stages of a run', () => {
+  const card = (el: HTMLElement) => el.querySelector<HTMLElement>('aside [aria-labelledby="tk-stages-t"]')!;
+  const saveStages = async (el: HTMLElement, click: (e: Element | null) => Promise<void>, ...turn: string[]) => {
+    await click(card(el).querySelector('.gw-card__actions button'));
+    for (const id of turn) await click(el.querySelector(`#tk-stages-${id}`));
+    await click(card(el).querySelector('dialog button[type="submit"]'));
+  };
+
+  it('shows where the run is beside it, in place of the stepper, above the Run card', async () => {
+    api['runs'].mockResolvedValue([run({ state: 'working', pipeline: pipeline('brief') })]);
+    const { el, text, steps } = await open();
+    expect(steps()).toEqual([]);
+    // The header keeps the stage's one action and More actions.
+    expect(el.querySelector('.gw-page-header__actions button')?.textContent?.trim()).toBe('Interrupt');
+    expect(text('#tk-stages-t')).toBe('Stages');
+    expect(text('.gw-card__description', card(el))).toBe('0 of 9 done');
+    expect(text('[data-stage="brief"]', card(el))).toBe('Brief, in progress Claude Code is writing it');
+    const cards = [...el.querySelectorAll('aside > section')].map((s) => s.getAttribute('aria-labelledby'));
+    expect(cards.indexOf('tk-stages-t')).toBe(cards.indexOf('tk-run-t') - 1);
+  });
+
+  it('saves a stage turned off while the run works, and says so', async () => {
+    api['runs'].mockResolvedValue([run({ state: 'working', pipeline: pipeline('brief') })]);
+    api['setRunStages'] = vi.fn().mockResolvedValue(
+      run({ state: 'working', pipeline: pipeline('brief', ['plan-review']) }),
+    );
+    const { el, text, click, lastToast } = await open();
+    await saveStages(el, click, 'plan-review');
+    expect(api['setRunStages']).toHaveBeenCalledExactlyOnceWith('run_1', ['plan-review']);
+    expect(lastToast()).toMatchObject({ title: 'Stages saved', body: 'Plan review is off for this run.' });
+    expect(text('.gw-card__description', card(el))).toBe('0 of 8 done · 1 skipped');
+    expect(text('[data-stage="plan-review"]', card(el))).toBe('Plan review, skipped Skipped by you');
+  });
+
+  it('says why a change wasn’t saved and leaves the stages as they were', async () => {
+    api['runs'].mockResolvedValue([run({ state: 'working', pipeline: pipeline('brief') })]);
+    api['setRunStages'] = vi.fn().mockRejectedValue(new ApiError('conflict', 409, {
+      title: 'Stage has started', detail: 'Plan has started, so it stays as it is. Change only the stages the run hasn’t reached.',
+    }));
+    const { el, text, click, lastToast } = await open();
+    await saveStages(el, click, 'plan');
+    expect(api['setRunStages']).toHaveBeenCalledExactlyOnceWith('run_1', ['plan', 'plan-review']);
+    expect(lastToast()).toMatchObject({ tone: 'danger', title: 'Stage has started' });
+    expect(text('.gw-card__description', card(el))).toBe('0 of 9 done');
+    expect(card(el).querySelector('.gw-card__actions button')?.getAttribute('aria-busy')).toBeNull();
+  });
+
+  it('keeps the stepper for a run started before stages', async () => {
+    api['runs'].mockResolvedValue([run({ state: 'working' })]);
+    const { el, steps } = await open();
+    expect(steps()).toEqual(['complete', 'current', 'upcoming', 'upcoming']);
+    expect(el.querySelector('[aria-labelledby="tk-stages-t"]')).toBeNull();
   });
 });

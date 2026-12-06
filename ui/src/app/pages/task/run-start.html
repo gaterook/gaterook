@@ -165,6 +165,9 @@
     </div>
   </section>
 
+  <!-- The stages the run will go through, all on unless the person turns one off: the start takes them. -->
+  <section gwRunStages id="tk-start-stages" [off]="stagesOff() ?? []" (changed)="setStages($event)"></section>
+
   <dialog class="gw-drawer gw-drawer--lg" gwDialog #optionsDlg="gwDialog" id="tk-options" aria-labelledby="tk-options-t" aria-describedby="tk-options-d"
     (opened)="optionsOpen.set(true)" (closed)="optionsOpen.set(false)">
     <header class="gw-drawer__header">

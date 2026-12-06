@@ -30,6 +30,7 @@ import {
   RunDiff,
   RunItem,
   RunPreview,
+  RunStageId,
   SwitchContext,
 } from '../../core/api/development.api';
 import { Env } from '../../core/api/types';
@@ -60,6 +61,7 @@ import { ReviewAction, reviewOf } from './run-review';
 import { GwRunChanges } from './run-changes';
 import { GwRunDiff } from './run-diff';
 import { GwRunSubagents } from './run-subagents';
+import { GwRunStages, stagesSaved } from './run-stages';
 import { GwRunHandOff } from './run-hand-off';
 import { pictureSrc } from './attachment-image';
 import { GwRunStart } from './run-start';
@@ -148,6 +150,7 @@ interface ReplyTarget {
     GwRunChanges,
     GwRunDiff,
     GwRunSubagents,
+    GwRunStages,
     GwTicketDescription,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -246,6 +249,8 @@ export class TaskPage {
   /** The plan's steps, folded in Review. */
   protected readonly planOpen = signal(false);
   protected readonly busy = signal<'interrupt' | 'stop' | 'discard' | 'resume' | 'switch' | null>(null);
+  /** A change in Stages of this run is being saved; on its own, so it never waits for the actions above. */
+  protected readonly savingStages = signal(false);
   private readonly publishing = signal<readonly string[]>([]);
   protected readonly publicationPending = computed(() => this.publishing().includes(this.run()?.id ?? ''));
   protected readonly switchReview = signal<Run | null>(null);
@@ -482,6 +487,11 @@ export class TaskPage {
     }),
   );
   protected readonly steps = computed(() => stepsOf(this.run(), this.awaitingMessage()));
+  /**
+   * The Stages card is the progress (before the start too, beside the start box), so the header has no stepper then;
+   * a run started before stages keeps the stepper.
+   */
+  protected readonly stagesCard = computed(() => !this.run() || !!this.run()?.pipeline);
   protected modeSentence(mode: string): string {
     return MODES.find(m => m.id === mode)?.sentence ?? mode;
   }
@@ -1172,6 +1182,23 @@ export class TaskPage {
 
   protected askStop(opener: HTMLElement): void {
     this.stopDialog().open(opener);
+  }
+
+  /** Save in Stages of this run: the core keeps what is off; a stage that has started stays as it was. */
+  protected async setStages(off: readonly RunStageId[]): Promise<void> {
+    const r = this.run();
+    if (!r || this.savingStages()) return;
+    const before = r.pipeline ?? null;
+    this.savingStages.set(true);
+    try {
+      this.store.setRun(await this.api.setRunStages(r.id, off));
+      this.toasts.show({ title: 'Stages saved', body: stagesSaved(off, before) });
+    } catch (e) {
+      const p = problem(e, 'The stages weren’t saved');
+      this.toasts.show({ tone: 'danger', title: p.title, body: p.detail });
+    } finally {
+      this.savingStages.set(false);
+    }
   }
 
   protected async stop(): Promise<void> {

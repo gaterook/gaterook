@@ -33,7 +33,8 @@ import tools.jackson.databind.JsonNode;
  */
 @RestController
 @RegisterReflectionForBinding({RunService.Preview.class, RunService.PreviewImage.class,
-    RunService.EndpointChoice.class, RunService.RunView.class, RunService.QueuedView.class,
+    RunService.EndpointChoice.class, RunService.RunView.class, RunService.PipelineView.class,
+    RunService.StageView.class, RunService.QueuedView.class,
     RunService.QueuedAttachment.class, TaskSkills.Skill.class, RunService.SkillRecommendations.class,
     RunService.Sent.class, RunService.ItemView.class, RunService.ItemsPage.class, RunService.ChangedFile.class,
     RunService.DiffView.class, RunService.FileDiffView.class, RunService.DocumentView.class,
@@ -97,11 +98,11 @@ class RunsController {
   @PostMapping("/api/development/runs")
   ResponseEntity<RunService.Sent> start(@RequestBody JsonNode body) {
     JsonNode b = StrictBody.object(body, Set.of("previewId", "message", "mode", "model", "effort", "endpoints",
-        "images", "confirm", "skills", "branch", "attachments"));
+        "images", "confirm", "skills", "branch", "attachments", "stagesOff"));
     return ResponseEntity.status(HttpStatus.CREATED).body(runs.start(StrictBody.text(b, "previewId"),
         optional(b, "message"), optional(b, "mode"), optional(b, "model"), optional(b, "effort"), texts(b,
             "endpoints"), b.get("images") == null || b.get("images").isNull() ? null : texts(b, "images"),
-        optional(b, "confirm"), skillIds(b), optional(b, "branch"), attachments(b)));
+        optional(b, "confirm"), skillIds(b), optional(b, "branch"), attachments(b), texts(b, "stagesOff")));
   }
 
   @PostMapping("/api/development/runs/preview/{previewId}/skills")
@@ -192,6 +193,16 @@ class RunsController {
     JsonNode b = StrictBody.object(body, Set.of("mode", "model", "effort", "confirm", "agentGeneration"));
     return runs.configure(id, optional(b, "mode"), optional(b, "model"), optional(b, "effort"),
         optional(b, "confirm"), agentGeneration(b));
+  }
+
+  /** {@code {stagesOff}}: every stage the person wants off, the others on. */
+  @PatchMapping("/api/development/runs/{id}/stages")
+  RunService.RunView stages(@PathVariable String id, @RequestBody JsonNode body) {
+    JsonNode b = StrictBody.object(body, Set.of("stagesOff"));
+    if (!b.has("stagesOff")) {
+      throw ProblemException.unprocessable("Field stagesOff", "stagesOff is a list of texts.", "/stagesOff");
+    }
+    return runs.stages(id, texts(b, "stagesOff"));
   }
 
   @PostMapping("/api/development/runs/{id}/interrupt")

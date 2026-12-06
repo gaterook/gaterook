@@ -21,6 +21,7 @@ import {
   Run,
   RunMode,
   RunPreview,
+  RunStageId,
 } from '../../core/api/development.api';
 import { TimeService } from '../../core/time/time.service';
 import { GwDialog, GwDialogClose } from '../../kit/dialog';
@@ -35,6 +36,7 @@ import { GwAgentAccountPicker } from './agent-account-picker';
 import { AttachmentDraft, DraftAttachment, GwDraftAttachments, MAX_ATTACHMENTS } from './draft-attachments';
 import { GwModelPicker } from './model-picker';
 import { GwRunBaseBranch } from './run-base-branch';
+import { GwRunStages, stagesSaved } from './run-stages';
 import { EFFORTS, MODES, StartChoice, effortLabel, fileName, modeLabel, trackerName } from './task.data';
 import { TaskStartAttachments } from './task-start-attachments';
 
@@ -54,7 +56,7 @@ export function worktreeOf(folder: string, branch: string): string {
 @Component({
   selector: 'form[gwRunStart]',
   imports: [RouterLink, GwDialog, GwDialogClose, GwIcon, GwMenu, GwMenuTrigger, GwAgentAccountPicker, GwModelPicker,
-    GwRunBaseBranch, GwDraftAttachments],
+    GwRunBaseBranch, GwDraftAttachments, GwRunStages],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     class: 'gw-composer gw-composer--sticky',
@@ -175,6 +177,8 @@ export class GwRunStart {
   /** What the person adds in the box: it goes after the first message. */
   protected readonly instructions = this.issueDraft<string>();
   protected readonly editedBranch = this.issueDraft<string>();
+  /** The stages the person turned off in Stages of this run, kept for this issue's start; none while all are on. */
+  protected readonly stagesOff = this.issueDraft<readonly RunStageId[]>();
   protected readonly branch = computed(() => this.editedBranch() ?? this.preview().branch);
   protected readonly branchError = computed(() => {
     const branch = this.branch();
@@ -334,6 +338,12 @@ export class GwRunStart {
     this.manualSkills.set(toggled(this.skills(), id, on));
   }
 
+  /** Save in Stages of this run before the start: the start takes them. */
+  protected setStages(off: readonly RunStageId[]): void {
+    this.stagesOff.set(off);
+    this.toasts.show({ title: 'Stages saved', body: stagesSaved(off, null) });
+  }
+
   protected async submit(e: Event): Promise<void> {
     e.preventDefault();
     if (this.blocked()) return;
@@ -341,10 +351,12 @@ export class GwRunStart {
     const p = this.preview();
     const extra = this.instructions()?.trim();
     const files = this.files.items();
+    const off = this.stagesOff() ?? [];
     try {
       const sent = await this.api.startRun({
         previewId: p.previewId,
         ...(files.length ? { attachments: files.map(file => file.attachment) } : {}),
+        ...(off.length ? { stagesOff: off } : {}),
         ...(this.branch() !== p.branch ? { branch: this.branch() } : {}),
         ...(this.edited() !== null || extra ? { message: extra ? `${this.message()}\n\n${extra}` : this.message() } : {}),
         mode: this.mode(),

@@ -1,0 +1,120 @@
+package com.gaterook.core.development.internal.run;
+
+import com.gaterook.core.development.internal.persistence.DevelopmentRunEntity;
+import com.gaterook.core.development.internal.persistence.DevelopmentRunPipelineEntity;
+import com.gaterook.core.development.internal.persistence.DevelopmentRunPipelineRepository;
+import com.gaterook.core.platform.IntegrityAlerts;
+import com.gaterook.core.platform.ProblemException;
+import com.gaterook.core.platform.RowMac;
+import java.util.Set;
+import java.util.function.UnaryOperator;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.JsonNode;
+
+/**
+ * A run's place in its stages, signed like the run's row: the stages the person turned off, the stage it is on, its
+ * risk class, its round of checks and what it waits for decide what the run may do next, so a row changed outside
+ * GateRook is reported and never acted on. A run started before stages has no row and goes on without them.
+ */
+public final class PipelineRows {
+
+  static final String TABLE = "development_run_pipeline";
+
+  /** A run's stages as signed. */
+  public record Pipeline(String runId, Set<Stage> off, Stage stage, String risk, int round, String waiting) {
+    public Pipeline withOff(Set<Stage> next) {
+      return new Pipeline(runId, next, stage, risk, round, waiting);
+    }
+  }
+
+  /** A run's stages as read: no pipeline for a run started before stages; not verified for a row changed outside. */
+  public record Found(boolean verified, Pipeline pipeline) {}
+
+  private final DevelopmentRunPipelineRepository pipelines;
+  private final RowMac mac;
+  private final IntegrityAlerts alerts;
+  private final TransactionTemplate tx;
+  private final TransactionTemplate readTx;
+
+  public PipelineRows(DevelopmentRunPipelineRepository pipelines, RowMac mac, IntegrityAlerts alerts,
+      PlatformTransactionManager transactions) {
+    this.pipelines = pipelines;
+    this.mac = mac;
+    this.alerts = alerts;
+    this.tx = new TransactionTemplate(transactions);
+    this.readTx = new TransactionTemplate(transactions);
+    this.readTx.setReadOnly(true);
+  }
+
+  /** A new run's stages, on the first stage of its main line that is on; joins the caller's transaction. */
+  public Pipeline create(String runId, Set<Stage> off) {
+    return tx.execute(s -> pipeline(saveSigned(new DevelopmentRunPipelineEntity(runId, PipelineRules.encode(off),
+        PipelineRules.first(off).id()))));
+  }
+
+  /** The run's stages; a row that doesn't verify is reported. */
+  public Found find(DevelopmentRunEntity run) {
+    DevelopmentRunPipelineEntity row = readTx.execute(s -> pipelines.findById(run.getId()).orElse(null));
+    if (row == null) {
+      return new Found(true, null);
+    }
+    if (!verified(run, row)) {
+      return new Found(false, null);
+    }
+    return new Found(true, pipeline(row));
+  }
+
+  /** Changes the run's stages, which must verify, and signs them again; 409 for a run without stages. */
+  public Pipeline update(DevelopmentRunEntity run, UnaryOperator<Pipeline> change) {
+    return tx.execute(s -> {
+      DevelopmentRunPipelineEntity row = pipelines.findById(run.getId()).orElseThrow(() -> ProblemException.conflict(
+          "No stages", "This run started before GateRook kept stages, so it has none to change."));
+      if (!verified(run, row)) {
+        throw RunRows.changedOutside();
+      }
+      Pipeline next = change.apply(pipeline(row));
+      row.setStagesOff(PipelineRules.encode(next.off()));
+      row.setStage(next.stage().id());
+      row.setRisk(next.risk());
+      row.setRound(next.round());
+      row.setWaiting(next.waiting());
+      return pipeline(saveSigned(row));
+    });
+  }
+
+  private boolean verified(DevelopmentRunEntity run, DevelopmentRunPipelineEntity row) {
+    boolean ok = mac.verify(TABLE, row.getRunId(), row.getVersion(), fields(row), row.getMac()) && readable(row);
+    if (!ok) {
+      alerts.report("development-run", run.getId(), run.getIssueKey() + " (" + run.getAgent() + ")",
+          "development run stages");
+    }
+    return ok;
+  }
+
+  /** A signed row holds only what the core wrote; anything else is treated as changed outside. */
+  private static boolean readable(DevelopmentRunPipelineEntity row) {
+    try {
+      PipelineRules.decode(row.getStagesOff());
+      return Stage.of(row.getStage()).isPresent();
+    } catch (IllegalArgumentException e) {
+      return false;
+    }
+  }
+
+  private static Pipeline pipeline(DevelopmentRunPipelineEntity row) {
+    return new Pipeline(row.getRunId(), PipelineRules.decode(row.getStagesOff()), Stage.of(row.getStage())
+        .orElseThrow(), row.getRisk(), row.getRound(), row.getWaiting());
+  }
+
+  private DevelopmentRunPipelineEntity saveSigned(DevelopmentRunPipelineEntity row) {
+    DevelopmentRunPipelineEntity saved = pipelines.saveAndFlush(row);
+    saved.setMac(mac.sign(TABLE, saved.getRunId(), saved.getVersion(), fields(saved)));
+    return pipelines.saveAndFlush(saved);
+  }
+
+  private JsonNode fields(DevelopmentRunPipelineEntity row) {
+    return mac.fields().put("stagesOff", row.getStagesOff()).put("stage", row.getStage()).put("risk", row.getRisk())
+        .put("round", row.getRound()).put("waiting", row.getWaiting());
+  }
+}

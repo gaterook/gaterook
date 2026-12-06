@@ -18,6 +18,7 @@ import com.gaterook.core.development.internal.git.GitRunner;
 import com.gaterook.core.development.internal.git.PullRequestHost;
 import com.gaterook.core.development.internal.persistence.DevelopmentRunItemRepository;
 import com.gaterook.core.development.internal.persistence.DevelopmentRunMemoryRepository;
+import com.gaterook.core.development.internal.persistence.DevelopmentRunPipelineRepository;
 import com.gaterook.core.development.internal.persistence.DevelopmentRunRepository;
 import com.gaterook.core.development.internal.process.AgentProcessLauncher;
 import com.gaterook.core.development.internal.session.AgentSession;
@@ -74,6 +75,12 @@ class RunsConfiguration {
     return new RunRows(runs, items, memories, mac, alerts, transactions, clock);
   }
 
+  @Bean
+  PipelineRows developmentRunPipelines(DevelopmentRunPipelineRepository pipelines, RowMac mac, IntegrityAlerts alerts,
+      PlatformTransactionManager transactions) {
+    return new PipelineRows(pipelines, mac, alerts, transactions);
+  }
+
   /** In development only, never in a release, {@code gateway.development.test-program.<agent>} names its program. */
   @Bean
   RunPrograms runPrograms(AgentDetector detector, Bootstrap bootstrap, Environment environment) {
@@ -116,7 +123,7 @@ class RunsConfiguration {
 
   @Bean(initMethod = "recover", destroyMethod = "shutdown")
   RunService runService(Trackers trackers, TrackerScopes scopes, AgentAccounts accounts, RunPrograms programs,
-      PullRequestHost pullRequests, List<AgentSession.Factory> factories, RunRows rows,
+      PullRequestHost pullRequests, List<AgentSession.Factory> factories, RunRows rows, PipelineRows pipelines,
       DevelopmentRunItemRepository items, EndpointService endpoints, RunTokens tokens, RunTickets tickets,
       FileGrants grants, SettingStore settings, Masker masker, RunEvents events, GatewayPaths paths, Clock clock,
       PlatformTransactionManager transactions, TaskSkills skills, AgentProcessLauncher launcher,
@@ -124,8 +131,8 @@ class RunsConfiguration {
       @Value("${gateway.development.user-home:${user.home}}") String userHome,
       @Value("${gateway.development.restart-window:5s}") Duration restartWindow) {
     return new RunService(trackers, scopes, accounts, programs, GitRunner.forThisComputer().orElse(null),
-        pullRequests, factories, rows, items, endpoints::list, tokens, tickets, grants, settings, masker, events, paths,
-        clock, transactions, Path.of(userHome), skills,
+        pullRequests, factories, rows, pipelines, items, endpoints::list, tokens, tickets, grants, settings, masker,
+        events, paths, clock, transactions, Path.of(userHome), skills,
         new TaskSkillRecommender(launcher, paths.tmp(), masker, TaskSkillRecommender.TIMEOUT), browser,
         restartWindow);
   }

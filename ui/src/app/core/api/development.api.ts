@@ -458,6 +458,41 @@ export interface RunPlan {
   readonly current: string | null;
 }
 
+/** The nine stages of a run, in their order (DESIGN.md "Agent runs"). */
+export type RunStageId =
+  | 'brief'
+  | 'plan'
+  | 'plan-review'
+  | 'test-plan'
+  | 'implementation'
+  | 'checks'
+  | 'findings'
+  | 'hand-off'
+  | 'close';
+
+/** A stage of a run: `skipped` is turned off by the person; `changeable` says it can still be turned on or off. */
+export interface RunStage {
+  readonly id: RunStageId;
+  readonly state: 'done' | 'current' | 'pending' | 'skipped';
+  readonly changeable: boolean;
+}
+
+/**
+ * A run's place in its stages (`Run.pipeline`): the stage it is on, the risk class its brief gave (null until then),
+ * what it waits for from the person, its round of checks, how many stages are done, how many it goes through (nine
+ * less those turned off) and how many are off.
+ */
+export interface RunPipeline {
+  readonly stage: RunStageId;
+  readonly risk: 'low' | 'medium' | 'high' | null;
+  readonly waiting: string | null;
+  readonly round: number;
+  readonly done: number;
+  readonly total: number;
+  readonly skipped: number;
+  readonly stages: readonly RunStage[];
+}
+
 /**
  * A run: `state` is starting, working, idle (waiting for a message), ready (the agent exited between turns), stopped, failed, interrupted,
  * handed-off, discarded, or changed when its row was changed outside GateRook; `waiting` is permission or question;
@@ -540,6 +575,8 @@ export interface Run {
   readonly modePending?: boolean;
   /** The turn in progress takes the person's messages now: the agent reads them at its next step. */
   readonly takesInput?: boolean;
+  /** Where the run is in its stages; null for a run started before them and for one changed outside GateRook. */
+  readonly pipeline?: RunPipeline | null;
   readonly repositories?: readonly {
     readonly id: string;
     readonly folder: string;
@@ -577,6 +614,8 @@ export interface StartRun {
   readonly images?: readonly string[];
   /** Omit to use the preview's recommendations. An empty array starts without skills. */
   readonly skills?: readonly string[];
+  /** The stages the person turned off before the start; absent for none. */
+  readonly stagesOff?: readonly RunStageId[];
 }
 
 /**
@@ -1239,6 +1278,11 @@ export class DevelopmentApi {
       ...change, agentGeneration,
       ...(change.mode === 'bypass' ? { confirm: CONFIRM_BYPASS } : {}),
     });
+  }
+
+  /** Turns stages on or off: `stagesOff` lists every stage that is to be off, the others go on. */
+  setRunStages(id: string, stagesOff: readonly RunStageId[]): Promise<Run> {
+    return this.api.patch(ApiClient.path`/api/development/runs/${id}/stages`, { stagesOff });
   }
 
   interruptRun(id: string): Promise<Run> {

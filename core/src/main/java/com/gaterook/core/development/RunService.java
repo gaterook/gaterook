@@ -19,6 +19,8 @@ import com.gaterook.core.development.internal.persistence.DevelopmentRunItemEnti
 import com.gaterook.core.development.internal.persistence.DevelopmentRunItemRepository;
 import com.gaterook.core.development.internal.run.ActiveRun;
 import com.gaterook.core.development.internal.run.ItemWriter;
+import com.gaterook.core.development.internal.run.PipelineRows;
+import com.gaterook.core.development.internal.run.PipelineRules;
 import com.gaterook.core.development.internal.run.ProtectedPlaces;
 import com.gaterook.core.development.internal.run.RunDocument;
 import com.gaterook.core.development.internal.run.RunEvents;
@@ -28,6 +30,7 @@ import com.gaterook.core.development.internal.run.RunTokens;
 import com.gaterook.core.development.internal.run.RunWorkspace;
 import com.gaterook.core.development.internal.run.RunWorkspace.Checkout;
 import com.gaterook.core.development.internal.run.RunWorkspace.Scope;
+import com.gaterook.core.development.internal.run.Stage;
 import com.gaterook.core.development.internal.session.AgentModelCatalog;
 import com.gaterook.core.development.internal.session.AgentSession;
 import com.gaterook.core.development.internal.session.AgentSession.Attachment;
@@ -89,6 +92,7 @@ import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.function.SingletonSupplier;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
@@ -164,6 +168,8 @@ public class RunService {
    * agent's session stops one of its subagents on the person's word ({@link #stopSubagent}). {@code modePending}
    * says that the agent's turn in progress still runs in another mode than the run's ({@link #applyMode}).
    * {@code takesInput} says that the agent's turn in progress takes the person's messages now, at its next step.
+   * {@code pipeline} is the run's place in its nine stages, {@code null} for a run started before GateRook kept them
+   * and for one whose stages changed outside GateRook.
    */
   public record RunView(String id, String connectionId, String trackerKind, String key, String title, String url,
       String scope, String folder, String folderDisplay, String agent, String accountId, String state, String waiting,
@@ -171,7 +177,23 @@ public class RunService {
       String worktree, String worktreeDisplay, List<String> endpoints, String error, String prUrl,
       HandOffView handoff, long seq, Instant createdAt, Instant updatedAt, Instant endedAt, long version,
       List<RunRepository> repositories, PlanSummary plan, long agentGeneration, boolean needsContext,
-      List<QueuedView> queue, boolean stopsSubagents, boolean modePending, boolean takesInput) {}
+      List<QueuedView> queue, boolean stopsSubagents, boolean modePending, boolean takesInput,
+      PipelineView pipeline) {}
+
+  /**
+   * A run's place in its stages: the stage it is on, the risk class its brief gave ({@code low}, {@code medium},
+   * {@code high} or {@code null} until then), what it waits for from the person ({@code null} when nothing), its
+   * round of checks, how many stages are done, how many it goes through (the nine less those turned off) and how
+   * many the person turned off, with each stage in order.
+   */
+  public record PipelineView(String stage, String risk, String waiting, int round, int done, int total, int skipped,
+      List<StageView> stages) {}
+
+  /**
+   * A stage of a run. {@code state}: {@code done}, {@code current}, {@code pending} or {@code skipped} (turned off
+   * by the person); {@code changeable} says that the person can still turn it on or off.
+   */
+  public record StageView(String id, String state, boolean changeable) {}
 
   /**
    * A waiting message's conversation id, masked text and attachment names. The run list truncates long messages
@@ -462,6 +484,7 @@ public class RunService {
   private final PullRequestHost pullRequests;
   private final Map<String, AgentSession.Factory> factories = new ConcurrentHashMap<>();
   private final RunRows rows;
+  private final PipelineRows pipelines;
   private final Supplier<List<EndpointService.Summary>> endpoints;
   private final RunTokens tokens;
   private final RunTickets tickets;
@@ -510,7 +533,8 @@ public class RunService {
    */
   public RunService(Trackers trackers, TrackerScopes scopes, AgentAccounts accounts, RunPrograms programs,
       GitRunner git, PullRequestHost pullRequests, List<AgentSession.Factory> factories, RunRows rows,
-      DevelopmentRunItemRepository items, Supplier<List<EndpointService.Summary>> endpoints, RunTokens tokens,
+      PipelineRows pipelines, DevelopmentRunItemRepository items, Supplier<List<EndpointService.Summary>> endpoints,
+      RunTokens tokens,
       RunTickets tickets, FileGrants grants, SettingStore settings, Masker masker, RunEvents events, GatewayPaths paths,
       Clock clock, PlatformTransactionManager transactions, Path userHome, TaskSkills skills,
       TaskSkillRecommender recommender, RunBrowser browser, Duration restartWindow) {
@@ -528,6 +552,7 @@ public class RunService {
     this.changes = git == null ? null : new Changes(git);
     this.pullRequests = pullRequests;
     this.rows = rows;
+    this.pipelines = pipelines;
     this.items = items;
     this.endpoints = endpoints;
     this.tokens = tokens;
@@ -821,10 +846,12 @@ public class RunService {
    * @param imageIds the ids of the preview's pictures the agent gets, or {@code null} for all of them
    * @param branch   the person's new branch name, or {@code null} to use the suggestion
    * @param confirm  {@link #CONFIRM_BYPASS} for a Bypass permissions run
+   * @param stagesOff the ids of the stages the person turned off before the start, or {@code null} for none
    */
   public Sent start(String previewId, String message, String modeId, String model, String effort,
       List<String> endpointSlugs, List<String> imageIds, String confirm, List<String> skillIds, String branch,
-      List<MessageAttachment> attachments) {
+      List<MessageAttachment> attachments, List<String> stagesOff) {
+    Set<Stage> off = PipelineRules.off(PipelineRules.stages(stagesOff, "/stagesOff"));
     if (branch != null && !Worktrees.validRunBranch(branch)) {
       throw ProblemException.unprocessable("New branch", "Use a valid new branch name, such as feature/issue-42.",
           "/branch");
@@ -929,7 +956,12 @@ public class RunService {
         try {
           firstAttachments = prepare(draft.getId(), 0, broker, selected);
           draft.setTokenIds(JSON.writeValueAsString(issued.tokenIds()));
-          row = rows.insert(draft);
+          // The run and its stages are stored together: a run without them would go on as one started before them.
+          row = new TransactionTemplate(transactions).execute(s -> {
+            DevelopmentRunEntity inserted = rows.insert(draft);
+            pipelines.create(inserted.getId(), off);
+            return inserted;
+          });
         } catch (RuntimeException e) {
           tokens.revoke(issued.tokenIds(), "The run could not start.");
           throw e;
@@ -1050,7 +1082,7 @@ public class RunService {
   /** The items that changed after {@code after}, at most 500, sorted by their place in the conversation. */
   public ItemsPage items(String id, long after) {
     DevelopmentRunEntity row = rows.get(id);
-    if (!rows.verified(row)) {
+    if (!verified(row)) {
       throw RunRows.changedOutside();
     }
     List<DevelopmentRunItemEntity> changed = rows.items(id, Math.max(0, after));
@@ -1147,7 +1179,7 @@ public class RunService {
     List<ActiveTask> tasks = new ArrayList<>();
     for (DevelopmentRunEntity row : rows.inStates(List.of(ActiveRun.STARTING, ActiveRun.WORKING, ActiveRun.IDLE,
         ActiveRun.READY))) {
-      if (!rows.verified(row)) continue;
+      if (!verified(row)) continue;
       if (row.getWaiting() != null || ActiveRun.IDLE.equals(row.getState()) || ActiveRun.READY.equals(row.getState())) {
         waiting.add(row.getId());
       }
@@ -1551,6 +1583,27 @@ public class RunService {
     return get(id);
   }
 
+  // ── Stages ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+  /**
+   * Turns stages of the run on or off: {@code stagesOff} lists every stage the person wants off, with Plan review
+   * going off with Plan and Findings with Checks. A stage the run has reached stays as it is (409), and the work itself
+   * can't be turned off (422).
+   */
+  public RunView stages(String id, List<String> stagesOff) {
+    Set<Stage> chosen = PipelineRules.stages(stagesOff, "/stagesOff");
+    synchronized (lock(id)) {
+      DevelopmentRunEntity row = verified(id);
+      if (DISCARDED.equals(row.getState())) {
+        throw discarded();
+      }
+      pipelines.update(row, p -> p.withOff(PipelineRules.change(p.off(), chosen, p.stage())));
+      RunView view = view(row);
+      events.changed(id, view.state(), view.waiting(), view.seq());
+      return view;
+    }
+  }
+
   // ── Stop, resume, discard ───────────────────────────────────────────────────────────────────────────────────
 
   /** Stops the run: the agent's program ends and its tokens are revoked; the worktree and the conversation stay. */
@@ -1874,7 +1927,7 @@ public class RunService {
   private void catchUpNow(String id) {
     try {
       DevelopmentRunEntity row = rows.get(id);
-      if (!rows.verified(row) || !readable(row)) {
+      if (!verified(row) || !readable(row)) {
         return;
       }
       AgentSpec agent = AgentCatalog.find(row.getAgent()).orElseThrow();
@@ -3873,7 +3926,8 @@ public class RunService {
   }
 
   private RunView view(DevelopmentRunEntity r, Map<String, Integer> approvals, boolean previewQueue) {
-    boolean verified = rows.verified(r);
+    PipelineRows.Found stages = rows.verified(r) ? pipelines.find(r) : new PipelineRows.Found(false, null);
+    boolean verified = stages.verified();
     ActiveRun current = verified ? active.get(r.getId()) : null;
     // A switch can install the next agent's runtime after the caller reads this row.
     ActiveRun run = current != null && current.items().generation() == r.getAgentGeneration() ? current : null;
@@ -3897,7 +3951,34 @@ public class RunService {
         run == null ? List.of() : run.queue().stream().map(q -> queued(q, previewQueue, run.sending(q.id()))).toList(),
         run != null && run.session() != null && run.session().stopsSubagents(),
         run != null && run.session() != null && ActiveRun.WORKING.equals(state) && run.session().modePending(),
-        run != null && ActiveRun.WORKING.equals(state) && run.takesInput());
+        run != null && ActiveRun.WORKING.equals(state) && run.takesInput(), pipeline(stages.pipeline()));
+  }
+
+  private static PipelineView pipeline(PipelineRows.Pipeline p) {
+    if (p == null) {
+      return null;
+    }
+    List<StageView> stages = new ArrayList<>();
+    int done = 0;
+    for (Stage stage : Stage.values()) {
+      String state = stageState(stage, p);
+      done += "done".equals(state) ? 1 : 0;
+      stages.add(new StageView(stage.id(), state, PipelineRules.changeable(stage, p.stage())));
+    }
+    return new PipelineView(p.stage().id(), p.risk(), p.waiting(), p.round(), done, Stage.values().length
+        - p.off().size(), p.off().size(), List.copyOf(stages));
+  }
+
+  /** The test plan is written next to the work, so it is where Implementation is. */
+  private static String stageState(Stage stage, PipelineRows.Pipeline p) {
+    Stage at = stage == Stage.TEST_PLAN ? Stage.IMPLEMENTATION : stage;
+    if (p.off().contains(stage)) {
+      return "skipped";
+    }
+    if (at == p.stage()) {
+      return "current";
+    }
+    return at.ordinal() < p.stage().ordinal() ? "done" : "pending";
   }
 
   private static QueuedView queued(ActiveRun.Queued q, boolean preview, boolean sending) {
@@ -4004,10 +4085,10 @@ public class RunService {
     return run;
   }
 
-  /** The row, which must verify: 404 for none, 409 for one changed outside GateRook. */
+  /** The row, which must verify with its stages: 404 for none, 409 for one changed outside GateRook. */
   private DevelopmentRunEntity verified(String id) {
     DevelopmentRunEntity row = rows.get(id);
-    if (!rows.verified(row)) {
+    if (!verified(row)) {
       throw RunRows.changedOutside();
     }
     return row;
@@ -4016,10 +4097,15 @@ public class RunService {
   /** The row for the desktop app's main process: 404 for an unknown run and for one that doesn't verify. */
   private DevelopmentRunEntity internal(String id) {
     DevelopmentRunEntity row = rows.get(id);
-    if (!rows.verified(row)) {
+    if (!verified(row)) {
       throw ProblemException.notFound("Run not found", "There is no such run.");
     }
     return row;
+  }
+
+  /** A run's row and its stages decide together what the run may do, so both must verify. */
+  private boolean verified(DevelopmentRunEntity row) {
+    return rows.verified(row) && pipelines.find(row).verified();
   }
 
   private Object lock(String id) {

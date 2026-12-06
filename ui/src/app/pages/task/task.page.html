@@ -29,18 +29,20 @@
           }
         </div>
       </div>
-      @if (ph !== null) {
-        <!-- Where the run is, then what you can do: a one-line stepper that names only the step the run is on, then
-             at most one action of the stage, the rest under More actions. Before a run the stepper stands alone. -->
+      @if (ph !== null && (!stagesCard() || (r && r.state !== 'changed'))) {
+        <!-- What you can do: at most one action of the stage, the rest under More actions. The Stages card says where
+             the run is; a run started before stages has a one-line stepper here instead. -->
         <div class="gw-page-header__actions">
-          <ol class="gw-stepper gw-stepper--inline" [attr.aria-label]="r ? 'Task ' + k : 'Task, not started'">
-            @for (s of steps(); track s.label) {
-              <li class="gw-stepper__step" [attr.data-state]="s.state" [attr.aria-current]="s.state === 'current' || s.state === 'error' ? 'step' : null">
-                <span class="gw-stepper__marker" aria-hidden="true">@switch (s.state) {@case ('complete') {<svg lucideIcon="check" class="gw-icon gw-icon--sm"></svg>} @case ('error') {<svg lucideIcon="x" class="gw-icon gw-icon--sm"></svg>} @default {{{ $index + 1 }}}}</span>
-                <span class="gw-stepper__label">{{ s.label }}@if (s.state === 'complete') {<span class="gw-sr-only">, completed</span>} @else if (s.state === 'error') {<span class="gw-sr-only">, failed</span>}</span>
-              </li>
-            }
-          </ol>
+          @if (!stagesCard()) {
+            <ol class="gw-stepper gw-stepper--inline" [attr.aria-label]="r ? 'Task ' + k : 'Task, not started'">
+              @for (s of steps(); track s.label) {
+                <li class="gw-stepper__step" [attr.data-state]="s.state" [attr.aria-current]="s.state === 'current' || s.state === 'error' ? 'step' : null">
+                  <span class="gw-stepper__marker" aria-hidden="true">@switch (s.state) {@case ('complete') {<svg lucideIcon="check" class="gw-icon gw-icon--sm"></svg>} @case ('error') {<svg lucideIcon="x" class="gw-icon gw-icon--sm"></svg>} @default {{{ $index + 1 }}}}</span>
+                  <span class="gw-stepper__label">{{ s.label }}@if (s.state === 'complete') {<span class="gw-sr-only">, completed</span>} @else if (s.state === 'error') {<span class="gw-sr-only">, failed</span>}</span>
+                </li>
+              }
+            </ol>
+          }
           @if (r && r.state !== 'changed') {
             @if (ph === 'work' && r.state !== 'ready' && !interruptWhy()) {
               <button class="gw-btn" type="button" [attr.aria-disabled]="busy() ? 'true' : null" [attr.aria-busy]="busy() === 'interrupt' ? 'true' : null" (click)="interrupt()"><svg lucideIcon="circle-pause" class="gw-icon"></svg> Interrupt</button>
@@ -330,6 +332,11 @@
 
         @if (subagents().length) {
           <section gwRunSubagents [run]="r" [agent]="agentName()" [subagents]="subagents()"></section>
+        }
+
+        <!-- Where the run is: its stages, then what is read once about it. -->
+        @if (r.pipeline; as stages) {
+          <section gwRunStages [pipeline]="stages" [run]="r" [agent]="agentName()" [saving]="savingStages()" (changed)="setStages($event)"></section>
         }
 
         <section class="gw-card" aria-labelledby="tk-run-t">

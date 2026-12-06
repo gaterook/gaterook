@@ -4,7 +4,10 @@ import {
   Issue,
   Run,
   RunItem,
+  RunPipeline,
   RunPreview,
+  RunStage,
+  RunStageId,
   TrackerConnection,
 } from '../../core/api/development.api';
 
@@ -12,6 +15,35 @@ import {
  * Test data only (imported by the specs, never by the page): PAY-311 of the demo world, Claude Code on the Personal
  * account, in the shapes the admin API answers.
  */
+
+const STAGE_ORDER: readonly RunStageId[] = [
+  'brief', 'plan', 'plan-review', 'test-plan', 'implementation', 'checks', 'findings', 'hand-off', 'close',
+];
+/** Where a stage stands in the run: the test plan is written alongside Implementation. */
+const stageAt = (id: RunStageId) => STAGE_ORDER.indexOf(id === 'test-plan' ? 'implementation' : id);
+
+/** A run's stages as the core gives them (`Run.pipeline`), on `stage` with `off` turned off. */
+export function pipeline(stage: RunStageId, off: readonly RunStageId[] = [], more: Partial<RunPipeline> = {}): RunPipeline {
+  const stages = STAGE_ORDER.map((id): RunStage => ({
+    id,
+    state: off.includes(id)
+      ? 'skipped'
+      : stageAt(id) < stageAt(stage) ? 'done' : stageAt(id) === stageAt(stage) ? 'current' : 'pending',
+    // As the core's PipelineRules.changeable: only what lies ahead, never Implementation.
+    changeable: id !== 'implementation' && STAGE_ORDER.indexOf(id) > STAGE_ORDER.indexOf(stage),
+  }));
+  return {
+    stage,
+    risk: null,
+    waiting: null,
+    round: 1,
+    done: stages.filter((s) => s.state === 'done').length,
+    total: STAGE_ORDER.length - off.length,
+    skipped: off.length,
+    stages,
+    ...more,
+  };
+}
 
 export const JIRA: TrackerConnection = {
   id: 'tc_1',

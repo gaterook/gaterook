@@ -42,7 +42,7 @@ import {
   runOfIssue,
   startChoices,
 } from '../task/task.data';
-import { GwAgentsAtWork, RunCard, runCard } from './agents-at-work';
+import { GwAgentsAtWork, RunCard, planLine, runCard } from './agents-at-work';
 import { groupIssues, inTaskList, issueKind, priorityMark } from './issues.data';
 import { GwNewIssue } from './new-issue';
 import { GwIssueAssignee } from './issue-assignee';
@@ -128,6 +128,8 @@ const plural = (n: number) => `${n} ${n === 1 ? 'ticket' : 'tickets'}`;
 export class TasksPage {
   protected readonly store = inject(DevelopmentStore);
   protected readonly time = inject(TimeService);
+  /** Where a working run is, on its issue's row: "Writing the brief". */
+  protected readonly plan = planLine;
   /** An agent's row on AI apps, where its accounts are. */
   protected readonly appAnchor = appAnchor;
   private readonly api = inject(DevelopmentApi);

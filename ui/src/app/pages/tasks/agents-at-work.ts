@@ -1,11 +1,12 @@
 import { ChangeDetectionStrategy, Component, computed, inject } from '@angular/core';
 import { RouterLink } from '@angular/router';
-import { DevelopmentAgent, Run } from '../../core/api/development.api';
+import { DevelopmentAgent, Run, RunPipeline } from '../../core/api/development.api';
 import { DevelopmentStore } from '../../core/stores/development.store';
 import { TimeService } from '../../core/time/time.service';
 import { GwClientMark } from '../../kit/elements/shared/client-mark';
 import { GwIcon } from '../../kit/icons';
 import { agentName } from '../agents/agents.data';
+import { skippedLine } from '../task/run-stages';
 import { RunStatus, accountOf, inProgress, byUrgency, needsYou, runPosition, runStatus } from '../task/task.data';
 
 /** A run as Tasks and Overview show it: its agent and account by name, its status, and where its next step is. */
@@ -47,12 +48,50 @@ export function runCard(run: Run, agents: readonly DevelopmentAgent[] | null, ru
   };
 }
 
-/** Where the run is in its plan: "Step 2 of 3: Fix it", "All 3 steps done", or that the plan is still coming. */
-export function planLine(run: Pick<Run, 'plan' | 'state'>): string {
+/**
+ * Where the run is, in the task page's words: its stage ("Writing the brief", "Implementation, step 3 of 4: Choose the
+ * retry limit", "All 3 checks passed in round 2") and the stages turned off. A run started before stages says where
+ * it is in its plan: "Step 2 of 3: Fix it", "All 3 steps done", or that the plan is still coming.
+ */
+export function planLine(run: Pick<Run, 'plan' | 'state' | 'pipeline'>): string {
+  const going = run.state === 'starting' || run.state === 'working';
   const plan = run.plan;
-  if (!plan?.total) return run.state === 'starting' || run.state === 'working' ? 'Making a plan' : 'No plan reported';
-  if (plan.done >= plan.total || !plan.current) return `All ${plan.total} ${plan.total === 1 ? 'step' : 'steps'} done`;
-  return `Step ${Math.min(plan.done + 1, plan.total)} of ${plan.total}: ${plan.current}`;
+  const steps = !plan?.total
+    ? null
+    : plan.done >= plan.total || !plan.current
+      ? `all ${plan.total} ${plan.total === 1 ? 'step' : 'steps'} done`
+      : `step ${Math.min(plan.done + 1, plan.total)} of ${plan.total}: ${plan.current}`;
+  const p = run.pipeline;
+  if (!p) return steps ? `${steps[0].toUpperCase()}${steps.slice(1)}` : going ? 'Making a plan' : 'No plan reported';
+  const skipped = skippedLine(p);
+  const line = stageLine(p, going, steps);
+  return skipped ? `${line} · ${skipped}` : line;
+}
+
+function stageLine(p: RunPipeline, going: boolean, steps: string | null): string {
+  const round = p.round > 1 ? `, round ${p.round}` : '';
+  switch (p.stage) {
+    case 'brief':
+      return going ? 'Writing the brief' : 'Brief';
+    case 'plan':
+      return going ? 'Making the plan' : 'Plan';
+    case 'plan-review':
+      return going ? 'A separate session is checking the plan' : 'Plan review';
+    case 'test-plan':
+    case 'implementation':
+      return steps ? `Implementation, ${steps}` : 'Implementation';
+    case 'checks':
+      return going ? `Running the 3 checks${round}` : `Checks${round}`;
+    case 'findings':
+      return going ? `Fixing what the checks found${round}` : `Findings${round}`;
+    case 'hand-off':
+      // Reaching it with Checks on means all three passed, in this round.
+      return p.stages.some((s) => s.id === 'checks' && s.state === 'done')
+        ? `All 3 checks passed in round ${p.round}`
+        : 'Ready to hand off';
+    case 'close':
+      return 'Waits for the merge';
+  }
 }
 
 /**

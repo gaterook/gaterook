@@ -5,7 +5,7 @@ import { Run } from '../../core/api/development.api';
 import { DevelopmentStore } from '../../core/stores/development.store';
 import { TimeService } from '../../core/time/time.service';
 import { provideKitIcons } from '../../kit/icons';
-import { run } from '../task/task.fixtures';
+import { pipeline, run } from '../task/task.fixtures';
 import { GwAgentsAtWork, planLine } from './agents-at-work';
 
 describe('planLine', () => {
@@ -20,6 +20,30 @@ describe('planLine', () => {
     expect(planLine({ state: 'working' })).toBe('Making a plan');
     expect(planLine({ state: 'idle', plan: null })).toBe('No plan reported');
     expect(planLine({ state: 'working', plan: { done: 0, total: 0, current: null } })).toBe('Making a plan');
+  });
+
+  it('says the stage a run with stages is on, in the task page’s words', () => {
+    expect(planLine({ state: 'working', pipeline: pipeline('brief') })).toBe('Writing the brief');
+    expect(planLine({ state: 'starting', pipeline: pipeline('plan') })).toBe('Making the plan');
+    expect(planLine({ state: 'stopped', pipeline: pipeline('plan') })).toBe('Plan');
+    expect(planLine({
+      state: 'working', pipeline: pipeline('implementation'),
+      plan: { done: 2, total: 4, current: 'Choose the retry limit' },
+    })).toBe('Implementation, step 3 of 4: Choose the retry limit');
+    expect(planLine({ state: 'working', pipeline: pipeline('implementation') })).toBe('Implementation');
+    expect(planLine({ state: 'working', pipeline: pipeline('checks', [], { round: 2 }) }))
+      .toBe('Running the 3 checks, round 2');
+    expect(planLine({ state: 'ready', pipeline: pipeline('hand-off', [], { round: 2 }) }))
+      .toBe('All 3 checks passed in round 2');
+    expect(planLine({ state: 'handed-off', pipeline: pipeline('close') })).toBe('Waits for the merge');
+  });
+
+  it('names the stages turned off, so nobody takes them for checked', () => {
+    expect(planLine({ state: 'ready', pipeline: pipeline('hand-off', ['plan-review']) }))
+      .toBe('All 3 checks passed in round 1 · Plan review skipped');
+    // Without the checks nothing passed them.
+    expect(planLine({ state: 'ready', pipeline: pipeline('hand-off', ['checks', 'findings']) }))
+      .toBe('Ready to hand off · Checks and Findings skipped');
   });
 });
 

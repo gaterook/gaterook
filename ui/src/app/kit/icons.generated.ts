@@ -1,5 +1,5 @@
 // Generated Lucide icon data from @lucide/angular 1.49.0; do not edit by hand.
-// 222 kit icon names → 222 icons (aliases keep the kit's spelling).
+// 224 kit icon names → 224 icons (aliases keep the kit's spelling).
 import type { LucideIconData } from '@lucide/angular';
 
 /** Every icon the kit uses (the `icon` data of the @lucide/angular class named in each comment). */
@@ -374,6 +374,8 @@ export const KIT_ICONS: readonly LucideIconData[] = [
   {"name":"ship-wheel","size":24,"node":[["circle",{"cx":"12","cy":"12","r":"8","key":"46899m"}],["path",{"d":"M12 2v7.5","key":"1e5rl5"}],["path",{"d":"m19 5-5.23 5.23","key":"1ezxxf"}],["path",{"d":"M22 12h-7.5","key":"le1719"}],["path",{"d":"m19 19-5.23-5.23","key":"p3fmgn"}],["path",{"d":"M12 14.5V22","key":"dgcmos"}],["path",{"d":"M10.23 13.77 5 19","key":"qwopd4"}],["path",{"d":"M9.5 12H2","key":"r7bup8"}],["path",{"d":"M10.23 10.23 5 5","key":"k2y7lj"}],["circle",{"cx":"12","cy":"12","r":"2.5","key":"ix0uyj"}]]},
   // LucideSiren
   {"name":"siren","size":24,"node":[["path",{"d":"M7 18v-6a5 5 0 1 1 10 0v6","key":"pcx96s"}],["path",{"d":"M5 21a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-1a2 2 0 0 0-2-2H7a2 2 0 0 0-2 2z","key":"1b4s83"}],["path",{"d":"M21 12h1","key":"jtio3y"}],["path",{"d":"M18.5 4.5 18 5","key":"g5sp9y"}],["path",{"d":"M2 12h1","key":"1uaihz"}],["path",{"d":"M12 2v1","key":"11qlp1"}],["path",{"d":"m4.929 4.929.707.707","key":"1i51kw"}],["path",{"d":"M12 12v6","key":"3ahymv"}]]},
+  // LucideSkipForward
+  {"name":"skip-forward","size":24,"node":[["path",{"d":"M21 4v16","key":"7j8fe9"}],["path",{"d":"M6.029 4.285A2 2 0 0 0 3 6v12a2 2 0 0 0 3.029 1.715l9.997-5.998a2 2 0 0 0 .003-3.432z","key":"zs4d6"}]]},
   // LucideSlidersHorizontal
   {"name":"sliders-horizontal","size":24,"node":[["path",{"d":"M10 5H3","key":"1qgfaw"}],["path",{"d":"M12 19H3","key":"yhmn1j"}],["path",{"d":"M14 3v4","key":"1sua03"}],["path",{"d":"M16 17v4","key":"1q0r14"}],["path",{"d":"M21 12h-9","key":"1o4lsq"}],["path",{"d":"M21 19h-5","key":"1rlt1p"}],["path",{"d":"M21 5h-7","key":"1oszz2"}],["path",{"d":"M8 10v4","key":"tgpxqk"}],["path",{"d":"M8 12H3","key":"a7s4jb"}]]},
   // LucideSparkles
@@ -418,6 +420,8 @@ export const KIT_ICONS: readonly LucideIconData[] = [
   {"name":"trending-up","size":24,"node":[["path",{"d":"M16 7h6v6","key":"box55l"}],["path",{"d":"m22 7-8.5 8.5-5-5L2 17","key":"1t1m79"}]]},
   // LucideTriangleAlert
   {"name":"triangle-alert","size":24,"node":[["path",{"d":"m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3","key":"wmoenq"}],["path",{"d":"M12 9v4","key":"juzpu7"}],["path",{"d":"M12 17h.01","key":"p32p05"}]],"aliases":["alert-triangle"]},
+  // LucideUndo2
+  {"name":"undo-2","size":24,"node":[["path",{"d":"M9 14 4 9l5-5","key":"102s5s"}],["path",{"d":"M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11","key":"f3b9sd"}]]},
   // LucideUnplug
   {"name":"unplug","size":24,"node":[["path",{"d":"m19 5 3-3","key":"yk6iyv"}],["path",{"d":"m2 22 3-3","key":"19mgm9"}],["path",{"d":"M6.3 20.3a2.4 2.4 0 0 0 3.4 0L12 18l-6-6-2.3 2.3a2.4 2.4 0 0 0 0 3.4Z","key":"goz73y"}],["path",{"d":"M7.5 13.5 10 11","key":"7xgeeb"}],["path",{"d":"M10.5 16.5 13 14","key":"10btkg"}],["path",{"d":"m12 6 6 6 2.3-2.3a2.4 2.4 0 0 0 0-3.4l-2.6-2.6a2.4 2.4 0 0 0-3.4 0Z","key":"1snsnr"}]]},
   // LucideUpload
@@ -637,6 +641,7 @@ export const KIT_ICON_NAMES: readonly string[] = [
   'shield-x',
   'ship-wheel',
   'siren',
+  'skip-forward',
   'sliders-horizontal',
   'sparkles',
   'split',
@@ -659,6 +664,7 @@ export const KIT_ICON_NAMES: readonly string[] = [
   'trending-down',
   'trending-up',
   'triangle-alert',
+  'undo-2',
   'unplug',
   'upload',
   'user-check',

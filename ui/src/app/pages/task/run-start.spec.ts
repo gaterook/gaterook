@@ -366,6 +366,31 @@ describe('Start review', () => {
     expect(form.querySelector('gw-run-base-branch')).toBeNull();
   });
 
+  it('names the stages the run will go through and starts with the ones turned off', async () => {
+    const { el, fixture, submit } = await render();
+    const card = el.querySelector('#tk-start-stages')!;
+    const count = () => card.querySelector('.gw-card__description')?.textContent?.trim();
+    expect(count()).toBe('All 9 are on');
+    expect(card.querySelectorAll('.gw-timeline__item')).toHaveLength(9);
+    // Every stage on: the start says nothing of them.
+    await submit();
+    expect(api.startRun.mock.lastCall?.[0]).not.toHaveProperty('stagesOff');
+
+    card.querySelector<HTMLButtonElement>('.gw-card__actions button')!.click();
+    await fixture.whenStable();
+    el.querySelector<HTMLInputElement>('#tk-start-stages-plan-review')!.click();
+    await fixture.whenStable();
+    card.querySelector('dialog')!.querySelector<HTMLButtonElement>('button[type="submit"]')!.click();
+    await fixture.whenStable();
+    expect(TestBed.inject(ToastService).toasts().at(-1)).toMatchObject({
+      title: 'Stages saved',
+      body: 'Plan review is off for this run.',
+    });
+    expect(count()).toBe('8 of 9 are on');
+    await submit();
+    expect(api.startRun.mock.lastCall?.[0].stagesOff).toEqual(['plan-review']);
+  });
+
   it('previews a custom branch in the suggested first message and validates the name before starting', async () => {
     const p = preview({ message: 'Use gaterook/pay-311. Keep gaterook/pay-311-backup.' });
     const { el, submit, fixture, host } = await render(p);

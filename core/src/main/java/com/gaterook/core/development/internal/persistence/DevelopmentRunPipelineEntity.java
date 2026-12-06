@@ -1,0 +1,71 @@
+package com.gaterook.core.development.internal.persistence;
+
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
+import jakarta.persistence.Version;
+import java.util.Objects;
+import org.hibernate.annotations.OptimisticLock;
+
+/**
+ * A run's place in its nine stages: the stages the person turned off (their ids, comma-separated), the stage it is on,
+ * the risk class its brief gave, the round of checks and what it waits for from the person. Under a row MAC, like the
+ * run's own row.
+ */
+@Entity
+@Table(name = "development_run_pipeline")
+public class DevelopmentRunPipelineEntity {
+
+  @Id
+  @Column(name = "run_id", length = 40, nullable = false, updatable = false)
+  private String runId;
+
+  @Column(name = "stages_off", length = 200, nullable = false)
+  private String stagesOff;
+
+  @Column(name = "stage", length = 16, nullable = false)
+  private String stage;
+
+  @Column(name = "risk", length = 8)
+  private String risk;
+
+  @Column(name = "check_round", nullable = false)
+  private int round;
+
+  @Column(name = "waiting", length = 16)
+  private String waiting;
+
+  /** HMAC of the row ({@code platform.RowMac}); written after the flush that settled {@code version}. */
+  @OptimisticLock(excluded = true)
+  @Column(name = "mac")
+  private byte[] mac;
+
+  @Version
+  @Column(name = "version", nullable = false)
+  private long version;
+
+  protected DevelopmentRunPipelineEntity() {}
+
+  public DevelopmentRunPipelineEntity(String runId, String stagesOff, String stage) {
+    this.runId = Objects.requireNonNull(runId, "runId");
+    this.stagesOff = Objects.requireNonNull(stagesOff, "stagesOff");
+    this.stage = Objects.requireNonNull(stage, "stage");
+    this.round = 1;
+  }
+
+  public String getRunId() { return runId; }
+  public String getStagesOff() { return stagesOff; }
+  public void setStagesOff(String stagesOff) { this.stagesOff = Objects.requireNonNull(stagesOff, "stagesOff"); }
+  public String getStage() { return stage; }
+  public void setStage(String stage) { this.stage = Objects.requireNonNull(stage, "stage"); }
+  public String getRisk() { return risk; }
+  public void setRisk(String risk) { this.risk = risk; }
+  public int getRound() { return round; }
+  public void setRound(int round) { this.round = round; }
+  public String getWaiting() { return waiting; }
+  public void setWaiting(String waiting) { this.waiting = waiting; }
+  public byte[] getMac() { return mac; }
+  public void setMac(byte[] mac) { this.mac = mac; }
+  public long getVersion() { return version; }
+}
