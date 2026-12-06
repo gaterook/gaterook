@@ -721,7 +721,8 @@ describe('GwRunStageCard', () => {
     const { title, description, el } = await render(run({ state: 'idle', pipeline: waitingApproval() }));
     expect(title()).toBe('Plan review');
     expect(description()).toBe('Checked by a separate session of Claude Code at 12:11 · waits for your approval');
-    expect(squash(el.querySelector('.gw-card__body > p')?.textContent)).toBe('No blockers 1 note: Cap the total wait.');
+    expect(squash(el.querySelector('#tk-stage-verdict')?.textContent)).toBe('No blockers 1 note: Cap the total wait.');
+    expect(el.querySelector('[aria-label="Notes of the review"]')).toBeNull();
     expect(squash(el.querySelector('#tk-stage-plan-t')?.textContent)).toBe('The plan · 3 steps');
     expect(el.querySelectorAll('gw-stage-report ol li')).toHaveLength(3);
 
@@ -755,11 +756,35 @@ describe('GwRunStageCard', () => {
     );
     const { description, el } = await render(run({ state: 'working', pipeline: p }));
     expect(description()).toBe('Claude Code is revising it');
-    expect(squash(el.querySelector('.gw-card__body > p')?.textContent)).toBe('1 blocker The retry has no limit');
+    expect(squash(el.querySelector('#tk-stage-verdict')?.textContent)).toBe('1 blocker The retry has no limit');
     expect(squash(el.querySelector('#tk-stage-plan-t')?.textContent)).toBe('The plan before · 3 steps');
 
     const owed = await render(run({ state: 'idle', pipeline: { ...p, waiting: 'plan' } }));
     expect(owed.description()).toBe('Claude Code ended its turn without revising it');
+  });
+
+  it('lists the review’s notes, or the blockers it sent the plan back with, one to a line when there are several', async () => {
+    const notes = ['Cap the total wait.', 'Name the lease in the log.', 'Test a retry after a slow success.'];
+    const { el } = await render(run({
+      state: 'idle',
+      pipeline: waitingApproval({ summary: 'No blockers, 3 notes', report: { verdict: 'no-blockers', notes } }),
+    }));
+    expect(squash(el.querySelector('#tk-stage-verdict')?.textContent)).toBe('No blockers 3 notes:');
+    const listed = [...el.querySelectorAll('[aria-label="Notes of the review"] li')].map((li) => squash(li.textContent));
+    expect(listed).toEqual(['1. Cap the total wait.', '2. Name the lease in the log.', '3. Test a retry after a slow success.']);
+
+    const blockers = ['The retry has no limit.', 'A whole-cent float under-refunds.'];
+    const back = withStage(
+      withStage(pipeline('plan', [], { risk: 'medium' }), 'plan', { rounds: 1, report: PLAN_REPORT }),
+      'plan-review',
+      { rounds: 1, summary: '2 blockers', report: { verdict: 'blockers', blockers, notes } },
+    );
+    const sent = await render(run({ state: 'working', pipeline: back }));
+    // The blockers are what sent it back: its notes stay in the task file.
+    expect(squash(sent.el.querySelector('#tk-stage-verdict')?.textContent)).toBe('2 blockers');
+    const found = [...sent.el.querySelectorAll('[aria-label="Blockers the review found"] li')].map((li) => squash(li.textContent));
+    expect(found).toEqual(['1. The retry has no limit.', '2. A whole-cent float under-refunds.']);
+    expect(sent.el.querySelector('[aria-label="Notes of the review"]')).toBeNull();
   });
 
   it('on Implementation, has the agent’s steps with a progress bar, and says which step waits for you since when', async () => {

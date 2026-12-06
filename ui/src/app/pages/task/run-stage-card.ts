@@ -568,14 +568,32 @@ export function skippedOpen(p: RunPipeline): readonly string[] {
           }
         </ul>
       }
+      @if (shownVerdict(); as r) {
+        <!-- The review's verdict: one blocker or note reads in the badge's line, several are a numbered list. -->
+        <div class="gw-stack gw-stack--sm">
+          <p class="gw-text-small" id="tk-stage-verdict">
+            @if (r.verdict === 'blockers') {
+              <span class="gw-badge gw-badge--sm gw-badge--warning"><svg lucideIcon="triangle-alert" class="gw-icon gw-badge__icon"></svg>{{ blockers() }}</span>
+            } @else {
+              <span class="gw-badge gw-badge--sm gw-badge--success"><svg lucideIcon="check" class="gw-icon gw-badge__icon"></svg>No blockers</span>
+              @if (found().length) { {{ notes() }}:}
+            }
+            @if (found().length === 1) { {{ found()[0] }}}
+          </p>
+          @if (found().length > 1) {
+            <ol class="gw-stack gw-stack--sm" [attr.aria-label]="r.verdict === 'blockers' ? 'Blockers the review found' : 'Notes of the review'">
+              @for (x of found(); track $index) {
+                <li class="gw-text-small"><span class="gw-fg-muted gw-tabular">{{ $index + 1 }}.</span> {{ x }}</li>
+              }
+            </ol>
+          }
+        </div>
+      }
       @switch (stage()) {
         @case ('brief') {
           <p class="gw-text-small gw-fg-muted">The brief shows here when it is done: what is asked, the acceptance criteria, what is out of scope, the risk class and its questions for you. No file changes before the plan is through.</p>
         }
         @case ('plan') {
-          @if (sentBack(); as r) {
-            <p class="gw-text-small"><span class="gw-badge gw-badge--sm gw-badge--warning"><svg lucideIcon="triangle-alert" class="gw-icon gw-badge__icon"></svg>{{ blockers() }}</span> {{ r.blockers?.join(' ') }}</p>
-          }
           @if (previous(); as s) {
             <section class="gw-stack gw-stack--sm" aria-labelledby="tk-stage-plan-t">
               <h3 class="gw-text-h3" id="tk-stage-plan-t">The plan before · {{ steps(s) }}</h3>
@@ -586,16 +604,6 @@ export function skippedOpen(p: RunPipeline): readonly string[] {
           }
         }
         @case ('plan-review') {
-          @if (verdict(); as r) {
-            <p class="gw-text-small">
-              @if (r.verdict === 'blockers') {
-                <span class="gw-badge gw-badge--sm gw-badge--warning"><svg lucideIcon="triangle-alert" class="gw-icon gw-badge__icon"></svg>{{ blockers() }}</span> {{ r.blockers?.join(' ') }}
-              } @else {
-                <span class="gw-badge gw-badge--sm gw-badge--success"><svg lucideIcon="check" class="gw-icon gw-badge__icon"></svg>No blockers</span>
-                @if (r.notes?.length) { {{ notes() }}: {{ r.notes.join(' ') }}}
-              }
-            </p>
-          }
           @if (planStage(); as s) {
             <section class="gw-stack gw-stack--sm" aria-labelledby="tk-stage-plan-t">
               <h3 class="gw-text-h3" id="tk-stage-plan-t">The plan · {{ steps(s) }}</h3>
@@ -807,6 +815,16 @@ export class GwRunStageCard {
   protected readonly verdict = computed(() => reviewOf(this.reviewStage()));
   /** On Plan again after the review found blockers: what it found. */
   protected readonly sentBack = computed(() => (this.verdict()?.verdict === 'blockers' ? this.verdict() : null));
+  /** The verdict the card shows: on Plan review, and on Plan again when the review sent the plan back. */
+  protected readonly shownVerdict = computed(() => {
+    const stage = this.stage();
+    return stage === 'plan-review' ? this.verdict() : stage === 'plan' ? this.sentBack() : null;
+  });
+  /** What that verdict found: its blockers, else its notes. */
+  protected readonly found = computed(() => {
+    const r = this.shownVerdict();
+    return (r?.verdict === 'blockers' ? r.blockers : r?.notes) ?? [];
+  });
   /** The plan the agent revises, when it reported one before. */
   protected readonly previous = computed(() => (this.stage() === 'plan' ? this.planStage() : null));
   protected readonly blockers = computed(() => count(Math.max(this.verdict()?.blockers?.length ?? 0, 1), 'blocker'));
