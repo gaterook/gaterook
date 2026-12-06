@@ -499,8 +499,8 @@ export interface PlanReviewReport {
 /**
  * A stage of a run: `skipped` is turned off by the person; `changeable` says it can still be turned on or off. What it
  * left comes from its latest report: one line of it, how many times it was reported, how that round ended (`ended`:
- * without a report, such as a review without a verdict) and when. The run list leaves all of that out: the run's own
- * read has it.
+ * without a report, such as a review without a verdict) and when; on Plan review, when the person approved the plan
+ * after it. The run list leaves all of that out: the run's own read has it.
  */
 export interface RunStage {
   readonly id: RunStageId;
@@ -511,6 +511,7 @@ export interface RunStage {
   readonly outcome?: 'working' | 'done' | 'ended' | null;
   readonly endedAt?: Iso | null;
   readonly report?: BriefReport | PlanReport | PlanReviewReport | null;
+  readonly approvedAt?: Iso | null;
 }
 
 /**

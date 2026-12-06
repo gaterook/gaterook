@@ -1,5 +1,5 @@
 import { ChangeDetectionStrategy, Component, computed, inject, input, viewChild } from '@angular/core';
-import { BriefReport, PlanReport, PlanReviewReport, Run, RunStage, RunStageId } from '../../core/api/development.api';
+import { BriefReport, PlanReport, PlanReviewReport, Run, RunPipeline, RunStage, RunStageId } from '../../core/api/development.api';
 import { TimeService } from '../../core/time/time.service';
 import { GwDialog, GwDialogClose } from '../../kit/dialog';
 import { GwIcon } from '../../kit/icons';
@@ -24,6 +24,21 @@ export function reviewOf(stage: RunStage | null | undefined): PlanReviewReport |
 }
 
 /**
+ * Who let a reviewed plan through, before the time of the person's approval: why it waited for them and that they
+ * approved it, or that a low risk went on without them. Empty for another stage, or a plan nobody approved yet.
+ */
+export function approvalText(stage: RunStage, risk: RunPipeline['risk'], time: TimeService): string {
+  if (stage.id !== 'plan-review') return '';
+  const r = reviewOf(stage);
+  if (stage.approvedAt) {
+    const by = `approved by you ${today(time, stage.approvedAt) ? 'at' : 'on'}`;
+    const why = r?.verdict === 'blockers' ? `After ${count(stage.rounds ?? 1, 'round')}` : risk ? `${capital(risk)} risk` : '';
+    return why ? `${why}, so it waited for you: ${by}` : capital(by);
+  }
+  return stage.state === 'done' && r?.verdict === 'no-blockers' && risk === 'low' ? 'Low risk, so it was approved without you' : '';
+}
+
+/**
  * What a stage left, in the agent's own words (kit task.html): the brief's goal, criteria, scope, risk class and
  * questions; the plan's steps, how it works now, the alternatives, threats and rollback; the review's verdict, blockers
  * and notes. The stage card and the task file put their own heading and caption above it.
@@ -39,7 +54,7 @@ export function reviewOf(stage: RunStage | null | undefined): PlanReviewReport |
         <div class="gw-kv__row"><dt class="gw-kv__key">Goal</dt><dd class="gw-kv__value">{{ b.goal }}</dd></div>
         <div class="gw-kv__row"><dt class="gw-kv__key">Acceptance criteria</dt><dd class="gw-kv__value">@for (c of b.criteria; track $index) {@if (!$first) {<br>}{{ $index + 1 }}. {{ c }}} @empty {None}</dd></div>
         <div class="gw-kv__row"><dt class="gw-kv__key">Out of scope</dt><dd class="gw-kv__value">@for (o of b.outOfScope ?? []; track $index) {@if (!$first) {<br>}{{ o }}} @empty {Nothing named}</dd></div>
-        <div class="gw-kv__row"><dt class="gw-kv__key">Risk class</dt><dd class="gw-kv__value">{{ risk(b) }}</dd></div>
+        <div class="gw-kv__row"><dt class="gw-kv__key">Risk class</dt><dd class="gw-kv__value">{{ riskClass(b) }}</dd></div>
         <div class="gw-kv__row"><dt class="gw-kv__key">Questions for you</dt><dd class="gw-kv__value">@for (q of b.questions ?? []; track $index) {@if (!$first) {<br>}{{ $index + 1 }}. {{ q }}} @empty {None}</dd></div>
       </dl>
     } @else if (plan(); as p) {
@@ -64,6 +79,7 @@ export function reviewOf(stage: RunStage | null | undefined): PlanReviewReport |
           } @else {
             <span class="gw-badge gw-badge--sm gw-badge--success"><svg lucideIcon="check" class="gw-icon gw-badge__icon"></svg>No blockers</span>
           }
+          @if (decision(); as d) { {{ d }}@if (stage().approvedAt; as at) { <time [attr.datetime]="time.iso(at)" [attr.title]="time.absolute(at)">{{ ended(at) }}</time>}}
         </dd></div>
         @if (r.blockers?.length) {
           <div class="gw-kv__row"><dt class="gw-kv__key">Blockers</dt><dd class="gw-kv__value">@for (x of r.blockers; track $index) {@if (!$first) {<br>}{{ $index + 1 }}. {{ x }}}</dd></div>
@@ -74,15 +90,23 @@ export function reviewOf(stage: RunStage | null | undefined): PlanReviewReport |
   `,
 })
 export class GwStageReport {
+  protected readonly time = inject(TimeService);
   readonly stage = input.required<RunStage>();
+  /** The run's risk class, which says why a plan waited for the person after its review. */
+  readonly risk = input<RunPipeline['risk']>(null);
 
   protected readonly brief = computed(() => briefOf(this.stage()));
   protected readonly plan = computed(() => planOf(this.stage()));
   protected readonly review = computed(() => reviewOf(this.stage()));
   protected readonly blockers = computed(() => count(Math.max(this.review()?.blockers?.length ?? 0, 1), 'blocker'));
+  /** After the verdict, who let the plan through (kit task.html): "Medium risk, so it waited for you: approved by you at". */
+  protected readonly decision = computed(() => approvalText(this.stage(), this.risk(), this.time));
+  protected ended(at: string): string {
+    return endedText(this.time, at);
+  }
 
   /** "Medium: touches the payment flow". */
-  protected risk(b: BriefReport): string {
+  protected riskClass(b: BriefReport): string {
     return b.riskReason ? `${capital(b.risk)}: ${b.riskReason}` : capital(b.risk);
   }
 }
@@ -108,9 +132,9 @@ export class GwStageReport {
             <h3 class="gw-text-h3" [id]="id() + '-' + s.id + '-t'">{{ label(s.id) }}</h3>
             <p class="gw-text-caption gw-fg-muted">{{ by(s) }} {{ today(time, s.endedAt) ? 'at' : 'on' }} <time [attr.datetime]="time.iso(s.endedAt)" [attr.title]="time.absolute(s.endedAt)">{{ when(s.endedAt) }}</time>@if (s.id === 'brief') {, from {{ run().key }}}</p>
             @if (s.report) {
-              <gw-stage-report [stage]="s" />
+              <gw-stage-report [stage]="s" [risk]="run().pipeline?.risk ?? null" />
             } @else {
-              <p class="gw-text-small gw-fg-muted">No result: the session ended without one.</p>
+              <p class="gw-text-small gw-fg-muted">No result: the session ended without one.@if (s.approvedAt; as at) { {{ approval(s) }} <time [attr.datetime]="time.iso(at)" [attr.title]="time.absolute(at)">{{ when(at) }}</time>.}</p>
             }
           </section>
         } @empty {
@@ -141,6 +165,11 @@ export class GwRunTaskFile {
   /** The time it ended, or the day when that was another day. */
   protected when(at: string | null | undefined): string {
     return endedText(this.time, at);
+  }
+
+  /** A review that ended without a verdict, which the person let through: "Medium risk, so it waited for you: …". */
+  protected approval(s: RunStage): string {
+    return approvalText(s, this.run().pipeline?.risk ?? null, this.time);
   }
 
   /** Opens the file at `stage`, which takes the keyboard; focus goes back to `opener` on close. */

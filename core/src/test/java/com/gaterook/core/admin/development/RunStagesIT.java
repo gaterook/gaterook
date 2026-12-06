@@ -407,6 +407,11 @@ class RunStagesIT {
     JsonNode approved = api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/plan/approve", null);
     assertThat(approved.at("/pipeline/stage").asString()).isEqualTo("implementation");
     assertThat(approved.at("/pipeline/waiting").isNull()).isTrue();
+    // The review keeps when the person let the plan through; the approval is no round of its own.
+    JsonNode reviewed = stage(approved.get("pipeline"), "plan-review");
+    assertThat(reviewed.get("approvedAt").asString()).isNotBlank();
+    assertThat(reviewed.get("rounds").asInt()).isEqualTo(1);
+    assertThat(stage(approved.get("pipeline"), "plan").get("approvedAt").isNull()).isTrue();
     assertThat(approved.get("mode").asString()).isEqualTo("ask");
     gateRooks(id, "The person approved your plan, and this run is now in Ask me. Start the work");
     assertThat(stageItems(id)).contains("You approved the plan");
@@ -442,6 +447,8 @@ class RunStagesIT {
     assertThat(stage(working.get("pipeline"), "plan").get("rounds").asInt()).isEqualTo(2);
     assertThat(stage(working.get("pipeline"), "plan-review").get("rounds").asInt()).isEqualTo(2);
     assertThat(stage(working.get("pipeline"), "plan-review").get("summary").asString()).isEqualTo("No blockers");
+    assertThat(stage(working.get("pipeline"), "plan-review").get("approvedAt").isNull())
+        .as("a low risk goes on without the person").isTrue();
     assertThat(items(id, "stage").stream().filter(i -> "Plan reviewed".equals(i.at("/payload/text").asString()))
         .map(i -> i.at("/payload/tone").asString()).toList()).as("a review with blockers stands out")
         .containsExactly("warning", "success");

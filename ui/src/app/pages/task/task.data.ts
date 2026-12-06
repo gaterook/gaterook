@@ -350,7 +350,9 @@ export function withResults(run: Run, full: Run | null): Run {
   const left = new Map(full.pipeline.stages.map((s) => [s.id, s]));
   const stages = run.pipeline.stages.map((s) => {
     const f = left.get(s.id);
-    return f ? { ...s, summary: f.summary, rounds: f.rounds, outcome: f.outcome, endedAt: f.endedAt, report: f.report } : s;
+    return f
+      ? { ...s, summary: f.summary, rounds: f.rounds, outcome: f.outcome, endedAt: f.endedAt, report: f.report, approvedAt: f.approvedAt }
+      : s;
   });
   return { ...run, pipeline: { ...run.pipeline, stages } };
 }

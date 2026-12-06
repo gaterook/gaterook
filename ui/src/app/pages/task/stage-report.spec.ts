@@ -1,6 +1,6 @@
 import { Component, signal, viewChild } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { Run, RunStage } from '../../core/api/development.api';
+import { Run, RunPipeline, RunStage } from '../../core/api/development.api';
 import { TimeService } from '../../core/time/time.service';
 import { provideKitIcons } from '../../kit/icons';
 import { GwRunTaskFile, GwStageReport } from './stage-report';
@@ -15,10 +15,11 @@ const time: Partial<TimeService> = {
 
 @Component({
   imports: [GwStageReport],
-  template: `<gw-stage-report [stage]="stage()" />`,
+  template: `<gw-stage-report [stage]="stage()" [risk]="risk()" />`,
 })
 class ReportHost {
   readonly stage = signal<RunStage>(waitingApproval().stages[0]);
+  readonly risk = signal<RunPipeline['risk']>(null);
 }
 
 @Component({
@@ -41,9 +42,10 @@ const kv = (el: ParentNode) =>
     [...el.querySelectorAll('.gw-kv__row')].map((r) => [squash(r.querySelector('dt')?.textContent), squash(r.querySelector('dd')?.textContent)]),
   );
 
-async function report(stage: RunStage) {
+async function report(stage: RunStage, risk: RunPipeline['risk'] = null) {
   const fixture = TestBed.createComponent(ReportHost);
   fixture.componentInstance.stage.set(stage);
+  fixture.componentInstance.risk.set(risk);
   await fixture.whenStable();
   return fixture.nativeElement as HTMLElement;
 }
@@ -93,6 +95,23 @@ describe('GwStageReport', () => {
       Notes: 'None',
     });
   });
+
+  it('says after the verdict who let the plan through: the person and when, or nobody for a low risk', async () => {
+    const done = { ...stage('plan-review'), state: 'done' } as const;
+    const approved = await report({ ...done, approvedAt: '2026-10-22T12:13:00Z' }, 'medium');
+    expect(kv(approved)['Verdict']).toBe('No blockers Medium risk, so it waited for you: approved by you at 12:13');
+    expect(approved.querySelector('dd time')?.getAttribute('datetime')).toBe('2026-10-22T12:13:00Z');
+
+    const blocked = {
+      ...done, rounds: 3, approvedAt: '2026-10-21T09:00:00Z',
+      report: { verdict: 'blockers', blockers: ['The retry has no limit'] },
+    } as RunStage;
+    expect(kv(await report(blocked, 'low'))['Verdict'])
+      .toBe('1 blocker After 3 rounds, so it waited for you: approved by you on Oct 21');
+    expect(kv(await report(done, 'low'))['Verdict']).toBe('No blockers Low risk, so it was approved without you');
+    // A plan that still waits for the person says nothing more: the alert asks them.
+    expect(kv(await report(stage('plan-review'), 'medium'))['Verdict']).toBe('No blockers');
+  });
 });
 
 describe('GwRunTaskFile', () => {
@@ -136,5 +155,12 @@ describe('GwRunTaskFile', () => {
       .toBe('Written by Claude Code on Oct 21, from PAY-311');
     expect(squash(dialog().querySelector('#tk-file-plan-review')?.textContent))
       .toBe('Plan review Ended without a verdict at 12:11 No result: the session ended without one.');
+
+    // The person let it through all the same: the file says so, with the time.
+    host.run.set(run({ state: 'working', pipeline: withStage(p, 'plan-review', { approvedAt: '2026-10-22T12:13:00Z' }) }));
+    await fixture.whenStable();
+    expect(squash(dialog().querySelector('#tk-file-plan-review p.gw-text-small')?.textContent)).toBe(
+      'No result: the session ended without one. Medium risk, so it waited for you: approved by you at 12:13.',
+    );
   });
 });

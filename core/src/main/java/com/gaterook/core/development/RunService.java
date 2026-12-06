@@ -198,10 +198,10 @@ public class RunService {
    * by the person); {@code changeable} says that the person can still turn it on or off. Its latest result, the agent's
    * own words and unverified: {@code summary} in one line, how many {@code rounds} it took, its {@code outcome}
    * ({@code working}, {@code done} or {@code ended} without a report), when it ended, and the whole {@code report},
-   * masked, on the run's own page only.
+   * masked, on the run's own page only; {@code approvedAt}: when the person approved the plan after it (Plan review).
    */
   public record StageView(String id, String state, boolean changeable, String summary, int rounds, String outcome,
-      Instant endedAt, JsonNode report) {}
+      Instant endedAt, JsonNode report, Instant approvedAt) {}
 
   /**
    * A waiting message's conversation id, masked text and attachment names. The run list truncates long messages
@@ -1644,6 +1644,8 @@ public class RunService {
   static final String WAIT_APPROVAL = "approval";
   /** The part of a stage the run's own session or a single separate session reports. */
   private static final String MAIN = "main";
+  /** The part of a stage the person decides: their approval of the plan, in the round of the review it follows. */
+  private static final String APPROVAL = "approval";
   /** The private folders of a run's stage sessions, next to the run's own ({@code <run>-<name>}). */
   private static final List<String> STAGE_FOLDERS = List.of("plan-review");
 
@@ -1776,6 +1778,10 @@ public class RunService {
       if (!WAIT_APPROVAL.equals(p.waiting())) {
         throw ProblemException.conflict("Nothing to approve", "The plan doesn't wait for your approval now.");
       }
+      // The task file says who let the plan through and when: the person, after the review's latest round.
+      Instant now = clock.instant();
+      stageRows.put(row.getId(), Stage.PLAN_REVIEW, StageRows.nextRound(stageRows.find(row), Stage.PLAN_REVIEW) - 1,
+          APPROVAL, "done", null, null, now, now);
       startWork(run, row, p, true);
       run.items().flush();
       announce(run);
@@ -4475,12 +4481,19 @@ public class RunService {
     for (Stage stage : Stage.values()) {
       String state = stageState(stage, p);
       done += "done".equals(state) ? 1 : 0;
-      StageRows.Result latest = results == null || !results.verified() ? null : results.latest(stage, MAIN);
-      int rounds = latest == null ? 0 : (int) results.results().stream().filter(x -> x.stage() == stage).count();
+      boolean read = results != null && results.verified();
+      StageRows.Result latest = read ? results.latest(stage, MAIN) : null;
+      int rounds = latest == null ? 0 : (int) results.results().stream()
+          .filter(x -> x.stage() == stage && !APPROVAL.equals(x.part())).mapToInt(StageRows.Result::round).distinct()
+          .count();
+      // An approval counts for the review it follows, not for one that came after it.
+      StageRows.Result approval = read ? results.latest(stage, APPROVAL) : null;
+      Instant approvedAt = approval != null && (latest == null || approval.round() >= latest.round())
+          ? approval.endedAt() : null;
       stages.add(new StageView(stage.id(), state, PipelineRules.changeable(stage, p.stage()),
           latest == null ? null : StageReports.summary(stage, latest.report()), rounds,
           latest == null ? null : latest.state(), latest == null ? null : latest.endedAt(),
-          latest == null ? null : latest.report()));
+          latest == null ? null : latest.report(), approvedAt));
     }
     return new PipelineView(p.stage().id(), p.risk(), p.waiting(), p.workMode(), p.round(), done,
         Stage.values().length - p.off().size(), p.off().size(), List.copyOf(stages));
