@@ -4,7 +4,9 @@ import {
   CheckReport, CloseMergeReport, CloseProblem, CloseRetroReport, FindingSource, HandOffDone, HandOffReport, Run, RunPipeline, RunStage,
   RunStageId, RunStagePart, RunStageWait, TestPlanReport,
 } from '../../core/api/development.api';
+import { ApprovalItem } from '../../core/api/approvals.api';
 import { TimeService } from '../../core/time/time.service';
+import { GwApprovalRequestCompact } from '../../kit/elements/approval-request/approval-request-compact';
 import { GwIcon } from '../../kit/icons';
 import {
   closeHeading, closeMerge, closePart, closeRows, environmentCases, mergedSentence, withStop,
@@ -12,8 +14,8 @@ import {
 import { backAt, endedText, stageLabel, today } from './run-stages';
 import { CHECKS, FOUND_BY, GwStageReport, checkCell, count, findingsOf, planOf, reviewOf, workOf } from './stage-report';
 import {
-  CloseWait, closeWait, handOffSteps, mergedHere, mergedHereLine, mergedHereSteps, movedStatus, pullNumber,
-  pullRequestLeftOut, pullRequests, stageWait,
+  CloseWait, OwnChecks, PlanStep, closeWait, handOffSteps, mergedHere, mergedHereLine, mergedHereSteps,
+  movedStatus, pullNumber, pullRequestLeftOut, pullRequests, stageWait,
 } from './task.data';
 
 const capital = (text: string): string => `${text[0].toUpperCase()}${text.slice(1)}`;
@@ -528,17 +530,19 @@ export function skippedOpen(p: RunPipeline): readonly string[] {
 }
 
 /**
- * The card of the stage the run is on (kit task.html): named as the stage, with what it has. Brief and Plan say what
- * shows there once the agent reports it; Plan, when sent back, the review's blockers and the plan before them; Plan
- * review the critic's verdict and the plan it checked; Checks the three checks of the round; Findings, after the last
- * round, what is still open and in which rounds it failed; Hand off the package to read before the person's decision,
- * and after it what GateRook did when the pull request was left out (or when Close is off); Close what it waits for
- * or the decision it needs, with the pull request's link, and part by part what it read and did: the pull request and
- * CI, the test environment, the retrospective, and what stays or closes it.
+ * The card of the stage the run is on (kit task.html): named as the stage, with what it has, after the rows of the
+ * run's calls that wait in Approvals, whatever the stage. Brief and Plan say what shows there once the agent reports
+ * it; Plan, when sent back, the review's blockers and the plan before them; Plan review the critic's verdict and the
+ * plan it checked; Implementation the agent's steps with a progress bar, the changes so far and its own checks, as
+ * GateRook saw them run; Checks the three checks of the round; Findings, after the last round, what is still open and
+ * in which rounds it failed; Hand off the package to read before the person's decision, and after it what GateRook did
+ * when the pull request was left out (or when Close is off); Close what it waits for or the decision it needs, with the
+ * pull request's link, and part by part what it read and did: the pull request and CI, the test environment, the
+ * retrospective, and what stays or closes it.
  */
 @Component({
   selector: 'section[gwRunStageCard]',
-  imports: [NgTemplateOutlet, GwIcon, GwStageReport],
+  imports: [NgTemplateOutlet, GwIcon, GwStageReport, GwApprovalRequestCompact],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'gw-card', 'aria-labelledby': 'tk-stage-t' },
   template: `
@@ -555,6 +559,15 @@ export function skippedOpen(p: RunPipeline): readonly string[] {
       }
     </header>
     <div class="gw-card__body gw-stack">
+      @if (calls().length) {
+        <!-- The run's calls of its services that wait in Approvals, each with Review there; the page's alert says how
+             many wait. -->
+        <ul class="gw-stack gw-stack--sm" role="list" [attr.aria-label]="'Requests of this run in Approvals, ' + calls().length">
+          @for (c of calls(); track c.id) {
+            <li><article gwApprovalRequestCompact hideFrom [item]="c" [review]="['/approvals', c.id]"></article></li>
+          }
+        </ul>
+      }
       @switch (stage()) {
         @case ('brief') {
           <p class="gw-text-small gw-fg-muted">The brief shows here when it is done: what is asked, the acceptance criteria, what is out of scope, the risk class and its questions for you. No file changes before the plan is through.</p>
@@ -589,6 +602,44 @@ export function skippedOpen(p: RunPipeline): readonly string[] {
               <gw-stage-report [stage]="s" />
             </section>
           }
+        }
+        @case ('implementation') {
+          @if (planned(); as pl) {
+            <div class="gw-stack gw-stack--sm">
+              <p class="gw-text-small" id="tk-stage-steps-n">{{ stepsDone() }}</p>
+              <div class="gw-progress gw-progress--sm" [class.gw-progress--success]="pl.done === pl.steps.length" role="progressbar" aria-labelledby="tk-stage-steps-n" aria-valuemin="0" [attr.aria-valuemax]="pl.steps.length" [attr.aria-valuenow]="pl.done" [style.--gw-progress]="pl.done / pl.steps.length"><div class="gw-progress__bar"></div></div>
+              <ol class="gw-stack gw-stack--sm" [attr.aria-label]="'Steps of ' + agent() + '’s plan'">
+                @for (st of pl.steps; track $index) {
+                  @if (st.status === 'done') {
+                    <li class="gw-text-small"><svg lucideIcon="circle-check" class="gw-icon gw-icon--sm gw-fg-success"></svg> {{ st.text }}<span class="gw-sr-only">, done</span></li>
+                  } @else if (st.status === 'current') {
+                    @let now = stepNow();
+                    <li class="gw-text-small" aria-current="step">@if (now.icon; as icon) {<svg [lucideIcon]="icon" [class]="'gw-icon gw-icon--sm ' + now.tone"></svg>} @else {<span [class]="'gw-spinner gw-spinner--sm ' + now.tone" aria-hidden="true"></span>}&ngsp;<strong>{{ st.text }}</strong><span class="gw-sr-only">{{ now.sr }}</span></li>
+                  } @else {
+                    <li class="gw-text-small gw-fg-muted"><svg lucideIcon="circle-dashed" class="gw-icon gw-icon--sm"></svg> {{ st.text }}<span class="gw-sr-only">, not done yet</span></li>
+                  }
+                }
+              </ol>
+            </div>
+          } @else {
+            <p class="gw-text-small gw-fg-muted">{{ noSteps() }}</p>
+          }
+          @if (changes(); as t) {
+            <ng-container [ngTemplateOutlet]="t" [ngTemplateOutletContext]="{ $implicit: run(), heading: 'h3', soFar: true }" />
+          }
+          <section class="gw-stack gw-stack--sm" aria-labelledby="tk-stage-own-t">
+            <h3 class="gw-text-h3" id="tk-stage-own-t">Its own checks</h3>
+            @if (ownChecks().length) {
+              <dl class="gw-kv gw-kv--dense">
+                @for (c of ownChecks(); track c.kind) {
+                  <div class="gw-kv__row"><dt class="gw-kv__key">{{ c.label }}</dt><dd class="gw-kv__value">@for (x of c.runs; track x.command) {@if (!$first) {<br>}@if (x.result === 'running') {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>} @else {<svg [lucideIcon]="x.result === 'passed' ? 'circle-check' : 'circle-x'" [class]="'gw-icon gw-icon--sm ' + (x.result === 'passed' ? 'gw-fg-success' : 'gw-fg-danger')"></svg>}&ngsp;<code class="gw-code">{{ x.command }}</code>&ngsp;@if (x.result === 'running') {running since <time [attr.datetime]="time.iso(x.at)" [attr.title]="time.absolute(x.at)">{{ ended(x.at) }}</time>} @else {@if (x.failedAt; as f) {failed {{ on(f) }} <time [attr.datetime]="time.iso(f)" [attr.title]="time.absolute(f)">{{ ended(f) }}</time>, then }{{ x.result }} {{ on(x.at) }} <time [attr.datetime]="time.iso(x.at)" [attr.title]="time.absolute(x.at)">{{ ended(x.at) }}</time>}}@if (c.more) {<br><span class="gw-fg-muted">and {{ c.more }} more in the conversation</span>}</dd></div>
+                }
+              </dl>
+              <p class="gw-text-caption gw-fg-muted">Results of the commands {{ agent() }} ran in its worktree, as GateRook saw them run.</p>
+            } @else {
+              <p class="gw-text-small gw-fg-muted">{{ noOwnChecks() }}</p>
+            }
+          </section>
         }
         @case ('checks') {
           @if (checksStage(); as c) {
@@ -682,8 +733,20 @@ export class GwRunStageCard {
   protected readonly time = inject(TimeService);
   readonly run = input.required<Run>();
   readonly agent = input('');
-  /** The page's list of the changed files with View diff, for the hand-off's package. */
+  /** The page's list of the changed files with View diff: the changes so far on Implementation, the hand-off's package. */
   readonly changes = input<TemplateRef<unknown> | null>(null);
+  /** The agent's latest steps on Implementation, as it marks them with its own plan or to-do tool (unverified). */
+  readonly planned = input<{ readonly steps: readonly PlanStep[]; readonly done: number } | null>(null);
+  /** The agent works on its step now, neither waiting for the person nor starting: the step's spinner. */
+  readonly stepping = input(false);
+  /** The commands of its tests, lint, types and build it ran in its worktree this round, as GateRook saw them run. */
+  readonly ownChecks = input<readonly OwnChecks[]>([]);
+  /** Where the read of the conversation stands, which the steps and its own checks come from. */
+  readonly itemsState = input<'loading' | 'error' | 'ready'>('ready');
+  /** Since when the agent waits for the person's answer or approval on Implementation; null when it doesn't. */
+  readonly waitingSince = input<string | null>(null);
+  /** The run's calls of its endpoints that wait in Approvals: their rows come first, with Review. */
+  readonly calls = input<readonly ApprovalItem[]>([]);
   /** A pull request or compare page of the hand-off: the page asks the desktop to open it. */
   readonly openLink = output<HandOffLink>();
 
@@ -813,6 +876,66 @@ export class GwRunStageCard {
 
   private readonly going = computed(() => this.run().state === 'starting' || this.run().state === 'working');
   private readonly waiting = computed(() => stageWait(this.run()));
+  /** The run stopped on Implementation: by the person, by a failure, or with the agent's session. */
+  private readonly halted = computed(() => ['stopped', 'failed', 'interrupted'].includes(this.run().state));
+
+  /** What the agent waits for on its step: the person's answer, their approval, or nothing. */
+  private readonly asks = computed((): 'answer' | 'approval' | null => {
+    const r = this.run();
+    if (!this.going()) return null;
+    if (r.waiting === 'question') return 'answer';
+    return r.waiting === 'permission' || r.approvals > 0 ? 'approval' : null;
+  });
+  /** The step the agent is on, counted from one: the current one, else the next not done; null when all are. */
+  private readonly stepAt = computed(() => {
+    const steps = this.planned()?.steps ?? [];
+    const i = steps.findIndex((s) => s.status === 'current');
+    const at = i >= 0 ? i : steps.findIndex((s) => s.status !== 'done');
+    return at >= 0 ? at + 1 : null;
+  });
+  /** "step 3 of 4", "all 4 steps done", or empty before the agent lists its steps. */
+  private readonly stepText = computed(() => {
+    const n = this.planned()?.steps.length ?? 0;
+    const at = this.stepAt();
+    return !n ? '' : at ? `step ${at} of ${n}` : `all ${n} steps done`;
+  });
+  /** "2 of 4 steps done", "All 4 steps done", "1 of 4 steps done, stopped in step 2". */
+  protected readonly stepsDone = computed(() => {
+    const pl = this.planned();
+    if (!pl) return '';
+    const n = pl.steps.length;
+    if (pl.done === n) return `All ${n} steps done`;
+    const at = this.stepAt();
+    return `${pl.done} of ${n} steps done${this.halted() && at ? `, stopped in step ${at}` : ''}`;
+  });
+  /** The current step's marker, in the words a screen reader says after it. */
+  protected readonly stepNow = computed((): { readonly icon: string | null; readonly tone: string; readonly sr: string } => {
+    if (this.halted()) return { icon: 'circle-stop', tone: 'gw-fg-muted', sr: ', stopped here' };
+    const asks = this.asks();
+    if (asks === 'answer') return { icon: 'message-circle-question', tone: 'gw-fg-warning', sr: ', waiting for your answer' };
+    if (asks === 'approval') return { icon: 'hourglass', tone: 'gw-fg-warning', sr: ', waiting for your approval' };
+    if (this.stepping()) return { icon: null, tone: 'gw-fg-info', sr: ', in progress' };
+    return { icon: 'circle-dot', tone: 'gw-fg-info', sr: this.going() ? ', in progress' : ', not finished' };
+  });
+  /** Before the agent lists its steps: where they show, or that it didn't; while the conversation loads, or that it didn't. */
+  protected readonly noSteps = computed(() => {
+    const agent = this.agent();
+    const read = this.itemsState();
+    if (read !== 'ready') return read === 'loading' ? 'Loading the steps…' : 'Couldn’t read the steps: the conversation didn’t load.';
+    return this.going()
+      ? `${agent} hasn’t listed its steps yet. They show here as it marks them with its plan or to-do tool.`
+      : `${agent} didn’t list its steps.`;
+  });
+  /** Before the agent runs its tests, lint, types or build: where they show; while the conversation loads, or that it didn't. */
+  protected readonly noOwnChecks = computed(() => {
+    const read = this.itemsState();
+    if (read !== 'ready') return read === 'loading' ? 'Loading the checks…' : 'Couldn’t read them: the conversation didn’t load.';
+    return `None yet. The tests, lint, types and build ${this.agent()} runs in its worktree show here as GateRook sees them run.`;
+  });
+  /** "at" a time of today, "on" another day. */
+  protected on(at: string): string {
+    return today(this.time, at) ? 'at' : 'on';
+  }
 
   /** What the stage does now, in the card's description, before its time. */
   protected readonly description = computed(() => {
@@ -826,6 +949,21 @@ export class GwRunStageCard {
         if (this.waiting()) return `${agent} ended its turn without ${this.previous() ? 'revising it' : 'it'}`;
         if (!this.going()) return 'Waits for your message';
         return this.previous() ? `${agent} is revising it` : `${agent} is making it from the brief`;
+      case 'implementation': {
+        const r = this.run();
+        const step = this.stepText();
+        // A later round fixes what the checks found.
+        const lead = [agent, p.round > 1 ? `fixes of round ${p.round}` : ''].filter(Boolean).join(' · ');
+        if (r.state === 'stopped') return `${lead} · stopped by you${step ? ` at ${step}` : ''}`;
+        if (r.state === 'failed') return `${lead} · the run failed${step ? ` at ${step}` : ''}`;
+        if (r.state === 'interrupted') return `${lead} · its session ended${step ? ` at ${step}` : ''}`;
+        const asks = this.asks();
+        const now = r.state === 'starting' ? 'starting'
+          : asks ? `waiting for your ${asks}${this.waitingSince() ? ' since' : ''}`
+          : this.going() ? (step ? '' : 'working')
+          : this.waiting() === 'work' ? 'ended its turn without the report' : 'waits for your message';
+        return [lead, step, now].filter(Boolean).join(' · ');
+      }
       case 'checks':
         if (!this.roundStarted())
           return `Round ${p.round}${this.ofRounds()} · ${this.testPlanWriting() ? 'waits for the test plan' : 'starting'}`;
@@ -868,6 +1006,8 @@ export class GwRunStageCard {
         return this.going() && !this.waiting() ? this.run().createdAt : null;
       case 'findings':
         return this.stoppedAt();
+      case 'implementation':
+        return this.asks() ? this.waitingSince() : null;
       case 'hand-off':
         if (this.local()) return this.find('hand-off')?.endedAt ?? null;
         return this.handedOff()?.at ?? this.work()?.at ?? null;

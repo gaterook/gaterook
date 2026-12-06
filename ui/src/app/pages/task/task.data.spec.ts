@@ -8,6 +8,7 @@ import {
 } from '../../core/api/development.api';
 import {
   byUrgency,
+  checkKindOf,
   choiceOf,
   conversation,
   decisionLabel,
@@ -18,10 +19,12 @@ import {
   handOffText,
   handedOffLine,
   isStep,
+  latestOf,
   modelLine,
   movedStatus,
   needsYou,
   othersStay,
+  ownChecksOf,
   permissionTitle,
   phaseOf,
   planning,
@@ -1109,5 +1112,119 @@ describe('text helpers', () => {
     expect(modelLine({ model: 'opus', effort: 'max' })).toBe('opus · Max effort');
     expect(modelLine({ model: null, effort: null })).toBe('Default model');
     expect(effortLabel('xhigh')).toBe('Extra high');
+  });
+});
+
+describe('the folded conversation’s line', () => {
+  const line = (items: RunItem[], callsAt: string | null = null) =>
+    latestOf(conversation(items, 'edit', null), 'Claude Code', callsAt);
+
+  it('says what the latest entry was and when, in the words after “Latest:”', () => {
+    expect(line([])).toBeNull();
+    const started = item(1, 'user', { text: 'Work on PAY-311.' });
+    expect(line([started])).toEqual({ text: 'you started the run', at: '2026-10-22T12:01:00Z' });
+    // Tool calls in a row are one entry, as in the opened conversation.
+    const tools = [
+      started,
+      item(2, 'tool', { kind: 'read', paths: ['src/a.ts', 'src/b.ts'] }),
+      item(3, 'tool', { kind: 'execute', command: 'npm test', status: 'completed' }),
+    ];
+    expect(line(tools)).toEqual({ text: 'read 2 files and ran a command', at: '2026-10-22T12:03:00Z' });
+    expect(line([started, item(2, 'question', { text: 'Retry 3 or 5 times?', choices: ['3', '5'], state: 'waiting' })]))
+      .toEqual({ text: 'Claude Code asked you a question', at: '2026-10-22T12:02:00Z' });
+    expect(line([started, item(2, 'question', { text: 'How many?', state: 'answered', answer: '3' })])?.text)
+      .toBe('you answered Claude Code');
+    expect(line([started, item(2, 'permission', { kind: 'execute', command: 'docker ps', state: 'waiting', options: [] })])?.text)
+      .toBe('Claude Code asked for your approval');
+    expect(line([started, item(2, 'text', { text: 'Done with the handler.' })])?.text).toBe('Claude Code wrote');
+  });
+
+  it('keeps a name’s capitals in GateRook’s own lines and lowers the rest', () => {
+    const stage = (text: string) => line([item(1, 'stage', { stage: 'brief', text, summary: '', tone: 'success' })])?.text;
+    expect(stage('Brief written')).toBe('brief written');
+    expect(stage('Plan review: no blockers')).toBe('plan review: no blockers');
+    expect(stage('GitHub CI passed')).toBe('GitHub CI passed');
+    expect(stage('CI failed on main')).toBe('CI failed on main');
+    expect(stage('PAY-311 handed off')).toBe('PAY-311 handed off');
+    expect(stage('Claude Code merged the branch')).toBe('Claude Code merged the branch');
+  });
+
+  it('says that calls wait in Approvals when they came after the latest entry', () => {
+    const started = item(1, 'user', { text: 'Work on PAY-311.' });
+    expect(line([started], '2026-10-22T12:28:00Z')).toEqual({ text: 'waiting for your approval', at: '2026-10-22T12:28:00Z' });
+    expect(line([], '2026-10-22T12:28:00Z')?.text).toBe('waiting for your approval');
+    expect(line([started, item(30, 'text', { text: 'Still on it.' })], '2026-10-22T12:28:00Z')?.text).toBe('Claude Code wrote');
+  });
+});
+
+describe('the agent’s own checks', () => {
+  const ran = (seq: number, command: string, status: string) => item(seq, 'tool', { kind: 'execute', command, status });
+
+  it('knows tests, lint, types and builds by the program that runs them, and nothing else', () => {
+    const kinds = (commands: readonly string[]) => commands.map(checkKindOf);
+    const tests = [
+      'npm test', 'npm run test:unit', 'pnpm test', 'yarn vitest run', 'npx jest src/refund', 'npx -y vitest run',
+      'cd ui && npx ng test --watch=false', "./gradlew :payments:test --tests '*RefundWebhook*'",
+      "mvn -B -q -Dtest='RefundIT' verify", 'go test ./...', 'cargo test', 'python -m pytest -q', 'uv run pytest',
+      'bundle exec rspec', 'node --test', 'npx playwright test', './scripts/run-tests.sh', 'CI=1 npm test',
+      'timeout 300 npm test -- --watch=false', 'npm run lint && npm test',
+    ];
+    expect(kinds(tests)).toEqual(tests.map(() => 'tests'));
+    const lint = ['npm run lint', 'npx eslint .', 'ruff check .', 'cargo clippy', 'go vet ./...', 'npx prettier --check .', 'ng lint'];
+    expect(kinds(lint)).toEqual(lint.map(() => 'lint'));
+    const types = ['npx tsc --noEmit', 'npm run typecheck', 'mypy src', 'cargo check'];
+    expect(kinds(types)).toEqual(types.map(() => 'types'));
+    const build = [
+      'npm run build', 'ng build', 'mvn -q -DskipTests package', 'mvn verify -DskipTests', './gradlew assemble',
+      'go build ./...', 'make', 'tsc -p tsconfig.json',
+    ];
+    expect(kinds(build)).toEqual(build.map(() => 'build'));
+    // Reading, searching, installing and the shell's own `test` check nothing.
+    const other = [
+      'ls tests/', 'cat src/test/RefundTest.kt', 'grep -rn test src', 'git commit -m "fix the test"', 'test -f package.json',
+      'npm install', 'npx playwright install', 'echo test', "find . -name '*test*'", 'npm run dev', 'mvn dependency:tree',
+      'npx prettier --write .', '',
+    ];
+    expect(kinds(other)).toEqual(other.map(() => null));
+  });
+
+  it('keeps each command’s latest result, says when it failed before it passed, and leaves earlier rounds out', () => {
+    const test = "./gradlew :payments:test --tests '*RefundWebhook*'";
+    const entries = conversation([
+      ran(10, 'npm test', 'completed'),
+      ran(16, test, 'failed'),
+      ran(18, test, 'failed'),
+      item(20, 'tool', { kind: 'edit', paths: ['webhooks/RefundWebhookJob.kt'], status: 'completed' }),
+      ran(24, test, 'completed'),
+      ran(25, 'ls tests/', 'completed'),
+      ran(26, './gradlew ktlintCheck', 'failed'),
+      ran(27, './gradlew build', 'in_progress'),
+      // Waits for the person's permission: it hasn't run, and the test's last run stands.
+      ran(28, test, 'pending'),
+    ], 'edit', null);
+    expect(ownChecksOf(entries, '2026-10-22T12:12:00Z')).toEqual([
+      {
+        kind: 'tests', label: 'Tests', more: 0,
+        runs: [{ command: test, result: 'passed', at: '2026-10-22T12:24:00Z', failedAt: '2026-10-22T12:16:00Z' }],
+      },
+      {
+        kind: 'lint', label: 'Lint', more: 0,
+        runs: [{ command: './gradlew ktlintCheck', result: 'failed', at: '2026-10-22T12:26:00Z', failedAt: null }],
+      },
+      {
+        kind: 'build', label: 'Build', more: 0,
+        runs: [{ command: './gradlew build', result: 'running', at: '2026-10-22T12:27:00Z', failedAt: null }],
+      },
+    ]);
+    // A pass after a pass still says the test failed first; a failure after a pass is a failure now.
+    const again = conversation([ran(1, 'npm test', 'failed'), ran(2, 'npm test', 'completed'), ran(3, 'npm test', 'completed')], 'edit', null);
+    expect(ownChecksOf(again)[0].runs[0]).toMatchObject({ result: 'passed', failedAt: '2026-10-22T12:01:00Z' });
+    const broke = conversation([ran(1, 'npm test', 'completed'), ran(2, 'npm test', 'failed')], 'edit', null);
+    expect(ownChecksOf(broke)[0].runs[0]).toMatchObject({ result: 'failed', failedAt: null });
+    // Past 3 commands of a kind, the latest show and the conversation has the rest.
+    const many = conversation([1, 2, 3, 4, 5].map((n) => ran(n, `npx jest case${n}`, 'completed')), 'edit', null);
+    expect(ownChecksOf(many)[0].runs.map((x) => x.command)).toEqual(['npx jest case5', 'npx jest case4', 'npx jest case3']);
+    expect(ownChecksOf(many)[0].more).toBe(2);
+    expect(ownChecksOf(conversation([ran(1, 'git status', 'completed')], 'edit', null))).toEqual([]);
   });
 });

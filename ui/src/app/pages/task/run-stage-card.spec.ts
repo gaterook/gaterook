@@ -1,9 +1,12 @@
 import { Component, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
+import { ApprovalItem } from '../../core/api/approvals.api';
 import { Run, RunPipeline, RunStage } from '../../core/api/development.api';
 import { TimeService } from '../../core/time/time.service';
 import { provideKitIcons } from '../../kit/icons';
 import { GwRunStageCard, HandOffLink, skippedOpen, stageAsk, testPlanAsk } from './run-stage-card';
+import { OwnChecks, PlanStep } from './task.data';
 import {
   COMPARE_ONLY, HANDED_OFF, LEFT_OUT, MERGED, MERGED_214, PLAN_REPORT, PULL_214, TEST_PLAN_REPORT, afterWork, check, checks,
   closePartOf, closing, handedOff, limitedReview, mergedLocally, pipeline, run, waitingApproval, withStage,
@@ -33,6 +36,7 @@ const time: Partial<TimeService> = {
   relative: (t) => (t ? '1 min ago' : ''),
   clock: (t) => t?.slice(11, 16) ?? '',
   date: (t) => (t?.startsWith('2026-10-22') ? 'Today' : 'Oct 21'),
+  secondsUntil: () => 180,
 };
 
 describe('stageAsk', () => {
@@ -598,22 +602,82 @@ describe('testPlanAsk', () => {
 
 @Component({
   imports: [GwRunStageCard],
-  template: `<section gwRunStageCard [run]="run()" agent="Claude Code" (openLink)="opened.push($event)"></section>`,
+  template: `<section gwRunStageCard [run]="run()" agent="Claude Code" [planned]="planned()" [stepping]="stepping()"
+    [ownChecks]="ownChecks()" [itemsState]="itemsState()" [waitingSince]="waitingSince()" [calls]="calls()" (openLink)="opened.push($event)"></section>`,
 })
 class Host {
   readonly run = signal<Run>(run({ state: 'working', pipeline: pipeline('brief') }));
+  readonly planned = signal<{ readonly steps: readonly PlanStep[]; readonly done: number } | null>(null);
+  readonly stepping = signal(false);
+  readonly ownChecks = signal<readonly OwnChecks[]>([]);
+  readonly itemsState = signal<'loading' | 'error' | 'ready'>('ready');
+  readonly waitingSince = signal<string | null>(null);
+  readonly calls = signal<readonly ApprovalItem[]>([]);
   readonly opened: HandOffLink[] = [];
 }
 
+/** PAY-311's steps on Implementation, as Claude Code marks them: on step 3 of 4. */
+const STEPS: { readonly steps: readonly PlanStep[]; readonly done: number } = {
+  steps: [
+    { text: 'Add a failing test for a retry that succeeds', status: 'done' },
+    { text: 'Retry failed webhooks with backoff', status: 'done' },
+    { text: 'Choose the retry limit', status: 'current' },
+    { text: 'Log the last failure with the refund id', status: 'pending' },
+  ],
+  done: 2,
+};
+const TEST_COMMAND = "./gradlew :payments:test --tests '*RefundWebhook*'";
+/** A call of the run's agent to one of its services, waiting in Approvals since 12:28. */
+const CALL: ApprovalItem = {
+  id: 'ap_1',
+  tool: 'sql_execute',
+  connection: 'orders-db',
+  env: 'dev',
+  endpoint: 'default',
+  client: 'claude-code',
+  tokenLabel: null,
+  requestedAt: '2026-10-22T12:28:00Z',
+  expiresAt: '2026-10-22T12:33:00Z',
+  status: 'pending',
+  summary: 'UPDATE orders SET state = 1',
+  decidedVia: null,
+  decidedAt: null,
+  commentPolicy: 'optional',
+};
+/** The commands Claude Code ran this round, as GateRook saw them run. */
+const OWN: readonly OwnChecks[] = [
+  {
+    kind: 'tests', label: 'Tests', more: 0,
+    runs: [{ command: TEST_COMMAND, result: 'passed', at: '2026-10-22T12:24:00Z', failedAt: '2026-10-22T12:16:00Z' }],
+  },
+  {
+    kind: 'lint', label: 'Lint', more: 2,
+    runs: [
+      { command: './gradlew ktlintCheck', result: 'running', at: '2026-10-22T12:26:00Z', failedAt: null },
+      { command: 'npx eslint .', result: 'failed', at: '2026-10-21T16:02:00Z', failedAt: null },
+    ],
+  },
+];
+
 describe('GwRunStageCard', () => {
   beforeEach(() => {
-    TestBed.configureTestingModule({ providers: [provideKitIcons(), { provide: TimeService, useValue: time }] });
+    TestBed.configureTestingModule({ providers: [provideRouter([]), provideKitIcons(), { provide: TimeService, useValue: time }] });
   });
 
   const squash = (s: string | null | undefined) => (s ?? '').replace(/\s+/g, ' ').trim();
-  async function render(r: Run) {
+  async function render(r: Run, more: Partial<{
+    planned: { readonly steps: readonly PlanStep[]; readonly done: number } | null; stepping: boolean;
+    ownChecks: readonly OwnChecks[]; itemsState: 'loading' | 'error' | 'ready'; waitingSince: string | null;
+    calls: readonly ApprovalItem[];
+  }> = {}) {
     const fixture = TestBed.createComponent(Host);
     fixture.componentInstance.run.set(r);
+    if (more.planned !== undefined) fixture.componentInstance.planned.set(more.planned);
+    if (more.stepping !== undefined) fixture.componentInstance.stepping.set(more.stepping);
+    if (more.ownChecks !== undefined) fixture.componentInstance.ownChecks.set(more.ownChecks);
+    if (more.itemsState !== undefined) fixture.componentInstance.itemsState.set(more.itemsState);
+    if (more.waitingSince !== undefined) fixture.componentInstance.waitingSince.set(more.waitingSince);
+    if (more.calls !== undefined) fixture.componentInstance.calls.set(more.calls);
     await fixture.whenStable();
     const el = fixture.nativeElement as HTMLElement;
     return {
@@ -696,6 +760,111 @@ describe('GwRunStageCard', () => {
 
     const owed = await render(run({ state: 'idle', pipeline: { ...p, waiting: 'plan' } }));
     expect(owed.description()).toBe('Claude Code ended its turn without revising it');
+  });
+
+  it('on Implementation, has the agent’s steps with a progress bar, and says which step waits for you since when', async () => {
+    const working = run({ state: 'working', pipeline: pipeline('implementation', [], { risk: 'medium' }) });
+    const on = await render(working, { planned: STEPS, stepping: true });
+    expect(on.title()).toBe('Implementation');
+    expect(on.description()).toBe('Claude Code · step 3 of 4');
+    expect(squash(on.el.querySelector('#tk-stage-steps-n')?.textContent)).toBe('2 of 4 steps done');
+    const bar = on.el.querySelector('[role="progressbar"]')!;
+    expect([bar.getAttribute('aria-valuenow'), bar.getAttribute('aria-valuemax')]).toEqual(['2', '4']);
+    const steps = () => [...on.el.querySelectorAll('ol li')].map((li) => squash(li.textContent));
+    expect(steps()).toEqual([
+      'Add a failing test for a retry that succeeds, done',
+      'Retry failed webhooks with backoff, done',
+      'Choose the retry limit, in progress',
+      'Log the last failure with the refund id, not done yet',
+    ]);
+    expect(on.el.querySelector('[aria-current="step"] .gw-spinner')).not.toBeNull();
+
+    // A question or a request: the step waits for you, since the time it was asked.
+    const asked = await render({ ...working, waiting: 'question' }, { planned: STEPS, waitingSince: '2026-10-22T12:27:40Z' });
+    expect(asked.description()).toBe('Claude Code · step 3 of 4 · waiting for your answer since 12:27');
+    expect(squash(asked.el.querySelector('[aria-current="step"]')?.textContent)).toBe('Choose the retry limit, waiting for your answer');
+    const calls = await render({ ...working, approvals: 2 }, { planned: STEPS, waitingSince: '2026-10-22T12:29:12Z' });
+    expect(calls.description()).toBe('Claude Code · step 3 of 4 · waiting for your approval since 12:29');
+    expect(squash(calls.el.querySelector('[aria-current="step"]')?.textContent)).toBe('Choose the retry limit, waiting for your approval');
+
+    // Stopped by you: where it stopped; all done: the bar says so.
+    const stopped = await render({ ...working, state: 'stopped' }, { planned: STEPS });
+    expect(stopped.description()).toBe('Claude Code · stopped by you at step 3 of 4');
+    expect(squash(stopped.el.querySelector('#tk-stage-steps-n')?.textContent)).toBe('2 of 4 steps done, stopped in step 3');
+    expect(squash(stopped.el.querySelector('[aria-current="step"]')?.textContent)).toBe('Choose the retry limit, stopped here');
+    const all = { steps: STEPS.steps.map((x) => ({ ...x, status: 'done' as const })), done: 4 };
+    const finished = await render({ ...working, state: 'idle', pipeline: { ...working.pipeline!, waiting: 'work' } }, { planned: all });
+    expect(finished.description()).toBe('Claude Code · all 4 steps done · ended its turn without the report');
+    expect(squash(finished.el.querySelector('#tk-stage-steps-n')?.textContent)).toBe('All 4 steps done');
+    expect(finished.el.querySelector('.gw-progress--success')).not.toBeNull();
+
+    // A later round fixes what the checks found; before the agent lists its steps, the card says where they show.
+    const fixes = await render(run({ state: 'working', pipeline: afterWork('implementation', [], { round: 2 }) }));
+    expect(fixes.description()).toBe('Claude Code · fixes of round 2 · working');
+    expect(fixes.body()).toContain('Claude Code hasn’t listed its steps yet. They show here as it marks them with its plan or to-do tool.');
+    expect(fixes.el.querySelector('[role="progressbar"]')).toBeNull();
+  });
+
+  it('on Implementation, has the agent’s own checks as GateRook saw them run, or says none ran yet', async () => {
+    const working = run({ state: 'working', pipeline: pipeline('implementation') });
+    const { el } = await render(working, { planned: STEPS, ownChecks: OWN });
+    // Each command on a line of its own.
+    const lines = (dd: Element | null) => squash([...(dd?.childNodes ?? [])].map((n) => (n.nodeName === 'BR' ? ' ' : n.nodeType === Node.COMMENT_NODE ? '' : n.textContent)).join(''));
+    expect([...el.querySelectorAll('[aria-labelledby="tk-stage-own-t"] .gw-kv__row')].map((r) => [
+      squash(r.querySelector('dt')?.textContent), lines(r.querySelector('dd')),
+    ])).toEqual([
+      ['Tests', `${TEST_COMMAND} failed at 12:16, then passed at 12:24`],
+      ['Lint', './gradlew ktlintCheck running since 12:26 npx eslint . failed on Oct 21 and 2 more in the conversation'],
+    ]);
+    expect(squash(el.querySelector('[aria-labelledby="tk-stage-own-t"] .gw-text-caption')?.textContent)).toBe(
+      'Results of the commands Claude Code ran in its worktree, as GateRook saw them run.',
+    );
+    expect(el.querySelectorAll('[aria-labelledby="tk-stage-own-t"] time')[1].getAttribute('datetime')).toBe('2026-10-22T12:24:00Z');
+
+    const none = await render(working, { planned: STEPS });
+    expect(squash(none.el.querySelector('[aria-labelledby="tk-stage-own-t"]')?.textContent)).toBe(
+      'Its own checks None yet. The tests, lint, types and build Claude Code runs in its worktree show here as GateRook sees them run.',
+    );
+  });
+
+  it('on Implementation, says that the steps and its own checks load with the conversation, or that they didn’t', async () => {
+    const asked = { ...run({ state: 'working', pipeline: pipeline('implementation') }), waiting: 'question' as const };
+    const shown = (el: HTMLElement) => [
+      squash(el.querySelector('.gw-card__body > p')?.textContent),
+      squash(el.querySelector('[aria-labelledby="tk-stage-own-t"]')?.textContent),
+    ];
+    // Both come from the conversation: before it is read, neither says the agent hasn't any.
+    const loading = await render(asked, { itemsState: 'loading' });
+    expect(loading.description()).toBe('Claude Code · waiting for your answer');
+    expect(shown(loading.el)).toEqual(['Loading the steps…', 'Its own checks Loading the checks…']);
+    const failed = await render(asked, { itemsState: 'error' });
+    expect(shown(failed.el)).toEqual([
+      'Couldn’t read the steps: the conversation didn’t load.',
+      'Its own checks Couldn’t read them: the conversation didn’t load.',
+    ]);
+    // What an earlier read brought stays when a later one fails.
+    const kept = await render(asked, { itemsState: 'error', planned: STEPS, ownChecks: OWN });
+    expect(kept.el.querySelector('[role="progressbar"]')).not.toBeNull();
+    expect(kept.kv('tk-stage-own-t')).toHaveLength(2);
+  });
+
+  it('puts the calls of the run that wait in Approvals first in its card, each with Review there', async () => {
+    const working = run({ state: 'working', approvals: 1, pipeline: pipeline('implementation') });
+    const { el } = await render(working, { planned: STEPS, waitingSince: CALL.requestedAt, calls: [CALL] });
+    const list = el.querySelector('[aria-label="Requests of this run in Approvals, 1"]')!;
+    // Before what the stage shows: the person's turn comes first.
+    expect(el.querySelector('.gw-card__body')!.firstElementChild).toBe(list);
+    expect(list.querySelector('a')!.getAttribute('href')).toBe('/approvals/ap_1');
+    // The run is the agent's: its rows don't repeat who asked.
+    expect(squash(list.querySelector('.gw-approval-request__title')!.textContent)).toBe(
+      'sql_execute on orders-db environment dev',
+    );
+    expect(squash(el.querySelector('.gw-card__description')?.textContent)).toBe(
+      'Claude Code · step 3 of 4 · waiting for your approval since 12:28',
+    );
+
+    const none = await render(working, { planned: STEPS });
+    expect(none.el.querySelector('[aria-label^="Requests of this run in Approvals"]')).toBeNull();
   });
 
   it('on Checks, has the round’s three checks as far as they got, and what earlier rounds sent back', async () => {

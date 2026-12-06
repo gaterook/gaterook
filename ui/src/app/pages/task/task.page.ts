@@ -67,6 +67,7 @@ import { AskAnswer, GwRunStageCard, stageAsk, testPlanAsk } from './run-stage-ca
 import { GwRunTaskFile } from './stage-report';
 import { GwRunHandOff } from './run-hand-off';
 import { pictureSrc } from './attachment-image';
+import { AgentAsk, GwRunAsks } from './run-asks';
 import { GwRunStart } from './run-start';
 import { GwRunTimeline } from './run-timeline';
 import { GwRunBrowser } from './run-browser-panel';
@@ -78,11 +79,14 @@ import {
   accountOf,
   conversation,
   filesOf,
+  folded,
   handOffSteps,
+  latestOf,
   matchingFiles,
   modelLine,
   openingRun,
   othersStay,
+  ownChecksOf,
   phaseOf,
   planOf,
   planning,
@@ -163,6 +167,7 @@ interface ReplyTarget {
     GwBranchBadge,
     GwAgentAccountPicker,
     GwRunTimeline,
+    GwRunAsks,
     GwRunBrowser,
     GwRunComposer,
     GwRunStart,
@@ -295,6 +300,8 @@ export class TaskPage {
   private openingReview = false;
   /** The run whose conversation was taken to its newest entry when it showed. */
   private shownEnd: string | null = null;
+  /** The folded conversation was open at the last auto-scroll: opening it is no new entry to follow. */
+  private chatShown = false;
   /** The issue the start review's state belongs to, and its reads: the last one wins. */
   private previewOf = '';
   protected readonly previewRequest = signal<{ agent?: string; account?: string; folderIds?: readonly string[] }>({});
@@ -470,6 +477,64 @@ export class TaskPage {
     return { starting: false, ...workingOf(this.agentItems()) };
   });
   protected readonly planned = computed(() => planOf(this.agentItems()));
+  /** Where the read of the conversation stands: the steps, own checks and summary come from it. */
+  protected readonly itemsState = computed(() => (this.itemsError() ? 'error' : this.itemsLoaded() ? 'ready' : 'loading'));
+  /**
+   * The commands of the agent's tests, lint, types and build on Implementation, from its conversation: in a later
+   * round only those since the work of the round before was reported.
+   */
+  protected readonly ownChecks = computed(() => {
+    const p = this.run()?.pipeline;
+    if (p?.stage !== 'implementation') return [];
+    const before = (p.stages.find((s) => s.id === 'implementation')?.parts ?? [])
+      .filter((x) => x.round < p.round && x.endedAt).map((x) => x.endedAt!).sort();
+    return ownChecksOf(this.entries(), before.at(-1) ?? null);
+  });
+  /**
+   * The agent's first question or request that waits, on a run with stages: the page's alert answers it and the
+   * conversation only says that it waits. A run started before stages answers it in its conversation.
+   */
+  protected readonly agentAsks = computed<AgentAsk | null>(() => {
+    const r = this.run();
+    if (!r?.pipeline || r.state !== 'working') return null;
+    let first: AgentAsk | null = null;
+    for (const e of this.entries()) {
+      if (e.kind === 'agent-switch') first = null;
+      else if (!first && (e.kind === 'question' || e.kind === 'permission') && e.state === 'waiting') first = e;
+    }
+    return first;
+  });
+  /** The run's calls of its endpoints that wait in Approvals while its agent works. */
+  protected readonly calls = computed(() => (this.run()?.state === 'working' ? this.waitingCalls() : []));
+  /**
+   * How many calls wait in Approvals when nothing else of the agent does, on a run with stages: the alert says it, and
+   * the stage's card has their rows with Review.
+   */
+  protected readonly callsAsk = computed(() => (this.run()?.pipeline && !this.agentAsks() ? this.calls().length : 0));
+  /**
+   * A run with stages folds its conversation to the line of its latest entry (kit task.html), and the person opens it
+   * with the number of its entries; the page remembers it open.
+   */
+  protected readonly chatOpen = signal(false);
+  protected readonly foldsChat = computed(() => !!this.conversationRun()?.pipeline);
+  /** "Claude Code asked you a question · 14:27". */
+  protected readonly latest = computed(() => {
+    const calls = this.conversationRun()?.state === 'working' ? this.waitingCalls() : [];
+    return latestOf(this.entries(), this.agentName(), calls.map((c) => c.requestedAt).sort()[0] ?? null);
+  });
+  /** "14 entries": the rows of the opened conversation, the one of its waiting calls too. None: nothing to open. */
+  protected readonly entryTotal = computed(
+    () => folded(this.entries()).length + (this.conversationRun()?.state === 'working' && this.waitingCalls().length ? 1 : 0),
+  );
+  /** When the latest entry was: "14:27" today, "Sep 25 at 17:12" another day. */
+  protected latestAt(at: string): string {
+    return this.time.date(at) === 'Today' ? this.time.clock(at) : `${this.time.date(at)} at ${this.time.clock(at)}`;
+  }
+  /** Since when the agent waits for the person: its question, its request, or the first of its calls in Approvals. */
+  protected readonly waitingSince = computed(() => {
+    const asked = this.entries().filter((e) => (e.kind === 'question' || e.kind === 'permission') && e.state === 'waiting');
+    return asked.at(-1)?.at ?? this.waitingCalls().map((c) => c.requestedAt).sort()[0] ?? null;
+  });
   protected readonly subagents = computed(() => subagentsOf(this.agentItems()));
   protected readonly review = computed(() => reviewOf(this.items(), this.plan()));
   /**
@@ -531,17 +596,16 @@ export class TaskPage {
     return !!r?.pipeline && planning(r.pipeline.stage) && this.phase() === 'work';
   });
   /**
-   * The first column has the card of the stage the run is on: while it plans, and on Checks, Findings, Hand off and
-   * Close, where the checks, what is still open, the package to hand off (or what the hand-off did) and what Close waits
-   * for stand. On Implementation the plan and the changes so far have their own cards.
+   * The first column has the card of the stage the run is on: while it plans; on Implementation, with the agent's steps,
+   * the changes so far and its own checks; and on Checks, Findings, Hand off and Close, where the checks, what is still
+   * open, the package to hand off (or what the hand-off did) and what Close waits for stand.
    */
   protected readonly stageCard = computed(() => {
     const r = this.run();
     const stage = r?.pipeline?.stage;
     if (!r || !stage) return false;
     if (planning(stage)) return this.planningNow();
-    return (stage === 'checks' || stage === 'findings' || stage === 'hand-off' || stage === 'close')
-      && r.state !== 'changed' && r.state !== 'discarded';
+    return r.state !== 'changed' && r.state !== 'discarded';
   });
   /** What a hand-off did, in the card of its own: for a run without stages, whose Hand off and Close have no card. */
   protected readonly handOffCard = computed(() => (this.run()?.pipeline ? null : this.handOff()));
@@ -571,8 +635,12 @@ export class TaskPage {
     return !!r && this.mainLimitShown() && this.asked()?.wait !== 'approval'
       && (r.state === 'idle' || r.state === 'ready' || resumable(r));
   });
-  /** The alert whose action is the primary one, so Send isn't; an alert for a step that can wait leaves it to Send. */
+  /**
+   * The alert whose action is the primary one, so Send isn't; an alert for a step that can wait leaves it to Send, and
+   * so do the agent's question or request and the calls in Approvals, which take the alert's place while they wait.
+   */
   protected readonly composerAsk = computed(() => {
+    if (this.agentAsks() || this.callsAsk()) return null;
     const a = this.shownAsk();
     return a?.primary ? a.wait : this.retryShown() ? 'usage-limit' : null;
   });
@@ -800,6 +868,16 @@ export class TaskPage {
     effect(() => {
       this.waitingCalls();
       const id = this.phase() === 'work' && this.entries().length ? this.run()!.id : null;
+      // A run with stages opens at its top, where what is asked of the person is: its folded conversation moves nothing,
+      // opening it keeps the page where it is, and once open it follows new entries only while the page shows its end.
+      if (this.foldsChat()) {
+        const open = this.chatOpen();
+        this.shownEnd = id;
+        if (!open || !this.chatShown) {
+          this.chatShown = open;
+          return;
+        }
+      }
       const end = id ? this.end() : null;
       const opening = id !== this.shownEnd;
       if (!end || (!opening && Math.abs(end.below) >= NEAR_END)) return;
@@ -1830,6 +1908,7 @@ export class TaskPage {
 
   /** In-place updates such as a new command preview keep the reader's position when the end hasn't moved. */
   protected toNewest(previousGap = 0): void {
+    if (this.foldsChat() && !this.chatOpen()) return;
     const end = this.end();
     if (end && end.below !== previousGap) end.main.scrollTop += end.below;
   }

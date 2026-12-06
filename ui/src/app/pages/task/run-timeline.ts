@@ -1,7 +1,6 @@
 import {
   ChangeDetectionStrategy,
   Component,
-  Directive,
   computed,
   inject,
   input,
@@ -23,6 +22,7 @@ import { problem } from '../tasks/trackers.data';
 import { GwMessageAttachments } from './message-attachments';
 import { GwChatMarkdown } from './chat-markdown';
 import { GwRunDiff } from './run-diff';
+import { GwQuestionPicks, RunAnswering } from './run-answering';
 import { ReviewAction } from './run-review';
 import {
   Entry,
@@ -39,26 +39,12 @@ import {
   trackerWhere,
 } from './task.data';
 
-/** Each waiting question keeps its own choices until its fieldset leaves the conversation. */
-@Directive({ selector: 'fieldset[gwQuestionPicks]', exportAs: 'gwQuestionPicks' })
-class GwQuestionPicks {
-  readonly labels = signal<ReadonlySet<string>>(new Set());
-
-  pick(label: string, on: boolean): void {
-    this.labels.update((now) => {
-      const next = new Set(now);
-      if (on) next.add(label);
-      else next.delete(label);
-      return next;
-    });
-  }
-}
-
 /**
  * A run's conversation (kit task.html, `gw-timeline`): what the person sent, what the agent said and did, and what it
  * asks, with the answers the person gives right here; then, while the agent works, what it does now (its latest step
  * and its subagents'), in Messages only too; last, its calls that wait in Approvals, each with Review there. Tool calls
- * in a row fold into one line that opens to them.
+ * in a row fold into one line that opens to them. On a run with stages the page answers what waits in its alert, and
+ * the calls have their rows in the stage's card: the conversation only says what waits (`answeredAbove`).
  * Messages render Markdown from the core's masked text. Commands and permission requests keep their literal text.
  */
 @Component({
@@ -155,6 +141,11 @@ export class GwRunTimeline {
   readonly calls = input<readonly ApprovalItem[]>([]);
   /** Waiting items to choose from when the message box can reply to several. */
   readonly replyChoices = input<readonly string[]>([]);
+  /**
+   * The page's alert answers the agent's waiting question or request, and the stage's card has the rows of the calls
+   * that wait in Approvals: here they only say that they wait, without a second set of answers.
+   */
+  readonly answeredAbove = input(false);
   /** Messages to go on with, under the summary of the finished turn; a click puts one in the message box. */
   readonly suggestions = input<readonly ReviewAction[]>([]);
   readonly suggestionsGenerated = input(false);
@@ -211,21 +202,20 @@ export class GwRunTimeline {
   );
   protected readonly tracker = computed(() => trackerName(this.run().trackerKind));
   protected readonly where = computed(() => trackerWhere(this.run().trackerKind));
-  /** The first request or question that waits: `#tk-waiting` takes the person there. */
-  protected readonly waiting = computed(
-    () =>
-      this.entries().find(
-        (e) => (e.kind === 'permission' || e.kind === 'question') && e.state === 'waiting',
-      )?.id ?? null,
+  /** The first request or question that waits: `#tk-waiting` takes the person there, unless the page's alert has it. */
+  protected readonly waiting = computed(() =>
+    this.answeredAbove()
+      ? null
+      : (this.entries().find((e) => (e.kind === 'permission' || e.kind === 'question') && e.state === 'waiting')
+          ?.id ?? null),
   );
+  private readonly answering = new RunAnswering(this.api, this.toasts);
   /** The request or question being answered: its buttons wait. */
-  protected readonly busy = signal<string | null>(null);
+  protected readonly busy = this.answering.busy;
   protected readonly questionMeta = questionMeta;
 
-  /** The picks in the order the agent offered them, one per line. */
   protected sendPicked(itemId: string, options: readonly QuestionOption[], selected: ReadonlySet<string>): void {
-    const picks = options.filter((o) => selected.has(o.label)).map((o) => o.label);
-    if (picks.length) void this.choose(itemId, picks.join('\n'));
+    void this.answering.sendPicked(this.run().id, this.agent(), itemId, options, selected);
   }
 
   /** Edit takes the message out of the queue, then puts its text in the message box. */
@@ -263,30 +253,11 @@ export class GwRunTimeline {
     }
   }
 
-  protected async decide(itemId: string, option: PermissionOption): Promise<void> {
-    if (this.busy()) return;
-    this.busy.set(itemId);
-    try {
-      await this.api.decide(this.run().id, itemId, option.id);
-    } catch (e) {
-      const p = problem(e, 'The answer wasn’t sent');
-      this.toasts.show({ tone: 'danger', title: p.title, body: p.detail });
-    } finally {
-      this.busy.set(null);
-    }
+  protected decide(itemId: string, option: PermissionOption): Promise<void> {
+    return this.answering.decide(this.run().id, itemId, option);
   }
 
-  protected async choose(itemId: string, choice: string): Promise<void> {
-    if (this.busy()) return;
-    this.busy.set(itemId);
-    try {
-      await this.api.answer(this.run().id, itemId, choice);
-      this.toasts.show({ title: 'Answer sent', body: `${this.agent()} goes on with your answer.` });
-    } catch (e) {
-      const p = problem(e, 'The answer wasn’t sent');
-      this.toasts.show({ tone: 'danger', title: p.title, body: p.detail });
-    } finally {
-      this.busy.set(null);
-    }
+  protected choose(itemId: string, choice: string): Promise<void> {
+    return this.answering.answer(this.run().id, this.agent(), itemId, choice);
   }
 }

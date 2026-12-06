@@ -147,7 +147,19 @@
         }
       } @else {
         <ng-container [ngTemplateOutlet]="usageLimit" />
-        @if (shownAsk(); as a) {
+        @if (agentAsks(); as e) {
+          <!-- What the agent asks now, on a run with stages: its question or its request, answered here in one click,
+               with the message box for any other answer. Its calls in Approvals have their rows in the stage's card. -->
+          <div gwRunAsks [run]="r" [agent]="agentName()" [entry]="e" [replyChoices]="replyChoices()" (reply)="selectReply($event)" (viewBrowser)="viewBrowser($event)"></div>
+        } @else if (callsAsk(); as n) {
+          <div class="gw-alert gw-alert--warning" id="tk-waiting" tabindex="-1" role="status">
+            <svg lucideIcon="hourglass" class="gw-icon gw-alert__icon"></svg>
+            <div class="gw-alert__content">
+              <p class="gw-alert__title">{{ n === 1 ? '1 call waits' : n + ' calls wait' }} for your approval</p>
+              <p class="gw-alert__body">{{ agentName() }} can't go on until you decide. A change to your services waits for you whatever the risk class, and a request you don't answer is denied when its timer runs out.</p>
+            </div>
+          </div>
+        } @else if (shownAsk(); as a) {
           <!-- What is asked of the person: one alert, in the tone of the wait, with the action that answers it (and,
                after the last round of checks, the other answer beside it); a message answers too. At a usage limit,
                Switch agent sits beside Try again when another account can take the run. -->
@@ -173,7 +185,7 @@
           </div>
         }
         @if (stageCard()) {
-          <section gwRunStageCard [run]="r" [agent]="agentName()" [changes]="changes" (openLink)="openCompare($event.folderId, $event.kind)"></section>
+          <section gwRunStageCard [run]="r" [agent]="agentName()" [changes]="changes" [planned]="planned()" [stepping]="working()?.starting === false" [ownChecks]="ownChecks()" [itemsState]="itemsState()" [waitingSince]="waitingSince()" [calls]="calls()" (openLink)="openCompare($event.folderId, $event.kind)"></section>
         }
         @if (ph === 'ended' && r.state !== 'handed-off') {
           @if (endNote(); as n) {
@@ -340,7 +352,7 @@
           </section>
         }
 
-        @if (ph === 'work') {
+        @if (ph === 'work' && !stageCard()) {
           @if (diffError() || diff()?.files?.length) {
             <section class="gw-card" aria-labelledby="tk-changes-t">
               <header class="gw-card__header">
@@ -427,8 +439,9 @@
   </div>
 }
 
-<!-- The files a run changed: under a heading in the Review card or the Hand off card, alone in Changes so far. -->
-<ng-template #changes let-run let-heading="heading">
+<!-- The files a run changed: under a heading in the Review card, on Implementation ("so far") or in the Hand off card,
+     alone in Changes so far. -->
+<ng-template #changes let-run let-heading="heading" let-soFar="soFar">
   @if (diffError(); as error) {
     <div class="gw-alert gw-alert--warning gw-alert--compact" role="alert">
       <div class="gw-alert__content">
@@ -440,7 +453,7 @@
   } @else if (diff(); as d) {
     @if (heading) {
       <section class="gw-stack gw-stack--sm" aria-labelledby="tk-changes-t">
-        <h3 class="gw-text-h3" id="tk-changes-t">@if (d.runId === run.id && d.files.length) {Changes · {{ changesText() }}} @else {No changes in the worktree}</h3>
+        <h3 class="gw-text-h3" id="tk-changes-t">@if (d.runId === run.id && d.files.length) {{{ soFar ? 'Changes so far' : 'Changes' }} · {{ changesText() }}} @else {No changes in the worktree{{ soFar ? ' yet' : '' }}}</h3>
         @if (d.runId === run.id && d.files.length) {
           <gw-run-changes [diff]="d" (refreshRequested)="readDiff(run.id)" />
           <div><button class="gw-btn gw-btn--sm" type="button" aria-haspopup="dialog" aria-controls="tk-diff" (click)="openDiff($any($event.currentTarget))"><svg lucideIcon="file-diff" class="gw-icon gw-icon--sm"></svg> View diff</button></div>
@@ -504,33 +517,67 @@
   }
 </ng-template>
 
-<!-- The conversation while the agent works, and of a run that ended. -->
+<!-- The conversation while the agent works, and of a run that ended. A run with stages folds it to the line of its
+     latest entry (kit task.html): the number of its entries opens it, with Messages only inside. Folded, it says that
+     it loads, that it has nothing yet, or that it didn't load, with Try again in view. -->
 <ng-template #chat let-chatRun>
+  @let fold = foldsChat();
+  @let n = entryTotal();
   <section class="gw-card" aria-labelledby="tk-chat-t">
     <header class="gw-card__header">
       <div class="gw-card__heading">
         <h2 class="gw-card__title" id="tk-chat-t">{{ chatRun.state === 'discarded' ? 'Conversation from the discarded run' : 'Conversation' }}</h2>
+        @if (fold) {
+          @if (latest(); as l) {
+            <p class="gw-card__description">Latest: {{ l.text }} · <time [attr.datetime]="time.iso(l.at)" [attr.title]="time.absolute(l.at)">{{ latestAt(l.at) }}</time></p>
+          } @else if (itemsError()) {
+            <!-- The alert under the header says it. -->
+          } @else if (itemsLoaded()) {
+            <p class="gw-card__description">Nothing yet</p>
+          } @else {
+            <p class="gw-card__description" role="status">Loading the conversation…</p>
+          }
+        }
       </div>
       <div class="gw-card__actions">
-        <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" gwPressed [(pressed)]="messagesOnly"><svg lucideIcon="list-collapse" class="gw-icon gw-icon--sm"></svg> Messages only</button>
+        @if (fold) {
+          @if (n) {
+            <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" gwToggle gwTogglePersist="task-conversation" [(expanded)]="chatOpen" aria-controls="tk-chat">{{ n }} {{ n === 1 ? 'entry' : 'entries' }} <svg lucideIcon="chevron-down" class="gw-icon gw-icon--sm gw-btn__chevron"></svg></button>
+          }
+        } @else {
+          <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" gwPressed [(pressed)]="messagesOnly"><svg lucideIcon="list-collapse" class="gw-icon gw-icon--sm"></svg> Messages only</button>
+        }
       </div>
     </header>
-    @if (itemsError() || entries().length || working() || (chatRun.state === 'working' && waitingCalls().length)) {
-      <div class="gw-card__body">
-        @if (itemsError(); as e) {
-          <div class="gw-alert gw-alert--danger gw-alert--compact" role="alert">
-            <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
-            <div class="gw-alert__content">
-              <p class="gw-alert__body">{{ e.detail }}</p>
-              <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" (click)="pull()">Try again</button></div>
-            </div>
+    @if (fold && itemsError()) {
+      <!-- Folded or open, a conversation that didn't load says so in view. -->
+      <div class="gw-card__body"><ng-container [ngTemplateOutlet]="chatError" /></div>
+    }
+    @if (fold ? n > 0 : itemsError() || entries().length || working() || (chatRun.state === 'working' && waitingCalls().length)) {
+      <div class="gw-card__body" [class.gw-stack]="fold" [class.gw-stack--sm]="fold" id="tk-chat" [hidden]="fold && !chatOpen()">
+        @if (fold) {
+          <div class="gw-btn-group">
+            <button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" gwPressed [(pressed)]="messagesOnly"><svg lucideIcon="list-collapse" class="gw-icon gw-icon--sm"></svg> Messages only</button>
           </div>
+        } @else if (itemsError()) {
+          <ng-container [ngTemplateOutlet]="chatError" />
         }
-        <ol gwRunTimeline [suggestions]="suggestions()" [suggestionsGenerated]="review().generated" (suggest)="chooseReviewAction($event)" [summaryState]="itemsError() ? 'error' : itemsLoaded() ? 'ready' : 'loading'" [entries]="entries()" [calls]="chatRun.state === 'working' ? waitingCalls() : []" [working]="working()" [run]="chatRun" [agent]="agentName()" [account]="runAccount()?.name ?? ''" [messagesOnly]="messagesOnly()" [replyChoices]="replyChoices()" (reply)="selectReply($event)" [attr.aria-label]="'Conversation of the run on ' + k" (diff)="openDiff($event)" (viewBrowser)="viewBrowser($event)"
+        <ol gwRunTimeline [suggestions]="suggestions()" [suggestionsGenerated]="review().generated" (suggest)="chooseReviewAction($event)" [summaryState]="itemsState()" [entries]="entries()" [calls]="chatRun.state === 'working' ? waitingCalls() : []" [working]="working()" [run]="chatRun" [agent]="agentName()" [account]="runAccount()?.name ?? ''" [messagesOnly]="messagesOnly()" [replyChoices]="replyChoices()" [answeredAbove]="fold" (reply)="selectReply($event)" [attr.aria-label]="'Conversation of the run on ' + k" (diff)="openDiff($event)" (viewBrowser)="viewBrowser($event)"
           (queueChanged)="messageChanged($event)" (edit)="editQueued($event)" (refresh)="store.refreshRuns(); pull()"></ol>
       </div>
     }
   </section>
+  <ng-template #chatError>
+    @if (itemsError(); as e) {
+      <div class="gw-alert gw-alert--danger gw-alert--compact" role="alert">
+        <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
+        <div class="gw-alert__content">
+          <p class="gw-alert__body">{{ e.detail }}</p>
+          <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" (click)="pull()">Try again</button></div>
+        </div>
+      </div>
+    }
+  </ng-template>
 </ng-template>
 
 <!-- The task file: what every finished stage left, opened at a stage from the Stages card. -->

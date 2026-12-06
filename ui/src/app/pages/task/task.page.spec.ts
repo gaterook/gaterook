@@ -182,7 +182,10 @@ beforeEach(() => {
   });
   TestBed.inject(AriaDisabledGuard).install();
 });
-afterEach(() => (document.body.innerHTML = ''));
+afterEach(() => {
+  document.body.innerHTML = '';
+  localStorage.clear();
+});
 
 async function open(url = '/tasks/task?connection=tc_1&key=PAY-311') {
   const harness = await RouterTestingHarness.create();
@@ -2849,7 +2852,195 @@ describe('Task: the stages of a run', () => {
     expect(api['approvePlan']).toHaveBeenCalledExactlyOnceWith('run_1');
     expect(lastToast()).toMatchObject({ tone: 'success', title: 'Plan approved', body: 'Claude Code starts the work.' });
     expect(el.querySelector('#tk-asked')).toBeNull();
-    expect(el.querySelector('#tk-stage-t')).toBeNull();
+    expect(text('#tk-stage-t')).toBe('Implementation');
+  });
+
+  it('on Implementation, has the stage’s card with the steps, the changes so far and its own checks, and no other plan', async () => {
+    api['runs'].mockResolvedValue([run({
+      state: 'working', waiting: 'question', pipeline: pipeline('implementation', [], { risk: 'medium', done: 3 }),
+    })]);
+    const { el, text, kv } = await open();
+    const stage = el.querySelector<HTMLElement>('[aria-labelledby="tk-stage-t"]')!;
+    expect(text('#tk-stage-t')).toBe('Implementation');
+    expect(text('.gw-card__description', stage)).toBe('Claude Code · step 3 of 4 · waiting for your answer since 12:12');
+    expect(text('#tk-stage-steps-n')).toBe('2 of 4 steps done');
+    expect(text('[aria-current="step"]', stage)).toBe('Choose the retry limit, waiting for your answer');
+    // The page's list of the changed files, with View diff, under the stage's own heading.
+    expect(text('#tk-changes-t', stage)).toBe('Changes so far · 1 file, +12 −2');
+    expect(stage.querySelector('button[aria-controls="tk-diff"]')).not.toBeNull();
+    expect(kv('tk-stage-own-t')).toEqual({ Tests: 'npm test -- refunds passed at 12:10' });
+    // The agent's plan and its changes have no cards of their own beside it.
+    const aside = [...el.querySelectorAll('aside > section')].map((s) => s.getAttribute('aria-labelledby'));
+    expect(aside).not.toContain('tk-plan-t');
+    expect(aside).not.toContain('tk-changes-t');
+    expect(aside.indexOf('tk-stages-t')).toBe(aside.indexOf('tk-run-t') - 1);
+  });
+
+  it('asks the agent’s question in the alert above the stage’s card, with its answers in one click', async () => {
+    api['runs'].mockResolvedValue([run({
+      state: 'working', waiting: 'question', pipeline: pipeline('implementation', [], { risk: 'medium', done: 3 }),
+    })]);
+    api['answer'].mockResolvedValue(undefined);
+    const { el, text, button, click, squash, lastToast } = await open('/tasks/task?connection=tc_1&key=PAY-311#tk-waiting');
+    const alert = el.querySelector<HTMLElement>('#tk-waiting')!;
+    expect(alert.classList).toContain('gw-alert');
+    expect(document.activeElement).toBe(alert);
+    expect(text('.gw-alert__title', alert)).toBe('Claude Code asks you');
+    expect(text('gw-chat-markdown', alert)).toBe('Retry 3 times or 5 times?');
+    expect([...alert.querySelectorAll('.gw-alert__actions button')].map((b) => squash(b.textContent))).toEqual(['3 times', '5 times']);
+    expect(text('.gw-alert__actions .gw-text-caption', alert)).toBe('or write your own answer below');
+    // The alert, then the stage's card; no other alert, and Send stays the one primary action.
+    const first = [...el.querySelectorAll('.gw-split__detail > *')].map((n) => n.id || n.getAttribute('aria-labelledby'));
+    expect(first.indexOf('tk-waiting')).toBeLessThan(first.indexOf('tk-stage-t'));
+    expect(el.querySelector('#tk-asked')).toBeNull();
+    expect(el.querySelector('.gw-split__detail .gw-btn--primary')).toBe(el.querySelector('form[gwRunComposer] button[type="submit"]'));
+    // The conversation is folded to the line of its latest entry; open, it says the question waits, with no answers.
+    const chat = el.querySelector<HTMLElement>('[aria-labelledby="tk-chat-t"]')!;
+    expect(text('.gw-card__description', chat)).toBe('Latest: Claude Code asked you a question · 12:12');
+    const toggle = chat.querySelector<HTMLElement>('.gw-card__actions button')!;
+    expect(squash(toggle.textContent)).toBe('4 entries');
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(toggle.getAttribute('aria-controls')).toBe('tk-chat');
+    expect(el.querySelector<HTMLElement>('#tk-chat')!.hidden).toBe(true);
+    await click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(el.querySelector<HTMLElement>('#tk-chat')!.hidden).toBe(false);
+    expect(text('[aria-current="step"] .gw-timeline__title', chat)).toBe('Claude Code asks you');
+    expect(button('3 times', chat)).toBeNull();
+    expect(button('Messages only', chat)).not.toBeNull();
+
+    await click(button('5 times', alert));
+    expect(api['answer']).toHaveBeenCalledExactlyOnceWith('run_1', 'it_7', '5 times');
+    expect(lastToast()).toMatchObject({ title: 'Answer sent', body: 'Claude Code goes on with your answer.' });
+  });
+
+  it('asks for the agent’s request in the alert with the exact command, and decides it in one click', async () => {
+    api['runs'].mockResolvedValue([run({
+      state: 'working', waiting: 'permission', pipeline: pipeline('implementation', [], { done: 3 }),
+    })]);
+    api['runItems'].mockResolvedValue({
+      runId: 'run_1', seq: 9, more: false,
+      items: [...ITEMS.slice(0, 6), item(8, 'permission', {
+        kind: 'execute', state: 'waiting', command: 'docker compose up -d postgres',
+        options: [
+          { id: 'allow', label: 'Allow once', kind: 'allow_once' },
+          { id: 'deny', label: 'Deny', kind: 'reject_once' },
+        ],
+      })],
+    });
+    api['decide'].mockResolvedValue(undefined);
+    const { el, text, button, click, squash } = await open();
+    const alert = el.querySelector<HTMLElement>('#tk-waiting')!;
+    expect(text('.gw-alert__title', alert)).toBe('Claude Code asks to run a command outside its worktree');
+    expect(text('gw-code-block', alert)).toContain('docker compose up -d postgres');
+    expect(text('.gw-alert__actions', alert)).toBe('Allow once Deny or write below what Claude Code should do instead');
+    expect([...alert.querySelectorAll('.gw-alert__actions button')].map((b) => squash(b.textContent))).toEqual(['Allow once', 'Deny']);
+    expect(el.querySelector('#tk-reply-text')?.getAttribute('placeholder')).toBe('Tell Claude Code what to do instead');
+    // The conversation only says that it waits.
+    const chat = el.querySelector<HTMLElement>('[aria-labelledby="tk-chat-t"]')!;
+    expect(text('.gw-card__description', chat)).toBe('Latest: Claude Code asked for your approval · 12:13');
+    expect(button('Allow once', chat)).toBeNull();
+
+    await click(button('Allow once', alert));
+    expect(api['decide']).toHaveBeenCalledExactlyOnceWith('run_1', 'it_8', 'allow');
+  });
+
+  it('says how many calls wait in Approvals in the alert, with their rows in the stage’s card', async () => {
+    api['runs'].mockResolvedValue([run({
+      state: 'working', approvals: 1, pipeline: pipeline('implementation', [], { risk: 'medium', done: 3 }),
+    })]);
+    api['runItems'].mockResolvedValue({ runId: 'run_1', items: ITEMS.filter((i) => i.kind !== 'question'), seq: 9, more: false });
+    api['runApprovals'].mockResolvedValue([{
+      id: 'ap_1', tool: 'sql_execute', endpoint: 'default', env: 'dev', connection: 'orders-db',
+      summary: 'UPDATE orders SET state = 1', createdAt: '2026-10-22T12:28:00Z', expiresAt: '2026-10-22T12:33:00Z',
+    }]);
+    const { el, text, click, emit, settle } = await open('/tasks/task?connection=tc_1&key=PAY-311#tk-waiting');
+    const alert = el.querySelector<HTMLElement>('#tk-waiting')!;
+    expect(document.activeElement).toBe(alert);
+    expect(text('.gw-alert__title', alert)).toBe('1 call waits for your approval');
+    expect(text('.gw-alert__body', alert)).toBe(
+      'Claude Code can\'t go on until you decide. A change to your services waits for you whatever the risk class, and a request you don\'t answer is denied when its timer runs out.',
+    );
+    const stage = el.querySelector<HTMLElement>('[aria-labelledby="tk-stage-t"]')!;
+    expect(text('.gw-card__description', stage)).toBe('Claude Code · step 3 of 4 · waiting for your approval since 12:28');
+    const rows = stage.querySelector('[aria-label="Requests of this run in Approvals, 1"]')!;
+    expect(rows.querySelector('a')!.getAttribute('href')).toBe('/approvals/ap_1');
+    // The conversation says that they wait, without a second set of rows.
+    const chat = el.querySelector<HTMLElement>('[aria-labelledby="tk-chat-t"]')!;
+    expect(text('.gw-card__description', chat)).toBe('Latest: waiting for your approval · 12:28');
+    await click(chat.querySelector('.gw-card__actions button'));
+    expect(text('.gw-timeline__item:last-child .gw-timeline__meta', chat)).toBe(
+      '1 request of this run is in Approvals. Claude Code can\'t go on until you decide.',
+    );
+    expect(chat.querySelector('[gwApprovalRequestCompact]')).toBeNull();
+
+    api['runApprovals'].mockResolvedValue([]);
+    emit('approval.resolved', { id: 'ap_1', status: 'approved', via: 'ui' });
+    await settle();
+    expect(el.querySelector('#tk-waiting')).toBeNull();
+    expect(stage.querySelector('[aria-label^="Requests of this run"]')).toBeNull();
+  });
+
+  it('says that the folded conversation loads, then that it has nothing yet, with nothing to open', async () => {
+    api['runs'].mockResolvedValue([run({ state: 'working', pipeline: pipeline('implementation', [], { done: 3 }) })]);
+    let deliver!: (page: unknown) => void;
+    api['runItems'].mockReturnValueOnce(new Promise((done) => (deliver = done)));
+    const { el, text, settle } = await open();
+    const chat = el.querySelector<HTMLElement>('[aria-labelledby="tk-chat-t"]')!;
+    expect(text('.gw-card__description', chat)).toBe('Loading the conversation…');
+    expect(chat.querySelector('.gw-card__description')!.getAttribute('role')).toBe('status');
+    expect(chat.querySelector('.gw-card__actions button')).toBeNull();
+    expect(el.querySelector('#tk-chat')).toBeNull();
+    // The stage card's steps come from the conversation too: until it is read, it doesn't say there are none.
+    const stage = el.querySelector<HTMLElement>('[gwRunStageCard]')!;
+    expect(text('.gw-card__body > p', stage)).toBe('Loading the steps…');
+
+    deliver({ runId: 'run_1', items: [], seq: 0, more: false });
+    await settle();
+    expect(text('.gw-card__description', chat)).toBe('Nothing yet');
+    expect(chat.querySelector('.gw-card__actions button, [role="alert"]')).toBeNull();
+    expect(el.querySelector('#tk-chat')).toBeNull();
+    expect(text('.gw-card__body > p', stage)).toBe(
+      'Claude Code hasn’t listed its steps yet. They show here as it marks them with its plan or to-do tool.',
+    );
+  });
+
+  it('says in view that the folded conversation didn’t load, and reads it again with Try again', async () => {
+    api['runs'].mockResolvedValue([run({
+      state: 'working', waiting: 'question', pipeline: pipeline('implementation', [], { done: 3 }),
+    })]);
+    api['runItems'].mockRejectedValueOnce(
+      new ApiError('server', 503, { title: 'The core is unavailable', detail: 'The conversation couldn’t be read.' }),
+    );
+    const { el, text, button, click, squash } = await open();
+    const chat = el.querySelector<HTMLElement>('[aria-labelledby="tk-chat-t"]')!;
+    // No "Nothing yet", and no number of entries it doesn't know.
+    expect(chat.querySelector('.gw-card__description')).toBeNull();
+    expect(chat.querySelector('.gw-card__actions button')).toBeNull();
+    const failed = chat.querySelector<HTMLElement>('[role="alert"]')!;
+    expect(failed.closest('[hidden]')).toBeNull();
+    expect(text('.gw-alert__body', failed)).toBe('The conversation couldn’t be read.');
+    expect(el.querySelector('#tk-waiting')).toBeNull();
+    const stage = el.querySelector<HTMLElement>('[gwRunStageCard]')!;
+    expect(text('.gw-card__body > p', stage)).toBe('Couldn’t read the steps: the conversation didn’t load.');
+
+    await click(button('Try again', chat));
+    expect(api['runItems']).toHaveBeenCalledTimes(2);
+    expect(chat.querySelector('[role="alert"]')).toBeNull();
+    expect(squash(el.querySelector('[gwRunStageCard] .gw-card__body')!.textContent)).not.toContain('Couldn’t read');
+    expect(text('.gw-card__description', chat)).toBe('Latest: Claude Code asked you a question · 12:12');
+    expect(squash(chat.querySelector('.gw-card__actions button')!.textContent)).toBe('4 entries');
+    // The question it couldn't show now asks in the alert.
+    expect(text('#tk-waiting .gw-alert__title')).toBe('Claude Code asks you');
+  });
+
+  it('keeps the conversation of a run before stages open, with its answers in it', async () => {
+    const { el, button } = await open();
+    expect(el.querySelector('[gwRunAsks]')).toBeNull();
+    const chat = el.querySelector<HTMLElement>('[aria-labelledby="tk-chat-t"]')!;
+    expect(chat.querySelector('.gw-card__description')).toBeNull();
+    expect(el.querySelector('ol[gwRunTimeline]')!.closest<HTMLElement>('.gw-card__body')!.hidden).toBe(false);
+    expect(button('3 times', chat)).not.toBeNull();
   });
 
   it('says why the plan wasn’t approved, and keeps the alert', async () => {
@@ -2985,6 +3176,8 @@ describe('Task: the stages of a run', () => {
       state: 'working', pipeline: withStage(working, 'test-plan', { outcome: 'limited', endedAt: '2026-10-22T16:00:00Z' }),
     })]);
     anotherAccount();
+    // No question of the agent waits, which would take the alert's place until it is answered.
+    api['runItems'].mockResolvedValue({ runId: 'run_1', items: ITEMS.filter((i) => i.kind !== 'question'), seq: 9, more: false });
     const written = run({ state: 'working', pipeline: withStage(working, 'test-plan', { outcome: 'working' }) });
     api['retryStages'] = vi.fn().mockResolvedValue(written);
     const { el, text, button, click, settle, lastToast } = await open();

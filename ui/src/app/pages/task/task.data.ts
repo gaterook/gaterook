@@ -1027,6 +1027,69 @@ export function folded(entries: readonly Entry[]): readonly (Entry | ToolRun)[] 
   return out;
 }
 
+/** Names that keep their capital at the start of the folded conversation's line. */
+const PROPER = new Set(['GateRook', 'GitHub', 'Jira', 'Claude', 'Codex', 'Cursor', 'Antigravity', 'Copilot']);
+
+/** "Brief written" as it reads after "Latest: ", "brief written"; a name, a key or an acronym keeps its capitals. */
+function inLine(text: string, agent: string): string {
+  const first = /^([A-Z][a-z]+)\b/.exec(text)?.[1];
+  return !first || PROPER.has(first) || (agent && text.startsWith(agent)) ? text : text[0].toLowerCase() + text.slice(1);
+}
+
+/** What the folded conversation's line says of an entry, after "Latest: ". */
+function latestText(e: Entry | ToolRun, agent: string): string {
+  switch (e.kind) {
+    case 'read':
+    case 'changed':
+    case 'command':
+    case 'tool':
+      return latestText(toolRun([e]), agent);
+    case 'tools':
+      return e.title[0].toLowerCase() + e.title.slice(1);
+    case 'start':
+      return 'you started the run';
+    case 'you':
+      return e.delivery ? 'your message waits to be sent' : `you wrote to ${agent}`;
+    case 'agent':
+      return `${agent} wrote`;
+    case 'subagent':
+      return `${agent} used a subagent`;
+    case 'permission':
+      if (e.state === 'waiting') return `${agent} asked for your approval`;
+      if (e.by === 'mode') return 'the mode denied a request';
+      if (e.state === 'allowed') return `you allowed a request of ${agent}`;
+      return e.state === 'ended' ? 'a request ended unanswered' : `you denied a request of ${agent}`;
+    case 'question':
+      if (e.state === 'waiting') return `${agent} asked you a question`;
+      return e.state === 'answered' ? `you answered ${agent}` : 'a question ended unanswered';
+    case 'browser':
+      return `${agent} opened a page`;
+    case 'notice':
+      return inLine(lines(e.text)[0] ?? '', agent);
+    case 'agent-switch':
+    case 'stage':
+      return inLine(e.text, agent);
+    case 'gaterook':
+      return `GateRook wrote to ${agent}`;
+    case 'finished':
+      return e.summary ? `${agent} finished, with its summary` : `${agent} finished`;
+  }
+}
+
+/**
+ * The folded conversation's one line (kit task.html): what its latest entry was and when, "Claude Code asked you a
+ * question", "read 3 files"; while calls of the run wait in Approvals since after it, that. Null before any entry.
+ */
+export function latestOf(
+  entries: readonly Entry[],
+  agent: string,
+  callsAt: string | null,
+): { readonly text: string; readonly at: string } | null {
+  const last = folded(entries).at(-1);
+  if (callsAt && (!last || callsAt >= last.at)) return { text: 'waiting for your approval', at: callsAt };
+  return last ? { text: latestText(last, agent), at: last.at } : null;
+}
+
 /**
  * A suggested answer as it shows. An agent marks its own pick by ending it with "(Recommended)": that becomes a
  * badge. The answer sent stays the agent's text.
@@ -1344,6 +1407,204 @@ export function planOf(
       };
     });
   return steps.length ? { steps, done: steps.filter((s) => s.status === 'done').length } : null;
+}
+
+// ── The agent's own checks ─────────────────────────────────────────────────────────────────────────────────────
+
+/** What a command the agent ran checks: its tests, its lint, its types or its build. */
+export type OwnCheckKind = 'tests' | 'lint' | 'types' | 'build';
+
+/** The latest run of one command that checks the work, as GateRook saw the agent run it in its worktree. */
+export interface OwnCheck {
+  readonly command: string;
+  readonly result: 'passed' | 'failed' | 'running';
+  readonly at: string;
+  /** When the command failed before this pass, as a test written before the change does; null otherwise. */
+  readonly failedAt: string | null;
+}
+
+/** The commands of one kind, the latest first, and how many more the conversation has. */
+export interface OwnChecks {
+  readonly kind: OwnCheckKind;
+  readonly label: string;
+  readonly runs: readonly OwnCheck[];
+  readonly more: number;
+}
+
+const OWN_CHECKS: readonly { readonly kind: OwnCheckKind; readonly label: string }[] = [
+  { kind: 'tests', label: 'Tests' },
+  { kind: 'lint', label: 'Lint' },
+  { kind: 'types', label: 'Types' },
+  { kind: 'build', label: 'Build' },
+];
+
+/** Commands of a kind shown in the stage's card; the conversation has the rest. */
+const OWN_CHECKS_SHOWN = 3;
+
+const TEST_TOOLS = new Set([
+  'jest', 'vitest', 'pytest', 'py.test', 'mocha', 'karma', 'rspec', 'phpunit', 'ctest', 'tox', 'nox', 'ava', 'unittest',
+  'pest', 'behave', 'cucumber-js',
+]);
+const LINT_TOOLS = new Set([
+  'eslint', 'flake8', 'pylint', 'golangci-lint', 'ktlint', 'detekt', 'stylelint', 'rubocop', 'shellcheck', 'hadolint',
+  'oxlint', 'swiftlint', 'ruff', 'markdownlint', 'yamllint', 'phpstan', 'phpcs', 'credo',
+]);
+const TYPE_TOOLS = new Set(['mypy', 'pyright', 'vue-tsc', 'pyre', 'flow']);
+
+/** A script's or a target's name as a kind: `test:unit`, `e2e`, `lint`, `typecheck`, `build:prod`. */
+function namedKind(name: string): OwnCheckKind | null {
+  const has = (words: string): boolean => new RegExp(`(^|[:._-])(${words})([:._-]|$)`).test(name);
+  if (has('test|tests|spec|specs|e2e|unit|integration|integrationTest')) return 'tests';
+  if (has('typecheck|type-check|types|tsc|check-types')) return 'types';
+  if (has('lint|eslint|stylelint|format-check|fmt-check')) return 'lint';
+  if (has('build|compile|assemble|bundle')) return 'build';
+  return null;
+}
+
+/** A program that only tests, lints or checks types. */
+const toolKind = (tool: string): OwnCheckKind | null =>
+  TEST_TOOLS.has(tool) ? 'tests' : LINT_TOOLS.has(tool) ? 'lint' : TYPE_TOOLS.has(tool) ? 'types' : null;
+
+/** What one command of a line checks, by its program and its first word after it; null for anything else. */
+function commandKind(line: string): OwnCheckKind | null {
+  let w = line.trim().split(/\s+/).filter(Boolean);
+  // Assignments and wrappers that run the command after them: `CI=1`, `env`, `time`, `timeout 300`, `npx -y`,
+  // `pnpm exec`, `uv run`, `poetry run`, `bundle exec`, `python -m`.
+  for (;;) {
+    const [first = '', second = ''] = w;
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(first) || ['env', 'time', 'command', 'nice', 'xvfb-run'].includes(first)) {
+      w = w.slice(1);
+    } else if (first === 'timeout') {
+      w = w.slice(/^\d/.test(second) ? 2 : 1);
+    } else if (['npx', 'bunx', 'pnpx'].includes(first)) {
+      w = w.slice(1);
+      while (w[0]?.startsWith('-')) w = w.slice(1);
+    } else if ((['npm', 'pnpm', 'yarn'].includes(first) || first === 'bundle') && second === 'exec') {
+      w = w.slice(2);
+    } else if (['uv', 'poetry', 'pipenv', 'pdm', 'hatch'].includes(first) && second === 'run') {
+      w = w.slice(2);
+    } else if (/^python(\d(\.\d+)?)?$/.test(first) && second === '-m') {
+      w = w.slice(2);
+    } else {
+      break;
+    }
+  }
+  if (!w.length) return null;
+  const tool = w[0].split('/').pop()!.replace(/\.(cmd|bat|exe|sh)$/, '');
+  // A script of the project's own: `./scripts/run-tests.sh`, `./build.sh`; never the shell's `test -f`.
+  if (/\.sh$/.test(w[0])) return namedKind(tool);
+  const raw = w.slice(1);
+  const args = raw.filter((a) => !a.startsWith('-'));
+  const sub = args[0] ?? '';
+  const known = toolKind(tool);
+  if (known) return known;
+  switch (tool) {
+    case 'npm':
+      if (sub === 'test' || sub === 't') return 'tests';
+      return sub === 'run' || sub === 'run-script' ? namedKind(args[1] ?? '') : null;
+    case 'pnpm':
+    case 'yarn':
+    case 'bun': {
+      if (tool === 'bun' && sub === 'test') return 'tests';
+      // A script of package.json, or a program of the project's: `yarn test:unit`, `pnpm vitest run`.
+      const target = sub === 'run' ? (args[1] ?? '') : sub;
+      return toolKind(target) ?? namedKind(target);
+    }
+    case 'ng':
+    case 'nx': {
+      // `nx run web:test`: the target after the project.
+      const target = sub === 'run' ? (args[1] ?? '').split(':').pop()! : sub;
+      return namedKind(target);
+    }
+    case 'go':
+      return sub === 'test' ? 'tests' : sub === 'vet' ? 'lint' : sub === 'build' ? 'build' : null;
+    case 'cargo':
+      return sub === 'test' || sub === 'nextest' ? 'tests' : sub === 'clippy' ? 'lint' : sub === 'check' ? 'types'
+        : sub === 'build' ? 'build' : null;
+    case 'dotnet':
+    case 'swift':
+    case 'bazel':
+    case 'mix':
+      return sub === 'test' ? 'tests' : sub === 'build' || sub === 'compile' ? 'build' : null;
+    case 'deno':
+      return sub === 'test' ? 'tests' : sub === 'lint' ? 'lint' : sub === 'check' ? 'types' : null;
+    case 'node':
+      return raw.includes('--test') ? 'tests' : null;
+    case 'playwright':
+      return sub === 'test' ? 'tests' : null;
+    case 'cypress':
+      return sub === 'run' ? 'tests' : null;
+    case 'tsc':
+      return raw.includes('--noEmit') ? 'types' : 'build';
+    case 'biome':
+      return ['lint', 'check', 'ci'].includes(sub) ? 'lint' : null;
+    case 'prettier':
+      return raw.includes('--check') ? 'lint' : null;
+    case 'rake':
+    case 'rails':
+      return sub === 'test' || sub === 'spec' ? 'tests' : null;
+    case 'make':
+      return sub ? namedKind(sub) : 'build';
+    case 'mvn':
+    case 'mvnw': {
+      const skips = raw.some((a) => /^-D(skipTests|maven\.test\.skip)(=true)?$/.test(a));
+      if (!skips && args.some((a) => ['test', 'verify', 'integration-test'].includes(a))) return 'tests';
+      if (args.some((a) => /:(check|checkstyle|spotless|pmd)/.test(a))) return 'lint';
+      return args.some((a) => ['compile', 'package', 'install', 'verify', 'test-compile'].includes(a)) ? 'build' : null;
+    }
+    case 'gradle':
+    case 'gradlew': {
+      // `:payments:test`: the task after its project.
+      const tasks = args.map((a) => a.split(':').pop()!);
+      if (tasks.some((t) => /^(test|check|integrationTest|[a-z]+Test)$/.test(t))) return 'tests';
+      if (tasks.some((t) => /^(lint|ktlintCheck|detekt|spotlessCheck|checkstyle\w*)$/.test(t))) return 'lint';
+      return tasks.some((t) => /^(build|assemble\w*|compile\w*|jar)$/.test(t)) ? 'build' : null;
+    }
+    default:
+      return null;
+  }
+}
+
+/** What a command line checks: its tests before its types, lint or build, as `npm run lint && npm test` tests. */
+export function checkKindOf(command: string): OwnCheckKind | null {
+  const kinds = command.split(/&&|\|\||;|\|/).map(commandKind);
+  return OWN_CHECKS.find((c) => kinds.includes(c.kind))?.kind ?? null;
+}
+
+/**
+ * The commands that check the work, from the conversation since `since` (the round's start): by kind, each command's
+ * latest result, and when it failed first when it passed after failing. GateRook's own record: what it saw run.
+ */
+export function ownChecksOf(entries: readonly Entry[], since: string | null = null): readonly OwnChecks[] {
+  const runs = new Map<string, { kind: OwnCheckKind; runs: { result: OwnCheck['result']; at: string }[] }>();
+  for (const e of entries) {
+    // A command that waits for the person's permission hasn't run yet.
+    if (e.kind !== 'command' || e.status === 'pending' || (since && e.at < since)) continue;
+    const kind = checkKindOf(e.command);
+    if (!kind) continue;
+    const result = e.status === 'failed' ? 'failed' : e.status === 'completed' ? 'passed' : 'running';
+    const seen = runs.get(e.command) ?? { kind, runs: [] };
+    seen.runs.push({ result, at: e.at });
+    runs.set(e.command, seen);
+  }
+  const latest = [...runs.entries()].map(([command, c]): OwnCheck & { kind: OwnCheckKind } => {
+    const last = c.runs[c.runs.length - 1];
+    return { kind: c.kind, command, result: last.result, at: last.at, failedAt: failedFirst(c.runs) };
+  }).sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
+  return OWN_CHECKS.flatMap(({ kind, label }) => {
+    const all = latest.filter((x) => x.kind === kind).map(({ kind: _, ...x }) => x);
+    return all.length ? [{ kind, label, runs: all.slice(0, OWN_CHECKS_SHOWN), more: Math.max(0, all.length - OWN_CHECKS_SHOWN) }] : [];
+  });
+}
+
+/** When the failures before a command's latest pass began; null when its latest run didn't pass after a failure. */
+function failedFirst(runs: readonly { readonly result: OwnCheck['result']; readonly at: string }[]): string | null {
+  if (runs[runs.length - 1]?.result !== 'passed') return null;
+  let i = runs.length - 2;
+  while (i >= 0 && runs[i].result !== 'failed') i--;
+  if (i < 0) return null;
+  while (i > 0 && runs[i - 1].result === 'failed') i--;
+  return runs[i].at;
 }
 
 // ── Diffs ──────────────────────────────────────────────────────────────────────────────────────────────────────

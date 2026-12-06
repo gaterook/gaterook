@@ -30,11 +30,13 @@ import tools.jackson.databind.node.ObjectNode;
 /**
  * A stand-in for Claude Code's stream-json mode, run as a program by the tests. Each line of the person's message is a
  * command: {@code say <text>}, {@code write <file> <text>} (asks, then writes in its working folder), {@code bash
- * <command>}, {@code read <path>} and {@code grep <pattern>} (ask), {@code ask <question>} (AskUserQuestion),
+ * <command>} and {@code bashfail <command>} (asks, then ends as a command that failed), {@code read <path>} and
+ * {@code grep <pattern>} (ask), {@code ask <question>} (AskUserQuestion),
  * {@code survey} (two questions at once, one of several picks), {@code edit <file> <old>|<new>} (an Edit that asks;
  * {@code \n} for a new line), {@code plan <text>} (ExitPlanMode),
- * {@code todo}, {@code subagent} (text of a subagent), {@code agent <description>} (a subagent that reads a file and
- * finishes), {@code agentwait <description>} (a subagent that works until GateRook stops its task),
+ * {@code todo} (two steps, or the steps given as {@code +done|>in progress|pending}), {@code subagent} (text of a
+ * subagent), {@code agent <description>} (a subagent that reads a file and finishes), {@code agentwait
+ * <description>} (a subagent that works until GateRook stops its task),
  * {@code half <text>} (text that never ends its block),
  * {@code wait} (until interrupted), {@code hold} (the same, silently), {@code die} (exit 3),
  * {@code exit-after-reply} (exit 0 after reporting the turn result), {@code closeout} (closes
@@ -245,17 +247,19 @@ public final class FakeClaude {
           }
           result(last(), allowed ? "File created" : answer.get("message").asString(), !allowed);
         }
-        case "bash", "read", "grep" -> {
-          ObjectNode input = "bash".equals(cmd) ? object().put("command", rest).put("description", "Run " + rest)
+        case "bash", "bashfail", "read", "grep" -> {
+          boolean shell = cmd.startsWith("bash");
+          ObjectNode input = shell ? object().put("command", rest).put("description", "Run " + rest)
               : "grep".equals(cmd) ? object().put("pattern", rest) : object().put("file_path", rest);
-          String name = "bash".equals(cmd) ? "Bash" : "grep".equals(cmd) ? "Grep" : "Read";
+          String name = shell ? "Bash" : "grep".equals(cmd) ? "Grep" : "Read";
           JsonNode answer = tool(name, input, rest.startsWith("/") ? rest : null);
           if (answer == null) {
             cancelled();
             return;
           }
           boolean allowed = "allow".equals(answer.get("behavior").asString());
-          result(last(), allowed ? "ran " + rest : answer.get("message").asString(), !allowed);
+          boolean failed = !allowed || "bashfail".equals(cmd);
+          result(last(), !allowed ? answer.get("message").asString() : failed ? "Exit code 1" : "ran " + rest, failed);
         }
         case "ask" -> {
           ObjectNode input = object();
@@ -314,8 +318,15 @@ public final class FakeClaude {
         case "todo" -> {
           ObjectNode input = object();
           ArrayNode todos = input.putArray("todos");
-          todos.addObject().put("content", "Find the bug").put("status", "in_progress").put("activeForm", "Finding");
-          todos.addObject().put("content", "Fix it").put("status", "pending").put("activeForm", "Fixing");
+          if (rest.isBlank()) {
+            todos.addObject().put("content", "Find the bug").put("status", "in_progress").put("activeForm", "Finding");
+            todos.addObject().put("content", "Fix it").put("status", "pending").put("activeForm", "Fixing");
+          }
+          for (String step : rest.isBlank() ? new String[0] : rest.split("\\|")) {
+            String status = step.startsWith("+") ? "completed" : step.startsWith(">") ? "in_progress" : "pending";
+            String words = step.replaceFirst("^[+>]", "").strip();
+            todos.addObject().put("content", words).put("status", status).put("activeForm", words);
+          }
           String id = id("toolu_");
           assistant(id("msg_"), toolUse(id, "TodoWrite", input), null);
           result(id, "Todos updated", false);

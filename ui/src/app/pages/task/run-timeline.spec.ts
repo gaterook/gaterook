@@ -36,6 +36,7 @@ const PERMISSION = item(8, 'permission', {
     [messagesOnly]="messagesOnly()"
     [working]="working()"
     [calls]="calls()"
+    [answeredAbove]="answeredAbove()"
     (diff)="diffs = diffs + 1"
     (queueChanged)="changed = $event"
     (viewBrowser)="browsed.push($event)"
@@ -47,6 +48,7 @@ class Host {
   readonly messagesOnly = signal(false);
   readonly working = signal<Working | null>(null);
   readonly calls = signal<readonly ApprovalItem[]>([]);
+  readonly answeredAbove = signal(false);
   diffs = 0;
   changed: Run | null = null;
   readonly browsed: { tabId: string; url?: string }[] = [];
@@ -686,6 +688,45 @@ describe('Conversation', () => {
       'sql_execute on orders-db environment dev',
     );
     expect(waiting.querySelector('time')!.textContent).toBe('12:28');
+  });
+
+  it('only says what waits when the page’s alert answers it, and leaves the rows of the calls to the stage’s card', async () => {
+    const { el, settle, squash, titles, host } = await render((h) => {
+      h.answeredAbove.set(true);
+      h.entries.set(conversation(ITEMS, 'edit', null));
+    });
+    // The alert above has #tk-waiting and the answers.
+    expect(el.querySelector('#tk-waiting')).toBeNull();
+    expect(titles().at(-1)).toBe('Claude Code asks you');
+    const asked = el.querySelector('[aria-current="step"]')!;
+    expect(squash(asked.querySelector('gw-chat-markdown')!.textContent)).toBe('Retry 3 times or 5 times?');
+    expect(asked.querySelector('.gw-alert, button')).toBeNull();
+
+    host.entries.set(conversation([...ITEMS.slice(0, 6), PERMISSION], 'edit', null));
+    await settle();
+    const request = el.querySelector('[aria-current="step"]')!;
+    expect(squash(request.querySelector('.gw-timeline__title')!.textContent)).toBe('Asks to run a command outside its worktree');
+    expect(request.querySelector('code')!.textContent).toBe('curl https://billing.acme.example/health');
+    expect(squash(request.textContent)).toContain("Claude Code can't go on until you decide.");
+    expect(request.querySelector('[role="group"], button')).toBeNull();
+    expect(request.hasAttribute('id')).toBe(false);
+
+    host.entries.set(conversation(ITEMS.slice(0, 6), 'edit', null));
+    host.calls.set([
+      {
+        id: 'ap_1', tool: 'sql_execute', connection: 'orders-db', env: 'dev', endpoint: 'default', client: 'claude-code',
+        tokenLabel: null, requestedAt: '2026-10-22T12:28:00Z', expiresAt: '2026-10-22T12:33:00Z', status: 'pending',
+        summary: 'UPDATE orders SET state = 1', decidedVia: null, decidedAt: null, commentPolicy: 'optional',
+      },
+    ]);
+    await settle();
+    const calls = el.querySelector('[aria-current="step"]')!;
+    expect(squash(calls.querySelector('.gw-timeline__title')!.textContent)).toBe('Waiting for your approval');
+    expect(squash(calls.querySelector('.gw-timeline__meta')!.textContent)).toBe(
+      "1 request of this run is in Approvals. Claude Code can't go on until you decide.",
+    );
+    expect(calls.querySelector('time')!.textContent).toBe('12:28');
+    expect(el.querySelector('[aria-label^="Requests of this run in Approvals"], #tk-waiting')).toBeNull();
   });
 
   it('shows the ticket and literal comment before the person decides', async () => {
