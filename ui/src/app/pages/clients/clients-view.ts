@@ -12,6 +12,7 @@ import {
 } from '../../core/api/clients.api';
 import { DevelopmentAgent } from '../../core/api/development.api';
 import { EndpointSummary, TokenRow } from '../../core/api/endpoints.api';
+import type { Part } from './clients.data';
 import { Overview } from '../../core/api/overview.api';
 import { OAuthGrant, PublishPreview, TunnelState } from '../../core/api/tunnel.api';
 import { Env, Iso } from '../../core/api/types';
@@ -57,10 +58,10 @@ export function noClients(cards: readonly ClientCard[]): boolean {
 }
 
 /** What Scan again tells a screen reader when it is done (kit: "Scan finished. Nothing changed: …"). */
-export function scanSummary(before: readonly ClientCard[] | null, after: readonly ClientCard[]): string {
+export function scanSummary(before: readonly ClientCard[] | null, after: readonly ClientCard[], agents: readonly DevelopmentAgent[] = []): string {
   const counts = headerCounts(after).map((c) => c.text).join(', ');
   const key = (cards: readonly ClientCard[]) => cards.map((c) => `${c.client}:${c.status}:${c.links.length}`).join('|');
-  if (noClients(after)) return 'Scan finished. No AI apps found on this computer.';
+  if (noClients(after)) return agents.every((a) => a.state === 'missing') ? 'Scan finished. No AI apps found on this computer.' : 'Scan finished.';
   return before && key(before) === key(after) ? `Scan finished. Nothing changed: ${counts}.` : `Scan finished: ${counts}.`;
 }
 
@@ -169,7 +170,7 @@ export function firstConnection(o: Overview): FirstConnection | null {
  * The header's description outside "in use" (kit): first run names the apps already found and says what comes first;
  * setup names the connection the app will read.
  */
-export function stageDescription(stage: 'first-run' | 'setup', cards: readonly ClientCard[], first: FirstConnection | null, hasEndpoint = false): { readonly text: string; readonly literals: readonly string[] } {
+export function stageDescription(stage: 'first-run' | 'setup', cards: readonly ClientCard[], first: FirstConnection | null, endpointPrerequisite: string | null): { readonly text: string; readonly literals: readonly string[] } {
   if (stage === 'setup') {
     const reading = first ? `, and it can start reading ${first.name}` : '';
     return {
@@ -179,9 +180,7 @@ export function stageDescription(stage: 'first-run' | 'setup', cards: readonly C
   }
   const found = cards.filter((c) => c.detected).map((c) => c.name);
   const lead = found.length ? `${andList(found)} ${found.length === 1 ? 'is' : 'are'} already on this computer. ` : '';
-  const next = hasEndpoint
-    ? 'Connect your AI app to an endpoint to import connections with AI, or add connections later.'
-    : 'Create an endpoint first, then connect your AI app.';
+  const next = endpointPrerequisite ?? 'Connect your AI app to an endpoint to import connections with AI, or add connections later.';
   return {
     text: `${lead}${next} Connect shows the exact change before anything is written.`,
     literals: [],
@@ -531,4 +530,19 @@ export function allowedAt(at: Iso, now: number): string {
 /** ApiError or not, a sentence for a toast. */
 export function errorSentence(e: unknown): string {
   return isApiError(e) ? e.detail : "The core didn't answer. Try again.";
+}
+
+export interface EndpointIssue {
+  readonly message: string;
+  readonly action: 'wait' | 'retry' | 'create' | 'manage' | 'select';
+}
+
+/** What prevents a new app connection and how the person can resolve it. */
+export function endpointIssue({ value, error, unavailable }: Part<readonly EndpointSummary[]>): EndpointIssue | null {
+  if (error || unavailable) return { message: "Endpoints couldn't be loaded.", action: 'retry' };
+  if (value === null) return { message: 'Loading endpoints…', action: 'wait' };
+  if (!value.length) return { message: 'Create an endpoint first, then connect your AI app.', action: 'create' };
+  if (value.every(ep => ep.status === 'disabled')) return { message: 'Turn on an endpoint to connect your AI app.', action: 'manage' };
+  return value.some(ep => ep.status === 'running' && !ep.blockedReason)
+    ? null : { message: 'Check your endpoints before connecting an AI app.', action: 'manage' };
 }

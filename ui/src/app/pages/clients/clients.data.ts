@@ -101,6 +101,9 @@ export class ClientsData {
   private readonly refreshingSignal = signal(false);
   /** `GET /api/overview`; null before its answer, undefined once it failed or isn't there (the page is then in use). */
   private readonly overviewSignal = signal<Overview | null | undefined>(null);
+  readonly setupError = signal<unknown>(null);
+  readonly readingOverview = signal(false);
+  private overviewRead: Promise<void> | null = null;
   private readonly firstToolsSignal = signal<ToolGroup[] | null>(null);
   private readonly defaultTokenTtlDaysSignal = signal(DEFAULT_TOKEN_TTL_DAYS);
   readonly defaultTokenTtlDays = this.defaultTokenTtlDaysSignal.asReadonly();
@@ -117,7 +120,7 @@ export class ClientsData {
   /** What is scanning: the whole page (Scan again) or one card's Check again. */
   readonly scanning = this.scanningSignal.asReadonly();
   /** Why the last reload failed while older data is on screen. */
-  readonly stale = this.staleSignal.asReadonly();
+  readonly stale = computed(() => this.staleSignal() ?? (this.endpoints().value !== null ? this.endpoints().error : null));
   readonly refreshing = this.refreshingSignal.asReadonly();
 
   /**
@@ -160,6 +163,7 @@ export class ClientsData {
   readonly loaded = computed(() => this.isSettled(this.clientsSignal()));
 
   private inFlight: Promise<void> | null = null;
+  private endpointRead: Promise<void> | null = null;
   private again = false;
   private stopped = false;
   private readonly unsubscribe: (() => void)[] = [];
@@ -215,7 +219,7 @@ export class ClientsData {
     const failures: unknown[] = [];
     await Promise.all([
       this.readClients(false).then((errors) => failures.push(...errors)),
-      this.part(this.endpointsSignal, () => this.endpointsApi.list(), failures).then(() => this.loadManual()),
+      this.readEndpoints().then(() => this.loadManual()),
       this.loadOverview(),
       this.loadTokenDefault(),
     ]);
@@ -231,14 +235,46 @@ export class ClientsData {
     }
   }
 
+  /** Retry the endpoint list independently while the rest of the page is still loading. */
+  async retryEndpoints(): Promise<void> {
+    await this.readEndpoints();
+    if (!this.stopped) void this.loadManual();
+  }
+
+  private readEndpoints(): Promise<void> {
+    if (this.endpointRead) return this.endpointRead;
+    this.endpointRead = this.endpointsApi.list().then(value => {
+      if (!this.stopped) this.endpointsSignal.set({ value, error: null, unavailable: false });
+    }).catch(error => {
+      if (this.stopped) return;
+      if (isNotAvailable(error)) this.endpointsSignal.set({ value: null, error: null, unavailable: true });
+      // Keep older endpoints visible, but require a successful read before issuing a manual token.
+      else this.endpointsSignal.update(state => ({ ...state, error, unavailable: false }));
+    }).finally(() => { this.endpointRead = null; });
+    return this.endpointRead;
+  }
+
   /** The page's state, and in setup the tools the Connect review names; a failure leaves the page in use. */
-  private async loadOverview(): Promise<void> {
+  loadOverview(): Promise<void> {
+    if (this.overviewRead) return this.overviewRead;
+    this.readingOverview.set(true);
+    this.overviewRead = this.readOverview().finally(() => {
+      this.overviewRead = null;
+      this.readingOverview.set(false);
+    });
+    return this.overviewRead;
+  }
+
+  private async readOverview(): Promise<void> {
     try {
       const o = await this.overviewApi.get();
       if (this.stopped) return;
       this.overviewSignal.set(o);
-    } catch {
-      if (!this.stopped && this.overviewSignal() === null) this.overviewSignal.set(undefined);
+      this.setupError.set(null);
+    } catch (e) {
+      if (this.stopped) return;
+      if (this.overviewSignal() === null) this.overviewSignal.set(undefined);
+      this.setupError.set(isNotAvailable(e) ? null : e);
       return;
     }
     const slug = this.stage() === 'setup' ? this.first()?.endpoint : null;

@@ -16,7 +16,7 @@ import { GwClientMark } from '../shared/client-mark';
       <button class="gw-client-card__row" type="button" gwToggle [(expanded)]="expanded"
         [attr.aria-controls]="panelId()" [attr.aria-labelledby]="headingId() + '-name'" [attr.aria-describedby]="describedBy()">
         <span [gwClientMark]="client()" [letter]="name().slice(0, 1).toUpperCase()"></span>
-        <span class="gw-client-card__main"><span class="gw-text-ui" [id]="headingId() + '-name'">{{ name() }}</span>@if (caption(); as text) {<span class="gw-text-caption gw-fg-muted" [id]="headingId() + '-caption'">{{ text }}</span>}</span>
+        <span class="gw-client-card__main"><span class="gw-text-ui gw-wrap-anywhere" [id]="headingId() + '-name'">{{ name() }}</span>@if (caption(); as text) {<span class="gw-text-caption gw-fg-muted" [id]="headingId() + '-caption'">{{ text }}</span>}</span>
         @if (status(); as text) {
           <span class="gw-status gw-status--{{ tone() }} gw-client-card__status" [id]="headingId() + '-status'">
             <span class="gw-status__dot" aria-hidden="true"></span><span class="gw-status__label">{{ text }}</span>

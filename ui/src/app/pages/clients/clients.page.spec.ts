@@ -1,3 +1,4 @@
+import { Location } from '@angular/common';
 import { HttpErrorResponse } from '@angular/common/http';
 import { signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
@@ -730,6 +731,81 @@ describe('Clients page: the accounts of coding agents', () => {
 
   beforeEach(() => (world.agents = () => Promise.resolve(agents())));
 
+  it('shows available apps while setup status is pending, then recovers its first-run layout after a retry', async () => {
+    let fail!: (error: unknown) => void;
+    world.overview = () => new Promise((_, reject) => { fail = reject; });
+    world.list = () => Promise.resolve(foundClients());
+    const el = await render();
+    const local = $('section[aria-labelledby="cl-local-t"]', el)!;
+    expect(card('Cursor')).toBeTruthy();
+    expect($('#cl-cc-t', local)).toBeTruthy();
+    expect(local.hasAttribute('aria-busy')).toBe(false);
+    await new Promise((resolve) => setTimeout(resolve, SKELETON_DELAY_MS));
+    await settle();
+    expect(text(local)).toContain('Loading setup status');
+
+    fail(problem(500, { title: 'Unavailable', detail: 'Setup status is unavailable.' }));
+    await settle();
+    expect(card('Cursor')).toBeTruthy();
+    expect(text(local)).toContain("Setup status couldn't be loaded");
+    world.overview = () => Promise.resolve(firstRunOverview());
+    await click(control(local, 'Retry setup status'));
+    expect($('#cl-rows', local)).toBeTruthy();
+    expect(text(local)).not.toContain('Retry setup status');
+  });
+
+  it('keeps the client scan visible through a delayed and failed agent read and shows the empty state only after recovery', async () => {
+    let fail!: (error: unknown) => void;
+    world.list = () => Promise.resolve(noneFound());
+    world.agents = () => new Promise((_, reject) => { fail = reject; });
+    const el = await render();
+    const local = $('section[aria-labelledby="cl-local-t"]', el)!;
+    await new Promise((resolve) => setTimeout(resolve, SKELETON_DELAY_MS));
+    await settle();
+    expect(card('Cursor')).toBeTruthy();
+    expect(text(local)).toContain('Loading coding agents and accounts');
+    expect($('#cl-empty-t')).toBeNull();
+
+    fail(problem(500, { title: 'Unavailable', detail: 'The agents could not be read.' }));
+    await settle();
+    expect($('#cl-empty-t')).toBeNull();
+    expect(text(local)).toContain("Coding agents and accounts couldn't be loaded");
+    world.agents = () => Promise.resolve([]);
+    await click(control(local, 'Retry coding agents'));
+    expect(text($('#cl-empty-t'))).toBe('No AI apps found');
+    expect(calls.filter((call) => call === 'list')).toHaveLength(1);
+  });
+
+  it('keeps agent accounts available while clients load or fail, and can retry them while setup is still loading', async () => {
+    let fail!: (error: unknown) => void;
+    world.list = () => new Promise((_, reject) => { fail = reject; });
+    world.overview = never;
+    const el = await render();
+    const local = $('section[aria-labelledby="cl-local-t"]', el)!;
+    expect(local.hasAttribute('aria-busy')).toBe(false);
+    await click(disclosure($('#cl-cc-t', local)!));
+    expect(text($('caption', local))).toBe('Accounts of Claude Code');
+
+    fail(problem(500, { title: 'Unavailable', detail: 'The clients could not be read.' }));
+    await settle();
+    expect(text(local)).toContain('The clients could not be read.');
+    expect(disclosure($('#cl-cc-t', local)!).getAttribute('aria-expanded')).toBe('true');
+    world.list = () => Promise.resolve(kitClients());
+    await click(control(local, 'Try again'));
+    expect(card('Cursor')).toBeTruthy();
+    expect($$('[data-client="codex"]', local)).toHaveLength(1);
+    expect(text(local)).not.toContain('The clients could not be read.');
+  });
+
+  it('retains accounts and marks them out of date if a subsequent agent read fails', async () => {
+    const el = await render();
+    world.agents = () => Promise.reject(problem(500, { title: 'Unavailable', detail: 'Try again later.' }));
+    events.emit('development.agents', {});
+    await settle();
+    expect(text(el)).toContain('Coding agents and accounts may be out of date');
+    expect(text(disclosure($('#cl-cc-t')!))).toContain('2 accounts');
+  });
+
   it('gives every app one row: its accounts and its endpoints together, agents without a client too', async () => {
     await render();
     // Ready agents with no client lead, the clients keep the core's order, what needs an install ends the list.
@@ -786,12 +862,46 @@ describe('Clients page: the accounts of coding agents', () => {
 
   it('Scan again looks for the apps and for the agents’ programs', async () => {
     const el = await render();
+    world.list = () => Promise.resolve(noneFound());
     world.agents = () => Promise.resolve(agents().map((a) => (a.id === 'copilot' ? { ...a, state: 'ready', version: '1.0.90' } as DevelopmentAgent : a)));
     await click(control(el, 'Scan again'));
     expect(calls).toContain('scan');
     expect(dev['scan']).toHaveBeenCalledTimes(1);
     expect(announced.at(-1)).toContain('Claude Code, Codex and GitHub Copilot CLI found.');
+    expect(announced.at(-1)).not.toContain('No AI apps found');
     expect(apps().map((app) => app.dataset['client']).slice(0, 2)).toEqual(['claude-code', 'copilot']);
+  });
+
+  it('keeps the client scan after an agent scan failure and retries detection before declaring the computer empty', async () => {
+    world.agents = () => Promise.resolve([]);
+    const el = await render();
+    world.list = () => Promise.resolve(noneFound());
+    dev['scan'].mockRejectedValueOnce(problem(500, { title: 'Scan failed', detail: 'Could not scan for coding agents.' }));
+    await click(control(el, 'Scan again'));
+    expect(text(disclosure(card('Cursor')))).toContain('Not found on this computer');
+    expect(text(el)).toContain('Coding agents and accounts may be out of date');
+    expect($('#cl-empty-t')).toBeNull();
+    await click(control(el, 'Retry coding agents'));
+    expect(dev['scan']).toHaveBeenCalledTimes(2);
+    expect(dev['agents']).toHaveBeenCalledTimes(1);
+    expect(text($('#cl-empty-t'))).toBe('No AI apps found');
+  });
+
+  it('keeps newly detected agents after a client scan failure and retries only the client scan', async () => {
+    world.agents = () => Promise.resolve([]);
+    world.list = () => Promise.resolve(noneFound());
+    const el = await render();
+    world.agents = () => Promise.resolve(agents());
+    world.list = () => Promise.reject(problem(500, { title: 'Scan failed', detail: 'App detection is unavailable.' }));
+    await click(control(el, 'Scan again'));
+    expect(text(disclosure($('#cl-cc-t')!))).toContain('2 accounts');
+    expect($('#cl-empty-t')).toBeNull();
+    expect(text(el)).toContain("The app scan didn't finish");
+    world.list = () => Promise.resolve(kitClients());
+    await click(control($('#cl-local-t')!.closest('section')!, 'Try again'));
+    expect(calls.filter((call) => call === 'scan')).toHaveLength(2);
+    expect(dev['scan']).toHaveBeenCalledTimes(1);
+    expect(text(el)).not.toContain("The app scan didn't finish");
   });
 });
 
@@ -1016,8 +1126,7 @@ describe('Clients page: first run and setup (kit ?state=first-run | setup)', () 
       'Claude Desktop, Codex and Cursor are already on this computer. Create an endpoint first, then connect your AI app. Connect shows the exact change before anything is written.',
     );
     expect($$('.gw-page-header__meta .gw-status__label', el)).toHaveLength(0);
-    // The header's Add connection is the page's only primary; nothing explains Connect yet, nothing to set up by hand.
-    expect($$('.gw-btn--primary', el).filter((b) => !b.closest('dialog')).map((b) => [text(b), b.getAttribute('href')])).toEqual([['Add connection', '/connections/new']]);
+    expect($$('.gw-btn--primary', el).filter((b) => !b.closest('dialog')).map((b) => [text(b), b.getAttribute('href')])).toEqual([['Open endpoints', '/endpoints']]);
     expect($('.gw-how-it-works', el)).toBeNull();
     expect($('#cl-manual-t', el)).toBeNull();
     expect(text($('section[aria-labelledby="cl-local-t"] .gw-section__description', el))).toBe('These apps reach the gateway at 127.0.0.1:7465 directly, once you connect them.');
@@ -1031,7 +1140,7 @@ describe('Clients page: first run and setup (kit ?state=first-run | setup)', () 
     ]);
     const connect = control($('#cl-cx-row', el)!, 'Connect Codex');
     expect([connect.tagName, connect.getAttribute('aria-disabled'), connect.getAttribute('aria-describedby')]).toEqual(['BUTTON', 'true', 'cl-first-why']);
-    expect(text($('#cl-first-why', el))).toBe('Create an endpoint first to connect your AI app. Open endpoints');
+    expect(text($('#cl-first-why', el))).toBe('Create an endpoint first, then connect your AI app. Open endpoints');
     await click(connect);
     expect(calls.filter((c) => c.startsWith('preview'))).toEqual([]);
     const ag = $('#cl-ag-row', el)!;
@@ -1039,6 +1148,16 @@ describe('Clients page: first run and setup (kit ?state=first-run | setup)', () 
     expect(control(ag, 'Check again for Antigravity')).toBeTruthy();
 
     expect($('article[aria-labelledby="cl-ai-t"]', el)).toBeNull();
+  });
+
+  it('offers the endpoint prerequisite without a manual link when no apps or endpoints are present', async () => {
+    firstRun();
+    world.list = async () => noneFound();
+    const el = await render();
+    expect($('#cl-empty-t', el)).not.toBeNull();
+    expect($('.gw-page-header__actions .gw-btn--primary', el)?.getAttribute('href')).toBe('/endpoints');
+    expect($('a[href$="#cl-manual-t"]', el)).toBeNull();
+    expect($('#cl-manual-t', el)).toBeNull();
   });
 
   it('first run: Overview’s How to install (#cl-ag-t) puts the keyboard on that app’s row', async () => {
@@ -1119,7 +1238,7 @@ describe('Clients page: first run and setup (kit ?state=first-run | setup)', () 
     expect($('select', review)).toBeNull();
     expect(calls).toContain('preview codex dev helper');
     expect(calls).toContain('tools dev');
-    expect($$('.gw-card__footer .gw-btn', review).map(text)).toEqual(['Connect Codex']);
+    expect($$('.gw-card__footer .gw-btn', review).map(text)).toEqual(['Back to apps', 'Connect Codex']);
     // The other apps stay quiet rows, under their own label.
     expect(text($('#cl-other-t', el))).toBe('Other apps on this computer');
     expect($('#cl-rows', el)!.getAttribute('aria-labelledby')).toBe('cl-other-t');
@@ -1161,8 +1280,9 @@ describe('Clients page: first run and setup (kit ?state=first-run | setup)', () 
     expect(text($('label', check))).toBe('After the restart, open a new chat in Codex and ask');
     expect($<HTMLInputElement>('#cl-cx-ask', check)!.value).toBe('Show me the tables in dev-db');
     expect(text($('.gw-text-caption', check))).toBe(
-      'Its first request shows up on Overview and in Activity. Reads run at once; if it tries sql_execute, the request waits for you in Approvals.',
+      'Look for its first request in Activity. Reads run at once; if it tries sql_execute, the request waits for you in Approvals.',
     );
+    expect(control(check, 'Activity').getAttribute('href')).toBe('/activity');
     expect(rows(el).map((r) => text($('h3', r)))).toEqual(['Claude Desktop', 'Cursor', 'Antigravity']);
   });
 
@@ -1189,6 +1309,42 @@ describe('Clients page: first run and setup (kit ?state=first-run | setup)', () 
     const el = await render();
     expect($('article[aria-labelledby="cl-ai-t"]', el)).toBeNull();
     expect(control(el, 'Publish for claude.ai')).toBeUndefined();
+  });
+
+  it('closes the inline review on browser Back, restores the row and reopens it on Forward', async () => {
+    setup();
+    const router = TestBed.inject(Router);
+    router.setUpLocationChangeListener();
+    await router.navigateByUrl('/clients');
+    const el = await render();
+    await click(control($('#cl-cu-row', el)!, 'Connect Cursor'));
+    expect(document.activeElement?.id).toBe('cl-cu-s-t');
+
+    TestBed.inject(Location).back();
+    await settle();
+    expect(router.url).toBe('/clients');
+    expect($('#cl-cu-s-t', el)).toBeNull();
+    expect(document.activeElement).toBe(control($('#cl-cu-row', el)!, 'Connect Cursor'));
+    expect(control($('#cl-cu-row', el)!, 'Connect Cursor').tabIndex).toBe(0);
+
+    TestBed.inject(Location).forward();
+    await settle();
+    expect(document.activeElement?.id).toBe('cl-cu-s-t');
+    await click(control($('article[aria-labelledby="cl-cu-s-t"]', el)!, 'Back to apps'));
+    expect(document.activeElement).toBe(control($('#cl-cu-row', el)!, 'Connect Cursor'));
+    TestBed.inject(Location).forward();
+    await settle();
+    expect(document.activeElement?.id).toBe('cl-cu-s-t');
+  });
+
+  it('returns from a deep-linked inline review with Escape without writing a connection', async () => {
+    setup();
+    const el = await arrive('cl-cu-t');
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await settle();
+    expect(TestBed.inject(Router).url).toBe('/clients');
+    expect(document.activeElement).toBe(control($('#cl-cu-row', el)!, 'Connect Cursor'));
+    expect(calls.some((call) => call.startsWith('connect '))).toBe(false);
   });
 
   it('in use: an app’s anchor puts the keyboard on its card', async () => {
@@ -1224,7 +1380,20 @@ describe('Overview Connect links', () => {
     const el = await render();
     expect(el.querySelector('[data-requested-client]')).toBeNull();
     expect(text(el)).toContain(state === 'missing' ? 'requested endpoint is unavailable' : state === 'paused' ? 'Turn on incident-prod' : 'Review endpoint configuration.');
+    if (state === 'missing') expect(control(el, 'Choose an endpoint on the connection map').getAttribute('href')).toBe('/connections/map');
     expect(calls.some((call) => /^(preview|connect) codex /.test(call))).toBe(false);
+  });
+
+  it('lets a direct connection-map visitor return to the app disclosure', async () => {
+    const router = TestBed.inject(Router);
+    await router.navigateByUrl('/clients?connect=codex&endpoint=incident-prod#cl-cx-t');
+    const el = await render();
+    await click(control($('[data-requested-client="codex"]', el)!, 'Back to apps'));
+    expect(router.url).toBe('/clients');
+    expect($('[data-requested-client]', el)).toBeNull();
+    expect(document.activeElement).toBe(disclosure(card('Codex')));
+    expect(disclosure(card('Codex')).tabIndex).toBe(0);
+    expect(calls.some((call) => call.startsWith('connect '))).toBe(false);
   });
 
   it('reports an existing connection without creating another one', async () => {
@@ -1330,7 +1499,7 @@ describe('Microsoft Store client setup', () => {
     const el = await render();
     const connect = control(el, 'Connect Claude Desktop');
     expect(connect.getAttribute('aria-disabled')).toBe('true');
-    expect(control(el, 'Add connection').getAttribute('href')).toBe('/connections/new');
+    expect(control(el, 'Open endpoints').getAttribute('href')).toBe('/endpoints');
     expect(el.querySelector('#cl-manual-p')).toBeNull();
     expect(calls.some((c) => c.startsWith('connect '))).toBe(false);
   });

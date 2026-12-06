@@ -20,13 +20,13 @@ let nextId = 0;
  *
  * `review` is the setup state's Connect review: opened from Overview's
  * Connect (`#cl-<app>-t`), its heading takes the focus (`anchor`: `cl-cd-s-t`), the page's "What <app> can use" comes
- * right after the first line (`uses`), the one endpoint needs no select, and Connect <app> is the footer's only button.
+ * right after the first line (`uses`), and one endpoint needs no select.
  */
 @Component({
   selector: 'article[gwInlineConnectCard]',
   imports: [GwIcon, GwClientMark, GwClientConnectFlow],
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: { class: 'gw-card gw-client-card', '[attr.aria-labelledby]': 'headingId()' },
+  host: { class: 'gw-card gw-client-card', '[attr.aria-labelledby]': 'headingId()', '(keydown.escape)': 'onEscape($event)' },
   template: `
     <header class="gw-card__header gw-client-card__header">
       <div class="gw-client-card__identity">
@@ -43,7 +43,9 @@ let nextId = 0;
     </div>
     <footer class="gw-card__footer gw-client-card__footer">
       <div class="gw-client-card__actions">
-        @if (!review() && !browserOnly()) {
+        @if (review()) {
+          <button class="gw-btn gw-btn--ghost" type="button" [attr.aria-disabled]="connecting() ? 'true' : null" (click)="connecting() || back.emit()">Back to apps</button>
+        } @else if (!browserOnly()) {
           <button class="gw-btn gw-btn--ghost" type="button" [attr.aria-disabled]="canOpenConfig() ? null : 'true'" [attr.aria-describedby]="canOpenConfig() ? null : uid + '-oc-why'" (click)="canOpenConfig() && openConfig.emit()">Open config<span class="gw-sr-only"> of {{ card().name }}</span></button>
           @if (!canOpenConfig()) {
             <span class="gw-sr-only" [id]="uid + '-oc-why'">Opens the file in the desktop app</span>
@@ -72,7 +74,7 @@ export class GwInlineConnectCard {
   readonly canOpenConfig = input(true, { transform: booleanAttribute });
   /** The card's id base on the page (`cl-cd-s`): the heading is `cl-cd-s-t` and takes the focus. */
   readonly anchor = input<string | null>(null);
-  /** The setup review: one endpoint named above (no select), Connect alone in the footer. */
+  /** The setup review names a single endpoint inline and offers a return to the app list. */
   readonly review = input(false, { transform: booleanAttribute });
   /** "What <app> can use", right after the flow's first line. */
   readonly uses = input<TemplateRef<unknown> | null>(null);
@@ -81,6 +83,7 @@ export class GwInlineConnectCard {
   readonly previewRequest = output<ConnectRequest>();
   readonly connect = output<{ readonly previewId: string | null; readonly request: ConnectRequest }>();
   readonly openConfig = output<void>();
+  readonly back = output<void>();
 
   protected readonly uid = `icc-${++nextId}`;
   private readonly injector = inject(Injector);
@@ -107,6 +110,13 @@ export class GwInlineConnectCard {
 
   protected onRequest(request: ConnectRequest | null): void {
     if (request) this.previewRequest.emit(request);
+  }
+
+  protected onEscape(event: Event): void {
+    if (!this.review() || this.connecting() || event.defaultPrevented || event.target instanceof HTMLSelectElement) return;
+    event.preventDefault();
+    event.stopPropagation();
+    this.back.emit();
   }
 
   /** Starts browser sign-in directly, or writes the reviewed change for a config-based method. */
