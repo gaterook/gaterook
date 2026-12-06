@@ -1798,9 +1798,11 @@ public class RunService {
       if (missing == null) {
         throw ProblemException.conflict("Nothing to ask for", "The agent has reported its stage.");
       }
+      // A plan reported before was sent back: the agent owes its revision.
+      boolean revised = missing == Stage.PLAN && StageRows.nextRound(stageRows.find(row), Stage.PLAN) > 1;
       // The person's click, in the conversation's own words: GateRook's message to the agent is one of its steps.
-      stageItem(run, missing, "You asked for the " + missing.id(), null, "info");
-      tellAgent(run, FirstMessage.askFor(missing));
+      stageItem(run, missing, "You asked for the " + (revised ? "revised plan" : missing.id()), null, "info");
+      tellAgent(run, FirstMessage.askFor(missing, revised));
       run.items().flush();
       announce(run);
     }

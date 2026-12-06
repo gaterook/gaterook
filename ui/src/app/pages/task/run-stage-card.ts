@@ -29,21 +29,29 @@ export function stageAsk(run: Run | null, agent: string): StageAsk | null {
   const wait = run ? stageWait(run) : null;
   const p = run?.pipeline;
   if (!wait || !p) return null;
+  const review = p.stages.find((s) => s.id === 'plan-review');
+  const r = reviewOf(review);
   if (wait !== 'approval') {
+    // A plan reported before was sent back, by the review's blockers or by the person's message.
+    const revised = wait === 'plan' && (p.stages.find((s) => s.id === 'plan')?.rounds ?? 0) > 0;
+    const what = revised ? 'revised plan' : wait;
+    let body = wait === 'brief'
+      ? 'Its turn ended without one, so the run can’t go on to the plan.'
+      : 'Its turn ended without one, so the work can’t start.';
+    if (revised && r?.verdict === 'blockers') {
+      const blockers = count(Math.max(r.blockers?.length ?? 0, 1), 'blocker');
+      body = `The review sent the plan back with ${blockers}, and the work can’t start until a revised one is through.`;
+    }
     return {
       wait,
       icon: 'triangle-alert',
-      title: `${agent} didn’t report the ${wait}`,
-      body: wait === 'brief'
-        ? 'Its turn ended without one, so the run can’t go on to the plan.'
-        : 'Its turn ended without one, so the work can’t start.',
-      action: `Ask for the ${wait}`,
+      title: `${agent} didn’t report the ${what}`,
+      body,
+      action: `Ask for the ${what}`,
       actionIcon: 'message-square',
       caption: `or write to ${agent} below`,
     };
   }
-  const review = p.stages.find((s) => s.id === 'plan-review');
-  const r = reviewOf(review);
   const hold = 'Nothing changes in a file until you approve.';
   let body: string;
   if (r?.verdict === 'blockers') {
@@ -158,7 +166,7 @@ export class GwRunStageCard {
         if (this.waiting()) return `${agent} ended its turn without it`;
         return this.going() ? `${agent} is writing it, started` : 'Waits for your message';
       case 'plan':
-        if (this.waiting()) return `${agent} ended its turn without it`;
+        if (this.waiting()) return `${agent} ended its turn without ${this.previous() ? 'revising it' : 'it'}`;
         if (!this.going()) return 'Waits for your message';
         return this.previous() ? `${agent} is revising it` : `${agent} is making it from the brief`;
       default: {

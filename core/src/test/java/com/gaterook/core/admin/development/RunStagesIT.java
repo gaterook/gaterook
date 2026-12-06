@@ -425,11 +425,12 @@ class RunStagesIT {
     assertThat(gateRooks(id, "A separate session of Claude Code reviewed your plan").at("/payload/text").asString())
         .contains("No rollback for refunds already stored", "report it again with report_plan");
 
-    // One click asks for it, which the conversation records as the person's; a turn that again ends without it leaves
-    // it owed.
+    // One click asks for the revision, which the conversation records as the person's; a turn that again ends without
+    // it leaves it owed.
     api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/stages/ask", null);
-    gateRooks(id, "Report your plan now");
-    assertThat(items(id, "stage").stream().filter(i -> "You asked for the plan".equals(i.at("/payload/text").asString()))
+    gateRooks(id, "Report your revised plan now");
+    assertThat(items(id, "stage").stream()
+        .filter(i -> "You asked for the revised plan".equals(i.at("/payload/text").asString()))
         .map(i -> i.at("/payload/tone").asString() + " " + i.at("/payload/stage").asString()).toList())
         .containsExactly("info plan");
     awaitRun(id, r -> "plan".equals(r.at("/pipeline/waiting").asString()) && idle(r), "the plan owed again");

@@ -64,6 +64,24 @@ describe('stageAsk', () => {
     });
   });
 
+  it('asks for the revised plan when the review sent the plan back and the turn ended without it', () => {
+    const owed = withStage(pipeline('plan', [], { waiting: 'plan' }), 'plan', { rounds: 1, report: PLAN_REPORT });
+    const back = withStage(owed, 'plan-review', {
+      rounds: 1, summary: '1 blocker', report: { verdict: 'blockers', blockers: ['The retry has no limit'] },
+    });
+    expect(stageAsk(idle(back), 'Codex')).toMatchObject({
+      wait: 'plan',
+      title: 'Codex didn’t report the revised plan',
+      body: 'The review sent the plan back with 1 blocker, and the work can’t start until a revised one is through.',
+      action: 'Ask for the revised plan',
+    });
+    // Sent back by the person's message, not by the review.
+    expect(stageAsk(idle(owed), 'Codex')).toMatchObject({
+      title: 'Codex didn’t report the revised plan',
+      body: 'Its turn ended without one, so the work can’t start.',
+    });
+  });
+
   it('asks nothing while the agent works, on a run that ended, or on one started before stages', () => {
     expect(stageAsk(run({ state: 'working', pipeline: waitingApproval() }), 'Codex')).toBeNull();
     expect(stageAsk(run({ state: 'stopped', pipeline: waitingApproval() }), 'Codex')).toBeNull();
@@ -145,5 +163,8 @@ describe('GwRunStageCard', () => {
     expect(description()).toBe('Claude Code is revising it');
     expect(squash(el.querySelector('.gw-card__body > p')?.textContent)).toBe('1 blocker The retry has no limit');
     expect(squash(el.querySelector('#tk-stage-plan-t')?.textContent)).toBe('The plan before · 3 steps');
+
+    const owed = await render(run({ state: 'idle', pipeline: { ...p, waiting: 'plan' } }));
+    expect(owed.description()).toBe('Claude Code ended its turn without revising it');
   });
 });

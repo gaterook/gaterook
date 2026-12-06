@@ -96,6 +96,8 @@ function now(stage: RunStageId, run: Run | null, agent: string, p: RunPipeline |
   const going: Look = { tone: 'brand', icon: 'loader-circle', sr: ', in progress', meta: null };
   if (!run) return going;
   const between = run.state === 'idle' || run.state === 'ready';
+  // A plan reported before is being revised: after the review's blockers or the person's message.
+  const revising = stage === 'plan' && (p?.stages.find((s) => s.id === 'plan')?.rounds ?? 0) > 0;
   // Between turns the stages wait for the person: their approval of the plan, or the brief or the plan not reported.
   if (between && p?.waiting === 'approval')
     return {
@@ -104,12 +106,12 @@ function now(stage: RunStageId, run: Run | null, agent: string, p: RunPipeline |
       sr: ', waits for your approval',
       meta: `${verdict(p.stages.find((s) => s.id === 'plan-review'))} · waits for your approval`,
     };
-  if (between && p?.waiting)
-    return { tone: 'warning', icon: 'triangle-alert', sr: ', not reported', meta: 'Not reported · waits for you' };
+  if (between && p?.waiting) {
+    const what = revising ? 'revision not reported' : 'not reported';
+    return { tone: 'warning', icon: 'triangle-alert', sr: `, ${what}`, meta: `${capital(what)} · waits for you` };
+  }
   // The review's own session works while the agent's turn is over.
   if (between && stage === 'plan-review') return { ...going, meta: working(stage, agent, run) };
-  // A plan reported before is being revised: after the review's blockers or the person's message.
-  const revising = stage === 'plan' && (p?.stages.find((s) => s.id === 'plan')?.rounds ?? 0) > 0;
   const plan = stage === 'implementation' ? run.plan : null;
   const step = plan?.total ? `step ${Math.min(plan.done + 1, plan.total)} of ${plan.total}` : null;
   // On Implementation the step comes first: "Step 3 of 4 · asked you a question".

@@ -103,8 +103,11 @@ class FirstMessageTest {
     assertThat(FirstMessage.go(Set.of(Stage.PLAN, Stage.PLAN_REVIEW), false, "Ask me"))
         .startsWith("GateRook has the brief").contains("list the steps you will take").doesNotContain("the plan's");
 
-    assertThat(FirstMessage.askFor(Stage.BRIEF)).startsWith("Report this run's brief now").contains("report_brief");
-    assertThat(FirstMessage.askFor(Stage.PLAN)).startsWith("Report your plan now").contains("report_plan");
+    assertThat(FirstMessage.askFor(Stage.BRIEF, false)).startsWith("Report this run's brief now")
+        .contains("report_brief");
+    assertThat(FirstMessage.askFor(Stage.PLAN, false)).startsWith("Report your plan now").contains("report_plan");
+    assertThat(FirstMessage.askFor(Stage.PLAN, true)).startsWith("Report your revised plan now")
+        .contains("the changes the review or the person asked for", "report_plan");
 
     assertThat(FirstMessage.feedback(true, true)).contains("waited for its review", "report_plan",
         "GateRook takes it through the review again.");

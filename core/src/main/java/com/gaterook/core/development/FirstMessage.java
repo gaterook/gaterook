@@ -176,11 +176,16 @@ final class FirstMessage {
         ? "list the steps you will take" : "list the plan's steps", !off.contains(Stage.PLAN));
   }
 
-  /** GateRook's request for a stage the agent ended its turn without reporting: the brief or the plan. */
-  static String askFor(Stage stage) {
-    return stage == Stage.BRIEF
-        ? "Report this run's brief now: " + BRIEF_STEP + " If something keeps you from writing it, ask about it."
-        : "Report your plan now: " + PLAN_STEP + " If something keeps you from writing it, ask about it.";
+  /**
+   * GateRook's request for a stage the agent ended its turn without reporting: the brief or the plan; {@code revised}:
+   * the plan it reported before was sent back, by the review or by the person.
+   */
+  static String askFor(Stage stage, boolean revised) {
+    String ask = stage == Stage.BRIEF ? "Report this run's brief now: " + BRIEF_STEP
+        : revised ? "Report your revised plan now: make the changes the review or the person asked for, then "
+            + PLAN_STEP
+        : "Report your plan now: " + PLAN_STEP;
+    return ask + " If something keeps you from writing it, ask about it.";
   }
 
   /**

@@ -128,6 +128,11 @@ describe('stageRows', () => {
     expect(row(stageRows(again, [], run({ state: 'working' }), 'Codex'), 'plan').meta).toBe('Codex is revising it');
     expect(row(stageRows(again, [], run({ state: 'working', waiting: 'question' }), 'Codex'), 'plan').meta)
       .toBe('Asked you a question');
+    // A turn that ended without the revision: what is owed is the revision, not a first plan.
+    const owed = withStage(pipeline('plan', [], { waiting: 'plan' }), 'plan', { rounds: 1, report: PLAN_REPORT });
+    expect(row(stageRows(owed, [], run({ state: 'idle' }), 'Codex'), 'plan')).toMatchObject({
+      tone: 'warning', sr: ', revision not reported', meta: 'Revision not reported · waits for you',
+    });
   });
 });
 
