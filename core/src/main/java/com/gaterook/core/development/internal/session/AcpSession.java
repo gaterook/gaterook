@@ -29,7 +29,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 /**
  * A conversation over the Agent Client Protocol, version 1, with Cursor ({@code cursor-agent --disable-auto-update
- * acp}), GitHub Copilot ({@code copilot --acp}) or Antigravity ({@code agy acp}).
+ * acp}), GitHub Copilot ({@code copilot --acp}) or Antigravity ({@code agy acp --process-per-session}).
  *
  * <ul>
  *   <li>The client offers no file or terminal access: the agent uses its own tools, and asks
@@ -213,13 +213,17 @@ final class AcpSession extends JsonRpcAgentSession {
     }
   }
 
-  /** The run's endpoints as HTTP MCP servers, or none, with a warning, for an agent that can't take them. */
-  private ArrayNode mcpServers() {
+  /** Negotiate HTTP MCP before handing any of the run's bearer tokens to the agent. */
+  private ArrayNode mcpServers() throws SessionException {
     ArrayNode servers = GppJson.MAPPER.createArrayNode();
     if (spec.endpoints().isEmpty()) {
       return servers;
     }
     if (!capabilities.at("/mcpCapabilities/http").asBoolean(false)) {
+      if ("antigravity".equals(spec.agent().id())) {
+        throw new SessionException("Antigravity cannot connect to this run's MCP tools. Update Antigravity CLI "
+            + "on the AI apps page, then reopen the run.");
+      }
       // shortcut: no stdio bridge here (GateRook's own needs a client grant, not a run token); add one if an agent
       // without HTTP MCP becomes common.
       notice(Notice.Level.WARNING, name() + " can't reach MCP servers over HTTP, so this run has no GateRook "

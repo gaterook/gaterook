@@ -167,14 +167,15 @@ class RunsApiIT {
   }
 
   /**
-   * Starts a core on {@code home} using only test programs for Claude Code, Codex and the GitHub CLI. A message sent
-   * into a turn restarts it only while the agent hasn't answered, so the tests that steer don't depend on timing.
+   * Starts a core on {@code home} using test programs for Claude Code, Codex, Antigravity and the GitHub CLI.
+   * A message sent into a turn restarts it only while the agent hasn't answered, so steering tests are deterministic.
    */
   private static void open(Path home) {
     core = TestCore.reopen(home, "--gateway.development.user-home=" + userHome,
         "--gateway.development.restart-window=0s",
         "--gateway.development.test-program.claude-code=" + claude,
         "--gateway.development.test-program.codex=" + base.resolve("bin/codex"),
+        "--gateway.development.test-program.antigravity=" + base.resolve("bin/agy"),
         "--gateway.development.test-program.gh=" + gh);
     api = new AdminMvc(core.context(), core.bean(LocalListener.class).port());
     if (connection == null) {
@@ -318,8 +319,8 @@ class RunsApiIT {
     return Files.readAllLines(jsonl).stream().filter(l -> !l.isBlank()).map(JSON::readTree).toList();
   }
 
-  private static Path fakeCodex(Path script, Path transcript) throws IOException {
-    Path program = base.resolve("bin/codex");
+  private static Path fakeAgent(String binary, Path script, Path transcript) throws IOException {
+    Path program = base.resolve("bin").resolve(binary);
     Files.writeString(program, "#!/bin/sh\nexec \"" + Path.of(System.getProperty("java.home"), "bin", "java")
         + "\" -cp \"" + System.getProperty("java.class.path") + "\" " + FakeAgent.class.getName()
         + " \"" + script + "\" \"" + transcript + "\"\n");
@@ -433,6 +434,9 @@ class RunsApiIT {
       String id = api.expect(201, HttpMethod.POST, "/api/development/runs", start.toString()).at("/run/id").asString();
       awaitRun(id, RunsApiIT::idle, "the recommended skill to reach the agent");
       assertThat(items(id, "user").getFirst().at("/payload/text").asString()).contains(skill, instructions, "say ready");
+      String switchPreview = "/api/development/runs/" + id + "/switch-context";
+      JsonNode selected = api.ok(switchPreview);
+      assertThat(selected.path("text").asString()).startsWith("Selected task skills (read with get_skill)\n" + skill + "\n\n");
       assertThat(Files.readString(runDir(id).resolve("stdin.jsonl"))).contains(instructions);
       String url = mcpUrl(id, "gaterook_tickets"), bearer = token(id, "gaterook_tickets");
       assertThat(ticketCall(url, bearer, "list_skills", Map.of()).at("/structuredContent/skills")
@@ -460,6 +464,9 @@ class RunsApiIT {
       assertThat(Files.readString(runDir(python).resolve("stdin.jsonl"))).contains("/ecc:python-testing", "pytest");
       JsonNode old = preview();
       api.expect(204, HttpMethod.DELETE, setUrl, null);
+      JsonNode disconnected = api.ok(switchPreview);
+      assertThat(disconnected.path("text").asString()).doesNotStartWith("Selected task skills");
+      assertThat(disconnected.path("digest")).isNotEqualTo(selected.path("digest"));
       assertThat(ticketCall(url, bearer, "get_skill", Map.of("id", skill)).path("isError").asBoolean()).isTrue();
       var stale = JSON.createObjectNode().put("previewId", old.path("previewId").asString());
       stale.putArray("skills").add(skill);
@@ -2058,7 +2065,8 @@ class RunsApiIT {
   @Test
   void aSwitchStartsTheSelectedProviderInTheSameWorktreeAndRetiresThePreviousGrants() throws Exception {
     String id = start("write progress.txt half done\ntodo\nsay previous conversation", "edit",
-        ",\"model\":\"sonnet\",\"effort\":\"high\",\"endpoints\":[\"default\"]").at("/run/id").asString();
+        ",\"model\":\"sonnet\",\"effort\":\"high\",\"endpoints\":[\"default\"],\"skills\":[\"/ecc:generating-python-installer\"]")
+        .at("/run/id").asString();
     JsonNode reviewed = awaitRun(id, RunsApiIT::idle, "Claude Code to finish");
     assertThat(reviewed.get("needsContext").asBoolean()).isFalse();
     String account = core.bean(AgentAccounts.class).list("codex").getFirst().id();
@@ -2082,7 +2090,7 @@ class RunsApiIT {
          {"send":{"method":"turn/completed","params":{"turn":{"id":"new-turn","status":"failed","items":[],
           "error":{"message":"This account has reached its limit.","codexErrorInfo":"usageLimitExceeded"}}}}}]
         """);
-    Path program = fakeCodex(script, transcript);
+    Path program = fakeAgent("codex", script, transcript);
     try {
       api.expect(422, HttpMethod.POST, url + "/switch-agent", switchTo(reviewed, "codex",
           reviewed.get("accountId").asString()));
@@ -2131,7 +2139,52 @@ class RunsApiIT {
       JsonNode next = lines(transcript).stream().filter(f -> "turn/start".equals(f.path("method").asString()))
           .findFirst().orElseThrow();
       assertThat(next.at("/params/input/0/text").asString()).contains("PAY-311", "Finish the rounding tests.")
-          .doesNotContain("previous conversation");
+          .doesNotContain("previous conversation", "/ecc:generating-python-installer");
+    } finally {
+      Files.delete(program);
+    }
+  }
+
+  @Test
+  void switchingToAntigravityGivesItLiveSkillAndTicketTools() throws Exception {
+    jira.json("GET", "/rest/api/2/issue/PAY-713", 200, """
+        {"id":"10713","key":"PAY-713","fields":{"summary":"Review rounding","project":{"key":"PAY"}}}
+        """);
+    String id = start("say ready", "plan", ",\"endpoints\":[],\"skills\":[]").at("/run/id").asString();
+    JsonNode previous = awaitRun(id, RunsApiIT::idle, "Claude Code to finish");
+    String oldToken = token(id, "gaterook_tickets");
+    String url = mcpUrl(id, "gaterook_tickets");
+    String runPath = "/api/development/runs/" + id;
+    Path script = Files.writeString(base.resolve("antigravity-switch.json"), """
+        [{"expect":"initialize"},{"reply":"initialize","result":{"protocolVersion":1,
+          "agentCapabilities":{"mcpCapabilities":{"http":true}}}},
+         {"expect":"session/new"},{"reply":"session/new","result":{"sessionId":"antigravity-task"}}]
+        """);
+    Path transcript = base.resolve("antigravity-switch.jsonl");
+    Path program = fakeAgent("agy", script, transcript);
+    try {
+      String account = core.bean(AgentAccounts.class).list("antigravity").getFirst().id();
+      api.expect(200, HttpMethod.POST, runPath + "/switch-agent", switchTo(previous, "antigravity", account));
+      awaitRun(id, r -> idle(r) && "antigravity".equals(r.path("agent").asString()), "Antigravity to open");
+      JsonNode servers = lines(transcript).stream().filter(frame -> "session/new".equals(frame.path("method").asString()))
+          .findFirst().orElseThrow().at("/params/mcpServers");
+      JsonNode tickets = servers.valueStream().filter(s -> "gaterook_tickets".equals(s.path("name").asString()))
+          .findFirst().orElseThrow();
+      assertThat(tickets.path("type").asString()).isEqualTo("http");
+      assertThat(tickets.path("url").asString()).isEqualTo(url);
+      assertThat(tickets.at("/headers/0/name").asString()).isEqualTo("Authorization");
+      String bearer = tickets.at("/headers/0/value").asString().substring("Bearer ".length());
+      assertThat(initialize(url, oldToken)).isEqualTo(401);
+      String skill = "/ecc:angular-developer";
+      assertThat(ticketCall(url, bearer, "list_skills", Map.of("query", skill)).at("/structuredContent/skills")
+          .valueStream().map(s -> s.path("id").asString())).containsExactly(skill);
+      assertThat(ticketCall(url, bearer, "get_skill", Map.of("id", skill))
+          .at("/structuredContent/instructions").asString()).contains("Angular");
+      assertThat(ticketCall(url, bearer, "get_ticket", Map.of("key", "PAY-713"))
+          .at("/structuredContent/title").asString()).isEqualTo("Review rounding");
+      assertThat(ticketCall(url, bearer, "get_ticket", Map.of("key", "OTHER-42")).path("isError").asBoolean()).isTrue();
+      api.expect(200, HttpMethod.POST, runPath + "/stop", null);
+      assertThat(initialize(url, bearer)).isEqualTo(401);
     } finally {
       Files.delete(program);
     }
@@ -2164,7 +2217,7 @@ class RunsApiIT {
          {"send":{"method":"turn/completed","params":{"turn":{"id":"merge-turn","status":"completed","items":[]}}}}]
         """);
     Path transcript = base.resolve("codex-merge.jsonl");
-    Path program = fakeCodex(script, transcript);
+    Path program = fakeAgent("codex", script, transcript);
     try {
       String account = core.bean(AgentAccounts.class).list("codex").getFirst().id();
       api.expect(200, HttpMethod.POST, url + "/switch-agent", switchTo(stopped, "codex", account));
@@ -2190,7 +2243,8 @@ class RunsApiIT {
 
   @Test
   void switchingCanShareOnlyTheReviewedSummaryOnceEvenAfterAResume() throws Exception {
-    String id = start("say Round half cents up.\nsay Keep the existing public API.", "edit", ",\"skills\":[]")
+    String id = start("say Round half cents up.\nsay Keep the existing public API.", "edit",
+        ",\"skills\":[\"/ecc:generating-python-installer\"]")
         .at("/run/id").asString();
     String url = "/api/development/runs/" + id;
     awaitRun(id, RunsApiIT::idle, "the first account to finish");
@@ -2198,7 +2252,8 @@ class RunsApiIT {
         "{\"name\":\"Summary account\"}").get("id").asString();
     assertThat(api.sendUnsigned(HttpMethod.GET, url + "/switch-context", null).status()).isEqualTo(401);
     JsonNode first = api.ok(url + "/switch-context");
-    assertThat(first.get("text").asString()).contains("Round half cents up.", "Keep the existing public API.");
+    assertThat(first.get("text").asString()).startsWith("Selected task skills (read with get_skill)\n/ecc:generating-python-installer\n\n")
+        .contains("Round half cents up.", "Keep the existing public API.");
 
     String secretMessage = "say Audit the rounding tests. " + LEAKED;
     api.expect(200, HttpMethod.POST, url + "/messages", JSON.createObjectNode().put("text", secretMessage).toString());

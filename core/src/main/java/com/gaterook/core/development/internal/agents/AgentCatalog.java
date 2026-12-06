@@ -28,7 +28,8 @@ public final class AgentCatalog {
       new AgentSpec("copilot", "GitHub Copilot", List.of("copilot"), "acp", "COPILOT_HOME", List.of("login"),
           "1.0.88", ".copilot", null, List.of("--acp"), Map.of(), Set.of("COPILOT_ALLOW_ALL"), 0),
       new AgentSpec("antigravity", "Antigravity", List.of("agy"), "acp", null, List.of(), "1.5.15", null, null,
-          List.of("acp"), Map.of("AGY_CLI_DISABLE_AUTO_UPDATE", "true"), Set.of(), 1));
+          // Antigravity accepts client-supplied HTTP MCP servers only in an isolated session worker.
+          List.of("acp", "--process-per-session"), Map.of("AGY_CLI_DISABLE_AUTO_UPDATE", "true"), Set.of(), 1));
 
   private AgentCatalog() {}
 
