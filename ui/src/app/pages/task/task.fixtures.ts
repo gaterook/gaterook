@@ -11,6 +11,7 @@ import {
   RunPreview,
   RunStage,
   RunStageId,
+  TestPlanReport,
   TrackerConnection,
 } from '../../core/api/development.api';
 
@@ -70,6 +71,22 @@ export const PLAN_REPORT: PlanReport = {
   rollback: 'Revert the commit.',
 };
 export const REVIEW_REPORT: PlanReviewReport = { verdict: 'no-blockers', notes: ['Cap the total wait.'] };
+/** PAY-311's test plan (`report_test_plan`): three cases from the brief's two criteria. */
+export const TEST_PLAN_REPORT: TestPlanReport = {
+  cases: [
+    { case: 'A webhook that fails once is sent again and succeeds', criteria: [1], where: 'local', kind: 'main' },
+    { case: 'After the last try the refund id is in the log', criteria: [2], where: 'local', kind: 'edge' },
+    { case: 'A refund on stage reaches the customer after a failure', criteria: [1, 2], where: 'test-environment', kind: 'main' },
+  ],
+};
+
+/** PAY-311 on Plan review, whose session stopped at the account's usage limit, which resets at 16:00. */
+export function limitedReview(): RunPipeline {
+  const p = withStage(waitingApproval(), 'plan-review', {
+    summary: null, report: null, rounds: 1, outcome: 'limited', endedAt: '2026-10-22T16:00:00Z',
+  });
+  return { ...p, waiting: 'limit' };
+}
 
 /** PAY-311 on Plan review, reviewed at 12:11 with no blockers and 1 note: medium risk, so it waits for approval. */
 export function waitingApproval(review: Partial<RunStage> = {}): RunPipeline {

@@ -38,10 +38,10 @@ public final class RunTickets {
   private static final Duration TTL = Duration.ofDays(7);
 
   /**
-   * Who holds a run's ticket access: the session that works on the task, or a separate session that reviews its plan
-   * and may only read and report its review.
+   * Who holds a run's ticket access: the session that works on the task, or a separate session of one of its stages
+   * (the review of its plan, its test plan) that may only read and report its stage.
    */
-  public enum Role { MAIN, PLAN_REVIEW }
+  public enum Role { MAIN, PLAN_REVIEW, TEST_PLAN }
 
   /** A tool through which a session reports its stage to GateRook: its name, what it says and its input schema. */
   public record ReportTool(String name, String description, ObjectNode schema) {}
@@ -51,7 +51,11 @@ public final class RunTickets {
 
   /** The report tools {@code role} may call, in the order a run uses them. */
   public static List<ReportTool> reportTools(Role role) {
-    return (role == Role.MAIN ? StageReports.MAIN_TOOLS : StageReports.REVIEW_TOOLS).stream()
+    return (switch (role) {
+      case MAIN -> StageReports.MAIN_TOOLS;
+      case PLAN_REVIEW -> StageReports.REVIEW_TOOLS;
+      case TEST_PLAN -> StageReports.TEST_PLAN_TOOLS;
+    }).stream()
         .map(name -> new ReportTool(name, StageReports.description(name), StageReports.schema(name))).toList();
   }
   private final RunRows rows;
@@ -74,9 +78,9 @@ public final class RunTickets {
     return List.copyOf(result);
   }
 
-  /** The ticket server for a session that reviews the run's plan, in place of an earlier one's. */
-  Endpoint review(ActiveRun run) {
-    return issue(run, Role.PLAN_REVIEW);
+  /** The ticket server for a separate session of one of the run's stages, in place of an earlier one's. */
+  Endpoint stage(ActiveRun run, Role role) {
+    return issue(run, role);
   }
 
   private Endpoint issue(ActiveRun run, Role role) {
@@ -98,9 +102,9 @@ public final class RunTickets {
     sessions.values().removeIf(a -> a.run == run);
   }
 
-  /** Ends the access of the session that reviews the run's plan. */
-  void closeReview(ActiveRun run) {
-    sessions.values().removeIf(a -> a.run == run && a.role == Role.PLAN_REVIEW);
+  /** Ends the access of a separate session of one of the run's stages. */
+  void closeStage(ActiveRun run, Role role) {
+    sessions.values().removeIf(a -> a.run == run && a.role == role);
   }
 
   public Optional<Access> authenticate(String token) {

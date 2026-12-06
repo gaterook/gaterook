@@ -67,7 +67,8 @@ export class GwRunComposer {
    * What the page's alert asks of the person (the approval of the plan, or the brief or the plan not reported): its
    * button is the primary action, so Send is a default one; on the plan, the text says what to change in it.
    */
-  readonly asked = input<'approval' | 'brief' | 'plan' | null>(null);
+  /** The alert whose action is the primary one: a stage's wait, or the usage limit's Try again. */
+  readonly asked = input<'approval' | 'brief' | 'plan' | 'limit' | 'test-plan' | 'usage-limit' | null>(null);
   /** The question that waits for an answer: the text answers it. */
   readonly question = input<string | null>(null);
   /** A request that waits; when no question does, the text refuses it with a note, as in Claude Desktop. */
@@ -126,7 +127,7 @@ export class GwRunComposer {
       ? `Answer ${this.agent()}`
       : this.refusing()
         ? this.instead()
-        : this.asked() === 'approval'
+        : this.asked() === 'approval' || this.asked() === 'limit'
           ? `Tell ${this.agent()} what to change in its plan`
           : this.review()
             ? `Ask ${this.agent()} for changes`
@@ -137,7 +138,7 @@ export class GwRunComposer {
       ? `Your answer to ${this.agent()}`
       : this.refusing()
         ? this.instead()
-        : this.asked() === 'approval'
+        : this.asked() === 'approval' || this.asked() === 'limit'
           ? `What ${this.agent()} should change in its plan`
           : this.review()
             ? `Ask ${this.agent()} for changes`

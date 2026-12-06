@@ -75,10 +75,18 @@ class RunTicketController {
     string(update, "target", 255, true);
     string(update, "repository", 255, false);
     List<ObjectNode> main = new ArrayList<>(List.of(search, get, comment, skills, skill, merge, update));
-    List<ObjectNode> review = new ArrayList<>(List.of(search, get, skills, skill));
     RunTickets.reportTools(RunTickets.Role.MAIN).forEach(t -> main.add(report(t)));
-    RunTickets.reportTools(RunTickets.Role.PLAN_REVIEW).forEach(t -> review.add(report(t)));
-    tools = Map.of(RunTickets.Role.MAIN, List.copyOf(main), RunTickets.Role.PLAN_REVIEW, List.copyOf(review));
+    Map<RunTickets.Role, List<ObjectNode>> byRole = new java.util.EnumMap<>(RunTickets.Role.class);
+    byRole.put(RunTickets.Role.MAIN, List.copyOf(main));
+    // A stage's own session reads tickets and skills, and reports its stage.
+    for (RunTickets.Role role : RunTickets.Role.values()) {
+      if (role != RunTickets.Role.MAIN) {
+        List<ObjectNode> own = new ArrayList<>(List.of(search, get, skills, skill));
+        RunTickets.reportTools(role).forEach(t -> own.add(report(t)));
+        byRole.put(role, List.copyOf(own));
+      }
+    }
+    tools = Map.copyOf(byRole);
   }
 
   /**
@@ -201,7 +209,8 @@ class RunTicketController {
             runs.mergeForAgent(access, args.path("repository").asString(null), args.get("target").asString()));
         case "update_from_branch" -> brought(runs.bringInForAgent(access, args.path("repository").asString(null),
             args.get("target").asString()));
-        case "report_brief", "report_plan", "report_plan_review" -> json.createObjectNode().put("recorded", true)
+        case "report_brief", "report_plan", "report_plan_review", "report_test_plan" -> json.createObjectNode()
+            .put("recorded", true)
             .put("next", runs.reportStage(access, name, args));
         default -> throw new IllegalStateException("Task tool is missing its handler.");
       };

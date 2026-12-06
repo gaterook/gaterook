@@ -38,10 +38,12 @@ import tools.jackson.databind.node.ObjectNode;
  * {@code half <text>} (text that never ends its block),
  * {@code wait} (until interrupted), {@code hold} (the same, silently), {@code die} (exit 3),
  * {@code exit-after-reply} (exit 0 after reporting the turn result), {@code closeout} (closes
- * its output and goes on running), {@code mode} and {@code model} (say them), {@code report <tool> <json>} (calls
- * that tool of GateRook's ticket server, as its MCP configuration gives it, and says the answer). A prompt that asks
- * for a plan review reports the verdict in {@code plan-review.json} next to the program, if there is one, and says
- * {@code no verdict} otherwise. It records every start
+ * its output and goes on running), {@code mode} and {@code model} (say them), {@code limit} (ends the turn at the
+ * account's usage limit), {@code report <tool> <json>} (calls that tool of GateRook's ticket server, as its MCP
+ * configuration gives it, and says the answer). The first message of a stage's session, a plan review or a test plan,
+ * goes by files named after the stage next to the program: {@code <stage>.hold} holds the turn while it is there,
+ * {@code <stage>.limit} ends it at the usage limit, and {@code <stage>.json} is the report it sends; without one it
+ * says {@code no report}. It records every start
  * ({@code launches.jsonl}) and everything GateRook wrote to it ({@code stdin.jsonl}) in the folder of its
  * {@code --settings} file.
  */
@@ -178,11 +180,10 @@ public final class FakeClaude {
     String text = content.isString() ? content.asString() : content.get(0).get("text").asString();
     emit(object().put("type", "system").put("subtype", "init").put("session_id", session).put("model", model)
         .put("permissionMode", mode));
-    if (text.startsWith("You review a plan for")) {
-      Path verdict = Path.of(System.getProperty("fake.claude.home", ".")).resolve("plan-review.json");
-      say(Files.exists(verdict) ? "review " + report("report_plan_review", JSON.readTree(Files.readString(verdict)))
-          : "no verdict");
-      turnResult(List.of(turn), 0);
+    String stage = text.startsWith("You review a plan for") ? "plan-review"
+        : text.startsWith("You write the test plan for") ? "test-plan" : null;
+    if (stage != null) {
+      stageTurn(turn, stage);
       return;
     }
     for (String line : text.split("\n")) {
@@ -212,6 +213,10 @@ public final class FakeClaude {
           return;
         }
         case "say" -> say(rest);
+        case "limit" -> {
+          limited();
+          return;
+        }
         case "exit-after-reply" -> TURNS.add(NullNode.instance);
         case "mode" -> say("mode " + mode);
         case "model" -> say("model " + model);
@@ -381,6 +386,39 @@ public final class FakeClaude {
         .put("utilization", 0.42).put("resetsAt", 1_900_000_000L);
     emit(limit);
     turnResult(List.of(turn), 0);
+  }
+
+  /** A stage session's turn, as the files of its stage next to the program say. */
+  private static void stageTurn(JsonNode turn, String stage) throws Exception {
+    Path home = Path.of(System.getProperty("fake.claude.home", "."));
+    long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+    while (Files.exists(home.resolve(stage + ".hold")) && !interrupt && System.nanoTime() < until) {
+      Thread.sleep(20);
+    }
+    if (interrupt) {
+      cancelled();
+      return;
+    }
+    if (Files.exists(home.resolve(stage + ".limit"))) {
+      limited();
+      return;
+    }
+    Path report = home.resolve(stage + ".json");
+    say(Files.exists(report) ? stage + " " + report("report_" + stage.replace('-', '_'),
+        JSON.readTree(Files.readString(report))) : "no report");
+    turnResult(List.of(turn), 0);
+  }
+
+  /** The turn ends at the account's usage limit, as Claude Code ends one: it resets at 2030-03-17T17:46:40Z. */
+  private static void limited() {
+    ObjectNode limit = object().put("type", "rate_limit_event");
+    limit.putObject("rate_limit_info").put("status", "rejected").put("rateLimitType", "five_hour")
+        .put("utilization", 1.0).put("resetsAt", 1_900_000_000L);
+    emit(limit);
+    emit(object().put("type", "assistant").put("session_id", session).put("error", "rate_limit")
+        .putNull("parent_tool_use_id"));
+    emit(object().put("type", "result").put("subtype", "error_during_execution").put("is_error", true)
+        .put("result", "You've hit your limit").put("session_id", session));
   }
 
   /**

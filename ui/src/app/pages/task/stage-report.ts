@@ -1,9 +1,11 @@
 import { ChangeDetectionStrategy, Component, computed, inject, input, viewChild } from '@angular/core';
-import { BriefReport, PlanReport, PlanReviewReport, Run, RunPipeline, RunStage, RunStageId } from '../../core/api/development.api';
+import {
+  BriefReport, PlanReport, PlanReviewReport, Run, RunPipeline, RunStage, RunStageId, TestPlanCase, TestPlanReport,
+} from '../../core/api/development.api';
 import { TimeService } from '../../core/time/time.service';
 import { GwDialog, GwDialogClose } from '../../kit/dialog';
 import { GwIcon } from '../../kit/icons';
-import { endedText, filed, stageLabel, today } from './run-stages';
+import { endedText, endedWithout, filed, stageLabel, today } from './run-stages';
 
 const capital = (text: string): string => (text ? `${text[0].toUpperCase()}${text.slice(1)}` : text);
 
@@ -23,6 +25,13 @@ export function reviewOf(stage: RunStage | null | undefined): PlanReviewReport |
   return stage?.id === 'plan-review' ? ((stage.report as PlanReviewReport | null | undefined) ?? null) : null;
 }
 
+export function testPlanOf(stage: RunStage | null | undefined): TestPlanReport | null {
+  return stage?.id === 'test-plan' ? ((stage.report as TestPlanReport | null | undefined) ?? null) : null;
+}
+
+const WHERE: Record<TestPlanCase['where'], string> = { local: 'Local', 'test-environment': 'Test environment' };
+const KIND: Record<TestPlanCase['kind'], string> = { main: 'Main', edge: 'Edge', negative: 'Negative' };
+
 /**
  * Who let a reviewed plan through, before the time of the person's approval: why it waited for them and that they
  * approved it, or that a low risk went on without them. Empty for another stage, or a plan nobody approved yet.
@@ -41,7 +50,8 @@ export function approvalText(stage: RunStage, risk: RunPipeline['risk'], time: T
 /**
  * What a stage left, in the agent's own words (kit task.html): the brief's goal, criteria, scope, risk class and
  * questions; the plan's steps, how it works now, the alternatives, threats and rollback; the review's verdict, blockers
- * and notes. The stage card and the task file put their own heading and caption above it.
+ * and notes; the test plan's cases, each with the criteria it checks, where it runs and its kind. The stage card and
+ * the task file put their own heading and caption above it.
  */
 @Component({
   selector: 'gw-stage-report',
@@ -86,6 +96,18 @@ export function approvalText(stage: RunStage, risk: RunPipeline['risk'], time: T
         }
         <div class="gw-kv__row"><dt class="gw-kv__key">Notes</dt><dd class="gw-kv__value">@for (n of r.notes ?? []; track $index) {@if (!$first) {<br>}{{ n }}} @empty {None}</dd></div>
       </dl>
+    } @else if (tests(); as t) {
+      <div class="gw-table-wrap" role="region" aria-label="Cases of the test plan" tabindex="0">
+        <table class="gw-table gw-table--dense">
+          <caption class="gw-sr-only">Cases of the test plan</caption>
+          <thead><tr><th scope="col">Case</th><th scope="col">Criterion</th><th scope="col">Where</th><th scope="col">Kind</th></tr></thead>
+          <tbody>
+            @for (c of t.cases; track $index) {
+              <tr><th class="gw-table__cell--wrap" scope="row">{{ c.case }}</th><td class="gw-tabular">{{ c.criteria?.join(', ') || '–' }}</td><td>{{ where[c.where] }}</td><td>{{ kind[c.kind] }}</td></tr>
+            }
+          </tbody>
+        </table>
+      </div>
     }
   `,
 })
@@ -98,6 +120,9 @@ export class GwStageReport {
   protected readonly brief = computed(() => briefOf(this.stage()));
   protected readonly plan = computed(() => planOf(this.stage()));
   protected readonly review = computed(() => reviewOf(this.stage()));
+  protected readonly tests = computed(() => testPlanOf(this.stage()));
+  protected readonly where = WHERE;
+  protected readonly kind = KIND;
   protected readonly blockers = computed(() => count(Math.max(this.review()?.blockers?.length ?? 0, 1), 'blocker'));
   /** After the verdict, who let the plan through (kit task.html): "Medium risk, so it waited for you: approved by you at". */
   protected readonly decision = computed(() => approvalText(this.stage(), this.risk(), this.time));
@@ -130,7 +155,7 @@ export class GwStageReport {
         @for (s of parts(); track s.id) {
           <section class="gw-stack gw-stack--sm" [id]="id() + '-' + s.id" [attr.aria-labelledby]="id() + '-' + s.id + '-t'" tabindex="-1">
             <h3 class="gw-text-h3" [id]="id() + '-' + s.id + '-t'">{{ label(s.id) }}</h3>
-            <p class="gw-text-caption gw-fg-muted">{{ by(s) }} {{ today(time, s.endedAt) ? 'at' : 'on' }} <time [attr.datetime]="time.iso(s.endedAt)" [attr.title]="time.absolute(s.endedAt)">{{ when(s.endedAt) }}</time>@if (s.id === 'brief') {, from {{ run().key }}}</p>
+            <p class="gw-text-caption gw-fg-muted">{{ by(s) }} {{ today(time, s.endedAt) ? 'at' : 'on' }} <time [attr.datetime]="time.iso(s.endedAt)" [attr.title]="time.absolute(s.endedAt)">{{ when(s.endedAt) }}</time>@if (s.id === 'brief') {, from {{ run().key }}} @else if (s.id === 'test-plan' && s.report) { from the acceptance criteria, while the code was being written}</p>
             @if (s.report) {
               <gw-stage-report [stage]="s" [risk]="run().pipeline?.risk ?? null" />
             } @else {
@@ -158,8 +183,9 @@ export class GwRunTaskFile {
 
   /** "Written by Claude Code", "Checked by a separate session of Codex". */
   protected by(s: RunStage): string {
-    if (s.outcome === 'ended') return 'Ended without a verdict';
-    return s.id === 'plan-review' ? `Checked by a separate session of ${this.agent()}` : `Written by ${this.agent()}`;
+    if (s.outcome === 'ended') return endedWithout(s.id);
+    if (s.id === 'plan-review') return `Checked by a separate session of ${this.agent()}`;
+    return s.id === 'test-plan' ? `Written by a separate session of ${this.agent()}` : `Written by ${this.agent()}`;
   }
 
   /** The time it ended, or the day when that was another day. */

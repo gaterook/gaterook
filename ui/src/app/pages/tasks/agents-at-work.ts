@@ -79,6 +79,7 @@ function stageLine(p: RunPipeline, going: boolean, steps: string | null): string
   const round = p.round > 1 ? `, round ${p.round}` : '';
   // What the stages wait for between turns comes first: it is what the person does next.
   if (!going && p.waiting === 'approval') return 'The plan waits for your approval';
+  if (!going && p.waiting === 'limit') return 'The plan review waits for the usage limit';
   if (!going && p.waiting) return p.waiting === 'brief' ? 'The brief wasn’t reported' : 'The plan wasn’t reported';
   switch (p.stage) {
     case 'brief':

@@ -10,6 +10,7 @@ import com.gaterook.core.platform.FileGrants;
 import com.gaterook.core.platform.GatewayPaths;
 import com.gaterook.core.platform.IntegrityAlerts;
 import com.gaterook.core.platform.LocalListener;
+import com.gaterook.core.platform.SettingStore;
 import com.gaterook.core.platform.TestGateway;
 import com.gaterook.testfixtures.TestCore;
 import java.io.IOException;
@@ -97,9 +98,12 @@ class RunStagesIT {
     }
   }
 
-  /** Whatever a test left running stops, and a run it left ready is discarded, so the account has room again. */
+  /**
+   * Whatever a test left running stops, and a run it left ready is discarded, so the account has room again; the
+   * files of stage sessions go.
+   */
   @AfterEach
-  void endWhatATestLeft() {
+  void endWhatATestLeft() throws IOException {
     for (JsonNode r : api.ok("/api/development/runs")) {
       String state = r.path("state").asString();
       String route = "/api/development/runs/" + r.path("id").asString();
@@ -109,6 +113,9 @@ class RunStagesIT {
       if (!"discarded".equals(state) && !"changed".equals(state)) {
         api.send(HttpMethod.POST, route + "/discard", Map.of("confirm", r.path("branch").asString()));
       }
+    }
+    for (String name : List.of("test-plan.json", "test-plan.hold", "test-plan.limit", "plan-review.limit")) {
+      stageFile(name, null);
     }
   }
 
@@ -239,11 +246,19 @@ class RunStagesIT {
 
   /** What the next plan review reports, as the test program for Claude Code reads it; {@code null}: no verdict. */
   private static void nextReview(String verdict) throws IOException {
-    Path file = base.resolve("bin/plan-review.json");
-    if (verdict == null) {
+    stageFile("plan-review.json", verdict);
+  }
+
+  /**
+   * A file the test program for Claude Code reads in a stage's session: {@code <stage>.json} its report,
+   * {@code <stage>.hold} holds it, {@code <stage>.limit} ends it at the usage limit; {@code null} takes it away.
+   */
+  private static void stageFile(String name, String content) throws IOException {
+    Path file = base.resolve("bin").resolve(name);
+    if (content == null) {
       Files.deleteIfExists(file);
     } else {
-      Files.writeString(file, verdict);
+      Files.writeString(file, content);
     }
   }
 
@@ -485,12 +500,14 @@ class RunStagesIT {
 
   @Test
   void aReportOutOfTurnIsRefusedWithWhatToDoInstead() {
-    String id = start(PLAN + "\nreport report_plan_review {\"verdict\":\"no-blockers\"}", "").at("/run/id")
-        .asString();
+    String id = start(PLAN + "\nreport report_plan_review {\"verdict\":\"no-blockers\"}\nreport report_test_plan "
+        + TEST_PLAN, "").at("/run/id").asString();
     JsonNode owed = awaitRun(id, r -> "brief".equals(r.at("/pipeline/waiting").asString()) && idle(r),
         "the brief the agent owes");
+    // The review and the test plan are separate sessions' tools, never the agent's own.
     assertThat(said(id)).contains("report report_plan: error: Report the brief with report_brief before the plan.",
-        "report report_plan_review: error: Choose one of the listed tools.");
+        "report report_plan_review: error: Choose one of the listed tools.",
+        "report report_test_plan: error: Choose one of the listed tools.");
     assertThat(stage(owed.get("pipeline"), "plan").get("rounds").asInt()).isZero();
     assertThat(owed.get("mode").asString()).isEqualTo("plan");
   }
@@ -536,5 +553,194 @@ class RunStagesIT {
     assertThat(legacy.get("state").asString()).isNotEqualTo("changed");
     assertThat(api.expect(409, HttpMethod.PATCH, "/api/development/runs/" + id + "/stages", "{\"stagesOff\":[]}")
         .get("detail").asString()).contains("started before");
+  }
+
+  // ── The test plan, next to the work ───────────────────────────────────────────────────────────────────────────
+
+  private static final String TEST_PLAN = "{\"cases\":[{\"case\":\"A refund of 0.005 refunds 0.01\",\"criteria\":[1],"
+      + "\"where\":\"local\",\"kind\":\"main\"},{\"case\":\"A refund of 0 stays 0\",\"criteria\":[1],\"where\":"
+      + "\"local\",\"kind\":\"edge\"},{\"case\":\"Refunds round the same on the test environment\",\"criteria\":[1],"
+      + "\"where\":\"test-environment\",\"kind\":\"main\"}]}";
+
+  /** The run's test plan once its latest result is {@code outcome}: working, queued, limited, ended or done. */
+  private static JsonNode awaitTestPlan(String id, String outcome) {
+    return stage(awaitRun(id, r -> outcome.equals(stage(r.get("pipeline"), "test-plan").path("outcome").asString()),
+        "a test plan " + outcome).get("pipeline"), "test-plan");
+  }
+
+  private static JsonNode retry(String id, int status) {
+    return api.expect(status, HttpMethod.POST, "/api/development/runs/" + id + "/stages/retry", null);
+  }
+
+  @Test
+  void aSeparateSessionWritesTheTestPlanNextToTheWorkFromTheBriefAndThePlan() throws Exception {
+    nextReview("{\"verdict\":\"no-blockers\"}");
+    stageFile("test-plan.json", TEST_PLAN);
+    String id = start(BRIEF.formatted("low") + "\n" + PLAN, "").at("/run/id").asString();
+    JsonNode written = awaitTestPlan(id, "done");
+    assertThat(written.get("state").asString()).as("done while the work goes on").isEqualTo("done");
+    assertThat(written.get("summary").asString()).isEqualTo("3 cases · 1 on the test environment");
+    assertThat(written.at("/report/cases/1/kind").asString()).isEqualTo("edge");
+    assertThat(written.at("/report/cases/2/where").asString()).isEqualTo("test-environment");
+    assertThat(written.at("/report/cases/0/criteria/0").asInt()).isOne();
+    assertThat(written.get("rounds").asInt()).isOne();
+    JsonNode working = run(id);
+    assertThat(working.at("/pipeline/stage").asString()).isEqualTo("implementation");
+    assertThat(states(working.get("pipeline"))).contains("test-plan:done", "implementation:current");
+    assertThat(working.at("/pipeline/done").asInt()).isEqualTo(4);
+    assertThat(stageItems(id)).containsSubsequence("Plan reviewed",
+        "A separate session of Claude Code writes the test plan", "Test plan written");
+    assertThat(items(id, "stage").stream().filter(i -> "Test plan written".equals(i.at("/payload/text").asString()))
+        .map(i -> i.at("/payload/stage").asString() + " " + i.at("/payload/tone").asString() + " "
+            + i.at("/payload/summary").asString()).toList())
+        .containsExactly("test-plan success 3 cases · 1 on the test environment");
+
+    // It ran apart, in Plan only, from the brief and the plan, and its words stay out of the run's conversation.
+    Path dir = runDir(id + "-test-plan");
+    assertThat(lines(dir.resolve("launches.jsonl")).getFirst().get("argv")).extracting(JsonNode::asString)
+        .containsSequence("--permission-mode", "plan");
+    String first = content(lines(dir.resolve("stdin.jsonl")).stream()
+        .filter(f -> "user".equals(f.path("type").asString())).findFirst().orElseThrow());
+    assertThat(first).startsWith("You write the test plan for PAY-311 in a separate session").contains(
+        "/ecc:tdd-workflow", "/ecc:e2e-testing", "report_test_plan", "Refunds of half a cent round up",
+        "Round half up");
+    assertThat(said(id)).doesNotContain("test-plan GateRook");
+    assertThat(retry(id, 409).get("detail").asString()).contains("No stage of this run waits");
+
+    api.send(HttpMethod.POST, "/api/development/runs/" + id + "/stop", null);
+    api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/discard", Map.of("confirm",
+        working.get("branch").asString()));
+    assertThat(dir).as("discard deletes the test plan's folder too").doesNotExist();
+  }
+
+  @Test
+  void aTestPlanStoppedByTheUsageLimitOrEndedWithoutOneWaitsForTheRetry() throws Exception {
+    stageFile("test-plan.limit", "");
+    String id = start(BRIEF.formatted("low"), ",\"stagesOff\":[\"plan\"]").at("/run/id").asString();
+    JsonNode limited = awaitTestPlan(id, "limited");
+    assertThat(limited.get("state").asString()).isEqualTo("current");
+    assertThat(limited.get("endedAt").asString()).as("the stage waits until the limit resets")
+        .isEqualTo("2030-03-17T17:46:40Z");
+    assertThat(limited.get("rounds").asInt()).isOne();
+    assertThat(stageItems(id)).contains("Test plan waits: Claude Code reached its usage limit");
+    assertThat(run(id).at("/pipeline/stage").asString()).as("the work goes on meanwhile").isEqualTo("implementation");
+
+    // Tried again, the session ends without a test plan; tried once more, it writes one, in a round of its own.
+    stageFile("test-plan.limit", null);
+    retry(id, 200);
+    awaitTestPlan(id, "ended");
+    assertThat(stageItems(id)).containsSubsequence("You asked to write the test plan again",
+        "The test plan session ended without one");
+    stageFile("test-plan.json", TEST_PLAN);
+    retry(id, 200);
+    JsonNode written = awaitTestPlan(id, "done");
+    assertThat(written.get("rounds").asInt()).as("the limited round was tried again").isEqualTo(2);
+    assertThat(retry(id, 409).get("detail").asString()).contains("No stage of this run waits");
+    api.expect(404, HttpMethod.POST, "/api/development/runs/dr_unknown/stages/retry", null);
+  }
+
+  /** Four runs of one account that start on the work, each with a test plan. */
+  private static List<String> fourRuns() {
+    List<String> ids = new ArrayList<>();
+    for (int i = 0; i < 4; i++) {
+      ids.add(start("say Hello.", ",\"stagesOff\":[\"brief\",\"plan\"]").at("/run/id").asString());
+    }
+    return ids;
+  }
+
+  @Test
+  void anAccountRunsThreeStageSessionsAtOnceAndTheNextStartsWhenOneIsDone() throws Exception {
+    SettingStore settings = core.bean(SettingStore.class);
+    settings.put("development", JSON.readTree("{\"runsPerAccount\":4}"), null);
+    try {
+      stageFile("test-plan.hold", "");
+      stageFile("test-plan.json", TEST_PLAN);
+      List<String> ids = fourRuns();
+      for (String id : ids.subList(0, 3)) {
+        awaitTestPlan(id, "working");
+      }
+      JsonNode waits = awaitTestPlan(ids.get(3), "queued");
+      assertThat(waits.get("state").asString()).isEqualTo("current");
+      assertThat(runDir(ids.get(3) + "-test-plan").resolve("launches.jsonl")).as("nothing started for it yet")
+          .doesNotExist();
+
+      stageFile("test-plan.hold", null);
+      for (String id : ids) {
+        awaitTestPlan(id, "done");
+      }
+      assertThat(lines(runDir(ids.get(3) + "-test-plan").resolve("launches.jsonl"))).hasSize(1);
+    } finally {
+      settings.put("development", JSON.readTree("{}"), null);
+    }
+  }
+
+  @Test
+  void aUsageLimitStopsTheSessionsThatWaitForAPlaceOfTheSameAccountToo() throws Exception {
+    SettingStore settings = core.bean(SettingStore.class);
+    settings.put("development", JSON.readTree("{\"runsPerAccount\":4}"), null);
+    try {
+      stageFile("test-plan.hold", "");
+      List<String> ids = fourRuns();
+      awaitTestPlan(ids.get(3), "queued");
+      stageFile("test-plan.limit", "");
+      stageFile("test-plan.hold", null);
+      for (String id : ids) {
+        awaitTestPlan(id, "limited");
+      }
+      assertThat(runDir(ids.get(3) + "-test-plan").resolve("launches.jsonl")).as("the one that waited never started")
+          .doesNotExist();
+      assertThat(stageItems(ids.get(3))).contains("Test plan waits: Claude Code reached its usage limit");
+
+      stageFile("test-plan.limit", null);
+      stageFile("test-plan.json", TEST_PLAN);
+      retry(ids.get(3), 200);
+      assertThat(awaitTestPlan(ids.get(3), "done").get("rounds").asInt()).isOne();
+    } finally {
+      settings.put("development", JSON.readTree("{}"), null);
+    }
+  }
+
+  @Test
+  void aReviewStoppedByTheUsageLimitWaitsForThePersonWhoTriesAgainOrSwitchesTheAgent() throws Exception {
+    nextReview("{\"verdict\":\"no-blockers\"}");
+    stageFile("plan-review.limit", "");
+    String id = start(BRIEF.formatted("low") + "\n" + PLAN, ",\"stagesOff\":[\"test-plan\"]").at("/run/id")
+        .asString();
+    JsonNode waits = awaitRun(id, r -> "limit".equals(r.at("/pipeline/waiting").asString()) && idle(r),
+        "the review at the usage limit");
+    assertThat(waits.at("/pipeline/stage").asString()).isEqualTo("plan-review");
+    JsonNode review = stage(waits.get("pipeline"), "plan-review");
+    assertThat(review.get("outcome").asString()).isEqualTo("limited");
+    assertThat(review.get("endedAt").asString()).isEqualTo("2030-03-17T17:46:40Z");
+    assertThat(stageItems(id)).contains("Plan review waits: Claude Code reached its usage limit");
+    assertThat(api.expect(409, HttpMethod.POST, "/api/development/runs/" + id + "/plan/approve", null).get("detail")
+        .asString()).contains("doesn't wait for your approval");
+
+    // Tried again once the limit is gone, the review goes on in the round it stopped in.
+    stageFile("plan-review.limit", null);
+    assertThat(retry(id, 200).at("/pipeline/waiting").isNull()).isTrue();
+    JsonNode working = awaitRun(id, r -> "implementation".equals(r.at("/pipeline/stage").asString()), "the work");
+    assertThat(stage(working.get("pipeline"), "plan-review").get("rounds").asInt()).isOne();
+    assertThat(stageItems(id)).containsSubsequence("Plan review waits: Claude Code reached its usage limit",
+        "You asked to review the plan again", "Plan reviewed");
+
+    // Switching the agent instead starts the review again with the account chosen, in one step.
+    stageFile("plan-review.limit", "");
+    String other = start(BRIEF.formatted("low") + "\n" + PLAN, ",\"stagesOff\":[\"test-plan\"]").at("/run/id")
+        .asString();
+    JsonNode limited = awaitRun(other, r -> "limit".equals(r.at("/pipeline/waiting").asString()) && idle(r),
+        "the second review at the usage limit");
+    stageFile("plan-review.limit", null);
+    String account = api.expect(201, HttpMethod.POST, "/api/development/agents/claude-code/accounts",
+        "{\"name\":\"Stage account\"}").get("id").asString();
+    api.expect(200, HttpMethod.POST, "/api/development/runs/" + other + "/switch-agent", JSON.createObjectNode()
+        .put("agent", "claude-code").put("accountId", account).put("fromAgent", "claude-code")
+        .put("fromAccountId", limited.get("accountId").asString()).put("version", limited.get("version").asLong())
+        .toString());
+    JsonNode switched = awaitRun(other, r -> "implementation".equals(r.at("/pipeline/stage").asString()),
+        "the work after the switch");
+    assertThat(switched.get("accountId").asString()).isEqualTo(account);
+    assertThat(stageItems(other).stream().filter("A separate session of Claude Code reviews the plan"::equals))
+        .hasSize(2);
   }
 }

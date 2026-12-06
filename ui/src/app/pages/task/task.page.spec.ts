@@ -26,7 +26,9 @@ import { provideKitIcons } from '../../kit/icons';
 import { ToastService } from '../../kit/toast.service';
 import { GITHUB_SETTINGS, JIRA_SETTINGS } from '../tasks/run-settings.fixtures';
 import { TaskPage } from './task.page';
-import { AGENTS, ISSUE, ITEMS, JIRA, PLAN, item, pipeline, preview, run, waitingApproval, withStage } from './task.fixtures';
+import {
+  AGENTS, ISSUE, ITEMS, JIRA, PLAN, item, limitedReview, pipeline, preview, run, waitingApproval, withStage,
+} from './task.fixtures';
 
 const NOW = signal(Date.parse('2026-10-22T12:30:00Z'));
 const fakeTime: Partial<TimeService> = {
@@ -451,7 +453,9 @@ describe('Task: the agent at work', () => {
     expect(text('#tk-usage-limit .gw-alert__title')).toContain('token limit for this turn');
     const switchAgent = el.querySelector<HTMLElement>('#tk-more [aria-controls="tk-switch"]')!;
     expect(switchAgent.getAttribute('aria-disabled')).not.toBe('true');
-    await click(button('Choose another agent', el.querySelector('#tk-usage-limit')!));
+    // The turn still goes on: nothing to try again yet.
+    expect(button('Try again', el.querySelector('#tk-usage-limit')!)).toBeNull();
+    await click(button('Switch agent', el.querySelector('#tk-usage-limit')!));
     expect(el.querySelector<HTMLDialogElement>('#tk-switch')!.open).toBe(true);
     expect(api['switchAgent']).not.toHaveBeenCalled();
     expect(api['interruptRun']).not.toHaveBeenCalled();
@@ -1762,7 +1766,7 @@ describe('Task: a run that ended', () => {
       ? { ...a, accounts: a.accounts.map(acc => ({ ...acc, signIn: 'signedIn' })) } : a));
     const { el, click, button, text, settle, steps } = await open();
     expect(text('#tk-usage-limit .gw-alert__title')).toBe('Claude Code reached its account usage limit');
-    await click(button('Choose another agent'));
+    await click(button('Switch agent', el.querySelector('#tk-usage-limit')!));
     const dialog = el.querySelector<HTMLDialogElement>('#tk-switch')!;
     const choose = dialog.querySelector('select')!;
     expect(dialog.querySelector<HTMLInputElement>('#tk-switch-include')!.checked).toBe(true);
@@ -1774,7 +1778,7 @@ describe('Task: a run that ended', () => {
     expect(button('Switch agent', dialog)!.getAttribute('aria-disabled')).toBe('true');
     await click(button('Cancel', dialog));
     expect(api['switchAgent']).not.toHaveBeenCalled();
-    const opener = button('Choose another agent')!;
+    const opener = button('Switch agent', el.querySelector('#tk-usage-limit')!)!;
     opener.focus();
     await click(opener);
     const select = dialog.querySelector('select')!;
@@ -2907,6 +2911,136 @@ describe('Task: the stages of a run', () => {
     await click(links[1]);
     expect(el.querySelector<HTMLDialogElement>('dialog#tk-file')!.open).toBe(true);
     expect(text('#tk-file-plan .gw-text-caption')).toBe('Written by Claude Code at 12:10');
+  });
+
+  const anotherAccount = () => api['agents'].mockResolvedValue(AGENTS.map(a => a.id === 'codex'
+    ? { ...a, accounts: a.accounts.map(acc => ({ ...acc, signIn: 'signedIn' })) } : a));
+
+  it('tries the plan review again that stopped at the usage limit, or switches the agent, in one click', async () => {
+    api['runs'].mockResolvedValue([run({ state: 'idle', mode: 'plan', pipeline: limitedReview() })]);
+    anotherAccount();
+    const reviewing = withStage(limitedReview(), 'plan-review', { outcome: 'working', endedAt: null });
+    const again = run({ state: 'idle', mode: 'plan', pipeline: { ...reviewing, waiting: null } });
+    api['retryStages'] = vi.fn().mockResolvedValue(again);
+    const { el, text, button, click, lastToast } = await open();
+    const alert = el.querySelector<HTMLElement>('#tk-asked')!;
+    expect(text('.gw-alert__title', alert)).toBe('The plan review stopped at Claude Code’s usage limit');
+    expect(text('.gw-alert__body', alert)).toBe('Usage resets at 16:00. The work can’t start until the plan is reviewed.');
+    expect(button('Try again', alert)!.classList).toContain('gw-btn--primary');
+    expect(button('Switch agent', alert)!.classList).not.toContain('gw-btn--primary');
+    // One alert says it: not the usage limit's own besides.
+    expect(el.querySelector('#tk-usage-limit')).toBeNull();
+    expect(text('#tk-stage-t')).toBe('Plan review');
+    expect(text('[data-stage="plan-review"]', card(el))).toBe(
+      'Plan review, stopped at the usage limit Usage limit, back at 16:00 · waits for you',
+    );
+    // A message changes the plan, which goes back to Plan: the box says so, and Send isn't the primary action.
+    expect(el.querySelector('#tk-reply-text')?.getAttribute('placeholder')).toBe('Tell Claude Code what to change in its plan');
+    expect(el.querySelector('form[gwRunComposer] button[type="submit"]')?.classList).not.toContain('gw-btn--primary');
+
+    await click(button('Switch agent', alert));
+    const dialog = el.querySelector<HTMLDialogElement>('#tk-switch')!;
+    expect(dialog.open).toBe(true);
+    await click(button('Cancel', dialog));
+
+    api['runs'].mockResolvedValue([again]);
+    await click(button('Try again', alert));
+    expect(api['retryStages']).toHaveBeenCalledExactlyOnceWith('run_1');
+    expect(lastToast()).toMatchObject({ title: 'Trying the plan review again', body: 'A separate session of Claude Code starts on it.' });
+    expect(el.querySelector('#tk-asked')).toBeNull();
+    expect(text('[data-stage="plan-review"]', card(el))).toBe('Plan review, in progress A separate session is checking it');
+  });
+
+  it('says why the review wasn’t tried again, and offers no switch without another account', async () => {
+    api['runs'].mockResolvedValue([run({ state: 'idle', mode: 'plan', pipeline: limitedReview() })]);
+    // The run's own account is the only one signed in.
+    api['agents'].mockResolvedValue(AGENTS.map(a => a.id === 'claude-code'
+      ? { ...a, accounts: a.accounts.filter(acc => acc.id === 'ac_cc_2') } : a));
+    api['retryStages'] = vi.fn().mockRejectedValue(new ApiError('conflict', 409, {
+      title: 'Nothing to try again', detail: 'No stage of this run waits for another try.',
+    }));
+    const { el, button, click, lastToast } = await open();
+    expect(button('Switch agent', el.querySelector('#tk-asked')!)).toBeNull();
+    await click(button('Try again'));
+    expect(lastToast()).toMatchObject({ tone: 'danger', title: 'Nothing to try again' });
+    expect(el.querySelector('#tk-asked')).not.toBeNull();
+    expect(button('Try again')?.getAttribute('aria-busy')).toBeNull();
+  });
+
+  it('tries the test plan again beside the work, when the usage limit stopped it or it ended without one', async () => {
+    const working = pipeline('implementation', [], { risk: 'medium', done: 3 });
+    api['runs'].mockResolvedValue([run({
+      state: 'working', pipeline: withStage(working, 'test-plan', { outcome: 'limited', endedAt: '2026-10-22T16:00:00Z' }),
+    })]);
+    anotherAccount();
+    const written = run({ state: 'working', pipeline: withStage(working, 'test-plan', { outcome: 'working' }) });
+    api['retryStages'] = vi.fn().mockResolvedValue(written);
+    const { el, text, button, click, settle, lastToast } = await open();
+    const alert = el.querySelector<HTMLElement>('#tk-asked')!;
+    expect(text('.gw-alert__title', alert)).toBe('The test plan stopped at Claude Code’s usage limit');
+    expect(text('.gw-alert__body', alert)).toBe(
+      'Usage resets at 16:00. The work goes on meanwhile, but the checks test by the test plan.',
+    );
+    expect(button('Switch agent', alert)).not.toBeNull();
+    // Only the action answers it: a message goes to the work, not to the test plan.
+    expect(alert.querySelector('.gw-text-caption')).toBeNull();
+    expect(text('[data-stage="test-plan"]', card(el))).toBe('Test plan, stopped at the usage limit Usage limit, back at 16:00');
+
+    api['runs'].mockResolvedValue([written]);
+    await click(button('Try again', alert));
+    expect(api['retryStages']).toHaveBeenCalledExactlyOnceWith('run_1');
+    expect(lastToast()).toMatchObject({ title: 'Trying the test plan again' });
+    expect(el.querySelector('#tk-asked')).toBeNull();
+    expect(text('[data-stage="test-plan"]', card(el))).toBe('Test plan, in progress Alongside the work');
+
+    // Its session ended without one: Try again, with no switch, as no limit stands in the way.
+    api['runs'].mockResolvedValue([run({ state: 'working', pipeline: withStage(working, 'test-plan', { outcome: 'ended' }) })]);
+    await TestBed.inject(DevelopmentStore).refreshRuns();
+    await settle();
+    expect(text('#tk-asked .gw-alert__title')).toBe('The test plan’s session ended without one');
+    expect(button('Switch agent', el.querySelector('#tk-asked')!)).toBeNull();
+  });
+
+  it('tries again where the agent’s turn stopped at its usage limit, with the test plan the limit stopped too', async () => {
+    const p = withStage(pipeline('implementation', [], { done: 3 }), 'test-plan', { outcome: 'limited' });
+    api['runs'].mockResolvedValue([run({ state: 'idle', pipeline: p })]);
+    api['runItems'].mockResolvedValue({
+      items: [...ITEMS.slice(0, 6), item(8, 'usage', { limitReached: true, limitScope: 'account' })], seq: 8, more: false,
+    });
+    api['retryStages'] = vi.fn().mockResolvedValue(run({ state: 'idle', pipeline: p }));
+    api['sendMessage'].mockResolvedValue({ run: run({ state: 'working', pipeline: p }), masked: 0, warnings: [], queued: false });
+    const { el, button, click, lastToast } = await open();
+    // One alert for the limit: the test plan's is in it.
+    expect(el.querySelector('#tk-asked')).toBeNull();
+    const again = button('Try again', el.querySelector('#tk-usage-limit')!)!;
+    expect(again.classList).toContain('gw-btn--primary');
+    expect(el.querySelector('form[gwRunComposer] button[type="submit"]')?.classList).not.toContain('gw-btn--primary');
+    await click(again);
+    expect(api['retryStages']).toHaveBeenCalledExactlyOnceWith('run_1');
+    expect(api['sendMessage']).toHaveBeenCalledExactlyOnceWith(
+      'run_1', 'Continue working on PAY-311 from where you stopped.', [], 0, { resumeIfNeeded: false },
+    );
+    expect(lastToast()).toMatchObject({ title: 'Trying again', body: 'Claude Code goes on where it stopped.' });
+  });
+
+  it('asks for the brief that a turn stopped by the usage limit didn’t report, from the limit’s alert', async () => {
+    api['runs'].mockResolvedValue([run({ state: 'idle', mode: 'plan', pipeline: pipeline('brief', [], { waiting: 'brief' }) })]);
+    api['runItems'].mockResolvedValue({ items: [item(8, 'usage', { limitReached: true, limitScope: 'account' })], seq: 8, more: false });
+    api['askForStage'] = vi.fn().mockResolvedValue(run({ state: 'working', mode: 'plan', pipeline: pipeline('brief') }));
+    const { el, button, click } = await open();
+    expect(el.querySelector('#tk-asked')).toBeNull();
+    await click(button('Try again', el.querySelector('#tk-usage-limit')!));
+    expect(api['askForStage']).toHaveBeenCalledExactlyOnceWith('run_1');
+    expect(api['sendMessage']).not.toHaveBeenCalled();
+  });
+
+  it('keeps Approve plan the one action when the agent’s turn stopped at its usage limit too', async () => {
+    api['runs'].mockResolvedValue([run({ state: 'idle', mode: 'plan', pipeline: waitingApproval() })]);
+    api['runItems'].mockResolvedValue({ items: [item(8, 'usage', { limitReached: true, limitScope: 'account' })], seq: 8, more: false });
+    const { el, button } = await open();
+    expect(button('Approve plan', el.querySelector('#tk-asked')!)?.classList).toContain('gw-btn--primary');
+    expect(el.querySelector('#tk-usage-limit')).not.toBeNull();
+    expect(button('Try again', el.querySelector('#tk-usage-limit')!)).toBeNull();
   });
 
   it('takes the keyboard to the alert from Review plan on Tasks', async () => {

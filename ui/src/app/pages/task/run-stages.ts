@@ -29,12 +29,28 @@ export const stageLabel = (id: RunStageId): string => STAGES.find((s) => s.id ==
 /** A stage the task file has: a finished one that left a result (a report, or that it ended without one). */
 export const filed = (s: RunStage): boolean => s.state === 'done' && (!!s.report || s.outcome === 'ended');
 
+/** What a stage's round left when it ended without its report: "Ended without a verdict". */
+export const endedWithout = (id: RunStageId): string =>
+  id === 'plan-review' ? 'Ended without a verdict' : id === 'test-plan' ? 'Ended without a test plan' : 'Ended without a report';
+
 /** `at` is today on the core's clock. */
 export const today = (time: TimeService, at: string | null | undefined): boolean => !!at && time.date(at) === 'Today';
 
 /** When a stage ended: "14:07" today, "Sep 25" on another day. */
 export const endedText = (time: TimeService, at: string | null | undefined): string =>
   !at ? '' : today(time, at) ? time.clock(at) : time.date(at);
+
+/** When the usage limit that stopped a stage resets: "at 16:00", "on Sep 25", or null when unknown. */
+export function backAt(stage: RunStage | null | undefined, time: TimeService | null): string | null {
+  const at = stage?.endedAt;
+  return at && time ? `${today(time, at) ? 'at' : 'on'} ${endedText(time, at)}` : null;
+}
+
+/** A stage stopped by its account's usage limit: "Usage limit, back at 16:00", or without the time when unknown. */
+export function limitText(stage: RunStage | undefined, time: TimeService | null): string {
+  const back = backAt(stage, time);
+  return back ? `Usage limit, back ${back}` : 'Usage limit reached';
+}
 
 /** A stage as the Stages card shows it: its marker's tone and icon, what a screen reader hears, and one line. */
 export interface StageRow {
@@ -56,6 +72,9 @@ export interface StageRow {
 type Look = Pick<StageRow, 'tone' | 'icon' | 'sr' | 'meta'>;
 
 const active = (run: Pick<Run, 'state'>): boolean => run.state === 'starting' || run.state === 'working';
+
+/** A stage's own session waits until one of its account's 3 sessions ends. */
+const QUEUED: Look = { tone: '', icon: 'clock', sr: ', queued', meta: 'Queued: this account already runs 3 sessions' };
 
 /** What the agent does on the stage it is on, in the page's words. */
 function working(stage: RunStageId, agent: string, run: Pick<Run, 'plan'>): string {
@@ -92,26 +111,30 @@ function verdict(review: RunStage | undefined): string {
 }
 
 /** The stage the run is on: why it stands when it waits for the person, else that it is under way. */
-function now(stage: RunStageId, run: Run | null, agent: string, p: RunPipeline | null): Look {
+function now(stage: RunStageId, run: Run | null, agent: string, p: RunPipeline | null, time: TimeService | null): Look {
   const going: Look = { tone: 'brand', icon: 'loader-circle', sr: ', in progress', meta: null };
   if (!run) return going;
   const between = run.state === 'idle' || run.state === 'ready';
   // A plan reported before is being revised: after the review's blockers or the person's message.
   const revising = stage === 'plan' && (p?.stages.find((s) => s.id === 'plan')?.rounds ?? 0) > 0;
-  // Between turns the stages wait for the person: their approval of the plan, or the brief or the plan not reported.
+  const review = p?.stages.find((s) => s.id === 'plan-review');
+  // Between turns the stages wait for the person: their approval of the plan, the review stopped at the usage limit,
+  // or the brief or the plan not reported.
   if (between && p?.waiting === 'approval')
     return {
       tone: 'warning',
       icon: 'user-check',
       sr: ', waits for your approval',
-      meta: `${verdict(p.stages.find((s) => s.id === 'plan-review'))} · waits for your approval`,
+      meta: `${verdict(review)} · waits for your approval`,
     };
+  if (between && p?.waiting === 'limit')
+    return { tone: 'warning', icon: 'gauge', sr: ', stopped at the usage limit', meta: `${limitText(review, time)} · waits for you` };
   if (between && p?.waiting) {
     const what = revising ? 'revision not reported' : 'not reported';
     return { tone: 'warning', icon: 'triangle-alert', sr: `, ${what}`, meta: `${capital(what)} · waits for you` };
   }
-  // The review's own session works while the agent's turn is over.
-  if (between && stage === 'plan-review') return { ...going, meta: working(stage, agent, run) };
+  // The review's own session works while the agent's turn is over, or waits for a place.
+  if (between && stage === 'plan-review') return review?.outcome === 'queued' ? QUEUED : { ...going, meta: working(stage, agent, run) };
   const plan = stage === 'implementation' ? run.plan : null;
   const step = plan?.total ? `step ${Math.min(plan.done + 1, plan.total)} of ${plan.total}` : null;
   // On Implementation the step comes first: "Step 3 of 4 · asked you a question".
@@ -153,14 +176,33 @@ function now(stage: RunStageId, run: Run | null, agent: string, p: RunPipeline |
 }
 
 /**
+ * The test plan, which a session of its own writes next to the work: where that session is while the run goes on, else
+ * where the run stands.
+ */
+function testPlanNow(stage: RunStage | undefined, run: Run | null, agent: string, p: RunPipeline | null, time: TimeService | null): Look {
+  if (!run || !(active(run) || run.state === 'idle' || run.state === 'ready')) return now('test-plan', run, agent, p, time);
+  switch (stage?.outcome) {
+    case 'queued':
+      return QUEUED;
+    case 'limited':
+      return { tone: 'warning', icon: 'gauge', sr: ', stopped at the usage limit', meta: limitText(stage, time) };
+    case 'ended':
+      return { tone: 'warning', icon: 'triangle-alert', sr: ', ended without a test plan', meta: endedWithout('test-plan') };
+    default:
+      return { tone: 'brand', icon: 'loader-circle', sr: ', in progress', meta: working('test-plan', agent, run) };
+  }
+}
+
+/**
  * The nine rows of the Stages card: from where the run is, or before the start from the stages the person turned
- * off. A stage that is off says so; one ahead has an empty marker.
+ * off. A stage that is off says so; one ahead has an empty marker. `time` says when a usage limit resets.
  */
 export function stageRows(
   pipeline: RunPipeline | null,
   off: readonly RunStageId[],
   run: Run | null = null,
   agent = '',
+  time: TimeService | null = null,
 ): readonly StageRow[] {
   return STAGES.map(({ id, label }): StageRow => {
     const stage = pipeline?.stages.find((s) => s.id === id);
@@ -169,7 +211,7 @@ export function stageRows(
     const base = { id, label, state, changeable, link: false, at: null };
     switch (state) {
       case 'done': {
-        const meta = stage?.summary ?? (stage?.outcome === 'ended' ? 'Ended without a verdict' : null);
+        const meta = stage?.summary ?? (stage?.outcome === 'ended' ? endedWithout(id) : null);
         const link = !!stage && filed(stage);
         return {
           ...base,
@@ -184,7 +226,10 @@ export function stageRows(
       case 'skipped':
         return { ...base, tone: '', icon: 'skip-forward', sr: ', skipped', meta: 'Skipped by you' };
       case 'current':
-        return { ...base, ...now(id, run, agent, pipeline) };
+        return {
+          ...base,
+          ...(id === 'test-plan' ? testPlanNow(stage, run, agent, pipeline, time) : now(id, run, agent, pipeline, time)),
+        };
       default:
         return { ...base, tone: '', icon: null, sr: ', not started', meta: null };
     }
@@ -329,7 +374,7 @@ export class GwRunStages {
 
   private readonly dialog = viewChild.required<GwDialog>('dlg');
 
-  protected readonly rows = computed(() => stageRows(this.pipeline(), this.off(), this.run(), this.agent()));
+  protected readonly rows = computed(() => stageRows(this.pipeline(), this.off(), this.run(), this.agent(), this.time));
   protected readonly phases = computed(() => phaseRows(this.rows()));
   protected readonly count = computed(() => stagesCount(this.pipeline(), this.off()));
   /** Change only while a stage can still change, and never on a run that is over or not to be acted on. */

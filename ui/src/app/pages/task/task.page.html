@@ -147,17 +147,21 @@
         }
       } @else {
         <ng-container [ngTemplateOutlet]="usageLimit" />
-        @if (asked(); as a) {
-          <!-- What is asked of the person: one alert with the one action that answers it; a message answers too. -->
-          @let acting = busy() === 'approve' || busy() === 'ask';
+        @if (shownAsk(); as a) {
+          <!-- What is asked of the person: one alert with the action that answers it; a message answers too. At a usage
+               limit, Switch agent sits beside Try again when another account can take the run. -->
+          @let acting = answering(a);
           <div class="gw-alert gw-alert--warning" id="tk-asked" tabindex="-1" role="status">
             <svg [lucideIcon]="a.icon" class="gw-icon gw-alert__icon"></svg>
             <div class="gw-alert__content">
               <p class="gw-alert__title">{{ a.title }}</p>
               <p class="gw-alert__body">{{ a.body }}</p>
               <div class="gw-alert__actions">
-                <button class="gw-btn gw-btn--primary gw-btn--sm" type="button" [attr.aria-disabled]="busy() ? 'true' : null" [attr.aria-busy]="acting ? 'true' : null" (click)="a.wait === 'approval' ? approvePlan() : askForStage()">@if (acting) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>} @else {<svg [lucideIcon]="a.actionIcon" class="gw-icon gw-icon--sm"></svg>} {{ a.action }}</button>
-                <span class="gw-text-caption gw-fg-muted">{{ a.caption }}</span>
+                <button class="gw-btn gw-btn--primary gw-btn--sm" type="button" [attr.aria-disabled]="busy() ? 'true' : null" [attr.aria-busy]="acting ? 'true' : null" (click)="answer(a)">@if (acting) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>} @else {<svg [lucideIcon]="a.actionIcon" class="gw-icon gw-icon--sm"></svg>} {{ a.action }}</button>
+                @if (a.limited && hasAlternative() && canSwitch()) {
+                  <button class="gw-btn gw-btn--sm" type="button" aria-haspopup="dialog" aria-controls="tk-switch" [attr.aria-disabled]="busy() ? 'true' : null" (click)="askSwitch($any($event.currentTarget))"><svg lucideIcon="replace" class="gw-icon gw-icon--sm"></svg> Switch agent</button>
+                }
+                @if (a.caption) {<span class="gw-text-caption gw-fg-muted">{{ a.caption }}</span>}
               </div>
             </div>
           </div>
@@ -185,7 +189,7 @@
           @let target = replyTarget();
           <form gwRunComposer [run]="r" [agent]="agentName()" [question]="target?.refusal ? null : target?.itemId ?? null"
             [refusal]="target?.refusal ?? null" [replyContext]="replyChoices().length ? target?.label ?? '' : ''"
-            [review]="ph === 'review'" [asked]="asked()?.wait ?? null" [confirmBypass]="confirmBypass" (sent)="messageChanged($event); toNewest()" (refreshRun)="store.refreshRuns()">
+            [review]="ph === 'review'" [asked]="composerAsk()" [confirmBypass]="confirmBypass" (sent)="messageChanged($event); toNewest()" (refreshRun)="store.refreshRuns()">
             <gw-agent-account-picker controlId="tk-reply-agent" [agent]="r.agent" [agentName]="agentName()"
               [accountId]="r.accountId" [accountName]="runAccount()?.name ?? ''" [choices]="choices()"
               [disabled]="!canSwitch() || !!busy()" [note]="agentPickerNote()"
@@ -456,23 +460,36 @@
 </ng-template>
 
 <ng-template #usageLimit>
-  @if (r?.worktree && r.state !== 'changed' && limit(); as reached) {
+  <!-- The agent's own turn stopped at its usage limit: Try again where it stopped, or Switch agent to another account. -->
+  @if (mainLimitShown() && limit(); as reached) {
+    @let switchable = !!store.agents() && hasAlternative() && canSwitch();
+    @let retrying = busy() === 'retry' || busy() === 'ask';
     <div class="gw-alert gw-alert--warning" role="status" id="tk-usage-limit">
       <svg lucideIcon="gauge" class="gw-icon gw-alert__icon"></svg>
       <div class="gw-alert__content">
         <p class="gw-alert__title">{{ agentName() }} {{ reached === 'turn' ? 'reached the token limit for this turn' : reached === 'account' ? 'reached its account usage limit' : 'reported a usage limit' }}</p>
         @if (store.agentsError()) {
           <p class="gw-alert__body">GateRook couldn’t check the other accounts.</p>
-          <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" (click)="store.refreshAgents()">Check accounts again</button></div>
         } @else if (!store.agents()) {
           <p class="gw-alert__body">Checking available accounts…</p>
         } @else if (hasAlternative() && !canSwitch()) {
           <p class="gw-alert__body">Wait for the agent to start before switching accounts.</p>
         } @else if (hasAlternative()) {
           <p class="gw-alert__body">Continue this task with another agent or account.</p>
-          <div class="gw-alert__actions"><button class="gw-btn gw-btn--sm" type="button" aria-haspopup="dialog" aria-controls="tk-switch" (click)="askSwitch($any($event.currentTarget))">Choose another agent</button></div>
         } @else {
           <p class="gw-alert__body">To continue with another account, <a class="gw-link" routerLink="/clients">set one up in AI apps</a>.</p>
+        }
+        @if (retryShown() || switchable || store.agentsError()) {
+          <div class="gw-alert__actions">
+            @if (retryShown()) {
+              <button class="gw-btn gw-btn--primary gw-btn--sm" type="button" [attr.aria-disabled]="busy() ? 'true' : null" [attr.aria-busy]="retrying ? 'true' : null" (click)="retryLimit()">@if (retrying) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>} @else {<svg lucideIcon="rotate-cw" class="gw-icon gw-icon--sm"></svg>} Try again</button>
+            }
+            @if (store.agentsError()) {
+              <button class="gw-btn gw-btn--sm" type="button" (click)="store.refreshAgents()">Check accounts again</button>
+            } @else if (switchable) {
+              <button class="gw-btn gw-btn--sm" type="button" aria-haspopup="dialog" aria-controls="tk-switch" [attr.aria-disabled]="busy() ? 'true' : null" (click)="askSwitch($any($event.currentTarget))"><svg lucideIcon="replace" class="gw-icon gw-icon--sm"></svg> Switch agent</button>
+            }
+          </div>
         }
       </div>
     </div>

@@ -1,6 +1,6 @@
 import { Component, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { Run, RunPipeline, RunStageId } from '../../core/api/development.api';
+import { Run, RunPipeline, RunStage, RunStageId } from '../../core/api/development.api';
 import { TimeService } from '../../core/time/time.service';
 import { AriaDisabledGuard } from '../../kit/aria-disabled';
 import { provideKitIcons } from '../../kit/icons';
@@ -14,7 +14,7 @@ import {
   stagesCount,
   stagesSaved,
 } from './run-stages';
-import { BRIEF_REPORT, PLAN_REPORT, REVIEW_REPORT, pipeline, run, waitingApproval, withStage } from './task.fixtures';
+import { BRIEF_REPORT, PLAN_REPORT, REVIEW_REPORT, limitedReview, pipeline, run, waitingApproval, withStage } from './task.fixtures';
 
 const ORDER = STAGES.map((s) => s.id);
 
@@ -120,6 +120,41 @@ describe('stageRows', () => {
     const review = stageRows(pipeline('plan-review'), [], run({ state: 'idle' }), 'Codex');
     expect(row(review, 'plan-review')).toMatchObject({
       tone: 'brand', icon: 'loader-circle', sr: ', in progress', meta: 'A separate session is checking it',
+    });
+  });
+
+  it('says that a stage’s own session waits for a place, or that the usage limit stopped it until it resets', () => {
+    const time = {
+      clock: (t: string | null) => t?.slice(11, 16) ?? '',
+      date: (t: string | null) => (t?.startsWith('2026-10-22') ? 'Today' : 'Oct 23'),
+    } as TimeService;
+    const queued = withStage(withStage(pipeline('plan-review'), 'plan', { report: PLAN_REPORT }), 'plan-review', { outcome: 'queued' });
+    expect(row(stageRows(queued, [], run({ state: 'idle' }), 'Codex'), 'plan-review')).toMatchObject({
+      tone: '', icon: 'clock', sr: ', queued', meta: 'Queued: this account already runs 3 sessions',
+    });
+    const review = (t: TimeService | null) => row(stageRows(limitedReview(), [], run({ state: 'idle' }), 'Codex', t), 'plan-review');
+    expect(review(time)).toMatchObject({
+      tone: 'warning', icon: 'gauge', sr: ', stopped at the usage limit', meta: 'Usage limit, back at 16:00 · waits for you',
+    });
+    expect(review(null).meta).toBe('Usage limit reached · waits for you');
+
+    // The test plan's session, beside the work: its own place in the queue, its limit, or its end without one.
+    const tests = (more: Partial<RunStage>, state: Run['state'] = 'working') =>
+      row(stageRows(withStage(pipeline('implementation'), 'test-plan', more), [], run({ state }), 'Codex', time), 'test-plan');
+    expect(tests({ outcome: 'queued' })).toMatchObject({ icon: 'clock', meta: 'Queued: this account already runs 3 sessions' });
+    expect(tests({ outcome: 'limited', endedAt: '2026-10-23T09:00:00Z' })).toMatchObject({
+      tone: 'warning', icon: 'gauge', sr: ', stopped at the usage limit', meta: 'Usage limit, back on Oct 23',
+    });
+    expect(tests({ outcome: 'ended' }, 'idle')).toMatchObject({
+      tone: 'warning', icon: 'triangle-alert', sr: ', ended without a test plan', meta: 'Ended without a test plan',
+    });
+    expect(tests({ outcome: 'working' }, 'ready')).toMatchObject({ tone: 'brand', meta: 'Alongside the work' });
+    // A run the person stopped stands as the run does.
+    expect(tests({ outcome: 'limited' }, 'stopped')).toMatchObject({ icon: 'circle-stop', meta: 'Stopped by you' });
+    // Written: done while the work goes on, with what it left.
+    const written = withStage(pipeline('implementation'), 'test-plan', { state: 'done', outcome: 'done', summary: '3 cases' });
+    expect(row(stageRows(written, [], run({ state: 'working' }), 'Codex'), 'test-plan')).toMatchObject({
+      state: 'done', tone: 'success', meta: '3 cases',
     });
   });
 

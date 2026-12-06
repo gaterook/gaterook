@@ -2,7 +2,7 @@ import { ChangeDetectionStrategy, Component, computed, inject, input } from '@an
 import { Run, RunStage } from '../../core/api/development.api';
 import { TimeService } from '../../core/time/time.service';
 import { GwIcon } from '../../kit/icons';
-import { endedText, stageLabel, today } from './run-stages';
+import { backAt, endedText, stageLabel, today } from './run-stages';
 import { GwStageReport, count, planOf, reviewOf } from './stage-report';
 import { stageWait } from './task.data';
 
@@ -13,24 +13,41 @@ const capital = (text: string): string => `${text[0].toUpperCase()}${text.slice(
  * stages, with one sentence on what the run waits for and the one action that answers it. A message answers too.
  */
 export interface StageAsk {
-  readonly wait: 'approval' | 'brief' | 'plan';
+  /** What answers it: the approval, a report asked for, or another try of a stage's own session. */
+  readonly wait: 'approval' | 'brief' | 'plan' | 'limit' | 'test-plan';
+  /** Stopped by the account's usage limit: another account can take the run over. */
+  readonly limited: boolean;
   readonly icon: string;
   readonly title: string;
   readonly body: string;
-  /** The primary action: Approve plan, Ask for the brief, Ask for the plan. */
+  /** The primary action: Approve plan, Ask for the brief, Ask for the plan, Try again. */
   readonly action: string;
   readonly actionIcon: string;
-  /** Where else the person can answer: the message box. */
+  /** Where else the person can answer: the message box; empty when only the action answers. */
   readonly caption: string;
 }
 
-/** The alert for a run whose stages wait for the person between turns, else null. */
-export function stageAsk(run: Run | null, agent: string): StageAsk | null {
+/** The alert for a run whose stages wait for the person between turns, else null. `time` says when a limit resets. */
+export function stageAsk(run: Run | null, agent: string, time: TimeService | null = null): StageAsk | null {
   const wait = run ? stageWait(run) : null;
   const p = run?.pipeline;
   if (!wait || !p) return null;
   const review = p.stages.find((s) => s.id === 'plan-review');
   const r = reviewOf(review);
+  if (wait === 'limit') {
+    // The page puts Switch agent beside Try again when another account can take the run.
+    const back = backAt(review, time);
+    return {
+      wait,
+      limited: true,
+      icon: 'gauge',
+      title: `The plan review stopped at ${agent}’s usage limit`,
+      body: `${back ? `Usage resets ${back}. ` : ''}The work can’t start until the plan is reviewed.`,
+      action: 'Try again',
+      actionIcon: 'rotate-cw',
+      caption: 'or write what to change below',
+    };
+  }
   if (wait !== 'approval') {
     // A plan reported before was sent back, by the review's blockers or by the person's message.
     const revised = wait === 'plan' && (p.stages.find((s) => s.id === 'plan')?.rounds ?? 0) > 0;
@@ -44,6 +61,7 @@ export function stageAsk(run: Run | null, agent: string): StageAsk | null {
     }
     return {
       wait,
+      limited: false,
       icon: 'triangle-alert',
       title: `${agent} didn’t report the ${what}`,
       body,
@@ -68,12 +86,38 @@ export function stageAsk(run: Run | null, agent: string): StageAsk | null {
   }
   return {
     wait,
+    limited: false,
     icon: 'user-check',
     title: 'Approve the plan',
     body,
     action: 'Approve plan',
     actionIcon: 'check',
     caption: 'or write what to change below',
+  };
+}
+
+const going = (run: Run): boolean => ['starting', 'working', 'idle', 'ready'].includes(run.state);
+
+/**
+ * The alert for a test plan whose own session stopped while the work goes on: at the usage limit, or without one.
+ * Try again starts it once more; the work doesn't wait for it, but the checks test by it.
+ */
+export function testPlanAsk(run: Run | null, agent: string, time: TimeService | null = null): StageAsk | null {
+  const p = run?.pipeline;
+  if (!run || !p || p.stage !== 'implementation' || !going(run)) return null;
+  const s = p.stages.find((x) => x.id === 'test-plan');
+  if (s?.state !== 'current' || (s.outcome !== 'limited' && s.outcome !== 'ended')) return null;
+  const limited = s.outcome === 'limited';
+  const back = limited ? backAt(s, time) : null;
+  return {
+    wait: 'test-plan',
+    limited,
+    icon: limited ? 'gauge' : 'triangle-alert',
+    title: limited ? `The test plan stopped at ${agent}’s usage limit` : 'The test plan’s session ended without one',
+    body: `${back ? `Usage resets ${back}. ` : ''}The work goes on meanwhile, but the checks test by the test plan.`,
+    action: 'Try again',
+    actionIcon: 'rotate-cw',
+    caption: '',
   };
 }
 
@@ -171,7 +215,8 @@ export class GwRunStageCard {
         return this.previous() ? `${agent} is revising it` : `${agent} is making it from the brief`;
       default: {
         const s = this.reviewStage();
-        if (!this.waiting()) return `A separate session of ${agent} is checking it`;
+        if (this.waiting() === 'limit') return `The review stopped at ${agent}’s usage limit`;
+        if (!this.waiting()) return s?.outcome === 'queued' ? 'Queued: this account already runs 3 sessions' : `A separate session of ${agent} is checking it`;
         if (this.verdict()) return `Checked by a separate session of ${agent} ${today(this.time, s?.endedAt) ? 'at' : 'on'}`;
         return s?.outcome === 'ended' ? 'The review ended without a verdict' : 'The plan wasn’t reviewed';
       }
@@ -186,7 +231,7 @@ export class GwRunStageCard {
     this.stage() === 'brief' ? this.time.relative(this.at()) : endedText(this.time, this.at()),
   );
   protected readonly after = computed(() =>
-    this.stage() === 'plan-review' && this.waiting() ? ' · waits for your approval' : '',
+    this.stage() === 'plan-review' && this.waiting() === 'approval' ? ' · waits for your approval' : '',
   );
 
   /** "4 steps". */

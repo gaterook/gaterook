@@ -149,7 +149,7 @@ type RunState = Pick<Run, 'state' | 'waiting' | 'needsContext' | 'pipeline'> & {
  * What a run's stages wait for from the person between turns: the plan to approve, or a brief or plan the agent
  * ended its turn without reporting. Null while it works, and for a run the person stopped.
  */
-export function stageWait(run: Pick<Run, 'state' | 'pipeline'>): 'brief' | 'plan' | 'approval' | null {
+export function stageWait(run: Pick<Run, 'state' | 'pipeline'>): 'brief' | 'plan' | 'approval' | 'limit' | null {
   return run.state === 'idle' || run.state === 'ready' ? (run.pipeline?.waiting ?? null) : null;
 }
 
@@ -216,6 +216,15 @@ export function runStatus(run: RunState): RunStatus {
       label: 'Plan waits for your approval',
       tone: 'warning',
       icon: 'user-check',
+      badge: true,
+      fragment: 'tk-asked',
+      rank: 1,
+    };
+  if (waits === 'limit')
+    return {
+      label: 'Plan review at the usage limit',
+      tone: 'warning',
+      icon: 'gauge',
       badge: true,
       fragment: 'tk-asked',
       rank: 1,
@@ -348,13 +357,19 @@ export function openingRun(runs: readonly Run[]): Run | null {
 export function withResults(run: Run, full: Run | null): Run {
   if (!run.pipeline || !full?.pipeline || full.id !== run.id) return run;
   const left = new Map(full.pipeline.stages.map((s) => [s.id, s]));
+  let written = 0;
   const stages = run.pipeline.stages.map((s) => {
     const f = left.get(s.id);
-    return f
-      ? { ...s, summary: f.summary, rounds: f.rounds, outcome: f.outcome, endedAt: f.endedAt, report: f.report, approvedAt: f.approvedAt }
-      : s;
+    if (!f) return s;
+    // The test plan is done once written, while the work it goes with goes on: only its result says so.
+    const done = s.id === 'test-plan' && s.state === 'current' && f.state === 'done';
+    if (done) written++;
+    return {
+      ...s, state: done ? f.state : s.state, summary: f.summary, rounds: f.rounds, outcome: f.outcome,
+      endedAt: f.endedAt, report: f.report, approvedAt: f.approvedAt,
+    };
   });
-  return { ...run, pipeline: { ...run.pipeline, stages } };
+  return { ...run, pipeline: { ...run.pipeline, done: run.pipeline.done + written, stages } };
 }
 
 /** The run an issue's task page opens with. */

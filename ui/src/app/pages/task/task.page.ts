@@ -62,7 +62,7 @@ import { GwRunChanges } from './run-changes';
 import { GwRunDiff } from './run-diff';
 import { GwRunSubagents } from './run-subagents';
 import { GwRunStages, stagesSaved } from './run-stages';
-import { GwRunStageCard, stageAsk } from './run-stage-card';
+import { GwRunStageCard, StageAsk, stageAsk, testPlanAsk } from './run-stage-card';
 import { GwRunTaskFile } from './stage-report';
 import { GwRunHandOff } from './run-hand-off';
 import { pictureSrc } from './attachment-image';
@@ -255,7 +255,9 @@ export class TaskPage {
   protected readonly messagesOnly = signal(true);
   /** The plan's steps, folded in Review. */
   protected readonly planOpen = signal(false);
-  protected readonly busy = signal<'interrupt' | 'stop' | 'discard' | 'resume' | 'switch' | 'approve' | 'ask' | null>(null);
+  protected readonly busy = signal<
+    'interrupt' | 'stop' | 'discard' | 'resume' | 'switch' | 'approve' | 'ask' | 'retry' | null
+  >(null);
   /** A change in Stages of this run is being saved; on its own, so it never waits for the actions above. */
   protected readonly savingStages = signal(false);
   private readonly publishing = signal<readonly string[]>([]);
@@ -512,7 +514,28 @@ export class TaskPage {
     return !!r?.pipeline && planning(r.pipeline.stage) && this.phase() === 'work';
   });
   /** What the run's stages ask of the person between turns: one alert with the one action that answers it. */
-  protected readonly asked = computed(() => stageAsk(this.run(), this.agentName()));
+  protected readonly asked = computed(() => stageAsk(this.run(), this.agentName(), this.time));
+  /** The agent's own turn stopped at its usage limit: its alert, unless the plan review's limit already says it. */
+  protected readonly mainLimitShown = computed(() => {
+    const r = this.run();
+    return !!r?.worktree && r.state !== 'changed' && !!this.limit() && this.asked()?.wait !== 'limit';
+  });
+  /**
+   * The one alert of what is asked of the person: the stages' wait, else a test plan whose session stopped. While the
+   * agent's own turn stands at its usage limit, that alert's Try again answers a brief, plan or test plan as well.
+   */
+  protected readonly shownAsk = computed(() => {
+    const a = this.asked() ?? testPlanAsk(this.run(), this.agentName(), this.time);
+    return a && (a.wait === 'approval' || a.wait === 'limit' || !this.mainLimitShown()) ? a : null;
+  });
+  /** Try again on the usage limit's alert: the agent takes a message, and no plan waits for the approval. */
+  protected readonly retryShown = computed(() => {
+    const r = this.run();
+    return !!r && this.mainLimitShown() && this.asked()?.wait !== 'approval'
+      && (r.state === 'idle' || r.state === 'ready' || resumable(r));
+  });
+  /** The alert whose action is the primary one, so Send isn't. */
+  protected readonly composerAsk = computed(() => this.shownAsk()?.wait ?? (this.retryShown() ? 'usage-limit' : null));
   protected modeSentence(mode: string): string {
     return MODES.find(m => m.id === mode)?.sentence ?? mode;
   }
@@ -1246,6 +1269,57 @@ export class TaskPage {
     }
   }
 
+  /** The alert's one action: approve the plan, ask for a report, or try a stage's own session again. */
+  protected answer(a: StageAsk): void {
+    if (a.wait === 'approval') void this.approvePlan();
+    else if (a.wait === 'brief' || a.wait === 'plan') void this.askForStage();
+    else void this.retryStages();
+  }
+
+  protected answering(a: StageAsk): boolean {
+    const b = this.busy();
+    if (a.wait === 'approval') return b === 'approve';
+    return a.wait === 'brief' || a.wait === 'plan' ? b === 'ask' : b === 'retry';
+  }
+
+  /** Try again: the stage's own session starts once more, after the usage limit or an end without its report. */
+  protected async retryStages(): Promise<void> {
+    const r = this.run();
+    if (!r || this.busy()) return;
+    const what = this.shownAsk()?.wait === 'test-plan' ? 'test plan' : 'plan review';
+    if (await this.act('retry', () => this.api.retryStages(r.id), `The ${what} didn’t start again`)) {
+      this.toasts.show({ title: `Trying the ${what} again`, body: `A separate session of ${this.agentName()} starts on it.` });
+    }
+  }
+
+  /**
+   * Try again on the usage limit's alert: the agent goes on where its turn stopped, asked for the brief or the plan it
+   * didn't report; a test plan the limit stopped starts again with it.
+   */
+  protected async retryLimit(): Promise<void> {
+    const r = this.run();
+    if (!r || this.busy() || !this.retryShown()) return;
+    const wait = this.asked()?.wait;
+    if (wait === 'brief' || wait === 'plan') return this.askForStage();
+    this.busy.set('retry');
+    try {
+      // Nothing left to try again there is no failure: the message still goes.
+      if (testPlanAsk(r, '')) await this.api.retryStages(r.id).catch(() => undefined);
+      const sent = await this.api.sendMessage(
+        r.id, `Continue working on ${r.key} from where you stopped.`, [], r.agentGeneration ?? 0,
+        { resumeIfNeeded: resumable(r) },
+      );
+      this.store.setRun(sent.run);
+      void this.store.refreshRuns();
+      this.toasts.show({ title: 'Trying again', body: `${this.agentName()} goes on where it stopped.` });
+    } catch (e) {
+      const p = problem(e, `${this.agentName()} didn’t start again`);
+      this.toasts.show({ tone: 'danger', title: p.title, body: p.detail });
+    } finally {
+      this.busy.set(null);
+    }
+  }
+
   /** Ask for the brief or the plan the agent ended its turn without. */
   protected async askForStage(): Promise<void> {
     const r = this.run();
@@ -1393,7 +1467,7 @@ export class TaskPage {
 
   /** Runs `call`, then reads the runs again; false (with a toast) when the core refused. */
   private async act(
-    what: 'interrupt' | 'stop' | 'discard' | 'resume' | 'approve' | 'ask',
+    what: 'interrupt' | 'stop' | 'discard' | 'resume' | 'approve' | 'ask' | 'retry',
     call: () => Promise<Run>,
     failed: string,
   ): Promise<boolean> {

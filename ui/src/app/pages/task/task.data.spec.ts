@@ -40,7 +40,7 @@ import {
   withResults,
   workingOf,
 } from './task.data';
-import { pipeline, waitingApproval } from './task.fixtures';
+import { TEST_PLAN_REPORT, limitedReview, pipeline, waitingApproval, withStage } from './task.fixtures';
 
 const run = (more: Partial<Run> = {}): Run =>
   ({
@@ -141,6 +141,21 @@ describe('a run’s status', () => {
     expect(withResults(run(), run({ pipeline: reviewed })).pipeline).toBeUndefined();
   });
 
+  it('counts the test plan done once the run’s own read has it written, while the work goes on', () => {
+    const listed = pipeline('implementation', [], { done: 3 });
+    const read = withStage(listed, 'test-plan', {
+      state: 'done', outcome: 'done', summary: '3 cases · 1 on the test environment', report: TEST_PLAN_REPORT,
+    });
+    const merged = withResults(run({ pipeline: listed }), run({ pipeline: read })).pipeline!;
+    expect(merged.stages.find((s) => s.id === 'test-plan')).toMatchObject({ state: 'done', report: TEST_PLAN_REPORT });
+    expect(merged.done).toBe(4);
+    // One still written, or stopped, stays where the list has it.
+    const stopped = withStage(listed, 'test-plan', { outcome: 'limited' });
+    const still = withResults(run({ pipeline: listed }), run({ pipeline: stopped })).pipeline!;
+    expect(still.stages.find((s) => s.id === 'test-plan')).toMatchObject({ state: 'current', outcome: 'limited' });
+    expect(still.done).toBe(3);
+  });
+
   it('counts an issue’s runs and names the others a dialog leaves as they are', () => {
     const first = run({ id: 'a', createdAt: '2026-10-22T10:00:00Z' });
     const second = run({ id: 'b', state: 'stopped', createdAt: '2026-10-22T11:00:00Z' });
@@ -168,7 +183,12 @@ describe('a run’s status', () => {
     expect(runStatus(brief)).toMatchObject({ label: 'Brief not reported', icon: 'triangle-alert', fragment: 'tk-asked' });
     const plan = run({ state: 'ready', pipeline: pipeline('plan', [], { waiting: 'plan' }) });
     expect(runStatus(plan)).toMatchObject({ label: 'Plan not reported', fragment: 'tk-asked' });
-    expect([approval, brief, plan].map(needsYou)).toEqual([true, true, true]);
+    const limited = run({ state: 'idle', pipeline: limitedReview() });
+    expect(stageWait(limited)).toBe('limit');
+    expect(runStatus(limited)).toMatchObject({
+      label: 'Plan review at the usage limit', tone: 'warning', icon: 'gauge', badge: true, fragment: 'tk-asked',
+    });
+    expect([approval, brief, plan, limited].map(needsYou)).toEqual([true, true, true, true]);
     // While the agent works, and once the run ended, the stages wait for nothing.
     for (const state of ['working', 'stopped'] as const) {
       expect(stageWait(run({ state, pipeline: waitingApproval() }))).toBeNull();

@@ -217,6 +217,11 @@ class RunsController {
     return runs.askForReport(id);
   }
 
+  @PostMapping("/api/development/runs/{id}/stages/retry")
+  RunService.RunView retryStages(@PathVariable String id) {
+    return runs.retryStages(id);
+  }
+
   @PostMapping("/api/development/runs/{id}/interrupt")
   RunService.RunView interrupt(@PathVariable String id) {
     return runs.interrupt(id);

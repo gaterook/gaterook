@@ -56,31 +56,37 @@ class RunTicketsTest {
   }
 
   @Test
-  void aPlanReviewGetsAnAccessOfItsOwnThatEndsWithoutTouchingTheRunsOwn() {
+  void eachStageSessionGetsAnAccessOfItsOwnThatEndsWithoutTouchingTheRunsOrTheOtherStagesOwn() {
     when(clock.instant()).thenReturn(start);
     var main = tickets.endpoints(run, List.of()).getFirst();
-    var review = tickets.review(run);
+    var review = tickets.stage(run, RunTickets.Role.PLAN_REVIEW);
+    var tests = tickets.stage(run, RunTickets.Role.TEST_PLAN);
     var mainAccess = tickets.authenticate(main.token()).orElseThrow();
     var reviewAccess = tickets.authenticate(review.token()).orElseThrow();
     assertThat(mainAccess.role()).isEqualTo(RunTickets.Role.MAIN);
     assertThat(reviewAccess.role()).isEqualTo(RunTickets.Role.PLAN_REVIEW);
+    assertThat(tickets.authenticate(tests.token()).orElseThrow().role()).isEqualTo(RunTickets.Role.TEST_PLAN);
     assertThat(reviewAccess.runId()).isEqualTo(mainAccess.runId()).isEqualTo("run");
 
-    var next = tickets.review(run);
+    var next = tickets.stage(run, RunTickets.Role.PLAN_REVIEW);
     assertThat(tickets.authenticate(review.token())).as("a new review replaces the earlier one's access").isEmpty();
     assertThat(tickets.authenticate(next.token())).isPresent();
-    tickets.closeReview(run);
+    tickets.closeStage(run, RunTickets.Role.PLAN_REVIEW);
     assertThat(tickets.authenticate(next.token())).isEmpty();
     assertThat(tickets.authenticate(main.token())).as("the run's own access stays").isPresent();
+    assertThat(tickets.authenticate(tests.token())).as("and so does the test plan's").isPresent();
 
-    var again = tickets.review(run);
+    var again = tickets.stage(run, RunTickets.Role.PLAN_REVIEW);
     tickets.close(run);
     assertThat(tickets.authenticate(again.token())).isEmpty();
+    assertThat(tickets.authenticate(tests.token())).isEmpty();
     assertThat(tickets.authenticate(main.token())).isEmpty();
     assertThat(RunTickets.reportTools(RunTickets.Role.MAIN)).extracting(RunTickets.ReportTool::name)
         .containsExactly("report_brief", "report_plan");
     assertThat(RunTickets.reportTools(RunTickets.Role.PLAN_REVIEW)).extracting(RunTickets.ReportTool::name)
         .containsExactly("report_plan_review");
+    assertThat(RunTickets.reportTools(RunTickets.Role.TEST_PLAN)).extracting(RunTickets.ReportTool::name)
+        .containsExactly("report_test_plan");
     verifyNoInteractions(rows, trackers, skills);
   }
 

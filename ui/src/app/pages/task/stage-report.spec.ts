@@ -4,7 +4,7 @@ import { Run, RunPipeline, RunStage } from '../../core/api/development.api';
 import { TimeService } from '../../core/time/time.service';
 import { provideKitIcons } from '../../kit/icons';
 import { GwRunTaskFile, GwStageReport } from './stage-report';
-import { PLAN_REPORT, run, waitingApproval, withStage } from './task.fixtures';
+import { PLAN_REPORT, TEST_PLAN_REPORT, pipeline, run, waitingApproval, withStage } from './task.fixtures';
 
 const time: Partial<TimeService> = {
   iso: (t) => t ?? '',
@@ -112,6 +112,20 @@ describe('GwStageReport', () => {
     // A plan that still waits for the person says nothing more: the alert asks them.
     expect(kv(await report(stage('plan-review'), 'medium'))['Verdict']).toBe('No blockers');
   });
+
+  it('shows the test plan’s cases: what each checks, against which criteria, where it runs and its kind', async () => {
+    const el = await report({ id: 'test-plan', state: 'done', changeable: false, outcome: 'done', report: TEST_PLAN_REPORT });
+    const region = el.querySelector('.gw-table-wrap')!;
+    expect(region.getAttribute('role')).toBe('region');
+    expect(region.getAttribute('aria-label')).toBe('Cases of the test plan');
+    expect([...el.querySelectorAll('thead th')].map((th) => squash(th.textContent))).toEqual(['Case', 'Criterion', 'Where', 'Kind']);
+    expect([...el.querySelectorAll('tbody tr')].map((tr) => [...tr.children].map((c) => squash(c.textContent)))).toEqual([
+      ['A webhook that fails once is sent again and succeeds', '1', 'Local', 'Main'],
+      ['After the last try the refund id is in the log', '2', 'Local', 'Edge'],
+      ['A refund on stage reaches the customer after a failure', '1, 2', 'Test environment', 'Main'],
+    ]);
+    expect(el.querySelector('tbody th')?.getAttribute('scope')).toBe('row');
+  });
 });
 
 describe('GwRunTaskFile', () => {
@@ -161,6 +175,26 @@ describe('GwRunTaskFile', () => {
     await fixture.whenStable();
     expect(squash(dialog().querySelector('#tk-file-plan-review p.gw-text-small')?.textContent)).toBe(
       'No result: the session ended without one. Medium risk, so it waited for you: approved by you at 12:13.',
+    );
+  });
+
+  it('says that a separate session wrote the test plan from the acceptance criteria, or ended without one', async () => {
+    const p = withStage(pipeline('implementation'), 'test-plan', {
+      state: 'done', outcome: 'done', summary: '3 cases · 1 on the test environment', endedAt: '2026-10-22T12:30:00Z',
+      report: TEST_PLAN_REPORT,
+    });
+    const { el, host, dialog, fixture } = await render((h) => h.run.set(run({ state: 'working', pipeline: p })));
+    host.file().open('test-plan', el.querySelector<HTMLButtonElement>('#opener')!);
+    await fixture.whenStable();
+    expect(squash(dialog().querySelector('#tk-file-test-plan .gw-text-caption')?.textContent)).toBe(
+      'Written by a separate session of Claude Code at 12:30 from the acceptance criteria, while the code was being written',
+    );
+    expect(dialog().querySelectorAll('#tk-file-test-plan tbody tr')).toHaveLength(3);
+
+    host.run.set(run({ state: 'working', pipeline: withStage(p, 'test-plan', { report: null, summary: null, outcome: 'ended' }) }));
+    await fixture.whenStable();
+    expect(squash(dialog().querySelector('#tk-file-test-plan .gw-text-caption')?.textContent)).toBe(
+      'Ended without a test plan at 12:30',
     );
   });
 });

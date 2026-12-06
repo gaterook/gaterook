@@ -496,11 +496,26 @@ export interface PlanReviewReport {
   readonly notes?: readonly string[];
 }
 
+/** A case of a test plan: what it checks, the brief's acceptance criteria it covers by number, where and of what kind. */
+export interface TestPlanCase {
+  readonly case: string;
+  readonly criteria?: readonly number[];
+  readonly where: 'local' | 'test-environment';
+  readonly kind: 'main' | 'edge' | 'negative';
+}
+
+/** The test plan a separate session wrote next to the work (`report_test_plan`), unverified. */
+export interface TestPlanReport {
+  readonly cases: readonly TestPlanCase[];
+}
+
 /**
  * A stage of a run: `skipped` is turned off by the person; `changeable` says it can still be turned on or off. What it
- * left comes from its latest report: one line of it, how many times it was reported, how that round ended (`ended`:
- * without a report, such as a review without a verdict) and when; on Plan review, when the person approved the plan
- * after it. The run list leaves all of that out: the run's own read has it.
+ * left comes from its latest report: one line of it, how many times it was reported, how that round ended and when.
+ * A stage with a session of its own (Plan review, Test plan) is `working`, `queued` for a place (an account runs 3
+ * such sessions at once) or `limited` by its account's usage limit, with `endedAt` when the limit resets; `ended` is a
+ * round without a report, such as a review without a verdict. On Plan review, when the person approved the plan after
+ * it. The run list leaves all of that out: the run's own read has it.
  */
 export interface RunStage {
   readonly id: RunStageId;
@@ -508,22 +523,23 @@ export interface RunStage {
   readonly changeable: boolean;
   readonly summary?: string | null;
   readonly rounds?: number;
-  readonly outcome?: 'working' | 'done' | 'ended' | null;
+  readonly outcome?: 'working' | 'queued' | 'limited' | 'done' | 'ended' | null;
   readonly endedAt?: Iso | null;
-  readonly report?: BriefReport | PlanReport | PlanReviewReport | null;
+  readonly report?: BriefReport | PlanReport | PlanReviewReport | TestPlanReport | null;
   readonly approvedAt?: Iso | null;
 }
 
 /**
  * A run's place in its stages (`Run.pipeline`): the stage it is on, the risk class its brief gave (null until then),
- * what it waits for from the person (`brief` or `plan` the agent didn't report, `approval` of the plan), the mode the
- * person chose for the work while the agent plans in Plan only, its round of checks, how many stages are done, how
- * many it goes through (nine less those turned off) and how many are off.
+ * what it waits for from the person (`brief` or `plan` the agent didn't report, `approval` of the plan, `limit`: the
+ * review of the plan stopped at its account's usage limit), the mode the person chose for the work while the agent
+ * plans in Plan only, its round of checks, how many stages are done, how many it goes through (nine less those turned
+ * off) and how many are off.
  */
 export interface RunPipeline {
   readonly stage: RunStageId;
   readonly risk: 'low' | 'medium' | 'high' | null;
-  readonly waiting: 'brief' | 'plan' | 'approval' | null;
+  readonly waiting: 'brief' | 'plan' | 'approval' | 'limit' | null;
   readonly workMode?: RunMode | null;
   readonly round: number;
   readonly done: number;
@@ -1334,6 +1350,14 @@ export class DevelopmentApi {
   /** Asks the agent for the brief or the plan it ended its turn without reporting. */
   askForStage(id: string): Promise<Run> {
     return this.api.post(ApiClient.path`/api/development/runs/${id}/stages/ask`);
+  }
+
+  /**
+   * Starts again, with the run's agent and account now, the stage sessions a usage limit stopped and a test plan whose
+   * session ended without one. 409 when none waits for another try.
+   */
+  retryStages(id: string): Promise<Run> {
+    return this.api.post(ApiClient.path`/api/development/runs/${id}/stages/retry`);
   }
 
   interruptRun(id: string): Promise<Run> {

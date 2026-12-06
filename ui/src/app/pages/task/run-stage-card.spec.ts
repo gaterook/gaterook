@@ -1,10 +1,10 @@
 import { Component, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { Run } from '../../core/api/development.api';
+import { Run, RunStage } from '../../core/api/development.api';
 import { TimeService } from '../../core/time/time.service';
 import { provideKitIcons } from '../../kit/icons';
-import { GwRunStageCard, stageAsk } from './run-stage-card';
-import { PLAN_REPORT, pipeline, run, waitingApproval, withStage } from './task.fixtures';
+import { GwRunStageCard, stageAsk, testPlanAsk } from './run-stage-card';
+import { PLAN_REPORT, limitedReview, pipeline, run, waitingApproval, withStage } from './task.fixtures';
 
 const time: Partial<TimeService> = {
   iso: (t) => t ?? '',
@@ -20,6 +20,7 @@ describe('stageAsk', () => {
   it('asks to approve a plan of medium risk that the review let through, with what it noted', () => {
     expect(stageAsk(idle(), 'Claude Code')).toEqual({
       wait: 'approval',
+      limited: false,
       icon: 'user-check',
       title: 'Approve the plan',
       body: 'Medium risk, so nothing changes in a file until you approve. The review found no blockers and left 1 note.',
@@ -82,12 +83,66 @@ describe('stageAsk', () => {
     });
   });
 
+  it('asks to try the review again that stopped at the usage limit, with when the limit resets', () => {
+    expect(stageAsk(idle(limitedReview()), 'Claude Code', time as TimeService)).toEqual({
+      wait: 'limit',
+      limited: true,
+      icon: 'gauge',
+      title: 'The plan review stopped at Claude Code’s usage limit',
+      body: 'Usage resets at 16:00. The work can’t start until the plan is reviewed.',
+      action: 'Try again',
+      actionIcon: 'rotate-cw',
+      caption: 'or write what to change below',
+    });
+    const tomorrow = { ...withStage(limitedReview(), 'plan-review', { endedAt: '2026-10-23T09:00:00Z' }), waiting: 'limit' } as const;
+    expect(stageAsk(idle(tomorrow), 'Codex', time as TimeService)?.body).toBe(
+      'Usage resets on Oct 21. The work can’t start until the plan is reviewed.',
+    );
+    // Without the reset time it says only what stands.
+    expect(stageAsk(idle(limitedReview()), 'Codex')?.body).toBe('The work can’t start until the plan is reviewed.');
+  });
+
   it('asks nothing while the agent works, on a run that ended, or on one started before stages', () => {
     expect(stageAsk(run({ state: 'working', pipeline: waitingApproval() }), 'Codex')).toBeNull();
     expect(stageAsk(run({ state: 'stopped', pipeline: waitingApproval() }), 'Codex')).toBeNull();
     expect(stageAsk(run({ state: 'idle', pipeline: pipeline('plan-review') }), 'Codex')).toBeNull();
     expect(stageAsk(run({ state: 'idle' }), 'Codex')).toBeNull();
     expect(stageAsk(null, 'Codex')).toBeNull();
+  });
+});
+
+describe('testPlanAsk', () => {
+  const implementing = (more: Partial<RunStage>, state: Run['state'] = 'working') =>
+    run({ state, pipeline: withStage(pipeline('implementation'), 'test-plan', more) });
+
+  it('asks to try the test plan again when the usage limit stopped it or its session ended without one', () => {
+    expect(testPlanAsk(implementing({ outcome: 'limited', endedAt: '2026-10-22T16:00:00Z' }), 'Claude Code', time as TimeService))
+      .toEqual({
+        wait: 'test-plan',
+        limited: true,
+        icon: 'gauge',
+        title: 'The test plan stopped at Claude Code’s usage limit',
+        body: 'Usage resets at 16:00. The work goes on meanwhile, but the checks test by the test plan.',
+        action: 'Try again',
+        actionIcon: 'rotate-cw',
+        caption: '',
+      });
+    expect(testPlanAsk(implementing({ outcome: 'ended' }, 'idle'), 'Codex')).toMatchObject({
+      limited: false,
+      icon: 'triangle-alert',
+      title: 'The test plan’s session ended without one',
+      body: 'The work goes on meanwhile, but the checks test by the test plan.',
+    });
+  });
+
+  it('asks nothing while the test plan is written, waits for a place, is done or off, or once the run stopped', () => {
+    for (const outcome of ['working', 'queued'] as const) {
+      expect(testPlanAsk(implementing({ outcome }), 'Codex')).toBeNull();
+    }
+    expect(testPlanAsk(implementing({ state: 'done', outcome: 'done' }), 'Codex')).toBeNull();
+    expect(testPlanAsk(run({ state: 'working', pipeline: pipeline('implementation', ['test-plan']) }), 'Codex')).toBeNull();
+    expect(testPlanAsk(implementing({ outcome: 'limited' }, 'stopped'), 'Codex')).toBeNull();
+    expect(testPlanAsk(run({ state: 'working' }), 'Codex')).toBeNull();
   });
 });
 
@@ -151,6 +206,17 @@ describe('GwRunStageCard', () => {
       pipeline: waitingApproval({ summary: null, report: null, outcome: null, rounds: 0, endedAt: null }),
     }));
     expect(never.description()).toBe('The plan wasn’t reviewed · waits for your approval');
+
+    // Its session waits for a place, or stopped at the usage limit: the person tries again from the alert.
+    const queued = await render(run({
+      state: 'idle',
+      pipeline: withStage(withStage(pipeline('plan-review'), 'plan', { report: PLAN_REPORT }), 'plan-review', { outcome: 'queued' }),
+    }));
+    expect(queued.description()).toBe('Queued: this account already runs 3 sessions');
+    const limited = await render(run({ state: 'idle', pipeline: limitedReview() }));
+    expect(limited.description()).toBe('The review stopped at Claude Code’s usage limit');
+    expect(limited.el.querySelector('.gw-badge')).toBeNull();
+    expect(squash(limited.el.querySelector('#tk-stage-plan-t')?.textContent)).toBe('The plan · 3 steps');
   });
 
   it('on Plan again after the review, says what it found and shows the plan being revised', async () => {

@@ -9,8 +9,8 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * What an agent reports at the end of a stage, through the tools of the run's own MCP server: the brief, the plan and
- * a plan review. Each tool takes a fixed set of fields with a schema of their own; GateRook keeps only those fields,
+ * What an agent reports at the end of a stage, through the tools of the run's own MCP server: the brief, the plan, a
+ * plan review and the test plan. Each tool takes a fixed set of fields with a schema of their own; GateRook keeps only those fields,
  * their texts stripped and masked, and shows them as the agent's own words, unverified.
  */
 public final class StageReports {
@@ -18,13 +18,18 @@ public final class StageReports {
   public static final String BRIEF = "report_brief";
   public static final String PLAN = "report_plan";
   public static final String PLAN_REVIEW = "report_plan_review";
+  public static final String TEST_PLAN = "report_test_plan";
 
-  /** The report tools of the session that works on the task, and of a session that reviews its plan. */
+  /**
+   * The report tools of the session that works on the task, of a session that reviews its plan, and of a session that
+   * writes its test plan.
+   */
   public static final List<String> MAIN_TOOLS = List.of(BRIEF, PLAN);
   public static final List<String> REVIEW_TOOLS = List.of(PLAN_REVIEW);
+  public static final List<String> TEST_PLAN_TOOLS = List.of(TEST_PLAN);
 
   private static final Map<String, Stage> STAGES = Map.of(BRIEF, Stage.BRIEF, PLAN, Stage.PLAN, PLAN_REVIEW,
-      Stage.PLAN_REVIEW);
+      Stage.PLAN_REVIEW, TEST_PLAN, Stage.TEST_PLAN);
   private static final JsonNodeFactory F = JsonNodeFactory.instance;
 
   private StageReports() {}
@@ -49,6 +54,8 @@ public final class StageReports {
           + "person may need to approve it; its answer tells you what comes next.";
       case PLAN_REVIEW -> "Report your review of the plan: no-blockers, or blockers with each one named, and notes "
           + "that would improve the plan without blocking it.";
+      case TEST_PLAN -> "Report the test plan: its cases, each with the acceptance criteria it checks, where it runs "
+          + "(local, or on the test environment once the work is merged) and its kind (main, edge or negative).";
       default -> throw new IllegalArgumentException("Not a report tool");
     };
   }
@@ -85,6 +92,24 @@ public final class StageReports {
         list(p, "blockers", 0, 10, 600, "What must change before the work starts, each one on its own.");
         list(p, "notes", 0, 10, 600, "What would improve the plan without blocking it.");
         required.add("verdict");
+      }
+      case TEST_PLAN -> {
+        ObjectNode cases = p.putObject("cases").put("type", "array").put("minItems", 1).put("maxItems", 40)
+            .put("description", "The cases, each one checkable: the main ones first, then edge and negative ones.");
+        ObjectNode item = cases.putObject("items").put("type", "object").put("additionalProperties", false);
+        ObjectNode c = item.putObject("properties");
+        text(c, "case", 300, "What the case checks, in one sentence.");
+        c.putObject("criteria").put("type", "array").put("maxItems", 20).put("description", "The numbers of the "
+            + "acceptance criteria it checks, from 1.").putObject("items").put("type", "integer").put("minimum", 1)
+            .put("maximum", 20);
+        c.putObject("where").put("type", "string").put("description", "local: on this computer, with the project's "
+            + "own tests; test-environment: on the project's test environment once the work is merged.")
+            .putArray("enum").add("local").add("test-environment");
+        c.putObject("kind").put("type", "string").put("description", "main: what a criterion asks; edge: a "
+            + "boundary; negative: a failure or a wrong input.").putArray("enum").add("main").add("edge")
+            .add("negative");
+        item.putArray("required").add("case").add("where").add("kind");
+        required.add("cases");
       }
       default -> throw new IllegalArgumentException("Not a report tool");
     }
@@ -124,6 +149,20 @@ public final class StageReports {
               : "A plan with blockers has the verdict blockers; put what doesn't block in notes.");
         }
       }
+      case TEST_PLAN -> {
+        ArrayNode cases = out.putArray("cases");
+        for (JsonNode c : args.path("cases")) {
+          ObjectNode one = F.objectNode();
+          copyText(c, one, "case", mask, true);
+          ArrayNode criteria = one.putArray("criteria");
+          c.path("criteria").forEach(n -> criteria.add(n.asInt()));
+          one.put("where", c.path("where").asString()).put("kind", c.path("kind").asString());
+          cases.add(one);
+        }
+        if (cases.isEmpty()) {
+          throw new IllegalArgumentException("Give at least one case in cases.");
+        }
+      }
       default -> throw new IllegalArgumentException("Not a report tool");
     }
     return out;
@@ -143,6 +182,14 @@ public final class StageReports {
           ? count(report.path("blockers").size(), "blocker", "blockers")
           : "No blockers" + (report.path("notes").isEmpty() ? ""
               : ", " + count(report.path("notes").size(), "note", "notes"));
+      case TEST_PLAN -> {
+        int env = 0;
+        for (JsonNode c : report.path("cases")) {
+          env += "test-environment".equals(c.path("where").asString()) ? 1 : 0;
+        }
+        yield count(report.path("cases").size(), "case", "cases") + (env == 0 ? "" : " · " + env
+            + " on the test environment");
+      }
       default -> null;
     };
   }
@@ -174,6 +221,17 @@ public final class StageReports {
       case PLAN_REVIEW -> {
         items(out, "Blockers", report.path("blockers"), true);
         items(out, "Notes", report.path("notes"), false);
+      }
+      case TEST_PLAN -> {
+        out.append("Cases:\n");
+        int n = 0;
+        for (JsonNode c : report.path("cases")) {
+          List<String> criteria = new java.util.ArrayList<>();
+          c.path("criteria").forEach(x -> criteria.add(x.asString()));
+          out.append(++n).append(". ").append(c.path("case").asString()).append(" (").append(c.path("kind")
+              .asString()).append(", ").append(c.path("where").asString()).append(criteria.isEmpty() ? ""
+              : ", criteria " + String.join(", ", criteria)).append(")\n");
+        }
       }
       default -> { }
     }
