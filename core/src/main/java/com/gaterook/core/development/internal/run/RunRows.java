@@ -130,6 +130,16 @@ public final class RunRows {
     return readTx.execute(s -> items.findTop500ByRunIdAndSeqGreaterThanOrderBySeqAsc(id, after));
   }
 
+  /** Only a signed selection from the original start form can name skills in the switch preview. */
+  public List<String> initialSkills(String id) {
+    return readTx.execute(s -> items.findFirstByRunIdAndKindOrderByPositionAsc(id, "user")
+        .filter(i -> Long.valueOf(0).equals(i.getContextGeneration()))
+        .map(i -> {
+          if (!verifiedContextItem(i)) throw changedOutside();
+          return JSON.readTree(i.getPayload()).path("selectedSkills").valueStream().map(JsonNode::asString).toList();
+        }).orElseGet(List::of));
+  }
+
   /** Read the eligible dialogue in conversation order from one consistent snapshot, a bounded page at a time. */
   public void readHistory(String id, long generation, List<String> kinds, Memory memory,
       BiConsumer<String, String> accept) {
