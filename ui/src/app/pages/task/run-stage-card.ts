@@ -1017,7 +1017,18 @@ export class GwRunStageCard {
     const parts = this.findingsStage()?.parts ?? [];
     return parts.find((x) => x.outcome === 'waiting')?.startedAt ?? null;
   });
-  /** The time in the description: when the brief started, the review ended, the run stopped, the work was reported. */
+  /** When the hand-off was ready: the latest end of a stage before it, its rounds included, so after the last check. */
+  private readonly preparedAt = computed(() => {
+    let at: string | null = null;
+    for (const s of this.pipeline().stages) {
+      if (s.id === 'hand-off') break;
+      for (const t of [s.endedAt, ...(s.parts ?? []).map((x) => x.endedAt)]) {
+        if (t && (at === null || Date.parse(t) > Date.parse(at))) at = t;
+      }
+    }
+    return at;
+  });
+  /** The time in the description: when the brief started, the review ended, the run stopped, the hand-off was ready. */
   protected readonly at = computed(() => {
     switch (this.stage()) {
       case 'brief':
@@ -1028,7 +1039,7 @@ export class GwRunStageCard {
         return this.asks() ? this.waitingSince() : null;
       case 'hand-off':
         if (this.local()) return this.find('hand-off')?.endedAt ?? null;
-        return this.handedOff()?.at ?? this.work()?.at ?? null;
+        return this.handedOff()?.at ?? this.preparedAt();
       case 'plan-review':
         return this.waiting() && this.verdict() ? (this.reviewStage()?.endedAt ?? null) : null;
       case 'close':

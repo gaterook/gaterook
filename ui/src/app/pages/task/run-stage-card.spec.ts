@@ -965,7 +965,8 @@ describe('GwRunStageCard', () => {
     const passed = withStage(afterWork('hand-off', ['plan-review']), 'checks', { parts: checks(1) });
     const { title, description, kv, el } = await render(run({ state: 'idle', pipeline: passed }));
     expect(title()).toBe('Hand off');
-    expect(description()).toBe('Prepared by Claude Code at 12:29 · your decision');
+    // Ready once the last check ended (12:34), not when the work was reported (12:29).
+    expect(description()).toBe('Prepared by Claude Code at 12:34 · your decision');
     expect(squash(el.querySelector('[aria-labelledby="tk-stage-what-t"]')?.textContent)).toBe(
       'What changed A failed refund webhook is sent again 3 times with backoff; after the last try the refund id is logged. '
         + 'Claude Code’s summary, unverified',
