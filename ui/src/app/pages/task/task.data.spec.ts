@@ -565,6 +565,24 @@ describe('the conversation', () => {
     expect(folded([])).toEqual([]);
   });
 
+  it('counts a change that failed, as one a hook refused, as a call that failed rather than a changed file', () => {
+    const rows = folded(
+      conversation(
+        [
+          item(1, 'user', { text: 'Work on PAY-322' }),
+          item(2, 'tool', { kind: 'edit', title: 'Write plan.md', paths: ['/home/a/.claude/plans/plan.md'], status: 'failed' }),
+          item(3, 'tool', { kind: 'edit', title: 'Edit amount.js', paths: ['src/amount.js'], status: 'completed' }),
+        ],
+        'edit',
+        null,
+      ),
+    );
+    expect(rows[1]).toMatchObject({ title: 'Changed a file and used a tool', failed: 1 });
+    expect(rows[1].kind === 'tools' && rows[1].steps.map((s) => s.kind)).toEqual(['tool', 'changed']);
+    expect(latestOf(conversation([item(1, 'tool', { kind: 'edit', paths: ['a.md'], status: 'failed' })], 'edit', null), 'Claude Code', null))
+      .toMatchObject({ text: 'used a tool' });
+  });
+
   it('shows the answer an agent recommends with a mark, and other answers as they are', () => {
     expect(choiceOf('A to D (Recommended)')).toEqual({ label: 'A to D', recommended: true });
     expect(choiceOf('Use it (recommended) ')).toEqual({ label: 'Use it', recommended: true });
@@ -1137,6 +1155,13 @@ describe('the folded conversation’s line', () => {
     expect(line([started, item(2, 'permission', { kind: 'execute', command: 'docker ps', state: 'waiting', options: [] })])?.text)
       .toBe('Claude Code asked for your approval');
     expect(line([started, item(2, 'text', { text: 'Done with the handler.' })])?.text).toBe('Claude Code wrote');
+    // A decided request says what it was for, when GateRook knows the kind.
+    const decided = (state: string, more: Record<string, unknown> = {}) =>
+      line([started, item(2, 'permission', { kind: 'execute', command: 'git ls-files', state, options: [], ...more })])?.text;
+    expect(decided('denied', { by: 'mode' })).toBe('the mode didn’t let Claude Code run a command');
+    expect(decided('allowed')).toBe('you let Claude Code run a command');
+    expect(decided('denied')).toBe('you didn’t let Claude Code run a command');
+    expect(decided('allowed', { kind: 'mcp', title: 'tickets › comment' })).toBe('you allowed a request of Claude Code');
   });
 
   it('keeps a name’s capitals in GateRook’s own lines and lowers the rest', () => {

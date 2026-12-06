@@ -1054,11 +1054,15 @@ function latestText(e: Entry | ToolRun, agent: string): string {
       return `${agent} wrote`;
     case 'subagent':
       return `${agent} used a subagent`;
-    case 'permission':
+    case 'permission': {
       if (e.state === 'waiting') return `${agent} asked for your approval`;
-      if (e.by === 'mode') return 'the mode denied a request';
-      if (e.state === 'allowed') return `you allowed a request of ${agent}`;
-      return e.state === 'ended' ? 'a request ended unanswered' : `you denied a request of ${agent}`;
+      // "run a command", "change files": what it was for, when GateRook knows the kind.
+      const what = ASKS[e.action];
+      if (e.by === 'mode') return what ? `the mode didn’t let ${agent} ${what}` : 'the mode denied a request';
+      if (e.state === 'allowed') return what ? `you let ${agent} ${what}` : `you allowed a request of ${agent}`;
+      if (e.state === 'ended') return 'a request ended unanswered';
+      return what ? `you didn’t let ${agent} ${what}` : `you denied a request of ${agent}`;
+    }
     case 'question':
       if (e.state === 'waiting') return `${agent} asked you a question`;
       return e.state === 'answered' ? `you answered ${agent}` : 'a question ended unanswered';
@@ -1254,8 +1258,9 @@ export function conversation(
           break;
         }
         const paths = strs(p, 'paths').map(fileName);
-        const group =
-          kind === 'read' ? 'read' : ['edit', 'delete', 'move'].includes(kind) ? 'changed' : null;
+        // A change that failed (a hook or the mode refused it) changed nothing: it shows as a call that failed.
+        const changed = ['edit', 'delete', 'move'].includes(kind) && str(p, 'status') !== 'failed';
+        const group = kind === 'read' ? 'read' : changed ? 'changed' : null;
         if (group && paths.length) {
           if (last?.kind === group) {
             out[out.length - 1] = {
