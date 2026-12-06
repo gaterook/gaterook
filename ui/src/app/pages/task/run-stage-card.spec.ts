@@ -498,6 +498,30 @@ describe('stageAsk', () => {
       caption: '',
     });
 
+    // The project has the same words already: its one answer closes the task, with nothing to add and nothing to skip.
+    const waitingRule = closing([MERGED, ENV_PASSED, RETRO_RULE], { waiting: 'rule' });
+    expect(stageAsk(run({ ...onClose(waitingRule), projectRules: { count: 4, max: 30, has: true } }), 'Codex')).toMatchObject({
+      tone: 'brand', icon: 'lightbulb', title: 'The project has this rule already',
+      body: '“Run the refund tests against the stage database.” PAY gives it to every new run, so there is nothing to add.',
+      action: 'Close task', actionIcon: 'check', answer: 'add-rule', primary: true, other: null,
+    });
+    // As many rules as a project keeps: its settings open to remove one, and Skip still closes the task.
+    expect(stageAsk(run({ ...onClose(waitingRule), projectRules: { count: 30, max: 30, has: false } }), 'Codex')).toMatchObject({
+      tone: 'brand', title: '1 rule suggested for the project',
+      body: '“Run the refund tests against the stage database.” From this task: the stage case caught a retry the local tests '
+        + 'missed. PAY has 30 rules for agents, as many as a project keeps. Remove one in Ticket systems to add this one.',
+      action: 'Open Ticket systems', actionIcon: 'plug-zap', answer: 'open-rules', primary: true,
+      other: { label: 'Skip', icon: null, answer: 'skip-rule' },
+    });
+    // Room for one more: the plain suggestion.
+    expect(stageAsk(run({ ...onClose(waitingRule), projectRules: { count: 29, max: 30, has: false } }), 'Codex'))
+      .toMatchObject({ action: 'Add to project rules', answer: 'add-rule' });
+    // The project by its name when the issue gives it, as the toasts say it.
+    expect(stageAsk(run({ ...onClose(waitingRule), projectRules: { count: 4, max: 30, has: true } }), 'Codex', null, 'Payments')?.body)
+      .toBe('“Run the refund tests against the stage database.” Payments gives it to every new run, so there is nothing to add.');
+    expect(stageAsk(run({ ...onClose(waitingRule), projectRules: { count: 30, max: 30, has: false } }), 'Codex', null, 'Payments')?.body)
+      .toContain(' Payments has 30 rules for agents, as many as a project keeps.');
+
     // While Close follows the merge, or the agent works on it, nothing is asked; a closed task asks nothing more.
     expect(stageAsk(onClose(closing([MERGED, closePartOf('environment', { outcome: 'working' })])), 'Codex')).toBeNull();
     const closed = closing([MERGED, closePartOf('main', { report: { outcome: 'none' } })], {}, { state: 'done', outcome: 'done' });

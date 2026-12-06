@@ -41,9 +41,11 @@ const RETRO_RULE = closePartOf('retro', {
 const RETRO_NONE = closePartOf('retro', {
   summary: 'No rule suggested', endedAt: '2026-10-22T13:28:00Z', report: { why: 'Nothing in this task would change the next one' },
 });
-const done = (outcome: 'added' | 'skipped' | 'anyway' | 'none', rule?: string) => ({
+const done = (outcome: 'added' | 'skipped' | 'anyway' | 'none', rule?: string, already = false) => ({
   close: { state: 'done' as const, outcome: 'done' as const, endedAt: '2026-10-22T13:30:00Z' },
-  main: closePartOf('main', { summary: 'Closed', endedAt: '2026-10-22T13:30:00Z', report: { outcome, ...(rule ? { rule } : {}) } }),
+  main: closePartOf('main', {
+    summary: 'Closed', endedAt: '2026-10-22T13:30:00Z', report: { outcome, ...(rule ? { rule } : {}), ...(already ? { already } : {}) },
+  }),
 });
 
 describe('closeRows', () => {
@@ -187,6 +189,10 @@ describe('closeRows', () => {
       { key: 'Retrospective', icon: 'circle-check', tone: 'success', text: `Added to the project’s rules: “${RULE}.”` },
       { key: 'Worktree', icon: null, tone: null, text: 'Stays until you discard the run' },
     ]);
+    // Added when the project had it already: nothing was added, and the card says so.
+    const kept = done('added', RULE, true);
+    expect(keyed(closing([MERGED, ENV_PASSED, RETRO_RULE, kept.main], {}, kept.close), 'Retrospective'))
+      .toEqual({ key: 'Retrospective', icon: 'circle-check', tone: 'success', text: `The project had its rule already: “${RULE}.”` });
     const skipped = done('skipped', RULE);
     expect(keyed(closing([MERGED, ENV_PASSED, RETRO_RULE, skipped.main], {}, skipped.close), 'Retrospective'))
       .toEqual({ key: 'Retrospective', icon: null, tone: null, text: `You skipped its rule: “${RULE}.”` });
@@ -224,11 +230,12 @@ describe('closeHeading', () => {
   });
 
   it('once closed, has when and how', () => {
-    const closed = (outcome: Parameters<typeof done>[0], rule?: string) => {
-      const d = done(outcome, rule);
+    const closed = (outcome: Parameters<typeof done>[0], rule?: string, already = false) => {
+      const d = done(outcome, rule, already);
       return heading(closing([MERGED, d.main], {}, d.close));
     };
     expect(closed('added', RULE)).toEqual({ text: 'Closed', at: '2026-10-22T13:30:00Z', after: ' · 1 rule added to the project' });
+    expect(closed('added', RULE, true).after).toBe(' · the project already had the rule');
     expect(closed('skipped', RULE).after).toBe(' · the rule was skipped');
     expect(closed('anyway')).toEqual({ text: 'Closed by you', at: '2026-10-22T13:30:00Z', after: ' · after a failure' });
     expect(closed('none').after).toBe('');

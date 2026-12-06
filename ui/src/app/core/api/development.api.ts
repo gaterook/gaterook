@@ -128,6 +128,16 @@ export interface TrackerScope {
   readonly defaultAgent: string | null;
   readonly defaultAccountId: string | null;
   readonly version: number | null;
+  /** Its rules for agents, in the order they were added; every new run gets them in its first message. */
+  readonly rules?: readonly ProjectRule[];
+}
+
+/** A rule for agents a task's retrospective suggested (`from`, its key, or null) and the person added at `at`. */
+export interface ProjectRule {
+  readonly id: string;
+  readonly text: string;
+  readonly from: string | null;
+  readonly at: Iso;
 }
 
 export interface SaveScope {
@@ -138,6 +148,8 @@ export interface SaveScope {
   readonly defaultAgent: string | null;
   readonly defaultAccountId: string | null;
   readonly version: number | null;
+  /** The ids of the rules for agents to keep; absent keeps them all. */
+  readonly rules?: readonly string[];
 }
 
 export interface IssueSprint {
@@ -449,6 +461,8 @@ export interface RunPreview {
   readonly warnings: readonly string[];
   readonly images: readonly RunPreviewImage[];
   readonly skills: readonly TaskSkill[];
+  /** How many of the project's rules for agents end `message`. */
+  readonly rules?: number;
 }
 
 /** A run's plan in short (`Run.plan`). */
@@ -634,11 +648,22 @@ export interface CloseProblem {
   readonly problem: string;
 }
 
-/** How the task closed, Close's own result: with the rule added or skipped, after a failure, or without a rule. */
+/**
+ * How the task closed, Close's own result: with the rule added or skipped, after a failure, or without a rule.
+ * `already`: the project had the rule, so adding it added nothing.
+ */
 export interface CloseReport {
   readonly outcome: 'added' | 'skipped' | 'anyway' | 'none';
   readonly rule?: string;
+  readonly already?: boolean;
   readonly failure?: string;
+}
+
+/** A project's rules for agents as the retrospective's alert needs them (`Run.projectRules`). */
+export interface ProjectRuleRoom {
+  readonly count: number;
+  readonly max: number;
+  readonly has: boolean;
 }
 
 /** What one of Close's parts reported, by its `part`: merge, environment, retro, or main (the close). */
@@ -810,6 +835,11 @@ export interface Run {
   readonly takesInput?: boolean;
   /** Where the run is in its stages; null for a run started before them and for one changed outside GateRook. */
   readonly pipeline?: RunPipeline | null;
+  /**
+   * The rules for agents of the run's project while its retrospective's rule waits for the person, on the run's own
+   * page: how many it has, how many a project keeps, and whether it has the suggested rule already.
+   */
+  readonly projectRules?: ProjectRuleRoom | null;
   readonly repositories?: readonly {
     readonly id: string;
     readonly folder: string;

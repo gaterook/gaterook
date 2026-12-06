@@ -2,6 +2,8 @@ import {
   ChangeDetectionStrategy,
   Component,
   DestroyRef,
+  ElementRef,
+  Injector,
   afterNextRender,
   computed,
   effect,
@@ -16,6 +18,7 @@ import { isApiError } from '../../core/api/api-error';
 import {
   DevelopmentApi,
   ProjectFolderRef,
+  ProjectRule,
   TrackerConnection,
   TrackerScope,
   trackerHost,
@@ -142,6 +145,8 @@ export class TrackersPage {
   private readonly desktop = inject(DesktopBridge);
   private readonly events = inject(EventStream);
   private readonly router = inject(Router);
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly injector = inject(Injector);
   /** The Sign in again flows under way, by connection: followed for their end, and opened again on a second click. */
   private readonly following = new Map<string, { readonly flowId: string; readonly stop: () => void }>();
 
@@ -149,6 +154,14 @@ export class TrackersPage {
   readonly connect = input<string | undefined>();
   /** `&method=token`: with that kind's token form open. */
   readonly method = input<string | undefined>();
+  /**
+   * `?connection=<id>&edit=<key>`: that connection's project or repository opens in its settings once its list is in,
+   * as a task's retrospective asks when the project has as many rules for agents as it keeps.
+   */
+  readonly connection = input<string | undefined>();
+  readonly edit = input<string | undefined>();
+  /** The `?edit=` link opened its dialog: it opens once, not again when the list reloads. */
+  private editLinkOpened = false;
 
   private readonly connectDialog = viewChild.required(GwTrackerConnect);
   private readonly replaceDialog = viewChild.required<GwDialog>('replaceDlg');
@@ -247,6 +260,9 @@ export class TrackersPage {
   protected readonly pickingFolder = signal(false);
   /** `<agent id> <account id>`, or '' for None. */
   protected readonly editAgent = signal('');
+  /** The rules for agents the save keeps: Remove takes one out, and Cancel leaves them as they were. */
+  protected readonly editRules = signal<readonly ProjectRule[]>([]);
+  private readonly saveButton = viewChild<ElementRef<HTMLButtonElement>>('saveScope');
   protected readonly folderPicker = this.desktop.projectFolderPickerAvailable;
   /** Where the person picks the folder, in the addon's name. */
   protected readonly fileManager = FILE_MANAGERS[this.desktop.platform] ?? '';
@@ -280,6 +296,24 @@ export class TrackersPage {
     afterNextRender(() => {
       const kind = this.connect();
       if (isKitKind(kind)) this.connectDialog().open(kind, null, this.method() ?? null);
+    });
+    effect(() => {
+      const id = this.connection();
+      const key = this.edit();
+      if (!id || !key || this.editLinkOpened) return;
+      const row = this.rows().find((r) => r.c.id === id);
+      if (!row) return;
+      untracked(() => this.selectedId.set(id));
+      const scope = this.scopeItems(id)?.find((s) => s.key === key);
+      if (!scope) return;
+      this.editLinkOpened = true;
+      // Once its row is on the page, from the row's own Edit button: focus goes back there when the dialog closes.
+      afterNextRender(() => {
+        const name = `Edit ${row.jira ? 'project' : 'repository'} ${key}`;
+        const edit = Array.from(this.host.nativeElement.querySelectorAll<HTMLButtonElement>('button[aria-haspopup="dialog"]'))
+          .find((b) => b.textContent?.replace(/\s+/g, ' ').trim() === name);
+        this.openEdit(row, scope, edit ?? null);
+      }, { injector: this.injector });
     });
   }
 
@@ -326,6 +360,19 @@ export class TrackersPage {
     }
     this.selectedId.set(made.connection.id);
     void this.store.refreshTrackers();
+  }
+
+  /** A link's `?edit=` has done its work once its dialog closes: going back doesn't open it again. */
+  protected onEditClosed(): void {
+    this.editing.set(null);
+    this.editFolders.set([]);
+    if (this.edit() || this.connection()) {
+      void this.router.navigate([], {
+        queryParams: { connection: null, edit: null },
+        queryParamsHandling: 'merge',
+        replaceUrl: true,
+      });
+    }
   }
 
   /** A link's `?connect=` has done its work: going back doesn't open the dialog again. */
@@ -526,8 +573,21 @@ export class TrackersPage {
     this.editAgent.set(
       scope.defaultAgent ? `${scope.defaultAgent} ${scope.defaultAccountId ?? ''}`.trim() : '',
     );
+    this.editRules.set(scope.rules ?? []);
     this.editError.set(null);
     this.editDialog().openAfterRender(opener as HTMLElement | null);
+  }
+
+  /** Takes a rule out of the draft; focus goes to the next rule's Remove, else the one before, else Save. */
+  protected removeRule(id: string, button: HTMLElement): void {
+    const row = button.closest('tr');
+    const next = (row?.nextElementSibling ?? row?.previousElementSibling)?.querySelector<HTMLElement>('button');
+    this.editRules.update(rules => rules.filter(rule => rule.id !== id));
+    (next ?? this.saveButton()?.nativeElement)?.focus();
+  }
+
+  protected rulesCount(count: number): string {
+    return count === 1 ? '1 rule for agents' : `${count} rules for agents`;
   }
 
   private folderDraft(ref: ProjectFolderRef, display: string, baseBranch: string | null): FolderDraft {
@@ -607,6 +667,8 @@ export class TrackersPage {
         defaultAgent: agent || null,
         defaultAccountId: account || null,
         version: target.scope.version,
+        // A core that lists no rules keeps them all.
+        ...(target.scope.rules ? { rules: this.editRules().map(rule => rule.id) } : {}),
       });
       const id = target.row.c.id;
       this.scopes.update((s) => {

@@ -132,13 +132,15 @@ public class RunService {
    * @param folders      all configured choices, with the effective base branch for each selected folder
    * @param folderIds    the configured folders this run includes, in project order
    * @param remoteBranches branch choices for a folder matched by origin, keyed by {@code remote} in base overrides
-   * @param message      the first message GateRook suggests: the connection's template filled from the issue, masked
+   * @param message      the first message GateRook suggests: the connection's template filled from the issue, then
+   *                     the project's rules for agents, masked
    * @param masked       how many secrets were masked in it
    * @param problems     what keeps the run from starting now, for the person
    * @param startStatus  the status the start moves the issue to, as the connection's settings say, or {@code null}
    * @param warnings     what the person may want to know first: parts of the issue GateRook couldn't read
    * @param images       the issue's pictures the agent gets with the first message unless the person leaves them out:
    *                     GateRook can't mask a secret in a picture
+   * @param rules        how many of the project's rules for agents end the message
    */
   public record Preview(String previewId, String connectionId, String trackerKind, String key, String title,
       String url, String scope, String folder, String folderDisplay, String folderSource, String baseBranch,
@@ -146,7 +148,7 @@ public class RunService {
       String effort, String message, int masked, List<EndpointChoice> endpoints, List<String> problems,
       Instant expiresAt, String startStatus, List<String> warnings, List<PreviewImage> images,
       List<Trackers.FolderView> folders, String folderId, List<String> folderIds, List<String> remoteBranches,
-      List<TaskSkills.Skill> skills) {}
+      List<TaskSkills.Skill> skills, int rules) {}
 
   public record SkillRecommendations(List<String> recommended) {}
 
@@ -175,7 +177,8 @@ public class RunService {
    * says that the agent's turn in progress still runs in another mode than the run's ({@link #applyMode}).
    * {@code takesInput} says that the agent's turn in progress takes the person's messages now, at its next step.
    * {@code pipeline} is the run's place in its nine stages, {@code null} for a run started before GateRook kept them
-   * and for one whose stages changed outside GateRook.
+   * and for one whose stages changed outside GateRook. {@code projectRules} is there only on the run's own page while
+   * its retrospective's rule waits for the person.
    */
   public record RunView(String id, String connectionId, String trackerKind, String key, String title, String url,
       String scope, String folder, String folderDisplay, String agent, String accountId, String state, String waiting,
@@ -184,7 +187,13 @@ public class RunService {
       HandOffView handoff, long seq, Instant createdAt, Instant updatedAt, Instant endedAt, long version,
       List<RunRepository> repositories, PlanSummary plan, long agentGeneration, boolean needsContext,
       List<QueuedView> queue, boolean stopsSubagents, boolean modePending, boolean takesInput,
-      PipelineView pipeline) {}
+      PipelineView pipeline, ProjectRules projectRules) {}
+
+  /**
+   * The rules for agents of a run's project while its retrospective's rule waits for the person: how many it has, how
+   * many a project keeps, and whether it has the suggested rule already, so the alert says what adding it would do.
+   */
+  public record ProjectRules(int count, int max, boolean has) {}
 
   /**
    * A run's place in its stages: the stage it is on, the risk class its brief gave ({@code low}, {@code medium},
@@ -760,9 +769,11 @@ public class RunService {
       warnings.add(leftOutPictures(issue.key(), context.leftOut()));
     }
     String branch = Worktrees.suggestBranch(issue.key());
-    Masker.MaskedText message = mask(FirstMessage.compose(settings.template(), FirstMessage.values(issue, context,
-        settings, repositoryNames.isEmpty() ? Objects.toString(scope, "") : String.join(", ", repositoryNames),
-        branch, MAX_DESCRIPTION)));
+    // The project's rules for agents end it: the person sees them in the message and can change it before the start.
+    List<TrackerScopes.Rule> rules = set == null ? List.of() : set.rules();
+    Masker.MaskedText message = mask(FirstMessage.withRules(FirstMessage.compose(settings.template(),
+        FirstMessage.values(issue, context, settings, repositoryNames.isEmpty() ? Objects.toString(scope, "")
+            : String.join(", ", repositoryNames), branch, MAX_DESCRIPTION)), scope, rules));
     Map<String, String> resolvedBranches = new HashMap<>();
     targets.forEach(f -> resolvedBranches.put(f.id(), f.baseBranch()));
     List<Trackers.FolderView> choices = trackers.folderViews(set).stream().map(f -> new Trackers.FolderView(f.id(),
@@ -777,7 +788,7 @@ public class RunService {
         message.outcome().fields(), endpointChoices(), List.copyOf(problems), expires, settings.startStatus(),
         List.copyOf(warnings), context.images().stream().map(i -> new PreviewImage(i.id(), i.name(), i.mimeType(),
             i.data().length, i.data())).toList(), choices, selected.size() == 1 ? selected.getFirst().id() : null,
-        selectedIds, remoteBranches, skills.snapshot().catalog());
+        selectedIds, remoteBranches, skills.snapshot().catalog(), rules.size());
     if (!context.images().isEmpty()) {
       // The pictures wait in memory for the start: only for the newest few previews.
       List<Map.Entry<String, Pending>> holding = previews.entrySet().stream().filter(e -> !e.getValue().images()
@@ -5022,7 +5033,7 @@ public class RunService {
   private void startRetro(DevelopmentRunEntity row, PipelineRows.Pipeline p) {
     String id = row.getId();
     try {
-      gateRookTurn(id, FirstMessage.retro(row.getIssueKey()), () -> {
+      gateRookTurn(id, FirstMessage.retro(row.getIssueKey(), row.getScopeKey(), projectRulesOf(row)), () -> {
         stageRows.put(id, Stage.CLOSE, p.round(), RETRO, WORKING, null, null, clock.instant(), null);
         pipelines.update(row, q -> q.at(Stage.CLOSE, null));
       }, problem -> {});
@@ -5135,7 +5146,7 @@ public class RunService {
         return "GateRook has your check, and the person decides on the failed cases. End your turn.";
       }
       stageRows.put(row.getId(), Stage.CLOSE, p.round(), RETRO, WORKING, null, null, now, null);
-      tellAgent(run, FirstMessage.retro(row.getIssueKey()));
+      tellAgent(run, FirstMessage.retro(row.getIssueKey(), row.getScopeKey(), projectRulesOf(row)));
       return "GateRook has your check. End your turn: GateRook's next message asks for the retrospective.";
     }
     boolean rule = report.path("rule").isString();
@@ -5243,7 +5254,8 @@ public class RunService {
     stageRows.put(id, Stage.CLOSE, p.round(), MAIN, "done", report, null, now, now);
     pipelines.update(row, q -> q.at(Stage.CLOSE, null));
     stageNote(id, Stage.CLOSE, switch (outcome) {
-      case "added" -> "Task closed · the rule was added to the project";
+      case "added" -> extra != null && extra.path("already").asBoolean(false)
+          ? "Task closed · the project already had the rule" : "Task closed · the rule was added to the project";
       case "skipped" -> "Task closed · the rule was skipped";
       case "anyway" -> "You closed the task after the failure";
       default -> "Task closed";
@@ -5544,7 +5556,7 @@ public class RunService {
     synchronized (lock(id)) {
       DevelopmentRunEntity row = verified(id);
       PipelineRows.Pipeline p = closeWaits(row, WAIT_RETRO, "The retrospective doesn't wait for you.");
-      gateRookTurn(id, FirstMessage.retro(row.getIssueKey()), () -> {
+      gateRookTurn(id, FirstMessage.retro(row.getIssueKey(), row.getScopeKey(), projectRulesOf(row)), () -> {
         stageRows.put(id, Stage.CLOSE, p.round(), RETRO, WORKING, null, null, clock.instant(), null);
         pipelines.update(row, q -> q.at(Stage.CLOSE, null));
         stageNote(id, Stage.CLOSE, "You asked for the retrospective again", null, "info");
@@ -5559,6 +5571,40 @@ public class RunService {
     synchronized (lock(id)) {
       DevelopmentRunEntity row = verified(id);
       closeTask(row, closeWaits(row, WAIT_RETRO, "The retrospective doesn't wait for you."), "none", null);
+    }
+    return get(id);
+  }
+
+  /**
+   * The person adds the rule the retrospective suggested to the project's rules for agents, which every new run on the
+   * project gets in its first message, and the task closes. A rule the project already has closes it too. 409 when
+   * the project keeps as many rules as it can: the person removes one in Ticket systems first, or skips this one.
+   */
+  public RunView addRule(String id) {
+    rows.get(id);
+    synchronized (lock(id)) {
+      DevelopmentRunEntity row = verified(id);
+      PipelineRows.Pipeline p = closeWaits(row, WAIT_RULE, "No rule waits for your decision.");
+      StageRows.Found file = stageRows.find(row);
+      if (!file.verified()) {
+        throw RunRows.changedOutside();
+      }
+      StageRows.Result retro = result(file, Stage.CLOSE, p.round(), RETRO);
+      String rule = retro == null || retro.report() == null ? null : retro.report().path("rule").asString(null);
+      if (rule == null) {
+        throw ProblemException.conflict("Nothing to do", "The retrospective suggested no rule.");
+      }
+      if (row.getScopeKey() == null) {
+        throw ProblemException.conflict("No project", "GateRook doesn't know the project of " + row.getIssueKey()
+            + ", so the rule has nowhere to go. Skip it instead.");
+      }
+      boolean added = trackers.addRule(row.getConnectionId(), row.getScopeKey(), rule, row.getIssueKey(),
+          clock.instant());
+      ObjectNode outcome = JsonNodeFactory.instance.objectNode().put("rule", rule);
+      if (!added) {
+        outcome.put("already", true);
+      }
+      closeTask(row, p, "added", outcome);
     }
     return get(id);
   }
@@ -6527,6 +6573,8 @@ public class RunService {
     if (ActiveRun.IDLE.equals(state)) {
       state = r.getState();
     }
+    PipelineRows.Pipeline stagesOf = stages.pipeline();
+    StageRows.Found results = stagesOf == null || previewQueue ? null : stageRows.find(r);
     return new RunView(r.getId(), r.getConnectionId(), r.getTrackerKind(), r.getIssueKey(), r.getIssueSummary(),
         r.getIssueUrl(), r.getScopeKey(), r.getFolder(), display(r.getFolder()), r.getAgent(), r.getAccountId(),
         verified ? state : "changed", run != null ? run.waiting() : null,
@@ -6541,8 +6589,44 @@ public class RunService {
         run != null && run.session() != null && run.session().stopsSubagents(),
         run != null && run.session() != null && ActiveRun.WORKING.equals(state) && run.session().modePending(),
         run != null && ActiveRun.WORKING.equals(state) && run.takesInput(),
-        stages.pipeline() == null ? null : previewQueue ? listed(stages.pipeline(), closes.get(r.getId()))
-            : pipeline(stages.pipeline(), stageRows.find(r)));
+        stagesOf == null ? null : previewQueue ? listed(stagesOf, closes.get(r.getId())) : pipeline(stagesOf, results),
+        results == null ? null : projectRules(r, stagesOf, results));
+  }
+
+  /** The rules for agents of the run's project; none when it has none or its settings can't be read. */
+  private List<TrackerScopes.Rule> projectRulesOf(DevelopmentRunEntity row) {
+    if (row.getScopeKey() == null) {
+      return List.of();
+    }
+    try {
+      TrackerScopes.Settings set = scopes.get(row.getConnectionId(), row.getScopeKey());
+      return set == null ? List.of() : set.rules();
+    } catch (ProblemException e) {
+      return List.of();
+    }
+  }
+
+  /**
+   * The project's rules for agents while the run's retrospective waits for the person to add its rule or skip it;
+   * {@code null} otherwise, and when the project's settings can't be read (adding the rule then says why).
+   */
+  private ProjectRules projectRules(DevelopmentRunEntity r, PipelineRows.Pipeline p, StageRows.Found results) {
+    if (!WAIT_RULE.equals(p.waiting()) || p.stage() != Stage.CLOSE || r.getScopeKey() == null || !results.verified()) {
+      return null;
+    }
+    StageRows.Result retro = result(results, Stage.CLOSE, p.round(), RETRO);
+    String rule = retro == null || retro.report() == null ? null : retro.report().path("rule").asString(null);
+    if (rule == null) {
+      return null;
+    }
+    TrackerScopes.Settings set;
+    try {
+      set = scopes.get(r.getConnectionId(), r.getScopeKey());
+    } catch (ProblemException e) {
+      return null;
+    }
+    List<TrackerScopes.Rule> rules = set == null ? List.of() : set.rules();
+    return new ProjectRules(rules.size(), TrackerScopes.MAX_RULES, TrackerScopes.has(rules, rule));
   }
 
   /**

@@ -12,17 +12,21 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * What a person set for a project or repository of a connection: the folder of its code, the branch work starts from
@@ -40,11 +44,28 @@ public class TrackerScopes {
     }
   }
 
+  /**
+   * A rule for agents on a project: a sentence a task's retrospective suggested and the person added, the key of that
+   * task ({@code from}, {@code null} when unknown) and when it was added.
+   */
+  public record Rule(String text, String from, Instant at) {
+    /** The same for the same words: the settings page sends it back to keep a rule. */
+    public String id() {
+      return CanonicalJson.sha256Hex(text.getBytes(StandardCharsets.UTF_8));
+    }
+  }
+
   public record Settings(String scopeKey, List<Folder> folders, String baseBranch, String defaultAgent,
-      String defaultAccountId, long version) {}
+      String defaultAccountId, long version, List<Rule> rules) {}
+
+  /** The most rules for agents a project keeps: every new run's first message carries all of them. */
+  public static final int MAX_RULES = 30;
+  /** The longest rule, as long as a retrospective may suggest. */
+  static final int MAX_RULE = 400;
 
   private static final JsonMapper JSON = JsonMapper.builder().build();
   private static final int MAX_FOLDERS = 64;
+  private static final Pattern SPACE = Pattern.compile("[\\s\\p{Cntrl}]+");
   private static final Pattern SCOPE = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._/-]{0,159}");
   private static final Pattern AGENT = Pattern.compile("[a-z][a-z0-9-]{0,31}");
   /** An agent account's id ({@code aa_…}). */
@@ -99,9 +120,11 @@ public class TrackerScopes {
    *
    * @param folderToken a grant of the project's folder ({@code project-folder}), or {@code null} to keep the folder
    * @param version     the version the page read, or {@code null} for the first save of a scope
+   * @param keepRules   the ids of the rules for agents to keep, or {@code null} to keep them all: a save removes
+   *                    rules, and only a retrospective adds one ({@link #addRule})
    */
   public Settings save(String connectionId, String scopeKey, String folderToken, String baseBranch,
-      String defaultAgent, String defaultAccountId, Long version, List<FolderChoice> choices) {
+      String defaultAgent, String defaultAccountId, Long version, List<FolderChoice> choices, List<String> keepRules) {
     String key = scopeKey(scopeKey);
     String branch = checkedBranch(baseBranch);
     if (choices != null && (choices.size() > MAX_FOLDERS || folderToken != null)) {
@@ -166,6 +189,9 @@ public class TrackerScopes {
       next.stream().skip(1).forEach(f -> additional.addObject().put("folder", f.path())
           .put("baseBranch", f.baseBranch()));
       row.setAdditionalFolders(additional.isEmpty() ? null : additional.toString());
+      if (keepRules != null) {
+        row.setRules(json(kept(rules(row), keepRules)));
+      }
       Settings saved = settings(rows.saveSigned(row));
       tokens.forEach((token, path) -> {
         if (!path.equals(grantedFolder(token, true))) {
@@ -225,6 +251,101 @@ public class TrackerScopes {
     return branch;
   }
 
+  /**
+   * Adds {@code text}, the rule a task's retrospective suggested, last to the rules for agents of a scope; {@code from}
+   * is that task's key. A rule the scope already has, the same words whatever their case and spacing, isn't added
+   * again. A scope with {@link #MAX_RULES} rules takes no more until the person removes one.
+   *
+   * @return whether the rule was added
+   */
+  public boolean addRule(String connectionId, String scopeKey, String text, String from, Instant at) {
+    String key = scopeKey(scopeKey);
+    String rule = ruleText(text);
+    String source = from == null || from.isBlank() ? null : SPACE.matcher(from.strip()).replaceAll(" ");
+    if (source != null && source.length() > 200) {
+      source = source.substring(0, 200);
+    }
+    String task = source;
+    return Boolean.TRUE.equals(writeTx.execute(s -> {
+      DevelopmentScopeEntity row = scopes.findById(new DevelopmentScopeEntity.Key(connectionId, key)).orElse(null);
+      if (row == null) {
+        row = new DevelopmentScopeEntity(connectionId, key);
+      } else {
+        requireVerified(row);
+      }
+      List<Rule> rules = rules(row);
+      if (has(rules, rule)) {
+        return false;
+      }
+      if (rules.size() >= MAX_RULES) {
+        throw ProblemException.conflict("Too many rules", key + " has " + MAX_RULES + " rules for agents, as many "
+            + "as a project keeps. Remove one in Ticket systems, then add this one, or skip it.");
+      }
+      List<Rule> next = new ArrayList<>(rules);
+      next.add(new Rule(rule, task, at));
+      row.setRules(json(next));
+      rows.saveSigned(row);
+      return true;
+    }));
+  }
+
+  /** A rule as it is kept: one line of at most {@link #MAX_RULE} characters. */
+  private static String ruleText(String text) {
+    String rule = text == null ? "" : SPACE.matcher(text).replaceAll(" ").strip();
+    if (rule.isEmpty() || rule.length() > MAX_RULE) {
+      throw ProblemException.unprocessable("Invalid rule", "A rule for agents is one sentence of at most " + MAX_RULE
+          + " characters.", "/rule");
+    }
+    return rule;
+  }
+
+  /** Whether {@code rules} hold {@code text} already: the same words, whatever their case and spacing. */
+  public static boolean has(List<Rule> rules, String text) {
+    String same = comparable(SPACE.matcher(text == null ? "" : text).replaceAll(" ").strip());
+    return rules.stream().anyMatch(r -> comparable(r.text()).equals(same));
+  }
+
+  private static String comparable(String rule) {
+    return rule.toLowerCase(Locale.ROOT);
+  }
+
+  /** The rules of {@code rules} whose ids {@code keep} names, in their order. An id of no rule is refused. */
+  private static List<Rule> kept(List<Rule> rules, List<String> keep) {
+    Set<String> ids = new HashSet<>();
+    for (String id : keep) {
+      if (id == null || !ids.add(id) || rules.stream().noneMatch(r -> r.id().equals(id))) {
+        throw ProblemException.unprocessable("Rules for agents", "That rule is no longer in this project's settings. "
+            + "Reload them and try again.", "/rules");
+      }
+    }
+    return rules.stream().filter(r -> ids.contains(r.id())).toList();
+  }
+
+  private static List<Rule> rules(DevelopmentScopeEntity row) {
+    if (row.getRules() == null) {
+      return List.of();
+    }
+    List<Rule> rules = new ArrayList<>();
+    JSON.readTree(row.getRules()).forEach(r -> rules.add(new Rule(r.get("text").asString(),
+        r.path("from").asString(null), Instant.parse(r.get("at").asString()))));
+    return List.copyOf(rules);
+  }
+
+  private static String json(List<Rule> rules) {
+    if (rules.isEmpty()) {
+      return null;
+    }
+    ArrayNode list = JSON.createArrayNode();
+    rules.forEach(r -> {
+      ObjectNode one = list.addObject().put("text", r.text());
+      if (r.from() != null) {
+        one.put("from", r.from());
+      }
+      one.put("at", r.at().toString());
+    });
+    return list.toString();
+  }
+
   /** The projects that took {@code accountId} by default forget it: their runs take the agent's default again. */
   public void forgetAccount(String accountId) {
     writeTx.executeWithoutResult(s -> scopes.findByDefaultAccountId(accountId).stream().filter(rows::verify)
@@ -270,7 +391,7 @@ public class TrackerScopes {
 
   private static Settings settings(DevelopmentScopeEntity row) {
     return new Settings(row.getScopeKey(), folders(row), row.getBaseBranch(), row.getDefaultAgent(),
-        row.getDefaultAccountId(), row.getVersion());
+        row.getDefaultAccountId(), row.getVersion(), rules(row));
   }
 
   private static String blank(String text) {

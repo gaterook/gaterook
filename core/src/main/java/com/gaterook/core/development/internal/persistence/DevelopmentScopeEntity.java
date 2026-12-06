@@ -45,6 +45,10 @@ public class DevelopmentScopeEntity {
   @Column(name = "default_account_id", length = 36)
   private String defaultAccountId;
 
+  /** The rules for agents, a JSON list of {@code {text, from, at}} in the order they were added, or {@code null}. */
+  @Column(name = "rules", columnDefinition = "TEXT")
+  private String rules;
+
   @OptimisticLock(excluded = true)
   @Column(name = "mac")
   private byte[] mac;
@@ -94,6 +98,14 @@ public class DevelopmentScopeEntity {
 
   public void setFolder(String folder) {
     this.folder = folder;
+  }
+
+  public String getRules() {
+    return rules;
+  }
+
+  public void setRules(String rules) {
+    this.rules = rules;
   }
 
   public void set(String baseBranch, String defaultAgent, String defaultAccountId) {

@@ -55,9 +55,12 @@ public class Trackers {
    * until the first save.
    */
   public record ScopeView(String key, String name, String folder, String baseBranch, String defaultAgent,
-      String defaultAccountId, Long version, String folderDisplay, List<FolderView> folders) {}
+      String defaultAccountId, Long version, String folderDisplay, List<FolderView> folders, List<RuleView> rules) {}
 
   public record FolderView(String id, String folder, String folderDisplay, String baseBranch) {}
+
+  /** A rule for agents on a project, with the task it came from ({@code from}, or {@code null}) and when. */
+  public record RuleView(String id, String text, String from, Instant at) {}
 
   /** Exactly one of a saved folder id in this scope and a new native picker grant. */
   public record FolderChoice(String id, String folderToken, String baseBranch) {}
@@ -195,21 +198,36 @@ public class Trackers {
     return out;
   }
 
-  /** @param folderToken a grant of the folder the person picked ({@code project-folder}); {@code null} keeps it */
+  /**
+   * @param folderToken a grant of the folder the person picked ({@code project-folder}); {@code null} keeps it
+   * @param rules       the ids of the rules for agents to keep; {@code null} keeps them all
+   */
   public ScopeView saveScope(String connectionId, String scope, String folderToken, String baseBranch,
-      String defaultAgent, String defaultAccountId, Long version, List<FolderChoice> folders) {
+      String defaultAgent, String defaultAccountId, Long version, List<FolderChoice> folders, List<String> rules) {
     connections.open(connectionId);
     TrackerScopes.Settings s = scopes.save(connectionId, scope, folderToken, baseBranch, defaultAgent,
-        defaultAccountId, version, folders);
+        defaultAccountId, version, folders, rules);
     return scopeView(s.scopeKey(), s.scopeKey(), s);
+  }
+
+  /**
+   * Adds the rule a task's retrospective suggested to the rules for agents of the task's project, which every new run
+   * on it gets in its first message. See {@link TrackerScopes#addRule}.
+   *
+   * @return whether it was added: {@code false} when the project already had it
+   */
+  public boolean addRule(String connectionId, String scope, String rule, String from, Instant at) {
+    connections.open(connectionId);
+    return scopes.addRule(connectionId, scope, rule, from, at);
   }
 
   private ScopeView scopeView(String key, String name, TrackerScopes.Settings set) {
     List<FolderView> folders = folderViews(set);
     FolderView primary = folders.isEmpty() ? null : folders.getFirst();
-    return set == null ? new ScopeView(key, name, null, null, null, null, null, null, List.of())
+    return set == null ? new ScopeView(key, name, null, null, null, null, null, null, List.of(), List.of())
         : new ScopeView(key, name, primary == null ? null : primary.folder(), set.baseBranch(), set.defaultAgent(),
-            set.defaultAccountId(), set.version(), primary == null ? null : primary.folderDisplay(), folders);
+            set.defaultAccountId(), set.version(), primary == null ? null : primary.folderDisplay(), folders,
+            set.rules().stream().map(r -> new RuleView(r.id(), r.text(), r.from(), r.at())).toList());
   }
 
   List<FolderView> folderViews(TrackerScopes.Settings set) {

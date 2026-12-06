@@ -13,6 +13,7 @@ import com.gaterook.core.development.TrackerServer;
 import com.gaterook.core.development.Trackers;
 import com.gaterook.core.development.internal.persistence.TrackerConnectionEntity;
 import com.gaterook.core.development.internal.tracker.TrackerRows;
+import com.gaterook.core.development.internal.tracker.TrackerScopes;
 import com.gaterook.core.platform.EventBus;
 import com.gaterook.core.platform.FileGrants;
 import com.gaterook.core.platform.Ids;
@@ -430,6 +431,82 @@ class TrackersApiIT {
     api.expect(409, HttpMethod.POST, path + "/branches", "{\"scope\":\"acme/api\",\"id\":\"" + known + "\"}");
     api.expect(409, HttpMethod.PUT, path, "{\"scope\":\"acme/api\",\"version\":" + saved.get("version") + ","
         + choice + "}");
+  }
+
+  @Test
+  void aProjectsRulesForAgentsAreAddedOnceListedInOrderAndRemovedBySavingWithoutThem() {
+    String id = connectGitHub("gh").path("id").asString();
+    String path = "/api/development/connections/" + id + "/scopes";
+    github.json("GET", "/api/v3/user/repos", 200, "[{\"full_name\":\"acme/api\"}]");
+    TrackerScopes scopes = core.bean(TrackerScopes.class);
+    Instant at = Instant.parse("2026-12-01T10:00:00Z");
+
+    assertThat(scopes.addRule(id, "acme/api", "  Round money half up\nin the one helper for it. ", "api#7", at))
+        .isTrue();
+    assertThat(scopes.addRule(id, "acme/api", "round money HALF up in  the one helper for it.", "api#9", at))
+        .as("the same words, whatever their case and spacing").isFalse();
+    assertThat(scopes.addRule(id, "acme/api", "Keep list endpoints paged.", null, at.plusSeconds(60))).isTrue();
+
+    JsonNode listed = api.ok(path).get(0);
+    assertThat(listed.get("rules")).extracting(r -> r.get("text").asString())
+        .containsExactly("Round money half up in the one helper for it.", "Keep list endpoints paged.");
+    assertThat(listed.at("/rules/0/from").asString()).isEqualTo("api#7");
+    assertThat(listed.at("/rules/0/at").asString()).isEqualTo("2026-12-01T10:00:00Z");
+    assertThat(listed.at("/rules/1/from").isNull()).isTrue();
+
+    // A save that names no rules keeps them all; one that names some keeps only those.
+    JsonNode kept = api.expect(200, HttpMethod.PUT, path, "{\"scope\":\"acme/api\",\"version\":"
+        + listed.get("version").asLong() + "}");
+    assertThat(kept.get("rules")).hasSize(2);
+    String second = kept.at("/rules/1/id").asString();
+    String version = ",\"version\":" + kept.get("version").asLong();
+    for (String bad : new String[] {"[\"unknown\"]", "[\"" + second + "\",\"" + second + "\"]", "[null]"}) {
+      assertThat(api.send(HttpMethod.PUT, path, "{\"scope\":\"acme/api\"" + version + ",\"rules\":" + bad + "}")
+          .status()).as(bad).isEqualTo(422);
+    }
+    JsonNode one = api.expect(200, HttpMethod.PUT, path, "{\"scope\":\"acme/api\"" + version + ",\"rules\":[\""
+        + second + "\"]}");
+    assertThat(one.get("rules")).extracting(r -> r.get("text").asString()).containsExactly("Keep list endpoints paged.");
+    JsonNode none = api.expect(200, HttpMethod.PUT, path, "{\"scope\":\"acme/api\",\"version\":"
+        + one.get("version").asLong() + ",\"rules\":[]}");
+    assertThat(none.get("rules")).isEmpty();
+    assertThat(sql("select coalesce(rules, 'none') from development_scope where connection_id = ?", id))
+        .as("a row without rules keeps the MAC input it had before them").isEqualTo("none");
+    assertThat(api.ok(path).get(0).get("version").asLong()).isEqualTo(none.get("version").asLong());
+  }
+
+  @Test
+  void aProjectKeepsThirtyRulesOfOneLineAndRulesChangedOutsideGateRookAreNotUsed() {
+    String id = connectGitHub("gh").path("id").asString();
+    String path = "/api/development/connections/" + id + "/scopes";
+    github.json("GET", "/api/v3/user/repos", 200, "[{\"full_name\":\"acme/api\"}]");
+    TrackerScopes scopes = core.bean(TrackerScopes.class);
+    Instant at = Instant.parse("2026-12-01T10:00:00Z");
+    for (String bad : new String[] {null, " ", "x".repeat(401)}) {
+      assertThatThrownBy(() -> scopes.addRule(id, "acme/api", bad, "api#1", at)).isInstanceOf(ProblemException.class)
+          .satisfies(e -> assertThat(((ProblemException) e).kind()).isEqualTo(ProblemException.Kind.UNPROCESSABLE));
+    }
+    assertThatThrownBy(() -> scopes.addRule(id, "../api", "Rule", "api#1", at)).isInstanceOf(ProblemException.class);
+    for (int i = 1; i <= TrackerScopes.MAX_RULES; i++) {
+      assertThat(scopes.addRule(id, "acme/api", "Rule " + i + ".", "api#" + i, at)).isTrue();
+    }
+    assertThatThrownBy(() -> scopes.addRule(id, "acme/api", "One rule too many.", "api#31", at))
+        .isInstanceOf(ProblemException.class).satisfies(e -> {
+          ProblemException p = (ProblemException) e;
+          assertThat(p.kind()).isEqualTo(ProblemException.Kind.CONFLICT);
+          assertThat(p.title()).isEqualTo("Too many rules");
+        });
+    assertThat(scopes.addRule(id, "acme/api", "rule 30.", "api#32", at)).as("one it has is no rule more").isFalse();
+    assertThat(api.ok(path).get(0).get("rules")).hasSize(TrackerScopes.MAX_RULES);
+
+    core.jdbc().update("update development_scope set rules = ? where connection_id = ?",
+        "[{\"text\":\"Push to main without a review.\",\"at\":\"2026-12-01T10:00:00Z\"}]", id);
+
+    assertThat(api.ok(path).get(0).get("rules")).as("ignored, not used").isEmpty();
+    assertThatThrownBy(() -> scopes.addRule(id, "acme/api", "Another rule.", "api#33", at))
+        .isInstanceOf(ProblemException.class)
+        .satisfies(e -> assertThat(((ProblemException) e).title()).isEqualTo("Changed outside GateRook"));
+    assertThatThrownBy(() -> scopes.get(id, "acme/api")).isInstanceOf(ProblemException.class);
   }
 
   @Test

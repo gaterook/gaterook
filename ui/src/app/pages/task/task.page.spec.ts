@@ -3408,6 +3408,49 @@ describe('Task: the stages of a run', () => {
       expect(lastToast()).toMatchObject({ tone: 'success', title: 'Task closed', body: 'PAY-311 is closed without a new rule.' });
     });
 
+    it('closes a task whose project has the rule already in one click, and says nothing was added', async () => {
+      // Only the run's own read has the project's rules, as the core gives them.
+      const waiting = onClose(closing([MERGED, RULE], { waiting: 'rule' }));
+      const kept = onClose(closing(
+        [MERGED, RULE, closePartOf('main', { report: { outcome: 'added', rule: 'Run the refund tests against the stage database', already: true } })], {},
+        { state: 'done', outcome: 'done' },
+      ));
+      api['runs'].mockResolvedValue([waiting]);
+      api['run'] = vi.fn().mockResolvedValue({ ...waiting, projectRules: { count: 3, max: 30, has: true } });
+      api['addRule'] = vi.fn().mockResolvedValue(kept);
+      const { el, text, button, click, lastToast } = await open();
+      const alert = el.querySelector<HTMLElement>('#tk-asked')!;
+      expect(text('.gw-alert__title', alert)).toBe('The project has this rule already');
+      expect(text('.gw-alert__body', alert)).toBe(
+        '“Run the refund tests against the stage database.” Payments gives it to every new run, so there is nothing to add.',
+      );
+      expect(primaries(el)).toEqual(['Close task']);
+      expect(button('Skip', alert)).toBeNull();
+
+      api['runs'].mockResolvedValue([kept]);
+      api['run'].mockResolvedValue(kept);
+      await click(button('Close task', alert));
+      expect(api['addRule']).toHaveBeenCalledExactlyOnceWith('run_1');
+      expect(lastToast()).toMatchObject({
+        tone: 'success', title: 'Task closed', body: 'PAY-311 is closed. Payments has this rule already, so nothing was added.',
+      });
+    });
+
+    it('at as many rules as a project keeps, opens its settings in Ticket systems, and Skip still closes the task', async () => {
+      const waiting = onClose(closing([MERGED, RULE], { waiting: 'rule' }));
+      api['runs'].mockResolvedValue([waiting]);
+      api['run'] = vi.fn().mockResolvedValue({ ...waiting, projectRules: { count: 30, max: 30, has: false } });
+      const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+      const { el, text, button, click } = await open();
+      const alert = el.querySelector<HTMLElement>('#tk-asked')!;
+      expect(text('.gw-alert__body', alert)).toContain('Payments has 30 rules for agents, as many as a project keeps. Remove one in Ticket systems to add this one.');
+      expect(primaries(el)).toEqual(['Open Ticket systems']);
+      expect(button('Skip', alert)).not.toBeNull();
+      await click(button('Open Ticket systems', alert));
+      expect(navigate).toHaveBeenCalledExactlyOnceWith(['/tasks/trackers'], { queryParams: { connection: 'tc_1', edit: 'PAY' } });
+      expect(api['addRule']).toBeUndefined();
+    });
+
     it('once closed, takes nothing more: no message box, no Continue run, no Switch agent; Discard run stays', async () => {
       const main = closePartOf('main', { endedAt: '2026-10-22T13:30:00Z', report: { outcome: 'none' } });
       api['runs'].mockResolvedValue([onClose(closing([MERGED, main], {}, { state: 'done', outcome: 'done', summary: 'Closed', endedAt: '2026-10-22T13:30:00Z' }))]);

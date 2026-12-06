@@ -25,7 +25,7 @@ const capital = (text: string): string => `${text[0].toUpperCase()}${text.slice(
 export type AskAnswer =
   | 'approve' | 'ask' | 'retry' | 'send-back' | 'allow-round' | 'hand-off'
   | 'mark-merged' | 'close-back' | 'close-anyway' | 'check-environment' | 'retry-retro' | 'close-without-rule'
-  | 'add-rule' | 'skip-rule';
+  | 'add-rule' | 'skip-rule' | 'open-rules';
 
 /** A page of the hand-off the desktop opens: a repository's pull request, or its compare page to open one. */
 export interface HandOffLink {
@@ -102,8 +102,13 @@ const checkSubject = (parts: readonly RunStagePart[]): string =>
 const inText = (done: number): string =>
   done === 0 ? 'None of the 3 checks is in' : `${done} of 3 checks ${done === 1 ? 'is' : 'are'} in`;
 
-/** The alert for a run whose stages wait for the person between turns, else null. `time` says when a limit resets. */
-export function stageAsk(run: Run | null, agent: string, time: TimeService | null = null): StageAsk | null {
+/**
+ * The alert for a run whose stages wait for the person between turns, else null. `time` says when a limit resets;
+ * `project` is the project's name as the issue gives it, else the alert names the project by its key.
+ */
+export function stageAsk(
+  run: Run | null, agent: string, time: TimeService | null = null, project: string | null = null,
+): StageAsk | null {
   const p = run?.pipeline;
   if (!run || !p) return null;
   const wait = stageWait(run);
@@ -115,7 +120,7 @@ export function stageAsk(run: Run | null, agent: string, time: TimeService | nul
     // The agent's turn that opens the pull request is over: GateRook looks for it on the run's branch.
     return p.waiting === 'publish' ? agentPullAsk(run, p, agent) : handOffAsk(run, p);
   }
-  if (closeWait(wait)) return closeAsk(p, wait, agent);
+  if (closeWait(wait)) return closeAsk(run, p, wait, agent, project);
   const find = (id: RunStageId): RunStage | undefined => p.stages.find((s) => s.id === id);
   const plain = { tone: 'warning', limited: false, other: null, subject: '', primary: true } as const;
   const review = find('plan-review');
@@ -362,9 +367,10 @@ function agentPullAsk(run: Run, p: RunPipeline, agent: string): StageAsk {
  * Close's alert (kit task.html): the decision it waits for, with the action that answers it in one click. A merge to
  * mark can wait for the person's merge; a failure goes back to Implementation or closes as it is; the merged work
  * starts its check on the test environment; a retrospective that didn't finish runs again or the task closes without
- * it; the rule it suggests is added to the project's rules or skipped, with no message box.
+ * it; the rule it suggests is added to the project's rules or skipped, with no message box. A project that has the
+ * rule already closes the task in one click; one with as many rules as it keeps opens its settings to remove one.
  */
-function closeAsk(p: RunPipeline, wait: CloseWait, agent: string): StageAsk {
+function closeAsk(run: Run, p: RunPipeline, wait: CloseWait, agent: string, projectName: string | null): StageAsk {
   const merge = closeMerge(p);
   const base = { wait, limited: false, other: null, subject: '', caption: '', primary: true } as const;
   switch (wait) {
@@ -424,10 +430,32 @@ function closeAsk(p: RunPipeline, wait: CloseWait, agent: string): StageAsk {
     }
     default: {
       const r = closePart(p, 'retro')?.report as CloseRetroReport | null | undefined;
+      const rule = `“${withStop(r?.rule ?? '')}”`;
+      const why = r?.why ? ` From this task: ${withStop(r.why)}` : '';
+      const room = run.projectRules;
+      // The project by its name, as the kit says it ("Orders gives it…"), else by its key.
+      const project = projectName || run.scope || 'The project';
+      // The same words are among the project's rules: adding them adds nothing, so the one answer closes the task.
+      if (room?.has)
+        return {
+          ...base, tone: 'brand', icon: 'lightbulb',
+          title: 'The project has this rule already',
+          body: `${rule} ${project} gives it to every new run, so there is nothing to add.`,
+          action: 'Close task', actionIcon: 'check', answer: 'add-rule',
+        };
+      // As many rules as a project keeps: one goes in Ticket systems first, and Skip still closes the task.
+      if (room && room.count >= room.max)
+        return {
+          ...base, tone: 'brand', icon: 'lightbulb',
+          title: '1 rule suggested for the project',
+          body: `${rule}${why} ${project} has ${room.max} rules for agents, as many as a project keeps. Remove one in Ticket systems to add this one.`,
+          action: 'Open Ticket systems', actionIcon: 'plug-zap', answer: 'open-rules',
+          other: { label: 'Skip', icon: null, answer: 'skip-rule' },
+        };
       return {
         ...base, tone: 'brand', icon: 'lightbulb',
         title: '1 rule suggested for the project',
-        body: `“${withStop(r?.rule ?? '')}”${r?.why ? ` From this task: ${withStop(r.why)}` : ''}`,
+        body: `${rule}${why}`,
         action: 'Add to project rules', actionIcon: 'plus', answer: 'add-rule',
         other: { label: 'Skip', icon: null, answer: 'skip-rule' },
       };

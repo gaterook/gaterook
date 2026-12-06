@@ -22,10 +22,11 @@ class ScopesController {
 
   /**
    * The settings of one scope as plain strings; blank clears one. {@code folderToken} is absent to keep the folder;
-   * {@code version} is {@code null} for a first save.
+   * {@code version} is {@code null} for a first save; {@code rules} names the rules for agents to keep, and is absent
+   * to keep them all.
    */
   record Save(String scope, String folderToken, String baseBranch, String defaultAgent, String defaultAccountId,
-      Long version, List<Trackers.FolderChoice> folders) {}
+      Long version, List<Trackers.FolderChoice> folders, List<String> rules) {}
 
   record Branches(String scope, String id, String folderToken) {}
 
@@ -43,7 +44,7 @@ class ScopesController {
   @PutMapping("/api/development/connections/{id}/scopes")
   Trackers.ScopeView save(@PathVariable String id, @RequestBody Save request) {
     return trackers.saveScope(id, request.scope(), request.folderToken(), request.baseBranch(),
-        request.defaultAgent(), request.defaultAccountId(), request.version(), request.folders());
+        request.defaultAgent(), request.defaultAccountId(), request.version(), request.folders(), request.rules());
   }
 
   @PostMapping("/api/development/connections/{id}/scopes/branches")

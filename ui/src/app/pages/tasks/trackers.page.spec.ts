@@ -708,6 +708,89 @@ describe('Ticket systems', () => {
       );
     });
 
+    describe('Rules for agents', () => {
+      const RULES = [
+        { id: 'r1', text: 'Run make db-check before you hand off a change to the database schema.', from: 'ORD-452', at: '2026-11-22T15:40:00Z' },
+        { id: 'r2', text: 'A list endpoint takes a limit and a cursor, and never returns more than 100 rows.', from: 'ORD-470', at: '2026-12-06T11:10:00Z' },
+      ];
+      const withRules = (rules: typeof RULES) => api['scopes'].mockImplementation((id: string) => Promise.resolve(
+        id === 'tc_1' ? [{ ...PROJECTS[0], rules }, { ...PROJECTS[1], rules: [] }] : REPOS));
+      const rows = (dialog: HTMLElement) =>
+        Array.from(dialog.querySelectorAll('tbody tr')).map((r) => r.querySelector('td')!.textContent!.trim());
+
+      it('counts a project’s rules, lists them in its dialog and saves only the ones not removed', async () => {
+        withRules(RULES);
+        const { el, click, button } = await render();
+        expect(el.querySelector('#tr-acme-atlassian-net tbody tr')!.textContent).toContain('2 rules for agents');
+        expect(el.querySelectorAll('#tr-acme-atlassian-net tbody tr')[1].textContent).not.toContain('rules for agents');
+        await click(button('Edit project ORD'));
+        const dialog = el.querySelector<HTMLDialogElement>('#tr-edit')!;
+        expect(dialog.querySelector('#tr-ed-rules-cap')!.textContent).toBe('Rules for agents on ORD');
+        expect(rows(dialog)).toEqual([RULES[0].text, RULES[1].text]);
+        expect(dialog.querySelector('#tr-ed-rules-hint')!.textContent).toContain('Every new run on ORD gets them in its first message.');
+        expect(dialog.querySelector('tbody tr time')!.getAttribute('datetime')).toBe('2026-11-22T15:40:00Z');
+        await click(button('Remove the rule from ORD-452', dialog));
+        expect(rows(dialog)).toEqual([RULES[1].text]);
+        expect(document.activeElement).toBe(button('Remove the rule from ORD-470', dialog));
+        await click(button('Save project', dialog));
+        expect(api['saveScope'].mock.calls[0][1].rules).toEqual(['r2']);
+      });
+
+      it('Cancel leaves them as they were, and removing the last one says what Save does', async () => {
+        withRules([RULES[1]]);
+        const { el, click, button } = await render();
+        expect(el.querySelector('#tr-acme-atlassian-net tbody tr')!.textContent).toContain('1 rule for agents');
+        await click(button('Edit project ORD'));
+        const dialog = el.querySelector<HTMLDialogElement>('#tr-edit')!;
+        await click(button('Remove the rule from ORD-470', dialog));
+        expect(rows(dialog)).toEqual([]);
+        expect(dialog.querySelector('#tr-ed-rules-hint')!.textContent).toBe('No rules. Save project to remove them from new runs.');
+        expect(document.activeElement).toBe(button('Save project', dialog));
+        await click(button('Cancel', dialog));
+        expect(api['saveScope']).not.toHaveBeenCalled();
+        await click(button('Edit project ORD'));
+        expect(rows(dialog)).toEqual([RULES[1].text]);
+        await click(button('Remove the rule from ORD-470', dialog));
+        await click(button('Save project', dialog));
+        expect(api['saveScope'].mock.calls[0][1].rules).toEqual([]);
+      });
+
+      it('a project without rules says where they come from', async () => {
+        withRules(RULES);
+        const { el, click, button } = await render();
+        await click(button('Edit project DATA'));
+        const dialog = el.querySelector<HTMLDialogElement>('#tr-edit')!;
+        expect(dialog.querySelector('#tr-ed-rules-hint')!.textContent).toBe('None yet. When a task on DATA closes, its retrospective can suggest one; every new run gets the rules you add in its first message.');
+      });
+
+      it('a task’s link opens the project’s settings on its connection once, and closing it forgets the link', async () => {
+        withRules(RULES);
+        const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+        const { el, click, button } = await render({ connection: 'tc_2', edit: 'acme/web' });
+        const dialog = el.querySelector<HTMLDialogElement>('#tr-edit')!;
+        expect(dialog.open).toBe(true);
+        expect(dialog.querySelector('#tr-edit-t')!.textContent).toContain('acme/web');
+        expect(el.querySelector('[role="tab"][aria-selected="true"]')!.textContent).toContain('github.com');
+        await click(button('Cancel', dialog));
+        expect(document.activeElement).toBe(button('Edit repository acme/web'));
+        expect(navigate).toHaveBeenCalledExactlyOnceWith([], {
+          queryParams: { connection: null, edit: null }, queryParamsHandling: 'merge', replaceUrl: true,
+        });
+      });
+
+      it('a link to a project its connection doesn’t list opens nothing', async () => {
+        const { el } = await render({ connection: 'tc_1', edit: 'GONE' });
+        expect(el.querySelector<HTMLDialogElement>('#tr-edit')!.open).toBe(false);
+      });
+
+      it('a save from a core that lists no rules leaves them alone', async () => {
+        const { el, click, button } = await render();
+        await click(button('Edit project ORD'));
+        await click(button('Save project', el.querySelector<HTMLDialogElement>('#tr-edit')!));
+        expect(api['saveScope'].mock.calls[0][1]).not.toHaveProperty('rules');
+      });
+    });
+
     it('takes a project’s folder from the desktop’s dialog and sends only its grant', async () => {
       api['saveScope'].mockResolvedValue({
         ...PROJECTS[1],

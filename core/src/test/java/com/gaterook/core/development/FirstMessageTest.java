@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.gaterook.core.development.internal.run.Stage;
 import com.gaterook.core.development.internal.session.AgentSession;
 import com.gaterook.core.development.internal.tracker.RunOptions;
+import com.gaterook.core.development.internal.tracker.TrackerScopes;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
@@ -146,8 +147,9 @@ class FirstMessageTest {
         "through the services this run was given", "waits for the person's approval", "Change no file",
         "/ecc:browser-qa", "/ecc:canary-watch", "report_environment").endsWith("end your turn.");
 
-    assertThat(FirstMessage.retro("PAY-311")).contains("The work on PAY-311 is merged and checked",
-        "/ecc:rules-distill", "at most one rule", "report_retro", "report no rule and say why", "Change no file");
+    assertThat(FirstMessage.retro("PAY-311", "PAY", List.of())).contains("The work on PAY-311 is merged and checked",
+        "/ecc:rules-distill", "at most one rule", "report_retro", "report no rule and say why", "Change no file")
+        .endsWith("end your turn.");
 
     assertThat(FirstMessage.closeFailed("CI failed on pull request #214.", null, true, true))
         .startsWith("Close failed for the work you handed off: CI failed on pull request #214.\n\nThe person sent")
@@ -287,6 +289,29 @@ class FirstMessageTest {
         Linked issues:
         - blocks PAY-300: Release 4.2
         Work in acme/shop on pay-311-refunds-round-down.""");
+  }
+
+  @Test
+  void theProjectsRulesForAgentsEndTheFirstMessageInTheOrderTheyWereAdded() {
+    Instant at = Instant.parse("2026-12-01T10:00:00Z");
+    List<TrackerScopes.Rule> rules = List.of(new TrackerScopes.Rule("Round money half up in the one helper for it.",
+        "PAY-300", at), new TrackerScopes.Rule("Keep list endpoints paged.", null, at.plusSeconds(60)));
+
+    assertThat(FirstMessage.withRules("Work on PAY-311.", "PAY", rules)).isEqualTo("""
+        Work on PAY-311.
+
+        Rules for PAY that the person added from earlier tasks. Follow them in this task:
+        - Round money half up in the one helper for it.
+        - Keep list endpoints paged.""");
+    assertThat(FirstMessage.withRules("Work on PAY-311.", "PAY", List.of())).isEqualTo("Work on PAY-311.");
+
+    // The retrospective knows them too, so it doesn't suggest one of them again.
+    assertThat(FirstMessage.retro("PAY-311", "PAY", rules)).endsWith("""
+        Change no file, then end your turn.
+
+        PAY has these rules for agents already. Don't suggest one of them again:
+        - Round money half up in the one helper for it.
+        - Keep list endpoints paged.""");
   }
 
   @Test

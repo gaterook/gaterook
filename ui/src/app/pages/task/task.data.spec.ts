@@ -138,8 +138,10 @@ describe('a run’s status', () => {
     const stage = (id: string) => merged.pipeline!.stages.find((s) => s.id === id)!;
     expect(stage('plan-review')).toMatchObject({ state: 'done', summary: 'No blockers, 1 note', rounds: 1, outcome: 'done' });
     expect(stage('brief').report).toBe(reviewed.stages[0].report);
-    // Where the stages are stays the list's.
+    // Where the stages are stays the list's; the project's rules for agents come from the read, as only it has them.
     expect(merged.pipeline!.stage).toBe('implementation');
+    expect(withResults(run({ pipeline: listed }), run({ pipeline: reviewed, projectRules: { count: 2, max: 30, has: false } }))
+      .projectRules).toEqual({ count: 2, max: 30, has: false });
     expect(stage('implementation').state).toBe('current');
     // A read of another run, or none, adds nothing.
     const alone = run({ pipeline: listed });

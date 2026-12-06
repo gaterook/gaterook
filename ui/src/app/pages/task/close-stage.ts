@@ -180,7 +180,9 @@ function retroRow(p: RunPipeline, agent: string): CloseRow {
   const close = (closePart(p, 'main')?.report as CloseReport | null | undefined) ?? null;
   const rule = close?.rule ?? retro?.rule;
   if (close?.outcome === 'added' && rule)
-    return { key, icon: 'circle-check', tone: 'success', text: `Added to the project’s rules: “${withStop(rule)}”` };
+    return close.already
+      ? { key, icon: 'circle-check', tone: 'success', text: `The project had its rule already: “${withStop(rule)}”` }
+      : { key, icon: 'circle-check', tone: 'success', text: `Added to the project’s rules: “${withStop(rule)}”` };
   if (close?.outcome === 'skipped' && rule) return { key, icon: null, tone: null, text: `You skipped its rule: “${withStop(rule)}”` };
   switch (part?.outcome) {
     case 'working':
@@ -233,7 +235,7 @@ export function closeHeading(run: Run, agent: string): CloseHeading {
       case 'anyway':
         return { text: 'Closed by you', at, after: ' · after a failure' };
       case 'added':
-        return { text: 'Closed', at, after: ' · 1 rule added to the project' };
+        return { text: 'Closed', at, after: main?.report && (main.report as CloseReport).already ? ' · the project already had the rule' : ' · 1 rule added to the project' };
       case 'skipped':
         return { text: 'Closed', at, after: ' · the rule was skipped' };
       default:

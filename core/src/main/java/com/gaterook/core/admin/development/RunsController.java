@@ -34,6 +34,7 @@ import tools.jackson.databind.JsonNode;
 @RestController
 @RegisterReflectionForBinding({RunService.Preview.class, RunService.PreviewImage.class,
     RunService.EndpointChoice.class, RunService.RunView.class, RunService.PipelineView.class,
+    RunService.ProjectRules.class,
     RunService.StageView.class, RunService.QueuedView.class,
     RunService.QueuedAttachment.class, TaskSkills.Skill.class, RunService.SkillRecommendations.class,
     RunService.Sent.class, RunService.ItemView.class, RunService.ItemsPage.class, RunService.ChangedFile.class,
@@ -268,6 +269,15 @@ class RunsController {
   @PostMapping("/api/development/runs/{id}/close/retro/close")
   RunService.RunView closeWithoutRule(@PathVariable String id) {
     return runs.closeWithoutRule(id);
+  }
+
+  /**
+   * The person adds the rule the retrospective suggested to the project's rules for agents, and the task closes. 409
+   * when the project keeps as many rules as it can.
+   */
+  @PostMapping("/api/development/runs/{id}/close/rule/add")
+  RunService.RunView addRule(@PathVariable String id) {
+    return runs.addRule(id);
   }
 
   /** The person skips the rule the retrospective suggested, and the task closes. */

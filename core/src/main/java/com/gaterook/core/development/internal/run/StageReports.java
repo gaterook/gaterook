@@ -359,7 +359,8 @@ public final class StageReports {
   private static String close(JsonNode report) {
     if (report.has("outcome")) {
       return switch (report.path("outcome").asString("")) {
-        case "added" -> "Closed · 1 rule added to the project";
+        case "added" -> report.path("already").asBoolean(false) ? "Closed · the project already had the rule"
+            : "Closed · 1 rule added to the project";
         case "skipped" -> "Closed · the rule was skipped";
         case "anyway" -> "Closed by you after a failure";
         default -> "Closed";

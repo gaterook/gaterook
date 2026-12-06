@@ -276,6 +276,8 @@ class StageReportsTest {
     assertThat(StageReports.summary(Stage.CLOSE, json("""
         {"outcome":"added","rule":"r"}"""))).isEqualTo("Closed · 1 rule added to the project");
     assertThat(StageReports.summary(Stage.CLOSE, json("""
+        {"outcome":"added","rule":"r","already":true}"""))).isEqualTo("Closed · the project already had the rule");
+    assertThat(StageReports.summary(Stage.CLOSE, json("""
         {"outcome":"skipped"}"""))).isEqualTo("Closed · the rule was skipped");
     assertThat(StageReports.summary(Stage.CLOSE, json("""
         {"outcome":"anyway","failure":"f"}"""))).isEqualTo("Closed by you after a failure");

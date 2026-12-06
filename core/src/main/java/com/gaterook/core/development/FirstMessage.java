@@ -5,6 +5,7 @@ import com.gaterook.core.development.internal.run.ReviewReply;
 import com.gaterook.core.development.internal.run.Stage;
 import com.gaterook.core.development.internal.session.AgentSession;
 import com.gaterook.core.development.internal.tracker.RunOptions;
+import com.gaterook.core.development.internal.tracker.TrackerScopes;
 import java.nio.file.Path;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
@@ -244,15 +245,21 @@ final class FirstMessage {
 
   /**
    * GateRook's message for the retrospective once the work on {@code issueKey} is merged and checked: at most one rule
-   * for the project from what the task taught, which the person adds or skips.
+   * for the project from what the task taught, which the person adds or skips. {@code rules}: the rules for agents
+   * {@code scope} has, which it doesn't suggest again.
    */
-  static String retro(String issueKey) {
-    return "The work on " + issueKey + " is merged and checked. Look back at this task before it closes, with "
-        + "/ecc:rules-distill: what did it teach that every later task on this project should follow, such as a "
+  static String retro(String issueKey, String scope, List<TrackerScopes.Rule> rules) {
+    String message = "The work on " + issueKey + " is merged and checked. Look back at this task before it closes, "
+        + "with /ecc:rules-distill: what did it teach that every later task on this project should follow, such as a "
         + "convention the plan missed, a finding the checks sent back, or a case that failed on the test environment? "
         + "Suggest at most one rule, in one sentence an agent can follow, and say why, with report_retro; when the "
         + "task taught nothing general, report no rule and say why. The person adds the rule to the project's rules "
         + "or skips it. Change no file, then end your turn.";
+    if (rules.isEmpty()) {
+      return message;
+    }
+    return message + "\n\n" + (scope == null ? "The project" : scope) + " has these rules for agents already. Don't "
+        + "suggest one of them again:\n" + rules.stream().map(r -> "- " + r.text()).collect(Collectors.joining("\n"));
   }
 
   /**
@@ -429,6 +436,19 @@ final class FirstMessage {
     if (next.text().stripLeading().startsWith("/")) return next;
     return new AgentSession.Prompt(WORKTREE_GUIDANCE + " " + pictures(scratch) + "\n\n" + ReviewReply.INSTRUCTIONS
         + "\n\n" + next.text(), next.attachments(), next.itemId());
+  }
+
+  /**
+   * {@code message} with the rules for agents of {@code scope} after it, the rules the person added from earlier tasks'
+   * retrospectives; the message as it is when the scope has none.
+   */
+  static String withRules(String message, String scope, List<TrackerScopes.Rule> rules) {
+    if (rules.isEmpty()) {
+      return message;
+    }
+    return message + "\n\nRules for " + (scope == null ? "this project" : scope) + " that the person added from "
+        + "earlier tasks. Follow them in this task:\n" + rules.stream().map(r -> "- " + r.text())
+            .collect(Collectors.joining("\n"));
   }
 
   /** {@code template} with the placeholders in {@code values} filled. */

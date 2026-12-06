@@ -439,8 +439,8 @@ export function openingRun(runs: readonly Run[]): Run | null {
 
 /**
  * The run as the list has it, with what its stages left from the run's own read (`full`): the list carries the stages'
- * states, not their results or their parts (the work and each check of each round). A read of another run adds
- * nothing.
+ * states, not their results or their parts (the work and each check of each round), nor the project's rules for agents
+ * its retrospective's alert needs. A read of another run adds nothing.
  */
 export function withResults(run: Run, full: Run | null): Run {
   if (!run.pipeline || !full?.pipeline || full.id !== run.id) return run;
@@ -458,7 +458,7 @@ export function withResults(run: Run, full: Run | null): Run {
       endedAt: f.endedAt, report: f.report, approvedAt: f.approvedAt, parts: f.parts,
     };
   });
-  return { ...run, pipeline: { ...run.pipeline, done: run.pipeline.done + written, stages } };
+  return { ...run, projectRules: full.projectRules ?? null, pipeline: { ...run.pipeline, done: run.pipeline.done + written, stages } };
 }
 
 /** The run an issue's task page opens with. */

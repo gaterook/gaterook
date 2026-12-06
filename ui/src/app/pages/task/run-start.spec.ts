@@ -317,6 +317,20 @@ describe('Start review', () => {
     expect(text('#tk-ticket-access')).toContain('You review each comment before it is posted.');
   });
 
+  it('counts the project’s rules for agents with what the agent gets, until you edit the first message', async () => {
+    const { el, fixture, host } = await render(preview({ rules: 2, masked: 1 }));
+    expect(runLine(el, 'Gets')).toBe('The first message from the template · 2 rules for agents · 1 value masked');
+    // Your own words are what the agent gets then, with the rules or without them.
+    const prompt = el.querySelector<HTMLTextAreaElement>('#tk-prompt')!;
+    prompt.value = 'Fix the rounding.';
+    prompt.dispatchEvent(new Event('input'));
+    await fixture.whenStable();
+    expect(runLine(el, 'Gets')).toBe('Your edited first message · 1 value masked');
+    host.preview.set(preview({ previewId: 'pv_2', key: 'PAY-312', rules: 1 }));
+    await fixture.whenStable();
+    expect(runLine(el, 'Gets')).toBe('The first message from the template · 1 rule for agents');
+  });
+
   it('shows the run exactly as the core previewed it', async () => {
     const { el, text } = await render(preview({ masked: 2 }));
     expect(text('#tk-start-t')).toBe('Start an agent on PAY-311');

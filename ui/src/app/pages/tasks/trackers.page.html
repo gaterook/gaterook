@@ -178,9 +178,9 @@
                                 }
                               </td>
                               @if (defaultAgent(s); as agent) {
-                                <td><span [gwClientMark]="s.defaultAgent!" size="sm"></span> {{ agent }}</td>
+                                <td><span [gwClientMark]="s.defaultAgent!" size="sm"></span> {{ agent }}@if (s.rules?.length) {<div class="gw-text-caption gw-fg-muted">{{ rulesCount(s.rules!.length) }}</div>}</td>
                               } @else {
-                                <td class="gw-fg-muted">None</td>
+                                <td><span class="gw-fg-muted">None</span>@if (s.rules?.length) {<div class="gw-text-caption gw-fg-muted">{{ rulesCount(s.rules!.length) }}</div>}</td>
                               }
                               <td class="gw-table__cell--actions"><button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" aria-haspopup="dialog" (click)="openEdit(r, s, $event.currentTarget)">Edit<span class="gw-sr-only"> {{ r.jira ? 'project' : 'repository' }} {{ s.key }}</span></button></td>
                             </tr>
@@ -299,7 +299,7 @@
 </dialog>
 
 <!-- The desktop grants new folders. Existing folders are addressed by their project-scoped ids. -->
-<dialog class="gw-dialog gw-dialog--md" gwDialog gwDialogStatic #editDlg="gwDialog" id="tr-edit" aria-labelledby="tr-edit-t" (closed)="editing.set(null); editFolders.set([])">
+<dialog class="gw-dialog gw-dialog--md" gwDialog gwDialogStatic #editDlg="gwDialog" id="tr-edit" aria-labelledby="tr-edit-t" (closed)="onEditClosed()">
   <form method="dialog" novalidate (submit)="save($event)">
     @if (editing(); as ed) {
       <header class="gw-dialog__header">
@@ -383,6 +383,36 @@
             }
           </select>
         </div>
+        <!-- Rules for agents (kit trackers.html): what tasks' retrospectives added, oldest first. Remove takes one out of
+             the draft; Save keeps the change and Cancel leaves them as they were. -->
+        <fieldset class="gw-field" [disabled]="editBusy()" aria-describedby="tr-ed-rules-hint">
+          <legend class="gw-field__label">Rules for agents</legend>
+          @if (editRules().length) {
+            <p class="gw-field__hint" id="tr-ed-rules-hint">Every new run on {{ ed.scope.key }} gets them in its first message. A task’s retrospective adds one when you choose Add to project rules.</p>
+            <div class="gw-table-wrap" role="region" aria-labelledby="tr-ed-rules-cap" tabindex="0">
+              <table class="gw-table gw-table--dense">
+                <caption class="gw-sr-only" id="tr-ed-rules-cap">Rules for agents on {{ ed.scope.key }}</caption>
+                <thead><tr><th scope="col">Rule</th><th scope="col">From</th><th scope="col" class="gw-table__cell--actions"><span class="gw-sr-only">Actions</span></th></tr></thead>
+                <tbody>
+                  @for (rule of editRules(); track rule.id; let i = $index) {
+                    <tr>
+                      <td class="gw-table__cell--wrap">{{ rule.text }}</td>
+                      <td>
+                        @if (rule.from) {<span class="gw-mono">{{ rule.from }}</span>}
+                        <div class="gw-text-caption gw-fg-muted"><time [attr.datetime]="time.iso(rule.at)" [attr.title]="time.absolute(rule.at)">{{ time.relative(rule.at) }}</time></div>
+                      </td>
+                      <td class="gw-table__cell--actions"><button class="gw-btn gw-btn--ghost gw-btn--sm" type="button" (click)="removeRule(rule.id, $any($event.currentTarget))">Remove<span class="gw-sr-only"> the rule {{ rule.from ? 'from ' + rule.from : i + 1 }}</span></button></td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+          } @else if (ed.scope.rules?.length) {
+            <p class="gw-text-small gw-fg-muted" id="tr-ed-rules-hint">No rules. Save {{ ed.row.jira ? 'project' : 'repository' }} to remove them from new runs.</p>
+          } @else {
+            <p class="gw-text-small gw-fg-muted" id="tr-ed-rules-hint">None yet. When a task on {{ ed.scope.key }} closes, its retrospective can suggest one; every new run gets the rules you add in its first message.</p>
+          }
+        </fieldset>
         @if (editError(); as err) {
           <div class="gw-alert gw-alert--danger" role="alert">
             <svg lucideIcon="circle-alert" class="gw-icon gw-alert__icon"></svg>
@@ -395,7 +425,7 @@
       </div>
       <footer class="gw-dialog__footer">
         <button class="gw-btn" type="button" gwDialogClose>Cancel</button>
-        <button class="gw-btn gw-btn--primary" type="submit" [attr.aria-disabled]="cannotSave() ? 'true' : null" [attr.aria-busy]="editBusy() ? 'true' : null">@if (editBusy()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span> }{{ ed.row.jira ? 'Save project' : 'Save repository' }}</button>
+        <button #saveScope class="gw-btn gw-btn--primary" type="submit" [attr.aria-disabled]="cannotSave() ? 'true' : null" [attr.aria-busy]="editBusy() ? 'true' : null">@if (editBusy()) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span> }{{ ed.row.jira ? 'Save project' : 'Save repository' }}</button>
       </footer>
     }
   </form>

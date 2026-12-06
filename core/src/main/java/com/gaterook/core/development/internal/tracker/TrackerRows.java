@@ -99,6 +99,10 @@ public class TrackerRows {
     f.put("baseBranch", row.getBaseBranch());
     f.put("defaultAgent", row.getDefaultAgent());
     f.put("defaultAccountId", row.getDefaultAccountId());
+    // Rules for agents go into every new run's first message. A row without them keeps its earlier MAC input too.
+    if (row.getRules() != null) {
+      f.put("rules", row.getRules());
+    }
     return f;
   }
 }

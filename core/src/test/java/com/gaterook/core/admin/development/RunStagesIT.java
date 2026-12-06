@@ -2010,6 +2010,77 @@ class RunStagesIT {
   }
 
   @Test
+  void aRuleTheRetrospectiveSuggestsJoinsTheProjectsRulesAndTheNextRunsFirstMessage() throws Exception {
+    String id = readyToHandOff();
+    origin("https://github.com/acme/shop.git");
+    String route = "/api/development/runs/" + id;
+    String scopes = "/api/development/connections/" + connection + "/scopes";
+    try {
+      JsonNode done = handOff(id, "");
+      String branch = stage(done.at("/run/pipeline"), "hand-off").at("/report/branch").asString();
+      api.expect(409, HttpMethod.POST, route + "/close/rule/add", null);
+      stageFile("retro.json", "{\"rule\":\"Round money half up in the one helper for it\",\"why\":\"The checks "
+          + "sent a rounding bug back\"}");
+      pullRequest(branch, "MERGED", "passed");
+      mainCi("success");
+      follow();
+      awaitRun(id, r -> waits(r, "rule"), "the rule");
+      // The alert knows what adding it does: PAY has no rule yet and keeps up to 30. A list doesn't read them.
+      JsonNode room = run(id).get("projectRules");
+      assertThat(room.get("count").asInt()).isZero();
+      assertThat(room.get("max").asInt()).isEqualTo(30);
+      assertThat(room.get("has").asBoolean()).isFalse();
+      assertThat(listed(id).path("projectRules").isNull() || listed(id).path("projectRules").isMissingNode()).isTrue();
+
+      JsonNode over = api.expect(200, HttpMethod.POST, route + "/close/rule/add", null);
+      assertThat(over.path("projectRules").isNull() || over.path("projectRules").isMissingNode()).isTrue();
+      assertThat(close(over).get("summary").asString()).isEqualTo("Closed · 1 rule added to the project");
+      assertThat(closed(id).get("state").asString()).isEqualTo("handed-off");
+      assertThat(stageItems(id)).contains("Task closed · the rule was added to the project");
+      assertThat(api.expect(409, HttpMethod.POST, route + "/close/rule/add", null).get("detail").asString())
+          .isEqualTo("No rule waits for your decision.");
+      JsonNode pay = api.ok(scopes).get(0);
+      assertThat(pay.get("rules")).singleElement().satisfies(rule -> {
+        assertThat(rule.get("text").asString()).isEqualTo("Round money half up in the one helper for it");
+        assertThat(rule.get("from").asString()).isEqualTo("PAY-311");
+      });
+
+      // The next run on PAY gets it at the end of its first message, which the person sees before it starts.
+      JsonNode next = api.expect(200, HttpMethod.POST, "/api/development/runs/preview", "{\"connection\":\""
+          + connection + "\",\"key\":\"PAY-311\",\"agent\":\"claude-code\"}");
+      assertThat(next.get("rules").asInt()).isEqualTo(1);
+      assertThat(next.get("message").asString()).endsWith("""
+
+          Rules for PAY that the person added from earlier tasks. Follow them in this task:
+          - Round money half up in the one helper for it""");
+
+      // A later run on PAY: its retrospective hears the rule PAY has, and when it suggests the same words again, in
+      // another case and spacing, the alert knows and adding it keeps one copy.
+      String again = readyToHandOff();
+      String second = stage(handOff(again, "").at("/run/pipeline"), "hand-off").at("/report/branch").asString();
+      stageFile("retro.json", "{\"rule\":\"round money  half up in the one helper for it\",\"why\":\"Again\"}");
+      pullRequest(second, "MERGED", "passed");
+      follow();
+      awaitRun(again, r -> waits(r, "rule"), "the same rule");
+      assertThat(toldAgent(again, "The work on PAY-311 is merged and checked")).singleElement().asString()
+          .endsWith("PAY has these rules for agents already. Don't suggest one of them again:\n"
+              + "- Round money half up in the one helper for it");
+      JsonNode has = run(again).get("projectRules");
+      assertThat(has.get("count").asInt()).isEqualTo(1);
+      assertThat(has.get("has").asBoolean()).isTrue();
+      JsonNode kept = api.expect(200, HttpMethod.POST, "/api/development/runs/" + again + "/close/rule/add", null);
+      assertThat(close(kept).get("summary").asString()).isEqualTo("Closed · the project already had the rule");
+      assertThat(stageItems(again)).contains("Task closed · the project already had the rule");
+      assertThat(api.ok(scopes).get(0).get("rules")).hasSize(1);
+    } finally {
+      noOrigin();
+      JsonNode pay = api.ok(scopes).get(0);
+      api.expect(200, HttpMethod.PUT, scopes, "{\"scope\":\"PAY\",\"baseBranch\":\"main\",\"version\":"
+          + pay.get("version").asLong() + ",\"rules\":[]}");
+    }
+  }
+
+  @Test
   void aPullRequestGateRookCantReadIsMarkedMergedByThePersonOnHandOff() throws Exception {
     String id = readyToHandOff();
     origin("https://git.example.test/acme/shop.git");

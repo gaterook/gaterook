@@ -20,6 +20,7 @@ import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { isApiError } from '../../core/api/api-error';
 import { ApprovalItem } from '../../core/api/approvals.api';
 import {
+  CloseReport,
   DevelopmentApi,
   HandOffPlan,
   HandedOff,
@@ -99,7 +100,7 @@ import {
   withResults,
   workingOf,
 } from './task.data';
-import { environmentCases } from './close-stage';
+import { closePart, environmentCases } from './close-stage';
 import { appAnchor } from '../clients/clients-view';
 
 /** Other tools, including shell commands, can write to the worktree. */
@@ -545,7 +546,7 @@ export class TaskPage {
   /** What a hand-off did, in the card of its own: for a run without stages, whose Hand off and Close have no card. */
   protected readonly handOffCard = computed(() => (this.run()?.pipeline ? null : this.handOff()));
   /** What the run's stages ask of the person between turns: one alert with the one action that answers it. */
-  protected readonly asked = computed(() => stageAsk(this.run(), this.agentName(), this.time));
+  protected readonly asked = computed(() => stageAsk(this.run(), this.agentName(), this.time, this.issue()?.projectName ?? null));
   /**
    * The agent's own turn stopped at its usage limit: its alert, unless a stage's limit already says it. Once the work is
    * reported the checks run on sessions of their own and the hand-off is GateRook's: the agent's limit waits for the
@@ -1352,9 +1353,19 @@ export class TaskPage {
       case 'retry':
         void this.retryStages();
         return;
+      case 'open-rules':
+        this.openProjectRules();
+        return;
       default:
         void this.closeAnswer(answer);
     }
+  }
+
+  /** The project's settings in Ticket systems, where the person removes a rule to make room for the suggested one. */
+  private openProjectRules(): void {
+    const r = this.run();
+    if (!r) return;
+    void this.router.navigate(['/tasks/trackers'], { queryParams: { connection: r.connectionId, edit: r.scope } });
   }
 
   /**
@@ -1362,7 +1373,7 @@ export class TaskPage {
    * Close anyway after a failure, the check on the test environment, the retrospective again or the close without it,
    * and the rule added or skipped. Its toast says what happens next.
    */
-  protected async closeAnswer(answer: Exclude<AskAnswer, 'approve' | 'ask' | 'send-back' | 'allow-round' | 'hand-off' | 'retry'>): Promise<void> {
+  protected async closeAnswer(answer: Exclude<AskAnswer, 'approve' | 'ask' | 'send-back' | 'allow-round' | 'hand-off' | 'retry' | 'open-rules'>): Promise<void> {
     const r = this.run();
     if (!r || this.busy()) return;
     const agent = this.agentName();
@@ -1370,6 +1381,7 @@ export class TaskPage {
     const checks = p?.stages.find((s) => s.id === 'checks')?.state !== 'skipped';
     const cases = p ? (environmentCases(p) ?? 0) : 0;
     const closedToast = (body: string) => ({ tone: 'success' as const, title: 'Task closed', body });
+    const project = this.issue()?.projectName || r.scope || 'this project';
     const answers = {
       'mark-merged': {
         call: () => this.api.markMerged(r.id),
@@ -1417,7 +1429,7 @@ export class TaskPage {
           tone: 'success' as const,
           title: 'Rule added',
           // The project by its name, as the kit says it ("on Orders"), else its key.
-          body: `Agents get it at the start of every run on ${this.issue()?.projectName || r.scope || 'this project'}. ${r.key} is closed.`,
+          body: `Agents get it at the start of every run on ${project}. ${r.key} is closed.`,
         },
       },
       'skip-rule': {
@@ -1427,7 +1439,14 @@ export class TaskPage {
       },
     } satisfies Record<typeof answer, { call: () => Promise<Run>; failed: string; toast: { tone?: 'success'; title: string; body: string } }>;
     const a = answers[answer];
-    if (await this.act(answer, a.call, a.failed)) this.toasts.show(a.toast);
+    const now = await this.act(answer, a.call, a.failed);
+    if (!now) return;
+    // The project had the rule already, as the alert said or as it turned out: nothing was added. The core's answer
+    // says so; the run on the page can still carry the stages as they were read before the click.
+    const close = now.pipeline ? (closePart(now.pipeline, 'main')?.report as CloseReport | null | undefined) : null;
+    this.toasts.show(answer === 'add-rule' && close?.already
+      ? closedToast(`${r.key} is closed. ${this.issue()?.projectName || r.scope || 'The project'} has this rule already, so nothing was added.`)
+      : a.toast);
   }
 
   /** The answer in progress shows its spinner; the hand-off is a dialog, never busy. */
@@ -1645,22 +1664,23 @@ export class TaskPage {
     });
   }
 
-  /** Runs `call`, then reads the runs again; false (with a toast) when the core refused. */
+  /** Runs `call`, then reads the runs again: the run as the core answered, or null (with a toast) when it refused. */
   private async act(
     what: Busy,
     call: () => Promise<Run>,
     failed: string,
-  ): Promise<boolean> {
+  ): Promise<Run | null> {
     this.busy.set(what);
     try {
       // The answer is the run as it is now: the page shows it at once, so its action can't be clicked twice.
-      this.store.setRun(await call());
+      const now = await call();
+      this.store.setRun(now);
       void this.store.refreshRuns();
-      return true;
+      return now;
     } catch (e) {
       const p = problem(e, failed);
       this.toasts.show({ tone: 'danger', title: p.title, body: p.detail });
-      return false;
+      return null;
     } finally {
       this.busy.set(null);
     }
