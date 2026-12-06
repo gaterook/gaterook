@@ -27,8 +27,8 @@ import { ToastService } from '../../kit/toast.service';
 import { GITHUB_SETTINGS, JIRA_SETTINGS } from '../tasks/run-settings.fixtures';
 import { TaskPage } from './task.page';
 import {
-  AGENTS, ISSUE, ITEMS, JIRA, PLAN, afterWork, checks, item, limitedReview, pipeline, preview, run, waitingApproval,
-  withStage,
+  AGENTS, HANDED_OFF as PULL_REQUEST_OPENED, ISSUE, ITEMS, JIRA, LEFT_OUT, PLAN, afterWork, checks, handedOff, item,
+  limitedReview, pipeline, preview, run, waitingApproval, withStage,
 } from './task.fixtures';
 
 const NOW = signal(Date.parse('2026-10-22T12:30:00Z'));
@@ -1411,6 +1411,17 @@ describe('Task: review and hand-off', () => {
     const label = how === 'merge' ? 'Merge' : how ? 'Ask Claude Code' : 'Hand off ORD-482';
     return { dialog, send: () => page.button(label, dialog)! };
   }
+
+  it('reads the ticket again after the hand-off, so the status it moved the ticket to shows without a reload', async () => {
+    const page = await open('/tasks/task?connection=tc_1&key=ORD-482#tk-review');
+    expect(page.text('.gw-page-header__meta .gw-badge')).toBe('In Progress');
+    const reads = api['issue'].mock.calls.length;
+    api['issue'].mockResolvedValue({ ...ISSUE, status: 'In Review' });
+    const { send } = await handOff(page);
+    await page.click(send());
+    expect(api['issue']).toHaveBeenCalledTimes(reads + 1);
+    expect(page.text('.gw-page-header__meta .gw-badge')).toBe('In Review');
+  });
 
   it.each(['merge', 'pr'] as const)('sends the chosen %s target and closes Hand off', async action => {
     api['handOffPlan'].mockResolvedValue({
@@ -3201,6 +3212,49 @@ describe('Task: the stages of a run', () => {
       .toEqual(['Hand off PAY-311']);
     expect(text('[data-stage="hand-off"]', card(el))).toBe('Hand off, ready for your review Ready for your review');
     await click(handOff);
+    expect(el.querySelector<HTMLDialogElement>('#tk-handoff')!.open).toBe(true);
+  });
+
+  it('after the hand-off, waits on Close with its pull request a click away, and no card of the old flow', async () => {
+    const done = PULL_REQUEST_OPENED;
+    api['runs'].mockResolvedValue([run({
+      state: 'handed-off', handoff: done, prUrl: done.pullRequestUrl, endedAt: done.at, pipeline: handedOff(done),
+    })]);
+    const { el, text, button, click, squash } = await open();
+    // Nothing is asked of the person: Close waits for the merge.
+    expect(el.querySelector('#tk-asked')).toBeNull();
+    expect(el.querySelector('#tk-done-t')).toBeNull();
+    expect(text('#tk-stage-t')).toBe('Close');
+    expect(text('[data-stage="close"]', card(el))).toBe('Close, waiting Waits for the merge');
+    expect(text('[data-stage="hand-off"]', card(el))).toBe('Hand off, done: open its result By you · pull request #214 12:40');
+    await click(button('Open pull request #214 (opens in your browser)', el.querySelector<HTMLElement>('[aria-labelledby="tk-stage-t"]')!));
+    expect(desktop['openCompareUrl']).toHaveBeenCalledWith('run_1', 'repo_1', 'pull-request');
+    // The message box continues the run; Send is the page's one primary action.
+    expect(el.querySelector('form[gwRunComposer]')?.getAttribute('aria-label')).toBe('Message Claude Code');
+    expect([...el.querySelectorAll('.gw-btn--primary')].filter((b) => !b.closest('dialog')).map((b) => b.getAttribute('aria-label') ?? b.textContent?.trim()))
+      .toEqual(['Send to Claude Code']);
+    // Hand off's name opens the task file at what GateRook did.
+    await click(el.querySelector('[data-stage="hand-off"] .gw-timeline__title button'));
+    expect(text('#tk-file-hand-off .gw-text-caption')).toBe('Handed off by you at 12:40');
+    expect([...el.querySelectorAll('#tk-file-hand-off li')].map((li) => squash(li.textContent))).toEqual([
+      'Pushed gaterook/pay-311, done', 'Opened pull request #214, done', 'Commented on PAY-311, done', 'Moved it to In Review, done',
+    ]);
+  });
+
+  it('after a hand-off that left the pull request out, stays on Hand off with a quiet way to open one', async () => {
+    api['runs'].mockResolvedValue([run({
+      state: 'handed-off', handoff: LEFT_OUT, endedAt: LEFT_OUT.at, pipeline: handedOff(LEFT_OUT),
+    })]);
+    const { el, text, button, click } = await open();
+    const alert = el.querySelector<HTMLElement>('#tk-asked')!;
+    expect(alert.classList).toContain('gw-alert--info');
+    expect(text('.gw-alert__title', alert)).toBe('No pull request is open yet');
+    const merge = button('Merge or open a pull request', alert)!;
+    // It can wait: Send stays the page's primary action.
+    expect(merge.classList).not.toContain('gw-btn--primary');
+    expect(text('#tk-stage-t')).toBe('Hand off');
+    expect(text('[data-stage="hand-off"]', card(el))).toBe('Hand off, waits for you Pushed by you · no pull request yet 12:40');
+    await click(merge);
     expect(el.querySelector<HTMLDialogElement>('#tk-handoff')!.open).toBe(true);
   });
 

@@ -1,7 +1,9 @@
 import {
   BriefReport,
   DevelopmentAgent,
+  HandOffDone,
   HandOffPlan,
+  HandOffReport,
   Issue,
   PlanReport,
   PlanReviewReport,
@@ -35,8 +37,8 @@ export function pipeline(stage: RunStageId, off: readonly RunStageId[] = [], mor
     state: off.includes(id)
       ? 'skipped'
       : stageAt(id) < stageAt(stage) ? 'done' : stageAt(id) === stageAt(stage) ? 'current' : 'pending',
-    // As the core's PipelineRules.changeable: only what lies ahead, never Implementation.
-    changeable: id !== 'implementation' && STAGE_ORDER.indexOf(id) > STAGE_ORDER.indexOf(stage),
+    // As the core's PipelineRules.changeable: only what lies ahead, never Implementation or Hand off.
+    changeable: id !== 'implementation' && id !== 'hand-off' && STAGE_ORDER.indexOf(id) > STAGE_ORDER.indexOf(stage),
   }));
   return {
     stage,
@@ -129,6 +131,56 @@ export function afterWork(stage: RunStageId, off: readonly RunStageId[] = [], mo
     parts: [{ round: 1, part: 'main', outcome: 'done', summary: 'Reported', ...work }],
   });
   return p;
+}
+
+/**
+ * PAY-311 handed off at 12:40 in GateRook's own way: the branch pushed, pull request #214 opened, a comment on the issue
+ * and the issue moved to In Review (`Run.handoff`).
+ */
+export const HANDED_OFF: HandOffDone = {
+  commitSha: 'def4567',
+  branch: 'gaterook/pay-311',
+  pullRequestUrl: 'https://github.com/acme/payments-api/pull/214',
+  compareUrl: null,
+  via: 'gh',
+  commented: true,
+  moved: 'Move to In Review',
+  warnings: [],
+  at: '2026-10-22T12:40:00Z',
+  loggedSeconds: null,
+  repositories: [{
+    id: 'repo_1', folderDisplay: '~/code/payments-api', branch: 'gaterook/pay-311', commitSha: 'def4567',
+    pullRequestUrl: 'https://github.com/acme/payments-api/pull/214', compareUrl: null, via: 'gh', pushed: true,
+  }],
+};
+
+/** The same hand-off with the pull request left out: the branch went out, and nothing is open or written. */
+export const LEFT_OUT: HandOffDone = {
+  ...HANDED_OFF, pullRequestUrl: null, via: null, commented: false, moved: null,
+  repositories: [{ ...HANDED_OFF.repositories![0], pullRequestUrl: null, via: null }],
+};
+
+const COMPARE = 'https://github.com/acme/payments-api/compare/main...gaterook/pay-311';
+
+/** The same hand-off where GateRook couldn't open the pull request: the person opens it from its compare page. */
+export const COMPARE_ONLY: HandOffDone = {
+  ...LEFT_OUT, compareUrl: COMPARE, repositories: [{ ...LEFT_OUT.repositories![0], compareUrl: COMPARE }],
+};
+
+/**
+ * PAY-311's stages after `done`, its checks passed in round 1: on Close, which waits for the merge, or still on Hand off
+ * when the pull request was left out. Hand off keeps GateRook's report of what it did, as the core writes it.
+ */
+export function handedOff(done: HandOffDone = HANDED_OFF, off: readonly RunStageId[] = []): RunPipeline {
+  const leftOut = !done.pullRequestUrl && !done.compareUrl;
+  let p = afterWork(leftOut ? 'hand-off' : 'close', off);
+  if (!off.includes('checks'))
+    p = withStage(p, 'checks', { parts: checks(1), summary: 'All 3 passed', outcome: 'done', endedAt: '2026-10-22T12:34:00Z' });
+  const { branch, commitSha, pullRequestUrl, compareUrl, via, commented, moved } = done;
+  const report: HandOffReport = { branch, commitSha, pullRequestUrl, compareUrl, via, commented, moved };
+  // The core's summary knows the first pull request only.
+  const summary = pullRequestUrl ? `By you · pull request #${/\/pull\/(\d+)$/.exec(pullRequestUrl)?.[1]}` : 'Pushed by you · no pull request yet';
+  return withStage(p, 'hand-off', { rounds: 1, outcome: leftOut ? 'waiting' : 'done', endedAt: done.at, report, summary });
 }
 
 /** PAY-311 on Plan review, whose session stopped at the account's usage limit, which resets at 16:00. */

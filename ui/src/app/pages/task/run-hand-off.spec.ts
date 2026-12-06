@@ -328,6 +328,36 @@ describe('Hand off', () => {
     });
   });
 
+  it('says once, with the reason, that the pull request wasn’t opened after a hand-off that left it out', async () => {
+    api.handOff.mockResolvedValue(done({
+      via: 'page',
+      compareUrl: 'https://github.com/acme/payments-api/compare/main...gaterook/pay-311',
+      warnings: ['The GitHub CLI could not open the pull request: run gh auth login.'],
+    }));
+    const { submit, toasts } = await render(LEFT_OUT, run({ state: 'handed-off' }));
+    const before = toasts().length;
+    await submit();
+    const shown = toasts().slice(before);
+    expect(shown).toHaveLength(1);
+    expect(shown[0]).toMatchObject({
+      tone: 'warning',
+      title: 'Pull request not opened',
+      body: 'GateRook didn’t open the pull request from gaterook/pay-311. The GitHub CLI could not open the pull request: run gh auth login.',
+    });
+    expect(shown[0].actions![0].label).toBe('Open the compare page');
+  });
+
+  it('says once what an incomplete hand-off did and what failed', async () => {
+    api.handOff.mockResolvedValue(done({ partial: true, warnings: ['git could not push gaterook/pay-311: the remote refused it.'] }));
+    const { submit, toasts } = await render();
+    const before = toasts().length;
+    await submit();
+    const shown = toasts().slice(before);
+    expect(shown).toHaveLength(1);
+    expect(shown[0]).toMatchObject({ tone: 'warning', title: 'Hand-off of PAY-311 is incomplete' });
+    expect(shown[0].body).toContain('git could not push gaterook/pay-311: the remote refused it.');
+  });
+
   it('asks the agent for a pull request GateRook has no way to open, or merges the pushed branch locally', async () => {
     const repo = { ...LEFT_OUT.repositories![0], pullRequestVia: null };
     const { el, squash, submit, settle, host } = await render(

@@ -172,6 +172,17 @@ class StageReportsTest {
         {"round":2,"findings":[{}],"back":"test-plan"}"""))).isEqualTo("1 finding went back to Test plan");
     assertThat(StageReports.summary(Stage.FINDINGS, json("""
         {"round":3,"findings":[{},{}]}"""))).isEqualTo("Stopped after 3 rounds · 2 findings left");
+    assertThat(StageReports.summary(Stage.HAND_OFF, json("""
+        {"pullRequestUrl":"https://github.com/acme/shop/pull/42","compareUrl":null}""")))
+        .isEqualTo("By you · pull request #42");
+    assertThat(StageReports.summary(Stage.HAND_OFF, json("""
+        {"pullRequestUrl":"https://git.example.test/acme/shop/merge_requests/7"}""")))
+        .isEqualTo("By you · pull request opened");
+    assertThat(StageReports.summary(Stage.HAND_OFF, json("""
+        {"pullRequestUrl":null,"compareUrl":"https://github.com/acme/shop/compare/main...pay-311"}""")))
+        .as("what the hand-off did: Close offers the compare page").isEqualTo("Pushed by you · no pull request yet");
+    assertThat(StageReports.summary(Stage.HAND_OFF, json("""
+        {"pullRequestUrl":null,"compareUrl":null}"""))).isEqualTo("Pushed by you · no pull request yet");
     assertThat(StageReports.summary(Stage.TEST_PLAN, json("""
         {"cases":[{"where":"local"},{"where":"test-environment"}]}""")))
         .isEqualTo("2 cases · 1 on the test environment");

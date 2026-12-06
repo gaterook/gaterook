@@ -3,9 +3,10 @@ import { TestBed } from '@angular/core/testing';
 import { Run, RunStage } from '../../core/api/development.api';
 import { TimeService } from '../../core/time/time.service';
 import { provideKitIcons } from '../../kit/icons';
-import { GwRunStageCard, skippedOpen, stageAsk, testPlanAsk } from './run-stage-card';
+import { GwRunStageCard, HandOffLink, skippedOpen, stageAsk, testPlanAsk } from './run-stage-card';
 import {
-  PLAN_REPORT, TEST_PLAN_REPORT, afterWork, check, checks, limitedReview, pipeline, run, waitingApproval, withStage,
+  COMPARE_ONLY, HANDED_OFF, LEFT_OUT, PLAN_REPORT, TEST_PLAN_REPORT, afterWork, check, checks, handedOff, limitedReview,
+  pipeline, run, waitingApproval, withStage,
 } from './task.fixtures';
 
 const time: Partial<TimeService> = {
@@ -30,6 +31,7 @@ describe('stageAsk', () => {
       action: 'Approve plan',
       actionIcon: 'check',
       answer: 'approve',
+      primary: true,
       other: null,
       subject: '',
       caption: 'or write what to change below',
@@ -102,6 +104,7 @@ describe('stageAsk', () => {
       action: 'Try again',
       actionIcon: 'rotate-cw',
       answer: 'retry',
+      primary: true,
       other: null,
       subject: 'the plan review',
       caption: 'or write what to change below',
@@ -146,6 +149,7 @@ describe('stageAsk', () => {
       action: 'Try again',
       actionIcon: 'rotate-cw',
       answer: 'retry',
+      primary: true,
       other: null,
       subject: 'the test plan',
       caption: 'or write what to change below',
@@ -216,6 +220,7 @@ describe('stageAsk', () => {
       action: 'Send back to Plan',
       actionIcon: 'undo-2',
       answer: 'send-back',
+      primary: true,
       other: { label: 'Allow one more round', icon: 'rotate-cw', answer: 'allow-round' },
       subject: '',
       caption: 'or write what to change below',
@@ -247,6 +252,7 @@ describe('stageAsk', () => {
       action: 'Hand off PAY-311',
       actionIcon: 'git-pull-request',
       answer: 'hand-off',
+      primary: true,
       other: null,
       subject: '',
       caption: 'or write what to change below',
@@ -271,6 +277,37 @@ describe('stageAsk', () => {
     expect(stageAsk(partial, 'Codex')).toMatchObject({
       tone: 'warning', title: 'Hand-off incomplete', action: 'Finish the hand-off', answer: 'hand-off',
     });
+    // The work came back after a hand-off: handing it off again goes where the first one went.
+    expect(stageAsk(run({ state: 'idle', pipeline: passed, handoff: HANDED_OFF }), 'Codex')?.body)
+      .toBe('All 3 checks passed. Handing off again adds the changes to pull request #214.');
+    expect(stageAsk(run({ state: 'idle', pipeline: passed, handoff: LEFT_OUT }), 'Codex')?.body)
+      .toBe('All 3 checks passed. Handing off again pushes the changes to gaterook/pay-311.');
+  });
+
+  it('after a hand-off that left the pull request out, says none is open yet; it can wait, so Send stays primary', () => {
+    const leftOut = (off: Parameters<typeof handedOff>[1] = []) =>
+      run({ state: 'handed-off', handoff: LEFT_OUT, pipeline: handedOff(LEFT_OUT, off) });
+    expect(stageAsk(leftOut(), 'Codex', time as TimeService)).toEqual({
+      wait: 'hand-off',
+      tone: 'info',
+      limited: false,
+      icon: 'git-merge',
+      title: 'No pull request is open yet',
+      body: 'GateRook pushed the branch at 12:40. Close starts once the work is merged or a pull request is open.',
+      action: 'Merge or open a pull request',
+      actionIcon: 'git-merge',
+      answer: 'hand-off',
+      primary: false,
+      other: null,
+      subject: '',
+      caption: '',
+    });
+    // Without Close, nothing follows: the hand-off is done once a pull request is open. Without a clock, no time.
+    expect(stageAsk(leftOut(['close']), 'Codex')?.body)
+      .toBe('GateRook pushed the branch. The hand-off is done once the work is merged or a pull request is open.');
+    // A pull request open, or its compare page to open it from: Close waits, and asks nothing.
+    expect(stageAsk(run({ state: 'handed-off', handoff: HANDED_OFF, pipeline: handedOff() }), 'Codex')).toBeNull();
+    expect(stageAsk(run({ state: 'handed-off', handoff: COMPARE_ONLY, pipeline: handedOff(COMPARE_ONLY) }), 'Codex')).toBeNull();
   });
 
   it('asks nothing while the agent works, on a run that ended, or on one started before stages', () => {
@@ -317,6 +354,7 @@ describe('testPlanAsk', () => {
         action: 'Try again',
         actionIcon: 'rotate-cw',
         answer: 'retry',
+        primary: true,
         other: null,
         subject: 'the test plan',
         caption: '',
@@ -342,10 +380,11 @@ describe('testPlanAsk', () => {
 
 @Component({
   imports: [GwRunStageCard],
-  template: `<section gwRunStageCard [run]="run()" agent="Claude Code"></section>`,
+  template: `<section gwRunStageCard [run]="run()" agent="Claude Code" (openLink)="opened.push($event)"></section>`,
 })
 class Host {
   readonly run = signal<Run>(run({ state: 'working', pipeline: pipeline('brief') }));
+  readonly opened: HandOffLink[] = [];
 }
 
 describe('GwRunStageCard', () => {
@@ -361,6 +400,13 @@ describe('GwRunStageCard', () => {
     const el = fixture.nativeElement as HTMLElement;
     return {
       el,
+      host: fixture.componentInstance,
+      /** The header's action, and the rows of the body's list, each as its key and its value. */
+      action: () => el.querySelector<HTMLButtonElement>('.gw-card__actions button'),
+      rows: () => [...el.querySelectorAll('.gw-card__body .gw-kv__row')].map((r) => [
+        squash(r.querySelector('dt')?.textContent), squash(r.querySelector('dd')?.textContent),
+      ]),
+      did: () => [...el.querySelectorAll('[aria-label="What GateRook did"] li')].map((li) => squash(li.textContent)),
       title: () => squash(el.querySelector('#tk-stage-t')?.textContent),
       description: () => squash(el.querySelector('.gw-card__description')?.textContent),
       body: () => squash(el.querySelector('.gw-card__body')?.textContent),
@@ -549,5 +595,62 @@ describe('GwRunStageCard', () => {
     expect(open.kv('tk-stage-checked-t')[0]).toEqual(['Checks', 'Findings is off for this run, so 1 finding from the checks is still open']);
     expect(open.kv('tk-stage-checked-t')[2]).toEqual(['Code review', '1 finding The order is logged at debug']);
     expect(open.kv('tk-stage-open-t')).toContainEqual(['Findings', 'Code review: The order is logged at debug']);
+  });
+
+  it('on Close, says what it waits for, opens the pull request and says what stays until the merge', async () => {
+    const { title, description, action, rows, host } = await render(run({ state: 'handed-off', handoff: HANDED_OFF, pipeline: handedOff() }));
+    expect(title()).toBe('Close');
+    expect(description()).toBe('Waits for pull request #214 to be merged');
+    expect(squash(action()?.textContent)).toBe('Open pull request #214 (opens in your browser)');
+    expect(rows()).toEqual([
+      ['Test environment', 'Starts after the merge: 1 case of the test plan runs there'],
+      ['Retrospective', 'After that: what this task adds to the project’s rules'],
+      ['Until then', 'The worktree stays, and PAY-311 stays In Review in Jira'],
+    ]);
+    action()!.click();
+    expect(host.opened).toEqual([{ folderId: 'repo_1', kind: 'pull-request', label: 'Open pull request #214' }]);
+
+    // The compare page is where the person opens the pull request GateRook couldn't.
+    const compare = await render(run({ state: 'handed-off', handoff: COMPARE_ONLY, pipeline: handedOff(COMPARE_ONLY) }));
+    expect(compare.description()).toBe('Waits for the pull request to be opened and merged');
+    expect(squash(compare.action()?.textContent)).toBe('Open the compare page (opens in your browser)');
+    expect(compare.rows().at(-1)).toEqual(['Until then', 'The worktree stays']);
+
+    // Two repositories: their pull requests are a row of the list, and nothing stands in the header.
+    const repos = [
+      HANDED_OFF.repositories![0],
+      { ...HANDED_OFF.repositories![0], id: 'repo_2', folderDisplay: '~/code/web', pullRequestUrl: 'https://github.com/acme/web/pull/88' },
+    ];
+    const two = { ...HANDED_OFF, repositories: repos };
+    const both = await render(run({ state: 'handed-off', handoff: two, pipeline: handedOff(two, ['test-plan']), trackerKind: 'github' }));
+    expect(both.description()).toBe('Waits for 2 pull requests to be merged');
+    expect(both.action()).toBeNull();
+    expect(both.rows().map(([key]) => key)).toEqual(['Pull requests', 'Test environment', 'Retrospective', 'Until then']);
+    expect([...both.el.querySelectorAll('.gw-kv__value button')].map((b) => squash(b.textContent))).toEqual([
+      'Open pull request #214 · ~/code/payments-api (opens in your browser)',
+      'Open pull request #88 · ~/code/web (opens in your browser)',
+    ]);
+    expect(both.rows().slice(1)).toEqual([
+      ['Test environment', 'Nothing runs there: Test plan is off for this run'],
+      ['Retrospective', 'After that: what this task adds to the project’s rules'],
+      ['Until then', 'The worktree stays'],
+    ]);
+  });
+
+  it('after the hand-off, keeps the card named Hand off with what GateRook did when Close is off or the pull request was left out', async () => {
+    const off = await render(run({ state: 'handed-off', handoff: HANDED_OFF, pipeline: handedOff(HANDED_OFF, ['close']) }));
+    expect(off.title()).toBe('Hand off');
+    expect(off.description()).toBe('Handed off by you at 12:40 · pull request #214');
+    expect(off.did()).toEqual([
+      'Pushed gaterook/pay-311, done', 'Opened pull request #214, done', 'Commented on PAY-311, done', 'Moved it to In Review, done',
+    ]);
+    expect(squash(off.action()?.textContent)).toBe('Open pull request #214 (opens in your browser)');
+    expect(off.body()).toContain('The worktree stays until you discard the run.');
+
+    const leftOut = await render(run({ state: 'handed-off', handoff: LEFT_OUT, pipeline: handedOff(LEFT_OUT) }));
+    expect(leftOut.title()).toBe('Hand off');
+    expect(leftOut.description()).toBe('Handed off by you at 12:40 · the pull request was left out');
+    expect(leftOut.did()).toEqual(['Pushed gaterook/pay-311, done']);
+    expect(leftOut.action()).toBeNull();
   });
 });

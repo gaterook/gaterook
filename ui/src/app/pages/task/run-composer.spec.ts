@@ -9,7 +9,7 @@ import { DialogStack } from '../../kit/dialog';
 import { provideKitIcons } from '../../kit/icons';
 import { ToastService } from '../../kit/toast.service';
 import { GwRunComposer, Refusal } from './run-composer';
-import { run } from './task.fixtures';
+import { HANDED_OFF, afterWork, handedOff, run } from './task.fixtures';
 
 @Component({
   imports: [GwRunComposer],
@@ -520,6 +520,17 @@ describe('Message box', () => {
       title: 'Message sent',
       body: 'Claude Code continues PAY-311 with your message. The task is back in Work.',
     });
+  });
+
+  it('asks for changes once the work is reported, and messages the agent again after the hand-off', async () => {
+    const { el, host, settle } = await render((h) => h.run.set(run({ state: 'idle', pipeline: afterWork('hand-off') })));
+    const label = () => el.querySelector('form')!.getAttribute('aria-label');
+    expect(label()).toBe('Ask Claude Code for changes');
+    // Handed off, the message box continues the run as any message does (kit task.html), on Close too.
+    host.run.set(run({ state: 'handed-off', handoff: HANDED_OFF, pipeline: handedOff() }));
+    await settle();
+    expect(label()).toBe('Message Claude Code');
+    expect(el.querySelector<HTMLTextAreaElement>('textarea')!.placeholder).toBe('Message Claude Code');
   });
 
   it('applies the attachment limit to the message and keeps its draft while replying to the agent', async () => {

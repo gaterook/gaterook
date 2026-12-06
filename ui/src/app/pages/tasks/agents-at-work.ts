@@ -6,9 +6,10 @@ import { TimeService } from '../../core/time/time.service';
 import { GwClientMark } from '../../kit/elements/shared/client-mark';
 import { GwIcon } from '../../kit/icons';
 import { agentName } from '../agents/agents.data';
-import { skippedLine } from '../task/run-stages';
+import { skippedLine, stageRows } from '../task/run-stages';
 import {
-  RunStatus, accountOf, inProgress, byUrgency, needsYou, reviewing, runPosition, runStatus, stageWait,
+  RunStatus, accountOf, inProgress, byUrgency, needsYou, pullNumber, pullRequests, reviewing, runPosition, runStatus,
+  stageWait,
 } from '../task/task.data';
 
 /** A run as Tasks and Overview show it: its agent and account by name, its status, and where its next step is. */
@@ -79,6 +80,22 @@ export function planLine(run: Pick<Run, 'plan' | 'state' | 'pipeline'>): string 
   const checking = reviewing(run) && (run.state === 'idle' || run.state === 'ready');
   const line = stageLine(p, going || checking, steps);
   return skipped ? `${line} · ${skipped}` : line;
+}
+
+/**
+ * What a handed-off run with stages waits for, as its Stages card says it ("Waits for the merge", "Waits for the pull
+ * request to be opened"), "No pull request yet" while its Hand off waits for the person, else what the hand-off
+ * opened. Null for a run without stages or not handed off.
+ */
+export function handedOffNote(run: Run): string | null {
+  if (run.state !== 'handed-off' || !run.pipeline) return null;
+  const now = stageRows(run.pipeline, [], run).find((r) => r.state === 'current');
+  if (now?.id === 'close') return now.meta;
+  if (now?.id === 'hand-off') return 'No pull request yet';
+  const pulls = pullRequests(run.handoff);
+  if (pulls > 1) return `${pulls} pull requests`;
+  const number = pullNumber(run.handoff?.pullRequestUrl);
+  return number ? `Pull request #${number}` : pulls ? 'Pull request opened' : null;
 }
 
 /** What the stages wait for between the agent's turns, in the words of the task page's alert. */

@@ -1,8 +1,9 @@
 import { ChangeDetectionStrategy, Component, computed, inject, input, output, signal, viewChild } from '@angular/core';
-import { CheckReport, Run, RunPipeline, RunStage, RunStageId } from '../../core/api/development.api';
+import { CheckReport, HandOffReport, Run, RunPipeline, RunStage, RunStageId } from '../../core/api/development.api';
 import { TimeService } from '../../core/time/time.service';
 import { GwDialog, GwDialogClose } from '../../kit/dialog';
 import { GwIcon } from '../../kit/icons';
+import { handedOffLine, pullRequestLeftOut, pullRequests } from './task.data';
 
 /** The nine stages of a run, in their order, with what each does as Stages of this run says (DESIGN.md "Agent runs"). */
 export const STAGES: readonly { readonly id: RunStageId; readonly label: string; readonly hint: string }[] = [
@@ -17,9 +18,16 @@ export const STAGES: readonly { readonly id: RunStageId; readonly label: string;
   { id: 'implementation', label: 'Implementation', hint: 'The work itself. It can’t be skipped.' },
   { id: 'checks', label: 'Checks', hint: 'Three independent checks, at the same time' },
   { id: 'findings', label: 'Findings', hint: 'Back to the stage that caused them, up to 3 rounds' },
-  { id: 'hand-off', label: 'Hand off', hint: 'What was done and how it was checked. Sending it is your decision.' },
+  {
+    id: 'hand-off',
+    label: 'Hand off',
+    hint: 'What was done and how it was checked. Sending it is your decision, so it can’t be skipped.',
+  },
   { id: 'close', label: 'Close', hint: 'CI, the test environment, a rule for next time' },
 ];
+
+/** The stages a run always goes through: the work, and the person's decision to hand it off. */
+export const ALWAYS: readonly RunStageId[] = ['implementation', 'hand-off'];
 
 /** A stage that works on another goes off with it: Plan review with Plan, Findings with Checks. */
 export const FOLLOWS: Readonly<Partial<Record<RunStageId, RunStageId>>> = { 'plan-review': 'plan', findings: 'checks' };
@@ -67,7 +75,7 @@ export interface StageRow {
   readonly label: string;
   readonly state: 'done' | 'current' | 'pending' | 'skipped';
   /** `gw-timeline__marker--<tone>`; empty for the neutral marker. */
-  readonly tone: '' | 'brand' | 'success' | 'warning' | 'danger';
+  readonly tone: '' | 'brand' | 'success' | 'info' | 'warning' | 'danger';
   readonly icon: string | null;
   readonly sr: string;
   readonly meta: string | null;
@@ -105,10 +113,22 @@ function working(stage: RunStageId, agent: string, run: Pick<Run, 'plan'>): stri
     case 'findings':
       return `${agent} is fixing what was found`;
     case 'hand-off':
-      return 'Preparing what to hand off';
+      // The agent's turn on Hand off is the one the person asked to open the pull request or merge the branch.
+      return `${agent} is handing off the work`;
     case 'close':
       return 'Waits for the merge';
   }
+}
+
+/**
+ * A handed-off run's stage (kit task.html): Hand off while the branch went out without a pull request, which waits for
+ * the person, else Close, which waits for the merge, or for the pull request to be opened from its compare page.
+ */
+function handedOffNow(stage: RunStageId, run: Run): Look {
+  if (stage === 'hand-off' && run.handoff && pullRequestLeftOut(run.handoff))
+    return { tone: 'info', icon: 'git-merge', sr: ', waits for you', meta: handedOffLine(run.handoff) };
+  const opened = pullRequests(run.handoff) > 0;
+  return { tone: '', icon: 'clock', sr: ', waiting', meta: opened ? 'Waits for the merge' : 'Waits for the pull request to be opened' };
 }
 
 const capital = (text: string): string => `${text[0].toUpperCase()}${text.slice(1)}`;
@@ -159,7 +179,11 @@ function checksFound(stage: RunStage | undefined): Look | null {
 function now(stage: RunStageId, run: Run | null, agent: string, p: RunPipeline | null, time: TimeService | null): Look {
   const going: Look = { tone: 'brand', icon: 'loader-circle', sr: ', in progress', meta: null };
   if (!run) return going;
+  if (run.state === 'handed-off') return handedOffNow(stage, run);
   const between = run.state === 'idle' || run.state === 'ready';
+  // A hand-off that stopped part way waits for the person to finish it.
+  if (between && stage === 'hand-off' && run.handoff?.partial)
+    return { tone: 'warning', icon: 'triangle-alert', sr: ', hand-off incomplete', meta: 'Hand-off incomplete · waits for you' };
   // The checks and the decision after their last round wait between the agent's turns, on sessions of their own.
   if (between && p && stage === 'checks') return checksNow(p, time);
   if (between && p?.waiting === 'rounds') {
@@ -182,7 +206,8 @@ function now(stage: RunStageId, run: Run | null, agent: string, p: RunPipeline |
     return { tone: 'warning', icon: 'gauge', sr: ', stopped at the usage limit', meta: `${limitText(review, time)} · waits for you` };
   // A later round of the work fixes what the checks found, or what the person asked for after them: it comes first.
   const again = stage === 'implementation' && (p?.round ?? 1) > 1 ? `Round ${p!.round} · ` : '';
-  if (between && p?.waiting) {
+  // The agent's turn the person asked to open the pull request waits for nothing of theirs.
+  if (between && p?.waiting && p.waiting !== 'publish') {
     const what = revising ? 'revision not reported' : 'not reported';
     return { tone: 'warning', icon: 'triangle-alert', sr: `, ${what}`, meta: `${again}${capital(what)} · waits for you` };
   }
@@ -223,8 +248,8 @@ function now(stage: RunStageId, run: Run | null, agent: string, p: RunPipeline |
     case 'discarded':
       return { tone: '', icon: 'circle-stop', sr: ', discarded', meta: 'The run was discarded' };
     default:
-      // Handed off: what is left waits for the merge.
-      return { tone: '', icon: 'clock', sr: ', waiting', meta: 'Waits for the merge' };
+      // Changed outside GateRook: the run can't go on from here.
+      return { tone: 'danger', icon: 'triangle-alert', sr: ', changed outside GateRook', meta: 'Changed outside GateRook' };
   }
 }
 
@@ -246,6 +271,12 @@ function testPlanNow(stage: RunStage | undefined, run: Run | null, agent: string
   }
 }
 
+/** What a finished Hand off did, from the run's record, else from the stage's report of it; null without either. */
+function handedOff(stage: RunStage | undefined, run: Run | null): string | null {
+  const done = run?.handoff && !run.handoff.partial ? run.handoff : (stage?.report as HandOffReport | null | undefined);
+  return done ? handedOffLine(done) : null;
+}
+
 /**
  * The nine rows of the Stages card: from where the run is, or before the start from the stages the person turned
  * off. A stage that is off says so; one ahead has an empty marker. `time` says when a usage limit resets.
@@ -260,11 +291,14 @@ export function stageRows(
   return STAGES.map(({ id, label }): StageRow => {
     const stage = pipeline?.stages.find((s) => s.id === id);
     const state = pipeline ? stage?.state ?? 'pending' : off.includes(id) ? 'skipped' : 'pending';
-    const changeable = pipeline ? !!stage?.changeable : id !== 'implementation';
+    const changeable = pipeline ? !!stage?.changeable : !ALWAYS.includes(id);
     const base = { id, label, state, changeable, link: false, at: null };
     switch (state) {
       case 'done': {
-        const meta = stage?.summary ?? (stage?.outcome === 'ended' ? endedWithout(id) : null);
+        // Hand off from the run's record first: it counts the pull requests of every repository.
+        const meta = id === 'hand-off'
+          ? handedOff(stage, run) ?? stage?.summary ?? null
+          : stage?.summary ?? (stage?.outcome === 'ended' ? endedWithout(id) : null);
         const link = !!stage && filed(stage);
         // Checks that still found something in their last round (Findings off) didn't pass: they say so.
         const found = id === 'checks' ? checksFound(stage) : null;
@@ -284,6 +318,8 @@ export function stageRows(
         return {
           ...base,
           ...(id === 'test-plan' ? testPlanNow(stage, run, agent, pipeline, time) : now(id, run, agent, pipeline, time)),
+          // Handed off without a pull request: when the branch went out.
+          at: id === 'hand-off' && run?.state === 'handed-off' ? (run.handoff?.at ?? stage?.endedAt ?? null) : null,
         };
       default: {
         // Ahead again in a later round, a stage keeps what its earlier rounds left: its name opens them.
@@ -392,7 +428,7 @@ export function stageBoxes(rows: readonly StageRow[], checked: ReadonlySet<RunSt
     const lead = FOLLOWS[row.id];
     const leadOff = !!lead && !checked.has(lead);
     const hint = STAGES.find((s) => s.id === row.id)!.hint;
-    const started = !row.changeable && row.id !== 'implementation';
+    const started = !row.changeable && !ALWAYS.includes(row.id);
     return {
       id: row.id,
       label: row.label,
@@ -439,10 +475,13 @@ export class GwRunStages {
   protected readonly rows = computed(() => stageRows(this.pipeline(), this.off(), this.run(), this.agent(), this.time));
   protected readonly phases = computed(() => phaseRows(this.rows()));
   protected readonly count = computed(() => stagesCount(this.pipeline(), this.off()));
-  /** Change only while a stage can still change, and never on a run that is over or not to be acted on. */
+  /**
+   * Change only while a stage can still change, and never on a run that is over or not to be acted on. A handed-off
+   * run still can until Close starts: the hand-off that left the pull request out waits on Hand off.
+   */
   protected readonly changeable = computed(() => {
     const r = this.run();
-    if (r && (r.state === 'discarded' || r.state === 'changed' || r.state === 'handed-off')) return false;
+    if (r && (r.state === 'discarded' || r.state === 'changed')) return false;
     return this.rows().some((row) => row.changeable);
   });
   protected readonly label = computed(() => {

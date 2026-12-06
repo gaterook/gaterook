@@ -1670,6 +1670,11 @@ public class RunService {
   static final String WAIT_CHECK = "check";
   /** The checks found something in every round allowed: the person sends the run back to Plan or allows another. */
   static final String WAIT_ROUNDS = "rounds";
+  /**
+   * The person asked the agent to open the pull request from Hand off: the turn that does it leaves the work where it
+   * is, where any other message of theirs would take it back to Implementation.
+   */
+  static final String WAIT_PUBLISH = "publish";
   /** The part of a stage the run's own session or a single separate session reports. */
   private static final String MAIN = "main";
   /** The part of a stage the person decides: their approval of the plan, in the round of the review it follows. */
@@ -1997,10 +2002,10 @@ public class RunService {
 
   /**
    * What a turn that starts with {@code messages} changes in the run's stages: an answer to a stage the agent didn't
-   * report ends that wait; the person's message while the plan waits for its review or for them sends it back to Plan,
-   * and one after the work was reported (while it is checked, after the checks, or before the hand-off) sends it back
-   * to Implementation for another round. Returns what goes before the messages for the agent ({@code null}: nothing).
-   * Under the run's lock.
+   * report ends that wait, and so does the turn the person's request to open the pull request starts; the person's
+   * message while the plan waits for its review or for them sends it back to Plan, and one after the work was reported
+   * (while it is checked, after the checks, before the hand-off or after it) sends it back to Implementation for
+   * another round. Returns what goes before the messages for the agent ({@code null}: nothing). Under the run's lock.
    */
   private String stagesBeforeTurn(ActiveRun run, List<ActiveRun.Queued> messages) {
     DevelopmentRunEntity row = rows.get(run.id());
@@ -2012,18 +2017,25 @@ public class RunService {
       pipelines.update(row, q -> q.at(q.stage(), null));
       return null;
     }
+    if (WAIT_PUBLISH.equals(p.waiting())) {
+      // Only the request it was set for leaves the work where it is; another message goes on as any would.
+      p = pipelines.update(row, q -> q.at(q.stage(), null));
+      if (messages.size() == 1 && AgentPublication.isRequest(messages.getFirst().text())) {
+        return null;
+      }
+    }
     boolean person = messages.stream().anyMatch(m -> !m.gateRook());
     // An agent reads a slash command only at the start of a message, so nothing goes before one.
     boolean command = messages.getFirst().text().stripLeading().startsWith("/");
     if (!person || command) {
       return null;
     }
-    if (p.stage() == Stage.CHECKS || p.stage() == Stage.FINDINGS || p.stage() == Stage.HAND_OFF) {
-      boolean checking = p.stage() == Stage.CHECKS;
+    if (p.stage() == Stage.CHECKS || p.stage() == Stage.FINDINGS || p.stage() == Stage.HAND_OFF
+        || p.stage() == Stage.CLOSE) {
       stopChecks(run, row, p.round());
       backToWork(run, row);
       stageItem(run, Stage.IMPLEMENTATION, "Back to Implementation with your message", null, "info");
-      return FirstMessage.changes(checking, !p.off().contains(Stage.PLAN));
+      return FirstMessage.changes(p.stage(), !p.off().contains(Stage.PLAN), !p.off().contains(Stage.CHECKS));
     }
     boolean reviewing = p.stage() == Stage.PLAN_REVIEW && (p.waiting() == null || WAIT_LIMIT.equals(p.waiting()));
     if (!reviewing && !WAIT_APPROVAL.equals(p.waiting())) {
@@ -3823,6 +3835,7 @@ public class RunService {
       }
       String connection = connectionProblem(row);
       if (connection != null) throw ProblemException.conflict("Publication unavailable", connection);
+      requireHandOffStage(row);
       ActiveRun run = active.get(id);
       requireIdle(row, run);
       List<Reviewed> checked = reviewed(row, true);
@@ -3852,15 +3865,28 @@ public class RunService {
         throw ProblemException.conflict("Publication details masked", "A repository name, path or branch contains sensitive data. Review its configuration before publishing.");
       }
       MessageDraft draft = new MessageDraft(text(instruction, MAX_MESSAGE, "/targets"), List.of());
+      // From Hand off the agent's turn opens the pull request, and the work stays where it is (stagesBeforeTurn).
+      PipelineRows.Pipeline stages = stagesNow(row);
+      boolean publishing = stages != null && stages.stage() == Stage.HAND_OFF;
+      if (publishing) {
+        pipelines.update(row, q -> q.at(q.stage(), WAIT_PUBLISH));
+      }
       boolean queued;
-      if (run == null) {
-        queued = deliverMessage(row, draft, generation, false, HANDED_OFF.equals(row.getState()));
-      } else {
-        synchronized (run) {
-          if (active.get(id) != run || !ActiveRun.IDLE.equals(run.state()) || !run.queue().isEmpty()) throw publicationBusy();
-          requirePublicationMode(verified(id));
-          queued = acceptMessage(run, draft, generation, false);
+      try {
+        if (run == null) {
+          queued = deliverMessage(row, draft, generation, false, HANDED_OFF.equals(row.getState()));
+        } else {
+          synchronized (run) {
+            if (active.get(id) != run || !ActiveRun.IDLE.equals(run.state()) || !run.queue().isEmpty()) throw publicationBusy();
+            requirePublicationMode(verified(id));
+            queued = acceptMessage(run, draft, generation, false);
+          }
         }
+      } catch (RuntimeException e) {
+        if (publishing) {
+          pipelines.update(row, q -> WAIT_PUBLISH.equals(q.waiting()) ? q.at(q.stage(), null) : q);
+        }
+        throw e;
       }
       return new Sent(get(id), 0, List.of(), queued);
     }
@@ -3876,6 +3902,7 @@ public class RunService {
     verified(id);
     synchronized (lock(id)) {
       DevelopmentRunEntity row = mergeable(id);
+      requireHandOffStage(row);
       ActiveRun run = active.get(id);
       requireIdle(row, run);
       List<Reviewed> checked = reviewed(row, true);
@@ -3989,6 +4016,27 @@ public class RunService {
       }
       return get(id);
     }
+  }
+
+  /**
+   * The work of a run with stages leaves this computer only from Hand off, the person's decision once the work was
+   * reported and checked: before it nothing would have checked what goes out, and after it the run waits on Close for
+   * what was handed off, so a change goes back through Implementation and the checks first. A hand-off that stopped
+   * partway stopped on Hand off, and is finished there: once a message took the work back, finishing it elsewhere
+   * would push changes nothing checked. A run without stages has no such order.
+   */
+  private void requireHandOffStage(DevelopmentRunEntity row) {
+    PipelineRows.Pipeline p = stagesNow(row);
+    if (p == null || p.stage() == Stage.HAND_OFF) {
+      return;
+    }
+    boolean checks = !p.off().contains(Stage.CHECKS);
+    throw ProblemException.conflict("Not on Hand off", p.stage().ordinal() < Stage.HAND_OFF.ordinal()
+        ? "The run is on " + p.stage().label() + ". Its work is handed off on Hand off, once it is reported"
+            + (checks ? " and checked." : ".")
+        : "The work was handed off. Write to the agent to change it: the run goes back to Implementation, and "
+            + (checks ? "the checks run again before the next hand-off." : "the work comes back to Hand off once it "
+                + "is reported again."));
   }
 
   /** A verified run whose branches GateRook may merge now: not discarded and not partway through a hand-off. */
@@ -4248,10 +4296,12 @@ public class RunService {
       if (DISCARDED.equals(row.getState())) {
         throw discarded();
       }
+      // A connection that is gone ends every hand-off, whatever the stage: it is the answer that holds.
       String unavailable = connectionProblem(row);
       if (unavailable != null) {
         throw ProblemException.conflict("Hand-off unavailable", unavailable);
       }
+      requireHandOffStage(row);
       RunSettings settings = trackers.runSettings(row.getConnectionId(), false);
       if (Boolean.TRUE.equals(worklog) && !settings.offers().worklog()) {
         throw ProblemException.unprocessable("No work log", trackers.connection(row.getConnectionId()).label()
@@ -4446,6 +4496,8 @@ public class RunService {
         : outcome(results, warnings, false, false, commented, moved, logged);
     String stored = JSON.writeValueAsString(view);
     String prUrl = view.pullRequestUrl();
+    // The stage keeps what was handed off before the run says so: a crash between the two leaves the record ahead.
+    handedOffStage(row, view);
     DevelopmentRunEntity done = rows.update(id, x -> {
       x.setHandoff(stored);
       x.setPrUrl(prUrl);
@@ -4462,6 +4514,26 @@ public class RunService {
     events.changed(id, HANDED_OFF, null, done.getLastSeq());
     events.forget(id);
     return new HandedOff(get(id), view, masked.outcome().fields() + maskedElsewhere);
+  }
+
+  /**
+   * A hand-off's result on Hand off. With a pull request, or the compare page to open it from, the run moves on to
+   * Close, which waits for the merge (and with Close off, ends there, skipped); one that left the pull request out
+   * stays on Hand off, waiting for one.
+   */
+  private void handedOffStage(DevelopmentRunEntity row, HandOffView view) {
+    PipelineRows.Pipeline p = stagesNow(rows.get(row.getId()));
+    if (p == null) {
+      return;
+    }
+    boolean leftOut = view.pullRequestUrl() == null && view.compareUrl() == null;
+    ObjectNode report = JsonNodeFactory.instance.objectNode().put("branch", view.branch())
+        .put("commitSha", view.commitSha()).put("pullRequestUrl", view.pullRequestUrl())
+        .put("compareUrl", view.compareUrl()).put("via", view.via()).put("commented", view.commented())
+        .put("moved", view.moved());
+    Instant now = clock.instant();
+    stageRows.put(row.getId(), Stage.HAND_OFF, p.round(), MAIN, leftOut ? "waiting" : "done", report, null, now, now);
+    pipelines.update(row, q -> q.at(leftOut ? Stage.HAND_OFF : Stage.CLOSE, null));
   }
 
   private HandOffView outcome(Map<String, RepositoryHandOff> results, List<String> warnings, boolean partial,

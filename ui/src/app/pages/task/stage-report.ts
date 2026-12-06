@@ -1,12 +1,13 @@
 import { ChangeDetectionStrategy, Component, computed, inject, input, viewChild } from '@angular/core';
 import {
-  BriefReport, CheckFinding, CheckReport, FindingSource, FindingsReport, PlanReport, PlanReviewReport, Run, RunPipeline,
-  RunStage, RunStageId, RunStagePart, TestPlanCase, TestPlanReport, WorkReport,
+  BriefReport, CheckFinding, CheckReport, FindingSource, FindingsReport, HandOffDone, HandOffReport, PlanReport,
+  PlanReviewReport, Run, RunPipeline, RunStage, RunStageId, RunStagePart, TestPlanCase, TestPlanReport, WorkReport,
 } from '../../core/api/development.api';
 import { TimeService } from '../../core/time/time.service';
 import { GwDialog, GwDialogClose } from '../../kit/dialog';
 import { GwIcon } from '../../kit/icons';
 import { endedText, endedWithout, inFile, stageLabel, today } from './run-stages';
+import { handOffSteps, movedStatus } from './task.data';
 
 const capital = (text: string): string => (text ? `${text[0].toUpperCase()}${text.slice(1)}` : text);
 
@@ -370,7 +371,15 @@ const text = (words: string): Piece => ({ text: words });
           <section class="gw-stack gw-stack--sm" [id]="id() + '-' + s.id" [attr.aria-labelledby]="id() + '-' + s.id + '-t'" tabindex="-1">
             <h3 class="gw-text-h3" [id]="id() + '-' + s.id + '-t'">{{ label(s.id) }}</h3>
             <p class="gw-text-caption gw-fg-muted">@for (x of caption(s); track $index) {@if (x.at; as at) {<time [attr.datetime]="time.iso(at)" [attr.title]="time.absolute(at)">{{ when(at) }}</time>} @else {{{ x.text }}}}</p>
-            @if (s.report || s.parts?.length) {
+            @let did = s.id === 'hand-off' ? handOffDid(s) : [];
+            @if (did.length) {
+              <!-- GateRook's own record of the hand-off, as its stage card says it. -->
+              <ul class="gw-stack gw-stack--sm" aria-label="What GateRook did">
+                @for (step of did; track $index) {
+                  <li class="gw-text-small"><svg lucideIcon="circle-check" class="gw-icon gw-icon--sm gw-fg-success"></svg> {{ step }}<span class="gw-sr-only">, done</span></li>
+                }
+              </ul>
+            } @else if (s.report || s.parts?.length) {
               <gw-stage-report [stage]="s" [risk]="run().pipeline?.risk ?? null" [planned]="planned()" />
             } @else {
               <p class="gw-text-small gw-fg-muted">No result: the session ended without one.@if (s.approvedAt; as at) { {{ approval(s) }} <time [attr.datetime]="time.iso(at)" [attr.title]="time.absolute(at)">{{ when(at) }}</time>.}</p>
@@ -424,6 +433,8 @@ export class GwRunTaskFile {
         const cleared = s.state === 'done' && checks?.outcome === 'done' ? checks.endedAt : null;
         return [text('Sorted'), ...at(sorted[sorted.length - 1]), ...(cleared ? [text(' · nothing left'), ...at(cleared)] : [])];
       }
+      case 'hand-off':
+        return [text('Handed off by you'), ...at(s.endedAt)];
     }
     if (s.outcome === 'ended') return [text(endedWithout(s.id)), ...at(s.endedAt)];
     const by = s.id === 'plan-review' ? `Checked by a separate session of ${agent}`
@@ -436,6 +447,19 @@ export class GwRunTaskFile {
   /** The time it ended, or the day when that was another day. */
   protected when(at: string | null | undefined): string {
     return endedText(this.time, at);
+  }
+
+  /**
+   * What GateRook's hand-off did, one step each ("Pushed gaterook/ord-470", "Opened pull request #214"): from the run's
+   * record of it, else from what the Hand off stage kept of an earlier hand-off.
+   */
+  protected handOffDid(s: RunStage): readonly string[] {
+    const run = this.run();
+    const report = s.report as HandOffReport | null | undefined;
+    const done: HandOffDone | null = run.handoff && !run.handoff.partial
+      ? run.handoff
+      : report ? { ...report, warnings: [], at: s.endedAt ?? '', loggedSeconds: null } : null;
+    return done ? handOffSteps(run.key, done, movedStatus(done.moved), null).map(capital) : [];
   }
 
   /** A review that ended without a verdict, which the person let through: "Medium risk, so it waited for you: …". */

@@ -13,11 +13,19 @@ final class AgentPublication {
   record Repository(String worktree, String branch, String baseSha, String reviewedHead, String reviewedTree,
       String target, String targetSha, PullRequestRemote prRemote) {}
 
+  /** How the request starts, so that a turn can tell it from the person's other messages. */
+  private static final String LEAD = "Create a pull request into each selected target branch. I selected this action "
+      + "in Review for ";
+
   private AgentPublication() {}
 
+  /** Whether {@code text} is such a request. */
+  static boolean isRequest(String text) {
+    return text.startsWith(LEAD);
+  }
+
   static String message(String issueKey, List<Repository> repositories) {
-    StringBuilder text = new StringBuilder("Create a pull request into each selected target branch.")
-        .append(" I selected this action in Review for ").append(quote(issueKey))
+    StringBuilder text = new StringBuilder(LEAD).append(quote(issueKey))
         .append(". Execute it now in this task chat within the run's permissions.")
         .append("\n\nVerify each worktree, its reviewed HEAD and its complete tree, including uncommitted changes. ")
         .append("Worktree paths below are relative to the task working directory. ")

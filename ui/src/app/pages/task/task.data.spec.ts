@@ -16,14 +16,18 @@ import {
   filesOf,
   folded,
   handOffText,
+  handedOffLine,
   isStep,
   modelLine,
+  movedStatus,
   needsYou,
   othersStay,
   permissionTitle,
   phaseOf,
   planning,
   planOf,
+  pullNumber,
+  pullRequests,
   stageWait,
   usageLimit,
   questionMeta,
@@ -212,6 +216,8 @@ describe('a run’s status', () => {
     for (const state of ['working', 'stopped'] as const) {
       expect(stageWait(run({ state, pipeline: waitingApproval() }))).toBeNull();
     }
+    // Nor while the agent's turn the person asked to open the pull request is on its way.
+    expect(stageWait(run({ state: 'idle', pipeline: afterWork('hand-off', [], { waiting: 'publish' }) }))).toBeNull();
     expect(needsYou(run({ state: 'stopped', pipeline: waitingApproval() }))).toBe(false);
   });
 
@@ -1021,6 +1027,30 @@ describe('the hand-off toast', () => {
     ).toBe('Pushed gaterook/ord-482 and opened pull request #7 that fixes #412.');
     expect(spent(30)).toBe('1 min');
     expect(spent(3600)).toBe('1 h');
+  });
+
+  it('says in one line what a finished hand-off left, and what a Jira move moved the issue to', () => {
+    const pr = 'https://github.com/acme/orders-service/pull/215';
+    expect(handedOffLine(done({ pullRequestUrl: pr }))).toBe('By you · pull request #215');
+    expect(handedOffLine(done({ pullRequestUrl: 'https://git.example.com/merge_requests/9' }))).toBe('By you · its pull request');
+    expect(handedOffLine(done())).toBe('Pushed by you · no pull request yet');
+    const repo = (url: string | null) => ({
+      id: url ?? 'none', folderDisplay: '~/code/x', branch: 'b', commitSha: null, pullRequestUrl: url, compareUrl: null,
+      via: null, pushed: true,
+    });
+    const two = done({ pullRequestUrl: pr, repositories: [repo(pr), repo('https://github.com/acme/web/pull/7'), repo(null)] });
+    expect(pullRequests(two)).toBe(2);
+    expect(handedOffLine(two)).toBe('By you · 2 pull requests');
+    expect(pullRequests(done({ pullRequestUrl: pr }))).toBe(1);
+    expect(pullRequests(null)).toBe(0);
+    expect(pullNumber(pr)).toBe('215');
+    expect(pullNumber(`${pr}/`)).toBe('215');
+    expect(pullNumber(null)).toBeNull();
+    // Only a Jira move to a status names it; GitHub's "Close as completed" and none name nothing.
+    expect(movedStatus('Move to In Review')).toBe('In Review');
+    expect(movedStatus('Close as completed')).toBeNull();
+    expect(movedStatus('Move to ')).toBeNull();
+    expect(movedStatus(null)).toBeNull();
   });
 });
 

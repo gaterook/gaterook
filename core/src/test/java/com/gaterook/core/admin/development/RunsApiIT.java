@@ -72,6 +72,13 @@ class RunsApiIT {
   private static final String LEAKED = "ghp_" + "Zq81LmN0pR4sT7uV2wX5yA9bC3dE6fG1hJ4k";
   private static final String LEAKED_IN_COMMENT = "ghp_" + "Yx72KmP1qS5tU8vW3xZ6yB0cD4eF7gH2iJ5m";
   private static final String GITHUB_TOKEN = "github_pat_11RUNSAPI0abcdefghij1234567890zz";
+  /**
+   * The agent's report of its work. A run's work leaves only from Hand off, which a run with the checks off reaches
+   * with this report; a line after it stays the agent's last reply, the plan's summary.
+   */
+  private static final String REPORT = "report report_work {\"summary\":\"Refunds of half a cent round up\","
+      + "\"checks\":[{\"command\":\"mvn test\",\"result\":\"passed\",\"detail\":\"12 tests\"}],"
+      + "\"rollback\":\"Revert the commit\"}";
   private static final byte[] PNG = {(byte) 0x89, 'P', 'N', 'G', 13, 10, 26, 10, 0, 0, 0, 13, 'I', 'H', 'D', 'R'};
   private static final String SCREENSHOT =
       "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
@@ -196,11 +203,17 @@ class RunsApiIT {
         + "\",\"key\":\"" + key + "\",\"agent\":\"claude-code\"}");
   }
 
+  /**
+   * A run of {@code message} in {@code mode}. Unless {@code extra} chooses its stages, it starts on the work with the
+   * stages before it and the checks off, so the work goes to Hand off once the agent reports it (RunStagesIT runs
+   * the stages themselves).
+   */
   private static JsonNode start(String message, String mode, String extra) {
     JsonNode p = preview();
+    String stages = extra.contains("\"stagesOff\"") ? "" : ",\"stagesOff\":[\"brief\",\"plan\",\"test-plan\",\"checks\"]";
     JsonNode started = api.expect(201, HttpMethod.POST, "/api/development/runs", "{\"previewId\":\"" + p.get("previewId")
-        .asString() + "\",\"message\":" + JSON.writeValueAsString(message) + ",\"mode\":\"" + mode + "\"" + extra
-        + "}");
+        .asString() + "\",\"message\":" + JSON.writeValueAsString(message) + ",\"mode\":\"" + mode + "\"" + stages
+        + extra + "}");
     assertThat(started.at("/run/branch").asString()).isEqualTo(p.get("branch").asString());
     return started;
   }
@@ -541,8 +554,8 @@ class RunsApiIT {
       String taken = all.get("branch").asString();
       TestRepos.git(frontend, "branch", taken);
       JsonNode teamRun = api.expect(201, HttpMethod.POST, "/api/development/runs", "{\"previewId\":"
-          + all.get("previewId") + ",\"message\":\"write 1-shop/server.txt changed\\nwrite 2-web/client.txt changed\"}")
-          .get("run");
+          + all.get("previewId") + ",\"message\":\"write 1-shop/server.txt changed\\nwrite 2-web/client.txt changed\","
+          + "\"stagesOff\":[\"brief\",\"plan\",\"test-plan\",\"checks\"]}").get("run");
       String teamId = teamRun.get("id").asString();
       String teamPath = "/api/development/runs/" + teamId;
       Path workspace = Path.of(teamRun.get("worktree").asString());
@@ -2463,7 +2476,7 @@ class RunsApiIT {
 
   @Test
   void publicationActionsSendTheReviewedDestinationToTheAgentInTheSameConversation() throws Exception {
-    String initial = "write review.txt reviewed\nexit-after-reply";
+    String initial = "write review.txt reviewed\n" + REPORT + "\nexit-after-reply";
     JsonNode run = start(initial, "edit", "").get("run");
     String id = run.get("id").asString();
     String route = "/api/development/runs/" + id;
@@ -2563,7 +2576,7 @@ class RunsApiIT {
 
   @Test
   void gateRookMergesIntoABranchCheckedOutElsewhereAfterAConflictingTargetIsBroughtInAndResolved() throws Exception {
-    JsonNode run = start("write review.txt reviewed", "edit", "").get("run");
+    JsonNode run = start("write review.txt reviewed\n" + REPORT, "edit", "").get("run");
     String id = run.get("id").asString();
     String route = "/api/development/runs/" + id;
     String merge = route + "/merge";
@@ -2661,7 +2674,9 @@ class RunsApiIT {
     TestRepos.git(tree, "switch", "-c", "other-checkout");
     TestRepos.commit(tree, "feature.txt", "Feature work\n", "Start another feature");
     String source = TestRepos.head(tree);
-    api.expect(200, HttpMethod.POST, url + "/messages", "{\"text\":\"write result.txt reviewed changes\"}");
+    // The follow-up reports the work, so the run waits on Hand off.
+    api.expect(200, HttpMethod.POST, url + "/messages", "{\"text\":" + JSON.writeValueAsString(
+        "write result.txt reviewed changes\n" + REPORT) + "}");
     awaitRun(id, RunsApiIT::idle, "the follow-up on the feature branch");
     assertThat(tree.resolve("result.txt")).hasContent("reviewed changes");
     TestRepos.git(tree, "add", "feature.txt", "result.txt");
@@ -2678,8 +2693,9 @@ class RunsApiIT {
           .contains("+reviewed changes");
       api.expect(409, HttpMethod.POST, url + "/handoff", handOff(onBranch, "Previous review", publish));
       api.expect(200, HttpMethod.POST, url + "/stop", null);
-      api.expect(200, HttpMethod.POST, url + "/messages",
-          "{\"text\":\"say ready to publish\",\"resumeIfNeeded\":true}");
+      // A message on Hand off takes the work back to Implementation; the agent reports it again.
+      api.expect(200, HttpMethod.POST, url + "/messages", "{\"text\":" + JSON.writeValueAsString(REPORT
+          + "\nsay ready to publish") + ",\"resumeIfNeeded\":true}");
       awaitItem(id, "text", t -> "ready to publish".equals(t.at("/payload/text").asString()));
       awaitRun(id, RunsApiIT::idle, "the follow-up on the detached commit");
       JsonNode detached = plan(id);
@@ -2714,7 +2730,7 @@ class RunsApiIT {
     JsonNode saved = api.expect(200, HttpMethod.PUT, scopes, "{\"scope\":\"PAY\",\"folders\":[" + keep
         + ",{\"folderToken\":\"" + grant + "\",\"baseBranch\":\"main\"}],\"version\":" + original.get("version") + "}");
     try {
-      JsonNode run = start("say Ready.", "edit", "").get("run");
+      JsonNode run = start(REPORT + "\nsay Ready.", "edit", "").get("run");
       String id = run.get("id").asString();
       awaitRun(id, RunsApiIT::idle, "the turn to end");
       JsonNode repos = run.get("repositories");
@@ -2794,8 +2810,18 @@ class RunsApiIT {
       assertThat(jira.to("POST", "/rest/api/2/issue/PAY-311/transitions")).hasSize(transitions + 1);
       assertThat(jira.to("POST", "/rest/api/2/issue/PAY-311/worklog")).hasSize(logs + 1);
 
-      // GateRook brings a newer web branch into the second repository, which moves only that one's base, then merges
-      // both repositories into their own local branches.
+      // The handed-off work waits on Close: a local merge is refused there, and a message takes the work back.
+      String mergeRoute = "/api/development/runs/" + id + "/merge";
+      JsonNode closing = plan(id);
+      assertThat(api.expect(409, HttpMethod.POST, mergeRoute, "{\"headSha\":\"" + closing.get("localMergeHeadSha")
+          .asString() + "\",\"treeSha\":\"" + closing.get("treeSha").asString() + "\",\"targets\":{}}").get("title")
+          .asString()).isEqualTo("Not on Hand off");
+      api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/messages", "{\"text\":"
+          + JSON.writeValueAsString(REPORT + "\nsay Both fixes are in.") + ",\"resumeIfNeeded\":true}");
+      awaitRun(id, r -> "hand-off".equals(r.at("/pipeline/stage").asString()) && idle(r), "the work on Hand off again");
+
+      // On Hand off, GateRook brings a newer web branch into the second repository, which moves only that one's base,
+      // then merges both repositories into their own local branches.
       TestRepos.git(repo, "branch", "merge/both", "HEAD");
       TestRepos.git(web, "branch", "merge/both", "HEAD");
       String newer = TestRepos.git(web, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "Newer web");
@@ -2816,7 +2842,7 @@ class RunsApiIT {
         mains.putObject(project.path("id").asString()).put("branch", "merge/both")
             .put("sha", project.at("/localTargetBranches/merge~1both").asString());
       }
-      JsonNode merged = api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/merge", both);
+      JsonNode merged = api.expect(200, HttpMethod.POST, mergeRoute, both);
       assertThat(merged.get("merges").valueStream().map(m -> m.path("conflicts").isEmpty())).containsExactly(true, true);
       assertThat(TestRepos.git(repo, "show", "merge/both:fix.txt")).isEqualTo("backend fix");
       assertThat(TestRepos.git(web, "show", "merge/both:fix.txt")).isEqualTo("frontend fix");
@@ -2853,7 +2879,7 @@ class RunsApiIT {
     int transitions = jira.to("POST", "/rest/api/2/issue/PAY-311/transitions").size();
     int worklogs = jira.to("POST", "/rest/api/2/issue/PAY-311/worklog").size();
     String account = preview().get("accountName").asString();
-    JsonNode r = start("write fix.txt round half up\nsay Refunds now round half up.", "edit",
+    JsonNode r = start("write fix.txt round half up\n" + REPORT + "\nsay Refunds now round half up.", "edit",
         ",\"endpoints\":[\"default\"]").get("run");
     String id = r.get("id").asString();
     String branch = r.get("branch").asString();
@@ -3042,7 +3068,8 @@ class RunsApiIT {
   @Test
   void aHandOffThatLeftThePullRequestOutLetsGateRookMergeAndOpenItLater() throws Exception {
     int comments = jira.to("POST", "/rest/api/2/issue/PAY-311/comment").size();
-    JsonNode r = start("write fix.txt round half up\nsay Refunds now round half up.", "edit", "").get("run");
+    JsonNode r = start("write fix.txt round half up\n" + REPORT + "\nsay Refunds now round half up.", "edit", "")
+        .get("run");
     String id = r.get("id").asString();
     String branch = r.get("branch").asString();
     awaitRun(id, RunsApiIT::idle, "the turn to end");
@@ -3162,7 +3189,8 @@ class RunsApiIT {
         .asString() + ". Run the tests before you finish, then summarize what you changed and why.");
     String account = p.get("accountName").asString();
     JsonNode r = api.expect(201, HttpMethod.POST, "/api/development/runs", "{\"previewId\":\""
-        + p.get("previewId").asString() + "\",\"message\":\"write half.txt up\\nsay Done.\"}").get("run");
+        + p.get("previewId").asString() + "\",\"message\":" + JSON.writeValueAsString("write half.txt up\n" + REPORT
+            + "\nsay Done.") + ",\"stagesOff\":[\"brief\",\"plan\",\"test-plan\",\"checks\"]}").get("run");
     String id = r.get("id").asString();
     String branch = r.get("branch").asString();
     awaitRun(id, RunsApiIT::idle, "the turn to end");

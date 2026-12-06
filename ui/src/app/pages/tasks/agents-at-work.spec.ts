@@ -5,8 +5,27 @@ import { Run } from '../../core/api/development.api';
 import { DevelopmentStore } from '../../core/stores/development.store';
 import { TimeService } from '../../core/time/time.service';
 import { provideKitIcons } from '../../kit/icons';
-import { afterWork, checks, limitedReview, pipeline, run, waitingApproval, withStage } from '../task/task.fixtures';
-import { GwAgentsAtWork, planLine } from './agents-at-work';
+import {
+  COMPARE_ONLY, HANDED_OFF, LEFT_OUT, afterWork, checks, handedOff, limitedReview, pipeline, run, waitingApproval, withStage,
+} from '../task/task.fixtures';
+import { GwAgentsAtWork, handedOffNote, planLine } from './agents-at-work';
+
+describe('handedOffNote', () => {
+  it('says what a handed-off run waits for, as its Stages card does, or what its hand-off opened', () => {
+    const after = (done: typeof HANDED_OFF, off: Parameters<typeof handedOff>[1] = []) =>
+      handedOffNote(run({ state: 'handed-off', handoff: done, pipeline: handedOff(done, off) }));
+    expect(after(HANDED_OFF)).toBe('Waits for the merge');
+    expect(after(COMPARE_ONLY)).toBe('Waits for the pull request to be opened');
+    // Left out, its Hand off waits for the person.
+    expect(after(LEFT_OUT)).toBe('No pull request yet');
+    // Close off: nothing waits in GateRook, the pull request says where the work is.
+    expect(after(HANDED_OFF, ['close'])).toBe('Pull request #214');
+    expect(after(LEFT_OUT, ['close'])).toBe('No pull request yet');
+    // A run from before stages, or one not handed off, has nothing to add.
+    expect(handedOffNote(run({ state: 'handed-off', handoff: HANDED_OFF }))).toBeNull();
+    expect(handedOffNote(run({ state: 'idle', pipeline: handedOff() }))).toBeNull();
+  });
+});
 
 describe('planLine', () => {
   it('says the step the agent is on, or that all are done', () => {

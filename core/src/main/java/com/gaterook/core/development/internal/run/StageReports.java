@@ -288,8 +288,24 @@ public final class StageReports {
             + count(n, "finding left", "findings left")
             : count(n, "finding", "findings") + " went back to " + back.label();
       }
+      // The hand-off is always the person's: GateRook acts on it, and the agent's own ways leave it on Hand off.
+      // What it did, not what is left: Close says it waits for the pull request, and offers its compare page.
+      case HAND_OFF -> report.path("pullRequestUrl").isString()
+          ? "By you · " + pullRequest(report.path("pullRequestUrl").asString())
+          : "Pushed by you · no pull request yet";
       default -> null;
     };
+  }
+
+  /** "pull request #42" for a pull request's address, else "pull request opened". */
+  private static String pullRequest(String url) {
+    int at = url.lastIndexOf("/pull/");
+    String tail = at < 0 ? "" : url.substring(at + "/pull/".length());
+    int digits = 0;
+    while (digits < tail.length() && digits < 10 && Character.isDigit(tail.charAt(digits))) {
+      digits++;
+    }
+    return digits > 0 && digits < 10 ? "pull request #" + tail.substring(0, digits) : "pull request opened";
   }
 
   /** Who found a finding, by its {@code from}: one of the three checks, or GateRook itself. */

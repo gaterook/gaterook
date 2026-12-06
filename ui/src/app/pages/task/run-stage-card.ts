@@ -1,18 +1,26 @@
 import { NgTemplateOutlet } from '@angular/common';
-import { ChangeDetectionStrategy, Component, TemplateRef, computed, inject, input } from '@angular/core';
+import { ChangeDetectionStrategy, Component, TemplateRef, computed, inject, input, output } from '@angular/core';
 import {
-  CheckReport, FindingSource, Run, RunPipeline, RunStage, RunStageId, RunStagePart, RunStageWait, TestPlanReport,
+  CheckReport, FindingSource, HandOffDone, Run, RunPipeline, RunStage, RunStageId, RunStagePart, RunStageWait,
+  TestPlanReport,
 } from '../../core/api/development.api';
 import { TimeService } from '../../core/time/time.service';
 import { GwIcon } from '../../kit/icons';
 import { backAt, endedText, stageLabel, today } from './run-stages';
 import { CHECKS, FOUND_BY, GwStageReport, checkCell, count, findingsOf, planOf, reviewOf, workOf } from './stage-report';
-import { stageWait } from './task.data';
+import { handOffSteps, movedStatus, pullNumber, pullRequestLeftOut, pullRequests, stageWait } from './task.data';
 
 const capital = (text: string): string => `${text[0].toUpperCase()}${text.slice(1)}`;
 
 /** What answers an alert: the approval, a report asked for, another try, a decision after the rounds, the hand-off. */
 export type AskAnswer = 'approve' | 'ask' | 'retry' | 'send-back' | 'allow-round' | 'hand-off';
+
+/** A page of the hand-off the desktop opens: a repository's pull request, or its compare page to open one. */
+export interface HandOffLink {
+  readonly folderId: string;
+  readonly kind: 'pull-request' | 'compare';
+  readonly label: string;
+}
 
 /**
  * What is asked of the person (kit task.html, DESIGN.md "Agent runs"): one alert while it is their turn on the run's
@@ -28,10 +36,15 @@ export interface StageAsk {
   readonly icon: string;
   readonly title: string;
   readonly body: string;
-  /** The primary action: Approve plan, Ask for the brief, Try again, Send back to Plan, Hand off. */
+  /** The alert's action: Approve plan, Ask for the brief, Try again, Send back to Plan, Hand off. */
   readonly action: string;
   readonly actionIcon: string;
   readonly answer: AskAnswer;
+  /**
+   * The action is the page's primary one, and Send is then a default button. A step that can wait, such as the pull
+   * request a hand-off left out, leaves the primary action to Send.
+   */
+  readonly primary: boolean;
   /** A second answer beside the primary one: Allow one more round. */
   readonly other: { readonly label: string; readonly icon: string; readonly answer: AskAnswer } | null;
   /** What Try again starts again, for its toast: "the plan review", "the security check"; empty for another answer. */
@@ -76,9 +89,14 @@ export function stageAsk(run: Run | null, agent: string, time: TimeService | nul
   const p = run?.pipeline;
   if (!run || !p) return null;
   const wait = stageWait(run);
-  if (!wait) return p.stage === 'hand-off' && between(run) ? handOffAsk(run, p) : null;
+  if (!wait) {
+    if (p.stage !== 'hand-off') return null;
+    // Handed off with the pull request left out, the run stays on Hand off until one is open.
+    if (run.state === 'handed-off') return pullRequestLeftOut(run.handoff) ? leftOutAsk(run, p, time) : null;
+    return between(run) ? handOffAsk(run, p) : null;
+  }
   const find = (id: RunStageId): RunStage | undefined => p.stages.find((s) => s.id === id);
-  const plain = { tone: 'warning', limited: false, other: null, subject: '' } as const;
+  const plain = { tone: 'warning', limited: false, other: null, subject: '', primary: true } as const;
   const review = find('plan-review');
   const r = reviewOf(review);
   if (wait === 'limit' && p.stage === 'checks') {
@@ -213,6 +231,19 @@ function checkedText(p: RunPipeline): { readonly tone: 'success' | 'warning' | '
 }
 
 /**
+ * What a hand-off now adds to an earlier one, whose work came back with the person's message: the changes go to the
+ * pull request it opened, or to the branch it pushed. Null for a first hand-off, when nothing has left this computer.
+ */
+function handedBefore(done: HandOffDone | null | undefined): string | null {
+  if (!done || done.partial) return null;
+  const pulls = pullRequests(done);
+  if (pulls > 1) return `Handing off again adds the changes to its ${pulls} pull requests`;
+  const n = pullNumber(done.pullRequestUrl);
+  if (done.pullRequestUrl) return `Handing off again adds the changes to ${n ? `pull request #${n}` : 'the pull request'}`;
+  return `Handing off again pushes the changes to ${done.branch}`;
+}
+
+/**
  * The hand-off's alert: the work is ready for the person's review, and Hand off is the one action (kit task.html). What
  * the checks found and nobody fixed (Findings off) keeps it a warning.
  */
@@ -228,13 +259,40 @@ function handOffAsk(run: Run, p: RunPipeline): StageAsk {
     title: partial ? 'Hand-off incomplete' : open ? 'Ready for review, with open findings' : 'Ready for review',
     body: partial
       ? 'Part of the hand-off is done already. Review what is left and finish it.'
-      : `${checked.text}. Nothing has left this computer.`,
+      : `${checked.text}. ${handedBefore(run.handoff) ?? 'Nothing has left this computer'}.`,
     action: partial ? 'Finish the hand-off' : `Hand off ${run.key}`,
     actionIcon: 'git-pull-request',
     answer: 'hand-off',
+    primary: true,
     other: null,
     subject: '',
     caption: 'or write what to change below',
+  };
+}
+
+/**
+ * A hand-off that pushed the branch and left the pull request out (kit task.html): nothing is open yet, and the one
+ * action opens the ways that are left, GateRook's pull request or the agent's. It can wait, so Send stays primary.
+ */
+function leftOutAsk(run: Run, p: RunPipeline, time: TimeService | null): StageAsk {
+  const at = run.handoff?.at;
+  const when = at && time ? ` ${today(time, at) ? 'at' : 'on'} ${endedText(time, at)}` : '';
+  const close = p.stages.find((s) => s.id === 'close')?.state !== 'skipped';
+  return {
+    wait: 'hand-off',
+    tone: 'info',
+    limited: false,
+    icon: 'git-merge',
+    title: 'No pull request is open yet',
+    body: `GateRook pushed the branch${when}. ${close ? 'Close starts' : 'The hand-off is done'} once the work is `
+      + 'merged or a pull request is open.',
+    action: 'Merge or open a pull request',
+    actionIcon: 'git-merge',
+    answer: 'hand-off',
+    primary: false,
+    other: null,
+    subject: '',
+    caption: '',
   };
 }
 
@@ -261,6 +319,7 @@ export function testPlanAsk(run: Run | null, agent: string, time: TimeService | 
     action: 'Try again',
     actionIcon: 'rotate-cw',
     answer: 'retry',
+    primary: true,
     other: null,
     subject: 'the test plan',
     caption: '',
@@ -292,7 +351,9 @@ export function skippedOpen(p: RunPipeline): readonly string[] {
  * The card of the stage the run is on (kit task.html): named as the stage, with what it has. Brief and Plan say what
  * shows there once the agent reports it; Plan, when sent back, the review's blockers and the plan before them; Plan
  * review the critic's verdict and the plan it checked; Checks the three checks of the round; Findings, after the last
- * round, what is still open and in which rounds it failed; Hand off the package to read before the person's decision.
+ * round, what is still open and in which rounds it failed; Hand off the package to read before the person's decision,
+ * and after it what GateRook did when the pull request was left out (or when Close is off); Close what it waits for,
+ * with the pull request's link, and what follows the merge.
  */
 @Component({
   selector: 'section[gwRunStageCard]',
@@ -302,9 +363,15 @@ export function skippedOpen(p: RunPipeline): readonly string[] {
   template: `
     <header class="gw-card__header">
       <div class="gw-card__heading">
-        <h2 class="gw-card__title" id="tk-stage-t">{{ title() }}</h2>
+        <h2 class="gw-card__title" id="tk-stage-t" tabindex="-1">{{ title() }}</h2>
         <p class="gw-card__description">{{ description() }}@if (at(); as t) { <time [attr.datetime]="time.iso(t)" [attr.title]="time.absolute(t)">{{ atText() }}</time>}{{ after() }}</p>
       </div>
+      @if ((stage() === 'close' || handedOff()) && links().length === 1) {
+        @let l = links()[0];
+        <div class="gw-card__actions">
+          <button class="gw-btn gw-btn--sm" type="button" (click)="openLink.emit(l)"><svg lucideIcon="git-pull-request" class="gw-icon gw-icon--sm"></svg> {{ l.label }}<span class="gw-sr-only"> (opens in your browser)</span></button>
+        </div>
+      }
     </header>
     <div class="gw-card__body gw-stack">
       @switch (stage()) {
@@ -361,6 +428,17 @@ export function skippedOpen(p: RunPipeline): readonly string[] {
           <p class="gw-text-caption gw-fg-muted">A finding goes back to the stage that caused it, and after a fix all three checks run again.</p>
         }
         @case ('hand-off') {
+          @if (handedOff()) {
+            <ul class="gw-stack gw-stack--sm" aria-label="What GateRook did">
+              @for (step of didSteps(); track $index) {
+                <li class="gw-text-small"><svg lucideIcon="circle-check" class="gw-icon gw-icon--sm gw-fg-success"></svg> {{ step }}<span class="gw-sr-only">, done</span></li>
+              }
+            </ul>
+            @if (links().length > 1) {
+              <p class="gw-text-small">@for (l of links(); track l.folderId) {@if (!$first) {<br>}<button class="gw-btn gw-btn--link gw-btn--sm" type="button" (click)="openLink.emit(l)">{{ l.label }}<span class="gw-sr-only"> (opens in your browser)</span></button>}</p>
+            }
+            <p class="gw-text-caption gw-fg-muted">The worktree stays until you discard the run.</p>
+          } @else {
           <section class="gw-stack gw-stack--sm" aria-labelledby="tk-stage-what-t">
             <h3 class="gw-text-h3" id="tk-stage-what-t">What changed</h3>
             @if (work(); as w) {
@@ -401,6 +479,17 @@ export function skippedOpen(p: RunPipeline): readonly string[] {
               <div class="gw-kv__row"><dt class="gw-kv__key">Documents</dt><dd class="gw-kv__value">@for (d of work()?.report?.documents ?? []; track $index) {@if (!$first) {<br>}{{ d }}} @empty {None to update}</dd></div>
             </dl>
           </section>
+          }
+        }
+        @case ('close') {
+          <dl class="gw-kv gw-kv--dense">
+            @if (links().length > 1) {
+              <div class="gw-kv__row"><dt class="gw-kv__key">Pull requests</dt><dd class="gw-kv__value">@for (l of links(); track l.folderId) {@if (!$first) {<br>}<button class="gw-btn gw-btn--link gw-btn--sm" type="button" (click)="openLink.emit(l)">{{ l.label }}<span class="gw-sr-only"> (opens in your browser)</span></button>}</dd></div>
+            }
+            <div class="gw-kv__row"><dt class="gw-kv__key">Test environment</dt><dd class="gw-kv__value">{{ testEnvironment() }}</dd></div>
+            <div class="gw-kv__row"><dt class="gw-kv__key">Retrospective</dt><dd class="gw-kv__value">After that: what this task adds to the project’s rules</dd></div>
+            <div class="gw-kv__row"><dt class="gw-kv__key">Until then</dt><dd class="gw-kv__value">{{ untilThen() }}</dd></div>
+          </dl>
         }
       }
     </div>
@@ -412,13 +501,53 @@ export class GwRunStageCard {
   readonly agent = input('');
   /** The page's list of the changed files with View diff, for the hand-off's package. */
   readonly changes = input<TemplateRef<unknown> | null>(null);
+  /** A pull request or compare page of the hand-off: the page asks the desktop to open it. */
+  readonly openLink = output<HandOffLink>();
 
   private readonly pipeline = computed(() => this.run().pipeline!);
-  protected readonly stage = computed(() => this.pipeline().stage);
+  /** The stage the card is named as: Hand off still once it is done, when Close is off and nothing follows it. */
+  protected readonly stage = computed(() => {
+    const p = this.pipeline();
+    return p.stage === 'close' && this.find('close')?.state === 'skipped' ? 'hand-off' : p.stage;
+  });
   protected readonly title = computed(() => stageLabel(this.stage()));
   private find(id: RunStage['id']): RunStage | null {
     return this.pipeline().stages.find((s) => s.id === id) ?? null;
   }
+
+  /** What GateRook's hand-off did, once the run was handed off. */
+  protected readonly handedOff = computed(() => (this.run().state === 'handed-off' ? (this.run().handoff ?? null) : null));
+  /** "Pushed gaterook/pay-311-ab12", "Commented on PAY-311", "Moved it to In Review". */
+  protected readonly didSteps = computed(() => {
+    const h = this.handedOff();
+    return h ? handOffSteps(this.run().key, h, movedStatus(h.moved), null).map(capital) : [];
+  });
+  /** The hand-off's pull requests, or compare pages to open them, one a repository. */
+  protected readonly links = computed((): readonly HandOffLink[] => {
+    const repos = (this.run().handoff?.repositories ?? []).filter((x) => x.pullRequestUrl || x.compareUrl);
+    return repos.map((x) => {
+      const n = pullNumber(x.pullRequestUrl);
+      const label = x.pullRequestUrl ? `Open pull request${n ? ` #${n}` : ''}` : 'Open the compare page';
+      return {
+        folderId: x.id,
+        kind: x.pullRequestUrl ? 'pull-request' : 'compare',
+        label: repos.length > 1 ? `${label} · ${x.folderDisplay}` : label,
+      };
+    });
+  });
+  /** What Close runs on the test environment after the merge: the test plan's cases that need it. */
+  protected readonly testEnvironment = computed(() => {
+    const s = this.find('test-plan');
+    if (!s || s.state === 'skipped') return 'Nothing runs there: Test plan is off for this run';
+    const n = ((s.report as TestPlanReport | null | undefined)?.cases ?? []).filter((c) => c.where === 'test-environment').length;
+    if (!n) return 'Nothing runs there: no case of the test plan needs it';
+    return `Starts after the merge: ${n === 1 ? '1 case of the test plan runs' : `${n} cases of the test plan run`} there`;
+  });
+  /** What stays while Close waits: the worktree, and the status the hand-off moved a Jira issue to. */
+  protected readonly untilThen = computed(() => {
+    const status = this.run().trackerKind === 'jira' ? movedStatus(this.run().handoff?.moved) : null;
+    return `The worktree stays${status ? `, and ${this.run().key} stays ${status} in Jira` : ''}`;
+  });
   protected readonly planStage = computed(() => (planOf(this.find('plan')) ? this.find('plan') : null));
   private readonly reviewStage = computed(() => this.find('plan-review'));
   protected readonly verdict = computed(() => reviewOf(this.reviewStage()));
@@ -517,8 +646,17 @@ export class GwRunStageCard {
           + (stopped ? ` · stopped ${today(this.time, stopped) ? 'at' : 'on'}` : '');
       }
       case 'hand-off': {
-        const at = this.work()?.at;
-        return `Prepared by ${agent}${at ? ` ${today(this.time, at) ? 'at' : 'on'}` : ''}`;
+        const at = this.at();
+        const when = at ? ` ${today(this.time, at) ? 'at' : 'on'}` : '';
+        return this.handedOff() ? `Handed off by you${when}` : `Prepared by ${agent}${when}`;
+      }
+      case 'close': {
+        const h = this.run().handoff;
+        const pulls = pullRequests(h);
+        if (pulls > 1) return `Waits for ${pulls} pull requests to be merged`;
+        const n = pullNumber(h?.pullRequestUrl);
+        if (h?.pullRequestUrl) return `Waits for ${n ? `pull request #${n}` : 'the pull request'} to be merged`;
+        return 'Waits for the pull request to be opened and merged';
       }
       default: {
         const s = this.reviewStage();
@@ -542,7 +680,7 @@ export class GwRunStageCard {
       case 'findings':
         return this.stoppedAt();
       case 'hand-off':
-        return this.work()?.at ?? null;
+        return this.handedOff()?.at ?? this.work()?.at ?? null;
       case 'plan-review':
         return this.waiting() && this.verdict() ? (this.reviewStage()?.endedAt ?? null) : null;
       default:
@@ -552,10 +690,17 @@ export class GwRunStageCard {
   protected readonly atText = computed(() =>
     this.stage() === 'brief' ? this.time.relative(this.at()) : endedText(this.time, this.at()),
   );
-  protected readonly after = computed(() =>
-    this.stage() === 'plan-review' && this.waiting() === 'approval' ? ' · waits for your approval'
-      : this.stage() === 'hand-off' ? ' · your decision' : '',
-  );
+  protected readonly after = computed(() => {
+    if (this.stage() === 'plan-review' && this.waiting() === 'approval') return ' · waits for your approval';
+    if (this.stage() !== 'hand-off') return '';
+    const h = this.handedOff();
+    if (!h) return ' · your decision';
+    if (pullRequestLeftOut(h)) return ' · the pull request was left out';
+    const pulls = pullRequests(h);
+    if (pulls > 1) return ` · ${pulls} pull requests`;
+    const n = pullNumber(h.pullRequestUrl);
+    return n ? ` · pull request #${n}` : '';
+  });
 
   /** "4 steps". */
   protected steps(s: RunStage): string {

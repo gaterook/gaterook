@@ -11,7 +11,7 @@ import { EndpointsStore } from '../../core/stores/endpoints.store';
 import { TimeService } from '../../core/time/time.service';
 import { provideKitIcons } from '../../kit/icons';
 import { ToastService } from '../../kit/toast.service';
-import { AGENTS, JIRA, run } from '../task/task.fixtures';
+import { AGENTS, HANDED_OFF, JIRA, LEFT_OUT, handedOff, run } from '../task/task.fixtures';
 import { TaskDraftStore } from '../task/task-draft.store';
 import { DESTINATION_STORAGE_KEY, OverviewPage, taskLists } from './overview.page';
 
@@ -204,6 +204,18 @@ describe('Overview', () => {
     // The search field waits for "/": nothing takes focus when the page opens.
     expect(document.activeElement).toBe(document.body);
     expect(el.querySelector('#ov-find')!.getAttribute('aria-keyshortcuts')).toBe('/');
+  });
+
+  it('says what a handed-off task with stages waits for', async () => {
+    const handed = (id: string, key: string, done: typeof HANDED_OFF) =>
+      run({ id, key, title: key, state: 'handed-off', handoff: done, pipeline: handedOff(done), endedAt: done.at });
+    const { el } = await render({ runs: [handed('r1', 'PAY-311', HANDED_OFF), handed('r2', 'PAY-322', LEFT_OUT), RUNS[2]] });
+    const captions = [...el.querySelectorAll('#ov-done li .gw-text-caption')].map((p) => p.textContent!.replace(/\s+/g, ' ').trim());
+    expect(captions).toEqual([
+      'Waits for the merge · Claude Code · Personal · handed off 6 min ago',
+      'No pull request yet · Claude Code · Personal · handed off 6 min ago',
+      'Claude Code · Personal · handed off 6 min ago',
+    ]);
   });
 
   it('drops the approvals line when nothing waits and says when no task needs you', async () => {

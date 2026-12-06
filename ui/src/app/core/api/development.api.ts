@@ -557,6 +557,21 @@ export interface FindingsReport {
   readonly back?: RunStageId;
 }
 
+/**
+ * What GateRook's hand-off did, as Hand off keeps it: the branch and commit it pushed, the pull request it opened (or
+ * the compare page left to open it, or neither when the person left it out), whether it commented on the issue and
+ * the move's label. GateRook's own record, not the agent's.
+ */
+export interface HandOffReport {
+  readonly branch: string;
+  readonly commitSha: string;
+  readonly pullRequestUrl: string | null;
+  readonly compareUrl: string | null;
+  readonly via: string | null;
+  readonly commented: boolean;
+  readonly moved: string | null;
+}
+
 /** How a stage's round ended, or where it is: see `RunStage`. */
 export type RunStageOutcome = 'working' | 'queued' | 'limited' | 'done' | 'ended' | 'stopped' | 'waiting';
 
@@ -592,19 +607,21 @@ export interface RunStage {
   readonly rounds?: number;
   readonly outcome?: RunStageOutcome | null;
   readonly endedAt?: Iso | null;
-  readonly report?: BriefReport | PlanReport | PlanReviewReport | TestPlanReport | WorkReport | FindingsReport | null;
+  readonly report?: BriefReport | PlanReport | PlanReviewReport | TestPlanReport | WorkReport | FindingsReport
+    | HandOffReport | null;
   readonly approvedAt?: Iso | null;
   readonly parts?: readonly RunStagePart[];
 }
 
-/** What a run with stages waits for from the person: see `RunPipeline`. */
-export type RunStageWait = 'brief' | 'plan' | 'work' | 'approval' | 'limit' | 'check' | 'rounds';
+/** What a run with stages waits for: see `RunPipeline`. */
+export type RunStageWait = 'brief' | 'plan' | 'work' | 'approval' | 'limit' | 'check' | 'rounds' | 'publish';
 
 /**
  * A run's place in its stages (`Run.pipeline`): the stage it is on, the risk class its brief gave (null until then),
  * what it waits for from the person (`brief`, `plan` or `work` the agent didn't report, `approval` of the plan,
  * `limit`: a separate session stopped at its account's usage limit, `check`: a check ended without a verdict,
- * `rounds`: the checks still found something after the last round allowed), the mode the person chose for the work
+ * `rounds`: the checks still found something after the last round allowed) or, as `publish`, for the agent's turn the
+ * person asked to open the pull request, which leaves the work on Hand off; the mode the person chose for the work
  * while the agent plans in Plan only, its round of checks and the last one allowed (`limit`), how many stages are done,
  * how many it goes through (nine less those turned off) and how many are off.
  */

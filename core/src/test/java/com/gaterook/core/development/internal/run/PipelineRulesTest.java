@@ -41,9 +41,15 @@ class PipelineRulesTest {
   }
 
   @Test
-  void theWorkItselfCantBeTurnedOff() {
+  void theWorkItselfAndTheDecisionOnItCantBeTurnedOff() {
     assertThatThrownBy(() -> PipelineRules.off(Set.of(IMPLEMENTATION)))
         .isInstanceOfSatisfying(ProblemException.class, e -> assertThat(e.getMessage()).contains("Implementation"));
+    // Without Hand off a run would end on work nobody decided on.
+    assertThatThrownBy(() -> PipelineRules.off(Set.of(CLOSE, HAND_OFF)))
+        .isInstanceOfSatisfying(ProblemException.class, e -> {
+          assertThat(e.kind()).isEqualTo(Kind.UNPROCESSABLE);
+          assertThat(e.getMessage()).contains("Hand off");
+        });
   }
 
   @Test
@@ -75,9 +81,10 @@ class PipelineRulesTest {
   }
 
   @Test
-  void beforeTheRunEveryStageButTheWorkCanChange() {
+  void beforeTheRunEveryStageButTheWorkAndTheHandOffCanChange() {
     for (Stage stage : Stage.values()) {
-      assertThat(PipelineRules.changeable(stage, null)).as(stage.id()).isEqualTo(stage != IMPLEMENTATION);
+      assertThat(PipelineRules.changeable(stage, null)).as(stage.id())
+          .isEqualTo(stage != IMPLEMENTATION && stage != HAND_OFF);
     }
   }
 
@@ -89,6 +96,7 @@ class PipelineRulesTest {
     assertThat(PipelineRules.changeable(TEST_PLAN, PLAN_REVIEW)).isTrue();
     assertThat(PipelineRules.changeable(TEST_PLAN, IMPLEMENTATION)).isFalse();
     assertThat(PipelineRules.changeable(CHECKS, IMPLEMENTATION)).isTrue();
+    assertThat(PipelineRules.changeable(HAND_OFF, IMPLEMENTATION)).isFalse();
     assertThat(PipelineRules.changeable(CLOSE, HAND_OFF)).isTrue();
     assertThat(PipelineRules.changeable(CLOSE, CLOSE)).isFalse();
   }

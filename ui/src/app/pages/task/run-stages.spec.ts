@@ -15,7 +15,8 @@ import {
   stagesSaved,
 } from './run-stages';
 import {
-  BRIEF_REPORT, PLAN_REPORT, REVIEW_REPORT, afterWork, checks, limitedReview, pipeline, run, waitingApproval, withStage,
+  BRIEF_REPORT, COMPARE_ONLY, HANDED_OFF, LEFT_OUT, PLAN_REPORT, REVIEW_REPORT, afterWork, checks, handedOff,
+  limitedReview, pipeline, run, waitingApproval, withStage,
 } from './task.fixtures';
 
 const ORDER = STAGES.map((s) => s.id);
@@ -32,8 +33,8 @@ describe('stageRows', () => {
     expect(row(rows, 'plan-review')).toMatchObject({
       state: 'skipped', icon: 'skip-forward', sr: ', skipped', meta: 'Skipped by you',
     });
-    // Before the start every stage but the work itself can change.
-    expect(rows.filter((r) => !r.changeable).map((r) => r.id)).toEqual(['implementation']);
+    // Before the start every stage can change but the work itself and the person's decision to hand it off.
+    expect(rows.filter((r) => !r.changeable).map((r) => r.id)).toEqual(['implementation', 'hand-off']);
   });
 
   it('says what the agent does on the stage it is on, and marks the ones before it done', () => {
@@ -85,6 +86,59 @@ describe('stageRows', () => {
     expect(row(stageRows(pipeline('hand-off'), [], run({ state: 'ready' }), 'Codex'), 'hand-off')).toMatchObject({
       tone: 'success', icon: 'git-pull-request', sr: ', ready for your review', meta: 'Ready for your review',
     });
+    // A hand-off that stopped part way waits for the person to finish it.
+    const partial = run({ state: 'idle', handoff: { ...HANDED_OFF, partial: true } });
+    expect(row(stageRows(pipeline('hand-off'), [], partial, 'Codex'), 'hand-off')).toMatchObject({
+      tone: 'warning', icon: 'triangle-alert', sr: ', hand-off incomplete', meta: 'Hand-off incomplete · waits for you',
+    });
+    // The agent's turn the person asked to open the pull request is the hand-off under way, not a report it owes.
+    expect(row(stageRows(pipeline('hand-off'), [], run({ state: 'working' }), 'Codex'), 'hand-off'))
+      .toMatchObject({ tone: 'brand', meta: 'Codex is handing off the work' });
+    expect(row(stageRows(pipeline('hand-off', [], { waiting: 'publish' }), [], run({ state: 'idle' }), 'Codex'), 'hand-off'))
+      .toMatchObject({ tone: 'success', meta: 'Ready for your review' });
+    // Changed outside GateRook, the run can't go on.
+    expect(row(stageRows(pipeline('implementation'), [], run({ state: 'changed' }), 'Codex'), 'implementation'))
+      .toMatchObject({ tone: 'danger', icon: 'triangle-alert', sr: ', changed outside GateRook', meta: 'Changed outside GateRook' });
+  });
+
+  it('after the hand-off, says what Hand off did and what Close waits for', () => {
+    const rows = (done: typeof HANDED_OFF, handoff: typeof HANDED_OFF | null = done) =>
+      stageRows(handedOff(done), [], run({ state: 'handed-off', handoff }), 'Codex');
+    const opened = rows(HANDED_OFF);
+    expect(row(opened, 'hand-off')).toMatchObject({
+      state: 'done', tone: 'success', icon: 'check', sr: ', done: open its result', meta: 'By you · pull request #214',
+      link: true, at: '2026-10-22T12:40:00Z',
+    });
+    expect(row(opened, 'close')).toMatchObject({
+      state: 'current', tone: '', icon: 'clock', sr: ', waiting', meta: 'Waits for the merge', at: null,
+    });
+    // Without the run's record, the stage's own report says it.
+    expect(row(rows(HANDED_OFF, null), 'hand-off').meta).toBe('By you · pull request #214');
+    const repo = (id: string, n: number) => ({
+      id, folderDisplay: `~/code/${id}`, branch: 'gaterook/pay-311', commitSha: 'def4567', compareUrl: null, via: 'gh',
+      pushed: true, pullRequestUrl: `https://github.com/acme/${id}/pull/${n}`,
+    });
+    const two = { ...HANDED_OFF, repositories: [repo('payments-api', 214), repo('web', 88)] };
+    expect(row(rows(two), 'hand-off').meta).toBe('By you · 2 pull requests');
+
+    // With only the compare page to open it from, Close waits for the pull request first.
+    expect(row(rows(COMPARE_ONLY), 'hand-off').meta).toBe('Pushed by you · no pull request yet');
+    expect(row(rows(COMPARE_ONLY), 'close')).toMatchObject({ icon: 'clock', meta: 'Waits for the pull request to be opened' });
+
+    // Left out, the run stays on Hand off, which waits for the person: since when the branch went out.
+    const leftOut = rows(LEFT_OUT);
+    expect(row(leftOut, 'hand-off')).toMatchObject({
+      state: 'current', tone: 'info', icon: 'git-merge', sr: ', waits for you', meta: 'Pushed by you · no pull request yet',
+      at: '2026-10-22T12:40:00Z',
+    });
+    expect(row(leftOut, 'close')).toMatchObject({ state: 'pending', icon: null });
+  });
+
+  it('marks Ship by what waits: the merge plainly, a pull request left out for the person', () => {
+    const ship = (done: typeof HANDED_OFF) =>
+      phaseRows(stageRows(handedOff(done), [], run({ state: 'handed-off', handoff: done }), 'Codex')).find((x) => x.id === 'ship')!;
+    expect(ship(HANDED_OFF)).toMatchObject({ state: 'current', tone: '', sr: ', waiting' });
+    expect(ship(LEFT_OUT)).toMatchObject({ state: 'current', tone: 'info', sr: ', waits for you' });
   });
 
   it('says what a finished stage left and when it ended, and links it to the task file', () => {
@@ -352,6 +406,9 @@ describe('stageBoxes', () => {
     expect(box('findings')).toMatchObject({ on: false, fixed: true });
     expect(box('findings').hint).toContain('Off with Checks.');
     expect(box('implementation')).toMatchObject({ on: true, fixed: true, hint: 'The work itself. It can’t be skipped.' });
+    expect(box('hand-off')).toMatchObject({
+      on: true, fixed: true, hint: 'What was done and how it was checked. Sending it is your decision, so it can’t be skipped.',
+    });
   });
 
   it('keeps a stage that has started as it is, and says why', () => {
@@ -530,6 +587,19 @@ describe('GwRunStages', () => {
       h.run.set(run({ state: 'handed-off' }));
     });
     expect(closing.change()).toBeUndefined();
+  });
+
+  it('still offers Change on a hand-off that left the pull request out, for Close, which hasn’t started', async () => {
+    const p = handedOff(LEFT_OUT);
+    const { el, change, box, click } = await render((h) => {
+      h.pipeline.set(p);
+      h.run.set(run({ state: 'handed-off', handoff: LEFT_OUT, pipeline: p }));
+    });
+    expect(squash(el.querySelector('[data-stage="hand-off"]')?.textContent))
+      .toBe('Hand off, waits for you Pushed by you · no pull request yet 12:40');
+    await click(change());
+    expect(box('hand-off').disabled).toBe(true);
+    expect(box('close').disabled).toBe(false);
   });
 
   it('opens the task file from a finished stage’s name, and says when the stage ended', async () => {

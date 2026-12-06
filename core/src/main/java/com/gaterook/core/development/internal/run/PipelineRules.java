@@ -9,10 +9,10 @@ import java.util.stream.Collectors;
 
 /**
  * The rules of a run's stages that hold whatever the agent does. Every stage is on unless the person turns it off; the
- * work itself (Implementation) can't be; Plan review goes off with Plan and Findings with Checks, since they work on
- * them; a stage that has started or ended stays as it is. The test plan is written next to the work, so the main line
- * a run moves along leaves it out. A plan of medium or high risk waits for the person, and after {@link #ROUNDS}
- * rounds of checks with findings the run stops for them.
+ * work itself (Implementation) and the person's decision on it (Hand off) can't be; Plan review goes off with Plan and
+ * Findings with Checks, since they work on them; a stage that has started or ended stays as it is. The test plan is
+ * written next to the work, so the main line a run moves along leaves it out. A plan of medium or high risk waits for
+ * the person, and after {@link #ROUNDS} rounds of checks with findings the run stops for them.
  */
 public final class PipelineRules {
 
@@ -28,6 +28,10 @@ public final class PipelineRules {
     if (off.contains(Stage.IMPLEMENTATION)) {
       throw ProblemException.unprocessable("Stages of this run", "Implementation is the work itself, so it can't be "
           + "turned off.", "/stagesOff");
+    }
+    if (off.contains(Stage.HAND_OFF)) {
+      throw ProblemException.unprocessable("Stages of this run", "Hand off is where you decide what happens to the "
+          + "work, so it can't be turned off.", "/stagesOff");
     }
     if (off.contains(Stage.PLAN)) {
       off.add(Stage.PLAN_REVIEW);
@@ -45,7 +49,7 @@ public final class PipelineRules {
 
   /**
    * The stage of the main line that comes after {@code stage} ({@code null}: the first), skipping those turned off,
-   * or {@code null} when none is left. Implementation can't be off, so a run always reaches it.
+   * or {@code null} when none is left. Implementation and Hand off can't be off, so a run always reaches them.
    */
   public static Stage after(Stage stage, Set<Stage> off) {
     for (Stage next : Stage.values()) {
@@ -66,10 +70,12 @@ public final class PipelineRules {
 
   /**
    * Whether the person can still turn {@code stage} on or off while the run is on {@code current} ({@code null}
-   * before it starts). The test plan starts with the work, so it is fixed from Implementation on.
+   * before it starts). The work and the hand-off are always on; the test plan starts with the work, so it is fixed
+   * from Implementation on.
    */
   public static boolean changeable(Stage stage, Stage current) {
-    return stage != Stage.IMPLEMENTATION && (current == null || stage.ordinal() > current.ordinal());
+    return stage != Stage.IMPLEMENTATION && stage != Stage.HAND_OFF
+        && (current == null || stage.ordinal() > current.ordinal());
   }
 
   /** The stages off after the person's change; 409 when it would change a stage that has started or ended. */

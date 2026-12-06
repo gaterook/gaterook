@@ -20,6 +20,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -51,6 +52,7 @@ class RunStagesIT {
       "checks", "findings", "hand-off", "close");
 
   private static Path base;
+  private static Path repo;
   private static TestCore core;
   private static AdminMvc api;
   private static TrackerServer jira;
@@ -60,8 +62,9 @@ class RunStagesIT {
   static void start() throws Exception {
     base = Files.createTempDirectory("gw-run-stages-it-").toRealPath();
     Path claude = FakeClaude.install(base.resolve("bin"));
+    Path gh = fakeGh(base.resolve("bin"));
     Path userHome = Files.createDirectories(base.resolve("user"));
-    Path repo = TestRepos.init(Files.createDirectories(userHome.resolve("code/shop")));
+    repo = TestRepos.init(Files.createDirectories(userHome.resolve("code/shop")));
     Path hooks = Files.createDirectories(base.resolve("hooks"));
     for (String[] setting : new String[][] {{"user.name", "Ada Lovelace"}, {"user.email", "ada@example.test"},
         {"commit.gpgsign", "false"}, {"core.hooksPath", hooks.toString()}}) {
@@ -79,7 +82,8 @@ class RunStagesIT {
     jira.json("GET", "/rest/api/2/status", 200, "[{\"name\":\"Open\"},{\"name\":\"In Progress\"}]");
     jira.json("GET", "/rest/api/2/issue/PAY-311/transitions", 200, "{\"transitions\":[]}");
     core = TestCore.reopen(TestGateway.newHome("run-stages"), "--gateway.development.user-home=" + userHome,
-        "--gateway.development.restart-window=0s", "--gateway.development.test-program.claude-code=" + claude);
+        "--gateway.development.restart-window=0s", "--gateway.development.test-program.claude-code=" + claude,
+        "--gateway.development.test-program.gh=" + gh);
     api = new AdminMvc(core.context(), core.bean(LocalListener.class).port());
     connection = api.expect(201, HttpMethod.POST, "/api/development/connections", "{\"kind\":\"jira\",\"name\":"
         + "\"work-jira\",\"baseUrl\":\"" + jira.address() + "\",\"fields\":{\"token\":\"jira-pat-0d1e2f3a4b5c\"}}")
@@ -126,6 +130,32 @@ class RunStagesIT {
     }
   }
 
+  /** A gh that records its arguments and opens pull request 42 of the repository it is given. */
+  private static Path fakeGh(Path bin) throws IOException {
+    Path program = Files.createDirectories(bin).resolve("gh");
+    Files.writeString(program, """
+        #!/bin/sh
+        here=$(dirname "$0")
+        printf '%s\\n' "$@" > "$here/gh-args.txt"
+        for a in "$@"; do case "$a" in --repo=*) echo "https://${a#--repo=}/pull/42";; esac; done
+        """);
+    Files.setPosixFilePermissions(program, PosixFilePermissions.fromString("rwx------"));
+    return program;
+  }
+
+  /** origin of the project: {@code url} as runs see it, while pushes go to a new bare repository here. */
+  private static Path origin(String url) throws Exception {
+    Path bare = Files.createTempDirectory(base, "origin-").resolve("shop.git");
+    TestRepos.git(base, "init", "-q", "--bare", bare.toString());
+    TestRepos.git(repo, "remote", "add", "origin", url);
+    TestRepos.git(repo, "config", "remote.origin.pushurl", bare.toString());
+    return bare;
+  }
+
+  private static void noOrigin() throws Exception {
+    TestRepos.GIT.run(repo, "remote", "remove", "origin");
+  }
+
   private static JsonNode start(String message, String extra) {
     JsonNode p = api.expect(200, HttpMethod.POST, "/api/development/runs/preview", "{\"connection\":\"" + connection
         + "\",\"key\":\"PAY-311\",\"agent\":\"claude-code\"}");
@@ -167,9 +197,10 @@ class RunStagesIT {
     assertThat(pipeline.get("skipped").asInt()).isZero();
     assertThat(pipeline.get("round").asInt()).isEqualTo(1);
     assertThat(pipeline.get("risk").isNull()).isTrue();
-    // The stage under way and the work itself stay; the ones ahead can change.
+    // The stage under way, the work itself and the person's decision on it stay; the others ahead can change.
     assertThat(stage(pipeline, "brief").get("changeable").asBoolean()).isFalse();
     assertThat(stage(pipeline, "implementation").get("changeable").asBoolean()).isFalse();
+    assertThat(stage(pipeline, "hand-off").get("changeable").asBoolean()).isFalse();
     assertThat(stage(pipeline, "plan").get("changeable").asBoolean()).isTrue();
     assertThat(stage(pipeline, "close").get("changeable").asBoolean()).isTrue();
 
@@ -189,6 +220,8 @@ class RunStagesIT {
         .asString()).contains("Brief has started");
     assertThat(api.expect(422, HttpMethod.PATCH, route, "{\"stagesOff\":[\"implementation\"]}").get("detail")
         .asString()).contains("Implementation");
+    assertThat(api.expect(422, HttpMethod.PATCH, route, "{\"stagesOff\":[\"hand-off\"]}").get("detail")
+        .asString()).contains("Hand off");
     api.expect(422, HttpMethod.PATCH, route, "{}");
     api.expect(422, HttpMethod.PATCH, route, "{\"stagesOff\":[\"review\"]}");
     api.expect(422, HttpMethod.PATCH, route, "{\"stagesOff\":\"checks\"}");
@@ -219,6 +252,8 @@ class RunStagesIT {
     String previewId = p.get("previewId").asString();
     assertThat(api.expect(422, HttpMethod.POST, "/api/development/runs", "{\"previewId\":\"" + previewId
         + "\",\"stagesOff\":[\"implementation\"]}").get("detail").asString()).contains("Implementation");
+    assertThat(api.expect(422, HttpMethod.POST, "/api/development/runs", "{\"previewId\":\"" + previewId
+        + "\",\"stagesOff\":[\"close\",\"hand-off\"]}").get("detail").asString()).contains("Hand off");
     api.expect(422, HttpMethod.POST, "/api/development/runs", "{\"previewId\":\"" + previewId
         + "\",\"stagesOff\":[\"close\",\"later\"]}");
     assertThat(api.ok("/api/development/runs").size()).as("nothing started").isEqualTo(before);
@@ -1388,5 +1423,208 @@ class RunStagesIT {
         + "the work goes to the person to hand off.");
     assertThat(runDir(id + "-tests")).doesNotExist();
     assertThat(sent(runDir(id)).getFirst()).doesNotContain("\n\nChecks:");
+  }
+
+  // ── Hand off and Close ────────────────────────────────────────────────────────────────────────────────────────
+
+  /** Work that changes a file and reports itself. */
+  private static final String CHANGE = "write fix.txt round half up\n" + WORK;
+
+  /** A run whose change passed its checks, on Hand off with the agent's turn over, with {@code off} off too; its id. */
+  private static String readyToHandOff(String... off) throws IOException {
+    checksPass();
+    List<String> stages = new ArrayList<>(List.of("test-plan"));
+    stages.addAll(List.of(off));
+    String id = startWorking(CHANGE, stages.toArray(String[]::new));
+    awaitRun(id, r -> "hand-off".equals(r.at("/pipeline/stage").asString()) && idle(r), "the work on Hand off");
+    return id;
+  }
+
+  /** The hand-off as the review shows it now: its body, with {@code extra} fields. */
+  private static String handOffBody(String id, String extra) {
+    JsonNode plan = api.ok("/api/development/runs/" + id + "/handoff/plan");
+    return "{\"headSha\":\"" + plan.get("headSha").asString() + "\",\"treeSha\":\"" + plan.get("treeSha").asString()
+        + "\",\"commitMessage\":\"PAY-311: Round refunds half up\",\"worklog\":false" + extra + "}";
+  }
+
+  /** GateRook's hand-off of what the review shows now; its answer. */
+  private static JsonNode handOff(String id, String extra) {
+    return api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/handoff", handOffBody(id, extra));
+  }
+
+  @Test
+  void gateRooksHandOffMovesTheRunOnToCloseAndAMessageAfterItTakesTheWorkBack() throws Exception {
+    String id = readyToHandOff();
+    Path bare = origin("https://github.com/acme/shop.git");
+    try {
+      JsonNode done = handOff(id, "");
+      assertThat(done.at("/run/state").asString()).isEqualTo("handed-off");
+      assertThat(done.at("/run/prUrl").asString()).isEqualTo("https://github.com/acme/shop/pull/42");
+      JsonNode pipeline = done.at("/run/pipeline");
+      assertThat(pipeline.get("stage").asString()).isEqualTo("close");
+      assertThat(pipeline.get("waiting").isNull()).isTrue();
+      assertThat(states(pipeline)).contains("implementation:done", "checks:done", "findings:done", "hand-off:done",
+          "close:current");
+      assertThat(pipeline.get("done").asInt()).as("Brief, Plan, its review and the test plan are off").isEqualTo(4);
+      assertThat(pipeline.get("total").asInt()).isEqualTo(5);
+      JsonNode handedOff = stage(pipeline, "hand-off");
+      assertThat(handedOff.get("summary").asString()).isEqualTo("By you · pull request #42");
+      assertThat(handedOff.get("outcome").asString()).isEqualTo("done");
+      assertThat(handedOff.get("endedAt").isNull()).isFalse();
+      assertThat(handedOff.at("/report/pullRequestUrl").asString()).isEqualTo("https://github.com/acme/shop/pull/42");
+      assertThat(handedOff.at("/report/via").asString()).isEqualTo("cli");
+      String branch = handedOff.at("/report/branch").asString();
+      assertThat(TestRepos.git(bare, "rev-parse", "refs/heads/" + branch)).isEqualTo(done.at("/handoff/commitSha")
+          .asString());
+      // From Close nothing leaves: a change goes back through the work and its checks first.
+      assertThat(api.expect(409, HttpMethod.POST, "/api/development/runs/" + id + "/handoff", "{\"headSha\":\"0\","
+          + "\"treeSha\":\"0\",\"commitMessage\":\"Again\"}").get("detail").asString())
+          .contains("The work was handed off.", "the checks run again before the next hand-off");
+
+      api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/messages",
+          "{\"text\":\"say Name the rounding mode in the test\",\"resumeIfNeeded\":true}");
+      JsonNode back = awaitRun(id, r -> waits(r, "work") && r.at("/pipeline/round").asInt() == 2, "the work again");
+      assertThat(back.at("/pipeline/stage").asString()).isEqualTo("implementation");
+      assertThat(states(back.get("pipeline"))).contains("implementation:current", "checks:pending", "hand-off:pending",
+          "close:pending");
+      assertThat(stageItems(id)).contains("Back to Implementation with your message");
+      JsonNode after = lines(runDir(id).resolve("stdin.jsonl")).stream().filter(f -> "user".equals(f.path("type")
+          .asString()) && content(f).contains("Name the rounding mode")).findFirst().orElseThrow();
+      // The session that handed off was closed, so the message resumes it after GateRook's own instructions.
+      assertThat(content(after)).contains("\n\nThe person wrote this after your work was handed off. ", "report_work",
+          "all three checks run again.\n\nsay Name the rounding mode in the test");
+    } finally {
+      noOrigin();
+    }
+  }
+
+  @Test
+  void aHandOffThatLeftThePullRequestOutStaysOnHandOffUntilOneIsOpen() throws Exception {
+    String id = readyToHandOff();
+    Path bare = origin("https://github.com/acme/shop.git");
+    try {
+      JsonNode pushed = handOff(id, ",\"pullRequest\":false");
+      assertThat(pushed.at("/run/state").asString()).isEqualTo("handed-off");
+      JsonNode pipeline = pushed.at("/run/pipeline");
+      assertThat(pipeline.get("stage").asString()).isEqualTo("hand-off");
+      assertThat(states(pipeline)).contains("hand-off:current", "close:pending");
+      JsonNode handOff = stage(pipeline, "hand-off");
+      assertThat(handOff.get("summary").asString()).isEqualTo("Pushed by you · no pull request yet");
+      assertThat(handOff.get("outcome").asString()).isEqualTo("waiting");
+      assertThat(TestRepos.git(bare, "rev-parse", "refs/heads/" + handOff.at("/report/branch").asString()))
+          .isEqualTo(pushed.at("/handoff/commitSha").asString());
+      assertThat(stage(pipeline, "close").get("changeable").asBoolean()).as("Close hasn't started").isTrue();
+
+      // GateRook opens it from the branch it pushed, and the run moves on to Close.
+      JsonNode opened = handOff(id, "").at("/run/pipeline");
+      assertThat(opened.get("stage").asString()).isEqualTo("close");
+      assertThat(stage(opened, "hand-off").get("summary").asString()).isEqualTo("By you · pull request #42");
+      assertThat(stage(opened, "hand-off").get("rounds").asInt()).as("one hand-off, finished").isOne();
+      assertThat(Files.readAllLines(base.resolve("bin/gh-args.txt"))).startsWith("pr", "create");
+    } finally {
+      noOrigin();
+    }
+  }
+
+  @Test
+  void withCloseOffTheRunEndsWithTheHandOff() throws Exception {
+    String id = readyToHandOff("close");
+    origin("https://github.com/acme/shop.git");
+    try {
+      JsonNode pipeline = handOff(id, "").at("/run/pipeline");
+      assertThat(states(pipeline)).contains("hand-off:done", "close:skipped");
+      assertThat(pipeline.get("done").asInt()).isEqualTo(pipeline.get("total").asInt());
+    } finally {
+      noOrigin();
+    }
+  }
+
+  @Test
+  void aHandOffThatStoppedPartwayIsFinishedOnHandOffOnly() throws Exception {
+    String id = readyToHandOff();
+    Path bare = origin("https://github.com/acme/shop.git");
+    String route = "/api/development/runs/" + id;
+    try {
+      // The push fails: the commit is made, and the hand-off stops there.
+      TestRepos.git(repo, "config", "remote.origin.pushurl", base.resolve("missing.git").toString());
+      assertThat(api.expect(409, HttpMethod.POST, route + "/handoff", handOffBody(id, "")).get("title").asString())
+          .isEqualTo("Hand-off");
+      JsonNode stopped = run(id);
+      String branch = stopped.get("branch").asString();
+      assertThat(stopped.at("/handoff/partial").asBoolean()).isTrue();
+      assertThat(stopped.at("/pipeline/stage").asString()).isEqualTo("hand-off");
+
+      // A message takes the work back, and what stopped waits until the work is on Hand off again: finishing it
+      // now would push changes that nothing checked.
+      api.expect(200, HttpMethod.POST, route + "/messages",
+          "{\"text\":\"say Keep the old rounding for refunds made before 2026\",\"resumeIfNeeded\":true}");
+      awaitRun(id, r -> waits(r, "work") && r.at("/pipeline/round").asInt() == 2, "the work again");
+      TestRepos.git(repo, "config", "remote.origin.pushurl", bare.toString());
+      assertThat(api.expect(409, HttpMethod.POST, route + "/handoff", handOffBody(id, "")).get("title").asString())
+          .isEqualTo("Not on Hand off");
+      assertThat(TestRepos.GIT.run(bare, "rev-parse", "--verify", "--quiet", "refs/heads/" + branch).ok())
+          .as("nothing was pushed").isFalse();
+
+      say(id, WORK);
+      awaitRun(id, r -> "hand-off".equals(r.at("/pipeline/stage").asString()) && idle(r), "the work on Hand off");
+      JsonNode done = handOff(id, "");
+      assertThat(done.at("/handoff/partial").asBoolean()).isFalse();
+      assertThat(done.at("/run/pipeline/stage").asString()).isEqualTo("close");
+      assertThat(TestRepos.git(bare, "rev-parse", "refs/heads/" + branch)).isEqualTo(done.at("/handoff/commitSha")
+          .asString());
+    } finally {
+      noOrigin();
+    }
+  }
+
+  @Test
+  void theWorkLeavesOnlyFromHandOffAndTheAgentsPullRequestLeavesItThere() throws Exception {
+    checksPass();
+    String id = startWorking("write fix.txt round half up", "test-plan");
+    awaitRun(id, r -> waits(r, "work"), "the report the agent owes");
+    Path bare = origin("https://github.com/acme/shop.git");
+    String base = TestRepos.git(repo, "rev-parse", "HEAD");
+    TestRepos.git(repo, "update-ref", "refs/remotes/origin/main", base);
+    try {
+      String route = "/api/development/runs/" + id;
+      // Before the work is reported and checked, none of the ways out is open.
+      assertThat(api.expect(409, HttpMethod.POST, route + "/handoff", handOffBody(id, "")).get("detail").asString())
+          .isEqualTo("The run is on Implementation. Its work is handed off on Hand off, once it is reported and "
+              + "checked.");
+      JsonNode plan = api.ok(route + "/handoff/plan");
+      String repoId = plan.at("/repositories/0/id").asString();
+      var merge = JSON.createObjectNode().put("headSha", plan.get("localMergeHeadSha").asString())
+          .put("treeSha", plan.get("treeSha").asString());
+      merge.putObject("targets").putObject(repoId).put("branch", "main").put("sha", base);
+      assertThat(api.expect(409, HttpMethod.POST, route + "/merge", merge).get("title").asString())
+          .isEqualTo("Not on Hand off");
+      var publish = JSON.createObjectNode().put("action", "pr").put("agentGeneration", run(id).get("agentGeneration")
+          .asLong()).put("headSha", plan.get("headSha").asString()).put("treeSha", plan.get("treeSha").asString());
+      publish.putObject("targets").putObject(repoId).put("branch", "main").put("sha", base);
+      assertThat(api.expect(409, HttpMethod.POST, route + "/agent-publication", publish).get("title").asString())
+          .isEqualTo("Not on Hand off");
+      assertThat(TestRepos.GIT.run(bare, "rev-parse", "--verify", "--quiet", "refs/heads/" + run(id).get("branch")
+          .asString()).ok()).as("nothing was pushed").isFalse();
+
+      say(id, WORK);
+      awaitRun(id, r -> "hand-off".equals(r.at("/pipeline/stage").asString()) && idle(r), "the work on Hand off");
+      // The agent opens the pull request from Hand off; its turn leaves the work where it is.
+      JsonNode review = api.ok(route + "/handoff/plan");
+      publish.put("agentGeneration", run(id).get("agentGeneration").asLong())
+          .put("headSha", review.get("headSha").asString()).put("treeSha", review.get("treeSha").asString());
+      api.expect(200, HttpMethod.POST, route + "/agent-publication", publish);
+      JsonNode after = awaitRun(id, r -> idle(r) && said(id).contains("unknown Create a pull request"),
+          "the agent's turn");
+      assertThat(after.at("/pipeline/stage").asString()).isEqualTo("hand-off");
+      assertThat(after.at("/pipeline/round").asInt()).isOne();
+      assertThat(after.at("/pipeline/waiting").isNull()).isTrue();
+      assertThat(stageItems(id)).doesNotContain("Back to Implementation with your message");
+      // Another message of the person's still takes the work back.
+      say(id, "say Keep the old rounding for refunds made before 2026");
+      assertThat(awaitRun(id, r -> waits(r, "work") && r.at("/pipeline/round").asInt() == 2, "the work again")
+          .at("/pipeline/stage").asString()).isEqualTo("implementation");
+    } finally {
+      noOrigin();
+    }
   }
 }

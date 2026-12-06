@@ -225,16 +225,18 @@ export class GwRunHandOff {
         text = h.pullRequestUrl ? `GateRook opened ${number ? `pull request #${number}` : 'the pull request'} from ${h.branch}${into}.`
           : `GateRook didn’t open the pull request from ${h.branch}.`;
       }
+      // A warning already says what went wrong: its reasons join it rather than a second toast about the same.
+      const folded = tone === 'warning' && h.warnings.length ? ` ${h.warnings.join(' ')}` : '';
       this.toasts.show({
         tone,
         title,
-        body: `${text}${masked}`,
+        body: `${text}${folded}${masked}`,
         // No pull request from GateRook: the person opens it on the compare page of the run's branch.
         ...(!this.multi() && !h.pullRequestUrl && h.compareUrl
           ? { actions: [{ label: 'Open the compare page', onClick: () => this.compare(run.id) }] }
           : {}),
       });
-      if (h.warnings.length)
+      if (h.warnings.length && !folded)
         this.toasts.show({
           tone: 'warning',
           title: `${run.key}: not everything was done`,

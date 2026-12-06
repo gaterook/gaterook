@@ -515,18 +515,20 @@ export class TaskPage {
     return !!r?.pipeline && planning(r.pipeline.stage) && this.phase() === 'work';
   });
   /**
-   * The first column has the card of the stage the run is on: while it plans, and on Checks, Findings and Hand off,
-   * where the checks, what is still open and the package to hand off stand. On Implementation the plan and the changes
-   * so far have their own cards.
+   * The first column has the card of the stage the run is on: while it plans, and on Checks, Findings, Hand off and
+   * Close, where the checks, what is still open, the package to hand off (or what the hand-off did) and what Close waits
+   * for stand. On Implementation the plan and the changes so far have their own cards.
    */
   protected readonly stageCard = computed(() => {
     const r = this.run();
     const stage = r?.pipeline?.stage;
     if (!r || !stage) return false;
     if (planning(stage)) return this.planningNow();
-    return (stage === 'checks' || stage === 'findings' || stage === 'hand-off')
-      && r.state !== 'changed' && r.state !== 'discarded' && r.state !== 'handed-off';
+    return (stage === 'checks' || stage === 'findings' || stage === 'hand-off' || stage === 'close')
+      && r.state !== 'changed' && r.state !== 'discarded';
   });
+  /** What a hand-off did, in the card of its own: for a run without stages, whose Hand off and Close have no card. */
+  protected readonly handOffCard = computed(() => (this.run()?.pipeline ? null : this.handOff()));
   /** What the run's stages ask of the person between turns: one alert with the one action that answers it. */
   protected readonly asked = computed(() => stageAsk(this.run(), this.agentName(), this.time));
   /**
@@ -553,8 +555,11 @@ export class TaskPage {
     return !!r && this.mainLimitShown() && this.asked()?.wait !== 'approval'
       && (r.state === 'idle' || r.state === 'ready' || resumable(r));
   });
-  /** The alert whose action is the primary one, so Send isn't. */
-  protected readonly composerAsk = computed(() => this.shownAsk()?.wait ?? (this.retryShown() ? 'usage-limit' : null));
+  /** The alert whose action is the primary one, so Send isn't; an alert for a step that can wait leaves it to Send. */
+  protected readonly composerAsk = computed(() => {
+    const a = this.shownAsk();
+    return a?.primary ? a.wait : this.retryShown() ? 'usage-limit' : null;
+  });
   protected modeSentence(mode: string): string {
     return MODES.find(m => m.id === mode)?.sentence ?? mode;
   }
@@ -1204,8 +1209,11 @@ export class TaskPage {
   protected async handedOff(done: HandedOff): Promise<void> {
     const complete = !done.handoff.partial;
     if (complete) this.handoffDialog().close('handed-off');
+    // The hand-off may have moved the ticket: the header shows its status without a reload.
+    if (done.handoff.moved) void this.readIssue(this.connection(), this.key());
     await this.store.refreshRuns();
-    if (complete) this.arrive('tk-done-t');
+    // A run with stages shows the stage it is on next: Close, or Hand off when the pull request was left out.
+    if (complete) this.arrive(done.run.pipeline ? 'tk-stage-t' : 'tk-done-t');
   }
 
   /** Hand off, with the pull request target the agent suggested when there is one. */

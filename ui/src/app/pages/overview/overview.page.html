@@ -253,7 +253,8 @@
                         @let review = w.status.fragment === 'tk-review';
                         @let over = review || !!w.run.endedAt;
                         @let at = over ? (w.run.endedAt ?? w.run.updatedAt) : w.run.createdAt;
-                        <p class="gw-text-caption gw-fg-muted">@if (t.id !== 'done') {{{ plan(w.run) }} · }{{ w.agent }}@if (w.account) { · {{ w.account }}} · {{ t.id === 'done' ? 'handed off' : review ? 'finished' : over ? 'ended' : 'started' }} <time [attr.datetime]="time.iso(at)" [attr.title]="time.absolute(at)">{{ time.relative(at) }}</time>@if (w.of) { · {{ w.of }}}</p>
+                        @let waits = t.id === 'done' ? note(w.run) : null;
+                        <p class="gw-text-caption gw-fg-muted">@if (t.id !== 'done') {{{ plan(w.run) }} · } @else if (waits) {{{ waits }} · }{{ w.agent }}@if (w.account) { · {{ w.account }}} · {{ t.id === 'done' ? 'handed off' : review ? 'finished' : over ? 'ended' : 'started' }} <time [attr.datetime]="time.iso(at)" [attr.title]="time.absolute(at)">{{ time.relative(at) }}</time>@if (w.of) { · {{ w.of }}}</p>
                       } @else {
                         <p class="gw-text-caption gw-fg-muted">{{ row.caption }}</p>
                       }

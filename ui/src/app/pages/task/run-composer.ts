@@ -125,8 +125,12 @@ export class GwRunComposer {
   /** The alert stands on the plan: its approval, or its review stopped at the usage limit. */
   private readonly onPlan = computed(() =>
     this.asked() === 'approval' || (this.asked() === 'limit' && this.run().pipeline?.stage === 'plan-review'));
-  /** The work was reported: a message asks for changes and sends the run back to Implementation. */
+  /**
+   * The work was reported: a message asks for changes and sends the run back to Implementation. After the hand-off a
+   * message continues the run as any would (kit task.html), though it takes the work back too.
+   */
   private readonly afterWork = computed(() => {
+    if (this.run().state === 'handed-off') return false;
     const stage = this.run().pipeline?.stage;
     return this.review() || stage === 'checks' || stage === 'findings' || stage === 'hand-off';
   });

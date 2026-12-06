@@ -208,13 +208,16 @@ final class FirstMessage {
   }
 
   /**
-   * What goes before the person's message after the checks of the work, or while they ran: the task is back on
-   * Implementation, and the checks run again once the agent reports the work. {@code planned}: the run has a plan.
+   * What goes before the person's message once the work was reported (while it is checked, after the checks, before
+   * the hand-off or after it, on stage {@code at}): the task is back on Implementation, and the checks run again once
+   * the agent reports the work. {@code planned}: the run has a plan; {@code checks}: the checks are on.
    */
-  static String changes(boolean checking, boolean planned) {
-    return "The person wrote this " + (checking ? "while separate sessions checked your work" : "after the checks of "
-        + "your work") + ". Answer them, and make the changes they ask for. Then " + workStep(planned)
-        + ": all three checks run again.";
+  static String changes(Stage at, boolean planned, boolean checks) {
+    String when = at == Stage.CHECKS ? "while separate sessions checked your work"
+        : at == Stage.CLOSE ? "after your work was handed off"
+        : checks ? "after the checks of your work" : "after you reported your work";
+    return "The person wrote this " + when + ". Answer them, and make the changes they ask for. Then "
+        + workStep(planned) + (checks ? ": all three checks run again." : ": it goes to the person to hand off again.");
   }
 
   /**

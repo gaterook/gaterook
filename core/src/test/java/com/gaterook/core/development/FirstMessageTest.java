@@ -142,10 +142,16 @@ class FirstMessageTest {
     // Without a plan there is nothing to deviate from.
     assertThat(FirstMessage.askFor(Stage.IMPLEMENTATION, false, false)).contains("report_work: what changed, the "
         + "commands you ran").doesNotContain("deviation");
-    assertThat(FirstMessage.changes(true, true)).startsWith("The person wrote this while separate sessions checked "
-        + "your work.").contains("every deviation from the plan").endsWith("all three checks run again.");
-    assertThat(FirstMessage.changes(false, false)).startsWith("The person wrote this after the checks of your work.")
-        .doesNotContain("deviation");
+    assertThat(FirstMessage.changes(Stage.CHECKS, true, true)).startsWith("The person wrote this while separate "
+        + "sessions checked your work.").contains("every deviation from the plan").endsWith("all three checks run "
+        + "again.");
+    assertThat(FirstMessage.changes(Stage.HAND_OFF, false, true)).startsWith("The person wrote this after the checks "
+        + "of your work.").doesNotContain("deviation");
+    assertThat(FirstMessage.changes(Stage.CLOSE, true, true)).startsWith("The person wrote this after your work was "
+        + "handed off.").endsWith("all three checks run again.");
+    // With the checks off, nothing checks the work again: it goes back to the person.
+    assertThat(FirstMessage.changes(Stage.HAND_OFF, true, false)).startsWith("The person wrote this after you "
+        + "reported your work.").endsWith("it goes to the person to hand off again.").doesNotContain("checks run");
 
     String found = "1. A refund of 0.005 refunds 0.00 (found by Tests, caused by: Implementation)";
     assertThat(FirstMessage.findings(null, 1, found, Stage.IMPLEMENTATION, false, true)).startsWith("The checks of "

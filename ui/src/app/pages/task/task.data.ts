@@ -152,8 +152,10 @@ type RunState = Pick<Run, 'state' | 'waiting' | 'needsContext' | 'pipeline'> & {
  * the agent ended its turn without, a session stopped at its usage limit, a check without a verdict, or a decision
  * after the last round of checks. Null while it works, and for a run the person stopped.
  */
-export function stageWait(run: Pick<Run, 'state' | 'pipeline'>): RunStageWait | null {
-  return run.state === 'idle' || run.state === 'ready' ? (run.pipeline?.waiting ?? null) : null;
+export function stageWait(run: Pick<Run, 'state' | 'pipeline'>): Exclude<RunStageWait, 'publish'> | null {
+  const waiting = run.state === 'idle' || run.state === 'ready' ? (run.pipeline?.waiting ?? null) : null;
+  // The agent's turn the person asked to open the pull request is on its way: nothing for the person to answer.
+  return waiting === 'publish' ? null : waiting;
 }
 
 /** The stages before the work: the brief, the plan and its review. */
@@ -505,7 +507,7 @@ export function handOffSteps(
       ...(done.loggedSeconds ? [`logged ${spent(done.loggedSeconds)} of work`] : []),
     ];
   }
-  const number = done.pullRequestUrl ? /\/pull\/(\d+)\/?$/.exec(done.pullRequestUrl)?.[1] : null;
+  const number = pullNumber(done.pullRequestUrl);
   const opened = number ? `opened pull request #${number}` : 'opened the pull request';
   return [
     `Pushed ${done.branch}`,
@@ -531,6 +533,36 @@ export function handOffText(
 /** A hand-off that pushed and left the pull request out: it can still be opened, or the branch merged by the agent. */
 export function pullRequestLeftOut(done: HandOffDone | null | undefined): boolean {
   return !!done && !done.partial && !done.pullRequestUrl && !done.compareUrl;
+}
+
+/** "214" of a pull request's address, or null when it has no number. */
+export const pullNumber = (url: string | null | undefined): string | null =>
+  (url && /\/pull\/(\d+)\/?$/.exec(url)?.[1]) || null;
+
+/** What a hand-off left in its repositories: the run's record, or the Hand off stage's report of it. */
+type HandedOff = Pick<HandOffDone, 'pullRequestUrl'> & Partial<Pick<HandOffDone, 'repositories'>>;
+
+/** How many pull requests a hand-off opened or pushed to, in all its repositories. */
+export function pullRequests(done: HandedOff | null | undefined): number {
+  const repos = (done?.repositories ?? []).filter((x) => x.pullRequestUrl).length;
+  return Math.max(repos, done?.pullRequestUrl ? 1 : 0);
+}
+
+/**
+ * A finished hand-off in one line, as the Stages card says it (kit task.html): "By you · pull request #214", "By you ·
+ * 2 pull requests", or "Pushed by you · no pull request yet" when the branch went out without one.
+ */
+export function handedOffLine(done: HandedOff): string {
+  const pulls = pullRequests(done);
+  if (pulls > 1) return `By you · ${pulls} pull requests`;
+  if (!done.pullRequestUrl) return 'Pushed by you · no pull request yet';
+  const n = pullNumber(done.pullRequestUrl);
+  return `By you · ${n ? `pull request #${n}` : 'its pull request'}`;
+}
+
+/** The status a hand-off moved a Jira issue to, from its move's label ("Move to In Review"); null for any other. */
+export function movedStatus(moved: string | null | undefined): string | null {
+  return moved?.startsWith('Move to ') ? moved.slice('Move to '.length) || null : null;
 }
 
 export type Phase = 'start' | 'work' | 'review' | 'ended';
