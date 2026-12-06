@@ -148,16 +148,22 @@
       } @else {
         <ng-container [ngTemplateOutlet]="usageLimit" />
         @if (shownAsk(); as a) {
-          <!-- What is asked of the person: one alert with the action that answers it; a message answers too. At a usage
-               limit, Switch agent sits beside Try again when another account can take the run. -->
-          @let acting = answering(a);
-          <div class="gw-alert gw-alert--warning" id="tk-asked" tabindex="-1" role="status">
+          <!-- What is asked of the person: one alert, in the tone of the wait, with the action that answers it (and,
+               after the last round of checks, the other answer beside it); a message answers too. At a usage limit,
+               Switch agent sits beside Try again when another account can take the run. -->
+          @let acting = answering(a.answer);
+          @let hand = a.answer === 'hand-off';
+          <div [class]="'gw-alert gw-alert--' + a.tone" id="tk-asked" tabindex="-1" role="status">
             <svg [lucideIcon]="a.icon" class="gw-icon gw-alert__icon"></svg>
             <div class="gw-alert__content">
               <p class="gw-alert__title">{{ a.title }}</p>
               <p class="gw-alert__body">{{ a.body }}</p>
               <div class="gw-alert__actions">
-                <button class="gw-btn gw-btn--primary gw-btn--sm" type="button" [attr.aria-disabled]="busy() ? 'true' : null" [attr.aria-busy]="acting ? 'true' : null" (click)="answer(a)">@if (acting) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>} @else {<svg [lucideIcon]="a.actionIcon" class="gw-icon gw-icon--sm"></svg>} {{ a.action }}</button>
+                <button class="gw-btn gw-btn--primary gw-btn--sm" type="button" [attr.aria-haspopup]="hand ? 'dialog' : null" [attr.aria-controls]="hand ? 'tk-handoff' : null" [attr.aria-disabled]="busy() ? 'true' : null" [attr.aria-busy]="acting ? 'true' : null" (click)="answer(a.answer, $any($event.currentTarget))">@if (acting) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>} @else {<svg [lucideIcon]="a.actionIcon" class="gw-icon gw-icon--sm"></svg>} {{ a.action }}</button>
+                @if (a.other; as o) {
+                  @let otherActing = answering(o.answer);
+                  <button class="gw-btn gw-btn--sm" type="button" [attr.aria-disabled]="busy() ? 'true' : null" [attr.aria-busy]="otherActing ? 'true' : null" (click)="answer(o.answer, $any($event.currentTarget))">@if (otherActing) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>} @else {<svg [lucideIcon]="o.icon" class="gw-icon gw-icon--sm"></svg>} {{ o.label }}</button>
+                }
                 @if (a.limited && hasAlternative() && canSwitch()) {
                   <button class="gw-btn gw-btn--sm" type="button" aria-haspopup="dialog" aria-controls="tk-switch" [attr.aria-disabled]="busy() ? 'true' : null" (click)="askSwitch($any($event.currentTarget))"><svg lucideIcon="replace" class="gw-icon gw-icon--sm"></svg> Switch agent</button>
                 }
@@ -166,8 +172,8 @@
             </div>
           </div>
         }
-        @if (planningNow()) {
-          <section gwRunStageCard [run]="r" [agent]="agentName()"></section>
+        @if (stageCard()) {
+          <section gwRunStageCard [run]="r" [agent]="agentName()" [changes]="changes"></section>
         }
         @if (ph === 'ended' && r.state !== 'handed-off') {
           @if (endNote(); as n) {
@@ -216,7 +222,8 @@
           <ng-container [ngTemplateOutlet]="f.aside()" />
         }
       } @else {
-        @if (ph === 'review') {
+        <!-- A run with stages has its hand-off in the first column: the alert's action and the Hand off card. -->
+        @if (ph === 'review' && !r.pipeline) {
           <section class="gw-card" id="tk-review" aria-labelledby="tk-review-t">
             <header class="gw-card__header">
               <div class="gw-card__heading">
@@ -254,7 +261,7 @@
               }
               <ng-container [ngTemplateOutlet]="publishedLinks" />
             </div>
-            @if (h.partial) {
+            @if (h.partial && !r.pipeline) {
               <footer class="gw-card__footer">
                 <button class="gw-btn gw-btn--primary gw-btn--block" type="button" aria-haspopup="dialog" aria-controls="tk-handoff" (click)="openHandOff($any($event.currentTarget))"><svg lucideIcon="git-pull-request" class="gw-icon"></svg> Finish the hand-off</button>
               </footer>
@@ -279,7 +286,7 @@
           <gw-run-browser [runId]="chatRun.id" [agent]="agentName()" (picked)="mentionElement($event)" />
         }
 
-        @if (r.state !== 'handed-off' && !planningNow()) {
+        @if (r.state !== 'handed-off' && !stageCard()) {
           <!-- Every run has a plan: GateRook asks the agent to make one before it changes files and to mark its steps.
                While it plans through its stages, the stage's card in the first column has the brief and the plan. -->
           @let pl = planned();
@@ -419,7 +426,7 @@
   </div>
 }
 
-<!-- The files a run changed: in the Review card under a heading, alone in Changes so far. -->
+<!-- The files a run changed: under a heading in the Review card or the Hand off card, alone in Changes so far. -->
 <ng-template #changes let-run let-heading="heading">
   @if (diffError(); as error) {
     <div class="gw-alert gw-alert--warning gw-alert--compact" role="alert">

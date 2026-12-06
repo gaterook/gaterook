@@ -8,7 +8,9 @@ import {
   RunDiff,
   RunItem,
   RunMode,
+  RunPipeline,
   RunStageId,
+  RunStageWait,
 } from '../../core/api/development.api';
 import { agentName } from '../agents/agents.data';
 import { clientName } from '../../kit/elements/shared/client-mark';
@@ -146,10 +148,11 @@ export function usageLimit(items: readonly RunItem[], now: number): 'account' | 
 type RunState = Pick<Run, 'state' | 'waiting' | 'needsContext' | 'pipeline'> & { readonly approvals?: number };
 
 /**
- * What a run's stages wait for from the person between turns: the plan to approve, or a brief or plan the agent
- * ended its turn without reporting. Null while it works, and for a run the person stopped.
+ * What a run's stages wait for from the person between turns: the plan to approve, a brief, plan or report of the work
+ * the agent ended its turn without, a session stopped at its usage limit, a check without a verdict, or a decision
+ * after the last round of checks. Null while it works, and for a run the person stopped.
  */
-export function stageWait(run: Pick<Run, 'state' | 'pipeline'>): 'brief' | 'plan' | 'approval' | 'limit' | null {
+export function stageWait(run: Pick<Run, 'state' | 'pipeline'>): RunStageWait | null {
   return run.state === 'idle' || run.state === 'ready' ? (run.pipeline?.waiting ?? null) : null;
 }
 
@@ -157,9 +160,26 @@ export function stageWait(run: Pick<Run, 'state' | 'pipeline'>): 'brief' | 'plan
 export const planning = (stage: RunStageId): boolean =>
   stage === 'brief' || stage === 'plan' || stage === 'plan-review';
 
-/** Between turns while a separate session reviews the run's plan: the run waits for that session, not the person. */
-const reviewing = (run: Pick<Run, 'pipeline'>): boolean =>
-  run.pipeline?.stage === 'plan-review' && !run.pipeline.waiting;
+/**
+ * Between turns while separate sessions work on the run, the review of its plan or the checks of its work: the run
+ * waits for them, not the person.
+ */
+export const reviewing = (run: Pick<Run, 'pipeline'>): boolean =>
+  !!run.pipeline && !run.pipeline.waiting && (run.pipeline.stage === 'plan-review' || run.pipeline.stage === 'checks');
+
+/** What a stage's usage limit stopped: the plan's review, the checks, or the test plan the checks wait for. */
+function limitLabel(p: RunPipeline): string {
+  if (p.stage !== 'checks') return 'Plan review at the usage limit';
+  return p.stages.some((s) => s.id === 'test-plan' && s.state === 'current')
+    ? 'Test plan at the usage limit' : 'Checks at the usage limit';
+}
+
+/** What the agent ended its turn without reporting. */
+const NOT_REPORTED: Readonly<Record<'brief' | 'plan' | 'work', string>> = {
+  brief: 'Brief not reported',
+  plan: 'Plan not reported',
+  work: 'Work not reported',
+};
 
 /**
  * A run that waits for the person: a question, a request, a call in Approvals, or a turn that ended: its result to
@@ -222,24 +242,39 @@ export function runStatus(run: RunState): RunStatus {
     };
   if (waits === 'limit')
     return {
-      label: 'Plan review at the usage limit',
+      label: limitLabel(run.pipeline!),
       tone: 'warning',
       icon: 'gauge',
       badge: true,
       fragment: 'tk-asked',
       rank: 1,
     };
-  if (waits)
+  if (waits === 'check' || waits === 'rounds')
     return {
-      label: waits === 'brief' ? 'Brief not reported' : 'Plan not reported',
+      label: waits === 'check' ? 'A check ended without a verdict' : `Stopped after ${run.pipeline!.round} rounds`,
       tone: 'warning',
       icon: 'triangle-alert',
       badge: true,
       fragment: 'tk-asked',
       rank: 1,
     };
-  // Between turns before the work, a separate session reviews the plan, or the turn ended another way (interrupted).
-  if ((run.state === 'idle' || run.state === 'ready') && run.pipeline && planning(run.pipeline.stage) && !run.needsContext)
+  if (waits)
+    return {
+      label: NOT_REPORTED[waits],
+      tone: 'warning',
+      icon: 'triangle-alert',
+      badge: true,
+      fragment: 'tk-asked',
+      rank: 1,
+    };
+  const between = run.state === 'idle' || run.state === 'ready';
+  const p = run.pipeline;
+  // The work went through its checks: the hand-off is the person's, in the alert of the task page.
+  if (between && p?.stage === 'hand-off')
+    return { label: 'Ready for review', tone: 'success', icon: 'circle-check', badge: true, fragment: 'tk-asked', rank: 2 };
+  // Between turns before the hand-off, separate sessions review the plan or check the work, or the turn ended another
+  // way (interrupted).
+  if (between && p && p.stage !== 'close' && !run.needsContext)
     return reviewing(run)
       ? { label: 'Working', tone: 'success', icon: null, badge: false, fragment: null, rank: 3 }
       : { label: 'Ready for your message', tone: 'info', icon: 'message-square', badge: true, fragment: 'tk-reply', rank: 1 };
@@ -352,7 +387,8 @@ export function openingRun(runs: readonly Run[]): Run | null {
 
 /**
  * The run as the list has it, with what its stages left from the run's own read (`full`): the list carries the stages'
- * states, not their results. A read of another run adds nothing.
+ * states, not their results or their parts (the work and each check of each round). A read of another run adds
+ * nothing.
  */
 export function withResults(run: Run, full: Run | null): Run {
   if (!run.pipeline || !full?.pipeline || full.id !== run.id) return run;
@@ -366,7 +402,7 @@ export function withResults(run: Run, full: Run | null): Run {
     if (done) written++;
     return {
       ...s, state: done ? f.state : s.state, summary: f.summary, rounds: f.rounds, outcome: f.outcome,
-      endedAt: f.endedAt, report: f.report, approvedAt: f.approvedAt,
+      endedAt: f.endedAt, report: f.report, approvedAt: f.approvedAt, parts: f.parts,
     };
   });
   return { ...run, pipeline: { ...run.pipeline, done: run.pipeline.done + written, stages } };
@@ -499,13 +535,16 @@ export function pullRequestLeftOut(done: HandOffDone | null | undefined): boolea
 
 export type Phase = 'start' | 'work' | 'review' | 'ended';
 
-/** Where a task is: not started, the agent at work, its turn ended (review), or the run ended. */
+/**
+ * Where a task is: not started, the agent at work, its turn ended (review), or the run ended. A run with stages is in
+ * review only once its work is ready to hand off: before that, its stages go on between the agent's turns.
+ */
 export function phaseOf(run: Pick<Run, 'state' | 'pipeline'> | null): Phase {
   if (!run) return 'start';
   if (run.state === 'starting' || run.state === 'working') return 'work';
   if (run.state !== 'idle' && run.state !== 'ready') return 'ended';
-  // Before the work there is nothing to review: the brief, the plan or its review is still to come.
-  return run.pipeline && planning(run.pipeline.stage) ? 'work' : 'review';
+  const stage = run.pipeline?.stage;
+  return !stage || stage === 'hand-off' || stage === 'close' ? 'review' : 'work';
 }
 
 export interface Step {

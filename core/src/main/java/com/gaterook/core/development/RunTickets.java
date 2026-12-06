@@ -3,6 +3,7 @@ package com.gaterook.core.development;
 import com.gaterook.core.development.internal.persistence.DevelopmentRunEntity;
 import com.gaterook.core.development.internal.run.ActiveRun;
 import com.gaterook.core.development.internal.run.RunRows;
+import com.gaterook.core.development.internal.run.Stage;
 import com.gaterook.core.development.internal.run.StageReports;
 import com.gaterook.core.development.internal.session.AgentSession.Endpoint;
 import com.gaterook.core.development.internal.session.AgentSession.Mode;
@@ -39,9 +40,48 @@ public final class RunTickets {
 
   /**
    * Who holds a run's ticket access: the session that works on the task, or a separate session of one of its stages
-   * (the review of its plan, its test plan) that may only read and report its stage.
+   * (the review of its plan, its test plan, one of the three checks of the work) that may only read and report its
+   * stage. A separate session's {@code stage} and {@code part} are where its result is kept.
    */
-  public enum Role { MAIN, PLAN_REVIEW, TEST_PLAN }
+  public enum Role {
+    MAIN(null, null, null),
+    PLAN_REVIEW(Stage.PLAN_REVIEW, "main", "plan-review"),
+    TEST_PLAN(Stage.TEST_PLAN, "main", "test-plan"),
+    TESTS(Stage.CHECKS, "tests", "tests"),
+    CODE_REVIEW(Stage.CHECKS, "code-review", "code-review"),
+    SECURITY(Stage.CHECKS, "security", "security");
+
+    private final Stage stage;
+    private final String part;
+    private final String folder;
+
+    Role(Stage stage, String part, String folder) {
+      this.stage = stage;
+      this.part = part;
+      this.folder = folder;
+    }
+
+    public Stage stage() {
+      return stage;
+    }
+
+    public String part() {
+      return part;
+    }
+
+    /** The name of its private folder and of its session, after the run's id. */
+    public String folder() {
+      return folder;
+    }
+
+    /** The three checks of the work, in the order the pages show them. */
+    public static final List<Role> CHECKS = List.of(TESTS, CODE_REVIEW, SECURITY);
+
+    /** Whether it checks the work and may read what the run changed. */
+    public boolean checks() {
+      return stage == Stage.CHECKS;
+    }
+  }
 
   /** A tool through which a session reports its stage to GateRook: its name, what it says and its input schema. */
   public record ReportTool(String name, String description, ObjectNode schema) {}
@@ -55,6 +95,7 @@ public final class RunTickets {
       case MAIN -> StageReports.MAIN_TOOLS;
       case PLAN_REVIEW -> StageReports.REVIEW_TOOLS;
       case TEST_PLAN -> StageReports.TEST_PLAN_TOOLS;
+      case TESTS, CODE_REVIEW, SECURITY -> StageReports.CHECK_TOOLS;
     }).stream()
         .map(name -> new ReportTool(name, StageReports.description(name), StageReports.schema(name))).toList();
   }

@@ -27,7 +27,8 @@ import { ToastService } from '../../kit/toast.service';
 import { GITHUB_SETTINGS, JIRA_SETTINGS } from '../tasks/run-settings.fixtures';
 import { TaskPage } from './task.page';
 import {
-  AGENTS, ISSUE, ITEMS, JIRA, PLAN, item, limitedReview, pipeline, preview, run, waitingApproval, withStage,
+  AGENTS, ISSUE, ITEMS, JIRA, PLAN, afterWork, checks, item, limitedReview, pipeline, preview, run, waitingApproval,
+  withStage,
 } from './task.fixtures';
 
 const NOW = signal(Date.parse('2026-10-22T12:30:00Z'));
@@ -3041,6 +3042,177 @@ describe('Task: the stages of a run', () => {
     expect(button('Approve plan', el.querySelector('#tk-asked')!)?.classList).toContain('gw-btn--primary');
     expect(el.querySelector('#tk-usage-limit')).not.toBeNull();
     expect(button('Try again', el.querySelector('#tk-usage-limit')!)).toBeNull();
+  });
+
+  it('shows the round’s checks between the agent’s turns, with nothing to answer and a message that asks for changes', async () => {
+    const going = { outcome: 'working', report: null, summary: null, endedAt: null } as const;
+    const p = withStage(afterWork('checks'), 'checks', { parts: checks(1, { security: going }), summary: '2 of 3 in', outcome: 'working' });
+    api['runs'].mockResolvedValue([run({ state: 'idle', pipeline: p })]);
+    api['sendMessage'].mockResolvedValue({
+      run: run({ state: 'working', pipeline: pipeline('implementation', [], { round: 2 }) }), masked: 0, warnings: [], queued: false,
+    });
+    const { el, text, click, settle, lastToast } = await open();
+    expect(el.querySelector('#tk-asked')).toBeNull();
+    expect(text('#tk-stage-t')).toBe('Checks');
+    expect(text('[aria-labelledby="tk-stage-t"] .gw-card__description')).toBe(
+      'Three separate sessions of Claude Code, at the same time · round 1 of 3',
+    );
+    expect(el.querySelectorAll('[aria-labelledby="tk-stage-t"] tbody tr')).toHaveLength(3);
+    // The work isn't for review before its checks: no Review card, no Hand off.
+    expect(el.querySelector('#tk-review')).toBeNull();
+    expect(text('[data-stage="checks"]', card(el))).toBe('Checks, in progress 2 of 3 in');
+    // A message stops the checks and takes the run back to the work: the box and the toast say so.
+    const composer = el.querySelector('form[gwRunComposer]')!;
+    expect(composer.getAttribute('aria-label')).toBe('Ask Claude Code for changes');
+    const box = el.querySelector<HTMLTextAreaElement>('#tk-reply-text')!;
+    box.value = 'Log the order at info';
+    box.dispatchEvent(new Event('input'));
+    await settle();
+    await click(composer.querySelector('button[type="submit"]'));
+    expect(api['sendMessage']).toHaveBeenCalledOnce();
+    expect(lastToast()).toMatchObject({
+      title: 'Message sent', body: 'Claude Code continues PAY-311 with your message. The run is back on Implementation.',
+    });
+  });
+
+  it('follows each check from the run’s own read as it starts and ends, while the run’s state stays', async () => {
+    // The list says where the stages are; how far each check is, only the run's own read.
+    const bare = (p: RunPipeline): RunPipeline =>
+      ({ ...p, stages: p.stages.map(({ id, state, changeable }) => ({ id, state, changeable })) });
+    const going = { outcome: 'working', report: null, summary: null, endedAt: null } as const;
+    const at = (summary: string, parts: ReturnType<typeof checks>) =>
+      withStage(afterWork('checks'), 'checks', { summary, parts, outcome: 'working' });
+    api['runs'].mockResolvedValue([run({ state: 'idle', seq: 20, pipeline: bare(afterWork('checks')) })]);
+    api['run'] = vi.fn().mockResolvedValue(
+      run({ state: 'idle', seq: 20, pipeline: at('0 of 3 in', checks(1, { tests: going, 'code-review': going, security: going })) }),
+    );
+    const { el, text, emit, settle } = await open();
+    expect(text('[data-stage="checks"]', card(el))).toBe('Checks, in progress 0 of 3 in');
+    expect(el.querySelectorAll('[aria-labelledby="tk-stage-t"] tbody tr')).toHaveLength(3);
+    // Two checks end in sessions of their own: the run's state and its conversation stay as they were.
+    api['run'].mockResolvedValue(run({ state: 'idle', seq: 20, pipeline: at('2 of 3 in', checks(1, { tests: going })) }));
+    emit('development.run', { runId: 'run_1', state: 'idle', waiting: null, seq: 20 });
+    await settle();
+    expect(text('[data-stage="checks"]', card(el))).toBe('Checks, in progress 2 of 3 in');
+    // Another run's change reads nothing again.
+    emit('development.run', { runId: 'run_9', state: 'working', waiting: null, seq: 3 });
+    await settle();
+    expect(api['run']).toHaveBeenCalledTimes(2);
+  });
+
+  it('tries a check again that ended without a verdict, in one click', async () => {
+    const ended = { outcome: 'ended', report: null, summary: null } as const;
+    const p = withStage(afterWork('checks', [], { waiting: 'check' }), 'checks', {
+      parts: checks(1, { security: ended }), outcome: 'ended', summary: 'A check ended without a verdict · round 1 of 3',
+    });
+    api['runs'].mockResolvedValue([run({ state: 'idle', pipeline: p })]);
+    const again = run({
+      state: 'idle',
+      pipeline: withStage(afterWork('checks'), 'checks', { parts: checks(1, { security: { outcome: 'working', report: null } }) }),
+    });
+    api['retryStages'] = vi.fn().mockResolvedValue(again);
+    const { el, text, button, click, lastToast } = await open();
+    const alert = el.querySelector<HTMLElement>('#tk-asked')!;
+    expect(alert.classList).toContain('gw-alert--warning');
+    expect(text('.gw-alert__title', alert)).toBe('The security check ended without a verdict');
+    expect(text('.gw-alert__body', alert)).toBe('2 of 3 checks are in, so the round can’t end. Try it again.');
+    expect(button('Try again', alert)!.classList).toContain('gw-btn--primary');
+    // No usage limit stands in the way, so another agent isn't the answer.
+    expect(button('Switch agent', alert)).toBeNull();
+    expect(text('[data-stage="checks"]', card(el))).toBe(
+      'Checks, a check ended without a verdict A check ended without a verdict · round 1 of 3 · waits for you',
+    );
+    api['runs'].mockResolvedValue([again]);
+    await click(button('Try again', alert));
+    expect(api['retryStages']).toHaveBeenCalledExactlyOnceWith('run_1');
+    // Only the check without a verdict starts again: the two that passed keep theirs.
+    expect(lastToast()).toMatchObject({ title: 'Trying the security check again', body: 'A separate session of Claude Code starts on it.' });
+    expect(el.querySelector('#tk-asked')).toBeNull();
+  });
+
+  const stuck = () => {
+    const open = { round: 3, findings: [{ finding: 'The order is logged at debug', cause: 'implementation', from: 'code-review' }] } as const;
+    return withStage(afterWork('findings', [], { waiting: 'rounds', round: 3 }), 'findings', {
+      state: 'current', outcome: 'waiting', summary: 'Stopped after 3 rounds · 1 finding left', report: open,
+      parts: [{ round: 3, part: 'main', outcome: 'waiting', startedAt: '2026-10-22T13:05:00Z', endedAt: null, report: open }],
+    });
+  };
+
+  it('after the last round of checks, sends the run back to Plan in one click, beside one more round', async () => {
+    api['runs'].mockResolvedValue([run({ state: 'idle', pipeline: stuck() })]);
+    const back = run({ state: 'working', mode: 'plan', pipeline: pipeline('plan', [], { round: 4, limit: 4 }) });
+    api['sendBackToPlan'] = vi.fn().mockResolvedValue(back);
+    const { el, text, button, click, lastToast } = await open();
+    const alert = el.querySelector<HTMLElement>('#tk-asked')!;
+    expect(text('.gw-alert__title', alert)).toBe('Stopped after 3 rounds');
+    expect(button('Send back to Plan', alert)!.classList).toContain('gw-btn--primary');
+    expect(button('Allow one more round', alert)!.classList).not.toContain('gw-btn--primary');
+    expect(el.querySelector('form[gwRunComposer] button[type="submit"]')?.classList).not.toContain('gw-btn--primary');
+    expect(text('#tk-stage-t')).toBe('Findings');
+    expect(text('[data-stage="findings"]', card(el))).toBe(
+      'Findings, stopped after its rounds of checks Stopped after 3 rounds · 1 finding left · waits for you',
+    );
+    api['runs'].mockResolvedValue([back]);
+    await click(button('Send back to Plan', alert));
+    expect(api['sendBackToPlan']).toHaveBeenCalledExactlyOnceWith('run_1');
+    expect(lastToast()).toMatchObject({
+      title: 'Sent back to Plan', body: 'Claude Code revises the plan with the findings. Every later stage runs again.',
+    });
+    expect(el.querySelector('#tk-asked')).toBeNull();
+  });
+
+  it('allows one more round after the last, and says why it wasn’t allowed', async () => {
+    api['runs'].mockResolvedValue([run({ state: 'idle', pipeline: stuck() })]);
+    const more = run({ state: 'working', pipeline: pipeline('implementation', [], { round: 4, limit: 4 }) });
+    api['allowRound'] = vi.fn()
+      .mockRejectedValueOnce(new ApiError('conflict', 409, { title: 'Nothing to decide', detail: 'The run doesn’t wait for a decision now.' }))
+      .mockResolvedValueOnce(more);
+    const { el, button, click, lastToast } = await open();
+    await click(button('Allow one more round'));
+    expect(lastToast()).toMatchObject({ tone: 'danger', title: 'Nothing to decide' });
+    expect(el.querySelector('#tk-asked')).not.toBeNull();
+    expect(button('Allow one more round')?.getAttribute('aria-busy')).toBeNull();
+    api['runs'].mockResolvedValue([more]);
+    await click(button('Allow one more round'));
+    expect(api['allowRound']).toHaveBeenCalledTimes(2);
+    expect(lastToast()).toMatchObject({
+      title: 'Round 4 allowed', body: 'Claude Code fixes the findings once more, then all three checks run again.',
+    });
+  });
+
+  it('at the hand-off, has the package to read in the stage’s card and opens Hand off from the alert', async () => {
+    const ready = withStage(afterWork('hand-off'), 'checks', { parts: checks(1), summary: 'All 3 passed', outcome: 'done' });
+    api['runs'].mockResolvedValue([run({ state: 'idle', pipeline: ready })]);
+    const { el, text, button, click } = await open();
+    const alert = el.querySelector<HTMLElement>('#tk-asked')!;
+    expect(alert.classList).toContain('gw-alert--success');
+    expect(text('.gw-alert__title', alert)).toBe('Ready for review');
+    expect(text('.gw-alert__body', alert)).toBe('All 3 checks passed. Nothing has left this computer.');
+    const handOff = button('Hand off PAY-311', alert)!;
+    expect(handOff.getAttribute('aria-controls')).toBe('tk-handoff');
+    // The stage's card is the package: what changed, the files with their diff, how it was checked, what is open.
+    expect(text('#tk-stage-t')).toBe('Hand off');
+    const stage = el.querySelector<HTMLElement>('[aria-labelledby="tk-stage-t"]')!;
+    expect(stage.querySelectorAll('[aria-label="Changed files"] li')).toHaveLength(1);
+    expect(button('View diff', stage)).not.toBeNull();
+    // One primary action on the page, and no second card with a Hand off of its own.
+    expect(el.querySelector('#tk-review')).toBeNull();
+    expect([...el.querySelectorAll('.gw-btn--primary')].filter((b) => !b.closest('dialog')).map((b) => b.textContent?.trim()))
+      .toEqual(['Hand off PAY-311']);
+    expect(text('[data-stage="hand-off"]', card(el))).toBe('Hand off, ready for your review Ready for your review');
+    await click(handOff);
+    expect(el.querySelector<HTMLDialogElement>('#tk-handoff')!.open).toBe(true);
+  });
+
+  it('keeps the agent’s usage limit out of the way once the work is reported: the hand-off doesn’t wait for it', async () => {
+    api['runs'].mockResolvedValue([run({ state: 'idle', pipeline: withStage(afterWork('hand-off'), 'checks', { parts: checks(1) }) })]);
+    api['runItems'].mockResolvedValue({
+      items: [...ITEMS.slice(0, 6), item(8, 'usage', { limitReached: true, limitScope: 'account' })], seq: 8, more: false,
+    });
+    const { el, button } = await open();
+    // Try again there would send a message, which takes the run back to Implementation.
+    expect(el.querySelector('#tk-usage-limit')).toBeNull();
+    expect(button('Hand off PAY-311', el.querySelector('#tk-asked')!)?.classList).toContain('gw-btn--primary');
   });
 
   it('takes the keyboard to the alert from Review plan on Tasks', async () => {

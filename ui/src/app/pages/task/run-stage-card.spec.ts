@@ -3,8 +3,10 @@ import { TestBed } from '@angular/core/testing';
 import { Run, RunStage } from '../../core/api/development.api';
 import { TimeService } from '../../core/time/time.service';
 import { provideKitIcons } from '../../kit/icons';
-import { GwRunStageCard, stageAsk, testPlanAsk } from './run-stage-card';
-import { PLAN_REPORT, limitedReview, pipeline, run, waitingApproval, withStage } from './task.fixtures';
+import { GwRunStageCard, skippedOpen, stageAsk, testPlanAsk } from './run-stage-card';
+import {
+  PLAN_REPORT, TEST_PLAN_REPORT, afterWork, check, checks, limitedReview, pipeline, run, waitingApproval, withStage,
+} from './task.fixtures';
 
 const time: Partial<TimeService> = {
   iso: (t) => t ?? '',
@@ -20,12 +22,16 @@ describe('stageAsk', () => {
   it('asks to approve a plan of medium risk that the review let through, with what it noted', () => {
     expect(stageAsk(idle(), 'Claude Code')).toEqual({
       wait: 'approval',
+      tone: 'warning',
       limited: false,
       icon: 'user-check',
       title: 'Approve the plan',
       body: 'Medium risk, so nothing changes in a file until you approve. The review found no blockers and left 1 note.',
       action: 'Approve plan',
       actionIcon: 'check',
+      answer: 'approve',
+      other: null,
+      subject: '',
       caption: 'or write what to change below',
     });
     const quiet = idle(waitingApproval({ report: { verdict: 'no-blockers' } }));
@@ -52,6 +58,8 @@ describe('stageAsk', () => {
   it('asks for the brief or the plan the agent ended its turn without', () => {
     expect(stageAsk(idle(pipeline('brief', [], { waiting: 'brief' })), 'Codex')).toMatchObject({
       wait: 'brief',
+      tone: 'warning',
+      answer: 'ask',
       icon: 'triangle-alert',
       title: 'Codex didn’t report the brief',
       body: 'Its turn ended without one, so the run can’t go on to the plan.',
@@ -86,12 +94,16 @@ describe('stageAsk', () => {
   it('asks to try the review again that stopped at the usage limit, with when the limit resets', () => {
     expect(stageAsk(idle(limitedReview()), 'Claude Code', time as TimeService)).toEqual({
       wait: 'limit',
+      tone: 'warning',
       limited: true,
       icon: 'gauge',
       title: 'The plan review stopped at Claude Code’s usage limit',
       body: 'Usage resets at 16:00. The work can’t start until the plan is reviewed.',
       action: 'Try again',
       actionIcon: 'rotate-cw',
+      answer: 'retry',
+      other: null,
+      subject: 'the plan review',
       caption: 'or write what to change below',
     });
     const tomorrow = { ...withStage(limitedReview(), 'plan-review', { endedAt: '2026-10-23T09:00:00Z' }), waiting: 'limit' } as const;
@@ -102,12 +114,190 @@ describe('stageAsk', () => {
     expect(stageAsk(idle(limitedReview()), 'Codex')?.body).toBe('The work can’t start until the plan is reviewed.');
   });
 
+  it('asks for the report of the work the agent ended its turn without, which the checks need', () => {
+    expect(stageAsk(idle(pipeline('implementation', [], { waiting: 'work' })), 'Codex')).toMatchObject({
+      wait: 'work',
+      tone: 'warning',
+      title: 'Codex didn’t report the work',
+      body: 'Its turn ended without the report, so the checks can’t start.',
+      action: 'Ask for the report',
+      answer: 'ask',
+      caption: 'or write to Codex below',
+    });
+    // A later round fixes what the checks found: they run again once it is reported.
+    expect(stageAsk(idle(pipeline('implementation', [], { waiting: 'work', round: 2 })), 'Codex')).toMatchObject({
+      title: 'Codex didn’t report the fixes of round 2',
+      body: 'Its turn ended without the report, so the checks can’t run again.',
+      action: 'Ask for the report',
+    });
+  });
+
+  it('asks to try again what the usage limit stopped at Checks: the test plan they wait for, or the checks', () => {
+    const testPlan = withStage(afterWork('checks', [], { waiting: 'limit' }), 'test-plan', {
+      state: 'current', outcome: 'limited', endedAt: '2026-10-22T16:00:00Z', report: null, summary: null,
+    });
+    expect(stageAsk(idle(testPlan), 'Claude Code', time as TimeService)).toEqual({
+      wait: 'limit',
+      tone: 'warning',
+      limited: true,
+      icon: 'gauge',
+      title: 'The test plan stopped at Claude Code’s usage limit',
+      body: 'Usage resets at 16:00. The checks test by the test plan, so they wait for it.',
+      action: 'Try again',
+      actionIcon: 'rotate-cw',
+      answer: 'retry',
+      other: null,
+      subject: 'the test plan',
+      caption: 'or write what to change below',
+    });
+    const stopped = { outcome: 'limited', report: null, summary: null, endedAt: '2026-10-23T09:00:00Z' } as const;
+    const two = withStage(afterWork('checks', [], { waiting: 'limit' }), 'checks', {
+      parts: checks(1, { 'code-review': stopped, security: stopped }),
+    });
+    expect(stageAsk(idle(two), 'Codex', time as TimeService)).toMatchObject({
+      limited: true,
+      title: 'The checks stopped at Codex’s usage limit',
+      body: 'Usage resets on Oct 21. 1 of 3 checks is in: Code review and Security can’t run until then.',
+      answer: 'retry',
+      subject: 'the checks',
+    });
+    const all = withStage(afterWork('checks', [], { waiting: 'limit' }), 'checks', {
+      parts: checks(1, { tests: stopped, 'code-review': stopped, security: stopped }),
+    });
+    expect(stageAsk(idle(all), 'Codex')?.body).toBe(
+      'None of the 3 checks is in: Tests, Code review and Security can’t run until then.',
+    );
+    // Try again starts only the checks the limit stopped: its toast names the one.
+    const one = withStage(afterWork('checks', [], { waiting: 'limit' }), 'checks', { parts: checks(1, { security: stopped }) });
+    expect(stageAsk(idle(one), 'Codex')).toMatchObject({
+      body: '2 of 3 checks are in: Security can’t run until then.',
+      subject: 'the security check',
+    });
+  });
+
+  it('asks to try again a check that ended without a verdict, naming it', () => {
+    const ended = { outcome: 'ended', report: null, summary: null } as const;
+    const one = withStage(afterWork('checks', [], { waiting: 'check' }), 'checks', { parts: checks(1, { security: ended }) });
+    expect(stageAsk(idle(one), 'Codex')).toMatchObject({
+      wait: 'check',
+      tone: 'warning',
+      limited: false,
+      title: 'The security check ended without a verdict',
+      body: '2 of 3 checks are in, so the round can’t end. Try it again.',
+      action: 'Try again',
+      answer: 'retry',
+      subject: 'the security check',
+    });
+    const tests = withStage(afterWork('checks', [], { waiting: 'check' }), 'checks', { parts: checks(1, { tests: ended }) });
+    expect(stageAsk(idle(tests), 'Codex')).toMatchObject({ title: 'The tests ended without a verdict', subject: 'the tests' });
+    const two = withStage(afterWork('checks', [], { waiting: 'check' }), 'checks', {
+      parts: checks(1, { tests: ended, security: ended }),
+    });
+    expect(stageAsk(idle(two), 'Codex')).toMatchObject({
+      title: '2 checks ended without a verdict',
+      body: '1 of 3 checks is in, so the round can’t end. Try them again.',
+      subject: 'the checks',
+    });
+  });
+
+  it('after the last round, offers to send the run back to Plan or to allow one more round', () => {
+    const stuck = withStage(afterWork('findings', [], { waiting: 'rounds', round: 3 }), 'findings', {
+      state: 'current', outcome: 'waiting',
+      report: { round: 3, findings: [{ finding: 'The order is logged at debug', cause: 'implementation', from: 'code-review' }] },
+    });
+    expect(stageAsk(idle(stuck), 'Claude Code')).toEqual({
+      wait: 'rounds',
+      tone: 'warning',
+      limited: false,
+      icon: 'triangle-alert',
+      title: 'Stopped after 3 rounds',
+      body: '1 finding is still open after 3 rounds of checks. Back on Plan, Claude Code rethinks the approach and every '
+        + 'later stage runs again; one more round has it fix the code once more.',
+      action: 'Send back to Plan',
+      actionIcon: 'undo-2',
+      answer: 'send-back',
+      other: { label: 'Allow one more round', icon: 'rotate-cw', answer: 'allow-round' },
+      subject: '',
+      caption: 'or write what to change below',
+    });
+    // Without a plan to go back to, one more round is the answer.
+    const planless = withStage(afterWork('findings', ['plan', 'plan-review'], { waiting: 'rounds', round: 3 }), 'findings', {
+      state: 'current', outcome: 'waiting',
+      report: { round: 3, findings: [{ finding: 'A', cause: 'implementation' }, { finding: 'B', cause: 'implementation' }] },
+    });
+    expect(stageAsk(idle(planless), 'Codex')).toMatchObject({
+      body: '2 findings are still open after 3 rounds of checks. Plan is off for this run, so one more round has Codex '
+        + 'fix the code once more.',
+      action: 'Allow one more round',
+      actionIcon: 'rotate-cw',
+      answer: 'allow-round',
+      other: null,
+    });
+  });
+
+  it('at the hand-off, says the work is ready for review and how it was checked; Hand off is the answer', () => {
+    const passed = withStage(afterWork('hand-off'), 'checks', { parts: checks(1), summary: 'All 3 passed', outcome: 'done' });
+    expect(stageAsk(idle(passed), 'Claude Code')).toEqual({
+      wait: 'hand-off',
+      tone: 'success',
+      limited: false,
+      icon: 'circle-check',
+      title: 'Ready for review',
+      body: 'All 3 checks passed. Nothing has left this computer.',
+      action: 'Hand off PAY-311',
+      actionIcon: 'git-pull-request',
+      answer: 'hand-off',
+      other: null,
+      subject: '',
+      caption: 'or write what to change below',
+    });
+    const second = withStage(afterWork('hand-off', [], { round: 2 }), 'checks', { parts: [...checks(1), ...checks(2)] });
+    expect(stageAsk(idle(second), 'Codex')?.body).toBe('All 3 checks passed in round 2. Nothing has left this computer.');
+    expect(stageAsk(idle(afterWork('hand-off', ['checks', 'findings'])), 'Codex')?.body).toBe(
+      'Checks is off for this run, so nobody checked the work. Nothing has left this computer.',
+    );
+    // With Findings off, what the checks found goes to the hand-off still open: a warning, not a green light.
+    const found = { report: { verdict: 'findings', findings: [{ finding: 'The order is logged at debug', cause: 'implementation' }], evidence: [] } } as const;
+    const open = withStage(afterWork('hand-off', ['findings']), 'checks', { parts: checks(1, { 'code-review': found }) });
+    expect(stageAsk(idle(open), 'Codex')).toMatchObject({
+      tone: 'warning',
+      icon: 'triangle-alert',
+      title: 'Ready for review, with open findings',
+      body: 'Findings is off for this run, so 1 finding from the checks is still open. Nothing has left this computer.',
+      answer: 'hand-off',
+    });
+    // A hand-off that stopped part-way is finished from the same button.
+    const partial = run({ state: 'idle', pipeline: passed, handoff: { partial: true } as unknown as Run['handoff'] });
+    expect(stageAsk(partial, 'Codex')).toMatchObject({
+      tone: 'warning', title: 'Hand-off incomplete', action: 'Finish the hand-off', answer: 'hand-off',
+    });
+  });
+
   it('asks nothing while the agent works, on a run that ended, or on one started before stages', () => {
     expect(stageAsk(run({ state: 'working', pipeline: waitingApproval() }), 'Codex')).toBeNull();
     expect(stageAsk(run({ state: 'stopped', pipeline: waitingApproval() }), 'Codex')).toBeNull();
     expect(stageAsk(run({ state: 'idle', pipeline: pipeline('plan-review') }), 'Codex')).toBeNull();
+    // The checks run on sessions of their own between the agent's turns: nothing to answer yet.
+    expect(stageAsk(run({ state: 'idle', pipeline: afterWork('checks') }), 'Codex')).toBeNull();
+    expect(stageAsk(run({ state: 'working', pipeline: afterWork('hand-off') }), 'Codex')).toBeNull();
+    expect(stageAsk(run({ state: 'handed-off', pipeline: afterWork('close') }), 'Codex')).toBeNull();
     expect(stageAsk(run({ state: 'idle' }), 'Codex')).toBeNull();
     expect(stageAsk(null, 'Codex')).toBeNull();
+  });
+});
+
+describe('skippedOpen', () => {
+  it('names each stage the person turned off with what nobody did, once for a stage that went off with another', () => {
+    expect(skippedOpen(afterWork('hand-off', ['plan-review', 'test-plan']))).toEqual([
+      'Plan review, turned off by you: nobody checked the plan before the work',
+      'Test plan, turned off by you: no cases were written from the criteria for the tests',
+    ]);
+    // Plan review goes off with Plan, Findings with Checks: only the stage the person turned off is named.
+    expect(skippedOpen(afterWork('hand-off', ['plan', 'plan-review', 'checks', 'findings']))).toEqual([
+      'Plan, turned off by you: the work started without a plan',
+      'Checks, turned off by you: nobody checked the work',
+    ]);
+    expect(skippedOpen(afterWork('hand-off'))).toEqual([]);
   });
 });
 
@@ -119,12 +309,16 @@ describe('testPlanAsk', () => {
     expect(testPlanAsk(implementing({ outcome: 'limited', endedAt: '2026-10-22T16:00:00Z' }), 'Claude Code', time as TimeService))
       .toEqual({
         wait: 'test-plan',
+        tone: 'info',
         limited: true,
         icon: 'gauge',
         title: 'The test plan stopped at Claude Code’s usage limit',
         body: 'Usage resets at 16:00. The work goes on meanwhile, but the checks test by the test plan.',
         action: 'Try again',
         actionIcon: 'rotate-cw',
+        answer: 'retry',
+        other: null,
+        subject: 'the test plan',
         caption: '',
       });
     expect(testPlanAsk(implementing({ outcome: 'ended' }, 'idle'), 'Codex')).toMatchObject({
@@ -170,6 +364,12 @@ describe('GwRunStageCard', () => {
       title: () => squash(el.querySelector('#tk-stage-t')?.textContent),
       description: () => squash(el.querySelector('.gw-card__description')?.textContent),
       body: () => squash(el.querySelector('.gw-card__body')?.textContent),
+      /** The column headings of the card's table. */
+      heads: () => [...el.querySelectorAll('thead th')].map((th) => squash(th.textContent)),
+      /** The rows of a section's list, each as its key and its value. */
+      kv: (id: string) => [...el.querySelectorAll(`[aria-labelledby="${id}"] .gw-kv__row`)].map((r) => [
+        squash(r.querySelector('dt')?.textContent), squash(r.querySelector('dd')?.textContent),
+      ]),
     };
   }
 
@@ -232,5 +432,122 @@ describe('GwRunStageCard', () => {
 
     const owed = await render(run({ state: 'idle', pipeline: { ...p, waiting: 'plan' } }));
     expect(owed.description()).toBe('Claude Code ended its turn without revising it');
+  });
+
+  it('on Checks, has the round’s three checks as far as they got, and what earlier rounds sent back', async () => {
+    const writing = withStage(afterWork('checks'), 'test-plan', { state: 'current', outcome: 'working', summary: null, report: null });
+    const waits = await render(run({ state: 'idle', pipeline: writing }));
+    expect(waits.title()).toBe('Checks');
+    expect(waits.description()).toBe('Round 1 of 3 · waits for the test plan');
+    expect(waits.body()).toBe(
+      'Tests by the test plan, a code review and a security review start once the test plan is written: the tests check its cases.',
+    );
+    // Written, or off: the moment before the three sessions start.
+    const starting = await render(run({ state: 'idle', pipeline: afterWork('checks') }));
+    expect(starting.description()).toBe('Round 1 of 3 · starting');
+    expect(starting.body()).toBe('Tests by the test plan, a code review and a security review start now: the tests check its cases.');
+    const untested = await render(run({ state: 'idle', pipeline: afterWork('checks', ['test-plan']) }));
+    expect(untested.body()).toBe('Tests, a code review and a security review start now.');
+
+    const going = { outcome: 'working', report: null, summary: null, endedAt: null } as const;
+    const queued = { outcome: 'queued', report: null, summary: null, startedAt: null, endedAt: null } as const;
+    const round = withStage(afterWork('checks'), 'checks', { parts: checks(1, { 'code-review': going, security: queued }) });
+    const { description, el } = await render(run({ state: 'idle', pipeline: round }));
+    expect(description()).toBe('Three separate sessions of Claude Code, at the same time · round 1 of 3');
+    const rows = [...el.querySelectorAll('tbody tr')].map((r) => squash(r.textContent));
+    expect(rows).toEqual([
+      'Tests, by the test plan Passed 3 of 3 cases passed',
+      'Code review Checking',
+      'Security Queued This account already runs 3 sessions',
+    ]);
+    expect([...el.querySelectorAll('thead th')].map((th) => squash(th.textContent))).toEqual(['Check', 'Round 1 · 12:30']);
+
+    // Round 2: round 1 sent its findings back, and only this round's checks show.
+    let second = withStage(afterWork('checks', [], { round: 2 }), 'checks', { parts: [...checks(1), ...checks(2, { security: going })] });
+    second = withStage(second, 'findings', {
+      parts: [{ round: 1, part: 'main', outcome: 'done', summary: '2 findings went back to Implementation', report: { round: 1, findings: [], back: 'implementation' } }],
+    });
+    const later = await render(run({ state: 'idle', pipeline: second }));
+    expect(later.description()).toBe('Three separate sessions of Claude Code, at the same time · round 2 of 3');
+    expect(later.heads()).toEqual(['Check', 'Round 2 · 12:30']);
+    expect(later.body()).toContain('Round 1: 2 findings went back to Implementation.');
+
+    // With Findings off nothing goes back, so there is no limit of rounds to count against.
+    const counted = await render(run({ state: 'idle', pipeline: withStage(afterWork('checks', ['findings']), 'checks', { parts: checks(1) }) }));
+    expect(counted.description()).toBe('Three separate sessions of Claude Code, at the same time · round 1');
+  });
+
+  it('on Findings after the last round, has what is still open and the rounds each check failed in', async () => {
+    const found = (finding: string) => ({ report: { verdict: 'findings', findings: [{ finding, cause: 'implementation' }], evidence: [] } }) as const;
+    let p = afterWork('findings', [], { waiting: 'rounds', round: 3 });
+    p = withStage(p, 'checks', {
+      state: 'done',
+      parts: [1, 2, 3].flatMap((n) => checks(n, { 'code-review': found('The order is logged at debug') })),
+    });
+    const open = { round: 3, findings: [{ finding: 'The order is logged at debug', cause: 'implementation', from: 'code-review', evidence: 'retry.ts:42' }] } as const;
+    p = withStage(p, 'findings', {
+      state: 'current', outcome: 'waiting', summary: 'Stopped after 3 rounds · 1 finding left', report: open,
+      parts: [
+        { round: 1, part: 'main', outcome: 'done', report: { ...open, round: 1, back: 'implementation' } },
+        { round: 2, part: 'main', outcome: 'done', report: { ...open, round: 2, back: 'implementation' } },
+        { round: 3, part: 'main', outcome: 'waiting', startedAt: '2026-10-22T13:05:00Z', endedAt: null, report: open },
+      ],
+    });
+    const { title, description, heads, el } = await render(run({ state: 'idle', pipeline: p }));
+    expect(title()).toBe('Findings');
+    expect(description()).toBe('Round 3 of 3 · 1 finding left · stopped at 13:05');
+    expect(heads()).toEqual(['Finding', 'From', 'Cause', 'Failed in']);
+    // Each cell, its pieces apart: the finding and, under it, what shows it.
+    const cells = [...el.querySelectorAll('tbody tr')].map((r) =>
+      [...r.children].map((c) => squash([...c.childNodes].filter((n) => n.nodeType !== Node.COMMENT_NODE).map((n) => n.textContent).join(' '))));
+    expect(cells).toEqual([['The order is logged at debug retry.ts:42', 'Code review', 'The code', 'Rounds 1, 2 and 3']]);
+  });
+
+  it('on Hand off, has what changed, how it was checked and what is still open, before your decision', async () => {
+    const passed = withStage(afterWork('hand-off', ['plan-review']), 'checks', { parts: checks(1) });
+    const { title, description, kv, el } = await render(run({ state: 'idle', pipeline: passed }));
+    expect(title()).toBe('Hand off');
+    expect(description()).toBe('Prepared by Claude Code at 12:29 · your decision');
+    expect(squash(el.querySelector('[aria-labelledby="tk-stage-what-t"]')?.textContent)).toBe(
+      'What changed A failed refund webhook is sent again 3 times with backoff; after the last try the refund id is logged. '
+        + 'Claude Code’s summary, unverified',
+    );
+    expect(kv('tk-stage-checked-t')).toEqual([
+      ['Checks', 'All 3 checks passed'],
+      ['Tests, by the test plan', 'Passed 3 of 3 cases passed'],
+      ['Code review', 'Passed Nothing to change'],
+      ['Security', 'Passed Nothing to change'],
+      ['Its own checks', 'npm test -- refunds passed, 14 passed'],
+    ]);
+    expect(kv('tk-stage-open-t')).toEqual([
+      ['Skipped', 'Plan review, turned off by you: nobody checked the plan before the work'],
+      ['Risks', '1 case of the test plan needs the test environment: it runs after the merge, at Close'],
+      ['Its open points', 'The backoff stops at 30 s.'],
+      ['Rollback', 'Revert the commit.'],
+      ['Documents', 'docs/refunds.md'],
+    ]);
+    // Cases on the test environment that Close won't run, and none without a test plan.
+    const staged = { ...TEST_PLAN_REPORT, cases: TEST_PLAN_REPORT.cases.map((c) => ({ ...c, where: 'test-environment' as const })) };
+    const unrun = await render(run({
+      state: 'idle',
+      pipeline: withStage(withStage(afterWork('hand-off', ['close']), 'test-plan', { report: staged }), 'checks', { parts: checks(1) }),
+    }));
+    expect(unrun.kv('tk-stage-open-t')).toContainEqual(
+      ['Risks', '3 cases of the test plan need the test environment, and Close, which runs them after the merge, is off'],
+    );
+    const untested = await render(run({
+      state: 'idle', pipeline: withStage(afterWork('hand-off', ['test-plan']), 'checks', { parts: checks(1) }),
+    }));
+    expect(untested.kv('tk-stage-open-t').map(([key]) => key)).not.toContain('Risks');
+
+    // With Findings off, what the checks found is still open, under who found it.
+    const found = { report: { verdict: 'findings', findings: [{ finding: 'The order is logged at debug', cause: 'implementation' }], evidence: [] } } as const;
+    const open = await render(run({
+      state: 'idle',
+      pipeline: withStage(afterWork('hand-off', ['findings']), 'checks', { parts: checks(1, { 'code-review': found }) }),
+    }));
+    expect(open.kv('tk-stage-checked-t')[0]).toEqual(['Checks', 'Findings is off for this run, so 1 finding from the checks is still open']);
+    expect(open.kv('tk-stage-checked-t')[2]).toEqual(['Code review', '1 finding The order is logged at debug']);
+    expect(open.kv('tk-stage-open-t')).toContainEqual(['Findings', 'Code review: The order is logged at debug']);
   });
 });

@@ -185,23 +185,34 @@ public class RunService {
   /**
    * A run's place in its stages: the stage it is on, the risk class its brief gave ({@code low}, {@code medium},
    * {@code high} or {@code null} until then), what it waits for from the person ({@code null} when nothing:
-   * {@code brief} or {@code plan} that the agent didn't report, {@code approval} of the plan), the mode the work
-   * takes once the plan is through ({@code null} when the run isn't planning), its round of checks, how many stages
-   * are done, how many it goes through (the nine less those turned off) and how many the person turned off, with each
-   * stage in order.
+   * {@code brief}, {@code plan} or {@code work} that the agent didn't report, {@code approval} of the plan,
+   * {@code limit} for a separate session at its usage limit, {@code check} for a check that ended without a verdict,
+   * {@code rounds} after the last round of checks allowed), the mode the work takes once the plan is through
+   * ({@code null} when the run isn't planning), its round of checks and the last one allowed ({@code limit}), how many
+   * stages are done, how many it goes through (the nine less those turned off) and how many the person turned off,
+   * with each stage in order.
    */
-  public record PipelineView(String stage, String risk, String waiting, String workMode, int round, int done,
-      int total, int skipped, List<StageView> stages) {}
+  public record PipelineView(String stage, String risk, String waiting, String workMode, int round, int limit,
+      int done, int total, int skipped, List<StageView> stages) {}
 
   /**
    * A stage of a run. {@code state}: {@code done}, {@code current}, {@code pending} or {@code skipped} (turned off
    * by the person); {@code changeable} says that the person can still turn it on or off. Its latest result, the agent's
    * own words and unverified: {@code summary} in one line, how many {@code rounds} it took, its {@code outcome}
-   * ({@code working}, {@code done} or {@code ended} without a report), when it ended, and the whole {@code report},
-   * masked, on the run's own page only; {@code approvedAt}: when the person approved the plan after it (Plan review).
+   * ({@code working}, {@code queued}, {@code limited}, {@code done}, {@code ended} without a report, {@code stopped},
+   * or {@code waiting} for the person), when it ended, and the whole {@code report}, masked, on the run's own page
+   * only; {@code approvedAt}: when the person approved the plan after it (Plan review). Checks sum up their latest
+   * round. {@code parts}: every result of Implementation, Checks and Findings by round, on the run's own page only.
    */
   public record StageView(String id, String state, boolean changeable, String summary, int rounds, String outcome,
-      Instant endedAt, JsonNode report, Instant approvedAt) {}
+      Instant endedAt, JsonNode report, Instant approvedAt, List<PartView> parts) {}
+
+  /**
+   * One result of a stage that keeps one per round: the work, a check ({@code part} {@code tests},
+   * {@code code-review} or {@code security}) or the findings ({@code main}), with what it left.
+   */
+  public record PartView(int round, String part, String outcome, String summary, Instant startedAt,
+      Instant endedAt, JsonNode report) {}
 
   /**
    * A waiting message's conversation id, masked text and attachment names. The run list truncates long messages
@@ -495,8 +506,8 @@ public class RunService {
   private final PipelineRows pipelines;
   /** What each stage of a run left; {@code null} in tests of runs without stages. */
   private final StageRows stageRows;
-  /** The separate sessions of runs' stages that work or wait for a session of their account, by run, then stage. */
-  private final Map<String, Map<Stage, StageSession>> stageSessions = new ConcurrentHashMap<>();
+  /** The separate sessions of runs' stages that work or wait for a session of their account, by run, then role. */
+  private final Map<String, Map<RunTickets.Role, StageSession>> stageSessions = new ConcurrentHashMap<>();
   /** Stage sessions that wait for one of their account's sessions to end, oldest first; it guards their places. */
   private final List<StageSession> waitingForSlot = new ArrayList<>();
   private final Supplier<List<EndpointService.Summary>> endpoints;
@@ -980,7 +991,9 @@ public class RunService {
           // The run and its stages are stored together: a run without them would go on as one started before them.
           row = new TransactionTemplate(transactions).execute(s -> {
             DevelopmentRunEntity inserted = rows.insert(draft);
-            pipelines.create(inserted.getId(), off, workMode.id());
+            if (pipelines.create(inserted.getId(), off, workMode.id()).stage() == Stage.IMPLEMENTATION) {
+              beginWork(inserted, 1);
+            }
             return inserted;
           });
         } catch (RuntimeException e) {
@@ -1640,18 +1653,34 @@ public class RunService {
     }
   }
 
-  /** What a run's stages wait for from the person: the brief or the plan the agent didn't report, or their approval. */
+  /**
+   * What a run's stages wait for from the person: the brief, the plan or the report of the work that the agent didn't
+   * report, or their approval of the plan.
+   */
   static final String WAIT_BRIEF = "brief";
   static final String WAIT_PLAN = "plan";
+  static final String WAIT_WORK = "work";
   static final String WAIT_APPROVAL = "approval";
-  /** The review of the plan stopped at its account's usage limit: the person tries again or switches the agent. */
+  /**
+   * A separate session the stage needs stopped at its account's usage limit (the review of the plan, a check, or the
+   * test plan the checks wait for): the person tries again or switches the agent.
+   */
   static final String WAIT_LIMIT = "limit";
+  /** A check ended without its verdict: the person tries it again. */
+  static final String WAIT_CHECK = "check";
+  /** The checks found something in every round allowed: the person sends the run back to Plan or allows another. */
+  static final String WAIT_ROUNDS = "rounds";
   /** The part of a stage the run's own session or a single separate session reports. */
   private static final String MAIN = "main";
   /** The part of a stage the person decides: their approval of the plan, in the round of the review it follows. */
   private static final String APPROVAL = "approval";
+  /** The part of a round of checks that records the changes they started on, to tell whether they changed since. */
+  private static final String TREE = "tree";
   /** The private folders of a run's stage sessions, next to the run's own ({@code <run>-<name>}). */
-  private static final List<String> STAGE_FOLDERS = List.of("plan-review", "test-plan");
+  private static final List<String> STAGE_FOLDERS = Arrays.stream(RunTickets.Role.values())
+      .map(RunTickets.Role::folder).filter(Objects::nonNull).toList();
+  /** At most this many characters of a changed file's diff go to a session that checks the work in one part. */
+  static final int DIFF_PART = 40_000;
   /** At most this many separate stage sessions of one account work at once; the rest wait for one to end. */
   static final int SESSIONS_PER_ACCOUNT = 3;
   /** A stage session's round while it works, waits for a place, or stopped at its account's usage limit. */
@@ -1666,20 +1695,16 @@ public class RunService {
    */
   public String reportStage(RunTickets.Access access, String tool, JsonNode args) {
     Stage stage = StageReports.stage(tool);
-    Stage own = switch (access.role()) {
-      case MAIN -> null;
-      case PLAN_REVIEW -> Stage.PLAN_REVIEW;
-      case TEST_PLAN -> Stage.TEST_PLAN;
-    };
-    if (own != null && own != stage) {
-      throw ProblemException.conflict("Not this session's report", "This session " + (own == Stage.PLAN_REVIEW
-          ? "reviews the plan: report it with report_plan_review." : "writes the test plan: report it with "
-          + "report_test_plan."));
-    }
-    if (own == null && RunTickets.reportTools(RunTickets.Role.MAIN).stream().noneMatch(r -> r.name().equals(tool))) {
-      throw ProblemException.conflict("Not this session's report", stage == Stage.PLAN_REVIEW
-          ? "Only the separate session that reviews the plan reports its review."
-          : "Only the separate session that writes the test plan reports it.");
+    RunTickets.Role role = access.role();
+    if (RunTickets.reportTools(role).stream().noneMatch(r -> r.name().equals(tool))) {
+      throw ProblemException.conflict("Not this session's report", switch (role) {
+        case MAIN -> stage == Stage.PLAN_REVIEW ? "Only the separate session that reviews the plan reports its review."
+            : stage == Stage.TEST_PLAN ? "Only the separate session that writes the test plan reports it."
+            : "Only the separate sessions that check the work report a check.";
+        case PLAN_REVIEW -> "This session reviews the plan: report it with report_plan_review.";
+        case TEST_PLAN -> "This session writes the test plan: report it with report_test_plan.";
+        case TESTS, CODE_REVIEW, SECURITY -> "This session checks the work: report it with report_check.";
+      });
     }
     ObjectNode report;
     try {
@@ -1700,6 +1725,8 @@ public class RunService {
         case BRIEF -> reportBrief(run, row, p, file, report);
         case PLAN -> reportPlan(run, row, p, file, report);
         case TEST_PLAN -> reportTestPlan(run, row, p, report);
+        case IMPLEMENTATION -> reportWork(run, row, p, report);
+        case CHECKS -> reportCheck(run, row, p, role, report);
         default -> reportReview(run, row, p, report);
       };
       run.items().flush();
@@ -1750,7 +1777,7 @@ public class RunService {
         now);
     stageItem(run, Stage.PLAN, "Plan written", StageReports.summary(Stage.PLAN, report), "success");
     // A newer plan makes a review of the one before it moot.
-    stopStageSession(run, Stage.PLAN_REVIEW);
+    stopStageSession(run, RunTickets.Role.PLAN_REVIEW);
     if (!p.off().contains(Stage.PLAN_REVIEW)) {
       PipelineRows.Pipeline reviewing = pipelines.update(row, q -> q.at(Stage.PLAN_REVIEW, null));
       startPlanReview(run, row, reviewing);
@@ -1764,7 +1791,7 @@ public class RunService {
   }
 
   private String reportReview(ActiveRun run, DevelopmentRunEntity row, PipelineRows.Pipeline p, ObjectNode report) {
-    StageSession review = stageSession(run, Stage.PLAN_REVIEW);
+    StageSession review = stageSession(run, RunTickets.Role.PLAN_REVIEW);
     if (review == null || p.stage() != Stage.PLAN_REVIEW || p.waiting() != null) {
       throw ProblemException.conflict("Review not wanted", "GateRook no longer waits for this review: end your "
           + "turn.");
@@ -1785,6 +1812,58 @@ public class RunService {
       startWork(run, row, p, false);
     }
     return "GateRook has your review. End your turn: this session ends with it.";
+  }
+
+  /**
+   * The agent's report of its work in this round: the checks start, at once or once the test plan they test by is
+   * written; with the checks off, the work is ready to hand off.
+   */
+  private String reportWork(ActiveRun run, DevelopmentRunEntity row, PipelineRows.Pipeline p, ObjectNode report) {
+    if (p.stage() != Stage.IMPLEMENTATION) {
+      throw ProblemException.conflict("Work not wanted", PipelineRules.planning(p.stage())
+          ? "The work hasn't started: GateRook tells you when to start it."
+          : "GateRook has your report of this round. End your turn.");
+    }
+    Instant now = clock.instant();
+    stageRows.put(row.getId(), Stage.IMPLEMENTATION, p.round(), MAIN, "done", report, null, now, now);
+    stageItem(run, Stage.IMPLEMENTATION, p.round() > 1 ? "Work reported for round " + p.round() : "Work reported",
+        StageReports.summary(Stage.IMPLEMENTATION, report), "success");
+    if (p.off().contains(Stage.CHECKS)) {
+      pipelines.update(row, q -> q.at(PipelineRules.after(Stage.FINDINGS, q.off()), null));
+      return "GateRook has your report. The checks are off for this run, so the work goes to the person to hand "
+          + "off. End your turn.";
+    }
+    pipelines.update(row, q -> q.at(Stage.CHECKS, null));
+    maybeStartChecks(run, row);
+    return "GateRook has your report, and separate sessions check the work next. End your turn: GateRook tells you "
+        + "what they find.";
+  }
+
+  /** A check's report of the work in its round; once all three have one, the round's findings go where they belong. */
+  private String reportCheck(ActiveRun run, DevelopmentRunEntity row, PipelineRows.Pipeline p, RunTickets.Role role,
+      ObjectNode report) {
+    StageSession check = stageSession(run, role);
+    if (check == null || p.stage() != Stage.CHECKS || check.round != p.round()) {
+      throw ProblemException.conflict("Check not wanted", "GateRook no longer waits for this check: end your turn.");
+    }
+    check.reported = true;
+    Instant now = clock.instant();
+    stageRows.put(row.getId(), Stage.CHECKS, check.round, role.part(), "done", report, null, now, now);
+    boolean passed = StageReports.passed(report);
+    stageItem(run, Stage.CHECKS, checkName(role) + (passed ? " passed" : " found " + StageReports.count(
+        report.path("findings").size(), "finding", "findings")), null, passed ? "success" : "warning");
+    checksDone(run, row);
+    return "GateRook has your check. End your turn: this session ends with it.";
+  }
+
+  /** A check's name in the conversation and on the page. */
+  private static String checkName(RunTickets.Role role) {
+    return switch (role) {
+      case TESTS -> "Tests";
+      case CODE_REVIEW -> "Code review";
+      case SECURITY -> "Security review";
+      default -> role.stage().label();
+    };
   }
 
   /** The person approves the plan that waits for them, and the work starts. 409 when no plan waits for them. */
@@ -1809,8 +1888,8 @@ public class RunService {
   }
 
   /**
-   * Asks the agent for the stage it ended its turn without reporting: the brief or the plan. 409 when none is
-   * missing.
+   * Asks the agent for the stage it ended its turn without reporting: the brief, the plan or its work. 409 when none
+   * is missing.
    */
   public RunView askForReport(String id) {
     ActiveRun run = active(id);
@@ -1819,15 +1898,16 @@ public class RunService {
       DevelopmentRunEntity row = verified(id);
       PipelineRows.Pipeline p = stagesOf(row);
       Stage missing = WAIT_BRIEF.equals(p.waiting()) ? Stage.BRIEF : WAIT_PLAN.equals(p.waiting()) ? Stage.PLAN
-          : null;
+          : WAIT_WORK.equals(p.waiting()) ? Stage.IMPLEMENTATION : null;
       if (missing == null) {
         throw ProblemException.conflict("Nothing to ask for", "The agent has reported its stage.");
       }
       // A plan reported before was sent back: the agent owes its revision.
       boolean revised = missing == Stage.PLAN && StageRows.nextRound(stageRows.find(row), Stage.PLAN) > 1;
       // The person's click, in the conversation's own words: GateRook's message to the agent is one of its steps.
-      stageItem(run, missing, "You asked for the " + (revised ? "revised plan" : missing.id()), null, "info");
-      tellAgent(run, FirstMessage.askFor(missing, revised));
+      stageItem(run, missing, "You asked for the " + (revised ? "revised plan" : missing == Stage.IMPLEMENTATION
+          ? "report of the work" : missing.id()), null, "info");
+      tellAgent(run, FirstMessage.askFor(missing, revised, !p.off().contains(Stage.PLAN)));
       run.items().flush();
       announce(run);
     }
@@ -1867,6 +1947,7 @@ public class RunService {
       pipelines.update(row, q -> q.at(next, null).withWorkMode(null));
       rows.update(row.getId(), r -> r.setMode(work.id()));
     });
+    beginWork(row, p.round());
     run.broker().mode(work);
     run.broker().stagedPlanning(false);
     AgentSession session = run.session();
@@ -1882,6 +1963,11 @@ public class RunService {
     if (!p.off().contains(Stage.TEST_PLAN)) {
       startTestPlan(run, row, p);
     }
+  }
+
+  /** The work of round {@code round} starts: Implementation's result for it works until the agent reports it. */
+  private void beginWork(DevelopmentRunEntity row, int round) {
+    stageRows.put(row.getId(), Stage.IMPLEMENTATION, round, MAIN, WORKING, null, null, clock.instant(), null);
   }
 
   /** GateRook's own message to the agent: it starts a turn now, or waits for the end of the one in progress. */
@@ -1911,8 +1997,10 @@ public class RunService {
 
   /**
    * What a turn that starts with {@code messages} changes in the run's stages: an answer to a stage the agent didn't
-   * report ends that wait, and the person's message while the plan waits for its review or for them sends it back to
-   * Plan, with what goes before it for the agent ({@code null}: nothing). Under the run's lock.
+   * report ends that wait; the person's message while the plan waits for its review or for them sends it back to Plan,
+   * and one after the work was reported (while it is checked, after the checks, or before the hand-off) sends it back
+   * to Implementation for another round. Returns what goes before the messages for the agent ({@code null}: nothing).
+   * Under the run's lock.
    */
   private String stagesBeforeTurn(ActiveRun run, List<ActiveRun.Queued> messages) {
     DevelopmentRunEntity row = rows.get(run.id());
@@ -1920,26 +2008,36 @@ public class RunService {
     if (p == null) {
       return null;
     }
-    if (WAIT_BRIEF.equals(p.waiting()) || WAIT_PLAN.equals(p.waiting())) {
+    if (WAIT_BRIEF.equals(p.waiting()) || WAIT_PLAN.equals(p.waiting()) || WAIT_WORK.equals(p.waiting())) {
       pipelines.update(row, q -> q.at(q.stage(), null));
       return null;
     }
     boolean person = messages.stream().anyMatch(m -> !m.gateRook());
     // An agent reads a slash command only at the start of a message, so nothing goes before one.
     boolean command = messages.getFirst().text().stripLeading().startsWith("/");
-    boolean reviewing = p.stage() == Stage.PLAN_REVIEW && (p.waiting() == null || WAIT_LIMIT.equals(p.waiting()));
-    if (!person || command || !reviewing && !WAIT_APPROVAL.equals(p.waiting())) {
+    if (!person || command) {
       return null;
     }
-    stopStageSession(run, Stage.PLAN_REVIEW);
+    if (p.stage() == Stage.CHECKS || p.stage() == Stage.FINDINGS || p.stage() == Stage.HAND_OFF) {
+      boolean checking = p.stage() == Stage.CHECKS;
+      stopChecks(run, row, p.round());
+      backToWork(run, row);
+      stageItem(run, Stage.IMPLEMENTATION, "Back to Implementation with your message", null, "info");
+      return FirstMessage.changes(checking, !p.off().contains(Stage.PLAN));
+    }
+    boolean reviewing = p.stage() == Stage.PLAN_REVIEW && (p.waiting() == null || WAIT_LIMIT.equals(p.waiting()));
+    if (!reviewing && !WAIT_APPROVAL.equals(p.waiting())) {
+      return null;
+    }
+    stopStageSession(run, RunTickets.Role.PLAN_REVIEW);
     pipelines.update(row, q -> q.at(Stage.PLAN, null));
     stageItem(run, Stage.PLAN, "Back to Plan with your message", null, "info");
     return FirstMessage.feedback(reviewing, !p.off().contains(Stage.PLAN_REVIEW));
   }
 
   /**
-   * After a turn that ended on its own: a brief or a plan the agent didn't report waits for the person, who asks for it
-   * in one click or answers the agent.
+   * After a turn that ended on its own: a brief, a plan or a report of the work the agent didn't give waits for the
+   * person, who asks for it in one click or answers the agent.
    */
   private void stagesAfterTurn(ActiveRun run, String stopReason) {
     if (!"end_turn".equals(stopReason)) {
@@ -1951,17 +2049,26 @@ public class RunService {
       }
       DevelopmentRunEntity row = rows.get(run.id());
       PipelineRows.Pipeline p = stagesNow(row);
-      if (p == null || p.waiting() != null || p.stage() != Stage.BRIEF && p.stage() != Stage.PLAN) {
+      if (p == null || p.waiting() != null) {
         return;
       }
-      pipelines.update(row, q -> q.at(q.stage(), p.stage() == Stage.BRIEF ? WAIT_BRIEF : WAIT_PLAN));
+      String waiting = switch (p.stage()) {
+        case BRIEF -> WAIT_BRIEF;
+        case PLAN -> WAIT_PLAN;
+        case IMPLEMENTATION -> WAIT_WORK;
+        default -> null;
+      };
+      if (waiting != null) {
+        pipelines.update(row, q -> q.at(q.stage(), waiting));
+      }
     }
   }
 
   /**
    * A run that opens starts the sessions its stages wait for: on a resume, the ones that ended with its earlier
-   * program; the review of its plan, and the test plan next to the work while it has none, also from the start. After
-   * a switch ({@code switched}), the ones a usage limit stopped start again too, with the agent and account now.
+   * program; the review of its plan, the test plan next to the work while it has none, and the checks of the round,
+   * also from the start. After a switch ({@code switched}), the ones a usage limit stopped or that ended without a
+   * verdict start again too, with the agent and account now.
    */
   private void resumeStages(ActiveRun run, boolean switched) {
     synchronized (run) {
@@ -1973,34 +2080,45 @@ public class RunService {
       if (p == null) {
         return;
       }
-      boolean limited = switched && WAIT_LIMIT.equals(p.waiting());
+      boolean limited = switched && (WAIT_LIMIT.equals(p.waiting()) || WAIT_CHECK.equals(p.waiting()));
       if (p.stage() == Stage.PLAN_REVIEW && (p.waiting() == null || limited)
-          && stageSession(run, Stage.PLAN_REVIEW) == null) {
+          && stageSession(run, RunTickets.Role.PLAN_REVIEW) == null) {
         if (limited) {
           pipelines.update(row, q -> q.at(Stage.PLAN_REVIEW, null));
         }
         startPlanReview(run, row, p);
-        run.items().flush();
       } else if (testPlanOwed(run, row, p, switched)) {
+        if (limited) {
+          pipelines.update(row, q -> q.at(q.stage(), null));
+        }
         startTestPlan(run, row, p);
-        run.items().flush();
+      } else if (p.stage() == Stage.CHECKS && (p.waiting() == null || limited)) {
+        if (limited) {
+          pipelines.update(row, q -> q.at(Stage.CHECKS, null));
+        }
+        startChecks(run, row, switched);
       }
+      run.items().flush();
     }
   }
 
   /**
-   * Whether the work goes on without the test plan it should have next to it, and no session writes it; {@code
-   * limited}: one that a usage limit stopped counts too.
+   * Whether the work goes on without the test plan it should have next to it, and no session writes it: on
+   * Implementation, or on Checks before they start, since they test by it; {@code limited}: one that a usage limit
+   * stopped counts too.
    */
   private boolean testPlanOwed(ActiveRun run, DevelopmentRunEntity row, PipelineRows.Pipeline p, boolean limited) {
-    if (p.stage() != Stage.IMPLEMENTATION || p.off().contains(Stage.TEST_PLAN)
-        || stageSession(run, Stage.TEST_PLAN) != null) {
+    if (p.stage() != Stage.IMPLEMENTATION && p.stage() != Stage.CHECKS || p.off().contains(Stage.TEST_PLAN)
+        || stageSession(run, RunTickets.Role.TEST_PLAN) != null) {
       return false;
     }
     StageRows.Found file = stageRows.find(row);
-    StageRows.Result last = file.verified() ? file.latest(Stage.TEST_PLAN, MAIN) : null;
-    return file.verified() && (last == null || WORKING.equals(last.state()) || QUEUED.equals(last.state())
-        || limited && LIMITED.equals(last.state()));
+    if (!file.verified() || p.stage() == Stage.CHECKS && checksStarted(file, p.round())) {
+      return false;
+    }
+    StageRows.Result last = file.latest(Stage.TEST_PLAN, MAIN);
+    return last == null || WORKING.equals(last.state()) || QUEUED.equals(last.state())
+        || limited && LIMITED.equals(last.state());
   }
 
   /** The stage guide for a run's agent from where the run is now, or {@code null} for a run without stages. */
@@ -2015,16 +2133,22 @@ public class RunService {
     return p != null && p.workMode() != null;
   }
 
+  /** Tool calls that change a file, which the tests check never makes. */
+  private static final Set<RunItem.ToolKind> EDITS = Set.of(RunItem.ToolKind.EDIT, RunItem.ToolKind.DELETE,
+      RunItem.ToolKind.MOVE);
+
   /**
-   * A separate session of one of a run's stages, the review of its plan or its test plan: the run's agent, account,
-   * model and effort, in Plan only, in the run's worktree, with only the tools to read tickets and skills and to report
-   * its stage. What it does stays out of the run's conversation; it never asks the person, and a request its mode
-   * leaves to them is refused. It holds one of its account's places while it works ({@link #SESSIONS_PER_ACCOUNT}), and
-   * waits for one when they are all taken.
+   * A separate session of one of a run's stages ({@link RunTickets.Role}): the review of its plan, its test plan, or
+   * one of the three checks of its work. It has the run's agent, account, model and effort, in the run's worktree,
+   * with only the tools to read tickets and skills, to report its stage and, for a check, to read the run's changes.
+   * The tests check works in Edit in its worktree so that it can run the project's tests, and GateRook refuses every
+   * change of a file it asks for; the others work in Plan only. What it does stays out of the run's conversation; it
+   * never asks the person, and a request its mode leaves to them is refused. It holds one of its account's places
+   * while it works ({@link #SESSIONS_PER_ACCOUNT}), and waits for one when they are all taken.
    */
   private final class StageSession implements SessionSink {
     private final ActiveRun run;
-    private final Stage stage;
+    private final RunTickets.Role role;
     private final int round;
     private final String account;
     private final String agent;
@@ -2036,9 +2160,10 @@ public class RunService {
     /** Holds one of its account's places; guarded by {@link #waitingForSlot}. */
     private boolean working;
 
-    StageSession(ActiveRun run, Stage stage, int round, String account, String agent, PermissionBroker broker) {
+    StageSession(ActiveRun run, RunTickets.Role role, int round, String account, String agent,
+        PermissionBroker broker) {
       this.run = run;
-      this.stage = stage;
+      this.role = role;
       this.round = round;
       this.account = account;
       this.agent = agent;
@@ -2050,15 +2175,25 @@ public class RunService {
 
     @Override
     public SessionSink.PermissionDecision permission(SessionSink.PermissionAsk ask) {
-      boolean review = stage == Stage.PLAN_REVIEW;
-      return broker.auto(ask).orElseGet(() -> SessionSink.PermissionDecision.deny(ask.options().stream()
-          .filter(o -> o.kind() == SessionSink.PermissionOption.Kind.REJECT_ONCE)
-          .map(SessionSink.PermissionOption::id).findFirst().orElse(null), ask.kind() == RunItem.ToolKind.SWITCH_MODE
-              ? "GateRook takes your " + (review ? "review" : "test plan") + " through the " + (review
-                  ? StageReports.PLAN_REVIEW : StageReports.TEST_PLAN) + " tool of the "
-                  + AgentSession.Endpoint.TICKET_SERVER + " MCP server: call it, then end your turn."
-              : (review ? "A plan review" : "A test plan session")
-                  + " only reads: GateRook refuses what would wait for the person."));
+      String reject = ask.options().stream().filter(o -> o.kind() == SessionSink.PermissionOption.Kind.REJECT_ONCE)
+          .map(SessionSink.PermissionOption::id).findFirst().orElse(null);
+      if (role == RunTickets.Role.TESTS && EDITS.contains(ask.kind())) {
+        return SessionSink.PermissionDecision.deny(reject, "The tests check changes no file: report what fails "
+            + "with " + StageReports.CHECK + ".");
+      }
+      return broker.auto(ask).orElseGet(() -> SessionSink.PermissionDecision.deny(reject,
+          ask.kind() == RunItem.ToolKind.SWITCH_MODE ? "GateRook takes your " + switch (role) {
+            case PLAN_REVIEW -> "review through the " + StageReports.PLAN_REVIEW;
+            case TEST_PLAN -> "test plan through the " + StageReports.TEST_PLAN;
+            default -> "check through the " + StageReports.CHECK;
+          } + " tool of the " + AgentSession.Endpoint.TICKET_SERVER + " MCP server: call it, then end your turn."
+              : switch (role) {
+                case PLAN_REVIEW -> "A plan review";
+                case TEST_PLAN -> "A test plan session";
+                case TESTS -> "The tests check";
+                default -> "A review of the work";
+              } + (role == RunTickets.Role.TESTS ? " runs only what its sandbox takes in its worktree"
+                  : " only reads") + ": GateRook refuses what would wait for the person."));
     }
 
     @Override
@@ -2081,14 +2216,10 @@ public class RunService {
     }
   }
 
-  private static RunTickets.Role role(Stage stage) {
-    return stage == Stage.PLAN_REVIEW ? RunTickets.Role.PLAN_REVIEW : RunTickets.Role.TEST_PLAN;
-  }
-
-  /** The session of the run's stage that works or waits for a place now, else {@code null}. */
-  private StageSession stageSession(ActiveRun run, Stage stage) {
-    Map<Stage, StageSession> of = stageSessions.get(run.id());
-    return of == null ? null : of.get(stage);
+  /** The session of the run's {@code role} that works or waits for a place now, else {@code null}. */
+  private StageSession stageSession(ActiveRun run, RunTickets.Role role) {
+    Map<RunTickets.Role, StageSession> of = stageSessions.get(run.id());
+    return of == null ? null : of.get(role);
   }
 
   /** The round a new session of the stage reports: the one a usage limit stopped, else the next. */
@@ -2099,12 +2230,12 @@ public class RunService {
   }
 
   /**
-   * Makes a separate session of the run's {@code stage} that gets {@code prompt}, and starts it or has it wait for a
-   * place of its account; {@code started} goes into the conversation. Under the run's lock; throws when the session
-   * can't be made.
+   * Makes a separate session of the run's {@code role} in {@code mode} that gets {@code prompt}, and starts it or has
+   * it wait for a place of its account; {@code started} goes into the conversation ({@code null}: nothing). Under the
+   * run's lock; throws when the session can't be made.
    */
-  private void startStageSession(ActiveRun run, DevelopmentRunEntity row, Stage stage, int round, String prompt,
-      String started) throws IOException, GitException {
+  private void startStageSession(ActiveRun run, DevelopmentRunEntity row, RunTickets.Role role, int round,
+      String prompt, String started, Mode mode) throws IOException, GitException {
     AgentSpec agent = AgentCatalog.find(row.getAgent()).orElseThrow(() -> new IllegalStateException("GateRook no "
         + "longer knows this run's agent."));
     AgentDetector.Detection found = programs.find(agent);
@@ -2115,24 +2246,29 @@ public class RunService {
         System.getenv()).env();
     Path worktree = checkedWorkspace(row);
     List<Path> roots = RunWorkspace.roots(repositories(row));
-    StageSession s = new StageSession(run, stage, round, Objects.toString(row.getAccountId(), row.getAgent()),
-        agent.name(), new PermissionBroker(Mode.PLAN, new PathPolicy(worktree, List.of(), roots, null)));
-    Path dir = privateFolder("runs", row.getId() + "-" + stage.id());
+    // A session of the same role from an earlier round never outlives the new one's ticket access.
+    stopStageSession(run, role);
+    StageSession s = new StageSession(run, role, round, Objects.toString(row.getAccountId(), row.getAgent()),
+        agent.name(), new PermissionBroker(mode, new PathPolicy(worktree, List.of(), roots, null)));
+    String name = row.getId() + "-" + role.folder();
+    Path dir = privateFolder("runs", name);
     try {
-      s.session = factories.get(agent.protocol()).create(new AgentSession.Spec(row.getId() + "-" + stage.id(), agent,
-          found.program(), worktree, dir, env, new AgentSession.Settings(Mode.PLAN, row.getModel(), row.getEffort()),
-          List.of(tickets.stage(run, role(stage))), List.of(), null, roots, null), s);
+      s.session = factories.get(agent.protocol()).create(new AgentSession.Spec(name, agent, found.program(), worktree,
+          dir, env, new AgentSession.Settings(mode, row.getModel(), row.getEffort()),
+          List.of(tickets.stage(run, role)), List.of(), null, roots, null), s);
     } catch (RuntimeException e) {
-      tickets.closeStage(run, role(stage));
+      tickets.closeStage(run, role);
       throw e;
     }
     s.prompt = prompt;
-    stageSessions.computeIfAbsent(run.id(), k -> new ConcurrentHashMap<>()).put(stage, s);
-    stageItem(run, stage, started, null, "info");
+    stageSessions.computeIfAbsent(run.id(), k -> new ConcurrentHashMap<>()).put(role, s);
+    if (started != null) {
+      stageItem(run, role.stage(), started, null, "info");
+    }
     claimPlace(s);
   }
 
-  /** Takes one of the account's places for the session, or has it wait for one; its stage says which. */
+  /** Takes one of the account's places for the session, or has it wait for one; its role says which. */
   private void claimPlace(StageSession s) {
     boolean now;
     synchronized (waitingForSlot) {
@@ -2145,7 +2281,8 @@ public class RunService {
         waitingForSlot.add(s);
       }
     }
-    stageRows.put(s.run.id(), s.stage, s.round, MAIN, now ? WORKING : QUEUED, null, null, clock.instant(), null);
+    stageRows.put(s.run.id(), s.role.stage(), s.round, s.role.part(), now ? WORKING : QUEUED, null, null,
+        clock.instant(), null);
     if (now) {
       launch(s);
     }
@@ -2172,7 +2309,8 @@ public class RunService {
       }
     }
     if (next != null) {
-      stageRows.put(next.run.id(), next.stage, next.round, MAIN, WORKING, null, null, clock.instant(), null);
+      stageRows.put(next.run.id(), next.role.stage(), next.round, next.role.part(), WORKING, null, null,
+          clock.instant(), null);
       announce(next.run);
       launch(next);
     }
@@ -2180,7 +2318,7 @@ public class RunService {
 
   /** Opens the session and sends it its first message, off the caller's thread. */
   private void launch(StageSession s) {
-    Thread.ofVirtual().name("development-" + s.stage.id() + "-" + s.run.id()).start(() -> {
+    Thread.ofVirtual().name("development-" + s.role.folder() + "-" + s.run.id()).start(() -> {
       try {
         // A session stopped meanwhile never starts, and one stopped while it opened ends again.
         if (s.over.get()) return;
@@ -2189,27 +2327,29 @@ public class RunService {
           s.session.close();
           return;
         }
-        s.session.prompt(new AgentSession.Prompt(s.prompt, List.of(), s.stage.id()));
+        s.session.prompt(new AgentSession.Prompt(s.prompt, List.of(), s.role.folder()));
       } catch (SessionException | RuntimeException e) {
-        LOG.warn("Development run {}: {} didn't start: {}", s.run.id(), s.stage.id(), e.getClass().getSimpleName());
+        LOG.warn("Development run {}: {} didn't start: {}", s.run.id(), s.role.folder(), e.getClass().getSimpleName());
         stageSessionEnded(s);
       }
     });
   }
 
-  /** Takes the session out of its run's: its ticket access and its program end. False when it was over already. */
+  /**
+   * Takes the session out of its run's: its program ends, and so does its ticket access while no newer session of
+   * its role holds it. False when it was over already.
+   */
   private boolean retire(StageSession s) {
     if (!s.over.compareAndSet(false, true)) {
       return false;
     }
-    Map<Stage, StageSession> of = stageSessions.get(s.run.id());
-    if (of != null) {
-      of.remove(s.stage, s);
+    Map<RunTickets.Role, StageSession> of = stageSessions.get(s.run.id());
+    if (of != null && of.remove(s.role, s)) {
+      tickets.closeStage(s.run, s.role);
     }
-    tickets.closeStage(s.run, role(s.stage));
     AgentSession session = s.session;
     if (session != null) {
-      Thread.ofVirtual().name("development-" + s.stage.id() + "-end-" + s.run.id()).start(session::close);
+      Thread.ofVirtual().name("development-" + s.role.folder() + "-end-" + s.run.id()).start(session::close);
     }
     return true;
   }
@@ -2221,15 +2361,14 @@ public class RunService {
   private void startPlanReview(ActiveRun run, DevelopmentRunEntity row, PipelineRows.Pipeline p) {
     try {
       StageRows.Found file = stageRows.find(row);
-      StageRows.Result plan = file.latest(Stage.PLAN, MAIN);
-      StageRows.Result brief = p.off().contains(Stage.BRIEF) ? null : file.latest(Stage.BRIEF, MAIN);
-      if (!file.verified() || plan == null || plan.report() == null) {
+      StageRows.Result plan = file.verified() ? latestDone(file, Stage.PLAN) : null;
+      if (plan == null) {
         throw new IllegalStateException("GateRook can't read the plan to review.");
       }
-      String prompt = FirstMessage.review(row.getIssueKey(), brief == null || brief.report() == null ? null
-          : StageReports.text(Stage.BRIEF, brief.report()), StageReports.text(Stage.PLAN, plan.report()));
-      startStageSession(run, row, Stage.PLAN_REVIEW, sessionRound(file, Stage.PLAN_REVIEW), prompt,
-          "A separate session of " + agentName(row.getAgent()) + " reviews the plan");
+      String prompt = FirstMessage.review(row.getIssueKey(), reportText(file, p, Stage.BRIEF),
+          StageReports.text(Stage.PLAN, plan.report()));
+      startStageSession(run, row, RunTickets.Role.PLAN_REVIEW, sessionRound(file, Stage.PLAN_REVIEW), prompt,
+          "A separate session of " + agentName(row.getAgent()) + " reviews the plan", Mode.PLAN);
     } catch (IOException | GitException | RuntimeException e) {
       LOG.warn("Development run {}: plan review not started: {}", run.id(), e.getClass().getSimpleName());
       run.notice(RunItem.Notice.Level.WARNING, shown("GateRook could not start the review of the plan: "
@@ -2239,8 +2378,9 @@ public class RunService {
   }
 
   /**
-   * Starts the separate session that writes the run's test plan, next to the work, from the brief and the plan. When
-   * it can't start, the stage says so and the person can try again. Under the run's lock.
+   * Starts the separate session that writes the run's test plan, next to the work, from the brief and the plan; after
+   * a round whose findings the test plan caused, it corrects the test plan for them. When it can't start, the stage
+   * says so and the person can try again. Under the run's lock.
    */
   private void startTestPlan(ActiveRun run, DevelopmentRunEntity row, PipelineRows.Pipeline p) {
     StageRows.Found file = stageRows.find(row);
@@ -2249,13 +2389,12 @@ public class RunService {
       if (!file.verified()) {
         throw new IllegalStateException("GateRook can't read the brief and the plan.");
       }
-      StageRows.Result brief = p.off().contains(Stage.BRIEF) ? null : file.latest(Stage.BRIEF, MAIN);
-      StageRows.Result plan = p.off().contains(Stage.PLAN) ? null : file.latest(Stage.PLAN, MAIN);
-      String prompt = FirstMessage.testPlan(row.getIssueKey(), brief == null || brief.report() == null ? null
-          : StageReports.text(Stage.BRIEF, brief.report()), plan == null || plan.report() == null ? null
-          : StageReports.text(Stage.PLAN, plan.report()));
-      startStageSession(run, row, Stage.TEST_PLAN, round, prompt, "A separate session of "
-          + agentName(row.getAgent()) + " writes the test plan");
+      String findings = testPlanFindings(file, p);
+      String prompt = FirstMessage.testPlan(row.getIssueKey(), reportText(file, p, Stage.BRIEF),
+          reportText(file, p, Stage.PLAN), findings == null ? null : reportText(file, p, Stage.TEST_PLAN), findings);
+      startStageSession(run, row, RunTickets.Role.TEST_PLAN, round, prompt, "A separate session of "
+          + agentName(row.getAgent()) + (findings == null ? " writes the test plan" : " corrects the test plan"),
+          Mode.PLAN);
     } catch (IOException | GitException | RuntimeException e) {
       LOG.warn("Development run {}: test plan not started: {}", run.id(), e.getClass().getSimpleName());
       Instant now = clock.instant();
@@ -2267,28 +2406,55 @@ public class RunService {
     }
   }
 
+  /**
+   * The findings of the round before the run's that the test plan caused and that went back to the work or to the
+   * test plan, as plain text; {@code null} when there are none (a first test plan, or one after a new plan).
+   */
+  private static String testPlanFindings(StageRows.Found file, PipelineRows.Pipeline p) {
+    StageRows.Result last = result(file, Stage.FINDINGS, p.round() - 1, MAIN);
+    if (last == null || last.report() == null || !"done".equals(last.state())) {
+      return null;
+    }
+    String back = last.report().path("back").asString("");
+    if (!Stage.IMPLEMENTATION.id().equals(back) && !Stage.TEST_PLAN.id().equals(back)) {
+      return null;
+    }
+    ArrayNode own = JsonNodeFactory.instance.arrayNode();
+    last.report().path("findings").forEach(f -> {
+      if (Stage.TEST_PLAN.id().equals(f.path("cause").asString(""))) {
+        own.add(f);
+      }
+    });
+    return own.isEmpty() ? null : StageReports.findings(own);
+  }
+
   private String reportTestPlan(ActiveRun run, DevelopmentRunEntity row, PipelineRows.Pipeline p,
       ObjectNode report) {
-    StageSession writer = stageSession(run, Stage.TEST_PLAN);
-    if (writer == null || p.off().contains(Stage.TEST_PLAN) || p.stage() != Stage.IMPLEMENTATION) {
+    StageSession writer = stageSession(run, RunTickets.Role.TEST_PLAN);
+    if (writer == null || p.off().contains(Stage.TEST_PLAN) || p.stage() != Stage.IMPLEMENTATION
+        && (p.stage() != Stage.CHECKS || checksStarted(stageRows.find(row), p.round()))) {
       throw ProblemException.conflict("Test plan not wanted", "GateRook no longer waits for this test plan: end your "
           + "turn.");
     }
     writer.reported = true;
     Instant now = clock.instant();
     stageRows.put(row.getId(), Stage.TEST_PLAN, writer.round, MAIN, "done", report, null, now, now);
-    stageItem(run, Stage.TEST_PLAN, "Test plan written", StageReports.summary(Stage.TEST_PLAN, report), "success");
+    stageItem(run, Stage.TEST_PLAN, writer.round > 1 ? "Test plan corrected" : "Test plan written",
+        StageReports.summary(Stage.TEST_PLAN, report), "success");
     return "GateRook has your test plan. End your turn: this session ends with it.";
   }
 
-  /** A stage's session ended. A plan review without a verdict waits for the person; a test plan says it has none. */
+  /**
+   * A stage's session ended. A plan review without a verdict waits for the person; a test plan says it has none, and
+   * the checks that wait for it start; a check without a verdict waits for the person once the others are in.
+   */
   private void stageSessionEnded(StageSession s) {
     if (!retire(s)) {
       return;
     }
     releasePlace(s);
     ActiveRun run = s.run;
-    if (s.reported) {
+    if (s.reported && s.role == RunTickets.Role.PLAN_REVIEW) {
       return;
     }
     synchronized (run) {
@@ -2302,19 +2468,29 @@ public class RunService {
         return;
       }
       Instant now = clock.instant();
-      if (s.stage == Stage.PLAN_REVIEW) {
-        if (p.stage() != Stage.PLAN_REVIEW || p.waiting() != null) {
-          return;
+      switch (s.role) {
+        case PLAN_REVIEW -> {
+          if (p.stage() != Stage.PLAN_REVIEW || p.waiting() != null) {
+            return;
+          }
+          stageRows.put(run.id(), Stage.PLAN_REVIEW, s.round, MAIN, "ended", null, null, now, now);
+          stageItem(run, Stage.PLAN_REVIEW, "The review ended without a verdict", null, "warning");
+          pipelines.update(row, q -> q.at(Stage.PLAN_REVIEW, WAIT_APPROVAL));
         }
-        stageRows.put(run.id(), Stage.PLAN_REVIEW, s.round, MAIN, "ended", null, null, now, now);
-        stageItem(run, Stage.PLAN_REVIEW, "The review ended without a verdict", null, "warning");
-        pipelines.update(row, q -> q.at(Stage.PLAN_REVIEW, WAIT_APPROVAL));
-      } else {
-        if (p.stage() != Stage.IMPLEMENTATION) {
-          return;
+        case TEST_PLAN -> {
+          if (!s.reported && (p.stage() == Stage.IMPLEMENTATION || p.stage() == Stage.CHECKS)) {
+            stageRows.put(run.id(), Stage.TEST_PLAN, s.round, MAIN, "ended", null, null, now, now);
+            stageItem(run, Stage.TEST_PLAN, "The test plan session ended without one", null, "warning");
+          }
+          maybeStartChecks(run, row);
         }
-        stageRows.put(run.id(), s.stage, s.round, MAIN, "ended", null, null, now, now);
-        stageItem(run, s.stage, "The test plan session ended without one", null, "warning");
+        default -> {
+          if (!s.reported && p.stage() == Stage.CHECKS && s.round == p.round()) {
+            stageRows.put(run.id(), Stage.CHECKS, s.round, s.role.part(), "ended", null, null, now, now);
+            stageItem(run, Stage.CHECKS, checkName(s.role) + " ended without a verdict", null, "warning");
+          }
+          checksDone(run, row);
+        }
       }
       run.items().flush();
       announce(run);
@@ -2350,14 +2526,20 @@ public class RunService {
           continue;
         }
         // Until it resets, kept as the round's end: the stage waits that long at least.
-        stageRows.put(x.run.id(), x.stage, x.round, MAIN, LIMITED, null, null, clock.instant(), until);
-        stageItem(x.run, x.stage, x.stage.label() + " waits: " + x.agent + " reached its usage limit", null,
+        stageRows.put(x.run.id(), x.role.stage(), x.round, x.role.part(), LIMITED, null, null, clock.instant(),
+            until);
+        stageItem(x.run, x.role.stage(), checkName(x.role) + " waits: " + x.agent + " reached its usage limit", null,
             "warning");
-        // The plan can't go on without its review: the run waits for the person to try again or switch the agent.
+        // A stage that can't go on without the session waits for the person to try again or switch the agent.
         DevelopmentRunEntity row = rows.get(x.run.id());
-        PipelineRows.Pipeline p = x.stage == Stage.PLAN_REVIEW ? stagesNow(row) : null;
-        if (p != null && p.stage() == Stage.PLAN_REVIEW && p.waiting() == null) {
-          pipelines.update(row, q -> q.at(Stage.PLAN_REVIEW, WAIT_LIMIT));
+        PipelineRows.Pipeline p = stagesNow(row);
+        boolean waits = p != null && p.waiting() == null && switch (x.role) {
+          case PLAN_REVIEW -> p.stage() == Stage.PLAN_REVIEW;
+          case TEST_PLAN -> p.stage() == Stage.CHECKS && !checksStarted(stageRows.find(row), p.round());
+          default -> p.stage() == Stage.CHECKS && x.round == p.round();
+        };
+        if (waits) {
+          pipelines.update(row, q -> q.at(q.stage(), WAIT_LIMIT));
         }
         x.run.items().flush();
         announce(x.run);
@@ -2365,9 +2547,9 @@ public class RunService {
     }
   }
 
-  /** Ends the session of the run's stage, if one works or waits: a newer plan, or the person's message. */
-  private void stopStageSession(ActiveRun run, Stage stage) {
-    StageSession s = stageSession(run, stage);
+  /** Ends the session of the run's {@code role}, if one works or waits: a newer plan, the person's message. */
+  private void stopStageSession(ActiveRun run, RunTickets.Role role) {
+    StageSession s = stageSession(run, role);
     if (s != null && retire(s)) {
       releasePlace(s);
     }
@@ -2375,19 +2557,21 @@ public class RunService {
 
   /** Ends every stage session of the run: its program ended. */
   private void stopStageSessions(ActiveRun run) {
-    Map<Stage, StageSession> of = stageSessions.remove(run.id());
+    Map<RunTickets.Role, StageSession> of = stageSessions.get(run.id());
     if (of != null) {
-      of.values().forEach(s -> {
+      List.copyOf(of.values()).forEach(s -> {
         if (retire(s)) {
           releasePlace(s);
         }
       });
+      stageSessions.remove(run.id(), of);
     }
   }
 
   /**
-   * Starts again the stage sessions that stopped at a usage limit, and a test plan whose session ended without it,
-   * with the run's agent and account now: after a switch, the new ones. 409 when none did.
+   * Starts again the stage sessions that stopped at a usage limit, a test plan whose session ended without it, and
+   * checks that ended without a verdict, with the run's agent and account now: after a switch, the new ones. 409 when
+   * none did.
    */
   public RunView retryStages(String id) {
     ActiveRun run = active(id);
@@ -2401,12 +2585,18 @@ public class RunService {
       }
       StageRows.Result review = file.latest(Stage.PLAN_REVIEW, MAIN);
       StageRows.Result tests = file.latest(Stage.TEST_PLAN, MAIN);
+      boolean started = checksStarted(file, p.round());
       boolean againReview = p.stage() == Stage.PLAN_REVIEW && WAIT_LIMIT.equals(p.waiting()) && review != null
-          && LIMITED.equals(review.state()) && stageSession(run, Stage.PLAN_REVIEW) == null;
-      boolean againTests = p.stage() == Stage.IMPLEMENTATION && !p.off().contains(Stage.TEST_PLAN) && tests != null
+          && LIMITED.equals(review.state()) && stageSession(run, RunTickets.Role.PLAN_REVIEW) == null;
+      boolean againTests = (p.stage() == Stage.IMPLEMENTATION || p.stage() == Stage.CHECKS && !started)
+          && !p.off().contains(Stage.TEST_PLAN) && tests != null
           && (LIMITED.equals(tests.state()) || "ended".equals(tests.state()))
-          && stageSession(run, Stage.TEST_PLAN) == null;
-      if (!againReview && !againTests) {
+          && stageSession(run, RunTickets.Role.TEST_PLAN) == null;
+      boolean againChecks = p.stage() == Stage.CHECKS && started && RunTickets.Role.CHECKS.stream().anyMatch(role -> {
+        StageRows.Result r = result(file, Stage.CHECKS, p.round(), role.part());
+        return r != null && (LIMITED.equals(r.state()) || "ended".equals(r.state())) && stageSession(run, role) == null;
+      });
+      if (!againReview && !againTests && !againChecks) {
         throw ProblemException.conflict("Nothing to try again", "No stage of this run waits for another try.");
       }
       if (againReview) {
@@ -2416,12 +2606,410 @@ public class RunService {
       }
       if (againTests) {
         stageItem(run, Stage.TEST_PLAN, "You asked to write the test plan again", null, "info");
+        if (p.stage() == Stage.CHECKS) {
+          pipelines.update(row, q -> q.at(Stage.CHECKS, null));
+        }
         startTestPlan(run, row, p);
+      }
+      if (againChecks) {
+        stageItem(run, Stage.CHECKS, "You asked to run the checks again", null, "info");
+        pipelines.update(row, q -> q.at(Stage.CHECKS, null));
+        startChecks(run, row, true);
       }
       run.items().flush();
       announce(run);
     }
     return get(id);
+  }
+
+  // ── Checks and findings ─────────────────────────────────────────────────────────────────────────────────────
+
+  /**
+   * Starts the checks of the round once the work is reported and the test plan they test by is written: while a
+   * session writes it they wait for it, and when a usage limit stopped it the run waits for the person. Under the
+   * run's lock.
+   */
+  private void maybeStartChecks(ActiveRun run, DevelopmentRunEntity row) {
+    PipelineRows.Pipeline p = stagesNow(row);
+    if (p == null || p.stage() != Stage.CHECKS || p.waiting() != null
+        || stageSession(run, RunTickets.Role.TEST_PLAN) != null) {
+      return;
+    }
+    StageRows.Found file = stageRows.find(row);
+    if (!file.verified() || checksStarted(file, p.round())) {
+      return;
+    }
+    StageRows.Result tests = p.off().contains(Stage.TEST_PLAN) ? null : file.latest(Stage.TEST_PLAN, MAIN);
+    if (tests != null && LIMITED.equals(tests.state())) {
+      pipelines.update(row, q -> q.at(Stage.CHECKS, WAIT_LIMIT));
+      return;
+    }
+    startChecks(run, row, false);
+  }
+
+  /**
+   * Starts the checks of the run's round that have no result yet and no session; {@code again}: also those that a usage
+   * limit stopped or that ended without a verdict. The round's first start records the changes they check. A check
+   * that can't start ends without a verdict. Under the run's lock.
+   */
+  private void startChecks(ActiveRun run, DevelopmentRunEntity row, boolean again) {
+    PipelineRows.Pipeline p = stagesNow(row);
+    StageRows.Found file = p == null ? null : stageRows.find(row);
+    if (p == null || p.stage() != Stage.CHECKS || !file.verified()) {
+      return;
+    }
+    int round = p.round();
+    if (!checksStarted(file, round)) {
+      Instant now = clock.instant();
+      stageRows.put(row.getId(), Stage.CHECKS, round, TREE, "done", JsonNodeFactory.instance.objectNode()
+          .put("tree", tree(row)), null, now, now);
+    }
+    StageRows.Result work = latestDone(file, Stage.IMPLEMENTATION);
+    String brief = reportText(file, p, Stage.BRIEF);
+    String plan = reportText(file, p, Stage.PLAN);
+    String testPlan = reportText(file, p, Stage.TEST_PLAN);
+    String report = work == null ? null : StageReports.text(Stage.IMPLEMENTATION, work.report());
+    List<String> started = new ArrayList<>();
+    for (RunTickets.Role role : RunTickets.Role.CHECKS) {
+      StageRows.Result last = result(file, Stage.CHECKS, round, role.part());
+      boolean open = last == null || WORKING.equals(last.state()) || QUEUED.equals(last.state())
+          || again && (LIMITED.equals(last.state()) || "ended".equals(last.state()));
+      if (!open || stageSession(run, role) != null) {
+        continue;
+      }
+      try {
+        startStageSession(run, row, role, round, FirstMessage.check(role, row.getIssueKey(), round, brief, plan,
+            testPlan, report), null, role == RunTickets.Role.TESTS ? Mode.EDIT : Mode.PLAN);
+        started.add(checkName(role));
+      } catch (IOException | GitException | RuntimeException e) {
+        LOG.warn("Development run {}: {} not started: {}", run.id(), role.folder(), e.getClass().getSimpleName());
+        Instant now = clock.instant();
+        stageRows.put(row.getId(), Stage.CHECKS, round, role.part(), "ended", null, null, now, now);
+        run.notice(RunItem.Notice.Level.WARNING, shown("GateRook could not start the " + checkName(role)
+            .toLowerCase(Locale.ROOT) + ": " + e.getMessage() + " Try it again from the task page."));
+      }
+    }
+    if (started.size() == RunTickets.Role.CHECKS.size()) {
+      stageItem(run, Stage.CHECKS, "Separate sessions of " + agentName(row.getAgent()) + " check the work"
+          + (round > 1 ? ", round " + round : ""), "Tests, code review and security review", "info");
+    } else if (!started.isEmpty()) {
+      stageItem(run, Stage.CHECKS, String.join(" and ", started) + " started again", null, "info");
+    }
+    checksDone(run, row);
+  }
+
+  /**
+   * Once each check of the round has its result, the round ends. All passed: the work is ready to hand off. Findings
+   * go back to the stage that caused them, to the hand-off as still open when Findings is off, or, after the last
+   * round allowed, wait for the person. A check stopped at a usage limit or ended without a verdict waits for the
+   * person. Under the run's lock.
+   */
+  private void checksDone(ActiveRun run, DevelopmentRunEntity row) {
+    PipelineRows.Pipeline p = stagesNow(row);
+    StageRows.Found file = p == null ? null : stageRows.find(row);
+    if (p == null || p.stage() != Stage.CHECKS || !file.verified() || !checksStarted(file, p.round())) {
+      return;
+    }
+    int round = p.round();
+    List<StageRows.Result> results = new ArrayList<>();
+    for (RunTickets.Role role : RunTickets.Role.CHECKS) {
+      StageRows.Result r = result(file, Stage.CHECKS, round, role.part());
+      if (r == null || WORKING.equals(r.state()) || QUEUED.equals(r.state())) {
+        return;
+      }
+      results.add(r);
+    }
+    if (results.stream().anyMatch(r -> !"done".equals(r.state()))) {
+      if (p.waiting() == null) {
+        boolean limited = results.stream().anyMatch(r -> LIMITED.equals(r.state()));
+        pipelines.update(row, q -> q.at(Stage.CHECKS, limited ? WAIT_LIMIT : WAIT_CHECK));
+      }
+      return;
+    }
+    if (p.waiting() != null) {
+      return;
+    }
+    ArrayNode findings = JsonNodeFactory.instance.arrayNode();
+    for (int i = 0; i < results.size(); i++) {
+      for (JsonNode f : results.get(i).report().path("findings")) {
+        findings.add(((ObjectNode) f.deepCopy()).put("from", RunTickets.Role.CHECKS.get(i).part()));
+      }
+    }
+    // The verdicts hold for the changes the checks started on, not for files changed while they ran.
+    StageRows.Result tree = result(file, Stage.CHECKS, round, TREE);
+    String before = tree == null || tree.report() == null ? null : tree.report().path("tree").asString(null);
+    String now = before == null ? null : tree(row);
+    if (now != null && !now.equals(before)) {
+      findings.add(JsonNodeFactory.instance.objectNode().put("finding", "Files changed while the checks ran, so their "
+          + "verdicts may not hold for the changes as they are now.").put("cause", Stage.IMPLEMENTATION.id())
+          .put("evidence", "The changes GateRook recorded when the checks started differ from the changes now. "
+              + "Compare git status with what the work needs: a command may have left files that the hand-off would "
+              + "commit.").put("from", "gaterook"));
+    }
+    if (findings.isEmpty()) {
+      stageItem(run, Stage.CHECKS, "All 3 checks passed" + (round > 1 ? " in round " + round : ""), null, "success");
+      pipelines.update(row, q -> q.at(PipelineRules.after(Stage.FINDINGS, q.off()), null));
+      return;
+    }
+    ObjectNode report = JsonNodeFactory.instance.objectNode().put("round", round);
+    report.set("findings", findings);
+    if (p.off().contains(Stage.FINDINGS)) {
+      stageItem(run, Stage.CHECKS, "The checks found " + StageReports.count(findings.size(), "finding", "findings"),
+          "Findings is off, so they go to the hand-off as still open", "warning");
+      pipelines.update(row, q -> q.at(PipelineRules.after(Stage.FINDINGS, q.off()), null));
+      return;
+    }
+    if (round >= p.limit()) {
+      Instant at = clock.instant();
+      stageRows.put(row.getId(), Stage.FINDINGS, round, MAIN, "waiting", report, null, at, null);
+      stageItem(run, Stage.FINDINGS, "Stopped after " + StageReports.count(round, "round", "rounds") + " of checks",
+          StageReports.count(findings.size(), "finding left", "findings left"), "warning");
+      pipelines.update(row, q -> q.at(Stage.FINDINGS, WAIT_ROUNDS));
+      return;
+    }
+    sendFindings(run, row, report, null, null);
+  }
+
+  /**
+   * Sends a round's findings back: to Brief or Plan when one of them caused a finding, where the agent revises them in
+   * Plan only and every later stage runs again; else to Implementation, with a separate session correcting the test
+   * plan for the findings it caused, or only to the test plan when it caused them all. {@code to}: Plan or
+   * Implementation as the person chose, which never goes back further; {@code null} to follow the causes.
+   * {@code lead} goes first in GateRook's message to the agent. Under the run's lock.
+   */
+  private void sendFindings(ActiveRun run, DevelopmentRunEntity row, ObjectNode report, Stage to, String lead) {
+    PipelineRows.Pipeline p = stagesOf(row);
+    JsonNode findings = report.path("findings");
+    int round = p.round();
+    Set<Stage> causes = new HashSet<>();
+    findings.forEach(f -> Stage.of(f.path("cause").asString("")).ifPresent(causes::add));
+    boolean planned = causes.contains(Stage.BRIEF) || causes.contains(Stage.PLAN);
+    boolean testPlanOn = !p.off().contains(Stage.TEST_PLAN);
+    boolean onlyTestPlan = testPlanOn && causes.equals(Set.of(Stage.TEST_PLAN));
+    Stage back = to == Stage.PLAN ? Stage.PLAN
+        : to == null && causes.contains(Stage.BRIEF) && !p.off().contains(Stage.BRIEF) ? Stage.BRIEF
+        : to == null && planned && !p.off().contains(Stage.PLAN) ? Stage.PLAN
+        : onlyTestPlan ? Stage.TEST_PLAN : Stage.IMPLEMENTATION;
+    Instant at = clock.instant();
+    ObjectNode kept = report.deepCopy().put("back", back.id());
+    stageRows.put(row.getId(), Stage.FINDINGS, round, MAIN, "done", kept, null, at, at);
+    stageItem(run, Stage.FINDINGS, "Findings went back to " + back.label(), StageReports.count(findings.size(),
+        "finding", "findings") + " of round " + round, "info");
+    String text = StageReports.findings(findings);
+    if (back == Stage.BRIEF || back == Stage.PLAN) {
+      // The test plan is written again next to the work, from the new plan.
+      stopStageSession(run, RunTickets.Role.TEST_PLAN);
+      backToPlanning(run, row, back);
+      tellAgent(run, FirstMessage.findings(lead, round, text, back, false, true));
+      return;
+    }
+    boolean testPlan = testPlanOn && causes.contains(Stage.TEST_PLAN);
+    if (back == Stage.TEST_PLAN) {
+      pipelines.update(row, q -> q.at(Stage.CHECKS, null).nextRound());
+    } else {
+      PipelineRows.Pipeline next = pipelines.update(row, q -> q.at(Stage.IMPLEMENTATION, null).nextRound());
+      beginWork(row, next.round());
+      tellAgent(run, FirstMessage.findings(lead, round, text, Stage.IMPLEMENTATION, testPlan,
+          !p.off().contains(Stage.PLAN)));
+    }
+    if (testPlan) {
+      startTestPlan(run, row, stagesOf(row));
+      maybeStartChecks(run, row);
+    }
+  }
+
+  /**
+   * The run plans again in Plan only from {@code stage}, in the next round of checks, with the mode it worked in kept
+   * for the work. Under the run's lock.
+   */
+  private void backToPlanning(ActiveRun run, DevelopmentRunEntity row, Stage stage) {
+    Mode work = Mode.of(row.getMode());
+    new TransactionTemplate(transactions).executeWithoutResult(s -> {
+      pipelines.update(row, q -> q.at(stage, null).nextRound().withWorkMode(work.id()));
+      rows.update(row.getId(), r -> r.setMode(Mode.PLAN.id()));
+    });
+    run.broker().mode(Mode.PLAN);
+    run.broker().stagedPlanning(true);
+    AgentSession session = run.session();
+    if (session != null && !session.configure(new AgentSession.Settings(Mode.PLAN, row.getModel(), row.getEffort()))) {
+      run.notice(RunItem.Notice.Level.WARNING, "The agent couldn't go back to Plan only on its own. Choose Plan only "
+          + "for it once its turn ends.");
+    }
+  }
+
+  /**
+   * The person's message after the work was reported sends the run back to Implementation for another round, with
+   * the rounds of checks counted afresh from it. Under the run's lock.
+   */
+  private void backToWork(ActiveRun run, DevelopmentRunEntity row) {
+    PipelineRows.Pipeline p = pipelines.update(row, q -> {
+      PipelineRows.Pipeline next = q.at(Stage.IMPLEMENTATION, null).nextRound();
+      return next.withLimit(Math.max(next.limit(), next.round() + PipelineRules.ROUNDS - 1));
+    });
+    beginWork(row, p.round());
+  }
+
+  /** Stops the round's checks that work or wait; those without a verdict say they stopped. Under the run's lock. */
+  private void stopChecks(ActiveRun run, DevelopmentRunEntity row, int round) {
+    Instant now = clock.instant();
+    for (RunTickets.Role role : RunTickets.Role.CHECKS) {
+      StageSession s = stageSession(run, role);
+      if (s != null && retire(s)) {
+        releasePlace(s);
+        if (!s.reported) {
+          stageRows.put(row.getId(), Stage.CHECKS, s.round, role.part(), "stopped", null, null, now, now);
+        }
+      }
+    }
+  }
+
+  /** The person sends a run that stopped after its rounds of checks back to Plan, with its findings. */
+  public RunView sendBackToPlan(String id) {
+    return afterRounds(id, true);
+  }
+
+  /** The person allows a run that stopped after its rounds of checks one more: the agent fixes the findings. */
+  public RunView allowRound(String id) {
+    return afterRounds(id, false);
+  }
+
+  private RunView afterRounds(String id, boolean toPlan) {
+    ActiveRun run = active(id);
+    synchronized (run) {
+      sendable(run);
+      DevelopmentRunEntity row = verified(id);
+      PipelineRows.Pipeline p = stagesOf(row);
+      if (p.stage() != Stage.FINDINGS || !WAIT_ROUNDS.equals(p.waiting())) {
+        throw ProblemException.conflict("Nothing to decide", "The run doesn't wait for a decision on its findings.");
+      }
+      if (toPlan && p.off().contains(Stage.PLAN)) {
+        throw ProblemException.conflict("Plan is off", "The plan is off for this run: allow one more round, or write "
+            + "to the agent what to change.");
+      }
+      StageRows.Found file = stageRows.find(row);
+      StageRows.Result stuck = file.verified() ? result(file, Stage.FINDINGS, p.round(), MAIN) : null;
+      if (stuck == null || stuck.report() == null) {
+        throw RunRows.changedOutside();
+      }
+      int round = p.round();
+      String rounds = StageReports.count(round, "round", "rounds");
+      if (toPlan) {
+        stageItem(run, Stage.FINDINGS, "You sent the run back to Plan", null, "info");
+        // Every later stage runs again, and the rounds of checks count afresh from there.
+        pipelines.update(row, q -> q.withLimit(q.round() + PipelineRules.ROUNDS));
+        sendFindings(run, row, (ObjectNode) stuck.report().deepCopy(), Stage.PLAN, "The person sent the run back to Plan after "
+            + rounds + " of checks.");
+      } else {
+        stageItem(run, Stage.FINDINGS, "You allowed one more round", null, "info");
+        pipelines.update(row, q -> q.withLimit(q.round() + 1));
+        sendFindings(run, row, (ObjectNode) stuck.report().deepCopy(), Stage.IMPLEMENTATION, "The person allowed one more round "
+            + "of checks after " + rounds + ".");
+      }
+      run.items().flush();
+      announce(run);
+    }
+    return get(id);
+  }
+
+  /** Whether the round's checks have started: their first start records the changes they check. */
+  private static boolean checksStarted(StageRows.Found file, int round) {
+    return file.verified() && result(file, Stage.CHECKS, round, TREE) != null;
+  }
+
+  /** The result of {@code stage}'s part {@code part} in {@code round}, or {@code null}. */
+  private static StageRows.Result result(StageRows.Found file, Stage stage, int round, String part) {
+    for (StageRows.Result r : file.results()) {
+      if (r.stage() == stage && r.round() == round && r.part().equals(part)) {
+        return r;
+      }
+    }
+    return null;
+  }
+
+  /** The latest report of {@code stage}, or {@code null} while none was given. */
+  private static StageRows.Result latestDone(StageRows.Found file, Stage stage) {
+    StageRows.Result found = null;
+    for (StageRows.Result r : file.results()) {
+      if (r.stage() == stage && MAIN.equals(r.part()) && "done".equals(r.state()) && r.report() != null
+          && (found == null || r.round() >= found.round())) {
+        found = r;
+      }
+    }
+    return found;
+  }
+
+  /** The latest report of {@code stage} as plain text for another session, or {@code null} when it is off or has none. */
+  private static String reportText(StageRows.Found file, PipelineRows.Pipeline p, Stage stage) {
+    StageRows.Result r = p.off().contains(stage) ? null : latestDone(file, stage);
+    return r == null ? null : StageReports.text(stage, r.report());
+  }
+
+  /** The run's changes as they are now, to tell whether they changed while the checks ran; {@code null} unread. */
+  private String tree(DevelopmentRunEntity row) {
+    try {
+      return localFingerprint(reviewed(row, false), false);
+    } catch (RuntimeException e) {
+      LOG.warn("Development run {}: changes not read for the checks: {}", row.getId(), e.getClass().getSimpleName());
+      return null;
+    }
+  }
+
+  /** What a run changed, for a session that checks the work: the changed files with their counts. */
+  public record CheckChanges(List<ChangedFile> files, int insertions, int deletions, int masked, String read) {}
+
+  /**
+   * A part of one changed file's masked diff, for a session that checks the work: {@code next} is the offset of the
+   * part after it, {@code null} at the end; {@code total} the diff's length; {@code truncated}: the diff was cut at
+   * 1 MiB before it was split.
+   */
+  public record CheckDiff(String path, int offset, Integer next, int total, boolean truncated, int masked,
+      String diff) {}
+
+  /** The run's changed files for a session that checks its work. */
+  public CheckChanges changesForCheck(RunTickets.Access access) {
+    DevelopmentRunEntity row = checking(access);
+    DiffView d = diff(row.getId());
+    return new CheckChanges(d.files(), d.insertions(), d.deletions(), d.masked(), "Read each file's diff with "
+        + "get_diff, in parts of at most " + DIFF_PART + " characters: call it again with the offset it returns as "
+        + "next until next is null.");
+  }
+
+  /**
+   * One part of a changed file's diff for a session that checks the work, from {@code offset}: at most
+   * {@link #DIFF_PART} characters, ending at a line's end where one is in reach.
+   */
+  public CheckDiff diffForCheck(RunTickets.Access access, String path, int offset) {
+    DevelopmentRunEntity row = checking(access);
+    if (offset < 0) {
+      throw ProblemException.unprocessable("Offset", "Give 0 for the start, or the next that get_diff returned.",
+          "/offset");
+    }
+    FileDiffView file = fileDiff(row.getId(), path, null);
+    String text = file.diff();
+    if (offset > text.length()) {
+      throw ProblemException.unprocessable("Offset", "The diff of this file has " + text.length() + " characters.",
+          "/offset");
+    }
+    int end = Math.min(text.length(), offset + DIFF_PART);
+    if (end < text.length()) {
+      int line = text.lastIndexOf('\n', end - 1);
+      if (line >= offset) {
+        end = line + 1;
+      } else if (Character.isHighSurrogate(text.charAt(end - 1))) {
+        end--;
+      }
+    }
+    return new CheckDiff(file.file().path(), offset, end < text.length() ? end : null, text.length(),
+        file.truncated(), file.masked(), text.substring(offset, end));
+  }
+
+  /** The run's row for a session that checks its work; 409 for every other session. */
+  private static DevelopmentRunEntity checking(RunTickets.Access access) {
+    if (!access.role().checks()) {
+      throw ProblemException.conflict("Not this session's tool", "Only the separate sessions that check the work "
+          + "read its changes this way.");
+    }
+    return access.verifiedRun();
   }
 
   private static String agentName(String agentId) {
@@ -4796,41 +5384,96 @@ public class RunService {
     }
     List<StageView> stages = new ArrayList<>();
     int done = 0;
+    boolean read = results != null && results.verified();
     for (Stage stage : Stage.values()) {
-      boolean read = results != null && results.verified();
       StageRows.Result latest = read ? results.latest(stage, MAIN) : null;
-      String state = stageState(stage, p);
-      // The test plan is done once written, while the work it goes with goes on.
-      if (stage == Stage.TEST_PLAN && "current".equals(state) && latest != null && "done".equals(latest.state())) {
-        state = "done";
-      }
+      String state = stageState(stage, p, latest);
       done += "done".equals(state) ? 1 : 0;
-      int rounds = latest == null ? 0 : (int) results.results().stream()
+      int rounds = !read ? 0 : (int) results.results().stream()
           .filter(x -> x.stage() == stage && !APPROVAL.equals(x.part())).mapToInt(StageRows.Result::round).distinct()
           .count();
       // An approval counts for the review it follows, not for one that came after it.
       StageRows.Result approval = read ? results.latest(stage, APPROVAL) : null;
       Instant approvedAt = approval != null && (latest == null || approval.round() >= latest.round())
           ? approval.endedAt() : null;
+      List<PartView> parts = !read || stage != Stage.IMPLEMENTATION && stage != Stage.CHECKS
+          && stage != Stage.FINDINGS ? List.of() : results.results().stream()
+              .filter(x -> x.stage() == stage && !TREE.equals(x.part()))
+              .sorted(Comparator.comparingInt(StageRows.Result::round))
+              .map(x -> new PartView(x.round(), x.part(), x.state(), StageReports.summary(stage, x.report()),
+                  x.startedAt(), x.endedAt(), x.report())).toList();
+      if (stage == Stage.CHECKS) {
+        stages.add(checksView(state, PipelineRules.changeable(stage, p.stage()), rounds, parts, p));
+        continue;
+      }
       stages.add(new StageView(stage.id(), state, PipelineRules.changeable(stage, p.stage()),
           latest == null ? null : StageReports.summary(stage, latest.report()), rounds,
           latest == null ? null : latest.state(), latest == null ? null : latest.endedAt(),
-          latest == null ? null : latest.report(), approvedAt));
+          latest == null ? null : latest.report(), approvedAt, parts));
     }
-    return new PipelineView(p.stage().id(), p.risk(), p.waiting(), p.workMode(), p.round(), done,
+    return new PipelineView(p.stage().id(), p.risk(), p.waiting(), p.workMode(), p.round(), p.limit(), done,
         Stage.values().length - p.off().size(), p.off().size(), List.copyOf(stages));
   }
 
-  /** The test plan is written next to the work, so it is where Implementation is. */
-  private static String stageState(Stage stage, PipelineRows.Pipeline p) {
-    Stage at = stage == Stage.TEST_PLAN ? Stage.IMPLEMENTATION : stage;
+  /**
+   * Checks as one stage: its latest round in one line (all passed, what found something, how many are in, or why one
+   * stands), its outcome and when it ended, with every round's checks as parts.
+   */
+  private static StageView checksView(String state, boolean changeable, int rounds, List<PartView> parts,
+      PipelineRows.Pipeline p) {
+    int round = parts.stream().mapToInt(PartView::round).max().orElse(0);
+    List<PartView> last = parts.stream().filter(x -> x.round() == round).toList();
+    if (last.isEmpty()) {
+      return new StageView(Stage.CHECKS.id(), state, changeable, null, 0, null, null, null, null, parts);
+    }
+    long in = last.stream().filter(x -> "done".equals(x.outcome())).count();
+    String outcome = last.stream().anyMatch(x -> LIMITED.equals(x.outcome())) ? LIMITED
+        : last.stream().anyMatch(x -> WORKING.equals(x.outcome()) || QUEUED.equals(x.outcome())) ? WORKING
+        : last.stream().anyMatch(x -> "ended".equals(x.outcome())) ? "ended"
+        : last.stream().anyMatch(x -> "stopped".equals(x.outcome())) ? "stopped"
+        : in < RunTickets.Role.CHECKS.size() ? WORKING : "done";
+    List<String> found = last.stream().filter(x -> "done".equals(x.outcome()) && !StageReports.passed(x.report()))
+        .map(x -> RunTickets.Role.CHECKS.stream().filter(r -> r.part().equals(x.part())).findFirst()
+            .map(RunService::checkName).orElse(x.part())).toList();
+    int findings = last.stream().filter(x -> x.report() != null).mapToInt(x -> x.report().path("findings").size())
+        .sum();
+    // With Findings off, nothing goes back, so there is no limit of rounds to count against.
+    String of = p.off().contains(Stage.FINDINGS) ? round > 1 ? " · round " + round : ""
+        : " · round " + round + " of " + Math.max(round, p.limit());
+    String summary = switch (outcome) {
+      case "done" -> found.isEmpty() ? "All 3 passed" + (round > 1 ? " in round " + round : "")
+          : String.join(" and ", found) + ": " + StageReports.count(findings, "finding", "findings") + of;
+      case LIMITED -> "Usage limit · " + in + " of 3 in" + of;
+      case "ended" -> "A check ended without a verdict" + of;
+      case "stopped" -> "Stopped for your message" + of;
+      default -> in + " of 3 in" + (round > 1 ? of : "");
+    };
+    Instant ended = !"done".equals(outcome) ? null : last.stream().map(PartView::endedAt).filter(Objects::nonNull)
+        .max(Comparator.naturalOrder()).orElse(null);
+    return new StageView(Stage.CHECKS.id(), state, changeable, summary, rounds, outcome, ended, null, null, parts);
+  }
+
+  /**
+   * Where a stage is: the test plan is written next to the work, so it is current while a session writes it or owes
+   * it, from Implementation until the checks start, and done once written or once the run is past it.
+   */
+  private static String stageState(Stage stage, PipelineRows.Pipeline p, StageRows.Result latest) {
     if (p.off().contains(stage)) {
       return "skipped";
     }
-    if (at == p.stage()) {
+    if (stage == Stage.TEST_PLAN) {
+      if (p.stage().ordinal() < Stage.IMPLEMENTATION.ordinal()) {
+        return "pending";
+      }
+      boolean writing = latest == null ? p.stage() == Stage.IMPLEMENTATION
+          : WORKING.equals(latest.state()) || QUEUED.equals(latest.state()) || LIMITED.equals(latest.state())
+              || "ended".equals(latest.state()) && p.stage() == Stage.IMPLEMENTATION;
+      return writing && p.stage().ordinal() <= Stage.CHECKS.ordinal() ? "current" : "done";
+    }
+    if (stage == p.stage()) {
       return "current";
     }
-    return at.ordinal() < p.stage().ordinal() ? "done" : "pending";
+    return stage.ordinal() < p.stage().ordinal() ? "done" : "pending";
   }
 
   private static QueuedView queued(ActiveRun.Queued q, boolean preview, boolean sending) {

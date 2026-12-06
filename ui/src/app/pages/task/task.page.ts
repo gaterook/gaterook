@@ -62,7 +62,7 @@ import { GwRunChanges } from './run-changes';
 import { GwRunDiff } from './run-diff';
 import { GwRunSubagents } from './run-subagents';
 import { GwRunStages, stagesSaved } from './run-stages';
-import { GwRunStageCard, StageAsk, stageAsk, testPlanAsk } from './run-stage-card';
+import { AskAnswer, GwRunStageCard, stageAsk, testPlanAsk } from './run-stage-card';
 import { GwRunTaskFile } from './stage-report';
 import { GwRunHandOff } from './run-hand-off';
 import { pictureSrc } from './attachment-image';
@@ -104,6 +104,9 @@ const READ_ONLY_TOOLS = new Set(['read', 'search', 'fetch', 'think']);
 /** How close to its end, in pixels, the page still counts as showing the newest entry. */
 const NEAR_END = 80;
 const DIFFS_PER_BATCH = 20;
+
+/** An action of the page under way: its button shows a spinner, and the other actions wait for it. */
+type Busy = 'interrupt' | 'stop' | 'discard' | 'resume' | 'approve' | 'ask' | 'retry' | 'send-back' | 'allow-round';
 
 interface ReplyTarget {
   readonly itemId: string;
@@ -255,9 +258,7 @@ export class TaskPage {
   protected readonly messagesOnly = signal(true);
   /** The plan's steps, folded in Review. */
   protected readonly planOpen = signal(false);
-  protected readonly busy = signal<
-    'interrupt' | 'stop' | 'discard' | 'resume' | 'switch' | 'approve' | 'ask' | 'retry' | null
-  >(null);
+  protected readonly busy = signal<Busy | 'switch' | null>(null);
   /** A change in Stages of this run is being saved; on its own, so it never waits for the actions above. */
   protected readonly savingStages = signal(false);
   private readonly publishing = signal<readonly string[]>([]);
@@ -513,12 +514,30 @@ export class TaskPage {
     const r = this.run();
     return !!r?.pipeline && planning(r.pipeline.stage) && this.phase() === 'work';
   });
+  /**
+   * The first column has the card of the stage the run is on: while it plans, and on Checks, Findings and Hand off,
+   * where the checks, what is still open and the package to hand off stand. On Implementation the plan and the changes
+   * so far have their own cards.
+   */
+  protected readonly stageCard = computed(() => {
+    const r = this.run();
+    const stage = r?.pipeline?.stage;
+    if (!r || !stage) return false;
+    if (planning(stage)) return this.planningNow();
+    return (stage === 'checks' || stage === 'findings' || stage === 'hand-off')
+      && r.state !== 'changed' && r.state !== 'discarded' && r.state !== 'handed-off';
+  });
   /** What the run's stages ask of the person between turns: one alert with the one action that answers it. */
   protected readonly asked = computed(() => stageAsk(this.run(), this.agentName(), this.time));
-  /** The agent's own turn stopped at its usage limit: its alert, unless the plan review's limit already says it. */
+  /**
+   * The agent's own turn stopped at its usage limit: its alert, unless a stage's limit already says it. Once the work is
+   * reported the checks run on sessions of their own and the hand-off is GateRook's: the agent's limit waits for the
+   * person's next message, and Try again would send one, which takes the run back to Implementation.
+   */
   protected readonly mainLimitShown = computed(() => {
     const r = this.run();
-    return !!r?.worktree && r.state !== 'changed' && !!this.limit() && this.asked()?.wait !== 'limit';
+    const after = !!r?.pipeline && ['checks', 'findings', 'hand-off', 'close'].includes(r.pipeline.stage);
+    return !!r?.worktree && r.state !== 'changed' && !!this.limit() && this.asked()?.wait !== 'limit' && !after;
   });
   /**
    * The one alert of what is asked of the person: the stages' wait, else a test plan whose session stopped. While the
@@ -725,7 +744,12 @@ export class TaskPage {
     });
     const offs = [
       this.events.on('development.run', (e) => {
-        if (e.runId === this.conversationRun()?.id) void this.pull();
+        if (e.runId !== this.conversationRun()?.id) return;
+        void this.pull();
+        // The three checks work in sessions of their own: one that starts or ends changes neither the run's state nor
+        // its conversation, so only the run's own read says how far each check is.
+        const r = this.run();
+        if (r?.id === e.runId && r.pipeline?.stage === 'checks') void this.readResults(r.id);
       }),
       // A call of the run's endpoints waits in Approvals, or was decided.
       this.events.on('approval.requested', () => void this.readCalls()),
@@ -774,7 +798,7 @@ export class TaskPage {
     // A review opens after its complete history is rendered. Other links keep their own destinations.
     effect(() => {
       const f = this.fragment();
-      if (this.phase() === 'review' && (!f || f === 'tk-review')) {
+      if (this.phase() === 'review' && !this.run()?.pipeline && (!f || f === 'tk-review')) {
         if ((this.itemsLoaded() || this.itemsError()) && (this.openingReview || f) && this.arrived !== 'tk-review') {
           untracked(() => this.arrive('tk-review', !!f));
         }
@@ -1269,26 +1293,70 @@ export class TaskPage {
     }
   }
 
-  /** The alert's one action: approve the plan, ask for a report, or try a stage's own session again. */
-  protected answer(a: StageAsk): void {
-    if (a.wait === 'approval') void this.approvePlan();
-    else if (a.wait === 'brief' || a.wait === 'plan') void this.askForStage();
-    else void this.retryStages();
+  /**
+   * An answer of the alert: approve the plan, ask for a report, try a stage's own session again, send the run back to
+   * Plan or allow it one more round after its last round of checks, or open the hand-off.
+   */
+  protected answer(answer: AskAnswer, opener: HTMLElement): void {
+    switch (answer) {
+      case 'approve':
+        void this.approvePlan();
+        return;
+      case 'ask':
+        void this.askForStage();
+        return;
+      case 'send-back':
+        void this.sendBackToPlan();
+        return;
+      case 'allow-round':
+        void this.allowRound();
+        return;
+      case 'hand-off':
+        this.openHandOff(opener, this.handOffTarget());
+        return;
+      default:
+        void this.retryStages();
+    }
   }
 
-  protected answering(a: StageAsk): boolean {
-    const b = this.busy();
-    if (a.wait === 'approval') return b === 'approve';
-    return a.wait === 'brief' || a.wait === 'plan' ? b === 'ask' : b === 'retry';
+  /** The answer in progress shows its spinner; the hand-off is a dialog, never busy. */
+  protected answering(answer: AskAnswer): boolean {
+    return answer !== 'hand-off' && this.busy() === answer;
   }
 
   /** Try again: the stage's own session starts once more, after the usage limit or an end without its report. */
   protected async retryStages(): Promise<void> {
     const r = this.run();
     if (!r || this.busy()) return;
-    const what = this.shownAsk()?.wait === 'test-plan' ? 'test plan' : 'plan review';
-    if (await this.act('retry', () => this.api.retryStages(r.id), `The ${what} didn’t start again`)) {
-      this.toasts.show({ title: `Trying the ${what} again`, body: `A separate session of ${this.agentName()} starts on it.` });
+    const what = this.shownAsk()?.subject || 'the plan review';
+    if (await this.act('retry', () => this.api.retryStages(r.id), `${what[0].toUpperCase()}${what.slice(1)} didn’t start again`)) {
+      const on = what === 'the checks' ? 'each' : what === 'the tests' ? 'them' : 'it';
+      this.toasts.show({ title: `Trying ${what} again`, body: `A separate session of ${this.agentName()} starts on ${on}.` });
+    }
+  }
+
+  /** Send back to Plan after the last round of checks: the agent revises the plan with what is still open. */
+  protected async sendBackToPlan(): Promise<void> {
+    const r = this.run();
+    if (!r || this.busy()) return;
+    if (await this.act('send-back', () => this.api.sendBackToPlan(r.id), 'The run wasn’t sent back to Plan')) {
+      this.toasts.show({
+        title: 'Sent back to Plan',
+        body: `${this.agentName()} revises the plan with the findings. Every later stage runs again.`,
+      });
+    }
+  }
+
+  /** Allow one more round after the last round of checks: the agent fixes the findings, then all three checks run again. */
+  protected async allowRound(): Promise<void> {
+    const r = this.run();
+    if (!r || this.busy()) return;
+    const round = (r.pipeline?.round ?? 0) + 1;
+    if (await this.act('allow-round', () => this.api.allowRound(r.id), 'One more round wasn’t allowed')) {
+      this.toasts.show({
+        title: `Round ${round} allowed`,
+        body: `${this.agentName()} fixes the findings once more, then all three checks run again.`,
+      });
     }
   }
 
@@ -1300,7 +1368,7 @@ export class TaskPage {
     const r = this.run();
     if (!r || this.busy() || !this.retryShown()) return;
     const wait = this.asked()?.wait;
-    if (wait === 'brief' || wait === 'plan') return this.askForStage();
+    if (wait === 'brief' || wait === 'plan' || wait === 'work') return this.askForStage();
     this.busy.set('retry');
     try {
       // Nothing left to try again there is no failure: the message still goes.
@@ -1320,13 +1388,14 @@ export class TaskPage {
     }
   }
 
-  /** Ask for the brief or the plan the agent ended its turn without. */
+  /** Ask for the brief, the plan or the report of the work the agent ended its turn without. */
   protected async askForStage(): Promise<void> {
     const r = this.run();
     const what = this.asked()?.wait;
-    if (!r || this.busy() || (what !== 'brief' && what !== 'plan')) return;
+    if (!r || this.busy() || (what !== 'brief' && what !== 'plan' && what !== 'work')) return;
     if (await this.act('ask', () => this.api.askForStage(r.id), `${this.agentName()} wasn’t asked`)) {
-      this.toasts.show({ title: `Asked for the ${what}`, body: `${this.agentName()} gets GateRook’s message now.` });
+      const asked = what === 'work' ? 'the report of the work' : `the ${what}`;
+      this.toasts.show({ title: `Asked for ${asked}`, body: `${this.agentName()} gets GateRook’s message now.` });
       this.arrive('tk-reply');
     }
   }
@@ -1467,7 +1536,7 @@ export class TaskPage {
 
   /** Runs `call`, then reads the runs again; false (with a toast) when the core refused. */
   private async act(
-    what: 'interrupt' | 'stop' | 'discard' | 'resume' | 'approve' | 'ask' | 'retry',
+    what: Busy,
     call: () => Promise<Run>,
     failed: string,
   ): Promise<boolean> {

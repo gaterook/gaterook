@@ -1,5 +1,5 @@
 import { ChangeDetectionStrategy, Component, computed, inject, input, output, signal, viewChild } from '@angular/core';
-import { Run, RunPipeline, RunStage, RunStageId } from '../../core/api/development.api';
+import { CheckReport, Run, RunPipeline, RunStage, RunStageId } from '../../core/api/development.api';
 import { TimeService } from '../../core/time/time.service';
 import { GwDialog, GwDialogClose } from '../../kit/dialog';
 import { GwIcon } from '../../kit/icons';
@@ -27,7 +27,16 @@ export const FOLLOWS: Readonly<Partial<Record<RunStageId, RunStageId>>> = { 'pla
 export const stageLabel = (id: RunStageId): string => STAGES.find((s) => s.id === id)?.label ?? id;
 
 /** A stage the task file has: a finished one that left a result (a report, or that it ended without one). */
-export const filed = (s: RunStage): boolean => s.state === 'done' && (!!s.report || s.outcome === 'ended');
+export const filed = (s: RunStage): boolean => s.state === 'done' && (!!s.report || s.outcome === 'ended' || done(s));
+
+/** A stage that keeps a result per round and has one: the work, the checks or the findings of an earlier round. */
+const done = (s: RunStage): boolean => (s.parts ?? []).some((x) => x.outcome === 'done' && !!x.report);
+
+/**
+ * What the task file has: every finished stage with a result, and the earlier rounds of a stage the run is on again,
+ * such as the checks and findings of round 1 while the work goes on in round 2.
+ */
+export const inFile = (s: RunStage): boolean => filed(s) || (s.state !== 'skipped' && done(s));
 
 /** What a stage's round left when it ended without its report: "Ended without a verdict". */
 export const endedWithout = (id: RunStageId): string =>
@@ -110,11 +119,53 @@ function verdict(review: RunStage | undefined): string {
   return review?.outcome === 'ended' ? 'No verdict' : 'Not reviewed';
 }
 
+/**
+ * Checks between the agent's turns, while their own sessions work: how far the round got, the usage limit or a check
+ * without a verdict that stops it, the test plan they wait for, or the moment before their sessions start.
+ */
+function checksNow(p: RunPipeline, time: TimeService | null): Look {
+  const checks = p.stages.find((s) => s.id === 'checks');
+  const round = (checks?.parts ?? []).filter((x) => x.round === p.round);
+  const going: Look = { tone: 'brand', icon: 'loader-circle', sr: ', in progress', meta: checks?.summary ?? 'Three checks at the same time' };
+  if (!round.length) {
+    if (p.waiting === 'limit')
+      return { tone: 'warning', icon: 'gauge', sr: ', waits for the test plan', meta: 'Waits for the test plan · waits for you' };
+    const writing = p.stages.find((s) => s.id === 'test-plan')?.state === 'current';
+    return { ...going, meta: writing ? 'Waits for the test plan' : 'Starting the three checks' };
+  }
+  if (p.waiting === 'limit') {
+    const at = round.find((x) => x.outcome === 'limited')?.endedAt;
+    const back = at && time ? `Usage limit, back ${today(time, at) ? 'at' : 'on'} ${endedText(time, at)}` : 'Usage limit reached';
+    const done = round.filter((x) => x.outcome === 'done').length;
+    return { tone: 'warning', icon: 'gauge', sr: ', stopped at the usage limit', meta: `${back} · ${done} of 3 in · waits for you` };
+  }
+  if (p.waiting === 'check')
+    return { tone: 'warning', icon: 'triangle-alert', sr: ', a check ended without a verdict', meta: `${checks?.summary ?? 'A check ended without a verdict'} · waits for you` };
+  return round.every((x) => x.outcome === 'queued') ? QUEUED : going;
+}
+
+/** A finished round of checks that found something: tests that failed, or a review's findings, else null. */
+function checksFound(stage: RunStage | undefined): Look | null {
+  const parts = stage?.parts ?? [];
+  const round = Math.max(0, ...parts.map((x) => x.round));
+  const found = parts.filter((x) => x.round === round && (x.report as CheckReport | null)?.verdict === 'findings');
+  if (!found.length) return null;
+  return found.some((x) => x.part === 'tests')
+    ? { tone: 'danger', icon: 'x', sr: ', tests failed', meta: stage?.summary ?? null }
+    : { tone: 'warning', icon: 'triangle-alert', sr: ', with findings', meta: stage?.summary ?? null };
+}
+
 /** The stage the run is on: why it stands when it waits for the person, else that it is under way. */
 function now(stage: RunStageId, run: Run | null, agent: string, p: RunPipeline | null, time: TimeService | null): Look {
   const going: Look = { tone: 'brand', icon: 'loader-circle', sr: ', in progress', meta: null };
   if (!run) return going;
   const between = run.state === 'idle' || run.state === 'ready';
+  // The checks and the decision after their last round wait between the agent's turns, on sessions of their own.
+  if (between && p && stage === 'checks') return checksNow(p, time);
+  if (between && p?.waiting === 'rounds') {
+    const findings = p.stages.find((s) => s.id === 'findings');
+    return { tone: 'warning', icon: 'triangle-alert', sr: ', stopped after its rounds of checks', meta: `${findings?.summary ?? `Stopped after ${p.round} rounds`} · waits for you` };
+  }
   // A plan reported before is being revised: after the review's blockers or the person's message.
   const revising = stage === 'plan' && (p?.stages.find((s) => s.id === 'plan')?.rounds ?? 0) > 0;
   const review = p?.stages.find((s) => s.id === 'plan-review');
@@ -129,16 +180,18 @@ function now(stage: RunStageId, run: Run | null, agent: string, p: RunPipeline |
     };
   if (between && p?.waiting === 'limit')
     return { tone: 'warning', icon: 'gauge', sr: ', stopped at the usage limit', meta: `${limitText(review, time)} · waits for you` };
+  // A later round of the work fixes what the checks found, or what the person asked for after them: it comes first.
+  const again = stage === 'implementation' && (p?.round ?? 1) > 1 ? `Round ${p!.round} · ` : '';
   if (between && p?.waiting) {
     const what = revising ? 'revision not reported' : 'not reported';
-    return { tone: 'warning', icon: 'triangle-alert', sr: `, ${what}`, meta: `${capital(what)} · waits for you` };
+    return { tone: 'warning', icon: 'triangle-alert', sr: `, ${what}`, meta: `${again}${capital(what)} · waits for you` };
   }
   // The review's own session works while the agent's turn is over, or waits for a place.
   if (between && stage === 'plan-review') return review?.outcome === 'queued' ? QUEUED : { ...going, meta: working(stage, agent, run) };
   const plan = stage === 'implementation' ? run.plan : null;
   const step = plan?.total ? `step ${Math.min(plan.done + 1, plan.total)} of ${plan.total}` : null;
-  // On Implementation the step comes first: "Step 3 of 4 · asked you a question".
-  const at = (why: string): string => (step ? `${capital(step)} · ${why}` : capital(why));
+  // On Implementation the step comes next: "Round 2 · Step 3 of 4 · asked you a question".
+  const at = (why: string): string => `${again}${step ? `${capital(step)} · ${why}` : capital(why)}`;
   // The test plan is written by a session of its own: the main session's questions and requests aren't its.
   const own = stage !== 'test-plan';
   if (own && active(run) && (run.waiting === 'permission' || (!run.waiting && run.approvals > 0))) {
@@ -155,7 +208,7 @@ function now(stage: RunStageId, run: Run | null, agent: string, p: RunPipeline |
   switch (run.state) {
     case 'starting':
     case 'working':
-      return { ...going, meta: revising ? `${agent} is revising it` : working(stage, agent, run) };
+      return { ...going, meta: revising ? `${agent} is revising it` : `${again}${working(stage, agent, run)}` };
     case 'idle':
     case 'ready':
       return stage === 'hand-off'
@@ -213,12 +266,14 @@ export function stageRows(
       case 'done': {
         const meta = stage?.summary ?? (stage?.outcome === 'ended' ? endedWithout(id) : null);
         const link = !!stage && filed(stage);
+        // Checks that still found something in their last round (Findings off) didn't pass: they say so.
+        const found = id === 'checks' ? checksFound(stage) : null;
         return {
           ...base,
-          tone: 'success',
-          icon: 'check',
-          sr: link ? ', done: open its result' : ', done',
-          meta,
+          tone: found?.tone ?? 'success',
+          icon: found?.icon ?? 'check',
+          sr: `, done${found?.sr ?? ''}${link ? ': open its result' : ''}`,
+          meta: found?.meta ?? meta,
           link,
           at: stage?.endedAt ?? null,
         };
@@ -230,8 +285,11 @@ export function stageRows(
           ...base,
           ...(id === 'test-plan' ? testPlanNow(stage, run, agent, pipeline, time) : now(id, run, agent, pipeline, time)),
         };
-      default:
-        return { ...base, tone: '', icon: null, sr: ', not started', meta: null };
+      default: {
+        // Ahead again in a later round, a stage keeps what its earlier rounds left: its name opens them.
+        const link = !!stage && inFile(stage);
+        return { ...base, tone: '', icon: null, sr: link ? ', not started in this round: open its earlier rounds' : ', not started', meta: null, link };
+      }
     }
   });
 }
@@ -277,7 +335,11 @@ export function phaseRows(rows: readonly StageRow[]): readonly PhaseRow[] {
       return { ...base, state: 'skipped', tone: '', icon: 'skip-forward', sr: ', skipped' };
     if (own.every((r) => r.state === 'done' || r.state === 'skipped')) {
       const ends = own.map((r) => r.at).filter((at): at is string => !!at).sort();
-      return { ...base, state: 'done', tone: 'success', icon: 'check', sr: ', done', at: ends.at(-1) ?? null };
+      // A phase is no better than its stages: checks that found something mark Verify too.
+      const worst = own.find((r) => r.tone === 'danger') ?? own.find((r) => r.tone === 'warning');
+      return worst
+        ? { ...base, state: 'done', tone: worst.tone, icon: worst.icon, sr: worst.id === 'checks' ? ', done: the checks found something' : ', done', at: ends.at(-1) ?? null }
+        : { ...base, state: 'done', tone: 'success', icon: 'check', sr: ', done', at: ends.at(-1) ?? null };
     }
     return { ...base, state: 'pending', tone: '', icon: null, sr: ', not started' };
   });

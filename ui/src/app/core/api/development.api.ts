@@ -509,13 +509,80 @@ export interface TestPlanReport {
   readonly cases: readonly TestPlanCase[];
 }
 
+/** A command the agent ran to check its own work, with its result. */
+export interface WorkCheck {
+  readonly command: string;
+  readonly result: 'passed' | 'failed';
+  readonly detail?: string;
+}
+
+/** The work an agent reported (`report_work`), in its own words, unverified. */
+export interface WorkReport {
+  readonly summary: string;
+  readonly deviations?: readonly string[];
+  readonly checks?: readonly WorkCheck[];
+  readonly rollback?: string;
+  readonly documents?: readonly string[];
+  readonly open?: readonly string[];
+}
+
+/** Who found a finding: one of the three checks, or GateRook when files changed while they ran. */
+export type FindingSource = 'tests' | 'code-review' | 'security' | 'gaterook';
+
+/**
+ * What must change before the hand-off: the stage that caused it (where it goes back), what shows it and, in a round's
+ * findings, who found it.
+ */
+export interface CheckFinding {
+  readonly finding: string;
+  readonly cause: 'brief' | 'plan' | 'test-plan' | 'implementation';
+  readonly evidence?: string;
+  readonly from?: FindingSource;
+}
+
+/** What a separate session found when it checked the work (`report_check`), unverified. */
+export interface CheckReport {
+  readonly verdict: 'passed' | 'findings';
+  readonly findings?: readonly CheckFinding[];
+  readonly evidence: readonly string[];
+}
+
+/**
+ * A round's findings: the stage they went back to (`back`), or none while the run waits for the person after its last
+ * round of checks.
+ */
+export interface FindingsReport {
+  readonly round: number;
+  readonly findings: readonly CheckFinding[];
+  readonly back?: RunStageId;
+}
+
+/** How a stage's round ended, or where it is: see `RunStage`. */
+export type RunStageOutcome = 'working' | 'queued' | 'limited' | 'done' | 'ended' | 'stopped' | 'waiting';
+
+/**
+ * One result of a stage that keeps one per round: the work (`main`), a check (`tests`, `code-review`, `security`) or
+ * the findings (`main`), with its one line and its report.
+ */
+export interface RunStagePart {
+  readonly round: number;
+  readonly part: string;
+  readonly outcome: RunStageOutcome;
+  readonly summary?: string | null;
+  readonly startedAt?: Iso | null;
+  readonly endedAt?: Iso | null;
+  readonly report?: WorkReport | CheckReport | FindingsReport | null;
+}
+
 /**
  * A stage of a run: `skipped` is turned off by the person; `changeable` says it can still be turned on or off. What it
  * left comes from its latest report: one line of it, how many times it was reported, how that round ended and when.
- * A stage with a session of its own (Plan review, Test plan) is `working`, `queued` for a place (an account runs 3
- * such sessions at once) or `limited` by its account's usage limit, with `endedAt` when the limit resets; `ended` is a
- * round without a report, such as a review without a verdict. On Plan review, when the person approved the plan after
- * it. The run list leaves all of that out: the run's own read has it.
+ * A stage with a session of its own (Plan review, Test plan, each check) is `working`, `queued` for a place (an account
+ * runs 3 such sessions at once) or `limited` by its account's usage limit, with `endedAt` when the limit resets;
+ * `ended` is a round without a report, such as a review without a verdict; `stopped`: checks the person's message
+ * stopped; `waiting`: findings that wait for the person after the last round. On Plan review, when the person approved
+ * the plan after it. Implementation, Checks and Findings keep every round's results as `parts`; Checks sum up their
+ * latest round. The run list leaves all of that out: the run's own read has it.
  */
 export interface RunStage {
   readonly id: RunStageId;
@@ -523,25 +590,31 @@ export interface RunStage {
   readonly changeable: boolean;
   readonly summary?: string | null;
   readonly rounds?: number;
-  readonly outcome?: 'working' | 'queued' | 'limited' | 'done' | 'ended' | null;
+  readonly outcome?: RunStageOutcome | null;
   readonly endedAt?: Iso | null;
-  readonly report?: BriefReport | PlanReport | PlanReviewReport | TestPlanReport | null;
+  readonly report?: BriefReport | PlanReport | PlanReviewReport | TestPlanReport | WorkReport | FindingsReport | null;
   readonly approvedAt?: Iso | null;
+  readonly parts?: readonly RunStagePart[];
 }
+
+/** What a run with stages waits for from the person: see `RunPipeline`. */
+export type RunStageWait = 'brief' | 'plan' | 'work' | 'approval' | 'limit' | 'check' | 'rounds';
 
 /**
  * A run's place in its stages (`Run.pipeline`): the stage it is on, the risk class its brief gave (null until then),
- * what it waits for from the person (`brief` or `plan` the agent didn't report, `approval` of the plan, `limit`: the
- * review of the plan stopped at its account's usage limit), the mode the person chose for the work while the agent
- * plans in Plan only, its round of checks, how many stages are done, how many it goes through (nine less those turned
- * off) and how many are off.
+ * what it waits for from the person (`brief`, `plan` or `work` the agent didn't report, `approval` of the plan,
+ * `limit`: a separate session stopped at its account's usage limit, `check`: a check ended without a verdict,
+ * `rounds`: the checks still found something after the last round allowed), the mode the person chose for the work
+ * while the agent plans in Plan only, its round of checks and the last one allowed (`limit`), how many stages are done,
+ * how many it goes through (nine less those turned off) and how many are off.
  */
 export interface RunPipeline {
   readonly stage: RunStageId;
   readonly risk: 'low' | 'medium' | 'high' | null;
-  readonly waiting: 'brief' | 'plan' | 'approval' | 'limit' | null;
+  readonly waiting: RunStageWait | null;
   readonly workMode?: RunMode | null;
   readonly round: number;
+  readonly limit?: number;
   readonly done: number;
   readonly total: number;
   readonly skipped: number;
@@ -1347,17 +1420,30 @@ export class DevelopmentApi {
     return this.api.post(ApiClient.path`/api/development/runs/${id}/plan/approve`);
   }
 
-  /** Asks the agent for the brief or the plan it ended its turn without reporting. */
+  /** Asks the agent for the brief, the plan or the report of the work it ended its turn without reporting. */
   askForStage(id: string): Promise<Run> {
     return this.api.post(ApiClient.path`/api/development/runs/${id}/stages/ask`);
   }
 
   /**
-   * Starts again, with the run's agent and account now, the stage sessions a usage limit stopped and a test plan whose
-   * session ended without one. 409 when none waits for another try.
+   * Starts again, with the run's agent and account now, the stage sessions a usage limit stopped, a test plan whose
+   * session ended without one and a check that ended without a verdict. 409 when none waits for another try.
    */
   retryStages(id: string): Promise<Run> {
     return this.api.post(ApiClient.path`/api/development/runs/${id}/stages/retry`);
+  }
+
+  /**
+   * After the last round of checks allowed (`pipeline.waiting` is `rounds`): sends the run back to Plan with the
+   * findings, and every later stage runs again. 409 while it doesn't wait, or when its plan is off.
+   */
+  sendBackToPlan(id: string): Promise<Run> {
+    return this.api.post(ApiClient.path`/api/development/runs/${id}/stages/send-back`);
+  }
+
+  /** After the last round of checks allowed: the findings go back to the work for one more round. */
+  allowRound(id: string): Promise<Run> {
+    return this.api.post(ApiClient.path`/api/development/runs/${id}/stages/allow-round`);
   }
 
   interruptRun(id: string): Promise<Run> {

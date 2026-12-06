@@ -76,18 +76,42 @@ class RunTicketsTest {
     assertThat(tickets.authenticate(main.token())).as("the run's own access stays").isPresent();
     assertThat(tickets.authenticate(tests.token())).as("and so does the test plan's").isPresent();
 
+    // The three checks of a round work at the same time, each with an access of its own.
+    var checks = RunTickets.Role.CHECKS.stream().map(role -> tickets.stage(run, role)).toList();
+    assertThat(checks).extracting(c -> tickets.authenticate(c.token()).orElseThrow().role())
+        .containsExactly(RunTickets.Role.TESTS, RunTickets.Role.CODE_REVIEW, RunTickets.Role.SECURITY);
+    tickets.closeStage(run, RunTickets.Role.SECURITY);
+    assertThat(tickets.authenticate(checks.get(2).token())).isEmpty();
+    assertThat(tickets.authenticate(checks.get(0).token())).as("the other checks go on").isPresent();
+
     var again = tickets.stage(run, RunTickets.Role.PLAN_REVIEW);
     tickets.close(run);
     assertThat(tickets.authenticate(again.token())).isEmpty();
     assertThat(tickets.authenticate(tests.token())).isEmpty();
+    assertThat(tickets.authenticate(checks.get(1).token())).isEmpty();
     assertThat(tickets.authenticate(main.token())).isEmpty();
+    verifyNoInteractions(rows, trackers, skills);
+  }
+
+  @Test
+  void eachSessionReportsOnlyItsOwnStagesAndOnlyTheChecksReadTheChangesThroughTools() {
     assertThat(RunTickets.reportTools(RunTickets.Role.MAIN)).extracting(RunTickets.ReportTool::name)
-        .containsExactly("report_brief", "report_plan");
+        .containsExactly("report_brief", "report_plan", "report_work");
     assertThat(RunTickets.reportTools(RunTickets.Role.PLAN_REVIEW)).extracting(RunTickets.ReportTool::name)
         .containsExactly("report_plan_review");
     assertThat(RunTickets.reportTools(RunTickets.Role.TEST_PLAN)).extracting(RunTickets.ReportTool::name)
         .containsExactly("report_test_plan");
-    verifyNoInteractions(rows, trackers, skills);
+    for (RunTickets.Role check : RunTickets.Role.CHECKS) {
+      assertThat(RunTickets.reportTools(check)).extracting(RunTickets.ReportTool::name).containsExactly("report_check");
+      assertThat(check.checks()).isTrue();
+      assertThat(check.stage()).isEqualTo(com.gaterook.core.development.internal.run.Stage.CHECKS);
+    }
+    assertThat(RunTickets.Role.CHECKS).extracting(RunTickets.Role::part, RunTickets.Role::folder).containsExactly(
+        org.assertj.core.groups.Tuple.tuple("tests", "tests"),
+        org.assertj.core.groups.Tuple.tuple("code-review", "code-review"),
+        org.assertj.core.groups.Tuple.tuple("security", "security"));
+    assertThat(List.of(RunTickets.Role.MAIN, RunTickets.Role.PLAN_REVIEW, RunTickets.Role.TEST_PLAN))
+        .noneMatch(RunTickets.Role::checks);
   }
 
   @Test

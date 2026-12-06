@@ -4,7 +4,9 @@ import { Run, RunPipeline, RunStage } from '../../core/api/development.api';
 import { TimeService } from '../../core/time/time.service';
 import { provideKitIcons } from '../../kit/icons';
 import { GwRunTaskFile, GwStageReport } from './stage-report';
-import { PLAN_REPORT, TEST_PLAN_REPORT, pipeline, run, waitingApproval, withStage } from './task.fixtures';
+import {
+  PLAN_REPORT, TEST_PLAN_REPORT, WORK_REPORT, afterWork, checks, pipeline, run, waitingApproval, withStage,
+} from './task.fixtures';
 
 const time: Partial<TimeService> = {
   iso: (t) => t ?? '',
@@ -15,11 +17,12 @@ const time: Partial<TimeService> = {
 
 @Component({
   imports: [GwStageReport],
-  template: `<gw-stage-report [stage]="stage()" [risk]="risk()" />`,
+  template: `<gw-stage-report [stage]="stage()" [risk]="risk()" [planned]="planned()" />`,
 })
 class ReportHost {
   readonly stage = signal<RunStage>(waitingApproval().stages[0]);
   readonly risk = signal<RunPipeline['risk']>(null);
+  readonly planned = signal(true);
 }
 
 @Component({
@@ -42,10 +45,11 @@ const kv = (el: ParentNode) =>
     [...el.querySelectorAll('.gw-kv__row')].map((r) => [squash(r.querySelector('dt')?.textContent), squash(r.querySelector('dd')?.textContent)]),
   );
 
-async function report(stage: RunStage, risk: RunPipeline['risk'] = null) {
+async function report(stage: RunStage, risk: RunPipeline['risk'] = null, planned = true) {
   const fixture = TestBed.createComponent(ReportHost);
   fixture.componentInstance.stage.set(stage);
   fixture.componentInstance.risk.set(risk);
+  fixture.componentInstance.planned.set(planned);
   await fixture.whenStable();
   return fixture.nativeElement as HTMLElement;
 }
@@ -126,6 +130,69 @@ describe('GwStageReport', () => {
     ]);
     expect(el.querySelector('tbody th')?.getAttribute('scope')).toBe('row');
   });
+
+  const cells = (el: HTMLElement) => [...el.querySelectorAll('tbody tr')].map((tr) =>
+    [...tr.children].map((c) => squash([...c.childNodes].filter((n) => n.nodeType !== Node.COMMENT_NODE).map((n) => n.textContent).join(' '))));
+
+  it('shows the work as the agent reported it: its summary, its own checks, deviations from the plan, what is open', async () => {
+    const work = afterWork('checks').stages.find((x) => x.id === 'implementation')!;
+    const el = await report(work);
+    expect(squash(el.querySelector('p.gw-text-body')?.textContent)).toBe(WORK_REPORT.summary);
+    expect(kv(el)).toEqual({
+      'Its own checks': 'npm test -- refunds passed, 14 passed',
+      Deviations: 'None',
+      Rollback: 'Revert the commit.',
+      Documents: 'docs/refunds.md',
+      'Still open': 'The backoff stops at 30 s.',
+    });
+    // Without a plan there is nothing to deviate from; a report that says little says so.
+    const bare = await report({ ...work, parts: [], report: { summary: 'Done.' } }, null, false);
+    expect(kv(bare)).toEqual({
+      'Its own checks': 'None reported', Rollback: 'Not given', Documents: 'None to update', 'Still open': 'Nothing named',
+    });
+  });
+
+  it('shows the checks of every round side by side: passed, failed tests, a review’s findings, a limit', async () => {
+    const found = { report: { verdict: 'findings', findings: [{ finding: 'Retries never stop', cause: 'implementation' }], evidence: [] } } as const;
+    const stage = withStage(afterWork('hand-off', [], { round: 2 }), 'checks', {
+      state: 'done',
+      parts: [
+        ...checks(1, { tests: found, 'code-review': found }),
+        ...checks(2, { tests: { startedAt: '2026-10-22T12:40:00Z', endedAt: '2026-10-22T12:44:00Z' } }).map((x) => ({ ...x, startedAt: '2026-10-22T12:40:00Z', endedAt: '2026-10-22T12:44:00Z' })),
+      ],
+    }).stages.find((x) => x.id === 'checks')!;
+    const el = await report(stage);
+    expect(el.querySelector('.gw-table-wrap')?.getAttribute('aria-label')).toBe('Checks by round');
+    expect([...el.querySelectorAll('thead th')].map((th) => squash(th.textContent))).toEqual([
+      'Check', 'Round 1 · 12:30 to 12:34', 'Round 2 · 12:40 to 12:44',
+    ]);
+    expect(cells(el)).toEqual([
+      ['Tests, by the test plan', 'Failed Retries never stop', 'Passed 3 of 3 cases passed'],
+      ['Code review', '1 finding Retries never stop', 'Passed Nothing to change'],
+      ['Security', 'Passed Nothing to change', 'Passed Nothing to change'],
+    ]);
+    expect(el.querySelector('tbody tr .gw-badge--danger')?.textContent?.trim()).toBe('Failed');
+  });
+
+  it('shows every round’s findings with who found them, their cause and the stage they went back to', async () => {
+    const one = { finding: 'Retries never stop', cause: 'implementation', from: 'tests' } as const;
+    const two = { finding: 'The case misses a timeout', cause: 'test-plan', from: 'code-review', evidence: 'case 2' } as const;
+    const el = await report({
+      id: 'findings', state: 'done', changeable: false, outcome: 'done',
+      parts: [
+        { round: 1, part: 'main', outcome: 'done', report: { round: 1, findings: [one], back: 'implementation' } },
+        { round: 2, part: 'main', outcome: 'done', report: { round: 2, findings: [two], back: 'test-plan' } },
+      ],
+    });
+    expect(el.querySelector('.gw-table-wrap')?.getAttribute('aria-label')).toBe('Findings by round');
+    expect([...el.querySelectorAll('thead th')].map((th) => squash(th.textContent))).toEqual([
+      'Finding', 'From', 'Cause', 'Round', 'Went back to',
+    ]);
+    expect(cells(el)).toEqual([
+      ['Retries never stop', 'Tests', 'The code', '1', 'Implementation'],
+      ['The case misses a timeout case 2', 'Code review', 'The test plan', '2', 'Test plan'],
+    ]);
+  });
 });
 
 describe('GwRunTaskFile', () => {
@@ -196,5 +263,57 @@ describe('GwRunTaskFile', () => {
     expect(squash(dialog().querySelector('#tk-file-test-plan .gw-text-caption')?.textContent)).toBe(
       'Ended without a test plan at 12:30',
     );
+  });
+
+  it('says who did the work and checked it, in how many rounds, and when the findings were sorted', async () => {
+    let p = withStage(afterWork('hand-off'), 'checks', { parts: checks(1), outcome: 'done', endedAt: '2026-10-22T12:34:00Z' });
+    const caption = (id: string) => squash(dialog().querySelector(`#tk-file-${id} .gw-text-caption`)?.textContent);
+    const { el, host, dialog, fixture } = await render((h) => h.run.set(run({ state: 'idle', pipeline: p })));
+    host.file().open('implementation', el.querySelector<HTMLButtonElement>('#opener')!);
+    await fixture.whenStable();
+    expect(caption('implementation')).toBe('By Claude Code, 12:12 to 12:29');
+    expect(caption('checks')).toBe('By three separate sessions of Claude Code, at the same time. 1 round of 3.');
+    // All passed in round 1: Findings had nothing to sort, so it isn't in the file.
+    expect(dialog().querySelector('#tk-file-findings')).toBeNull();
+
+    // A second round: the work fixed what round 1 found, and the findings were sorted before it.
+    const found = { report: { verdict: 'findings', findings: [{ finding: 'A', cause: 'implementation' }], evidence: [] } } as const;
+    p = withStage(afterWork('hand-off', [], { round: 2 }), 'checks', {
+      parts: [...checks(1, { tests: found }), ...checks(2).map((x) => ({ ...x, endedAt: '2026-10-22T12:50:00Z' }))],
+      outcome: 'done', endedAt: '2026-10-22T12:50:00Z',
+    });
+    p = withStage(p, 'implementation', {
+      parts: [
+        { round: 1, part: 'main', outcome: 'done', startedAt: '2026-10-22T12:12:00Z', endedAt: '2026-10-22T12:29:00Z', report: WORK_REPORT },
+        { round: 2, part: 'main', outcome: 'done', startedAt: '2026-10-22T12:36:00Z', endedAt: '2026-10-22T12:45:00Z', report: WORK_REPORT },
+      ],
+    });
+    p = withStage(p, 'findings', {
+      parts: [{ round: 1, part: 'main', outcome: 'done', startedAt: '2026-10-22T12:35:00Z', endedAt: '2026-10-22T12:35:00Z', report: { round: 1, findings: [{ finding: 'A', cause: 'implementation', from: 'tests' }], back: 'implementation' } }],
+    });
+    host.run.set(run({ state: 'idle', pipeline: p }));
+    await fixture.whenStable();
+    expect(caption('implementation')).toBe('By Claude Code in round 2, 12:36 to 12:45');
+    expect(caption('checks')).toBe('By three separate sessions of Claude Code, at the same time. 2 rounds of 3.');
+    expect(caption('findings')).toBe('Sorted at 12:35 · nothing left at 12:50');
+
+    // With Findings off nothing goes back, so the rounds have no limit to count against.
+    host.run.set(run({ state: 'idle', pipeline: withStage(afterWork('hand-off', ['findings']), 'checks', { parts: checks(1) }) }));
+    await fixture.whenStable();
+    expect(caption('checks')).toBe('By three separate sessions of Claude Code, at the same time. 1 round.');
+  });
+
+  it('has the earlier rounds of a stage the run is on again: the checks and findings of round 1 in round 2', async () => {
+    let p = afterWork('implementation', [], { round: 2 });
+    p = withStage(p, 'implementation', { state: 'current' });
+    p = withStage(p, 'checks', { state: 'pending', parts: checks(1) });
+    p = withStage(p, 'findings', {
+      state: 'pending', parts: [{ round: 1, part: 'main', outcome: 'done', endedAt: '2026-10-22T12:35:00Z', report: { round: 1, findings: [], back: 'implementation' } }],
+    });
+    const { dialog } = await render((h) => h.run.set(run({ state: 'working', pipeline: p })));
+    expect([...dialog().querySelectorAll('section')].map((x) => x.id)).toEqual([
+      'tk-file-brief', 'tk-file-plan', 'tk-file-plan-review', 'tk-file-test-plan', 'tk-file-implementation', 'tk-file-checks',
+      'tk-file-findings',
+    ]);
   });
 });

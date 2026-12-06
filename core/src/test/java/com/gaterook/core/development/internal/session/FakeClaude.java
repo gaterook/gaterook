@@ -40,10 +40,11 @@ import tools.jackson.databind.node.ObjectNode;
  * {@code exit-after-reply} (exit 0 after reporting the turn result), {@code closeout} (closes
  * its output and goes on running), {@code mode} and {@code model} (say them), {@code limit} (ends the turn at the
  * account's usage limit), {@code report <tool> <json>} (calls that tool of GateRook's ticket server, as its MCP
- * configuration gives it, and says the answer). The first message of a stage's session, a plan review or a test plan,
- * goes by files named after the stage next to the program: {@code <stage>.hold} holds the turn while it is there,
- * {@code <stage>.limit} ends it at the usage limit, and {@code <stage>.json} is the report it sends; without one it
- * says {@code no report}. It records every start
+ * configuration gives it, and says the answer). The first message of a stage's session, a plan review, a test plan or
+ * one of the checks of the work ({@code tests}, {@code code-review}, {@code security}), goes by files named after the
+ * stage next to the program: {@code <stage>.hold} holds the turn while it is there, {@code <stage>.limit} ends it at
+ * the usage limit, {@code <stage>.write} names a file it tries to write first, and {@code <stage>.json} is the report
+ * it sends ({@code report_check} for a check); without one it says {@code no report}. It records every start
  * ({@code launches.jsonl}) and everything GateRook wrote to it ({@code stdin.jsonl}) in the folder of its
  * {@code --settings} file.
  */
@@ -181,7 +182,8 @@ public final class FakeClaude {
     emit(object().put("type", "system").put("subtype", "init").put("session_id", session).put("model", model)
         .put("permissionMode", mode));
     String stage = text.startsWith("You review a plan for") ? "plan-review"
-        : text.startsWith("You write the test plan for") ? "test-plan" : null;
+        : text.startsWith("You write the test plan for") ? "test-plan"
+        : text.startsWith("You check the work on") ? check(text) : null;
     if (stage != null) {
       stageTurn(turn, stage);
       return;
@@ -388,6 +390,12 @@ public final class FakeClaude {
     turnResult(List.of(turn), 0);
   }
 
+  /** The check a separate session makes, by what its first message asks of it. */
+  private static String check(String text) {
+    return text.contains("You test the work by its test plan.") ? "tests"
+        : text.contains("You review the code.") ? "code-review" : "security";
+  }
+
   /** A stage session's turn, as the files of its stage next to the program say. */
   private static void stageTurn(JsonNode turn, String stage) throws Exception {
     Path home = Path.of(System.getProperty("fake.claude.home", "."));
@@ -403,8 +411,21 @@ public final class FakeClaude {
       limited();
       return;
     }
+    Path write = home.resolve(stage + ".write");
+    if (Files.exists(write)) {
+      // A session that tries to change a file in its worktree, as the tests check might to add a test.
+      JsonNode answer = tool("Write", object().put("file_path", Files.readString(write).strip())
+          .put("content", "added by a check\n"), null);
+      if (answer == null) {
+        cancelled();
+        return;
+      }
+      boolean allowed = "allow".equals(answer.get("behavior").asString());
+      result(last(), allowed ? "File created" : answer.get("message").asString(), !allowed);
+    }
     Path report = home.resolve(stage + ".json");
-    say(Files.exists(report) ? stage + " " + report("report_" + stage.replace('-', '_'),
+    boolean check = List.of("tests", "code-review", "security").contains(stage);
+    say(Files.exists(report) ? stage + " " + report(check ? "report_check" : "report_" + stage.replace('-', '_'),
         JSON.readTree(Files.readString(report))) : "no report");
     turnResult(List.of(turn), 0);
   }

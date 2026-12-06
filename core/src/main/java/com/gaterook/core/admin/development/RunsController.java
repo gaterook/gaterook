@@ -211,7 +211,7 @@ class RunsController {
     return runs.approvePlan(id);
   }
 
-  /** Asks the agent for the brief or the plan it ended its turn without reporting. */
+  /** Asks the agent for the brief, the plan or the report of its work that it ended its turn without. */
   @PostMapping("/api/development/runs/{id}/stages/ask")
   RunService.RunView askForReport(@PathVariable String id) {
     return runs.askForReport(id);
@@ -220,6 +220,18 @@ class RunsController {
   @PostMapping("/api/development/runs/{id}/stages/retry")
   RunService.RunView retryStages(@PathVariable String id) {
     return runs.retryStages(id);
+  }
+
+  /** A run stopped after its rounds of checks goes back to Plan with its findings. */
+  @PostMapping("/api/development/runs/{id}/stages/send-back")
+  RunService.RunView sendBackToPlan(@PathVariable String id) {
+    return runs.sendBackToPlan(id);
+  }
+
+  /** A run stopped after its rounds of checks gets one more: the agent fixes the findings, then the checks run. */
+  @PostMapping("/api/development/runs/{id}/stages/allow-round")
+  RunService.RunView allowRound(@PathVariable String id) {
+    return runs.allowRound(id);
   }
 
   @PostMapping("/api/development/runs/{id}/interrupt")

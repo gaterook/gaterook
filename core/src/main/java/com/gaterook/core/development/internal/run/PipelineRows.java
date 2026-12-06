@@ -23,26 +23,37 @@ public final class PipelineRows {
   static final String TABLE = "development_run_pipeline";
 
   /**
-   * A run's stages as signed. {@code workMode} is the mode the person chose for the work, kept while the run plans in
-   * Plan only ({@link PipelineRules#planning}); {@code null} once the work started in it.
+   * A run's stages as signed. {@code round} is the round of checks the work is in, from 1; {@code limit} the last round
+   * allowed before a run with findings stops for the person ({@link PipelineRules#ROUNDS} at first). {@code workMode}
+   * is the mode the person chose for the work, kept while the run plans in Plan only ({@link PipelineRules#planning});
+   * {@code null} once the work started in it.
    */
-  public record Pipeline(String runId, Set<Stage> off, Stage stage, String risk, int round, String waiting,
-      String workMode) {
+  public record Pipeline(String runId, Set<Stage> off, Stage stage, String risk, int round, int limit,
+      String waiting, String workMode) {
 
     public Pipeline withOff(Set<Stage> next) {
-      return new Pipeline(runId, next, stage, risk, round, waiting, workMode);
+      return new Pipeline(runId, next, stage, risk, round, limit, waiting, workMode);
     }
 
     public Pipeline at(Stage next, String nextWaiting) {
-      return new Pipeline(runId, off, next, risk, round, nextWaiting, workMode);
+      return new Pipeline(runId, off, next, risk, round, limit, nextWaiting, workMode);
     }
 
     public Pipeline withRisk(String nextRisk) {
-      return new Pipeline(runId, off, stage, nextRisk, round, waiting, workMode);
+      return new Pipeline(runId, off, stage, nextRisk, round, limit, waiting, workMode);
     }
 
     public Pipeline withWorkMode(String next) {
-      return new Pipeline(runId, off, stage, risk, round, waiting, next);
+      return new Pipeline(runId, off, stage, risk, round, limit, waiting, next);
+    }
+
+    /** The next round of checks, with at least that round allowed. */
+    public Pipeline nextRound() {
+      return new Pipeline(runId, off, stage, risk, round + 1, Math.max(limit, round + 1), waiting, workMode);
+    }
+
+    public Pipeline withLimit(int next) {
+      return new Pipeline(runId, off, stage, risk, round, next, waiting, workMode);
     }
   }
 
@@ -71,7 +82,7 @@ public final class PipelineRows {
    */
   public Pipeline create(String runId, Set<Stage> off, String workMode) {
     DevelopmentRunPipelineEntity row = new DevelopmentRunPipelineEntity(runId, PipelineRules.encode(off),
-        PipelineRules.first(off).id());
+        PipelineRules.first(off).id(), PipelineRules.ROUNDS);
     row.setWorkMode(PipelineRules.planning(PipelineRules.first(off)) ? workMode : null);
     return tx.execute(s -> pipeline(saveSigned(row)));
   }
@@ -101,6 +112,7 @@ public final class PipelineRows {
       row.setStage(next.stage().id());
       row.setRisk(next.risk());
       row.setRound(next.round());
+      row.setRoundLimit(next.limit());
       row.setWaiting(next.waiting());
       row.setWorkMode(next.workMode());
       return pipeline(saveSigned(row));
@@ -120,7 +132,7 @@ public final class PipelineRows {
   private static boolean readable(DevelopmentRunPipelineEntity row) {
     try {
       PipelineRules.decode(row.getStagesOff());
-      return Stage.of(row.getStage()).isPresent()
+      return Stage.of(row.getStage()).isPresent() && row.getRound() >= 1 && row.getRoundLimit() >= 1
           && (row.getWorkMode() == null || AgentSession.Mode.of(row.getWorkMode()) != null);
     } catch (IllegalArgumentException e) {
       return false;
@@ -129,7 +141,7 @@ public final class PipelineRows {
 
   private static Pipeline pipeline(DevelopmentRunPipelineEntity row) {
     return new Pipeline(row.getRunId(), PipelineRules.decode(row.getStagesOff()), Stage.of(row.getStage())
-        .orElseThrow(), row.getRisk(), row.getRound(), row.getWaiting(), row.getWorkMode());
+        .orElseThrow(), row.getRisk(), row.getRound(), row.getRoundLimit(), row.getWaiting(), row.getWorkMode());
   }
 
   private DevelopmentRunPipelineEntity saveSigned(DevelopmentRunPipelineEntity row) {
@@ -140,6 +152,7 @@ public final class PipelineRows {
 
   private JsonNode fields(DevelopmentRunPipelineEntity row) {
     return mac.fields().put("stagesOff", row.getStagesOff()).put("stage", row.getStage()).put("risk", row.getRisk())
-        .put("round", row.getRound()).put("waiting", row.getWaiting()).put("workMode", row.getWorkMode());
+        .put("round", row.getRound()).put("limit", row.getRoundLimit()).put("waiting", row.getWaiting())
+        .put("workMode", row.getWorkMode());
   }
 }

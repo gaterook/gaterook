@@ -177,7 +177,8 @@ public interface AgentSession extends AutoCloseable {
     public static final String TICKET_SERVER = "gaterook_tickets";
     /** The server decides each call itself: by the run's mode, and the report tools by the run's stage. */
     static final List<String> TICKET_TOOLS = List.of("list_tickets", "get_ticket", "add_comment", "list_skills", "get_skill",
-        "merge_branch", "update_from_branch", "report_brief", "report_plan", "report_plan_review", "report_test_plan");
+        "merge_branch", "update_from_branch", "report_brief", "report_plan", "report_plan_review", "report_test_plan",
+        "report_work", "report_check", "list_changes", "get_diff");
 
     public static Endpoint tickets(String url, String token) {
       return new Endpoint(TICKET_SERVER, url, token);

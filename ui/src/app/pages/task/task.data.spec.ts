@@ -40,7 +40,9 @@ import {
   withResults,
   workingOf,
 } from './task.data';
-import { TEST_PLAN_REPORT, limitedReview, pipeline, waitingApproval, withStage } from './task.fixtures';
+import {
+  TEST_PLAN_REPORT, afterWork, checks, limitedReview, pipeline, waitingApproval, withStage,
+} from './task.fixtures';
 
 const run = (more: Partial<Run> = {}): Run =>
   ({
@@ -141,6 +143,19 @@ describe('a run’s status', () => {
     expect(withResults(run(), run({ pipeline: reviewed })).pipeline).toBeUndefined();
   });
 
+  it('adds the parts of the stages from the run’s own read: the work and each check of each round', () => {
+    // The list has no parts: only the run's own read says how far each check is.
+    const listed = pipeline('checks', [], { risk: 'medium', done: 5 });
+    const read = withStage(afterWork('checks'), 'checks', {
+      summary: '2 of 3 in', parts: checks(1, { tests: { outcome: 'working', summary: null, endedAt: null, report: null } }),
+    });
+    const merged = withResults(run({ pipeline: listed }), run({ pipeline: read })).pipeline!;
+    const parts = (id: string) => merged.stages.find((s) => s.id === id)!.parts!;
+    expect(parts('checks').map((x) => `${x.part} ${x.outcome}`)).toEqual(['tests working', 'code-review done', 'security done']);
+    expect(parts('implementation')).toHaveLength(1);
+    expect(merged.stages.find((s) => s.id === 'checks')!.summary).toBe('2 of 3 in');
+  });
+
   it('counts the test plan done once the run’s own read has it written, while the work goes on', () => {
     const listed = pipeline('implementation', [], { done: 3 });
     const read = withStage(listed, 'test-plan', {
@@ -188,7 +203,11 @@ describe('a run’s status', () => {
     expect(runStatus(limited)).toMatchObject({
       label: 'Plan review at the usage limit', tone: 'warning', icon: 'gauge', badge: true, fragment: 'tk-asked',
     });
-    expect([approval, brief, plan, limited].map(needsYou)).toEqual([true, true, true, true]);
+    const work = run({ state: 'idle', pipeline: pipeline('implementation', [], { waiting: 'work' }) });
+    expect(runStatus(work)).toMatchObject({ label: 'Work not reported', icon: 'triangle-alert', fragment: 'tk-asked' });
+    expect([approval, brief, plan, limited, work].map(needsYou)).toEqual([true, true, true, true, true]);
+    // An idle run on its stages never lands on the review of the old flow: its alert is above the conversation.
+    expect([approval, brief, plan, limited, work].map((r) => runStatus(r).fragment)).toEqual(Array(5).fill('tk-asked'));
     // While the agent works, and once the run ended, the stages wait for nothing.
     for (const state of ['working', 'stopped'] as const) {
       expect(stageWait(run({ state, pipeline: waitingApproval() }))).toBeNull();
@@ -196,7 +215,46 @@ describe('a run’s status', () => {
     expect(needsYou(run({ state: 'stopped', pipeline: waitingApproval() }))).toBe(false);
   });
 
-  it('before the work, a turn that ended waits for a message, and a plan under review is still work', () => {
+  it('waits for the person after the work: what stopped the checks, the findings after the last round', () => {
+    // The usage limit stopped the test plan the checks wait for, or the checks themselves.
+    const testPlan = run({
+      state: 'idle',
+      pipeline: withStage(afterWork('checks', [], { waiting: 'limit' }), 'test-plan', { state: 'current', outcome: 'limited' }),
+    });
+    expect(runStatus(testPlan)).toMatchObject({ label: 'Test plan at the usage limit', icon: 'gauge', fragment: 'tk-asked' });
+    const limited = { outcome: 'limited', report: null } as const;
+    const stopped = run({
+      state: 'idle',
+      pipeline: withStage(afterWork('checks', [], { waiting: 'limit' }), 'checks', { parts: checks(1, { security: limited }) }),
+    });
+    expect(runStatus(stopped)).toMatchObject({ label: 'Checks at the usage limit', icon: 'gauge', fragment: 'tk-asked' });
+    const check = run({ state: 'idle', pipeline: afterWork('checks', [], { waiting: 'check' }) });
+    expect(stageWait(check)).toBe('check');
+    expect(runStatus(check)).toMatchObject({
+      label: 'A check ended without a verdict', tone: 'warning', icon: 'triangle-alert', badge: true, fragment: 'tk-asked',
+    });
+    const rounds = run({ state: 'idle', pipeline: afterWork('findings', [], { waiting: 'rounds', round: 3 }) });
+    expect(runStatus(rounds)).toMatchObject({ label: 'Stopped after 3 rounds', tone: 'warning', fragment: 'tk-asked' });
+    expect([testPlan, stopped, check, rounds].map(needsYou)).toEqual([true, true, true, true]);
+    expect([testPlan, stopped, check, rounds].map(phaseOf)).toEqual(['work', 'work', 'work', 'work']);
+
+    // The checks run on sessions of their own between the agent's turns: the run is at work, not waiting.
+    const checking = run({ state: 'idle', pipeline: withStage(afterWork('checks'), 'checks', { parts: checks(1) }) });
+    expect(runStatus(checking)).toMatchObject({ label: 'Working', badge: false, fragment: null });
+    expect(needsYou(checking)).toBe(false);
+
+    // At the hand-off the work is ready for the person's review, from the alert of the task page.
+    const ready = run({ state: 'idle', pipeline: afterWork('hand-off') });
+    expect(runStatus(ready)).toMatchObject({
+      label: 'Ready for review', tone: 'success', icon: 'circle-check', badge: true, fragment: 'tk-asked',
+    });
+    expect(needsYou(ready)).toBe(true);
+    expect(phaseOf(ready)).toBe('review');
+    // Handed off, what is left waits for the merge.
+    expect(phaseOf(run({ state: 'idle', pipeline: afterWork('close') }))).toBe('review');
+  });
+
+  it('before the hand-off, a turn that ended waits for a message, and a plan under review is still work', () => {
     const reviewing = run({ state: 'idle', pipeline: pipeline('plan-review') });
     expect(runStatus(reviewing)).toMatchObject({ label: 'Working', badge: false, fragment: null });
     expect(needsYou(reviewing)).toBe(false);
@@ -205,10 +263,14 @@ describe('a run’s status', () => {
     expect(runStatus(interrupted)).toMatchObject({ label: 'Ready for your message', fragment: 'tk-reply' });
     expect(needsYou(interrupted)).toBe(true);
     expect([reviewing, interrupted].map(phaseOf)).toEqual(['work', 'work']);
-    // Once the work started, a turn that ended is for review again.
+    // The work is reviewed at the hand-off, after its checks: a turn that ended on Implementation another way (the
+    // person interrupted it) waits for a message.
     const implementing = run({ state: 'idle', pipeline: pipeline('implementation') });
-    expect(phaseOf(implementing)).toBe('review');
-    expect(runStatus(implementing).label).toBe('Ready for review');
+    expect(phaseOf(implementing)).toBe('work');
+    expect(runStatus(implementing)).toMatchObject({ label: 'Ready for your message', fragment: 'tk-reply' });
+    // A run started before stages is reviewed when its turn ends.
+    expect(phaseOf(run({ state: 'idle' }))).toBe('review');
+    expect(runStatus(run({ state: 'idle' }))).toMatchObject({ label: 'Ready for review', fragment: 'tk-review' });
     expect((['brief', 'plan', 'plan-review', 'test-plan', 'implementation'] as const).map(planning)).toEqual([
       true,
       true,

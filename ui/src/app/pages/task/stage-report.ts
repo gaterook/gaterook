@@ -1,11 +1,12 @@
 import { ChangeDetectionStrategy, Component, computed, inject, input, viewChild } from '@angular/core';
 import {
-  BriefReport, PlanReport, PlanReviewReport, Run, RunPipeline, RunStage, RunStageId, TestPlanCase, TestPlanReport,
+  BriefReport, CheckFinding, CheckReport, FindingSource, FindingsReport, PlanReport, PlanReviewReport, Run, RunPipeline,
+  RunStage, RunStageId, RunStagePart, TestPlanCase, TestPlanReport, WorkReport,
 } from '../../core/api/development.api';
 import { TimeService } from '../../core/time/time.service';
 import { GwDialog, GwDialogClose } from '../../kit/dialog';
 import { GwIcon } from '../../kit/icons';
-import { endedText, endedWithout, filed, stageLabel, today } from './run-stages';
+import { endedText, endedWithout, inFile, stageLabel, today } from './run-stages';
 
 const capital = (text: string): string => (text ? `${text[0].toUpperCase()}${text.slice(1)}` : text);
 
@@ -27,6 +28,129 @@ export function reviewOf(stage: RunStage | null | undefined): PlanReviewReport |
 
 export function testPlanOf(stage: RunStage | null | undefined): TestPlanReport | null {
   return stage?.id === 'test-plan' ? ((stage.report as TestPlanReport | null | undefined) ?? null) : null;
+}
+
+/** The latest result of a stage that keeps one per round that has its report: the work, or a round's findings. */
+function latestDone(stage: RunStage | null | undefined): RunStagePart | null {
+  const done = (stage?.parts ?? []).filter((x) => x.outcome === 'done' && !!x.report);
+  return done.length ? done.reduce((a, b) => (b.round >= a.round ? b : a)) : null;
+}
+
+/** The work as the agent last reported it: the round it reported it in, when that round's work started and ended. */
+export interface Work {
+  readonly report: WorkReport;
+  readonly round: number;
+  readonly from: string | null;
+  readonly at: string | null;
+}
+
+export function workOf(stage: RunStage | null | undefined): Work | null {
+  if (stage?.id !== 'implementation') return null;
+  const last = latestDone(stage);
+  if (last) return { report: last.report as WorkReport, round: last.round, from: last.startedAt ?? null, at: last.endedAt ?? null };
+  return stage.report ? { report: stage.report as WorkReport, round: 1, from: null, at: stage.endedAt ?? null } : null;
+}
+
+/** The findings of the round the run is on, or of the last round that had some. */
+export function findingsOf(stage: RunStage | null | undefined): FindingsReport | null {
+  return stage?.id === 'findings' ? ((stage.report as FindingsReport | null | undefined) ?? null) : null;
+}
+
+/** The three checks in their order, as the page names them. */
+export const CHECKS: readonly { readonly part: 'tests' | 'code-review' | 'security'; readonly label: string }[] = [
+  { part: 'tests', label: 'Tests, by the test plan' },
+  { part: 'code-review', label: 'Code review' },
+  { part: 'security', label: 'Security' },
+];
+
+/** Who found a finding: a check, or GateRook when files changed while the checks ran. */
+export const FOUND_BY: Readonly<Record<FindingSource, string>> = {
+  tests: 'Tests',
+  'code-review': 'Code review',
+  security: 'Security review',
+  gaterook: 'GateRook',
+};
+
+/** What caused a finding, in the findings table's words (kit task.html). */
+export const CAUSE: Readonly<Record<CheckFinding['cause'], string>> = {
+  brief: 'The brief',
+  plan: 'The plan',
+  'test-plan': 'The test plan',
+  implementation: 'The code',
+};
+
+/** The rounds of checks a stage has results of, in order. */
+export function roundsOf(stage: RunStage | null | undefined): readonly number[] {
+  return [...new Set((stage?.parts ?? []).map((x) => x.round))].sort((a, b) => a - b);
+}
+
+/** A check's result in a round: a badge (or a spinner while it works) and one line of what it found. */
+export interface CheckCell {
+  readonly tone: 'success' | 'warning' | 'danger' | 'neutral' | 'info';
+  readonly icon: string | null;
+  readonly label: string;
+  readonly spinner: boolean;
+  readonly text: string;
+}
+
+/** `part`, a check's result in a round, or none yet; `time` says when a usage limit resets. */
+export function checkCell(part: RunStagePart | undefined, time: TimeService | null): CheckCell {
+  const report = part?.report as CheckReport | null | undefined;
+  switch (part?.outcome) {
+    case 'done': {
+      if (report?.verdict === 'passed') {
+        return { tone: 'success', icon: 'check', label: 'Passed', spinner: false, text: report.evidence?.[0] ?? '' };
+      }
+      const found = report?.findings ?? [];
+      // A failing test is a failure; a review's finding is something to change.
+      return part.part === 'tests'
+        ? { tone: 'danger', icon: 'x', label: 'Failed', spinner: false, text: found.map((f) => f.finding).join(' ') }
+        : { tone: 'warning', icon: 'triangle-alert', label: count(Math.max(found.length, 1), 'finding'), spinner: false,
+            text: found.map((f) => f.finding).join(' ') };
+    }
+    case 'limited': {
+      const at = part.endedAt;
+      const back = at && time ? `Back ${today(time, at) ? 'at' : 'on'} ${endedText(time, at)}` : '';
+      return { tone: 'warning', icon: 'gauge', label: 'Usage limit', spinner: false, text: back };
+    }
+    case 'ended':
+      return { tone: 'warning', icon: 'triangle-alert', label: 'No verdict', spinner: false, text: 'Ended without one' };
+    case 'stopped':
+      return { tone: 'neutral', icon: 'circle-stop', label: 'Stopped', spinner: false, text: 'For your message' };
+    case 'queued':
+      return { tone: 'neutral', icon: 'clock', label: 'Queued', spinner: false, text: 'This account already runs 3 sessions' };
+    case 'working':
+      return { tone: 'info', icon: null, label: 'Checking', spinner: true, text: '' };
+    default:
+      return { tone: 'neutral', icon: null, label: 'Not started', spinner: false, text: '' };
+  }
+}
+
+/** "Round 2 · 13:58 to 14:01": when a round's checks started and, once all ended, when the last ended. */
+export function roundHeading(stage: RunStage, round: number, time: TimeService): string {
+  const parts = (stage.parts ?? []).filter((x) => x.round === round);
+  const starts = parts.map((x) => x.startedAt).filter((at): at is string => !!at).sort();
+  const over = parts.length === CHECKS.length && parts.every((x) => x.outcome === 'done');
+  const ends = over ? parts.map((x) => x.endedAt).filter((at): at is string => !!at).sort() : [];
+  const from = starts.length ? endedText(time, starts[0]) : '';
+  const to = ends.length ? endedText(time, ends[ends.length - 1]) : '';
+  return `Round ${round}${from ? ` · ${from}${to ? ` to ${to}` : ''}` : ''}`;
+}
+
+/** A finding of a round as the findings table lists it: what it went back to, or that it is still open. */
+export interface FindingRow {
+  readonly round: number;
+  readonly finding: CheckFinding;
+  readonly back: string;
+}
+
+/** Every round's findings, in order. A round without a stage to go back to is still open: it waits for the person. */
+export function findingRows(stage: RunStage | null | undefined): readonly FindingRow[] {
+  return [...(stage?.parts ?? [])].filter((x) => !!x.report).sort((a, b) => a.round - b.round).flatMap((x) => {
+    const r = x.report as FindingsReport;
+    const back = r.back ? stageLabel(r.back) : 'Still open';
+    return (r.findings ?? []).map((finding) => ({ round: x.round, finding, back }));
+  });
 }
 
 const WHERE: Record<TestPlanCase['where'], string> = { local: 'Local', 'test-environment': 'Test environment' };
@@ -108,6 +232,47 @@ export function approvalText(stage: RunStage, risk: RunPipeline['risk'], time: T
           </tbody>
         </table>
       </div>
+    } @else if (work(); as w) {
+      <p class="gw-text-body">{{ w.report.summary }}</p>
+      <dl class="gw-kv gw-kv--dense">
+        <div class="gw-kv__row"><dt class="gw-kv__key">Its own checks</dt><dd class="gw-kv__value">@for (c of w.report.checks ?? []; track $index) {@if (!$first) {<br>}<svg [lucideIcon]="c.result === 'passed' ? 'circle-check' : 'circle-x'" [class]="c.result === 'passed' ? 'gw-icon gw-icon--sm gw-fg-success' : 'gw-icon gw-icon--sm gw-fg-danger'"></svg> <code class="gw-code">{{ c.command }}</code> {{ c.result }}@if (c.detail) {, {{ c.detail }}}} @empty {None reported}</dd></div>
+        @if (planned()) {
+          <div class="gw-kv__row"><dt class="gw-kv__key">Deviations</dt><dd class="gw-kv__value">@for (d of w.report.deviations ?? []; track $index) {@if (!$first) {<br>}{{ d }}} @empty {None}</dd></div>
+        }
+        <div class="gw-kv__row"><dt class="gw-kv__key">Rollback</dt><dd class="gw-kv__value">{{ w.report.rollback || 'Not given' }}</dd></div>
+        <div class="gw-kv__row"><dt class="gw-kv__key">Documents</dt><dd class="gw-kv__value">@for (d of w.report.documents ?? []; track $index) {@if (!$first) {<br>}{{ d }}} @empty {None to update}</dd></div>
+        <div class="gw-kv__row"><dt class="gw-kv__key">Still open</dt><dd class="gw-kv__value">@for (o of w.report.open ?? []; track $index) {@if (!$first) {<br>}{{ o }}} @empty {Nothing named}</dd></div>
+      </dl>
+    } @else if (stage().id === 'checks') {
+      <div class="gw-table-wrap" role="region" [attr.aria-label]="checksCaption()" tabindex="0">
+        <table class="gw-table gw-table--dense">
+          <caption class="gw-sr-only">{{ checksCaption() }}</caption>
+          <thead><tr><th scope="col">Check</th>@for (n of shownRounds(); track n) {<th scope="col">{{ heading(n) }}</th>}</tr></thead>
+          <tbody>
+            @for (c of checks; track c.part) {
+              <tr>
+                <th class="gw-table__cell--wrap" scope="row">{{ c.label }}</th>
+                @for (n of shownRounds(); track n) {
+                  @let cell = cellOf(c.part, n);
+                  <td class="gw-table__cell--wrap">@if (cell.spinner) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span> {{ cell.label }}} @else {<span [class]="'gw-badge gw-badge--sm gw-badge--' + cell.tone">@if (cell.icon; as icon) {<svg [lucideIcon]="icon" class="gw-icon gw-badge__icon"></svg>}{{ cell.label }}</span>}@if (cell.text) { {{ cell.text }}}</td>
+                }
+              </tr>
+            }
+          </tbody>
+        </table>
+      </div>
+    } @else if (stage().id === 'findings') {
+      <div class="gw-table-wrap" role="region" [attr.aria-label]="open() ? 'Findings that are still open' : 'Findings by round'" tabindex="0">
+        <table class="gw-table gw-table--dense">
+          <caption class="gw-sr-only">{{ open() ? 'Findings that are still open' : 'Findings by round' }}</caption>
+          <thead><tr><th scope="col">Finding</th><th scope="col">From</th><th scope="col">Cause</th>@if (!open() && manyRounds()) {<th scope="col">Round</th>}<th scope="col">{{ open() ? 'Failed in' : 'Went back to' }}</th></tr></thead>
+          <tbody>
+            @for (f of findingRows(); track $index) {
+              <tr><th class="gw-table__cell--wrap" scope="row">{{ f.finding.finding }}@if (f.finding.evidence) {<br><span class="gw-text-caption gw-fg-muted">{{ f.finding.evidence }}</span>}</th><td>{{ foundBy(f.finding) }}</td><td>{{ cause[f.finding.cause] }}</td>@if (!open() && manyRounds()) {<td class="gw-tabular">{{ f.round }}</td>}<td>{{ open() ? failedIn(f.finding) : f.back }}</td></tr>
+            }
+          </tbody>
+        </table>
+      </div>
     }
   `,
 })
@@ -116,13 +281,54 @@ export class GwStageReport {
   readonly stage = input.required<RunStage>();
   /** The run's risk class, which says why a plan waited for the person after its review. */
   readonly risk = input<RunPipeline['risk']>(null);
+  /** The run has a plan, so the work says how it deviated from it. */
+  readonly planned = input(true);
+  /** Checks: only the latest round. Findings: only the latest round's, still open, with the rounds each check failed in. */
+  readonly latest = input(false);
+  /** The run's Checks, which say in which rounds a check found something. */
+  readonly checksStage = input<RunStage | null>(null);
 
   protected readonly brief = computed(() => briefOf(this.stage()));
   protected readonly plan = computed(() => planOf(this.stage()));
   protected readonly review = computed(() => reviewOf(this.stage()));
   protected readonly tests = computed(() => testPlanOf(this.stage()));
+  protected readonly work = computed(() => workOf(this.stage()));
+  protected readonly checks = CHECKS;
+  protected readonly cause = CAUSE;
   protected readonly where = WHERE;
   protected readonly kind = KIND;
+
+  private readonly rounds = computed(() => roundsOf(this.stage()));
+  protected readonly shownRounds = computed(() => (this.latest() ? this.rounds().slice(-1) : this.rounds()));
+  protected readonly checksCaption = computed(() => (this.latest() ? 'Checks of this round' : 'Checks by round'));
+  protected heading(round: number): string {
+    return roundHeading(this.stage(), round, this.time);
+  }
+  protected cellOf(part: string, round: number): CheckCell {
+    return checkCell(this.stage().parts?.find((x) => x.part === part && x.round === round), this.time);
+  }
+
+  /** Findings that are still open: the latest round's; else every round's. */
+  protected readonly open = computed(() => this.latest() && this.stage().id === 'findings');
+  protected readonly findingRows = computed(() => {
+    const rows = findingRows(this.stage());
+    const last = rows.reduce((n, r) => Math.max(n, r.round), 0);
+    return this.open() ? rows.filter((r) => r.round === last) : rows;
+  });
+  protected readonly manyRounds = computed(() => new Set(this.findingRows().map((r) => r.round)).size > 1);
+  protected foundBy(f: CheckFinding): string {
+    return f.from ? FOUND_BY[f.from] : '–';
+  }
+  /** "Rounds 1, 2 and 3": the rounds in which the check that found it found something. */
+  protected failedIn(f: CheckFinding): string {
+    const checks = this.checksStage();
+    const rounds = (checks?.parts ?? [])
+      .filter((x) => x.part === f.from && x.outcome === 'done' && (x.report as CheckReport | null)?.verdict === 'findings')
+      .map((x) => x.round).sort((a, b) => a - b);
+    if (!rounds.length) return '–';
+    if (rounds.length === 1) return `Round ${rounds[0]}`;
+    return `Rounds ${rounds.slice(0, -1).join(', ')} and ${rounds[rounds.length - 1]}`;
+  }
   protected readonly blockers = computed(() => count(Math.max(this.review()?.blockers?.length ?? 0, 1), 'blocker'));
   /** After the verdict, who let the plan through (kit task.html): "Medium risk, so it waited for you: approved by you at". */
   protected readonly decision = computed(() => approvalText(this.stage(), this.risk(), this.time));
@@ -135,6 +341,14 @@ export class GwStageReport {
     return b.riskReason ? `${capital(b.risk)}: ${b.riskReason}` : capital(b.risk);
   }
 }
+
+/** A piece of a caption: words, or a time (`at`) shown as the day or the clock. */
+interface Piece {
+  readonly text: string;
+  readonly at?: string;
+}
+
+const text = (words: string): Piece => ({ text: words });
 
 /**
  * The task file (kit task.html): a large drawer with what every finished stage of the run left, in the order the run
@@ -155,9 +369,9 @@ export class GwStageReport {
         @for (s of parts(); track s.id) {
           <section class="gw-stack gw-stack--sm" [id]="id() + '-' + s.id" [attr.aria-labelledby]="id() + '-' + s.id + '-t'" tabindex="-1">
             <h3 class="gw-text-h3" [id]="id() + '-' + s.id + '-t'">{{ label(s.id) }}</h3>
-            <p class="gw-text-caption gw-fg-muted">{{ by(s) }} {{ today(time, s.endedAt) ? 'at' : 'on' }} <time [attr.datetime]="time.iso(s.endedAt)" [attr.title]="time.absolute(s.endedAt)">{{ when(s.endedAt) }}</time>@if (s.id === 'brief') {, from {{ run().key }}} @else if (s.id === 'test-plan' && s.report) { from the acceptance criteria, while the code was being written}</p>
-            @if (s.report) {
-              <gw-stage-report [stage]="s" [risk]="run().pipeline?.risk ?? null" />
+            <p class="gw-text-caption gw-fg-muted">@for (x of caption(s); track $index) {@if (x.at; as at) {<time [attr.datetime]="time.iso(at)" [attr.title]="time.absolute(at)">{{ when(at) }}</time>} @else {{{ x.text }}}}</p>
+            @if (s.report || s.parts?.length) {
+              <gw-stage-report [stage]="s" [risk]="run().pipeline?.risk ?? null" [planned]="planned()" />
             } @else {
               <p class="gw-text-small gw-fg-muted">No result: the session ended without one.@if (s.approvedAt; as at) { {{ approval(s) }} <time [attr.datetime]="time.iso(at)" [attr.title]="time.absolute(at)">{{ when(at) }}</time>.}</p>
             }
@@ -176,16 +390,47 @@ export class GwRunTaskFile {
   readonly id = input('tk-file');
 
   private readonly dialog = viewChild.required<GwDialog>('dlg');
-  protected readonly parts = computed(() => (this.run().pipeline?.stages ?? []).filter(filed));
+  protected readonly parts = computed(() => (this.run().pipeline?.stages ?? []).filter(inFile));
+  protected readonly planned = computed(() => !this.run().pipeline?.stages.some((s) => s.id === 'plan' && s.state === 'skipped'));
   protected readonly label = stageLabel;
 
-  protected readonly today = today;
-
-  /** "Written by Claude Code", "Checked by a separate session of Codex". */
-  protected by(s: RunStage): string {
-    if (s.outcome === 'ended') return endedWithout(s.id);
-    if (s.id === 'plan-review') return `Checked by a separate session of ${this.agent()}`;
-    return s.id === 'test-plan' ? `Written by a separate session of ${this.agent()}` : `Written by ${this.agent()}`;
+  /**
+   * Who left a stage's result and when (kit task.html): "Written by Claude Code at 14:07, from PAY-311", "By Codex,
+   * 13:48 to 13:55", "By three separate sessions of Codex, at the same time. 2 rounds of 3.", "Sorted at 13:57 ·
+   * nothing left at 14:01".
+   */
+  protected caption(s: RunStage): readonly Piece[] {
+    const agent = this.agent();
+    const at = (iso: string | null | undefined): Piece[] =>
+      iso ? [text(today(this.time, iso) ? ' at ' : ' on '), { text: '', at: iso }] : [];
+    const stages = this.run().pipeline?.stages ?? [];
+    switch (s.id) {
+      case 'implementation': {
+        const w = workOf(s);
+        const by = text(`By ${agent}${w && w.round > 1 ? ` in round ${w.round}` : ''}`);
+        return w?.from && w.at ? [by, text(', '), { text: '', at: w.from }, text(' to '), { text: '', at: w.at }] : [by, ...at(w?.at)];
+      }
+      case 'checks': {
+        const rounds = roundsOf(s).length;
+        const limit = this.run().pipeline?.limit;
+        // With Findings off nothing goes back, so there is no limit of rounds.
+        const counted = limit && !stages.some((x) => x.id === 'findings' && x.state === 'skipped');
+        return [text(`By three separate sessions of ${agent}, at the same time. ${count(rounds, 'round')}${counted ? ` of ${Math.max(limit, rounds)}` : ''}.`)];
+      }
+      case 'findings': {
+        const sorted = (s.parts ?? []).map((x) => x.endedAt ?? x.startedAt).filter((x): x is string => !!x).sort();
+        const checks = stages.find((x) => x.id === 'checks');
+        // Past Findings, the last round's checks all passed: nothing was left.
+        const cleared = s.state === 'done' && checks?.outcome === 'done' ? checks.endedAt : null;
+        return [text('Sorted'), ...at(sorted[sorted.length - 1]), ...(cleared ? [text(' · nothing left'), ...at(cleared)] : [])];
+      }
+    }
+    if (s.outcome === 'ended') return [text(endedWithout(s.id)), ...at(s.endedAt)];
+    const by = s.id === 'plan-review' ? `Checked by a separate session of ${agent}`
+      : s.id === 'test-plan' ? `Written by a separate session of ${agent}` : `Written by ${agent}`;
+    const after = s.id === 'brief' ? `, from ${this.run().key}`
+      : s.id === 'test-plan' && s.report ? ' from the acceptance criteria, while the code was being written' : '';
+    return [text(by), ...at(s.endedAt), ...(after ? [text(after)] : [])];
   }
 
   /** The time it ended, or the day when that was another day. */

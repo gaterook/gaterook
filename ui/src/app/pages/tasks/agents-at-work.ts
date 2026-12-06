@@ -8,7 +8,7 @@ import { GwIcon } from '../../kit/icons';
 import { agentName } from '../agents/agents.data';
 import { skippedLine } from '../task/run-stages';
 import {
-  RunStatus, accountOf, inProgress, byUrgency, needsYou, runPosition, runStatus, stageWait,
+  RunStatus, accountOf, inProgress, byUrgency, needsYou, reviewing, runPosition, runStatus, stageWait,
 } from '../task/task.data';
 
 /** A run as Tasks and Overview show it: its agent and account by name, its status, and where its next step is. */
@@ -28,9 +28,15 @@ export interface RunCard {
 const ACTIONS: Readonly<Record<string, (key: string, agent: string, run: Run) => { label: string; sr: string }>> = {
   'tk-waiting': (key) => ({ label: 'Review requests', sr: ` of ${key}` }),
   'tk-reply': (key, agent) => ({ label: 'Answer', sr: ` ${agent} on ${key}` }),
-  // The task page's alert has the one click: Approve plan, or Ask for the brief or the plan.
-  'tk-asked': (key, _agent, run) =>
-    stageWait(run) === 'approval' ? { label: 'Review plan', sr: ` of ${key}` } : { label: 'Open task', sr: ` ${key}` },
+  // The task page's alert has the one click: Approve plan, Send back to Plan after the last round, Hand off, or Ask
+  // for a report and Retry.
+  'tk-asked': (key, _agent, run) => {
+    const waits = stageWait(run);
+    if (waits === 'approval') return { label: 'Review plan', sr: ` of ${key}` };
+    if (waits === 'rounds') return { label: 'Review findings', sr: ` of ${key}` };
+    if (!waits && run.pipeline?.stage === 'hand-off') return { label: 'Review changes', sr: ` of ${key}` };
+    return { label: 'Open task', sr: ` ${key}` };
+  },
   'tk-review': (key) => ({ label: 'Review changes', sr: ` of ${key}` }),
 };
 
@@ -69,18 +75,39 @@ export function planLine(run: Pick<Run, 'plan' | 'state' | 'pipeline'>): string 
   const p = run.pipeline;
   if (!p) return steps ? `${steps[0].toUpperCase()}${steps.slice(1)}` : going ? 'Making a plan' : 'No plan reported';
   const skipped = skippedLine(p);
-  // Between the agent's turns a separate session may still be checking its plan.
-  const reviewing = p.stage === 'plan-review' && !p.waiting && (run.state === 'idle' || run.state === 'ready');
-  const line = stageLine(p, going || reviewing, steps);
+  // Between the agent's turns sessions of their own may still be checking its plan or its work.
+  const checking = reviewing(run) && (run.state === 'idle' || run.state === 'ready');
+  const line = stageLine(p, going || checking, steps);
   return skipped ? `${line} · ${skipped}` : line;
+}
+
+/** What the stages wait for between the agent's turns, in the words of the task page's alert. */
+function waitLine(p: RunPipeline): string {
+  switch (p.waiting) {
+    case 'approval':
+      return 'The plan waits for your approval';
+    case 'limit':
+      if (p.stage !== 'checks') return 'The plan review waits for the usage limit';
+      return p.stages.some((s) => s.id === 'test-plan' && s.state === 'current')
+        ? 'The test plan waits for the usage limit'
+        : 'The checks wait for the usage limit';
+    case 'check':
+      return 'A check ended without a verdict';
+    case 'rounds':
+      return `Stopped after ${p.round} rounds of checks`;
+    case 'brief':
+      return 'The brief wasn’t reported';
+    case 'plan':
+      return 'The plan wasn’t reported';
+    default:
+      return p.round > 1 ? `The fixes of round ${p.round} weren’t reported` : 'The work wasn’t reported';
+  }
 }
 
 function stageLine(p: RunPipeline, going: boolean, steps: string | null): string {
   const round = p.round > 1 ? `, round ${p.round}` : '';
   // What the stages wait for between turns comes first: it is what the person does next.
-  if (!going && p.waiting === 'approval') return 'The plan waits for your approval';
-  if (!going && p.waiting === 'limit') return 'The plan review waits for the usage limit';
-  if (!going && p.waiting) return p.waiting === 'brief' ? 'The brief wasn’t reported' : 'The plan wasn’t reported';
+  if (!going && p.waiting) return waitLine(p);
   switch (p.stage) {
     case 'brief':
       return going ? 'Writing the brief' : 'Brief';
@@ -90,16 +117,19 @@ function stageLine(p: RunPipeline, going: boolean, steps: string | null): string
       return going ? 'A separate session is checking the plan' : 'Plan review';
     case 'test-plan':
     case 'implementation':
-      return steps ? `Implementation, ${steps}` : 'Implementation';
+      return steps ? `Implementation${round}, ${steps}` : `Implementation${round}`;
     case 'checks':
       return going ? `Running the 3 checks${round}` : `Checks${round}`;
     case 'findings':
       return going ? `Fixing what the checks found${round}` : `Findings${round}`;
-    case 'hand-off':
-      // Reaching it with Checks on means all three passed, in this round.
-      return p.stages.some((s) => s.id === 'checks' && s.state === 'done')
-        ? `All 3 checks passed in round ${p.round}`
-        : 'Ready to hand off';
+    case 'hand-off': {
+      // Reaching it with Checks and Findings on means all three passed, in this round. With Findings off the checks
+      // may have found something: the task page says what.
+      const checks = p.stages.find((s) => s.id === 'checks')?.state === 'done';
+      const sorted = p.stages.find((s) => s.id === 'findings')?.state !== 'skipped';
+      if (!checks) return 'Ready to hand off';
+      return sorted ? `All 3 checks passed${p.round > 1 ? ` in round ${p.round}` : ''}` : 'Checks done · ready to hand off';
+    }
     case 'close':
       return 'Waits for the merge';
   }

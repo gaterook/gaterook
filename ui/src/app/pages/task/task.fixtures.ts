@@ -11,8 +11,10 @@ import {
   RunPreview,
   RunStage,
   RunStageId,
+  RunStagePart,
   TestPlanReport,
   TrackerConnection,
+  WorkReport,
 } from '../../core/api/development.api';
 
 /*
@@ -79,6 +81,55 @@ export const TEST_PLAN_REPORT: TestPlanReport = {
     { case: 'A refund on stage reaches the customer after a failure', criteria: [1, 2], where: 'test-environment', kind: 'main' },
   ],
 };
+
+/** PAY-311's work as the agent reported it (`report_work`). */
+export const WORK_REPORT: WorkReport = {
+  summary: 'A failed refund webhook is sent again 3 times with backoff; after the last try the refund id is logged.',
+  checks: [{ command: 'npm test -- refunds', result: 'passed', detail: '14 passed' }],
+  rollback: 'Revert the commit.',
+  documents: ['docs/refunds.md'],
+  open: ['The backoff stops at 30 s.'],
+};
+
+/** A check of round 1 as the core gives it: done and passed unless `more` says otherwise. */
+export const check = (part: 'tests' | 'code-review' | 'security', more: Partial<RunStagePart> = {}): RunStagePart => ({
+  round: 1,
+  part,
+  outcome: 'done',
+  summary: 'Passed',
+  startedAt: '2026-10-22T12:30:00Z',
+  endedAt: '2026-10-22T12:34:00Z',
+  report: { verdict: 'passed', evidence: [part === 'tests' ? '3 of 3 cases passed' : 'Nothing to change'] },
+  ...more,
+});
+
+/** The three checks of a round, each passed unless `more` changes it. */
+export const checks = (round = 1, more: Partial<Record<'tests' | 'code-review' | 'security', Partial<RunStagePart>>> = {}) =>
+  (['tests', 'code-review', 'security'] as const).map((part) => check(part, { round, ...more[part] }));
+
+/**
+ * PAY-311 past its work, on `stage` (Checks or later): the brief, the plan, its review, the test plan and the work
+ * reported (each that isn't off), with `more` for the pipeline.
+ */
+export function afterWork(stage: RunStageId, off: readonly RunStageId[] = [], more: Partial<RunPipeline> = {}): RunPipeline {
+  let p = pipeline(stage, off, { risk: 'medium', limit: 3, workMode: 'edit', ...more });
+  const done = (id: RunStageId, result: Partial<RunStage>) => {
+    if (!off.includes(id)) p = withStage(p, id, { rounds: 1, outcome: 'done', ...result });
+  };
+  done('brief', { summary: '2 criteria · medium risk', endedAt: '2026-10-22T12:07:00Z', report: BRIEF_REPORT });
+  done('plan', { summary: '3 steps', endedAt: '2026-10-22T12:10:00Z', report: PLAN_REPORT });
+  done('plan-review', {
+    summary: 'No blockers, 1 note', endedAt: '2026-10-22T12:11:00Z', approvedAt: '2026-10-22T12:12:00Z', report: REVIEW_REPORT,
+  });
+  // Written: done, also while the work goes on (as the core's stage state has it).
+  done('test-plan', { state: 'done', summary: '3 cases', endedAt: '2026-10-22T12:20:00Z', report: TEST_PLAN_REPORT });
+  const work = { startedAt: '2026-10-22T12:12:00Z', endedAt: '2026-10-22T12:29:00Z', report: WORK_REPORT };
+  p = withStage(p, 'implementation', {
+    rounds: 1, outcome: 'done', summary: 'Reported', endedAt: work.endedAt, report: WORK_REPORT,
+    parts: [{ round: 1, part: 'main', outcome: 'done', summary: 'Reported', ...work }],
+  });
+  return p;
+}
 
 /** PAY-311 on Plan review, whose session stopped at the account's usage limit, which resets at 16:00. */
 export function limitedReview(): RunPipeline {

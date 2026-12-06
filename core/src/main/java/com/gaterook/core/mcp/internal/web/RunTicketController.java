@@ -78,10 +78,23 @@ class RunTicketController {
     RunTickets.reportTools(RunTickets.Role.MAIN).forEach(t -> main.add(report(t)));
     Map<RunTickets.Role, List<ObjectNode>> byRole = new java.util.EnumMap<>(RunTickets.Role.class);
     byRole.put(RunTickets.Role.MAIN, List.copyOf(main));
+    // A check reads what the run changed in pages, however large the change: the diff never goes into a prompt.
+    ObjectNode changes = tool("list_changes", "List the files this run changed since its base, each with its status "
+        + "and the lines added and removed. Read a file's changes with get_diff.", true);
+    ObjectNode diff = tool("get_diff", "Read the changes of one file this run changed, as a unified diff with values "
+        + "that look like secrets masked, in parts: call it again with the offset it returns as next until next is "
+        + "null.", true);
+    string(diff, "path", 1024, true);
+    ((ObjectNode) diff.at("/inputSchema/properties")).putObject("offset").put("type", "integer").put("minimum", 0)
+        .put("description", "Where to go on reading, as the last call returned it in next; 0 or absent: the start.");
     // A stage's own session reads tickets and skills, and reports its stage.
     for (RunTickets.Role role : RunTickets.Role.values()) {
       if (role != RunTickets.Role.MAIN) {
         List<ObjectNode> own = new ArrayList<>(List.of(search, get, skills, skill));
+        if (role.checks()) {
+          own.add(changes);
+          own.add(diff);
+        }
         RunTickets.reportTools(role).forEach(t -> own.add(report(t)));
         byRole.put(role, List.copyOf(own));
       }
@@ -209,9 +222,11 @@ class RunTicketController {
             runs.mergeForAgent(access, args.path("repository").asString(null), args.get("target").asString()));
         case "update_from_branch" -> brought(runs.bringInForAgent(access, args.path("repository").asString(null),
             args.get("target").asString()));
-        case "report_brief", "report_plan", "report_plan_review", "report_test_plan" -> json.createObjectNode()
-            .put("recorded", true)
-            .put("next", runs.reportStage(access, name, args));
+        case "list_changes" -> json.valueToTree(runs.changesForCheck(access));
+        case "get_diff" -> json.valueToTree(runs.diffForCheck(access, args.get("path").asString(),
+            args.path("offset").asInt(0)));
+        case "report_brief", "report_plan", "report_plan_review", "report_test_plan", "report_work", "report_check" ->
+            json.createObjectNode().put("recorded", true).put("next", runs.reportStage(access, name, args));
         default -> throw new IllegalStateException("Task tool is missing its handler.");
       };
     } catch (ProblemException e) {

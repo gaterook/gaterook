@@ -1,6 +1,6 @@
 import { Component, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { Run, RunPipeline, RunStage, RunStageId } from '../../core/api/development.api';
+import { Run, RunPipeline, RunStage, RunStageId, RunStagePart } from '../../core/api/development.api';
 import { TimeService } from '../../core/time/time.service';
 import { AriaDisabledGuard } from '../../kit/aria-disabled';
 import { provideKitIcons } from '../../kit/icons';
@@ -14,7 +14,9 @@ import {
   stagesCount,
   stagesSaved,
 } from './run-stages';
-import { BRIEF_REPORT, PLAN_REPORT, REVIEW_REPORT, limitedReview, pipeline, run, waitingApproval, withStage } from './task.fixtures';
+import {
+  BRIEF_REPORT, PLAN_REPORT, REVIEW_REPORT, afterWork, checks, limitedReview, pipeline, run, waitingApproval, withStage,
+} from './task.fixtures';
 
 const ORDER = STAGES.map((s) => s.id);
 
@@ -156,6 +158,107 @@ describe('stageRows', () => {
     expect(row(stageRows(written, [], run({ state: 'working' }), 'Codex'), 'test-plan')).toMatchObject({
       state: 'done', tone: 'success', meta: '3 cases',
     });
+  });
+
+  it('says how far the checks got between the agent’s turns, and what stops them until the person answers', () => {
+    const time = {
+      clock: (t: string | null) => t?.slice(11, 16) ?? '',
+      date: (t: string | null) => (t?.startsWith('2026-10-22') ? 'Today' : 'Oct 23'),
+    } as TimeService;
+    const at = (p: RunPipeline) => row(stageRows(p, [], run({ state: 'idle' }), 'Codex', time), 'checks');
+    // They start once the test plan is written: until then they wait for it, or for the person when its limit hit.
+    const writing = withStage(afterWork('checks'), 'test-plan', { state: 'current', outcome: 'working', summary: null, report: null });
+    expect(at(writing)).toMatchObject({ tone: 'brand', icon: 'loader-circle', meta: 'Waits for the test plan' });
+    expect(at({ ...writing, waiting: 'limit' })).toMatchObject({
+      tone: 'warning', icon: 'gauge', sr: ', waits for the test plan', meta: 'Waits for the test plan · waits for you',
+    });
+    // Written, or off: the moment before the three sessions start.
+    expect(at(afterWork('checks'))).toMatchObject({ tone: 'brand', icon: 'loader-circle', meta: 'Starting the three checks' });
+    expect(at(afterWork('checks', ['test-plan'])).meta).toBe('Starting the three checks');
+    const going = { outcome: 'working', report: null, endedAt: null } as const;
+    const round = (more: Parameters<typeof checks>[1], p = afterWork('checks')) => withStage(p, 'checks', { parts: checks(1, more) });
+    expect(at(round({ security: going }))).toMatchObject({ tone: 'brand', sr: ', in progress', meta: 'Three checks at the same time' });
+    expect(at(withStage(round({ security: going }), 'checks', { summary: '2 of 3 in' })).meta).toBe('2 of 3 in');
+    const queued = { outcome: 'queued', report: null } as const;
+    expect(at(round({ tests: queued, 'code-review': queued, security: queued }))).toMatchObject({
+      icon: 'clock', meta: 'Queued: this account already runs 3 sessions',
+    });
+    const limited = { outcome: 'limited', report: null, endedAt: '2026-10-22T16:00:00Z' } as const;
+    expect(at(round({ security: limited }, afterWork('checks', [], { waiting: 'limit' })))).toMatchObject({
+      tone: 'warning', icon: 'gauge', sr: ', stopped at the usage limit', meta: 'Usage limit, back at 16:00 · 2 of 3 in · waits for you',
+    });
+    const ended = withStage(round({ security: { outcome: 'ended', report: null } }, afterWork('checks', [], { waiting: 'check' })), 'checks', {
+      summary: 'A check ended without a verdict · round 1 of 3',
+    });
+    expect(at(ended)).toMatchObject({
+      tone: 'warning', icon: 'triangle-alert', sr: ', a check ended without a verdict',
+      meta: 'A check ended without a verdict · round 1 of 3 · waits for you',
+    });
+    // While the agent works, the run's state says it.
+    expect(row(stageRows(afterWork('checks'), [], run({ state: 'stopped' }), 'Codex'), 'checks').meta).toBe('Stopped by you');
+  });
+
+  it('says that the run stopped after its last round of checks, with what is left', () => {
+    const p = withStage(afterWork('findings', [], { waiting: 'rounds', round: 3 }), 'findings', {
+      state: 'current', outcome: 'waiting', summary: 'Stopped after 3 rounds · 1 finding left',
+    });
+    expect(row(stageRows(p, [], run({ state: 'idle' }), 'Codex'), 'findings')).toMatchObject({
+      state: 'current', tone: 'warning', icon: 'triangle-alert', sr: ', stopped after its rounds of checks',
+      meta: 'Stopped after 3 rounds · 1 finding left · waits for you',
+    });
+  });
+
+  it('marks checks that found something nobody fixed, failed tests as a failure, and passed checks as done', () => {
+    const finding: Partial<RunStagePart> = {
+      report: { verdict: 'findings', findings: [{ finding: 'A', cause: 'implementation' }], evidence: [] },
+    };
+    const found = (part: 'tests' | 'code-review') => (part === 'tests' ? { tests: finding } : { 'code-review': finding });
+    const at = (p: RunPipeline) => row(stageRows(p, [], run({ state: 'idle' }), 'Codex'), 'checks');
+    const review = withStage(afterWork('hand-off', ['findings']), 'checks', {
+      parts: checks(1, found('code-review')), summary: 'Code review: 1 finding', outcome: 'done',
+    });
+    expect(at(review)).toMatchObject({
+      state: 'done', tone: 'warning', icon: 'triangle-alert', sr: ', done, with findings: open its result',
+      meta: 'Code review: 1 finding', link: true,
+    });
+    const tests = withStage(afterWork('hand-off', ['findings']), 'checks', { parts: checks(1, found('tests')), summary: 'Tests: 1 finding' });
+    expect(at(tests)).toMatchObject({ tone: 'danger', icon: 'x', sr: ', done, tests failed: open its result' });
+    const passed = withStage(afterWork('hand-off'), 'checks', { parts: checks(1), summary: 'All 3 passed' });
+    expect(at(passed)).toMatchObject({ tone: 'success', icon: 'check', sr: ', done: open its result', meta: 'All 3 passed' });
+    // Only the last round counts: round 1 found something that round 2 no longer did.
+    const fixed = withStage(afterWork('hand-off', [], { round: 2 }), 'checks', { parts: [...checks(1, found('tests')), ...checks(2)] });
+    expect(at(fixed).tone).toBe('success');
+    // The phase is no better than its stages.
+    const verify = (p: RunPipeline) => phaseRows(stageRows(p, [], run({ state: 'idle' }), 'Codex')).find((x) => x.id === 'verify')!;
+    expect(verify(review)).toMatchObject({ state: 'done', tone: 'warning', icon: 'triangle-alert', sr: ', done: the checks found something' });
+    expect(verify(tests)).toMatchObject({ tone: 'danger', icon: 'x' });
+    expect(verify(passed)).toMatchObject({ tone: 'success', icon: 'check', sr: ', done' });
+  });
+
+  it('in a later round, puts the round first on Implementation and opens what earlier rounds left', () => {
+    let p = afterWork('implementation', [], { round: 2 });
+    p = withStage(p, 'implementation', { state: 'current' });
+    p = withStage(p, 'checks', { state: 'pending', parts: checks(1, { tests: { report: { verdict: 'findings', findings: [], evidence: [] } } }) });
+    p = withStage(p, 'findings', {
+      state: 'pending', parts: [{ round: 1, part: 'main', outcome: 'done', report: { round: 1, findings: [], back: 'implementation' } }],
+    });
+    const plan = { done: 2, total: 4, current: 'Log at info' };
+    const rows = stageRows(p, [], run({ state: 'working', plan }), 'Codex');
+    expect(row(rows, 'implementation').meta).toBe('Round 2 · Step 3 of 4');
+    expect(row(stageRows(p, [], run({ state: 'working' }), 'Codex'), 'implementation').meta).toBe('Round 2 · Codex is working on it');
+    expect(row(stageRows(p, [], run({ state: 'working', waiting: 'question', plan }), 'Codex'), 'implementation').meta)
+      .toBe('Round 2 · Step 3 of 4 · asked you a question');
+    expect(row(stageRows({ ...p, waiting: 'work' }, [], run({ state: 'idle' }), 'Codex'), 'implementation'))
+      .toMatchObject({ tone: 'warning', sr: ', not reported', meta: 'Round 2 · Not reported · waits for you' });
+    // Ahead again, Checks and Findings keep what round 1 left: their names open it.
+    expect(row(rows, 'checks')).toMatchObject({
+      state: 'pending', icon: null, sr: ', not started in this round: open its earlier rounds', link: true,
+    });
+    expect(row(rows, 'findings').link).toBe(true);
+    expect(row(rows, 'hand-off')).toMatchObject({ sr: ', not started', link: false });
+    // Round 1 has no round to name.
+    expect(row(stageRows(pipeline('implementation'), [], run({ state: 'working', plan }), 'Codex'), 'implementation').meta)
+      .toBe('Step 3 of 4');
   });
 
   it('says that the agent revises a plan it reported before, unless it waits for the person', () => {

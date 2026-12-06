@@ -33,6 +33,10 @@ public class DevelopmentRunPipelineEntity {
   @Column(name = "check_round", nullable = false)
   private int round;
 
+  /** The last round of checks allowed before a run with findings stops for the person. */
+  @Column(name = "round_limit", nullable = false)
+  private int roundLimit;
+
   @Column(name = "waiting", length = 16)
   private String waiting;
 
@@ -51,11 +55,12 @@ public class DevelopmentRunPipelineEntity {
 
   protected DevelopmentRunPipelineEntity() {}
 
-  public DevelopmentRunPipelineEntity(String runId, String stagesOff, String stage) {
+  public DevelopmentRunPipelineEntity(String runId, String stagesOff, String stage, int roundLimit) {
     this.runId = Objects.requireNonNull(runId, "runId");
     this.stagesOff = Objects.requireNonNull(stagesOff, "stagesOff");
     this.stage = Objects.requireNonNull(stage, "stage");
     this.round = 1;
+    this.roundLimit = roundLimit;
   }
 
   public String getRunId() { return runId; }
@@ -67,6 +72,8 @@ public class DevelopmentRunPipelineEntity {
   public void setRisk(String risk) { this.risk = risk; }
   public int getRound() { return round; }
   public void setRound(int round) { this.round = round; }
+  public int getRoundLimit() { return roundLimit; }
+  public void setRoundLimit(int roundLimit) { this.roundLimit = roundLimit; }
   public String getWaiting() { return waiting; }
   public void setWaiting(String waiting) { this.waiting = waiting; }
   public String getWorkMode() { return workMode; }

@@ -261,7 +261,10 @@ class ClaudeStreamSessionTest {
             "mcp__gaterook_tickets__get_ticket", "mcp__gaterook_tickets__add_comment", "mcp__gaterook_tickets__list_skills",
             "mcp__gaterook_tickets__get_skill", "mcp__gaterook_tickets__merge_branch",
             "mcp__gaterook_tickets__update_from_branch", "mcp__gaterook_tickets__report_brief",
-            "mcp__gaterook_tickets__report_plan", "mcp__gaterook_tickets__report_plan_review"));
+            "mcp__gaterook_tickets__report_plan", "mcp__gaterook_tickets__report_plan_review",
+            "mcp__gaterook_tickets__report_test_plan", "mcp__gaterook_tickets__report_work",
+            "mcp__gaterook_tickets__report_check", "mcp__gaterook_tickets__list_changes",
+            "mcp__gaterook_tickets__get_diff"));
         if (e.mode() == Mode.EDIT) {
           allowed.add("mcp__payments");
         }

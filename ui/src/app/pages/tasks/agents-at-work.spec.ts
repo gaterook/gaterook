@@ -5,7 +5,7 @@ import { Run } from '../../core/api/development.api';
 import { DevelopmentStore } from '../../core/stores/development.store';
 import { TimeService } from '../../core/time/time.service';
 import { provideKitIcons } from '../../kit/icons';
-import { limitedReview, pipeline, run, waitingApproval } from '../task/task.fixtures';
+import { afterWork, checks, limitedReview, pipeline, run, waitingApproval, withStage } from '../task/task.fixtures';
 import { GwAgentsAtWork, planLine } from './agents-at-work';
 
 describe('planLine', () => {
@@ -31,8 +31,15 @@ describe('planLine', () => {
       plan: { done: 2, total: 4, current: 'Choose the retry limit' },
     })).toBe('Implementation, step 3 of 4: Choose the retry limit');
     expect(planLine({ state: 'working', pipeline: pipeline('implementation') })).toBe('Implementation');
+    // A later round of the work fixes what the checks found.
+    expect(planLine({
+      state: 'working', pipeline: pipeline('implementation', [], { round: 2 }), plan: { done: 0, total: 2, current: 'Log at info' },
+    })).toBe('Implementation, round 2, step 1 of 2: Log at info');
     expect(planLine({ state: 'working', pipeline: pipeline('checks', [], { round: 2 }) }))
       .toBe('Running the 3 checks, round 2');
+    // The checks run on sessions of their own between the agent's turns.
+    expect(planLine({ state: 'idle', pipeline: pipeline('checks', [], { round: 2 }) })).toBe('Running the 3 checks, round 2');
+    expect(planLine({ state: 'ready', pipeline: pipeline('hand-off') })).toBe('All 3 checks passed');
     expect(planLine({ state: 'ready', pipeline: pipeline('hand-off', [], { round: 2 }) }))
       .toBe('All 3 checks passed in round 2');
     expect(planLine({ state: 'handed-off', pipeline: pipeline('close') })).toBe('Waits for the merge');
@@ -49,9 +56,27 @@ describe('planLine', () => {
     expect(planLine({ state: 'idle', pipeline: limitedReview() })).toBe('The plan review waits for the usage limit');
   });
 
+  it('says what stops the run after the work: a report, the usage limit, a check without a verdict, the last round', () => {
+    expect(planLine({ state: 'idle', pipeline: pipeline('implementation', [], { waiting: 'work' }) }))
+      .toBe('The work wasn’t reported');
+    expect(planLine({ state: 'idle', pipeline: pipeline('implementation', [], { waiting: 'work', round: 2 }) }))
+      .toBe('The fixes of round 2 weren’t reported');
+    const testPlan = withStage(pipeline('checks', [], { waiting: 'limit' }), 'test-plan', { state: 'current' });
+    expect(planLine({ state: 'idle', pipeline: testPlan })).toBe('The test plan waits for the usage limit');
+    expect(planLine({ state: 'idle', pipeline: pipeline('checks', [], { waiting: 'limit' }) }))
+      .toBe('The checks wait for the usage limit');
+    expect(planLine({ state: 'idle', pipeline: pipeline('checks', [], { waiting: 'check' }) }))
+      .toBe('A check ended without a verdict');
+    expect(planLine({ state: 'idle', pipeline: pipeline('findings', [], { waiting: 'rounds', round: 3 }) }))
+      .toBe('Stopped after 3 rounds of checks');
+  });
+
   it('names the stages turned off, so nobody takes them for checked', () => {
     expect(planLine({ state: 'ready', pipeline: pipeline('hand-off', ['plan-review']) }))
-      .toBe('All 3 checks passed in round 1 · Plan review skipped');
+      .toBe('All 3 checks passed · Plan review skipped');
+    // With Findings off the checks may have found something: the list doesn't claim they passed.
+    expect(planLine({ state: 'ready', pipeline: pipeline('hand-off', ['findings']) }))
+      .toBe('Checks done · ready to hand off · Findings skipped');
     // Without the checks nothing passed them.
     expect(planLine({ state: 'ready', pipeline: pipeline('hand-off', ['checks', 'findings']) }))
       .toBe('Ready to hand off · Checks and Findings skipped');
@@ -116,6 +141,27 @@ describe('Agents at work', () => {
       'Plan waits for your approval',
       'Brief not reported',
       'Plan review at the usage limit',
+    ]);
+  });
+
+  it('takes the person to what waits after the work: the findings after the last round, the changes to hand off', () => {
+    const host = mount([
+      run({ state: 'idle', pipeline: afterWork('findings', [], { waiting: 'rounds', round: 3 }) }),
+      run({ id: 'run_2', key: 'PAY-312', state: 'idle', pipeline: withStage(afterWork('hand-off'), 'checks', { parts: checks(1) }) }),
+      run({ id: 'run_3', key: 'PAY-313', state: 'idle', pipeline: afterWork('checks', [], { waiting: 'check' }) }),
+      // Checks under way wait for their sessions, not for the person.
+      run({ id: 'run_4', key: 'PAY-314', state: 'idle', pipeline: afterWork('checks') }),
+    ]);
+    expect(host.querySelector('.gw-counter')?.textContent).toContain('3 need you');
+    const actions = Array.from(host.querySelectorAll('.gw-client-card__actions a')).map((a) => [
+      a.textContent?.replace(/\s+/g, ' ').trim(),
+      a.getAttribute('href')?.split('#')[1] ?? null,
+    ]);
+    expect(actions).toEqual([
+      ['Review findings of PAY-311', 'tk-asked'],
+      ['Open task PAY-313', 'tk-asked'],
+      ['Review changes of PAY-312', 'tk-asked'],
+      ['Open task PAY-314', null],
     ]);
   });
 

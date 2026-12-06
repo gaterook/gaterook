@@ -10,8 +10,9 @@ import tools.jackson.databind.node.ObjectNode;
 
 /**
  * What an agent reports at the end of a stage, through the tools of the run's own MCP server: the brief, the plan, a
- * plan review and the test plan. Each tool takes a fixed set of fields with a schema of their own; GateRook keeps only those fields,
- * their texts stripped and masked, and shows them as the agent's own words, unverified.
+ * plan review, the test plan, the work and each of its three checks. Each tool takes a fixed set of fields with a
+ * schema of their own; GateRook keeps only those fields, their texts stripped and masked, and shows them as the agent's
+ * own words, unverified.
  */
 public final class StageReports {
 
@@ -19,17 +20,23 @@ public final class StageReports {
   public static final String PLAN = "report_plan";
   public static final String PLAN_REVIEW = "report_plan_review";
   public static final String TEST_PLAN = "report_test_plan";
+  public static final String WORK = "report_work";
+  public static final String CHECK = "report_check";
 
   /**
-   * The report tools of the session that works on the task, of a session that reviews its plan, and of a session that
-   * writes its test plan.
+   * The report tools of the session that works on the task, of a session that reviews its plan, of a session that
+   * writes its test plan, and of a session that checks the work.
    */
-  public static final List<String> MAIN_TOOLS = List.of(BRIEF, PLAN);
+  public static final List<String> MAIN_TOOLS = List.of(BRIEF, PLAN, WORK);
   public static final List<String> REVIEW_TOOLS = List.of(PLAN_REVIEW);
   public static final List<String> TEST_PLAN_TOOLS = List.of(TEST_PLAN);
+  public static final List<String> CHECK_TOOLS = List.of(CHECK);
+
+  /** The stages a finding may name as its cause, in the order a run goes through them. */
+  public static final List<Stage> CAUSES = List.of(Stage.BRIEF, Stage.PLAN, Stage.TEST_PLAN, Stage.IMPLEMENTATION);
 
   private static final Map<String, Stage> STAGES = Map.of(BRIEF, Stage.BRIEF, PLAN, Stage.PLAN, PLAN_REVIEW,
-      Stage.PLAN_REVIEW, TEST_PLAN, Stage.TEST_PLAN);
+      Stage.PLAN_REVIEW, TEST_PLAN, Stage.TEST_PLAN, WORK, Stage.IMPLEMENTATION, CHECK, Stage.CHECKS);
   private static final JsonNodeFactory F = JsonNodeFactory.instance;
 
   private StageReports() {}
@@ -56,6 +63,11 @@ public final class StageReports {
           + "that would improve the plan without blocking it.";
       case TEST_PLAN -> "Report the test plan: its cases, each with the acceptance criteria it checks, where it runs "
           + "(local, or on the test environment once the work is merged) and its kind (main, edge or negative).";
+      case WORK -> "Report the work once it is done, then end your turn: what changed, every deviation from the plan, "
+          + "the commands you ran to check it with their results, the rollback, the documents and what is still open. "
+          + "Separate sessions check the work next; GateRook's answer tells you what comes next.";
+      case CHECK -> "Report your check of the work: passed, or findings, each with the stage that caused it (brief, "
+          + "plan, test-plan or implementation) and what shows it; and the evidence your verdict rests on.";
       default -> throw new IllegalArgumentException("Not a report tool");
     };
   }
@@ -111,6 +123,41 @@ public final class StageReports {
         item.putArray("required").add("case").add("where").add("kind");
         required.add("cases");
       }
+      case WORK -> {
+        text(p, "summary", 2000, "What changed and why, for the person who reviews the work.");
+        list(p, "deviations", 0, 20, 600, "Every deviation from the plan, each with its reason; none when the work "
+            + "followed it.");
+        ObjectNode checks = p.putObject("checks").put("type", "array").put("maxItems", 20).put("description",
+            "The commands you ran to check the work (tests, linters, type checks, build), each with its result.");
+        ObjectNode item = checks.putObject("items").put("type", "object").put("additionalProperties", false);
+        ObjectNode c = item.putObject("properties");
+        text(c, "command", 300, "The command, as you ran it.");
+        c.putObject("result").put("type", "string").putArray("enum").add("passed").add("failed");
+        text(c, "detail", 300, "What it showed, such as the number of tests.");
+        item.putArray("required").add("command").add("result");
+        text(p, "rollback", 800, "How to undo the change.");
+        list(p, "documents", 0, 10, 300, "The documents updated or still to update; none when no document changes.");
+        list(p, "open", 0, 10, 600, "What is still open: risks, follow-ups, questions for the person.");
+        required.add("summary");
+      }
+      case CHECK -> {
+        p.putObject("verdict").put("type", "string").put("description", "passed, or findings when something must "
+            + "change before the hand-off.").putArray("enum").add("passed").add("findings");
+        ObjectNode findings = p.putObject("findings").put("type", "array").put("maxItems", 20).put("description",
+            "What must change, each finding on its own.");
+        ObjectNode item = findings.putObject("items").put("type", "object").put("additionalProperties", false);
+        ObjectNode f = item.putObject("properties");
+        text(f, "finding", 600, "What is wrong, in one or two sentences.");
+        ArrayNode causes = f.putObject("cause").put("type", "string").put("description", "The stage that caused it: "
+            + "brief (a criterion is wrong or missing), plan (the approach is wrong), test-plan (a case is wrong or "
+            + "missing) or implementation (the code is).").putArray("enum");
+        CAUSES.forEach(s -> causes.add(s.id()));
+        text(f, "evidence", 600, "What shows it: a failing test, a file and line, a command and its output.");
+        item.putArray("required").add("finding").add("cause");
+        list(p, "evidence", 1, 20, 600, "What your verdict rests on: the commands you ran with their results, the files "
+            + "and cases you read.");
+        required.add("verdict").add("evidence");
+      }
       default -> throw new IllegalArgumentException("Not a report tool");
     }
     return schema;
@@ -163,6 +210,38 @@ public final class StageReports {
           throw new IllegalArgumentException("Give at least one case in cases.");
         }
       }
+      case WORK -> {
+        copyText(args, out, "summary", mask, true);
+        copyList(args, out, "deviations", mask, false);
+        ArrayNode checks = out.putArray("checks");
+        for (JsonNode c : args.path("checks")) {
+          ObjectNode one = F.objectNode();
+          copyText(c, one, "command", mask, true);
+          one.put("result", c.path("result").asString());
+          copyText(c, one, "detail", mask, false);
+          checks.add(one);
+        }
+        copyText(args, out, "rollback", mask, false);
+        copyList(args, out, "documents", mask, false);
+        copyList(args, out, "open", mask, false);
+      }
+      case CHECK -> {
+        String verdict = args.path("verdict").asString();
+        out.put("verdict", verdict);
+        ArrayNode findings = out.putArray("findings");
+        for (JsonNode f : args.path("findings")) {
+          ObjectNode one = F.objectNode();
+          copyText(f, one, "finding", mask, true);
+          one.put("cause", f.path("cause").asString());
+          copyText(f, one, "evidence", mask, false);
+          findings.add(one);
+        }
+        copyList(args, out, "evidence", mask, true);
+        if ("findings".equals(verdict) == findings.isEmpty()) {
+          throw new IllegalArgumentException("findings".equals(verdict) ? "Name each finding in findings."
+              : "A check with findings has the verdict findings.");
+        }
+      }
       default -> throw new IllegalArgumentException("Not a report tool");
     }
     return out;
@@ -190,8 +269,60 @@ public final class StageReports {
         yield count(report.path("cases").size(), "case", "cases") + (env == 0 ? "" : " · " + env
             + " on the test environment");
       }
+      case IMPLEMENTATION -> {
+        int total = report.path("checks").size();
+        int failed = 0;
+        for (JsonNode c : report.path("checks")) {
+          failed += "failed".equals(c.path("result").asString()) ? 1 : 0;
+        }
+        int deviations = report.path("deviations").size();
+        yield failed > 0 ? failed + " of " + total + " own checks failed"
+            : deviations > 0 ? count(deviations, "deviation from the plan", "deviations from the plan")
+            : total > 0 ? count(total, "own check passed", "own checks passed") : null;
+      }
+      case CHECKS -> passed(report) ? "Passed" : count(report.path("findings").size(), "finding", "findings");
+      case FINDINGS -> {
+        int n = report.path("findings").size();
+        Stage back = Stage.of(report.path("back").asString("")).orElse(null);
+        yield back == null ? "Stopped after " + count(report.path("round").asInt(), "round", "rounds") + " · "
+            + count(n, "finding left", "findings left")
+            : count(n, "finding", "findings") + " went back to " + back.label();
+      }
       default -> null;
     };
+  }
+
+  /** Who found a finding, by its {@code from}: one of the three checks, or GateRook itself. */
+  public static String foundBy(String from) {
+    return switch (from) {
+      case "tests" -> "Tests";
+      case "code-review" -> "Code review";
+      case "security" -> "Security review";
+      default -> "GateRook";
+    };
+  }
+
+  /**
+   * A round's findings as plain text for the session that fixes them: each with who found it, the stage that caused it
+   * and what shows it.
+   */
+  public static String findings(JsonNode findings) {
+    StringBuilder out = new StringBuilder();
+    int n = 0;
+    for (JsonNode f : findings) {
+      String cause = Stage.of(f.path("cause").asString("")).map(Stage::label).orElse("unknown");
+      out.append(++n).append(". ").append(f.path("finding").asString()).append(" (found by ")
+          .append(foundBy(f.path("from").asString(""))).append(", caused by: ").append(cause).append(")\n");
+      if (f.path("evidence").isString()) {
+        out.append("   What shows it: ").append(f.path("evidence").asString()).append('\n');
+      }
+    }
+    return out.toString().strip();
+  }
+
+  /** Whether a check passed: its verdict, with no finding. */
+  public static boolean passed(JsonNode check) {
+    return check != null && "passed".equals(check.path("verdict").asString());
   }
 
   /** Whether a plan review found blockers. */
@@ -233,6 +364,20 @@ public final class StageReports {
               : ", criteria " + String.join(", ", criteria)).append(")\n");
         }
       }
+      case IMPLEMENTATION -> {
+        line(out, "What changed", report.path("summary"));
+        items(out, "Deviations from the plan", report.path("deviations"), false);
+        if (!report.path("checks").isEmpty()) {
+          out.append("Its own checks:\n");
+          for (JsonNode c : report.path("checks")) {
+            out.append("- ").append(c.path("command").asString()).append(": ").append(c.path("result").asString())
+                .append(c.path("detail").isString() ? ", " + c.path("detail").asString() : "").append('\n');
+          }
+        }
+        line(out, "Rollback", report.path("rollback"));
+        items(out, "Documents", report.path("documents"), false);
+        items(out, "Still open", report.path("open"), false);
+      }
       default -> { }
     }
     return out.toString().strip();
@@ -255,7 +400,7 @@ public final class StageReports {
     }
   }
 
-  static String count(int n, String one, String many) {
+  public static String count(int n, String one, String many) {
     return n + " " + (n == 1 ? one : many);
   }
 

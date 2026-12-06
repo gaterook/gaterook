@@ -14,6 +14,10 @@ import com.gaterook.core.platform.SettingStore;
 import com.gaterook.core.platform.TestGateway;
 import com.gaterook.testfixtures.TestCore;
 import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -32,6 +36,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpMethod;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.MissingNode;
 
 /**
  * The stages of a run through the API, on a core with the test program for Claude Code and a Jira server of the test's
@@ -114,8 +119,10 @@ class RunStagesIT {
         api.send(HttpMethod.POST, route + "/discard", Map.of("confirm", r.path("branch").asString()));
       }
     }
-    for (String name : List.of("test-plan.json", "test-plan.hold", "test-plan.limit", "plan-review.limit")) {
-      stageFile(name, null);
+    for (String stage : List.of("plan-review", "test-plan", "tests", "code-review", "security")) {
+      for (String kind : List.of(".json", ".hold", ".limit", ".write")) {
+        stageFile(stage + kind, null);
+      }
     }
   }
 
@@ -337,6 +344,20 @@ class RunStagesIT {
     return "idle".equals(run.get("state").asString());
   }
 
+  /** An idle run whose stages wait for {@code what} from the person. */
+  private static boolean waits(JsonNode run, String what) {
+    return what.equals(run.at("/pipeline/waiting").asString()) && idle(run);
+  }
+
+  /**
+   * The work goes on: nothing waits, or only the report of the work, once a turn of the test program, which reports
+   * nothing unasked, has ended.
+   */
+  private static boolean workGoesOn(JsonNode run) {
+    JsonNode waiting = run.at("/pipeline/waiting");
+    return waiting.isNull() || "work".equals(waiting.asString());
+  }
+
   @Test
   void theAgentReportsItsBriefAndPlanAndACleanReviewStartsTheWorkInTheModeThePersonChose() throws Exception {
     nextReview("{\"verdict\":\"no-blockers\",\"notes\":[\"Name the rounding mode in the test\"]}");
@@ -348,7 +369,7 @@ class RunStagesIT {
     JsonNode working = awaitRun(id, r -> "implementation".equals(r.at("/pipeline/stage").asString()), "the work");
     assertThat(working.get("mode").asString()).isEqualTo("edit");
     assertThat(working.at("/pipeline/workMode").isNull()).isTrue();
-    assertThat(working.at("/pipeline/waiting").isNull()).isTrue();
+    assertThat(workGoesOn(working)).isTrue();
     assertThat(working.at("/pipeline/risk").asString()).isEqualTo("low");
     assertThat(states(working.get("pipeline"))).startsWith("brief:done", "plan:done", "plan-review:done",
         "test-plan:current", "implementation:current");
@@ -518,7 +539,7 @@ class RunStagesIT {
         .asString();
     JsonNode working = awaitRun(id, r -> "implementation".equals(r.at("/pipeline/stage").asString()), "the work");
     assertThat(working.at("/pipeline/risk").asString()).isEqualTo("high");
-    assertThat(working.at("/pipeline/waiting").isNull()).isTrue();
+    assertThat(workGoesOn(working)).isTrue();
     assertThat(working.get("mode").asString()).isEqualTo("edit");
     assertThat(states(working.get("pipeline"))).startsWith("brief:done", "plan:done", "plan-review:skipped");
     gateRooks(id, "Your plan is through, and this run is now in Edit in its worktree. Start the work");
@@ -742,5 +763,630 @@ class RunStagesIT {
     assertThat(switched.get("accountId").asString()).isEqualTo(account);
     assertThat(stageItems(other).stream().filter("A separate session of Claude Code reviews the plan"::equals))
         .hasSize(2);
+  }
+
+  // ── Checks and findings ───────────────────────────────────────────────────────────────────────────────────────
+
+  private static final String WORK = "report report_work {\"summary\":\"Refunds of half a cent round up\","
+      + "\"checks\":[{\"command\":\"mvn test\",\"result\":\"passed\",\"detail\":\"12 tests\"}],"
+      + "\"rollback\":\"Revert the commit\"}";
+  private static final String PASSED = "{\"verdict\":\"passed\",\"evidence\":[\"Read the diff of every changed "
+      + "file\"]}";
+  private static final List<String> CHECKS = List.of("tests", "code-review", "security");
+  /** A value that looks like a secret, as an agent might leave one in a file. */
+  private static final String LEAKED = "ghp_" + "Rk42LmN0pR4sT7uV2wX5yA9bC3dE6fG1hJ8q";
+
+  /** A check's report with one finding, which {@code cause} caused. */
+  private static String finding(String finding, String cause) {
+    return "{\"verdict\":\"findings\",\"findings\":[{\"finding\":\"" + finding + "\",\"cause\":\"" + cause
+        + "\",\"evidence\":\"RefundTest fails\"}],\"evidence\":[\"Ran mvn test\"]}";
+  }
+
+  /** All three checks pass next. */
+  private static void checksPass() throws IOException {
+    for (String check : CHECKS) {
+      stageFile(check + ".json", PASSED);
+    }
+  }
+
+  /** A run that starts on the work, with the brief, the plan and {@code off} turned off; its id. */
+  private static String startWorking(String message, String... off) {
+    List<String> stages = new ArrayList<>(List.of("brief", "plan"));
+    stages.addAll(List.of(off));
+    return start(message, ",\"stagesOff\":" + JSON.writeValueAsString(stages)).at("/run/id").asString();
+  }
+
+  private static JsonNode awaitStage(String id, String stage) {
+    return awaitRun(id, r -> stage.equals(r.at("/pipeline/stage").asString()), "the run on " + stage);
+  }
+
+  /** The person's message to the run's agent. */
+  private static void say(String id, String text) {
+    api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/messages", Map.of("text", text));
+  }
+
+  /** A text field, or an empty string for none. */
+  private static String text(JsonNode node) {
+    return node == null || node.isNull() || node.isMissingNode() ? "" : node.asString();
+  }
+
+  /** The result of a stage's part in a round, as the run shows it; a missing node while it has none. */
+  private static JsonNode part(JsonNode run, String stage, int round, String part) {
+    for (JsonNode p : stage(run.get("pipeline"), stage).get("parts")) {
+      if (p.get("round").asInt() == round && part.equals(p.get("part").asString())) {
+        return p;
+      }
+    }
+    return MissingNode.getInstance();
+  }
+
+  private static String outcome(JsonNode run, String stage, int round, String part) {
+    return text(part(run, stage, round, part).path("outcome"));
+  }
+
+  /** A stage's parts, one line each: round, part, outcome and summary. */
+  private static List<String> parts(JsonNode run, String stage) {
+    List<String> all = new ArrayList<>();
+    stage(run.get("pipeline"), stage).get("parts").forEach(p -> all.add((p.get("round").asInt() + " "
+        + p.get("part").asString() + " " + p.get("outcome").asString() + " " + text(p.get("summary"))).strip()));
+    return all;
+  }
+
+  /** What GateRook sent a session, from the record in its folder: its messages, in order. */
+  private static List<String> sent(Path folder) throws IOException {
+    return lines(folder.resolve("stdin.jsonl")).stream().filter(f -> "user".equals(f.path("type").asString()))
+        .map(RunStagesIT::content).toList();
+  }
+
+  /**
+   * The same, once there are at least {@code n}: a session's stage says it works as soon as GateRook starts it, a
+   * moment before the session reads its message.
+   */
+  private static List<String> sentAtLeast(Path folder, int n) throws Exception {
+    long until = System.nanoTime() + Duration.ofSeconds(20).toNanos();
+    List<String> all = sent(folder);
+    while (all.size() < n && System.nanoTime() < until) {
+      Thread.sleep(50);
+      all = sent(folder);
+    }
+    assertThat(all).as("the messages of the session in " + folder.getFileName()).hasSizeGreaterThanOrEqualTo(n);
+    return all;
+  }
+
+  /** GateRook's messages to the run's agent that start with {@code start}. */
+  private static List<String> toldAgent(String id, String start) {
+    return items(id, "user").stream().filter(i -> "gaterook".equals(i.at("/payload/by").asString()))
+        .map(i -> i.at("/payload/text").asString()).filter(t -> t.startsWith(start)).toList();
+  }
+
+  /** A session's ticket server, at the address and with the token that the MCP configuration in its folder gives. */
+  private record Tickets(String url, String authorization) {
+
+    static Tickets of(Path folder) throws IOException {
+      JsonNode server = JSON.readTree(Files.readString(folder.resolve("mcp.json"))).at("/mcpServers/gaterook_tickets");
+      return new Tickets(server.get("url").asString(), server.at("/headers/Authorization").asString());
+    }
+
+    HttpResponse<String> post(String method, String params) throws IOException, InterruptedException {
+      String body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"" + method + "\""
+          + (params == null ? "" : ",\"params\":" + params) + "}";
+      try (HttpClient http = HttpClient.newHttpClient()) {
+        return http.send(HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(20))
+            .header("Authorization", authorization).header("Content-Type", "application/json")
+            .header("Accept", "application/json, text/event-stream")
+            .POST(HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString());
+      }
+    }
+
+    private JsonNode call(String name, String args) throws IOException, InterruptedException {
+      HttpResponse<String> answer = post("tools/call", "{\"name\":\"" + name + "\",\"arguments\":" + args + "}");
+      return JSON.readTree(answer.body());
+    }
+
+    /** The names of the tools the session has. */
+    List<String> tools() throws IOException, InterruptedException {
+      List<String> names = new ArrayList<>();
+      JSON.readTree(post("tools/list", null).body()).at("/result/tools").forEach(t -> names.add(t.get("name")
+          .asString()));
+      return names;
+    }
+
+    /** What a tool gives; the call must succeed. */
+    JsonNode tool(String name, String args) throws IOException, InterruptedException {
+      JsonNode answer = call(name, args);
+      assertThat(answer.at("/result/isError").asBoolean()).as(answer.toString()).isFalse();
+      return answer.at("/result/structuredContent");
+    }
+
+    /** What a tool said when it refused the call. */
+    String refusal(String name, String args) throws IOException, InterruptedException {
+      JsonNode answer = call(name, args);
+      assertThat(answer.at("/result/isError").asBoolean()).as(answer.toString()).isTrue();
+      return answer.at("/result/content/0/text").asString();
+    }
+
+    /** The protocol's error for a call the server doesn't take. */
+    String error(String name, String args) throws IOException, InterruptedException {
+      return call(name, args).at("/error/message").asString();
+    }
+  }
+
+  @Test
+  void theChecksStartOnceTheWorkIsReportedAndItsTestPlanWrittenAndAllThreePassingMakeItReadyToHandOff()
+      throws Exception {
+    stageFile("test-plan.hold", "");
+    stageFile("test-plan.json", TEST_PLAN);
+    checksPass();
+    stageFile("tests.write", "added-by-the-check.txt");
+    String id = startWorking(WORK);
+    JsonNode reported = awaitRun(id, r -> "checks".equals(r.at("/pipeline/stage").asString()) && idle(r),
+        "the reported work");
+    // The tests check tests by the test plan, so the checks wait while a session writes it.
+    assertThat(states(reported.get("pipeline"))).contains("test-plan:current", "implementation:done",
+        "checks:current", "findings:pending");
+    assertThat(stage(reported.get("pipeline"), "checks").get("parts")).isEmpty();
+    assertThat(runDir(id + "-tests")).doesNotExist();
+    JsonNode work = stage(reported.get("pipeline"), "implementation");
+    assertThat(work.get("summary").asString()).isEqualTo("1 own check passed");
+    assertThat(work.at("/report/summary").asString()).isEqualTo("Refunds of half a cent round up");
+    assertThat(parts(reported, "implementation")).containsExactly("1 main done 1 own check passed");
+    assertThat(said(id)).contains("report report_work: GateRook has your report, and separate sessions check the "
+        + "work next.");
+
+    stageFile("test-plan.hold", null);
+    JsonNode ready = awaitStage(id, "hand-off");
+    assertThat(ready.at("/pipeline/waiting").isNull()).isTrue();
+    assertThat(states(ready.get("pipeline"))).contains("test-plan:done", "implementation:done", "checks:done",
+        "findings:done", "hand-off:current");
+    JsonNode checks = stage(ready.get("pipeline"), "checks");
+    assertThat(checks.get("summary").asString()).isEqualTo("All 3 passed");
+    assertThat(checks.get("outcome").asString()).isEqualTo("done");
+    assertThat(checks.get("rounds").asInt()).isOne();
+    assertThat(parts(ready, "checks")).containsExactlyInAnyOrder("1 tests done Passed", "1 code-review done Passed",
+        "1 security done Passed");
+    assertThat(stageItems(id)).containsSubsequence("Work reported", "Test plan written",
+        "Separate sessions of Claude Code check the work", "All 3 checks passed")
+        .contains("Tests passed", "Code review passed", "Security review passed");
+
+    // Each check ran apart, with the run's agent: the tests in Edit in the worktree, the reviews in Plan only. What
+    // they did stays out of the run's conversation.
+    Map<String, String> modes = Map.of("tests", "acceptEdits", "code-review", "plan", "security", "plan");
+    for (Map.Entry<String, String> check : modes.entrySet()) {
+      List<JsonNode> launches = lines(runDir(id + "-" + check.getKey()).resolve("launches.jsonl"));
+      assertThat(launches).hasSize(1);
+      assertThat(launches.getFirst().get("argv")).extracting(JsonNode::asString)
+          .containsSequence("--permission-mode", check.getValue());
+    }
+    assertThat(sent(runDir(id + "-tests")).getFirst()).startsWith("You check the work on PAY-311 in a separate "
+        + "session, round 1 of its checks").contains("You test the work by its test plan.", "/ecc:verification-loop",
+        "/ecc:tdd-workflow", "list_changes", "get_diff", "report_check", "A refund of 0.005 refunds 0.01",
+        "What changed: Refunds of half a cent round up");
+    assertThat(sent(runDir(id + "-code-review")).getFirst()).contains("You review the code.", "/ecc:code-review",
+        "/ecc:coding-standards", "Refunds of half a cent round up").doesNotContain("The test plan:");
+    assertThat(sent(runDir(id + "-security")).getFirst()).contains("You review the security of the changes.",
+        "/ecc:security-review");
+    assertThat(said(id)).doesNotContain("tests GateRook", "code-review GateRook", "security GateRook");
+    // The tests check runs the project's tests, and changes no file.
+    assertThat(Path.of(ready.get("worktree").asString()).resolve("added-by-the-check.txt")).doesNotExist();
+    assertThat(Files.readString(runDir(id + "-tests").resolve("stdin.jsonl")))
+        .contains("The tests check changes no file: report what fails with report_check.");
+    assertThat(retry(id, 409).get("detail").asString()).contains("No stage of this run waits");
+  }
+
+  @Test
+  void findingsGoBackToTheWorkAndAllThreeChecksRunAgainOnItsNextReport() throws Exception {
+    stageFile("tests.json", finding("A refund of 0.005 still refunds 0.00", "implementation"));
+    stageFile("code-review.json", PASSED);
+    stageFile("security.json", PASSED);
+    String id = startWorking(WORK, "test-plan");
+    JsonNode back = awaitRun(id, r -> waits(r, "work") && r.at("/pipeline/round").asInt() == 2,
+        "the findings at work");
+    assertThat(back.at("/pipeline/stage").asString()).isEqualTo("implementation");
+    assertThat(back.at("/pipeline/limit").asInt()).isEqualTo(3);
+    assertThat(states(back.get("pipeline"))).contains("implementation:current", "checks:pending", "findings:pending");
+    assertThat(stage(back.get("pipeline"), "checks").get("summary").asString())
+        .isEqualTo("Tests: 1 finding · round 1 of 3");
+    JsonNode findings = stage(back.get("pipeline"), "findings");
+    assertThat(findings.get("summary").asString()).isEqualTo("1 finding went back to Implementation");
+    assertThat(findings.at("/report/back").asString()).isEqualTo("implementation");
+    assertThat(findings.at("/report/findings/0/from").asString()).isEqualTo("tests");
+    assertThat(findings.at("/report/findings/0/cause").asString()).isEqualTo("implementation");
+    assertThat(parts(back, "implementation")).containsExactly("1 main done 1 own check passed", "2 main working");
+    assertThat(stageItems(id)).containsSubsequence("Work reported", "Separate sessions of Claude Code check the work",
+        "Tests found 1 finding", "Findings went back to Implementation");
+    List<String> told = toldAgent(id, "The checks of round 1 found what must change before the hand-off:");
+    assertThat(told).hasSize(1);
+    assertThat(told.getFirst()).contains("1. A refund of 0.005 still refunds 0.00 (found by Tests, caused by: "
+        + "Implementation)", "   What shows it: RefundTest fails", "Fix them in the code. Then run the tests",
+        "report_work");
+
+    checksPass();
+    say(id, WORK);
+    JsonNode ready = awaitStage(id, "hand-off");
+    JsonNode checks = stage(ready.get("pipeline"), "checks");
+    assertThat(checks.get("summary").asString()).isEqualTo("All 3 passed in round 2");
+    assertThat(checks.get("rounds").asInt()).isEqualTo(2);
+    assertThat(parts(ready, "checks")).hasSize(6).contains("1 tests done 1 finding", "2 tests done Passed");
+    assertThat(stage(ready.get("pipeline"), "implementation").get("rounds").asInt()).isEqualTo(2);
+    assertThat(stageItems(id)).containsSubsequence("Findings went back to Implementation", "Work reported for round 2",
+        "Separate sessions of Claude Code check the work, round 2", "All 3 checks passed in round 2");
+    List<String> tests = sent(runDir(id + "-tests"));
+    assertThat(tests).hasSize(2);
+    assertThat(tests.getLast()).startsWith("You check the work on PAY-311 in a separate session, round 2 of its "
+        + "checks");
+  }
+
+  @Test
+  void findingsTheTestPlanAloneCausedGoToItAndTheChecksRunAgainOnTheCorrectedOne() throws Exception {
+    stageFile("test-plan.json", TEST_PLAN);
+    stageFile("tests.hold", "");
+    stageFile("tests.json", finding("No case covers a refund of a negative amount", "test-plan"));
+    stageFile("code-review.json", PASSED);
+    stageFile("security.json", PASSED);
+    String id = startWorking(WORK);
+    awaitRun(id, r -> "working".equals(outcome(r, "checks", 1, "tests")), "the tests check");
+    // The corrected test plan waits for the test, so that the next round's verdicts are set first.
+    stageFile("test-plan.hold", "");
+    stageFile("tests.hold", null);
+    JsonNode correcting = awaitRun(id, r -> r.at("/pipeline/round").asInt() == 2
+        && "working".equals(text(stage(r.get("pipeline"), "test-plan").get("outcome"))), "the correction");
+    assertThat(correcting.at("/pipeline/stage").asString()).as("the work stays as it was").isEqualTo("checks");
+    assertThat(correcting.at("/pipeline/waiting").isNull()).isTrue();
+    assertThat(states(correcting.get("pipeline"))).contains("test-plan:current", "implementation:done",
+        "checks:current");
+    assertThat(stage(correcting.get("pipeline"), "findings").get("summary").asString())
+        .isEqualTo("1 finding went back to Test plan");
+    assertThat(stageItems(id)).containsSubsequence("Tests found 1 finding", "Findings went back to Test plan",
+        "A separate session of Claude Code corrects the test plan");
+    assertThat(sentAtLeast(runDir(id + "-test-plan"), 2).getLast()).startsWith("You write the test plan for PAY-311")
+        .contains("with the whole corrected test plan", "1. No case covers a refund of a negative amount (found by "
+            + "Tests, caused by: Test plan)", "The test plan written before:", "A refund of 0.005 refunds 0.01");
+    assertThat(toldAgent(id, "The checks of round")).as("the agent's work stays as it is").isEmpty();
+
+    stageFile("tests.json", PASSED);
+    stageFile("test-plan.hold", null);
+    JsonNode ready = awaitStage(id, "hand-off");
+    assertThat(stage(ready.get("pipeline"), "test-plan").get("rounds").asInt()).isEqualTo(2);
+    assertThat(stage(ready.get("pipeline"), "checks").get("summary").asString()).isEqualTo("All 3 passed in round 2");
+    assertThat(stage(ready.get("pipeline"), "implementation").get("rounds").asInt()).as("the work, reported once")
+        .isOne();
+    assertThat(stageItems(id)).containsSubsequence("Findings went back to Test plan", "Test plan corrected",
+        "Separate sessions of Claude Code check the work, round 2", "All 3 checks passed in round 2");
+  }
+
+  @Test
+  void aFindingThePlanCausedTakesTheRunBackToPlanInPlanOnly() throws Exception {
+    stageFile("tests.json", PASSED);
+    stageFile("code-review.json", finding("Rounding in the view leaves the stored refunds as they were", "plan"));
+    stageFile("security.json", PASSED);
+    String id = start(PLAN, ",\"stagesOff\":[\"brief\",\"plan-review\",\"test-plan\"]").at("/run/id").asString();
+    awaitRun(id, r -> waits(r, "work"), "the work's first turn");
+    say(id, WORK);
+    JsonNode back = awaitRun(id, r -> waits(r, "plan") && r.at("/pipeline/round").asInt() == 2,
+        "the plan owed again");
+    assertThat(back.at("/pipeline/stage").asString()).isEqualTo("plan");
+    assertThat(back.get("mode").asString()).isEqualTo("plan");
+    assertThat(back.at("/pipeline/workMode").asString()).isEqualTo("edit");
+    assertThat(stage(back.get("pipeline"), "findings").get("summary").asString())
+        .isEqualTo("1 finding went back to Plan");
+    assertThat(toldAgent(id, "The checks of round 1 found").getFirst()).contains("(found by Code review, caused by: "
+        + "Plan)", "The plan causes at least one of them, so the run is back on Plan and in Plan only",
+        "report it again with report_plan");
+
+    // The revised plan starts the work again, in the mode it had, for the next round of checks.
+    say(id, PLAN);
+    JsonNode working = awaitStage(id, "implementation");
+    assertThat(working.get("mode").asString()).isEqualTo("edit");
+    assertThat(working.at("/pipeline/round").asInt()).isEqualTo(2);
+    assertThat(working.at("/pipeline/workMode").isNull()).isTrue();
+    assertThat(stage(working.get("pipeline"), "plan").get("rounds").asInt()).isEqualTo(2);
+  }
+
+  @Test
+  void afterThreeRoundsWithFindingsTheRunStopsForThePersonWhoAllowsOneMoreOrSendsItBackToPlan() throws Exception {
+    stageFile("tests.json", finding("A refund of 0.005 still refunds 0.00", "implementation"));
+    stageFile("code-review.json", PASSED);
+    stageFile("security.json", PASSED);
+    String id = start(PLAN, ",\"stagesOff\":[\"brief\",\"plan-review\",\"test-plan\"]").at("/run/id").asString();
+    String route = "/api/development/runs/" + id + "/stages/";
+    for (int round = 1; round <= 3; round++) {
+      int now = round;
+      awaitRun(id, r -> waits(r, "work") && r.at("/pipeline/round").asInt() == now, "the work of round " + round);
+      say(id, WORK);
+    }
+    JsonNode stuck = awaitRun(id, r -> waits(r, "rounds"), "the person's decision");
+    assertThat(stuck.at("/pipeline/stage").asString()).isEqualTo("findings");
+    assertThat(stuck.at("/pipeline/round").asInt()).isEqualTo(3);
+    JsonNode findings = stage(stuck.get("pipeline"), "findings");
+    assertThat(findings.get("state").asString()).isEqualTo("current");
+    assertThat(findings.get("outcome").asString()).isEqualTo("waiting");
+    assertThat(findings.get("summary").asString()).isEqualTo("Stopped after 3 rounds · 1 finding left");
+    assertThat(stage(stuck.get("pipeline"), "checks").get("summary").asString())
+        .isEqualTo("Tests: 1 finding · round 3 of 3");
+    assertThat(stageItems(id)).contains("Stopped after 3 rounds of checks");
+    assertThat(toldAgent(id, "The checks of round")).as("rounds 1 and 2 went back to the agent").hasSize(2);
+    api.expect(409, HttpMethod.POST, "/api/development/runs/" + id + "/stages/ask", null);
+
+    // One more round: the agent fixes the findings, and the run stops again after it.
+    JsonNode allowed = api.expect(200, HttpMethod.POST, route + "allow-round", null);
+    assertThat(allowed.at("/pipeline/stage").asString()).isEqualTo("implementation");
+    assertThat(allowed.at("/pipeline/round").asInt()).isEqualTo(4);
+    assertThat(allowed.at("/pipeline/limit").asInt()).isEqualTo(4);
+    assertThat(stageItems(id)).contains("You allowed one more round");
+    assertThat(toldAgent(id, "The person allowed one more round of checks after 3 rounds. The checks of round 3 "
+        + "found")).hasSize(1);
+    assertThat(api.expect(409, HttpMethod.POST, route + "allow-round", null).get("detail").asString())
+        .contains("doesn't wait for a decision");
+    awaitRun(id, r -> waits(r, "work") && r.at("/pipeline/round").asInt() == 4, "the work of round 4");
+    say(id, WORK);
+    stuck = awaitRun(id, r -> waits(r, "rounds") && r.at("/pipeline/round").asInt() == 4, "the decision again");
+    assertThat(stage(stuck.get("pipeline"), "findings").get("summary").asString())
+        .isEqualTo("Stopped after 4 rounds · 1 finding left");
+
+    // Back to Plan: every later stage runs again, with three rounds of checks counted from there.
+    JsonNode sent = api.expect(200, HttpMethod.POST, route + "send-back", null);
+    assertThat(sent.at("/pipeline/stage").asString()).isEqualTo("plan");
+    assertThat(sent.get("mode").asString()).isEqualTo("plan");
+    assertThat(sent.at("/pipeline/workMode").asString()).isEqualTo("edit");
+    assertThat(sent.at("/pipeline/round").asInt()).isEqualTo(5);
+    assertThat(sent.at("/pipeline/limit").asInt()).isEqualTo(7);
+    assertThat(stageItems(id)).contains("You sent the run back to Plan");
+    List<String> told = toldAgent(id, "The person sent the run back to Plan after 4 rounds of checks.");
+    assertThat(told).hasSize(1);
+    assertThat(told.getFirst()).contains("The checks of round 4 found", "The run is back on Plan and in Plan only")
+        .doesNotContain("The plan causes");
+    assertThat(api.expect(409, HttpMethod.POST, route + "send-back", null).get("detail").asString())
+        .contains("doesn't wait for a decision");
+    api.expect(404, HttpMethod.POST, "/api/development/runs/dr_unknown/stages/send-back", null);
+  }
+
+  @Test
+  void withThePlanOffARunStoppedAfterItsRoundsCanOnlyHaveOneMore() throws Exception {
+    stageFile("tests.json", finding("A refund of 0.005 still refunds 0.00", "plan"));
+    stageFile("code-review.json", PASSED);
+    stageFile("security.json", PASSED);
+    String id = startWorking(WORK, "test-plan");
+    for (int round = 2; round <= 3; round++) {
+      int now = round;
+      awaitRun(id, r -> waits(r, "work") && r.at("/pipeline/round").asInt() == now, "the work of round " + round);
+      say(id, WORK);
+    }
+    awaitRun(id, r -> waits(r, "rounds"), "the person's decision");
+    // A finding of the plan goes to the work when there is no plan to go back to.
+    assertThat(toldAgent(id, "The checks of round 1 found").getFirst()).contains("Fix them in the code");
+    assertThat(api.expect(409, HttpMethod.POST, "/api/development/runs/" + id + "/stages/send-back", null)
+        .get("detail").asString()).contains("The plan is off for this run");
+    assertThat(api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/stages/allow-round", null)
+        .at("/pipeline/stage").asString()).isEqualTo("implementation");
+  }
+
+  @Test
+  void thePersonsMessageWhileTheChecksRunOrAfterThemTakesTheWorkBackToImplementation() throws Exception {
+    stageFile("tests.hold", "");
+    checksPass();
+    String id = startWorking(WORK, "test-plan");
+    JsonNode checking = awaitRun(id, r -> "working".equals(outcome(r, "checks", 1, "tests"))
+        && "done".equals(outcome(r, "checks", 1, "code-review")) && "done".equals(outcome(r, "checks", 1, "security"))
+        && idle(r), "two checks in");
+    assertThat(stage(checking.get("pipeline"), "checks").get("summary").asString()).isEqualTo("2 of 3 in");
+
+    say(id, "say Keep the old rounding for refunds made before 2026");
+    JsonNode back = awaitRun(id, r -> waits(r, "work") && r.at("/pipeline/round").asInt() == 2, "the work again");
+    assertThat(back.at("/pipeline/stage").asString()).isEqualTo("implementation");
+    assertThat(back.at("/pipeline/limit").asInt()).as("three rounds from the person's message").isEqualTo(4);
+    assertThat(outcome(back, "checks", 1, "tests")).isEqualTo("stopped");
+    assertThat(stage(back.get("pipeline"), "checks").get("summary").asString())
+        .isEqualTo("Stopped for your message · round 1 of 4");
+    assertThat(stageItems(id)).contains("Back to Implementation with your message");
+    JsonNode during = lines(runDir(id).resolve("stdin.jsonl")).stream().filter(f -> "user".equals(f.path("type")
+        .asString()) && content(f).contains("Keep the old rounding")).findFirst().orElseThrow();
+    assertThat(content(during)).startsWith("The person wrote this while separate sessions checked your work.")
+        .contains("report_work").endsWith("say Keep the old rounding for refunds made before 2026");
+
+    // After the checks, before the hand-off, the same.
+    stageFile("tests.hold", null);
+    say(id, WORK);
+    awaitRun(id, r -> "hand-off".equals(r.at("/pipeline/stage").asString()) && idle(r), "the hand-off");
+    say(id, "say Name the rounding mode in the test");
+    JsonNode again = awaitRun(id, r -> waits(r, "work") && r.at("/pipeline/round").asInt() == 3, "the work after");
+    assertThat(again.at("/pipeline/limit").asInt()).isEqualTo(5);
+    JsonNode after = lines(runDir(id).resolve("stdin.jsonl")).stream().filter(f -> "user".equals(f.path("type")
+        .asString()) && content(f).contains("Name the rounding mode")).findFirst().orElseThrow();
+    assertThat(content(after)).startsWith("The person wrote this after the checks of your work.");
+  }
+
+  @Test
+  void workTheAgentDidntReportWaitsForOneClickThatAsksForIt() throws Exception {
+    checksPass();
+    String id = startWorking("say Working on it.", "test-plan");
+    JsonNode owed = awaitRun(id, r -> waits(r, "work"), "the report the agent owes");
+    assertThat(owed.at("/pipeline/stage").asString()).isEqualTo("implementation");
+    assertThat(outcome(owed, "implementation", 1, "main")).isEqualTo("working");
+
+    api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/stages/ask", null);
+    gateRooks(id, "If the work is done, report it with report_work");
+    assertThat(stageItems(id)).contains("You asked for the report of the work");
+    awaitRun(id, r -> waits(r, "work"), "the report owed again");
+    say(id, WORK);
+    assertThat(stage(awaitStage(id, "hand-off").get("pipeline"), "checks").get("summary").asString())
+        .isEqualTo("All 3 passed");
+  }
+
+  @Test
+  void aCheckThatEndsWithoutAVerdictWaitsForTheRetryOfThatCheckAlone() throws Exception {
+    stageFile("tests.json", PASSED);
+    stageFile("code-review.json", PASSED);
+    String id = startWorking(WORK, "test-plan");
+    JsonNode waits = awaitRun(id, r -> waits(r, "check"), "the retry");
+    assertThat(waits.at("/pipeline/stage").asString()).isEqualTo("checks");
+    assertThat(outcome(waits, "checks", 1, "security")).isEqualTo("ended");
+    JsonNode checks = stage(waits.get("pipeline"), "checks");
+    assertThat(checks.get("outcome").asString()).isEqualTo("ended");
+    assertThat(checks.get("summary").asString()).isEqualTo("A check ended without a verdict · round 1 of 3");
+    assertThat(stageItems(id)).contains("Security review ended without a verdict");
+
+    stageFile("security.json", PASSED);
+    assertThat(retry(id, 200).at("/pipeline/waiting").isNull()).isTrue();
+    JsonNode ready = awaitStage(id, "hand-off");
+    assertThat(stage(ready.get("pipeline"), "checks").get("summary").asString()).isEqualTo("All 3 passed");
+    assertThat(stageItems(id)).containsSubsequence("You asked to run the checks again",
+        "Security review started again", "Security review passed", "All 3 checks passed");
+    assertThat(lines(runDir(id + "-security").resolve("launches.jsonl"))).hasSize(2);
+    assertThat(lines(runDir(id + "-tests").resolve("launches.jsonl"))).as("a verdict stays").hasSize(1);
+  }
+
+  @Test
+  void aCheckStoppedByTheUsageLimitWaitsForTheRetryOrTheSwitchOfTheAgent() throws Exception {
+    checksPass();
+    stageFile("security.limit", "");
+    String id = startWorking(WORK, "test-plan");
+    JsonNode waits = awaitRun(id, r -> waits(r, "limit") && "done".equals(outcome(r, "checks", 1, "tests"))
+        && "done".equals(outcome(r, "checks", 1, "code-review")), "the usage limit");
+    JsonNode checks = stage(waits.get("pipeline"), "checks");
+    assertThat(checks.get("outcome").asString()).isEqualTo("limited");
+    assertThat(checks.get("summary").asString()).isEqualTo("Usage limit · 2 of 3 in · round 1 of 3");
+    assertThat(part(waits, "checks", 1, "security").get("endedAt").asString()).as("it waits until the limit resets")
+        .isEqualTo("2030-03-17T17:46:40Z");
+    assertThat(stageItems(id)).contains("Security review waits: Claude Code reached its usage limit");
+
+    // Tried again, only the stopped check runs.
+    stageFile("security.limit", null);
+    retry(id, 200);
+    awaitStage(id, "hand-off");
+    assertThat(lines(runDir(id + "-security").resolve("launches.jsonl"))).hasSize(2);
+    assertThat(lines(runDir(id + "-tests").resolve("launches.jsonl"))).hasSize(1);
+
+    // Switching the agent instead runs it again with the account chosen, in one step.
+    stageFile("security.limit", "");
+    String other = startWorking(WORK, "test-plan");
+    awaitRun(other, r -> waits(r, "limit") && "done".equals(outcome(r, "checks", 1, "tests"))
+        && "done".equals(outcome(r, "checks", 1, "code-review")), "the second usage limit");
+    stageFile("security.limit", null);
+    String account = api.expect(201, HttpMethod.POST, "/api/development/agents/claude-code/accounts",
+        "{\"name\":\"Checks account\"}").get("id").asString();
+    JsonNode limited = run(other);
+    api.expect(200, HttpMethod.POST, "/api/development/runs/" + other + "/switch-agent", JSON.createObjectNode()
+        .put("agent", "claude-code").put("accountId", account).put("fromAgent", "claude-code")
+        .put("fromAccountId", limited.get("accountId").asString()).put("version", limited.get("version").asLong())
+        .toString());
+    JsonNode switched = awaitStage(other, "hand-off");
+    assertThat(switched.get("accountId").asString()).isEqualTo(account);
+    assertThat(lines(runDir(other + "-security").resolve("launches.jsonl"))).hasSize(2);
+  }
+
+  @Test
+  void filesThatChangeWhileTheChecksRunAreAFindingOfGateRooksOwn() throws Exception {
+    stageFile("tests.hold", "");
+    checksPass();
+    String id = startWorking(WORK, "test-plan");
+    JsonNode checking = awaitRun(id, r -> "working".equals(outcome(r, "checks", 1, "tests")), "the tests check");
+    // A command the check ran left a file that the hand-off would commit.
+    Files.writeString(Path.of(checking.get("worktree").asString()).resolve("refunds.log"), "left by a command\n");
+    stageFile("tests.hold", null);
+    JsonNode back = awaitRun(id, r -> waits(r, "work") && r.at("/pipeline/round").asInt() == 2, "the work again");
+    assertThat(stage(back.get("pipeline"), "checks").get("summary").asString()).as("each check passed")
+        .isEqualTo("All 3 passed");
+    JsonNode findings = stage(back.get("pipeline"), "findings");
+    assertThat(findings.get("summary").asString()).isEqualTo("1 finding went back to Implementation");
+    assertThat(findings.at("/report/findings/0/from").asString()).isEqualTo("gaterook");
+    assertThat(findings.at("/report/findings/0/cause").asString()).isEqualTo("implementation");
+    assertThat(toldAgent(id, "The checks of round 1 found").getFirst()).contains("Files changed while the checks ran",
+        "(found by GateRook, caused by: Implementation)");
+  }
+
+  @Test
+  void aCheckReadsTheChangesInPartsThroughToolsNoOtherSessionHas() throws Exception {
+    stageFile("code-review.hold", "");
+    checksPass();
+    String id = startWorking("say Working on it.", "test-plan");
+    Path worktree = Path.of(awaitRun(id, r -> waits(r, "work"), "the work's first turn").get("worktree").asString());
+    StringBuilder big = new StringBuilder();
+    for (int i = 1; i <= 3000; i++) {
+      big.append("refund line ").append("%04d".formatted(i)).append(" rounds half up\n");
+    }
+    Files.writeString(worktree.resolve("refunds.txt"), big);
+    Files.writeString(worktree.resolve("config.txt"), "token=" + LEAKED + "\n");
+    say(id, WORK);
+    Path folder = runDir(id + "-code-review");
+    awaitRun(id, r -> "working".equals(outcome(r, "checks", 1, "code-review"))
+        && Files.exists(folder.resolve("launches.jsonl")), "the code review");
+    Tickets review = Tickets.of(folder);
+    assertThat(review.tools()).contains("list_changes", "get_diff", "report_check", "get_ticket", "get_skill")
+        .doesNotContain("report_work", "merge_branch", "add_comment");
+
+    JsonNode changes = review.tool("list_changes", "{}");
+    assertThat(changes.get("files")).extracting(f -> f.get("path").asString() + " " + f.get("insertions").asInt())
+        .containsExactlyInAnyOrder("config.txt 1", "refunds.txt 3000");
+    assertThat(changes.get("read").asString()).contains("in parts of at most 40000 characters");
+    assertThat(changes.toString()).doesNotContain(LEAKED);
+
+    StringBuilder whole = new StringBuilder();
+    int parts = 0;
+    int total = -1;
+    Integer next = 0;
+    while (next != null) {
+      JsonNode part = review.tool("get_diff", "{\"path\":\"refunds.txt\",\"offset\":" + next + "}");
+      String diff = part.get("diff").asString();
+      assertThat(part.get("offset").asInt()).isEqualTo(next);
+      assertThat(diff.length()).isPositive().isLessThanOrEqualTo(40_000);
+      assertThat(part.get("truncated").asBoolean()).isFalse();
+      whole.append(diff);
+      total = part.get("total").asInt();
+      next = part.get("next").isNull() ? null : part.get("next").asInt();
+      if (next != null) {
+        assertThat(diff).as("a part ends at a line's end").endsWith("\n");
+        assertThat(next).isEqualTo(whole.length());
+      }
+      parts++;
+    }
+    assertThat(parts).isEqualTo(3);
+    assertThat(whole.length()).isEqualTo(total);
+    assertThat(whole.toString()).contains("+refund line 0001 rounds half up\n", "+refund line 3000 rounds half up");
+    JsonNode config = review.tool("get_diff", "{\"path\":\"config.txt\"}");
+    assertThat(config.get("masked").asInt()).isEqualTo(1);
+    assertThat(config.get("next").isNull()).isTrue();
+    assertThat(config.get("diff").asString()).contains("+token=").doesNotContain(LEAKED);
+    // Only a changed file, read from within its diff.
+    assertThat(review.refusal("get_diff", "{\"path\":\"README.md\"}")).contains("absent from the reviewed changes");
+    assertThat(review.refusal("get_diff", "{\"path\":\"refunds.txt\",\"offset\":" + (total + 1) + "}"))
+        .contains("The diff of this file has " + total + " characters");
+    assertThat(review.error("get_diff", "{\"path\":\"refunds.txt\",\"offset\":-1}")).contains("input schema");
+    // The run's own agent reads its changes in its worktree; these tools are the checks' alone.
+    assertThat(Tickets.of(runDir(id)).error("list_changes", "{}")).contains("Choose one of the listed tools");
+
+    stageFile("code-review.hold", null);
+    awaitStage(id, "hand-off");
+    assertThat(review.post("tools/list", null).statusCode()).as("its access ended with the check").isEqualTo(401);
+  }
+
+  @Test
+  void withFindingsOffWhatTheChecksFindGoesToTheHandOffAsStillOpen() throws Exception {
+    stageFile("tests.json", finding("A refund of 0.005 still refunds 0.00", "implementation"));
+    stageFile("code-review.json", PASSED);
+    stageFile("security.json", PASSED);
+    String id = startWorking(WORK, "test-plan", "findings");
+    JsonNode ready = awaitStage(id, "hand-off");
+    assertThat(ready.at("/pipeline/round").asInt()).isOne();
+    assertThat(states(ready.get("pipeline"))).contains("checks:done", "findings:skipped", "hand-off:current");
+    assertThat(stage(ready.get("pipeline"), "checks").get("summary").asString()).isEqualTo("Tests: 1 finding");
+    assertThat(items(id, "stage").stream().filter(i -> "The checks found 1 finding".equals(i.at("/payload/text")
+        .asString())).map(i -> i.at("/payload/summary").asString()).toList())
+        .containsExactly("Findings is off, so they go to the hand-off as still open");
+    assertThat(toldAgent(id, "The checks of round")).isEmpty();
+    assertThat(sent(runDir(id)).getFirst()).contains("The person turned Findings off, so what they find goes to the "
+        + "hand-off as still open.");
+  }
+
+  @Test
+  void withTheChecksOffTheReportedWorkGoesStraightToTheHandOff() throws Exception {
+    String id = startWorking(WORK, "checks");
+    JsonNode ready = awaitRun(id, r -> "hand-off".equals(r.at("/pipeline/stage").asString()) && idle(r),
+        "the hand-off");
+    assertThat(states(ready.get("pipeline"))).contains("implementation:done", "checks:skipped", "findings:skipped",
+        "hand-off:current");
+    assertThat(said(id)).contains("report report_work: GateRook has your report. The checks are off for this run, so "
+        + "the work goes to the person to hand off.");
+    assertThat(runDir(id + "-tests")).doesNotExist();
+    assertThat(sent(runDir(id)).getFirst()).doesNotContain("\n\nChecks:");
   }
 }
