@@ -5,6 +5,7 @@ import com.gaterook.core.development.IssueDrafts;
 import com.gaterook.core.development.RunContextCompressor;
 import com.gaterook.core.development.RunContextMaintenance;
 import com.gaterook.core.development.RunBrowser;
+import com.gaterook.core.development.RunCloseWatch;
 import com.gaterook.core.development.RunService;
 import com.gaterook.core.development.RunTickets;
 import com.gaterook.core.development.TaskSkillRecommender;
@@ -152,6 +153,13 @@ class RunsConfiguration {
       Masker masker, Clock clock) {
     return new RunContextMaintenance(runs,
         new RunContextCompressor(launcher, paths.tmp(), masker, RunContextCompressor.TIMEOUT), clock);
+  }
+
+  /** Close follows the pull requests of the runs every {@code gateway.development.close-poll}; {@code 0s}: never. */
+  @Bean(initMethod = "start", destroyMethod = "close")
+  RunCloseWatch runCloseWatch(RunService runs,
+      @Value("${gateway.development.close-poll:60s}") Duration every) {
+    return new RunCloseWatch(runs, every);
   }
 
   @Bean

@@ -1,13 +1,31 @@
 import { Component, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { Run, RunStage } from '../../core/api/development.api';
+import { Run, RunPipeline, RunStage } from '../../core/api/development.api';
 import { TimeService } from '../../core/time/time.service';
 import { provideKitIcons } from '../../kit/icons';
 import { GwRunStageCard, HandOffLink, skippedOpen, stageAsk, testPlanAsk } from './run-stage-card';
 import {
-  COMPARE_ONLY, HANDED_OFF, LEFT_OUT, PLAN_REPORT, TEST_PLAN_REPORT, afterWork, check, checks, handedOff, limitedReview,
-  pipeline, run, waitingApproval, withStage,
+  COMPARE_ONLY, HANDED_OFF, LEFT_OUT, MERGED, MERGED_214, PLAN_REPORT, PULL_214, TEST_PLAN_REPORT, afterWork, check, checks,
+  closePartOf, closing, handedOff, limitedReview, pipeline, run, waitingApproval, withStage,
 } from './task.fixtures';
+
+/** Close's parts after the merge, as the core leaves them in round 1. */
+const ENV_PASSED = closePartOf('environment', {
+  summary: '1 of 1 cases passed on the test environment', startedAt: '2026-10-22T13:15:00Z', endedAt: '2026-10-22T13:21:00Z',
+  report: { cases: [{ case: 'A refund on stage reaches the customer after a failure', result: 'passed', evidence: 'The email arrived' }] },
+});
+const ENV_FAILED = closePartOf('environment', {
+  summary: '1 of 1 cases failed on the test environment', startedAt: '2026-10-22T13:15:00Z', endedAt: '2026-10-22T13:21:00Z',
+  report: { cases: [{ case: 'A refund on stage reaches the customer after a failure', result: 'failed', evidence: 'The webhook went out once' }] },
+});
+const RETRO_RULE = closePartOf('retro', {
+  summary: '1 rule suggested', startedAt: '2026-10-22T13:22:00Z', endedAt: '2026-10-22T13:28:00Z',
+  report: { rule: 'Run the refund tests against the stage database', why: 'the stage case caught a retry the local tests missed' },
+});
+/** PAY-311 on Close after its hand-off at 12:40, with `p` as its stages. */
+const onClose = (p: RunPipeline) => run({ state: 'handed-off', handoff: HANDED_OFF, pipeline: p });
+/** Why the core's last read of a pull request failed, with gh signed out. */
+const SIGNED_OUT = 'The GitHub CLI could not read the pull request: it is signed out. Run gh auth login in a terminal, and GateRook reads it again.';
 
 const time: Partial<TimeService> = {
   iso: (t) => t ?? '',
@@ -308,6 +326,182 @@ describe('stageAsk', () => {
     // A pull request open, or its compare page to open it from: Close waits, and asks nothing.
     expect(stageAsk(run({ state: 'handed-off', handoff: HANDED_OFF, pipeline: handedOff() }), 'Codex')).toBeNull();
     expect(stageAsk(run({ state: 'handed-off', handoff: COMPARE_ONLY, pipeline: handedOff(COMPARE_ONLY) }), 'Codex')).toBeNull();
+
+    // GateRook can't read pull requests on the branch's host: the person marks the merge from the same alert.
+    const p = handedOff(LEFT_OUT);
+    const handOff = p.stages.find((s) => s.id === 'hand-off')!;
+    const unreadable = withStage(p, 'hand-off', { report: { ...(handOff.report as object), unreadable: true } as RunStage['report'] });
+    expect(stageAsk(run({ state: 'handed-off', handoff: LEFT_OUT, pipeline: unreadable }), 'Codex', time as TimeService)).toMatchObject({
+      body: 'GateRook pushed the branch at 12:40. It can’t read pull requests there: mark the work merged once it is, and Close starts.',
+      action: 'Merge or open a pull request', primary: false,
+      other: { label: 'Mark as merged', icon: 'check', answer: 'mark-merged' },
+    });
+    // Reads that keep failing say why, so the person can fix it (sign gh in) or mark the merge.
+    const failing = withStage(p, 'hand-off', {
+      report: { ...(handOff.report as object), unreadable: true, failures: 3, problem: SIGNED_OUT } as RunStage['report'],
+    });
+    expect(stageAsk(run({ state: 'handed-off', handoff: LEFT_OUT, pipeline: failing }), 'Codex', time as TimeService)).toMatchObject({
+      body: `GateRook pushed the branch at 12:40. ${SIGNED_OUT} Mark the work merged once it is, and Close starts.`,
+      other: { label: 'Mark as merged', icon: 'check', answer: 'mark-merged' },
+    });
+    // A read that failed once only says nothing yet: it may work the next minute.
+    const once = withStage(p, 'hand-off', {
+      report: { ...(handOff.report as object), failures: 1, problem: SIGNED_OUT } as RunStage['report'],
+    });
+    expect(stageAsk(run({ state: 'handed-off', handoff: LEFT_OUT, pipeline: once }), 'Codex', time as TimeService)).toMatchObject({
+      body: 'GateRook pushed the branch at 12:40. Close starts once the work is merged or a pull request is open.', other: null,
+    });
+    // Without Close, marking the merge ends the hand-off.
+    const offAndFailing = withStage(handedOff(LEFT_OUT, ['close']), 'hand-off', {
+      report: { ...(handOff.report as object), unreadable: true, failures: 3, problem: SIGNED_OUT } as RunStage['report'],
+    });
+    expect(stageAsk(run({ state: 'handed-off', handoff: LEFT_OUT, pipeline: offAndFailing }), 'Codex')).toMatchObject({
+      body: `GateRook pushed the branch. ${SIGNED_OUT} Mark the work merged once it is, and the hand-off is done.`,
+      other: { label: 'Mark as merged', icon: 'check', answer: 'mark-merged' },
+    });
+  });
+
+  it('once the agent was asked for the pull request, says GateRook looks for it; it can wait, so Send stays primary', () => {
+    expect(stageAsk(idle(afterWork('hand-off', [], { waiting: 'publish' })), 'Codex')).toEqual({
+      wait: 'hand-off',
+      tone: 'info',
+      limited: false,
+      icon: 'git-pull-request',
+      title: 'Waits for Codex’s pull request',
+      body: 'GateRook looks for it on gaterook/pay-311, and Close starts once it is open.',
+      action: 'Hand off PAY-311',
+      actionIcon: 'git-pull-request',
+      answer: 'hand-off',
+      primary: false,
+      other: null,
+      subject: '',
+      caption: 'or write to Codex below',
+    });
+    // While that turn goes on, nothing is asked.
+    expect(stageAsk(run({ state: 'working', pipeline: afterWork('hand-off', [], { waiting: 'publish' }) }), 'Codex')).toBeNull();
+
+    // GateRook's reads of it keep failing: the alert says why, and the person can mark the merge from it.
+    const asked = afterWork('hand-off', [], { waiting: 'publish' });
+    const failing = withStage(asked, 'hand-off', {
+      report: { via: 'agent', branch: 'gaterook/pay-311', unreadable: true, failures: 3, problem: SIGNED_OUT } as unknown as RunStage['report'],
+    });
+    expect(stageAsk(idle(failing), 'Codex')).toMatchObject({
+      title: 'Waits for Codex’s pull request',
+      body: `${SIGNED_OUT} Mark the work merged once it is, and Close starts.`,
+      action: 'Hand off PAY-311', primary: false,
+      other: { label: 'Mark as merged', icon: 'check', answer: 'mark-merged' },
+    });
+    // No way to read it there at all: said so, with the same way out.
+    const noWay = withStage(asked, 'hand-off', {
+      report: { via: 'agent', branch: 'gaterook/pay-311', unreadable: true } as unknown as RunStage['report'],
+    });
+    expect(stageAsk(idle(noWay), 'Codex')?.body)
+      .toBe('GateRook can’t read pull requests there. Mark the work merged once it is, and Close starts.');
+  });
+
+  it('on Close, asks for the decision it waits for, with the action that answers it in one click', () => {
+    const failure = 'Pull request #214 was closed without a merge.';
+    const closedPull = closePartOf('merge', {
+      outcome: 'ended', summary: failure, report: { pulls: [{ ...PULL_214, state: 'closed' }], via: 'cli', failure },
+    });
+    expect(stageAsk(onClose(closing([closedPull], { waiting: 'failed' })), 'Codex')).toEqual({
+      wait: 'failed',
+      tone: 'warning',
+      limited: false,
+      icon: 'triangle-alert',
+      title: 'Pull request #214 was closed without a merge',
+      // Close reads on while it waits: what clears the failure on GitHub is said too.
+      body: 'Back on Implementation, Codex gets what failed and fixes it, and all three checks run again. '
+        + 'Reopen the pull request, and Close goes on by itself.',
+      action: 'Send back to Implementation',
+      actionIcon: 'undo-2',
+      answer: 'close-back',
+      primary: true,
+      other: { label: 'Close anyway', icon: null, answer: 'close-anyway' },
+      subject: '',
+      caption: '',
+    });
+    // CI that failed on the pull request, or on the branch it went into: running it again may clear it.
+    for (const pull of [{ ...PULL_214, ci: 'failed' as const }, { ...MERGED_214, mainCi: 'failed' as const }]) {
+      const ci = closePartOf('merge', { outcome: 'ended', summary: 'CI failed', report: { pulls: [pull], via: 'cli', failure: 'CI failed.' } });
+      expect(stageAsk(onClose(closing([ci], { waiting: 'failed' })), 'Codex')?.body).toBe('Back on Implementation, Codex gets '
+        + 'what failed and fixes it, and all three checks run again. If CI passes when it runs again, Close goes on by itself.');
+    }
+    // Cases that failed on the test environment are what goes back; with Checks off nothing runs again after the fix.
+    const envFailed = withStage(closing([MERGED, ENV_FAILED], { waiting: 'failed' }), 'checks', { state: 'skipped' });
+    expect(stageAsk(onClose(envFailed), 'Codex')).toMatchObject({
+      title: '1 of 1 cases failed on the test environment',
+      body: 'Back on Implementation, Codex gets what failed and fixes it.',
+    });
+
+    const unread = closePartOf('merge', {
+      outcome: 'waiting', report: { pulls: [PULL_214], via: 'cli', problem: 'GitHub answered 401: the token was revoked', failures: 3 },
+    });
+    expect(stageAsk(onClose(closing([unread], { waiting: 'merge' })), 'Codex')).toEqual({
+      wait: 'merge',
+      tone: 'info',
+      limited: false,
+      icon: 'git-merge',
+      title: 'GateRook can’t read the pull request',
+      body: 'GitHub answered 401: the token was revoked. Mark the work merged once it is, and Close goes on.',
+      action: 'Mark as merged',
+      actionIcon: 'check',
+      answer: 'mark-merged',
+      primary: false,
+      other: null,
+      subject: '',
+      caption: '',
+    });
+
+    expect(stageAsk(onClose(closing([MERGED], { waiting: 'environment' })), 'Codex')).toEqual({
+      wait: 'environment',
+      tone: 'info',
+      limited: false,
+      icon: 'flask-conical',
+      title: 'Ready for the test environment',
+      body: 'Pull request #214 is merged. 1 case of the test plan needs the test environment: Codex runs it through the run’s '
+        + 'endpoints, and a call that changes a service waits for your approval.',
+      action: 'Check on the test environment',
+      actionIcon: 'flask-conical',
+      answer: 'check-environment',
+      primary: true,
+      other: null,
+      subject: '',
+      caption: '',
+    });
+    const envEnded = closePartOf('environment', { outcome: 'ended', report: { problem: 'The billing endpoint refused the call' } });
+    expect(stageAsk(onClose(closing([MERGED, envEnded], { waiting: 'environment' })), 'Codex')).toMatchObject({
+      tone: 'warning', icon: 'triangle-alert', title: 'The check on the test environment didn’t finish',
+      body: 'The billing endpoint refused the call.', action: 'Check again', actionIcon: 'rotate-cw', answer: 'check-environment',
+    });
+
+    const retroEnded = closePartOf('retro', { outcome: 'ended', report: null });
+    expect(stageAsk(onClose(closing([MERGED, ENV_PASSED, retroEnded], { waiting: 'retro' })), 'Codex')).toMatchObject({
+      tone: 'warning', title: 'The retrospective didn’t finish', body: 'Codex ended its turn without it.',
+      action: 'Try again', actionIcon: 'rotate-cw', answer: 'retry-retro', primary: true,
+      other: { label: 'Close without a rule', icon: null, answer: 'close-without-rule' },
+    });
+
+    expect(stageAsk(onClose(closing([MERGED, ENV_PASSED, RETRO_RULE], { waiting: 'rule' })), 'Codex')).toEqual({
+      wait: 'rule',
+      tone: 'brand',
+      limited: false,
+      icon: 'lightbulb',
+      title: '1 rule suggested for the project',
+      body: '“Run the refund tests against the stage database.” From this task: the stage case caught a retry the local tests missed.',
+      action: 'Add to project rules',
+      actionIcon: 'plus',
+      answer: 'add-rule',
+      primary: true,
+      other: { label: 'Skip', icon: null, answer: 'skip-rule' },
+      subject: '',
+      caption: '',
+    });
+
+    // While Close follows the merge, or the agent works on it, nothing is asked; a closed task asks nothing more.
+    expect(stageAsk(onClose(closing([MERGED, closePartOf('environment', { outcome: 'working' })])), 'Codex')).toBeNull();
+    const closed = closing([MERGED, closePartOf('main', { report: { outcome: 'none' } })], {}, { state: 'done', outcome: 'done' });
+    expect(stageAsk(onClose(closed), 'Codex')).toBeNull();
   });
 
   it('asks nothing while the agent works, on a run that ended, or on one started before stages', () => {
@@ -616,6 +810,23 @@ describe('GwRunStageCard', () => {
     expect(squash(compare.action()?.textContent)).toBe('Open the compare page (opens in your browser)');
     expect(compare.rows().at(-1)).toEqual(['Until then', 'The worktree stays']);
 
+    // The person opened it from there since: the pull request Close found is what opens.
+    const found = closePartOf('merge', {
+      outcome: 'waiting', report: { pulls: [{ ...PULL_214, number: 215, url: 'https://github.com/acme/payments-api/pull/215' }], via: 'cli' },
+    });
+    const opened = await render(run({ state: 'handed-off', handoff: COMPARE_ONLY, pipeline: withStage(handedOff(COMPARE_ONLY), 'close', { parts: [found] }) }));
+    expect(squash(opened.action()?.textContent)).toBe('Open pull request #215 (opens in your browser)');
+    opened.action()!.click();
+    expect(opened.host.opened).toEqual([{ folderId: 'repo_1', kind: 'pull-request', label: 'Open pull request #215' }]);
+
+    // Marked merged with none open: the compare page has nothing left to open.
+    const marked = closePartOf('merge', { report: { pulls: [], via: 'marked' } });
+    const merged = await render(run({
+      state: 'handed-off', handoff: COMPARE_ONLY,
+      pipeline: { ...withStage(handedOff(COMPARE_ONLY), 'close', { parts: [marked] }), waiting: 'environment' },
+    }));
+    expect(merged.action()).toBeNull();
+
     // Two repositories: their pull requests are a row of the list, and nothing stands in the header.
     const repos = [
       HANDED_OFF.repositories![0],
@@ -635,6 +846,63 @@ describe('GwRunStageCard', () => {
       ['Retrospective', 'After that: what this task adds to the project’s rules'],
       ['Until then', 'The worktree stays'],
     ]);
+  });
+
+  it('on Close after the merge, says when it was merged and whose step is next, part by part', async () => {
+    const merged = await render(onClose(closing([MERGED], { waiting: 'environment' })));
+    expect(merged.title()).toBe('Close');
+    expect(merged.description()).toBe('Merged at 13:10 · the next step is yours');
+    expect(merged.rows()).toEqual([
+      ['Pull request', '#214 merged into main · 13:10'],
+      ['CI', 'Passed on main'],
+      ['Test environment', '1 case of the test plan waits for your start'],
+      ['Retrospective', 'After that: what this task adds to the project’s rules'],
+      ['Until then', 'The worktree stays, and PAY-311 stays In Review in Jira'],
+    ]);
+    // The branch is code, apart from the words around it; each time is a <time> with its moment.
+    const value = merged.el.querySelector('.gw-kv__value')!;
+    expect(value.querySelector('.gw-mono')?.textContent).toBe('main');
+    expect(value.querySelector('time')?.getAttribute('datetime')).toBe('2026-10-22T13:10:00Z');
+    expect(value.querySelector('svg')?.getAttribute('class')).toContain('gw-fg-success');
+
+    const working = await render(onClose(closing([MERGED, closePartOf('environment', { outcome: 'working', startedAt: '2026-10-22T13:15:00Z' })])));
+    expect(working.description()).toBe('Merged at 13:10 · Claude Code is checking it on the test environment');
+    expect(working.rows()[2]).toEqual(['Test environment', 'Claude Code is checking 1 case · started 13:15']);
+
+    // The kit's state: the rule the retrospective suggests is the last step, and the card says what closes the task.
+    const rule = await render(onClose(closing([MERGED, ENV_PASSED, RETRO_RULE], { waiting: 'rule' })));
+    expect(rule.description()).toBe('Merged at 13:10 · the last step is yours');
+    expect(rule.rows().slice(2)).toEqual([
+      ['Test environment', '1 of 1 cases passed on the test environment · 13:21'],
+      ['Retrospective', '1 rule suggested at 13:28, waits for you'],
+      ['Closes', 'When you add or skip the rule. Its status in Jira stays yours to move.'],
+    ]);
+  });
+
+  it('on Close after a failure, says it waits for your decision and what failed, under what showed it', async () => {
+    const failed = await render(onClose(closing([MERGED, ENV_FAILED], { waiting: 'failed' })));
+    expect(failed.description()).toBe('Close failed · waits for your decision');
+    expect(failed.rows()[2][0]).toBe('Test environment');
+    expect(failed.rows()[2][1]).toMatch(/^1 of 1 cases failed on the test environment · 13:21/);
+    // Each failed case on a line of its own, under the row's text, with what showed it.
+    const lines = [...failed.el.querySelectorAll('.gw-kv__value .gw-fg-secondary')];
+    expect(lines.map((l) => squash(l.textContent))).toEqual([
+      'A refund on stage reaches the customer after a failure: The webhook went out once.',
+    ]);
+    expect(lines[0].previousElementSibling?.tagName).toBe('BR');
+    expect(failed.el.querySelector('.gw-kv__value svg.gw-fg-danger')).not.toBeNull();
+  });
+
+  it('once closed, says when and how, and that the worktree stays until you discard the run', async () => {
+    const main = closePartOf('main', { endedAt: '2026-10-22T13:30:00Z', report: { outcome: 'added', rule: 'Run the refund tests against the stage database' } });
+    const closed = await render(onClose(closing([MERGED, ENV_PASSED, RETRO_RULE, main], {}, { state: 'done', outcome: 'done' })));
+    expect(closed.description()).toBe('Closed at 13:30 · 1 rule added to the project');
+    expect(closed.rows().slice(-2)).toEqual([
+      ['Retrospective', 'Added to the project’s rules: “Run the refund tests against the stage database.”'],
+      ['Worktree', 'Stays until you discard the run'],
+    ]);
+    // The pull request stays a click away.
+    expect(squash(closed.action()?.textContent)).toBe('Open pull request #214 (opens in your browser)');
   });
 
   it('after the hand-off, keeps the card named Hand off with what GateRook did when Close is off or the pull request was left out', async () => {

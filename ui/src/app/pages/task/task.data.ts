@@ -147,15 +147,33 @@ export function usageLimit(items: readonly RunItem[], now: number): 'account' | 
 /** What a run's status depends on; `approvals` counts its endpoint calls that wait in Approvals. */
 type RunState = Pick<Run, 'state' | 'waiting' | 'needsContext' | 'pipeline'> & { readonly approvals?: number };
 
+/** What Close waits for from the person: see `RunPipeline`. */
+export type CloseWait = Extract<RunStageWait, 'merge' | 'failed' | 'environment' | 'rule' | 'retro'>;
+
+const CLOSE_WAITS: readonly RunStageWait[] = ['merge', 'failed', 'environment', 'rule', 'retro'];
+
+export const closeWait = (wait: RunStageWait | null): wait is CloseWait => !!wait && CLOSE_WAITS.includes(wait);
+
 /**
  * What a run's stages wait for from the person between turns: the plan to approve, a brief, plan or report of the work
- * the agent ended its turn without, a session stopped at its usage limit, a check without a verdict, or a decision
- * after the last round of checks. Null while it works, and for a run the person stopped.
+ * the agent ended its turn without, a session stopped at its usage limit, a check without a verdict, a decision after
+ * the last round of checks, or on Close one of its decisions, which a handed-off run waits for too. Null while it
+ * works, and for a run the person stopped.
  */
 export function stageWait(run: Pick<Run, 'state' | 'pipeline'>): Exclude<RunStageWait, 'publish'> | null {
-  const waiting = run.state === 'idle' || run.state === 'ready' ? (run.pipeline?.waiting ?? null) : null;
+  const p = run.pipeline;
+  const between = run.state === 'idle' || run.state === 'ready';
+  // Close goes on after the hand-off: GateRook resumes the run for each turn it asks of the agent.
+  const waiting = between ? (p?.waiting ?? null)
+    : run.state === 'handed-off' && p?.stage === 'close' && closeWait(p.waiting) ? p.waiting : null;
   // The agent's turn the person asked to open the pull request is on its way: nothing for the person to answer.
   return waiting === 'publish' ? null : waiting;
+}
+
+/** The task closed: Close's own result is in, after the merge or the person's decision. Its run takes nothing more. */
+export function taskClosed(run: Pick<Run, 'pipeline'> | null | undefined): boolean {
+  const close = run?.pipeline?.stage === 'close' ? run.pipeline.stages.find((s) => s.id === 'close') : null;
+  return close?.state === 'done';
 }
 
 /** The stages before the work: the brief, the plan and its review. */
@@ -188,9 +206,28 @@ const NOT_REPORTED: Readonly<Record<'brief' | 'plan' | 'work', string>> = {
  * review, a stage's wait (the plan to approve, a brief or plan to ask for) or the message it needs.
  */
 export function needsYou(run: RunState): boolean {
-  const between = (run.state === 'idle' || run.state === 'ready') && !reviewing(run);
-  return between || (active(run) && (run.waiting !== null || !!run.approvals));
+  // The agent's pull request the person asked for: GateRook looks for it, as it follows a merge.
+  const between = (run.state === 'idle' || run.state === 'ready') && !reviewing(run) && !following(run)
+    && run.pipeline?.waiting !== 'publish';
+  // Close's decisions wait for the person after the hand-off too.
+  return between || closeWait(stageWait(run)) || (active(run) && (run.waiting !== null || !!run.approvals));
 }
+
+/**
+ * On Close with no decision of the person's: the run waits for the merge, or for the agent's check on the test
+ * environment or its retrospective, not for the person.
+ */
+const following = (run: Pick<Run, 'pipeline'>): boolean =>
+  run.pipeline?.stage === 'close' && !closeWait(run.pipeline.waiting);
+
+/** What Close waits for from the person, as Tasks says it, with the task page's alert in its tone and icon. */
+const CLOSE_STATUS: Readonly<Record<CloseWait, Pick<RunStatus, 'label' | 'tone' | 'icon'>>> = {
+  failed: { label: 'Close failed', tone: 'warning', icon: 'triangle-alert' },
+  merge: { label: 'Mark the merge', tone: 'info', icon: 'git-merge' },
+  environment: { label: 'Merged · test environment next', tone: 'info', icon: 'flask-conical' },
+  rule: { label: '1 rule suggested', tone: 'brand', icon: 'lightbulb' },
+  retro: { label: 'Retrospective didn’t finish', tone: 'warning', icon: 'triangle-alert' },
+};
 
 /** The runs on an account now: the ones whose agent still runs. */
 export function runsOn(runs: readonly Run[] | null, accountId: string): readonly Run[] {
@@ -204,7 +241,8 @@ export function runsNow(n: number): string {
 
 export interface RunStatus {
   readonly label: string;
-  readonly tone: 'warning' | 'success' | 'danger' | 'neutral' | 'info';
+  /** Brand for a suggestion that waits for the person: the rule the retrospective suggests. */
+  readonly tone: 'warning' | 'success' | 'danger' | 'neutral' | 'info' | 'brand';
   readonly icon: string | null;
   /** A badge for what waits for the person; a status dot for the rest. */
   readonly badge: boolean;
@@ -260,7 +298,10 @@ export function runStatus(run: RunState): RunStatus {
       fragment: 'tk-asked',
       rank: 1,
     };
-  if (waits)
+  if (closeWait(waits))
+    // A merge to mark can wait for the person's merge; the rest are decisions that close the task.
+    return { ...CLOSE_STATUS[waits], badge: true, fragment: 'tk-asked', rank: waits === 'merge' ? 2 : 1 };
+  if (waits === 'brief' || waits === 'plan' || waits === 'work')
     return {
       label: NOT_REPORTED[waits],
       tone: 'warning',
@@ -271,6 +312,15 @@ export function runStatus(run: RunState): RunStatus {
     };
   const between = run.state === 'idle' || run.state === 'ready';
   const p = run.pipeline;
+  // After the hand-off the run waits for the merge, then for the agent's own turns on the test environment and the
+  // retrospective: none is the person's. A closed task's run is over.
+  if (p?.stage === 'close' && run.state !== 'discarded' && run.state !== 'changed') {
+    if (taskClosed(run)) return { label: 'Closed', tone: 'success', icon: null, badge: false, fragment: null, rank: 5 };
+    if (between) return { label: 'Waits for the merge', tone: 'neutral', icon: null, badge: false, fragment: null, rank: 4 };
+  }
+  // The person asked the agent to open the pull request: GateRook looks for it on the run's branch.
+  if (between && p?.stage === 'hand-off' && p.waiting === 'publish')
+    return { label: 'Waits for the pull request', tone: 'neutral', icon: null, badge: false, fragment: null, rank: 4 };
   // The work went through its checks: the hand-off is the person's, in the alert of the task page.
   if (between && p?.stage === 'hand-off')
     return { label: 'Ready for review', tone: 'success', icon: 'circle-check', badge: true, fragment: 'tk-asked', rank: 2 };
@@ -399,8 +449,9 @@ export function withResults(run: Run, full: Run | null): Run {
   const stages = run.pipeline.stages.map((s) => {
     const f = left.get(s.id);
     if (!f) return s;
-    // The test plan is done once written, while the work it goes with goes on: only its result says so.
-    const done = s.id === 'test-plan' && s.state === 'current' && f.state === 'done';
+    // The test plan is done once written, while the work it goes with goes on: only its result says so. A task that
+    // closed since the list was read is closed too.
+    const done = (s.id === 'test-plan' || s.id === 'close') && s.state === 'current' && f.state === 'done';
     if (done) written++;
     return {
       ...s, state: done ? f.state : s.state, summary: f.summary, rounds: f.rounds, outcome: f.outcome,

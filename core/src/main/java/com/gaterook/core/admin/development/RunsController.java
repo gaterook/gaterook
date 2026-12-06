@@ -234,6 +234,48 @@ class RunsController {
     return runs.allowRound(id);
   }
 
+  /** Close: the person marks the work merged when GateRook can't read its pull request. */
+  @PostMapping("/api/development/runs/{id}/close/merged")
+  RunService.RunView markMerged(@PathVariable String id) {
+    return runs.markMerged(id);
+  }
+
+  /** Close failed: the run goes back to Implementation, and the agent is told what failed. */
+  @PostMapping("/api/development/runs/{id}/close/back")
+  RunService.RunView sendBackFromClose(@PathVariable String id) {
+    return runs.sendBackFromClose(id);
+  }
+
+  /** Close failed: the person closes the task anyway. */
+  @PostMapping("/api/development/runs/{id}/close/anyway")
+  RunService.RunView closeAnyway(@PathVariable String id) {
+    return runs.closeAnyway(id);
+  }
+
+  /** After the merge, the agent checks the work on the test environment with the test plan's cases. */
+  @PostMapping("/api/development/runs/{id}/close/environment")
+  RunService.RunView checkEnvironment(@PathVariable String id) {
+    return runs.checkEnvironment(id);
+  }
+
+  /** The retrospective didn't finish: the agent is asked for it again. */
+  @PostMapping("/api/development/runs/{id}/close/retro/retry")
+  RunService.RunView retryRetro(@PathVariable String id) {
+    return runs.retryRetro(id);
+  }
+
+  /** The retrospective didn't finish: the task closes without a rule. */
+  @PostMapping("/api/development/runs/{id}/close/retro/close")
+  RunService.RunView closeWithoutRule(@PathVariable String id) {
+    return runs.closeWithoutRule(id);
+  }
+
+  /** The person skips the rule the retrospective suggested, and the task closes. */
+  @PostMapping("/api/development/runs/{id}/close/rule/skip")
+  RunService.RunView skipRule(@PathVariable String id) {
+    return runs.skipRule(id);
+  }
+
   @PostMapping("/api/development/runs/{id}/interrupt")
   RunService.RunView interrupt(@PathVariable String id) {
     return runs.interrupt(id);

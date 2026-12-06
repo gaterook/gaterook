@@ -7,6 +7,7 @@ import com.gaterook.core.development.internal.session.AgentSession;
 import com.gaterook.core.platform.IntegrityAlerts;
 import com.gaterook.core.platform.ProblemException;
 import com.gaterook.core.platform.RowMac;
+import java.util.List;
 import java.util.Set;
 import java.util.function.UnaryOperator;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -97,6 +98,16 @@ public final class PipelineRows {
       return new Found(false, null);
     }
     return new Found(true, pipeline(row));
+  }
+
+  /**
+   * The ids of the runs on one of {@code stages}, as the rows say before anything verified them: the caller reads
+   * each run's stages with {@link #find} before it acts on one.
+   */
+  public List<String> runsOn(Set<Stage> stages) {
+    List<String> ids = stages.stream().map(Stage::id).toList();
+    return readTx.execute(s -> pipelines.findByStageIn(ids).stream()
+        .map(DevelopmentRunPipelineEntity::getRunId).toList());
   }
 
   /** Changes the run's stages, which must verify, and signs them again; 409 for a run without stages. */

@@ -15,8 +15,8 @@ import {
   stagesSaved,
 } from './run-stages';
 import {
-  BRIEF_REPORT, COMPARE_ONLY, HANDED_OFF, LEFT_OUT, PLAN_REPORT, REVIEW_REPORT, afterWork, checks, handedOff,
-  limitedReview, pipeline, run, waitingApproval, withStage,
+  BRIEF_REPORT, COMPARE_ONLY, HANDED_OFF, LEFT_OUT, MERGED, PLAN_REPORT, REVIEW_REPORT, afterWork, checks, closePartOf,
+  closing, handedOff, limitedReview, pipeline, run, waitingApproval, withStage,
 } from './task.fixtures';
 
 const ORDER = STAGES.map((s) => s.id);
@@ -94,8 +94,9 @@ describe('stageRows', () => {
     // The agent's turn the person asked to open the pull request is the hand-off under way, not a report it owes.
     expect(row(stageRows(pipeline('hand-off'), [], run({ state: 'working' }), 'Codex'), 'hand-off'))
       .toMatchObject({ tone: 'brand', meta: 'Codex is handing off the work' });
+    // After that turn, GateRook looks for the agent's pull request: the row says whose turn it is.
     expect(row(stageRows(pipeline('hand-off', [], { waiting: 'publish' }), [], run({ state: 'idle' }), 'Codex'), 'hand-off'))
-      .toMatchObject({ tone: 'success', meta: 'Ready for your review' });
+      .toMatchObject({ tone: '', icon: 'clock', sr: ', waits for the agent’s pull request', meta: 'Waits for Codex’s pull request' });
     // Changed outside GateRook, the run can't go on.
     expect(row(stageRows(pipeline('implementation'), [], run({ state: 'changed' }), 'Codex'), 'implementation'))
       .toMatchObject({ tone: 'danger', icon: 'triangle-alert', sr: ', changed outside GateRook', meta: 'Changed outside GateRook' });
@@ -132,6 +133,38 @@ describe('stageRows', () => {
       at: '2026-10-22T12:40:00Z',
     });
     expect(row(leftOut, 'close')).toMatchObject({ state: 'pending', icon: null });
+  });
+
+  it('on Close, says what it follows, what the agent does and which decision waits, in the tone of its alert', () => {
+    const rows = (p: RunPipeline) => stageRows(p, [], run({ state: 'handed-off', handoff: HANDED_OFF }), 'Codex');
+    const close = (p: RunPipeline) => row(rows(p), 'close');
+    const open = closePartOf('merge', {
+      outcome: 'waiting', summary: 'Waits for the merge',
+      report: { pulls: [{ id: 'repo_1', branch: 'gaterook/pay-311', number: 214, state: 'open', ci: 'passed' }], via: 'cli' },
+    });
+    expect(close(closing([open]))).toMatchObject({ state: 'current', tone: '', icon: 'clock', meta: 'CI passed · waits for the merge' });
+    expect(close(closing([MERGED], { waiting: 'environment' }))).toMatchObject({
+      tone: 'info', icon: 'flask-conical', sr: ', merged: the test environment waits for you', meta: 'Pull request #214 merged · waits for you',
+    });
+    expect(close(closing([MERGED, closePartOf('environment', { outcome: 'working' })]))).toMatchObject({
+      tone: 'brand', icon: 'loader-circle', meta: 'Checking on the test environment',
+    });
+    const failed = withStage(closing([MERGED], { waiting: 'failed' }), 'close', { summary: 'CI failed on main after pull request #214 was merged.' });
+    expect(close(failed)).toMatchObject({
+      tone: 'warning', icon: 'triangle-alert', meta: 'CI failed on main after pull request #214 was merged · waits for you',
+    });
+    const rule = closing([MERGED, closePartOf('retro', { report: { rule: 'Run the stage tests', why: 'they caught it' } })], { waiting: 'rule' });
+    expect(close(rule)).toMatchObject({ tone: 'brand', icon: 'lightbulb', meta: '1 rule suggested · waits for you' });
+    // Ship takes the tone of the decision that waits; a warning marks it over the rest.
+    const ship = (p: RunPipeline) => phaseRows(rows(p)).find((x) => x.id === 'ship')!;
+    expect(ship(rule)).toMatchObject({ state: 'current', tone: 'brand', sr: ', a rule waits for you' });
+    expect(ship(failed)).toMatchObject({ state: 'current', tone: 'warning' });
+    // Closed: Close is done, with the core's own line, and Ship with it.
+    const closed = withStage(closing([MERGED]), 'close', {
+      state: 'done', outcome: 'done', summary: 'Closed · 1 rule added to the project', endedAt: '2026-10-22T13:30:00Z',
+    });
+    expect(close(closed)).toMatchObject({ state: 'done', tone: 'success', icon: 'check', meta: 'Closed · 1 rule added to the project' });
+    expect(ship(closed)).toMatchObject({ state: 'done', tone: 'success', at: '2026-10-22T13:30:00Z' });
   });
 
   it('marks Ship by what waits: the merge plainly, a pull request left out for the person', () => {

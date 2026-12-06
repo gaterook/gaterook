@@ -92,7 +92,8 @@ class StageReportsTest {
   void theWorkAndTheChecksReportByTheirOwnTools() {
     assertThat(StageReports.stage("report_work")).isEqualTo(Stage.IMPLEMENTATION);
     assertThat(StageReports.stage("report_check")).isEqualTo(Stage.CHECKS);
-    assertThat(StageReports.MAIN_TOOLS).containsExactly("report_brief", "report_plan", "report_work");
+    assertThat(StageReports.MAIN_TOOLS).containsExactly("report_brief", "report_plan", "report_work",
+        "report_environment", "report_retro");
     assertThat(StageReports.CHECK_TOOLS).containsExactly("report_check");
     assertThat(valid("report_work", """
         {"summary":"Refunds round half up","deviations":["Kept the old helper"],"checks":[{"command":"mvn test",
@@ -201,5 +202,97 @@ class StageReportsTest {
     assertThat(StageReports.blocked(json("""
         {"verdict":"blockers","blockers":["a"]}"""))).isTrue();
     assertThat(StageReports.blocked(null)).isFalse();
+  }
+
+  @Test
+  void closeReportsTheTestEnvironmentAndTheRetrospectiveFromTheRunsOwnSession() {
+    assertThat(StageReports.stage("report_environment")).isEqualTo(Stage.CLOSE);
+    assertThat(StageReports.stage("report_retro")).isEqualTo(Stage.CLOSE);
+    assertThat(valid("report_environment", """
+        {"cases":[{"case":"A refund shows on the order page","result":"passed","evidence":"Order 17 shows it"}]}"""))
+        .isTrue();
+    assertThat(valid("report_environment", """
+        {"cases":[]}""")).as("no case").isFalse();
+    assertThat(valid("report_environment", """
+        {"cases":[{"case":"c","result":"skipped","evidence":"e"}]}""")).as("unknown result").isFalse();
+    assertThat(valid("report_environment", """
+        {"cases":[{"case":"c","result":"passed"}]}""")).as("a result rests on evidence").isFalse();
+    assertThat(valid("report_retro", """
+        {"rule":"Round money half up in one helper","why":"The checks sent a rounding bug back twice"}""")).isTrue();
+    assertThat(valid("report_retro", """
+        {"why":"The task was a one-line copy fix"}""")).as("no rule, with why").isTrue();
+    assertThat(valid("report_retro", """
+        {"rule":"r"}""")).as("a rule says why").isFalse();
+    ObjectNode env = StageReports.clean("report_environment", json("""
+        {"cases":[{"case":" c1 ","result":"failed","evidence":"token hunter2 refused"},
+                  {"case":"c2","result":"passed","evidence":"ok"}]}"""), MASK);
+    assertThat(env.path("cases").get(0).path("case").asString()).isEqualTo("c1");
+    assertThat(env.path("cases").get(0).path("evidence").asString()).isEqualTo("token ‹masked› refused");
+    assertThat(StageReports.failedCases(env)).isEqualTo(1);
+    ObjectNode retro = StageReports.clean("report_retro", json("""
+        {"why":"Nothing general"}"""), MASK);
+    assertThat(retro.has("rule")).isFalse();
+  }
+
+  @Test
+  void closeSaysInOneLineWhereItIs() {
+    assertThat(StageReports.summary(Stage.CLOSE, json("""
+        {"pulls":[{"number":214,"url":"https://github.com/acme/shop/pull/214","state":"merged","mainCi":"passed"}]}""")))
+        .isEqualTo("Pull request #214 merged");
+    assertThat(StageReports.summary(Stage.CLOSE, json("""
+        {"pulls":[{"number":214,"url":"https://github.com/acme/shop/pull/214","state":"merged","base":"main",
+        "mainCi":"pending"}]}"""))).isEqualTo("Pull request #214 merged · waits for CI on main");
+    assertThat(StageReports.summary(Stage.CLOSE, json("""
+        {"pulls":[{"number":214,"url":"https://github.com/acme/shop/pull/214","state":"merged","mainCi":"pending"}]}""")))
+        .as("a base it didn't read").isEqualTo("Pull request #214 merged · waits for CI on the branch it went into");
+    assertThat(StageReports.summary(Stage.CLOSE, json("""
+        {"pulls":[{"number":214,"url":"https://github.com/acme/shop/pull/214","state":"open","ci":"pending"}]}""")))
+        .isEqualTo("Waits for the merge");
+    assertThat(StageReports.summary(Stage.CLOSE, json("""
+        {"pulls":[{"id":"r1","branch":"pay-311"}]}"""))).isEqualTo("Waits for the pull request to be opened");
+    assertThat(StageReports.summary(Stage.CLOSE, json("""
+        {"pulls":[{"number":214,"state":"open","ci":"failed"}],"failure":"CI failed on pull request #214."}""")))
+        .isEqualTo("CI failed on pull request #214.");
+    assertThat(StageReports.summary(Stage.CLOSE, json("""
+        {"pulls":[],"via":"marked"}"""))).isEqualTo("Marked merged by you");
+    assertThat(StageReports.summary(Stage.CLOSE, json("""
+        {"pulls":[],"via":"local"}"""))).isEqualTo("Merged on this computer");
+    assertThat(StageReports.summary(Stage.CLOSE, json("""
+        {"pulls":[{"number":1,"url":"u1","state":"merged"},{"number":2,"url":"u2","state":"merged"}]}""")))
+        .isEqualTo("2 pull requests merged");
+    assertThat(StageReports.summary(Stage.CLOSE, json("""
+        {"cases":[{"result":"passed"},{"result":"passed"}]}""")))
+        .isEqualTo("2 of 2 cases passed on the test environment");
+    assertThat(StageReports.summary(Stage.CLOSE, json("""
+        {"cases":[{"result":"failed"},{"result":"passed"},{"result":"passed"}]}""")))
+        .isEqualTo("1 of 3 cases failed on the test environment");
+    assertThat(StageReports.summary(Stage.CLOSE, json("""
+        {"rule":"r","why":"w"}"""))).isEqualTo("1 rule suggested");
+    assertThat(StageReports.summary(Stage.CLOSE, json("""
+        {"why":"w"}"""))).isEqualTo("No rule suggested");
+    assertThat(StageReports.summary(Stage.CLOSE, json("""
+        {"problem":"The retrospective ended without a report."}""")))
+        .isEqualTo("The retrospective ended without a report.");
+    assertThat(StageReports.summary(Stage.CLOSE, json("""
+        {"outcome":"added","rule":"r"}"""))).isEqualTo("Closed · 1 rule added to the project");
+    assertThat(StageReports.summary(Stage.CLOSE, json("""
+        {"outcome":"skipped"}"""))).isEqualTo("Closed · the rule was skipped");
+    assertThat(StageReports.summary(Stage.CLOSE, json("""
+        {"outcome":"anyway","failure":"f"}"""))).isEqualTo("Closed by you after a failure");
+    assertThat(StageReports.summary(Stage.CLOSE, json("""
+        {"outcome":"none"}"""))).isEqualTo("Closed");
+  }
+
+  @Test
+  void handOffSaysWhoOpenedThePullRequestOrHowTheWorkWasMerged() {
+    assertThat(StageReports.summary(Stage.HAND_OFF, json("""
+        {"via":"agent","pullRequestUrl":"https://github.com/acme/shop/pull/214"}""")))
+        .isEqualTo("By the agent · pull request #214");
+    assertThat(StageReports.summary(Stage.HAND_OFF, json("""
+        {"via":"agent","branch":"pay-311"}"""))).isEqualTo("The agent was asked to open the pull request");
+    assertThat(StageReports.summary(Stage.HAND_OFF, json("""
+        {"via":"local","merges":[]}"""))).isEqualTo("Merged by you on this computer");
+    assertThat(StageReports.summary(Stage.HAND_OFF, json("""
+        {"via":"push","marked":true}"""))).isEqualTo("Marked merged by you");
   }
 }

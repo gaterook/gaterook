@@ -570,7 +570,79 @@ export interface HandOffReport {
   readonly via: string | null;
   readonly commented: boolean;
   readonly moved: string | null;
+  /** The person marked the work merged, as GateRook can't read the pull request. */
+  readonly marked?: boolean;
+  /**
+   * GateRook has no way to read the pull request it waits for, or its reads keep failing: the person marks the merge.
+   */
+  readonly unreadable?: boolean;
+  /** Why the last read of the pull request failed, as the person may read it. */
+  readonly problem?: string;
+  /** How many reads failed in a row, up to the few after which the person marks the merge. */
+  readonly failures?: number;
 }
+
+/** CI as Close reads it: on a pull request's head, or on its merge. `unknown`: GateRook couldn't tell. */
+export type CloseCi = 'passed' | 'failed' | 'pending' | 'none' | 'unknown';
+
+/**
+ * A pull request Close follows: its repository, branch and folder; once read, its number and address, whether it is
+ * open, merged or closed, the branch it goes into, CI on its head and, once merged, on the merge.
+ */
+export interface ClosePull {
+  readonly id: string;
+  readonly branch: string;
+  readonly folder?: string;
+  readonly url?: string;
+  readonly number?: number;
+  readonly state?: 'open' | 'merged' | 'closed';
+  readonly base?: string;
+  readonly ci?: CloseCi;
+  readonly mainCi?: CloseCi;
+  readonly mergeSha?: string;
+  readonly mergedAt?: Iso;
+}
+
+/**
+ * Close's merge (its `merge` part), GateRook's own record: the pull requests as last read and how (`via`), why the
+ * last read failed and how many failed in a row, whether GateRook can't read them at all, the failure that waits for
+ * the person; a merge the person marked (`marked`) or made on this computer (`local`, with its `merges`).
+ */
+export interface CloseMergeReport {
+  readonly pulls: readonly ClosePull[];
+  readonly via?: string;
+  readonly problem?: string;
+  readonly failures?: number;
+  readonly unreadable?: boolean;
+  readonly failure?: string;
+  readonly merges?: readonly { readonly id: string; readonly branch?: string; readonly target: string; readonly folder?: string }[];
+}
+
+/** The agent's check of the merged work on the test environment (`report_environment`), unverified. */
+export interface CloseEnvironmentReport {
+  readonly cases: readonly { readonly case: string; readonly result: 'passed' | 'failed'; readonly evidence: string }[];
+}
+
+/** The retrospective (`report_retro`), unverified: at most one rule for the project, and why. */
+export interface CloseRetroReport {
+  readonly rule?: string;
+  readonly why: string;
+}
+
+/** A part of Close that didn't finish (the test environment or the retrospective): why. */
+export interface CloseProblem {
+  readonly problem: string;
+}
+
+/** How the task closed, Close's own result: with the rule added or skipped, after a failure, or without a rule. */
+export interface CloseReport {
+  readonly outcome: 'added' | 'skipped' | 'anyway' | 'none';
+  readonly rule?: string;
+  readonly failure?: string;
+}
+
+/** What one of Close's parts reported, by its `part`: merge, environment, retro, or main (the close). */
+export type CloseReports = CloseMergeReport | CloseEnvironmentReport | CloseRetroReport | CloseProblem | CloseReport;
 
 /** How a stage's round ended, or where it is: see `RunStage`. */
 export type RunStageOutcome = 'working' | 'queued' | 'limited' | 'done' | 'ended' | 'stopped' | 'waiting';
@@ -586,7 +658,7 @@ export interface RunStagePart {
   readonly summary?: string | null;
   readonly startedAt?: Iso | null;
   readonly endedAt?: Iso | null;
-  readonly report?: WorkReport | CheckReport | FindingsReport | null;
+  readonly report?: WorkReport | CheckReport | FindingsReport | CloseReports | null;
 }
 
 /**
@@ -608,19 +680,35 @@ export interface RunStage {
   readonly outcome?: RunStageOutcome | null;
   readonly endedAt?: Iso | null;
   readonly report?: BriefReport | PlanReport | PlanReviewReport | TestPlanReport | WorkReport | FindingsReport
-    | HandOffReport | null;
+    | HandOffReport | CloseReports | null;
   readonly approvedAt?: Iso | null;
   readonly parts?: readonly RunStagePart[];
 }
 
 /** What a run with stages waits for: see `RunPipeline`. */
-export type RunStageWait = 'brief' | 'plan' | 'work' | 'approval' | 'limit' | 'check' | 'rounds' | 'publish';
+export type RunStageWait =
+  | 'brief'
+  | 'plan'
+  | 'work'
+  | 'approval'
+  | 'limit'
+  | 'check'
+  | 'rounds'
+  | 'publish'
+  | 'merge'
+  | 'failed'
+  | 'environment'
+  | 'rule'
+  | 'retro';
 
 /**
  * A run's place in its stages (`Run.pipeline`): the stage it is on, the risk class its brief gave (null until then),
  * what it waits for from the person (`brief`, `plan` or `work` the agent didn't report, `approval` of the plan,
  * `limit`: a separate session stopped at its account's usage limit, `check`: a check ended without a verdict,
- * `rounds`: the checks still found something after the last round allowed) or, as `publish`, for the agent's turn the
+ * `rounds`: the checks still found something after the last round allowed; on Close, `merge`: the person's mark of a
+ * merge GateRook can't read, `failed`: their decision on a failure, `environment`: their click that checks the merged
+ * work on the test environment, `rule`: their decision on the rule the retrospective suggests, `retro`: a
+ * retrospective that didn't finish) or, as `publish`, for the agent's turn the
  * person asked to open the pull request, which leaves the work on Hand off; the mode the person chose for the work
  * while the agent plans in Plan only, its round of checks and the last one allowed (`limit`), how many stages are done,
  * how many it goes through (nine less those turned off) and how many are off.
@@ -1461,6 +1549,46 @@ export class DevelopmentApi {
   /** After the last round of checks allowed: the findings go back to the work for one more round. */
   allowRound(id: string): Promise<Run> {
     return this.api.post(ApiClient.path`/api/development/runs/${id}/stages/allow-round`);
+  }
+
+  /** The person marks the work merged: GateRook can't read the pull request it waits for. */
+  markMerged(id: string): Promise<Run> {
+    return this.api.post(ApiClient.path`/api/development/runs/${id}/close/merged`);
+  }
+
+  /** After Close failed: the agent fixes it on Implementation, and the checks run again. */
+  sendBackFromClose(id: string): Promise<Run> {
+    return this.api.post(ApiClient.path`/api/development/runs/${id}/close/back`);
+  }
+
+  /** After Close failed: the task closes as it is. */
+  closeAnyway(id: string): Promise<Run> {
+    return this.api.post(ApiClient.path`/api/development/runs/${id}/close/anyway`);
+  }
+
+  /** After the merge: the agent checks the work on the test environment with the test plan's cases for it. */
+  checkEnvironment(id: string): Promise<Run> {
+    return this.api.post(ApiClient.path`/api/development/runs/${id}/close/environment`);
+  }
+
+  /** A retrospective that didn't finish starts again. */
+  retryRetro(id: string): Promise<Run> {
+    return this.api.post(ApiClient.path`/api/development/runs/${id}/close/retro/retry`);
+  }
+
+  /** A retrospective that didn't finish: the task closes without a rule. */
+  closeWithoutRule(id: string): Promise<Run> {
+    return this.api.post(ApiClient.path`/api/development/runs/${id}/close/retro/close`);
+  }
+
+  /** The rule the retrospective suggests goes to the project's rules, and the task closes. */
+  addRule(id: string): Promise<Run> {
+    return this.api.post(ApiClient.path`/api/development/runs/${id}/close/rule/add`);
+  }
+
+  /** The rule the retrospective suggests is skipped, and the task closes. */
+  skipRule(id: string): Promise<Run> {
+    return this.api.post(ApiClient.path`/api/development/runs/${id}/close/rule/skip`);
   }
 
   interruptRun(id: string): Promise<Run> {

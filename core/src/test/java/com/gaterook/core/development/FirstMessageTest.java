@@ -135,6 +135,30 @@ class FirstMessageTest {
   }
 
   @Test
+  void closeAsksForTheTestEnvironmentAndTheRetrospectiveOnlyWhenGateRookAsks() {
+    assertThat(FirstMessage.stages(Set.of(), Stage.IMPLEMENTATION)).contains("Close: once the person hands the work "
+        + "off and it is merged", "report_environment", "report_retro", "Use those two tools only when GateRook asks.");
+    assertThat(FirstMessage.stages(Set.of(Stage.CLOSE), Stage.IMPLEMENTATION))
+        .doesNotContain("report_environment", "report_retro");
+
+    String environment = FirstMessage.environment(List.of("A refund shows on the order page", "The webhook retries"));
+    assertThat(environment).contains("1. A refund shows on the order page\n2. The webhook retries\n",
+        "through the services this run was given", "waits for the person's approval", "Change no file",
+        "/ecc:browser-qa", "/ecc:canary-watch", "report_environment").endsWith("end your turn.");
+
+    assertThat(FirstMessage.retro("PAY-311")).contains("The work on PAY-311 is merged and checked",
+        "/ecc:rules-distill", "at most one rule", "report_retro", "report no rule and say why", "Change no file");
+
+    assertThat(FirstMessage.closeFailed("CI failed on pull request #214.", null, true, true))
+        .startsWith("Close failed for the work you handed off: CI failed on pull request #214.\n\nThe person sent")
+        .contains("/ecc:verification-loop", "/ecc:tdd-workflow", "report_work")
+        .endsWith("all three checks run again before the next hand-off.");
+    assertThat(FirstMessage.closeFailed("1 of 2 cases failed on the test environment.", "1. c\n   e", false, false))
+        .contains("environment.\n\n1. c\n   e\n\nThe person sent")
+        .endsWith("it goes to the person to hand off again.");
+  }
+
+  @Test
   void gateRooksMessagesAboutTheWorkAskForItsReportAndSendFindingsWhereTheyBelong() {
     assertThat(FirstMessage.askFor(Stage.IMPLEMENTATION, false, true)).startsWith("If the work is done, report it "
         + "with report_work: what changed, every deviation from the plan,")

@@ -1,6 +1,7 @@
 package com.gaterook.core.development;
 
 import com.gaterook.core.development.internal.DisplayPaths;
+import com.gaterook.core.development.internal.git.PullState;
 import com.gaterook.core.development.internal.git.Worktrees;
 import com.gaterook.core.development.internal.tracker.IssueTracker;
 import com.gaterook.core.development.internal.tracker.Link;
@@ -25,6 +26,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.BiFunction;
 import java.util.regex.Pattern;
@@ -503,6 +505,21 @@ public class Trackers {
     String cleanBody = mask(body).text();
     return call(connectionId, (tracker, link) -> tracker.openPullRequest(link, repository, head, base, cleanTitle,
         cleanBody, draft));
+  }
+
+  /** The pull request {@code number} of {@code repository}, with CI on its head, through a connection that hosts code. */
+  public PullState pullRequest(String connectionId, String repository, int number) {
+    return call(connectionId, (tracker, link) -> tracker.pullRequest(link, repository, number));
+  }
+
+  /** The newest pull request from the branch {@code head} of {@code repository} itself; empty when there is none. */
+  public Optional<PullState> pullRequestFrom(String connectionId, String repository, String head) {
+    return call(connectionId, (tracker, link) -> tracker.pullRequestFrom(link, repository, head));
+  }
+
+  /** CI on the commit {@code sha} of {@code repository} ({@link PullState#ci}). */
+  public String commitChecks(String connectionId, String repository, String sha) {
+    return call(connectionId, (tracker, link) -> tracker.commitChecks(link, repository, sha));
   }
 
   // ── Runs: settings, what an agent gets, moves and work ──────────────────────────────────────────────────────

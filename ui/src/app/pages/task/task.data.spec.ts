@@ -29,6 +29,7 @@ import {
   pullNumber,
   pullRequests,
   stageWait,
+  taskClosed,
   usageLimit,
   questionMeta,
   runOfIssue,
@@ -45,7 +46,7 @@ import {
   workingOf,
 } from './task.data';
 import {
-  TEST_PLAN_REPORT, afterWork, checks, limitedReview, pipeline, waitingApproval, withStage,
+  HANDED_OFF, MERGED, TEST_PLAN_REPORT, afterWork, checks, closing, limitedReview, pipeline, waitingApproval, withStage,
 } from './task.fixtures';
 
 const run = (more: Partial<Run> = {}): Run =>
@@ -175,6 +176,46 @@ describe('a run’s status', () => {
     expect(still.done).toBe(3);
   });
 
+  it('counts Close done once the run’s own read has the task closed', () => {
+    const listed = closing([]);
+    const read = closing([MERGED], {}, { state: 'done', outcome: 'done', summary: 'Closed' });
+    const merged = withResults(run({ pipeline: listed }), run({ pipeline: read })).pipeline!;
+    expect(merged.stages.find((s) => s.id === 'close')).toMatchObject({ state: 'done', summary: 'Closed' });
+    expect(merged.done).toBe(listed.done + 1);
+  });
+
+  it('on Close, waits for the person’s decisions after the hand-off too, and for nothing while it follows the merge', () => {
+    const onClose = (p: Run['pipeline'], state: Run['state'] = 'handed-off') => run({ state, handoff: HANDED_OFF, pipeline: p });
+    const decisions = (['failed', 'merge', 'environment', 'rule', 'retro'] as const).map((waiting) => {
+      const r = onClose(closing([], { waiting }));
+      const s = runStatus(r);
+      return [stageWait(r), s.label, s.tone, s.icon, s.badge, s.fragment, needsYou(r)];
+    });
+    expect(decisions).toEqual([
+      ['failed', 'Close failed', 'warning', 'triangle-alert', true, 'tk-asked', true],
+      ['merge', 'Mark the merge', 'info', 'git-merge', true, 'tk-asked', true],
+      ['environment', 'Merged · test environment next', 'info', 'flask-conical', true, 'tk-asked', true],
+      ['rule', '1 rule suggested', 'brand', 'lightbulb', true, 'tk-asked', true],
+      ['retro', 'Retrospective didn’t finish', 'warning', 'triangle-alert', true, 'tk-asked', true],
+    ]);
+    // A merge to mark can wait for the person's merge: it ranks after the decisions that close the task.
+    expect(runStatus(onClose(closing([], { waiting: 'merge' }))).rank).toBe(2);
+    expect(runStatus(onClose(closing([], { waiting: 'rule' }))).rank).toBe(1);
+    // GateRook resumes the run for the agent's turns on Close: between them the wait is the person's all the same.
+    expect(stageWait(onClose(closing([MERGED], { waiting: 'environment' }), 'idle'))).toBe('environment');
+    // Following the merge, or while the agent checks the test environment, nothing is the person's.
+    const following = onClose(closing([]));
+    expect([stageWait(following), needsYou(following), runStatus(following).badge]).toEqual([null, false, false]);
+    expect(needsYou(onClose(closing([MERGED]), 'idle'))).toBe(false);
+
+    // Closed: its run takes nothing more, and the list says so.
+    const closed = onClose(closing([MERGED], {}, { state: 'done', outcome: 'done' }));
+    expect(taskClosed(closed)).toBe(true);
+    expect(runStatus(closed)).toMatchObject({ label: 'Closed', tone: 'success', badge: false, rank: 5 });
+    expect(taskClosed(following)).toBe(false);
+    expect(taskClosed(null)).toBe(false);
+  });
+
   it('counts an issue’s runs and names the others a dialog leaves as they are', () => {
     const first = run({ id: 'a', createdAt: '2026-10-22T10:00:00Z' });
     const second = run({ id: 'b', state: 'stopped', createdAt: '2026-10-22T11:00:00Z' });
@@ -216,8 +257,11 @@ describe('a run’s status', () => {
     for (const state of ['working', 'stopped'] as const) {
       expect(stageWait(run({ state, pipeline: waitingApproval() }))).toBeNull();
     }
-    // Nor while the agent's turn the person asked to open the pull request is on its way.
-    expect(stageWait(run({ state: 'idle', pipeline: afterWork('hand-off', [], { waiting: 'publish' }) }))).toBeNull();
+    // Nor while the agent's turn the person asked to open the pull request is on its way, or once GateRook looks for it.
+    const publish = run({ state: 'idle', pipeline: afterWork('hand-off', [], { waiting: 'publish' }) });
+    expect(stageWait(publish)).toBeNull();
+    expect(needsYou(publish)).toBe(false);
+    expect(runStatus(publish)).toMatchObject({ label: 'Waits for the pull request', tone: 'neutral', badge: false, fragment: null });
     expect(needsYou(run({ state: 'stopped', pipeline: waitingApproval() }))).toBe(false);
   });
 

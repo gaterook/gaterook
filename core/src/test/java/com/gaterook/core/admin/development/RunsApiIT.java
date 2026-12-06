@@ -175,11 +175,13 @@ class RunsApiIT {
 
   /**
    * Starts a core on {@code home} using only test programs for Claude Code, Codex and the GitHub CLI. A message sent
-   * into a turn restarts it only while the agent hasn't answered, so the tests that steer don't depend on timing.
+   * into a turn restarts it only while the agent hasn't answered, so the tests that steer don't depend on timing; nor
+   * does Close read the pull requests on its own while a test reads what gh was asked (RunStagesIT follows them).
    */
   private static void open(Path home) {
     core = TestCore.reopen(home, "--gateway.development.user-home=" + userHome,
         "--gateway.development.restart-window=0s",
+        "--gateway.development.close-poll=0s",
         "--gateway.development.test-program.claude-code=" + claude,
         "--gateway.development.test-program.codex=" + base.resolve("bin/codex"),
         "--gateway.development.test-program.gh=" + gh);
@@ -3066,7 +3068,7 @@ class RunsApiIT {
   }
 
   @Test
-  void aHandOffThatLeftThePullRequestOutLetsGateRookMergeAndOpenItLater() throws Exception {
+  void aHandOffThatLeftThePullRequestOutLetsGateRookOpenItLater() throws Exception {
     int comments = jira.to("POST", "/rest/api/2/issue/PAY-311/comment").size();
     JsonNode r = start("write fix.txt round half up\n" + REPORT + "\nsay Refunds now round half up.", "edit", "")
         .get("run");
@@ -3098,18 +3100,7 @@ class RunsApiIT {
       assertThat(repository.get("pullRequestPending").asBoolean()).isTrue();
       assertThat(repository.get("defaultTarget").asString()).isEqualTo("master");
       assertThat(repository.get("targetBranches").has("master")).isTrue();
-      String local = repository.get("localTargetBranchOrder").get(0).asString();
-      var request = JSON.createObjectNode().put("headSha", plan.get("localMergeHeadSha").asString())
-          .put("treeSha", plan.get("treeSha").asString());
-      request.putObject("targets").putObject(repoId).put("branch", local)
-          .put("sha", repository.get("localTargetBranches").get(local).asString());
-      int said = said(id).size();
-      JsonNode merged = api.expect(200, HttpMethod.POST, "/api/development/runs/" + id + "/merge", request);
-      assertThat(merged.at("/merges/0/conflicts")).isEmpty();
-      assertThat(TestRepos.GIT.run(repo, "merge-base", "--is-ancestor", commit, "refs/heads/" + local).ok()).isTrue();
-      assertThat(merged.at("/merges/0/sha").asString()).isEqualTo(TestRepos.git(repo, "rev-parse", "refs/heads/" + local));
-      assertThat(said(id)).hasSize(said);
-      assertThat(TestRepos.git(bare, "rev-parse", "refs/heads/" + branch)).isEqualTo(commit);
+      // A merge into a local branch would finish Hand off as well (RunStagesIT): here the pull request comes next.
 
       // GateRook opens the pull request; the issue was updated by the hand-off and gets nothing more.
       JsonNode opened = api.expect(200, HttpMethod.POST, handoff, handOff(plan(id), "PAY-311: Round refunds half up",

@@ -1,5 +1,7 @@
 import {
   BriefReport,
+  ClosePull,
+  CloseReports,
   DevelopmentAgent,
   HandOffDone,
   HandOffPlan,
@@ -181,6 +183,43 @@ export function handedOff(done: HandOffDone = HANDED_OFF, off: readonly RunStage
   // The core's summary knows the first pull request only.
   const summary = pullRequestUrl ? `By you · pull request #${/\/pull\/(\d+)$/.exec(pullRequestUrl)?.[1]}` : 'Pushed by you · no pull request yet';
   return withStage(p, 'hand-off', { rounds: 1, outcome: leftOut ? 'waiting' : 'done', endedAt: done.at, report, summary });
+}
+
+/** Pull request #214 as Close reads it: open, CI passed on its head. */
+export const PULL_214: ClosePull = {
+  id: 'repo_1', branch: 'gaterook/pay-311', folder: '~/code/payments-api',
+  url: 'https://github.com/acme/payments-api/pull/214', number: 214, state: 'open', base: 'main', ci: 'passed',
+};
+
+/** The same pull request merged into main at 13:10, CI passed on the merge. */
+export const MERGED_214: ClosePull = {
+  ...PULL_214, state: 'merged', mainCi: 'passed', mergeSha: 'fed9876', mergedAt: '2026-10-22T13:10:00Z',
+};
+
+/** A part of Close in round 1 (merge, environment, retro or main), done unless `more` says otherwise. */
+export const closePartOf = (part: 'merge' | 'environment' | 'retro' | 'main', more: Partial<RunStagePart> = {}): RunStagePart => ({
+  round: 1, part, outcome: 'done', summary: null, startedAt: null, endedAt: null, report: null, ...more,
+});
+
+/** Close's merge part: pull request #214 merged at 13:10 and read through `gh`. */
+export const MERGED = closePartOf('merge', {
+  summary: 'Pull request #214 merged', startedAt: '2026-10-22T12:40:00Z', endedAt: '2026-10-22T13:12:00Z',
+  report: { pulls: [MERGED_214], via: 'cli' },
+});
+
+/**
+ * PAY-311 on Close after the hand-off at 12:40 (pull request #214): Close's `parts` of round 1, what it waits for and
+ * `close` for the stage itself. As the core's read has it, Close's line is the close's own once it is in, else its
+ * latest part of the round: the retrospective, the test environment, the merge.
+ */
+export function closing(parts: readonly RunStagePart[], more: Partial<RunPipeline> = {}, close: Partial<RunStage> = {}): RunPipeline {
+  const p = { ...handedOff(), ...more };
+  const of = (part: string) => parts.find((x) => x.round === p.round && x.part === part);
+  const shown = of('main') ?? of('retro') ?? of('environment') ?? of('merge');
+  const line: Partial<RunStage> = shown
+    ? { summary: shown.summary ?? null, outcome: shown.outcome, endedAt: shown.endedAt ?? null, report: (shown.report ?? null) as CloseReports | null }
+    : {};
+  return withStage(p, 'close', { ...line, parts, ...close });
 }
 
 /** PAY-311 on Plan review, whose session stopped at the account's usage limit, which resets at 16:00. */

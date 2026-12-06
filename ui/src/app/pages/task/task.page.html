@@ -68,7 +68,7 @@
                 @if (ph === 'work' && r.state !== 'ready') {
                   <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" aria-haspopup="dialog" aria-controls="tk-stop" (click)="askStop($any($event.currentTarget))"><svg lucideIcon="circle-stop" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Stop run</span></button>
                 } @else {
-                  @if (r.state === 'handed-off' && resumable(r)) {
+                  @if (r.state === 'handed-off' && resumable(r) && !closed()) {
                     <button class="gw-menu__item" type="button" role="menuitem" tabindex="-1" [attr.aria-disabled]="busy() ? 'true' : null" (click)="resume()"><svg lucideIcon="play" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Continue run</span></button>
                   }
                   <button class="gw-menu__item gw-menu__item--danger" type="button" role="menuitem" tabindex="-1" aria-haspopup="dialog" aria-controls="tk-discard" (click)="askDiscard($any($event.currentTarget))"><svg lucideIcon="trash-2" class="gw-icon gw-menu__icon"></svg><span class="gw-menu__label">Discard run</span></button>
@@ -162,7 +162,7 @@
                 <button class="gw-btn gw-btn--sm" [class.gw-btn--primary]="a.primary" type="button" [attr.aria-haspopup]="hand ? 'dialog' : null" [attr.aria-controls]="hand ? 'tk-handoff' : null" [attr.aria-disabled]="busy() ? 'true' : null" [attr.aria-busy]="acting ? 'true' : null" (click)="answer(a.answer, $any($event.currentTarget))">@if (acting) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>} @else {<svg [lucideIcon]="a.actionIcon" class="gw-icon gw-icon--sm"></svg>} {{ a.action }}</button>
                 @if (a.other; as o) {
                   @let otherActing = answering(o.answer);
-                  <button class="gw-btn gw-btn--sm" type="button" [attr.aria-disabled]="busy() ? 'true' : null" [attr.aria-busy]="otherActing ? 'true' : null" (click)="answer(o.answer, $any($event.currentTarget))">@if (otherActing) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>} @else {<svg [lucideIcon]="o.icon" class="gw-icon gw-icon--sm"></svg>} {{ o.label }}</button>
+                  <button class="gw-btn gw-btn--sm" type="button" [attr.aria-disabled]="busy() ? 'true' : null" [attr.aria-busy]="otherActing ? 'true' : null" (click)="answer(o.answer, $any($event.currentTarget))">@if (otherActing) {<span class="gw-spinner gw-spinner--sm" aria-hidden="true"></span>} @else if (o.icon; as icon) {<svg [lucideIcon]="icon" class="gw-icon gw-icon--sm"></svg>} {{ o.label }}</button>
                 }
                 @if (a.limited && hasAlternative() && canSwitch()) {
                   <button class="gw-btn gw-btn--sm" type="button" aria-haspopup="dialog" aria-controls="tk-switch" [attr.aria-disabled]="busy() ? 'true' : null" (click)="askSwitch($any($event.currentTarget))"><svg lucideIcon="replace" class="gw-icon gw-icon--sm"></svg> Switch agent</button>
@@ -191,7 +191,7 @@
       }
       @if (conversationRun(); as chatRun) {
         <ng-container [ngTemplateOutlet]="chat" [ngTemplateOutletContext]="{ $implicit: chatRun }" />
-        @if (r && (ph === 'work' || ph === 'review' || resumable(r))) {
+        @if (r && !noMessages() && (ph === 'work' || ph === 'review' || resumable(r))) {
           @let target = replyTarget();
           <form gwRunComposer [run]="r" [agent]="agentName()" [question]="target?.refusal ? null : target?.itemId ?? null"
             [refusal]="target?.refusal ?? null" [replyContext]="replyChoices().length ? target?.label ?? '' : ''"

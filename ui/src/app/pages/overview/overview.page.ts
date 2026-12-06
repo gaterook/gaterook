@@ -17,7 +17,7 @@ import { agentName } from '../agents/agents.data';
 import { AttachmentDraft, GwDraftAttachments, taskFileHint } from '../task/draft-attachments';
 import { TaskDraftStore } from '../task/task-draft.store';
 import { StartChoice, byUrgency, inProgress, needsYou, runOfIssue, startChoices } from '../task/task.data';
-import { RunCard, handedOffNote, planLine, runCard } from '../tasks/agents-at-work';
+import { RunCard, handedOffNote, planLine, runCard, runMoment } from '../tasks/agents-at-work';
 import { inTaskList, issueFieldsFromPrompt, issueKind } from '../tasks/issues.data';
 import { problem, trackerChoices } from '../tasks/trackers.data';
 
@@ -178,6 +178,7 @@ export class OverviewPage {
   protected readonly plan = planLine;
   /** A handed-off task's line: what its Close or Hand off waits for. */
   protected readonly note = handedOffNote;
+  protected readonly moment = runMoment;
   protected readonly serviceMarks = SERVICE_MARKS;
 
   /** `null` until the ticket systems are read. */

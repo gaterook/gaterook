@@ -225,7 +225,8 @@ class RunTicketController {
         case "list_changes" -> json.valueToTree(runs.changesForCheck(access));
         case "get_diff" -> json.valueToTree(runs.diffForCheck(access, args.get("path").asString(),
             args.path("offset").asInt(0)));
-        case "report_brief", "report_plan", "report_plan_review", "report_test_plan", "report_work", "report_check" ->
+        case "report_brief", "report_plan", "report_plan_review", "report_test_plan", "report_work", "report_check",
+            "report_environment", "report_retro" ->
             json.createObjectNode().put("recorded", true).put("next", runs.reportStage(access, name, args));
         default -> throw new IllegalStateException("Task tool is missing its handler.");
       };

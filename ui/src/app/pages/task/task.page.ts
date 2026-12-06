@@ -88,8 +88,10 @@ import {
   pullRequestLeftOut,
   resumable,
   runsOfIssue,
+  stageWait,
   startChoices,
   stepsOf,
+  taskClosed,
   took,
   trackerName,
   subagentsOf,
@@ -97,6 +99,7 @@ import {
   withResults,
   workingOf,
 } from './task.data';
+import { environmentCases } from './close-stage';
 import { appAnchor } from '../clients/clients-view';
 
 /** Other tools, including shell commands, can write to the worktree. */
@@ -105,8 +108,17 @@ const READ_ONLY_TOOLS = new Set(['read', 'search', 'fetch', 'think']);
 const NEAR_END = 80;
 const DIFFS_PER_BATCH = 20;
 
+/**
+ * Hand off can still be opened, so its plan is worth reading: in Review, on a partial hand-off, or when the pull request
+ * was left out. On Close the hand-off is done and nothing there opens it again.
+ */
+function handOffOpens(r: Run): boolean {
+  if (r.pipeline?.stage === 'close') return false;
+  return phaseOf(r) === 'review' || !!r.handoff?.partial || (r.state === 'handed-off' && pullRequestLeftOut(r.handoff));
+}
+
 /** An action of the page under way: its button shows a spinner, and the other actions wait for it. */
-type Busy = 'interrupt' | 'stop' | 'discard' | 'resume' | 'approve' | 'ask' | 'retry' | 'send-back' | 'allow-round';
+type Busy = 'interrupt' | 'stop' | 'discard' | 'resume' | Exclude<AskAnswer, 'hand-off'>;
 
 interface ReplyTarget {
   readonly itemId: string;
@@ -459,9 +471,12 @@ export class TaskPage {
   protected readonly planned = computed(() => planOf(this.agentItems()));
   protected readonly subagents = computed(() => subagentsOf(this.agentItems()));
   protected readonly review = computed(() => reviewOf(this.items(), this.plan()));
-  /** The next messages the summary suggests in Review; Hand off is the Review card's own action. */
+  /**
+   * The next messages the summary suggests in Review; Hand off is the Review card's own action. On Close the work is
+   * handed off and merged: a turn GateRook asked for ends there, and testing or walking through it again isn't next.
+   */
   protected readonly suggestions = computed(() =>
-    this.phase() === 'review' && this.itemsLoaded() && !this.itemsError()
+    this.phase() === 'review' && this.run()?.pipeline?.stage !== 'close' && this.itemsLoaded() && !this.itemsError()
       ? this.review().actions.filter(a => a.kind !== 'handoff') : [],
   );
   /** The pull request target the agent suggested for the hand-off, if any. */
@@ -634,7 +649,17 @@ export class TaskPage {
   );
   protected readonly canSwitch = computed(() => {
     const r = this.run();
-    return !!r?.worktree && (r.state === 'working' || r.state === 'idle' || resumable(r));
+    return !!r?.worktree && !taskClosed(r) && (r.state === 'working' || r.state === 'idle' || resumable(r));
+  });
+  /** The task closed on this run: Close's own result is in, and the run takes no more messages. */
+  protected readonly closed = computed(() => taskClosed(this.run()));
+  /**
+   * The message box goes: a closed task takes no more messages, and the rule the retrospective suggests waits for
+   * its two answers alone.
+   */
+  protected readonly noMessages = computed(() => {
+    const r = this.run();
+    return !!r && (taskClosed(r) || stageWait(r) === 'rule');
   });
   protected readonly limit = computed(() => usageLimit(this.items(), this.time.minute()));
   protected readonly switchChoices = computed(() => {
@@ -743,8 +768,7 @@ export class TaskPage {
         if (!r || r.state === 'changed') return;
         if (r.pipeline && stagesChanged) void this.readResults(r.id);
         if (phaseChanged) void this.readDiff(r.id);
-        if (planChanged && (phaseOf(r) === 'review' || r.handoff?.partial ||
-          r.state === 'handed-off' && pullRequestLeftOut(r.handoff))) void this.readPlan(r.id);
+        if (planChanged && handOffOpens(r)) void this.readPlan(r.id);
       });
     });
     const offs = [
@@ -754,7 +778,9 @@ export class TaskPage {
         // The three checks work in sessions of their own: one that starts or ends changes neither the run's state nor
         // its conversation, so only the run's own read says how far each check is.
         const r = this.run();
-        if (r?.id === e.runId && r.pipeline?.stage === 'checks') void this.readResults(r.id);
+        // So do Close's reads of the pull request and CI, which change no more than its line on a handed-off run.
+        const stage = r?.pipeline?.stage;
+        if (r?.id === e.runId && (stage === 'checks' || stage === 'hand-off' || stage === 'close')) void this.readResults(r.id);
       }),
       // A call of the run's endpoints waits in Approvals, or was decided.
       this.events.on('approval.requested', () => void this.readCalls()),
@@ -879,8 +905,8 @@ export class TaskPage {
     if (!updated || this.destroyRef.destroyed || updated.connectionId !== this.connection() || updated.key !== this.key()) return;
     this.issue.update(issue => issue && { ...issue, status: updated.status, statusCategory: updated.statusCategory });
     await this.readIssue(updated.connectionId, updated.key);
-    const id = this.run()?.id;
-    if (id && this.phase() === 'review') await this.readPlan(id);
+    const r = this.run();
+    if (r && this.phase() === 'review' && handOffOpens(r)) await this.readPlan(r.id);
   }
 
   /** What starting a run does to the ticket, from the connection's settings for runs; the row stays out unread. */
@@ -1303,7 +1329,8 @@ export class TaskPage {
 
   /**
    * An answer of the alert: approve the plan, ask for a report, try a stage's own session again, send the run back to
-   * Plan or allow it one more round after its last round of checks, or open the hand-off.
+   * Plan or allow it one more round after its last round of checks, or open the hand-off; on Close, one of its
+   * decisions.
    */
   protected answer(answer: AskAnswer, opener: HTMLElement): void {
     switch (answer) {
@@ -1322,9 +1349,85 @@ export class TaskPage {
       case 'hand-off':
         this.openHandOff(opener, this.handOffTarget());
         return;
-      default:
+      case 'retry':
         void this.retryStages();
+        return;
+      default:
+        void this.closeAnswer(answer);
     }
+  }
+
+  /**
+   * One of Close's decisions in one click (kit task.html): the merge the person marks, Send back to Implementation or
+   * Close anyway after a failure, the check on the test environment, the retrospective again or the close without it,
+   * and the rule added or skipped. Its toast says what happens next.
+   */
+  protected async closeAnswer(answer: Exclude<AskAnswer, 'approve' | 'ask' | 'send-back' | 'allow-round' | 'hand-off' | 'retry'>): Promise<void> {
+    const r = this.run();
+    if (!r || this.busy()) return;
+    const agent = this.agentName();
+    const p = r.pipeline;
+    const checks = p?.stages.find((s) => s.id === 'checks')?.state !== 'skipped';
+    const cases = p ? (environmentCases(p) ?? 0) : 0;
+    const closedToast = (body: string) => ({ tone: 'success' as const, title: 'Task closed', body });
+    const answers = {
+      'mark-merged': {
+        call: () => this.api.markMerged(r.id),
+        failed: 'The work wasn’t marked merged',
+        toast: {
+          title: 'Marked as merged',
+          body: cases ? 'The check on the test environment is next.' : `${agent} looks back at the task next.`,
+        },
+      },
+      'close-back': {
+        call: () => this.api.sendBackFromClose(r.id),
+        failed: 'The run wasn’t sent back to Implementation',
+        toast: {
+          title: 'Sent back to Implementation',
+          body: `${agent} fixes what failed${checks ? ', then all three checks run again' : ''}.`,
+        },
+      },
+      'close-anyway': {
+        call: () => this.api.closeAnyway(r.id),
+        failed: 'The task wasn’t closed',
+        toast: closedToast(`${r.key} is closed as it is.`),
+      },
+      'check-environment': {
+        call: () => this.api.checkEnvironment(r.id),
+        failed: 'The check on the test environment didn’t start',
+        toast: {
+          title: 'Checking on the test environment',
+          body: `${agent} runs ${cases ? `${cases === 1 ? 'the case' : `the ${cases} cases`} of the test plan` : 'the check'} through the run’s endpoints.`,
+        },
+      },
+      'retry-retro': {
+        call: () => this.api.retryRetro(r.id),
+        failed: 'The retrospective didn’t start again',
+        toast: { title: 'Trying the retrospective again', body: `${agent} looks back at the task.` },
+      },
+      'close-without-rule': {
+        call: () => this.api.closeWithoutRule(r.id),
+        failed: 'The task wasn’t closed',
+        toast: closedToast(`${r.key} is closed without a new rule.`),
+      },
+      'add-rule': {
+        call: () => this.api.addRule(r.id),
+        failed: 'The rule wasn’t added',
+        toast: {
+          tone: 'success' as const,
+          title: 'Rule added',
+          // The project by its name, as the kit says it ("on Orders"), else its key.
+          body: `Agents get it at the start of every run on ${this.issue()?.projectName || r.scope || 'this project'}. ${r.key} is closed.`,
+        },
+      },
+      'skip-rule': {
+        call: () => this.api.skipRule(r.id),
+        failed: 'The rule wasn’t skipped',
+        toast: closedToast(`${r.key} is closed without a new rule.`),
+      },
+    } satisfies Record<typeof answer, { call: () => Promise<Run>; failed: string; toast: { tone?: 'success'; title: string; body: string } }>;
+    const a = answers[answer];
+    if (await this.act(answer, a.call, a.failed)) this.toasts.show(a.toast);
   }
 
   /** The answer in progress shows its spinner; the hand-off is a dialog, never busy. */

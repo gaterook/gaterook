@@ -13,6 +13,7 @@ import com.gaterook.core.development.IssueSort;
 import com.gaterook.core.development.RunSettings;
 import com.gaterook.core.development.TrackerHarness;
 import com.gaterook.core.development.TrackerServer;
+import com.gaterook.core.development.internal.git.PullState;
 import com.gaterook.core.development.internal.tracker.Credential;
 import com.gaterook.core.development.internal.tracker.Link;
 import com.gaterook.core.development.internal.tracker.RunOptions;
@@ -389,6 +390,97 @@ class GitHubTrackerTest {
         .isInstanceOf(TrackerException.class).satisfies(e -> assertThat(((TrackerException) e).kind())
             .isEqualTo(Kind.REJECTED));
     assertThatThrownBy(() -> github.openPullRequest(link(Map.of()), "../x", "b", "main", "t", "", false))
+        .isInstanceOf(TrackerException.class);
+  }
+
+  private static final String HEAD = "a".repeat(40);
+  private static final String MERGE = "b".repeat(40);
+
+  private void checks(String repo, String sha, String runs, String statuses) {
+    server.on("GET", "/api/v3/repos/" + repo + "/commits/" + sha + "/check-runs", r -> TrackerServer.json(200,
+        "{\"check_runs\":[" + runs + "]}"));
+    server.on("GET", "/api/v3/repos/" + repo + "/commits/" + sha + "/status", r -> TrackerServer.json(200,
+        "{\"state\":\"pending\",\"statuses\":[" + statuses + "]}"));
+  }
+
+  @Test
+  void aPullRequestIsReadWithCiOnItsHeadAndOnlyOnTheConnectionsOwnSite() throws Exception {
+    String web = server.address();
+    server.on("GET", "/api/v3/repos/acme/api/pulls/7", r -> TrackerServer.json(200, "{\"number\":7,\"html_url\":\""
+        + web + "/acme/api/pull/7\",\"state\":\"closed\",\"merged\":true,\"merged_at\":\"2026-12-06T10:42:00Z\","
+        + "\"merge_commit_sha\":\"" + MERGE + "\",\"base\":{\"ref\":\"main\"},\"head\":{\"sha\":\"" + HEAD
+        + "\",\"ref\":\"gaterook/api-12\",\"repo\":{\"full_name\":\"acme/api\"}}}"));
+    checks("acme/api", HEAD, "{\"status\":\"completed\",\"conclusion\":\"success\"}", "");
+
+    assertThat(github.pullRequest(link(Map.of()), "acme/api", 7)).isEqualTo(new PullState(web + "/acme/api/pull/7", 7,
+        PullState.MERGED, Instant.parse("2026-12-06T10:42:00Z"), "main", HEAD, MERGE, PullState.PASSED));
+    assertThat(server.to("GET", "/api/v3/repos/acme/api/commits/" + HEAD + "/check-runs").getFirst().getUrl()
+        .queryParameter("per_page")).isEqualTo("100");
+
+    // Open, with a failed status: its merge commit means nothing until it is merged.
+    String failing = "c".repeat(40);
+    server.on("GET", "/api/v3/repos/acme/api/pulls/8", r -> TrackerServer.json(200, "{\"number\":8,\"html_url\":\""
+        + web + "/acme/api/pull/8\",\"state\":\"open\",\"merged_at\":null,\"merge_commit_sha\":\"" + MERGE
+        + "\",\"base\":{\"ref\":\"main\"},\"head\":{\"sha\":\"" + failing + "\"}}"));
+    checks("acme/api", failing, "{\"status\":\"in_progress\",\"conclusion\":null}", "{\"state\":\"failure\"}");
+    PullState open = github.pullRequest(link(Map.of()), "acme/api", 8);
+    assertThat(open.state()).isEqualTo(PullState.OPEN);
+    assertThat(open.mergeSha()).isNull();
+    assertThat(open.ci()).isEqualTo(PullState.FAILED);
+
+    // Closed without a merge, by a token that can't read checks: it still reads, and CI is unknown.
+    String unread = "d".repeat(40);
+    server.on("GET", "/api/v3/repos/acme/api/pulls/9", r -> TrackerServer.json(200, "{\"number\":9,\"html_url\":\""
+        + web + "/acme/api/pull/9\",\"state\":\"closed\",\"merged\":false,\"merged_at\":null,\"head\":{\"sha\":\""
+        + unread + "\"}}"));
+    server.on("GET", "/api/v3/repos/acme/api/commits/" + unread + "/check-runs", r -> TrackerServer.json(403,
+        "{\"message\":\"Resource not accessible by personal access token\"}"));
+    PullState closed = github.pullRequest(link(Map.of()), "acme/api", 9);
+    assertThat(closed.closed()).isTrue();
+    assertThat(closed.ci()).isEqualTo(PullState.UNKNOWN);
+
+    // Another site's address is not the pull request asked for, nor is another number.
+    server.on("GET", "/api/v3/repos/acme/api/pulls/10", r -> TrackerServer.json(200, "{\"number\":10,\"html_url\":"
+        + "\"https://evil.example/acme/api/pull/10\",\"state\":\"open\"}"));
+    assertThatThrownBy(() -> github.pullRequest(link(Map.of()), "acme/api", 10)).isInstanceOf(TrackerException.class);
+    server.on("GET", "/api/v3/repos/acme/api/pulls/11", r -> TrackerServer.json(200, "{\"number\":12,\"html_url\":\""
+        + web + "/acme/api/pull/12\",\"state\":\"open\"}"));
+    assertThatThrownBy(() -> github.pullRequest(link(Map.of()), "acme/api", 11)).isInstanceOf(TrackerException.class);
+    assertThatThrownBy(() -> github.pullRequest(link(Map.of()), "../x", 7)).isInstanceOf(TrackerException.class);
+    assertThatThrownBy(() -> github.pullRequest(link(Map.of()), "acme/api", 0)).isInstanceOf(TrackerException.class);
+  }
+
+  @Test
+  void thePullRequestOfARunsBranchIsTheRepositorysOwnNeverAForksOfTheSameName() throws Exception {
+    String web = server.address();
+    server.on("GET", "/api/v3/repos/acme/api/pulls", r -> TrackerServer.json(200, "["
+        + "{\"number\":21,\"html_url\":\"" + web + "/acme/api/pull/21\",\"state\":\"open\",\"head\":{\"sha\":\""
+        + MERGE + "\",\"ref\":\"gaterook/api-12\",\"repo\":{\"full_name\":\"mallory/api\"}},\"base\":{\"ref\":"
+        + "\"main\"}},"
+        + "{\"number\":20,\"html_url\":\"" + web + "/acme/api/pull/20\",\"state\":\"open\",\"head\":{\"sha\":\""
+        + HEAD + "\",\"ref\":\"gaterook/api-12\",\"repo\":{\"full_name\":\"Acme/API\"}},\"base\":{\"ref\":"
+        + "\"main\"}}]"));
+    checks("acme/api", HEAD, "", "");
+
+    assertThat(github.pullRequestFrom(link(Map.of()), "acme/api", "gaterook/api-12")).contains(new PullState(
+        web + "/acme/api/pull/20", 20, PullState.OPEN, null, "main", HEAD, null, PullState.NONE));
+    var asked = server.to("GET", "/api/v3/repos/acme/api/pulls").getFirst().getUrl();
+    assertThat(asked.queryParameter("head")).isEqualTo("acme:gaterook/api-12");
+    assertThat(asked.queryParameter("state")).isEqualTo("all");
+
+    server.on("GET", "/api/v3/repos/acme/web/pulls", r -> TrackerServer.json(200, "[]"));
+    assertThat(github.pullRequestFrom(link(Map.of()), "acme/web", "gaterook/api-12")).isEmpty();
+    assertThatThrownBy(() -> github.pullRequestFrom(link(Map.of()), "acme/api", "--evil"))
+        .isInstanceOf(TrackerException.class);
+  }
+
+  @Test
+  void ciOnACommitComesFromItsCheckRunsAndStatuses() {
+    checks("acme/api", MERGE, "{\"status\":\"completed\",\"conclusion\":\"success\"}", "{\"state\":\"success\"}");
+    assertThat(github.commitChecks(link(Map.of()), "acme/api", MERGE)).isEqualTo(PullState.PASSED);
+    checks("acme/api", HEAD, "{\"status\":\"queued\",\"conclusion\":null}", "");
+    assertThat(github.commitChecks(link(Map.of()), "acme/api", HEAD)).isEqualTo(PullState.PENDING);
+    assertThatThrownBy(() -> github.commitChecks(link(Map.of()), "acme/api", "main"))
         .isInstanceOf(TrackerException.class);
   }
 

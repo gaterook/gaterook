@@ -7,7 +7,12 @@ import com.gaterook.core.platform.IntegrityAlerts;
 import com.gaterook.core.platform.RowMac;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.core.JacksonException;
@@ -90,6 +95,38 @@ public final class StageRows {
       results.add(r);
     }
     return new Found(true, List.copyOf(results));
+  }
+
+  /**
+   * The latest result of {@code stage}'s part {@code part} of each of {@code runs}, read at once for a list. A run with
+   * a row of that part that doesn't verify is reported and has none.
+   */
+  public Map<String, Result> latestOf(Collection<DevelopmentRunEntity> runs, Stage stage, String part) {
+    Map<String, DevelopmentRunEntity> byId = new HashMap<>();
+    runs.forEach(r -> byId.put(r.getId(), r));
+    if (byId.isEmpty()) {
+      return Map.of();
+    }
+    List<DevelopmentRunStageEntity> rows = readTx.execute(s -> stages.findByRunIdInAndStageAndPart(byId.keySet(),
+        stage.id(), part));
+    Map<String, Result> latest = new HashMap<>();
+    Set<String> changed = new HashSet<>();
+    for (DevelopmentRunStageEntity row : rows) {
+      if (changed.contains(row.getRunId())) {
+        continue;
+      }
+      Result r = mac.verify(TABLE, id(row), row.getVersion(), fields(row), row.getMac()) ? result(row) : null;
+      if (r == null) {
+        DevelopmentRunEntity run = byId.get(row.getRunId());
+        alerts.report("development-run", run.getId(), run.getIssueKey() + " (" + run.getAgent() + ")",
+            "development run stage results");
+        changed.add(row.getRunId());
+        latest.remove(row.getRunId());
+        continue;
+      }
+      latest.merge(row.getRunId(), r, (a, b) -> b.round() >= a.round() ? b : a);
+    }
+    return latest;
   }
 
   /** The round a new result of {@code stage} takes: one after the latest. */

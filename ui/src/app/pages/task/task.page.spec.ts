@@ -27,8 +27,8 @@ import { ToastService } from '../../kit/toast.service';
 import { GITHUB_SETTINGS, JIRA_SETTINGS } from '../tasks/run-settings.fixtures';
 import { TaskPage } from './task.page';
 import {
-  AGENTS, HANDED_OFF as PULL_REQUEST_OPENED, ISSUE, ITEMS, JIRA, LEFT_OUT, PLAN, afterWork, checks, handedOff, item,
-  limitedReview, pipeline, preview, run, waitingApproval, withStage,
+  AGENTS, HANDED_OFF as PULL_REQUEST_OPENED, ISSUE, ITEMS, JIRA, LEFT_OUT, MERGED, PLAN, afterWork, checks, closePartOf,
+  closing, handedOff, item, limitedReview, pipeline, preview, run, waitingApproval, withStage,
 } from './task.fixtures';
 
 const NOW = signal(Date.parse('2026-10-22T12:30:00Z'));
@@ -3256,6 +3256,171 @@ describe('Task: the stages of a run', () => {
     expect(text('[data-stage="hand-off"]', card(el))).toBe('Hand off, waits for you Pushed by you · no pull request yet 12:40');
     await click(merge);
     expect(el.querySelector<HTMLDialogElement>('#tk-handoff')!.open).toBe(true);
+  });
+
+  describe('on Close', () => {
+    const FAILED_CASE = closePartOf('environment', {
+      summary: '1 of 1 cases failed on the test environment', endedAt: '2026-10-22T13:21:00Z',
+      report: { cases: [{ case: 'A refund on stage reaches the customer after a failure', result: 'failed', evidence: 'The webhook went out once' }] },
+    });
+    const RULE = closePartOf('retro', {
+      endedAt: '2026-10-22T13:28:00Z', report: { rule: 'Run the refund tests against the stage database', why: 'the stage case caught it' },
+    });
+    const onClose = (p: Parameters<typeof withStage>[0], more: Parameters<typeof run>[0] = {}) => run({
+      state: 'handed-off', handoff: PULL_REQUEST_OPENED, prUrl: PULL_REQUEST_OPENED.pullRequestUrl, endedAt: PULL_REQUEST_OPENED.at,
+      pipeline: p, ...more,
+    });
+    /** The buttons outside dialogs with the primary look: one at most on the page. */
+    const primaries = (el: HTMLElement) => [...el.querySelectorAll('.gw-btn--primary')].filter((b) => !b.closest('dialog'))
+      .map((b) => b.getAttribute('aria-label') ?? b.textContent?.replace(/\s+/g, ' ').trim());
+
+    it('after a failure, sends the work back to Implementation in one click, beside Close anyway', async () => {
+      api['runs'].mockResolvedValue([onClose(closing([MERGED, FAILED_CASE], { waiting: 'failed' }))]);
+      const back = run({ state: 'working', pipeline: afterWork('implementation', [], { round: 2 }) });
+      api['sendBackFromClose'] = vi.fn().mockResolvedValue(back);
+      const { el, text, button, click, lastToast } = await open();
+      const alert = el.querySelector<HTMLElement>('#tk-asked')!;
+      expect(alert.classList).toContain('gw-alert--warning');
+      expect(text('.gw-alert__title', alert)).toBe('1 of 1 cases failed on the test environment');
+      expect(text('.gw-alert__body', alert)).toBe('Back on Implementation, Claude Code gets what failed and fixes it, and all three checks run again.');
+      // Close anyway sets the failure aside: no icon, and not the primary action.
+      const anyway = button('Close anyway', alert)!;
+      expect(anyway.querySelector('svg')).toBeNull();
+      expect(primaries(el)).toEqual(['Send back to Implementation']);
+      expect(text('#tk-stage-t')).toBe('Close');
+      expect(text('.gw-card__description', el.querySelector<HTMLElement>('[aria-labelledby="tk-stage-t"]')!))
+        .toBe('Close failed · waits for your decision');
+      expect(text('[data-stage="close"]', card(el))).toBe(
+        'Close, failed: waits for your decision 1 of 1 cases failed on the test environment · waits for you',
+      );
+
+      api['runs'].mockResolvedValue([back]);
+      await click(button('Send back to Implementation', alert));
+      expect(api['sendBackFromClose']).toHaveBeenCalledExactlyOnceWith('run_1');
+      expect(lastToast()).toMatchObject({
+        title: 'Sent back to Implementation', body: 'Claude Code fixes what failed, then all three checks run again.',
+      });
+      expect(el.querySelector('#tk-asked')).toBeNull();
+    });
+
+    it('closes the task as it is after a failure, and says why it couldn’t when it can’t', async () => {
+      const failed = onClose(closing([MERGED, FAILED_CASE], { waiting: 'failed' }));
+      api['runs'].mockResolvedValue([failed]);
+      const closed = onClose(closing([MERGED, FAILED_CASE, closePartOf('main', { report: { outcome: 'anyway' } })], {}, { state: 'done', outcome: 'done' }));
+      api['closeAnyway'] = vi.fn()
+        .mockRejectedValueOnce(new ApiError('conflict', 409, { title: 'Nothing to decide', detail: 'Close doesn’t wait for a decision now.' }))
+        .mockResolvedValueOnce(closed);
+      const { el, button, click, lastToast } = await open();
+      await click(button('Close anyway'));
+      expect(lastToast()).toMatchObject({ tone: 'danger', title: 'Nothing to decide' });
+      expect(button('Close anyway')?.getAttribute('aria-busy')).toBeNull();
+      api['runs'].mockResolvedValue([closed]);
+      await click(button('Close anyway'));
+      expect(lastToast()).toMatchObject({ tone: 'success', title: 'Task closed', body: 'PAY-311 is closed as it is.' });
+      expect(el.querySelector('#tk-asked')).toBeNull();
+    });
+
+    it('after the merge, starts the check on the test environment in one click', async () => {
+      api['runs'].mockResolvedValue([onClose(closing([MERGED], { waiting: 'environment' }))]);
+      const checking = onClose(closing([MERGED, closePartOf('environment', { outcome: 'working' })]), { state: 'working' });
+      api['checkEnvironment'] = vi.fn().mockResolvedValue(checking);
+      const { el, text, button, click, lastToast } = await open();
+      const alert = el.querySelector<HTMLElement>('#tk-asked')!;
+      expect(alert.classList).toContain('gw-alert--info');
+      expect(text('.gw-alert__title', alert)).toBe('Ready for the test environment');
+      expect(primaries(el)).toEqual(['Check on the test environment']);
+      api['runs'].mockResolvedValue([checking]);
+      await click(button('Check on the test environment', alert));
+      expect(api['checkEnvironment']).toHaveBeenCalledExactlyOnceWith('run_1');
+      expect(lastToast()).toMatchObject({
+        title: 'Checking on the test environment', body: 'Claude Code runs the case of the test plan through the run’s endpoints.',
+      });
+      expect(el.querySelector('#tk-asked')).toBeNull();
+      expect(text('[data-stage="close"]', card(el))).toBe('Close, in progress Checking on the test environment');
+    });
+
+    it('marks the merge GateRook can’t read in one click; it can wait, so Send stays primary', async () => {
+      const unread = closePartOf('merge', {
+        outcome: 'waiting', report: { pulls: [], via: 'cli', problem: 'GitHub answered 401: the token was revoked', failures: 3 },
+      });
+      api['runs'].mockResolvedValue([onClose(closing([unread], { waiting: 'merge' }))]);
+      api['markMerged'] = vi.fn().mockResolvedValue(onClose(closing([MERGED], { waiting: 'environment' })));
+      const { el, text, button, click, lastToast } = await open();
+      expect(text('#tk-asked .gw-alert__body')).toBe('GitHub answered 401: the token was revoked. Mark the work merged once it is, and Close goes on.');
+      expect(primaries(el)).toEqual(['Send to Claude Code']);
+      await click(button('Mark as merged'));
+      expect(api['markMerged']).toHaveBeenCalledExactlyOnceWith('run_1');
+      expect(lastToast()).toMatchObject({ title: 'Marked as merged', body: 'The check on the test environment is next.' });
+    });
+
+    it('adds the rule the retrospective suggests in one click, or skips it, with no message box while it waits', async () => {
+      api['runs'].mockResolvedValue([onClose(closing([MERGED, RULE], { waiting: 'rule' }))]);
+      const closedWith = (outcome: 'added' | 'skipped') => onClose(closing(
+        [MERGED, RULE, closePartOf('main', { report: { outcome, rule: 'Run the refund tests against the stage database' } })], {},
+        { state: 'done', outcome: 'done' },
+      ));
+      api['addRule'] = vi.fn().mockResolvedValue(closedWith('added'));
+      api['skipRule'] = vi.fn().mockResolvedValue(closedWith('skipped'));
+      const { el, text, button, click, lastToast } = await open();
+      const alert = el.querySelector<HTMLElement>('#tk-asked')!;
+      expect(alert.classList).toContain('gw-alert--brand');
+      expect(text('.gw-alert__title', alert)).toBe('1 rule suggested for the project');
+      expect(text('.gw-alert__body', alert)).toBe('“Run the refund tests against the stage database.” From this task: the stage case caught it.');
+      expect(primaries(el)).toEqual(['Add to project rules']);
+      expect(button('Skip', alert)!.querySelector('svg')).toBeNull();
+      // The decision is the person's alone: no message box, and nothing to send the agent.
+      expect(el.querySelector('form[gwRunComposer]')).toBeNull();
+
+      api['runs'].mockResolvedValue([closedWith('added')]);
+      await click(button('Add to project rules', alert));
+      expect(api['addRule']).toHaveBeenCalledExactlyOnceWith('run_1');
+      // The project by its name, as the issue has it.
+      expect(lastToast()).toMatchObject({
+        tone: 'success', title: 'Rule added', body: 'Agents get it at the start of every run on Payments. PAY-311 is closed.',
+      });
+      expect(el.querySelector('#tk-asked')).toBeNull();
+    });
+
+    it('after GateRook’s own turn on Close, keeps the agent’s summary without next messages to send', async () => {
+      // The retrospective resumed the run's conversation: it is idle again, and its last reply is the summary.
+      api['runs'].mockResolvedValue([onClose(closing([MERGED, RULE], { waiting: 'rule' }), { state: 'idle' })]);
+      api['runItems'].mockResolvedValue({
+        runId: 'run_1', items: [...ITEMS.slice(0, 6), item(7, 'text', { text: 'Retries now back off 3 times.\n\nTests pass.' })],
+        seq: 7, more: false,
+      });
+      const { el, text } = await open();
+      const history = el.querySelector('ol[gwRunTimeline]')!;
+      expect(text('#tk-summary gw-chat-markdown', history)).toBe('Retries now back off 3 times. Tests pass.');
+      // The work is merged: testing it or walking through it again isn't the next step, and a message would take
+      // the work back from Close.
+      expect(history.querySelector('#tk-summary [role="group"]')).toBeNull();
+      expect(primaries(el)).toEqual(['Add to project rules']);
+      // Nothing on Close opens Hand off again: its plan isn't read.
+      expect(api['handOffPlan']).not.toHaveBeenCalled();
+    });
+
+    it('skips the rule, and the task closes without it', async () => {
+      api['runs'].mockResolvedValue([onClose(closing([MERGED, RULE], { waiting: 'rule' }))]);
+      api['skipRule'] = vi.fn().mockResolvedValue(onClose(closing([MERGED, RULE], {}, { state: 'done', outcome: 'done' })));
+      const { button, click, lastToast } = await open();
+      await click(button('Skip'));
+      expect(api['skipRule']).toHaveBeenCalledExactlyOnceWith('run_1');
+      expect(lastToast()).toMatchObject({ tone: 'success', title: 'Task closed', body: 'PAY-311 is closed without a new rule.' });
+    });
+
+    it('once closed, takes nothing more: no message box, no Continue run, no Switch agent; Discard run stays', async () => {
+      const main = closePartOf('main', { endedAt: '2026-10-22T13:30:00Z', report: { outcome: 'none' } });
+      api['runs'].mockResolvedValue([onClose(closing([MERGED, main], {}, { state: 'done', outcome: 'done', summary: 'Closed', endedAt: '2026-10-22T13:30:00Z' }))]);
+      const { el, text, button } = await open();
+      expect(el.querySelector('#tk-asked')).toBeNull();
+      expect(el.querySelector('form[gwRunComposer]')).toBeNull();
+      expect(text('.gw-card__description', el.querySelector<HTMLElement>('[aria-labelledby="tk-stage-t"]')!)).toBe('Closed at 13:30');
+      const menu = [...el.querySelectorAll('.gw-page-header [role="menuitem"]')].map((m) => m.textContent?.replace(/\s+/g, ' ').trim() ?? '');
+      expect(menu.some((m) => m.startsWith('Continue run'))).toBe(false);
+      expect(menu.some((m) => m.startsWith('Switch agent'))).toBe(false);
+      expect(menu.some((m) => m.startsWith('Discard run'))).toBe(true);
+      expect(button('Send to Claude Code')).toBeNull();
+    });
   });
 
   it('keeps the agent’s usage limit out of the way once the work is reported: the hand-off doesn’t wait for it', async () => {

@@ -3,6 +3,7 @@ import { CheckReport, HandOffReport, Run, RunPipeline, RunStage, RunStageId } fr
 import { TimeService } from '../../core/time/time.service';
 import { GwDialog, GwDialogClose } from '../../kit/dialog';
 import { GwIcon } from '../../kit/icons';
+import { closeLook } from './close-stage';
 import { handedOffLine, pullRequestLeftOut, pullRequests } from './task.data';
 
 /** The nine stages of a run, in their order, with what each does as Stages of this run says (DESIGN.md "Agent runs"). */
@@ -121,8 +122,8 @@ function working(stage: RunStageId, agent: string, run: Pick<Run, 'plan'>): stri
 }
 
 /**
- * A handed-off run's stage (kit task.html): Hand off while the branch went out without a pull request, which waits for
- * the person, else Close, which waits for the merge, or for the pull request to be opened from its compare page.
+ * A handed-off run's stage before Close (kit task.html): Hand off while the branch went out without a pull request,
+ * which waits for the person; else what waits for the merge, or for the pull request to be opened from its compare page.
  */
 function handedOffNow(stage: RunStageId, run: Run): Look {
   if (stage === 'hand-off' && run.handoff && pullRequestLeftOut(run.handoff))
@@ -179,11 +180,17 @@ function checksFound(stage: RunStage | undefined): Look | null {
 function now(stage: RunStageId, run: Run | null, agent: string, p: RunPipeline | null, time: TimeService | null): Look {
   const going: Look = { tone: 'brand', icon: 'loader-circle', sr: ', in progress', meta: null };
   if (!run) return going;
+  // Close follows the merge after the hand-off, whatever the agent's session does: what it waits for, the decision it
+  // needs, or the agent's turn it asked for on the test environment or for the retrospective.
+  if (stage === 'close' && p && run.state !== 'discarded' && run.state !== 'changed') return closeLook(run, p);
   if (run.state === 'handed-off') return handedOffNow(stage, run);
   const between = run.state === 'idle' || run.state === 'ready';
   // A hand-off that stopped part way waits for the person to finish it.
   if (between && stage === 'hand-off' && run.handoff?.partial)
     return { tone: 'warning', icon: 'triangle-alert', sr: ', hand-off incomplete', meta: 'Hand-off incomplete · waits for you' };
+  // The agent's turn that opens the pull request is over: GateRook looks for it on the run's branch.
+  if (between && stage === 'hand-off' && p?.waiting === 'publish')
+    return { tone: '', icon: 'clock', sr: ', waits for the agent’s pull request', meta: `Waits for ${agent}’s pull request` };
   // The checks and the decision after their last round wait between the agent's turns, on sessions of their own.
   if (between && p && stage === 'checks') return checksNow(p, time);
   if (between && p?.waiting === 'rounds') {

@@ -10,9 +10,9 @@ import tools.jackson.databind.node.ObjectNode;
 
 /**
  * What an agent reports at the end of a stage, through the tools of the run's own MCP server: the brief, the plan, a
- * plan review, the test plan, the work and each of its three checks. Each tool takes a fixed set of fields with a
- * schema of their own; GateRook keeps only those fields, their texts stripped and masked, and shows them as the agent's
- * own words, unverified.
+ * plan review, the test plan, the work, each of its three checks, and on Close the test plan's cases on the test
+ * environment and the retrospective. Each tool takes a fixed set of fields with a schema of their own; GateRook keeps
+ * only those fields, their texts stripped and masked, and shows them as the agent's own words, unverified.
  */
 public final class StageReports {
 
@@ -22,12 +22,14 @@ public final class StageReports {
   public static final String TEST_PLAN = "report_test_plan";
   public static final String WORK = "report_work";
   public static final String CHECK = "report_check";
+  public static final String ENVIRONMENT = "report_environment";
+  public static final String RETRO = "report_retro";
 
   /**
    * The report tools of the session that works on the task, of a session that reviews its plan, of a session that
    * writes its test plan, and of a session that checks the work.
    */
-  public static final List<String> MAIN_TOOLS = List.of(BRIEF, PLAN, WORK);
+  public static final List<String> MAIN_TOOLS = List.of(BRIEF, PLAN, WORK, ENVIRONMENT, RETRO);
   public static final List<String> REVIEW_TOOLS = List.of(PLAN_REVIEW);
   public static final List<String> TEST_PLAN_TOOLS = List.of(TEST_PLAN);
   public static final List<String> CHECK_TOOLS = List.of(CHECK);
@@ -36,7 +38,8 @@ public final class StageReports {
   public static final List<Stage> CAUSES = List.of(Stage.BRIEF, Stage.PLAN, Stage.TEST_PLAN, Stage.IMPLEMENTATION);
 
   private static final Map<String, Stage> STAGES = Map.of(BRIEF, Stage.BRIEF, PLAN, Stage.PLAN, PLAN_REVIEW,
-      Stage.PLAN_REVIEW, TEST_PLAN, Stage.TEST_PLAN, WORK, Stage.IMPLEMENTATION, CHECK, Stage.CHECKS);
+      Stage.PLAN_REVIEW, TEST_PLAN, Stage.TEST_PLAN, WORK, Stage.IMPLEMENTATION, CHECK, Stage.CHECKS, ENVIRONMENT,
+      Stage.CLOSE, RETRO, Stage.CLOSE);
   private static final JsonNodeFactory F = JsonNodeFactory.instance;
 
   private StageReports() {}
@@ -68,6 +71,10 @@ public final class StageReports {
           + "Separate sessions check the work next; GateRook's answer tells you what comes next.";
       case CHECK -> "Report your check of the work: passed, or findings, each with the stage that caused it (brief, "
           + "plan, test-plan or implementation) and what shows it; and the evidence your verdict rests on.";
+      case ENVIRONMENT -> "Only when GateRook asks you to check the merged work on the test environment: report each "
+          + "of the test plan's cases for it, passed or failed, with what shows it. Then end your turn.";
+      case RETRO -> "Only when GateRook asks for the retrospective: report at most one rule for the project that this "
+          + "task taught, in one sentence an agent can follow, with why; or no rule, with why not. Then end your turn.";
       default -> throw new IllegalArgumentException("Not a report tool");
     };
   }
@@ -158,6 +165,24 @@ public final class StageReports {
             + "and cases you read.");
         required.add("verdict").add("evidence");
       }
+      case ENVIRONMENT -> {
+        ObjectNode cases = p.putObject("cases").put("type", "array").put("minItems", 1).put("maxItems", 40)
+            .put("description", "Each case of the test plan that runs on the test environment, in its order.");
+        ObjectNode item = cases.putObject("items").put("type", "object").put("additionalProperties", false);
+        ObjectNode c = item.putObject("properties");
+        text(c, "case", 300, "The case, as the test plan says it.");
+        c.putObject("result").put("type", "string").putArray("enum").add("passed").add("failed");
+        text(c, "evidence", 600, "What shows it: the request and its answer, the page and what it showed, the log "
+            + "lines.");
+        item.putArray("required").add("case").add("result").add("evidence");
+        required.add("cases");
+      }
+      case RETRO -> {
+        text(p, "rule", 400, "At most one rule for every later task on this project, in one sentence an agent can "
+            + "follow; leave it out when the task taught nothing general.");
+        text(p, "why", 600, "What in this task showed the rule is needed, or why there is none.");
+        required.add("why");
+      }
       default -> throw new IllegalArgumentException("Not a report tool");
     }
     return schema;
@@ -242,9 +267,35 @@ public final class StageReports {
               : "A check with findings has the verdict findings.");
         }
       }
+      case ENVIRONMENT -> {
+        ArrayNode cases = out.putArray("cases");
+        for (JsonNode c : args.path("cases")) {
+          ObjectNode one = F.objectNode();
+          copyText(c, one, "case", mask, true);
+          one.put("result", c.path("result").asString());
+          copyText(c, one, "evidence", mask, true);
+          cases.add(one);
+        }
+        if (cases.isEmpty()) {
+          throw new IllegalArgumentException("Give each case of the test plan for the test environment in cases.");
+        }
+      }
+      case RETRO -> {
+        copyText(args, out, "rule", mask, false);
+        copyText(args, out, "why", mask, true);
+      }
       default -> throw new IllegalArgumentException("Not a report tool");
     }
     return out;
+  }
+
+  /** How many of the cases on the test environment failed. */
+  public static int failedCases(JsonNode report) {
+    int failed = 0;
+    for (JsonNode c : report.path("cases")) {
+      failed += "failed".equals(c.path("result").asString("")) ? 1 : 0;
+    }
+    return failed;
   }
 
   /** One line of what a stage left, as the Stages card and the conversation say it. */
@@ -290,11 +341,68 @@ public final class StageReports {
       }
       // The hand-off is always the person's: GateRook acts on it, and the agent's own ways leave it on Hand off.
       // What it did, not what is left: Close says it waits for the pull request, and offers its compare page.
-      case HAND_OFF -> report.path("pullRequestUrl").isString()
-          ? "By you · " + pullRequest(report.path("pullRequestUrl").asString())
+      case HAND_OFF -> "local".equals(report.path("via").asString("")) ? "Merged by you on this computer"
+          : report.path("pullRequestUrl").isString()
+              ? ("agent".equals(report.path("via").asString("")) ? "By the agent · " : "By you · ")
+                  + pullRequest(report.path("pullRequestUrl").asString())
+          : report.path("marked").asBoolean(false) ? "Marked merged by you"
+          : "agent".equals(report.path("via").asString("")) ? "The agent was asked to open the pull request"
           : "Pushed by you · no pull request yet";
-      default -> null;
+      case CLOSE -> close(report);
     };
+  }
+
+  /**
+   * One line for a part of Close, by what its report holds: the close itself, the merge followed on the pull requests,
+   * the cases on the test environment, the retrospective, or why one of them didn't finish.
+   */
+  private static String close(JsonNode report) {
+    if (report.has("outcome")) {
+      return switch (report.path("outcome").asString("")) {
+        case "added" -> "Closed · 1 rule added to the project";
+        case "skipped" -> "Closed · the rule was skipped";
+        case "anyway" -> "Closed by you after a failure";
+        default -> "Closed";
+      };
+    }
+    if (report.has("pulls")) {
+      if (report.path("failure").isString()) {
+        return report.path("failure").asString();
+      }
+      String via = report.path("via").asString("");
+      if ("marked".equals(via)) {
+        return "Marked merged by you";
+      }
+      if ("local".equals(via)) {
+        return "Merged on this computer";
+      }
+      JsonNode pulls = report.path("pulls");
+      boolean merged = !pulls.isEmpty();
+      String ciOn = null;
+      boolean opened = !pulls.isEmpty();
+      for (JsonNode pull : pulls) {
+        merged &= "merged".equals(pull.path("state").asString(""));
+        if (ciOn == null && "pending".equals(pull.path("mainCi").asString(""))) {
+          // The branch it went into, whose CI Close waits for after the merge.
+          ciOn = pull.path("base").asString("the branch it went into");
+        }
+        opened &= pull.path("number").asInt(0) > 0;
+      }
+      String name = pulls.size() == 1 ? pullRequest(pulls.get(0).path("url").asString("")) : count(pulls.size(),
+          "pull request", "pull requests");
+      return merged ? Character.toUpperCase(name.charAt(0)) + name.substring(1) + " merged" + (ciOn != null
+          ? " · waits for CI on " + ciOn : "") : opened ? "Waits for the merge" : "Waits for the pull request to be opened";
+    }
+    if (report.has("cases")) {
+      int total = report.path("cases").size();
+      int failed = failedCases(report);
+      return failed == 0 ? total + " of " + total + " cases passed on the test environment"
+          : failed + " of " + total + " cases failed on the test environment";
+    }
+    if (report.has("why")) {
+      return report.path("rule").isString() ? "1 rule suggested" : "No rule suggested";
+    }
+    return report.path("problem").isString() ? report.path("problem").asString() : null;
   }
 
   /** "pull request #42" for a pull request's address, else "pull request opened". */

@@ -3,6 +3,7 @@ package com.gaterook.core.admin.development;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.gaterook.core.admin.AdminMvc;
+import com.gaterook.core.development.RunService;
 import com.gaterook.core.development.TrackerServer;
 import com.gaterook.core.development.internal.git.TestRepos;
 import com.gaterook.core.development.internal.session.FakeClaude;
@@ -83,7 +84,7 @@ class RunStagesIT {
     jira.json("GET", "/rest/api/2/issue/PAY-311/transitions", 200, "{\"transitions\":[]}");
     core = TestCore.reopen(TestGateway.newHome("run-stages"), "--gateway.development.user-home=" + userHome,
         "--gateway.development.restart-window=0s", "--gateway.development.test-program.claude-code=" + claude,
-        "--gateway.development.test-program.gh=" + gh);
+        "--gateway.development.test-program.gh=" + gh, "--gateway.development.close-poll=0s");
     api = new AdminMvc(core.context(), core.bean(LocalListener.class).port());
     connection = api.expect(201, HttpMethod.POST, "/api/development/connections", "{\"kind\":\"jira\",\"name\":"
         + "\"work-jira\",\"baseUrl\":\"" + jira.address() + "\",\"fields\":{\"token\":\"jira-pat-0d1e2f3a4b5c\"}}")
@@ -123,20 +124,47 @@ class RunStagesIT {
         api.send(HttpMethod.POST, route + "/discard", Map.of("confirm", r.path("branch").asString()));
       }
     }
-    for (String stage : List.of("plan-review", "test-plan", "tests", "code-review", "security")) {
+    for (String stage : List.of("plan-review", "test-plan", "tests", "code-review", "security", "environment",
+        "retro")) {
       for (String kind : List.of(".json", ".hold", ".limit", ".write")) {
         stageFile(stage + kind, null);
       }
     }
+    for (String gh : List.of("gh-pr.json", "gh-checks.json", "gh-create.fail", "gh-read.fail")) {
+      stageFile(gh, null);
+    }
   }
 
-  /** A gh that records its arguments and opens pull request 42 of the repository it is given. */
+  /**
+   * A gh that records its arguments and opens pull request 42 of the repository it is given, unless
+   * {@code gh-create.fail} is next to it. It reads a pull request from {@code gh-pr.json} ({@code pr view}, and
+   * {@code pr list} of its branch; none without the file) and the check runs of a commit from {@code gh-checks.json};
+   * with {@code gh-read.fail} next to it, it reads nothing, as a gh signed out.
+   */
   private static Path fakeGh(Path bin) throws IOException {
     Path program = Files.createDirectories(bin).resolve("gh");
     Files.writeString(program, """
         #!/bin/sh
         here=$(dirname "$0")
         printf '%s\\n' "$@" > "$here/gh-args.txt"
+        if [ "$1 $2" != "pr create" ] && [ -f "$here/gh-read.fail" ]; then
+          echo "To get started with GitHub CLI, please run:  gh auth login" >&2; exit 4
+        fi
+        case "$1 $2" in
+          "pr create") if [ -f "$here/gh-create.fail" ]; then echo "GraphQL: refused" >&2; exit 1; fi;;
+          "pr view") if [ -f "$here/gh-pr.json" ]; then cat "$here/gh-pr.json"; exit 0; fi
+            echo "no pull requests found" >&2; exit 1;;
+          "pr list") if [ -f "$here/gh-pr.json" ]; then printf '['; cat "$here/gh-pr.json"; printf ']'
+            else printf '[]'; fi; exit 0;;
+        esac
+        if [ "$1" = api ]; then
+          case "$3" in
+            *check-runs*) if [ -f "$here/gh-checks.json" ]; then cat "$here/gh-checks.json"
+              else printf '{"check_runs":[]}'; fi;;
+            *) printf '{"statuses":[]}';;
+          esac
+          exit 0
+        fi
         for a in "$@"; do case "$a" in --repo=*) echo "https://${a#--repo=}/pull/42";; esac; done
         """);
     Files.setPosixFilePermissions(program, PosixFilePermissions.fromString("rwx------"));
@@ -1527,6 +1555,57 @@ class RunStagesIT {
   }
 
   @Test
+  void readsThatKeepFailingOnHandOffSayWhyAndLetThePersonMarkTheMerge() throws Exception {
+    String id = readyToHandOff();
+    origin("https://github.com/acme/shop.git");
+    String route = "/api/development/runs/" + id;
+    try {
+      handOff(id, ",\"pullRequest\":false");
+      stageFile("gh-read.fail", "");
+      // One read may fail for a moment: Hand off keeps why, and reads on.
+      follow();
+      JsonNode once = stage(run(id).get("pipeline"), "hand-off");
+      assertThat(once.at("/report/problem").asString()).contains("gh auth login");
+      assertThat(once.at("/report/failures").asInt()).isOne();
+      assertThat(once.at("/report/unreadable").isMissingNode()).isTrue();
+      assertThat(api.expect(409, HttpMethod.POST, route + "/close/merged", null).get("title").asString())
+          .isEqualTo("Nothing to mark");
+
+      follow();
+      follow();
+      JsonNode stuck = stage(run(id).get("pipeline"), "hand-off");
+      assertThat(stuck.at("/report/unreadable").asBoolean()).isTrue();
+      assertThat(stuck.at("/report/failures").asInt()).isEqualTo(3);
+      follow();
+      assertThat(stage(run(id).get("pipeline"), "hand-off").at("/report/failures").asInt()).as("it stops at the limit")
+          .isEqualTo(3);
+
+      // gh reads again and finds no pull request yet: Hand off follows it on its own.
+      stageFile("gh-read.fail", null);
+      follow();
+      JsonNode reading = stage(run(id).get("pipeline"), "hand-off");
+      assertThat(reading.at("/report/unreadable").isMissingNode()).isTrue();
+      assertThat(reading.at("/report/problem").isMissingNode()).isTrue();
+      assertThat(reading.at("/report/failures").isMissingNode()).isTrue();
+
+      // Failing for good, the person marks the merge, and nothing of the failed reads stays.
+      stageFile("gh-read.fail", "");
+      follow();
+      follow();
+      follow();
+      stageFile("retro.json", NO_RULE);
+      JsonNode marked = stage(api.expect(200, HttpMethod.POST, route + "/close/merged", null).get("pipeline"),
+          "hand-off");
+      assertThat(marked.get("summary").asString()).isEqualTo("Marked merged by you");
+      assertThat(marked.at("/report/problem").isMissingNode()).isTrue();
+      assertThat(marked.at("/report/failures").isMissingNode()).isTrue();
+      assertThat(parts(closed(id), "close")).contains("1 merge done Marked merged by you");
+    } finally {
+      noOrigin();
+    }
+  }
+
+  @Test
   void withCloseOffTheRunEndsWithTheHandOff() throws Exception {
     String id = readyToHandOff("close");
     origin("https://github.com/acme/shop.git");
@@ -1623,6 +1702,448 @@ class RunStagesIT {
       say(id, "say Keep the old rounding for refunds made before 2026");
       assertThat(awaitRun(id, r -> waits(r, "work") && r.at("/pipeline/round").asInt() == 2, "the work again")
           .at("/pipeline/stage").asString()).isEqualTo("implementation");
+    } finally {
+      noOrigin();
+    }
+  }
+
+  // ── Close ─────────────────────────────────────────────────────────────────────────────────────────────────────
+
+  /** Close reads the pull requests now, as its watch does every minute. */
+  private static void follow() {
+    core.bean(RunService.class).followClose();
+  }
+
+  /**
+   * The pull request gh shows: #42 of acme/shop from {@code branch}, {@code state} OPEN, MERGED or CLOSED, with CI on
+   * its head {@code passed}, {@code failed} or still running.
+   */
+  private static void pullRequest(String branch, String state, String ci) throws IOException {
+    String rollup = switch (ci) {
+      case "passed" -> "[{\"__typename\":\"CheckRun\",\"status\":\"COMPLETED\",\"conclusion\":\"SUCCESS\"}]";
+      case "failed" -> "[{\"__typename\":\"CheckRun\",\"status\":\"COMPLETED\",\"conclusion\":\"FAILURE\"}]";
+      default -> "[{\"__typename\":\"CheckRun\",\"status\":\"IN_PROGRESS\",\"conclusion\":\"\"}]";
+    };
+    boolean merged = "MERGED".equals(state);
+    stageFile("gh-pr.json", "{\"number\":42,\"url\":\"https://github.com/acme/shop/pull/42\",\"state\":\"" + state
+        + "\",\"baseRefName\":\"main\",\"headRefName\":\"" + branch + "\",\"isCrossRepository\":false,"
+        + "\"headRefOid\":\"" + "a".repeat(40) + "\",\"mergedAt\":" + (merged ? "\"2026-01-02T03:04:05Z\"" : "null")
+        + ",\"mergeCommit\":" + (merged ? "{\"oid\":\"" + "b".repeat(40) + "\"}" : "null")
+        + ",\"statusCheckRollup\":" + rollup + "}");
+  }
+
+  /** CI on the merge, as gh's check runs of a commit show it. */
+  private static void mainCi(String conclusion) throws IOException {
+    stageFile("gh-checks.json", "{\"check_runs\":[{\"status\":\"completed\",\"conclusion\":\"" + conclusion + "\"}]}");
+  }
+
+  /** The run as the list of runs shows it. */
+  private static JsonNode listed(String id) {
+    for (JsonNode r : api.ok("/api/development/runs")) {
+      if (id.equals(r.get("id").asString())) {
+        return r;
+      }
+    }
+    throw new AssertionError("Run " + id + " isn't in the list");
+  }
+
+  private static JsonNode close(JsonNode run) {
+    return stage(run.get("pipeline"), "close");
+  }
+
+  private static JsonNode closed(String id) {
+    try {
+      return awaitRun(id, r -> "done".equals(close(r).get("state").asString()) && !UNFINISHED.contains(r.get("state")
+          .asString()), "the task closed");
+    } catch (AssertionError e) {
+      // What the agent said tells a turn that didn't report from one that never came.
+      throw new AssertionError(e.getMessage() + "\nThe agent said:\n" + said(id), e);
+    }
+  }
+
+  private static final String NO_RULE = "{\"why\":\"The task fixed one rounding call and taught nothing general\"}";
+
+  @Test
+  void aMergedPullRequestGoesOnToTheTestEnvironmentAndARetrospectiveWithoutARuleClosesTheTask() throws Exception {
+    stageFile("test-plan.json", TEST_PLAN);
+    checksPass();
+    String id = startWorking(CHANGE);
+    awaitRun(id, r -> "hand-off".equals(r.at("/pipeline/stage").asString()) && idle(r), "the work on Hand off");
+    origin("https://github.com/acme/shop.git");
+    String route = "/api/development/runs/" + id;
+    try {
+      JsonNode done = handOff(id, "");
+      String branch = stage(done.at("/run/pipeline"), "hand-off").at("/report/branch").asString();
+      assertThat(api.expect(409, HttpMethod.POST, route + "/close/merged", null).get("detail").asString())
+          .isEqualTo("GateRook reads this pull request itself.");
+
+      // Open, with CI running: Close follows it.
+      pullRequest(branch, "OPEN", "running");
+      follow();
+      JsonNode open = run(id);
+      assertThat(close(open).get("summary").asString()).isEqualTo("Waits for the merge");
+      assertThat(open.at("/pipeline/waiting").isNull()).isTrue();
+      assertThat(parts(open, "close")).containsExactly("1 merge waiting Waits for the merge");
+      assertThat(Files.readAllLines(base.resolve("bin/gh-args.txt"))).startsWith("pr", "view", "42");
+      assertThat(close(listed(id)).get("state").asString()).as("a list tells a task that waits from a closed one")
+          .isEqualTo("current");
+
+      // Merged, with CI on main passed: the test plan's case for the test environment waits for one click.
+      pullRequest(branch, "MERGED", "passed");
+      mainCi("success");
+      follow();
+      JsonNode merged = run(id);
+      assertThat(merged.at("/pipeline/waiting").asString()).isEqualTo("environment");
+      assertThat(close(merged).get("summary").asString()).isEqualTo("Pull request #42 merged");
+      assertThat(stageItems(id)).contains("Pull request #42 merged");
+      assertThat(merged.get("state").asString()).as("nothing runs until the person asks").isEqualTo("handed-off");
+
+      stageFile("environment.json", "{\"cases\":[{\"case\":\"Refunds round the same on the test environment\","
+          + "\"result\":\"passed\",\"evidence\":\"Refund 17 shows 0.01 on the test environment\"}]}");
+      stageFile("retro.json", NO_RULE);
+      api.expect(200, HttpMethod.POST, route + "/close/environment", null);
+      JsonNode over = closed(id);
+      assertThat(over.get("state").asString()).isEqualTo("handed-off");
+      assertThat(states(over.get("pipeline"))).contains("hand-off:done", "close:done");
+      assertThat(over.at("/pipeline/done").asInt()).isEqualTo(over.at("/pipeline/total").asInt());
+      assertThat(close(over).get("summary").asString()).isEqualTo("Closed");
+      assertThat(parts(over, "close")).contains("1 merge done Pull request #42 merged",
+          "1 environment done 1 of 1 cases passed on the test environment", "1 retro done No rule suggested",
+          "1 main done Closed");
+      JsonNode inList = close(listed(id));
+      assertThat(inList.get("state").asString()).isEqualTo("done");
+      assertThat(inList.get("summary").asString()).isEqualTo("Closed");
+      assertThat(inList.get("report").isNull()).isTrue();
+      assertThat(inList.get("parts")).isEmpty();
+      assertThat(stageItems(id)).containsSubsequence("Pull request #42 merged",
+          "You started the check on the test environment", "1 of 1 cases passed on the test environment",
+          "Retrospective: no rule suggested", "Task closed");
+      // GateRook's own turns of the run's session asked for both, with the skills they use.
+      assertThat(toldAgent(id, "The work is merged, and the person asked you to check it")).singleElement()
+          .asString().contains("1. Refunds round the same on the test environment", "/ecc:browser-qa",
+              "report_environment");
+      assertThat(toldAgent(id, "The work on PAY-311 is merged and checked")).singleElement().asString()
+          .contains("/ecc:rules-distill", "report_retro");
+
+      // A closed task takes nothing more: another run works on it again.
+      assertThat(api.expect(409, HttpMethod.POST, route + "/resume", null).get("title").asString())
+          .isEqualTo("Task closed");
+      assertThat(api.expect(409, HttpMethod.POST, route + "/messages",
+          "{\"text\":\"say One more thing\",\"resumeIfNeeded\":true}").get("title").asString()).isEqualTo("Task closed");
+      follow();
+      assertThat(run(id).at("/pipeline/stage").asString()).isEqualTo("close");
+    } finally {
+      noOrigin();
+    }
+  }
+
+  @Test
+  void ciThatFailsOnThePullRequestWaitsForThePersonWhoClosesTheTaskAnyway() throws Exception {
+    String id = readyToHandOff();
+    origin("https://github.com/acme/shop.git");
+    String route = "/api/development/runs/" + id;
+    try {
+      String branch = stage(handOff(id, "").at("/run/pipeline"), "hand-off").at("/report/branch").asString();
+      pullRequest(branch, "OPEN", "failed");
+      follow();
+      follow();
+      JsonNode failed = run(id);
+      assertThat(failed.at("/pipeline/waiting").asString()).isEqualTo("failed");
+      assertThat(close(failed).get("summary").asString()).isEqualTo("CI failed on pull request #42.");
+      assertThat(stageItems(id)).as("said once").containsOnlyOnce("CI failed on pull request #42.");
+      assertThat(api.expect(409, HttpMethod.POST, route + "/close/environment", null).get("title").asString())
+          .isEqualTo("Nothing to do");
+
+      JsonNode over = api.expect(200, HttpMethod.POST, route + "/close/anyway", null);
+      assertThat(close(over).get("state").asString()).isEqualTo("done");
+      assertThat(close(over).get("summary").asString()).isEqualTo("Closed by you after a failure");
+      assertThat(close(over).at("/report/failure").asString()).isEqualTo("CI failed on pull request #42.");
+      assertThat(over.get("state").asString()).isEqualTo("handed-off");
+      assertThat(stageItems(id)).contains("You closed the task after the failure");
+      api.expect(409, HttpMethod.POST, route + "/close/anyway", null);
+    } finally {
+      noOrigin();
+    }
+  }
+
+  @Test
+  void aFailureThatClearsOnGitHubLetsCloseGoOnByItselfAndSaysSo() throws Exception {
+    String id = readyToHandOff();
+    origin("https://github.com/acme/shop.git");
+    try {
+      String branch = stage(handOff(id, "").at("/run/pipeline"), "hand-off").at("/report/branch").asString();
+      pullRequest(branch, "OPEN", "failed");
+      follow();
+      assertThat(run(id).at("/pipeline/waiting").asString()).isEqualTo("failed");
+
+      // CI passes when it runs again: the decision is no longer the person's, and the conversation says why.
+      pullRequest(branch, "OPEN", "passed");
+      follow();
+      JsonNode again = run(id);
+      assertThat(again.at("/pipeline/waiting").isNull()).isTrue();
+      assertThat(close(again).get("summary").asString()).isEqualTo("Waits for the merge");
+      assertThat(stageItems(id)).containsSubsequence("CI failed on pull request #42.",
+          "CI passed when it ran again, and Close goes on");
+
+      // Closed without a merge, then reopened: the same.
+      pullRequest(branch, "CLOSED", "passed");
+      follow();
+      assertThat(run(id).at("/pipeline/waiting").asString()).isEqualTo("failed");
+      pullRequest(branch, "OPEN", "passed");
+      follow();
+      assertThat(run(id).at("/pipeline/waiting").isNull()).isTrue();
+      assertThat(stageItems(id)).containsSubsequence("Pull request #42 was closed without a merge.",
+          "The pull request was reopened, and Close goes on");
+    } finally {
+      noOrigin();
+    }
+  }
+
+  @Test
+  void readsThatKeepFailingOnCloseAskForTheMarkAndStopCountingAtTheLimit() throws Exception {
+    String id = readyToHandOff();
+    origin("https://github.com/acme/shop.git");
+    try {
+      String branch = stage(handOff(id, "").at("/run/pipeline"), "hand-off").at("/report/branch").asString();
+      pullRequest(branch, "OPEN", "passed");
+      follow();
+      assertThat(close(run(id)).get("summary").asString()).isEqualTo("Waits for the merge");
+
+      // gh signs out: Close keeps the pull request it last read and why the reads fail, and asks for the mark at the limit.
+      stageFile("gh-read.fail", "");
+      follow();
+      assertThat(run(id).at("/pipeline/waiting").isNull()).as("one read may fail for a moment").isTrue();
+      follow();
+      follow();
+      JsonNode stuck = run(id);
+      assertThat(stuck.at("/pipeline/waiting").asString()).isEqualTo("merge");
+      assertThat(close(stuck).at("/report/problem").asString()).contains("gh auth login");
+      assertThat(close(stuck).at("/report/failures").asInt()).isEqualTo(3);
+      assertThat(close(stuck).at("/report/pulls/0/number").asInt()).isEqualTo(42);
+      follow();
+      assertThat(close(run(id)).at("/report/failures").asInt()).as("it stops at the limit").isEqualTo(3);
+
+      // gh reads again: the ask goes, and Close follows the pull request on its own.
+      stageFile("gh-read.fail", null);
+      follow();
+      JsonNode reading = run(id);
+      assertThat(reading.at("/pipeline/waiting").isNull()).isTrue();
+      assertThat(close(reading).at("/report/problem").isMissingNode()).isTrue();
+      assertThat(close(reading).at("/report/failures").isMissingNode()).isTrue();
+    } finally {
+      noOrigin();
+    }
+  }
+
+  @Test
+  void aPullRequestClosedWithoutAMergeSendsTheRunBackToImplementationInOneClick() throws Exception {
+    String id = readyToHandOff();
+    origin("https://github.com/acme/shop.git");
+    String route = "/api/development/runs/" + id;
+    try {
+      String branch = stage(handOff(id, "").at("/run/pipeline"), "hand-off").at("/report/branch").asString();
+      pullRequest(branch, "CLOSED", "passed");
+      follow();
+      assertThat(close(run(id)).get("summary").asString()).isEqualTo("Pull request #42 was closed without a merge.");
+
+      api.expect(200, HttpMethod.POST, route + "/close/back", null);
+      JsonNode back = awaitRun(id, r -> waits(r, "work") && r.at("/pipeline/round").asInt() == 2, "the work again");
+      assertThat(back.at("/pipeline/stage").asString()).isEqualTo("implementation");
+      assertThat(states(back.get("pipeline"))).contains("implementation:current", "hand-off:pending", "close:pending");
+      assertThat(parts(back, "close")).containsExactly("1 merge ended Pull request #42 was closed without a merge.");
+      assertThat(stageItems(id)).contains("You sent the run back to Implementation");
+      assertThat(toldAgent(id, "Close failed for the work you handed off: Pull request #42 was closed without a "
+          + "merge.")).singleElement().asString().contains("/ecc:verification-loop", "report_work");
+      // Nothing follows the old round any more.
+      follow();
+      assertThat(run(id).at("/pipeline/stage").asString()).isEqualTo("implementation");
+    } finally {
+      noOrigin();
+    }
+  }
+
+  @Test
+  void aPullRequestOpenedFromTheComparePageIsFoundByItsBranchAndTheRetrospectiveStartsOnItsOwn() throws Exception {
+    stageFile("gh-create.fail", "");
+    String id = readyToHandOff();
+    origin("https://github.com/acme/shop.git");
+    String route = "/api/development/runs/" + id;
+    try {
+      JsonNode done = handOff(id, "");
+      assertThat(done.at("/handoff/compareUrl").asString()).startsWith("https://github.com/acme/shop/compare/");
+      assertThat(done.at("/run/pipeline/stage").asString()).isEqualTo("close");
+      String branch = stage(done.at("/run/pipeline"), "hand-off").at("/report/branch").asString();
+      follow();
+      assertThat(close(run(id)).get("summary").asString()).isEqualTo("Waits for the pull request to be opened");
+      assertThat(Files.readAllLines(base.resolve("bin/gh-args.txt"))).startsWith("pr", "list")
+          .contains("--head=" + branch);
+      String links = "/internal/development-runs/" + id + "/pull-request-url";
+      api.expect(404, HttpMethod.GET, links, null);
+
+      // The person opens it from the compare page: Close follows it, and the desktop app opens it as the hand-off's.
+      pullRequest(branch, "OPEN", "passed");
+      follow();
+      assertThat(close(run(id)).get("summary").asString()).isEqualTo("Waits for the merge");
+      String folder = done.at("/handoff/repositories/0/id").asString();
+      assertThat(api.ok(links + "?folderId=" + folder).get("url").asString())
+          .isEqualTo("https://github.com/acme/shop/pull/42");
+      assertThat(api.ok(links).get("url").asString()).isEqualTo("https://github.com/acme/shop/pull/42");
+      api.expect(404, HttpMethod.GET, links + "?folderId=unknown", null);
+
+      // Merged without a case for the test environment: the retrospective starts, and suggests a rule.
+      stageFile("retro.json", "{\"rule\":\"Round money half up in the one helper for it\",\"why\":\"The checks "
+          + "sent a rounding bug back\"}");
+      pullRequest(branch, "MERGED", "passed");
+      mainCi("success");
+      follow();
+      JsonNode rule = awaitRun(id, r -> waits(r, "rule"), "the rule");
+      assertThat(close(rule).get("summary").asString()).isEqualTo("1 rule suggested");
+      assertThat(close(rule).at("/report/rule").asString()).isEqualTo("Round money half up in the one helper for it");
+      assertThat(stageItems(id)).containsSubsequence("Pull request #42 merged", "Retrospective: 1 rule suggested");
+
+      JsonNode over = api.expect(200, HttpMethod.POST, route + "/close/rule/skip", null);
+      assertThat(close(over).get("summary").asString()).isEqualTo("Closed · the rule was skipped");
+      assertThat(closed(id).get("state").asString()).isEqualTo("handed-off");
+    } finally {
+      noOrigin();
+    }
+  }
+
+  @Test
+  void aPullRequestGateRookCantReadIsMarkedMergedByThePersonOnHandOff() throws Exception {
+    String id = readyToHandOff();
+    origin("https://git.example.test/acme/shop.git");
+    String route = "/api/development/runs/" + id;
+    try {
+      JsonNode pushed = handOff(id, "").at("/run/pipeline");
+      assertThat(pushed.get("stage").asString()).as("no way to open one here").isEqualTo("hand-off");
+      assertThat(api.expect(409, HttpMethod.POST, route + "/close/merged", null).get("title").asString())
+          .isEqualTo("Nothing to mark");
+      follow();
+      JsonNode waiting = stage(run(id).get("pipeline"), "hand-off");
+      assertThat(waiting.at("/report/unreadable").asBoolean()).isTrue();
+
+      stageFile("retro.json", NO_RULE);
+      JsonNode marked = api.expect(200, HttpMethod.POST, route + "/close/merged", null);
+      assertThat(stage(marked.get("pipeline"), "hand-off").get("summary").asString()).isEqualTo("Marked merged by you");
+      JsonNode over = closed(id);
+      assertThat(parts(over, "close")).contains("1 merge done Marked merged by you", "1 retro done No rule suggested");
+      assertThat(stageItems(id)).contains("You marked the work merged", "Task closed");
+    } finally {
+      noOrigin();
+    }
+  }
+
+  @Test
+  void aGitHubConnectionOnTheOriginsHostReadsThePullRequestAndItsCiAndGhIsNeverAsked() throws Exception {
+    String token = "github_pat_11RUNSTAGES0abcdefghij123456789zz";
+    try (TrackerServer gitHub = new TrackerServer()) {
+      String web = gitHub.address();
+      String head = "c".repeat(40);
+      String merge = "d".repeat(40);
+      gitHub.on("GET", "/api/v3/user", r -> ("Bearer " + token).equals(r.getHeaders().get("Authorization"))
+          ? TrackerServer.json(200, "{\"login\":\"ada\",\"name\":\"Ada\"}") : TrackerServer.json(401, "{}"));
+      String gitHubConnection = api.expect(201, HttpMethod.POST, "/api/development/connections", "{\"kind\":"
+          + "\"github\",\"name\":\"work-github\",\"baseUrl\":\"" + web + "\",\"fields\":{\"token\":\"" + token + "\"}}")
+          .get("id").asString();
+      gitHub.json("POST", "/api/v3/repos/acme/shop/pulls", 201, "{\"number\":42,\"html_url\":\"" + web
+          + "/acme/shop/pull/42\"}");
+      // The pull request as GitHub has it now: by its number, or in the list of its branch.
+      String[] pull = {null};
+      gitHub.on("GET", "/api/v3/repos/acme/shop/pulls", r -> TrackerServer.json(200, r.getUrl().encodedPath()
+          .endsWith("/pulls") ? "[" + (pull[0] == null ? "" : pull[0]) + "]" : pull[0]));
+      gitHub.on("GET", "/api/v3/repos/acme/shop/commits/", r -> TrackerServer.json(200, r.getUrl().encodedPath()
+          .endsWith("/status") ? "{\"statuses\":[]}" : "{\"check_runs\":[{\"status\":\"completed\",\"conclusion\":"
+          + "\"success\"}]}"));
+      String id = readyToHandOff();
+      origin("https://" + URI.create(web).getHost() + "/acme/shop.git");
+      try {
+        JsonNode done = handOff(id, "");
+        assertThat(done.at("/run/prUrl").asString()).as("opened through the connection")
+            .isEqualTo(web + "/acme/shop/pull/42");
+        String branch = stage(done.at("/run/pipeline"), "hand-off").at("/report/branch").asString();
+        Files.deleteIfExists(base.resolve("bin/gh-args.txt"));
+        String open = "{\"number\":42,\"html_url\":\"" + web + "/acme/shop/pull/42\",\"state\":\"open\",\"merged_at\":"
+            + "null,\"head\":{\"ref\":\"" + branch + "\",\"sha\":\"" + head + "\",\"repo\":{\"full_name\":"
+            + "\"acme/shop\"}},\"base\":{\"ref\":\"main\"}}";
+        pull[0] = open;
+        follow();
+        JsonNode waiting = close(run(id));
+        assertThat(waiting.get("summary").asString()).isEqualTo("Waits for the merge");
+        assertThat(waiting.at("/report/via").asString()).isEqualTo("connection");
+        assertThat(waiting.at("/report/pulls/0/ci").asString()).isEqualTo("passed");
+
+        // Merged, with CI on the merge read through the connection too: no test plan, so the retrospective follows.
+        stageFile("retro.json", NO_RULE);
+        pull[0] = open.replace("\"state\":\"open\",\"merged_at\":null", "\"state\":\"closed\",\"merged_at\":"
+            + "\"2026-01-02T03:04:05Z\",\"merge_commit_sha\":\"" + merge + "\"");
+        follow();
+        JsonNode over = closed(id);
+        assertThat(parts(over, "close")).contains("1 merge done Pull request #42 merged",
+            "1 retro done No rule suggested");
+        assertThat(gitHub.to("GET", "/api/v3/repos/acme/shop/commits/" + merge + "/check-runs")).isNotEmpty();
+        assertThat(base.resolve("bin/gh-args.txt")).as("gh was never asked").doesNotExist();
+      } finally {
+        noOrigin();
+        api.send(HttpMethod.DELETE, "/api/development/connections/" + gitHubConnection, null);
+      }
+    }
+  }
+
+  @Test
+  void theWorkMergedOnThisComputerFromHandOffCountsAsMerged() throws Exception {
+    String id = readyToHandOff();
+    String route = "/api/development/runs/" + id;
+    String head = TestRepos.git(repo, "rev-parse", "HEAD");
+    String target = "close-target-" + id.substring(id.length() - 6);
+    TestRepos.git(repo, "branch", target, head);
+    try {
+      stageFile("retro.json", NO_RULE);
+      JsonNode plan = api.ok(route + "/handoff/plan");
+      var merge = JSON.createObjectNode().put("headSha", plan.get("localMergeHeadSha").asString())
+          .put("treeSha", plan.get("treeSha").asString());
+      merge.putObject("targets").putObject(plan.at("/repositories/0/id").asString()).put("branch", target)
+          .put("sha", head);
+      api.expect(200, HttpMethod.POST, route + "/merge", merge);
+      JsonNode over = closed(id);
+      assertThat(stage(over.get("pipeline"), "hand-off").get("summary").asString())
+          .isEqualTo("Merged by you on this computer");
+      assertThat(parts(over, "close")).contains("1 merge done Merged on this computer");
+      assertThat(stageItems(id)).contains("You merged the work on this computer", "Task closed");
+    } finally {
+      TestRepos.git(repo, "branch", "-D", target);
+    }
+  }
+
+  @Test
+  void aPullRequestTheAgentWasAskedToOpenIsFoundByItsBranchAndCloseFollowsIt() throws Exception {
+    String id = readyToHandOff();
+    origin("https://github.com/acme/shop.git");
+    String baseSha = TestRepos.git(repo, "rev-parse", "HEAD");
+    TestRepos.git(repo, "update-ref", "refs/remotes/origin/main", baseSha);
+    String route = "/api/development/runs/" + id;
+    try {
+      JsonNode plan = api.ok(route + "/handoff/plan");
+      var publish = JSON.createObjectNode().put("action", "pr").put("agentGeneration", run(id).get("agentGeneration")
+          .asLong()).put("headSha", plan.get("headSha").asString()).put("treeSha", plan.get("treeSha").asString());
+      publish.putObject("targets").putObject(plan.at("/repositories/0/id").asString()).put("branch", "main")
+          .put("sha", baseSha);
+      api.expect(200, HttpMethod.POST, route + "/agent-publication", publish);
+      JsonNode asked = awaitRun(id, r -> idle(r) && said(id).contains("unknown Create a pull request"),
+          "the agent's turn");
+      JsonNode handOff = stage(asked.get("pipeline"), "hand-off");
+      assertThat(handOff.get("summary").asString()).isEqualTo("The agent was asked to open the pull request");
+      assertThat(handOff.get("outcome").asString()).isEqualTo("waiting");
+
+      pullRequest(asked.get("branch").asString(), "OPEN", "running");
+      follow();
+      JsonNode opened = run(id);
+      assertThat(opened.at("/pipeline/stage").asString()).isEqualTo("close");
+      assertThat(stage(opened.get("pipeline"), "hand-off").get("summary").asString())
+          .isEqualTo("By the agent · pull request #42");
+      assertThat(opened.get("prUrl").asString()).isEqualTo("https://github.com/acme/shop/pull/42");
+      assertThat(close(opened).get("summary").asString()).isEqualTo("Waits for the merge");
+      assertThat(stageItems(id)).contains("Pull request #42 was opened");
     } finally {
       noOrigin();
     }

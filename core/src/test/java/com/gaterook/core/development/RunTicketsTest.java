@@ -96,7 +96,7 @@ class RunTicketsTest {
   @Test
   void eachSessionReportsOnlyItsOwnStagesAndOnlyTheChecksReadTheChangesThroughTools() {
     assertThat(RunTickets.reportTools(RunTickets.Role.MAIN)).extracting(RunTickets.ReportTool::name)
-        .containsExactly("report_brief", "report_plan", "report_work");
+        .containsExactly("report_brief", "report_plan", "report_work", "report_environment", "report_retro");
     assertThat(RunTickets.reportTools(RunTickets.Role.PLAN_REVIEW)).extracting(RunTickets.ReportTool::name)
         .containsExactly("report_plan_review");
     assertThat(RunTickets.reportTools(RunTickets.Role.TEST_PLAN)).extracting(RunTickets.ReportTool::name)

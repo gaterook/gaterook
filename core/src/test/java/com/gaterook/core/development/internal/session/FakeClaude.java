@@ -41,8 +41,9 @@ import tools.jackson.databind.node.ObjectNode;
  * its output and goes on running), {@code mode} and {@code model} (say them), {@code limit} (ends the turn at the
  * account's usage limit), {@code report <tool> <json>} (calls that tool of GateRook's ticket server, as its MCP
  * configuration gives it, and says the answer). The first message of a stage's session, a plan review, a test plan or
- * one of the checks of the work ({@code tests}, {@code code-review}, {@code security}), goes by files named after the
- * stage next to the program: {@code <stage>.hold} holds the turn while it is there, {@code <stage>.limit} ends it at
+ * one of the checks of the work ({@code tests}, {@code code-review}, {@code security}), and GateRook's requests of
+ * Close to the run's own session ({@code environment}, {@code retro}), go by files named after the stage next to the
+ * program: {@code <stage>.hold} holds the turn while it is there, {@code <stage>.limit} ends it at
  * the usage limit, {@code <stage>.write} names a file it tries to write first, and {@code <stage>.json} is the report
  * it sends ({@code report_check} for a check); without one it says {@code no report}. It records every start
  * ({@code launches.jsonl}) and everything GateRook wrote to it ({@code stdin.jsonl}) in the folder of its
@@ -183,7 +184,10 @@ public final class FakeClaude {
         .put("permissionMode", mode));
     String stage = text.startsWith("You review a plan for") ? "plan-review"
         : text.startsWith("You write the test plan for") ? "test-plan"
-        : text.startsWith("You check the work on") ? check(text) : null;
+        : text.startsWith("You check the work on") ? check(text)
+        // Close's requests to the run's own session go by the files of their part too.
+        : text.contains("asked you to check it on the test environment") ? "environment"
+        : text.contains("is merged and checked. Look back at this task") ? "retro" : null;
     if (stage != null) {
       stageTurn(turn, stage);
       return;

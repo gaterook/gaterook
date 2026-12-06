@@ -161,6 +161,11 @@ final class FirstMessage {
                   + "fix it, report the work again, and the checks run again. After " + PipelineRules.ROUNDS
                   + " rounds with findings the run stops for the person.");
     }
+    if (!off.contains(Stage.CLOSE)) {
+      out.append("\n\nClose: once the person hands the work off and it is merged, GateRook may ask you to check it on "
+          + "the test environment, reported with report_environment, and for a retrospective, reported with "
+          + "report_retro. Use those two tools only when GateRook asks.");
+    }
     return out.toString();
   }
 
@@ -218,6 +223,49 @@ final class FirstMessage {
         : checks ? "after the checks of your work" : "after you reported your work";
     return "The person wrote this " + when + ". Answer them, and make the changes they ask for. Then "
         + workStep(planned) + (checks ? ": all three checks run again." : ": it goes to the person to hand off again.");
+  }
+
+  /**
+   * GateRook's message once the work is merged and the person starts the test plan's {@code cases} on the test
+   * environment: the agent checks each one through the run's endpoints and reports it, changing no file.
+   */
+  static String environment(List<String> cases) {
+    StringBuilder list = new StringBuilder();
+    for (int i = 0; i < cases.size(); i++) {
+      list.append(i + 1).append(". ").append(cases.get(i)).append('\n');
+    }
+    return "The work is merged, and the person asked you to check it on the test environment with the test plan's "
+        + "cases for it:\n\n" + list + "\nReach the test environment through the services this run was given; a "
+        + "call that changes a service waits for the person's approval. Change no file in the worktree. Skills: "
+        + "/ecc:browser-qa for what a person sees on its pages, and /ecc:canary-watch for what the service reports "
+        + "after the change. Then report each case, passed or failed with what shows it, with report_environment, and "
+        + "end your turn.";
+  }
+
+  /**
+   * GateRook's message for the retrospective once the work on {@code issueKey} is merged and checked: at most one rule
+   * for the project from what the task taught, which the person adds or skips.
+   */
+  static String retro(String issueKey) {
+    return "The work on " + issueKey + " is merged and checked. Look back at this task before it closes, with "
+        + "/ecc:rules-distill: what did it teach that every later task on this project should follow, such as a "
+        + "convention the plan missed, a finding the checks sent back, or a case that failed on the test environment? "
+        + "Suggest at most one rule, in one sentence an agent can follow, and say why, with report_retro; when the "
+        + "task taught nothing general, report no rule and say why. The person adds the rule to the project's rules "
+        + "or skips it. Change no file, then end your turn.";
+  }
+
+  /**
+   * GateRook's message when the person sends a run whose Close failed back to Implementation: what failed, in one
+   * sentence, with what shows it ({@code details}, or {@code null}). {@code planned}: the run has a plan;
+   * {@code checks}: the checks are on.
+   */
+  static String closeFailed(String failure, String details, boolean planned, boolean checks) {
+    return "Close failed for the work you handed off: " + failure + (details == null ? "" : "\n\n" + details)
+        + "\n\nThe person sent the run back to Implementation. Find the cause, fix it in the code, then run the "
+        + "tests, the linters and the build again. Skills: /ecc:verification-loop, and /ecc:tdd-workflow for a test "
+        + "that shows the failure first. Then " + workStep(planned) + (checks
+            ? ": all three checks run again before the next hand-off." : ": it goes to the person to hand off again.");
   }
 
   /**

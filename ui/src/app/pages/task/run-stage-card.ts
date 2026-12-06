@@ -1,19 +1,31 @@
 import { NgTemplateOutlet } from '@angular/common';
 import { ChangeDetectionStrategy, Component, TemplateRef, computed, inject, input, output } from '@angular/core';
 import {
-  CheckReport, FindingSource, HandOffDone, Run, RunPipeline, RunStage, RunStageId, RunStagePart, RunStageWait,
-  TestPlanReport,
+  CheckReport, CloseMergeReport, CloseProblem, CloseRetroReport, FindingSource, HandOffDone, HandOffReport, Run, RunPipeline, RunStage,
+  RunStageId, RunStagePart, RunStageWait, TestPlanReport,
 } from '../../core/api/development.api';
 import { TimeService } from '../../core/time/time.service';
 import { GwIcon } from '../../kit/icons';
+import {
+  closeHeading, closeMerge, closePart, closeRows, environmentCases, mergedSentence, withStop,
+} from './close-stage';
 import { backAt, endedText, stageLabel, today } from './run-stages';
 import { CHECKS, FOUND_BY, GwStageReport, checkCell, count, findingsOf, planOf, reviewOf, workOf } from './stage-report';
-import { handOffSteps, movedStatus, pullNumber, pullRequestLeftOut, pullRequests, stageWait } from './task.data';
+import {
+  CloseWait, closeWait, handOffSteps, movedStatus, pullNumber, pullRequestLeftOut, pullRequests, stageWait,
+} from './task.data';
 
 const capital = (text: string): string => `${text[0].toUpperCase()}${text.slice(1)}`;
 
-/** What answers an alert: the approval, a report asked for, another try, a decision after the rounds, the hand-off. */
-export type AskAnswer = 'approve' | 'ask' | 'retry' | 'send-back' | 'allow-round' | 'hand-off';
+/**
+ * What answers an alert: the approval, a report asked for, another try, a decision after the rounds, the hand-off; on
+ * Close the merge the person marks, Send back to Implementation or Close anyway after a failure, the check on the test
+ * environment, the retrospective again or the close without it, and the rule added or skipped.
+ */
+export type AskAnswer =
+  | 'approve' | 'ask' | 'retry' | 'send-back' | 'allow-round' | 'hand-off'
+  | 'mark-merged' | 'close-back' | 'close-anyway' | 'check-environment' | 'retry-retro' | 'close-without-rule'
+  | 'add-rule' | 'skip-rule';
 
 /** A page of the hand-off the desktop opens: a repository's pull request, or its compare page to open one. */
 export interface HandOffLink {
@@ -29,8 +41,11 @@ export interface HandOffLink {
 export interface StageAsk {
   /** What the run waits for: a stage's wait, a test plan whose session stopped, or the hand-off. */
   readonly wait: RunStageWait | 'test-plan' | 'hand-off';
-  /** Warning when the run can't go on, success for work ready to review, info for a step that can wait. */
-  readonly tone: 'warning' | 'success' | 'info';
+  /**
+   * Warning when the run can't go on, success for work ready to review, info for a step that can wait, brand for a
+   * suggestion: the rule the retrospective suggests.
+   */
+  readonly tone: 'warning' | 'success' | 'info' | 'brand';
   /** Stopped by the account's usage limit: another account can take the run over. */
   readonly limited: boolean;
   readonly icon: string;
@@ -45,8 +60,11 @@ export interface StageAsk {
    * request a hand-off left out, leaves the primary action to Send.
    */
   readonly primary: boolean;
-  /** A second answer beside the primary one: Allow one more round. */
-  readonly other: { readonly label: string; readonly icon: string; readonly answer: AskAnswer } | null;
+  /**
+   * A second answer beside the primary one: Allow one more round, Close anyway, Skip. One that sets the step aside has
+   * no icon.
+   */
+  readonly other: { readonly label: string; readonly icon: string | null; readonly answer: AskAnswer } | null;
   /** What Try again starts again, for its toast: "the plan review", "the security check"; empty for another answer. */
   readonly subject: string;
   /** Where else the person can answer: the message box; empty when only the action answers. */
@@ -93,8 +111,11 @@ export function stageAsk(run: Run | null, agent: string, time: TimeService | nul
     if (p.stage !== 'hand-off') return null;
     // Handed off with the pull request left out, the run stays on Hand off until one is open.
     if (run.state === 'handed-off') return pullRequestLeftOut(run.handoff) ? leftOutAsk(run, p, time) : null;
-    return between(run) ? handOffAsk(run, p) : null;
+    if (!between(run)) return null;
+    // The agent's turn that opens the pull request is over: GateRook looks for it on the run's branch.
+    return p.waiting === 'publish' ? agentPullAsk(run, p, agent) : handOffAsk(run, p);
   }
+  if (closeWait(wait)) return closeAsk(p, wait, agent);
   const find = (id: RunStageId): RunStage | undefined => p.stages.find((s) => s.id === id);
   const plain = { tone: 'warning', limited: false, other: null, subject: '', primary: true } as const;
   const review = find('plan-review');
@@ -271,6 +292,19 @@ function handOffAsk(run: Run, p: RunPipeline): StageAsk {
 }
 
 /**
+ * What Hand off can't do itself while it waits for a pull request: GateRook has no way to read one on the branch's
+ * host, or its reads keep failing (the GitHub CLI signed out, say), and the person marks the merge. `null`: it reads.
+ */
+function unreadableHandOff(p: RunPipeline): { readonly why: string | null; readonly after: string } | null {
+  const report = p.stages.find((s) => s.id === 'hand-off')?.report as HandOffReport | null | undefined;
+  if (!report?.unreadable) return null;
+  const close = p.stages.find((s) => s.id === 'close')?.state !== 'skipped';
+  return { why: report.problem ? withStop(report.problem) : null, after: close ? 'Close starts' : 'the hand-off is done' };
+}
+
+const MARK_MERGED = { label: 'Mark as merged', icon: 'check', answer: 'mark-merged' } as const;
+
+/**
  * A hand-off that pushed the branch and left the pull request out (kit task.html): nothing is open yet, and the one
  * action opens the ways that are left, GateRook's pull request or the agent's. It can wait, so Send stays primary.
  */
@@ -278,22 +312,139 @@ function leftOutAsk(run: Run, p: RunPipeline, time: TimeService | null): StageAs
   const at = run.handoff?.at;
   const when = at && time ? ` ${today(time, at) ? 'at' : 'on'} ${endedText(time, at)}` : '';
   const close = p.stages.find((s) => s.id === 'close')?.state !== 'skipped';
+  const unreadable = unreadableHandOff(p);
   return {
     wait: 'hand-off',
     tone: 'info',
     limited: false,
     icon: 'git-merge',
     title: 'No pull request is open yet',
-    body: `GateRook pushed the branch${when}. ${close ? 'Close starts' : 'The hand-off is done'} once the work is `
-      + 'merged or a pull request is open.',
+    body: `GateRook pushed the branch${when}. ` + (!unreadable
+      ? `${close ? 'Close starts' : 'The hand-off is done'} once the work is merged or a pull request is open.`
+      : unreadable.why ? `${unreadable.why} Mark the work merged once it is, and ${unreadable.after}.`
+        : `It can’t read pull requests there: mark the work merged once it is, and ${unreadable.after}.`),
     action: 'Merge or open a pull request',
     actionIcon: 'git-merge',
     answer: 'hand-off',
     primary: false,
-    other: null,
+    other: unreadable ? MARK_MERGED : null,
     subject: '',
     caption: '',
   };
+}
+
+/**
+ * The agent was asked to open the pull request and its turn is over: GateRook looks for it on the run's branch, and
+ * Close starts once it is open. The person can still hand the work off, so Send stays primary; when GateRook can't
+ * read the pull request, they mark the work merged instead.
+ */
+function agentPullAsk(run: Run, p: RunPipeline, agent: string): StageAsk {
+  const unreadable = unreadableHandOff(p);
+  return {
+    wait: 'hand-off',
+    tone: 'info',
+    limited: false,
+    icon: 'git-pull-request',
+    title: `Waits for ${agent}’s pull request`,
+    body: !unreadable ? `GateRook looks for it on ${run.branch}, and Close starts once it is open.`
+      : `${unreadable.why ?? 'GateRook can’t read pull requests there.'} Mark the work merged once it is, and ${unreadable.after}.`,
+    action: `Hand off ${run.key}`,
+    actionIcon: 'git-pull-request',
+    answer: 'hand-off',
+    primary: false,
+    other: unreadable ? MARK_MERGED : null,
+    subject: '',
+    caption: `or write to ${agent} below`,
+  };
+}
+
+/**
+ * Close's alert (kit task.html): the decision it waits for, with the action that answers it in one click. A merge to
+ * mark can wait for the person's merge; a failure goes back to Implementation or closes as it is; the merged work
+ * starts its check on the test environment; a retrospective that didn't finish runs again or the task closes without
+ * it; the rule it suggests is added to the project's rules or skipped, with no message box.
+ */
+function closeAsk(p: RunPipeline, wait: CloseWait, agent: string): StageAsk {
+  const merge = closeMerge(p);
+  const base = { wait, limited: false, other: null, subject: '', caption: '', primary: true } as const;
+  switch (wait) {
+    case 'merge':
+      return {
+        ...base, tone: 'info', icon: 'git-merge', primary: false,
+        title: 'GateRook can’t read the pull request',
+        body: `${merge?.problem ? `${withStop(merge.problem)} ` : ''}Mark the work merged once it is, and Close goes on.`,
+        action: 'Mark as merged', actionIcon: 'check', answer: 'mark-merged',
+      };
+    case 'failed': {
+      // Cases that failed on the test environment, else the pull request's failure: what the agent gets to fix.
+      const environment = closePart(p, 'environment');
+      const onEnvironment = environment?.outcome === 'done' && !!environment.summary;
+      const what = (onEnvironment && environment.summary) || merge?.failure || 'Close failed';
+      const checks = p.stages.find((s) => s.id === 'checks')?.state !== 'skipped';
+      return {
+        ...base, tone: 'warning', icon: 'triangle-alert',
+        title: what.replace(/\.$/, ''),
+        body: `Back on Implementation, ${agent} gets what failed and fixes it${checks ? ', and all three checks run again' : ''}.`
+          + (onEnvironment ? '' : byItself(merge)),
+        action: 'Send back to Implementation', actionIcon: 'undo-2', answer: 'close-back',
+        other: { label: 'Close anyway', icon: null, answer: 'close-anyway' },
+      };
+    }
+    case 'environment': {
+      const part = closePart(p, 'environment');
+      if (part && part.outcome !== 'working') {
+        const problem = (part.report as CloseProblem | null | undefined)?.problem;
+        return {
+          ...base, tone: 'warning', icon: 'triangle-alert',
+          title: 'The check on the test environment didn’t finish',
+          body: problem ? withStop(problem) : `${agent} ended its turn without the report.`,
+          action: 'Check again', actionIcon: 'rotate-cw', answer: 'check-environment',
+        };
+      }
+      const n = environmentCases(p) ?? 0;
+      const cases = n
+        ? `${capital(count(n, 'case'))} of the test plan ${n === 1 ? 'needs' : 'need'} the test environment: ${agent} runs ${n === 1 ? 'it' : 'them'}`
+        : `${agent} checks it on the test environment`;
+      return {
+        ...base, tone: 'info', icon: 'flask-conical',
+        title: 'Ready for the test environment',
+        body: `${mergedSentence(merge)}. ${cases} through the run’s endpoints, and a call that changes a service waits for your approval.`,
+        action: 'Check on the test environment', actionIcon: 'flask-conical', answer: 'check-environment',
+      };
+    }
+    case 'retro': {
+      const problem = (closePart(p, 'retro')?.report as CloseProblem | null | undefined)?.problem;
+      return {
+        ...base, tone: 'warning', icon: 'triangle-alert',
+        title: 'The retrospective didn’t finish',
+        body: problem ? withStop(problem) : `${agent} ended its turn without it.`,
+        action: 'Try again', actionIcon: 'rotate-cw', answer: 'retry-retro',
+        other: { label: 'Close without a rule', icon: null, answer: 'close-without-rule' },
+      };
+    }
+    default: {
+      const r = closePart(p, 'retro')?.report as CloseRetroReport | null | undefined;
+      return {
+        ...base, tone: 'brand', icon: 'lightbulb',
+        title: '1 rule suggested for the project',
+        body: `“${withStop(r?.rule ?? '')}”${r?.why ? ` From this task: ${withStop(r.why)}` : ''}`,
+        action: 'Add to project rules', actionIcon: 'plus', answer: 'add-rule',
+        other: { label: 'Skip', icon: null, answer: 'skip-rule' },
+      };
+    }
+  }
+}
+
+/**
+ * What a pull request's failure needs to clear on its own, as Close reads on while it waits for the decision: the
+ * pull request reopened, or CI that passes when it runs again. Empty for any other failure.
+ */
+function byItself(merge: CloseMergeReport | null): string {
+  const pulls = merge?.pulls ?? [];
+  // The title names the pull request that was closed.
+  if (pulls.some((x) => x.state === 'closed')) return ' Reopen the pull request, and Close goes on by itself.';
+  if (pulls.some((x) => x.ci === 'failed' || x.mainCi === 'failed')) return ' If CI passes when it runs again, Close goes on by itself.';
+  return '';
 }
 
 const going = (run: Run): boolean => ['starting', 'working', 'idle', 'ready'].includes(run.state);
@@ -352,8 +503,9 @@ export function skippedOpen(p: RunPipeline): readonly string[] {
  * shows there once the agent reports it; Plan, when sent back, the review's blockers and the plan before them; Plan
  * review the critic's verdict and the plan it checked; Checks the three checks of the round; Findings, after the last
  * round, what is still open and in which rounds it failed; Hand off the package to read before the person's decision,
- * and after it what GateRook did when the pull request was left out (or when Close is off); Close what it waits for,
- * with the pull request's link, and what follows the merge.
+ * and after it what GateRook did when the pull request was left out (or when Close is off); Close what it waits for
+ * or the decision it needs, with the pull request's link, and part by part what it read and did: the pull request and
+ * CI, the test environment, the retrospective, and what stays or closes it.
  */
 @Component({
   selector: 'section[gwRunStageCard]',
@@ -482,13 +634,15 @@ export function skippedOpen(p: RunPipeline): readonly string[] {
           }
         }
         @case ('close') {
+          <!-- What Close read and did, part by part: the pull request and CI, the test environment, the
+               retrospective, and what stays or closes it. -->
           <dl class="gw-kv gw-kv--dense">
             @if (links().length > 1) {
               <div class="gw-kv__row"><dt class="gw-kv__key">Pull requests</dt><dd class="gw-kv__value">@for (l of links(); track l.folderId) {@if (!$first) {<br>}<button class="gw-btn gw-btn--link gw-btn--sm" type="button" (click)="openLink.emit(l)">{{ l.label }}<span class="gw-sr-only"> (opens in your browser)</span></button>}</dd></div>
             }
-            <div class="gw-kv__row"><dt class="gw-kv__key">Test environment</dt><dd class="gw-kv__value">{{ testEnvironment() }}</dd></div>
-            <div class="gw-kv__row"><dt class="gw-kv__key">Retrospective</dt><dd class="gw-kv__value">After that: what this task adds to the project’s rules</dd></div>
-            <div class="gw-kv__row"><dt class="gw-kv__key">Until then</dt><dd class="gw-kv__value">{{ untilThen() }}</dd></div>
+            @for (row of closeRows(); track $index) {
+              <div class="gw-kv__row"><dt class="gw-kv__key">{{ row.key }}</dt><dd class="gw-kv__value">@if (row.icon; as icon) {<svg [lucideIcon]="icon" [class]="'gw-icon gw-icon--sm' + (row.tone ? ' gw-fg-' + row.tone : '')"></svg>} {{ row.text }}{{ row.code ? ' ' : '' }}@if (row.code; as c) {<span class="gw-mono">{{ c }}</span>}@if (row.at; as t) {{{ row.sep ?? ' · ' }}<time [attr.datetime]="time.iso(t)" [attr.title]="time.absolute(t)">{{ ended(t) }}</time>}{{ row.rest ?? '' }}@for (l of row.lines ?? []; track $index) {<br><span class="gw-fg-secondary">{{ l }}</span>}</dd></div>
+            }
           </dl>
         }
       }
@@ -522,32 +676,33 @@ export class GwRunStageCard {
     const h = this.handedOff();
     return h ? handOffSteps(this.run().key, h, movedStatus(h.moved), null).map(capital) : [];
   });
-  /** The hand-off's pull requests, or compare pages to open them, one a repository. */
+  /**
+   * The hand-off's pull requests, or compare pages to open them, one a repository. One opened since from the compare
+   * page is the pull request Close found; once the work is merged, a compare page has nothing left to open.
+   */
   protected readonly links = computed((): readonly HandOffLink[] => {
-    const repos = (this.run().handoff?.repositories ?? []).filter((x) => x.pullRequestUrl || x.compareUrl);
-    return repos.map((x) => {
-      const n = pullNumber(x.pullRequestUrl);
-      const label = x.pullRequestUrl ? `Open pull request${n ? ` #${n}` : ''}` : 'Open the compare page';
+    const p = this.pipeline();
+    const found = closeMerge(p)?.pulls ?? [];
+    const merged = closePart(p, 'merge')?.outcome === 'done';
+    const repos = (this.run().handoff?.repositories ?? []).flatMap((x) => {
+      const pull = x.pullRequestUrl ? null : found.find((y) => y.id === x.id && y.url && y.number);
+      const n = x.pullRequestUrl ? pullNumber(x.pullRequestUrl) : (pull?.number ?? null);
+      return x.pullRequestUrl || pull || (x.compareUrl && !merged) ? [{ x, opened: !!(x.pullRequestUrl || pull), n }] : [];
+    });
+    return repos.map(({ x, opened, n }) => {
+      const label = opened ? `Open pull request${n ? ` #${n}` : ''}` : 'Open the compare page';
       return {
         folderId: x.id,
-        kind: x.pullRequestUrl ? 'pull-request' : 'compare',
+        kind: opened ? 'pull-request' : 'compare',
         label: repos.length > 1 ? `${label} · ${x.folderDisplay}` : label,
       };
     });
   });
-  /** What Close runs on the test environment after the merge: the test plan's cases that need it. */
-  protected readonly testEnvironment = computed(() => {
-    const s = this.find('test-plan');
-    if (!s || s.state === 'skipped') return 'Nothing runs there: Test plan is off for this run';
-    const n = ((s.report as TestPlanReport | null | undefined)?.cases ?? []).filter((c) => c.where === 'test-environment').length;
-    if (!n) return 'Nothing runs there: no case of the test plan needs it';
-    return `Starts after the merge: ${n === 1 ? '1 case of the test plan runs' : `${n} cases of the test plan run`} there`;
-  });
-  /** What stays while Close waits: the worktree, and the status the hand-off moved a Jira issue to. */
-  protected readonly untilThen = computed(() => {
-    const status = this.run().trackerKind === 'jira' ? movedStatus(this.run().handoff?.moved) : null;
-    return `The worktree stays${status ? `, and ${this.run().key} stays ${status} in Jira` : ''}`;
-  });
+  /** Close's rows: the pull request and CI, the test environment, the retrospective, and what stays or closes it. */
+  protected readonly closeRows = computed(() => (this.stage() === 'close' ? closeRows(this.run(), this.agent()) : []));
+  /** What Close does now, for the card's description: waits for the merge, the decision it needs, or closed. */
+  private readonly closeHead = computed(() => closeHeading(this.run(), this.agent()));
+  protected readonly ended = (at: string): string => endedText(this.time, at);
   protected readonly planStage = computed(() => (planOf(this.find('plan')) ? this.find('plan') : null));
   private readonly reviewStage = computed(() => this.find('plan-review'));
   protected readonly verdict = computed(() => reviewOf(this.reviewStage()));
@@ -651,12 +806,8 @@ export class GwRunStageCard {
         return this.handedOff() ? `Handed off by you${when}` : `Prepared by ${agent}${when}`;
       }
       case 'close': {
-        const h = this.run().handoff;
-        const pulls = pullRequests(h);
-        if (pulls > 1) return `Waits for ${pulls} pull requests to be merged`;
-        const n = pullNumber(h?.pullRequestUrl);
-        if (h?.pullRequestUrl) return `Waits for ${n ? `pull request #${n}` : 'the pull request'} to be merged`;
-        return 'Waits for the pull request to be opened and merged';
+        const h = this.closeHead();
+        return h.at ? `${h.text} ${today(this.time, h.at) ? 'at' : 'on'}` : h.text;
       }
       default: {
         const s = this.reviewStage();
@@ -683,6 +834,8 @@ export class GwRunStageCard {
         return this.handedOff()?.at ?? this.work()?.at ?? null;
       case 'plan-review':
         return this.waiting() && this.verdict() ? (this.reviewStage()?.endedAt ?? null) : null;
+      case 'close':
+        return this.closeHead().at;
       default:
         return null;
     }
@@ -692,6 +845,7 @@ export class GwRunStageCard {
   );
   protected readonly after = computed(() => {
     if (this.stage() === 'plan-review' && this.waiting() === 'approval') return ' · waits for your approval';
+    if (this.stage() === 'close') return this.closeHead().after;
     if (this.stage() !== 'hand-off') return '';
     const h = this.handedOff();
     if (!h) return ' · your decision';

@@ -6,10 +6,11 @@ import { TimeService } from '../../core/time/time.service';
 import { GwClientMark } from '../../kit/elements/shared/client-mark';
 import { GwIcon } from '../../kit/icons';
 import { agentName } from '../agents/agents.data';
+import { closeWaitLine } from '../task/close-stage';
 import { skippedLine, stageRows } from '../task/run-stages';
 import {
-  RunStatus, accountOf, inProgress, byUrgency, needsYou, pullNumber, pullRequests, reviewing, runPosition, runStatus,
-  stageWait,
+  RunStatus, accountOf, closeWait, inProgress, byUrgency, needsYou, pullNumber, pullRequests, reviewing, runPosition,
+  runStatus, stageWait,
 } from '../task/task.data';
 
 /** A run as Tasks and Overview show it: its agent and account by name, its status, and where its next step is. */
@@ -29,12 +30,14 @@ export interface RunCard {
 const ACTIONS: Readonly<Record<string, (key: string, agent: string, run: Run) => { label: string; sr: string }>> = {
   'tk-waiting': (key) => ({ label: 'Review requests', sr: ` of ${key}` }),
   'tk-reply': (key, agent) => ({ label: 'Answer', sr: ` ${agent} on ${key}` }),
-  // The task page's alert has the one click: Approve plan, Send back to Plan after the last round, Hand off, or Ask
-  // for a report and Retry.
+  // The task page's alert has the one click: Approve plan, Send back to Plan after the last round, Hand off, Ask for a
+  // report and Retry, or on Close the decision after a failure and the rule the retrospective suggests.
   'tk-asked': (key, _agent, run) => {
     const waits = stageWait(run);
     if (waits === 'approval') return { label: 'Review plan', sr: ` of ${key}` };
     if (waits === 'rounds') return { label: 'Review findings', sr: ` of ${key}` };
+    if (waits === 'failed') return { label: 'Review failure', sr: ` of ${key}` };
+    if (waits === 'rule') return { label: 'Review rule', sr: ` from ${key}` };
     if (!waits && run.pipeline?.stage === 'hand-off') return { label: 'Review changes', sr: ` of ${key}` };
     return { label: 'Open task', sr: ` ${key}` };
   },
@@ -98,9 +101,25 @@ export function handedOffNote(run: Run): string | null {
   return number ? `Pull request #${number}` : pulls ? 'Pull request opened' : null;
 }
 
+/**
+ * The last step of a run a task's row names, with when it happened: closed once Close is done, handed off at the
+ * hand-off (not at a later turn GateRook asked for on Close), finished in Review, ended, or started.
+ */
+export function runMoment(run: Run, review: boolean): { readonly verb: string; readonly at: string } {
+  const close = run.pipeline?.stages.find((s) => s.id === 'close');
+  const last = run.endedAt ?? run.updatedAt;
+  if (close?.state === 'done') return { verb: 'closed', at: close.endedAt ?? last };
+  if (run.state === 'handed-off') return { verb: 'handed off', at: run.handoff?.at ?? last };
+  if (review) return { verb: 'finished', at: last };
+  return run.endedAt ? { verb: 'ended', at: run.endedAt } : { verb: 'started', at: run.createdAt };
+}
+
 /** What the stages wait for between the agent's turns, in the words of the task page's alert. */
 function waitLine(p: RunPipeline): string {
+  if (closeWait(p.waiting)) return closeWaitLine(p, p.waiting);
   switch (p.waiting) {
+    case 'publish':
+      return 'Waits for the agent’s pull request';
     case 'approval':
       return 'The plan waits for your approval';
     case 'limit':
@@ -147,8 +166,12 @@ function stageLine(p: RunPipeline, going: boolean, steps: string | null): string
       if (!checks) return 'Ready to hand off';
       return sorted ? `All 3 checks passed${p.round > 1 ? ` in round ${p.round}` : ''}` : 'Checks done · ready to hand off';
     }
-    case 'close':
-      return 'Waits for the merge';
+    case 'close': {
+      // The agent's own turns on Close check the merged work on the test environment, then look back at the task.
+      const close = p.stages.find((s) => s.id === 'close');
+      if (close?.state === 'done') return close.summary ?? 'Closed';
+      return going ? 'Closing the task' : close?.summary ?? 'Waits for the merge';
+    }
   }
 }
 

@@ -13,11 +13,13 @@ import com.gaterook.core.development.internal.git.GitRemotes;
 import com.gaterook.core.development.internal.git.GitRunner;
 import com.gaterook.core.development.internal.git.GitRunner.GitException;
 import com.gaterook.core.development.internal.git.PullRequestHost;
+import com.gaterook.core.development.internal.git.PullState;
 import com.gaterook.core.development.internal.git.Worktrees;
 import com.gaterook.core.development.internal.persistence.DevelopmentRunEntity;
 import com.gaterook.core.development.internal.persistence.DevelopmentRunItemEntity;
 import com.gaterook.core.development.internal.persistence.DevelopmentRunItemRepository;
 import com.gaterook.core.development.internal.run.ActiveRun;
+import com.gaterook.core.development.internal.run.CloseRules;
 import com.gaterook.core.development.internal.run.ItemWriter;
 import com.gaterook.core.development.internal.run.PipelineRows;
 import com.gaterook.core.development.internal.run.PipelineRules;
@@ -83,10 +85,12 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.regex.Matcher;
@@ -202,7 +206,8 @@ public class RunService {
    * ({@code working}, {@code queued}, {@code limited}, {@code done}, {@code ended} without a report, {@code stopped},
    * or {@code waiting} for the person), when it ended, and the whole {@code report}, masked, on the run's own page
    * only; {@code approvedAt}: when the person approved the plan after it (Plan review). Checks sum up their latest
-   * round. {@code parts}: every result of Implementation, Checks and Findings by round, on the run's own page only.
+   * round. {@code parts}: every result of Implementation, Checks, Findings and Close by round, on the run's own page
+   * only. A list reads only whether the task closed: Close's state, line, outcome and end, and nothing of the others.
    */
   public record StageView(String id, String state, boolean changeable, String summary, int rounds, String outcome,
       Instant endedAt, JsonNode report, Instant approvedAt, List<PartView> parts) {}
@@ -458,10 +463,19 @@ public class RunService {
    * Masked text and validated, unredeemed file choices for the agent's next turn. A {@code later} message sent while
    * the agent works waits for the end of its turn.
    */
-  private record MessageDraft(String text, List<SelectedAttachment> attachments, boolean later) {
+  private record MessageDraft(String text, List<SelectedAttachment> attachments, boolean later, boolean gateRook) {
 
     MessageDraft(String text, List<SelectedAttachment> attachments) {
-      this(text, attachments, false);
+      this(text, attachments, false, false);
+    }
+
+    MessageDraft(String text, List<SelectedAttachment> attachments, boolean later) {
+      this(text, attachments, later, false);
+    }
+
+    /** GateRook's own message, which resumes a run that isn't running and changes none of its stages. */
+    static MessageDraft fromGateRook(String text) {
+      return new MessageDraft(text, List.of(), false, true);
     }
   }
 
@@ -1107,7 +1121,10 @@ public class RunService {
 
   public List<RunView> list() {
     Map<String, Integer> approvals = approvalCounts();
-    return rows.all().stream().map(r -> view(r, approvals, true)).toList();
+    List<DevelopmentRunEntity> all = rows.all();
+    // Read at once for the list: which runs' tasks closed.
+    Map<String, StageRows.Result> closes = stageRows.latestOf(all, Stage.CLOSE, MAIN);
+    return all.stream().map(r -> view(r, approvals, closes)).toList();
   }
 
   public RunView get(String id) {
@@ -1295,9 +1312,13 @@ public class RunService {
     return directory;
   }
 
-  /** The compare page a hand-off left for the desktop app to open; 404 when there is none. */
+  /**
+   * The compare page or pull request a hand-off left for the desktop app to open; 404 when there is none. A pull request
+   * opened since from the compare page is the one Close found on that repository.
+   */
   public String handOffUrl(String id, String folderId, boolean pullRequest) {
-    HandOffView handoff = handoff(internal(id));
+    DevelopmentRunEntity row = internal(id);
+    HandOffView handoff = handoff(row);
     String url = null;
     if (handoff != null) {
       if (folderId == null) {
@@ -1307,11 +1328,44 @@ public class RunService {
             .map(r -> pullRequest ? r.pullRequestUrl() : r.compareUrl()).filter(Objects::nonNull)
             .findFirst().orElse(null);
       }
+      if (url == null && pullRequest) {
+        url = foundPullRequest(row, handoff, folderId);
+      }
     }
     if (url == null) {
       throw ProblemException.notFound("No hand-off link", "This run's hand-off left no such page to open.");
     }
     return url;
+  }
+
+  /**
+   * The pull request Close last read on a repository the hand-off left a compare page for: only one of that same
+   * repository's own pull requests, as its compare page names it.
+   */
+  private String foundPullRequest(DevelopmentRunEntity row, HandOffView handoff, String folderId) {
+    StageRows.Found file = stageRows.find(row);
+    StageRows.Result merge = null;
+    for (StageRows.Result r : file.verified() ? file.results() : List.<StageRows.Result>of()) {
+      if (r.stage() == Stage.CLOSE && MERGE.equals(r.part()) && r.report() != null
+          && (merge == null || r.round() >= merge.round())) {
+        merge = r;
+      }
+    }
+    for (JsonNode pull : merge == null ? JsonNodeFactory.instance.arrayNode() : merge.report().path("pulls")) {
+      String repo = pull.path("id").asString("");
+      String compare = handoff.repositories().stream().filter(r -> r.id().equals(repo))
+          .map(RepositoryHandOff::compareUrl).filter(Objects::nonNull).findFirst().orElse(null);
+      int at = compare == null ? -1 : compare.indexOf("/compare/");
+      if ((folderId != null && !folderId.equals(repo)) || at < 0) {
+        continue;
+      }
+      String prefix = compare.substring(0, at) + "/pull/";
+      String url = pull.path("url").asString("");
+      if (url.startsWith(prefix) && url.substring(prefix.length()).matches("[0-9]{1,10}")) {
+        return url;
+      }
+    }
+    return null;
   }
 
   // ── The conversation ────────────────────────────────────────────────────────────────────────────────────────
@@ -1732,6 +1786,7 @@ public class RunService {
         case TEST_PLAN -> reportTestPlan(run, row, p, report);
         case IMPLEMENTATION -> reportWork(run, row, p, report);
         case CHECKS -> reportCheck(run, row, p, role, report);
+        case CLOSE -> reportClose(run, row, p, file, tool, report);
         default -> reportReview(run, row, p, report);
       };
       run.items().flush();
@@ -2033,7 +2088,8 @@ public class RunService {
     if (p.stage() == Stage.CHECKS || p.stage() == Stage.FINDINGS || p.stage() == Stage.HAND_OFF
         || p.stage() == Stage.CLOSE) {
       stopChecks(run, row, p.round());
-      backToWork(run, row);
+      stopClose(row.getId(), p);
+      backToWork(row);
       stageItem(run, Stage.IMPLEMENTATION, "Back to Implementation with your message", null, "info");
       return FirstMessage.changes(p.stage(), !p.off().contains(Stage.PLAN), !p.off().contains(Stage.CHECKS));
     }
@@ -2052,6 +2108,7 @@ public class RunService {
    * person, who asks for it in one click or answers the agent.
    */
   private void stagesAfterTurn(ActiveRun run, String stopReason) {
+    closeAfterTurn(run);
     if (!"end_turn".equals(stopReason)) {
       return;
     }
@@ -2853,7 +2910,7 @@ public class RunService {
    * The person's message after the work was reported sends the run back to Implementation for another round, with
    * the rounds of checks counted afresh from it. Under the run's lock.
    */
-  private void backToWork(ActiveRun run, DevelopmentRunEntity row) {
+  private void backToWork(DevelopmentRunEntity row) {
     PipelineRows.Pipeline p = pipelines.update(row, q -> {
       PipelineRows.Pipeline next = q.at(Stage.IMPLEMENTATION, null).nextRound();
       return next.withLimit(Math.max(next.limit(), next.round() + PipelineRules.ROUNDS - 1));
@@ -3204,6 +3261,7 @@ public class RunService {
       if (DISCARDED.equals(row.getState())) {
         throw discarded();
       }
+      requireOpen(row);
       if (previous == null && !RESUMABLE.contains(row.getState())) {
         throw ProblemException.conflict("Can't resume", "This run is still starting.");
       }
@@ -3284,7 +3342,9 @@ public class RunService {
           broker, host());
       if (first != null) {
         // The turn that woke the conversation must be waiting before the reopened process can finish or fail.
-        run.enqueue(new ActiveRun.Queued(run.nextId("user"), first.text(), attachments, clock.instant(), run.items().seq()));
+        run.enqueue(first.gateRook() ? ActiveRun.Queued.fromGateRook(run.nextId("user"), first.text(), clock.instant(),
+            run.items().seq()) : new ActiveRun.Queued(run.nextId("user"), first.text(), attachments, clock.instant(),
+            run.items().seq()));
       }
       adopt(run, slot, account.id(), issued.tokenIds());
       try {
@@ -3888,6 +3948,9 @@ public class RunService {
         }
         throw e;
       }
+      if (publishing) {
+        askedAgentToOpen(row, stages, targets.keySet());
+      }
       return new Sent(get(id), 0, List.of(), queued);
     }
   }
@@ -3920,6 +3983,9 @@ public class RunService {
           throw ProblemException.conflict("Target branch unavailable", "Refresh Review and choose a current target for each changed repository.");
         }
         merges.add(mergeInto(row, run, t, target, merges));
+      }
+      if (merges.stream().allMatch(m -> m.conflicts().isEmpty())) {
+        mergedHere(row, merges);
       }
       return new Merged(get(id), List.copyOf(merges));
     }
@@ -4536,6 +4602,1021 @@ public class RunService {
     pipelines.update(row, q -> q.at(leftOut ? Stage.HAND_OFF : Stage.CLOSE, null));
   }
 
+  // ── Close ───────────────────────────────────────────────────────────────────────────────────────────────────
+
+  /** Close's parts in a round: the merge followed on the pull requests, the test environment, the retrospective. */
+  private static final String MERGE = "merge";
+  private static final String ENVIRONMENT = "environment";
+  private static final String RETRO = "retro";
+  /**
+   * What Close waits for from the person after the merge: their click that has the agent check the work on the test
+   * environment, their decision on the rule the retrospective suggests, or on a retrospective that didn't finish.
+   */
+  static final String WAIT_ENVIRONMENT = "environment";
+  static final String WAIT_RULE = "rule";
+  static final String WAIT_RETRO = "retro";
+  /** CI that says nothing this soon after the merge may not have started yet. */
+  private static final Duration CI_SETTLES = Duration.ofMinutes(2);
+  /** A pull request's number at the end of its address. */
+  private static final Pattern PULL_NUMBER = Pattern.compile("/pull/([1-9][0-9]{0,8})$");
+
+  /** A repository whose pull request Close follows, with its number and address once known. */
+  private record CloseTarget(RunRepository repo, int number, String url) {}
+
+  /**
+   * One read of a target's pull request: what it found ({@code null}: none yet), CI on its merge, the way it was read,
+   * why the read failed, and whether GateRook has no way to read it at all.
+   */
+  private record PullRead(CloseTarget target, PullState pull, String mainCi, String via, String problem,
+      boolean unreadable) {}
+
+  /** A run Close follows now: on Hand off while a pull request is awaited, on Close until the merge. */
+  private record Following(DevelopmentRunEntity row, PipelineRows.Pipeline p, List<CloseTarget> targets,
+      StageRows.Result kept) {}
+
+  /** Why Close failed, in one sentence, with the failed cases that show it ({@code null}: none). */
+  private record CloseFailure(String text, String details) {}
+
+  /**
+   * Reads the pull requests the runs wait for: on Hand off, one the person or the agent opens; on Close, their merge
+   * and CI. {@link RunCloseWatch} calls it every minute or so; a run that fails is logged, and the others go on.
+   */
+  public void followClose() {
+    for (String id : pipelines.runsOn(Set.of(Stage.HAND_OFF, Stage.CLOSE))) {
+      if (coreStopping) {
+        return;
+      }
+      try {
+        followClose(id);
+      } catch (RuntimeException e) {
+        LOG.info("Development run {}: its pull requests weren't read ({})", id, e.getClass().getSimpleName());
+      }
+    }
+  }
+
+  private void followClose(String id) {
+    Following f;
+    synchronized (lock(id)) {
+      settleCloseTurns(id);
+      f = following(id);
+    }
+    if (f == null) {
+      return;
+    }
+    // The hosts are read off the lock: a slow host never holds the run up.
+    Set<String> hosts = gitHubHosts();
+    List<PullRead> reads = f.targets().stream().map(t -> readPull(f.row(), t, hosts)).toList();
+    synchronized (lock(id)) {
+      Following now = following(id);
+      if (now == null || now.p().stage() != f.p().stage() || now.p().round() != f.p().round()) {
+        return;
+      }
+      if (now.p().stage() == Stage.HAND_OFF) {
+        pullRequestOpened(now, reads);
+      } else {
+        applyMerge(now, reads);
+      }
+    }
+  }
+
+  /**
+   * The run as Close follows it, or {@code null} when it follows nothing now: on Hand off while a pull request is
+   * awaited; on Close, with Close on, until the merge, while the run waits for nothing but the merge or a decision on
+   * its failure.
+   */
+  private Following following(String id) {
+    DevelopmentRunEntity row;
+    try {
+      row = rows.get(id);
+    } catch (ProblemException e) {
+      return null;
+    }
+    PipelineRows.Pipeline p = DISCARDED.equals(row.getState()) || git == null ? null : stagesNow(row);
+    if (p == null || p.stage() != Stage.HAND_OFF && p.stage() != Stage.CLOSE) {
+      return null;
+    }
+    StageRows.Found file = stageRows.find(row);
+    if (!file.verified()) {
+      return null;
+    }
+    StageRows.Result kept = null;
+    JsonNode asked = null;
+    if (p.stage() == Stage.HAND_OFF) {
+      StageRows.Result main = result(file, Stage.HAND_OFF, p.round(), MAIN);
+      if (main == null || !"waiting".equals(main.state())) {
+        return null;
+      }
+      asked = main.report();
+    } else {
+      kept = result(file, Stage.CLOSE, p.round(), MERGE);
+      boolean waits = p.waiting() == null || CloseRules.WAIT_MERGE.equals(p.waiting())
+          || CloseRules.WAIT_FAILED.equals(p.waiting());
+      if (p.off().contains(Stage.CLOSE) || closed(file, p) || !waits || kept != null
+          && (CloseRules.MERGED.equals(kept.state()) || "stopped".equals(kept.state()))) {
+        return null;
+      }
+    }
+    List<CloseTarget> targets = targets(row, kept == null ? null : kept.report(), asked);
+    return targets.isEmpty() ? null : new Following(row, p, targets, kept);
+  }
+
+  /**
+   * The repositories whose pull requests Close follows: those it followed before, else those the hand-off pushed or
+   * the agent was asked to open one for ({@code asked}), each with the number from the address a read or the hand-off
+   * found.
+   */
+  private List<CloseTarget> targets(DevelopmentRunEntity row, JsonNode kept, JsonNode asked) {
+    HandOffView view = handoff(row);
+    List<RunRepository> all = repositories(row);
+    Map<String, String> urls = new HashMap<>();
+    Set<String> ids = new LinkedHashSet<>();
+    if (kept != null) {
+      for (JsonNode pull : kept.path("pulls")) {
+        ids.add(pull.path("id").asString(""));
+        if (pull.path("url").isString()) {
+          urls.put(pull.path("id").asString(""), pull.path("url").asString());
+        }
+      }
+    }
+    if (view != null) {
+      for (RepositoryHandOff r : view.repositories()) {
+        if (kept == null && (r.pushed() || r.pullRequestUrl() != null || r.compareUrl() != null)) {
+          ids.add(r.id());
+        }
+        if (r.pullRequestUrl() != null) {
+          urls.putIfAbsent(r.id(), r.pullRequestUrl());
+        }
+      }
+      // A hand-off kept before GateRook named each repository was its only repository's.
+      if (view.repositories().isEmpty() && view.commitSha() != null && all.size() == 1) {
+        ids.add(all.getFirst().id());
+        if (view.pullRequestUrl() != null) {
+          urls.putIfAbsent(all.getFirst().id(), view.pullRequestUrl());
+        }
+      }
+    }
+    if (asked != null) {
+      asked.path("repositories").forEach(x -> ids.add(x.asString("")));
+    }
+    List<CloseTarget> out = new ArrayList<>();
+    for (RunRepository repo : all) {
+      if (ids.contains(repo.id())) {
+        String url = urls.get(repo.id());
+        Matcher m = url == null ? null : PULL_NUMBER.matcher(url);
+        out.add(new CloseTarget(repo, m != null && m.find() ? Integer.parseInt(m.group(1)) : 0, url));
+      }
+    }
+    return out;
+  }
+
+  /**
+   * One read of a target's pull request, by its number once known, else by the run's branch: through the GitHub
+   * connections on its origin's host, the run's own first, else the GitHub CLI. Never throws: a failed read says why.
+   */
+  private PullRead readPull(DevelopmentRunEntity row, CloseTarget t, Set<String> hosts) {
+    Path worktree = Path.of(t.repo().worktree());
+    Path dir = Files.isDirectory(worktree) ? worktree : Path.of(t.repo().folder());
+    GitRemotes.Remote origin = git == null ? null : new GitRemotes(git).origin(dir).orElse(null);
+    if (origin == null) {
+      return new PullRead(t, null, null, null, null, true);
+    }
+    String repository = origin.owner() + "/" + origin.repo();
+    // A number read from another repository's address isn't this one's.
+    int number = t.number() > 0 && t.url() != null
+        && t.url().startsWith("https://" + origin.host() + "/" + repository + "/pull/") ? t.number() : 0;
+    String branch = t.repo().branch();
+    String problem = null;
+    for (ConnectionView c : gitHubConnections(origin.host(), row.getConnectionId())) {
+      try {
+        Optional<PullState> pr = number > 0 ? Optional.of(trackers.pullRequest(c.id(), repository, number))
+            : trackers.pullRequestFrom(c.id(), repository, branch);
+        String mainCi = pr.isPresent() && pr.get().merged() && pr.get().mergeSha() != null
+            ? trackers.commitChecks(c.id(), repository, pr.get().mergeSha()) : null;
+        return new PullRead(t, pr.orElse(null), pr.map(x -> settled(x, mainCi)).orElse(null), "connection", null,
+            false);
+      } catch (ProblemException e) {
+        problem = c.name() + " couldn't read the pull request: " + e.getMessage();
+      }
+    }
+    if (pullRequests.canRead(origin, hosts)) {
+      try {
+        Optional<PullState> pr = number > 0 ? pullRequests.viewWithCli(dir, origin, hosts, number)
+            : pullRequests.findWithCli(dir, origin, hosts, branch);
+        String mainCi = pr.isPresent() && pr.get().merged() && pr.get().mergeSha() != null
+            ? pullRequests.checksWithCli(dir, origin, hosts, pr.get().mergeSha()).orElse(null) : null;
+        return new PullRead(t, pr.orElse(null), pr.map(x -> settled(x, mainCi)).orElse(null), "cli", null, false);
+      } catch (GitException e) {
+        problem = e.getMessage();
+      }
+    }
+    return problem == null ? new PullRead(t, null, null, null, null, true)
+        : new PullRead(t, null, null, null, cut(mask(shown(problem)).text(), 300), false);
+  }
+
+  /**
+   * CI on a merged pull request's merge as Close weighs it: CI that says nothing this soon after the merge may not have
+   * started, and a merge GateRook can't name is let through, as CI it can't read is.
+   */
+  private String settled(PullState pr, String mainCi) {
+    if (!pr.merged()) {
+      return null;
+    }
+    if (pr.mergeSha() == null || mainCi == null) {
+      return PullState.UNKNOWN;
+    }
+    boolean fresh = pr.mergedAt() != null && clock.instant().isBefore(pr.mergedAt().plus(CI_SETTLES));
+    return PullState.NONE.equals(mainCi) && fresh ? PullState.PENDING : mainCi;
+  }
+
+  /**
+   * On Hand off, a pull request opened since: by the person, from the compare page or on the host, or by the agent
+   * they asked. Hand off is done with it, and Close follows it from here, with what this read found. Under lock(id).
+   */
+  private void pullRequestOpened(Following f, List<PullRead> reads) {
+    DevelopmentRunEntity row = f.row();
+    PipelineRows.Pipeline p = f.p();
+    StageRows.Found file = stageRows.find(row);
+    StageRows.Result main = file.verified() ? result(file, Stage.HAND_OFF, p.round(), MAIN) : null;
+    if (main == null) {
+      return;
+    }
+    ObjectNode report = main.report() instanceof ObjectNode o ? o.deepCopy() : JsonNodeFactory.instance.objectNode();
+    PullState found = reads.stream().map(PullRead::pull).filter(Objects::nonNull)
+        .filter(x -> x.url() != null && x.url().startsWith("https://") && x.url().length() <= 1024).findFirst()
+        .orElse(null);
+    if (found == null) {
+      // Nothing to read it with, or reads that keep failing (gh signed out, say): the person marks the merge on Hand
+      // off, as on Close. The count stops at the limit, so a read that fails as before changes nothing.
+      String problem = reads.stream().map(PullRead::problem).filter(Objects::nonNull).findFirst().orElse(null);
+      int failures = problem == null ? 0 : Math.min(CloseRules.READS, report.path("failures").asInt(0) + 1);
+      boolean unreadable = reads.stream().allMatch(PullRead::unreadable) || failures >= CloseRules.READS;
+      ObjectNode next = report.deepCopy();
+      next.remove(List.of("unreadable", "problem", "failures"));
+      if (unreadable) {
+        next.put("unreadable", true);
+      }
+      if (problem != null) {
+        next.put("problem", problem).put("failures", failures);
+      }
+      if (!next.equals(report)) {
+        stageRows.put(row.getId(), Stage.HAND_OFF, p.round(), MAIN, main.state(), next, null, main.startedAt(), null);
+        stagesChanged(row.getId());
+      }
+      return;
+    }
+    report.remove(List.of("unreadable", "problem", "failures"));
+    report.put("pullRequestUrl", found.url());
+    stageRows.put(row.getId(), Stage.HAND_OFF, p.round(), MAIN, "done", report, null, main.startedAt(),
+        clock.instant());
+    if (row.getPrUrl() == null) {
+      rows.update(row.getId(), r -> r.setPrUrl(found.url()));
+    }
+    stageNote(row.getId(), Stage.HAND_OFF, "Pull request #" + found.number() + " was opened", null, "success");
+    PipelineRows.Pipeline next = pipelines.update(row, q -> q.at(Stage.CLOSE, null));
+    if (next.off().contains(Stage.CLOSE)) {
+      stagesChanged(row.getId());
+      return;
+    }
+    applyMerge(new Following(rows.get(row.getId()), next, f.targets(), null), reads);
+  }
+
+  /**
+   * The merge part's report from this read: each repository's pull request as found, or as the read before found it
+   * when this one failed, with the way it was read, why it failed and how many reads failed in a row.
+   */
+  private ObjectNode mergeReport(JsonNode before, List<PullRead> reads) {
+    ObjectNode out = JsonNodeFactory.instance.objectNode();
+    ArrayNode pulls = out.putArray("pulls");
+    String via = null;
+    String problem = null;
+    boolean unreadable = reads.isEmpty();
+    for (PullRead r : reads) {
+      RunRepository repo = r.target().repo();
+      JsonNode old = null;
+      for (JsonNode x : before == null ? JsonNodeFactory.instance.arrayNode() : before.path("pulls")) {
+        old = repo.id().equals(x.path("id").asString("")) ? x : old;
+      }
+      if (r.problem() != null || r.unreadable()) {
+        problem = r.problem() != null ? r.problem() : problem;
+        unreadable |= r.unreadable();
+        if (old != null) {
+          pulls.add(old.deepCopy());
+          continue;
+        }
+      }
+      ObjectNode pull = pulls.addObject().put("id", repo.id()).put("branch", repo.branch());
+      String folder = display(repo.folder());
+      if (folder != null) {
+        pull.put("folder", folder);
+      }
+      PullState s = r.pull();
+      if (s == null) {
+        // A pull request the hand-off opened stays named while a read of it fails.
+        if (r.target().number() > 0 && r.target().url() != null) {
+          pull.put("url", r.target().url()).put("number", r.target().number());
+        }
+        continue;
+      }
+      pull.put("url", s.url()).put("number", s.number()).put("state", s.state());
+      putText(pull, "base", s.base());
+      putText(pull, "ci", s.ci());
+      putText(pull, "mainCi", r.mainCi());
+      putText(pull, "mergeSha", s.mergeSha());
+      putText(pull, "mergedAt", s.mergedAt() == null ? null : s.mergedAt().toString());
+      via = via == null ? r.via() : via;
+    }
+    putText(out, "via", via);
+    if (problem != null) {
+      // Counted up to the limit that asks the person to mark the merge: past it, a read that fails again changes nothing.
+      int failures = (before == null ? 0 : before.path("failures").asInt(0)) + 1;
+      out.put("problem", problem).put("failures", Math.min(CloseRules.READS, failures));
+    }
+    if (unreadable) {
+      out.put("unreadable", true);
+    }
+    return out;
+  }
+
+  private static void putText(ObjectNode node, String name, String value) {
+    if (value != null) {
+      node.put(name, value);
+    }
+  }
+
+  /**
+   * Close's verdict on this read: it follows the pull requests on, they are merged, or Close failed for the person to
+   * decide on. The merge goes on to the test environment's cases, or to the retrospective. Under lock(id).
+   */
+  private void applyMerge(Following f, List<PullRead> reads) {
+    DevelopmentRunEntity row = f.row();
+    PipelineRows.Pipeline p = f.p();
+    JsonNode before = f.kept() == null ? null : f.kept().report();
+    ObjectNode report = mergeReport(before, reads);
+    CloseRules.Verdict v = CloseRules.verdict(report);
+    if (v.failure() != null) {
+      report.put("failure", v.failure());
+    }
+    if (f.kept() != null && report.equals(before) && v.state().equals(f.kept().state())
+        && Objects.equals(p.waiting(), v.waiting())) {
+      return;
+    }
+    Instant now = clock.instant();
+    boolean over = !CloseRules.FOLLOWING.equals(v.state());
+    stageRows.put(row.getId(), Stage.CLOSE, p.round(), MERGE, v.state(), report, null, now, over ? now : null);
+    boolean noted = before != null && v.failure() != null && v.failure().equals(before.path("failure").asString(""));
+    if (v.failure() != null && !noted) {
+      stageNote(row.getId(), Stage.CLOSE, v.failure(), null, "warning");
+    }
+    // A failure that cleared on the host while the person hadn't decided: the conversation says why it is gone.
+    if (v.failure() == null && before != null && before.path("failure").isString()) {
+      boolean reopened = false;
+      for (JsonNode pull : before.path("pulls")) {
+        reopened |= "closed".equals(pull.path("state").asString(""));
+      }
+      stageNote(row.getId(), Stage.CLOSE, reopened ? "The pull request was reopened, and Close goes on"
+          : "CI passed when it ran again, and Close goes on", null, "success");
+    }
+    if (CloseRules.MERGED.equals(v.state())) {
+      stageNote(row.getId(), Stage.CLOSE, StageReports.summary(Stage.CLOSE, report), null, "success");
+      afterMerge(row, pipelines.update(row, q -> q.at(Stage.CLOSE, null)));
+      return;
+    }
+    if (!Objects.equals(p.waiting(), v.waiting())) {
+      pipelines.update(row, q -> q.at(Stage.CLOSE, v.waiting()));
+    }
+    stagesChanged(row.getId());
+  }
+
+  /**
+   * After the merge: the test plan's cases for the test environment wait for the person's one click, and without any
+   * the retrospective starts. Under lock(id).
+   */
+  private void afterMerge(DevelopmentRunEntity row, PipelineRows.Pipeline p) {
+    if (environmentCases(row, p).isEmpty()) {
+      startRetro(row, p);
+    } else {
+      pipelines.update(row, q -> q.at(Stage.CLOSE, WAIT_ENVIRONMENT));
+    }
+    stagesChanged(row.getId());
+  }
+
+  /** The latest test plan's cases for the test environment; none with the test plan off. */
+  private List<String> environmentCases(DevelopmentRunEntity row, PipelineRows.Pipeline p) {
+    if (p.off().contains(Stage.TEST_PLAN)) {
+      return List.of();
+    }
+    StageRows.Found file = stageRows.find(row);
+    StageRows.Result plan = file.verified() ? latestDone(file, Stage.TEST_PLAN) : null;
+    List<String> cases = new ArrayList<>();
+    if (plan != null) {
+      for (JsonNode c : plan.report().path("cases")) {
+        if ("test-environment".equals(c.path("where").asString("")) && !c.path("case").asString("").isBlank()) {
+          cases.add(c.path("case").asString());
+        }
+      }
+    }
+    return cases;
+  }
+
+  /** The retrospective starts: GateRook's own turn asks the agent for at most one rule. Under lock(id). */
+  private void startRetro(DevelopmentRunEntity row, PipelineRows.Pipeline p) {
+    String id = row.getId();
+    try {
+      gateRookTurn(id, FirstMessage.retro(row.getIssueKey()), () -> {
+        stageRows.put(id, Stage.CLOSE, p.round(), RETRO, WORKING, null, null, clock.instant(), null);
+        pipelines.update(row, q -> q.at(Stage.CLOSE, null));
+      }, problem -> {});
+    } catch (RuntimeException e) {
+      retroStopped(id, p, "The retrospective didn't start: " + resumeProblem(e));
+    }
+  }
+
+  /** Why a run didn't resume for GateRook's own turn, as the person may read it. */
+  private static String resumeProblem(RuntimeException e) {
+    return e instanceof ProblemException ? e.getMessage()
+        : "GateRook couldn't resume the run (" + e.getClass().getSimpleName() + ").";
+  }
+
+  /** The retrospective didn't finish: the person tries it again, or closes the task without a rule. */
+  private void retroStopped(String id, PipelineRows.Pipeline p, String problem) {
+    String text = cut(mask(shown(problem)).text(), 600);
+    Instant now = clock.instant();
+    stageRows.put(id, Stage.CLOSE, p.round(), RETRO, "ended", JsonNodeFactory.instance.objectNode()
+        .put("problem", text), null, now, now);
+    pipelines.update(rows.get(id), q -> q.at(Stage.CLOSE, WAIT_RETRO));
+    stageNote(id, Stage.CLOSE, text, null, "warning");
+  }
+
+  /**
+   * GateRook's own turn of the run's session: now or after the turn in progress, or, for a run that isn't running,
+   * with its conversation resumed for it. {@code before} changes the stages for the turn before the agent can read it,
+   * so its report always finds them: a run that can't resume gives the same 409 as Resume and changes nothing. When the
+   * conversation doesn't resume after all, {@code failed} records why, and the error goes on. Under lock(id).
+   */
+  private void gateRookTurn(String id, String text, Runnable before, Consumer<String> failed) {
+    ActiveRun run = active.get(id);
+    if (run != null) {
+      synchronized (run) {
+        if (active.get(id) == run && !run.ending()) {
+          before.run();
+          tellAgent(run, text);
+          run.items().flush();
+          announce(run);
+          return;
+        }
+      }
+    }
+    requireResumable(verified(id));
+    before.run();
+    try {
+      restart(id, null, MessageDraft.fromGateRook(text));
+    } catch (RuntimeException e) {
+      failed.accept(resumeProblem(e));
+      throw e;
+    }
+  }
+
+  /**
+   * What {@link #restart} checks before it resumes a run that isn't running, and the account's place: checked before
+   * GateRook's own turn changes the stages. Under lock(id).
+   */
+  private void requireResumable(DevelopmentRunEntity row) {
+    if (active.get(row.getId()) != null) {
+      throw ProblemException.conflict("Already running", "This run is running already.");
+    }
+    if (DISCARDED.equals(row.getState())) {
+      throw discarded();
+    }
+    requireOpen(row);
+    if (!RESUMABLE.contains(row.getState())) {
+      throw ProblemException.conflict("Can't resume", "This run is still starting.");
+    }
+    if (git == null) {
+      throw gitMissing();
+    }
+    AgentSpec agent = AgentCatalog.find(row.getAgent()).orElseThrow(() ->
+        ProblemException.conflict("Agent", "GateRook no longer knows this run's agent."));
+    if (!runnable(programs.find(agent))) {
+      throw notInstalled(agent);
+    }
+    String full = capProblem(runAccount(agent, row.getAccountId()));
+    if (full != null) {
+      throw ProblemException.conflict("Too many runs", full);
+    }
+    try {
+      checkedWorkspace(row);
+    } catch (GitException e) {
+      throw ProblemException.conflict("Worktree", shown(e.getMessage()));
+    }
+  }
+
+  /**
+   * A report of Close from the run's own session: the cases on the test environment, or the retrospective. Under the
+   * run's lock only: what closes the task waits for the end of the turn ({@link #closeAfterTurn}).
+   */
+  private String reportClose(ActiveRun run, DevelopmentRunEntity row, PipelineRows.Pipeline p, StageRows.Found file,
+      String tool, ObjectNode report) {
+    boolean environment = StageReports.ENVIRONMENT.equals(tool);
+    String part = environment ? ENVIRONMENT : RETRO;
+    StageRows.Result working = p.stage() == Stage.CLOSE ? result(file, Stage.CLOSE, p.round(), part) : null;
+    if (working == null || !WORKING.equals(working.state())) {
+      throw ProblemException.conflict("Not asked", environment
+          ? "GateRook didn't ask you to check the work on the test environment now: end your turn."
+          : "GateRook didn't ask for a retrospective now: end your turn.");
+    }
+    Instant now = clock.instant();
+    stageRows.put(row.getId(), Stage.CLOSE, p.round(), part, "done", report, null, working.startedAt(), now);
+    if (environment) {
+      int failed = StageReports.failedCases(report);
+      stageItem(run, Stage.CLOSE, StageReports.summary(Stage.CLOSE, report), null, failed == 0 ? "success"
+          : "warning");
+      if (failed > 0) {
+        pipelines.update(row, q -> q.at(Stage.CLOSE, CloseRules.WAIT_FAILED));
+        return "GateRook has your check, and the person decides on the failed cases. End your turn.";
+      }
+      stageRows.put(row.getId(), Stage.CLOSE, p.round(), RETRO, WORKING, null, null, now, null);
+      tellAgent(run, FirstMessage.retro(row.getIssueKey()));
+      return "GateRook has your check. End your turn: GateRook's next message asks for the retrospective.";
+    }
+    boolean rule = report.path("rule").isString();
+    stageItem(run, Stage.CLOSE, rule ? "Retrospective: 1 rule suggested" : "Retrospective: no rule suggested",
+        rule ? report.path("rule").asString() : null, rule ? "info" : "success");
+    if (rule) {
+      pipelines.update(row, q -> q.at(Stage.CLOSE, WAIT_RULE));
+      return "GateRook has your retrospective, and the person decides on the rule. End your turn.";
+    }
+    return "GateRook has your retrospective, and the task closes once your turn ends. End your turn.";
+  }
+
+  /**
+   * After a turn of a run on Close, what the turn left of Close settles once it is over ({@link #settleCloseTurns}),
+   * on a thread of its own: the run's own thread never waits for the run to end.
+   */
+  private void closeAfterTurn(ActiveRun run) {
+    String id = run.id();
+    PipelineRows.Pipeline p;
+    try {
+      p = stagesNow(rows.get(id));
+    } catch (ProblemException e) {
+      return;
+    }
+    if (p == null || p.stage() != Stage.CLOSE) {
+      return;
+    }
+    Thread.ofVirtual().name("development-close-" + id).start(() -> {
+      try {
+        // The turn's end reaches the run's state just after this call: wait for it, briefly.
+        for (int i = 0; i < 40 && active.get(id) == run && ActiveRun.WORKING.equals(run.state()); i++) {
+          Thread.sleep(250);
+        }
+        synchronized (lock(id)) {
+          settleCloseTurns(id);
+        }
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+      } catch (RuntimeException e) {
+        LOG.info("Development run {}: Close didn't settle after the turn ({})", id, e.getClass().getSimpleName());
+      }
+    });
+  }
+
+  /**
+   * What a turn of a run on Close left, once it is over: a check on the test environment or a retrospective it didn't
+   * report ends with why, and a retrospective without a rule closes the task. Under lock(id).
+   */
+  private void settleCloseTurns(String id) {
+    DevelopmentRunEntity row;
+    try {
+      row = rows.get(id);
+    } catch (ProblemException e) {
+      return;
+    }
+    PipelineRows.Pipeline p = stagesNow(row);
+    if (p == null || p.stage() != Stage.CLOSE || p.off().contains(Stage.CLOSE)) {
+      return;
+    }
+    ActiveRun run = active.get(id);
+    if (run != null) {
+      synchronized (run) {
+        if (active.get(id) == run && (!ActiveRun.IDLE.equals(run.state()) || !run.queue().isEmpty())) {
+          return;
+        }
+      }
+    }
+    StageRows.Found file = stageRows.find(row);
+    if (!file.verified() || closed(file, p)) {
+      return;
+    }
+    StageRows.Result environment = result(file, Stage.CLOSE, p.round(), ENVIRONMENT);
+    StageRows.Result retro = result(file, Stage.CLOSE, p.round(), RETRO);
+    if (environment != null && WORKING.equals(environment.state())) {
+      environmentStopped(id, p, unreported(row, "the check on the test environment"));
+    } else if (retro != null && WORKING.equals(retro.state())) {
+      retroStopped(id, p, unreported(row, "the retrospective"));
+    } else if (retro != null && "done".equals(retro.state()) && retro.report() != null
+        && !retro.report().path("rule").isString() && p.waiting() == null) {
+      closeTask(row, p, "none", null);
+    }
+  }
+
+  /** Why GateRook's own turn on Close left no report of {@code what}: the run ended first, or the turn did. */
+  private static String unreported(DevelopmentRunEntity row, String what) {
+    return switch (row.getState()) {
+      case ActiveRun.STOPPED -> "The run was stopped before " + what + " ended.";
+      case ActiveRun.FAILED, ActiveRun.INTERRUPTED -> "The run ended before " + what + " did.";
+      default -> Character.toUpperCase(what.charAt(0)) + what.substring(1) + " ended without a report.";
+    };
+  }
+
+  /**
+   * The task closes: Close is done with {@code outcome} ({@code none}, {@code added}, {@code skipped} or
+   * {@code anyway}), the run's program ends and its tokens go, and the run stays handed off, with its worktree and its
+   * conversation. Under lock(id), never on the run's own thread.
+   */
+  private void closeTask(DevelopmentRunEntity row, PipelineRows.Pipeline p, String outcome, ObjectNode extra) {
+    String id = row.getId();
+    ObjectNode report = JsonNodeFactory.instance.objectNode().put("outcome", outcome);
+    if (extra != null) {
+      report.setAll(extra);
+    }
+    Instant now = clock.instant();
+    stageRows.put(id, Stage.CLOSE, p.round(), MAIN, "done", report, null, now, now);
+    pipelines.update(row, q -> q.at(Stage.CLOSE, null));
+    stageNote(id, Stage.CLOSE, switch (outcome) {
+      case "added" -> "Task closed · the rule was added to the project";
+      case "skipped" -> "Task closed · the rule was skipped";
+      case "anyway" -> "You closed the task after the failure";
+      default -> "Task closed";
+    }, null, "success");
+    ActiveRun run = active.get(id);
+    if (run != null) {
+      stopActive(run);
+    }
+    DevelopmentRunEntity done = rows.update(id, x -> {
+      x.setState(HANDED_OFF);
+      x.setWaiting(null);
+      if (x.getEndedAt() == null) {
+        x.setEndedAt(now);
+      }
+    });
+    revoke(done, "The task was closed.");
+    if (browser != null) {
+      browser.closeBrowser(id);
+    }
+    events.changed(id, HANDED_OFF, null, done.getLastSeq());
+    events.forget(id);
+  }
+
+  /** Where Close is in {@code round} before the task closes: its latest part, the retrospective first. */
+  private static StageRows.Result closeNow(StageRows.Found results, int round) {
+    for (String part : List.of(RETRO, ENVIRONMENT, MERGE)) {
+      StageRows.Result r = result(results, Stage.CLOSE, round, part);
+      if (r != null) {
+        return r;
+      }
+    }
+    return null;
+  }
+
+  /** Whether the task closed in the run's round: Close's own result is done. */
+  private static boolean closed(StageRows.Found file, PipelineRows.Pipeline p) {
+    StageRows.Result main = p.stage() == Stage.CLOSE ? result(file, Stage.CLOSE, p.round(), MAIN) : null;
+    return main != null && "done".equals(main.state());
+  }
+
+  /** 409 for a task that closed: its run is over, and another run works on the task again. */
+  private void requireOpen(DevelopmentRunEntity row) {
+    PipelineRows.Pipeline p = stagesNow(row);
+    if (p == null || p.stage() != Stage.CLOSE) {
+      return;
+    }
+    StageRows.Found file = stageRows.find(row);
+    if (file.verified() && closed(file, p)) {
+      throw ProblemException.conflict("Task closed", "This task is closed. Start another run to work on it again.");
+    }
+  }
+
+  /**
+   * From Hand off, the person asked the agent to open the pull request for {@code repositories}: Hand off waits for it,
+   * and GateRook finds it by the run's branch.
+   */
+  private void askedAgentToOpen(DevelopmentRunEntity row, PipelineRows.Pipeline p, Set<String> repositories) {
+    StageRows.Found file = stageRows.find(row);
+    StageRows.Result main = file.verified() ? result(file, Stage.HAND_OFF, p.round(), MAIN) : null;
+    if (!file.verified() || main != null && "done".equals(main.state())) {
+      return;
+    }
+    ObjectNode report = JsonNodeFactory.instance.objectNode().put("via", "agent").put("branch", row.getBranch());
+    ArrayNode ids = report.putArray("repositories");
+    repositories.forEach(ids::add);
+    stageRows.put(row.getId(), Stage.HAND_OFF, p.round(), MAIN, "waiting", report, null, clock.instant(), null);
+  }
+
+  /**
+   * The person merged the work on this computer from Hand off: Hand off is done, and Close counts the work merged.
+   * Under lock(id).
+   */
+  private void mergedHere(DevelopmentRunEntity row, List<LocalMerge> merges) {
+    PipelineRows.Pipeline p = stagesNow(rows.get(row.getId()));
+    if (p == null || p.stage() != Stage.HAND_OFF) {
+      return;
+    }
+    ArrayNode list = JsonNodeFactory.instance.arrayNode();
+    for (LocalMerge m : merges) {
+      ObjectNode one = list.addObject().put("id", m.id()).put("branch", m.branch()).put("target", m.target());
+      putText(one, "folder", m.folderDisplay());
+      putText(one, "sha", m.sha());
+    }
+    ObjectNode report = JsonNodeFactory.instance.objectNode().put("via", CloseRules.VIA_LOCAL)
+        .put("branch", row.getBranch());
+    report.set("merges", list);
+    Instant now = clock.instant();
+    stageRows.put(row.getId(), Stage.HAND_OFF, p.round(), MAIN, "done", report, null, now, now);
+    PipelineRows.Pipeline next = pipelines.update(row, q -> q.at(Stage.CLOSE, null));
+    if (next.off().contains(Stage.CLOSE)) {
+      stageNote(row.getId(), Stage.HAND_OFF, "You merged the work on this computer", null, "success");
+      stagesChanged(row.getId());
+      return;
+    }
+    mergedBy(row, next, CloseRules.VIA_LOCAL, list);
+  }
+
+  /**
+   * The work counts as merged without a pull request read: the person marked it, or merged it on this computer.
+   * Under lock(id).
+   */
+  private void mergedBy(DevelopmentRunEntity row, PipelineRows.Pipeline p, String via, ArrayNode merges) {
+    StageRows.Found file = stageRows.find(row);
+    StageRows.Result kept = file.verified() ? result(file, Stage.CLOSE, p.round(), MERGE) : null;
+    ObjectNode report = kept != null && kept.report() instanceof ObjectNode o ? o.deepCopy()
+        : JsonNodeFactory.instance.objectNode();
+    if (!report.has("pulls")) {
+      report.putArray("pulls");
+    }
+    for (String gone : List.of("failure", "problem", "failures", "unreadable")) {
+      report.remove(gone);
+    }
+    report.put("via", via);
+    if (merges != null) {
+      report.set("merges", merges);
+    }
+    Instant now = clock.instant();
+    stageRows.put(row.getId(), Stage.CLOSE, p.round(), MERGE, CloseRules.MERGED, report, null, now, now);
+    stageNote(row.getId(), Stage.CLOSE, CloseRules.VIA_MARKED.equals(via) ? "You marked the work merged"
+        : "You merged the work on this computer", null, "success");
+    afterMerge(row, pipelines.update(row, q -> q.at(Stage.CLOSE, null)));
+  }
+
+  /** Close's parts that work or follow in the run's round stop: the run went back to work. */
+  private void stopClose(String id, PipelineRows.Pipeline p) {
+    if (p.stage() != Stage.CLOSE) {
+      return;
+    }
+    StageRows.Found file = stageRows.find(rows.get(id));
+    if (!file.verified()) {
+      return;
+    }
+    Instant now = clock.instant();
+    for (String part : List.of(MERGE, ENVIRONMENT, RETRO)) {
+      StageRows.Result r = result(file, Stage.CLOSE, p.round(), part);
+      if (r != null && (WORKING.equals(r.state()) || CloseRules.FOLLOWING.equals(r.state()))) {
+        stageRows.put(id, Stage.CLOSE, p.round(), part, "stopped", r.report(), null, r.startedAt(), now);
+      }
+    }
+  }
+
+  /** Why Close failed in the run's round: the cases that failed on the test environment, or the merge's failure. */
+  private static CloseFailure closeFailure(StageRows.Found file, PipelineRows.Pipeline p) {
+    StageRows.Result environment = result(file, Stage.CLOSE, p.round(), ENVIRONMENT);
+    if (environment != null && "done".equals(environment.state()) && environment.report() != null
+        && StageReports.failedCases(environment.report()) > 0) {
+      StringBuilder details = new StringBuilder();
+      int n = 0;
+      for (JsonNode c : environment.report().path("cases")) {
+        if ("failed".equals(c.path("result").asString(""))) {
+          details.append(++n).append(". ").append(c.path("case").asString("")).append("\n   ")
+              .append(c.path("evidence").asString("")).append('\n');
+        }
+      }
+      return new CloseFailure(StageReports.summary(Stage.CLOSE, environment.report()) + ".",
+          details.toString().strip());
+    }
+    StageRows.Result merge = result(file, Stage.CLOSE, p.round(), MERGE);
+    JsonNode failure = merge == null || merge.report() == null ? null : merge.report().path("failure");
+    return failure != null && failure.isString() ? new CloseFailure(failure.asString(), null) : null;
+  }
+
+  /** The run on Close, which must wait for {@code waiting}; 409 with {@code why} otherwise. Under lock(id). */
+  private PipelineRows.Pipeline closeWaits(DevelopmentRunEntity row, String waiting, String why) {
+    PipelineRows.Pipeline p = stagesOf(row);
+    if (p.stage() != Stage.CLOSE || !waiting.equals(p.waiting())) {
+      throw ProblemException.conflict("Nothing to do", why);
+    }
+    return p;
+  }
+
+  /**
+   * The person marks the work merged when GateRook can't read its pull request: on Close, or on Hand off while the
+   * pull request it waits for can't be read. 409 when GateRook reads it itself.
+   */
+  public RunView markMerged(String id) {
+    rows.get(id);
+    synchronized (lock(id)) {
+      DevelopmentRunEntity row = verified(id);
+      PipelineRows.Pipeline p = stagesOf(row);
+      StageRows.Found file = stageRows.find(row);
+      if (!file.verified()) {
+        throw RunRows.changedOutside();
+      }
+      StageRows.Result handOff = p.stage() == Stage.HAND_OFF ? result(file, Stage.HAND_OFF, p.round(), MAIN) : null;
+      boolean onHandOff = handOff != null && "waiting".equals(handOff.state()) && handOff.report() != null
+          && handOff.report().path("unreadable").asBoolean(false);
+      if (!onHandOff && !(p.stage() == Stage.CLOSE && CloseRules.WAIT_MERGE.equals(p.waiting()))) {
+        throw ProblemException.conflict("Nothing to mark", "GateRook reads this pull request itself.");
+      }
+      if (onHandOff) {
+        ObjectNode report = handOff.report().deepCopy() instanceof ObjectNode o ? o
+            : JsonNodeFactory.instance.objectNode();
+        report.remove(List.of("unreadable", "problem", "failures"));
+        report.put("marked", true);
+        stageRows.put(id, Stage.HAND_OFF, p.round(), MAIN, "done", report, null, handOff.startedAt(), clock.instant());
+        p = pipelines.update(row, q -> q.at(Stage.CLOSE, null));
+        if (p.off().contains(Stage.CLOSE)) {
+          stageNote(id, Stage.HAND_OFF, "You marked the work merged", null, "success");
+          stagesChanged(id);
+          return get(id);
+        }
+      }
+      mergedBy(row, p, CloseRules.VIA_MARKED, null);
+    }
+    return get(id);
+  }
+
+  /** Close failed: the person sends the run back to Implementation, and GateRook tells the agent what failed. */
+  public RunView sendBackFromClose(String id) {
+    rows.get(id);
+    synchronized (lock(id)) {
+      DevelopmentRunEntity row = verified(id);
+      PipelineRows.Pipeline p = closeWaits(row, CloseRules.WAIT_FAILED, "Close doesn't wait for your decision on a "
+          + "failure.");
+      StageRows.Found file = stageRows.find(row);
+      CloseFailure failure = file.verified() ? closeFailure(file, p) : null;
+      if (failure == null) {
+        throw RunRows.changedOutside();
+      }
+      gateRookTurn(id, FirstMessage.closeFailed(failure.text(), failure.details(), !p.off().contains(Stage.PLAN),
+          !p.off().contains(Stage.CHECKS)), () -> {
+            stopClose(id, p);
+            stageNote(id, Stage.CLOSE, "You sent the run back to Implementation", failure.text(), "info");
+            backToWork(row);
+          }, problem -> sendBackFailed(id, problem));
+    }
+    return get(id);
+  }
+
+  /**
+   * The run went back to Implementation but its conversation didn't resume: the run fails with why, and Resume brings
+   * its agent back. Under lock(id).
+   */
+  private void sendBackFailed(String id, String problem) {
+    String text = cut(mask("The run didn't resume: " + problem).text(), 2000);
+    rows.update(id, x -> {
+      x.setState(ActiveRun.FAILED);
+      x.setWaiting(null);
+      x.setError(text);
+    });
+    stageNote(id, Stage.IMPLEMENTATION, text, null, "warning");
+    stagesChanged(id);
+  }
+
+  /** Close failed: the person closes the task anyway. */
+  public RunView closeAnyway(String id) {
+    rows.get(id);
+    synchronized (lock(id)) {
+      DevelopmentRunEntity row = verified(id);
+      PipelineRows.Pipeline p = closeWaits(row, CloseRules.WAIT_FAILED, "Close doesn't wait for your decision on a "
+          + "failure.");
+      StageRows.Found file = stageRows.find(row);
+      CloseFailure failure = file.verified() ? closeFailure(file, p) : null;
+      if (failure == null) {
+        throw RunRows.changedOutside();
+      }
+      closeTask(row, p, "anyway", JsonNodeFactory.instance.objectNode().put("failure", failure.text()));
+    }
+    return get(id);
+  }
+
+  /** After the merge, the person has the agent check the work on the test environment with the test plan's cases. */
+  public RunView checkEnvironment(String id) {
+    rows.get(id);
+    synchronized (lock(id)) {
+      DevelopmentRunEntity row = verified(id);
+      PipelineRows.Pipeline p = closeWaits(row, WAIT_ENVIRONMENT, "Close doesn't wait for the check on the test "
+          + "environment.");
+      List<String> cases = environmentCases(row, p);
+      if (cases.isEmpty()) {
+        throw ProblemException.conflict("No cases", "The test plan has no case for the test environment.");
+      }
+      gateRookTurn(id, FirstMessage.environment(cases), () -> {
+        stageRows.put(id, Stage.CLOSE, p.round(), ENVIRONMENT, WORKING, null, null, clock.instant(), null);
+        pipelines.update(row, q -> q.at(Stage.CLOSE, null));
+        stageNote(id, Stage.CLOSE, "You started the check on the test environment", null, "info");
+      }, problem -> environmentStopped(id, p, "The check on the test environment didn't start: " + problem));
+    }
+    return get(id);
+  }
+
+  /** The check on the test environment didn't finish: the person has the agent try it again. Under lock(id). */
+  private void environmentStopped(String id, PipelineRows.Pipeline p, String problem) {
+    String text = cut(mask(shown(problem)).text(), 600);
+    StageRows.Found file = stageRows.find(rows.get(id));
+    StageRows.Result environment = file.verified() ? result(file, Stage.CLOSE, p.round(), ENVIRONMENT) : null;
+    Instant now = clock.instant();
+    stageRows.put(id, Stage.CLOSE, p.round(), ENVIRONMENT, "ended", JsonNodeFactory.instance.objectNode()
+        .put("problem", text), null, environment == null ? now : environment.startedAt(), now);
+    pipelines.update(rows.get(id), q -> q.at(Stage.CLOSE, WAIT_ENVIRONMENT));
+    stageNote(id, Stage.CLOSE, text, null, "warning");
+  }
+
+  /** The retrospective didn't finish: the person asks for it again. */
+  public RunView retryRetro(String id) {
+    rows.get(id);
+    synchronized (lock(id)) {
+      DevelopmentRunEntity row = verified(id);
+      PipelineRows.Pipeline p = closeWaits(row, WAIT_RETRO, "The retrospective doesn't wait for you.");
+      gateRookTurn(id, FirstMessage.retro(row.getIssueKey()), () -> {
+        stageRows.put(id, Stage.CLOSE, p.round(), RETRO, WORKING, null, null, clock.instant(), null);
+        pipelines.update(row, q -> q.at(Stage.CLOSE, null));
+        stageNote(id, Stage.CLOSE, "You asked for the retrospective again", null, "info");
+      }, problem -> retroStopped(id, p, "The retrospective didn't start: " + problem));
+    }
+    return get(id);
+  }
+
+  /** The retrospective didn't finish: the person closes the task without a rule. */
+  public RunView closeWithoutRule(String id) {
+    rows.get(id);
+    synchronized (lock(id)) {
+      DevelopmentRunEntity row = verified(id);
+      closeTask(row, closeWaits(row, WAIT_RETRO, "The retrospective doesn't wait for you."), "none", null);
+    }
+    return get(id);
+  }
+
+  /** The person skips the rule the retrospective suggested, and the task closes. */
+  public RunView skipRule(String id) {
+    rows.get(id);
+    synchronized (lock(id)) {
+      DevelopmentRunEntity row = verified(id);
+      closeTask(row, closeWaits(row, WAIT_RULE, "No rule waits for your decision."), "skipped", null);
+    }
+    return get(id);
+  }
+
+  /**
+   * A stage's entry in the conversation of a run that may not be running: through its live run, or written for it as
+   * GateRook's own. Under lock(id).
+   */
+  private void stageNote(String id, Stage stage, String text, String summary, String tone) {
+    ActiveRun run = active.get(id);
+    if (run != null) {
+      synchronized (run) {
+        if (active.get(id) == run && !run.ending()) {
+          stageItem(run, stage, text, summary, tone);
+          run.items().flush();
+          announce(run);
+          return;
+        }
+      }
+    }
+    DevelopmentRunEntity row = rows.get(id);
+    ObjectNode fields = JsonNodeFactory.instance.objectNode().put("stage", stage.id()).put("text", text)
+        .put("tone", tone);
+    putText(fields, "summary", summary);
+    ItemWriter written = itemWriter(id, rows.maxSeq(id), row.getAgentGeneration());
+    written.put("stage-" + UUID.randomUUID(), "stage", fields, true);
+    if (written.flush()) {
+      long seq = written.seq();
+      DevelopmentRunEntity done = rows.update(id, r -> r.setLastSeq(seq));
+      events.changed(id, done.getState(), null, seq);
+    }
+  }
+
+  /** Tells the pages that a run's stages changed: through its live run, or as its row stands. */
+  private void stagesChanged(String id) {
+    ActiveRun run = active.get(id);
+    if (run != null) {
+      synchronized (run) {
+        if (active.get(id) == run) {
+          announce(run);
+          return;
+        }
+      }
+    }
+    DevelopmentRunEntity row = rows.get(id);
+    events.changed(id, row.getState(), null, row.getLastSeq());
+  }
+
   private HandOffView outcome(Map<String, RepositoryHandOff> results, List<String> warnings, boolean partial,
       boolean issueUpdatesStarted, boolean commented, String moved, Long logged) {
     List<RepositoryHandOff> all = List.copyOf(results.values());
@@ -5068,6 +6149,15 @@ public class RunService {
         }
       }
     }
+    if (!coreStopping) {
+      // A run that ends during GateRook's own turn on Close settles that turn now rather than at the next watch.
+      try {
+        closeAfterTurn(run);
+      } catch (RuntimeException e) {
+        LOG.info("Development run {}: Close didn't settle after the run ended ({})", run.id(),
+            e.getClass().getSimpleName());
+      }
+    }
   }
 
   private void flushAll() {
@@ -5416,10 +6506,15 @@ public class RunService {
   // ── Plumbing ────────────────────────────────────────────────────────────────────────────────────────────────
 
   private RunView view(DevelopmentRunEntity r) {
-    return view(r, approvalCounts(), false);
+    return view(r, approvalCounts(), null);
   }
 
-  private RunView view(DevelopmentRunEntity r, Map<String, Integer> approvals, boolean previewQueue) {
+  /**
+   * {@code closes}: in a list, the latest result of Close of each run, which is all a list reads of the stages' results;
+   * {@code null} for the run's own page, which reads them all.
+   */
+  private RunView view(DevelopmentRunEntity r, Map<String, Integer> approvals, Map<String, StageRows.Result> closes) {
+    boolean previewQueue = closes != null;
     PipelineRows.Found stages = rows.verified(r) ? pipelines.find(r) : new PipelineRows.Found(false, null);
     boolean verified = stages.verified();
     ActiveRun current = verified ? active.get(r.getId()) : null;
@@ -5446,10 +6541,22 @@ public class RunService {
         run != null && run.session() != null && run.session().stopsSubagents(),
         run != null && run.session() != null && ActiveRun.WORKING.equals(state) && run.session().modePending(),
         run != null && ActiveRun.WORKING.equals(state) && run.takesInput(),
-        pipeline(stages.pipeline(), stages.pipeline() == null || previewQueue ? null : stageRows.find(r)));
+        stages.pipeline() == null ? null : previewQueue ? listed(stages.pipeline(), closes.get(r.getId()))
+            : pipeline(stages.pipeline(), stageRows.find(r)));
   }
 
-  /** {@code results}: the stages' results with their reports, for the run's own page; {@code null} in a list. */
+  /**
+   * A run's stages in a list: where each is, and of its results only whether the task closed, as Close's state and its
+   * line, without reports or parts.
+   */
+  private static PipelineView listed(PipelineRows.Pipeline p, StageRows.Result close) {
+    PipelineView full = pipeline(p, new StageRows.Found(true, close == null ? List.of() : List.of(close)));
+    return new PipelineView(full.stage(), full.risk(), full.waiting(), full.workMode(), full.round(), full.limit(),
+        full.done(), full.total(), full.skipped(), full.stages().stream().map(s -> new StageView(s.id(), s.state(),
+            s.changeable(), s.summary(), 0, s.outcome(), s.endedAt(), null, null, List.of())).toList());
+  }
+
+  /** {@code results}: the stages' results with their reports, for the run's own page. */
   private static PipelineView pipeline(PipelineRows.Pipeline p, StageRows.Found results) {
     if (p == null) {
       return null;
@@ -5469,7 +6576,7 @@ public class RunService {
       Instant approvedAt = approval != null && (latest == null || approval.round() >= latest.round())
           ? approval.endedAt() : null;
       List<PartView> parts = !read || stage != Stage.IMPLEMENTATION && stage != Stage.CHECKS
-          && stage != Stage.FINDINGS ? List.of() : results.results().stream()
+          && stage != Stage.FINDINGS && stage != Stage.CLOSE ? List.of() : results.results().stream()
               .filter(x -> x.stage() == stage && !TREE.equals(x.part()))
               .sorted(Comparator.comparingInt(StageRows.Result::round))
               .map(x -> new PartView(x.round(), x.part(), x.state(), StageReports.summary(stage, x.report()),
@@ -5478,10 +6585,14 @@ public class RunService {
         stages.add(checksView(state, PipelineRules.changeable(stage, p.stage()), rounds, parts, p));
         continue;
       }
+      // Until it closes, Close says where it is with its latest part of the round: the merge, the test environment, the
+      // retrospective.
+      StageRows.Result shown = stage == Stage.CLOSE && read && p.stage() == Stage.CLOSE
+          && (latest == null || latest.round() < p.round()) ? closeNow(results, p.round()) : latest;
       stages.add(new StageView(stage.id(), state, PipelineRules.changeable(stage, p.stage()),
-          latest == null ? null : StageReports.summary(stage, latest.report()), rounds,
-          latest == null ? null : latest.state(), latest == null ? null : latest.endedAt(),
-          latest == null ? null : latest.report(), approvedAt, parts));
+          shown == null ? null : StageReports.summary(stage, shown.report()), rounds,
+          shown == null ? null : shown.state(), shown == null ? null : shown.endedAt(),
+          shown == null ? null : shown.report(), approvedAt, parts));
     }
     return new PipelineView(p.stage().id(), p.risk(), p.waiting(), p.workMode(), p.round(), p.limit(), done,
         Stage.values().length - p.off().size(), p.off().size(), List.copyOf(stages));
@@ -5532,6 +6643,11 @@ public class RunService {
   private static String stageState(Stage stage, PipelineRows.Pipeline p, StageRows.Result latest) {
     if (p.off().contains(stage)) {
       return "skipped";
+    }
+    // Close is the last stage: once the task closed in this round, every stage is done.
+    if (stage == Stage.CLOSE && p.stage() == Stage.CLOSE && latest != null && latest.round() == p.round()
+        && "done".equals(latest.state())) {
+      return "done";
     }
     if (stage == Stage.TEST_PLAN) {
       if (p.stage().ordinal() < Stage.IMPLEMENTATION.ordinal()) {

@@ -11,7 +11,7 @@ import { EndpointsStore } from '../../core/stores/endpoints.store';
 import { TimeService } from '../../core/time/time.service';
 import { provideKitIcons } from '../../kit/icons';
 import { ToastService } from '../../kit/toast.service';
-import { AGENTS, HANDED_OFF, JIRA, LEFT_OUT, handedOff, run } from '../task/task.fixtures';
+import { AGENTS, HANDED_OFF, JIRA, LEFT_OUT, MERGED, closing, handedOff, run } from '../task/task.fixtures';
 import { TaskDraftStore } from '../task/task-draft.store';
 import { DESTINATION_STORAGE_KEY, OverviewPage, taskLists } from './overview.page';
 
@@ -216,6 +216,41 @@ describe('Overview', () => {
       'No pull request yet · Claude Code · Personal · handed off 6 min ago',
       'Claude Code · Personal · handed off 6 min ago',
     ]);
+  });
+
+  it('times a handed-off task by its hand-off, not a later turn on Close, and a closed one by its close', async () => {
+    // GateRook's own turn on Close ended at 14:00, after the hand-off at 12:40.
+    const waiting = run({ id: 'r1', key: 'PAY-311', title: 'PAY-311', state: 'handed-off', handoff: HANDED_OFF,
+      pipeline: closing([]), endedAt: '2026-10-22T14:00:00Z' });
+    const closed = run({ id: 'r2', key: 'PAY-322', title: 'PAY-322', state: 'handed-off', handoff: HANDED_OFF,
+      pipeline: closing([MERGED], {}, { state: 'done', outcome: 'done', summary: 'Closed', endedAt: '2026-10-22T15:00:00Z' }),
+      endedAt: '2026-10-22T15:00:00Z' });
+    const { el } = await render({ runs: [waiting, closed] });
+    const shown = Object.fromEntries([...el.querySelectorAll('#ov-done li')].map((li) => [
+      li.querySelector('h3 a')!.textContent!.trim(),
+      [li.querySelector('.gw-text-caption')!.textContent!.replace(/\s+/g, ' ').trim(), li.querySelector('.gw-text-caption time')!.getAttribute('datetime')],
+    ]));
+    expect(shown).toEqual({
+      'PAY-311': ['Waits for the merge · Claude Code · Personal · handed off 6 min ago', HANDED_OFF.at],
+      'PAY-322': ['Pull request #214 · Claude Code · Personal · closed 6 min ago', '2026-10-22T15:00:00Z'],
+    });
+  });
+
+  it('puts a handed-off task whose Close waits for a decision under Needs you, with the choice and where to make it', async () => {
+    const onClose = (id: string, key: string, waiting: 'rule' | 'failed') =>
+      run({ id, key, title: key, state: 'handed-off', handoff: HANDED_OFF, pipeline: closing([], { waiting }), endedAt: HANDED_OFF.at });
+    const { el, rows } = await render({ runs: [onClose('r1', 'PAY-311', 'rule'), onClose('r2', 'PAY-322', 'failed')] });
+    expect(rows('you')).toEqual(['PAY-311', 'PAY-322']);
+    const squash = (n: Element) => n.textContent!.replace(/\s+/g, ' ').trim();
+    expect([...el.querySelectorAll('#ov-you .gw-badge')].map(squash)).toEqual(['1 rule suggested', 'Close failed']);
+    // Its run is handed off, not ended: Close goes on after the hand-off.
+    expect([...el.querySelectorAll('#ov-you li .gw-text-caption')].map(squash)).toEqual([
+      'Add it to the project’s rules, or skip it · Claude Code · Personal · handed off 6 min ago',
+      'Send it back to Implementation, or close it as it is · Claude Code · Personal · handed off 6 min ago',
+    ]);
+    const actions = [...el.querySelectorAll<HTMLAnchorElement>('#ov-you .gw-client-card__actions a')];
+    expect(actions.map(squash)).toEqual(['Review rule from PAY-311', 'Review failure of PAY-322']);
+    expect(actions[0].getAttribute('href')).toBe('/tasks/task?connection=tc_1&key=PAY-311#tk-asked');
   });
 
   it('drops the approvals line when nothing waits and says when no task needs you', async () => {

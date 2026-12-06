@@ -14,6 +14,8 @@ import com.gaterook.core.development.IssueSort;
 import com.gaterook.core.development.IssueTransition;
 import com.gaterook.core.development.RunSettings;
 import com.gaterook.core.development.TrackerScope;
+import com.gaterook.core.development.internal.git.PullState;
+import com.gaterook.core.development.internal.git.Worktrees;
 import com.gaterook.core.development.internal.tracker.IssueTracker;
 import com.gaterook.core.development.internal.tracker.Link;
 import com.gaterook.core.development.internal.tracker.OAuthApps;
@@ -67,6 +69,8 @@ public class GitHubTracker implements IssueTracker {
       + "([1-9][0-9]{0,9})");
   private static final Pattern SLUG = Pattern.compile("([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))/([A-Za-z0-9._-]{1,100})");
   private static final Pattern DIGITS = Pattern.compile("[1-9][0-9]{0,9}");
+  /** A commit's full name, SHA-1 or SHA-256. */
+  private static final Pattern SHA = Pattern.compile("[0-9a-f]{40}|[0-9a-f]{64}");
   private static final Pattern LABEL = Pattern.compile("[^\\p{Cntrl},]{1,50}");
   private static final Pattern LOGIN = Pattern.compile("[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\\[bot])?");
   private static final Set<String> CREATE_FIELDS = Set.of("labels", "assignees", "assignee", "milestone");
@@ -634,6 +638,87 @@ public class GitHubTracker implements IssueTracker {
       throw new TrackerException(Kind.INVALID, "GitHub answered without the pull request's address.");
     }
     return url;
+  }
+
+  @Override
+  public PullState pullRequest(Link link, String repository, int number) {
+    Matcher m = SLUG.matcher(repository == null ? "" : repository);
+    if (!m.matches() || number < 1) {
+      throw new TrackerException(Kind.INVALID, "GateRook reads a pull request by its repository and number.");
+    }
+    JsonNode pr = http.tree(http.require(fetch(link, uri(link, "/repos/" + m.group(1) + "/" + m.group(2) + "/pulls/"
+        + number)), "read the pull request"));
+    PullState state = pullState(link, m, pr);
+    if (state.number() != number) {
+      throw new TrackerException(Kind.INVALID, "GitHub answered with another pull request.");
+    }
+    return state;
+  }
+
+  @Override
+  public Optional<PullState> pullRequestFrom(Link link, String repository, String head) {
+    Matcher m = SLUG.matcher(repository == null ? "" : repository);
+    if (!m.matches() || !Worktrees.validBranch(head)) {
+      throw new TrackerException(Kind.INVALID, "GateRook looks for a pull request by its repository and branch.");
+    }
+    JsonNode list = http.tree(http.require(fetch(link, uri(link, "/repos/" + m.group(1) + "/" + m.group(2)
+        + "/pulls?state=all&per_page=10&head=" + enc(m.group(1) + ":" + head))), "look for the pull request"));
+    for (JsonNode pr : list) {
+      JsonNode from = pr.path("head");
+      // The same branch name in a fork is someone else's pull request.
+      if (repository.equalsIgnoreCase(from.path("repo").path("full_name").asString(""))
+          && head.equals(from.path("ref").asString(""))) {
+        return Optional.of(pullState(link, m, pr));
+      }
+    }
+    return Optional.empty();
+  }
+
+  @Override
+  public String commitChecks(Link link, String repository, String sha) {
+    Matcher m = SLUG.matcher(repository == null ? "" : repository);
+    if (!m.matches() || sha == null || !SHA.matcher(sha).matches()) {
+      throw new TrackerException(Kind.INVALID, "GateRook reads CI only on a commit's full name.");
+    }
+    String commit = "/repos/" + m.group(1) + "/" + m.group(2) + "/commits/" + sha;
+    JsonNode runs = http.tree(http.require(fetch(link, uri(link, commit + "/check-runs?per_page=100")), "read CI"));
+    JsonNode status = http.tree(http.require(fetch(link, uri(link, commit + "/status")), "read CI"));
+    List<String> conclusions = new ArrayList<>();
+    runs.path("check_runs").forEach(r -> conclusions.add("completed".equals(r.path("status").asString(""))
+        ? r.path("conclusion").asString("") : null));
+    List<String> statuses = new ArrayList<>();
+    status.path("statuses").forEach(s -> statuses.add(s.path("state").asString("")));
+    return PullState.ci(conclusions, statuses);
+  }
+
+  /**
+   * A pull request as GitHub's JSON has it, with CI on its head commit: its address must be on this connection's own
+   * site, in the repository asked for. A token that can't read checks leaves CI unknown.
+   */
+  private PullState pullState(Link link, Matcher m, JsonNode pr) {
+    String url = pr.path("html_url").asString("");
+    int number = pr.path("number").asInt(0);
+    String prefix = web(link) + "/" + m.group(1) + "/" + m.group(2) + "/pull/";
+    if (number < 1 || url.length() > 2048 || url.chars().anyMatch(c -> c <= 0x20 || c >= 0x7f)
+        || !url.regionMatches(true, 0, prefix, 0, prefix.length())
+        || !url.substring(prefix.length()).equals(Integer.toString(number))) {
+      throw new TrackerException(Kind.INVALID, "GitHub answered with another pull request.");
+    }
+    Instant mergedAt = instant(pr.path("merged_at").asString(""));
+    String state = mergedAt != null ? PullState.MERGED
+        : "closed".equals(pr.path("state").asString("")) ? PullState.CLOSED : PullState.OPEN;
+    String head = pr.path("head").path("sha").asString("");
+    head = SHA.matcher(head).matches() ? head : null;
+    String ci;
+    try {
+      ci = head == null ? PullState.NONE : commitChecks(link, m.group(0), head);
+    } catch (TrackerException e) {
+      ci = PullState.UNKNOWN;
+    }
+    String base = pr.path("base").path("ref").asString("");
+    String merge = pr.path("merge_commit_sha").asString("");
+    return new PullState(url, number, state, mergedAt, Worktrees.validBranch(base) ? base : null, head,
+        mergedAt != null && SHA.matcher(merge).matches() ? merge : null, ci);
   }
 
   // ── Plumbing ────────────────────────────────────────────────────────────────────────────────────────────────

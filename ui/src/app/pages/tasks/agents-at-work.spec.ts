@@ -6,9 +6,10 @@ import { DevelopmentStore } from '../../core/stores/development.store';
 import { TimeService } from '../../core/time/time.service';
 import { provideKitIcons } from '../../kit/icons';
 import {
-  COMPARE_ONLY, HANDED_OFF, LEFT_OUT, afterWork, checks, handedOff, limitedReview, pipeline, run, waitingApproval, withStage,
+  COMPARE_ONLY, HANDED_OFF, LEFT_OUT, MERGED, afterWork, checks, closing, handedOff, limitedReview, pipeline, run,
+  waitingApproval, withStage,
 } from '../task/task.fixtures';
-import { GwAgentsAtWork, handedOffNote, planLine } from './agents-at-work';
+import { GwAgentsAtWork, handedOffNote, planLine, runMoment } from './agents-at-work';
 
 describe('handedOffNote', () => {
   it('says what a handed-off run waits for, as its Stages card does, or what its hand-off opened', () => {
@@ -24,6 +25,25 @@ describe('handedOffNote', () => {
     // A run from before stages, or one not handed off, has nothing to add.
     expect(handedOffNote(run({ state: 'handed-off', handoff: HANDED_OFF }))).toBeNull();
     expect(handedOffNote(run({ state: 'idle', pipeline: handedOff() }))).toBeNull();
+  });
+});
+
+describe('runMoment', () => {
+  it('names the last step of a run with when it happened', () => {
+    // GateRook's own turn on Close ended at 14:00, after the hand-off at 12:40: the row still says when it was handed off.
+    const later = '2026-10-22T14:00:00Z';
+    expect(runMoment(run({ state: 'handed-off', handoff: HANDED_OFF, pipeline: closing([]), endedAt: later }), false))
+      .toEqual({ verb: 'handed off', at: HANDED_OFF.at });
+    // Once Close is done, the row says when.
+    const closed = closing([MERGED], {}, { state: 'done', outcome: 'done', summary: 'Closed', endedAt: '2026-10-22T15:00:00Z' });
+    expect(runMoment(run({ state: 'handed-off', handoff: HANDED_OFF, pipeline: closed, endedAt: later }), false))
+      .toEqual({ verb: 'closed', at: '2026-10-22T15:00:00Z' });
+    // A handed-off run without GateRook's hand-off report falls back to its last turn.
+    expect(runMoment(run({ state: 'handed-off', handoff: null, endedAt: later }), false)).toEqual({ verb: 'handed off', at: later });
+    expect(runMoment(run({ state: 'idle', endedAt: later }), true)).toEqual({ verb: 'finished', at: later });
+    expect(runMoment(run({ state: 'stopped', endedAt: later }), false)).toEqual({ verb: 'ended', at: later });
+    const started = run({ state: 'working', endedAt: null });
+    expect(runMoment(started, false)).toEqual({ verb: 'started', at: started.createdAt });
   });
 });
 
@@ -88,6 +108,18 @@ describe('planLine', () => {
       .toBe('A check ended without a verdict');
     expect(planLine({ state: 'idle', pipeline: pipeline('findings', [], { waiting: 'rounds', round: 3 }) }))
       .toBe('Stopped after 3 rounds of checks');
+  });
+
+  it('says what Close waits for after the hand-off, what the agent does on it, and the agent’s pull request it looks for', () => {
+    expect(planLine({ state: 'handed-off', pipeline: closing([], { waiting: 'rule' }) })).toBe('Add it to the project’s rules, or skip it');
+    expect(planLine({ state: 'handed-off', pipeline: closing([], { waiting: 'merge' }) })).toBe('GateRook can’t read the pull request');
+    expect(planLine({ state: 'idle', pipeline: closing([MERGED], { waiting: 'environment' }) }))
+      .toBe('Merged · the check on the test environment waits for your start');
+    // GateRook resumed the run for the agent's turn on the test environment or the retrospective.
+    expect(planLine({ state: 'working', pipeline: closing([MERGED]) })).toBe('Closing the task');
+    const closed = withStage(closing([MERGED]), 'close', { state: 'done', summary: 'Closed · 1 rule added to the project' });
+    expect(planLine({ state: 'handed-off', pipeline: closed })).toBe('Closed · 1 rule added to the project');
+    expect(planLine({ state: 'idle', pipeline: afterWork('hand-off', [], { waiting: 'publish' }) })).toBe('Waits for the agent’s pull request');
   });
 
   it('names the stages turned off, so nobody takes them for checked', () => {

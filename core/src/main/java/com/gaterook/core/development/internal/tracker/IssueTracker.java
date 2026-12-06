@@ -12,9 +12,11 @@ import com.gaterook.core.development.IssuePage;
 import com.gaterook.core.development.IssueSort;
 import com.gaterook.core.development.IssueTransition;
 import com.gaterook.core.development.TrackerScope;
+import com.gaterook.core.development.internal.git.PullState;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -189,5 +191,26 @@ public interface IssueTracker {
   default String openPullRequest(Link link, String repository, String head, String base, String title, String body,
       boolean draft) {
     throw new TrackerException(TrackerException.Kind.INVALID, label() + " can't open pull requests.");
+  }
+
+  /**
+   * The pull request {@code number} of {@code repository} ({@code owner/repo}), with CI on its head commit, for Close
+   * to follow. Only a tracker that hosts the code can; the others refuse.
+   */
+  default PullState pullRequest(Link link, String repository, int number) {
+    throw new TrackerException(TrackerException.Kind.INVALID, label() + " can't read pull requests.");
+  }
+
+  /**
+   * The newest pull request from {@code head}, a branch of {@code repository} itself and never a fork's of the same
+   * name; empty when there is none. Only a tracker that hosts the code can; the others refuse.
+   */
+  default Optional<PullState> pullRequestFrom(Link link, String repository, String head) {
+    throw new TrackerException(TrackerException.Kind.INVALID, label() + " can't read pull requests.");
+  }
+
+  /** CI on the commit {@code sha} of {@code repository} ({@link PullState#ci}). Only a code host can. */
+  default String commitChecks(Link link, String repository, String sha) {
+    throw new TrackerException(TrackerException.Kind.INVALID, label() + " can't read CI.");
   }
 }
