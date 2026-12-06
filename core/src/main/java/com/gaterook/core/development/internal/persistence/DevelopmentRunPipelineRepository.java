@@ -9,4 +9,7 @@ public interface DevelopmentRunPipelineRepository extends JpaRepository<Developm
 
   /** The runs on one of {@code stages} ({@code close}), unverified: the caller verifies each before acting on it. */
   List<DevelopmentRunPipelineEntity> findByStageIn(Collection<String> stages);
+
+  /** The runs on {@code stage} that wait for one of {@code waiting}, unverified, as {@link #findByStageIn}. */
+  List<DevelopmentRunPipelineEntity> findByStageAndWaitingIn(String stage, Collection<String> waiting);
 }

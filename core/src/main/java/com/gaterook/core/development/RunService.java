@@ -1235,23 +1235,82 @@ public class RunService {
         a.createdAt(), a.expiresAt())).toList();
   }
 
-  /** The sidebar lists tasks with work in progress or a turn waiting for review. */
+  /**
+   * The runs that wait for the person, counted as the task page says it, and the tasks the sidebar lists: those with
+   * work in progress or a decision of the person's, newest first.
+   */
   public Summary summary() {
     Set<String> waiting = new HashSet<>(approvalCounts().keySet());
-    Set<IssueRef> seen = new HashSet<>();
-    List<ActiveTask> tasks = new ArrayList<>();
+    List<DevelopmentRunEntity> listed = new ArrayList<>();
     for (DevelopmentRunEntity row : rows.inStates(List.of(ActiveRun.STARTING, ActiveRun.WORKING, ActiveRun.IDLE,
         ActiveRun.READY))) {
-      if (!verified(row)) continue;
-      if (row.getWaiting() != null || ActiveRun.IDLE.equals(row.getState()) || ActiveRun.READY.equals(row.getState())) {
+      PipelineRows.Found found = rows.verified(row) ? pipelines.find(row) : null;
+      if (found == null || !found.verified()) continue;
+      if (waitsForPerson(row, found.pipeline())) {
         waiting.add(row.getId());
       }
+      listed.add(row);
+    }
+    // Close's decisions wait for the person after the hand-off too. Only the runs whose stages say so are read, not
+    // every task that closed.
+    for (String id : pipelines.runsWaiting(Stage.CLOSE, CLOSE_DECISIONS)) {
+      DevelopmentRunEntity row = handedOffDecision(id);
+      if (row != null) {
+        waiting.add(id);
+        listed.add(row);
+      }
+    }
+    listed.sort(Comparator.comparing(DevelopmentRunEntity::getCreatedAt).reversed()
+        .thenComparing(DevelopmentRunEntity::getId));
+    Set<IssueRef> seen = new HashSet<>();
+    List<ActiveTask> tasks = new ArrayList<>();
+    for (DevelopmentRunEntity row : listed) {
       IssueRef issue = new IssueRef(row.getConnectionId(), row.getIssueKey());
       if (seen.add(issue)) {
         tasks.add(new ActiveTask(issue.connectionId(), issue.key(), row.getIssueSummary()));
       }
     }
     return new Summary(waiting.size(), List.copyOf(tasks));
+  }
+
+  /**
+   * A question or request of the agent waits for the person, and so does a run between turns, unless separate
+   * sessions review its plan or check its work, Close follows the merge or the agent's turns on it, or the agent
+   * opens the pull request the person asked for.
+   */
+  private static boolean waitsForPerson(DevelopmentRunEntity row, PipelineRows.Pipeline p) {
+    if (row.getWaiting() != null) {
+      return true;
+    }
+    if (!ActiveRun.IDLE.equals(row.getState()) && !ActiveRun.READY.equals(row.getState())) {
+      return false;
+    }
+    if (p == null) {
+      return true;
+    }
+    boolean reviewing = p.waiting() == null && (p.stage() == Stage.PLAN_REVIEW || p.stage() == Stage.CHECKS);
+    boolean following = p.stage() == Stage.CLOSE && !closeDecision(p.waiting());
+    return !reviewing && !following && !WAIT_PUBLISH.equals(p.waiting());
+  }
+
+  /** A handed-off run that Close holds for one of the person's decisions; {@code null} for any other. */
+  private DevelopmentRunEntity handedOffDecision(String id) {
+    DevelopmentRunEntity row;
+    try {
+      row = rows.get(id);
+    } catch (ProblemException e) {
+      return null;
+    }
+    if (!HANDED_OFF.equals(row.getState()) || !rows.verified(row)) {
+      return null;
+    }
+    PipelineRows.Found found = pipelines.find(row);
+    PipelineRows.Pipeline p = found.verified() ? found.pipeline() : null;
+    return p != null && p.stage() == Stage.CLOSE && closeDecision(p.waiting()) ? row : null;
+  }
+
+  private static boolean closeDecision(String wait) {
+    return wait != null && CLOSE_DECISIONS.contains(wait);
   }
 
   /**
@@ -4693,6 +4752,9 @@ public class RunService {
   static final String WAIT_ENVIRONMENT = "environment";
   static final String WAIT_RULE = "rule";
   static final String WAIT_RETRO = "retro";
+  /** What Close waits for from the person, before the merge (to mark it, or a failure) or after it. */
+  private static final Set<String> CLOSE_DECISIONS = Set.of(CloseRules.WAIT_MERGE, CloseRules.WAIT_FAILED,
+      WAIT_ENVIRONMENT, WAIT_RULE, WAIT_RETRO);
   /** CI that says nothing this soon after the merge may not have started yet. */
   private static final Duration CI_SETTLES = Duration.ofMinutes(2);
   /** A pull request's number at the end of its address. */

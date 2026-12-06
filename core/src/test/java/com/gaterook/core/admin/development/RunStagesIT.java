@@ -198,6 +198,17 @@ class RunStagesIT {
     return api.ok("/api/development/runs/" + id);
   }
 
+  /** How many runs wait for the person, as the sidebar's counter on Tasks says. */
+  private static int attention() {
+    return api.ok("/api/development/summary").get("attention").asInt();
+  }
+
+  /** The keys of the tasks the sidebar lists under Tasks. */
+  private static List<String> sidebarTasks() {
+    return api.ok("/api/development/summary").get("activeTasks").valueStream().map(t -> t.get("key").asString())
+        .toList();
+  }
+
   private static JsonNode stage(JsonNode pipeline, String id) {
     for (JsonNode stage : pipeline.get("stages")) {
       if (id.equals(stage.get("id").asString())) {
@@ -497,6 +508,7 @@ class RunStagesIT {
     assertThat(waiting.at("/pipeline/stage").asString()).isEqualTo("plan-review");
     assertThat(waiting.get("mode").asString()).isEqualTo("plan");
     assertThat(stage(waiting.get("pipeline"), "plan-review").get("summary").asString()).isEqualTo("No blockers");
+    assertThat(attention()).as("the plan waits for the person").isOne();
 
     // The person picks the mode for the work; the agent goes on in Plan only until the plan is through.
     JsonNode chosen = api.expect(200, HttpMethod.PATCH, "/api/development/runs/" + id, "{\"mode\":\"ask\"}");
@@ -1235,6 +1247,9 @@ class RunStagesIT {
         && "done".equals(outcome(r, "checks", 1, "code-review")) && "done".equals(outcome(r, "checks", 1, "security"))
         && idle(r), "two checks in");
     assertThat(stage(checking.get("pipeline"), "checks").get("summary").asString()).isEqualTo("2 of 3 in");
+    // Between turns, the run waits for its checks, not for the person; its task stays in the sidebar.
+    assertThat(attention()).isZero();
+    assertThat(sidebarTasks()).containsExactly("PAY-311");
 
     say(id, "say Keep the old rounding for refunds made before 2026");
     JsonNode back = awaitRun(id, r -> waits(r, "work") && r.at("/pipeline/round").asInt() == 2, "the work again");
@@ -1253,6 +1268,7 @@ class RunStagesIT {
     stageFile("tests.hold", null);
     say(id, WORK);
     awaitRun(id, r -> "hand-off".equals(r.at("/pipeline/stage").asString()) && idle(r), "the hand-off");
+    assertThat(attention()).as("the hand-off is the person's").isOne();
     say(id, "say Name the rounding mode in the test");
     JsonNode again = awaitRun(id, r -> waits(r, "work") && r.at("/pipeline/round").asInt() == 3, "the work after");
     assertThat(again.at("/pipeline/limit").asInt()).isEqualTo(5);
@@ -1875,9 +1891,14 @@ class RunStagesIT {
     origin("https://github.com/acme/shop.git");
     try {
       String branch = stage(handOff(id, "").at("/run/pipeline"), "hand-off").at("/report/branch").asString();
+      assertThat(attention()).as("handed off, Close follows the pull request").isZero();
+      assertThat(sidebarTasks()).isEmpty();
       pullRequest(branch, "OPEN", "failed");
       follow();
       assertThat(run(id).at("/pipeline/waiting").asString()).isEqualTo("failed");
+      // The failure is the person's to decide, after the hand-off too: it counts, and the sidebar lists its task.
+      assertThat(attention()).isOne();
+      assertThat(sidebarTasks()).containsExactly("PAY-311");
 
       // CI passes when it runs again: the decision is no longer the person's, and the conversation says why.
       pullRequest(branch, "OPEN", "passed");
@@ -1885,6 +1906,8 @@ class RunStagesIT {
       JsonNode again = run(id);
       assertThat(again.at("/pipeline/waiting").isNull()).isTrue();
       assertThat(close(again).get("summary").asString()).isEqualTo("Waits for the merge");
+      assertThat(attention()).isZero();
+      assertThat(sidebarTasks()).isEmpty();
       assertThat(stageItems(id)).containsSubsequence("CI failed on pull request #42.",
           "CI passed when it ran again, and Close goes on");
 

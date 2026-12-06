@@ -110,6 +110,12 @@ public final class PipelineRows {
         .map(DevelopmentRunPipelineEntity::getRunId).toList());
   }
 
+  /** The ids of the runs on {@code stage} that wait for one of {@code waits}, unverified, as {@link #runsOn}. */
+  public List<String> runsWaiting(Stage stage, Set<String> waits) {
+    return readTx.execute(s -> pipelines.findByStageAndWaitingIn(stage.id(), waits).stream()
+        .map(DevelopmentRunPipelineEntity::getRunId).toList());
+  }
+
   /** Changes the run's stages, which must verify, and signs them again; 409 for a run without stages. */
   public Pipeline update(DevelopmentRunEntity run, UnaryOperator<Pipeline> change) {
     return tx.execute(s -> {
